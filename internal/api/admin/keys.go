@@ -1093,6 +1093,31 @@ func (h *Handler) RotateAPIKey(c fiber.Ctx) error {
 		return apierror.Send(c, fiber.StatusForbidden, "forbidden", "you can only rotate keys within your scope")
 	}
 
+	// The replacement copies team_id, so a team-bound user or session key may
+	// only be rotated while its team exists and its owner is still a member.
+	// Otherwise the loader would refuse the replacement and the rotation would
+	// leave the caller with a dead key.
+	if (existing.KeyType == keygen.KeyTypeUser || existing.KeyType == keygen.KeyTypeSession) &&
+		existing.TeamID != nil && *existing.TeamID != "" {
+		teamBoundOK := false
+		if _, err := h.DB.GetTeam(ctx, *existing.TeamID); err == nil {
+			teamBoundOK = existing.UserID != nil
+			if teamBoundOK {
+				teamBoundOK, err = h.DB.IsTeamMember(ctx, *existing.UserID, *existing.TeamID)
+			}
+			if err != nil {
+				h.Log.ErrorContext(ctx, "rotate api key: check team membership", slog.String("error", err.Error()))
+				return apierror.InternalError(c, "failed to rotate key")
+			}
+		} else if !errors.Is(err, db.ErrNotFound) {
+			h.Log.ErrorContext(ctx, "rotate api key: get team", slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to rotate key")
+		}
+		if !teamBoundOK {
+			return apierror.Conflict(c, "the key's owner is no longer a member of its team; create a new key instead")
+		}
+	}
+
 	plaintextKey, err := keygen.Generate(existing.KeyType)
 	if err != nil {
 		h.Log.ErrorContext(ctx, "rotate api key: generate", slog.String("error", err.Error()))
