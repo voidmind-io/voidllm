@@ -20,8 +20,9 @@ import {
 import { useUser } from '../hooks/useUsers'
 import { useCreateInvite } from '../hooks/useInvites'
 import { useToast } from '../hooks/useToast'
+import { useCostLimitsAvailable } from '../hooks/useCostLimitsAvailable'
 import { CostLimitFields } from '../components/features/CostLimitFields'
-import { parseLimitInput, parseMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
+import { parseLimitInput, effectiveMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
 import { isOrgAdmin as hasOrgAdminRole } from '../lib/roles'
 
 // ---------------------------------------------------------------------------
@@ -294,8 +295,9 @@ function EditLimitsDialog({ member, onClose, orgId }: EditLimitsDialogProps) {
 
   const dailyTokenLimit = parseLimitInput(form.dailyTokenLimit)
   const monthlyTokenLimit = parseLimitInput(form.monthlyTokenLimit)
-  const dailyCostLimit = parseMoneyInput(form.dailyCostLimit)
-  const monthlyCostLimit = parseMoneyInput(form.monthlyCostLimit)
+  const costOpen = useCostLimitsAvailable()
+  const dailyCostLimit = effectiveMoneyInput(form.dailyCostLimit, costOpen, member.daily_cost_limit)
+  const monthlyCostLimit = effectiveMoneyInput(form.monthlyCostLimit, costOpen, member.monthly_cost_limit)
   const requestsPerMinute = parseLimitInput(form.requestsPerMinute)
   const requestsPerDay = parseLimitInput(form.requestsPerDay)
 

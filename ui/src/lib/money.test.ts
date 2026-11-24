@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseMoneyInput, formatMoney, costLimitToInput, decimalEquals, normalizeDecimal } from './utils'
+import { parseMoneyInput, formatMoney, formatIntegerString, effectiveMoneyInput, costLimitToInput, decimalEquals, normalizeDecimal } from './utils'
 
 describe('parseMoneyInput', () => {
   it('treats empty and whitespace as unlimited', () => {
@@ -16,11 +16,13 @@ describe('parseMoneyInput', () => {
     ['0', '0'],
     ['1000000000', '1000000000'],
     ['1000000000.000', '1000000000'],
+    ['.5', '0.5'],
+    ['5.', '5'],
   ])('accepts %s as %s', (input, expected) => {
     expect(parseMoneyInput(input)).toEqual({ value: expected })
   })
 
-  it.each(['-1', 'abc', '1.0000001', '1,000.50', '1.2.3', '.5', '5.', '1e3', '1 000'])(
+  it.each(['-1', 'abc', '1.0000001', '1,000.50', '1.2.3', '.', '1e3', '1 000'])(
     'rejects %s',
     (input) => {
       expect(parseMoneyInput(input).error).toBeTruthy()
@@ -69,5 +71,36 @@ describe('formatMoney', () => {
   it('accepts numbers and survives non-numeric input', () => {
     expect(formatMoney(3, 'USD')).toContain('3.00')
     expect(formatMoney('abc', 'USD')).toContain('0.00')
+  })
+})
+
+describe('formatMoney precision', () => {
+  it.each([
+    ['1.000001', '1.000001'],
+    ['25', '25.00'],
+    ['25.5', '25.50'],
+    ['0.0001', '0.0001'],
+    ['1234.123456', '1,234.123456'],
+  ])('formats %s', (input, expected) => {
+    expect(formatMoney(input, 'USD')).toBe(`$${expected}`)
+  })
+})
+
+describe('formatIntegerString', () => {
+  it('groups digits without precision loss above MAX_SAFE_INTEGER', () => {
+    expect(formatIntegerString('9007199254740993')).toBe('9,007,199,254,740,993')
+    expect(formatIntegerString('1000')).toBe('1,000')
+    expect(formatIntegerString('0')).toBe('0')
+    expect(formatIntegerString('999')).toBe('999')
+  })
+})
+
+describe('effectiveMoneyInput', () => {
+  it('parses the draft when available', () => {
+    expect(effectiveMoneyInput('12,5', true, '1.00')).toEqual({ value: '12.5' })
+  })
+  it('ignores an invalid or non-zero draft when locked', () => {
+    expect(effectiveMoneyInput('abc', false, '25.00')).toEqual({ value: '25' })
+    expect(effectiveMoneyInput('99', false)).toEqual({ value: '0' })
   })
 })

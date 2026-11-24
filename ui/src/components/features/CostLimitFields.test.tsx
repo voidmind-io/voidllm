@@ -22,7 +22,7 @@ beforeEach(() => {
       if (url.includes('/budgets/status')) {
         return json({ currency: 'EUR', cost_enforced: true, unpriced_models: unpriced, budgets: [], warnings: [] })
       }
-      return json({ id: 'u1', email: 'a@b.c', display_name: 'A', role: 'org_admin', is_system_admin: false, currency: 'USD' })
+      return json({ id: 'u1', email: 'a@b.c', display_name: 'A', role: 'org_admin', is_system_admin: false, currency: 'EUR' })
     }),
   )
 })
@@ -52,7 +52,7 @@ function renderFields(props: { storedDaily?: string; storedMonthly?: string } = 
 }
 
 describe('CostLimitFields', () => {
-  it('renders editable inputs with the currency from the budget status', async () => {
+  it('renders editable inputs with the currency from the current user', async () => {
     renderFields()
     const daily = await screen.findByLabelText('Daily Cost Limit (EUR)')
     expect(daily).toBeEnabled()
@@ -63,6 +63,7 @@ describe('CostLimitFields', () => {
   it('shows an inline error for invalid input', async () => {
     renderFields()
     const daily = await screen.findByLabelText(/Daily Cost Limit/)
+    await waitFor(() => expect(daily).toBeEnabled())
     await userEvent.type(daily, 'abc')
     expect(daily).toHaveAttribute('aria-invalid', 'true')
     expect(screen.getByRole('alert')).toBeInTheDocument()
@@ -71,6 +72,7 @@ describe('CostLimitFields', () => {
   it('accepts comma decimals without error', async () => {
     renderFields()
     const daily = await screen.findByLabelText(/Daily Cost Limit/)
+    await waitFor(() => expect(daily).toBeEnabled())
     await userEvent.type(daily, '12,5')
     expect(daily).not.toHaveAttribute('aria-invalid')
   })
@@ -87,6 +89,26 @@ describe('CostLimitFields', () => {
     features = []
     renderFields({ storedDaily: '25.00', storedMonthly: '0.00' })
     expect(await screen.findByText('Configured, not enforced without a Pro license')).toBeInTheDocument()
+  })
+
+  it('stays locked while the license is loading', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.includes('/license')) return new Promise<Response>(() => {})
+        return json({ id: 'u1', email: 'a@b.c', display_name: 'A', role: 'org_admin', is_system_admin: false, currency: 'EUR' })
+      }),
+    )
+    renderFields()
+    expect(screen.getByLabelText(/Daily Cost Limit/)).toBeDisabled()
+    expect(screen.getByLabelText(/Monthly Cost Limit/)).toBeDisabled()
+  })
+
+  it('does not request budget status with polling for the currency', async () => {
+    renderFields()
+    await screen.findByLabelText('Daily Cost Limit (EUR)')
+    const urls = vi.mocked(fetch).mock.calls.map((c) => String(c[0]))
+    expect(urls.filter((u) => u.includes('/budgets/status')).length).toBeLessThanOrEqual(1)
   })
 
   it('lists unpriced models', async () => {

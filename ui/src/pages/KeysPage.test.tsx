@@ -145,6 +145,11 @@ function setupFetchMock(entries: FetchMockEntry[], capturedBodies?: Map<string, 
 function defaultEntries(me: unknown, keys: MockAPIKey[] = [KEY_WITH_LIMITS]): FetchMockEntry[] {
   return [
     {
+      matcher: (u) => u.includes('/api/v1/license'),
+      method: 'GET',
+      response: { edition: 'pro', valid: true, features: ['cost_reports'] },
+    },
+    {
       matcher: (u) => u.includes('/api/v1/me') && !u.includes('available-models'),
       method: 'GET',
       response: me,
@@ -330,6 +335,71 @@ describe('KeysPage — CreateKeyDialog payload', () => {
 // ---------------------------------------------------------------------------
 // Tests: EditKeyDialog — member (read-only limits)
 // ---------------------------------------------------------------------------
+
+describe('KeysPage — cost limit payloads', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('create sends only the cost field that was filled', async () => {
+    const capturedBodies = new Map<string, string>()
+    setupFetchMock(
+      [
+        {
+          matcher: (u) => u.includes('/api/v1/orgs/org-1/keys') && !u.includes('/model-access'),
+          method: 'POST',
+          response: makeKey({ id: 'new-key-3', name: 'Cost Key', key: 'vl_uk_secret3' }),
+        },
+        ...defaultEntries(MOCK_ME_ORG_ADMIN),
+      ],
+      capturedBodies,
+    )
+    renderKeysPage()
+
+    const dialog = await openCreateDialog()
+    await userEvent.type(within(dialog).getByLabelText(/^name$/i), 'Cost Key')
+    await userEvent.click(within(dialog).getByText(/rate & token limits/i))
+    const daily = within(dialog).getByLabelText(/daily cost limit/i)
+    await waitFor(() => expect(daily).toBeEnabled())
+    await userEvent.type(daily, '7.5')
+    await userEvent.click(within(dialog).getByRole('button', { name: /create key/i }))
+
+    await waitFor(() => expect(capturedBodies.has('POST:/api/v1/orgs/org-1/keys')).toBe(true))
+    const body = JSON.parse(capturedBodies.get('POST:/api/v1/orgs/org-1/keys')!)
+    expect(body.daily_cost_limit).toBe('7.5')
+    expect(body).not.toHaveProperty('monthly_cost_limit')
+  })
+
+  it('edit sends only the changed cost field and "0" when cleared', async () => {
+    const capturedBodies = new Map<string, string>()
+    const key = { ...KEY_WITH_LIMITS, daily_cost_limit: '5.00', monthly_cost_limit: '20.00' }
+    setupFetchMock(
+      [
+        {
+          matcher: (u) => u.includes('/api/v1/orgs/org-1/keys/key-1'),
+          method: 'PATCH',
+          response: key,
+        },
+        ...defaultEntries(MOCK_ME_ORG_ADMIN, [key]),
+      ],
+      capturedBodies,
+    )
+    renderKeysPage()
+
+    const dialog = await openEditDialogForKey('Prod Key')
+    const daily = within(dialog).getByLabelText(/daily cost limit/i)
+    await waitFor(() => expect(daily).toBeEnabled())
+    await userEvent.clear(daily)
+    await userEvent.click(within(dialog).getByRole('button', { name: /save changes/i }))
+
+    await waitFor(() =>
+      expect(capturedBodies.has('PATCH:/api/v1/orgs/org-1/keys/key-1')).toBe(true),
+    )
+    expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/orgs/org-1/keys/key-1')!)).toEqual({
+      daily_cost_limit: '0',
+    })
+  })
+})
 
 describe('KeysPage — EditKeyDialog for members', () => {
   beforeEach(() => {

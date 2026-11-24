@@ -85,4 +85,28 @@ describe('BudgetWarningBanners', () => {
     expect(text).toContain('Team Backend: Daily cost budget at 85% used')
     expect(within(container).getAllByRole('alert').length).toBeGreaterThan(0)
   })
+
+  it('labels cost warnings as not enforced and renders them as info', () => {
+    const { container } = render(<BudgetWarningBanners warnings={[orgCost]} costEnforced={false} />)
+    expect(container.textContent).toContain('(not enforced)')
+    expect(within(container).queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('keeps token warnings as warnings when cost is not enforced', () => {
+    const { container } = render(
+      <BudgetWarningBanners warnings={[{ ...orgTokens, percent: 80 }]} costEnforced={false} />,
+    )
+    expect(container.textContent).not.toContain('not enforced')
+  })
+})
+
+describe('BudgetSection token formatting', () => {
+  it('keeps token values above MAX_SAFE_INTEGER exact', () => {
+    render(
+      <BudgetSection
+        status={status({ budgets: [{ ...orgTokens, limit: '9007199254740993', used: '1' }], warnings: [] })}
+      />,
+    )
+    expect(screen.getByText('1 / 9,007,199,254,740,993')).toBeInTheDocument()
+  })
 })

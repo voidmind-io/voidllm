@@ -47,6 +47,7 @@ const ME = {
   role: 'org_admin',
   org_id: 'org-1',
   is_system_admin: false,
+  currency: 'USD',
 }
 
 let patchBodies: Record<string, unknown>[] = []
@@ -71,6 +72,10 @@ beforeEach(() => {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>
         patchBodies.push(body)
         return json(url.includes('/teams/') ? { ...TEAM, ...serverLimits, ...body, ...patchOverride } : { ...ORG, ...serverLimits, ...body, ...patchOverride })
+      }
+      if (url.includes('/license')) return json({ edition: 'pro', valid: true, features: ['cost_reports'] })
+      if (url.includes('/budgets/status')) {
+        return json({ currency: 'USD', cost_enforced: true, unpriced_models: [], budgets: [], warnings: [] })
       }
       if (url.includes('/teams/')) return json({ ...TEAM, ...serverLimits })
       if (url.endsWith('/orgs/org-1')) return json({ ...ORG, ...serverLimits })
@@ -114,10 +119,11 @@ const FORMS: { name: string; queryKey: unknown[]; entity: object; render: () => 
 ]
 
 describe.each(FORMS)('$name limit fields', ({ render: mount, queryKey, entity }) => {
-  async function setup() {
+  async function setup(waitForCostFields = true) {
     const { queryClient } = mount()
     const input = (await screen.findByLabelText('Daily Token Limit')) as HTMLInputElement
     const save = screen.getByRole('button', { name: /save changes/i })
+    if (waitForCostFields) await waitFor(() => expect(screen.getByLabelText(/Daily Cost Limit/)).toBeEnabled())
     return { input, save, queryClient, user: userEvent.setup() }
   }
 
@@ -200,6 +206,33 @@ describe.each(FORMS)('$name limit fields', ({ render: mount, queryKey, entity })
     await user.click(save)
     await waitFor(() => expect(patchBodies).toHaveLength(1))
     expect(patchBodies[0]).toEqual({ daily_cost_limit: '0' })
+  })
+
+  it('keeps cost fields locked while the license is loading and never submits a draft', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.includes('/license')) return new Promise<Response>(() => {})
+        if (init?.method === 'PATCH') {
+          patchBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+          return json(entity)
+        }
+        if (url.includes('/teams/')) return json({ ...TEAM, ...serverLimits })
+        if (url.endsWith('/orgs/org-1')) return json({ ...ORG, ...serverLimits })
+        return json(ME)
+      }),
+    )
+    const { user } = await setup(false)
+    const daily = screen.getByLabelText(/Daily Cost Limit/)
+    expect(daily).toBeDisabled()
+    await user.type(daily, '99')
+    expect(daily).toHaveValue('25')
+    const tokens = screen.getByLabelText('Daily Token Limit')
+    await user.clear(tokens)
+    await user.type(tokens, '7')
+    await user.click(screen.getByRole('button', { name: /save changes/i }))
+    await waitFor(() => expect(patchBodies).toHaveLength(1))
+    expect(patchBodies[0]).toEqual({ daily_token_limit: 7 })
   })
 
   it('rejects an invalid cost amount inline and disables Save', async () => {

@@ -1,7 +1,7 @@
 import { Input } from '../ui/Input'
 import { useCostLimitsAvailable } from '../../hooks/useCostLimitsAvailable'
 import { useMe } from '../../hooks/useMe'
-import { useBudgetStatus } from '../../hooks/useBudgetStatus'
+import { useUnpricedModels } from '../../hooks/useBudgetStatus'
 import { normalizeDecimal, parseMoneyInput } from '../../lib/utils'
 
 function LockIcon() {
@@ -55,9 +55,8 @@ export function CostLimitFields({
 }: CostLimitFieldsProps) {
   const available = useCostLimitsAvailable()
   const { data: me } = useMe()
-  const { data: status } = useBudgetStatus()
-  const currency = status?.currency ?? me?.currency ?? 'USD'
-  const unpriced = Array.isArray(status?.unpriced_models) ? status.unpriced_models : []
+  const currency = me?.currency ?? 'USD'
+  const unpriced = useUnpricedModels()
 
   const dailyError = parseMoneyInput(dailyValue).error
   const monthlyError = parseMoneyInput(monthlyValue).error

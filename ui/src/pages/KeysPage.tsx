@@ -21,8 +21,9 @@ import { useTeams } from '../hooks/useTeams'
 import { useServiceAccounts } from '../hooks/useServiceAccounts'
 import { useToast } from '../hooks/useToast'
 import { canEditKey, canRotateKey, canRevokeKey } from '../lib/keyPermissions'
+import { useCostLimitsAvailable } from '../hooks/useCostLimitsAvailable'
 import { CostLimitFields } from '../components/features/CostLimitFields'
-import { parseLimitInput, parseMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
+import { parseLimitInput, effectiveMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
 import apiClient from '../api/client'
 import { isOrgAdmin as hasOrgAdminRole } from '../lib/roles'
 
@@ -260,8 +261,9 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
 
   const dailyTokenLimitResult = parseLimitInput(dailyTokenLimit)
   const monthlyTokenLimitResult = parseLimitInput(monthlyTokenLimit)
-  const dailyCostLimitResult = parseMoneyInput(dailyCostLimit)
-  const monthlyCostLimitResult = parseMoneyInput(monthlyCostLimit)
+  const costOpen = useCostLimitsAvailable()
+  const dailyCostLimitResult = effectiveMoneyInput(dailyCostLimit, costOpen)
+  const monthlyCostLimitResult = effectiveMoneyInput(monthlyCostLimit, costOpen)
   const requestsPerMinuteResult = parseLimitInput(requestsPerMinute)
   const requestsPerDayResult = parseLimitInput(requestsPerDay)
   const hasLimitErrors =
@@ -377,8 +379,8 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
     if (isOrgAdmin) {
       if (dailyTokenLimit.trim()) params.daily_token_limit = dailyTokenLimitResult.value
       if (monthlyTokenLimit.trim()) params.monthly_token_limit = monthlyTokenLimitResult.value
-      if (dailyCostLimit.trim()) params.daily_cost_limit = dailyCostLimitResult.value
-      if (monthlyCostLimit.trim()) params.monthly_cost_limit = monthlyCostLimitResult.value
+      if (costOpen && dailyCostLimit.trim()) params.daily_cost_limit = dailyCostLimitResult.value
+      if (costOpen && monthlyCostLimit.trim()) params.monthly_cost_limit = monthlyCostLimitResult.value
       if (requestsPerMinute.trim()) params.requests_per_minute = requestsPerMinuteResult.value
       if (requestsPerDay.trim()) params.requests_per_day = requestsPerDayResult.value
     }
@@ -734,8 +736,9 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
 
   const dailyTokenLimitResult = parseLimitInput(dailyTokenLimit)
   const monthlyTokenLimitResult = parseLimitInput(monthlyTokenLimit)
-  const dailyCostLimitResult = parseMoneyInput(dailyCostLimit)
-  const monthlyCostLimitResult = parseMoneyInput(monthlyCostLimit)
+  const costOpen = useCostLimitsAvailable()
+  const dailyCostLimitResult = effectiveMoneyInput(dailyCostLimit, costOpen, apiKey.daily_cost_limit)
+  const monthlyCostLimitResult = effectiveMoneyInput(monthlyCostLimit, costOpen, apiKey.monthly_cost_limit)
   const requestsPerMinuteResult = parseLimitInput(requestsPerMinute)
   const requestsPerDayResult = parseLimitInput(requestsPerDay)
   const hasLimitErrors =

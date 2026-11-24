@@ -92,6 +92,7 @@ export function useDeleteAPIKey(orgId: string) {
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
       queryClient.invalidateQueries({ queryKey: ['service-accounts', orgId] })
       queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] })
+      queryClient.invalidateQueries({ queryKey: ['budget-status'] })
     },
   })
 }
@@ -109,6 +110,7 @@ export function useUpdateAPIKey(orgId: string) {
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
       queryClient.invalidateQueries({ queryKey: ['service-accounts', orgId] })
       queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] })
+      queryClient.invalidateQueries({ queryKey: ['budget-status'] })
     },
   })
 }

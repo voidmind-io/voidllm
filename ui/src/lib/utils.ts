@@ -98,7 +98,7 @@ export function decimalEquals(a: string | undefined | null, b: string | undefine
 export function parseMoneyInput(input: string): MoneyInputResult {
   const trimmed = input.trim()
   if (trimmed === '') return { value: '0' }
-  if (!/^\d+([.,]\d{1,6})?$/.test(trimmed)) {
+  if (!/^(\d+([.,]\d{0,6})?|[.,]\d{1,6})$/.test(trimmed)) {
     return { value: '0', error: 'Enter an amount like 25 or 25.50 (up to 6 decimals)' }
   }
   const value = normalizeDecimal(trimmed)
@@ -109,17 +109,41 @@ export function parseMoneyInput(input: string): MoneyInputResult {
   return { value }
 }
 
+/**
+ * Parse a cost limit field honoring the license lock. When locked, the draft is ignored
+ * and the stored value is returned unchanged, so it is neither validated nor submitted.
+ */
+export function effectiveMoneyInput(
+  input: string,
+  available: boolean,
+  stored?: string | null,
+): MoneyInputResult {
+  if (!available) return { value: normalizeDecimal(stored) }
+  return parseMoneyInput(input)
+}
+
 /** Convert a stored cost limit string to its form value ("0.00" -> "" = unlimited). */
 export function costLimitToInput(stored: string | undefined | null): string {
   const n = normalizeDecimal(stored)
   return n === '0' ? '' : n
 }
 
+/** Group the digits of an integer string with the locale separator, without Number conversion. */
+export function formatIntegerString(value: string): string {
+  const m = /^(-?)(\d+)$/.exec(value.trim())
+  if (!m) return formatNumber(Number(value) || 0)
+  const sep = new Intl.NumberFormat().format(1000).replace(/\d/g, '')[0] ?? ','
+  const digits = (m[2] ?? '').replace(/^0+(?=\d)/, '')
+  return `${m[1] ?? ''}${digits.replace(/\B(?=(\d{3})+(?!\d))/g, sep)}`
+}
+
 /** Format a decimal amount (string or number) in the given ISO currency. */
 export function formatMoney(value: string | number, currency = 'USD'): string {
   const n = typeof value === 'number' ? value : Number(value)
   const safe = Number.isFinite(n) ? n : 0
-  const decimals = Math.abs(safe) > 0 && Math.abs(safe) < 0.01 ? 6 : Math.abs(safe) < 1 ? 4 : 2
+  const text = normalizeDecimal(typeof value === 'string' ? value : safe.toFixed(6))
+  const frac = text.includes('.') && !text.includes('e') ? (text.split('.')[1] ?? '') : ''
+  const decimals = frac.length > 2 ? Math.min(frac.length, 6) : 2
   const opts = { style: 'currency' as const, minimumFractionDigits: 2, maximumFractionDigits: decimals }
   try {
     return new Intl.NumberFormat(undefined, { ...opts, currency }).format(safe)

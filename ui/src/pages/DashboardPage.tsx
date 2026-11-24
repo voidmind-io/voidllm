@@ -21,7 +21,7 @@ import { isOrgAdmin } from '../lib/roles'
 import { useModelHealth } from '../hooks/useModelHealth'
 import type { ModelHealthInfo } from '../hooks/useModelHealth'
 import { useUpdateCheck } from '../hooks/useUpdateCheck'
-import { formatTokens, formatCost, formatNumber, formatMoney } from '../lib/utils'
+import { formatTokens, formatCost, formatNumber, formatMoney, formatIntegerString } from '../lib/utils'
 
 const Markdown = lazy(() =>
   import('../components/ui/Markdown').then((m) => ({ default: m.Markdown })),
@@ -54,7 +54,7 @@ function metricLabel(entry: BudgetEntry): string {
 }
 
 function formatBudgetValue(entry: BudgetEntry, value: string, currency: string): string {
-  return entry.metric === 'cost' ? formatMoney(value, currency) : formatNumber(Number(value))
+  return entry.metric === 'cost' ? formatMoney(value, currency) : formatIntegerString(value)
 }
 
 function formatResetsAt(iso: string): string {
@@ -68,17 +68,26 @@ function formatResetsAt(iso: string): string {
 // BudgetWarningBanners
 // ---------------------------------------------------------------------------
 
-export function BudgetWarningBanners({ warnings }: { warnings: BudgetEntry[] }) {
+export function BudgetWarningBanners({
+  warnings,
+  costEnforced = true,
+}: {
+  warnings: BudgetEntry[]
+  costEnforced?: boolean
+}) {
   if (warnings.length === 0) return null
   return (
     <div className="space-y-2">
-      {warnings.map((w) => (
-        <Banner
-          key={`${w.scope}-${w.scope_id}-${w.metric}-${w.window}`}
-          variant={w.percent > 90 ? 'error' : 'warning'}
-          title={`${SCOPE_LABELS[w.scope]} ${w.name}: ${metricLabel(w)} budget at ${Math.round(w.percent)}% used`}
-        />
-      ))}
+      {warnings.map((w) => {
+        const notEnforced = w.metric === 'cost' && !costEnforced
+        return (
+          <Banner
+            key={`${w.scope}-${w.scope_id}-${w.metric}-${w.window}`}
+            variant={notEnforced ? 'info' : w.percent > 90 ? 'error' : 'warning'}
+            title={`${SCOPE_LABELS[w.scope]} ${w.name}: ${metricLabel(w)} budget at ${Math.round(w.percent)}% used${notEnforced ? ' (not enforced)' : ''}`}
+          />
+        )
+      })}
     </div>
   )
 }
@@ -399,7 +408,7 @@ export default function DashboardPage() {
     setShowUpdateDialog(false)
   }
 
-  const { data: budgetStatus } = useBudgetStatus()
+  const { data: budgetStatus, isError: budgetError } = useBudgetStatus()
   const canViewOrgUsage = isOrgAdmin(me)
   const orgId = me?.org_id ?? ''
 
@@ -494,7 +503,13 @@ export default function DashboardPage() {
       <div className="space-y-6">
         {/* Budget warnings */}
         {(budgetStatus?.warnings?.length ?? 0) > 0 && (
-          <BudgetWarningBanners warnings={budgetStatus?.warnings ?? []} />
+          <BudgetWarningBanners
+            warnings={budgetStatus?.warnings ?? []}
+            costEnforced={budgetStatus?.cost_enforced ?? true}
+          />
+        )}
+        {budgetError && budgetStatus == null && (
+          <p className="text-xs text-text-tertiary">Budget status unavailable</p>
         )}
 
         {/* Update notification */}

@@ -36,3 +36,16 @@ export function useBudgetStatus(opts?: { enabled?: boolean }) {
     refetchIntervalInBackground: false,
   })
 }
+
+/**
+ * Unpriced model names only. Fetched once per 5 minutes with no polling, for forms that
+ * need the "count as 0" note but not live budget numbers.
+ */
+export function useUnpricedModels(): string[] {
+  const { data } = useQuery({
+    queryKey: ['budget-status'],
+    queryFn: ({ signal }) => apiClient<BudgetStatus>('/budgets/status', { signal }),
+    staleTime: 5 * 60 * 1000,
+  })
+  return Array.isArray(data?.unpriced_models) ? data.unpriced_models : []
+}

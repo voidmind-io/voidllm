@@ -5,8 +5,9 @@ import { Button } from '../components/ui/Button'
 import { useOrg, useUpdateOrg } from '../hooks/useOrg'
 import type { OrgResponse, UpdateOrgParams } from '../hooks/useOrg'
 import { useToast } from '../hooks/useToast'
+import { useCostLimitsAvailable } from '../hooks/useCostLimitsAvailable'
 import { CostLimitFields } from '../components/features/CostLimitFields'
-import { parseLimitInput, parseMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
+import { parseLimitInput, effectiveMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -57,8 +58,9 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
 
   const dailyTokenLimit = parseLimitInput(form.dailyTokenLimit)
   const monthlyTokenLimit = parseLimitInput(form.monthlyTokenLimit)
-  const dailyCostLimit = parseMoneyInput(form.dailyCostLimit)
-  const monthlyCostLimit = parseMoneyInput(form.monthlyCostLimit)
+  const costOpen = useCostLimitsAvailable()
+  const dailyCostLimit = effectiveMoneyInput(form.dailyCostLimit, costOpen, base.daily_cost_limit)
+  const monthlyCostLimit = effectiveMoneyInput(form.monthlyCostLimit, costOpen, base.monthly_cost_limit)
   const requestsPerMinute = parseLimitInput(form.requestsPerMinute)
   const requestsPerDay = parseLimitInput(form.requestsPerDay)
 
