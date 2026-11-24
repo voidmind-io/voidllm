@@ -12,6 +12,8 @@ import TeamSettingsTab from './TeamSettingsTab'
 const LIMITS = {
   daily_token_limit: 100,
   monthly_token_limit: 200,
+  daily_cost_limit: '25.00',
+  monthly_cost_limit: '0.00',
   requests_per_minute: 10,
   requests_per_day: 50,
 }
@@ -174,6 +176,47 @@ describe.each(FORMS)('$name limit fields', ({ render: mount, queryKey, entity })
     await user.click(screen.getByRole('button', { name: /save changes/i }))
     await waitFor(() => expect(patchBodies).toHaveLength(1))
     expect(patchBodies[0]).toEqual({ name: 'Renamed' })
+  })
+
+  it('shows stored cost limits normalized and treats 0.00 as unlimited (empty)', async () => {
+    await setup()
+    expect(screen.getByLabelText(/Daily Cost Limit/)).toHaveValue('25')
+    expect(screen.getByLabelText(/Monthly Cost Limit/)).toHaveValue('')
+  })
+
+  it('sends only the changed cost field as a decimal string', async () => {
+    const { save, user } = await setup()
+    const monthly = screen.getByLabelText(/Monthly Cost Limit/)
+    await user.type(monthly, '100,5')
+    expect(save).toBeEnabled()
+    await user.click(save)
+    await waitFor(() => expect(patchBodies).toHaveLength(1))
+    expect(patchBodies[0]).toEqual({ monthly_cost_limit: '100.5' })
+  })
+
+  it('sends "0" when a cost limit is cleared', async () => {
+    const { save, user } = await setup()
+    await user.clear(screen.getByLabelText(/Daily Cost Limit/))
+    await user.click(save)
+    await waitFor(() => expect(patchBodies).toHaveLength(1))
+    expect(patchBodies[0]).toEqual({ daily_cost_limit: '0' })
+  })
+
+  it('rejects an invalid cost amount inline and disables Save', async () => {
+    const { save, user } = await setup()
+    const daily = screen.getByLabelText(/Daily Cost Limit/)
+    await user.clear(daily)
+    await user.type(daily, '1,000.50')
+    expect(daily).toHaveAttribute('aria-invalid', 'true')
+    expect(save).toBeDisabled()
+  })
+
+  it('retyping the stored cost value is not dirty', async () => {
+    const { save, user } = await setup()
+    const daily = screen.getByLabelText(/Daily Cost Limit/)
+    await user.clear(daily)
+    await user.type(daily, '25.000')
+    expect(save).toBeDisabled()
   })
 
   it('adopts the server-returned values after save and is not dirty', async () => {

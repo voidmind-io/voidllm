@@ -62,3 +62,68 @@ export function parseLimitInput(value: string): LimitInputResult {
   }
   return { value: n }
 }
+
+/** Maximum accepted cost limit, in currency units. */
+export const MAX_COST_LIMIT = 1_000_000_000
+
+/** Result of parsing a cost limit form field. `value` is a normalized decimal string. */
+export interface MoneyInputResult {
+  value: string
+  error?: string
+}
+
+/**
+ * Normalize a non-negative decimal string: strips leading zeros from the integer
+ * part and trailing zeros from the fraction ("025.500" -> "25.5", "0.00" -> "0").
+ * Returns "0" for empty or unparseable input.
+ */
+export function normalizeDecimal(value: string | undefined | null): string {
+  if (!value) return '0'
+  const [intPart = '', fracPart = ''] = value.trim().replace(',', '.').split('.')
+  const i = intPart.replace(/^0+/, '') || '0'
+  const f = fracPart.replace(/0+$/, '')
+  return f ? `${i}.${f}` : i
+}
+
+/** Whether two decimal strings represent the same value. */
+export function decimalEquals(a: string | undefined | null, b: string | undefined | null): boolean {
+  return normalizeDecimal(a) === normalizeDecimal(b)
+}
+
+/**
+ * Parse a cost limit form field. Empty means unlimited and yields "0". Otherwise the
+ * input must be digits with an optional decimal part of up to 6 digits, separated by
+ * a dot or a comma (no thousands separators), and at most 1,000,000,000.
+ */
+export function parseMoneyInput(input: string): MoneyInputResult {
+  const trimmed = input.trim()
+  if (trimmed === '') return { value: '0' }
+  if (!/^\d+([.,]\d{1,6})?$/.test(trimmed)) {
+    return { value: '0', error: 'Enter an amount like 25 or 25.50 (up to 6 decimals)' }
+  }
+  const value = normalizeDecimal(trimmed)
+  const [intPart = '0', fracPart = ''] = value.split('.')
+  if (intPart.length > 10 || Number(intPart) > MAX_COST_LIMIT || (Number(intPart) === MAX_COST_LIMIT && fracPart !== '')) {
+    return { value: '0', error: 'Amount must be at most 1,000,000,000' }
+  }
+  return { value }
+}
+
+/** Convert a stored cost limit string to its form value ("0.00" -> "" = unlimited). */
+export function costLimitToInput(stored: string | undefined | null): string {
+  const n = normalizeDecimal(stored)
+  return n === '0' ? '' : n
+}
+
+/** Format a decimal amount (string or number) in the given ISO currency. */
+export function formatMoney(value: string | number, currency = 'USD'): string {
+  const n = typeof value === 'number' ? value : Number(value)
+  const safe = Number.isFinite(n) ? n : 0
+  const decimals = Math.abs(safe) > 0 && Math.abs(safe) < 0.01 ? 6 : Math.abs(safe) < 1 ? 4 : 2
+  const opts = { style: 'currency' as const, minimumFractionDigits: 2, maximumFractionDigits: decimals }
+  try {
+    return new Intl.NumberFormat(undefined, { ...opts, currency }).format(safe)
+  } catch {
+    return new Intl.NumberFormat(undefined, { ...opts, currency: 'USD' }).format(safe)
+  }
+}

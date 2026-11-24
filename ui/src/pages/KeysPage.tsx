@@ -21,7 +21,8 @@ import { useTeams } from '../hooks/useTeams'
 import { useServiceAccounts } from '../hooks/useServiceAccounts'
 import { useToast } from '../hooks/useToast'
 import { canEditKey, canRotateKey, canRevokeKey } from '../lib/keyPermissions'
-import { parseLimitInput } from '../lib/utils'
+import { CostLimitFields } from '../components/features/CostLimitFields'
+import { parseLimitInput, parseMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
 import apiClient from '../api/client'
 import { isOrgAdmin as hasOrgAdminRole } from '../lib/roles'
 
@@ -236,6 +237,8 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
   const [showAdvancedLimits, setShowAdvancedLimits] = useState(false)
   const [dailyTokenLimit, setDailyTokenLimit] = useState('')
   const [monthlyTokenLimit, setMonthlyTokenLimit] = useState('')
+  const [dailyCostLimit, setDailyCostLimit] = useState('')
+  const [monthlyCostLimit, setMonthlyCostLimit] = useState('')
   const [requestsPerMinute, setRequestsPerMinute] = useState('')
   const [requestsPerDay, setRequestsPerDay] = useState('')
 
@@ -257,6 +260,8 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
 
   const dailyTokenLimitResult = parseLimitInput(dailyTokenLimit)
   const monthlyTokenLimitResult = parseLimitInput(monthlyTokenLimit)
+  const dailyCostLimitResult = parseMoneyInput(dailyCostLimit)
+  const monthlyCostLimitResult = parseMoneyInput(monthlyCostLimit)
   const requestsPerMinuteResult = parseLimitInput(requestsPerMinute)
   const requestsPerDayResult = parseLimitInput(requestsPerDay)
   const hasLimitErrors =
@@ -264,6 +269,8 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
     Boolean(
       dailyTokenLimitResult.error ||
         monthlyTokenLimitResult.error ||
+        dailyCostLimitResult.error ||
+        monthlyCostLimitResult.error ||
         requestsPerMinuteResult.error ||
         requestsPerDayResult.error,
     )
@@ -282,6 +289,8 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
     setShowAdvancedLimits(false)
     setDailyTokenLimit('')
     setMonthlyTokenLimit('')
+    setDailyCostLimit('')
+    setMonthlyCostLimit('')
     setRequestsPerMinute('')
     setRequestsPerDay('')
     onClose()
@@ -368,6 +377,8 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
     if (isOrgAdmin) {
       if (dailyTokenLimit.trim()) params.daily_token_limit = dailyTokenLimitResult.value
       if (monthlyTokenLimit.trim()) params.monthly_token_limit = monthlyTokenLimitResult.value
+      if (dailyCostLimit.trim()) params.daily_cost_limit = dailyCostLimitResult.value
+      if (monthlyCostLimit.trim()) params.monthly_cost_limit = monthlyCostLimitResult.value
       if (requestsPerMinute.trim()) params.requests_per_minute = requestsPerMinuteResult.value
       if (requestsPerDay.trim()) params.requests_per_day = requestsPerDayResult.value
     }
@@ -491,6 +502,15 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
                     onChange={(e) => setMonthlyTokenLimit(e.target.value)}
                     placeholder="0 = unlimited"
                     error={monthlyTokenLimitResult.error}
+                    disabled={createKey.isPending}
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <CostLimitFields
+                    dailyValue={dailyCostLimit}
+                    monthlyValue={monthlyCostLimit}
+                    onDailyChange={setDailyCostLimit}
+                    onMonthlyChange={setMonthlyCostLimit}
                     disabled={createKey.isPending}
                   />
                 </div>
@@ -699,6 +719,8 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
   const [monthlyTokenLimit, setMonthlyTokenLimit] = useState(
     apiKey.monthly_token_limit > 0 ? String(apiKey.monthly_token_limit) : '',
   )
+  const [dailyCostLimit, setDailyCostLimit] = useState(costLimitToInput(apiKey.daily_cost_limit))
+  const [monthlyCostLimit, setMonthlyCostLimit] = useState(costLimitToInput(apiKey.monthly_cost_limit))
   const [requestsPerMinute, setRequestsPerMinute] = useState(
     apiKey.requests_per_minute > 0 ? String(apiKey.requests_per_minute) : '',
   )
@@ -712,6 +734,8 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
 
   const dailyTokenLimitResult = parseLimitInput(dailyTokenLimit)
   const monthlyTokenLimitResult = parseLimitInput(monthlyTokenLimit)
+  const dailyCostLimitResult = parseMoneyInput(dailyCostLimit)
+  const monthlyCostLimitResult = parseMoneyInput(monthlyCostLimit)
   const requestsPerMinuteResult = parseLimitInput(requestsPerMinute)
   const requestsPerDayResult = parseLimitInput(requestsPerDay)
   const hasLimitErrors =
@@ -719,6 +743,8 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
     Boolean(
       dailyTokenLimitResult.error ||
         monthlyTokenLimitResult.error ||
+        dailyCostLimitResult.error ||
+        monthlyCostLimitResult.error ||
         requestsPerMinuteResult.error ||
         requestsPerDayResult.error,
     )
@@ -749,6 +775,12 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
       }
       if (monthlyTokenLimitResult.value !== apiKey.monthly_token_limit) {
         params.monthly_token_limit = monthlyTokenLimitResult.value
+      }
+      if (!decimalEquals(dailyCostLimitResult.value, apiKey.daily_cost_limit)) {
+        params.daily_cost_limit = dailyCostLimitResult.value
+      }
+      if (!decimalEquals(monthlyCostLimitResult.value, apiKey.monthly_cost_limit)) {
+        params.monthly_cost_limit = monthlyCostLimitResult.value
       }
       if (requestsPerMinuteResult.value !== apiKey.requests_per_minute) {
         params.requests_per_minute = requestsPerMinuteResult.value
@@ -818,6 +850,17 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
                 placeholder="0 = unlimited"
                 error={monthlyTokenLimitResult.error}
                 disabled={updateKey.isPending}
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <CostLimitFields
+                dailyValue={dailyCostLimit}
+                monthlyValue={monthlyCostLimit}
+                onDailyChange={setDailyCostLimit}
+                onMonthlyChange={setMonthlyCostLimit}
+                disabled={updateKey.isPending}
+                storedDaily={apiKey.daily_cost_limit}
+                storedMonthly={apiKey.monthly_cost_limit}
               />
             </div>
             <div className="grid grid-cols-2 gap-4">

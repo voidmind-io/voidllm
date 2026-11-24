@@ -11,17 +11,17 @@ import { MiniTable } from '../components/ui/charts/MiniTable'
 import type { MiniTableColumn } from '../components/ui/charts/MiniTable'
 import { useMe } from '../hooks/useMe'
 import { useDashboardStats } from '../hooks/useDashboardStats'
-import type { BudgetWarning } from '../hooks/useDashboardStats'
+import { useBudgetStatus } from '../hooks/useBudgetStatus'
+import type { BudgetEntry, BudgetScope, BudgetStatus } from '../hooks/useBudgetStatus'
 import { useTopModels } from '../hooks/useTopModels'
 import type { UsageDataPoint } from '../hooks/useTopModels'
 import { useUsage, useMyUsage } from '../hooks/useUsage'
 import type { UsageRange } from '../lib/timeRange'
-import { useOrg } from '../hooks/useOrg'
 import { isOrgAdmin } from '../lib/roles'
 import { useModelHealth } from '../hooks/useModelHealth'
 import type { ModelHealthInfo } from '../hooks/useModelHealth'
 import { useUpdateCheck } from '../hooks/useUpdateCheck'
-import { formatTokens, formatCost, formatNumber } from '../lib/utils'
+import { formatTokens, formatCost, formatNumber, formatMoney } from '../lib/utils'
 
 const Markdown = lazy(() =>
   import('../components/ui/Markdown').then((m) => ({ default: m.Markdown })),
@@ -39,18 +39,44 @@ function toUsageRange(range: TimeRange): UsageRange {
 }
 
 // ---------------------------------------------------------------------------
+// Budget helpers
+// ---------------------------------------------------------------------------
+
+const SCOPE_LABELS: Record<BudgetScope, string> = {
+  org: 'Organization',
+  team: 'Team',
+  user: 'User',
+  key: 'Key',
+}
+
+function metricLabel(entry: BudgetEntry): string {
+  return `${entry.window === 'daily' ? 'Daily' : 'Monthly'} ${entry.metric === 'cost' ? 'cost' : 'token'}`
+}
+
+function formatBudgetValue(entry: BudgetEntry, value: string, currency: string): string {
+  return entry.metric === 'cost' ? formatMoney(value, currency) : formatNumber(Number(value))
+}
+
+function formatResetsAt(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const text = d.toLocaleString(undefined, { timeZone: 'UTC', dateStyle: 'medium', timeStyle: 'short' })
+  return `${text} (UTC)`
+}
+
+// ---------------------------------------------------------------------------
 // BudgetWarningBanners
 // ---------------------------------------------------------------------------
 
-function BudgetWarningBanners({ warnings }: { warnings: BudgetWarning[] }) {
+export function BudgetWarningBanners({ warnings }: { warnings: BudgetEntry[] }) {
   if (warnings.length === 0) return null
   return (
     <div className="space-y-2">
       {warnings.map((w) => (
         <Banner
-          key={`${w.scope}-${w.window}`}
-          variant={w.percent_used > 0.9 ? 'error' : 'warning'}
-          title={`${w.window === 'daily' ? 'Daily' : 'Monthly'} token budget: ${formatNumber(w.usage)} / ${formatNumber(w.limit)} (${Math.round(w.percent_used * 100)}% used)`}
+          key={`${w.scope}-${w.scope_id}-${w.metric}-${w.window}`}
+          variant={w.percent > 90 ? 'error' : 'warning'}
+          title={`${SCOPE_LABELS[w.scope]} ${w.name}: ${metricLabel(w)} budget at ${Math.round(w.percent)}% used`}
         />
       ))}
     </div>
@@ -58,23 +84,43 @@ function BudgetWarningBanners({ warnings }: { warnings: BudgetWarning[] }) {
 }
 
 // ---------------------------------------------------------------------------
-// ProgressBar (token budget)
+// BudgetBar
 // ---------------------------------------------------------------------------
 
-function ProgressBar({ label, used, limit }: { label: string; used: number; limit: number }) {
-  const pct = limit > 0 ? Math.min((used / limit) * 100, 100) : 0
+function BudgetBar({
+  entry,
+  currency,
+  notEnforced,
+}: {
+  entry: BudgetEntry
+  currency: string
+  notEnforced: boolean
+}) {
+  const pct = Math.max(0, Math.min(entry.percent, 100))
   const color = pct > 90 ? 'bg-error' : pct > 70 ? 'bg-warning' : 'bg-accent'
+  const resets = formatResetsAt(entry.resets_at)
   return (
     <div>
-      <div className="flex justify-between text-sm mb-1">
-        <span className="text-text-secondary">{label}</span>
+      <div className="flex justify-between gap-2 text-sm mb-1">
+        <span className="text-text-secondary">
+          {metricLabel(entry)} budget
+          {notEnforced && <span className="ml-2 text-xs text-text-tertiary">not enforced</span>}
+        </span>
         <span className="text-text-tertiary tabular-nums">
-          {formatNumber(used)} / {formatNumber(limit)}
+          {formatBudgetValue(entry, entry.used, currency)} / {formatBudgetValue(entry, entry.limit, currency)}
         </span>
       </div>
-      <div className="h-2 bg-bg-tertiary rounded-full overflow-hidden">
+      <div
+        className="h-2 bg-bg-tertiary rounded-full overflow-hidden"
+        role="progressbar"
+        aria-label={`${SCOPE_LABELS[entry.scope]} ${entry.name} ${metricLabel(entry)} budget`}
+        aria-valuenow={Math.round(pct)}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
         <div className={`h-full rounded-full transition-all duration-300 ${color}`} style={{ width: `${pct}%` }} />
       </div>
+      {resets !== '' && <p className="mt-1 text-xs text-text-tertiary">Resets {resets}</p>}
     </div>
   )
 }
@@ -83,22 +129,44 @@ function ProgressBar({ label, used, limit }: { label: string; used: number; limi
 // BudgetSection
 // ---------------------------------------------------------------------------
 
-function BudgetSection({
-  orgId,
-  tokens24h,
-  isAdmin,
-}: {
-  orgId: string
-  tokens24h: number
-  isAdmin: boolean
-}) {
-  const { data: org } = useOrg(orgId, { enabled: isAdmin })
-  if (!isAdmin || !org || org.daily_token_limit <= 0) return null
+const WINDOW_ORDER: Record<string, number> = { daily: 0, monthly: 1 }
+const METRIC_ORDER: Record<string, number> = { tokens: 0, cost: 1 }
+
+export function BudgetSection({ status }: { status: BudgetStatus }) {
+  const groups = new Map<string, { scope: BudgetScope; name: string; entries: BudgetEntry[] }>()
+  for (const entry of status.budgets) {
+    const key = `${entry.scope}:${entry.scope_id}`
+    const group = groups.get(key) ?? { scope: entry.scope, name: entry.name, entries: [] }
+    group.entries.push(entry)
+    groups.set(key, group)
+  }
+  if (groups.size === 0) return null
   return (
     <div className="bg-bg-secondary rounded-xl border border-border p-6">
-      <h2 className="text-lg font-semibold text-text-primary mb-6">Token Budget</h2>
-      <div className="space-y-4">
-        <ProgressBar label="Daily Token Budget" used={tokens24h} limit={org.daily_token_limit} />
+      <h2 className="text-lg font-semibold text-text-primary mb-6">Budgets</h2>
+      <div className="space-y-6">
+        {[...groups.entries()].map(([key, group]) => (
+          <div key={key} className="space-y-4">
+            <h3 className="text-sm font-medium text-text-primary">
+              {group.name}
+              <span className="ml-2 text-xs font-normal text-text-tertiary">{SCOPE_LABELS[group.scope]}</span>
+            </h3>
+            {[...group.entries]
+              .sort(
+                (x, y) =>
+                  (METRIC_ORDER[x.metric] ?? 0) - (METRIC_ORDER[y.metric] ?? 0) ||
+                  (WINDOW_ORDER[x.window] ?? 0) - (WINDOW_ORDER[y.window] ?? 0),
+              )
+              .map((entry) => (
+                <BudgetBar
+                  key={`${entry.metric}-${entry.window}`}
+                  entry={entry}
+                  currency={status.currency}
+                  notEnforced={entry.metric === 'cost' && !status.cost_enforced}
+                />
+              ))}
+          </div>
+        ))}
       </div>
     </div>
   )
@@ -331,6 +399,7 @@ export default function DashboardPage() {
     setShowUpdateDialog(false)
   }
 
+  const { data: budgetStatus } = useBudgetStatus()
   const canViewOrgUsage = isOrgAdmin(me)
   const orgId = me?.org_id ?? ''
 
@@ -424,8 +493,8 @@ export default function DashboardPage() {
 
       <div className="space-y-6">
         {/* Budget warnings */}
-        {(stats?.budget_warnings?.length ?? 0) > 0 && (
-          <BudgetWarningBanners warnings={stats?.budget_warnings ?? []} />
+        {(budgetStatus?.warnings?.length ?? 0) > 0 && (
+          <BudgetWarningBanners warnings={budgetStatus?.warnings ?? []} />
         )}
 
         {/* Update notification */}
@@ -507,14 +576,8 @@ export default function DashboardPage() {
             </div>
           )}
 
-        {/* Token budget section */}
-        {me?.org_id != null && !statsLoading && (
-          <BudgetSection
-            orgId={me.org_id}
-            tokens24h={stats?.tokens_24h ?? 0}
-            isAdmin={canViewOrgUsage}
-          />
-        )}
+        {/* Budget section */}
+        {budgetStatus != null && <BudgetSection status={budgetStatus} />}
 
         {/* Requests over time */}
         {orgId !== '' && (

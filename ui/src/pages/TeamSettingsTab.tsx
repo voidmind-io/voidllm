@@ -6,7 +6,8 @@ import { useMe } from '../hooks/useMe'
 import { useTeam, useUpdateTeam } from '../hooks/useTeams'
 import type { CreateTeamParams, TeamResponse } from '../hooks/useTeams'
 import { useToast } from '../hooks/useToast'
-import { parseLimitInput } from '../lib/utils'
+import { CostLimitFields } from '../components/features/CostLimitFields'
+import { parseLimitInput, parseMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
 import { isOrgAdmin as hasOrgAdminRole } from '../lib/roles'
 
 // ---------------------------------------------------------------------------
@@ -18,6 +19,8 @@ interface FormState {
   slug: string
   dailyTokenLimit: string
   monthlyTokenLimit: string
+  dailyCostLimit: string
+  monthlyCostLimit: string
   requestsPerMinute: string
   requestsPerDay: string
 }
@@ -28,6 +31,8 @@ function formFromTeam(team: TeamResponse): FormState {
     slug: team.slug,
     dailyTokenLimit: String(team.daily_token_limit),
     monthlyTokenLimit: String(team.monthly_token_limit),
+    dailyCostLimit: costLimitToInput(team.daily_cost_limit),
+    monthlyCostLimit: costLimitToInput(team.monthly_cost_limit),
     requestsPerMinute: String(team.requests_per_minute),
     requestsPerDay: String(team.requests_per_day),
   }
@@ -56,12 +61,16 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
 
   const dailyTokenLimit = parseLimitInput(form.dailyTokenLimit)
   const monthlyTokenLimit = parseLimitInput(form.monthlyTokenLimit)
+  const dailyCostLimit = parseMoneyInput(form.dailyCostLimit)
+  const monthlyCostLimit = parseMoneyInput(form.monthlyCostLimit)
   const requestsPerMinute = parseLimitInput(form.requestsPerMinute)
   const requestsPerDay = parseLimitInput(form.requestsPerDay)
 
   const hasLimitError = Boolean(
     dailyTokenLimit.error ||
       monthlyTokenLimit.error ||
+      dailyCostLimit.error ||
+      monthlyCostLimit.error ||
       requestsPerMinute.error ||
       requestsPerDay.error,
   )
@@ -71,6 +80,8 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
     form.slug !== base.slug ||
     dailyTokenLimit.value !== base.daily_token_limit ||
     monthlyTokenLimit.value !== base.monthly_token_limit ||
+    !decimalEquals(dailyCostLimit.value, base.daily_cost_limit) ||
+    !decimalEquals(monthlyCostLimit.value, base.monthly_cost_limit) ||
     requestsPerMinute.value !== base.requests_per_minute ||
     requestsPerDay.value !== base.requests_per_day
 
@@ -110,6 +121,8 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
     if (slug !== base.slug) params.slug = slug
     if (dailyTokenLimit.value !== base.daily_token_limit) params.daily_token_limit = dailyTokenLimit.value
     if (monthlyTokenLimit.value !== base.monthly_token_limit) params.monthly_token_limit = monthlyTokenLimit.value
+    if (!decimalEquals(dailyCostLimit.value, base.daily_cost_limit)) params.daily_cost_limit = dailyCostLimit.value
+    if (!decimalEquals(monthlyCostLimit.value, base.monthly_cost_limit)) params.monthly_cost_limit = monthlyCostLimit.value
     if (requestsPerMinute.value !== base.requests_per_minute) params.requests_per_minute = requestsPerMinute.value
     if (requestsPerDay.value !== base.requests_per_day) params.requests_per_day = requestsPerDay.value
 
@@ -188,6 +201,15 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
             description="0 = unlimited"
             error={monthlyTokenLimit.error}
             disabled={!canEdit || updateTeam.isPending}
+          />
+          <CostLimitFields
+            dailyValue={form.dailyCostLimit}
+            monthlyValue={form.monthlyCostLimit}
+            onDailyChange={(v) => setForm((prev) => ({ ...prev, dailyCostLimit: v }))}
+            onMonthlyChange={(v) => setForm((prev) => ({ ...prev, monthlyCostLimit: v }))}
+            disabled={!canEdit || updateTeam.isPending}
+            storedDaily={base.daily_cost_limit}
+            storedMonthly={base.monthly_cost_limit}
           />
           <Input
             label="Requests / Minute"

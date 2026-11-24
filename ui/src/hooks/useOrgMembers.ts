@@ -9,6 +9,8 @@ export interface OrgMembershipResponse {
   role: string
   daily_token_limit: number
   monthly_token_limit: number
+  daily_cost_limit?: string
+  monthly_cost_limit?: string
   requests_per_minute: number
   requests_per_day: number
   created_at: string
@@ -35,6 +37,8 @@ export interface UpdateOrgMemberParams {
   role?: string
   daily_token_limit?: number
   monthly_token_limit?: number
+  daily_cost_limit?: string
+  monthly_cost_limit?: string
   requests_per_minute?: number
   requests_per_day?: number
 }
@@ -88,6 +92,7 @@ export function useUpdateOrgMember(orgId: string) {
       queryClient.invalidateQueries({ queryKey: ['org-members', orgId] })
       queryClient.invalidateQueries({ queryKey: ['team-members'] })
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
+      queryClient.invalidateQueries({ queryKey: ['budget-status'] })
     },
   })
 }

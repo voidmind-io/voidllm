@@ -10,6 +10,8 @@ export interface TeamResponse {
   key_count: number
   daily_token_limit: number
   monthly_token_limit: number
+  daily_cost_limit?: string
+  monthly_cost_limit?: string
   requests_per_minute: number
   requests_per_day: number
   created_at: string
@@ -34,6 +36,8 @@ export interface CreateTeamParams {
   slug: string
   daily_token_limit?: number
   monthly_token_limit?: number
+  daily_cost_limit?: string
+  monthly_cost_limit?: string
   requests_per_minute?: number
   requests_per_day?: number
 }
@@ -56,6 +60,7 @@ export function useUpdateTeam(orgId: string, teamId: string) {
       }),
     onSuccess: (updated) => {
       queryClient.setQueryData(['teams', orgId, 'detail', teamId], updated)
+      queryClient.invalidateQueries({ queryKey: ['budget-status'] })
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
     },
   })
