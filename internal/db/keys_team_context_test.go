@@ -155,8 +155,8 @@ func TestLoadActiveKey_TeamContext(t *testing.T) {
 }
 
 // TestListActiveKeyHashesByTeam verifies the hash set returned for a team:
-// its team keys and team-bound service-account keys; never team-scoped user
-// keys, other teams' keys, deleted keys, or org-level service-account keys.
+// its team keys, team-scoped user keys and team-bound service-account keys;
+// never other teams' keys, deleted keys, or org-level service-account keys.
 func TestListActiveKeyHashesByTeam(t *testing.T) {
 	t.Parallel()
 
@@ -176,7 +176,7 @@ func TestListActiveKeyHashesByTeam(t *testing.T) {
 		}{
 			{"team_key included", f.teamKeyHash, true},
 			{"team-bound sa_key included", f.saTeamKeyHash, true},
-			{"team-scoped user_key excluded (Cacheable keeps it)", f.teamUserKeyHash, false},
+			{"team-scoped user_key included", f.teamUserKeyHash, true},
 			{"other team's team_key excluded", f.otherTeamKeyHash, false},
 			{"other team's sa_key excluded", f.otherTeamSAKeyHash, false},
 			{"deleted key excluded", f.deletedTeamKeyHash, false},
@@ -187,8 +187,8 @@ func TestListActiveKeyHashesByTeam(t *testing.T) {
 				t.Errorf("%s: contains = %v, want %v", tc.name, !tc.want, tc.want)
 			}
 		}
-		if len(got) != 2 {
-			t.Errorf("len(hashes) = %d, want 2", len(got))
+		if len(got) != 3 {
+			t.Errorf("len(hashes) = %d, want 3", len(got))
 		}
 
 		empty, err := d.ListActiveKeyHashesByTeam(ctx, "no-such-team")
@@ -197,6 +197,68 @@ func TestListActiveKeyHashesByTeam(t *testing.T) {
 		}
 		if len(empty) != 0 {
 			t.Errorf("unknown team: len = %d, want 0", len(empty))
+		}
+	})
+}
+
+// TestLoadActiveKey_TeamMemberExists verifies that the loader reports whether
+// the owner of a team-bound user key is a member of the key's team, and that
+// the flag flips when the membership row is removed directly in the database.
+func TestLoadActiveKey_TeamMemberExists(t *testing.T) {
+	t.Parallel()
+
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		f := newTeamCtxFixture(t, d, "tctx-member")
+
+		m, err := d.CreateTeamMembership(ctx, CreateTeamMembershipParams{TeamID: f.teamID, UserID: f.userID, Role: "member"})
+		if err != nil {
+			t.Fatalf("CreateTeamMembership: %v", err)
+		}
+		mk := func(name string, teamID *string) string {
+			plain, err := keygen.Generate(keygen.KeyTypeUser)
+			if err != nil {
+				t.Fatalf("generate: %v", err)
+			}
+			return mustCreateAPIKey(t, d, CreateAPIKeyParams{
+				KeyHash: keygen.Hash(plain, testHMACSecret), KeyHint: keygen.Hint(plain),
+				KeyType: keygen.KeyTypeUser, Name: name, OrgID: f.orgID, TeamID: teamID,
+				UserID: ptr(f.userID), CreatedBy: f.userID,
+			}).ID
+		}
+		bound := mk("bound", &f.teamID)
+		noTeam := mk("noteam", nil)
+		otherTeam := mk("other", &f.otherTeamID)
+
+		flags := func() (b, n, o bool) {
+			get := func(id string) bool {
+				r, err := d.LoadActiveKey(ctx, id)
+				if err != nil {
+					t.Fatalf("LoadActiveKey: %v", err)
+				}
+				return r.TeamMemberExists
+			}
+			return get(bound), get(noTeam), get(otherTeam)
+		}
+
+		if b, n, o := flags(); !b || n || o {
+			t.Errorf("before removal: bound=%v noTeam=%v otherTeam=%v, want true/false/false", b, n, o)
+		}
+		if err := d.DeleteTeamMembership(ctx, m.ID); err != nil {
+			t.Fatalf("DeleteTeamMembership: %v", err)
+		}
+		if b, n, o := flags(); b || n || o {
+			t.Errorf("after removal: bound=%v noTeam=%v otherTeam=%v, want all false", b, n, o)
+		}
+
+		all, _, err := d.LoadAllActiveKeys(ctx)
+		if err != nil {
+			t.Fatalf("LoadAllActiveKeys: %v", err)
+		}
+		for _, r := range all {
+			if r.ID == bound && r.TeamMemberExists {
+				t.Error("LoadAllActiveKeys: bound key reports TeamMemberExists after removal")
+			}
 		}
 	})
 }

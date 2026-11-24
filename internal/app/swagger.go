@@ -29,7 +29,7 @@ const swaggerUIHTML = `<!DOCTYPE html>
 // Swagger UI injects inline styles, hence style-src 'unsafe-inline'.
 const swaggerUICSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
 	"img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; " +
-	"base-uri 'none'; frame-ancestors 'none'"
+	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 // registerSwaggerHandlers mounts the Swagger JSON spec and the Swagger UI HTML
 // page onto fiberApp. The spec is generated at startup from swaggo annotations;

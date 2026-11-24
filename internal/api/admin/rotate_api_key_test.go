@@ -230,9 +230,9 @@ func TestRotateAPIKey_MemberCannotRotateOtherUsersKey(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != fiber.StatusForbidden {
+	if resp.StatusCode != fiber.StatusNotFound {
 		b, _ := io.ReadAll(resp.Body)
-		t.Errorf("status = %d, want 403; body: %s", resp.StatusCode, b)
+		t.Errorf("status = %d, want 404; body: %s", resp.StatusCode, b)
 	}
 }
 

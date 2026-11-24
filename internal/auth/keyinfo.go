@@ -160,8 +160,12 @@ func KeyInfoFromRecord(r db.KeyRecord) (KeyInfo, bool) {
 // team_key records are cacheable only while their team exists and is not
 // soft-deleted (r.TeamActive). A sa_key bound to a team is likewise refused
 // once that team is soft-deleted; an org-scoped sa_key has no team to check.
-// user_key and session_key records are not affected by a team's deletion: a
-// user's own key is not the team's identity.
+// A user_key or session_key that carries a team_id is team-bound: it is
+// cacheable only while that team is active and its owner is still a member of
+// it (r.TeamActive, r.TeamMemberExists), so the loader never lets such a key
+// act for a team its owner has left or that no longer exists, whether or not
+// the removal went through the admin handlers. This applies to system admins
+// too. Keys without a team_id are unaffected.
 //
 // Every call site that writes a KeyInfo derived from a db.KeyRecord into the
 // key cache — LoadKeysIntoCache and every key-creation, rotation, or update
@@ -178,7 +182,13 @@ func Cacheable(r db.KeyRecord) bool {
 	case keygen.KeyTypeTeam:
 		return r.TeamActive
 	case keygen.KeyTypeUser, keygen.KeyTypeSession:
-		return r.UserActive && (r.MembershipExists || r.IsSystemAdmin == 1)
+		if !r.UserActive || !(r.MembershipExists || r.IsSystemAdmin == 1) {
+			return false
+		}
+		if r.TeamID != nil && *r.TeamID != "" {
+			return r.TeamActive && r.TeamMemberExists
+		}
+		return true
 	default:
 		return true
 	}

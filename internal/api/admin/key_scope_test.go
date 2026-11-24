@@ -56,6 +56,9 @@ func newKeyScopeWorld(t *testing.T, name string) *keyScopeWorld {
 			"team_admin_user_key": addTestKeyInfo(t, keyCache, auth.KeyInfo{
 				KeyType: keygen.KeyTypeUser, Role: auth.RoleTeamAdmin, OrgID: org.ID, TeamID: team.ID, UserID: a.ID,
 			}),
+			"team_admin_session_key": addTestKeyInfo(t, keyCache, auth.KeyInfo{
+				KeyType: keygen.KeyTypeSession, Role: auth.RoleTeamAdmin, OrgID: org.ID, UserID: a.ID,
+			}),
 			"member_user_key": addTestKeyInfo(t, keyCache, auth.KeyInfo{
 				KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, OrgID: org.ID, TeamID: team.ID, UserID: a.ID,
 			}),
@@ -73,23 +76,15 @@ func newKeyScopeWorld(t *testing.T, name string) *keyScopeWorld {
 	return w
 }
 
-// keyScopeVisible is the expected visibility matrix for get and update.
+// keyScopeVisible is the expected visibility matrix for get, update, rotate and
+// delete: a key outside it answers 404 to every operation.
 var keyScopeVisible = map[string]map[string]bool{
-	"team_key":            {"team_key": true},
-	"team_sa_key":         {"team_key": true},
-	"team_admin_user_key": {"own": true, "team_key": true},
-	"member_user_key":     {"own": true},
-	"org_admin":           {"own": true, "other_user": true, "team_key": true, "other_team": true},
-}
-
-// keyScopeMutable is the expected matrix for rotate and delete, which are
-// narrower than visibility.
-var keyScopeMutable = map[string]map[string]bool{
-	"team_key":            {"team_key": true},
-	"team_sa_key":         {"team_key": true},
-	"team_admin_user_key": {"own": true, "team_key": true},
-	"member_user_key":     {"own": true},
-	"org_admin":           {"own": true, "other_user": true, "team_key": true, "other_team": true},
+	"team_key":               {"team_key": true},
+	"team_sa_key":            {"team_key": true},
+	"team_admin_user_key":    {"own": true, "team_key": true},
+	"team_admin_session_key": {"own": true},
+	"member_user_key":        {"own": true},
+	"org_admin":              {"own": true, "other_user": true, "team_key": true, "other_team": true},
 }
 
 func (w *keyScopeWorld) do(t *testing.T, method, url, key string, body any) (int, string) {
@@ -113,7 +108,7 @@ func (w *keyScopeWorld) do(t *testing.T, method, url, key string, body any) (int
 	return resp.StatusCode, string(b)
 }
 
-var keyScopeCallerNames = []string{"team_key", "team_sa_key", "team_admin_user_key", "member_user_key", "org_admin"}
+var keyScopeCallerNames = []string{"team_key", "team_sa_key", "team_admin_user_key", "team_admin_session_key", "member_user_key", "org_admin"}
 var keyScopeTargetNames = []string{"own", "other_user", "team_key", "other_team"}
 
 func TestKeyScopeMatrix_GetUpdate(t *testing.T) {
@@ -204,10 +199,11 @@ func TestKeyScopeMatrix_RotateDelete(t *testing.T) {
 					t.Parallel()
 					w := newKeyScopeWorld(t, fmt.Sprintf("rd_%s_%s_%s", op, caller, target))
 					key := w.targets[target]
-					allowed := keyScopeMutable[caller][target]
+					visible := keyScopeVisible[caller][target]
+					allowed := visible
 					if op == "delete" && caller != "org_admin" {
 						// Deletion below org_admin is limited to keys the caller owns.
-						allowed = target == "own" && (caller == "team_admin_user_key" || caller == "member_user_key")
+						allowed = target == "own" && visible
 					}
 
 					var status int
@@ -221,8 +217,12 @@ func TestKeyScopeMatrix_RotateDelete(t *testing.T) {
 					if ok != allowed {
 						t.Errorf("%s status = %d, want allowed=%v; body: %s", op, status, allowed, body)
 					}
-					if !allowed && status != http.StatusForbidden && status != http.StatusNotFound {
-						t.Errorf("%s denied with status %d, want 403 or 404", op, status)
+					switch {
+					case allowed:
+					case !visible && status != http.StatusNotFound:
+						t.Errorf("%s of an invisible key: status = %d, want 404", op, status)
+					case visible && status != http.StatusForbidden:
+						t.Errorf("%s of a visible, non-deletable key: status = %d, want 403", op, status)
 					}
 					if !allowed {
 						got, err := w.database.GetAPIKey(context.Background(), key.ID)

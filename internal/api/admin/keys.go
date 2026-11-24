@@ -1048,6 +1048,12 @@ func (h *Handler) RotateAPIKey(c fiber.Ctx) error {
 		return apierror.NotFound(c, "api key not found")
 	}
 
+	// Below org_admin, a key outside the caller's visible scope does not exist
+	// as far as the caller can tell.
+	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) && !apiKeyVisibleToCallerKey(existing, keyInfo) {
+		return apierror.NotFound(c, "api key not found")
+	}
+
 	// Only user, team, and service account keys can be rotated.
 	// Session and invite keys are ephemeral and must not be rotated.
 	switch existing.KeyType {
@@ -1275,6 +1281,12 @@ func (h *Handler) DeleteAPIKey(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to get api key")
 	}
 	if apiKey.OrgID != orgID {
+		return apierror.NotFound(c, "api key not found")
+	}
+
+	// Below org_admin, a key outside the caller's visible scope does not exist
+	// as far as the caller can tell.
+	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) && !apiKeyVisibleToCallerKey(apiKey, keyInfo) {
 		return apierror.NotFound(c, "api key not found")
 	}
 

@@ -167,7 +167,9 @@ single member's allowance.
 and team-bound service account keys) see the team keys of their team and their
 own keys only, never another member's personal keys. Org admins see all keys in
 their org. Removing a member from a team revokes that member's keys bound to
-that team; their other keys are unaffected.
+that team; their other keys are unaffected. A key bound to a team only
+authenticates while its owner is a member of that team and the team exists;
+deleting a team stops those keys as well.
 
 ## Model Access Control
 

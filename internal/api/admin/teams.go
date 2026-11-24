@@ -518,8 +518,8 @@ func (h *Handler) DeleteTeam(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to delete team")
 	}
 
-	// Evict every cached key acting for this team (team keys and keys of
-	// team-bound service accounts) so they stop authenticating
+	// Evict every cached key acting for this team (team keys, team-bound
+	// user keys and keys of team-bound service accounts) so they stop authenticating
 	// immediately instead of waiting for the next periodic cache refresh. The
 	// hashes come from the DB rather than the in-memory cache so keys created on
 	// other instances are found too. A lookup failure is logged and not fatal:

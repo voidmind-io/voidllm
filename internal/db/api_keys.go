@@ -427,51 +427,95 @@ func (d *DB) ChangePasswordAndRevokeOtherSessions(ctx context.Context, userID, n
 // hashes of the revoked keys so the caller can evict them from caches; the
 // result is empty when nothing matched. It is idempotent.
 func (d *DB) RevokeTeamKeysOfUser(ctx context.Context, userID, teamID string) ([]string, error) {
-	p := d.dialect.Placeholder
-	selectQuery := "SELECT id, key_hash FROM api_keys WHERE user_id = " + p(1) +
-		" AND team_id = " + p(2) + " AND key_type = 'user_key' AND deleted_at IS NULL"
-
 	var hashes []string
 	err := d.WithTx(ctx, func(q Querier) error {
-		rows, err := q.QueryContext(ctx, selectQuery, userID, teamID)
+		h, err := d.revokeTeamKeysOfUser(ctx, q, userID, teamID)
 		if err != nil {
-			return fmt.Errorf("select team keys: %w", translateError(err))
+			return err
 		}
-		defer rows.Close()
-		var ids []string
-		for rows.Next() {
-			var id, hash string
-			if err := rows.Scan(&id, &hash); err != nil {
-				return fmt.Errorf("scan team key: %w", err)
-			}
-			ids = append(ids, id)
-			hashes = append(hashes, hash)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("iterate team keys: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("close team keys: %w", err)
-		}
-		if len(ids) == 0 {
-			return nil
-		}
-
-		placeholders := make([]string, len(ids))
-		idArgs := make([]any, len(ids))
-		for i, id := range ids {
-			placeholders[i] = p(i + 1)
-			idArgs[i] = id
-		}
-		update := "UPDATE api_keys SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP " +
-			"WHERE deleted_at IS NULL AND id IN (" + strings.Join(placeholders, ", ") + ")"
-		if _, err := q.ExecContext(ctx, update, idArgs...); err != nil {
-			return fmt.Errorf("revoke team keys: %w", translateError(err))
-		}
+		hashes = h
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("revoke team keys of user %s team %s: %w", userID, teamID, err)
+	}
+	return hashes, nil
+}
+
+// DeleteTeamMembershipAndRevokeKeys removes the team membership identified by
+// id and soft-deletes the member's active user keys bound to that team in a
+// single transaction, so the membership and the keys can never be out of step.
+// It returns the key hashes of the revoked keys for cache eviction, or
+// ErrNotFound when the membership does not exist (nothing is changed).
+func (d *DB) DeleteTeamMembershipAndRevokeKeys(ctx context.Context, id, userID, teamID string) ([]string, error) {
+	p := d.dialect.Placeholder
+	var hashes []string
+	err := d.WithTx(ctx, func(q Querier) error {
+		result, err := q.ExecContext(ctx, "DELETE FROM team_memberships WHERE id = "+p(1), id)
+		if err != nil {
+			return fmt.Errorf("delete membership: %w", translateError(err))
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("delete membership rows affected: %w", err)
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		h, err := d.revokeTeamKeysOfUser(ctx, q, userID, teamID)
+		if err != nil {
+			return err
+		}
+		hashes = h
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("DeleteTeamMembershipAndRevokeKeys %s: %w", id, err)
+	}
+	return hashes, nil
+}
+
+// revokeTeamKeysOfUser soft-deletes the active user keys of userID bound to
+// teamID using q, and returns their key hashes.
+func (d *DB) revokeTeamKeysOfUser(ctx context.Context, q Querier, userID, teamID string) ([]string, error) {
+	p := d.dialect.Placeholder
+	selectQuery := "SELECT id, key_hash FROM api_keys WHERE user_id = " + p(1) +
+		" AND team_id = " + p(2) + " AND key_type = 'user_key' AND deleted_at IS NULL"
+
+	rows, err := q.QueryContext(ctx, selectQuery, userID, teamID)
+	if err != nil {
+		return nil, fmt.Errorf("select team keys: %w", translateError(err))
+	}
+	defer rows.Close()
+	var ids, hashes []string
+	for rows.Next() {
+		var id, hash string
+		if err := rows.Scan(&id, &hash); err != nil {
+			return nil, fmt.Errorf("scan team key: %w", err)
+		}
+		ids = append(ids, id)
+		hashes = append(hashes, hash)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate team keys: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close team keys: %w", err)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	placeholders := make([]string, len(ids))
+	idArgs := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = p(i + 1)
+		idArgs[i] = id
+	}
+	update := "UPDATE api_keys SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP " +
+		"WHERE deleted_at IS NULL AND id IN (" + strings.Join(placeholders, ", ") + ")"
+	if _, err := q.ExecContext(ctx, update, idArgs...); err != nil {
+		return nil, fmt.Errorf("revoke team keys: %w", translateError(err))
 	}
 	return hashes, nil
 }

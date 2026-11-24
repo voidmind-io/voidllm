@@ -151,3 +151,119 @@ func TestCreateAPIKey_TeamBoundKeyRequiresOwnerMembership(t *testing.T) {
 		t.Errorf("org admin creating key for member: status = %d, want 201", st)
 	}
 }
+
+// TestLoader_DropsTeamBoundKeyAfterDirectMembershipRemoval verifies that the
+// key loader alone, without the handler path, refuses a team-bound user key
+// whose owner is no longer a member of the team, while keys without a team stay.
+func TestLoader_DropsTeamBoundKeyAfterDirectMembershipRemoval(t *testing.T) {
+	t.Parallel()
+
+	_, database, keyCache := setupTestApp(t, "file:TestLoader_DropsTeamBoundKey?mode=memory&cache=private")
+	ctx := context.Background()
+
+	org := mustCreateOrg(t, database, "O", "ld-org")
+	team := mustCreateTeam(t, database, org.ID, "T", "ld-team")
+	u := mustCreateUser(t, database, "ld-user@example.com", "U")
+	mustCreateMembership(t, database, org.ID, u.ID, auth.RoleMember)
+	tm := mustCreateTeamMembership(t, database, team.ID, u.ID, auth.RoleMember)
+
+	mk := func(teamID *string) string {
+		plain, err := keygen.Generate(keygen.KeyTypeUser)
+		if err != nil {
+			t.Fatalf("generate: %v", err)
+		}
+		if _, err := database.CreateAPIKey(ctx, db.CreateAPIKeyParams{
+			KeyHash: keygen.Hash(plain, testHMACSecret), KeyHint: keygen.Hint(plain),
+			KeyType: keygen.KeyTypeUser, Name: "k", OrgID: org.ID, TeamID: teamID,
+			UserID: &u.ID, CreatedBy: u.ID,
+		}); err != nil {
+			t.Fatalf("CreateAPIKey: %v", err)
+		}
+		return keygen.Hash(plain, testHMACSecret)
+	}
+	boundHash, freeHash := mk(&team.ID), mk(nil)
+
+	reload := func() {
+		t.Helper()
+		if err := auth.LoadKeysIntoCache(ctx, database, keyCache, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+			t.Fatalf("LoadKeysIntoCache: %v", err)
+		}
+	}
+	reload()
+	if _, ok := keyCache.Get(boundHash); !ok {
+		t.Fatal("team-bound key must load while the owner is a member")
+	}
+
+	if err := database.DeleteTeamMembership(ctx, tm.ID); err != nil {
+		t.Fatalf("DeleteTeamMembership: %v", err)
+	}
+	reload()
+	if _, ok := keyCache.Get(boundHash); ok {
+		t.Error("team-bound key loaded after direct membership removal")
+	}
+	if _, ok := keyCache.Get(freeHash); !ok {
+		t.Error("key without team must stay loaded")
+	}
+}
+
+// TestDeleteTeam_EvictsTeamBoundUserKeys verifies that deleting a team evicts
+// the team-bound user keys of its members immediately, that they stay out after
+// a reload, and that keys without a team are unaffected.
+func TestDeleteTeam_EvictsTeamBoundUserKeys(t *testing.T) {
+	t.Parallel()
+
+	app, database, keyCache := setupTestApp(t, "file:TestDeleteTeam_EvictsUserKeys?mode=memory&cache=private")
+	ctx := context.Background()
+
+	org := mustCreateOrg(t, database, "O", "dt-org")
+	team := mustCreateTeam(t, database, org.ID, "T", "dt-team")
+	adminUser := mustCreateUser(t, database, "dt-admin@example.com", "Admin")
+	member := mustCreateUser(t, database, "dt-member@example.com", "Member")
+	adminKey := mustCreateOrgAdminCallerKey(t, database, keyCache, org.ID, adminUser.ID)
+	mustCreateMembership(t, database, org.ID, member.ID, auth.RoleMember)
+	mustCreateTeamMembership(t, database, team.ID, member.ID, auth.RoleMember)
+
+	mk := func(teamID *string) string {
+		plain, err := keygen.Generate(keygen.KeyTypeUser)
+		if err != nil {
+			t.Fatalf("generate: %v", err)
+		}
+		if _, err := database.CreateAPIKey(ctx, db.CreateAPIKeyParams{
+			KeyHash: keygen.Hash(plain, testHMACSecret), KeyHint: keygen.Hint(plain),
+			KeyType: keygen.KeyTypeUser, Name: "k", OrgID: org.ID, TeamID: teamID,
+			UserID: &member.ID, CreatedBy: member.ID,
+		}); err != nil {
+			t.Fatalf("CreateAPIKey: %v", err)
+		}
+		return plain
+	}
+	boundPlain, freePlain := mk(&team.ID), mk(nil)
+	boundHash, freeHash := keygen.Hash(boundPlain, testHMACSecret), keygen.Hash(freePlain, testHMACSecret)
+
+	reload := func() {
+		t.Helper()
+		if err := auth.LoadKeysIntoCache(ctx, database, keyCache, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+			t.Fatalf("LoadKeysIntoCache: %v", err)
+		}
+	}
+	reload()
+	if _, ok := keyCache.Get(boundHash); !ok {
+		t.Fatal("team-bound key not cached before team deletion")
+	}
+
+	if status, body := doJSONBody(t, app, "DELETE", teamItemURL(org.ID, team.ID), adminKey, nil); status != http.StatusNoContent {
+		t.Fatalf("delete team status = %d; body: %s", status, body)
+	}
+	check := func(stage string) {
+		t.Helper()
+		if _, ok := keyCache.Get(boundHash); ok {
+			t.Errorf("%s: team-bound key still cached", stage)
+		}
+		if _, ok := keyCache.Get(freeHash); !ok {
+			t.Errorf("%s: key without team no longer cached", stage)
+		}
+	}
+	check("after deletion")
+	reload()
+	check("after reload")
+}

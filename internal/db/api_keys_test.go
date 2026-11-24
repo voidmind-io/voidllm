@@ -971,6 +971,7 @@ func TestRevokeTeamKeysOfUser(t *testing.T) {
 			mk(keygen.KeyTypeUser, u1.ID, &teamB.ID),
 			mk(keygen.KeyTypeUser, u2.ID, &teamA.ID),
 			mk(keygen.KeyTypeTeam, "", &teamA.ID),
+			mk(keygen.KeyTypeSA, "", &teamA.ID),
 		}
 
 		hashes, err := d.RevokeTeamKeysOfUser(ctx, u1.ID, teamA.ID)
@@ -1006,6 +1007,55 @@ func TestRevokeTeamKeysOfUser(t *testing.T) {
 		again, err := d.RevokeTeamKeysOfUser(ctx, u1.ID, teamA.ID)
 		if err != nil || len(again) != 0 {
 			t.Errorf("second call = %v, %v; want no hashes and no error", again, err)
+		}
+	})
+}
+
+func TestDeleteTeamMembershipAndRevokeKeys(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "Org", Slug: "org-del-membership-keys"})
+		u1 := mustCreateUser(t, d, CreateUserParams{Email: "u1@delmem.example", DisplayName: "U1"})
+		team := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "A", Slug: "delmem-a"})
+		other := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "B", Slug: "delmem-b"})
+		m, err := d.CreateTeamMembership(ctx, CreateTeamMembershipParams{TeamID: team.ID, UserID: u1.ID, Role: "member"})
+		if err != nil {
+			t.Fatalf("CreateTeamMembership: %v", err)
+		}
+
+		mk := func(plain string, teamID *string) *APIKey {
+			return mustCreateAPIKey(t, d, CreateAPIKeyParams{
+				KeyHash: keygen.Hash(plain, testHMACSecret), KeyHint: keygen.Hint(plain),
+				KeyType: keygen.KeyTypeUser, Name: plain, OrgID: org.ID, TeamID: teamID,
+				UserID: ptr(u1.ID), CreatedBy: u1.ID,
+			})
+		}
+		bound := mk("vl_uk_delmem0001", &team.ID)
+		kept := mk("vl_uk_delmem0002", &other.ID)
+
+		if _, err := d.DeleteTeamMembershipAndRevokeKeys(ctx, "no-such-membership", u1.ID, team.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("unknown membership err = %v, want ErrNotFound", err)
+		}
+		if ok, _ := d.IsTeamMember(ctx, u1.ID, team.ID); !ok {
+			t.Fatal("membership must be untouched after a failed delete")
+		}
+
+		hashes, err := d.DeleteTeamMembershipAndRevokeKeys(ctx, m.ID, u1.ID, team.ID)
+		if err != nil {
+			t.Fatalf("DeleteTeamMembershipAndRevokeKeys: %v", err)
+		}
+		if len(hashes) != 1 || hashes[0] != bound.KeyHash {
+			t.Errorf("hashes = %v, want [%s]", hashes, bound.KeyHash)
+		}
+		if ok, _ := d.IsTeamMember(ctx, u1.ID, team.ID); ok {
+			t.Error("membership still present")
+		}
+		if _, err := d.GetAPIKey(ctx, bound.ID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("team-bound key err = %v, want ErrNotFound", err)
+		}
+		if _, err := d.GetAPIKey(ctx, kept.ID); err != nil {
+			t.Errorf("other key: %v", err)
 		}
 	})
 }
