@@ -270,5 +270,24 @@ func (h *Handler) DeleteTeamMembership(c fiber.Ctx) error {
 		h.Log.ErrorContext(c.Context(), "delete team membership", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to delete team membership")
 	}
+
+	// Revoke the removed user's keys bound to this team so they stop carrying
+	// the team's limits and access immediately. The membership row is already
+	// gone, so a storage failure is reported to the caller instead of being
+	// swallowed.
+	hashes, err := h.DB.RevokeTeamKeysOfUser(c.Context(), existing.UserID, team.ID)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "delete team membership: revoke team keys", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to revoke keys of removed member")
+	}
+	for _, keyHash := range hashes {
+		h.KeyCache.Delete(keyHash)
+	}
+	if h.Redis != nil && len(hashes) > 0 {
+		go h.publishKeyInvalidations("delete team membership", hashes)
+	}
+
+	h.refreshKeyCaches(c.Context(), "delete team membership", auth.KeyInvalidationReload)
+
 	return c.SendStatus(fiber.StatusNoContent)
 }

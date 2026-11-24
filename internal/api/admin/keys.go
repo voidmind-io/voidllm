@@ -522,6 +522,20 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 		}
 	}
 
+	// A team-bound user key requires its owner to be a member of that team, for
+	// every caller role, so a key can never carry team access its owner lacks.
+	if req.KeyType == keygen.KeyTypeUser && req.UserID != nil && *req.UserID != "" &&
+		req.TeamID != nil && *req.TeamID != "" {
+		isMember, err := h.DB.IsTeamMember(ctx, *req.UserID, *req.TeamID)
+		if err != nil {
+			h.Log.ErrorContext(ctx, "create api key: check key owner team membership", slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to validate team membership")
+		}
+		if !isMember {
+			return apierror.BadRequest(c, "user is not a member of the specified team")
+		}
+	}
+
 	// Verify referenced service account belongs to this org.
 	if req.ServiceAccountID != nil && *req.ServiceAccountID != "" {
 		sa, err := h.DB.GetServiceAccount(ctx, *req.ServiceAccountID)
