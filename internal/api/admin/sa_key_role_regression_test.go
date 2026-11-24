@@ -97,11 +97,9 @@ func TestSAKeyRoleRegression_TeamBound(t *testing.T) {
 
 	// (a) Cannot change limits on another key in the org.
 	//
-	// Observed status is 403: auth.KeyInfoFromRecord now sets KeyInfo.TeamID
-	// for a team-bound sa_key, so the target key (same team) is visible to
-	// the caller via apiKeyVisibleToCallerKey, and the request is then
-	// rejected by the limits check, which only allows org_admin and above to
-	// change limits. The DB write is prevented. ListServiceAccounts still
+	// Observed status is 404: the target is another user's personal key, which
+	// a team-scoped caller can never see, so the request is refused before the
+	// limits check. The DB write is prevented. ListServiceAccounts still
 	// returns 403 when a below-org_admin caller resolves to no scope filter
 	// at all, rather than falling through to an unfiltered, org-wide list.
 	t.Run("cannot change limits on another key", func(t *testing.T) {
@@ -115,9 +113,9 @@ func TestSAKeyRoleRegression_TeamBound(t *testing.T) {
 			t.Fatalf("app.Test: %v", err)
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode != fiber.StatusForbidden {
+		if resp.StatusCode != fiber.StatusNotFound {
 			b, _ := io.ReadAll(resp.Body)
-			t.Errorf("status = %d, want 403; body: %s", resp.StatusCode, b)
+			t.Errorf("status = %d, want 404; body: %s", resp.StatusCode, b)
 		}
 
 		reloaded, err := database.GetAPIKey(context.Background(), target.ID)

@@ -156,7 +156,9 @@ func (d *DB) GetAPIKey(ctx context.Context, id string) (*APIKey, error) {
 // cursor is an exclusive lower bound on ID for keyset pagination; pass "" to start from the beginning.
 // limit controls the maximum number of records returned.
 // includeDeleted controls whether soft-deleted keys are included.
-// userID and teamID are optional equality filters; an empty string means no filter is applied.
+// userID alone restricts the list to that user's keys. teamID selects a team
+// scope: the team's team keys plus, when userID is also set, that user's own
+// keys of the team. An empty string means the filter is not applied.
 func (d *DB) ListAPIKeys(ctx context.Context, orgID, userID, teamID, cursor string, limit int, includeDeleted bool) ([]APIKey, error) {
 	q := d.newQueryArgs()
 	conditions := apiKeyScopeConditions(q, orgID, userID, teamID, includeDeleted)
@@ -690,11 +692,20 @@ func apiKeyScopeConditions(q *queryArgs, orgID, userID, teamID string, includeDe
 	if !includeDeleted {
 		conditions = append(conditions, "deleted_at IS NULL")
 	}
-	if userID != "" {
+	switch {
+	case teamID != "" && userID != "":
+		// Team scope: the team's own keys plus the caller's own keys of that
+		// team. Another user's personal key is never in scope.
+		conditions = append(conditions,
+			"team_id = "+q.bind(teamID),
+			"(key_type = 'team_key' OR user_id = "+q.bind(userID)+")")
+	case teamID != "":
+		// Team scope without a user identity (machine caller): team keys only.
+		conditions = append(conditions,
+			"team_id = "+q.bind(teamID),
+			"key_type = 'team_key'")
+	case userID != "":
 		conditions = append(conditions, "user_id = "+q.bind(userID))
-	}
-	if teamID != "" {
-		conditions = append(conditions, "team_id = "+q.bind(teamID))
 	}
 	return conditions
 }

@@ -240,9 +240,9 @@ func TestUpdateAPIKey_LimitAuthorization(t *testing.T) {
 			wantChange: false,
 		},
 		{
-			// team_admin may not set limits on anyone's key, including a
-			// key they can see and manage but do not personally own.
-			name: "team_admin changes other team member's personal key forbidden",
+			// A team_admin cannot see another member's personal key, so the
+			// request is answered 404 and nothing is written.
+			name: "team_admin changes other team member's personal key not found",
 			setup: func(t *testing.T, database *db.DB, org *db.Org, team, _ *db.Team, owner, _, caller *db.User, keyCache *cache.Cache[string, auth.KeyInfo]) updateLimitTestEnv {
 				t.Helper()
 				callerKey := addTestKeyWithTeam(t, keyCache, auth.RoleTeamAdmin, org.ID, team.ID, caller.ID)
@@ -250,7 +250,7 @@ func TestUpdateAPIKey_LimitAuthorization(t *testing.T) {
 				return updateLimitTestEnv{database: database, callerKey: callerKey, targetKey: target}
 			},
 			body:       map[string]any{"requests_per_minute": float64(1)},
-			wantStatus: fiber.StatusForbidden,
+			wantStatus: fiber.StatusNotFound,
 			wantChange: false,
 		},
 		{
@@ -279,7 +279,7 @@ func TestUpdateAPIKey_LimitAuthorization(t *testing.T) {
 		{
 			// A team-bound sa_key resolves to team_admin (KeyInfoFromRecord)
 			// and is blocked the same way, including on itself.
-			name: "team-bound sa_key authenticating as itself forbidden",
+			name: "team-bound sa_key authenticating as itself not found",
 			setup: func(t *testing.T, database *db.DB, org *db.Org, team, _ *db.Team, owner, _, _ *db.User, keyCache *cache.Cache[string, auth.KeyInfo]) updateLimitTestEnv {
 				t.Helper()
 				sa := mustCreateServiceAccountHTTP(t, database, org.ID, owner.ID, "TeamSA", &team.ID)
@@ -295,7 +295,7 @@ func TestUpdateAPIKey_LimitAuthorization(t *testing.T) {
 				return updateLimitTestEnv{database: database, callerKey: callerKey, targetKey: target}
 			},
 			body:       map[string]any{"requests_per_minute": float64(1)},
-			wantStatus: fiber.StatusForbidden,
+			wantStatus: fiber.StatusNotFound,
 			wantChange: false,
 		},
 		{

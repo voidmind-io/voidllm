@@ -51,6 +51,12 @@ func TestSummarizeAPIKeys(t *testing.T) {
 		for range 2 { // u2: already expired
 			mk(org.ID, u2.ID, &team.ID, tsIn(-time.Hour))
 		}
+		n++
+		teamPlain := fmt.Sprintf("vl_tk_summary%04d", n)
+		mustCreateAPIKey(t, d, CreateAPIKeyParams{
+			KeyHash: keygen.Hash(teamPlain, testHMACSecret), KeyHint: keygen.Hint(teamPlain),
+			KeyType: keygen.KeyTypeTeam, Name: teamPlain, OrgID: org.ID, TeamID: &team.ID, CreatedBy: u1.ID,
+		})
 		deleted := mk(org.ID, u2.ID, nil, nil)
 		if err := d.DeleteAPIKey(ctx, deleted.ID); err != nil {
 			t.Fatalf("DeleteAPIKey: %v", err)
@@ -71,10 +77,12 @@ func TestSummarizeAPIKeys(t *testing.T) {
 			includeDeleted bool
 			want           APIKeysSummary
 		}{
-			{"whole org", "", "", false, APIKeysSummary{Total: 13, Active: 11, ExpiringSoon: 2}},
+			{"whole org", "", "", false, APIKeysSummary{Total: 14, Active: 12, ExpiringSoon: 2}},
 			{"user filter", u1.ID, "", false, APIKeysSummary{Total: 9, Active: 9, ExpiringSoon: 0}},
-			{"team filter", "", team.ID, false, APIKeysSummary{Total: 5, Active: 3, ExpiringSoon: 0}},
-			{"include deleted", "", "", true, APIKeysSummary{Total: 14, Active: 11, ExpiringSoon: 2}},
+			{"team filter without user is team keys only", "", team.ID, false, APIKeysSummary{Total: 1, Active: 1, ExpiringSoon: 0}},
+			{"team filter with user adds own keys of the team", u1.ID, team.ID, false, APIKeysSummary{Total: 4, Active: 4, ExpiringSoon: 0}},
+			{"team filter never exposes another user's keys", u2.ID, team.ID, false, APIKeysSummary{Total: 3, Active: 1, ExpiringSoon: 0}},
+			{"include deleted", "", "", true, APIKeysSummary{Total: 15, Active: 12, ExpiringSoon: 2}},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {

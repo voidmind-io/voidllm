@@ -240,22 +240,17 @@ func canSetKeyLimits(caller *auth.KeyInfo, key *db.APIKey) bool {
 }
 
 // apiKeyVisibleToCallerKey reports whether the given API key is within the visible
-// scope of the caller. Team admins may see keys scoped to their team or owned by
-// themselves. Members may only see keys they own.
+// scope of the caller below org_admin. Everyone sees the keys they own. A caller
+// of at least team_admin with a team context additionally sees the team keys of
+// that team. Another person's user key is never visible, even when it carries
+// the caller's team_id.
 func apiKeyVisibleToCallerKey(key *db.APIKey, caller *auth.KeyInfo) bool {
-	if auth.HasRole(caller.Role, auth.RoleTeamAdmin) {
-		// Team admin with a team context sees team-scoped keys for their team.
-		// A session key (no TeamID) falls through to the own-key check below.
-		if caller.TeamID != "" && key.TeamID != nil && *key.TeamID == caller.TeamID {
-			return true
-		}
-		if key.UserID != nil && *key.UserID == caller.UserID {
-			return true
-		}
-		return false
+	if caller.UserID != "" && key.UserID != nil && *key.UserID == caller.UserID {
+		return true
 	}
-	// Member sees only own keys.
-	return key.UserID != nil && *key.UserID == caller.UserID
+	return auth.HasRole(caller.Role, auth.RoleTeamAdmin) &&
+		key.KeyType == keygen.KeyTypeTeam &&
+		caller.TeamID != "" && key.TeamID != nil && *key.TeamID == caller.TeamID
 }
 
 // canRotateAPIKey reports whether the caller may rotate the given key based on
@@ -629,12 +624,12 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 }
 
 // GetAPIKey handles GET /api/v1/orgs/:org_id/keys/:key_id.
-// Org admins see any key in the org. Team admins see keys belonging to their team
-// or owned by themselves. Members see only their own keys.
+// Org admins see any key in the org. Team admins see the team keys of their team
+// and keys owned by themselves. Members see only their own keys.
 // Returns 404 if the key belongs to a different org or the caller lacks access.
 //
 // @Summary      Get an API key
-// @Description  Returns a single API key. Visibility is scoped by role: org admins see all keys, team admins see their team keys, members see only their own.
+// @Description  Returns a single API key. Visibility is scoped by role: org admins see all keys, team admins see their team keys and their own keys, members see only their own.
 // @Tags         keys
 // @Produce      json
 // @Param        org_id  path      string  true  "Organization ID"
@@ -677,8 +672,8 @@ func (h *Handler) GetAPIKey(c fiber.Ctx) error {
 }
 
 // ListAPIKeys handles GET /api/v1/orgs/:org_id/keys.
-// Org admins see all keys in the org. Team admins see keys scoped to their team
-// plus their own user keys. Members see only their own keys.
+// Org admins see all keys in the org. Team admins see the team keys of their team
+// plus their own keys of that team. Members see only their own keys.
 // Accepts query parameters: limit, cursor, and include_deleted=true (system admin only).
 //
 // @Summary      List API keys
@@ -717,11 +712,13 @@ func (h *Handler) ListAPIKeys(c fiber.Ctx) error {
 	case auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin):
 		// org_admin sees all keys — no additional filter.
 	case auth.HasRole(keyInfo.Role, auth.RoleTeamAdmin):
-		// team_admin sees keys for their team. Scoping by team_id covers both team
-		// keys and user keys that belong to team members within that team.
-		// A session key (no TeamID) falls back to showing only the caller's own keys.
+		// team_admin sees the team keys of their team plus their own keys of that
+		// team; the DB scope helper applies that rule. A machine caller has no
+		// UserID and therefore sees team keys only. A session key (no TeamID)
+		// falls back to showing only the caller's own keys.
 		if keyInfo.TeamID != "" {
 			filterTeamID = keyInfo.TeamID
+			filterUserID = keyInfo.UserID
 		} else {
 			filterUserID = keyInfo.UserID
 		}
@@ -775,8 +772,8 @@ func (h *Handler) ListAPIKeys(c fiber.Ctx) error {
 // UpdateAPIKey handles PATCH /api/v1/orgs/:org_id/keys/:key_id.
 // Org admins may update any org-level key and any key owned by themselves or by
 // a lower-ranked non-system-admin member; keys of system admins and peer org
-// admins are refused (403). Team admins may update keys scoped
-// to their team or owned by themselves. Members may only update their own keys.
+// admins are refused (403). Team admins may update the team keys of their team
+// or keys owned by themselves. Members may only update their own keys.
 // Only name, limits, and expires_at are updatable. Rate and token limit fields
 // may only be changed by org admins and system admins — see canSetKeyLimits
 // for the exact rule, including the restriction that an org-level

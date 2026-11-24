@@ -163,6 +163,12 @@ team-level, and org-level limits apply to it. Handing a team key to someone
 gives them the full team budget; there is no way to restrict a team key to a
 single member's allowance.
 
+**Key visibility below org admin.** Team admins and team-scoped keys (team keys
+and team-bound service account keys) see the team keys of their team and their
+own keys only, never another member's personal keys. Org admins see all keys in
+their org. Removing a member from a team revokes that member's keys bound to
+that team; their other keys are unaffected.
+
 ## Model Access Control
 
 Model access uses an allowlist model:
