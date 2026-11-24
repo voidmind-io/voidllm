@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/voidmind-io/voidllm/internal/money"
 )
@@ -27,15 +28,22 @@ type UserBudget struct {
 }
 
 // ListTeamsWithBudgets returns the active teams of an org that have a non-zero
-// daily or monthly token or cost limit, ordered by ID.
-func (d *DB) ListTeamsWithBudgets(ctx context.Context, orgID string) ([]Team, error) {
+// daily or monthly token or cost limit, newest first (IDs are time-sortable).
+// A non-empty teamID restricts the result to that team. A limit above zero
+// caps the number of rows; zero means no cap.
+func (d *DB) ListTeamsWithBudgets(ctx context.Context, orgID, teamID string, limit int) ([]Team, error) {
+	q := d.newQueryArgs()
 	query := "SELECT " + teamSelectColumns + " FROM teams" +
-		" WHERE org_id = " + d.dialect.Placeholder(1) +
+		" WHERE org_id = " + q.bind(orgID) +
 		" AND deleted_at IS NULL" +
-		" AND (daily_token_limit > 0 OR monthly_token_limit > 0 OR daily_cost_limit > 0 OR monthly_cost_limit > 0)" +
-		" ORDER BY id ASC"
+		" AND (daily_token_limit > 0 OR monthly_token_limit > 0 OR daily_cost_limit > 0 OR monthly_cost_limit > 0)"
+	if teamID != "" {
+		query += " AND id = " + q.bind(teamID)
+	}
+	query += " ORDER BY id DESC"
+	query += d.budgetLimitClause(q, limit)
 
-	rows, err := d.sql.QueryContext(ctx, query, orgID)
+	rows, err := d.sql.QueryContext(ctx, query, q.args...)
 	if err != nil {
 		return nil, fmt.Errorf("ListTeamsWithBudgets query: %w", err)
 	}
@@ -62,9 +70,10 @@ func (d *DB) ListTeamsWithBudgets(ctx context.Context, orgID string) ([]Team, er
 }
 
 // ListUserBudgets returns the memberships of an org whose user is active and
-// that have a non-zero daily or monthly token or cost limit, ordered by user
-// ID. A non-empty userID restricts the result to that user.
-func (d *DB) ListUserBudgets(ctx context.Context, orgID, userID string) ([]UserBudget, error) {
+// that have a non-zero daily or monthly token or cost limit, newest user first
+// (IDs are time-sortable). A non-empty userID restricts the result to that
+// user. A limit above zero caps the number of rows; zero means no cap.
+func (d *DB) ListUserBudgets(ctx context.Context, orgID, userID string, limit int) ([]UserBudget, error) {
 	q := d.newQueryArgs()
 	query := "SELECT om.user_id, u.display_name, u.email," +
 		" om.daily_token_limit, om.monthly_token_limit, om.daily_cost_limit, om.monthly_cost_limit" +
@@ -75,7 +84,8 @@ func (d *DB) ListUserBudgets(ctx context.Context, orgID, userID string) ([]UserB
 	if userID != "" {
 		query += " AND om.user_id = " + q.bind(userID)
 	}
-	query += " ORDER BY om.user_id ASC"
+	query += " ORDER BY om.user_id DESC"
+	query += d.budgetLimitClause(q, limit)
 
 	rows, err := d.sql.QueryContext(ctx, query, q.args...)
 	if err != nil {
@@ -100,16 +110,45 @@ func (d *DB) ListUserBudgets(ctx context.Context, orgID, userID string) ([]UserB
 	return users, nil
 }
 
-// ListKeysWithBudgets returns the active, non-session API keys of an org that
-// have a non-zero daily or monthly token or cost limit, ordered by ID.
-func (d *DB) ListKeysWithBudgets(ctx context.Context, orgID string) ([]APIKey, error) {
-	query := "SELECT " + apiKeySelectColumns + " FROM api_keys" +
-		" WHERE org_id = " + d.dialect.Placeholder(1) +
-		" AND deleted_at IS NULL AND key_type != 'session_key'" +
-		" AND (daily_token_limit > 0 OR monthly_token_limit > 0 OR daily_cost_limit > 0 OR monthly_cost_limit > 0)" +
-		" ORDER BY id ASC"
+// KeyBudgetFilter selects which limited keys ListKeysWithBudgets returns.
+type KeyBudgetFilter struct {
+	// All returns every limited key of the org and ignores UserID and TeamID.
+	All bool
+	// UserID selects the keys owned by this user.
+	UserID string
+	// TeamID selects the team keys (key type team_key) of this team.
+	TeamID string
+	// Limit caps the number of rows when above zero; zero means no cap.
+	Limit int
+}
 
-	rows, err := d.sql.QueryContext(ctx, query, orgID)
+// ListKeysWithBudgets returns the active, non-session API keys of an org that
+// have a non-zero daily or monthly token or cost limit, newest first (IDs are
+// time-sortable). Unless f.All is set, only keys matching f.UserID or f.TeamID
+// are returned; a filter with neither returns no keys.
+func (d *DB) ListKeysWithBudgets(ctx context.Context, orgID string, f KeyBudgetFilter) ([]APIKey, error) {
+	q := d.newQueryArgs()
+	query := "SELECT " + apiKeySelectColumns + " FROM api_keys" +
+		" WHERE org_id = " + q.bind(orgID) +
+		" AND deleted_at IS NULL AND key_type != 'session_key'" +
+		" AND (daily_token_limit > 0 OR monthly_token_limit > 0 OR daily_cost_limit > 0 OR monthly_cost_limit > 0)"
+	if !f.All {
+		var owners []string
+		if f.UserID != "" {
+			owners = append(owners, "user_id = "+q.bind(f.UserID))
+		}
+		if f.TeamID != "" {
+			owners = append(owners, "(key_type = 'team_key' AND team_id = "+q.bind(f.TeamID)+")")
+		}
+		if len(owners) == 0 {
+			return nil, nil
+		}
+		query += " AND (" + strings.Join(owners, " OR ") + ")"
+	}
+	query += " ORDER BY id DESC"
+	query += d.budgetLimitClause(q, f.Limit)
+
+	rows, err := d.sql.QueryContext(ctx, query, q.args...)
 	if err != nil {
 		return nil, fmt.Errorf("ListKeysWithBudgets query: %w", err)
 	}
@@ -135,4 +174,13 @@ func (d *DB) ListKeysWithBudgets(ctx context.Context, orgID string) ([]APIKey, e
 		return nil, fmt.Errorf("ListKeysWithBudgets rows: %w", err)
 	}
 	return keys, nil
+}
+
+// budgetLimitClause returns a LIMIT clause binding limit, or an empty string
+// when limit is not above zero.
+func (d *DB) budgetLimitClause(q *queryArgs, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	return " LIMIT " + q.bind(limit)
 }

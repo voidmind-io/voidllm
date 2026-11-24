@@ -22,6 +22,11 @@ const (
 	budgetWarnPercent = 80.0
 	// maxBudgetStatusEntries caps the number of budgets in one response.
 	maxBudgetStatusEntries = 50
+	// maxBudgetSubjects caps the number of scopes whose usage is read for one
+	// response. Each scope kind is loaded newest first and the total is cut
+	// to this size, so an org with more limited scopes lists the top
+	// maxBudgetStatusEntries budgets of the newest maxBudgetSubjects scopes.
+	maxBudgetSubjects = 500
 )
 
 // budgetStatusEntry is the usage of one budget (scope, metric and window) in
@@ -106,27 +111,21 @@ func (h *Handler) BudgetStatus(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to load budget status")
 	}
 
-	usage := map[string]ratelimit.WindowUsage{}
-	if h.BudgetCounter != nil && len(subjects) > 0 {
-		scopeKeys := make([]string, len(subjects))
-		for i, s := range subjects {
-			scopeKeys[i] = s.counterKey
-		}
-		usage, err = h.BudgetCounter.Snapshot(ctx, scopeKeys)
-		if err != nil {
-			h.Log.LogAttrs(ctx, slog.LevelError, "budget status: snapshot",
-				slog.String("org_id", keyInfo.OrgID),
-				slog.String("error", err.Error()),
-			)
-			return apierror.Send(c, fiber.StatusServiceUnavailable, "unavailable", "budget usage is temporarily unavailable")
+	// The windows and reset times derive from one instant taken before the
+	// snapshot. When the UTC day rolled over while the snapshot was read, the
+	// usage may belong to either day, so it is read once more under the new
+	// instant.
+	now := h.budgetNow()
+	usage, err := h.budgetUsage(c, keyInfo.OrgID, subjects)
+	if err == nil {
+		if after := h.budgetNow(); !sameUTCDay(now, after) {
+			now = after
+			usage, err = h.budgetUsage(c, keyInfo.OrgID, subjects)
 		}
 	}
-
-	now := time.Now()
-	if h.BudgetClock != nil {
-		now = h.BudgetClock()
+	if err != nil {
+		return apierror.Send(c, fiber.StatusServiceUnavailable, "unavailable", "budget usage is temporarily unavailable")
 	}
-	now = now.UTC()
 	dayReset := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
 	monthReset := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC)
 
@@ -146,7 +145,7 @@ func (h *Handler) BudgetStatus(c fiber.Ctx) error {
 	resp := budgetStatusResponse{
 		Currency:       h.Currency,
 		CostEnforced:   h.License != nil && license.CostBudgetsEnabled(h.License.Load()),
-		UnpricedModels: h.unpricedModels(),
+		UnpricedModels: h.unpricedModels(keyInfo),
 		Budgets:        entries,
 		Warnings:       []budgetStatusEntry{},
 	}
@@ -199,32 +198,88 @@ func appendCostEntry(dst []budgetStatusEntry, s budgetSubject, window string, li
 	})
 }
 
+// budgetNow returns the current time in UTC from the configured clock.
+func (h *Handler) budgetNow() time.Time {
+	if h.BudgetClock != nil {
+		return h.BudgetClock().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// sameUTCDay reports whether a and b fall on the same UTC calendar day.
+func sameUTCDay(a, b time.Time) bool {
+	ay, am, ad := a.UTC().Date()
+	by, bm, bd := b.UTC().Date()
+	return ay == by && am == bm && ad == bd
+}
+
+// budgetUsage reads the usage of the subjects from the budget counter. It
+// returns an empty result when no counter is configured or there are no
+// subjects; a snapshot failure is logged and returned.
+func (h *Handler) budgetUsage(c fiber.Ctx, orgID string, subjects []budgetSubject) (map[string]ratelimit.WindowUsage, error) {
+	if h.BudgetCounter == nil || len(subjects) == 0 {
+		return map[string]ratelimit.WindowUsage{}, nil
+	}
+	scopeKeys := make([]string, len(subjects))
+	for i, s := range subjects {
+		scopeKeys[i] = s.counterKey
+	}
+	ctx := c.Context()
+	usage, err := h.BudgetCounter.Snapshot(ctx, scopeKeys)
+	if err != nil {
+		h.Log.LogAttrs(ctx, slog.LevelError, "budget status: snapshot",
+			slog.String("org_id", orgID),
+			slog.String("error", err.Error()),
+		)
+		return nil, err
+	}
+	return usage, nil
+}
+
 // unpricedModels returns the sorted names of the registry models whose prices
-// are all zero. The result is never nil.
-func (h *Handler) unpricedModels() []string {
+// are all zero and that the caller may access, using the same access check as
+// /me/available-models. The result is never nil.
+func (h *Handler) unpricedModels(caller *auth.KeyInfo) []string {
 	names := []string{}
 	if h.Registry == nil {
 		return names
 	}
 	for _, m := range h.Registry.AllModels() {
 		p := m.Pricing
-		if p.InputPer1M == 0 && p.OutputPer1M == 0 && p.CachedInputPer1M == 0 && p.CacheWritePer1M == 0 {
-			names = append(names, m.Name)
+		if p.InputPer1M != 0 || p.OutputPer1M != 0 || p.CachedInputPer1M != 0 || p.CacheWritePer1M != 0 {
+			continue
 		}
+		if h.AccessCache != nil && !h.AccessCache.Check(caller.OrgID, caller.TeamID, caller.ID, m.Name) {
+			continue
+		}
+		names = append(names, m.Name)
 	}
 	sort.Strings(names)
 	return names
 }
 
 // budgetSubjects loads the scopes with a non-zero limit that the caller may
-// see. The visibility matches the key list: org_admin and above see the whole
-// org, team_admin their team, its keys and their own user and keys, members
-// only their own user and keys.
+// see, filtered in SQL and capped at maxBudgetSubjects. org_admin and above see
+// the whole org, team_admin their team, its team keys and their own user and
+// keys, members only their own user and keys. A team_admin without a team on
+// the key (a browser session) gets the team resolved through membership.
 func (h *Handler) budgetSubjects(c fiber.Ctx, caller *auth.KeyInfo) ([]budgetSubject, error) {
 	ctx := c.Context()
 	orgID := caller.OrgID
 	isOrgAdmin := auth.HasRole(caller.Role, auth.RoleOrgAdmin)
 	isTeamAdmin := auth.HasRole(caller.Role, auth.RoleTeamAdmin)
+
+	teamID := ""
+	if !isOrgAdmin && isTeamAdmin {
+		teamID = caller.TeamID
+		if teamID == "" && caller.UserID != "" {
+			resolved, err := h.DB.GetUserTeamID(ctx, orgID, caller.UserID)
+			if err != nil {
+				return nil, err
+			}
+			teamID = resolved
+		}
+	}
 
 	var subjects []budgetSubject
 
@@ -242,15 +297,12 @@ func (h *Handler) budgetSubjects(c fiber.Ctx, caller *auth.KeyInfo) ([]budgetSub
 		}
 	}
 
-	if isOrgAdmin || (isTeamAdmin && caller.TeamID != "") {
-		teams, err := h.DB.ListTeamsWithBudgets(ctx, orgID)
+	if isOrgAdmin || teamID != "" {
+		teams, err := h.DB.ListTeamsWithBudgets(ctx, orgID, teamID, maxBudgetSubjects)
 		if err != nil {
 			return nil, err
 		}
 		for _, t := range teams {
-			if !isOrgAdmin && t.ID != caller.TeamID {
-				continue
-			}
 			subjects = append(subjects, budgetSubject{
 				scope: "team", id: t.ID, name: t.Name, counterKey: ratelimit.TeamScope(t.ID),
 				dailyTok: t.DailyTokenLimit, monthlyTok: t.MonthlyTokenLimit,
@@ -266,7 +318,7 @@ func (h *Handler) budgetSubjects(c fiber.Ctx, caller *auth.KeyInfo) ([]budgetSub
 		userFilter = caller.UserID
 	}
 	if isOrgAdmin || userFilter != "" {
-		users, err := h.DB.ListUserBudgets(ctx, orgID, userFilter)
+		users, err := h.DB.ListUserBudgets(ctx, orgID, userFilter, maxBudgetSubjects)
 		if err != nil {
 			return nil, err
 		}
@@ -283,20 +335,22 @@ func (h *Handler) budgetSubjects(c fiber.Ctx, caller *auth.KeyInfo) ([]budgetSub
 		}
 	}
 
-	keys, err := h.DB.ListKeysWithBudgets(ctx, orgID)
+	keys, err := h.DB.ListKeysWithBudgets(ctx, orgID, db.KeyBudgetFilter{
+		All: isOrgAdmin, UserID: userFilter, TeamID: teamID, Limit: maxBudgetSubjects,
+	})
 	if err != nil {
 		return nil, err
 	}
 	for i := range keys {
 		k := &keys[i]
-		if !isOrgAdmin && !apiKeyVisibleToCallerKey(k, caller) {
-			continue
-		}
 		subjects = append(subjects, budgetSubject{
 			scope: "key", id: k.ID, name: k.Name, counterKey: ratelimit.KeyScope(k.ID),
 			dailyTok: k.DailyTokenLimit, monthlyTok: k.MonthlyTokenLimit,
 			dailyCost: k.DailyCostLimit, monthlyCost: k.MonthlyCostLimit,
 		})
+	}
+	if len(subjects) > maxBudgetSubjects {
+		subjects = subjects[:maxBudgetSubjects]
 	}
 	return subjects, nil
 }

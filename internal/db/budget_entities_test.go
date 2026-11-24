@@ -26,7 +26,7 @@ func TestBudgetEntityLists(t *testing.T) {
 		}
 		mustCreateTeam(t, d, CreateTeamParams{OrgID: other.ID, Name: "foreign", Slug: "foreign", DailyTokenLimit: 1})
 
-		teams, err := d.ListTeamsWithBudgets(ctx, org.ID)
+		teams, err := d.ListTeamsWithBudgets(ctx, org.ID, "", 0)
 		if err != nil {
 			t.Fatalf("ListTeamsWithBudgets: %v", err)
 		}
@@ -36,6 +36,15 @@ func TestBudgetEntityLists(t *testing.T) {
 		got := map[string]bool{teams[0].ID: true, teams[1].ID: true}
 		if !got[tokTeam.ID] || !got[costTeam.ID] {
 			t.Errorf("teams = %v, want %s and %s", got, tokTeam.ID, costTeam.ID)
+		}
+
+		oneTeam, err := d.ListTeamsWithBudgets(ctx, org.ID, costTeam.ID, 0)
+		if err != nil || len(oneTeam) != 1 || oneTeam[0].ID != costTeam.ID {
+			t.Errorf("team-filtered ListTeamsWithBudgets = %+v, %v", oneTeam, err)
+		}
+		capped, err := d.ListTeamsWithBudgets(ctx, org.ID, "", 1)
+		if err != nil || len(capped) != 1 {
+			t.Errorf("limited ListTeamsWithBudgets = %d rows, %v, want 1", len(capped), err)
 		}
 
 		// Memberships.
@@ -69,7 +78,7 @@ func TestBudgetEntityLists(t *testing.T) {
 			t.Fatalf("DeleteUser: %v", err)
 		}
 
-		users, err := d.ListUserBudgets(ctx, org.ID, "")
+		users, err := d.ListUserBudgets(ctx, org.ID, "", 0)
 		if err != nil {
 			t.Fatalf("ListUserBudgets: %v", err)
 		}
@@ -86,9 +95,14 @@ func TestBudgetEntityLists(t *testing.T) {
 		if byID[u2.ID].MonthlyCostLimit != money.Micros(1_000_000) {
 			t.Errorf("user2 = %+v", byID[u2.ID])
 		}
-		one, err := d.ListUserBudgets(ctx, org.ID, u2.ID)
+		one, err := d.ListUserBudgets(ctx, org.ID, u2.ID, 0)
 		if err != nil || len(one) != 1 || one[0].UserID != u2.ID {
 			t.Errorf("filtered ListUserBudgets = %+v, %v", one, err)
+		}
+
+		cappedUsers, err := d.ListUserBudgets(ctx, org.ID, "", 1)
+		if err != nil || len(cappedUsers) != 1 {
+			t.Errorf("limited ListUserBudgets = %d rows, %v, want 1", len(cappedUsers), err)
 		}
 
 		// Keys.
@@ -111,7 +125,7 @@ func TestBudgetEntityLists(t *testing.T) {
 			t.Fatalf("DeleteAPIKey: %v", err)
 		}
 
-		keys, err := d.ListKeysWithBudgets(ctx, org.ID)
+		keys, err := d.ListKeysWithBudgets(ctx, org.ID, KeyBudgetFilter{All: true})
 		if err != nil {
 			t.Fatalf("ListKeysWithBudgets: %v", err)
 		}
@@ -121,6 +135,47 @@ func TestBudgetEntityLists(t *testing.T) {
 		kg := map[string]bool{keys[0].ID: true, keys[1].ID: true}
 		if !kg[k1.ID] || !kg[k2.ID] {
 			t.Errorf("keys = %v", kg)
+		}
+
+		// Filtered: user-owned keys are all owned by u1; a team key of tokTeam
+		// and a user key of u2 exercise the OR and the type restriction.
+		tp := testKeyParams(org.ID, u2.ID, tokTeam.ID, u1.ID)
+		tp.Name = "teamkey"
+		tp.KeyType = keygen.KeyTypeTeam
+		tp.KeyHash = keygen.Hash("teamkey", testHMACSecret)
+		tp.UserID = nil
+		tp.DailyTokenLimit = 7
+		tk := mustCreateAPIKey(t, d, tp)
+
+		ids := func(f KeyBudgetFilter) map[string]bool {
+			t.Helper()
+			ks, err := d.ListKeysWithBudgets(ctx, org.ID, f)
+			if err != nil {
+				t.Fatalf("ListKeysWithBudgets(%+v): %v", f, err)
+			}
+			out := map[string]bool{}
+			for _, k := range ks {
+				out[k.ID] = true
+			}
+			return out
+		}
+		if got := ids(KeyBudgetFilter{UserID: u2.ID}); len(got) != 0 {
+			t.Errorf("user u2 keys = %v, want none", got)
+		}
+		if got := ids(KeyBudgetFilter{UserID: u1.ID}); len(got) != 2 || !got[k1.ID] || !got[k2.ID] {
+			t.Errorf("user u1 keys = %v", got)
+		}
+		if got := ids(KeyBudgetFilter{TeamID: tokTeam.ID}); len(got) != 1 || !got[tk.ID] {
+			t.Errorf("team keys = %v, want only the team key", got)
+		}
+		if got := ids(KeyBudgetFilter{UserID: u1.ID, TeamID: tokTeam.ID}); len(got) != 3 {
+			t.Errorf("user+team keys = %v, want 3", got)
+		}
+		if got := ids(KeyBudgetFilter{}); len(got) != 0 {
+			t.Errorf("empty filter keys = %v, want none", got)
+		}
+		if got := ids(KeyBudgetFilter{All: true, Limit: 2}); len(got) != 2 {
+			t.Errorf("limited keys = %d, want 2", len(got))
 		}
 	})
 }

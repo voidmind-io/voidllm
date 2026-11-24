@@ -50,6 +50,7 @@ type budgetStatusJSON struct {
 // plus usage in a counter pinned to a fixed clock.
 type budgetFixture struct {
 	app      *fiber.App
+	handler  *admin.Handler
 	database *db.DB
 	keyCache *cache.Cache[string, auth.KeyInfo]
 	counter  *ratelimit.MemoryBudgetCounter
@@ -99,7 +100,7 @@ func newBudgetFixture(t *testing.T, name string, licensed bool, now time.Time, m
 	app := fiber.New()
 	admin.RegisterRoutes(app, handler, keyCache, testHMACSecret, nil)
 
-	f := &budgetFixture{app: app, database: database, keyCache: keyCache, counter: counter}
+	f := &budgetFixture{app: app, handler: handler, database: database, keyCache: keyCache, counter: counter}
 
 	org, err := database.CreateOrg(ctx, db.CreateOrgParams{
 		Name: "Acme", Slug: "acme-" + name, DailyTokenLimit: 1000, MonthlyCostLimit: money.Micros(100_000_000),
