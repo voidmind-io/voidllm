@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && node scripts/copy-swagger-ui.mjs",
     "lint": "eslint .",
     "test": "vitest",
     "preview": "vite preview"
@@ -35,6 +35,7 @@
     "eslint-plugin-react-refresh": "^0.5.7",
     "globals": "^17.8.0",
     "jsdom": "^29.0.0",
+    "swagger-ui-dist": "5.34.1",
     "tailwindcss": "^4.3.5",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.71.2",
