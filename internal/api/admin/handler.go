@@ -21,6 +21,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/mcp"
 	"github.com/voidmind-io/voidllm/internal/proxy"
+	"github.com/voidmind-io/voidllm/internal/ratelimit"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
 	"github.com/voidmind-io/voidllm/internal/sso"
 	"github.com/voidmind-io/voidllm/internal/update"
@@ -76,7 +77,14 @@ type Handler struct {
 	// Currency is the ISO 4217 code that model prices and cost limits are
 	// denominated in, from settings.currency. Exposed read-only on GET /me.
 	Currency string
-	Log      *slog.Logger
+	// BudgetCounter provides the usage of token and cost budgets for
+	// GET /budgets/status. It must be the counter the proxy enforces with.
+	// Nil reports zero usage.
+	BudgetCounter ratelimit.BudgetCounter
+	// BudgetClock returns the current time for the budget windows and reset
+	// times. Nil means time.Now. It must match the clock of BudgetCounter.
+	BudgetClock func() time.Time
+	Log         *slog.Logger
 	// AWSSigner signs Bedrock IAM test-connection probes. Nil makes such
 	// probes report that credentials are unavailable.
 	AWSSigner proxy.BedrockSigner

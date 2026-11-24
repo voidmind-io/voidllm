@@ -10,30 +10,17 @@ import (
 	"github.com/voidmind-io/voidllm/internal/db"
 )
 
-// budgetWarning describes a token budget that has reached or exceeded 80% of
-// the configured limit.
-type budgetWarning struct {
-	// Window is "daily" or "monthly".
-	Window string `json:"window"`
-	// Scope is always "org" for organization-level limits.
-	Scope       string  `json:"scope"`
-	Limit       int64   `json:"limit"`
-	Usage       int64   `json:"usage"`
-	PercentUsed float64 `json:"percent_used"`
-}
-
 // dashboardStatsResponse is the JSON envelope returned by DashboardStats.
 // Fields tagged with omitempty are only included when relevant to the caller's scope.
 type dashboardStatsResponse struct {
 	// Scope indicates the data boundary: "org", "team", or "user".
-	Scope           string          `json:"scope"`
-	ActiveKeys      int             `json:"active_keys"`
-	TotalTeams      int             `json:"total_teams,omitempty"`
-	TotalMembers    int             `json:"total_members,omitempty"`
-	Requests24h     int64           `json:"requests_24h"`
-	Tokens24h       int64           `json:"tokens_24h"`
-	CostEstimate24h float64         `json:"cost_estimate_24h"`
-	BudgetWarnings  []budgetWarning `json:"budget_warnings,omitempty"`
+	Scope           string  `json:"scope"`
+	ActiveKeys      int     `json:"active_keys"`
+	TotalTeams      int     `json:"total_teams,omitempty"`
+	TotalMembers    int     `json:"total_members,omitempty"`
+	Requests24h     int64   `json:"requests_24h"`
+	Tokens24h       int64   `json:"tokens_24h"`
+	CostEstimate24h float64 `json:"cost_estimate_24h"`
 	// ModelsHealthy is the count of registered models whose current health
 	// status is "healthy". Zero when health monitoring is not enabled.
 	ModelsHealthy int `json:"models_healthy"`
@@ -189,53 +176,6 @@ func (h *Handler) DashboardStats(c fiber.Ctx) error {
 	resp.Requests24h = agg.TotalRequests
 	resp.Tokens24h = agg.TotalTokens
 	resp.CostEstimate24h = agg.CostEstimate
-
-	if resp.Scope == "org" {
-		org, err := h.DB.GetOrg(ctx, orgID)
-		if err != nil {
-			h.Log.LogAttrs(ctx, slog.LevelError, "dashboard: get org for budget warnings",
-				slog.String("org_id", orgID),
-				slog.String("error", err.Error()),
-			)
-			return apierror.InternalError(c, "failed to load dashboard stats")
-		}
-
-		const warnThreshold = 0.80
-
-		if org.DailyTokenLimit > 0 {
-			pct := float64(agg.TotalTokens) / float64(org.DailyTokenLimit)
-			if pct >= warnThreshold {
-				resp.BudgetWarnings = append(resp.BudgetWarnings, budgetWarning{
-					Window:      "daily",
-					Scope:       "org",
-					Limit:       org.DailyTokenLimit,
-					Usage:       agg.TotalTokens,
-					PercentUsed: pct,
-				})
-			}
-		}
-
-		if org.MonthlyTokenLimit > 0 {
-			monthlyUsage, err := h.DB.GetMonthlyTokenUsage(ctx, orgID)
-			if err != nil {
-				h.Log.LogAttrs(ctx, slog.LevelError, "dashboard: get monthly token usage",
-					slog.String("org_id", orgID),
-					slog.String("error", err.Error()),
-				)
-				return apierror.InternalError(c, "failed to load dashboard stats")
-			}
-			pct := float64(monthlyUsage) / float64(org.MonthlyTokenLimit)
-			if pct >= warnThreshold {
-				resp.BudgetWarnings = append(resp.BudgetWarnings, budgetWarning{
-					Window:      "monthly",
-					Scope:       "org",
-					Limit:       org.MonthlyTokenLimit,
-					Usage:       monthlyUsage,
-					PercentUsed: pct,
-				})
-			}
-		}
-	}
 
 	if h.HealthChecker != nil {
 		for _, mh := range h.HealthChecker.GetAllHealth() {
