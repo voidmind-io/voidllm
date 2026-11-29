@@ -64,6 +64,8 @@ Multi-instance requires both PostgreSQL (shared state) and Redis (distributed ra
 
 **Note:** Schema migrations currently run on every pod startup. With multiple replicas, pods may briefly race during rolling updates. PostgreSQL's transaction isolation prevents corruption, but you may see transient errors in logs. A dedicated migration hook is planned ([#48](https://github.com/voidmind-io/voidllm/issues/48)).
 
+The currency used for costs and budgets defaults to USD; set an ISO 4217 code with `--set config.settings.currency=EUR`.
+
 ## Enterprise Features
 
 Enterprise features are disabled by default and must be explicitly enabled. Add these to your existing `helm install` or `helm upgrade`:

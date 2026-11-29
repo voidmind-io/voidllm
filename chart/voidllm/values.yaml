@@ -78,6 +78,8 @@ config:
     tokenCounting:
       enabled: true
     softLimitThreshold: 0.9
+    # -- ISO 4217 currency code for cost and budget display (empty = app default, USD)
+    currency: ""
     audit:
       # -- Enable enterprise audit logging (requires license with audit_logs feature)
       enabled: false
