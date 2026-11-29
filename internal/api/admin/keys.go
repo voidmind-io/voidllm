@@ -599,6 +599,7 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 		}
 		h.KeyCache.Set(rec.KeyHash, ki)
 	}
+	h.publishKeyReload("create api key")
 
 	resp := createAPIKeyResponse{
 		ID:                apiKey.ID,
@@ -958,6 +959,7 @@ func (h *Handler) UpdateAPIKey(c fiber.Ctx) error {
 			)
 		}
 		h.KeyCache.Set(rec.KeyHash, ki)
+		h.publishKeyReload("update api key")
 	}
 
 	return c.JSON(apiKeyToResponse(apiKey))
@@ -1195,6 +1197,8 @@ func (h *Handler) RotateAPIKey(c fiber.Ctx) error {
 			)
 		}
 	}
+
+	h.publishKeyReload("rotate api key")
 
 	resp := rotateKeyResponse{
 		NewKey: rotatedKeyInfo{

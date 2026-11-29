@@ -85,7 +85,7 @@ redis:
   # url: redis://redis:6379/0     # no password
 
   # Prefix for all VoidLLM keys in Redis (useful if Redis is shared)
-  key_prefix: voidllm:
+  key_prefix: "voidllm:"
 
 
 # =============================================================================

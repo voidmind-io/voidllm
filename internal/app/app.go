@@ -557,6 +557,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	var redisClient *voidredis.Client
 
 	if cfg.Redis.Enabled {
+		voidredis.SetLogger(log)
 		conn, redisErr := voidredis.NewUnverified(cfg.Redis.URL, cfg.Redis.KeyPrefix)
 		if redisErr != nil {
 			log.LogAttrs(ctx, slog.LevelError, "redis configuration invalid, continuing without redis",
@@ -589,7 +590,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			return nil, fmt.Errorf("start budget counter: %w", err)
 		}
 		budgetCounter = redisBudget
-		log.LogAttrs(ctx, slog.LevelInfo, "token budgets: distributed (Redis)")
+		log.LogAttrs(ctx, slog.LevelInfo, "budgets: distributed (Redis)")
 	} else {
 		memBudget := ratelimit.NewMemoryBudgetCounter()
 		if err := memBudget.Seed(ctx, (*dbUsageSeeder)(database)); err != nil {
@@ -597,7 +598,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			return nil, fmt.Errorf("seed budget counter: %w", err)
 		}
 		budgetCounter = memBudget
-		log.LogAttrs(ctx, slog.LevelInfo, "token budgets: in-memory (single instance)")
+		log.LogAttrs(ctx, slog.LevelInfo, "budgets: in-memory (single instance)")
 	}
 
 	// Step 8: start usage logger (always) and audit logger (if enabled).
@@ -1136,6 +1137,17 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 					)
 				}
 				keyCache.Set(rec.KeyHash, ki)
+			}
+			if redisClient != nil {
+				go func() {
+					pubCtx, pubCancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer pubCancel()
+					if pubErr := redisClient.PublishInvalidation(pubCtx, voidredis.ChannelKeys, auth.KeyInvalidationReload); pubErr != nil {
+						log.LogAttrs(pubCtx, slog.LevelError, "mcp create key: publish key cache invalidation",
+							slog.String("error", pubErr.Error()),
+						)
+					}
+				}()
 			}
 
 			return map[string]any{
