@@ -53,13 +53,35 @@ func withShrunkListenTimings(t *testing.T) {
 // running handle, so a test can observe exactly when — and how many times —
 // an upstream was connected to, independent of what that connection's
 // response actually contains.
+//
+// handle's request context additionally ends when the server is being shut
+// down (t.Cleanup), not only when the client's disconnect is noticed. Go's
+// HTTP/1 server only notices a vanished client (and so cancels r.Context())
+// once its background read has started, which can be missed when a client
+// cancels while the request is still being received; a handler blocking on
+// r.Context().Done() alone could then never return, and httptest.Server.Close
+// — which waits for every active handler — would hang until the package
+// timeout.
 func newRecordingServer(t *testing.T, connected chan<- time.Time, handle http.HandlerFunc) *httptest.Server {
 	t.Helper()
+	shutdown := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		go func() {
+			select {
+			case <-shutdown:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
 		connected <- time.Now()
-		handle(w, r)
+		handle(w, r.WithContext(ctx))
 	}))
+	// srv.Close is registered first so it runs last (LIFO): handlers are
+	// released by closing shutdown before Close starts waiting for them.
 	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(shutdown) })
 	return srv
 }
 
@@ -111,6 +133,24 @@ func alwaysUnsupported404(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusNotFound)
 }
 
+// stopWithin calls m.Stop and fails t, instead of hanging the whole test
+// binary until the package timeout, if Stop has not returned within a
+// generous bound (far above any healthy teardown, which is milliseconds even
+// under -race on a loaded runner).
+func stopWithin(t *testing.T, m *mcp.ListenManager) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Stop()
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Errorf("ListenManager.Stop did not return within 30s: a listener or refresh goroutine is stuck")
+	}
+}
+
 // recvWithin waits up to timeout for a value on ch, failing t if none
 // arrives — the bounded "did (not) happen" idiom this package's own testing
 // conventions require in place of a sleep.
@@ -151,7 +191,7 @@ func TestListenManager_Reconcile_StartsOneListenerPerTarget(t *testing.T) {
 	srv2 := newRecordingServer(t, connected2, ackThenBlock)
 
 	manager := mcp.NewListenManager(func(context.Context, string) {})
-	t.Cleanup(manager.Stop)
+	t.Cleanup(func() { stopWithin(t, manager) })
 
 	manager.Reconcile([]mcp.ListenTarget{
 		{ServerID: "s1", Transport: newModernTransport(srv1.URL, "none", "", "")},
@@ -182,7 +222,7 @@ func TestListenManager_Reconcile_RemovingTargetCancelsIt_UpstreamSeesDisconnect(
 	})
 
 	manager := mcp.NewListenManager(func(context.Context, string) {})
-	t.Cleanup(manager.Stop)
+	t.Cleanup(func() { stopWithin(t, manager) })
 
 	manager.Reconcile([]mcp.ListenTarget{
 		{ServerID: "s1", Transport: newModernTransport(srv.URL, "none", "", "")},
@@ -210,7 +250,7 @@ func TestListenManager_Reconcile_ChangedTransportPointerRestarts(t *testing.T) {
 	newSrv := newRecordingServer(t, newConnected, ackThenBlock)
 
 	manager := mcp.NewListenManager(func(context.Context, string) {})
-	t.Cleanup(manager.Stop)
+	t.Cleanup(func() { stopWithin(t, manager) })
 
 	manager.Reconcile([]mcp.ListenTarget{
 		{ServerID: "s1", Transport: newModernTransport(oldSrv.URL, "none", "", "")},
@@ -249,7 +289,7 @@ func TestListenManager_Reconcile_TransportChange_NewListenerWaitsForOldGoroutine
 	// listener, which would otherwise re-enter the still-installed hook
 	// (see hookStarted's own once-guard below for the belt-and-suspenders
 	// half of this) after this test's own assertions no longer expect it.
-	t.Cleanup(manager.Stop)
+	t.Cleanup(func() { stopWithin(t, manager) })
 
 	const exitDelay = 200 * time.Millisecond
 	hookStarted := make(chan struct{})
@@ -306,7 +346,7 @@ func TestListenManager_Reconcile_SupersessionChain_ThirdListenerWaitsForOriginal
 	// Registered BEFORE the hook-clearing cleanup below, so it runs AFTER
 	// that one during t.Cleanup's LIFO unwind — see the sibling
 	// single-supersession test's own doc for why this ordering matters.
-	t.Cleanup(manager.Stop)
+	t.Cleanup(func() { stopWithin(t, manager) })
 
 	const exitDelay = 200 * time.Millisecond
 	hookStarted := make(chan struct{})
@@ -480,7 +520,7 @@ func TestListenManager_ReconnectAfterGracefulEnd(t *testing.T) {
 	srv := newRecordingServer(t, connected, ackThenGracefulEnd)
 
 	manager := mcp.NewListenManager(func(context.Context, string) {})
-	t.Cleanup(manager.Stop)
+	t.Cleanup(func() { stopWithin(t, manager) })
 
 	manager.Reconcile([]mcp.ListenTarget{
 		{ServerID: "s1", Transport: newModernTransport(srv.URL, "none", "", "")},
@@ -513,7 +553,7 @@ func TestListenManager_SecondAckTriggersOnToolsChanged_FirstAckDoesNot(t *testin
 
 	toolsChanged := make(chan string, 8)
 	manager := mcp.NewListenManager(func(_ context.Context, serverID string) { toolsChanged <- serverID })
-	t.Cleanup(manager.Stop)
+	t.Cleanup(func() { stopWithin(t, manager) })
 
 	manager.Reconcile([]mcp.ListenTarget{
 		{ServerID: "srv-x", Transport: newModernTransport(srv.URL, "none", "", "")},
@@ -570,7 +610,7 @@ func TestListenManager_AbruptDisconnectAfterAck_ReconnectsAndFiresOnNextAck(t *t
 
 	toolsChanged := make(chan string, 8)
 	manager := mcp.NewListenManager(func(_ context.Context, serverID string) { toolsChanged <- serverID })
-	t.Cleanup(manager.Stop)
+	t.Cleanup(func() { stopWithin(t, manager) })
 
 	manager.Reconcile([]mcp.ListenTarget{
 		{ServerID: "srv-y", Transport: newModernTransport(srv.URL, "none", "", "")},
@@ -603,7 +643,7 @@ func TestListenManager_Unsupported_NoRetryWithinWindow_ThenRetryAfter(t *testing
 	srv := newRecordingServer(t, connected, alwaysUnsupported404)
 
 	manager := mcp.NewListenManager(func(context.Context, string) {})
-	t.Cleanup(manager.Stop)
+	t.Cleanup(func() { stopWithin(t, manager) })
 
 	manager.Reconcile([]mcp.ListenTarget{
 		{ServerID: "s1", Transport: newModernTransport(srv.URL, "none", "", "")},
@@ -681,7 +721,7 @@ func TestListenManager_BackoffGrowsWithoutAck_ResetsAfterAck(t *testing.T) {
 	})
 
 	manager := mcp.NewListenManager(func(context.Context, string) {})
-	t.Cleanup(manager.Stop)
+	t.Cleanup(func() { stopWithin(t, manager) })
 
 	manager.Reconcile([]mcp.ListenTarget{
 		{ServerID: "s1", Transport: newModernTransport(srv.URL, "none", "", "")},
@@ -842,7 +882,7 @@ func TestListenManager_SecondSignalDuringRefresh_NotLost_ExactlyTwoFetches(t *te
 	// FIRST: it cancels the listener, closing this test's one connection
 	// cleanly, before srv.Close ever has to wait for it — matching every
 	// other test in this file's identical cleanup ordering.
-	t.Cleanup(manager.Stop)
+	t.Cleanup(func() { stopWithin(t, manager) })
 
 	manager.Reconcile([]mcp.ListenTarget{
 		{ServerID: "srv-dedup", Transport: newModernTransport(srv.URL, "none", "", "")},
@@ -941,7 +981,7 @@ func TestListenManager_BurstDuringRefresh_CausesOnlyOneFollowUpFetch(t *testing.
 	// cleanup is registered AFTER newToolsChangedListenServer's own
 	// t.Cleanup(srv.Close): LIFO teardown must cancel the listener before
 	// srv.Close waits on its connection.
-	t.Cleanup(manager.Stop)
+	t.Cleanup(func() { stopWithin(t, manager) })
 
 	manager.Reconcile([]mcp.ListenTarget{
 		{ServerID: "srv-burst", Transport: newModernTransport(srv.URL, "none", "", "")},
