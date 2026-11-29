@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
+	"sort"
 	"sync"
 	"time"
 
@@ -36,22 +38,58 @@ func (a *slogAdapter) Printf(ctx context.Context, format string, v ...interface{
 		a.mu.Unlock()
 		return
 	}
-	if len(a.last) >= maxLoggedFormats {
-		clear(a.last)
+	if _, ok := a.last[format]; !ok && len(a.last) >= maxLoggedFormats {
+		a.evictOldest()
 	}
 	a.last[format] = now
 	a.mu.Unlock()
 
-	a.log.LogAttrs(ctx, slog.LevelWarn, "redis client: "+fmt.Sprintf(format, v...))
+	a.log.LogAttrs(ctx, slog.LevelWarn, "redis client: "+Redact(fmt.Sprintf(format, v...)))
+}
+
+// evictOldest drops the older half of the dedup table. The caller must hold
+// a.mu.
+func (a *slogAdapter) evictOldest() {
+	times := make([]time.Time, 0, len(a.last))
+	for _, t := range a.last {
+		times = append(times, t)
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
+	cutoff := times[len(times)/2]
+	for k, t := range a.last {
+		if !t.After(cutoff) {
+			delete(a.last, k)
+		}
+	}
+}
+
+var (
+	urlUserinfoRe = regexp.MustCompile(`(?i)(rediss?://)[^/\s@]*@`)
+	passwordRe    = regexp.MustCompile(`(?i)(password|passwd|pwd)(\s*[=:]\s*)[^\s&,;]+`)
+)
+
+// Redact masks credentials in s: the userinfo of redis:// and rediss:// URLs
+// and values of password=, passwd= and pwd= style pairs. Use it for any log
+// message that may contain the Redis URL or an error quoting it.
+func Redact(s string) string {
+	s = urlUserinfoRe.ReplaceAllString(s, "${1}[redacted]@")
+	return passwordRe.ReplaceAllString(s, "${1}${2}[redacted]")
 }
 
 // SetLogger routes the internal log output of the go-redis library through
 // log instead of raw stderr lines. Each distinct message is logged at warn
 // level at most once per 10 seconds, so connection retries during an outage do
 // not flood the log. The setting is process-wide. A nil log is ignored.
+//
+// Only the first call with a non-nil logger takes effect.
 func SetLogger(log *slog.Logger) {
 	if log == nil {
 		return
 	}
-	goredis.SetLogger(&slogAdapter{log: log, now: time.Now, last: make(map[string]time.Time)})
+	setLoggerOnce.Do(func() {
+		goredis.SetLogger(&slogAdapter{log: log, now: time.Now, last: make(map[string]time.Time)})
+	})
 }
+
+// setLoggerOnce guards the process-wide go-redis logger installation.
+var setLoggerOnce sync.Once

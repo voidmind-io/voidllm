@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,8 +21,8 @@ import (
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
-// TestKeyChangesReachPeerInstance verifies that creating, updating and rotating
-// a key publish on the Redis keys channel and that a peer instance handling the
+// TestKeyChangesReachPeerInstance verifies that creating and updating a key publish
+// a reload on the Redis keys channel, that rotating does not, and that a peer instance handling the
 // payload ends up with the new key and its new limits in its own cache.
 func TestKeyChangesReachPeerInstance(t *testing.T) {
 	t.Parallel()
@@ -63,6 +64,29 @@ func TestKeyChangesReachPeerInstance(t *testing.T) {
 	app := fiber.New()
 	admin.RegisterRoutes(app, handler, keyCache, testHMACSecret, nil)
 
+	// A third client records every payload published on the keys channel.
+	rec, err := voidredis.New(url, "test:")
+	if err != nil {
+		t.Fatalf("redis recorder: %v", err)
+	}
+	t.Cleanup(func() { _ = rec.Close() })
+	var (
+		recMu   sync.Mutex
+		reloads int
+	)
+	go rec.SubscribeInvalidations(ctx, log, func(channel, payload string) {
+		if channel == voidredis.ChannelKeys && payload == auth.KeyInvalidationReload {
+			recMu.Lock()
+			reloads++
+			recMu.Unlock()
+		}
+	})
+	reloadCount := func() int {
+		recMu.Lock()
+		defer recMu.Unlock()
+		return reloads
+	}
+
 	// The peer shares the database but has its own cache and reloader.
 	peerCache := cache.New[string, auth.KeyInfo]()
 	reloader := auth.NewReloader(database, peerCache, log)
@@ -74,7 +98,7 @@ func TestKeyChangesReachPeerInstance(t *testing.T) {
 	})
 	// Wait for the subscription to be live.
 	deadline := time.Now().Add(5 * time.Second)
-	for mr.PubSubNumSub("test:" + voidredis.ChannelKeys)["test:"+voidredis.ChannelKeys] == 0 {
+	for mr.PubSubNumSub("test:" + voidredis.ChannelKeys)["test:"+voidredis.ChannelKeys] < 2 {
 		if time.Now().After(deadline) {
 			t.Fatal("subscriber did not subscribe")
 		}
@@ -130,5 +154,14 @@ func TestKeyChangesReachPeerInstance(t *testing.T) {
 
 	rotated := do("POST", keyItemURL(org.ID, created["id"].(string))+"/rotate", map[string]any{})
 	newKey := rotated["new_key"].(map[string]any)["key"].(string)
-	waitPeer(keygen.Hash(newKey, testHMACSecret), func(auth.KeyInfo) bool { return true })
+	// Rotation must not publish a reload: a peer must not admit the new key
+	// before its copied allowlists are loaded.
+	before := reloadCount()
+	time.Sleep(300 * time.Millisecond)
+	if got := reloadCount(); got != before {
+		t.Errorf("reload published after rotate: %d -> %d", before, got)
+	}
+	if _, hit := peerCache.Get(keygen.Hash(newKey, testHMACSecret)); hit {
+		t.Error("peer cached the rotated key without a reload")
+	}
 }

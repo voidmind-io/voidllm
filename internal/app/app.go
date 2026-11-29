@@ -561,7 +561,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		conn, redisErr := voidredis.NewUnverified(cfg.Redis.URL, cfg.Redis.KeyPrefix)
 		if redisErr != nil {
 			log.LogAttrs(ctx, slog.LevelError, "redis configuration invalid, continuing without redis",
-				slog.String("error", redisErr.Error()),
+				slog.String("error", voidredis.Redact(redisErr.Error())),
 			)
 		} else {
 			redisConn = conn
@@ -1138,6 +1138,8 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				}
 				keyCache.Set(rec.KeyHash, ki)
 			}
+			// The new key has no key-level allowlists, so peers may load it
+			// right away without breaking the fail-closed rule.
 			if redisClient != nil {
 				go func() {
 					pubCtx, pubCancel := context.WithTimeout(context.Background(), 2*time.Second)
