@@ -74,8 +74,10 @@ cache:
 # REDIS (optional)
 # =============================================================================
 # Only needed for multi-instance deployments.
-# Enables: distributed rate limiting, instant cache invalidation across instances.
-# Without Redis: rate limits and cache are per-instance (fine for single instance).
+# Enables: distributed rate limiting, shared token and cost budgets, instant
+# cache invalidation across instances.
+# Without Redis: rate limits, budgets and cache are per-instance (fine for single instance).
+# Requires a single Redis endpoint; Redis Cluster is not supported.
 
 redis:
   enabled: false

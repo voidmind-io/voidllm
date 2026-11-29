@@ -47,7 +47,7 @@ helm install voidllm voidllm/voidllm \
 
 ## With Redis (Multi-Instance)
 
-Redis enables distributed rate limiting and instant cache invalidation. Requires an Enterprise license. Without Redis, run only one replica.
+Redis enables distributed rate limiting, shared token and cost budgets, and instant cache invalidation. Requires an Enterprise license. Without Redis, rate limits and budgets are counted per pod, so each replica would allow the full budget: run only one replica.
 
 ```bash
 helm install voidllm voidllm/voidllm \
@@ -60,7 +60,7 @@ helm install voidllm voidllm/voidllm \
   --set secrets.encryptionKey=$(openssl rand -base64 32)
 ```
 
-Multi-instance requires both PostgreSQL (shared state) and Redis (distributed rate limiting + cache invalidation).
+Multi-instance requires both PostgreSQL (shared state) and Redis (distributed rate limiting, shared budgets, cache invalidation). Use a single Redis endpoint (the subchart's default `standalone` architecture); Redis Cluster is not supported. If Redis becomes unreachable, each pod keeps enforcing budgets with its local counters and a database view refreshed every 60 seconds, and switches back to Redis on its own. See [Redis](../configuration.md#redis-enterprise).
 
 **Note:** Schema migrations currently run on every pod startup. With multiple replicas, pods may briefly race during rolling updates. PostgreSQL's transaction isolation prevents corruption, but you may see transient errors in logs. A dedicated migration hook is planned ([#48](https://github.com/voidmind-io/voidllm/issues/48)).
 

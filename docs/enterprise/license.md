@@ -65,6 +65,7 @@ voidllm license verify < license.jwt
 |---|---|---|---|
 | Unlimited orgs + teams | 1 org, 3 teams | Yes | Yes |
 | Cost reports | | Yes | Yes |
+| Cost budgets | | Yes | Yes |
 | SSO / OIDC | | | Yes |
 | Audit logs | | | Yes |
 | OpenTelemetry | | | Yes |

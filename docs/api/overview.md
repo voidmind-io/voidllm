@@ -39,7 +39,7 @@ The proxy forwards requests to upstream LLM providers. Any OpenAI-compatible end
 | `POST /v1/messages/count_tokens` | Anthropic token counting, native passthrough. `provider: anthropic` only |
 | `POST /v1/responses` | OpenAI Responses API, native passthrough (streaming supported). `provider: openai`, `custom`, `vllm` or `ollama` only |
 
-Before forwarding, VoidLLM checks that the request body is within the size limit (`server.proxy.max_request_body`, default 20 MB) and parses it to read the `model` field, which is required. It then applies rate and token limits and resolves the model. It does not validate the rest of the body. The upstream provider handles that, except where an adapter translates the request for the provider. Paths other than those listed above are rejected with `400 unsupported API endpoint`.
+Before forwarding, VoidLLM checks that the request body is within the size limit (`server.proxy.max_request_body`, default 20 MB) and parses it to read the `model` field, which is required. It then applies rate limits and token and cost budgets and resolves the model. It does not validate the rest of the body. The upstream provider handles that, except where an adapter translates the request for the provider. Paths other than those listed above are rejected with `400 unsupported API endpoint`.
 
 ### Native endpoints
 
@@ -54,7 +54,7 @@ Before forwarding, VoidLLM checks that the request body is within the size limit
 - **Methods and sub-resources:** only `POST` is accepted. Other methods and sub-resources such as `GET` or `DELETE /v1/responses/{id}` are rejected with `400 unsupported API endpoint` before any limit is charged.
 - **Request body:** forwarded as sent, except that the `model` field is rewritten when an alias was used and `/v1/responses` gets a `store: false` default (see below).
 - **Headers:** `anthropic-version` (form `YYYY-MM-DD`, otherwise `2023-06-01` is sent) and `anthropic-beta` are forwarded on the Messages endpoints, `OpenAI-Beta` on `/v1/responses`. Beta headers are forwarded only when they are a comma-separated list of lowercase tokens without spaces, at most 512 bytes, and dropped otherwise. The upstream key from the model config is sent as `x-api-key` (Messages) or `Authorization: Bearer` (Responses). Upstream `Request-Id` and `anthropic-ratelimit-*` response headers are passed back to the client.
-- **Limits:** rate limits, token budgets and model access apply exactly as on `/v1/chat/completions`.
+- **Limits:** rate limits, token and cost budgets and model access apply exactly as on `/v1/chat/completions`.
 
 #### `/v1/responses` is stateless
 
@@ -68,7 +68,7 @@ VoidLLM does not proxy the server-side state of the Responses API:
 
 Usage is recorded the same way as for chat completions: prompt and completion tokens, cache read and cache write tokens (Messages) or cached input tokens (Responses), the estimated cost from the model's pricing, duration and, for streams, TTFT. If a client disconnects during a stream, VoidLLM keeps reading the upstream stream for up to 30 seconds without forwarding it, so the final token counts are still recorded and charged.
 
-`/v1/messages/count_tokens` creates no usage record. It has no cost and does not use up token budget, but it counts against request rate limits, and a key whose budget is exhausted is rejected there too.
+`/v1/messages/count_tokens` creates no usage record. It has no cost and does not use up token or cost budget, but it counts against request rate limits, and a key whose budget is exhausted is rejected there too.
 
 No prompt or response content is stored, logged or persisted on these endpoints, the same as on all others.
 
@@ -78,7 +78,7 @@ No prompt or response content is stored, logged or persisted on these endpoints,
 
 #### Errors on native endpoints
 
-- **`/v1/messages` and `/v1/messages/count_tokens`:** errors created by VoidLLM (authentication, limits, unknown model, unsupported endpoint and so on) use the Anthropic error envelope, so Anthropic SDKs can parse them: `{"type":"error","error":{"type":"rate_limit_error","message":"token budget exceeded"}}`. The `error.type` follows the status code: `authentication_error` (401), `permission_error` (403), `not_found_error` (404), `request_too_large` (413), `rate_limit_error` (429), `overloaded_error` (503), `invalid_request_error` (other 4xx), `api_error` (5xx).
+- **`/v1/messages` and `/v1/messages/count_tokens`:** errors created by VoidLLM (authentication, limits, unknown model, unsupported endpoint and so on) use the Anthropic error envelope, so Anthropic SDKs can parse them: `{"type":"error","error":{"type":"rate_limit_error","message":"token budget exceeded"}}` (`"cost budget exceeded"` for a cost budget). The `error.type` follows the status code: `authentication_error` (401), `permission_error` (403), `not_found_error` (404), `request_too_large` (413), `rate_limit_error` (429), `overloaded_error` (503), `invalid_request_error` (other 4xx), `api_error` (5xx).
 - **`/v1/responses`:** VoidLLM errors use the standard envelope described under [Error Responses](#error-responses).
 - **Upstream errors** are passed to the client unchanged, with the upstream status code.
 - **Streams:** if a stream breaks off, VoidLLM ends it with an `error` event in the format of the endpoint (Anthropic or Responses).
@@ -95,6 +95,7 @@ Management endpoints for organizations, teams, users, keys, models, and MCP serv
 | `GET` | `/api/v1/me/available-models` |
 | `GET` | `/api/v1/usage/me` |
 | `GET` | `/api/v1/dashboard/stats` |
+| `GET` | `/api/v1/budgets/status` |
 
 ### Organizations
 | Method | Endpoint |
@@ -252,6 +253,75 @@ These need no API key:
 
 MCP requests are subject to an Origin check.
 
+### Limit fields
+
+Orgs, teams and API keys accept the same limit fields on create (`POST`) and update (`PATCH`); org memberships (per-user limits) accept them on update:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `requests_per_minute`, `requests_per_day` | integer | Request rate limits |
+| `daily_token_limit`, `monthly_token_limit` | integer | Token budgets |
+| `daily_cost_limit`, `monthly_cost_limit` | decimal string | Cost budgets in the instance currency (`settings.currency`) |
+
+`0` means unlimited for every field. Who may set which level is described in [RBAC](../security/rbac.md#who-may-set-limits).
+
+Cost limits are sent as decimal strings such as `"25"` or `"12.50"`, with at most 6 decimal places and at most `"1000000000"`. A JSON number is accepted too and read from its literal text, never through a float. Signs, exponents and thousands separators are rejected with `400`. Responses always return a string with at least two decimal places, for example `"25.00"` or `"0.00"`. On `PATCH`, an omitted field (or `null`) leaves the stored value unchanged.
+
+Setting a non-zero cost limit needs a Pro license; without one the request is rejected with `403 feature_unavailable` (`cost limits require a Pro license`). `"0"` is always accepted, and so is re-sending the value that is already stored on an update.
+
+```bash
+curl -X PATCH $VOIDLLM/api/v1/orgs/$ORG_ID/keys/$KEY_ID \
+  -H "Authorization: Bearer $ADMIN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"daily_cost_limit": "5.00", "monthly_cost_limit": "80.00"}'
+```
+
+### Budget status
+
+`GET /api/v1/budgets/status` returns the current usage of every token and cost budget the caller may see, read from the same counters that enforce them. Any authenticated key may call it; what it returns depends on the role:
+
+- `org_admin` and above: the org and all of its teams, users (org memberships) and keys that have a budget set.
+- `team_admin`: their team and its team keys, plus their own per-user budget and keys.
+- `member`: their own per-user budget and keys.
+
+```json
+{
+  "currency": "USD",
+  "cost_enforced": true,
+  "unpriced_models": ["llama-local"],
+  "budgets": [
+    {
+      "scope": "team",
+      "scope_id": "019d...",
+      "name": "Platform",
+      "metric": "cost",
+      "window": "monthly",
+      "limit": "500.00",
+      "used": "412.37",
+      "percent": 82.474,
+      "resets_at": "2026-12-01T00:00:00Z"
+    }
+  ],
+  "warnings": [ ... ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `currency` | ISO 4217 code of all cost values (`settings.currency`) |
+| `cost_enforced` | Whether the current license enforces cost budgets. When `false`, cost budgets are listed but not enforced |
+| `unpriced_models` | Models the caller may use that have no price configured. Their requests count as zero cost |
+| `budgets` | One entry per budget (scope, metric and window), highest `percent` first |
+| `budgets[].scope` | `org`, `team`, `user` or `key` |
+| `budgets[].metric` | `tokens` or `cost` |
+| `budgets[].window` | `daily` (UTC day) or `monthly` (UTC calendar month) |
+| `budgets[].limit`, `budgets[].used` | Strings: an integer for tokens, a decimal amount for cost |
+| `budgets[].percent` | `used / limit * 100`; can exceed 100 |
+| `budgets[].resets_at` | End of the current window (RFC 3339, UTC) |
+| `warnings` | The entries of `budgets` at or above 80 percent |
+
+The response lists at most 50 budgets. Usage is read for at most 500 scopes (newest first per kind), so in a very large org the list covers the most used budgets of those scopes. If the usage cannot be read, the endpoint returns `503 unavailable`.
+
 ## Health Endpoints
 
 | Endpoint | Auth | Description |
@@ -296,12 +366,18 @@ All errors follow a consistent format, except VoidLLM errors on `/v1/messages` a
 | 413 | `request_too_large` | Request body exceeds the size limit (proxy API) |
 | 429 | `rate_limit_exceeded` | Request rate limit exceeded |
 | 429 | `token_limit_exceeded` | Daily or monthly token budget exceeded |
+| 429 | `cost_limit_exceeded` | Daily or monthly cost budget exceeded |
 | 502 | `upstream_unavailable` | LLM provider unreachable |
 
 ### Limit rejections
 
-A `429` caused by a VoidLLM limit carries a `Retry-After` header with the number of seconds until the limit resets (with Redis-backed request rate limits, the window length as an upper bound). For a token budget that is the next midnight UTC (daily) or the 1st of the next month UTC (monthly). A token budget rejection also sets `x-should-retry: false`, because retrying before the reset cannot succeed. On `/v1/responses` its error additionally has `"type": "insufficient_quota"`, which OpenAI clients such as Codex CLI treat as final:
+A `429` caused by a VoidLLM limit carries a `Retry-After` header with the number of seconds until the limit resets (with Redis-backed request rate limits, the window length as an upper bound). For a token or cost budget that is the next midnight UTC (daily) or the 1st of the next month UTC (monthly). A budget rejection also sets `x-should-retry: false`, because retrying before the reset cannot succeed. On `/v1/responses` its error additionally has `"type": "insufficient_quota"`, which OpenAI clients such as Codex CLI treat as final:
 
 ```json
 {"error":{"type":"insufficient_quota","code":"token_limit_exceeded","message":"token budget exceeded","request_id":"..."}}
+{"error":{"type":"insufficient_quota","code":"cost_limit_exceeded","message":"cost budget exceeded","request_id":"..."}}
 ```
+
+On `/v1/messages` the same rejection uses the Anthropic envelope with `rate_limit_error` (see [Errors on native endpoints](#errors-on-native-endpoints)), which has no field for the code; the message tells the two apart.
+
+When token and cost budgets are used up at the same time, the error is `token_limit_exceeded`. `Retry-After` is then the time until the last of the exceeded budgets resets, because the request stays blocked until all of them have. Cost budgets are only enforced with a Pro license, see [RBAC](../security/rbac.md#cost-budgets).

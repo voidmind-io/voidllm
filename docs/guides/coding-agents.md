@@ -69,7 +69,9 @@ Then `export VOIDLLM_API_KEY=vl_uk_...`. The model must be a VoidLLM model (or a
 
 ### When a budget runs out
 
-When a key's daily or monthly token budget (or one inherited from its team, membership or org) is used up, VoidLLM answers `429` with `x-should-retry: false` and `Retry-After` set to the seconds until the budget resets (next midnight UTC for a daily budget, the 1st of the next month UTC for a monthly one). On `/v1/responses` the error also carries `type: insufficient_quota`. Both CLIs then stop with the error instead of retrying, as in the table above. A request rate limit (`requests_per_minute`, `requests_per_day`) also sets `Retry-After`, but not `x-should-retry`.
+When a key's daily or monthly token or cost budget (or one inherited from its team, membership or org) is used up, VoidLLM answers `429` with `x-should-retry: false` and `Retry-After` set to the seconds until the budget resets (next midnight UTC for a daily budget, the 1st of the next month UTC for a monthly one). On `/v1/responses` the error also carries `type: insufficient_quota`. Both CLIs then stop with the error instead of retrying, as in the table above.
+
+A used-up cost budget is answered the same way, with code `cost_limit_exceeded` and message `cost budget exceeded` instead of the token ones. Status, headers and error type are identical, so Claude Code and Codex CLI stop at once there as well (the table above was run with a token budget). A request rate limit (`requests_per_minute`, `requests_per_day`) also sets `Retry-After`, but not `x-should-retry`.
 
 Cursor documents that requests made with your own API key are routed through Cursor's servers ([bring your own API key](https://cursor.com/help/models-and-usage/api-keys.md)). The current Cursor docs list OpenAI, Anthropic, Google, Azure and AWS Bedrock keys and do not describe a custom base URL. We did not test Cursor against VoidLLM, so check that your Cursor version has the setting before you plan around it.
 
@@ -83,7 +85,7 @@ Access is organized as organization, team, user and key:
 - Each team has its own limits.
 - CI jobs use a service account with a `vl_sa_` key, so no pipeline runs on a person's key.
 
-Limits (tokens per day and month, requests per minute and per day) can be set on the org, the team, the user's org membership and the key. Every level is checked on each request, once the request has passed authentication and body validation, and the most restrictive one wins. `0` means unlimited at that level. See [RBAC](../security/rbac.md) for the details.
+Limits (tokens per day and month, cost per day and month, requests per minute and per day) can be set on the org, the team, the user's org membership and the key. Every level is checked on each request, once the request has passed authentication and body validation, and the most restrictive one wins. `0` means unlimited at that level. See [RBAC](../security/rbac.md) for the details.
 
 ## Setup
 
@@ -161,6 +163,26 @@ The key is only returned once, in the `key` field of that response. If you prefe
 
 A per-developer cap that covers all of a person's keys is set on the org membership: `PATCH /api/v1/orgs/$ORG_ID/members/$MEMBERSHIP_ID` with the same limit fields.
 
+#### Cost budgets (Pro)
+
+Token budgets treat a cheap and an expensive model the same. To cap spend instead, set cost limits in the currency of your model prices (`settings.currency`, default USD). The models need `pricing` in their config, see [Cost budgets](../configuration.md#cost-budgets). Setting non-zero cost limits needs a Pro license.
+
+```bash
+# team: 500 per month
+curl -X PATCH $VOIDLLM/api/v1/orgs/$ORG_ID/teams/$TEAM_ID \
+  -H "Authorization: Bearer $ADMIN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"monthly_cost_limit": "500.00"}'
+
+# one developer key: 10 per day, 150 per month
+curl -X PATCH $VOIDLLM/api/v1/orgs/$ORG_ID/keys/$KEY_ID \
+  -H "Authorization: Bearer $ADMIN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"daily_cost_limit": "10.00", "monthly_cost_limit": "150.00"}'
+```
+
+Amounts are decimal strings, `"0"` means unlimited. Cost and token budgets can be combined; the first one used up stops the key. Requests that are running when a budget runs out still finish, so parallel agent sessions can take a budget past its limit by the cost of the requests they have in flight. `GET /api/v1/budgets/status` shows how much of each budget is used (see [Budget status](../api/overview.md#budget-status)).
+
 ### 4. A service account for CI
 
 ```bash
@@ -220,9 +242,9 @@ These are the responses seen in the local test (commit `a8a93d9`, 2026-11-22). T
 - A key whose `daily_token_limit` is used up: `429` with `token_limit_exceeded`, message `token budget exceeded`.
 - A key with no limit of its own, in a team whose `daily_token_limit` is used up: the same `429 token_limit_exceeded`.
 
-Limit changes on a key apply on the next request. Changes to org or team limits apply after the periodic key cache refresh (`cache.key_ttl`, default 30s, see the [configuration reference](../configuration.md)), also when Redis is configured. In the test, the first request after lowering a team limit still passed, and the following ones were rejected.
+Limit changes apply on the next request on the instance that handled them, and with Redis on all instances; see the [configuration reference](../configuration.md#cache).
 
-Budgets are in tokens and requests, not currency. Cost figures in the usage views are estimates from the model prices you configure.
+Budgets can be set in tokens, in cost, or both. Cost is an estimate from the model prices you configure, the same figure the usage views show. A model without prices adds no cost, so it does not use up a cost budget.
 
 ## Which headers reach the provider
 

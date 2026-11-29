@@ -110,9 +110,11 @@ models:
       - dolphin
       - default
     max_context_tokens: 32000     # Informational, shown in UI
-    pricing:
-      input_per_1m: 0.15         # Cost per 1M input tokens (for usage tracking)
-      output_per_1m: 0.60
+    pricing:                      # In settings.currency, used for cost tracking and cost budgets
+      input_per_1m: 0.15          # Price per 1M input tokens
+      output_per_1m: 0.60         # Price per 1M output tokens
+      # cached_input_per_1m: 0.075  # Per 1M cached-read input tokens (default: input_per_1m)
+      # cache_write_per_1m: 0.1875  # Per 1M cache-write input tokens (default: input_per_1m)
 
   # Azure requires deployment name + API version
   - name: gpt-4o
@@ -125,6 +127,29 @@ models:
 
 Models can also be created via the Admin API and stored in the database.
 DB models take precedence over YAML models on name collision.
+
+## Cost budgets
+
+The cost of a request is estimated from the model's `pricing` when the response completes:
+
+```
+cost = fresh input tokens  x input_per_1m        / 1,000,000
+     + cached-read tokens  x cached_input_per_1m / 1,000,000
+     + cache-write tokens  x cache_write_per_1m  / 1,000,000
+     + output tokens       x output_per_1m       / 1,000,000
+```
+
+`cached_input_per_1m` and `cache_write_per_1m` fall back to `input_per_1m` when they are not set. The cost is stored with each usage event, so a price change applies to new requests only.
+
+Prices, cost reports and cost budgets are all in one currency, set with `settings.currency` (an ISO 4217 code such as `USD` or `EUR`, default `USD`). It is a label: VoidLLM does not convert between currencies, and changing it does not convert stored prices, limits or usage. Enter prices in the currency you set.
+
+A model without any price (all four rates `0` or unset) records no cost. Its requests never use up a cost budget, but once a cost budget is used up by other models, requests to unpriced models in that scope are rejected too. `GET /api/v1/budgets/status` lists the unpriced models the caller can use (see [Budget status](api/overview.md#budget-status)).
+
+Cost limits themselves are set per org, team, user and key through the Admin API or the UI (see [Limit fields](api/overview.md#limit-fields) and [RBAC](security/rbac.md#cost-budgets)). Setting and enforcing non-zero cost limits needs a Pro license; cost usage is counted either way.
+
+Budgets are checked before a request is forwarded, against the usage recorded so far. Nothing is reserved up front and running streams are not cut, so requests that are in flight when a budget runs out can take it past its limit. With several clients running in parallel the overshoot is up to the cost of those concurrent requests.
+
+Without Redis, budget counters live in the memory of each instance and are loaded from the usage events of the current month at startup, so a restart does not reset them. Run a single instance, or see [Redis](#redis-enterprise) for shared budgets.
 
 ## Load Balancing
 
@@ -420,16 +445,22 @@ settings:
 
   # Soft limit warning threshold
   soft_limit_threshold: 0.9        # Warn at 90% of limit
+
+  # Currency of model prices, cost reports and cost limits (ISO 4217, default USD).
+  # A label only: no exchange rates are applied.
+  currency: USD
 ```
 
 ## Cache
 
 ```yaml
 cache:
-  key_ttl: 30s              # How often to refresh the key cache from DB (org/team limit changes apply after this, also with Redis)
+  key_ttl: 30s              # Periodic full key cache refresh from DB (see below)
   model_ttl: 60s            # Model access cache refresh
   alias_ttl: 60s            # Alias cache refresh
 ```
+
+Limit changes made through the Admin API reload the key cache of the instance that handled them at once. With Redis, other instances are told to reload at once too; without Redis they pick up the change on their next `key_ttl` refresh.
 
 ## Circuit Breaker
 
@@ -469,9 +500,9 @@ The following features require a license key. See the
 
 ### Redis (Enterprise)
 
-Required for multi-instance deployments. Enables distributed rate limiting
-and instant cache invalidation across instances. Single-instance deployments
-don't need Redis.
+Required for multi-instance deployments. Enables distributed rate limiting,
+shared token and cost budgets, and instant cache invalidation across
+instances. Single-instance deployments don't need Redis.
 
 ```yaml
 redis:
@@ -479,6 +510,12 @@ redis:
   url: redis://:${REDIS_PASSWORD}@redis:6379/0
   key_prefix: voidllm:
 ```
+
+A single Redis endpoint is required. Redis Cluster is not supported, because budget checks and writes touch several keys in one call.
+
+**Shared budgets.** Each instance writes its own totals (tokens and cost per scope and window) to Redis every 250ms, and every 30s all of them again. A budget check adds up the totals of all instances in one round trip and only reads the budgets that are actually set. Totals of a stopped instance keep counting until their window ends. In addition, every instance reads the usage all instances have stored in the database every 60 seconds and enforces the larger of the two views. Usage recorded on one instance is normally visible on the others within a fraction of a second; if Redis loses its data or cannot be reached, within about one minute (the 60-second database refresh plus `settings.usage.flush_interval`). Usage events the usage logger dropped (`drop_on_full`) never reach the database, so they are missing from that view and from the counters after a restart.
+
+**When Redis is unavailable.** Requests are not rejected because of Redis. Each instance keeps enforcing with its local counters and the database view described above, and tries Redis again once per second. When Redis answers again, each instance writes all its totals back, so nothing has to be reset by hand. Redis being down at startup does not prevent startup. Failures are counted in `voidllm_budget_backend_errors_total`, and the switch to local enforcement and back is logged once each.
 
 ### Audit Logging (Enterprise)
 
