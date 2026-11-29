@@ -8,6 +8,9 @@ export interface OrgResponse {
   timezone: string | null
   daily_token_limit: number
   monthly_token_limit: number
+  /** Decimal string, "0.00" = unlimited. */
+  daily_cost_limit?: string
+  monthly_cost_limit?: string
   requests_per_minute: number
   requests_per_day: number
   created_at: string
@@ -19,6 +22,9 @@ export interface UpdateOrgParams {
   slug?: string
   daily_token_limit?: number
   monthly_token_limit?: number
+  /** Decimal string, "0" = unlimited. */
+  daily_cost_limit?: string
+  monthly_cost_limit?: string
   requests_per_minute?: number
   requests_per_day?: number
 }
@@ -42,6 +48,7 @@ export function useUpdateOrg(orgId: string) {
       }),
     onSuccess: (data) => {
       queryClient.setQueryData(['org', orgId], data)
+      queryClient.invalidateQueries({ queryKey: ['budget-status'] })
     },
   })
 }

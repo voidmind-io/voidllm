@@ -8,6 +8,8 @@ export interface MeResponse {
   role: string
   org_id?: string
   is_system_admin: boolean
+  /** ISO 4217 code used for cost limits and budgets, e.g. "USD". */
+  currency?: string
 }
 
 export function useMe() {

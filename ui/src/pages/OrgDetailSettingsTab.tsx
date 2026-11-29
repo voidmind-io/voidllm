@@ -5,7 +5,9 @@ import { Button } from '../components/ui/Button'
 import { useOrg, useUpdateOrg } from '../hooks/useOrg'
 import type { OrgResponse, UpdateOrgParams } from '../hooks/useOrg'
 import { useToast } from '../hooks/useToast'
-import { parseLimitInput } from '../lib/utils'
+import { useCostLimitsAvailable } from '../hooks/useCostLimitsAvailable'
+import { CostLimitFields } from '../components/features/CostLimitFields'
+import { parseLimitInput, effectiveMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -16,6 +18,8 @@ interface FormState {
   slug: string
   dailyTokenLimit: string
   monthlyTokenLimit: string
+  dailyCostLimit: string
+  monthlyCostLimit: string
   requestsPerMinute: string
   requestsPerDay: string
 }
@@ -26,6 +30,8 @@ function formFromOrg(org: OrgResponse): FormState {
     slug: org.slug,
     dailyTokenLimit: String(org.daily_token_limit),
     monthlyTokenLimit: String(org.monthly_token_limit),
+    dailyCostLimit: costLimitToInput(org.daily_cost_limit),
+    monthlyCostLimit: costLimitToInput(org.monthly_cost_limit),
     requestsPerMinute: String(org.requests_per_minute),
     requestsPerDay: String(org.requests_per_day),
   }
@@ -52,12 +58,17 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
 
   const dailyTokenLimit = parseLimitInput(form.dailyTokenLimit)
   const monthlyTokenLimit = parseLimitInput(form.monthlyTokenLimit)
+  const costOpen = useCostLimitsAvailable()
+  const dailyCostLimit = effectiveMoneyInput(form.dailyCostLimit, costOpen, base.daily_cost_limit)
+  const monthlyCostLimit = effectiveMoneyInput(form.monthlyCostLimit, costOpen, base.monthly_cost_limit)
   const requestsPerMinute = parseLimitInput(form.requestsPerMinute)
   const requestsPerDay = parseLimitInput(form.requestsPerDay)
 
   const hasLimitError = Boolean(
     dailyTokenLimit.error ||
       monthlyTokenLimit.error ||
+      dailyCostLimit.error ||
+      monthlyCostLimit.error ||
       requestsPerMinute.error ||
       requestsPerDay.error,
   )
@@ -67,6 +78,8 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
     form.slug !== base.slug ||
     dailyTokenLimit.value !== base.daily_token_limit ||
     monthlyTokenLimit.value !== base.monthly_token_limit ||
+    !decimalEquals(dailyCostLimit.value, base.daily_cost_limit) ||
+    !decimalEquals(monthlyCostLimit.value, base.monthly_cost_limit) ||
     requestsPerMinute.value !== base.requests_per_minute ||
     requestsPerDay.value !== base.requests_per_day
 
@@ -106,6 +119,8 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
     if (slug !== base.slug) params.slug = slug
     if (dailyTokenLimit.value !== base.daily_token_limit) params.daily_token_limit = dailyTokenLimit.value
     if (monthlyTokenLimit.value !== base.monthly_token_limit) params.monthly_token_limit = monthlyTokenLimit.value
+    if (!decimalEquals(dailyCostLimit.value, base.daily_cost_limit)) params.daily_cost_limit = dailyCostLimit.value
+    if (!decimalEquals(monthlyCostLimit.value, base.monthly_cost_limit)) params.monthly_cost_limit = monthlyCostLimit.value
     if (requestsPerMinute.value !== base.requests_per_minute) params.requests_per_minute = requestsPerMinute.value
     if (requestsPerDay.value !== base.requests_per_day) params.requests_per_day = requestsPerDay.value
 
@@ -176,6 +191,15 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
             description="0 = unlimited"
             error={monthlyTokenLimit.error}
             disabled={updateOrg.isPending}
+          />
+          <CostLimitFields
+            dailyValue={form.dailyCostLimit}
+            monthlyValue={form.monthlyCostLimit}
+            onDailyChange={(v) => setForm((prev) => ({ ...prev, dailyCostLimit: v }))}
+            onMonthlyChange={(v) => setForm((prev) => ({ ...prev, monthlyCostLimit: v }))}
+            disabled={updateOrg.isPending}
+            storedDaily={base.daily_cost_limit}
+            storedMonthly={base.monthly_cost_limit}
           />
           <Input
             label="Requests / Minute"

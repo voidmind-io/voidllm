@@ -62,3 +62,120 @@ export function parseLimitInput(value: string): LimitInputResult {
   }
   return { value: n }
 }
+
+/** Maximum accepted cost limit, in currency units. */
+export const MAX_COST_LIMIT = 1_000_000_000
+
+/** Result of parsing a cost limit form field. `value` is a normalized decimal string. */
+export interface MoneyInputResult {
+  value: string
+  error?: string
+}
+
+/**
+ * Normalize a non-negative decimal string: strips leading zeros from the integer
+ * part and trailing zeros from the fraction ("025.500" -> "25.5", "0.00" -> "0").
+ * Returns "0" for empty or unparseable input.
+ */
+export function normalizeDecimal(value: string | undefined | null): string {
+  if (!value) return '0'
+  const [intPart = '', fracPart = ''] = value.trim().replace(',', '.').split('.')
+  const i = intPart.replace(/^0+/, '') || '0'
+  const f = fracPart.replace(/0+$/, '')
+  return f ? `${i}.${f}` : i
+}
+
+/** Whether two decimal strings represent the same value. */
+export function decimalEquals(a: string | undefined | null, b: string | undefined | null): boolean {
+  return normalizeDecimal(a) === normalizeDecimal(b)
+}
+
+/**
+ * Parse a cost limit form field. Empty means unlimited and yields "0". Otherwise the
+ * input must be digits with an optional decimal part of up to 6 digits, separated by
+ * a dot or a comma (no thousands separators), and at most 1,000,000,000.
+ */
+export function parseMoneyInput(input: string): MoneyInputResult {
+  const trimmed = input.trim()
+  if (trimmed === '') return { value: '0' }
+  if (!/^(\d+([.,]\d{0,6})?|[.,]\d{1,6})$/.test(trimmed)) {
+    return { value: '0', error: 'Enter an amount like 25 or 25.50 (up to 6 decimals)' }
+  }
+  const value = normalizeDecimal(trimmed)
+  const [intPart = '0', fracPart = ''] = value.split('.')
+  if (intPart.length > 10 || Number(intPart) > MAX_COST_LIMIT || (Number(intPart) === MAX_COST_LIMIT && fracPart !== '')) {
+    return { value: '0', error: 'Amount must be at most 1,000,000,000' }
+  }
+  return { value }
+}
+
+/**
+ * Parse a cost limit field honoring the license lock. When locked, the draft is ignored
+ * and the stored value is returned unchanged, so it is neither validated nor submitted.
+ */
+export function effectiveMoneyInput(
+  input: string,
+  available: boolean,
+  stored?: string | null,
+): MoneyInputResult {
+  if (!available) return { value: normalizeDecimal(stored) }
+  return parseMoneyInput(input)
+}
+
+/** Convert a stored cost limit string to its form value ("0.00" -> "" = unlimited). */
+export function costLimitToInput(stored: string | undefined | null): string {
+  const n = normalizeDecimal(stored)
+  return n === '0' ? '' : n
+}
+
+/**
+ * Format an integer string with locale grouping, exact above MAX_SAFE_INTEGER
+ * (Intl.NumberFormat accepts bigint). Non-integer input falls back to Number formatting.
+ */
+export function formatIntegerString(value: string, locale?: string): string {
+  const trimmed = value.trim()
+  if (!/^-?\d+$/.test(trimmed)) return new Intl.NumberFormat(locale).format(Number(value) || 0)
+  return new Intl.NumberFormat(locale).format(BigInt(trimmed))
+}
+
+/**
+ * Format a decimal amount (string or number) in the given ISO currency. The integer
+ * part is formatted as a BigInt and the fraction digits (2 to 6) are appended from the
+ * decimal string, so no precision is lost to floating point.
+ */
+export function formatMoney(value: string | number, currency = 'USD', locale?: string): string {
+  const raw = typeof value === 'number' ? (Number.isFinite(value) ? value.toFixed(6) : '0') : value
+  const text = /^\d+(\.\d+)?$/.test(raw.trim()) ? normalizeDecimal(raw) : '0'
+  const [intPart = '0', fracPart = ''] = text.split('.')
+  const frac = fracPart.slice(0, 6).padEnd(2, '0')
+  const build = (code: string): string => {
+    const nf = new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: code,
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 0,
+    })
+    const parts = nf.formatToParts(BigInt(intPart))
+    const probe = new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: code,
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }).formatToParts(1.5)
+    const decimal = probe.find((p) => p.type === 'decimal')?.value ?? '.'
+    const digits = new Intl.NumberFormat(locale, { useGrouping: false })
+    const localized = [...frac].map((d) => digits.format(BigInt(d))).join('')
+    let lastInteger = -1
+    parts.forEach((p, i) => {
+      if (p.type === 'integer') lastInteger = i
+    })
+    return parts
+      .map((p, i) => (i === lastInteger ? `${p.value}${decimal}${localized}` : p.value))
+      .join('')
+  }
+  try {
+    return build(currency)
+  } catch {
+    return build('USD')
+  }
+}

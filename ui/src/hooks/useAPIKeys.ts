@@ -13,6 +13,8 @@ export interface APIKeyResponse {
   service_account_id: string | null
   daily_token_limit: number
   monthly_token_limit: number
+  daily_cost_limit?: string
+  monthly_cost_limit?: string
   requests_per_minute: number
   requests_per_day: number
   expires_at: string | null
@@ -44,6 +46,8 @@ export interface CreateAPIKeyParams {
   expires_at?: string
   daily_token_limit?: number
   monthly_token_limit?: number
+  daily_cost_limit?: string
+  monthly_cost_limit?: string
   requests_per_minute?: number
   requests_per_day?: number
 }
@@ -73,6 +77,7 @@ export function useCreateAPIKey(orgId: string) {
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
       queryClient.invalidateQueries({ queryKey: ['service-accounts', orgId] })
       queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] })
+      queryClient.invalidateQueries({ queryKey: ['budget-status'] })
     },
   })
 }
@@ -87,6 +92,7 @@ export function useDeleteAPIKey(orgId: string) {
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
       queryClient.invalidateQueries({ queryKey: ['service-accounts', orgId] })
       queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] })
+      queryClient.invalidateQueries({ queryKey: ['budget-status'] })
     },
   })
 }
@@ -104,6 +110,7 @@ export function useUpdateAPIKey(orgId: string) {
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
       queryClient.invalidateQueries({ queryKey: ['service-accounts', orgId] })
       queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] })
+      queryClient.invalidateQueries({ queryKey: ['budget-status'] })
     },
   })
 }

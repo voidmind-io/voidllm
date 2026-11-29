@@ -435,28 +435,6 @@ func (d *DB) QueryUsageTotals(ctx context.Context, from, until, dayStart time.Ti
 	return rows, nil
 }
 
-// GetMonthlyTokenUsage returns the total number of tokens consumed by an
-// organization from the first day of the current calendar month (UTC) up to
-// the present moment. Returns 0 with no error when there are no matching rows.
-func (d *DB) GetMonthlyTokenUsage(ctx context.Context, orgID string) (int64, error) {
-	now := time.Now().UTC()
-	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-
-	query := "SELECT COALESCE(SUM(total_tokens), 0) FROM usage_hourly " +
-		"WHERE org_id = " + d.dialect.Placeholder(1) +
-		// Plain text comparison: bucket_hour is always canonical, and casting
-		// the column would prevent the (org_id, bucket_hour) index from serving
-		// the range.
-		" AND bucket_hour >= " + d.dialect.Placeholder(2)
-
-	var total int64
-	err := d.sql.QueryRowContext(ctx, query, orgID, FormatTimestamp(monthStart)).Scan(&total)
-	if err != nil {
-		return 0, fmt.Errorf("GetMonthlyTokenUsage org %s: %w", orgID, err)
-	}
-	return total, nil
-}
-
 // GetTokenUsageSince returns the total number of tokens consumed by the given
 // scope/id combination since the provided time. The since parameter is
 // interpreted in UTC. Returns 0 with no error when there are no matching rows.

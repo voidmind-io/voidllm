@@ -20,7 +20,9 @@ import {
 import { useUser } from '../hooks/useUsers'
 import { useCreateInvite } from '../hooks/useInvites'
 import { useToast } from '../hooks/useToast'
-import { parseLimitInput } from '../lib/utils'
+import { useCostLimitsAvailable } from '../hooks/useCostLimitsAvailable'
+import { CostLimitFields } from '../components/features/CostLimitFields'
+import { parseLimitInput, effectiveMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
 import { isOrgAdmin as hasOrgAdminRole } from '../lib/roles'
 
 // ---------------------------------------------------------------------------
@@ -66,6 +68,8 @@ function formatLimitsSummary(m: OrgMembershipResponse): string {
 interface LimitsFormState {
   dailyTokenLimit: string
   monthlyTokenLimit: string
+  dailyCostLimit: string
+  monthlyCostLimit: string
   requestsPerMinute: string
   requestsPerDay: string
 }
@@ -74,6 +78,8 @@ function limitsFormFromMember(m: OrgMembershipResponse): LimitsFormState {
   return {
     dailyTokenLimit: m.daily_token_limit > 0 ? String(m.daily_token_limit) : '',
     monthlyTokenLimit: m.monthly_token_limit > 0 ? String(m.monthly_token_limit) : '',
+    dailyCostLimit: costLimitToInput(m.daily_cost_limit),
+    monthlyCostLimit: costLimitToInput(m.monthly_cost_limit),
     requestsPerMinute: m.requests_per_minute > 0 ? String(m.requests_per_minute) : '',
     requestsPerDay: m.requests_per_day > 0 ? String(m.requests_per_day) : '',
   }
@@ -289,12 +295,17 @@ function EditLimitsDialog({ member, onClose, orgId }: EditLimitsDialogProps) {
 
   const dailyTokenLimit = parseLimitInput(form.dailyTokenLimit)
   const monthlyTokenLimit = parseLimitInput(form.monthlyTokenLimit)
+  const costOpen = useCostLimitsAvailable()
+  const dailyCostLimit = effectiveMoneyInput(form.dailyCostLimit, costOpen, member.daily_cost_limit)
+  const monthlyCostLimit = effectiveMoneyInput(form.monthlyCostLimit, costOpen, member.monthly_cost_limit)
   const requestsPerMinute = parseLimitInput(form.requestsPerMinute)
   const requestsPerDay = parseLimitInput(form.requestsPerDay)
 
   const hasError = Boolean(
     dailyTokenLimit.error ||
       monthlyTokenLimit.error ||
+      dailyCostLimit.error ||
+      monthlyCostLimit.error ||
       requestsPerMinute.error ||
       requestsPerDay.error,
   )
@@ -302,6 +313,8 @@ function EditLimitsDialog({ member, onClose, orgId }: EditLimitsDialogProps) {
   const isDirty =
     dailyTokenLimit.value !== member.daily_token_limit ||
     monthlyTokenLimit.value !== member.monthly_token_limit ||
+    !decimalEquals(dailyCostLimit.value, member.daily_cost_limit) ||
+    !decimalEquals(monthlyCostLimit.value, member.monthly_cost_limit) ||
     requestsPerMinute.value !== member.requests_per_minute ||
     requestsPerDay.value !== member.requests_per_day
 
@@ -316,12 +329,16 @@ function EditLimitsDialog({ member, onClose, orgId }: EditLimitsDialogProps) {
     const params: {
       daily_token_limit?: number
       monthly_token_limit?: number
+      daily_cost_limit?: string
+      monthly_cost_limit?: string
       requests_per_minute?: number
       requests_per_day?: number
     } = {}
 
     if (dailyTokenLimit.value !== member.daily_token_limit) params.daily_token_limit = dailyTokenLimit.value
     if (monthlyTokenLimit.value !== member.monthly_token_limit) params.monthly_token_limit = monthlyTokenLimit.value
+    if (!decimalEquals(dailyCostLimit.value, member.daily_cost_limit)) params.daily_cost_limit = dailyCostLimit.value
+    if (!decimalEquals(monthlyCostLimit.value, member.monthly_cost_limit)) params.monthly_cost_limit = monthlyCostLimit.value
     if (requestsPerMinute.value !== member.requests_per_minute) params.requests_per_minute = requestsPerMinute.value
     if (requestsPerDay.value !== member.requests_per_day) params.requests_per_day = requestsPerDay.value
 
@@ -369,6 +386,17 @@ function EditLimitsDialog({ member, onClose, orgId }: EditLimitsDialogProps) {
             placeholder="0 = unlimited"
             error={monthlyTokenLimit.error}
             disabled={updateMember.isPending}
+          />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <CostLimitFields
+            dailyValue={form.dailyCostLimit}
+            monthlyValue={form.monthlyCostLimit}
+            onDailyChange={(v) => setForm((prev) => ({ ...prev, dailyCostLimit: v }))}
+            onMonthlyChange={(v) => setForm((prev) => ({ ...prev, monthlyCostLimit: v }))}
+            disabled={updateMember.isPending}
+            storedDaily={member.daily_cost_limit}
+            storedMonthly={member.monthly_cost_limit}
           />
         </div>
         <div className="grid grid-cols-2 gap-4">

@@ -177,6 +177,11 @@ function defaultEntries(
 ): FetchMockEntry[] {
   return [
     {
+      matcher: (u) => u.includes('/api/v1/license'),
+      method: 'GET',
+      response: { edition: 'pro', valid: true, features: ['cost_reports'] },
+    },
+    {
       matcher: (u) => u.includes('/api/v1/me'),
       method: 'GET',
       response: me,
@@ -335,6 +340,65 @@ describe('OrgUsersPage — EditLimitsDialog', () => {
     expect(body).toEqual({ monthly_token_limit: 2000 })
   })
 
+  it('sends only the changed cost field as a decimal string', async () => {
+    const capturedBodies = new Map<string, string>()
+    setupFetchMock(
+      [
+        {
+          matcher: (u) => u.includes('/api/v1/orgs/org-1/members/mem-2'),
+          method: 'PATCH',
+          response: MEMBER_WITH_LIMITS,
+        },
+        ...defaultEntries(MOCK_ME_ADMIN, [MEMBER_WITH_LIMITS]),
+      ],
+      capturedBodies,
+    )
+    renderOrgUsersPage()
+
+    const dialog = await openEditLimitsDialog('Bob')
+    const monthly = within(dialog).getByLabelText(/monthly cost limit/i)
+    await waitFor(() => expect(monthly).toBeEnabled())
+    await userEvent.type(monthly, '12,5')
+    await userEvent.click(within(dialog).getByRole('button', { name: /save changes/i }))
+
+    await waitFor(() =>
+      expect(capturedBodies.has('PATCH:/api/v1/orgs/org-1/members/mem-2')).toBe(true),
+    )
+    expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/orgs/org-1/members/mem-2')!)).toEqual({
+      monthly_cost_limit: '12.5',
+    })
+  })
+
+  it('sends "0" when a previously-set cost limit is cleared', async () => {
+    const capturedBodies = new Map<string, string>()
+    const member = { ...MEMBER_WITH_LIMITS, daily_cost_limit: '5.00' }
+    setupFetchMock(
+      [
+        {
+          matcher: (u) => u.includes('/api/v1/orgs/org-1/members/mem-2'),
+          method: 'PATCH',
+          response: member,
+        },
+        ...defaultEntries(MOCK_ME_ADMIN, [member]),
+      ],
+      capturedBodies,
+    )
+    renderOrgUsersPage()
+
+    const dialog = await openEditLimitsDialog('Bob')
+    const daily = within(dialog).getByLabelText(/daily cost limit/i)
+    await waitFor(() => expect(daily).toBeEnabled())
+    await userEvent.clear(daily)
+    await userEvent.click(within(dialog).getByRole('button', { name: /save changes/i }))
+
+    await waitFor(() =>
+      expect(capturedBodies.has('PATCH:/api/v1/orgs/org-1/members/mem-2')).toBe(true),
+    )
+    expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/orgs/org-1/members/mem-2')!)).toEqual({
+      daily_cost_limit: '0',
+    })
+  })
+
   it('sends 0 when a previously-set field is cleared to empty', async () => {
     const capturedBodies = new Map<string, string>()
     setupFetchMock(
@@ -405,7 +469,7 @@ describe('OrgUsersPage - summary stat cards', () => {
 
   it('shows summary totals, requests summary=true and has no Active card', async () => {
     const entries = defaultEntries(MOCK_ME_ADMIN, [MEMBER_UNLIMITED])
-    entries[1] = {
+    entries[2] = {
       matcher: (u) => u.includes('/api/v1/orgs/org-1/members'),
       method: 'GET',
       response: { data: [MEMBER_UNLIMITED], has_more: false, summary: { total: 42, admins: 7 } },
