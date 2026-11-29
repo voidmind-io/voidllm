@@ -49,7 +49,7 @@ func (f *budgetFixture) record() *recordingCounter {
 	return rc
 }
 
-func TestBudgetStatus_SessionTeamAdminResolvesTeamViaMembership(t *testing.T) {
+func TestBudgetStatus_TeamlessTeamAdminSeesNoTeamScope(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	f := newBudgetFixture(t, "BudgetSessionTeam", true, now, nil)
@@ -57,7 +57,7 @@ func TestBudgetStatus_SessionTeamAdminResolvesTeamViaMembership(t *testing.T) {
 
 	token := f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeSession, Role: auth.RoleTeamAdmin, ID: "sess", UserID: f.userA.ID})
 	got := f.status(t, token)
-	want := []string{"key:keyA", "key:teamkey1", "team:team1", "user:Alice"}
+	want := []string{"key:keyA", "user:Alice"}
 	if labels := scopeLabels(got.Budgets); !equalStrings(labels, want) {
 		t.Errorf("scopes = %v, want %v", labels, want)
 	}

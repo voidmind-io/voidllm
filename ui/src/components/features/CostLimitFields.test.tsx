@@ -82,7 +82,7 @@ describe('CostLimitFields', () => {
     renderFields()
     await waitFor(() => expect(screen.getByLabelText(/Daily Cost Limit/)).toBeDisabled())
     expect(screen.getByLabelText(/Monthly Cost Limit/)).toBeDisabled()
-    expect(screen.getByText('Cost limits require a Pro license')).toBeInTheDocument()
+    expect(await screen.findByText('Cost limits require a Pro license')).toBeInTheDocument()
   })
 
   it('shows "configured, not enforced" for stored limits without a license', async () => {
@@ -99,9 +99,11 @@ describe('CostLimitFields', () => {
         return json({ id: 'u1', email: 'a@b.c', display_name: 'A', role: 'org_admin', is_system_admin: false, currency: 'EUR' })
       }),
     )
-    renderFields()
+    renderFields({ storedDaily: '25.00' })
     expect(screen.getByLabelText(/Daily Cost Limit/)).toBeDisabled()
     expect(screen.getByLabelText(/Monthly Cost Limit/)).toBeDisabled()
+    expect(screen.getByText('Loading license...')).toBeInTheDocument()
+    expect(screen.queryByText(/not enforced/)).not.toBeInTheDocument()
   })
 
   it('does not request budget status with polling for the currency', async () => {

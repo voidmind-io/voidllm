@@ -261,8 +261,8 @@ func (h *Handler) unpricedModels(caller *auth.KeyInfo) []string {
 // budgetSubjects loads the scopes with a non-zero limit that the caller may
 // see, filtered in SQL and capped at maxBudgetSubjects. org_admin and above see
 // the whole org, team_admin their team, its team keys and their own user and
-// keys, members only their own user and keys. A team_admin without a team on
-// the key (a browser session) gets the team resolved through membership.
+// keys, members only their own user and keys. Team scope applies only when the
+// caller's key carries a team; a caller without one gets no team scope.
 func (h *Handler) budgetSubjects(c fiber.Ctx, caller *auth.KeyInfo) ([]budgetSubject, error) {
 	ctx := c.Context()
 	orgID := caller.OrgID
@@ -272,13 +272,6 @@ func (h *Handler) budgetSubjects(c fiber.Ctx, caller *auth.KeyInfo) ([]budgetSub
 	teamID := ""
 	if !isOrgAdmin && isTeamAdmin {
 		teamID = caller.TeamID
-		if teamID == "" && caller.UserID != "" {
-			resolved, err := h.DB.GetUserTeamID(ctx, orgID, caller.UserID)
-			if err != nil {
-				return nil, err
-			}
-			teamID = resolved
-		}
 	}
 
 	var subjects []budgetSubject

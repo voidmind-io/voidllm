@@ -1,5 +1,6 @@
 import { Input } from '../ui/Input'
 import { useCostLimitsAvailable } from '../../hooks/useCostLimitsAvailable'
+import { useLicense } from '../../hooks/useLicense'
 import { useMe } from '../../hooks/useMe'
 import { useUnpricedModels } from '../../hooks/useBudgetStatus'
 import { normalizeDecimal, parseMoneyInput } from '../../lib/utils'
@@ -54,6 +55,7 @@ export function CostLimitFields({
   storedMonthly,
 }: CostLimitFieldsProps) {
   const available = useCostLimitsAvailable()
+  const { isLoading: licenseLoading } = useLicense()
   const { data: me } = useMe()
   const currency = me?.currency ?? 'USD'
   const unpriced = useUnpricedModels()
@@ -93,9 +95,11 @@ export function CostLimitFields({
             <LockIcon />
           </span>
           <span>
-            {notEnforced
-              ? 'Configured, not enforced without a Pro license'
-              : 'Cost limits require a Pro license'}
+            {licenseLoading
+              ? 'Loading license...'
+              : notEnforced
+                ? 'Configured, not enforced without a Pro license'
+                : 'Cost limits require a Pro license'}
           </span>
         </div>
       )}

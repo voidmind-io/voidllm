@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import apiClient from '../api/client'
+import { useMe } from './useMe'
 
 export type BudgetScope = 'org' | 'team' | 'user' | 'key'
 export type BudgetMetric = 'tokens' | 'cost'
@@ -28,10 +29,12 @@ export interface BudgetStatus {
 }
 
 export function useBudgetStatus(opts?: { enabled?: boolean }) {
+  const { data: me } = useMe()
+  const userId = me?.id
   return useQuery({
-    queryKey: ['budget-status'],
+    queryKey: ['budget-status', userId],
     queryFn: ({ signal }) => apiClient<BudgetStatus>('/budgets/status', { signal }),
-    enabled: opts?.enabled ?? true,
+    enabled: !!userId && (opts?.enabled ?? true),
     refetchInterval: 60_000,
     refetchIntervalInBackground: false,
   })
@@ -42,8 +45,11 @@ export function useBudgetStatus(opts?: { enabled?: boolean }) {
  * need the "count as 0" note but not live budget numbers.
  */
 export function useUnpricedModels(): string[] {
+  const { data: me } = useMe()
+  const userId = me?.id
   const { data } = useQuery({
-    queryKey: ['budget-status'],
+    queryKey: ['budget-status', userId],
+    enabled: !!userId,
     queryFn: ({ signal }) => apiClient<BudgetStatus>('/budgets/status', { signal }),
     staleTime: 5 * 60 * 1000,
   })

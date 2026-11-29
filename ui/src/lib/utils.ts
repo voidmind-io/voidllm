@@ -128,26 +128,54 @@ export function costLimitToInput(stored: string | undefined | null): string {
   return n === '0' ? '' : n
 }
 
-/** Group the digits of an integer string with the locale separator, without Number conversion. */
-export function formatIntegerString(value: string): string {
-  const m = /^(-?)(\d+)$/.exec(value.trim())
-  if (!m) return formatNumber(Number(value) || 0)
-  const sep = new Intl.NumberFormat().format(1000).replace(/\d/g, '')[0] ?? ','
-  const digits = (m[2] ?? '').replace(/^0+(?=\d)/, '')
-  return `${m[1] ?? ''}${digits.replace(/\B(?=(\d{3})+(?!\d))/g, sep)}`
+/**
+ * Format an integer string with locale grouping, exact above MAX_SAFE_INTEGER
+ * (Intl.NumberFormat accepts bigint). Non-integer input falls back to Number formatting.
+ */
+export function formatIntegerString(value: string, locale?: string): string {
+  const trimmed = value.trim()
+  if (!/^-?\d+$/.test(trimmed)) return new Intl.NumberFormat(locale).format(Number(value) || 0)
+  return new Intl.NumberFormat(locale).format(BigInt(trimmed))
 }
 
-/** Format a decimal amount (string or number) in the given ISO currency. */
-export function formatMoney(value: string | number, currency = 'USD'): string {
-  const n = typeof value === 'number' ? value : Number(value)
-  const safe = Number.isFinite(n) ? n : 0
-  const text = normalizeDecimal(typeof value === 'string' ? value : safe.toFixed(6))
-  const frac = text.includes('.') && !text.includes('e') ? (text.split('.')[1] ?? '') : ''
-  const decimals = frac.length > 2 ? Math.min(frac.length, 6) : 2
-  const opts = { style: 'currency' as const, minimumFractionDigits: 2, maximumFractionDigits: decimals }
+/**
+ * Format a decimal amount (string or number) in the given ISO currency. The integer
+ * part is formatted as a BigInt and the fraction digits (2 to 6) are appended from the
+ * decimal string, so no precision is lost to floating point.
+ */
+export function formatMoney(value: string | number, currency = 'USD', locale?: string): string {
+  const raw = typeof value === 'number' ? (Number.isFinite(value) ? value.toFixed(6) : '0') : value
+  const text = /^\d+(\.\d+)?$/.test(raw.trim()) ? normalizeDecimal(raw) : '0'
+  const [intPart = '0', fracPart = ''] = text.split('.')
+  const frac = fracPart.slice(0, 6).padEnd(2, '0')
+  const build = (code: string): string => {
+    const nf = new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: code,
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 0,
+    })
+    const parts = nf.formatToParts(BigInt(intPart))
+    const probe = new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: code,
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }).formatToParts(1.5)
+    const decimal = probe.find((p) => p.type === 'decimal')?.value ?? '.'
+    const digits = new Intl.NumberFormat(locale, { useGrouping: false })
+    const localized = [...frac].map((d) => digits.format(BigInt(d))).join('')
+    let lastInteger = -1
+    parts.forEach((p, i) => {
+      if (p.type === 'integer') lastInteger = i
+    })
+    return parts
+      .map((p, i) => (i === lastInteger ? `${p.value}${decimal}${localized}` : p.value))
+      .join('')
+  }
   try {
-    return new Intl.NumberFormat(undefined, { ...opts, currency }).format(safe)
+    return build(currency)
   } catch {
-    return new Intl.NumberFormat(undefined, { ...opts, currency: 'USD' }).format(safe)
+    return build('USD')
   }
 }
