@@ -660,7 +660,13 @@ func TestToolCache_FetchAndPublish_CleanupDelete_UsesOwnContext_NotExpiredFetchC
 		return &mcp.ToolListing{Tools: []mcp.Tool{{Name: "t"}}}, nil
 	}
 	cache := mcp.NewPersistentToolCache(fetcher, time.Hour, store)
-	cache.SetFetchTimeoutForTest(20 * time.Millisecond)
+	// Short enough to be exceeded by the sleep below, long enough that the
+	// pre-Save work (fetch, publish, reaching Save) always finishes inside
+	// it even on a heavily loaded -race runner; a budget that expired before
+	// Save was ever reached made RefreshServer fail early and left this test
+	// waiting for saveStarted forever.
+	const fetchBudget = 250 * time.Millisecond
+	cache.SetFetchTimeoutForTest(fetchBudget)
 
 	refreshDone := make(chan error, 1)
 	go func() {
@@ -670,18 +676,39 @@ func TestToolCache_FetchAndPublish_CleanupDelete_UsesOwnContext_NotExpiredFetchC
 	// The fetch itself has already succeeded and the entry already
 	// published in memory (fetchAndPublish's own FIRST generation check,
 	// before Save, has already passed) by the time Save blocks here.
-	<-store.saveStarted
+	select {
+	case <-store.saveStarted:
+	case err := <-refreshDone:
+		t.Fatalf("RefreshServer returned (%v) before store.Save was ever reached", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for store.Save to start")
+	}
+	// Save blocks until released; make sure it is released on every exit
+	// path so RefreshServer's goroutine never outlives the test.
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(store.saveRelease)
+		}
+	}
+	defer release()
 
-	// Let the fetch's own 20ms budget elapse WHILE Save is still in
-	// flight, then invalidate — landing exactly in the window
-	// fetchAndPublish's own doc calls out: after the pre-Save generation
-	// check, during persistListing's own Save call.
-	time.Sleep(100 * time.Millisecond)
+	// Let the fetch's own budget elapse WHILE Save is still in flight, then
+	// invalidate — landing exactly in the window fetchAndPublish's own doc
+	// calls out: after the pre-Save generation check, during
+	// persistListing's own Save call.
+	time.Sleep(fetchBudget + 100*time.Millisecond)
 	cache.Invalidate("srv")
-	close(store.saveRelease)
+	release()
 
-	if err := <-refreshDone; err != nil {
-		t.Fatalf("RefreshServer: %v", err)
+	select {
+	case err := <-refreshDone:
+		if err != nil {
+			t.Fatalf("RefreshServer: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for RefreshServer to return after Save was released")
 	}
 
 	store.mu.Lock()

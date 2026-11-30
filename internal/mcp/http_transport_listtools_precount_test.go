@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -54,7 +53,7 @@ func TestListTools_HugeMinimalToolsPage_RejectedByPreDecodeCount(t *testing.T) {
 	body := hugeMinimalToolsPage(toolCount)
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(body)

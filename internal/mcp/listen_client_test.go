@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -134,7 +133,7 @@ func TestListen_RequestShape_MethodParamsMetaHeadersAuth(t *testing.T) {
 		gotHdr  http.Header
 	)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		var decoded map[string]any
 		_ = json.Unmarshal(raw, &decoded)
@@ -206,7 +205,7 @@ func TestListen_RequestShape_HeaderAuthType(t *testing.T) {
 	const token = "listen-header-token"
 
 	authHdr := make(chan string, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHdr <- r.Header.Get(headerName)
 		blockUntilCanceled(w, r, ackEvent(true))
 	}))
@@ -241,7 +240,7 @@ func TestListen_RequestShape_HeaderAuthType(t *testing.T) {
 func TestListen_Ack_ThenListChanged_OnToolsChangedCalledAfterOnAck(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		blockUntilCanceled(w, r, ackEvent(true)+listChangedEventCorrectSubID)
 	}))
 	t.Cleanup(srv.Close)
@@ -296,7 +295,7 @@ func TestListen_Ack_ThenListChanged_OnToolsChangedCalledAfterOnAck(t *testing.T)
 func TestListen_NotificationWrongSubscriptionID_Ignored(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		blockUntilCanceled(w, r, ackEvent(true)+listChangedEventWrongSubID+listChangedEventCorrectSubID)
 	}))
 	t.Cleanup(srv.Close)
@@ -325,7 +324,7 @@ func TestListen_NotificationWrongSubscriptionID_Ignored(t *testing.T) {
 func TestListen_NotificationMissingSubscriptionID_Ignored(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		blockUntilCanceled(w, r, ackEvent(true)+listChangedEventMissingSubID+listChangedEventCorrectSubID)
 	}))
 	t.Cleanup(srv.Close)
@@ -355,7 +354,7 @@ func TestListen_NotificationMissingSubscriptionID_Ignored(t *testing.T) {
 func TestListen_OtherMethodEvent_Ignored(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		blockUntilCanceled(w, r, ackEvent(true)+otherMethodEvent+listChangedEventCorrectSubID)
 	}))
 	t.Cleanup(srv.Close)
@@ -387,7 +386,7 @@ func TestListen_OtherMethodEvent_Ignored(t *testing.T) {
 func TestListen_GracefulEnd_ReturnsNil(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, ackEvent(true))
@@ -416,7 +415,7 @@ func TestListen_GracefulEnd_ReturnsNil(t *testing.T) {
 func TestListen_ErrorResponseWithOurID_ReturnsError(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, ackEvent(true))
@@ -458,7 +457,7 @@ func TestListen_NonAckFirstEvent_ErrorAndOnAckNeverCalled(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				blockUntilCanceled(w, r, tc.firstEvent)
 			}))
 			t.Cleanup(srv.Close)
@@ -509,7 +508,7 @@ func TestListen_AckWithoutToolsListChanged_ErrListenNotHonored(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				blockUntilCanceled(w, r, tc.ack)
 			}))
 			t.Cleanup(srv.Close)
@@ -559,7 +558,7 @@ func TestListen_UnsupportedUpstream_404_405_MethodNotFound(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			srv := httptest.NewServer(tc.handler)
+			srv := newShutdownServer(t, tc.handler)
 			t.Cleanup(srv.Close)
 
 			tr := newModernTransport(srv.URL, "none", "", "")
@@ -579,7 +578,7 @@ func TestListen_LegacyTransport_ErrListenUnsupported_ZeroRequests(t *testing.T) 
 	t.Parallel()
 
 	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -604,7 +603,7 @@ func TestListen_LegacyTransport_ErrListenUnsupported_ZeroRequests(t *testing.T) 
 func TestListen_OtherJSONBody_ErrListenUnexpectedResponse(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":"voidllm-listen","error":{"code":-32000,"message":%q}}`, listenMarkerText)
@@ -627,7 +626,7 @@ func TestListen_OtherJSONBody_ErrListenUnexpectedResponse(t *testing.T) {
 func TestListen_500WithSSEContentType_ErrListenUnexpectedResponse(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
@@ -651,7 +650,7 @@ func TestListen_500WithSSEContentType_ErrListenUnexpectedResponse(t *testing.T) 
 func TestListen_UnsupportedContentEncoding_Rejected(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Content-Encoding", "br")
 		w.WriteHeader(http.StatusOK)
@@ -691,7 +690,7 @@ func TestListen_GzipContentEncoding_TransparentlyDecompressed_NotRejected(t *tes
 		t.Fatalf("gzip close: %v", err)
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Content-Encoding", "gzip")
 		w.WriteHeader(http.StatusOK)
@@ -728,7 +727,7 @@ func TestListen_GzipContentEncoding_TransparentlyDecompressed_NotRejected(t *tes
 func TestListen_MalformedLaterEvent_ErrorAfterAck(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		blockUntilCanceled(w, r, ackEvent(true)+malformedEventNotJSON)
 	}))
 	t.Cleanup(srv.Close)
@@ -756,7 +755,7 @@ func TestListen_IdleTimeout_BeforeAck(t *testing.T) {
 	t.Parallel()
 
 	upstreamDone := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
@@ -790,7 +789,7 @@ func TestListen_IdleTimeout_BeforeAck(t *testing.T) {
 func TestListen_IdleTimeout_AfterAck(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		blockUntilCanceled(w, r, ackEvent(true))
 	}))
 	t.Cleanup(srv.Close)
@@ -817,7 +816,7 @@ func TestListen_IdleTimeout_AfterAck(t *testing.T) {
 func TestListen_CtxCancel_ReturnsCtxError(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		blockUntilCanceled(w, r, ackEvent(true))
 	}))
 	t.Cleanup(srv.Close)
@@ -883,7 +882,7 @@ func TestListen_ErrorTexts_NeverContainUpstreamMarker(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			srv := httptest.NewServer(tc.handler)
+			srv := newShutdownServer(t, tc.handler)
 			t.Cleanup(srv.Close)
 
 			tr := newModernTransport(srv.URL, "none", "", "")
@@ -920,7 +919,7 @@ func TestListen_NonSSEResponse_StallsAfterHeaders_HitsIdleTimeout(t *testing.T) 
 	t.Parallel()
 
 	upstreamDone := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
@@ -952,7 +951,7 @@ func TestListen_NonSSEResponse_StallsAfterHeaders_HitsIdleTimeout(t *testing.T) 
 func TestListen_NonSSEResponse_DripFeed_HitsIdleTimeout(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		flusher := w.(http.Flusher)
@@ -999,7 +998,7 @@ func TestListen_ClosePaths_NeverMisreportIdle_SSEAndNonSSE(t *testing.T) {
 	t.Run("sse_branch_malformed_later_event_after_close", func(t *testing.T) {
 		t.Parallel()
 
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			blockUntilCanceled(w, r, ackEvent(true)+malformedEventNotJSON)
 		}))
 		t.Cleanup(srv.Close)
@@ -1020,7 +1019,7 @@ func TestListen_ClosePaths_NeverMisreportIdle_SSEAndNonSSE(t *testing.T) {
 	t.Run("non_sse_branch_unsupported_classification_after_close", func(t *testing.T) {
 		t.Parallel()
 
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":"voidllm-listen","error":{"code":%d,"message":"nope"}}`, mcp.CodeMethodNotFound)
@@ -1050,7 +1049,7 @@ func TestListen_ClosePaths_NeverMisreportIdle_SSEAndNonSSE(t *testing.T) {
 func TestListen_500WithMethodNotFoundBody_NotUnsupported(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":"voidllm-listen","error":{"code":%d,"message":"nope"}}`, mcp.CodeMethodNotFound)
@@ -1074,7 +1073,7 @@ func TestListen_500WithMethodNotFoundBody_NotUnsupported(t *testing.T) {
 func TestListen_200NonJSONContentType_MethodNotFoundBody_NotUnsupported(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":"voidllm-listen","error":{"code":%d,"message":"nope"}}`, mcp.CodeMethodNotFound)
@@ -1120,7 +1119,7 @@ func TestListen_UnsupportedClassification_StrictJSONRPC_NotUnsupported(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
 				fmt.Fprint(w, tc.body)
@@ -1227,7 +1226,7 @@ func TestListen_Ack_StrictValidation_Rejected(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				blockUntilCanceled(w, r, tc.firstEvent)
 			}))
 			t.Cleanup(srv.Close)
@@ -1290,7 +1289,7 @@ func TestListen_LaterEvent_StrictValidation_Rejected(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				blockUntilCanceled(w, r, ackEvent(true)+tc.secondEvent)
 			}))
 			t.Cleanup(srv.Close)

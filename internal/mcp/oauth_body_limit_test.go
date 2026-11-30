@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/mcp"
@@ -41,7 +40,7 @@ func TestOAuthTokenManager_FetchToken_BodyOverLimit_Rejected(t *testing.T) {
 
 	oversized := bytes.Repeat([]byte(" "), int(mcp.OAuthResponseMaxBytes)+1)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(oversized)
@@ -80,7 +79,7 @@ func TestOAuthTokenManager_FetchToken_BodyExactlyAtLimit_Accepted(t *testing.T) 
 		t.Fatalf("test setup: body length = %d, want exactly %d", len(body), mcp.OAuthResponseMaxBytes)
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(body))
@@ -105,7 +104,7 @@ func TestOAuthTokenManager_FetchToken_BodyOverLimit_NotAConnectionError(t *testi
 	t.Parallel()
 
 	oversized := bytes.Repeat([]byte(" "), int(mcp.OAuthResponseMaxBytes)+1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(oversized)

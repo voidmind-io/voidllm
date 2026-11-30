@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"sync"
 	"testing"
 
@@ -71,7 +70,7 @@ func TestCall_Legacy_SessionScope_DifferentOrgsGetIsolatedSessions(t *testing.T)
 	var seenMethods, assignedSessions []string
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(sessionScopeHandler(&seenMethods, &assignedSessions, &mu))
+	srv := newShutdownServer(t, sessionScopeHandler(&seenMethods, &assignedSessions, &mu))
 	t.Cleanup(srv.Close)
 
 	tr := newLegacyTransport(srv.URL, "none", "", "")
@@ -104,7 +103,7 @@ func TestCall_Legacy_SessionScope_SameScopeSharesOneSession(t *testing.T) {
 	var seenMethods, assignedSessions []string
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(sessionScopeHandler(&seenMethods, &assignedSessions, &mu))
+	srv := newShutdownServer(t, sessionScopeHandler(&seenMethods, &assignedSessions, &mu))
 	t.Cleanup(srv.Close)
 
 	tr := newLegacyTransport(srv.URL, "none", "", "")
@@ -132,7 +131,7 @@ func TestCall_Legacy_SessionScope_EmptyScopeIsolatedFromTenantScope(t *testing.T
 	var seenMethods, assignedSessions []string
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(sessionScopeHandler(&seenMethods, &assignedSessions, &mu))
+	srv := newShutdownServer(t, sessionScopeHandler(&seenMethods, &assignedSessions, &mu))
 	t.Cleanup(srv.Close)
 
 	tr := newLegacyTransport(srv.URL, "none", "", "")
@@ -166,7 +165,7 @@ func TestCall_Modern_SessionScope_IsMeaningless(t *testing.T) {
 	var sawSessionHeader bool
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := r.Header["Mcp-Session-Id"]; ok {
 			mu.Lock()
 			sawSessionHeader = true

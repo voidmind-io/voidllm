@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -53,36 +52,12 @@ func withShrunkListenTimings(t *testing.T) {
 // running handle, so a test can observe exactly when — and how many times —
 // an upstream was connected to, independent of what that connection's
 // response actually contains.
-//
-// handle's request context additionally ends when the server is being shut
-// down (t.Cleanup), not only when the client's disconnect is noticed. Go's
-// HTTP/1 server only notices a vanished client (and so cancels r.Context())
-// once its background read has started, which can be missed when a client
-// cancels while the request is still being received; a handler blocking on
-// r.Context().Done() alone could then never return, and httptest.Server.Close
-// — which waits for every active handler — would hang until the package
-// timeout.
-func newRecordingServer(t *testing.T, connected chan<- time.Time, handle http.HandlerFunc) *httptest.Server {
+func newRecordingServer(t *testing.T, connected chan<- time.Time, handle http.HandlerFunc) *testServer {
 	t.Helper()
-	shutdown := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-		go func() {
-			select {
-			case <-shutdown:
-				cancel()
-			case <-ctx.Done():
-			}
-		}()
+	return newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		connected <- time.Now()
-		handle(w, r.WithContext(ctx))
+		handle(w, r)
 	}))
-	// srv.Close is registered first so it runs last (LIFO): handlers are
-	// released by closing shutdown before Close starts waiting for them.
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() { close(shutdown) })
-	return srv
 }
 
 // ackThenBlock acknowledges the subscriptions/listen request (honoring
@@ -808,7 +783,7 @@ func drainBoolUntilQuiet(t *testing.T, ch <-chan bool, quiet time.Duration) {
 // the request's own context ends. This lets a test control exactly when each
 // signal in a sequence reaches the client, one at a time, independent of the
 // ackThenBlock/ackThenGracefulEnd fixed shapes this file's other tests use.
-func newToolsChangedListenServer(t *testing.T, connected chan<- time.Time, events []chan struct{}) *httptest.Server {
+func newToolsChangedListenServer(t *testing.T, connected chan<- time.Time, events []chan struct{}) *testServer {
 	t.Helper()
 	return newRecordingServer(t, connected, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

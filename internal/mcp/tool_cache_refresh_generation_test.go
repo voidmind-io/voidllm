@@ -45,7 +45,7 @@ func TestToolCache_RefreshServer_DiscardsResultSupersededByInvalidation(t *testi
 	// already captured its starting generation) before invalidating, so the
 	// race this test drives is deterministic rather than depending on
 	// goroutine scheduling luck.
-	<-started
+	recvWithin(t, started, 30*time.Second, "started")
 
 	// Simulates an admin rotating this server's credential (or any other
 	// change that calls Invalidate/InvalidateWithStore) while the refresh
@@ -100,7 +100,7 @@ func TestToolCache_RefreshServer_DiscardsResultSupersededByInvalidateWithStore(t
 		refreshErr = cache.RefreshServer(context.Background(), "srv")
 	}()
 
-	<-started
+	recvWithin(t, started, 30*time.Second, "started")
 	cache.InvalidateWithStore(context.Background(), "srv")
 	close(release)
 	wg.Wait()

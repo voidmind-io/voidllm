@@ -3,7 +3,6 @@ package mcp_test
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -46,7 +45,7 @@ func TestListTools_SSEUpstream_BareCRLineEndings_ResultStillExtracted(t *testing
 	// "\r" rather than "\n" or "\r\n".
 	body := "event: message\r" + "data: " + toolsListResult + "\r\r"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(body))

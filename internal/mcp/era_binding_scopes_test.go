@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -62,7 +61,7 @@ func legacyWarmupCountingHandler(initializeCount *atomic.Int64) http.Handler {
 // evicted scope's next Call re-runs Warmup cleanly rather than failing.
 func TestEraBinding_MaxScopesPerBinding_LRUEvictsLeastRecentlyUsedScope(t *testing.T) {
 	var initializeCount atomic.Int64
-	srv := httptest.NewServer(legacyWarmupCountingHandler(&initializeCount))
+	srv := newShutdownServer(t, legacyWarmupCountingHandler(&initializeCount))
 	t.Cleanup(srv.Close)
 
 	tr := newLegacyTransport(srv.URL, "none", "", "")
@@ -151,7 +150,7 @@ func TestEraBinding_MaxScopesPerBinding_LRUEvictsLeastRecentlyUsedScope(t *testi
 // comprehensive test above already covers.
 func TestEraBinding_MaxScopesPerBinding_RegularlyUsedScopeSurvivesChurn(t *testing.T) {
 	var initializeCount atomic.Int64
-	srv := httptest.NewServer(legacyWarmupCountingHandler(&initializeCount))
+	srv := newShutdownServer(t, legacyWarmupCountingHandler(&initializeCount))
 	t.Cleanup(srv.Close)
 
 	tr := newLegacyTransport(srv.URL, "none", "", "")
@@ -205,7 +204,7 @@ func TestEraBinding_MaxScopesPerBinding_RegularlyUsedScopeSurvivesChurn(t *testi
 // *mcp.HTTPTransport, well past maxScopesPerBinding, verified under -race.
 func TestEraBinding_MaxScopesPerBinding_ConcurrentCalls_NoRace(t *testing.T) {
 	var initializeCount atomic.Int64
-	srv := httptest.NewServer(legacyWarmupCountingHandler(&initializeCount))
+	srv := newShutdownServer(t, legacyWarmupCountingHandler(&initializeCount))
 	t.Cleanup(srv.Close)
 
 	tr := newLegacyTransport(srv.URL, "none", "", "")

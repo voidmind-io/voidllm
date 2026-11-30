@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -87,7 +86,7 @@ func TestListTools_SSEUpstream_SkipsProgressNotificationBeforeResult(t *testing.
 	const progressEvent = `{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok-1","progress":50,"total":100}}`
 	const toolsListResult = `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"search","description":"Search the web","inputSchema":{"type":"object"}}]}}`
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, sseEvent(progressEvent))
@@ -119,7 +118,7 @@ func TestCall_SSEUpstream_ToolsCall_SkipsProgressNotificationBeforeResult(t *tes
 	const progressEvent = `{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok-1","progress":10,"total":100}}`
 	const callResult = `{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[{"type":"text","text":"deployment-complete-marker"}]}}`
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, sseEvent(progressEvent))
@@ -153,7 +152,7 @@ func TestListTools_SSEUpstream_MultipleNotificationsBeforeResult(t *testing.T) {
 
 	const toolsListResult = `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"weather","description":"Get the weather","inputSchema":{"type":"object"}}]}}`
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		for i := 0; i < 5; i++ {
@@ -199,7 +198,7 @@ func TestListTools_SSEUpstream_MultiLineDataEvent_SingleEvent(t *testing.T) {
 		`data: "id":1,"result":{"tools":[{"name":"calendar","description":"Manage calendar","inputSchema":{"type":"object"}}]}}` +
 		"\n\n"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, multiLineEvent)
@@ -230,7 +229,7 @@ func TestListTools_SSEUpstream_SingleEventNoNotification_AlreadyWorks(t *testing
 
 	const toolsListResult = `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"echo","description":"","inputSchema":{"type":"object"}}]}}`
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, sseEvent(toolsListResult))

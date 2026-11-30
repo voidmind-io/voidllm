@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -60,7 +59,7 @@ func TestListTools_Modern_ThreePages_AggregatedInOrder_CursorForwarded(t *testin
 	var mu sync.Mutex
 	var requests []toolsListWireRequest
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		req := decodeToolsListRequest(t, body)
 
@@ -154,7 +153,7 @@ func TestListTools_Legacy_ThreePages_AggregatedInOrder_CursorForwarded(t *testin
 	var mu sync.Mutex
 	var toolsListRequests []toolsListWireRequest
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var rpc struct {
 			Method string `json:"method"`
@@ -258,7 +257,7 @@ func TestListTools_NextCursorMissingOrNull_EndsFetch(t *testing.T) {
 			var hits int
 			var mu sync.Mutex
 
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				mu.Lock()
 				hits++
 				mu.Unlock()
@@ -302,7 +301,7 @@ func TestListTools_XMCPHeaderTools_AcrossPages_FilteredOnceOnAggregate(t *testin
 	t.Parallel()
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		switch n {

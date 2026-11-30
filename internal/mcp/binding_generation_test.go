@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"sync"
 	"testing"
 
@@ -31,7 +30,7 @@ import (
 func TestHTTPTransport_InvalidateBinding_StaleGenerationNeverDiscardsNewerOne(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
 	}))
@@ -97,7 +96,7 @@ func TestHTTPTransport_InvalidateBinding_StaleGenerationNeverDiscardsNewerOne(t 
 func TestHTTPTransport_ConcurrentCallAndForward_WithRepeatedInvalidation_NoRace(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
 	}))
@@ -202,7 +201,7 @@ func TestCall_Modern_SkipsStateForEntirely_AcrossScopes(t *testing.T) {
 	t.Run("modern era: eraBinding.scopes is never populated for any scope", func(t *testing.T) {
 		t.Parallel()
 
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
 		}))
@@ -223,7 +222,7 @@ func TestCall_Modern_SkipsStateForEntirely_AcrossScopes(t *testing.T) {
 	t.Run("legacy era counterpart: stateFor DOES populate one entry per distinct scope (sanity check)", func(t *testing.T) {
 		t.Parallel()
 
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, _ := io.ReadAll(r.Body)
 			var rpc struct {
 				Method string `json:"method"`
