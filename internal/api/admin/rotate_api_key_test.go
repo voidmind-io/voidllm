@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -230,9 +231,9 @@ func TestRotateAPIKey_MemberCannotRotateOtherUsersKey(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != fiber.StatusForbidden {
+	if resp.StatusCode != fiber.StatusNotFound {
 		b, _ := io.ReadAll(resp.Body)
-		t.Errorf("status = %d, want 403; body: %s", resp.StatusCode, b)
+		t.Errorf("status = %d, want 404; body: %s", resp.StatusCode, b)
 	}
 }
 
@@ -1038,5 +1039,65 @@ func TestRotateAPIKey_KeyTypeVariants(t *testing.T) {
 				t.Errorf("new_key.key = %q, want prefix %q", newPlaintext, tc.wantPrefix)
 			}
 		})
+	}
+}
+
+// TestRotateAPIKey_TeamBoundKeyOfNonMemberIsRefused verifies that a legacy
+// team-bound user key whose owner is not a team member cannot be rotated: the
+// request fails with 409, the old key is unchanged and no new key row exists.
+// A team-bound key of a member still rotates normally.
+func TestRotateAPIKey_TeamBoundKeyOfNonMemberIsRefused(t *testing.T) {
+	t.Parallel()
+
+	app, database, keyCache := setupTestApp(t, "file:TestRotateAPIKey_NonMemberTeamKey?mode=memory&cache=private")
+	ctx := context.Background()
+
+	org := mustCreateOrg(t, database, "O", "rot-nm-org")
+	team := mustCreateTeam(t, database, org.ID, "T", "rot-nm-team")
+	adminUser := mustCreateUser(t, database, "rot-nm-admin@example.com", "Admin")
+	outsider := mustCreateUser(t, database, "rot-nm-out@example.com", "Out")
+	member := mustCreateUser(t, database, "rot-nm-member@example.com", "Member")
+	adminKey := mustCreateOrgAdminCallerKey(t, database, keyCache, org.ID, adminUser.ID)
+	mustCreateMembership(t, database, org.ID, outsider.ID, auth.RoleMember)
+	mustCreateMembership(t, database, org.ID, member.ID, auth.RoleMember)
+	mustCreateTeamMembership(t, database, team.ID, member.ID, auth.RoleMember)
+
+	legacy := mustCreateAPIKeyDirect(t, database, org.ID, &team.ID, &outsider.ID, outsider.ID, 0)
+	ok := mustCreateAPIKeyDirect(t, database, org.ID, &team.ID, &member.ID, member.ID, 0)
+
+	count := func() int {
+		keys, err := database.ListAPIKeys(ctx, org.ID, "", "", "", 100, true)
+		if err != nil {
+			t.Fatalf("ListAPIKeys: %v", err)
+		}
+		return len(keys)
+	}
+	before := count()
+
+	status, body := doJSONBody(t, app, "POST", rotateKeyURL(org.ID, legacy.ID), adminKey, nil)
+	if status != http.StatusConflict {
+		t.Fatalf("rotate legacy key status = %d, want 409; body: %s", status, body)
+	}
+	if after := count(); after != before {
+		t.Errorf("key rows = %d after refused rotate, want %d", after, before)
+	}
+	stored, err := database.GetAPIKey(ctx, legacy.ID)
+	if err != nil {
+		t.Fatalf("GetAPIKey: %v", err)
+	}
+	if stored.ExpiresAt != nil || stored.DeletedAt != nil {
+		t.Errorf("old key changed by refused rotate: %+v", stored)
+	}
+
+	if status, body := doJSONBody(t, app, "POST", rotateKeyURL(org.ID, ok.ID), adminKey, nil); status != http.StatusOK && status != http.StatusCreated {
+		t.Errorf("rotate member key status = %d, want 2xx; body: %s", status, body)
+	}
+
+	if err := database.DeleteTeam(ctx, team.ID); err != nil {
+		t.Fatalf("DeleteTeam: %v", err)
+	}
+	other := mustCreateAPIKeyDirect(t, database, org.ID, &team.ID, &member.ID, member.ID, 0)
+	if status, _ := doJSONBody(t, app, "POST", rotateKeyURL(org.ID, other.ID), adminKey, nil); status != http.StatusConflict {
+		t.Errorf("rotate key of deleted team status = %d, want 409", status)
 	}
 }

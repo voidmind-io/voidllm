@@ -364,6 +364,7 @@ func TestUpdateAPIKey_CacheMatchesFreshKeyInfoFromRecord(t *testing.T) {
 	callerUser := mustCreateUser(t, database, "updkey-cachematch-caller@example.com", "Caller")
 
 	m := mustCreateMembership(t, database, org.ID, owner.ID, auth.RoleMember)
+	mustCreateTeamMembership(t, database, team.ID, owner.ID, auth.RoleMember)
 	rpd := 250
 	if _, err := database.UpdateOrgMembership(ctx, m.ID, db.UpdateOrgMembershipParams{
 		RequestsPerDay: &rpd,

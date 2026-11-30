@@ -409,6 +409,31 @@ func TestCacheable(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "team-bound user key of a member of an active team is cacheable",
+			rec:  db.KeyRecord{KeyType: keygen.KeyTypeUser, TeamID: ptrStr("t1"), UserActive: true, MembershipExists: true, TeamActive: true, TeamMemberExists: true},
+			want: true,
+		},
+		{
+			name: "team-bound user key whose owner is not a team member is not cacheable",
+			rec:  db.KeyRecord{KeyType: keygen.KeyTypeUser, TeamID: ptrStr("t1"), UserActive: true, MembershipExists: true, TeamActive: true, TeamMemberExists: false},
+			want: false,
+		},
+		{
+			name: "team-bound user key of a deleted team is not cacheable",
+			rec:  db.KeyRecord{KeyType: keygen.KeyTypeUser, TeamID: ptrStr("t1"), UserActive: true, MembershipExists: true, TeamActive: false, TeamMemberExists: true},
+			want: false,
+		},
+		{
+			name: "team-bound session key whose owner is not a team member is not cacheable",
+			rec:  db.KeyRecord{KeyType: keygen.KeyTypeSession, TeamID: ptrStr("t1"), UserActive: true, MembershipExists: true, TeamActive: true},
+			want: false,
+		},
+		{
+			name: "user key without team ignores team flags",
+			rec:  db.KeyRecord{KeyType: keygen.KeyTypeUser, UserActive: true, MembershipExists: true},
+			want: true,
+		},
+		{
 			name: "sa_key with active service account is cacheable",
 			rec:  db.KeyRecord{KeyType: keygen.KeyTypeSA, ServiceAccountActive: true},
 			want: true,

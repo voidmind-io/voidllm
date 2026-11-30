@@ -63,6 +63,12 @@ type KeyRecord struct {
 	// team_id of its own, the owning (non-deleted) service account's team_id.
 	// False when the key has no effective team or the team is soft-deleted.
 	TeamActive bool
+	// TeamMemberExists is true when the key's owning user has a
+	// team_memberships row for k.team_id. Meaningful only for user and session
+	// keys that carry a team_id; false otherwise. A team-bound user key whose
+	// owner is not (or no longer) a member of that team must not authenticate
+	// - see auth.Cacheable.
+	TeamMemberExists bool
 
 	// Key-level rate and token limits.
 	DailyTokenLimit   int64
@@ -126,7 +132,10 @@ type KeyRecord struct {
 // soft-deleted. The users and org_memberships JOINs are similarly unconditional on
 // existence so callers can distinguish "user soft-deleted" (KeyRecord.UserActive)
 // from "user has no membership in this key's org" (KeyRecord.MembershipExists)
-// rather than have both collapse into the same NULL-derived defaults. Callers
+// rather than have both collapse into the same NULL-derived defaults. The
+// team_memberships JOIN applies to user and session keys only and resolves
+// whether the owner is a member of k.team_id (KeyRecord.TeamMemberExists);
+// (team_id, user_id) is unique, so it never duplicates rows. Callers
 // append their own WHERE clause; the scan order in both callers must match
 // this column order exactly.
 const keySelectFromJoin = `
@@ -152,13 +161,15 @@ SELECT
     CASE WHEN sa.id IS NOT NULL AND sa.deleted_at IS NULL THEN 1 ELSE 0 END,
     CASE WHEN u.id IS NOT NULL THEN 1 ELSE 0 END,
     CASE WHEN m.id IS NOT NULL THEN 1 ELSE 0 END,
-    CASE WHEN t.id IS NOT NULL THEN 1 ELSE 0 END
+    CASE WHEN t.id IS NOT NULL THEN 1 ELSE 0 END,
+    CASE WHEN tm.id IS NOT NULL THEN 1 ELSE 0 END
 FROM api_keys k
 JOIN organizations o ON o.id = k.org_id AND o.deleted_at IS NULL
 LEFT JOIN service_accounts sa ON sa.id = k.service_account_id AND k.key_type = 'sa_key' AND sa.org_id = k.org_id
 LEFT JOIN teams t ON t.id = CASE WHEN k.key_type = 'sa_key' THEN CASE WHEN sa.deleted_at IS NULL THEN sa.team_id END ELSE k.team_id END AND t.org_id = k.org_id AND t.deleted_at IS NULL
 LEFT JOIN users u ON u.id = k.user_id AND u.deleted_at IS NULL
 LEFT JOIN org_memberships m ON m.user_id = k.user_id AND m.org_id = k.org_id
+LEFT JOIN team_memberships tm ON tm.user_id = k.user_id AND tm.team_id = k.team_id AND k.key_type IN ('user_key', 'session_key')
 `
 
 // scanKeyRecord scans a single row produced by keySelectFromJoin into a
@@ -175,6 +186,7 @@ func scanKeyRecord(row interface {
 		userActive           int
 		membershipExists     int
 		teamActive           int
+		teamMemberExists     int
 	)
 
 	if err := row.Scan(
@@ -195,11 +207,12 @@ func scanKeyRecord(row interface {
 		&r.UserDailyCostLimit, &r.UserMonthlyCostLimit,
 		&r.IsSystemAdmin, &r.MembershipRole,
 		&r.ServiceAccountTeamID, &serviceAccountActive,
-		&userActive, &membershipExists, &teamActive,
+		&userActive, &membershipExists, &teamActive, &teamMemberExists,
 	); err != nil {
 		return KeyRecord{}, fmt.Errorf("scan row: %w", err)
 	}
 	r.TeamActive = teamActive == 1
+	r.TeamMemberExists = teamMemberExists == 1
 	r.ServiceAccountActive = serviceAccountActive == 1
 	r.UserActive = userActive == 1
 	r.MembershipExists = membershipExists == 1
@@ -348,16 +361,15 @@ func (d *DB) ListActiveKeyHashesByUserInOrg(ctx context.Context, userID, orgID s
 }
 
 // ListActiveKeyHashesByTeam returns the key_hash of every non-deleted API key
-// that stops authenticating when teamID is soft-deleted: team keys of teamID
-// and sa_keys owned by a service account bound to teamID. Team-scoped user
-// keys are deliberately excluded because auth.Cacheable keeps them, so
-// evicting them would only bounce until the next reload. It is used to evict
-// the returned keys from the cache immediately after the team is soft-deleted
-// (see DeleteTeam). DeleteTeam only sets teams.deleted_at, so this query
-// returns the same keys whether it runs before or after the soft-delete.
+// that stops authenticating when teamID is soft-deleted: team keys of teamID,
+// user and session keys bound to teamID, and sa_keys owned by a service
+// account bound to teamID. It is used to evict the returned keys from the
+// cache immediately after the team is soft-deleted (see DeleteTeam).
+// DeleteTeam only sets teams.deleted_at, so this query returns the same keys
+// whether it runs before or after the soft-delete.
 func (d *DB) ListActiveKeyHashesByTeam(ctx context.Context, teamID string) ([]string, error) {
 	p := d.dialect.Placeholder
-	query := "SELECT key_hash FROM api_keys WHERE deleted_at IS NULL AND ((key_type = 'team_key' AND team_id = " + p(1) + ")" +
+	query := "SELECT key_hash FROM api_keys WHERE deleted_at IS NULL AND (team_id = " + p(1) +
 		" OR service_account_id IN (SELECT id FROM service_accounts WHERE team_id = " + p(2) + " AND deleted_at IS NULL))"
 
 	rows, err := d.sql.QueryContext(ctx, query, teamID, teamID)

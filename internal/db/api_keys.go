@@ -156,7 +156,9 @@ func (d *DB) GetAPIKey(ctx context.Context, id string) (*APIKey, error) {
 // cursor is an exclusive lower bound on ID for keyset pagination; pass "" to start from the beginning.
 // limit controls the maximum number of records returned.
 // includeDeleted controls whether soft-deleted keys are included.
-// userID and teamID are optional equality filters; an empty string means no filter is applied.
+// userID alone restricts the list to that user's keys. teamID selects a team
+// scope: the team's team keys plus, when userID is also set, that user's own
+// keys of the team. An empty string means the filter is not applied.
 func (d *DB) ListAPIKeys(ctx context.Context, orgID, userID, teamID, cursor string, limit int, includeDeleted bool) ([]APIKey, error) {
 	q := d.newQueryArgs()
 	conditions := apiKeyScopeConditions(q, orgID, userID, teamID, includeDeleted)
@@ -416,6 +418,104 @@ func (d *DB) ChangePasswordAndRevokeOtherSessions(ctx context.Context, userID, n
 	})
 	if err != nil {
 		return nil, err
+	}
+	return hashes, nil
+}
+
+// RevokeTeamKeysOfUser soft-deletes every active user key of the given user
+// that is bound to the given team, in one transaction. It returns the key
+// hashes of the revoked keys so the caller can evict them from caches; the
+// result is empty when nothing matched. It is idempotent.
+func (d *DB) RevokeTeamKeysOfUser(ctx context.Context, userID, teamID string) ([]string, error) {
+	var hashes []string
+	err := d.WithTx(ctx, func(q Querier) error {
+		h, err := d.revokeTeamKeysOfUser(ctx, q, userID, teamID)
+		if err != nil {
+			return err
+		}
+		hashes = h
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("revoke team keys of user %s team %s: %w", userID, teamID, err)
+	}
+	return hashes, nil
+}
+
+// DeleteTeamMembershipAndRevokeKeys removes the team membership identified by
+// id and soft-deletes the member's active user keys bound to that team in a
+// single transaction, so the membership and the keys can never be out of step.
+// It returns the key hashes of the revoked keys for cache eviction, or
+// ErrNotFound when the membership does not exist (nothing is changed).
+func (d *DB) DeleteTeamMembershipAndRevokeKeys(ctx context.Context, id, userID, teamID string) ([]string, error) {
+	p := d.dialect.Placeholder
+	var hashes []string
+	err := d.WithTx(ctx, func(q Querier) error {
+		result, err := q.ExecContext(ctx, "DELETE FROM team_memberships WHERE id = "+p(1), id)
+		if err != nil {
+			return fmt.Errorf("delete membership: %w", translateError(err))
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("delete membership rows affected: %w", err)
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		h, err := d.revokeTeamKeysOfUser(ctx, q, userID, teamID)
+		if err != nil {
+			return err
+		}
+		hashes = h
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("DeleteTeamMembershipAndRevokeKeys %s: %w", id, err)
+	}
+	return hashes, nil
+}
+
+// revokeTeamKeysOfUser soft-deletes the active user keys of userID bound to
+// teamID using q, and returns their key hashes.
+func (d *DB) revokeTeamKeysOfUser(ctx context.Context, q Querier, userID, teamID string) ([]string, error) {
+	p := d.dialect.Placeholder
+	selectQuery := "SELECT id, key_hash FROM api_keys WHERE user_id = " + p(1) +
+		" AND team_id = " + p(2) + " AND key_type = 'user_key' AND deleted_at IS NULL"
+
+	rows, err := q.QueryContext(ctx, selectQuery, userID, teamID)
+	if err != nil {
+		return nil, fmt.Errorf("select team keys: %w", translateError(err))
+	}
+	defer rows.Close()
+	var ids, hashes []string
+	for rows.Next() {
+		var id, hash string
+		if err := rows.Scan(&id, &hash); err != nil {
+			return nil, fmt.Errorf("scan team key: %w", err)
+		}
+		ids = append(ids, id)
+		hashes = append(hashes, hash)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate team keys: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close team keys: %w", err)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	placeholders := make([]string, len(ids))
+	idArgs := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = p(i + 1)
+		idArgs[i] = id
+	}
+	update := "UPDATE api_keys SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP " +
+		"WHERE deleted_at IS NULL AND id IN (" + strings.Join(placeholders, ", ") + ")"
+	if _, err := q.ExecContext(ctx, update, idArgs...); err != nil {
+		return nil, fmt.Errorf("revoke team keys: %w", translateError(err))
 	}
 	return hashes, nil
 }
@@ -690,11 +790,20 @@ func apiKeyScopeConditions(q *queryArgs, orgID, userID, teamID string, includeDe
 	if !includeDeleted {
 		conditions = append(conditions, "deleted_at IS NULL")
 	}
-	if userID != "" {
+	switch {
+	case teamID != "" && userID != "":
+		// Team scope: the team's own keys plus the caller's own keys of that
+		// team. Another user's personal key is never in scope.
+		conditions = append(conditions,
+			"team_id = "+q.bind(teamID),
+			"(key_type = 'team_key' OR user_id = "+q.bind(userID)+")")
+	case teamID != "":
+		// Team scope without a user identity (machine caller): team keys only.
+		conditions = append(conditions,
+			"team_id = "+q.bind(teamID),
+			"key_type = 'team_key'")
+	case userID != "":
 		conditions = append(conditions, "user_id = "+q.bind(userID))
-	}
-	if teamID != "" {
-		conditions = append(conditions, "team_id = "+q.bind(teamID))
 	}
 	return conditions
 }

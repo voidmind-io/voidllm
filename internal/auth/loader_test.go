@@ -426,6 +426,9 @@ func TestLoadKeysIntoCache(t *testing.T) {
 					RequestsPerMinute: 30,
 					RequestsPerDay:    2_500,
 				})
+				if _, err := d.CreateTeamMembership(context.Background(), db.CreateTeamMembershipParams{TeamID: teamID, UserID: userID, Role: RoleMember}); err != nil {
+					t.Fatalf("CreateTeamMembership: %v", err)
+				}
 				pt := insertKey(t, d, db.CreateAPIKeyParams{
 					KeyType:   keygen.KeyTypeUser,
 					Name:      "teamlim-key",
@@ -1025,4 +1028,75 @@ func mustFindMembershipID(t *testing.T, d *db.DB, orgID, userID string) string {
 	}
 	t.Fatalf("mustFindMembershipID: no membership found for org=%s user=%s", orgID, userID)
 	return ""
+}
+
+// TestLoadKeysIntoCache_TeamBoundUserKeyFollowsMembership verifies that the
+// loader itself drops a team-bound user key once its owner is no longer a team
+// member (membership removed directly in the DB, bypassing any handler), and
+// once its team is deleted, while keys without a team are unaffected.
+func TestLoadKeysIntoCache_TeamBoundUserKeyFollowsMembership(t *testing.T) {
+	t.Parallel()
+
+	d := openLoaderDB(t)
+	ctx := context.Background()
+	orgID := createOrg(t, d, "OrgTB", "org-tb", db.CreateOrgParams{})
+	userID := createUser(t, d, "tb-user@example.com", false)
+	createMembership(t, d, orgID, userID, RoleMember)
+	teamID := createTeam(t, d, orgID, "TeamTB", "team-tb", db.CreateTeamParams{})
+	m, err := d.CreateTeamMembership(ctx, db.CreateTeamMembershipParams{TeamID: teamID, UserID: userID, Role: RoleMember})
+	if err != nil {
+		t.Fatalf("CreateTeamMembership: %v", err)
+	}
+	bound := insertKey(t, d, db.CreateAPIKeyParams{
+		KeyType: keygen.KeyTypeUser, Name: "bound", OrgID: orgID, TeamID: ptrStr(teamID), UserID: ptrStr(userID), CreatedBy: userID,
+	})
+	free := insertKey(t, d, db.CreateAPIKeyParams{
+		KeyType: keygen.KeyTypeUser, Name: "free", OrgID: orgID, UserID: ptrStr(userID), CreatedBy: userID,
+	})
+
+	reload := func() *cache.Cache[string, KeyInfo] {
+		t.Helper()
+		kc := cache.New[string, KeyInfo]()
+		if err := LoadKeysIntoCache(ctx, d, kc, discardLogger()); err != nil {
+			t.Fatalf("LoadKeysIntoCache: %v", err)
+		}
+		return kc
+	}
+	has := func(kc *cache.Cache[string, KeyInfo], pt string) bool {
+		_, ok := kc.Get(keygen.Hash(pt, loaderHMACSecret))
+		return ok
+	}
+
+	kc := reload()
+	if !has(kc, bound) || !has(kc, free) {
+		t.Fatal("both keys must load while the owner is a team member")
+	}
+
+	if err := d.DeleteTeamMembership(ctx, m.ID); err != nil {
+		t.Fatalf("DeleteTeamMembership: %v", err)
+	}
+	kc = reload()
+	if has(kc, bound) {
+		t.Error("team-bound key loaded after membership removal")
+	}
+	if !has(kc, free) {
+		t.Error("key without team must stay loaded")
+	}
+
+	if _, err := d.CreateTeamMembership(ctx, db.CreateTeamMembershipParams{TeamID: teamID, UserID: userID, Role: RoleMember}); err != nil {
+		t.Fatalf("re-add membership: %v", err)
+	}
+	if !has(reload(), bound) {
+		t.Fatal("team-bound key must load again once the owner is a member again")
+	}
+	if err := d.DeleteTeam(ctx, teamID); err != nil {
+		t.Fatalf("DeleteTeam: %v", err)
+	}
+	kc = reload()
+	if has(kc, bound) {
+		t.Error("team-bound key loaded after team deletion")
+	}
+	if !has(kc, free) {
+		t.Error("key without team must stay loaded after team deletion")
+	}
 }

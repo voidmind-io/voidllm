@@ -174,14 +174,14 @@ func TestRotateAPIKey_TeamKeyCallerScope(t *testing.T) {
 		return resp.StatusCode, string(b)
 	}
 
-	t.Run("another user's team-scoped user_key is rejected with no new key and no plaintext", func(t *testing.T) {
+	t.Run("another user's team-scoped user_key is hidden with no new key and no plaintext", func(t *testing.T) {
 		before := countKeys(t)
 		status, body := rotate(t, adminUserKey.ID)
-		if status != fiber.StatusForbidden {
-			t.Fatalf("status = %d, want 403; body: %s", status, body)
+		if status != fiber.StatusNotFound {
+			t.Fatalf("status = %d, want 404; body: %s", status, body)
 		}
 		if strings.Contains(body, keygen.PrefixUser) || strings.Contains(body, `"key"`) {
-			t.Errorf("403 body leaks key material: %s", body)
+			t.Errorf("404 body leaks key material: %s", body)
 		}
 		if after := countKeys(t); after != before {
 			t.Errorf("key rows = %d after rejected rotate, want %d", after, before)
@@ -198,8 +198,8 @@ func TestRotateAPIKey_TeamKeyCallerScope(t *testing.T) {
 	t.Run("sibling team's team_key is rejected", func(t *testing.T) {
 		before := countKeys(t)
 		status, body := rotate(t, siblingTeamKey.ID)
-		if status != fiber.StatusForbidden {
-			t.Fatalf("status = %d, want 403; body: %s", status, body)
+		if status != fiber.StatusNotFound {
+			t.Fatalf("status = %d, want 404; body: %s", status, body)
 		}
 		if after := countKeys(t); after != before {
 			t.Errorf("key rows = %d, want %d", after, before)

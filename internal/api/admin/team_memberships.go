@@ -263,12 +263,25 @@ func (h *Handler) DeleteTeamMembership(c fiber.Ctx) error {
 		return apierror.NotFound(c, "team membership not found")
 	}
 
-	if err := h.DB.DeleteTeamMembership(c.Context(), membershipID); err != nil {
+	// Delete the membership and revoke the removed user's keys bound to this
+	// team in one transaction, so a member can never lose the membership yet
+	// keep a key carrying the team's limits and access.
+	hashes, err := h.DB.DeleteTeamMembershipAndRevokeKeys(c.Context(), membershipID, existing.UserID, team.ID)
+	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "team membership not found")
 		}
 		h.Log.ErrorContext(c.Context(), "delete team membership", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to delete team membership")
 	}
+	for _, keyHash := range hashes {
+		h.KeyCache.Delete(keyHash)
+	}
+	if h.Redis != nil && len(hashes) > 0 {
+		go h.publishKeyInvalidations("delete team membership", hashes)
+	}
+
+	h.refreshKeyCaches(c.Context(), "delete team membership", auth.KeyInvalidationReload)
+
 	return c.SendStatus(fiber.StatusNoContent)
 }

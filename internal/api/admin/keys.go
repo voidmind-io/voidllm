@@ -240,22 +240,17 @@ func canSetKeyLimits(caller *auth.KeyInfo, key *db.APIKey) bool {
 }
 
 // apiKeyVisibleToCallerKey reports whether the given API key is within the visible
-// scope of the caller. Team admins may see keys scoped to their team or owned by
-// themselves. Members may only see keys they own.
+// scope of the caller below org_admin. Everyone sees the keys they own. A caller
+// of at least team_admin with a team context additionally sees the team keys of
+// that team. Another person's user key is never visible, even when it carries
+// the caller's team_id.
 func apiKeyVisibleToCallerKey(key *db.APIKey, caller *auth.KeyInfo) bool {
-	if auth.HasRole(caller.Role, auth.RoleTeamAdmin) {
-		// Team admin with a team context sees team-scoped keys for their team.
-		// A session key (no TeamID) falls through to the own-key check below.
-		if caller.TeamID != "" && key.TeamID != nil && *key.TeamID == caller.TeamID {
-			return true
-		}
-		if key.UserID != nil && *key.UserID == caller.UserID {
-			return true
-		}
-		return false
+	if caller.UserID != "" && key.UserID != nil && *key.UserID == caller.UserID {
+		return true
 	}
-	// Member sees only own keys.
-	return key.UserID != nil && *key.UserID == caller.UserID
+	return auth.HasRole(caller.Role, auth.RoleTeamAdmin) &&
+		key.KeyType == keygen.KeyTypeTeam &&
+		caller.TeamID != "" && key.TeamID != nil && *key.TeamID == caller.TeamID
 }
 
 // canRotateAPIKey reports whether the caller may rotate the given key based on
@@ -527,6 +522,20 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 		}
 	}
 
+	// A team-bound user key requires its owner to be a member of that team, for
+	// every caller role, so a key can never carry team access its owner lacks.
+	if req.KeyType == keygen.KeyTypeUser && req.UserID != nil && *req.UserID != "" &&
+		req.TeamID != nil && *req.TeamID != "" {
+		isMember, err := h.DB.IsTeamMember(ctx, *req.UserID, *req.TeamID)
+		if err != nil {
+			h.Log.ErrorContext(ctx, "create api key: check key owner team membership", slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to validate team membership")
+		}
+		if !isMember {
+			return apierror.BadRequest(c, "user is not a member of the specified team")
+		}
+	}
+
 	// Verify referenced service account belongs to this org.
 	if req.ServiceAccountID != nil && *req.ServiceAccountID != "" {
 		sa, err := h.DB.GetServiceAccount(ctx, *req.ServiceAccountID)
@@ -629,12 +638,12 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 }
 
 // GetAPIKey handles GET /api/v1/orgs/:org_id/keys/:key_id.
-// Org admins see any key in the org. Team admins see keys belonging to their team
-// or owned by themselves. Members see only their own keys.
+// Org admins see any key in the org. Team admins see the team keys of their team
+// and keys owned by themselves. Members see only their own keys.
 // Returns 404 if the key belongs to a different org or the caller lacks access.
 //
 // @Summary      Get an API key
-// @Description  Returns a single API key. Visibility is scoped by role: org admins see all keys, team admins see their team keys, members see only their own.
+// @Description  Returns a single API key. Visibility is scoped by role: org admins see all keys, team admins see their team keys and their own keys, members see only their own.
 // @Tags         keys
 // @Produce      json
 // @Param        org_id  path      string  true  "Organization ID"
@@ -677,8 +686,8 @@ func (h *Handler) GetAPIKey(c fiber.Ctx) error {
 }
 
 // ListAPIKeys handles GET /api/v1/orgs/:org_id/keys.
-// Org admins see all keys in the org. Team admins see keys scoped to their team
-// plus their own user keys. Members see only their own keys.
+// Org admins see all keys in the org. Team admins see the team keys of their team
+// plus their own keys of that team. Members see only their own keys.
 // Accepts query parameters: limit, cursor, and include_deleted=true (system admin only).
 //
 // @Summary      List API keys
@@ -717,11 +726,13 @@ func (h *Handler) ListAPIKeys(c fiber.Ctx) error {
 	case auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin):
 		// org_admin sees all keys — no additional filter.
 	case auth.HasRole(keyInfo.Role, auth.RoleTeamAdmin):
-		// team_admin sees keys for their team. Scoping by team_id covers both team
-		// keys and user keys that belong to team members within that team.
-		// A session key (no TeamID) falls back to showing only the caller's own keys.
+		// team_admin sees the team keys of their team plus their own keys of that
+		// team; the DB scope helper applies that rule. A machine caller has no
+		// UserID and therefore sees team keys only. A session key (no TeamID)
+		// falls back to showing only the caller's own keys.
 		if keyInfo.TeamID != "" {
 			filterTeamID = keyInfo.TeamID
+			filterUserID = keyInfo.UserID
 		} else {
 			filterUserID = keyInfo.UserID
 		}
@@ -775,8 +786,8 @@ func (h *Handler) ListAPIKeys(c fiber.Ctx) error {
 // UpdateAPIKey handles PATCH /api/v1/orgs/:org_id/keys/:key_id.
 // Org admins may update any org-level key and any key owned by themselves or by
 // a lower-ranked non-system-admin member; keys of system admins and peer org
-// admins are refused (403). Team admins may update keys scoped
-// to their team or owned by themselves. Members may only update their own keys.
+// admins are refused (403). Team admins may update the team keys of their team
+// or keys owned by themselves. Members may only update their own keys.
 // Only name, limits, and expires_at are updatable. Rate and token limit fields
 // may only be changed by org admins and system admins — see canSetKeyLimits
 // for the exact rule, including the restriction that an org-level
@@ -1037,6 +1048,12 @@ func (h *Handler) RotateAPIKey(c fiber.Ctx) error {
 		return apierror.NotFound(c, "api key not found")
 	}
 
+	// Below org_admin, a key outside the caller's visible scope does not exist
+	// as far as the caller can tell.
+	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) && !apiKeyVisibleToCallerKey(existing, keyInfo) {
+		return apierror.NotFound(c, "api key not found")
+	}
+
 	// Only user, team, and service account keys can be rotated.
 	// Session and invite keys are ephemeral and must not be rotated.
 	switch existing.KeyType {
@@ -1074,6 +1091,31 @@ func (h *Handler) RotateAPIKey(c fiber.Ctx) error {
 	}
 	if !canRotate {
 		return apierror.Send(c, fiber.StatusForbidden, "forbidden", "you can only rotate keys within your scope")
+	}
+
+	// The replacement copies team_id, so a team-bound user or session key may
+	// only be rotated while its team exists and its owner is still a member.
+	// Otherwise the loader would refuse the replacement and the rotation would
+	// leave the caller with a dead key.
+	if (existing.KeyType == keygen.KeyTypeUser || existing.KeyType == keygen.KeyTypeSession) &&
+		existing.TeamID != nil && *existing.TeamID != "" {
+		teamBoundOK := false
+		if _, err := h.DB.GetTeam(ctx, *existing.TeamID); err == nil {
+			teamBoundOK = existing.UserID != nil
+			if teamBoundOK {
+				teamBoundOK, err = h.DB.IsTeamMember(ctx, *existing.UserID, *existing.TeamID)
+			}
+			if err != nil {
+				h.Log.ErrorContext(ctx, "rotate api key: check team membership", slog.String("error", err.Error()))
+				return apierror.InternalError(c, "failed to rotate key")
+			}
+		} else if !errors.Is(err, db.ErrNotFound) {
+			h.Log.ErrorContext(ctx, "rotate api key: get team", slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to rotate key")
+		}
+		if !teamBoundOK {
+			return apierror.Conflict(c, "the key's owner is no longer a member of its team; create a new key instead")
+		}
 	}
 
 	plaintextKey, err := keygen.Generate(existing.KeyType)
@@ -1264,6 +1306,12 @@ func (h *Handler) DeleteAPIKey(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to get api key")
 	}
 	if apiKey.OrgID != orgID {
+		return apierror.NotFound(c, "api key not found")
+	}
+
+	// Below org_admin, a key outside the caller's visible scope does not exist
+	// as far as the caller can tell.
+	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) && !apiKeyVisibleToCallerKey(apiKey, keyInfo) {
 		return apierror.NotFound(c, "api key not found")
 	}
 

@@ -332,15 +332,16 @@ func TestUserScopeAuthzMatrix(t *testing.T) {
 		row[uscActCreateKey] = 400
 		saRows[label] = row
 	}
-	// The user routes require org_admin, so lower roles are refused there. A
+	// Rotating a key outside the caller's visible scope answers 404, as for any
+	// invisible key. The user routes require org_admin, so lower roles are refused there. A
 	// team_key carries no user, which key creation rejects up front. A member
 	// creating a key always gets one for itself, never for the named user.
 	teamAdminRows := uscExpect{}
 	memberRows := uscExpect{}
 	sysAdminRows := uscExpect{}
 	for _, label := range uscLabels {
-		teamAdminRows[label] = [uscActCount]int{403, 403, 403, 403, 400, 403}
-		memberRows[label] = [uscActCount]int{403, 403, 403, 403, 201, 403}
+		teamAdminRows[label] = [uscActCount]int{403, 403, 403, 403, 400, 404}
+		memberRows[label] = [uscActCount]int{403, 403, 403, 403, 201, 404}
 		sysAdminRows[label] = [uscActCount]int{200, 200, 200, 200, 201, 200}
 	}
 	teamAdminRows["other_org_only"] = [uscActCount]int{403, 403, 403, 403, 400, 404}

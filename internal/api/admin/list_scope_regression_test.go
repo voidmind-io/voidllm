@@ -39,8 +39,8 @@ func TestListAPIKeys_TeamBoundSAKey_ScopeRegression(t *testing.T) {
 	other := mustCreateUser(t, database, "list-keys-sa-scope-other@example.com", "Other")
 	mustCreateMembership(t, database, org.ID, creator.ID, auth.RoleOrgAdmin)
 
-	// A key of the SA's own team: visible.
-	ownTeamKey := mustCreateAPIKeyDirect(t, database, org.ID, &team.ID, &other.ID, other.ID, 0)
+	// A team key of the SA's own team: visible. Personal keys of team members are not.
+	ownTeamKey := mustCreateTeamKeyDirect(t, database, org.ID, team.ID, creator.ID, 0)
 	// Keys that must never leak into the sa_key's response.
 	otherTeamKey := mustCreateAPIKeyDirect(t, database, org.ID, &otherTeam.ID, &other.ID, other.ID, 0)
 	teamlessKey := mustCreateAPIKeyDirect(t, database, org.ID, nil, &other.ID, other.ID, 0)
