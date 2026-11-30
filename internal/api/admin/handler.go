@@ -475,6 +475,16 @@ func (h *Handler) refreshKeyCaches(ctx context.Context, op, payload string) {
 	}
 }
 
+// publishKeyReload asks every other instance to reload its key cache after a
+// key was created, updated or rotated here, so the change does not wait for the
+// periodic reload. It publishes asynchronously like refreshKeyCaches and is a
+// no-op without Redis. The local cache is already updated by the caller.
+func (h *Handler) publishKeyReload(op string) {
+	if h.Redis != nil {
+		go h.publishKeyInvalidations(op, []string{auth.KeyInvalidationReload})
+	}
+}
+
 // keyInvalidationPublishTimeout bounds the Redis publishes of one
 // publishKeyInvalidations call.
 const keyInvalidationPublishTimeout = 2 * time.Second

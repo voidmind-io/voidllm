@@ -3,6 +3,7 @@ package admin
 import (
 	"errors"
 	"log/slog"
+	"math"
 	"sort"
 	"strconv"
 	"time"
@@ -160,6 +161,12 @@ func (h *Handler) BudgetStatus(c fiber.Ctx) error {
 	return c.JSON(resp)
 }
 
+// budgetPercent returns used/limit*100 rounded to two decimals, so the value
+// carries no floating-point artifacts. limit must be positive.
+func budgetPercent(used, limit int64) float64 {
+	return math.Round(float64(used)/float64(limit)*10000) / 100
+}
+
 // appendTokenEntry appends the token budget of s in one window when limit is
 // set.
 func appendTokenEntry(dst []budgetStatusEntry, s budgetSubject, window string, limit, used int64, resetsAt time.Time) []budgetStatusEntry {
@@ -174,7 +181,7 @@ func appendTokenEntry(dst []budgetStatusEntry, s budgetSubject, window string, l
 		Window:   window,
 		Limit:    strconv.FormatInt(limit, 10),
 		Used:     strconv.FormatInt(used, 10),
-		Percent:  float64(used) / float64(limit) * 100,
+		Percent:  budgetPercent(used, int64(limit)),
 		ResetsAt: resetsAt.Format(time.RFC3339),
 	})
 }
@@ -193,7 +200,7 @@ func appendCostEntry(dst []budgetStatusEntry, s budgetSubject, window string, li
 		Window:   window,
 		Limit:    limit.String(),
 		Used:     money.Micros(used).String(),
-		Percent:  float64(used) / float64(limit) * 100,
+		Percent:  budgetPercent(used, int64(limit)),
 		ResetsAt: resetsAt.Format(time.RFC3339),
 	})
 }

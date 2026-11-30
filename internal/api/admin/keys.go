@@ -599,6 +599,10 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 		}
 		h.KeyCache.Set(rec.KeyHash, ki)
 	}
+	// A key created here has no key-level model or MCP allowlists (those are
+	// set through separate endpoints afterwards), so peers may admit it as soon
+	// as they load it without breaking the fail-closed rule.
+	h.publishKeyReload("create api key")
 
 	resp := createAPIKeyResponse{
 		ID:                apiKey.ID,
@@ -935,6 +939,9 @@ func (h *Handler) UpdateAPIKey(c fiber.Ctx) error {
 			}
 		} else {
 			h.Log.ErrorContext(c.Context(), "update api key: load for cache", slog.String("error", err.Error()))
+			// The update is committed; peers reload from the database even
+			// though the local cache could not be refreshed.
+			h.publishKeyReload("update api key")
 		}
 	} else if !auth.Cacheable(*rec) {
 		h.Log.LogAttrs(c.Context(), slog.LevelWarn, "update api key: evicting non-cacheable key",
@@ -958,6 +965,7 @@ func (h *Handler) UpdateAPIKey(c fiber.Ctx) error {
 			)
 		}
 		h.KeyCache.Set(rec.KeyHash, ki)
+		h.publishKeyReload("update api key")
 	}
 
 	return c.JSON(apiKeyToResponse(apiKey))
@@ -1195,6 +1203,11 @@ func (h *Handler) RotateAPIKey(c fiber.Ctx) error {
 			)
 		}
 	}
+
+	// No reload is published for the rotated key: it carries copied key-level
+	// allowlists that peers load separately, and a peer must never authenticate
+	// the new key before those lists are loaded (fail closed). Peers pick it up
+	// on their periodic reload.
 
 	resp := rotateKeyResponse{
 		NewKey: rotatedKeyInfo{

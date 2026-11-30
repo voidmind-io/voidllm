@@ -508,7 +508,7 @@ instances. Single-instance deployments don't need Redis.
 redis:
   enabled: false
   url: redis://:${REDIS_PASSWORD}@redis:6379/0
-  key_prefix: voidllm:
+  key_prefix: "voidllm:"
 ```
 
 A single Redis endpoint is required. Redis Cluster is not supported, because budget checks and writes touch several keys in one call.
