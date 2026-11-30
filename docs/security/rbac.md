@@ -30,10 +30,10 @@ Roles are hierarchical: `system_admin` > `org_admin` > `team_admin` > `member`. 
 
 ## Limits Inheritance
 
-Rate limits (requests per minute / requests per day) and token budgets (daily /
-monthly) can be set at four levels: **org -> team -> user -> key**. Every
-level is checked independently on each request, so the **most restrictive**
-limit anywhere in the hierarchy wins:
+Rate limits (requests per minute / requests per day), token budgets (daily /
+monthly) and cost budgets (daily / monthly) can be set at four levels:
+**org -> team -> user -> key**. Every level is checked independently on each
+request, so the **most restrictive** limit anywhere in the hierarchy wins:
 
 - Org allows 10,000 tokens/day
 - Team allows 5,000 tokens/day
@@ -41,10 +41,56 @@ limit anywhere in the hierarchy wins:
 - Key allows 1,000 tokens/day
 - Result: the key can use 1,000 tokens/day
 
-Limit changes on a key apply on the next request. Changes to org or team limits apply after the periodic key cache refresh (`cache.key_ttl`, default 30s), also when Redis is configured.
+Token and cost budgets apply side by side: a request is rejected as soon as
+any one of them is used up, at any level.
 
 If a level has no limit set (0), it is treated as unlimited and the next
 level's limit applies. If no limits are set anywhere, usage is unlimited.
+
+Limit changes apply on the next request on the instance that handled the
+change. With Redis configured, other instances are told to reload at once;
+without Redis, other instances pick up the change on their periodic key
+cache refresh (`cache.key_ttl`, default 30s).
+
+### Budget windows
+
+Daily budgets cover the current UTC day and reset at 00:00 UTC. Monthly
+budgets cover the current UTC calendar month and reset at 00:00 UTC on the
+1st. Usage is counted when a response completes, so a budget is checked
+against the usage recorded so far: requests that are already running when a
+budget runs out still finish, and they can take usage past the limit.
+
+### Cost budgets
+
+`daily_cost_limit` and `monthly_cost_limit` are amounts in the instance
+currency (`settings.currency`, see [Configuration](../configuration.md#cost-budgets)).
+The cost of a request is the estimate from the model's configured pricing, the
+same figure the usage views show. A model without pricing adds no cost.
+
+Cost budgets need a Pro license (or higher):
+
+- Without one, cost limits can only be set to `0` (unlimited). A non-zero
+  value is rejected with `403 feature_unavailable`.
+- Cost usage is counted with or without a license.
+- Cost limits that are already stored stay in place when a license lapses,
+  but are not enforced until a license with cost budgets is active again.
+  The license is checked on each request, so enforcement starts and stops
+  without a restart.
+
+### Who may set limits
+
+The same rules apply to request, token and cost limits:
+
+| Level | Set by |
+|---|---|
+| Org | org admins of that org, system admins |
+| Team | org admins, system admins. A `team_admin` may rename the team but not change its limits (`403 only org admins may change team limits`) |
+| User | org admins, system admins (on the org membership) |
+| Key | org admins, system admins (details below) |
+
+On team and key updates, re-sending a limit's current value is accepted from
+any caller who may update the object, so clients can send a full object back
+unchanged.
 
 The **user level** is set on the org membership, not on an individual key. It
 caps a single user's aggregate usage across *every* API key they own in that

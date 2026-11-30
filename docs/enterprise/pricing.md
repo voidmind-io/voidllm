@@ -43,6 +43,7 @@ Everything in Community, plus:
 
 - Unlimited organizations + teams
 - Cost reports + budget alerts
+- Cost budgets (daily / monthly spend limits per org, team, user and key)
 - Cross-org analytics
 - Priority email support (48h)
 

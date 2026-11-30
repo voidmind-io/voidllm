@@ -51,7 +51,8 @@ If you missed them, delete the database and restart to re-bootstrap.
 - If using load balancing, check individual deployment health
 
 ### 429 Rate limit exceeded
-- The caller has exceeded their rate limit (RPM/RPD) or token budget
+- The caller has exceeded their rate limit (RPM/RPD), token budget or cost budget; the error code (`rate_limit_exceeded`, `token_limit_exceeded`, `cost_limit_exceeded`) says which
+- `GET /api/v1/budgets/status` shows how much of each budget is used and when it resets
 - Check limits on the org, team, user, and key level
 - Most-restrictive-wins: the tightest limit anywhere in the hierarchy applies
 - The user-level limit is set on the caller's org membership (`PATCH /api/v1/orgs/{org_id}/members/{membership_id}`) and applies across every API key that user owns in that org, even if each individual key has a higher or no limit

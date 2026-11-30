@@ -78,6 +78,9 @@ data:
       token_counting:
         enabled: {{ .Values.config.settings.tokenCounting.enabled }}
       soft_limit_threshold: {{ .Values.config.settings.softLimitThreshold }}
+      {{- if .Values.config.settings.currency }}
+      currency: {{ .Values.config.settings.currency | quote }}
+      {{- end }}
       {{- if .Values.config.settings.audit.enabled }}
       audit:
         enabled: true

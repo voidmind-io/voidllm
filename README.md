@@ -35,7 +35,7 @@ VoidLLM is a self-hosted LLM proxy that sits between your applications and LLM p
 |---|---|
 | Teams share raw API keys in Slack | Virtual keys with org/team/user scoping and RBAC |
 | No visibility into who's spending what | Per-key, per-team, per-org usage tracking + cost estimation |
-| One runaway script burns the monthly budget | Rate limits + token budgets enforced by the proxy at every level |
+| One runaway script burns the monthly budget | Rate limits + token and cost budgets enforced by the proxy at every level |
 | Switching providers means changing every app | Model aliases - clients call `default`, the proxy routes it anywhere |
 | Provider goes down, everything breaks | Multi-deployment load balancing with automatic failover |
 | Existing proxies log your prompts | Zero-knowledge proxy architecture - content never touches disk |
@@ -151,6 +151,7 @@ Any OpenAI-compatible SDK works out of the box - just change the base URL to you
 | **Pro (€99/mo · €990/yr)** | **Everything above, plus:** |
 | Unlimited orgs + teams | No limit on organizations or teams |
 | Cost reports | Model breakdown, daily trends, budget alerts |
+| Cost budgets | Daily/monthly spend limits per org, team, user and key |
 | Cross-org analytics | Usage and cost across all organizations |
 | Support | Priority email (48h) |
 | | |
@@ -161,7 +162,7 @@ Any OpenAI-compatible SDK works out of the box - just change the base URL to you
 | Group sync | OIDC groups mapped to VoidLLM teams |
 | Audit logs | Every admin action, filterable API + UI |
 | OpenTelemetry | OTLP/gRPC export, request ID correlation |
-| Multi-instance | Redis-backed rate limits and budgets across replicas |
+| Multi-instance | Redis-backed rate limits, token and cost budgets across replicas |
 | Support | Dedicated Slack (24h) |
 
 **Enterprise Plus** (from about €1,000/mo, billed annually) adds custom terms for larger deployments - [contact us](mailto:hello@voidmind.io?subject=VoidLLM%20Enterprise%20Plus).
