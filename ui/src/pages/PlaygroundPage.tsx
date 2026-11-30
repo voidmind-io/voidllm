@@ -180,6 +180,7 @@ export default function PlaygroundPage() {
   const [lastUsage, setLastUsage] = useState<UsageInfo | null>(null)
   const [streaming, setStreaming] = useState(true)
   const [temperature, setTemperature] = useState(DEFAULT_TEMPERATURE)
+  const [useModelDefaultTemp, setUseModelDefaultTemp] = useState(true)
   const [maxTokens, setMaxTokens] = useState(DEFAULT_MAX_TOKENS)
 
   // Embedding state
@@ -300,7 +301,7 @@ export default function PlaygroundPage() {
           model: effectiveModel,
           messages,
           stream: streaming,
-          temperature,
+          ...(useModelDefaultTemp ? {} : { temperature }),
           max_tokens: maxTokens,
         }),
         signal: controller.signal,
@@ -609,6 +610,18 @@ export default function PlaygroundPage() {
 
                     {/* Temperature */}
                     <div>
+                      <div className="flex items-center justify-between">
+                        <ConfigLabel>Model default</ConfigLabel>
+                        <Toggle
+                          aria-label="Model default temperature"
+                          checked={useModelDefaultTemp}
+                          onChange={setUseModelDefaultTemp}
+                          size="sm"
+                        />
+                      </div>
+                      <p className="text-[10px] text-text-tertiary mt-1 mb-3">
+                        Some models (e.g. Claude 5.5) reject temperature.
+                      </p>
                       <div className="flex items-center justify-between mb-1.5">
                         <label
                           id={tempLabelId}
@@ -617,7 +630,7 @@ export default function PlaygroundPage() {
                           Temperature
                         </label>
                         <span className="px-2 py-0.5 rounded-full bg-accent/15 text-accent text-xs font-mono">
-                          {temperature.toFixed(1)}
+                          {useModelDefaultTemp ? 'default' : temperature.toFixed(1)}
                         </span>
                       </div>
                       <input
@@ -627,8 +640,9 @@ export default function PlaygroundPage() {
                         step={0.1}
                         value={temperature}
                         aria-labelledby={tempLabelId}
+                        disabled={useModelDefaultTemp}
                         onChange={(e) => setTemperature(parseFloat(e.target.value))}
-                        className="w-full h-1.5 rounded-full appearance-none bg-bg-tertiary cursor-pointer accent-accent"
+                        className="w-full h-1.5 rounded-full appearance-none bg-bg-tertiary cursor-pointer accent-accent disabled:opacity-40 disabled:cursor-not-allowed"
                       />
                       <div className="flex justify-between mt-1">
                         <span className="text-[10px] text-text-tertiary">0</span>
