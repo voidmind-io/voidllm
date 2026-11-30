@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -83,7 +82,7 @@ func TestForward_Legacy_Pinned_SendsExactlyOneHandshake(t *testing.T) {
 	var seen []string
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(forwardMethodLogHandler(http.StatusNotFound, "", &seen, &mu))
+	srv := newShutdownServer(t, forwardMethodLogHandler(http.StatusNotFound, "", &seen, &mu))
 	t.Cleanup(srv.Close)
 
 	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
@@ -118,7 +117,7 @@ func TestCall_Legacy_Pinned_StillWrapsClientPayloadInItsOwnWarmup(t *testing.T) 
 	var seen []string
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(forwardMethodLogHandler(http.StatusNotFound, "", &seen, &mu))
+	srv := newShutdownServer(t, forwardMethodLogHandler(http.StatusNotFound, "", &seen, &mu))
 	t.Cleanup(srv.Close)
 
 	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
@@ -178,7 +177,7 @@ func TestForward_Auto_FirstContactStillProbesOnceAndOrphansASession(t *testing.T
 	// discoverStatus 404: this upstream is a legacy server that does not
 	// implement server/discover at all, forcing probeEra to fall through to
 	// probeLegacy exactly as a real legacy-only upstream would.
-	srv := httptest.NewServer(forwardMethodLogHandler(http.StatusNotFound, "", &seen, &mu))
+	srv := newShutdownServer(t, forwardMethodLogHandler(http.StatusNotFound, "", &seen, &mu))
 	t.Cleanup(srv.Close)
 
 	// pinnedVersion is deliberately the empty Version ("auto"): no pin, so
@@ -240,7 +239,7 @@ const mrtrInputRequiredBody = `{"jsonrpc":"2.0","id":1,"result":{"resultType":"i
 func TestForward_MRTR_InputRequired_PassedThroughByteIdentical(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, mrtrInputRequiredBody)
@@ -278,7 +277,7 @@ func TestForward_UpstreamErrorStatus_PassedThroughUnchanged(t *testing.T) {
 
 	const upstreamErrorBody = `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"invalid params: missing required field \"region\""}}`
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		fmt.Fprint(w, upstreamErrorBody)
@@ -385,7 +384,7 @@ func TestForward_NeverChecksOrTracksAnySession_BothErasRelayUnconditionally(t *t
 
 			var mu sync.Mutex
 			var gotHeaders []string
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				gotHeaders = append(gotHeaders, r.Header.Get("Mcp-Session-Id"))
 				mu.Unlock()
@@ -443,7 +442,7 @@ func TestForward_ResponseSessionHeader_AlwaysMirroredBackUnconditionally(t *test
 	const inboundSession = "caller-supplied-session"
 	const upstreamAnswer = "upstream-rotated-to-a-completely-different-session"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Mcp-Session-Id", upstreamAnswer)
 		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
@@ -506,7 +505,7 @@ func TestForward_Auth_HeaderReachesUpstream(t *testing.T) {
 			t.Parallel()
 
 			var gotVal string
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gotVal = r.Header.Get(tc.wantHeaderKey)
 				w.Header().Set("Content-Type", "application/json")
 				fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
@@ -562,7 +561,7 @@ func TestForward_AuthHeaderVsMCPHeaderCollision_AuthHeaderProtected(t *testing.T
 	const callerMCPMethodValue = "tools/call"
 
 	var gotHeaderValues []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotHeaderValues = r.Header.Values(mcp.HeaderMethod)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
@@ -619,7 +618,7 @@ func TestCall_UpstreamMirroredParamHeader_NeverOverwritesAuthHeader(t *testing.T
 	paramHeaderName := mcp.HeaderParamPrefix + "Token"
 
 	var gotHeaderValues []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotHeaderValues = r.Header.Values(paramHeaderName)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete"}}`)

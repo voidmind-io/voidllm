@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -36,7 +35,7 @@ func TestForward_ResponseHeaderTimeout_UpstreamNeverSendsHeaders_FailsFast(t *te
 
 	const responseHeaderTimeout = 150 * time.Millisecond
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Read the request fully (as a real slow-to-respond upstream would
 		// have already done) but never call WriteHeader or Write — no
 		// response headers are ever sent. Block until the client gives up
@@ -88,19 +87,21 @@ func TestForward_ResponseHeaderTimeout_UpstreamNeverSendsHeaders_FailsFast(t *te
 func TestForward_ResponseHeaderTimeout_DoesNotApply_OnceHeadersHaveArrived(t *testing.T) {
 	t.Parallel()
 
-	const responseHeaderTimeout = 150 * time.Millisecond
+	// Generous enough that scheduling delay under -race with GOMAXPROCS=1 and
+	// many parallel tests cannot spuriously exhaust the header wait.
+	const responseHeaderTimeout = 500 * time.Millisecond
 	// pause is deliberately several multiples of responseHeaderTimeout: if
 	// ResponseHeaderTimeout incorrectly applied to the body-read phase too,
 	// this would fail well within the test's own timeout budget instead of
 	// requiring a coincidental race.
-	const pause = 5 * responseHeaderTimeout
+	const pause = 3 * responseHeaderTimeout
 	const idle = 5 * time.Second
 
 	const event = "event: message\n" +
 		`data: {"jsonrpc":"2.0","id":1,"result":{"tools":[]}}` +
 		"\n\n"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()

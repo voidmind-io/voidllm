@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,7 +40,7 @@ func TestListTools_PageLimit_ExceededReturnsError_NoPartialList(t *testing.T) {
 	const sentinel = "SENTINEL-PAGE-LIMIT-CURSOR-DO-NOT-LEAK"
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[],"nextCursor":"%s-%d"}}`, sentinel, n)
@@ -84,7 +83,7 @@ func TestListTools_ToolCountLimit_ExceededReturnsError_NoPartialList(t *testing.
 	// 51 is well under the 100-page ceiling — isolates the tool-count guard.
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 
 		var b strings.Builder
@@ -135,7 +134,7 @@ func TestListTools_ToolCountLimit_SinglePageOverCeiling_RejectedBeforeSecondRequ
 	const toolCount = 10_001
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		atomic.AddInt64(&hits, 1)
 
 		var b strings.Builder
@@ -184,7 +183,7 @@ func TestListTools_TotalBytesLimit_ExceededReturnsError_NoPartialList(t *testing
 	const padPerPage = 5 << 20 // 5 MiB of description padding per page
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 
 		var b strings.Builder
@@ -225,7 +224,7 @@ func TestListTools_TotalBytesLimit_ExceededReturnsError_NoPartialList(t *testing
 func TestListTools_NilBodyOnFirstPage_EndsFetchAsEmptyListing(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusAccepted) // no body
 	}))
 	t.Cleanup(srv.Close)
@@ -259,7 +258,7 @@ func TestListTools_NilBodyOnSecondPage_ReturnsError(t *testing.T) {
 	t.Parallel()
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		switch n {
 		case 1:
@@ -303,7 +302,7 @@ func TestListTools_CtxCanceledBetweenPages_StopsFetch(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"t%d","inputSchema":{"type":"object"}}],"nextCursor":"next-%d"}}`, n, n)
@@ -350,7 +349,7 @@ func TestListTools_CursorTooLong_ReturnsError(t *testing.T) {
 	const sentinel = "SENTINEL-CURSOR-TOO-LONG-DO-NOT-LEAK-"
 	oversizedCursor := sentinel + strings.Repeat("x", 4096-len(sentinel)+1) // 4097 bytes total
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"t","inputSchema":{"type":"object"}}],"nextCursor":%q}}`, oversizedCursor)
 	}))
@@ -389,7 +388,7 @@ func TestListTools_RepeatedCursor_ReturnsError(t *testing.T) {
 	const cursorB = "SENTINEL-CYCLE-CURSOR-B"
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		body, _ := io.ReadAll(r.Body)
 		req := decodeToolsListRequest(t, body)
@@ -457,7 +456,7 @@ func TestListTools_RepeatedEmptyCursor_ReturnsError(t *testing.T) {
 	t.Parallel()
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		body, _ := io.ReadAll(r.Body)
 		req := decodeToolsListRequest(t, body)
@@ -515,7 +514,7 @@ func TestListTools_DuplicateToolName_SamePage_ReturnsError(t *testing.T) {
 	const dupName = "same_page_duplicate"
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":%q,"inputSchema":{"type":"object"}},{"name":%q,"inputSchema":{"type":"object"}}]}}`, dupName, dupName)
@@ -555,7 +554,7 @@ func TestListTools_DuplicateToolName_ReturnsError(t *testing.T) {
 	const dupName = "duplicate_tool"
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		switch n {
@@ -600,7 +599,7 @@ func TestListTools_DuplicateToolName_ErrorBoundedToMaxLength(t *testing.T) {
 	longDupName := strings.Repeat("n", 200) + beyondBoundMarker
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		switch n {

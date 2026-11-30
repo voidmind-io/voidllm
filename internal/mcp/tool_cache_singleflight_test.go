@@ -60,7 +60,7 @@ func TestToolCache_SlowFetchForOneServer_DoesNotBlockAnotherServer(t *testing.T)
 		_, slowErr = cache.GetTools(context.Background(), "slow")
 	}()
 
-	<-slowStarted // the slow fetch is now blocked inside the fetcher
+	recvWithin(t, slowStarted, 30*time.Second, "slowStarted") // the slow fetch is now blocked inside the fetcher
 
 	done := make(chan struct{})
 	go func() {
@@ -139,7 +139,7 @@ func TestToolCache_ConcurrentGetTools_SameServer_SingleflightDeduplicatesFetch(t
 		}()
 	}
 
-	<-started
+	recvWithin(t, started, 30*time.Second, "started")
 	close(release)
 	wg.Wait()
 
@@ -191,7 +191,7 @@ func TestToolCache_EntryFor_ConcurrentInvalidateMidFetch_RetriesAndReturnsFreshR
 		got, getErr = cache.GetTools(context.Background(), "srv")
 	}()
 
-	<-started
+	recvWithin(t, started, 30*time.Second, "started")
 	cache.Invalidate("srv") // races the still-in-flight first fetch
 	close(release)
 	wg.Wait()
@@ -410,7 +410,7 @@ func TestToolCache_StaleAfterInvalidation_DuringStoreWrite_NeverReturnedToNewCal
 		firstDone <- result{got: got, err: err}
 	}()
 
-	<-store.saveStarted // the first fetch published its entry and is now blocked in Save
+	recvWithin(t, store.saveStarted, 30*time.Second, "store.saveStarted") // the first fetch published its entry and is now blocked in Save
 
 	cache.Invalidate("srv") // races the still-in-flight store write
 
@@ -500,7 +500,7 @@ func TestToolCache_GetTools_LeaderCtxCanceled_SecondCallerWithLiveCtxStillGetsRe
 		leaderDone <- result{got: got, err: err}
 	}()
 
-	<-started // the leader's call started the shared fetch and is now blocked
+	recvWithin(t, started, 30*time.Second, "started") // the leader's call started the shared fetch and is now blocked
 
 	leaderCancel()
 
@@ -590,7 +590,7 @@ func TestToolCache_GetTools_OwnCtxDeadlineExceeded_ReturnsPromptly_FetchContinue
 		done <- result{got: got, err: err}
 	}()
 
-	<-started // the fetch has started and is now blocked
+	recvWithin(t, started, 30*time.Second, "started") // the fetch has started and is now blocked
 
 	select {
 	case res := <-done:
@@ -688,7 +688,7 @@ func TestToolCache_RefreshServer_ConcurrentWithGetTools_FetcherCalledOnce(t *tes
 		getDone <- err
 	}()
 
-	<-started // GetTools' cache miss became the singleflight leader
+	recvWithin(t, started, 30*time.Second, "started") // GetTools' cache miss became the singleflight leader
 
 	// refreshCallKey marks the ctx this test passes to RefreshServer, so the
 	// joined hook below can attribute a join specifically to RefreshServer's

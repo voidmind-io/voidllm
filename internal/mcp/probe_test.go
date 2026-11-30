@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -239,7 +238,7 @@ func TestProbeEra_ClassificationTable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			srv := httptest.NewServer(probeEraHandler(tc.discoverStatus, tc.discoverBody, tc.initStatus, tc.initBody, nil, nil))
+			srv := newShutdownServer(t, probeEraHandler(tc.discoverStatus, tc.discoverBody, tc.initStatus, tc.initBody, nil, nil))
 			t.Cleanup(srv.Close)
 
 			tr := newProbeTransport(srv.URL)
@@ -272,7 +271,7 @@ func TestProbeEra_ClassificationTable(t *testing.T) {
 func TestProbeEra_DiscoverUnexpectedStatus_ReturnsGenericError(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
@@ -295,7 +294,7 @@ func TestProbeEra_DiscoverUnexpectedStatus_ReturnsGenericError(t *testing.T) {
 func TestProbeEra_LegacyFallbackUnexpectedStatus_ReturnsGenericError(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(probeEraHandler(
+	srv := newShutdownServer(t, probeEraHandler(
 		http.StatusBadRequest, "", // discover: no recognizable modern error body -> falls through
 		http.StatusInternalServerError, "upstream unavailable",
 		nil, nil,
@@ -338,7 +337,7 @@ func TestHighestSupportedVersion_UnknownOnly_NamesBothVersionLists(t *testing.T)
 	// matching something else in the message) is not possible.
 	const sentinelUpstreamVersion = "2099-01-01-attacker-controlled-marker"
 
-	srv := httptest.NewServer(probeEraHandler(
+	srv := newShutdownServer(t, probeEraHandler(
 		http.StatusBadRequest,
 		fmt.Sprintf(`{"jsonrpc":"2.0","id":"probe-discover","error":{"code":-32022,"message":"unsupported protocol version","data":{"supported":[%q,"1999-01-01"],"requested":"1900-01-01"}}}`, sentinelUpstreamVersion),
 		0, "", nil, nil,
@@ -390,7 +389,7 @@ func TestHTTPTransport_InvalidPinnedVersion_StillProbes(t *testing.T) {
 	var seen []string
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(realCallHandler(
+	srv := newShutdownServer(t, realCallHandler(
 		http.StatusNotFound, "",
 		http.StatusOK, "",
 		&seen, &mu,
@@ -513,7 +512,7 @@ func TestHTTPTransport_ProtocolVersionAuto_Probes(t *testing.T) {
 	var seen []string
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(realCallHandler(
+	srv := newShutdownServer(t, realCallHandler(
 		http.StatusNotFound, "", // legacy server: server/discover is an unknown route
 		http.StatusOK, "", // canned legacy initialize success
 		&seen, &mu,
@@ -547,7 +546,7 @@ func TestHTTPTransport_ProtocolVersionPinned_SkipsProbe(t *testing.T) {
 
 	// This upstream would classify as modern (V20260728) if actually probed:
 	// server/discover succeeds with a genuine modern result.
-	srv := httptest.NewServer(realCallHandler(
+	srv := newShutdownServer(t, realCallHandler(
 		http.StatusOK, `{"jsonrpc":"2.0","id":"probe-discover","result":{"supportedVersions":["2026-07-28"]}}`,
 		http.StatusOK, "",
 		&seen, &mu,
@@ -612,7 +611,7 @@ func TestHTTPTransport_ProbeFailureCache_HealsAfterTTL(t *testing.T) {
 	var unhealthy = true
 	var totalRequests int
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		totalRequests++
 		isUnhealthy := unhealthy
@@ -739,7 +738,7 @@ func TestHTTPTransport_ResolveBinding_ContextCanceled_DoesNotPoisonCache(t *test
 
 	// A perfectly healthy legacy upstream — nothing here is actually broken;
 	// the ONLY thing that will fail is the first call's own context.
-	srv := httptest.NewServer(realCallHandler(
+	srv := newShutdownServer(t, realCallHandler(
 		http.StatusNotFound, "", // legacy: server/discover is an unknown route
 		http.StatusOK, "", // canned legacy initialize success
 		&seen, &mu,
@@ -788,7 +787,7 @@ func TestHTTPTransport_ResolveBinding_ContextDeadlineExceeded_DoesNotPoisonCache
 	var seen []string
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(realCallHandler(
+	srv := newShutdownServer(t, realCallHandler(
 		http.StatusNotFound, "",
 		http.StatusOK, "",
 		&seen, &mu,
@@ -839,7 +838,7 @@ func TestHTTPTransport_ResolveBinding_GenuineFailureStillCached(t *testing.T) {
 	var mu sync.Mutex
 	var totalRequests int
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
 		totalRequests++
 		mu.Unlock()

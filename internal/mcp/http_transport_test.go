@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -50,7 +49,7 @@ func TestHTTPTransport_Call_Success(t *testing.T) {
 
 	want := `{"jsonrpc":"2.0","id":1,"result":{"status":"ok"}}`
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, want)
 	}))
@@ -72,7 +71,7 @@ func TestHTTPTransport_Call_BearerAuth(t *testing.T) {
 	const token = "super-secret-token"
 	var gotHeader string
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotHeader = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
@@ -98,7 +97,7 @@ func TestHTTPTransport_Call_HeaderAuth(t *testing.T) {
 	const token = "my-api-key-value"
 	var gotHeader string
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotHeader = r.Header.Get(headerName)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
@@ -121,7 +120,7 @@ func TestHTTPTransport_Call_NoAuth(t *testing.T) {
 
 	var gotAuthHeader, gotAPIKeyHeader string
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuthHeader = r.Header.Get("Authorization")
 		gotAPIKeyHeader = r.Header.Get("X-API-Key")
 		w.Header().Set("Content-Type", "application/json")
@@ -150,7 +149,7 @@ func TestHTTPTransport_Call_Timeout(t *testing.T) {
 	// can unblock promptly and let httptest.Server.Close() drain cleanly.
 	srvClosed := make(chan struct{})
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		// Block until either the server is closing or a generous backstop
 		// timer fires. 200 ms is well past the 50 ms transport timeout.
 		select {
@@ -178,7 +177,7 @@ func TestHTTPTransport_Call_Timeout(t *testing.T) {
 func TestHTTPTransport_Call_HTTPError(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
@@ -196,7 +195,7 @@ func TestHTTPTransport_Call_HTTPError(t *testing.T) {
 func TestHTTPTransport_Call_Notification_202(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(srv.Close)
@@ -245,7 +244,7 @@ func TestHTTPTransport_Call_BodyOverLimit_Rejected(t *testing.T) {
 	const limit = 10 << 20 // 10 MiB
 	oversized := bytes.Repeat([]byte("x"), limit+1)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var rpc struct {
 			Method string `json:"method"`
@@ -288,7 +287,7 @@ func TestHTTPTransport_Call_BodyExactlyAtLimit_Accepted(t *testing.T) {
 	const limit = 10 << 20 // 10 MiB
 	exact := bytes.Repeat([]byte("x"), limit)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var rpc struct {
 			Method string `json:"method"`
@@ -327,7 +326,7 @@ func TestHTTPTransport_Call_BodyExactlyAtLimit_Accepted(t *testing.T) {
 func TestHTTPTransport_Call_Modern_MalformedBody_IsAParseError(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, `this is not JSON at all`)
@@ -355,7 +354,7 @@ func TestHTTPTransport_Call_Legacy_InitialWarmupFails(t *testing.T) {
 	var pingCount int
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var rpc struct {
 			Method string `json:"method"`
@@ -421,7 +420,7 @@ func TestHTTPTransport_Call_Legacy_WarmupFailure_ScopeNotPermanentlyWarm(t *test
 	var initializeCount int
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var rpc struct {
 			Method string `json:"method"`
@@ -485,7 +484,7 @@ func TestHTTPTransport_Call_Legacy_WarmupFailure_ScopeNotPermanentlyWarm(t *test
 func TestHTTPTransport_Close_ReleasesIdleConnections(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
 	}))
@@ -518,7 +517,7 @@ func TestHTTPTransport_ListTools_Success(t *testing.T) {
 	}`
 
 	var gotBody []byte
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var err error
 		gotBody, err = io.ReadAll(r.Body)
 		if err != nil {
@@ -564,7 +563,7 @@ func TestHTTPTransport_ListTools_RPCError(t *testing.T) {
 
 	respBody := `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}`
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, respBody)
 	}))
@@ -594,7 +593,7 @@ func TestListTools_Modern_ExactlyOneRequest(t *testing.T) {
 	var methodsSeen []string
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var rpc struct {
 			Method string `json:"method"`
@@ -650,7 +649,7 @@ func TestCall_Legacy_SessionEstablishedByWarmupAndForwarded(t *testing.T) {
 	var sessionsSeenOnPing []string
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var rpc struct {
 			Method string `json:"method"`
@@ -712,7 +711,7 @@ func TestCall_Legacy_NoSessionID_NoHeader(t *testing.T) {
 	var gotHeader string
 	var sawHeaderKey bool
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var rpc struct {
 			Method string `json:"method"`
@@ -759,7 +758,7 @@ func TestCall_Legacy_SessionExpired_ReinitsExactlyOnceAndRetries(t *testing.T) {
 	var pingAttempts []string // session ID seen on each "ping" attempt, in order
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var rpc struct {
 			Method string `json:"method"`
@@ -834,7 +833,7 @@ func TestCall_Legacy_SessionExpired_ReinitFails_ErrorsWithoutLooping(t *testing.
 	var pingCount int
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var rpc struct {
 			Method string `json:"method"`
@@ -919,7 +918,7 @@ func TestCall_Legacy_SessionExpired_TwiceInARow_DoesNotLeakSentinel(t *testing.T
 	var initializeCount int
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var rpc struct {
 			Method string `json:"method"`
@@ -985,7 +984,7 @@ func TestCall_Legacy_RecoversAfterReinitFailure_ViaInvalidateBinding(t *testing.
 	var initializeCount, pingCount int
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var rpc struct {
 			Method string `json:"method"`
@@ -1083,7 +1082,7 @@ func TestCall_Legacy_RecoversAfterReinitFailure_ViaInvalidateBinding(t *testing.
 func TestHTTPTransport_InvalidateBinding_ResetsPostURL(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
 	}))
@@ -1115,7 +1114,7 @@ func TestHTTPTransport_InvalidateBinding_ResetsPostURL(t *testing.T) {
 func TestHTTPTransport_PostURL_ReresolvesAfterInvalidateBinding(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
 	}))
@@ -1172,7 +1171,7 @@ func TestHTTPTransport_PostURL_ReresolvesAfterInvalidateBinding(t *testing.T) {
 func TestHTTPTransport_Call_ConcurrentWithInvalidateBinding_NoRace(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
 	}))
@@ -1233,7 +1232,7 @@ func TestCall_Modern_NoSessionHeaderNoInitialize(t *testing.T) {
 	var sawSessionHeader bool
 	var mu sync.Mutex
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := r.Header["Mcp-Session-Id"]; ok {
 			mu.Lock()
 			sawSessionHeader = true
@@ -1292,7 +1291,7 @@ func TestListTools_Legacy_AutoInitialize(t *testing.T) {
 	toolsResp := `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"mytool","description":"desc","inputSchema":{"type":"object"}}]}}`
 	initResp := `{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}`
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var rpc struct {
 			Method string `json:"method"`
@@ -1365,7 +1364,7 @@ func TestProbeEra_ThroughListTools_StreamableHTTP(t *testing.T) {
 
 	var getCount int
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			getCount++
 		}
@@ -1412,7 +1411,7 @@ func TestProbeEra_ThroughListTools_SSEFallback_404_ReturnsError(t *testing.T) {
 
 	// Server returns 404 on every POST — indicates the deprecated SSE
 	// transport (or nothing at all) rather than Streamable HTTP.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(srv.Close)
@@ -1431,7 +1430,7 @@ func TestProbeEra_ThroughListTools_SSEFallback_405_ReturnsError(t *testing.T) {
 	t.Parallel()
 
 	// Server returns 405 on every POST — also indicates SSE transport.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}))
 	t.Cleanup(srv.Close)
@@ -1449,7 +1448,7 @@ func TestProbeEra_ThroughListTools_SSEFallback_405_ReturnsError(t *testing.T) {
 func TestProbeEra_ThroughListTools_WithAuth_ReturnsNotSupported(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(srv.Close)
@@ -1480,7 +1479,7 @@ func TestProbeEra_ThroughListTools_InitializeReturnsSession(t *testing.T) {
 	initResp := `{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}`
 	toolsResp := `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var rpc struct {
 			Method string `json:"method"`

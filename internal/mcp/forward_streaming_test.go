@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"runtime"
 	"strings"
 	"testing"
@@ -56,7 +55,7 @@ func TestForward_SSE_ProgressBeforeResult_BothEventsDeliveredInOrder(t *testing.
 		`data: {"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[{"type":"text","text":"done"}]}}` +
 		"\n\n"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		flusher := w.(http.Flusher)
@@ -137,7 +136,7 @@ func TestForward_SubscriptionsListen_PauseJustUnderIdleTimeout_NotificationStill
 	const idle = 600 * time.Millisecond
 	const pause = 200 * time.Millisecond
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		flusher := w.(http.Flusher)
@@ -153,6 +152,10 @@ func TestForward_SubscriptionsListen_PauseJustUnderIdleTimeout_NotificationStill
 	}))
 	t.Cleanup(srv.Close)
 
+	// Measured from before Forward: the handler's own sleeps begin as soon as
+	// the request lands, so a scheduling delay before Forward returns must
+	// not shrink the elapsed time this fixture sanity check observes.
+	start := time.Now()
 	tr := newStreamTransport(srv.URL, idle)
 
 	res, err := tr.Forward(context.Background(),
@@ -163,7 +166,6 @@ func TestForward_SubscriptionsListen_PauseJustUnderIdleTimeout_NotificationStill
 	}
 	defer res.Body.Close()
 
-	start := time.Now()
 	got, err := io.ReadAll(res.Body)
 	elapsed := time.Since(start)
 	if err != nil {
@@ -200,7 +202,7 @@ func TestForward_IdleTimeout_NoDataAtAll_StreamEndsAfterIdleWindow(t *testing.T)
 	t.Parallel()
 
 	upstreamDone := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
@@ -257,13 +259,16 @@ func TestForward_IdleTimeout_NoDataAtAll_StreamEndsAfterIdleWindow(t *testing.T)
 func TestForward_IdleTimeout_KeepAliveComments_StreamStaysOpenPastIdleWindow(t *testing.T) {
 	t.Parallel()
 
-	const idle = 200 * time.Millisecond
-	const commentInterval = 60 * time.Millisecond // comfortably under idle
+	// idle is several multiples of commentInterval so a scheduling stall of a few
+	// hundred milliseconds (-race, GOMAXPROCS=1, many parallel tests) cannot
+	// make a gap between comments look like a genuine idle period.
+	const idle = 1000 * time.Millisecond
+	const commentInterval = 300 * time.Millisecond // comfortably under idle; 6 gaps exceed one idle window
 	const finalEvent = "event: message\n" +
 		`data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{}}` +
 		"\n\n"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		flusher := w.(http.Flusher)
@@ -282,6 +287,10 @@ func TestForward_IdleTimeout_KeepAliveComments_StreamStaysOpenPastIdleWindow(t *
 	}))
 	t.Cleanup(srv.Close)
 
+	// Measured from before Forward: the handler's own sleeps begin as soon as
+	// the request lands, so a scheduling delay before Forward returns must
+	// not shrink the elapsed time this fixture sanity check observes.
+	start := time.Now()
 	tr := newStreamTransport(srv.URL, idle)
 
 	res, err := tr.Forward(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen"}`), mcp.MapHeader{})
@@ -290,7 +299,6 @@ func TestForward_IdleTimeout_KeepAliveComments_StreamStaysOpenPastIdleWindow(t *
 	}
 	defer res.Body.Close()
 
-	start := time.Now()
 	got, err := io.ReadAll(res.Body)
 	elapsed := time.Since(start)
 	if err != nil {
@@ -331,7 +339,7 @@ func TestForward_Body_Close_StopsIdleTimer_NoGoroutineLeak(t *testing.T) {
 	// cancels it (via Body.Close), exactly like a real subscriptions/listen
 	// upstream would keep its own handler goroutine alive until the client
 	// disconnects.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
@@ -392,7 +400,7 @@ func TestForward_Body_Close_StopsIdleTimer_NoGoroutineLeak(t *testing.T) {
 func TestForward_ManyParallelStreams_SameTransport_NoRace(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		flusher := w.(http.Flusher)

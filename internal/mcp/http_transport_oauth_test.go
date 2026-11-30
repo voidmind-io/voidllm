@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -84,7 +83,7 @@ func TestHTTPTransport_OAuthNotConfigured_FailsClosed_NeverContactsUpstream(t *t
 			t.Parallel()
 
 			var hits int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				atomic.AddInt32(&hits, 1)
 				w.Header().Set("Content-Type", "application/json")
 				w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`)) //nolint:errcheck // test server
@@ -157,7 +156,7 @@ func TestHTTPTransport_OAuthNotConfigured_OnlyGatesOAuthAuthType(t *testing.T) {
 			t.Parallel()
 
 			var hits int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				atomic.AddInt32(&hits, 1)
 				w.Header().Set("Content-Type", "application/json")
 				w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`)) //nolint:errcheck // test server

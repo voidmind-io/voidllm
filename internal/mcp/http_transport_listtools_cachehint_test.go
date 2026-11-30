@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,7 +29,7 @@ func TestListTools_Modern_CacheHint_MinTTLAcrossPages(t *testing.T) {
 	t.Parallel()
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		switch n {
@@ -72,7 +71,7 @@ func TestListTools_Modern_CacheHint_OnePageWithoutHint_NoAggregateHint(t *testin
 	t.Parallel()
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		switch n {
@@ -118,7 +117,7 @@ func TestListTools_Modern_CacheHint_MixedScope_AggregatesPrivate_AndToolCacheDoe
 	t.Parallel()
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		switch n {
@@ -182,7 +181,7 @@ func TestListTools_Modern_CacheHint_PrivatePlusNoHint_AggregatesPrivate_AndNotPe
 	t.Parallel()
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		switch n {
@@ -235,7 +234,7 @@ func TestListTools_Modern_CacheHint_PrivatePlusNoHint_AggregatesPrivate_AndNotPe
 func TestListTools_Modern_CacheHint_SinglePage_Unchanged(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"only","inputSchema":{"type":"object"}}],"ttlMs":7500,"cacheScope":"public"}}`)
 	}))
@@ -276,7 +275,7 @@ func TestListTools_Modern_CacheHint_UnknownScopePlusNoHint_NeitherSavedNorDelete
 	t.Parallel()
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		switch n {
@@ -341,7 +340,7 @@ func TestListTools_Modern_CacheHint_PublicHintPlusNoHint_Saved(t *testing.T) {
 	t.Parallel()
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		switch n {

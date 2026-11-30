@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +41,7 @@ var roundTripHMACSecret = []byte("test-hmac-secret-for-mcp-roundtrip")
 // routes via admin.RegisterRoutes, and returns an httptest.Server backed by
 // that Fiber app (bridged via fiber.App.Test, which every other admin test
 // in this codebase already uses to drive requests) plus a valid bearer key.
-func newRoundTripAdminServer(t *testing.T, dsn string) (*httptest.Server, string) {
+func newRoundTripAdminServer(t *testing.T, dsn string) (*testServer, string) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -102,7 +101,7 @@ func newRoundTripAdminServer(t *testing.T, dsn string) (*httptest.Server, string
 	// net/http.Client (HTTPTransport's) sends actual wire headers, and the
 	// real Fiber routing/middleware/handler stack processes an actual
 	// net/http request — not a hand-built fiber.Ctx.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		resp, testErr := app.Test(r, fiber.TestConfig{Timeout: 5 * time.Second})
 		if testErr != nil {
 			http.Error(w, testErr.Error(), http.StatusInternalServerError)
@@ -303,7 +302,7 @@ func TestDialect2026Client_Prepare_HeaderParams_RoundTripsAgainstRealServer(t *t
 		Name:    "mcp roundtrip headerparams test key",
 	})
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		resp, testErr := app.Test(r, fiber.TestConfig{Timeout: 5 * time.Second})
 		if testErr != nil {
 			http.Error(w, testErr.Error(), http.StatusInternalServerError)

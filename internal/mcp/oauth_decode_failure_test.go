@@ -3,7 +3,6 @@ package mcp_test
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -28,7 +27,7 @@ func TestOAuthTokenManager_FetchToken_DecodeFailure_NeverLeaksUpstreamBytes(t *t
 
 	const sentinel = "SENTINEL-TOKEN-RESPONSE-3d8f1a-do-not-leak-me"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		// Malformed JSON (unterminated object) with the sentinel embedded
@@ -56,7 +55,7 @@ func TestOAuthTokenManager_DiscoverTokenURL_DecodeFailure_NeverLeaksUpstreamByte
 
 	const sentinel = "SENTINEL-DISCOVERY-RESPONSE-6c4e2b-do-not-leak-me"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/.well-known/oauth-authorization-server") {
 			w.WriteHeader(http.StatusNotFound)
 			return

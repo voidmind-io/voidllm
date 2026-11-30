@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -87,7 +86,7 @@ func TestHTTPTransport_EmptyAuthCredential_FailsClosed_NeverContactsUpstream(t *
 				t.Parallel()
 
 				var hits int32
-				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					atomic.AddInt32(&hits, 1)
 					w.Header().Set("Content-Type", "application/json")
 					w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`)) //nolint:errcheck // test server
@@ -165,7 +164,7 @@ func TestHTTPTransport_EmptyAuthCredential_OnlyGatesEmptyCredential(t *testing.T
 
 				var hits int32
 				var gotAuthorization, gotCustomHeader string
-				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					atomic.AddInt32(&hits, 1)
 					gotAuthorization = r.Header.Get("Authorization")
 					if ac.authHeader != "" {
@@ -213,7 +212,7 @@ func TestHTTPTransport_EmptyAuthCredential_NoneAuthType_NeverGated(t *testing.T)
 
 	var hits int32
 	var gotAuthorization string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)
 		gotAuthorization = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")

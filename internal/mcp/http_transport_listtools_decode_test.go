@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,7 +32,7 @@ func TestHTTPTransport_ListTools_DecodeFailure_NeverLeaksUpstreamBytes(t *testin
 	// own "unexpected token near ..." message would otherwise quote.
 	malformed := `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"` + sentinel + `"` // truncated, invalid JSON
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, malformed)
 	}))
@@ -66,7 +65,7 @@ func TestHTTPTransport_ListTools_DecodeFailure_OnSecondPage_ReturnsError_NoParti
 	malformed := `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"` + sentinel + `"` // truncated, invalid JSON
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		switch n {
@@ -106,7 +105,7 @@ func TestHTTPTransport_ListTools_JSONRPCError_OnSecondPage_ReturnsError_NoPartia
 	const sentinel = "SENTINEL-UPSTREAM-ERROR-MESSAGE-do-not-leak-me"
 
 	var hits int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/json")
 		switch n {
