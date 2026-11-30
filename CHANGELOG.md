@@ -2,6 +2,43 @@
 
 All notable changes to VoidLLM are documented in this file.
 
+## [0.0.33] - 2026-11-30
+
+### Features
+- Cost budgets (Pro): daily and monthly cost limits for orgs, teams, users and keys, enforced alongside token budgets. Requests over budget get `429 cost_limit_exceeded` with `Retry-After` and `x-should-retry: false`; on `/v1/responses` the error type is `insufficient_quota`, so Claude Code and Codex CLI stop instead of retrying. Amounts are decimal strings in `settings.currency` (default USD); models without pricing count as 0 (#319, #321)
+- `GET /api/v1/budgets/status`: role-scoped token and cost budget usage per org, team, user and key with UTC reset times, warnings at 80% and a list of unpriced models (#324)
+- UI: cost limit fields next to the token limits (locked without a Pro license), budget bars and warnings on the dashboard from the same counters that enforce budgets (#324)
+- Token and cost budgets are shared across instances through Redis; without Redis each instance enforces its own view as before (#302)
+- Limit and API key changes apply on all instances immediately (#301, #326)
+- UI: correct totals on list pages, live usage windows, role-aware views, running version in the sidebar (#299)
+- UI: error boundary, request timeouts, accessibility fixes, return to the previous page after login, session expiry notice (#300)
+- Helm: `config.settings.currency` (#325)
+
+### Fixes
+- Hourly usage rollups were not written on PostgreSQL; missing hours are backfilled once on startup (#303)
+- Redis client messages go through the application log, deduplicated, with credentials redacted (#326)
+- Budget status percentages are rounded; `key_prefix` example in the config reference is quoted so it parses (#326)
+- MCP tests no longer hang in CI (#327)
+
+### Security
+- Security hardening of API key scope and API docs assets. Thanks @arhuman ([KwalitAI](https://kwalitai.com)) for the review (#328)
+
+### Upgrade notes
+- Database migration `0022_cost_limits` adds the cost limit fields (#319)
+- Cost limits require a Pro license; without it they can be stored but are not enforced (#319, #321)
+- Team-bound user keys whose owner is no longer a member of that team stop working. Keys the caller cannot see return 404 instead of 403 (#328)
+- Only org admins and above change team limits (#301)
+- With Redis, budgets are counted across all instances; a single Redis endpoint is required, Redis Cluster is not supported (#302)
+
+### Dependencies
+- gofiber/fiber/v3 3.7.0, jackc/pgx/v5 5.12.0, modernc.org/sqlite 1.62.0, grpc 1.85.0, prometheus/client_golang 1.25.0, golang.org/x/net 0.62.0, golang.org/x/crypto 0.59.0; UI dev tooling and GitHub Actions updates (#318, #320)
+
+### Docs
+- Cost budgets, shared budget counters and the budget status endpoint (#325)
+- SECURITY.md: no bug bounty program (#322)
+
+---
+
 ## [0.0.32] - 2026-11-22
 
 ### Features
