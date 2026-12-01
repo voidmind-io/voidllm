@@ -265,6 +265,25 @@ describe('PlaygroundPage — default tab and model selection', () => {
     expect(body.temperature).toBe(1.2)
   })
 
+  it('omits temperature after toggling model default off, moving the slider, and back on', async () => {
+    const body = await sendAndCapture(async () => {
+      const toggle = screen.getByRole('switch', { name: 'Model default temperature' })
+      await userEvent.click(toggle)
+      fireEvent.change(screen.getByRole('slider', { name: 'Temperature' }), {
+        target: { value: '1.2' },
+      })
+      await userEvent.click(toggle)
+    })
+    expect(body).not.toHaveProperty('temperature')
+  })
+
+  it('sends the initial temperature 0.7 when model default is off and the slider is untouched', async () => {
+    const body = await sendAndCapture(async () => {
+      await userEvent.click(screen.getByRole('switch', { name: 'Model default temperature' }))
+    })
+    expect(body.temperature).toBe(0.7)
+  })
+
   it('renders safely with an empty model list and selects no model', async () => {
     setupFetchMock([availableModelsEntry([])])
     renderPlaygroundPage()

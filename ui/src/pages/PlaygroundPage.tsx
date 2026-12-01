@@ -611,7 +611,7 @@ export default function PlaygroundPage() {
                     {/* Temperature */}
                     <div>
                       <div className="flex items-center justify-between">
-                        <ConfigLabel>Model default</ConfigLabel>
+                        <ConfigLabel>Model default temperature</ConfigLabel>
                         <Toggle
                           aria-label="Model default temperature"
                           checked={useModelDefaultTemp}
@@ -620,7 +620,7 @@ export default function PlaygroundPage() {
                         />
                       </div>
                       <p className="text-[10px] text-text-tertiary mt-1 mb-3">
-                        Some models (e.g. Claude 5.5) reject temperature.
+                        Some models (e.g. Claude 5.5) only accept their default temperature.
                       </p>
                       <div className="flex items-center justify-between mb-1.5">
                         <label
