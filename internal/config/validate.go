@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/voidmind-io/voidllm/internal/dropparams"
 	"github.com/voidmind-io/voidllm/internal/mcp"
 	"github.com/voidmind-io/voidllm/internal/provider"
 )
@@ -161,6 +162,10 @@ func (c *Config) validate() error {
 
 		if m.MaxRetries < 0 {
 			errs = append(errs, fmt.Errorf("%s.max_retries: must be >= 0, got %d", prefix, m.MaxRetries))
+		}
+
+		if _, err := dropparams.Normalize(m.DropParams); err != nil {
+			errs = append(errs, fmt.Errorf("%s.drop_params: %w", prefix, err))
 		}
 
 		if len(m.Deployments) == 0 {

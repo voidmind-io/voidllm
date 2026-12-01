@@ -8,11 +8,13 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"slices"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/dropparams"
 	"github.com/voidmind-io/voidllm/internal/provider"
 )
 
@@ -102,6 +104,9 @@ type Model struct {
 	// global MaxStreamDuration and the context deadline used for non-streaming
 	// requests. Zero means use the global default.
 	Timeout time.Duration
+	// DropParams lists top-level request body parameters removed before the
+	// request is forwarded upstream. Normalized (lowercase, sorted, unique).
+	DropParams []string
 	// Strategy is the deployment selection strategy used when Deployments is
 	// non-empty. Valid values: round-robin, least-latency, weighted, priority.
 	Strategy string
@@ -237,6 +242,11 @@ func NewRegistry(models []config.ModelConfig) (*Registry, error) {
 			modelType = "chat"
 		}
 
+		dropParams, err := dropparams.Normalize(mc.DropParams)
+		if err != nil {
+			return nil, fmt.Errorf("model %q: %w", mc.Name, err)
+		}
+
 		deployments := make([]Deployment, len(mc.Deployments))
 		for i, d := range mc.Deployments {
 			depBaseURL := provider.EffectiveBaseURL(d.Provider, d.BaseURL, d.Region)
@@ -279,6 +289,7 @@ func NewRegistry(models []config.ModelConfig) (*Registry, error) {
 			BedrockAuth:       mc.BedrockAuth,
 			BedrockRoleARN:    mc.BedrockRoleARN,
 			Timeout:           timeout,
+			DropParams:        dropParams,
 			Strategy:          mc.Strategy,
 			MaxRetries:        mc.MaxRetries,
 			Deployments:       deployments,
@@ -427,6 +438,7 @@ func (r *Registry) AddModel(m Model) {
 		BedrockAuth:       m.BedrockAuth,
 		BedrockRoleARN:    m.BedrockRoleARN,
 		Timeout:           m.Timeout,
+		DropParams:        slices.Clone(m.DropParams),
 		Strategy:          m.Strategy,
 		MaxRetries:        m.MaxRetries,
 		Deployments:       deployments,

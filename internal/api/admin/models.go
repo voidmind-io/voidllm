@@ -17,6 +17,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dropparams"
 	"github.com/voidmind-io/voidllm/internal/health"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 	"github.com/voidmind-io/voidllm/internal/license"
@@ -62,6 +63,11 @@ type createModelRequest struct {
 	// "2m"). When non-empty it overrides the global stream/response timeout for
 	// this model. Omit or pass an empty string to use the global default.
 	Timeout string `json:"timeout,omitempty"`
+	// DropParams lists request parameters removed from the request body before
+	// it is forwarded upstream (e.g. ["temperature", "top_p", "top_k"]). Allowed
+	// values: temperature, top_p, top_k, frequency_penalty, presence_penalty,
+	// seed, stop, logit_bias, logprobs, top_logprobs, n, parallel_tool_calls.
+	DropParams []string `json:"drop_params"`
 	// Strategy is the load balancing strategy used when multiple deployments are
 	// configured. Valid values: "round-robin", "weighted", "priority". Omit or
 	// pass an empty string for single-deployment (legacy) mode.
@@ -119,6 +125,9 @@ type updateModelRequest struct {
 	// Timeout, when non-nil, replaces the per-model timeout. Pass a pointer to
 	// an empty string to clear the timeout and revert to the global default.
 	Timeout *string `json:"timeout"`
+	// DropParams, when non-nil, replaces the list of request parameters removed
+	// before forwarding. Pass an empty list to clear it.
+	DropParams *[]string `json:"drop_params"`
 	// Strategy, when non-nil, replaces the load balancing strategy. Pass a
 	// pointer to an empty string to revert to single-deployment mode.
 	Strategy *string `json:"strategy"`
@@ -194,6 +203,9 @@ type modelResponse struct {
 	// Timeout is the per-model upstream timeout (e.g. "30s", "2m").
 	// An empty string means the global default is used.
 	Timeout string `json:"timeout,omitempty"`
+	// DropParams lists request parameters removed from the request body before
+	// it is forwarded upstream. Always an array; empty when none are configured.
+	DropParams []string `json:"drop_params"`
 	// Strategy is the load balancing strategy used when multiple deployments
 	// are configured (e.g. "round-robin", "weighted", "priority"). An empty
 	// string means single-deployment (legacy) mode.
@@ -253,6 +265,10 @@ func modelToResponse(m *db.Model, fallbackName string) modelResponse {
 	if modelType == "" {
 		modelType = "chat"
 	}
+	dropParams := m.DropParams
+	if dropParams == nil {
+		dropParams = []string{}
+	}
 	return modelResponse{
 		ID:                    m.ID,
 		Name:                  m.Name,
@@ -276,6 +292,7 @@ func modelToResponse(m *db.Model, fallbackName string) modelResponse {
 		Source:                m.Source,
 		Aliases:               aliases,
 		Timeout:               m.Timeout,
+		DropParams:            dropParams,
 		Strategy:              m.Strategy,
 		MaxRetries:            m.MaxRetries,
 		FallbackModelName:     fallbackName,
@@ -327,6 +344,7 @@ func dbModelToProxy(m *db.Model, apiKeyPlaintext string, fallbackName string) pr
 		BedrockAuth:       bedrockAuthForProvider(m.Provider, m.BedrockAuth),
 		BedrockRoleARN:    m.BedrockRoleARN,
 		Timeout:           timeout,
+		DropParams:        m.DropParams,
 		FallbackModelName: fallbackName,
 		PIIFilter:         m.PIIFilter,
 	}
@@ -563,6 +581,10 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 			return apierror.BadRequest(c, "timeout must be a valid Go duration string (e.g. \"30s\", \"2m\")")
 		}
 	}
+	dropParams, dpErr := dropparams.Normalize(req.DropParams)
+	if dpErr != nil {
+		return apierror.BadRequest(c, dpErr.Error())
+	}
 	if req.Type != "" && !validModelTypes[req.Type] {
 		return apierror.BadRequest(c, "type must be one of: chat, embedding, reranking, completion, image, audio_transcription, tts")
 	}
@@ -652,6 +674,7 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 		CreatedBy:             createdBy,
 		Aliases:               aliasStr,
 		Timeout:               req.Timeout,
+		DropParams:            dropParams,
 		Strategy:              &req.Strategy,
 		MaxRetries:            &req.MaxRetries,
 		FallbackModelID:       fallbackModelID,
@@ -965,6 +988,14 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 			return apierror.BadRequest(c, "timeout must be a valid Go duration string (e.g. \"30s\", \"2m\")")
 		}
 	}
+	var dropParams *[]string
+	if req.DropParams != nil {
+		normalized, dpErr := dropparams.Normalize(*req.DropParams)
+		if dpErr != nil {
+			return apierror.BadRequest(c, dpErr.Error())
+		}
+		dropParams = &normalized
+	}
 	if req.Type != nil && !validModelTypes[*req.Type] {
 		return apierror.BadRequest(c, "type must be one of: chat, embedding, reranking, completion, image, audio_transcription, tts")
 	}
@@ -1012,6 +1043,7 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 		BedrockAuth:           req.BedrockAuth,
 		BedrockRoleARN:        req.BedrockRoleARN,
 		Timeout:               req.Timeout,
+		DropParams:            dropParams,
 		Strategy:              req.Strategy,
 		MaxRetries:            req.MaxRetries,
 		PIIFilter:             piiFilter,

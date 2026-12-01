@@ -45,6 +45,17 @@ models:
 
 Anthropic models also serve the native Messages API: `POST /v1/messages` and `POST /v1/messages/count_tokens` are forwarded unchanged to `{base_url}/v1/messages` (so `base_url` has no `/v1` suffix). This is what Claude Code uses, see [Coding Agents for Teams](../guides/coding-agents.md#claude-code). You can also add VoidLLM to Claude Code as an [MCP server](../mcp/ide-integration.md).
 
+Claude 5.5 models reject `temperature`, `top_p` and `top_k`. If clients send these parameters, set `drop_params` on the model so VoidLLM removes them before forwarding:
+
+```yaml
+models:
+  - name: claude-5-5
+    provider: anthropic
+    base_url: https://api.anthropic.com
+    api_key: ${ANTHROPIC_KEY}
+    drop_params: [temperature, top_p, top_k]
+```
+
 ## Azure OpenAI
 
 Azure uses deployment names instead of model names in the URL. VoidLLM handles the URL mapping.

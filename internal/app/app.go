@@ -484,6 +484,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				BedrockAuth:       m.BedrockAuth,
 				BedrockRoleARN:    m.BedrockRoleARN,
 				Timeout:           timeout,
+				DropParams:        m.DropParams,
 				Strategy:          m.Strategy,
 				MaxRetries:        m.MaxRetries,
 				Deployments:       deployments,

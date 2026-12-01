@@ -173,6 +173,10 @@ type ModelConfig struct {
 	// "2m"). When non-empty it overrides the global stream/response timeout for
 	// this model. Zero or empty means use the global default.
 	Timeout string `yaml:"timeout"`
+	// DropParams lists top-level request parameters (e.g. temperature, top_p)
+	// removed from the request body before it is forwarded upstream. Allowed
+	// names are defined in the dropparams package.
+	DropParams []string `yaml:"drop_params"`
 	// Strategy is the deployment selection strategy used when Deployments is
 	// non-empty. Valid values: round-robin, least-latency, weighted, priority.
 	Strategy string `yaml:"strategy"`

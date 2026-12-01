@@ -145,6 +145,8 @@ models:
     provider: anthropic
     base_url: https://api.anthropic.com
     api_key: ${ANTHROPIC_KEY}
+    # drop_params: [temperature, top_p, top_k]  # Strip parameters the upstream rejects
+    #                                           # (e.g. Claude 5.5 models) before forwarding.
     aliases:
       - smart
     max_context_tokens: 200000

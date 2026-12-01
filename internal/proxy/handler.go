@@ -1253,8 +1253,8 @@ func (p *ProxyHandler) buildUpstreamRequest(c fiber.Ctx, model Model, body []byt
 	needsStreamOpts := envelope.Stream && !format.native() && (adapter == nil || isAzureAdapter(adapter))
 
 	var modifiedBody []byte
-	if needsModelReplace || needsStreamOpts {
-		modifiedBody = mutateRequestBody(body, model.Name, needsStreamOpts)
+	if needsModelReplace || needsStreamOpts || len(model.DropParams) > 0 {
+		modifiedBody = mutateRequestBody(body, model.Name, needsStreamOpts, model.DropParams)
 	} else {
 		// No JSON parse/serialize needed — model name is already canonical
 		// and no stream_options injection required. A defensive copy is still
@@ -2627,10 +2627,12 @@ func normalizeRerankScoreUsage(upstreamPath string, ui UsageInfo) UsageInfo {
 	return ui
 }
 
-// mutateRequestBody applies model name replacement and optional stream_options
-// injection in a single JSON parse/serialize pass. If the body cannot be parsed
-// or re-serialized, the original bytes are returned unchanged.
-func mutateRequestBody(body []byte, canonicalModel string, injectUsage bool) []byte {
+// mutateRequestBody applies model name replacement, optional stream_options
+// injection and removal of the top-level keys listed in dropParams in a single
+// JSON parse/serialize pass. Keys in dropParams that are absent from the body
+// are ignored. If the body cannot be parsed or re-serialized, the original
+// bytes are returned unchanged.
+func mutateRequestBody(body []byte, canonicalModel string, injectUsage bool, dropParams []string) []byte {
 	var doc map[string]jsonx.RawMessage
 	if jsonx.Unmarshal(body, &doc) != nil {
 		return body
@@ -2640,6 +2642,9 @@ func mutateRequestBody(body []byte, canonicalModel string, injectUsage bool) []b
 	}
 	if injectUsage {
 		doc["stream_options"] = jsonx.RawMessage(`{"include_usage":true}`)
+	}
+	for _, name := range dropParams {
+		delete(doc, name)
 	}
 	if out, err := jsonx.Marshal(doc); err == nil {
 		return out
