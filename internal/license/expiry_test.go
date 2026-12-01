@@ -74,7 +74,7 @@ func TestIsTrial(t *testing.T) {
 }
 
 func TestCheckExpiry(t *testing.T) {
-	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	base := time.Now().UTC().Add(24 * time.Hour)
 	tests := []struct {
 		name        string
 		lic         License
@@ -127,7 +127,7 @@ func TestCheckExpiry(t *testing.T) {
 }
 
 func TestStartExpiryWatcher_SwapsOnTick(t *testing.T) {
-	expiry := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	expiry := time.Now().UTC().Add(24 * time.Hour)
 	var nowNs atomic.Int64
 	nowNs.Store(expiry.Add(-time.Hour).UnixNano())
 	var checks atomic.Int32
