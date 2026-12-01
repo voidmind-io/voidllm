@@ -24,10 +24,11 @@ const maxGeminiToolBlocks = 64
 // reused across requests because TransformRequest and TransformStreamLine track
 // per-request streaming state.
 type GeminiAdapter struct {
-	streaming        bool   // set during TransformRequest when stream:true is detected
-	modelName        string // stored from TransformRequest for use in TransformResponse
-	promptTokens     int    // accumulated from usageMetadata during streaming
-	completionTokens int    // accumulated from usageMetadata during streaming
+	meta             completionMeta // id and created minted once per request in TransformRequest
+	streaming        bool           // set during TransformRequest when stream:true is detected
+	modelName        string         // stored from TransformRequest for use in TransformResponse
+	promptTokens     int            // accumulated from usageMetadata during streaming
+	completionTokens int            // accumulated from usageMetadata during streaming
 	// cachedReadTokens is accumulated from usageMetadata.cachedContentTokenCount
 	// during streaming. Gemini reports this as a SUBSET of promptTokens (unlike
 	// Anthropic) — see UsageInfo's doc for the cross-provider reconciliation.
@@ -189,6 +190,8 @@ func (a *GeminiAdapter) TransformRequest(body []byte, _ Model) ([]byte, error) {
 	if err := jsonx.Unmarshal(body, &doc); err != nil {
 		return nil, fmt.Errorf("gemini transform request: unmarshal body: %w", err)
 	}
+
+	a.meta.mint()
 
 	// Detect streaming.
 	if raw, ok := doc["stream"]; ok {
@@ -840,6 +843,13 @@ func (a *GeminiAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 		return nil, nil
 	}
 
+	// Every chunk of this stream shares one id, creation time and model.
+	streamID, streamCreated := a.meta.get()
+	streamModel := a.modelName
+	if streamModel == "" {
+		streamModel = "gemini"
+	}
+
 	// Build the text chunk when there is delta text. When there are also tool
 	// call parts in the same chunk, emit the text chunk first and the tool_calls
 	// chunk second (two lines returned). Stage 0c processes them as independent
@@ -852,8 +862,10 @@ func (a *GeminiAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 	var textLine []byte
 	if deltaText != "" {
 		chunk := openAIChunk{
-			ID:     fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano()),
-			Object: "chat.completion.chunk",
+			ID:      streamID,
+			Object:  "chat.completion.chunk",
+			Created: &streamCreated,
+			Model:   &streamModel,
 			Choices: []openAIChunkChoice{
 				{
 					Index: 0,
@@ -928,8 +940,10 @@ func (a *GeminiAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 		}
 
 		chunk := openAIChunk{
-			ID:     fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano()),
-			Object: "chat.completion.chunk",
+			ID:      streamID,
+			Object:  "chat.completion.chunk",
+			Created: &streamCreated,
+			Model:   &streamModel,
 			Choices: []openAIChunkChoice{
 				{
 					Index:        0,
@@ -956,8 +970,10 @@ func (a *GeminiAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 	// Pure finish-reason chunk (no text, no tool calls) — emit finish chunk.
 	if finishReason != nil {
 		chunk := openAIChunk{
-			ID:     fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano()),
-			Object: "chat.completion.chunk",
+			ID:      streamID,
+			Object:  "chat.completion.chunk",
+			Created: &streamCreated,
+			Model:   &streamModel,
 			Choices: []openAIChunkChoice{
 				{
 					Index:        0,
