@@ -15,8 +15,8 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/auth"
-	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dropparams"
 	"github.com/voidmind-io/voidllm/internal/health"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 	"github.com/voidmind-io/voidllm/internal/license"
@@ -62,6 +62,11 @@ type createModelRequest struct {
 	// "2m"). When non-empty it overrides the global stream/response timeout for
 	// this model. Omit or pass an empty string to use the global default.
 	Timeout string `json:"timeout,omitempty"`
+	// DropParams lists request parameters removed from the request body before
+	// it is forwarded upstream (e.g. ["temperature", "top_p", "top_k"]). Allowed
+	// values: temperature, top_p, top_k, frequency_penalty, presence_penalty,
+	// seed, stop, logit_bias, logprobs, top_logprobs, n, parallel_tool_calls.
+	DropParams []string `json:"drop_params"`
 	// Strategy is the load balancing strategy used when multiple deployments are
 	// configured. Valid values: "round-robin", "weighted", "priority". Omit or
 	// pass an empty string for single-deployment (legacy) mode.
@@ -119,6 +124,9 @@ type updateModelRequest struct {
 	// Timeout, when non-nil, replaces the per-model timeout. Pass a pointer to
 	// an empty string to clear the timeout and revert to the global default.
 	Timeout *string `json:"timeout"`
+	// DropParams, when non-nil, replaces the list of request parameters removed
+	// before forwarding. Pass an empty list to clear it.
+	DropParams *[]string `json:"drop_params"`
 	// Strategy, when non-nil, replaces the load balancing strategy. Pass a
 	// pointer to an empty string to revert to single-deployment mode.
 	Strategy *string `json:"strategy"`
@@ -194,6 +202,9 @@ type modelResponse struct {
 	// Timeout is the per-model upstream timeout (e.g. "30s", "2m").
 	// An empty string means the global default is used.
 	Timeout string `json:"timeout,omitempty"`
+	// DropParams lists request parameters removed from the request body before
+	// it is forwarded upstream. Always an array; empty when none are configured.
+	DropParams []string `json:"drop_params"`
 	// Strategy is the load balancing strategy used when multiple deployments
 	// are configured (e.g. "round-robin", "weighted", "priority"). An empty
 	// string means single-deployment (legacy) mode.
@@ -253,6 +264,10 @@ func modelToResponse(m *db.Model, fallbackName string) modelResponse {
 	if modelType == "" {
 		modelType = "chat"
 	}
+	dropParams := m.DropParams
+	if dropParams == nil {
+		dropParams = []string{}
+	}
 	return modelResponse{
 		ID:                    m.ID,
 		Name:                  m.Name,
@@ -276,6 +291,7 @@ func modelToResponse(m *db.Model, fallbackName string) modelResponse {
 		Source:                m.Source,
 		Aliases:               aliases,
 		Timeout:               m.Timeout,
+		DropParams:            dropParams,
 		Strategy:              m.Strategy,
 		MaxRetries:            m.MaxRetries,
 		FallbackModelName:     fallbackName,
@@ -285,51 +301,24 @@ func modelToResponse(m *db.Model, fallbackName string) modelResponse {
 	}
 }
 
-// dbModelToProxy converts a db.Model to a proxy.Model for registry insertion.
-// apiKeyPlaintext is the decrypted API key; pass an empty string when no key is set.
-// fallbackName is the resolved canonical name of the fallback model; pass an empty
-// string when the model has no fallback or the license does not include the feature.
-func dbModelToProxy(m *db.Model, apiKeyPlaintext string, fallbackName string) proxy.Model {
-	var aliases []string
-	if m.Aliases != "" {
-		aliases = strings.Split(m.Aliases, ",")
+// reloadModelsBestEffort asks the in-process loader to rebuild the registry
+// from the database so it converges after a failed incremental update. A nil
+// ReloadModels is a no-op; failures are logged only.
+func (h *Handler) reloadModelsBestEffort(ctx context.Context, op string) {
+	if h.ReloadModels == nil {
+		return
 	}
-	var timeout time.Duration
-	if m.Timeout != "" {
-		if d, err := time.ParseDuration(m.Timeout); err == nil {
-			timeout = d
-		}
+	if err := h.ReloadModels(ctx); err != nil {
+		h.Log.ErrorContext(ctx, op+": reload models", slog.String("error", err.Error()))
 	}
-	modelType := m.ModelType
-	if modelType == "" {
-		modelType = "chat"
-	}
-	return proxy.Model{
-		Name:             m.Name,
-		Provider:         m.Provider,
-		Type:             modelType,
-		BaseURL:          m.BaseURL,
-		APIKey:           apiKeyPlaintext,
-		Aliases:          aliases,
-		MaxContextTokens: m.MaxContextTokens,
-		Pricing: config.PricingConfig{
-			InputPer1M:       m.InputPricePer1M,
-			OutputPer1M:      m.OutputPricePer1M,
-			CachedInputPer1M: db.Float64Value(m.CachedInputPricePer1M),
-			CacheWritePer1M:  db.Float64Value(m.CacheWritePricePer1M),
-		},
-		AzureDeployment:   m.AzureDeployment,
-		AzureAPIVersion:   m.AzureAPIVersion,
-		GCPProject:        m.GCPProject,
-		GCPLocation:       m.GCPLocation,
-		Region:            m.Region,
-		BedrockModelID:    m.BedrockModelID,
-		BedrockAuth:       bedrockAuthForProvider(m.Provider, m.BedrockAuth),
-		BedrockRoleARN:    m.BedrockRoleARN,
-		Timeout:           timeout,
-		FallbackModelName: fallbackName,
-		PIIFilter:         m.PIIFilter,
-	}
+}
+
+// registryModel builds the live registry entry for a database model, including
+// strategy, retry count and active deployments with decrypted keys, exactly as
+// the startup load does. apiKeyPlaintext is the decrypted model-level key (empty
+// when none); fallbackName is the resolved fallback model name (empty when none).
+func (h *Handler) registryModel(ctx context.Context, m *db.Model, apiKeyPlaintext, fallbackName string) (proxy.Model, error) {
+	return proxy.ModelFromDB(ctx, h.DB, h.EncryptionKey, m, apiKeyPlaintext, fallbackName, h.Log)
 }
 
 // validateAndJoinAliases validates the provided alias slice and returns the
@@ -563,6 +552,10 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 			return apierror.BadRequest(c, "timeout must be a valid Go duration string (e.g. \"30s\", \"2m\")")
 		}
 	}
+	dropParams, dpErr := dropparams.Normalize(req.DropParams)
+	if dpErr != nil {
+		return apierror.BadRequest(c, dpErr.Error())
+	}
 	if req.Type != "" && !validModelTypes[req.Type] {
 		return apierror.BadRequest(c, "type must be one of: chat, embedding, reranking, completion, image, audio_transcription, tts")
 	}
@@ -652,6 +645,7 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 		CreatedBy:             createdBy,
 		Aliases:               aliasStr,
 		Timeout:               req.Timeout,
+		DropParams:            dropParams,
 		Strategy:              &req.Strategy,
 		MaxRetries:            &req.MaxRetries,
 		FallbackModelID:       fallbackModelID,
@@ -683,7 +677,13 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 	}
 
 	if m.IsActive {
-		h.Registry.AddModel(dbModelToProxy(m, req.APIKey, req.FallbackModelName))
+		entry, entryErr := h.registryModel(ctx, m, req.APIKey, req.FallbackModelName)
+		if entryErr != nil {
+			h.Log.ErrorContext(ctx, "create model: build registry entry", slog.String("error", entryErr.Error()))
+			h.reloadModelsBestEffort(ctx, "create model")
+		} else {
+			h.Registry.AddModel(entry)
+		}
 	}
 
 	if h.Redis != nil {
@@ -965,6 +965,14 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 			return apierror.BadRequest(c, "timeout must be a valid Go duration string (e.g. \"30s\", \"2m\")")
 		}
 	}
+	var dropParams *[]string
+	if req.DropParams != nil {
+		normalized, dpErr := dropparams.Normalize(*req.DropParams)
+		if dpErr != nil {
+			return apierror.BadRequest(c, dpErr.Error())
+		}
+		dropParams = &normalized
+	}
 	if req.Type != nil && !validModelTypes[*req.Type] {
 		return apierror.BadRequest(c, "type must be one of: chat, embedding, reranking, completion, image, audio_transcription, tts")
 	}
@@ -1012,6 +1020,7 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 		BedrockAuth:           req.BedrockAuth,
 		BedrockRoleARN:        req.BedrockRoleARN,
 		Timeout:               req.Timeout,
+		DropParams:            dropParams,
 		Strategy:              req.Strategy,
 		MaxRetries:            req.MaxRetries,
 		PIIFilter:             piiFilter,
@@ -1130,23 +1139,27 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 	}
 
 	if updated.IsActive {
-		// When the name changed, the registry entry under the old name must be
-		// removed before the updated entry is added under the new name.
-		if existing.Name != updated.Name {
-			h.Registry.RemoveModel(existing.Name)
-		}
 		// When the fallback was cleared, newFallbackName is already empty.
 		if req.FallbackModelName != nil && *req.FallbackModelName == "" {
 			newFallbackName = ""
 		}
+		// Build the new entry before touching the registry: on any failure the
+		// previous entry stays in place and a reload lets the registry converge
+		// with the committed row. The old name is removed only once the entry
+		// under the new name exists.
 		plaintext, decErr := h.decryptModelAPIKey(updated)
+		var entry proxy.Model
+		var entryErr error
 		if decErr != nil {
-			h.Log.ErrorContext(ctx, "update model: decrypt api key for registry", slog.String("error", decErr.Error()))
-			// Registry is not updated but the DB write succeeded — return the
-			// updated record and log the inconsistency. A process restart will
-			// reconcile the registry from the database.
+			entryErr = fmt.Errorf("decrypt api key: %w", decErr)
 		} else {
-			h.Registry.AddModel(dbModelToProxy(updated, plaintext, newFallbackName))
+			entry, entryErr = h.registryModel(ctx, updated, plaintext, newFallbackName)
+		}
+		if entryErr != nil {
+			h.Log.ErrorContext(ctx, "update model: build registry entry", slog.String("error", entryErr.Error()))
+			h.reloadModelsBestEffort(ctx, "update model")
+		} else {
+			h.Registry.ReplaceModel(existing.Name, entry)
 		}
 	} else {
 		h.Registry.RemoveModel(existing.Name)
@@ -1230,18 +1243,15 @@ func (h *Handler) ActivateModel(c fiber.Ctx) error {
 	ctx := c.Context()
 	modelID := c.Params("model_id")
 
-	if err := h.DB.ActivateModel(ctx, modelID); err != nil {
+	// Build the registry entry before committing the activation so a failure
+	// leaves both the database and the registry untouched.
+	m, err := h.DB.GetModel(ctx, modelID)
+	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "model not found")
 		}
-		h.Log.ErrorContext(ctx, "activate model", slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to activate model")
-	}
-
-	m, err := h.DB.GetModel(ctx, modelID)
-	if err != nil {
-		h.Log.ErrorContext(ctx, "activate model: get after activate", slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to retrieve model after activation")
+		h.Log.ErrorContext(ctx, "activate model: get", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to retrieve model")
 	}
 
 	plaintext, err := h.decryptModelAPIKey(m)
@@ -1251,12 +1261,31 @@ func (h *Handler) ActivateModel(c fiber.Ctx) error {
 	}
 
 	fallbackName := h.resolveFallbackName(ctx, m.FallbackModelID)
-	h.Registry.AddModel(dbModelToProxy(m, plaintext, fallbackName))
+	entry, err := h.registryModel(ctx, m, plaintext, fallbackName)
+	if err != nil {
+		h.Log.ErrorContext(ctx, "activate model: build registry entry", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to load model into registry")
+	}
+
+	if err := h.DB.ActivateModel(ctx, modelID); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return apierror.NotFound(c, "model not found")
+		}
+		h.Log.ErrorContext(ctx, "activate model", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to activate model")
+	}
+	h.Registry.AddModel(entry)
 
 	if h.Redis != nil {
 		if pubErr := h.Redis.PublishInvalidation(ctx, voidredis.ChannelModels, "reload"); pubErr != nil {
 			h.Log.ErrorContext(ctx, "activate model: publish invalidation", slog.String("error", pubErr.Error()))
 		}
+	}
+
+	m, err = h.DB.GetModel(ctx, modelID)
+	if err != nil {
+		h.Log.ErrorContext(ctx, "activate model: get after activate", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to retrieve model after activation")
 	}
 
 	return c.JSON(modelToResponse(m, fallbackName))

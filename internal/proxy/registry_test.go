@@ -664,3 +664,57 @@ func TestRegistry_AddModel_BedrockBaseURLResolution(t *testing.T) {
 		t.Errorf("invalid region must not produce a derived URL, got %q", bad.BaseURL)
 	}
 }
+
+func TestRegistry_ResolvedCopyDropParamsIsIsolated(t *testing.T) {
+	t.Parallel()
+
+	reg, err := NewRegistry([]config.ModelConfig{{
+		Name: "m", Provider: "openai", BaseURL: "https://api.openai.com/v1",
+		DropParams: []string{"temperature", "top_p"},
+	}})
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	m, err := reg.Resolve("m")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	m.DropParams[0] = "seed"
+
+	again, err := reg.Resolve("m")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if again.DropParams[0] != "temperature" {
+		t.Errorf("registry DropParams mutated through copy: %v", again.DropParams)
+	}
+}
+
+func TestRegistry_ReplaceModelMovesNameAndAliases(t *testing.T) {
+	t.Parallel()
+
+	reg, err := NewRegistry([]config.ModelConfig{{
+		Name: "old", Provider: "openai", BaseURL: "https://api.openai.com/v1", Aliases: []string{"a1"},
+	}})
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	reg.ReplaceModel("old", Model{
+		Name: "new", Provider: "openai", Type: "chat", BaseURL: "https://api.openai.com/v1", Aliases: []string{"a2"},
+	})
+
+	for _, gone := range []string{"old", "a1"} {
+		if _, err := reg.Resolve(gone); err == nil {
+			t.Errorf("%q still resolves", gone)
+		}
+	}
+	for _, here := range []string{"new", "a2"} {
+		m, err := reg.Resolve(here)
+		if err != nil || m.Name != "new" {
+			t.Errorf("Resolve(%q) = %v, %v", here, m.Name, err)
+		}
+	}
+	if got := len(reg.List()); got != 1 {
+		t.Errorf("List len = %d, want 1", got)
+	}
+}

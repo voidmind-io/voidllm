@@ -8,11 +8,13 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"slices"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/dropparams"
 	"github.com/voidmind-io/voidllm/internal/provider"
 )
 
@@ -102,6 +104,9 @@ type Model struct {
 	// global MaxStreamDuration and the context deadline used for non-streaming
 	// requests. Zero means use the global default.
 	Timeout time.Duration
+	// DropParams lists top-level request body parameters removed before the
+	// request is forwarded upstream. Normalized (lowercase, sorted, unique).
+	DropParams []string
 	// Strategy is the deployment selection strategy used when Deployments is
 	// non-empty. Valid values: round-robin, least-latency, weighted, priority.
 	Strategy string
@@ -237,6 +242,11 @@ func NewRegistry(models []config.ModelConfig) (*Registry, error) {
 			modelType = "chat"
 		}
 
+		dropParams, err := dropparams.Normalize(mc.DropParams)
+		if err != nil {
+			return nil, fmt.Errorf("model %q: %w", mc.Name, err)
+		}
+
 		deployments := make([]Deployment, len(mc.Deployments))
 		for i, d := range mc.Deployments {
 			depBaseURL := provider.EffectiveBaseURL(d.Provider, d.BaseURL, d.Region)
@@ -279,6 +289,7 @@ func NewRegistry(models []config.ModelConfig) (*Registry, error) {
 			BedrockAuth:       mc.BedrockAuth,
 			BedrockRoleARN:    mc.BedrockRoleARN,
 			Timeout:           timeout,
+			DropParams:        dropParams,
 			Strategy:          mc.Strategy,
 			MaxRetries:        mc.MaxRetries,
 			Deployments:       deployments,
@@ -385,7 +396,28 @@ func (r *Registry) ListInfo() []ModelInfo {
 func (r *Registry) AddModel(m Model) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.addModelLocked(m)
+}
 
+// ReplaceModel removes the model registered under oldName, together with its
+// aliases, and adds m in a single critical section, so concurrent lookups never
+// observe the model missing during a rename. When oldName equals m.Name it
+// behaves like AddModel.
+func (r *Registry) ReplaceModel(oldName string, m Model) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if old, exists := r.models[oldName]; exists && oldName != m.Name {
+		for _, alias := range old.Aliases {
+			delete(r.aliases, alias)
+		}
+		delete(r.models, oldName)
+	}
+	r.addModelLocked(m)
+}
+
+// addModelLocked inserts or replaces m. It must be called with r.mu held for writing.
+func (r *Registry) addModelLocked(m Model) {
 	// Remove aliases belonging to the existing model with this name, if any.
 	if old, exists := r.models[m.Name]; exists {
 		for _, alias := range old.Aliases {
@@ -427,6 +459,7 @@ func (r *Registry) AddModel(m Model) {
 		BedrockAuth:       m.BedrockAuth,
 		BedrockRoleARN:    m.BedrockRoleARN,
 		Timeout:           m.Timeout,
+		DropParams:        slices.Clone(m.DropParams),
 		Strategy:          m.Strategy,
 		MaxRetries:        m.MaxRetries,
 		Deployments:       deployments,
@@ -528,7 +561,7 @@ func (r *Registry) FallbackFor(currentName string, visited map[string]bool) (Mod
 }
 
 // copyModel returns a deep copy of m so callers cannot mutate the registry's
-// internal state. Slices (Aliases, Deployments) are copied into new backing
+// internal state. Slices (Aliases, DropParams, Deployments) are copied into new backing
 // arrays. PIIFilter and Deployment.PIIFilter are pointer fields treated as
 // immutable after registry load, so shallow pointer copies are safe — callers
 // must not write through these pointers.
@@ -536,6 +569,7 @@ func copyModel(m *Model) Model {
 	result := *m
 	result.Aliases = make([]string, len(m.Aliases))
 	copy(result.Aliases, m.Aliases)
+	result.DropParams = slices.Clone(m.DropParams)
 	result.Deployments = make([]Deployment, len(m.Deployments))
 	copy(result.Deployments, m.Deployments)
 	return result

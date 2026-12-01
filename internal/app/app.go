@@ -41,7 +41,6 @@ import (
 	"github.com/voidmind-io/voidllm/internal/metrics"
 	voidotel "github.com/voidmind-io/voidllm/internal/otel"
 	"github.com/voidmind-io/voidllm/internal/pii"
-	"github.com/voidmind-io/voidllm/internal/provider"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
@@ -369,134 +368,16 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// their API keys, and upserts each one into the registry. It is called once
 	// at startup and again whenever a ChannelModels invalidation is received via
 	// Redis pub/sub so that all instances stay consistent.
-	loadModelsIntoRegistry := func(loadCtx context.Context) error {
-		dbModels, loadErr := database.ListActiveModels(loadCtx)
-		if loadErr != nil {
-			return fmt.Errorf("list active models: %w", loadErr)
-		}
-
-		// Build an id→name map from the loaded models so we can resolve
-		// FallbackModelID to a name without extra DB round-trips.
-		idToName := make(map[string]string, len(dbModels))
-		for _, m := range dbModels {
-			idToName[m.ID] = m.Name
-		}
-
-		for _, m := range dbModels {
-			var apiKey string
-			if m.APIKeyEncrypted != nil && !(m.Provider == provider.Bedrock && m.BedrockAuth == provider.BedrockAuthIAM) {
-				var decErr error
-				apiKey, decErr = crypto.DecryptString(*m.APIKeyEncrypted, encKey, []byte("model:"+m.ID))
-				if decErr != nil {
-					// A decryption failure here means the stored ciphertext is
-					// corrupt or the encryption key has changed. Log and continue
-					// so the remaining models are still loaded.
-					log.LogAttrs(loadCtx, slog.LevelError, "failed to decrypt model api key",
-						slog.String("model", m.Name),
-						slog.String("error", decErr.Error()),
-					)
-				}
-			}
-			var aliases []string
-			if m.Aliases != "" {
-				aliases = strings.Split(m.Aliases, ",")
-			}
-			var timeout time.Duration
-			if m.Timeout != "" {
-				if d, parseErr := time.ParseDuration(m.Timeout); parseErr == nil {
-					timeout = d
-				} else {
-					log.LogAttrs(loadCtx, slog.LevelWarn, "model: invalid timeout string, ignoring",
-						slog.String("model", m.Name),
-						slog.String("timeout", m.Timeout),
-						slog.String("error", parseErr.Error()),
-					)
-				}
-			}
-			modelType := m.ModelType
-			if modelType == "" {
-				modelType = "chat"
-			}
-
-			// Load per-deployment endpoints for load-balanced models.
-			dbDeps, depsErr := database.ListActiveDeployments(loadCtx, m.ID)
-			if depsErr != nil {
-				return fmt.Errorf("list active deployments for model %s: %w", m.Name, depsErr)
-			}
-			deployments := make([]proxy.Deployment, 0, len(dbDeps))
-			for _, dep := range dbDeps {
-				var depAPIKey string
-				if dep.APIKeyEncrypted != nil && !(dep.Provider == provider.Bedrock && dep.BedrockAuth == provider.BedrockAuthIAM) {
-					var decErr error
-					depAPIKey, decErr = crypto.DecryptString(*dep.APIKeyEncrypted, encKey, deploymentAAD(dep.ID))
-					if decErr != nil {
-						log.LogAttrs(loadCtx, slog.LevelError, "failed to decrypt deployment api key",
-							slog.String("model", m.Name),
-							slog.String("deployment", dep.Name),
-							slog.String("error", decErr.Error()),
-						)
-					}
-				}
-				deployments = append(deployments, proxy.Deployment{
-					Name:            dep.Name,
-					Provider:        dep.Provider,
-					BaseURL:         dep.BaseURL,
-					APIKey:          depAPIKey,
-					AzureDeployment: dep.AzureDeployment,
-					AzureAPIVersion: dep.AzureAPIVersion,
-					GCPProject:      dep.GCPProject,
-					GCPLocation:     dep.GCPLocation,
-					Region:          dep.Region,
-					BedrockModelID:  dep.BedrockModelID,
-					BedrockAuth:     dep.BedrockAuth,
-					BedrockRoleARN:  dep.BedrockRoleARN,
-					Weight:          dep.Weight,
-					Priority:        dep.Priority,
-					PIIFilter:       dep.PIIFilter,
-				})
-			}
-
-			var fallbackName string
-			if m.FallbackModelID != nil {
-				fallbackName = idToName[*m.FallbackModelID]
-			}
-
-			registry.AddModel(proxy.Model{
-				Name:             m.Name,
-				Provider:         m.Provider,
-				Type:             modelType,
-				BaseURL:          m.BaseURL,
-				APIKey:           apiKey,
-				Aliases:          aliases,
-				MaxContextTokens: m.MaxContextTokens,
-				Pricing: config.PricingConfig{
-					InputPer1M:       m.InputPricePer1M,
-					OutputPer1M:      m.OutputPricePer1M,
-					CachedInputPer1M: db.Float64Value(m.CachedInputPricePer1M),
-					CacheWritePer1M:  db.Float64Value(m.CacheWritePricePer1M),
-				},
-				AzureDeployment:   m.AzureDeployment,
-				AzureAPIVersion:   m.AzureAPIVersion,
-				GCPProject:        m.GCPProject,
-				GCPLocation:       m.GCPLocation,
-				Region:            m.Region,
-				BedrockModelID:    m.BedrockModelID,
-				BedrockAuth:       m.BedrockAuth,
-				BedrockRoleARN:    m.BedrockRoleARN,
-				Timeout:           timeout,
-				Strategy:          m.Strategy,
-				MaxRetries:        m.MaxRetries,
-				Deployments:       deployments,
-				FallbackModelName: fallbackName,
-				PIIFilter:         m.PIIFilter,
-			})
+	loadModelsIntoRegistry := func(loadCtx context.Context, strict bool) error {
+		if loadErr := proxy.LoadDBModels(loadCtx, database, encKey, registry, log, strict); loadErr != nil {
+			return loadErr
 		}
 		gateFallback(registry, licHolder)
 		return nil
 	}
 
 	// Step 4b: overlay DB models on top of YAML registry.
-	if err := loadModelsIntoRegistry(ctx); err != nil {
+	if err := loadModelsIntoRegistry(ctx, true); err != nil {
 		return nil, fmt.Errorf("load models from database: %w", err)
 	}
 
@@ -685,7 +566,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				log.LogAttrs(context.Background(), slog.LevelDebug, "redis: key cache invalidated")
 			case voidredis.ChannelModels:
 				// Reload all active models into the registry from the DB.
-				if loadErr := loadModelsIntoRegistry(context.Background()); loadErr != nil {
+				if loadErr := loadModelsIntoRegistry(context.Background(), false); loadErr != nil {
 					log.LogAttrs(context.Background(), slog.LevelError,
 						"redis: reload model registry failed",
 						slog.String("error", loadErr.Error()),
@@ -878,7 +759,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// model registry immediately after storing a new license, even on
 	// deployments that have no Redis (the default single-instance setup).
 	adminHandler.ReloadModels = func(reloadCtx context.Context) error {
-		return loadModelsIntoRegistry(reloadCtx)
+		return loadModelsIntoRegistry(reloadCtx, false)
 	}
 	// Only assign the health checker when it was actually created — a typed nil
 	// (*health.Checker)(nil) satisfies the interface but is NOT == nil when
@@ -1894,14 +1775,6 @@ func (a *Application) PrintBootstrapCredentials() {
 	fmt.Fprintln(os.Stderr, "========================================")
 	fmt.Fprintln(os.Stderr, "")
 	a.bootstrapResult = nil
-}
-
-// deploymentAAD returns the additional authenticated data used when encrypting
-// or decrypting a deployment API key. The AAD binds the ciphertext to the
-// specific deployment row so that a ciphertext from one row cannot be replayed
-// against a different row.
-func deploymentAAD(id string) []byte {
-	return []byte("deployment:" + id)
 }
 
 // listKeysForCaller returns the API keys visible to the calling MCP client,

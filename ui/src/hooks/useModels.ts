@@ -39,6 +39,7 @@ export interface ModelResponse {
   bedrock_auth?: 'api_key' | 'iam'
   bedrock_role_arn?: string
   timeout?: string
+  drop_params?: string[]
   is_active: boolean
   source: string
   aliases: string[]
@@ -75,6 +76,7 @@ export interface CreateModelParams {
   bedrock_auth?: 'api_key' | 'iam'
   bedrock_role_arn?: string
   timeout?: string
+  drop_params?: string[]
   aliases?: string[]
   strategy?: string
   max_retries?: number
@@ -130,6 +132,7 @@ export interface UpdateModelParams {
   bedrock_auth?: 'api_key' | 'iam'
   bedrock_role_arn?: string
   timeout?: string
+  drop_params?: string[]
   aliases?: string[]
   fallback_model_name?: string | null
   pii_filter?: boolean | null

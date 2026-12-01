@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/dropparams"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
 )
 
@@ -19,7 +20,7 @@ const modelSelectColumns = "id, name, provider, model_type, base_url, api_key_en
 	"cached_input_price_per_1m, cache_write_price_per_1m, " +
 	"azure_deployment, azure_api_version, gcp_project, gcp_location, region, bedrock_model_id, bedrock_auth, bedrock_role_arn, " +
 	"is_active, source, created_by, created_at, updated_at, deleted_at, aliases, timeout, " +
-	"strategy, max_retries, fallback_model_id, pii_filter"
+	"strategy, max_retries, fallback_model_id, pii_filter, drop_params"
 
 // Model represents a model record in the database.
 // This is the storage layer representation; see proxy.Model for the in-memory registry type.
@@ -84,6 +85,9 @@ type Model struct {
 	// routed to this model. Nil means not set — inherit the network-level default.
 	// true enables anonymization; false disables it.
 	PIIFilter *bool
+	// DropParams lists the request parameters removed from the request body
+	// before it is forwarded upstream. Stored comma-joined; nil or empty means none.
+	DropParams []string
 }
 
 // CreateModelParams holds the input for creating a model.
@@ -138,6 +142,10 @@ type CreateModelParams struct {
 	// model. true enables anonymization; false disables it. Nil stores NULL
 	// (inherit network-level default).
 	PIIFilter *bool
+	// DropParams is the list of request parameters to strip before forwarding.
+	// Pass an empty or nil slice to store none. Names must already be normalized
+	// (see dropparams.Normalize).
+	DropParams []string
 }
 
 // UpdateModelParams holds optional fields for updating a model.
@@ -200,6 +208,9 @@ type UpdateModelParams struct {
 	// of the PIIFilter pointer value. Allows callers to explicitly revert to the
 	// inherit-from-network-default state.
 	ClearPIIFilter bool
+	// DropParams, when non-nil, replaces the stored drop_params list. Set to a
+	// pointer to an empty slice to clear it.
+	DropParams *[]string
 }
 
 // CreateModel inserts a new model and returns the persisted record.
@@ -239,7 +250,7 @@ func (d *DB) CreateModel(ctx context.Context, params CreateModelParams) (*Model,
 		"cached_input_price_per_1m, cache_write_price_per_1m, " +
 		"azure_deployment, azure_api_version, gcp_project, gcp_location, region, bedrock_model_id, bedrock_auth, bedrock_role_arn, " +
 		"is_active, source, created_by, aliases, timeout, strategy, max_retries, " +
-		"fallback_model_id, pii_filter, created_at, updated_at) " +
+		"fallback_model_id, pii_filter, drop_params, created_at, updated_at) " +
 		"VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " +
 		p(7) + ", " + p(8) + ", " + p(9) + ", " +
@@ -247,7 +258,7 @@ func (d *DB) CreateModel(ctx context.Context, params CreateModelParams) (*Model,
 		p(12) + ", " + p(13) + ", " + p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " +
 		p(18) + ", " + p(19) + ", " +
 		"1, " + p(20) + ", " + p(21) + ", " + p(22) + ", " + p(23) + ", " + p(24) + ", " + p(25) + ", " +
-		p(26) + ", " + p(27) + ", " +
+		p(26) + ", " + p(27) + ", " + p(28) + ", " +
 		"CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
 
 	selectQuery := "SELECT " + modelSelectColumns +
@@ -283,6 +294,7 @@ func (d *DB) CreateModel(ctx context.Context, params CreateModelParams) (*Model,
 			maxRetries,
 			params.FallbackModelID,
 			boolPtrToNullableInt(params.PIIFilter),
+			dropparams.Join(params.DropParams),
 		)
 		if execErr != nil {
 			return translateError(execErr)
@@ -521,6 +533,12 @@ func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParam
 		argN++
 	}
 
+	if params.DropParams != nil {
+		setClauses = append(setClauses, "drop_params = "+p(argN))
+		args = append(args, dropparams.Join(*params.DropParams))
+		argN++
+	}
+
 	if len(setClauses) == 0 {
 		return d.GetModel(ctx, id)
 	}
@@ -715,6 +733,7 @@ func scanModel(scanner interface{ Scan(...any) error }) (*Model, error) {
 	var m Model
 	var isActiveInt int
 	var piiFilterInt *int64
+	var dropParams string
 	err := scanner.Scan(
 		&m.ID, &m.Name, &m.Provider, &m.ModelType, &m.BaseURL, &m.APIKeyEncrypted,
 		&m.MaxContextTokens, &m.InputPricePer1M, &m.OutputPricePer1M,
@@ -724,13 +743,14 @@ func scanModel(scanner interface{ Scan(...any) error }) (*Model, error) {
 		&isActiveInt, &m.Source, &m.CreatedBy,
 		&m.CreatedAt, &m.UpdatedAt, &m.DeletedAt, &m.Aliases, &m.Timeout,
 		&m.Strategy, &m.MaxRetries, &m.FallbackModelID,
-		&piiFilterInt,
+		&piiFilterInt, &dropParams,
 	)
 	if err != nil {
 		return nil, err
 	}
 	m.IsActive = isActiveInt == 1
 	m.PIIFilter = nullableIntToBoolPtr(piiFilterInt)
+	m.DropParams = dropparams.Split(dropParams)
 	return &m, nil
 }
 
@@ -788,6 +808,10 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 			}
 			strategy := m.Strategy
 			maxRetries := m.MaxRetries
+			dropParams, dpErr := dropparams.Normalize(m.DropParams)
+			if dpErr != nil {
+				return fmt.Errorf("sync yaml models: %s: %w", m.Name, dpErr)
+			}
 			created, createErr := d.CreateModel(ctx, CreateModelParams{
 				Name:                  m.Name,
 				Provider:              m.Provider,
@@ -809,6 +833,7 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 				Source:                "yaml",
 				Aliases:               aliases,
 				Timeout:               m.Timeout,
+				DropParams:            dropParams,
 				Strategy:              &strategy,
 				MaxRetries:            &maxRetries,
 				PIIFilter:             m.PIIFilter,
@@ -866,6 +891,10 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 		bedrockAuth := normalizeBedrockAuth(m.BedrockAuth)
 		bedrockRoleARN := m.BedrockRoleARN
 		timeout := m.Timeout
+		dropParams, dpErr := dropparams.Normalize(m.DropParams)
+		if dpErr != nil {
+			return fmt.Errorf("sync yaml models: %s: %w", m.Name, dpErr)
+		}
 		strategy := m.Strategy
 		maxRetries := m.MaxRetries
 
@@ -889,6 +918,7 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 			BedrockRoleARN:        &bedrockRoleARN,
 			Aliases:               &aliases,
 			Timeout:               &timeout,
+			DropParams:            &dropParams,
 			Strategy:              &strategy,
 			MaxRetries:            &maxRetries,
 			// Sync the YAML pii_filter value. If the YAML does not set pii_filter

@@ -22,6 +22,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/cache"
 	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/dropparams"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
@@ -919,7 +920,7 @@ func TestMutateRequestBody(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			out := mutateRequestBody([]byte(tc.input), tc.canonicalName, false)
+			out := mutateRequestBody([]byte(tc.input), tc.canonicalName, false, nil)
 
 			var result struct {
 				Model string `json:"model"`
@@ -938,7 +939,7 @@ func TestMutateRequestBody_InjectUsage(t *testing.T) {
 	t.Parallel()
 
 	input := `{"model":"fast","messages":[],"stream":true}`
-	out := mutateRequestBody([]byte(input), "test-model", true)
+	out := mutateRequestBody([]byte(input), "test-model", true, nil)
 
 	var result struct {
 		Model         string `json:"model"`
@@ -964,7 +965,7 @@ func TestMutateRequestBody_InvalidJSON(t *testing.T) {
 	t.Parallel()
 
 	input := []byte(`not-valid-json`)
-	out := mutateRequestBody(input, "canonical", false)
+	out := mutateRequestBody(input, "canonical", false, nil)
 	// Must return the original bytes unchanged on parse failure.
 	if string(out) != string(input) {
 		t.Errorf("mutateRequestBody(invalid) = %q, want original %q", string(out), string(input))
@@ -2313,5 +2314,98 @@ func TestErrStreamTransformAborted(t *testing.T) {
 	// Must not contain caller-controlled or upstream content.
 	if strings.Contains(msg, "PII") || strings.Contains(msg, "upstream") {
 		t.Errorf("errStreamTransformAborted.Error() contains unexpected content: %q", msg)
+	}
+}
+
+func TestMutateRequestBody_DropParams(t *testing.T) {
+	t.Parallel()
+
+	input := `{"model":"fast","temperature":0.5,"top_p":0.9,"messages":[]}`
+	out := mutateRequestBody([]byte(input), "test-model", false, []string{"temperature", "top_k"})
+
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	if _, ok := doc["temperature"]; ok {
+		t.Error("temperature still present")
+	}
+	if _, ok := doc["top_p"]; !ok {
+		t.Error("top_p was removed but not listed")
+	}
+	if _, ok := doc["top_k"]; ok {
+		t.Error("absent top_k was added")
+	}
+}
+
+func TestMutateRequestBody_NoDropKeepsFields(t *testing.T) {
+	t.Parallel()
+
+	input := `{"model":"test-model","temperature":0.5}`
+	out := mutateRequestBody([]byte(input), "test-model", false, []string{})
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	if _, ok := doc["temperature"]; !ok {
+		t.Error("temperature removed with empty drop list")
+	}
+}
+
+func TestMutateRequestBody_AllTwelveParamsDropped(t *testing.T) {
+	t.Parallel()
+
+	all := []string{
+		"temperature", "top_p", "top_k", "frequency_penalty", "presence_penalty", "seed",
+		"stop", "logit_bias", "logprobs", "top_logprobs", "n", "parallel_tool_calls",
+	}
+	if got := dropparams.Allowed(); len(got) != len(all) {
+		t.Fatalf("allowlist has %d entries, test covers %d", len(got), len(all))
+	}
+	doc := map[string]any{"model": "fast", "messages": []any{}}
+	for _, k := range all {
+		doc[k] = 1
+	}
+	in, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	out := mutateRequestBody(in, "test-model", false, all)
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	for _, k := range all {
+		if _, ok := got[k]; ok {
+			t.Errorf("%q not dropped", k)
+		}
+	}
+	if _, ok := got["messages"]; !ok {
+		t.Error("messages removed")
+	}
+}
+
+func TestMutateRequestBody_StreamOptionsAndDropsCompose(t *testing.T) {
+	t.Parallel()
+
+	in := `{"model":"fast","stream":true,"temperature":0.5,"top_p":0.9,"messages":[]}`
+	out := mutateRequestBody([]byte(in), "canon", true, []string{"temperature", "top_p"})
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if string(got["model"]) != `"canon"` {
+		t.Errorf("model = %s", got["model"])
+	}
+	if string(got["stream_options"]) != `{"include_usage":true}` {
+		t.Errorf("stream_options = %s", got["stream_options"])
+	}
+	for _, k := range []string{"temperature", "top_p"} {
+		if _, ok := got[k]; ok {
+			t.Errorf("%q not dropped", k)
+		}
+	}
+	if string(got["stream"]) != "true" {
+		t.Errorf("stream = %s", got["stream"])
 	}
 }

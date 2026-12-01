@@ -106,6 +106,8 @@ models:
     # timeout: 10m                # Optional. Replaces server.proxy.max_stream_duration
                                   # for this model, for both streaming and non-streaming
                                   # requests. Omit to use the global cap.
+    # drop_params: [temperature, top_p]  # Optional. Request parameters removed from the body
+                                  # before it is forwarded to this model's upstream.
     aliases:                      # Alternative names clients can use
       - dolphin
       - default
@@ -127,6 +129,17 @@ models:
 
 Models can also be created via the Admin API and stored in the database.
 DB models take precedence over YAML models on name collision.
+
+**Dropping request parameters.** Some upstreams reject parameters that OpenAI-style clients
+send by default. `drop_params` lists top-level request body fields that VoidLLM removes
+before forwarding to that model. It applies to chat completions, the native
+`/v1/messages` endpoint and `/v1/responses`, and also when the model is used as a fallback
+target. Allowed names: `temperature`, `top_p`, `top_k`, `frequency_penalty`,
+`presence_penalty`, `seed`, `stop`, `logit_bias`, `logprobs`, `top_logprobs`, `n`,
+`parallel_tool_calls`. Names are trimmed, lowercased and de-duplicated; unknown names are
+rejected at startup (YAML) or with a 400 (Admin API: `drop_params` on create and update,
+an empty list clears it). The option is per model and not available on individual
+deployments.
 
 ## Cost budgets
 
