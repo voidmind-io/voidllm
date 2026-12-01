@@ -750,7 +750,7 @@ func TestLog_BudgetCounterReceivesCost(t *testing.T) {
 			ModelName: "priced", TotalTokens: 100, CostEstimate: &priced, StatusCode: 200},
 		// Unpriced model: tokens count, cost does not.
 		{KeyID: "cost-key", KeyType: "user_key", OrgID: "cost-org", ModelName: "unpriced", TotalTokens: 50, StatusCode: 200},
-		// Below half a micro-unit: rounds to zero.
+		// Below half a micro-unit: still counted at nano resolution.
 		{KeyID: "cost-key", KeyType: "user_key", OrgID: "cost-org", ModelName: "priced", TotalTokens: 1, CostEstimate: &tiny, StatusCode: 200},
 		// Cost without tokens is still counted.
 		{KeyID: "other-key", KeyType: "user_key", OrgID: "cost-org", ModelName: "priced", CostEstimate: &priced, StatusCode: 200},
@@ -764,11 +764,11 @@ func TestLog_BudgetCounterReceivesCost(t *testing.T) {
 		ratelimit.TeamScope("cost-team"), ratelimit.UserScope("cost-org", "cost-user"),
 	}
 	want := map[string]ratelimit.Usage{
-		ratelimit.KeyScope("cost-key"):               {Tokens: 151, CostMicros: 12346},
-		ratelimit.KeyScope("other-key"):              {Tokens: 0, CostMicros: 12346},
-		ratelimit.OrgScope("cost-org"):               {Tokens: 151, CostMicros: 24692},
-		ratelimit.TeamScope("cost-team"):             {Tokens: 100, CostMicros: 12346},
-		ratelimit.UserScope("cost-org", "cost-user"): {Tokens: 100, CostMicros: 12346},
+		ratelimit.KeyScope("cost-key"):               {Tokens: 151, CostNanos: 12_346_000},
+		ratelimit.KeyScope("other-key"):              {Tokens: 0, CostNanos: 12_345_600},
+		ratelimit.OrgScope("cost-org"):               {Tokens: 151, CostNanos: 24_691_600},
+		ratelimit.TeamScope("cost-team"):             {Tokens: 100, CostNanos: 12_345_600},
+		ratelimit.UserScope("cost-org", "cost-user"): {Tokens: 100, CostNanos: 12_345_600},
 	}
 	assertUsage := func(stage string, c ratelimit.BudgetCounter) {
 		t.Helper()

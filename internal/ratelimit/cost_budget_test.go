@@ -34,7 +34,7 @@ func costBackends(t *testing.T, fn func(t *testing.T, c BudgetCounter)) {
 
 // addCost records cost (micro-units) without tokens for s.
 func addCost(c BudgetCounter, s Scopes, micros int64) {
-	c.Add(context.Background(), s, Usage{CostMicros: micros})
+	c.Add(context.Background(), s, Usage{CostNanos: micros * 1000})
 }
 
 // limitErrorOf returns the *LimitError in err's chain.
@@ -176,7 +176,7 @@ func TestCostBudget_LatestResetAndTokenPrecedence(t *testing.T) {
 	}
 
 	costBackends(t, func(t *testing.T, c BudgetCounter) {
-		c.Add(context.Background(), s, Usage{Tokens: 100, CostMicros: 500})
+		c.Add(context.Background(), s, Usage{Tokens: 100, CostNanos: 500_000})
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				err := checkTokens(c, s, tt.limits)
@@ -213,12 +213,12 @@ func TestCostBudget_WithoutCostLimits(t *testing.T) {
 	limits := ScopeLimits{Key: cost, User: cost, Team: cost, Org: cost}
 
 	costBackends(t, func(t *testing.T, c BudgetCounter) {
-		c.Add(context.Background(), s, Usage{Tokens: 40, CostMicros: 900})
+		c.Add(context.Background(), s, Usage{Tokens: 40, CostNanos: 900_000})
 		if err := checkTokens(c, s, limits.WithoutCostLimits()); err != nil {
 			t.Fatalf("Check() without cost limits = %v, want nil", err)
 		}
 		// Usage beyond the limit while nothing is enforced.
-		c.Add(context.Background(), s, Usage{Tokens: 40, CostMicros: 900})
+		c.Add(context.Background(), s, Usage{Tokens: 40, CostNanos: 900_000})
 		if err := checkTokens(c, s, limits.WithoutCostLimits()); err != nil {
 			t.Fatalf("Check() without cost limits over the budget = %v, want nil", err)
 		}
@@ -227,7 +227,7 @@ func TestCostBudget_WithoutCostLimits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Snapshot() error = %v", err)
 		}
-		want := Usage{Tokens: 80, CostMicros: 1_800}
+		want := Usage{Tokens: 80, CostNanos: 1_800_000}
 		for scope, u := range snap {
 			if u.Daily != want || u.Monthly != want {
 				t.Errorf("Snapshot()[%q] = %+v, want daily and monthly %+v (counting continues)", scope, u, want)
@@ -381,7 +381,7 @@ func TestRedisBudgetCounter_TwoInstancesShareOneCostBudget(t *testing.T) {
 
 	flushNow(a)
 	flushNow(b)
-	if got := env.sum(t, env.key("cost", redisTestDay, "org:org-1")); got != 11_000 {
+	if got := env.sum(t, env.key("costn", redisTestDay, "org:org-1")); got != 11_000_000 {
 		t.Fatalf("shared org cost = %d, want 11000", got)
 	}
 

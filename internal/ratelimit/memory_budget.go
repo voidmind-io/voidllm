@@ -141,8 +141,8 @@ func (u Usage) clamped() Usage {
 	if u.Tokens < 0 {
 		u.Tokens = 0
 	}
-	if u.CostMicros < 0 {
-		u.CostMicros = 0
+	if u.CostNanos < 0 {
+		u.CostNanos = 0
 	}
 	return u
 }
@@ -179,14 +179,14 @@ func addToWindow(p *atomic.Pointer[usageWindow], start int64, u Usage) bool {
 			return false
 		case w != nil && w.start == start:
 			w.tokens.Add(u.Tokens)
-			w.cost.Add(u.CostMicros)
+			w.cost.Add(u.CostNanos)
 			return true
 		case w != nil && w.start > start:
 			return true
 		}
 		fresh := &usageWindow{start: start}
 		fresh.tokens.Store(u.Tokens)
-		fresh.cost.Store(u.CostMicros)
+		fresh.cost.Store(u.CostNanos)
 		if p.CompareAndSwap(w, fresh) {
 			return true
 		}
@@ -222,11 +222,11 @@ func windowUsage(w *usageWindow, start int64) Usage {
 	if w == nil || w == evictedWindow || w.start != start {
 		return Usage{}
 	}
-	return Usage{Tokens: w.tokens.Load(), CostMicros: w.cost.Load()}
+	return Usage{Tokens: w.tokens.Load(), CostNanos: w.cost.Load()}
 }
 
 // spent appends the usage so far for each of checks to dst, in order: tokens
-// for token budgets and cost in micro-units for cost budgets.
+// for token budgets and cost in nano-units for cost budgets.
 func (m *MemoryBudgetCounter) spent(dst []int64, checks []budgetCheck, w budgetWindows) []int64 {
 	for _, c := range checks {
 		dst = append(dst, c.spentOf(m.usage(c.scope, w)))

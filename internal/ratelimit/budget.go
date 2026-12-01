@@ -22,8 +22,10 @@ var ErrCostBudgetExceeded = errors.New("cost budget exceeded")
 type Usage struct {
 	// Tokens is the number of tokens consumed.
 	Tokens int64
-	// CostMicros is the cost in micro-units of the instance currency.
-	CostMicros int64
+	// CostNanos is the cost in nano-units (1e-9) of the instance currency.
+	// Limits stay in micro-units (money.Micros); counters run in the finer
+	// unit so that sub-micro requests still count.
+	CostNanos int64
 }
 
 // WindowUsage is the accumulated usage of one scope in the current windows.
@@ -74,10 +76,10 @@ type UsageSeeder interface {
 	// QueryUsageTotals returns the usage of the events from from (inclusive)
 	// until until (exclusive; the zero time means no upper bound),
 	// aggregated by the database: rows of (org_id, team_id, user_id, key_id,
-	// tokens, cost_micros, day_tokens, day_cost_micros), where the day
+	// tokens, cost_nanos, day_tokens, day_cost_nanos), where the day
 	// columns only cover events since dayStart. team_id and user_id are
-	// empty strings when unset; costs are integer micro-units, rounded per
-	// event like money.FromCost does.
+	// empty strings when unset; costs are integer nano-units, rounded per
+	// event like money.NanosFromCost does.
 	QueryUsageTotals(ctx context.Context, from, until, dayStart time.Time) (RowScanner, error)
 }
 
@@ -163,8 +165,8 @@ type budgetCheck struct {
 	scope   string // counter scope key, e.g. "team:<id>"
 	kind    string // scope kind, e.g. "team"
 	monthly bool   // monthly window when true, daily otherwise
-	cost    bool   // cost budget (micro-units) when true, token budget otherwise
-	limit   int64  // always > 0
+	cost    bool   // cost budget (limit in micro-units) when true, token budget otherwise
+	limit   int64  // always > 0; nano-units for cost budgets, tokens otherwise
 }
 
 // spentOf returns the part of u that the budget c is measured against.
@@ -174,7 +176,7 @@ func (c budgetCheck) spentOf(u WindowUsage) int64 {
 		w = u.Monthly
 	}
 	if c.cost {
-		return w.CostMicros
+		return w.CostNanos
 	}
 	return w.Tokens
 }
@@ -216,10 +218,10 @@ func appendScopeChecks(dst []budgetCheck, kind, scope string, lim Limits) []budg
 		dst = append(dst, budgetCheck{scope: scope, kind: kind, monthly: true, limit: lim.MonthlyTokenLimit})
 	}
 	if lim.DailyCostLimit > 0 {
-		dst = append(dst, budgetCheck{scope: scope, kind: kind, cost: true, limit: lim.DailyCostLimit})
+		dst = append(dst, budgetCheck{scope: scope, kind: kind, cost: true, limit: money.MicrosToNanos(money.Micros(lim.DailyCostLimit))})
 	}
 	if lim.MonthlyCostLimit > 0 {
-		dst = append(dst, budgetCheck{scope: scope, kind: kind, monthly: true, cost: true, limit: lim.MonthlyCostLimit})
+		dst = append(dst, budgetCheck{scope: scope, kind: kind, monthly: true, cost: true, limit: money.MicrosToNanos(money.Micros(lim.MonthlyCostLimit))})
 	}
 	return dst
 }
@@ -305,7 +307,7 @@ func scanUsageSeed(ctx context.Context, seeder UsageSeeder, w budgetWindows, fn 
 		}
 		// A negative token count can only be bad data; it must not lower
 		// the usage of a scope.
-		u := Usage{Tokens: tokens, CostMicros: int64(money.FromCost(cost))}.clamped()
+		u := Usage{Tokens: tokens, CostNanos: money.NanosFromCost(cost)}.clamped()
 		forEachScope(Scopes{KeyID: keyID, UserID: userID, TeamID: teamID, OrgID: orgID}, func(scope string) {
 			fn(scope, u, inDay != 0)
 		})

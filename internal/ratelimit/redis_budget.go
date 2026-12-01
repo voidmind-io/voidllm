@@ -109,12 +109,12 @@ func (e *dirtyEntry) raise(u WindowUsage) {
 func maxWindowUsage(a, b WindowUsage) WindowUsage {
 	return WindowUsage{
 		Daily: Usage{
-			Tokens:     max(a.Daily.Tokens, b.Daily.Tokens),
-			CostMicros: max(a.Daily.CostMicros, b.Daily.CostMicros),
+			Tokens:    max(a.Daily.Tokens, b.Daily.Tokens),
+			CostNanos: max(a.Daily.CostNanos, b.Daily.CostNanos),
 		},
 		Monthly: Usage{
-			Tokens:     max(a.Monthly.Tokens, b.Monthly.Tokens),
-			CostMicros: max(a.Monthly.CostMicros, b.Monthly.CostMicros),
+			Tokens:    max(a.Monthly.Tokens, b.Monthly.Tokens),
+			CostNanos: max(a.Monthly.CostNanos, b.Monthly.CostNanos),
 		},
 	}
 }
@@ -357,7 +357,7 @@ func (r *RedisBudgetCounter) Check(ctx context.Context, s Scopes, l ScopeLimits)
 // Add implements BudgetCounter.
 func (r *RedisBudgetCounter) Add(_ context.Context, s Scopes, u Usage) {
 	u = u.clamped()
-	if u.Tokens == 0 && u.CostMicros == 0 {
+	if u.Tokens == 0 && u.CostNanos == 0 {
 		return
 	}
 	w := windowsAt(r.now())
@@ -413,8 +413,8 @@ func (r *RedisBudgetCounter) Snapshot(ctx context.Context, scopeKeys []string) (
 	for i, scope := range scopeKeys {
 		v := shared[4*i : 4*i+4]
 		out[scope] = maxWindowUsage(out[scope], WindowUsage{
-			Daily:   Usage{Tokens: v[0], CostMicros: v[2]},
-			Monthly: Usage{Tokens: v[1], CostMicros: v[3]},
+			Daily:   Usage{Tokens: v[0], CostNanos: v[2]},
+			Monthly: Usage{Tokens: v[1], CostNanos: v[3]},
 		})
 	}
 	return out, nil
@@ -667,8 +667,8 @@ func (r *RedisBudgetCounter) appendValues(dst []voidredis.BudgetValue, scope str
 	}
 	add(voidredis.BudgetMetricTokens, b.day, e.usage.Daily.Tokens, b.dayExpire)
 	add(voidredis.BudgetMetricTokens, b.month, e.usage.Monthly.Tokens, b.monthExpire)
-	add(voidredis.BudgetMetricCost, b.day, e.usage.Daily.CostMicros, b.dayExpire)
-	add(voidredis.BudgetMetricCost, b.month, e.usage.Monthly.CostMicros, b.monthExpire)
+	add(voidredis.BudgetMetricCost, b.day, e.usage.Daily.CostNanos, b.dayExpire)
+	add(voidredis.BudgetMetricCost, b.month, e.usage.Monthly.CostNanos, b.monthExpire)
 	return dst
 }
 

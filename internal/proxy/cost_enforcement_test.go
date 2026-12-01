@@ -194,7 +194,7 @@ func waitCECost(t *testing.T, env *nhEnv, want money.Micros) {
 	t.Helper()
 	waitFor(t, fmt.Sprintf("cost %d recorded on all four scopes", want), func() bool {
 		for _, u := range ceUsage(t, env) {
-			if u.CostMicros != int64(want) {
+			if u.CostNanos != int64(want)*1000 {
 				return false
 			}
 		}
@@ -507,8 +507,8 @@ func TestCostEnforcement_UnpricedModelNeverUsesUpCostBudget(t *testing.T) {
 					})
 				}
 				for i, u := range ceUsage(t, env) {
-					if u.CostMicros != 0 {
-						t.Errorf("scope %s: cost = %d, want 0 for a model without prices", ceScopes[i].name, u.CostMicros)
+					if u.CostNanos != 0 {
+						t.Errorf("scope %s: cost = %d, want 0 for a model without prices", ceScopes[i].name, u.CostNanos)
 					}
 				}
 				if got := up.hits.Load(); got != 3 {

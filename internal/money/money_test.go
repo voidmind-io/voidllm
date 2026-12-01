@@ -206,3 +206,61 @@ func FuzzParseRoundTrip(f *testing.F) {
 		}
 	})
 }
+
+func TestNanosFromCost(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   float64
+		want int64
+	}{
+		{"zero", 0, 0},
+		{"negative", -1, 0},
+		{"nan", math.NaN(), 0},
+		{"negative infinity", math.Inf(-1), 0},
+		{"sub micro", 0.00000008, 80},
+		{"haiku sized", 0.0000032, 3200},
+		{"one unit", 1, 1_000_000_000},
+		{"below half a nano", 0.0000000004, 0},
+		{"half a nano", 0.0000000005, 1},
+		{"at cap", float64(MaxUnits), MaxNanos},
+		{"above cap", float64(MaxUnits) * 10, MaxNanos},
+		{"infinity", math.Inf(1), MaxNanos},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := NanosFromCost(tc.in); got != tc.want {
+				t.Errorf("NanosFromCost(%v) = %d, want %d", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNanosMicrosConversion(t *testing.T) {
+	t.Parallel()
+
+	nanosToMicros := []struct {
+		in   int64
+		want Micros
+	}{
+		{-5, 0}, {0, 0}, {1, 0}, {499, 0}, {500, 1}, {1499, 1}, {1500, 2}, {3_200_000, 3200},
+	}
+	for _, tc := range nanosToMicros {
+		if got := NanosToMicros(tc.in); got != tc.want {
+			t.Errorf("NanosToMicros(%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+	microsToNanos := []struct {
+		in   Micros
+		want int64
+	}{
+		{-1, 0}, {0, 0}, {1, 1000}, {MaxMicros, MaxNanos}, {MaxMicros + 1, MaxNanos},
+	}
+	for _, tc := range microsToNanos {
+		if got := MicrosToNanos(tc.in); got != tc.want {
+			t.Errorf("MicrosToNanos(%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}

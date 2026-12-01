@@ -276,7 +276,7 @@ func TestBudgetStatus_ValuesAndWindows(t *testing.T) {
 
 	// 850 tokens on the org (limit 1000 daily) and 2.50 on team key 1 (daily
 	// cost limit 10.00), both through team1 and user A.
-	f.counter.Add(ctx, ratelimit.Scopes{KeyID: f.teamKey1.ID, TeamID: f.team1.ID, OrgID: f.org.ID}, ratelimit.Usage{Tokens: 850, CostMicros: 2_500_000})
+	f.counter.Add(ctx, ratelimit.Scopes{KeyID: f.teamKey1.ID, TeamID: f.team1.ID, OrgID: f.org.ID}, ratelimit.Usage{Tokens: 850, CostNanos: 2_500_000_000})
 
 	orgAdmin := f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleOrgAdmin, ID: "oa"})
 	got := f.status(t, orgAdmin)

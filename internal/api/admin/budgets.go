@@ -135,8 +135,8 @@ func (h *Handler) BudgetStatus(c fiber.Ctx) error {
 		u := usage[s.counterKey]
 		entries = appendTokenEntry(entries, s, "daily", s.dailyTok, u.Daily.Tokens, dayReset)
 		entries = appendTokenEntry(entries, s, "monthly", s.monthlyTok, u.Monthly.Tokens, monthReset)
-		entries = appendCostEntry(entries, s, "daily", s.dailyCost, u.Daily.CostMicros, dayReset)
-		entries = appendCostEntry(entries, s, "monthly", s.monthlyCost, u.Monthly.CostMicros, monthReset)
+		entries = appendCostEntry(entries, s, "daily", s.dailyCost, u.Daily.CostNanos, dayReset)
+		entries = appendCostEntry(entries, s, "monthly", s.monthlyCost, u.Monthly.CostNanos, monthReset)
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Percent > entries[j].Percent })
 	if len(entries) > maxBudgetStatusEntries {
@@ -187,8 +187,9 @@ func appendTokenEntry(dst []budgetStatusEntry, s budgetSubject, window string, l
 }
 
 // appendCostEntry appends the cost budget of s in one window when limit is
-// set. used is in micro-units.
-func appendCostEntry(dst []budgetStatusEntry, s budgetSubject, window string, limit money.Micros, used int64, resetsAt time.Time) []budgetStatusEntry {
+// set. used is in nano-units, the resolution of the usage counters; it is
+// reported in micro-units like the limit.
+func appendCostEntry(dst []budgetStatusEntry, s budgetSubject, window string, limit money.Micros, usedNanos int64, resetsAt time.Time) []budgetStatusEntry {
 	if limit <= 0 {
 		return dst
 	}
@@ -199,8 +200,8 @@ func appendCostEntry(dst []budgetStatusEntry, s budgetSubject, window string, li
 		Metric:   "cost",
 		Window:   window,
 		Limit:    limit.String(),
-		Used:     money.Micros(used).String(),
-		Percent:  budgetPercent(used, int64(limit)),
+		Used:     money.NanosToMicros(usedNanos).String(),
+		Percent:  budgetPercent(usedNanos, money.MicrosToNanos(limit)),
 		ResetsAt: resetsAt.Format(time.RFC3339),
 	})
 }

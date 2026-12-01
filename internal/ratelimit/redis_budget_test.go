@@ -276,29 +276,29 @@ func TestRedisBudgetCounter_UserScopeAndCost(t *testing.T) {
 	b, _ := env.counter(t, &fakeUsageSeeder{})
 	ctx := context.Background()
 
-	a.Add(ctx, Scopes{KeyID: "key-1", UserID: "user-1", OrgID: "org-1"}, Usage{Tokens: 250, CostMicros: 1_200})
-	b.Add(ctx, Scopes{KeyID: "key-2", UserID: "user-1", OrgID: "org-1"}, Usage{Tokens: 250, CostMicros: 300})
+	a.Add(ctx, Scopes{KeyID: "key-1", UserID: "user-1", OrgID: "org-1"}, Usage{Tokens: 250, CostNanos: 1_200_000})
+	b.Add(ctx, Scopes{KeyID: "key-2", UserID: "user-1", OrgID: "org-1"}, Usage{Tokens: 250, CostNanos: 300_000})
 	// Same user ID in another org: a separate budget.
 	b.Add(ctx, Scopes{KeyID: "key-3", UserID: "user-1", OrgID: "org-2"}, Usage{Tokens: 10})
 	flushNow(a)
 	flushNow(b)
 
 	for key, want := range map[string]int64{
-		env.key("tok", redisTestDay, "user:org-1:user-1"):    500,
-		env.key("tok", redisTestMonth, "user:org-1:user-1"):  500,
-		env.key("cost", redisTestDay, "user:org-1:user-1"):   1_500,
-		env.key("cost", redisTestMonth, "user:org-1:user-1"): 1_500,
-		env.key("cost", redisTestMonth, "org:org-1"):         1_500,
-		env.key("cost", redisTestDay, "key:key-1"):           1_200,
-		env.key("tok", redisTestDay, "user:org-2:user-1"):    10,
-		env.key("cost", redisTestDay, "user:org-2:user-1"):   0,
+		env.key("tok", redisTestDay, "user:org-1:user-1"):     500,
+		env.key("tok", redisTestMonth, "user:org-1:user-1"):   500,
+		env.key("costn", redisTestDay, "user:org-1:user-1"):   1_500_000,
+		env.key("costn", redisTestMonth, "user:org-1:user-1"): 1_500_000,
+		env.key("costn", redisTestMonth, "org:org-1"):         1_500_000,
+		env.key("costn", redisTestDay, "key:key-1"):           1_200_000,
+		env.key("tok", redisTestDay, "user:org-2:user-1"):     10,
+		env.key("costn", redisTestDay, "user:org-2:user-1"):   0,
 	} {
 		if got := env.sum(t, key); got != want {
 			t.Errorf("%s = %d, want %d", key, got, want)
 		}
 	}
 
-	want := Usage{Tokens: 500, CostMicros: 1_500}
+	want := Usage{Tokens: 500, CostNanos: 1_500_000}
 	if got := snapshotOf(t, a, UserScope("org-1", "user-1")); got.Daily != want || got.Monthly != want {
 		t.Errorf("Snapshot() of the user = %+v, want daily and monthly %+v", got, want)
 	}
@@ -365,12 +365,12 @@ func TestRedisBudgetCounter_KeysAndExpiry(t *testing.T) {
 	}
 
 	// Cost gets its own counters once it is non-zero.
-	c.Add(context.Background(), Scopes{KeyID: "k", OrgID: "o"}, Usage{CostMicros: 1500})
+	c.Add(context.Background(), Scopes{KeyID: "k", OrgID: "o"}, Usage{CostNanos: 1_500_000})
 	flushNow(c)
-	if got := env.field(t, env.key("cost", redisTestDay, "key:k"), c); got != 1500 {
+	if got := env.field(t, env.key("costn", redisTestDay, "key:k"), c); got != 1_500_000 {
 		t.Errorf("daily key cost = %d, want 1500", got)
 	}
-	if got := env.field(t, env.key("cost", redisTestMonth, "org:o"), c); got != 1500 {
+	if got := env.field(t, env.key("costn", redisTestMonth, "org:o"), c); got != 1_500_000 {
 		t.Errorf("monthly org cost = %d, want 1500", got)
 	}
 	if got := env.field(t, env.key("tok", redisTestDay, "key:k"), c); got != 7 {
@@ -406,7 +406,7 @@ func TestRedisBudgetCounter_NoRedisCallsWithoutLimits(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("Check() with limits on absent scopes = %v, want nil", err)
 		}
-		c.Add(context.Background(), s, Usage{Tokens: 3, CostMicros: 2})
+		c.Add(context.Background(), s, Usage{Tokens: 3, CostNanos: 2})
 		c.Add(context.Background(), s, Usage{})
 	}
 	if got := env.mr.CommandCount(); got != before {
@@ -766,7 +766,7 @@ func TestRedisBudgetCounter_Snapshot(t *testing.T) {
 	a, _ := env.counter(t, history)
 	b, _ := env.counter(t, history)
 
-	b.Add(context.Background(), Scopes{KeyID: "k2", TeamID: "tm", OrgID: "o"}, Usage{Tokens: 11, CostMicros: 500})
+	b.Add(context.Background(), Scopes{KeyID: "k2", TeamID: "tm", OrgID: "o"}, Usage{Tokens: 11, CostNanos: 500_000})
 	flushNow(b)
 
 	keys := []string{OrgScope("o"), KeyScope("k1"), KeyScope("k2"), KeyScope("nobody")}
@@ -777,8 +777,8 @@ func TestRedisBudgetCounter_Snapshot(t *testing.T) {
 	if len(snap) != len(keys) {
 		t.Errorf("Snapshot() returned %d entries, want %d", len(snap), len(keys))
 	}
-	seeded := Usage{Tokens: 100, CostMicros: 2_000_000}
-	live := Usage{Tokens: 11, CostMicros: 500}
+	seeded := Usage{Tokens: 100, CostNanos: 2_000_000_000}
+	live := Usage{Tokens: 11, CostNanos: 500_000}
 	want := map[string]WindowUsage{
 		// History that is only in the database is not in Redis: a sees the
 		// larger of its shadow (100) and the shared sum (11).
@@ -793,7 +793,7 @@ func TestRedisBudgetCounter_Snapshot(t *testing.T) {
 		}
 	}
 	// b recorded the live usage itself, so its shadow has both.
-	both := Usage{Tokens: 111, CostMicros: 2_000_500}
+	both := Usage{Tokens: 111, CostNanos: 2_000_500_000}
 	if got := snapshotOf(t, b, OrgScope("o")); got.Daily != both || got.Monthly != both {
 		t.Errorf("b.Snapshot() of the org = %+v, want daily and monthly %+v", got, both)
 	}
@@ -832,7 +832,7 @@ func TestRedisBudgetCounter_StopFlushesFinalTotals(t *testing.T) {
 	const n = 500
 	s := Scopes{KeyID: "k", OrgID: "o"}
 	for range n {
-		c.Add(context.Background(), s, Usage{Tokens: 2, CostMicros: 3})
+		c.Add(context.Background(), s, Usage{Tokens: 2, CostNanos: 3})
 	}
 	orgDay := env.key("tok", redisTestDay, "org:o")
 	if env.mr.Exists(orgDay) {
@@ -843,7 +843,7 @@ func TestRedisBudgetCounter_StopFlushesFinalTotals(t *testing.T) {
 	if got := env.field(t, orgDay, c); got != 2*n {
 		t.Errorf("org daily tokens after Stop = %d, want %d", got, 2*n)
 	}
-	if got := env.field(t, env.key("cost", redisTestMonth, "key:k"), c); got != 3*n {
+	if got := env.field(t, env.key("costn", redisTestMonth, "key:k"), c); got != 3*n {
 		t.Errorf("key monthly cost after Stop = %d, want %d", got, 3*n)
 	}
 
@@ -1201,7 +1201,7 @@ func TestRedisBudgetCounter_BrokenCostCounterDoesNotHideTokens(t *testing.T) {
 	orgTokens := env.key("tok", redisTestDay, "org:org-1")
 	eventually(t, "tokens in redis", func() bool { return env.sum(t, orgTokens) == 150 })
 
-	orgCost := env.key("cost", redisTestDay, "org:org-1")
+	orgCost := env.key("costn", redisTestDay, "org:org-1")
 	env.mr.Del(orgCost)
 	if err := env.mr.Set(orgCost, "broken"); err != nil {
 		t.Fatalf("miniredis Set: %v", err)

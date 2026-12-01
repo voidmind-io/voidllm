@@ -18,8 +18,11 @@ import (
 const Scale = 1_000_000
 
 // MaxUnits is the largest amount, in major units, that Parse accepts (one
-// billion). It keeps MaxMicros (1e15) below 2^53 so sums of counters near the
-// limit stay exact in float64 arithmetic such as Redis Lua.
+// billion). It keeps MaxMicros (1e15) below 2^53 so limits stay exact in
+// float64 arithmetic. Usage counters run in nano-units (see NanosFromCost),
+// whose sums are exact in float64 arithmetic such as Redis Lua up to 2^53
+// nano-units (about 9 million units); above that a sum may be off by a few
+// nano-units, which is far below the micro-unit resolution of limits.
 const MaxUnits = 1_000_000_000
 
 // MaxMicros is the largest amount, in micro-units, that Parse accepts.
@@ -132,6 +135,50 @@ func FromCost(cost float64) Micros {
 		return MaxMicros
 	}
 	return Micros(micros)
+}
+
+// NanosPerMicro is the number of nano-units in one micro-unit.
+const NanosPerMicro = 1000
+
+// MaxNanos is the largest usage amount, in nano-units, that NanosFromCost
+// returns. It equals MaxMicros expressed in nano-units.
+const MaxNanos int64 = int64(MaxMicros) * NanosPerMicro
+
+// NanosFromCost converts a cost in major currency units to nano-units (1e-9
+// of a unit), rounded to the nearest nano-unit. Usage counters use this finer
+// resolution so that requests costing less than half a micro-unit still count
+// and small costs are not booked low. Values that are not positive (including
+// NaN) convert to 0 and values above MaxNanos are clamped to MaxNanos.
+func NanosFromCost(cost float64) int64 {
+	if !(cost > 0) {
+		return 0
+	}
+	nanos := math.Round(cost * Scale * NanosPerMicro)
+	if nanos >= float64(MaxNanos) {
+		return MaxNanos
+	}
+	return int64(nanos)
+}
+
+// MicrosToNanos converts a limit in micro-units to nano-units. Amounts above
+// MaxMicros are clamped to MaxMicros first, so the result cannot overflow.
+func MicrosToNanos(m Micros) int64 {
+	if m <= 0 {
+		return 0
+	}
+	if m > MaxMicros {
+		m = MaxMicros
+	}
+	return int64(m) * NanosPerMicro
+}
+
+// NanosToMicros converts a nano-unit usage amount to micro-units for display,
+// rounding half up. Negative amounts convert to 0.
+func NanosToMicros(n int64) Micros {
+	if n <= 0 {
+		return 0
+	}
+	return Micros(n/NanosPerMicro + (n%NanosPerMicro)/(NanosPerMicro/2))
 }
 
 // MarshalJSON encodes the amount as a JSON string holding its decimal form.

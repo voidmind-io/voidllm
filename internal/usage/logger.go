@@ -109,9 +109,9 @@ func (l *Logger) Log(event Event) {
 	if l.budget != nil {
 		used := ratelimit.Usage{Tokens: int64(event.TotalTokens)}
 		if event.CostEstimate != nil {
-			used.CostMicros = int64(money.FromCost(*event.CostEstimate))
+			used.CostNanos = money.NanosFromCost(*event.CostEstimate)
 		}
-		if used.Tokens > 0 || used.CostMicros > 0 {
+		if used.Tokens > 0 || used.CostNanos > 0 {
 			l.budget.Add(context.Background(), ratelimit.Scopes{
 				KeyID:  event.KeyID,
 				UserID: event.UserID,

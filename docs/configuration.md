@@ -162,6 +162,8 @@ Cost limits themselves are set per org, team, user and key through the Admin API
 
 Budgets are checked before a request is forwarded, against the usage recorded so far. Nothing is reserved up front and running streams are not cut, so requests that are in flight when a budget runs out can take it past its limit. With several clients running in parallel the overshoot is up to the cost of those concurrent requests.
 
+Costs are counted at nano-unit precision (one billionth of a unit per step), so very small requests still count towards a budget; limits and reported usage stay in micro-units.
+
 Without Redis, budget counters live in the memory of each instance and are loaded from the usage events of the current month at startup, so a restart does not reset them. Run a single instance, or see [Redis](#redis-enterprise) for shared budgets.
 
 ## Load Balancing
