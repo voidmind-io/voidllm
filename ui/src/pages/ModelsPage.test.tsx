@@ -27,6 +27,7 @@ interface MockModelResponse {
   created_at: string
   updated_at: string
   timeout?: string
+  drop_params?: string[]
   fallback_model_name?: string
   region?: string
   bedrock_model_id?: string
@@ -2764,5 +2765,94 @@ describe('CreateModelDialog - load-balanced create rollback', () => {
 
     await waitFor(() => expect(sentWrites().filter((w) => w === 'POST:/api/v1/models')).toHaveLength(2))
     await waitFor(() => expect(sentWrites().filter((w) => w === `DELETE:${NEW_MODEL}`)).toHaveLength(2))
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Tests: Drop parameters
+// ---------------------------------------------------------------------------
+
+async function openEditDialogForModel(modelName: string) {
+  const modelNameEl = await screen.findByText(modelName)
+  const row = modelNameEl.closest('tr')
+  if (!row) throw new Error(`Could not find table row for model "${modelName}"`)
+  await userEvent.click(within(row).getByTitle('Edit model'))
+}
+
+describe('Drop parameters', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('create sends drop_params for selected chips', async () => {
+    const capturedBodies = new Map<string, string>()
+    setupFetchMock(
+      [
+        {
+          matcher: (u) => u.includes('/api/v1/models') && !u.includes('/health'),
+          method: 'POST',
+          response: makeChatModel({ id: 'new-1', name: 'claude-x' }),
+        },
+        ...defaultEntries(),
+      ],
+      capturedBodies,
+    )
+    renderModelsPage()
+    await openCreateDialog()
+    const dialog = getDialog(/add model/i)
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-x')
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://api.example.com/v1')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'temperature' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'top_p' }))
+    await submitDialog(dialog, /add model/i)
+
+    await waitFor(() => expect(capturedBodies.has('POST:/api/v1/models')).toBe(true))
+    const body = JSON.parse(capturedBodies.get('POST:/api/v1/models')!)
+    expect(body.drop_params).toEqual(['temperature', 'top_p'])
+  })
+
+  it('edit removing all chips sends an empty array', async () => {
+    const capturedBodies = new Map<string, string>()
+    const model = makeChatModel({ id: 'model-1', name: 'gpt-4o', drop_params: ['temperature', 'top_k'] })
+    setupFetchMock(
+      [
+        ...defaultEntries(MOCK_LICENSE_WITH_FALLBACK, { data: [model, ...MOCK_MODELS_LIST.slice(1)], has_more: false }),
+        { matcher: (u) => u.includes('/api/v1/models/model-1'), method: 'PATCH', response: { ...model, drop_params: [] } },
+      ],
+      capturedBodies,
+    )
+    renderModelsPage()
+    await openEditDialogForModel('gpt-4o')
+    const dialog = getDialog(/edit model/i)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'temperature' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'top_k' }))
+    await submitDialog(dialog, /save changes/i)
+
+    await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-1')).toBe(true))
+    const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-1')!)
+    expect(body.drop_params).toEqual([])
+  })
+
+  it('edit without touching chips omits drop_params', async () => {
+    const capturedBodies = new Map<string, string>()
+    const model = makeChatModel({ id: 'model-1', name: 'gpt-4o', timeout: '30s', drop_params: ['temperature'] })
+    setupFetchMock(
+      [
+        ...defaultEntries(MOCK_LICENSE_WITH_FALLBACK, { data: [model, ...MOCK_MODELS_LIST.slice(1)], has_more: false }),
+        { matcher: (u) => u.includes('/api/v1/models/model-1'), method: 'PATCH', response: model },
+      ],
+      capturedBodies,
+    )
+    renderModelsPage()
+    await openEditDialogForModel('gpt-4o')
+    const dialog = getDialog(/edit model/i)
+    const timeoutInput = within(dialog).getByRole('textbox', { name: /timeout/i })
+    await userEvent.clear(timeoutInput)
+    await userEvent.type(timeoutInput, '60s')
+    await submitDialog(dialog, /save changes/i)
+
+    await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-1')).toBe(true))
+    const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-1')!)
+    expect(body).not.toHaveProperty('drop_params')
   })
 })

@@ -73,6 +73,68 @@ const STRATEGY_OPTIONS = [
 ]
 
 // Tri-state: 'default' maps to undefined (omit from request), 'true' / 'false' map to boolean.
+const DROP_PARAM_OPTIONS = [
+  'temperature',
+  'top_p',
+  'top_k',
+  'frequency_penalty',
+  'presence_penalty',
+  'seed',
+  'stop',
+  'logit_bias',
+  'logprobs',
+  'top_logprobs',
+  'n',
+  'parallel_tool_calls',
+] as const
+
+interface DropParamsFieldProps {
+  value: string[]
+  onChange: (next: string[]) => void
+  disabled?: boolean
+}
+
+/** Multi-select of request parameters to strip before forwarding upstream. */
+function DropParamsField({ value, onChange, disabled }: DropParamsFieldProps) {
+  const toggle = (param: string) => {
+    onChange(value.includes(param) ? value.filter((p) => p !== param) : [...value, param])
+  }
+  return (
+    <div>
+      <span className="block text-sm font-medium text-text-secondary mb-1.5">Drop parameters</span>
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Drop parameters">
+        {DROP_PARAM_OPTIONS.map((param) => {
+          const selected = value.includes(param)
+          return (
+            <button
+              key={param}
+              type="button"
+              aria-pressed={selected}
+              disabled={disabled}
+              onClick={() => toggle(param)}
+              className={cn(
+                'px-2.5 py-1 rounded-full text-xs font-mono border transition-colors disabled:opacity-50',
+                selected
+                  ? 'bg-accent/20 border-accent text-text-primary'
+                  : 'bg-bg-tertiary border-border text-text-secondary hover:border-accent/50',
+              )}
+            >
+              {param}
+            </button>
+          )
+        })}
+      </div>
+      <p className="text-xs text-text-tertiary mt-1.5">
+        Removed from requests before forwarding. Claude 5.5 models: temperature, top_p, top_k.
+      </p>
+    </div>
+  )
+}
+
+function sameSet(a: string[], b: string[]): boolean {
+  return a.length === b.length && [...a].sort().join(',') === [...b].sort().join(',')
+}
+
 const PII_FILTER_OPTIONS = [
   {
     value: 'default',
@@ -761,6 +823,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
   const [bedrockAuth, setBedrockAuth] = useState<BedrockAuth>('api_key')
   const [bedrockRoleArn, setBedrockRoleArn] = useState('')
   const [timeout, setTimeout] = useState('')
+  const [dropParams, setDropParams] = useState<string[]>([])
   const [piiFilter, setPiiFilter] = useState('default')
 
   // Load-balanced fields
@@ -1032,6 +1095,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
         if (isIam && bedrockRoleArn.trim()) params.bedrock_role_arn = bedrockRoleArn.trim()
       }
       if (timeout.trim()) params.timeout = timeout.trim()
+      if (dropParams.length > 0) params.drop_params = dropParams
       if (parsedAliases.length > 0) params.aliases = parsedAliases
       const piiFilterValue = piiFilterToParam(piiFilter)
       if (piiFilterValue !== undefined) params.pii_filter = piiFilterValue
@@ -1081,6 +1145,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
         if (!isNaN(parsed)) params.cache_write_price_per_1m = parsed
       }
       if (timeout.trim()) params.timeout = timeout.trim()
+      if (dropParams.length > 0) params.drop_params = dropParams
       if (parsedAliases.length > 0) params.aliases = parsedAliases
       const piiFilterValueLB = piiFilterToParam(piiFilter)
       if (piiFilterValueLB !== undefined) params.pii_filter = piiFilterValueLB
@@ -1677,6 +1742,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
               description="Per-model upstream timeout. Empty = use global default."
               disabled={isPending}
             />
+            <DropParamsField value={dropParams} onChange={setDropParams} disabled={isPending} />
             <div>
               <Select
                 label="PII Filter"
@@ -1748,6 +1814,7 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
   const [bedrockRoleArn, setBedrockRoleArn] = useState(model.bedrock_role_arn ?? '')
   const [errors, setErrors] = useState<FormErrors>({})
   const [timeout, setTimeout] = useState(model.timeout ?? '')
+  const [dropParams, setDropParams] = useState<string[]>(model.drop_params ?? [])
   const [fallbackModelName, setFallbackModelName] = useState(model.fallback_model_name ?? '')
   const [piiFilter, setPiiFilter] = useState(() => piiFilterFromResponse(model.pii_filter))
 
@@ -1873,6 +1940,10 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
     const trimmedTimeout = timeout.trim()
     if (trimmedTimeout !== (model.timeout ?? '')) {
       params.timeout = trimmedTimeout || undefined
+    }
+
+    if (!sameSet(dropParams, model.drop_params ?? [])) {
+      params.drop_params = dropParams
     }
 
     const newAliases = aliases.split(',').map((a) => a.trim()).filter(Boolean)
@@ -2068,6 +2139,7 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
           description="Per-model upstream timeout. Empty = use global default."
           disabled={updateModel.isPending}
         />
+        <DropParamsField value={dropParams} onChange={setDropParams} disabled={updateModel.isPending} />
         <div>
           <Select
             label="Fallback Model"
