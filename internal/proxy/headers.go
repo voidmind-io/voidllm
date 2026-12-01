@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/voidmind-io/voidllm/internal/apierror"
 )
 
 // hopByHopHeaders is the set of headers that must never be forwarded to the
@@ -32,14 +33,12 @@ var allowedRequestHeaders = []string{
 	"Content-Type",
 	"Accept",
 	"Accept-Language",
-	"X-Request-ID",
 }
 
 // allowedResponseHeaders is the allowlist of upstream response headers copied
 // back to the client. X-RateLimit-* headers are forwarded separately below.
 var allowedResponseHeaders = []string{
 	"Content-Type",
-	"X-Request-ID",
 }
 
 // setUpstreamHeaders configures outbound headers on req before sending it to
@@ -51,6 +50,12 @@ func setUpstreamHeaders(req *http.Request, c fiber.Ctx, model Model) {
 		if v := c.Get(h); v != "" {
 			req.Header.Set(h, v)
 		}
+	}
+
+	// Send VoidLLM's resolved request ID upstream rather than the raw client
+	// header so both sides of the hop share one validated correlation ID.
+	if id := apierror.RequestIDFromCtx(c); id != "" {
+		req.Header.Set("X-Request-ID", id)
 	}
 
 	if model.APIKey != "" {
@@ -76,6 +81,12 @@ func copyResponseHeaders(c fiber.Ctx, resp *http.Response) {
 	// native Messages clients observe their upstream quota.
 	if v := resp.Header.Get("Request-Id"); v != "" {
 		c.Set("Request-Id", v)
+	}
+
+	// The upstream X-Request-ID must not overwrite VoidLLM's own request ID,
+	// so it is re-exposed under a distinct name.
+	if v := resp.Header.Get("X-Request-ID"); v != "" {
+		c.Set("X-Upstream-Request-Id", v)
 	}
 
 	for key, values := range resp.Header {
