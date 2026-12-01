@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// Allowed is the sorted allowlist of top-level request parameter names that
+// allowed is the sorted allowlist of top-level request parameter names that
 // may be configured in a model's drop_params list.
-var Allowed = []string{
+var allowed = []string{
 	"frequency_penalty",
 	"logit_bias",
 	"logprobs",
@@ -25,16 +25,22 @@ var Allowed = []string{
 	"top_p",
 }
 
+// Allowed returns a copy of the sorted allowlist of parameter names that may
+// be configured in a model's drop_params list.
+func Allowed() []string {
+	return slices.Clone(allowed)
+}
+
 // Normalize trims and lowercases every name, rejects names that are not in
-// Allowed, removes duplicates and returns the result sorted. An empty or nil
+// the allowlist, removes duplicates and returns the result sorted. An empty or nil
 // input yields an empty (non-nil) slice. The error names the first offending
 // value.
 func Normalize(names []string) ([]string, error) {
 	out := make([]string, 0, len(names))
 	for _, n := range names {
 		v := strings.ToLower(strings.TrimSpace(n))
-		if !slices.Contains(Allowed, v) {
-			return nil, fmt.Errorf("unknown drop_params value %q (allowed: %s)", n, strings.Join(Allowed, ", "))
+		if !slices.Contains(allowed, v) {
+			return nil, fmt.Errorf("unknown drop_params value %q (allowed: %s)", n, strings.Join(allowed, ", "))
 		}
 		out = append(out, v)
 	}

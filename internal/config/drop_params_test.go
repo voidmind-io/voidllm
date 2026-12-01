@@ -20,7 +20,7 @@ func TestValidate_DropParams(t *testing.T) {
 		{name: "none", line: ``, want: nil},
 		{name: "valid list", line: `    drop_params: [temperature, top_p]`, want: []string{"temperature", "top_p"}},
 		{name: "unknown rejected", line: `    drop_params: [temperature, messages]`, wantErr: "messages"},
-		{name: "case and whitespace accepted", line: `    drop_params: [" Temperature ", "TOP_K"]`, want: []string{" Temperature ", "TOP_K"}},
+		{name: "case and whitespace accepted", line: `    drop_params: [" Temperature ", "TOP_K"]`, want: []string{"temperature", "top_k"}},
 		{name: "empty string rejected", line: `    drop_params: [""]`, wantErr: "drop_params"},
 	}
 	for _, tc := range tests {

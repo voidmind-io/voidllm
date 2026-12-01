@@ -397,100 +397,16 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 					)
 				}
 			}
-			var aliases []string
-			if m.Aliases != "" {
-				aliases = strings.Split(m.Aliases, ",")
-			}
-			var timeout time.Duration
-			if m.Timeout != "" {
-				if d, parseErr := time.ParseDuration(m.Timeout); parseErr == nil {
-					timeout = d
-				} else {
-					log.LogAttrs(loadCtx, slog.LevelWarn, "model: invalid timeout string, ignoring",
-						slog.String("model", m.Name),
-						slog.String("timeout", m.Timeout),
-						slog.String("error", parseErr.Error()),
-					)
-				}
-			}
-			modelType := m.ModelType
-			if modelType == "" {
-				modelType = "chat"
-			}
-
-			// Load per-deployment endpoints for load-balanced models.
-			dbDeps, depsErr := database.ListActiveDeployments(loadCtx, m.ID)
-			if depsErr != nil {
-				return fmt.Errorf("list active deployments for model %s: %w", m.Name, depsErr)
-			}
-			deployments := make([]proxy.Deployment, 0, len(dbDeps))
-			for _, dep := range dbDeps {
-				var depAPIKey string
-				if dep.APIKeyEncrypted != nil && !(dep.Provider == provider.Bedrock && dep.BedrockAuth == provider.BedrockAuthIAM) {
-					var decErr error
-					depAPIKey, decErr = crypto.DecryptString(*dep.APIKeyEncrypted, encKey, deploymentAAD(dep.ID))
-					if decErr != nil {
-						log.LogAttrs(loadCtx, slog.LevelError, "failed to decrypt deployment api key",
-							slog.String("model", m.Name),
-							slog.String("deployment", dep.Name),
-							slog.String("error", decErr.Error()),
-						)
-					}
-				}
-				deployments = append(deployments, proxy.Deployment{
-					Name:            dep.Name,
-					Provider:        dep.Provider,
-					BaseURL:         dep.BaseURL,
-					APIKey:          depAPIKey,
-					AzureDeployment: dep.AzureDeployment,
-					AzureAPIVersion: dep.AzureAPIVersion,
-					GCPProject:      dep.GCPProject,
-					GCPLocation:     dep.GCPLocation,
-					Region:          dep.Region,
-					BedrockModelID:  dep.BedrockModelID,
-					BedrockAuth:     dep.BedrockAuth,
-					BedrockRoleARN:  dep.BedrockRoleARN,
-					Weight:          dep.Weight,
-					Priority:        dep.Priority,
-					PIIFilter:       dep.PIIFilter,
-				})
-			}
-
 			var fallbackName string
 			if m.FallbackModelID != nil {
 				fallbackName = idToName[*m.FallbackModelID]
 			}
 
-			registry.AddModel(proxy.Model{
-				Name:             m.Name,
-				Provider:         m.Provider,
-				Type:             modelType,
-				BaseURL:          m.BaseURL,
-				APIKey:           apiKey,
-				Aliases:          aliases,
-				MaxContextTokens: m.MaxContextTokens,
-				Pricing: config.PricingConfig{
-					InputPer1M:       m.InputPricePer1M,
-					OutputPer1M:      m.OutputPricePer1M,
-					CachedInputPer1M: db.Float64Value(m.CachedInputPricePer1M),
-					CacheWritePer1M:  db.Float64Value(m.CacheWritePricePer1M),
-				},
-				AzureDeployment:   m.AzureDeployment,
-				AzureAPIVersion:   m.AzureAPIVersion,
-				GCPProject:        m.GCPProject,
-				GCPLocation:       m.GCPLocation,
-				Region:            m.Region,
-				BedrockModelID:    m.BedrockModelID,
-				BedrockAuth:       m.BedrockAuth,
-				BedrockRoleARN:    m.BedrockRoleARN,
-				Timeout:           timeout,
-				DropParams:        m.DropParams,
-				Strategy:          m.Strategy,
-				MaxRetries:        m.MaxRetries,
-				Deployments:       deployments,
-				FallbackModelName: fallbackName,
-				PIIFilter:         m.PIIFilter,
-			})
+			entry, buildErr := proxy.ModelFromDB(loadCtx, database, encKey, &m, apiKey, fallbackName, log)
+			if buildErr != nil {
+				return buildErr
+			}
+			registry.AddModel(entry)
 		}
 		gateFallback(registry, licHolder)
 		return nil
@@ -1895,14 +1811,6 @@ func (a *Application) PrintBootstrapCredentials() {
 	fmt.Fprintln(os.Stderr, "========================================")
 	fmt.Fprintln(os.Stderr, "")
 	a.bootstrapResult = nil
-}
-
-// deploymentAAD returns the additional authenticated data used when encrypting
-// or decrypting a deployment API key. The AAD binds the ciphertext to the
-// specific deployment row so that a ciphertext from one row cannot be replayed
-// against a different row.
-func deploymentAAD(id string) []byte {
-	return []byte("deployment:" + id)
 }
 
 // listKeysForCaller returns the API keys visible to the calling MCP client,

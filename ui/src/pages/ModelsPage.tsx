@@ -871,6 +871,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
     setBedrockAuth('api_key')
     setBedrockRoleArn('')
     setTimeout('')
+    setDropParams([])
     setStrategy('round-robin')
     setMaxRetries('')
     setFallbackModelName('')

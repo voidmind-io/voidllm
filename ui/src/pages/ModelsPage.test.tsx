@@ -2811,6 +2811,40 @@ describe('Drop parameters', () => {
     expect(body.drop_params).toEqual(['temperature', 'top_p'])
   })
 
+  it('reopening the create dialog after cancel shows no chips and omits drop_params', async () => {
+    const capturedBodies = new Map<string, string>()
+    setupFetchMock(
+      [
+        {
+          matcher: (u) => u.includes('/api/v1/models') && !u.includes('/health'),
+          method: 'POST',
+          response: makeChatModel({ id: 'new-2', name: 'claude-y' }),
+        },
+        ...defaultEntries(),
+      ],
+      capturedBodies,
+    )
+    renderModelsPage()
+    await openCreateDialog()
+    let dialog = getDialog(/add model/i)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'temperature' }))
+    expect(within(dialog).getByRole('button', { name: 'temperature' })).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.click(within(dialog).getByRole('button', { name: /cancel/i }))
+
+    await openCreateDialog()
+    dialog = getDialog(/add model/i)
+    expect(within(dialog).queryAllByRole('button', { pressed: true })).toHaveLength(0)
+    expect(within(dialog).getByRole('button', { name: 'temperature' })).toHaveAttribute('aria-pressed', 'false')
+
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-y')
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://api.example.com/v1')
+    await submitDialog(dialog, /add model/i)
+
+    await waitFor(() => expect(capturedBodies.has('POST:/api/v1/models')).toBe(true))
+    const body = JSON.parse(capturedBodies.get('POST:/api/v1/models')!)
+    expect(body).not.toHaveProperty('drop_params')
+  })
+
   it('edit removing all chips sends an empty array', async () => {
     const capturedBodies = new Map<string, string>()
     const model = makeChatModel({ id: 'model-1', name: 'gpt-4o', drop_params: ['temperature', 'top_k'] })

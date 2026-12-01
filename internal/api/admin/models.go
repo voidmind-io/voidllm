@@ -15,7 +15,6 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/auth"
-	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/dropparams"
 	"github.com/voidmind-io/voidllm/internal/health"
@@ -302,52 +301,12 @@ func modelToResponse(m *db.Model, fallbackName string) modelResponse {
 	}
 }
 
-// dbModelToProxy converts a db.Model to a proxy.Model for registry insertion.
-// apiKeyPlaintext is the decrypted API key; pass an empty string when no key is set.
-// fallbackName is the resolved canonical name of the fallback model; pass an empty
-// string when the model has no fallback or the license does not include the feature.
-func dbModelToProxy(m *db.Model, apiKeyPlaintext string, fallbackName string) proxy.Model {
-	var aliases []string
-	if m.Aliases != "" {
-		aliases = strings.Split(m.Aliases, ",")
-	}
-	var timeout time.Duration
-	if m.Timeout != "" {
-		if d, err := time.ParseDuration(m.Timeout); err == nil {
-			timeout = d
-		}
-	}
-	modelType := m.ModelType
-	if modelType == "" {
-		modelType = "chat"
-	}
-	return proxy.Model{
-		Name:             m.Name,
-		Provider:         m.Provider,
-		Type:             modelType,
-		BaseURL:          m.BaseURL,
-		APIKey:           apiKeyPlaintext,
-		Aliases:          aliases,
-		MaxContextTokens: m.MaxContextTokens,
-		Pricing: config.PricingConfig{
-			InputPer1M:       m.InputPricePer1M,
-			OutputPer1M:      m.OutputPricePer1M,
-			CachedInputPer1M: db.Float64Value(m.CachedInputPricePer1M),
-			CacheWritePer1M:  db.Float64Value(m.CacheWritePricePer1M),
-		},
-		AzureDeployment:   m.AzureDeployment,
-		AzureAPIVersion:   m.AzureAPIVersion,
-		GCPProject:        m.GCPProject,
-		GCPLocation:       m.GCPLocation,
-		Region:            m.Region,
-		BedrockModelID:    m.BedrockModelID,
-		BedrockAuth:       bedrockAuthForProvider(m.Provider, m.BedrockAuth),
-		BedrockRoleARN:    m.BedrockRoleARN,
-		Timeout:           timeout,
-		DropParams:        m.DropParams,
-		FallbackModelName: fallbackName,
-		PIIFilter:         m.PIIFilter,
-	}
+// registryModel builds the live registry entry for a database model, including
+// strategy, retry count and active deployments with decrypted keys, exactly as
+// the startup load does. apiKeyPlaintext is the decrypted model-level key (empty
+// when none); fallbackName is the resolved fallback model name (empty when none).
+func (h *Handler) registryModel(ctx context.Context, m *db.Model, apiKeyPlaintext, fallbackName string) (proxy.Model, error) {
+	return proxy.ModelFromDB(ctx, h.DB, h.EncryptionKey, m, apiKeyPlaintext, fallbackName, h.Log)
 }
 
 // validateAndJoinAliases validates the provided alias slice and returns the
@@ -706,7 +665,13 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 	}
 
 	if m.IsActive {
-		h.Registry.AddModel(dbModelToProxy(m, req.APIKey, req.FallbackModelName))
+		entry, entryErr := h.registryModel(ctx, m, req.APIKey, req.FallbackModelName)
+		if entryErr != nil {
+			// The DB write succeeded; a process restart reconciles the registry.
+			h.Log.ErrorContext(ctx, "create model: build registry entry", slog.String("error", entryErr.Error()))
+		} else {
+			h.Registry.AddModel(entry)
+		}
 	}
 
 	if h.Redis != nil {
@@ -1177,8 +1142,10 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 			// Registry is not updated but the DB write succeeded — return the
 			// updated record and log the inconsistency. A process restart will
 			// reconcile the registry from the database.
+		} else if entry, entryErr := h.registryModel(ctx, updated, plaintext, newFallbackName); entryErr != nil {
+			h.Log.ErrorContext(ctx, "update model: build registry entry", slog.String("error", entryErr.Error()))
 		} else {
-			h.Registry.AddModel(dbModelToProxy(updated, plaintext, newFallbackName))
+			h.Registry.AddModel(entry)
 		}
 	} else {
 		h.Registry.RemoveModel(existing.Name)
@@ -1283,7 +1250,12 @@ func (h *Handler) ActivateModel(c fiber.Ctx) error {
 	}
 
 	fallbackName := h.resolveFallbackName(ctx, m.FallbackModelID)
-	h.Registry.AddModel(dbModelToProxy(m, plaintext, fallbackName))
+	entry, err := h.registryModel(ctx, m, plaintext, fallbackName)
+	if err != nil {
+		h.Log.ErrorContext(ctx, "activate model: build registry entry", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to load model into registry")
+	}
+	h.Registry.AddModel(entry)
 
 	if h.Redis != nil {
 		if pubErr := h.Redis.PublishInvalidation(ctx, voidredis.ChannelModels, "reload"); pubErr != nil {

@@ -54,3 +54,16 @@ func TestJoinSplit(t *testing.T) {
 		t.Errorf("round trip = %v, want %v", got, in)
 	}
 }
+
+func TestAllowed_ReturnsCopy(t *testing.T) {
+	t.Parallel()
+
+	a := Allowed()
+	if len(a) != 12 {
+		t.Fatalf("len = %d, want 12", len(a))
+	}
+	a[0] = "mutated"
+	if Allowed()[0] == "mutated" {
+		t.Error("Allowed exposes the internal slice")
+	}
+}

@@ -664,3 +664,28 @@ func TestRegistry_AddModel_BedrockBaseURLResolution(t *testing.T) {
 		t.Errorf("invalid region must not produce a derived URL, got %q", bad.BaseURL)
 	}
 }
+
+func TestRegistry_ResolvedCopyDropParamsIsIsolated(t *testing.T) {
+	t.Parallel()
+
+	reg, err := NewRegistry([]config.ModelConfig{{
+		Name: "m", Provider: "openai", BaseURL: "https://api.openai.com/v1",
+		DropParams: []string{"temperature", "top_p"},
+	}})
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	m, err := reg.Resolve("m")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	m.DropParams[0] = "seed"
+
+	again, err := reg.Resolve("m")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if again.DropParams[0] != "temperature" {
+		t.Errorf("registry DropParams mutated through copy: %v", again.DropParams)
+	}
+}

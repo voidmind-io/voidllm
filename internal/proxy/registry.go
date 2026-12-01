@@ -540,7 +540,7 @@ func (r *Registry) FallbackFor(currentName string, visited map[string]bool) (Mod
 }
 
 // copyModel returns a deep copy of m so callers cannot mutate the registry's
-// internal state. Slices (Aliases, Deployments) are copied into new backing
+// internal state. Slices (Aliases, DropParams, Deployments) are copied into new backing
 // arrays. PIIFilter and Deployment.PIIFilter are pointer fields treated as
 // immutable after registry load, so shallow pointer copies are safe — callers
 // must not write through these pointers.
@@ -548,6 +548,7 @@ func copyModel(m *Model) Model {
 	result := *m
 	result.Aliases = make([]string, len(m.Aliases))
 	copy(result.Aliases, m.Aliases)
+	result.DropParams = slices.Clone(m.DropParams)
 	result.Deployments = make([]Deployment, len(m.Deployments))
 	copy(result.Deployments, m.Deployments)
 	return result

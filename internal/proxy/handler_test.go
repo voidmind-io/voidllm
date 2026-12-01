@@ -22,6 +22,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/cache"
 	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/dropparams"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
@@ -2348,5 +2349,63 @@ func TestMutateRequestBody_NoDropKeepsFields(t *testing.T) {
 	}
 	if _, ok := doc["temperature"]; !ok {
 		t.Error("temperature removed with empty drop list")
+	}
+}
+
+func TestMutateRequestBody_AllTwelveParamsDropped(t *testing.T) {
+	t.Parallel()
+
+	all := []string{
+		"temperature", "top_p", "top_k", "frequency_penalty", "presence_penalty", "seed",
+		"stop", "logit_bias", "logprobs", "top_logprobs", "n", "parallel_tool_calls",
+	}
+	if got := dropparams.Allowed(); len(got) != len(all) {
+		t.Fatalf("allowlist has %d entries, test covers %d", len(got), len(all))
+	}
+	doc := map[string]any{"model": "fast", "messages": []any{}}
+	for _, k := range all {
+		doc[k] = 1
+	}
+	in, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	out := mutateRequestBody(in, "test-model", false, all)
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	for _, k := range all {
+		if _, ok := got[k]; ok {
+			t.Errorf("%q not dropped", k)
+		}
+	}
+	if _, ok := got["messages"]; !ok {
+		t.Error("messages removed")
+	}
+}
+
+func TestMutateRequestBody_StreamOptionsAndDropsCompose(t *testing.T) {
+	t.Parallel()
+
+	in := `{"model":"fast","stream":true,"temperature":0.5,"top_p":0.9,"messages":[]}`
+	out := mutateRequestBody([]byte(in), "canon", true, []string{"temperature", "top_p"})
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if string(got["model"]) != `"canon"` {
+		t.Errorf("model = %s", got["model"])
+	}
+	if string(got["stream_options"]) != `{"include_usage":true}` {
+		t.Errorf("stream_options = %s", got["stream_options"])
+	}
+	for _, k := range []string{"temperature", "top_p"} {
+		if _, ok := got[k]; ok {
+			t.Errorf("%q not dropped", k)
+		}
+	}
+	if string(got["stream"]) != "true" {
+		t.Errorf("stream = %s", got["stream"])
 	}
 }

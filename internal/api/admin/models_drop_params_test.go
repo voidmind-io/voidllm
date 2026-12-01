@@ -59,6 +59,20 @@ func newDropParamsEnv(t *testing.T) *dropParamsEnv {
 		License:       license.NewHolder(license.Verify("", true)),
 		Log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
+	h.ReloadModels = func(ctx context.Context) error {
+		models, err := database.ListActiveModels(ctx)
+		if err != nil {
+			return err
+		}
+		for i := range models {
+			entry, err := proxy.ModelFromDB(ctx, database, testEncryptionKey, &models[i], "", "", h.Log)
+			if err != nil {
+				return err
+			}
+			reg.AddModel(entry)
+		}
+		return nil
+	}
 	app := fiber.New()
 	admin.RegisterRoutes(app, h, keyCache, testHMACSecret, nil)
 	return &dropParamsEnv{app: app, reg: reg, key: addTestKey(t, keyCache, auth.RoleSystemAdmin, ""), t: t}
@@ -194,4 +208,58 @@ func TestModelDropParams_Update(t *testing.T) {
 			t.Errorf("%s: registry DropParams = %v, want %v", s.name, g, current)
 		}
 	}
+}
+
+// TestModelUpdate_KeepsDeploymentsInRegistry guards the live registry entry
+// built after an update: strategy, retries and deployments (with decrypted
+// keys) must survive a PATCH of an unrelated field, as they do on startup load.
+func TestModelUpdate_KeepsDeploymentsInRegistry(t *testing.T) {
+	t.Parallel()
+
+	e := newDropParamsEnv(t)
+	status, created := e.call("POST", modelURL(), `{"name":"lb","provider":"openai","base_url":"https://api.openai.com/v1","strategy":"round-robin","max_retries":2}`)
+	if status != 201 {
+		t.Fatalf("create status = %d", status)
+	}
+	id := created["id"].(string)
+	depURL := modelItemURL(id) + "/deployments"
+	for _, name := range []string{"a", "b"} {
+		body := fmt.Sprintf(`{"name":%q,"provider":"openai","base_url":"https://%s.example.com/v1","api_key":"dep-key-%s","weight":1}`, name, name, name)
+		if status, _ := e.call("POST", depURL, body); status != 201 {
+			t.Fatalf("create deployment %s status = %d", name, status)
+		}
+	}
+
+	check := func(step string) {
+		t.Helper()
+		m, err := e.reg.Resolve("lb")
+		if err != nil {
+			t.Fatalf("%s: resolve: %v", step, err)
+		}
+		if m.Strategy != "round-robin" || m.MaxRetries != 2 {
+			t.Errorf("%s: strategy/max_retries = %q/%d, want round-robin/2", step, m.Strategy, m.MaxRetries)
+		}
+		if len(m.Deployments) != 2 {
+			t.Fatalf("%s: deployments = %d, want 2", step, len(m.Deployments))
+		}
+		for _, d := range m.Deployments {
+			if d.APIKey != "dep-key-"+d.Name {
+				t.Errorf("%s: deployment %s api key = %q, want decrypted key", step, d.Name, d.APIKey)
+			}
+		}
+	}
+	check("after deployments created")
+
+	if status, _ := e.call("PATCH", modelItemURL(id), `{"drop_params":["temperature"]}`); status != 200 {
+		t.Fatalf("patch status = %d", status)
+	}
+	check("after drop_params patch")
+	if got := e.registryDrop("lb"); !slices.Equal(got, []string{"temperature"}) {
+		t.Errorf("registry DropParams = %v", got)
+	}
+
+	if status, _ := e.call("PATCH", modelItemURL(id), `{"timeout":"45s"}`); status != 200 {
+		t.Fatalf("patch status = %d", status)
+	}
+	check("after timeout patch")
 }

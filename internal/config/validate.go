@@ -164,8 +164,10 @@ func (c *Config) validate() error {
 			errs = append(errs, fmt.Errorf("%s.max_retries: must be >= 0, got %d", prefix, m.MaxRetries))
 		}
 
-		if _, err := dropparams.Normalize(m.DropParams); err != nil {
+		if normalized, err := dropparams.Normalize(m.DropParams); err != nil {
 			errs = append(errs, fmt.Errorf("%s.drop_params: %w", prefix, err))
+		} else if len(normalized) > 0 {
+			c.Models[i].DropParams = normalized
 		}
 
 		if len(m.Deployments) == 0 {
