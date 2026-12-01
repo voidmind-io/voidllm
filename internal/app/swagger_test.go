@@ -31,6 +31,9 @@ func TestSwaggerUIPage(t *testing.T) {
 			t.Errorf("CSP %q missing %q", csp, want)
 		}
 	}
+	if got := resp.Header.Get("X-Frame-Options"); got != "DENY" {
+		t.Errorf("X-Frame-Options = %q, want DENY", got)
+	}
 	if strings.Contains(csp, "unsafe-eval") {
 		t.Errorf("CSP must not allow unsafe-eval: %q", csp)
 	}

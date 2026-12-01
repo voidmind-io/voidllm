@@ -13,6 +13,10 @@ import (
 	uiPkg "github.com/voidmind-io/voidllm/ui"
 )
 
+// spaFrameCSP is the Content-Security-Policy sent with every SPA response. It
+// only forbids embedding the UI in frames on other origins.
+const spaFrameCSP = "frame-ancestors 'none'"
+
 // registerSPAHandler mounts the embedded Vite SPA as a catch-all route on app.
 // Static assets under assets/ are served with long-lived immutable cache headers
 // (Vite uses content-hashed filenames). All other paths fall back to index.html
@@ -41,6 +45,14 @@ func registerSPAHandler(fiberApp *fiber.App, log *slog.Logger) {
 
 	fiberApp.Get("/*", func(c fiber.Ctx) error {
 		reqPath := c.Path()
+
+		// Forbid framing of every UI response (clickjacking). API and proxy
+		// paths that fall through to this catch-all are not UI pages and keep
+		// their headers untouched.
+		if !strings.HasPrefix(reqPath, "/v1/") && !strings.HasPrefix(reqPath, "/api/v1/") {
+			c.Set("X-Frame-Options", "DENY")
+			c.Set("Content-Security-Policy", spaFrameCSP)
+		}
 
 		// Root always serves index.html.
 		if reqPath != "/" {
