@@ -1,5 +1,5 @@
 import React from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -180,7 +180,7 @@ describe('PlaygroundPage — default tab and model selection', () => {
     expect(getModelSelect()).toHaveTextContent('chat-beta')
 
     // Trigger a state update/re-render unrelated to tab or model selection
-    await userEvent.click(screen.getByRole('switch'))
+    await userEvent.click(screen.getByRole('switch', { name: 'Stream response' }))
 
     expect(getModelSelect()).toHaveTextContent('chat-beta')
   })
@@ -209,7 +209,7 @@ describe('PlaygroundPage — default tab and model selection', () => {
     await userEvent.click(screen.getByRole('option', { name: 'chat-beta' }))
 
     // Disable streaming so the mocked response can be a plain JSON body
-    await userEvent.click(screen.getByRole('switch'))
+    await userEvent.click(screen.getByRole('switch', { name: 'Stream response' }))
 
     await userEvent.type(screen.getByPlaceholderText('Type your message...'), 'Hello there')
     await userEvent.click(screen.getByRole('button', { name: /send message/i }))
@@ -219,6 +219,69 @@ describe('PlaygroundPage — default tab and model selection', () => {
     )
     const body = JSON.parse(capturedBodies.get('POST:/api/v1/playground/chat/completions') ?? '{}')
     expect(body.model).toBe('chat-beta')
+  })
+
+  async function sendAndCapture(beforeSend?: () => Promise<void>) {
+    const capturedBodies = new Map<string, string>()
+    setupFetchMock(
+      [
+        availableModelsEntry(CHAT_MODELS),
+        {
+          matcher: (u) => u.includes('/api/v1/playground/chat/completions'),
+          method: 'POST',
+          response: {
+            choices: [{ message: { content: 'ok' } }],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          },
+        },
+      ],
+      capturedBodies,
+    )
+    renderPlaygroundPage()
+    await waitFor(() => expect(getModelSelect()).toHaveTextContent('chat-alpha'))
+    await userEvent.click(screen.getByRole('switch', { name: 'Stream response' }))
+    if (beforeSend) await beforeSend()
+    await userEvent.type(screen.getByPlaceholderText('Type your message...'), 'Hi')
+    await userEvent.click(screen.getByRole('button', { name: /send message/i }))
+    await waitFor(() =>
+      expect(capturedBodies.has('POST:/api/v1/playground/chat/completions')).toBe(true),
+    )
+    return JSON.parse(capturedBodies.get('POST:/api/v1/playground/chat/completions') ?? '{}')
+  }
+
+  it('omits temperature from the request body by default', async () => {
+    const body = await sendAndCapture()
+    expect(body).not.toHaveProperty('temperature')
+    expect(body.max_tokens).toBeDefined()
+  })
+
+  it('includes temperature after turning off model default and changing the slider', async () => {
+    const body = await sendAndCapture(async () => {
+      await userEvent.click(screen.getByRole('switch', { name: 'Model default temperature' }))
+      fireEvent.change(screen.getByRole('slider', { name: 'Temperature' }), {
+        target: { value: '1.2' },
+      })
+    })
+    expect(body.temperature).toBe(1.2)
+  })
+
+  it('omits temperature after toggling model default off, moving the slider, and back on', async () => {
+    const body = await sendAndCapture(async () => {
+      const toggle = screen.getByRole('switch', { name: 'Model default temperature' })
+      await userEvent.click(toggle)
+      fireEvent.change(screen.getByRole('slider', { name: 'Temperature' }), {
+        target: { value: '1.2' },
+      })
+      await userEvent.click(toggle)
+    })
+    expect(body).not.toHaveProperty('temperature')
+  })
+
+  it('sends the initial temperature 0.7 when model default is off and the slider is untouched', async () => {
+    const body = await sendAndCapture(async () => {
+      await userEvent.click(screen.getByRole('switch', { name: 'Model default temperature' }))
+    })
+    expect(body.temperature).toBe(0.7)
   })
 
   it('renders safely with an empty model list and selects no model', async () => {
