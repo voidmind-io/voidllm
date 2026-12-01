@@ -396,7 +396,28 @@ func (r *Registry) ListInfo() []ModelInfo {
 func (r *Registry) AddModel(m Model) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.addModelLocked(m)
+}
 
+// ReplaceModel removes the model registered under oldName, together with its
+// aliases, and adds m in a single critical section, so concurrent lookups never
+// observe the model missing during a rename. When oldName equals m.Name it
+// behaves like AddModel.
+func (r *Registry) ReplaceModel(oldName string, m Model) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if old, exists := r.models[oldName]; exists && oldName != m.Name {
+		for _, alias := range old.Aliases {
+			delete(r.aliases, alias)
+		}
+		delete(r.models, oldName)
+	}
+	r.addModelLocked(m)
+}
+
+// addModelLocked inserts or replaces m. It must be called with r.mu held for writing.
+func (r *Registry) addModelLocked(m Model) {
 	// Remove aliases belonging to the existing model with this name, if any.
 	if old, exists := r.models[m.Name]; exists {
 		for _, alias := range old.Aliases {

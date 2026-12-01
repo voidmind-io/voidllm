@@ -1159,10 +1159,7 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 			h.Log.ErrorContext(ctx, "update model: build registry entry", slog.String("error", entryErr.Error()))
 			h.reloadModelsBestEffort(ctx, "update model")
 		} else {
-			if existing.Name != updated.Name {
-				h.Registry.RemoveModel(existing.Name)
-			}
-			h.Registry.AddModel(entry)
+			h.Registry.ReplaceModel(existing.Name, entry)
 		}
 	} else {
 		h.Registry.RemoveModel(existing.Name)

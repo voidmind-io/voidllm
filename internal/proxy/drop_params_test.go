@@ -316,7 +316,11 @@ func TestLoadDBModels_SkipsModelWithFailingDeploymentLookup(t *testing.T) {
 		t.Fatalf("NewRegistry: %v", err)
 	}
 	logs := &lockedBuf{}
-	if err := proxy.LoadDBModels(ctx, env.d, bytes.Repeat([]byte{7}, 32), reg, slog.New(slog.NewTextHandler(logs, nil))); err != nil {
+	encKey := bytes.Repeat([]byte{7}, 32)
+	if err := proxy.LoadDBModels(ctx, env.d, encKey, reg, slog.New(slog.NewTextHandler(logs, nil)), true); err == nil {
+		t.Fatal("strict LoadDBModels returned nil, want the entry build error")
+	}
+	if err := proxy.LoadDBModels(ctx, env.d, encKey, reg, slog.New(slog.NewTextHandler(logs, nil)), false); err != nil {
 		t.Fatalf("LoadDBModels aborted instead of skipping: %v", err)
 	}
 	if _, err := reg.Resolve("loaded"); err == nil {

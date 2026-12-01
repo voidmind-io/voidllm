@@ -121,11 +121,12 @@ func ModelFromDB(ctx context.Context, store *db.DB, encKey []byte, m *db.Model, 
 
 // LoadDBModels loads every active model from the database into reg: it
 // decrypts model-level API keys and upserts one registry entry per model via
-// ModelFromDB. A model whose entry cannot be built (for example because its
-// deployment lookup fails) is logged and skipped so the remaining models still
-// load. A model-level key that fails to decrypt is logged and the model is
+// ModelFromDB. When strict is true (initial startup load) a model whose entry cannot be
+// built aborts the load with that error. When strict is false (reloads) such a
+// model, for example one whose deployment lookup fails, is logged and skipped
+// so the remaining models still load. A model-level key that fails to decrypt is logged and the model is
 // loaded without a key, matching the historical startup behaviour.
-func LoadDBModels(ctx context.Context, store *db.DB, encKey []byte, reg *Registry, log *slog.Logger) error {
+func LoadDBModels(ctx context.Context, store *db.DB, encKey []byte, reg *Registry, log *slog.Logger, strict bool) error {
 	dbModels, err := store.ListActiveModels(ctx)
 	if err != nil {
 		return fmt.Errorf("list active models: %w", err)
@@ -155,6 +156,9 @@ func LoadDBModels(ctx context.Context, store *db.DB, encKey []byte, reg *Registr
 		}
 		entry, buildErr := ModelFromDB(ctx, store, encKey, m, apiKey, fallbackName, log)
 		if buildErr != nil {
+			if strict {
+				return buildErr
+			}
 			log.LogAttrs(ctx, slog.LevelError, "skipping model: cannot build registry entry",
 				slog.String("model", m.Name),
 				slog.String("error", buildErr.Error()),

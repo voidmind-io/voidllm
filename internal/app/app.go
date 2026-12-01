@@ -368,8 +368,8 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// their API keys, and upserts each one into the registry. It is called once
 	// at startup and again whenever a ChannelModels invalidation is received via
 	// Redis pub/sub so that all instances stay consistent.
-	loadModelsIntoRegistry := func(loadCtx context.Context) error {
-		if loadErr := proxy.LoadDBModels(loadCtx, database, encKey, registry, log); loadErr != nil {
+	loadModelsIntoRegistry := func(loadCtx context.Context, strict bool) error {
+		if loadErr := proxy.LoadDBModels(loadCtx, database, encKey, registry, log, strict); loadErr != nil {
 			return loadErr
 		}
 		gateFallback(registry, licHolder)
@@ -377,7 +377,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	}
 
 	// Step 4b: overlay DB models on top of YAML registry.
-	if err := loadModelsIntoRegistry(ctx); err != nil {
+	if err := loadModelsIntoRegistry(ctx, true); err != nil {
 		return nil, fmt.Errorf("load models from database: %w", err)
 	}
 
@@ -566,7 +566,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				log.LogAttrs(context.Background(), slog.LevelDebug, "redis: key cache invalidated")
 			case voidredis.ChannelModels:
 				// Reload all active models into the registry from the DB.
-				if loadErr := loadModelsIntoRegistry(context.Background()); loadErr != nil {
+				if loadErr := loadModelsIntoRegistry(context.Background(), false); loadErr != nil {
 					log.LogAttrs(context.Background(), slog.LevelError,
 						"redis: reload model registry failed",
 						slog.String("error", loadErr.Error()),
@@ -759,7 +759,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// model registry immediately after storing a new license, even on
 	// deployments that have no Redis (the default single-instance setup).
 	adminHandler.ReloadModels = func(reloadCtx context.Context) error {
-		return loadModelsIntoRegistry(reloadCtx)
+		return loadModelsIntoRegistry(reloadCtx, false)
 	}
 	// Only assign the health checker when it was actually created — a typed nil
 	// (*health.Checker)(nil) satisfies the interface but is NOT == nil when
