@@ -84,6 +84,56 @@ func providerSupportsFormat(providerName string, f apiFormat) bool {
 // response has been written; tryModel skips the deployment.
 var errNativeIncompatible = errors.New("endpoint not supported for provider")
 
+// errEndpointUnsupported is returned by buildUpstreamRequest when a translating
+// adapter (Anthropic, Gemini, Vertex, Bedrock) is asked for an endpoint it
+// cannot translate. No response has been written; tryModel skips the
+// deployment so a fallback to a capable model still works.
+var errEndpointUnsupported = errors.New("endpoint not supported by adapter")
+
+// providerServesPath reports whether a deployment with the given provider can
+// serve the non-native endpoint upstreamPath. Anthropic, Gemini, Vertex and
+// Bedrock adapters only translate chat completions; every other provider
+// (OpenAI-compatible passthrough, Azure) accepts the path as-is.
+func providerServesPath(providerName, upstreamPath string) bool {
+	switch providerName {
+	case "anthropic", "gemini", "vertex", "bedrock":
+		return upstreamPath == "chat/completions"
+	}
+	return true
+}
+
+// modelServesPath reports whether at least one deployment of m (or m itself
+// when it has none) can serve the non-native endpoint upstreamPath.
+func (p *ProxyHandler) modelServesPath(m Model, upstreamPath string) bool {
+	if p.Router == nil || len(m.Deployments) == 0 {
+		return providerServesPath(m.Provider, upstreamPath)
+	}
+	for _, d := range m.Deployments {
+		if providerServesPath(d.Provider, upstreamPath) {
+			return true
+		}
+	}
+	return false
+}
+
+// chainServesPath reports whether m or any model in its fallback chain can
+// serve the non-native endpoint upstreamPath. The walk is bounded by the
+// registry's cycle protection and never mutates handler state.
+func (p *ProxyHandler) chainServesPath(m Model, upstreamPath string) bool {
+	visited := map[string]bool{m.Name: true}
+	for current := m; ; {
+		if p.modelServesPath(current, upstreamPath) {
+			return true
+		}
+		next, ok := p.Registry.FallbackFor(current.Name, visited)
+		if !ok {
+			return false
+		}
+		visited[next.Name] = true
+		current = next
+	}
+}
+
 // nativeBlock explains why a model cannot serve a native endpoint.
 type nativeBlock int
 

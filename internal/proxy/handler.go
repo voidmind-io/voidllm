@@ -338,6 +338,9 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 				"bad_request", "not available while PII filtering is enabled for this model")
 		}
 		model = usable
+	} else if upstreamPath != "chat/completions" && !p.chainServesPath(model, upstreamPath) {
+		return apierror.SendProxy(c, fiber.StatusBadRequest,
+			"bad_request", "endpoint not supported for this model")
 	}
 
 	// visited tracks the canonical names of all models attempted in this
@@ -556,7 +559,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// All candidates (and fallback chain) exhausted without a usable response.
 	if resp == nil {
 		if lastErr != nil {
-			if errors.Is(lastErr, errNativeIncompatible) {
+			if errors.Is(lastErr, errNativeIncompatible) || errors.Is(lastErr, errEndpointUnsupported) {
 				return apierror.SendProxy(c, fiber.StatusBadRequest,
 					"bad_request", "endpoint not supported for this model")
 			}
@@ -753,7 +756,7 @@ func (p *ProxyHandler) tryModel(
 				metrics.RoutingRetriesTotal.WithLabelValues(model.Name, model.Strategy).Inc()
 				continue
 			}
-			if errors.Is(buildErr, errNativeIncompatible) {
+			if errors.Is(buildErr, errNativeIncompatible) || errors.Is(buildErr, errEndpointUnsupported) {
 				// The deployment's provider cannot serve this native endpoint.
 				// Nothing was sent: skip it like an unavailable candidate; the
 				// deferred release settles any breaker reservation.
@@ -1226,15 +1229,12 @@ func (p *ProxyHandler) buildUpstreamRequest(c fiber.Ctx, model Model, body []byt
 		adapter = GetAdapter(model.Provider)
 	}
 
-	// Rerank and score have no translation for the Anthropic and Gemini/Vertex
-	// adapters, which only understand chat requests. Reject them here instead of
-	// forwarding a malformed chat request upstream.
-	if adapter != nil && !isAzureAdapter(adapter) && (upstreamPath == "rerank" || upstreamPath == "score") {
-		if err := apierror.SendProxy(c, fiber.StatusBadRequest,
-			"bad_request", "endpoint not supported for this model"); err != nil {
-			return nil, nil, nil, err
-		}
-		return nil, nil, nil, errResponseSent
+	// The Anthropic, Gemini/Vertex and Bedrock adapters only translate chat
+	// completions. Any other endpoint (completions, embeddings, rerank, score,
+	// images, audio) would be forwarded as a malformed request, so the
+	// deployment is skipped and a fallback to a capable model can take over.
+	if adapter != nil && !providerServesPath(model.Provider, upstreamPath) {
+		return nil, nil, nil, errEndpointUnsupported
 	}
 
 	bedrockIAM := model.Provider == provider.Bedrock && model.BedrockAuth == provider.BedrockAuthIAM
