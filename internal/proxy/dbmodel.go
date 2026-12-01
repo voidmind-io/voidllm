@@ -21,8 +21,8 @@ import (
 // apiKey is the already-decrypted model-level upstream key (empty when none),
 // fallbackName is the resolved canonical name of the fallback model (empty
 // when none). Active deployments are loaded from the database and their keys
-// decrypted with encKey; a deployment whose key cannot be decrypted is
-// registered without a key and the failure is logged.
+// decrypted with encKey; a deployment that has a stored key which cannot be
+// decrypted is excluded from the entry and the failure is logged.
 func ModelFromDB(ctx context.Context, store *db.DB, encKey []byte, m *db.Model, apiKey, fallbackName string, log *slog.Logger) (Model, error) {
 	var aliases []string
 	if m.Aliases != "" {
@@ -58,11 +58,14 @@ func ModelFromDB(ctx context.Context, store *db.DB, encKey []byte, m *db.Model, 
 			var decErr error
 			depAPIKey, decErr = crypto.DecryptString(*dep.APIKeyEncrypted, encKey, []byte("deployment:"+dep.ID))
 			if decErr != nil {
-				log.LogAttrs(ctx, slog.LevelError, "failed to decrypt deployment api key",
+				// A deployment that has a stored key but cannot decrypt it must
+				// not be routed to with an empty key; exclude it.
+				log.LogAttrs(ctx, slog.LevelError, "excluding deployment: failed to decrypt api key",
 					slog.String("model", m.Name),
 					slog.String("deployment", dep.Name),
 					slog.String("error", decErr.Error()),
 				)
+				continue
 			}
 		}
 		deployments = append(deployments, Deployment{
@@ -114,4 +117,51 @@ func ModelFromDB(ctx context.Context, store *db.DB, encKey []byte, m *db.Model, 
 		FallbackModelName: fallbackName,
 		PIIFilter:         m.PIIFilter,
 	}, nil
+}
+
+// LoadDBModels loads every active model from the database into reg: it
+// decrypts model-level API keys and upserts one registry entry per model via
+// ModelFromDB. A model whose entry cannot be built (for example because its
+// deployment lookup fails) is logged and skipped so the remaining models still
+// load. A model-level key that fails to decrypt is logged and the model is
+// loaded without a key, matching the historical startup behaviour.
+func LoadDBModels(ctx context.Context, store *db.DB, encKey []byte, reg *Registry, log *slog.Logger) error {
+	dbModels, err := store.ListActiveModels(ctx)
+	if err != nil {
+		return fmt.Errorf("list active models: %w", err)
+	}
+
+	idToName := make(map[string]string, len(dbModels))
+	for _, m := range dbModels {
+		idToName[m.ID] = m.Name
+	}
+
+	for i := range dbModels {
+		m := &dbModels[i]
+		var apiKey string
+		if m.APIKeyEncrypted != nil && !(m.Provider == provider.Bedrock && m.BedrockAuth == provider.BedrockAuthIAM) {
+			var decErr error
+			apiKey, decErr = crypto.DecryptString(*m.APIKeyEncrypted, encKey, []byte("model:"+m.ID))
+			if decErr != nil {
+				log.LogAttrs(ctx, slog.LevelError, "failed to decrypt model api key",
+					slog.String("model", m.Name),
+					slog.String("error", decErr.Error()),
+				)
+			}
+		}
+		var fallbackName string
+		if m.FallbackModelID != nil {
+			fallbackName = idToName[*m.FallbackModelID]
+		}
+		entry, buildErr := ModelFromDB(ctx, store, encKey, m, apiKey, fallbackName, log)
+		if buildErr != nil {
+			log.LogAttrs(ctx, slog.LevelError, "skipping model: cannot build registry entry",
+				slog.String("model", m.Name),
+				slog.String("error", buildErr.Error()),
+			)
+			continue
+		}
+		reg.AddModel(entry)
+	}
+	return nil
 }

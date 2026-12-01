@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,9 @@ type dropParamsEnv struct {
 	reg *proxy.Registry
 	key string
 	t   *testing.T
+	db  *db.DB
+	// reloads counts ReloadModels invocations.
+	reloads *atomic.Int32
 }
 
 func newDropParamsEnv(t *testing.T) *dropParamsEnv {
@@ -59,23 +63,14 @@ func newDropParamsEnv(t *testing.T) *dropParamsEnv {
 		License:       license.NewHolder(license.Verify("", true)),
 		Log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
+	reloads := &atomic.Int32{}
 	h.ReloadModels = func(ctx context.Context) error {
-		models, err := database.ListActiveModels(ctx)
-		if err != nil {
-			return err
-		}
-		for i := range models {
-			entry, err := proxy.ModelFromDB(ctx, database, testEncryptionKey, &models[i], "", "", h.Log)
-			if err != nil {
-				return err
-			}
-			reg.AddModel(entry)
-		}
-		return nil
+		reloads.Add(1)
+		return proxy.LoadDBModels(ctx, database, testEncryptionKey, reg, h.Log)
 	}
 	app := fiber.New()
 	admin.RegisterRoutes(app, h, keyCache, testHMACSecret, nil)
-	return &dropParamsEnv{app: app, reg: reg, key: addTestKey(t, keyCache, auth.RoleSystemAdmin, ""), t: t}
+	return &dropParamsEnv{app: app, reg: reg, key: addTestKey(t, keyCache, auth.RoleSystemAdmin, ""), t: t, db: database, reloads: reloads}
 }
 
 func (e *dropParamsEnv) call(method, url, body string) (int, map[string]any) {
@@ -262,4 +257,114 @@ func TestModelUpdate_KeepsDeploymentsInRegistry(t *testing.T) {
 		t.Fatalf("patch status = %d", status)
 	}
 	check("after timeout patch")
+}
+
+// breakDeploymentLookup makes ListActiveDeployments fail while the models table
+// keeps working, simulating a transient deployment query error.
+func (e *dropParamsEnv) breakDeploymentLookup() {
+	e.t.Helper()
+	if _, err := e.db.SQL().Exec("DROP TABLE model_deployments"); err != nil {
+		e.t.Fatalf("drop deployments: %v", err)
+	}
+}
+
+func (e *dropParamsEnv) lbModelWithDeployment(name string) string {
+	e.t.Helper()
+	status, created := e.call("POST", modelURL(), fmt.Sprintf(`{"name":%q,"provider":"openai","base_url":"https://api.openai.com/v1","strategy":"round-robin"}`, name))
+	if status != 201 {
+		e.t.Fatalf("create status = %d", status)
+	}
+	id := created["id"].(string)
+	if status, _ := e.call("POST", modelItemURL(id)+"/deployments", `{"name":"d1","provider":"openai","base_url":"https://d1.example.com/v1","api_key":"k","weight":1}`); status != 201 {
+		e.t.Fatalf("create deployment status = %d", status)
+	}
+	return id
+}
+
+func TestModelUpdate_BuildFailureKeepsOldEntryAndReloads(t *testing.T) {
+	t.Parallel()
+
+	e := newDropParamsEnv(t)
+	id := e.lbModelWithDeployment("keep")
+	e.breakDeploymentLookup()
+	before := e.reloads.Load()
+
+	if status, _ := e.call("PATCH", modelItemURL(id), `{"timeout":"45s"}`); status != 200 {
+		t.Fatalf("patch status = %d, want committed record returned", status)
+	}
+	m, err := e.reg.Resolve("keep")
+	if err != nil {
+		t.Fatalf("old entry lost: %v", err)
+	}
+	if len(m.Deployments) != 1 || m.Strategy != "round-robin" {
+		t.Errorf("old entry changed: strategy %q deployments %d", m.Strategy, len(m.Deployments))
+	}
+	if e.reloads.Load() <= before {
+		t.Error("registry reload was not triggered")
+	}
+}
+
+func TestModelUpdate_RenameBuildFailureKeepsOldName(t *testing.T) {
+	t.Parallel()
+
+	e := newDropParamsEnv(t)
+	id := e.lbModelWithDeployment("old-name")
+	e.breakDeploymentLookup()
+	before := e.reloads.Load()
+
+	if status, _ := e.call("PATCH", modelItemURL(id), `{"name":"new-name"}`); status != 200 {
+		t.Fatalf("patch status = %d", status)
+	}
+	if _, err := e.reg.Resolve("old-name"); err != nil {
+		t.Errorf("old entry removed before new one was built: %v", err)
+	}
+	if _, err := e.reg.Resolve("new-name"); err == nil {
+		t.Error("new entry exists although it could not be built")
+	}
+	if e.reloads.Load() <= before {
+		t.Error("registry reload was not triggered")
+	}
+}
+
+func TestModelUpdate_RenameSwapsEntry(t *testing.T) {
+	t.Parallel()
+
+	e := newDropParamsEnv(t)
+	id := e.lbModelWithDeployment("before")
+
+	if status, _ := e.call("PATCH", modelItemURL(id), `{"name":"after"}`); status != 200 {
+		t.Fatalf("patch status = %d", status)
+	}
+	if _, err := e.reg.Resolve("before"); err == nil {
+		t.Error("old name still resolves")
+	}
+	m, err := e.reg.Resolve("after")
+	if err != nil {
+		t.Fatalf("new name missing: %v", err)
+	}
+	if len(m.Deployments) != 1 {
+		t.Errorf("deployments = %d, want 1", len(m.Deployments))
+	}
+}
+
+func TestModelActivate_BuildFailureLeavesModelInactive(t *testing.T) {
+	t.Parallel()
+
+	e := newDropParamsEnv(t)
+	id := e.lbModelWithDeployment("act")
+	if status, _ := e.call("PATCH", modelItemURL(id)+"/deactivate", ""); status != 200 && status != 204 {
+		t.Fatalf("deactivate status = %d", status)
+	}
+	e.breakDeploymentLookup()
+
+	if status, _ := e.call("PATCH", modelItemURL(id)+"/activate", ""); status != 500 {
+		t.Fatalf("activate status = %d, want 500", status)
+	}
+	m, err := e.db.GetModel(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetModel: %v", err)
+	}
+	if m.IsActive {
+		t.Error("model was activated although the registry entry could not be built")
+	}
 }

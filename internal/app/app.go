@@ -41,7 +41,6 @@ import (
 	"github.com/voidmind-io/voidllm/internal/metrics"
 	voidotel "github.com/voidmind-io/voidllm/internal/otel"
 	"github.com/voidmind-io/voidllm/internal/pii"
-	"github.com/voidmind-io/voidllm/internal/provider"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
@@ -370,43 +369,8 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// at startup and again whenever a ChannelModels invalidation is received via
 	// Redis pub/sub so that all instances stay consistent.
 	loadModelsIntoRegistry := func(loadCtx context.Context) error {
-		dbModels, loadErr := database.ListActiveModels(loadCtx)
-		if loadErr != nil {
-			return fmt.Errorf("list active models: %w", loadErr)
-		}
-
-		// Build an id→name map from the loaded models so we can resolve
-		// FallbackModelID to a name without extra DB round-trips.
-		idToName := make(map[string]string, len(dbModels))
-		for _, m := range dbModels {
-			idToName[m.ID] = m.Name
-		}
-
-		for _, m := range dbModels {
-			var apiKey string
-			if m.APIKeyEncrypted != nil && !(m.Provider == provider.Bedrock && m.BedrockAuth == provider.BedrockAuthIAM) {
-				var decErr error
-				apiKey, decErr = crypto.DecryptString(*m.APIKeyEncrypted, encKey, []byte("model:"+m.ID))
-				if decErr != nil {
-					// A decryption failure here means the stored ciphertext is
-					// corrupt or the encryption key has changed. Log and continue
-					// so the remaining models are still loaded.
-					log.LogAttrs(loadCtx, slog.LevelError, "failed to decrypt model api key",
-						slog.String("model", m.Name),
-						slog.String("error", decErr.Error()),
-					)
-				}
-			}
-			var fallbackName string
-			if m.FallbackModelID != nil {
-				fallbackName = idToName[*m.FallbackModelID]
-			}
-
-			entry, buildErr := proxy.ModelFromDB(loadCtx, database, encKey, &m, apiKey, fallbackName, log)
-			if buildErr != nil {
-				return buildErr
-			}
-			registry.AddModel(entry)
+		if loadErr := proxy.LoadDBModels(loadCtx, database, encKey, registry, log); loadErr != nil {
+			return loadErr
 		}
 		gateFallback(registry, licHolder)
 		return nil

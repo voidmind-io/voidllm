@@ -301,6 +301,18 @@ func modelToResponse(m *db.Model, fallbackName string) modelResponse {
 	}
 }
 
+// reloadModelsBestEffort asks the in-process loader to rebuild the registry
+// from the database so it converges after a failed incremental update. A nil
+// ReloadModels is a no-op; failures are logged only.
+func (h *Handler) reloadModelsBestEffort(ctx context.Context, op string) {
+	if h.ReloadModels == nil {
+		return
+	}
+	if err := h.ReloadModels(ctx); err != nil {
+		h.Log.ErrorContext(ctx, op+": reload models", slog.String("error", err.Error()))
+	}
+}
+
 // registryModel builds the live registry entry for a database model, including
 // strategy, retry count and active deployments with decrypted keys, exactly as
 // the startup load does. apiKeyPlaintext is the decrypted model-level key (empty
@@ -667,8 +679,8 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 	if m.IsActive {
 		entry, entryErr := h.registryModel(ctx, m, req.APIKey, req.FallbackModelName)
 		if entryErr != nil {
-			// The DB write succeeded; a process restart reconciles the registry.
 			h.Log.ErrorContext(ctx, "create model: build registry entry", slog.String("error", entryErr.Error()))
+			h.reloadModelsBestEffort(ctx, "create model")
 		} else {
 			h.Registry.AddModel(entry)
 		}
@@ -1127,24 +1139,29 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 	}
 
 	if updated.IsActive {
-		// When the name changed, the registry entry under the old name must be
-		// removed before the updated entry is added under the new name.
-		if existing.Name != updated.Name {
-			h.Registry.RemoveModel(existing.Name)
-		}
 		// When the fallback was cleared, newFallbackName is already empty.
 		if req.FallbackModelName != nil && *req.FallbackModelName == "" {
 			newFallbackName = ""
 		}
+		// Build the new entry before touching the registry: on any failure the
+		// previous entry stays in place and a reload lets the registry converge
+		// with the committed row. The old name is removed only once the entry
+		// under the new name exists.
 		plaintext, decErr := h.decryptModelAPIKey(updated)
+		var entry proxy.Model
+		var entryErr error
 		if decErr != nil {
-			h.Log.ErrorContext(ctx, "update model: decrypt api key for registry", slog.String("error", decErr.Error()))
-			// Registry is not updated but the DB write succeeded — return the
-			// updated record and log the inconsistency. A process restart will
-			// reconcile the registry from the database.
-		} else if entry, entryErr := h.registryModel(ctx, updated, plaintext, newFallbackName); entryErr != nil {
-			h.Log.ErrorContext(ctx, "update model: build registry entry", slog.String("error", entryErr.Error()))
+			entryErr = fmt.Errorf("decrypt api key: %w", decErr)
 		} else {
+			entry, entryErr = h.registryModel(ctx, updated, plaintext, newFallbackName)
+		}
+		if entryErr != nil {
+			h.Log.ErrorContext(ctx, "update model: build registry entry", slog.String("error", entryErr.Error()))
+			h.reloadModelsBestEffort(ctx, "update model")
+		} else {
+			if existing.Name != updated.Name {
+				h.Registry.RemoveModel(existing.Name)
+			}
 			h.Registry.AddModel(entry)
 		}
 	} else {
@@ -1229,18 +1246,15 @@ func (h *Handler) ActivateModel(c fiber.Ctx) error {
 	ctx := c.Context()
 	modelID := c.Params("model_id")
 
-	if err := h.DB.ActivateModel(ctx, modelID); err != nil {
+	// Build the registry entry before committing the activation so a failure
+	// leaves both the database and the registry untouched.
+	m, err := h.DB.GetModel(ctx, modelID)
+	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "model not found")
 		}
-		h.Log.ErrorContext(ctx, "activate model", slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to activate model")
-	}
-
-	m, err := h.DB.GetModel(ctx, modelID)
-	if err != nil {
-		h.Log.ErrorContext(ctx, "activate model: get after activate", slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to retrieve model after activation")
+		h.Log.ErrorContext(ctx, "activate model: get", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to retrieve model")
 	}
 
 	plaintext, err := h.decryptModelAPIKey(m)
@@ -1255,12 +1269,26 @@ func (h *Handler) ActivateModel(c fiber.Ctx) error {
 		h.Log.ErrorContext(ctx, "activate model: build registry entry", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to load model into registry")
 	}
+
+	if err := h.DB.ActivateModel(ctx, modelID); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return apierror.NotFound(c, "model not found")
+		}
+		h.Log.ErrorContext(ctx, "activate model", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to activate model")
+	}
 	h.Registry.AddModel(entry)
 
 	if h.Redis != nil {
 		if pubErr := h.Redis.PublishInvalidation(ctx, voidredis.ChannelModels, "reload"); pubErr != nil {
 			h.Log.ErrorContext(ctx, "activate model: publish invalidation", slog.String("error", pubErr.Error()))
 		}
+	}
+
+	m, err = h.DB.GetModel(ctx, modelID)
+	if err != nil {
+		h.Log.ErrorContext(ctx, "activate model: get after activate", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to retrieve model after activation")
 	}
 
 	return c.JSON(modelToResponse(m, fallbackName))

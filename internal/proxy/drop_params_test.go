@@ -251,3 +251,78 @@ func TestDropParams_FallbackBothHopsApplyOwnListOnly(t *testing.T) {
 		t.Error("fallback hop lost top_p, which is only in the primary list")
 	}
 }
+
+func TestModelFromDB_ExcludesDeploymentWithUndecryptableKey(t *testing.T) {
+	t.Parallel()
+
+	env := newNHEnv(t, nhOpts{})
+	ctx := context.Background()
+	m, err := env.d.CreateModel(ctx, db.CreateModelParams{Name: "mix", Provider: "openai", BaseURL: "http://unused.invalid/v1", Source: "api"})
+	if err != nil {
+		t.Fatalf("CreateModel: %v", err)
+	}
+	encKey := bytes.Repeat([]byte{7}, 32)
+	mk := func(name string, key *string) *db.Deployment {
+		dep, err := env.d.CreateDeployment(ctx, db.CreateDeploymentParams{
+			ModelID: m.ID, Name: name, Provider: "openai", BaseURL: "http://" + name + ".invalid/v1", Weight: 1, APIKeyEncrypted: key,
+		})
+		if err != nil {
+			t.Fatalf("CreateDeployment %s: %v", name, err)
+		}
+		return dep
+	}
+	bad := "not-a-valid-ciphertext"
+	mk("bad", &bad)
+	good := mk("good", nil)
+	enc, err := crypto.EncryptString("secret", encKey, []byte("deployment:"+good.ID))
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	if _, err := env.d.UpdateDeployment(ctx, good.ID, db.UpdateDeploymentParams{APIKeyEncrypted: &enc}); err != nil {
+		t.Fatalf("UpdateDeployment: %v", err)
+	}
+	mk("keyless", nil)
+
+	logs := &lockedBuf{}
+	entry, err := proxy.ModelFromDB(ctx, env.d, encKey, m, "", "", slog.New(slog.NewTextHandler(logs, nil)))
+	if err != nil {
+		t.Fatalf("ModelFromDB: %v", err)
+	}
+	names := map[string]bool{}
+	for _, d := range entry.Deployments {
+		names[d.Name] = true
+	}
+	if names["bad"] || !names["good"] || !names["keyless"] || len(names) != 2 {
+		t.Errorf("deployments = %v, want good and keyless only", names)
+	}
+	if strings.Contains(logs.String(), "secret") || strings.Contains(logs.String(), bad) {
+		t.Errorf("log leaks key material: %s", logs.String())
+	}
+}
+
+func TestLoadDBModels_SkipsModelWithFailingDeploymentLookup(t *testing.T) {
+	t.Parallel()
+
+	env := newNHEnv(t, nhOpts{})
+	ctx := context.Background()
+	if _, err := env.d.CreateModel(ctx, db.CreateModelParams{Name: "loaded", Provider: "openai", BaseURL: "http://x.invalid/v1", Source: "api"}); err != nil {
+		t.Fatalf("CreateModel: %v", err)
+	}
+	if _, err := env.d.SQL().Exec("DROP TABLE model_deployments"); err != nil {
+		t.Fatalf("drop deployments: %v", err)
+	}
+	reg, err := proxy.NewRegistry(nil)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	logs := &lockedBuf{}
+	if err := proxy.LoadDBModels(ctx, env.d, bytes.Repeat([]byte{7}, 32), reg, slog.New(slog.NewTextHandler(logs, nil))); err != nil {
+		t.Fatalf("LoadDBModels aborted instead of skipping: %v", err)
+	}
+	if _, err := reg.Resolve("loaded"); err == nil {
+		t.Error("model with failing deployment lookup was registered")
+	}
+	if !strings.Contains(logs.String(), "skipping model") {
+		t.Errorf("skip not logged: %s", logs.String())
+	}
+}
