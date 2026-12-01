@@ -250,12 +250,21 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			"service_unavailable", "server is shutting down")
 	}
 
-	// format is derived once from the path. Native endpoints accept POST only,
-	// and sub-resources such as GET /v1/responses/{id} are not proxied. Both
-	// are rejected before any limit is charged or upstream is contacted.
+	// Every /v1 endpoint except the model listing accepts POST only. Other
+	// methods are rejected before any limit is charged or upstream is
+	// contacted.
 	upstreamPath := path.Clean(strings.TrimPrefix(c.Path(), "/v1/"))
+	if c.Method() != fiber.MethodPost && upstreamPath != "models" && !strings.HasPrefix(upstreamPath, "models/") {
+		c.Set(fiber.HeaderAllow, fiber.MethodPost)
+		return apierror.SendProxy(c, fiber.StatusMethodNotAllowed,
+			"method_not_allowed", "method not allowed")
+	}
+
+	// format is derived once from the path. Sub-resources of native endpoints
+	// such as GET /v1/responses/{id} are not proxied and are rejected the same
+	// way.
 	format := formatForPath(upstreamPath)
-	if (format.native() && c.Method() != fiber.MethodPost) || isUnsupportedNativeSubpath(upstreamPath) {
+	if isUnsupportedNativeSubpath(upstreamPath) {
 		return apierror.SendProxy(c, fiber.StatusBadRequest,
 			"bad_request", "unsupported API endpoint")
 	}
@@ -996,7 +1005,13 @@ func (p *ProxyHandler) readAndValidateBody(c fiber.Ctx, maxRequestBody int) ([]b
 	}
 
 	var envelope requestEnvelope
-	if err := jsonx.Unmarshal(body, &envelope); err != nil || envelope.Model == "" {
+	if len(body) == 0 || jsonx.Unmarshal(body, &envelope) != nil {
+		if err := apierror.SendProxy(c, fiber.StatusBadRequest, "bad_request", "invalid JSON body"); err != nil {
+			return nil, requestEnvelope{}, err
+		}
+		return nil, requestEnvelope{}, errResponseSent
+	}
+	if envelope.Model == "" {
 		if err := apierror.SendProxy(c, fiber.StatusBadRequest, "bad_request", "model field is required"); err != nil {
 			return nil, requestEnvelope{}, err
 		}

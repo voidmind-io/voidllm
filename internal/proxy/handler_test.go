@@ -508,6 +508,7 @@ func TestHandle_ErrorCases(t *testing.T) {
 		body       string
 		wantStatus int
 		wantCode   string
+		wantMsg    string
 	}{
 		{
 			name:       "unknown model returns 404",
@@ -520,24 +521,28 @@ func TestHandle_ErrorCases(t *testing.T) {
 			body:       ``,
 			wantStatus: http.StatusBadRequest,
 			wantCode:   "bad_request",
+			wantMsg:    "invalid JSON body",
 		},
 		{
 			name:       "body without model field returns 400",
 			body:       `{"messages":[{"role":"user","content":"hi"}]}`,
 			wantStatus: http.StatusBadRequest,
 			wantCode:   "bad_request",
+			wantMsg:    "model field is required",
 		},
 		{
 			name:       "model field empty string returns 400",
 			body:       `{"model":"","messages":[]}`,
 			wantStatus: http.StatusBadRequest,
 			wantCode:   "bad_request",
+			wantMsg:    "model field is required",
 		},
 		{
 			name:       "invalid JSON returns 400",
 			body:       `not-json`,
 			wantStatus: http.StatusBadRequest,
 			wantCode:   "bad_request",
+			wantMsg:    "invalid JSON body",
 		},
 	}
 
@@ -577,7 +582,62 @@ func TestHandle_ErrorCases(t *testing.T) {
 			if errResp.Error.Message == "" {
 				t.Error("error.message is empty")
 			}
+			if tc.wantMsg != "" && errResp.Error.Message != tc.wantMsg {
+				t.Errorf("error.message = %q, want %q", errResp.Error.Message, tc.wantMsg)
+			}
 		})
+	}
+}
+
+func TestHandle_WrongMethodReturns405(t *testing.T) {
+	t.Parallel()
+
+	upstream, captured := upstreamCapture(t, http.StatusOK, `{}`, nil)
+	app := testApp(t, testProxyHandler(t, upstream.URL))
+
+	for _, path := range []string{"/v1/chat/completions", "/v1/completions", "/v1/embeddings", "/v1/rerank", "/v1/images/generations"} {
+		for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+			req := httptest.NewRequest(method, path, nil)
+			resp, err := app.Test(req, testTimeout)
+			if err != nil {
+				t.Fatalf("app.Test: %v", err)
+			}
+			var errResp apierror.Response
+			_ = json.NewDecoder(resp.Body).Decode(&errResp)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusMethodNotAllowed {
+				t.Errorf("%s %s: status = %d, want 405", method, path, resp.StatusCode)
+			}
+			if got := resp.Header.Get("Allow"); got != "POST" {
+				t.Errorf("%s %s: Allow = %q, want POST", method, path, got)
+			}
+			if errResp.Error.Code != "method_not_allowed" {
+				t.Errorf("%s %s: error.code = %q, want method_not_allowed", method, path, errResp.Error.Code)
+			}
+		}
+	}
+	if captured.Path != "" {
+		t.Errorf("upstream was contacted at %q", captured.Path)
+	}
+}
+
+func TestHandle_ValidJSONWithoutModelIsModelRequired(t *testing.T) {
+	t.Parallel()
+
+	upstream, _ := upstreamCapture(t, http.StatusOK, `{}`, nil)
+	app := testApp(t, testProxyHandler(t, upstream.URL))
+	for _, body := range []string{`{}`, `null`, `{"messages":[]}`} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+		resp, err := app.Test(req, testTimeout)
+		if err != nil {
+			t.Fatalf("app.Test: %v", err)
+		}
+		var errResp apierror.Response
+		_ = json.NewDecoder(resp.Body).Decode(&errResp)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest || errResp.Error.Message != "model field is required" {
+			t.Errorf("body %s: status %d message %q, want 400 model field is required", body, resp.StatusCode, errResp.Error.Message)
+		}
 	}
 }
 

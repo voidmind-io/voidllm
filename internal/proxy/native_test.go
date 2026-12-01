@@ -746,10 +746,21 @@ func TestNative_UnsupportedMethodsAndSubpaths(t *testing.T) {
 		{http.MethodGet, "/v1/responses"},
 		{http.MethodGet, "/v1/messages"},
 	} {
-		status, _, body := rig.do(t, tc.method, tc.path, "", map[string]string{"Authorization": "Bearer " + rig.key})
-		if status != http.StatusBadRequest {
-			t.Errorf("%s %s: status = %d, want 400; body %s", tc.method, tc.path, status, body)
+		status, hdr, body := rig.do(t, tc.method, tc.path, "", map[string]string{"Authorization": "Bearer " + rig.key})
+		if status != http.StatusMethodNotAllowed {
+			t.Errorf("%s %s: status = %d, want 405; body %s", tc.method, tc.path, status, body)
 		}
+		if got := hdr.Get("Allow"); got != "POST" {
+			t.Errorf("%s %s: Allow = %q, want POST", tc.method, tc.path, got)
+		}
+		if tc.path == "/v1/messages" && !strings.Contains(body, `"type":"error"`) {
+			t.Errorf("%s %s: body is not an Anthropic error envelope: %s", tc.method, tc.path, body)
+		}
+	}
+	status, _, body := rig.do(t, http.MethodPost, "/v1/responses/resp_1", `{"model":"native-model"}`,
+		map[string]string{"Authorization": "Bearer " + rig.key})
+	if status != http.StatusBadRequest {
+		t.Errorf("POST /v1/responses/resp_1: status = %d, want 400; body %s", status, body)
 	}
 	if hits.Load() != 0 {
 		t.Errorf("upstream was contacted %d times", hits.Load())
