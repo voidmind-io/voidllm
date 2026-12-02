@@ -23,6 +23,8 @@ import OrgDetailMembersTab from './pages/OrgDetailMembersTab'
 import OrgDetailTeamsTab from './pages/OrgDetailTeamsTab'
 import OrgDetailSettingsTab from './pages/OrgDetailSettingsTab'
 import OrgDetailSSOTab from './pages/OrgDetailSSOTab'
+import OrgDetailAlertsTab from './pages/OrgDetailAlertsTab'
+import OrgAlertsTab from './pages/OrgAlertsTab'
 import SSOConfigPage from './pages/SSOConfigPage'
 import ServiceAccountsPage from './pages/ServiceAccountsPage'
 import ModelsLayout from './pages/ModelsLayout'
@@ -181,6 +183,7 @@ export default function App() {
                 <Route path="users" element={<OrgUsersPage />} />
                 <Route path="models" element={<ModelsAccessTab />} />
                 <Route path="mcp-access" element={<MCPAccessTab />} />
+                <Route path="alerts" element={<OrgAlertsTab />} />
               </Route>
               <Route path="service-accounts" element={<ServiceAccountsPage />} />
               <Route path="models" element={<ModelsLayout />} />
@@ -201,6 +204,7 @@ export default function App() {
                 <Route path="teams" element={<OrgDetailTeamsTab />} />
                 <Route path="settings" element={<OrgDetailSettingsTab />} />
                 <Route path="sso" element={<OrgDetailSSOTab />} />
+                <Route path="alerts" element={<OrgDetailAlertsTab />} />
               </Route>
               <Route path="users" element={<SystemUsersPage />} />
               <Route path="mcp-servers" element={<MCPServersPage />} />
