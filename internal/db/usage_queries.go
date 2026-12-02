@@ -394,11 +394,11 @@ func (d *DB) QueryUsageSeed(ctx context.Context, monthStart, dayStart time.Time)
 // events recorded from from (inclusive) until until (exclusive; the zero time
 // means no upper bound) and returns one row per (org_id, team_id, user_id,
 // key_id) with the columns (org_id, team_id, user_id, key_id, tokens,
-// cost_micros, day_tokens, day_cost_micros): tokens and cost sum every event
+// cost_nanos, day_tokens, day_cost_nanos): tokens and cost sum every event
 // in the range, the day columns only those recorded on or after dayStart.
 // team_id and user_id are empty strings when NULL. Costs are integers in
-// micro-units of the currency: each event's cost estimate is rounded to the
-// nearest micro-unit before it is summed, the same way the budget counters
+// nano-units of the currency: each event's cost estimate is rounded to the
+// nearest nano-unit before it is summed, the same way the budget counters
 // round the cost of a single request, so the aggregate equals what they
 // counted event by event. Events without pricing cost 0, and negative token
 // counts or costs count as 0. The range filter uses the created_at index, so
@@ -411,14 +411,29 @@ func (d *DB) QueryUsageTotals(ctx context.Context, from, until, dayStart time.Ti
 	// (PostgreSQL rounds double precision half to even). cost_estimate is
 	// single precision on PostgreSQL and is widened before the arithmetic,
 	// like the driver widens it when the seed query returns it.
-	const micros = "CASE WHEN cost_estimate > 0 " +
-		"THEN FLOOR(CAST(cost_estimate AS DOUBLE PRECISION) * 1000000.0 + 0.5) ELSE 0 END"
-	// The day start is bound twice: SQLite placeholders cannot be reused.
-	query := "SELECT org_id, COALESCE(team_id, ''), COALESCE(user_id, ''), key_id, " +
-		"CAST(COALESCE(SUM(" + tokens + "), 0) AS BIGINT), " +
-		"CAST(COALESCE(SUM(" + micros + "), 0) AS BIGINT), " +
-		"CAST(COALESCE(SUM(CASE WHEN created_at >= " + p(1) + " THEN " + tokens + " ELSE 0 END), 0) AS BIGINT), " +
-		"CAST(COALESCE(SUM(CASE WHEN created_at >= " + p(2) + " THEN " + micros + " ELSE 0 END), 0) AS BIGINT) " +
+	// Each event is capped at money.MaxEventNanos (like NanosFromCost does)
+	// and each sum at 9e18, so the BIGINT cast cannot overflow on
+	// PostgreSQL. CASE is used instead of LEAST/MIN(a, b) because it is
+	// portable across both dialects.
+	const eventCap = "1000000000000000.0"
+	const sumCap = "9000000000000000000.0"
+	const nanos = "CASE WHEN cost_estimate > 0 THEN CASE WHEN " +
+		"CAST(cost_estimate AS DOUBLE PRECISION) * 1000000000.0 >= " + eventCap + " THEN " + eventCap + " ELSE " +
+		"FLOOR(CAST(cost_estimate AS DOUBLE PRECISION) * 1000000000.0 + 0.5) END ELSE 0 END"
+	capped := func(col string) string {
+		return "CAST(CASE WHEN " + col + " > " + sumCap + " THEN " + sumCap + " ELSE " + col + " END AS BIGINT)"
+	}
+	// The sums are aggregated as double precision in an inner query and capped
+	// and cast in the outer one, so the capped expression is not repeated
+	// (SQLite placeholders cannot be reused). The day start is bound twice
+	// for the same reason.
+	query := "SELECT org_id, team_id, user_id, key_id, tokens, " + capped("cost_nanos") + ", day_tokens, " +
+		capped("day_cost_nanos") + " FROM (" +
+		"SELECT org_id, COALESCE(team_id, '') AS team_id, COALESCE(user_id, '') AS user_id, key_id, " +
+		"CAST(COALESCE(SUM(" + tokens + "), 0) AS BIGINT) AS tokens, " +
+		"CAST(COALESCE(SUM(" + nanos + "), 0) AS DOUBLE PRECISION) AS cost_nanos, " +
+		"CAST(COALESCE(SUM(CASE WHEN created_at >= " + p(1) + " THEN " + tokens + " ELSE 0 END), 0) AS BIGINT) AS day_tokens, " +
+		"CAST(COALESCE(SUM(CASE WHEN created_at >= " + p(2) + " THEN " + nanos + " ELSE 0 END), 0) AS DOUBLE PRECISION) AS day_cost_nanos " +
 		"FROM usage_events WHERE created_at >= " + p(3)
 	day := FormatTimestamp(dayStart)
 	args := []any{day, day, FormatTimestamp(from)}
@@ -426,7 +441,7 @@ func (d *DB) QueryUsageTotals(ctx context.Context, from, until, dayStart time.Ti
 		query += " AND created_at < " + p(4)
 		args = append(args, FormatTimestamp(until))
 	}
-	query += " GROUP BY org_id, COALESCE(team_id, ''), COALESCE(user_id, ''), key_id"
+	query += " GROUP BY org_id, COALESCE(team_id, ''), COALESCE(user_id, ''), key_id) totals"
 
 	rows, err := d.sql.QueryContext(ctx, query, args...)
 	if err != nil {

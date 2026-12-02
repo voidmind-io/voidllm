@@ -38,9 +38,9 @@ func TestBudgetKeyLayout(t *testing.T) {
 		metric, bucket, scope, want string
 	}{
 		{BudgetMetricTokens, "d:2026-11-04", "key:k1", "voidllm:budget:tok:d:2026-11-04:key:k1"},
-		{BudgetMetricCost, "m:2026-11", "user:org1:user1", "voidllm:budget:cost:m:2026-11:user:org1:user1"},
+		{BudgetMetricCost, "m:2026-11", "user:org1:user1", "voidllm:budget:costn:m:2026-11:user:org1:user1"},
 		{BudgetMetricTokens, "m:2026-11", "team:t1", "voidllm:budget:tok:m:2026-11:team:t1"},
-		{BudgetMetricCost, "d:2026-11-04", "org:o1", "voidllm:budget:cost:d:2026-11-04:org:o1"},
+		{BudgetMetricCost, "d:2026-11-04", "org:o1", "voidllm:budget:costn:d:2026-11-04:org:o1"},
 	}
 	for _, tc := range tests {
 		if got := c.BudgetKey(tc.metric, tc.bucket, tc.scope); got != tc.want {

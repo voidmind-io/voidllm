@@ -2,11 +2,12 @@ package db
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 )
 
-// totalsRow is one scanned QueryUsageTotals row; costs are in micro-units.
+// totalsRow is one scanned QueryUsageTotals row; costs are in nano-units.
 type totalsRow struct {
 	orgID, teamID, userID, keyID string
 	tokens, dayTokens            int64
@@ -66,8 +67,8 @@ func TestQueryUsageTotals(t *testing.T) {
 			{id: "t5", keyID: "k2", orgID: "o1", tokens: 50, createdAt: noon.Add(-time.Hour)},
 			// Another org, only earlier in the month.
 			{id: "t6", keyID: "k3", userID: "u9", orgID: "o2", tokens: 700, cost: cost(25), createdAt: monthStart.Add(48 * time.Hour)},
-			// Costs are rounded per event: three events of 0.4 micro-units
-			// are 0, not 1; one of 0.6 is 1.
+			// Costs are rounded per event to nano-units: three events of 400
+			// nanos and one of 600 nanos are 1800 nanos.
 			{id: "t7", keyID: "k4", orgID: "o2", tokens: 1, cost: cost(0.0000004), createdAt: noon},
 			{id: "t8", keyID: "k4", orgID: "o2", tokens: 1, cost: cost(0.0000004), createdAt: noon},
 			{id: "t9", keyID: "k4", orgID: "o2", tokens: 1, cost: cost(0.0000004), createdAt: noon},
@@ -82,10 +83,10 @@ func TestQueryUsageTotals(t *testing.T) {
 		// Open range from the month start.
 		got := queryTotals(t, d, monthStart, time.Time{}, dayStart)
 		want := map[string]totalsRow{
-			"k1/t1/u1": {orgID: "o1", teamID: "t1", userID: "u1", keyID: "k1", tokens: 128, dayTokens: 8, cost: 12800, dayCost: 800},
+			"k1/t1/u1": {orgID: "o1", teamID: "t1", userID: "u1", keyID: "k1", tokens: 128, dayTokens: 8, cost: 12_800_000, dayCost: 800_000},
 			"k2//":     {orgID: "o1", keyID: "k2", tokens: 50, dayTokens: 50},
-			"k3//u9":   {orgID: "o2", userID: "u9", keyID: "k3", tokens: 700, cost: 25_000_000},
-			"k4//":     {orgID: "o2", keyID: "k4", tokens: 4, dayTokens: 4, cost: 1, dayCost: 1},
+			"k3//u9":   {orgID: "o2", userID: "u9", keyID: "k3", tokens: 700, cost: 25_000_000_000},
+			"k4//":     {orgID: "o2", keyID: "k4", tokens: 4, dayTokens: 4, cost: 1800, dayCost: 1800},
 		}
 		if len(got) != len(want) {
 			t.Fatalf("QueryUsageTotals() returned %d rows, want %d: %+v", len(got), len(want), got)
@@ -99,7 +100,7 @@ func TestQueryUsageTotals(t *testing.T) {
 		// Bounded range: from is inclusive, until exclusive.
 		bounded := queryTotals(t, d, dayStart, noon, dayStart)
 		wantBounded := map[string]totalsRow{
-			"k1/t1/u1": {orgID: "o1", teamID: "t1", userID: "u1", keyID: "k1", tokens: 3, dayTokens: 3, cost: 300, dayCost: 300},
+			"k1/t1/u1": {orgID: "o1", teamID: "t1", userID: "u1", keyID: "k1", tokens: 3, dayTokens: 3, cost: 300_000, dayCost: 300_000},
 			"k2//":     {orgID: "o1", keyID: "k2", tokens: 50, dayTokens: 50},
 		}
 		if len(bounded) != len(wantBounded) {
@@ -125,6 +126,37 @@ func TestQueryUsageTotals(t *testing.T) {
 		future := monthStart.AddDate(1, 0, 0)
 		if none := queryTotals(t, d, future, time.Time{}, future); len(none) != 0 {
 			t.Errorf("QueryUsageTotals(future) = %+v, want no rows", none)
+		}
+	})
+}
+
+// TestQueryUsageTotals_RoundsPerEventAndCapsHugeCosts verifies that costs are
+// rounded per event to nano-units (three events of 0.4 nano-units count 0, not
+// 1 as their sum would), and that an absurdly large stored estimate is capped
+// per event and does not make the query fail.
+func TestQueryUsageTotals_RoundsPerEventAndCapsHugeCosts(t *testing.T) {
+	t.Parallel()
+
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		monthStart := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+		dayStart := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+		noon := dayStart.Add(12 * time.Hour)
+		cost := func(v float64) *float64 { return &v }
+
+		for i, c := range []float64{4e-10, 4e-10, 4e-10} {
+			insertSeedEvent(t, d, seedEvent{id: fmt.Sprintf("r%d", i), keyID: "kr", orgID: "o1", tokens: 1, cost: cost(c), createdAt: noon})
+		}
+		for i := range 10 {
+			insertSeedEvent(t, d, seedEvent{id: fmt.Sprintf("h%d", i), keyID: "kh", orgID: "o1", tokens: 1, cost: cost(1e30), createdAt: noon})
+		}
+
+		got := queryTotals(t, d, monthStart, time.Time{}, dayStart)
+		if r := got["kr//"]; r.cost != 0 || r.dayCost != 0 {
+			t.Errorf("three events of 0.4 nano-units = %+v, want cost 0", r)
+		}
+		const wantHuge = 10 * 1_000_000_000_000_000
+		if h := got["kh//"]; h.cost != wantHuge || h.dayCost != wantHuge {
+			t.Errorf("ten huge events = %+v, want cost %d (each capped at 1e15)", h, int64(wantHuge))
 		}
 	})
 }

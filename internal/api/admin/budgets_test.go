@@ -276,7 +276,10 @@ func TestBudgetStatus_ValuesAndWindows(t *testing.T) {
 
 	// 850 tokens on the org (limit 1000 daily) and 2.50 on team key 1 (daily
 	// cost limit 10.00), both through team1 and user A.
-	f.counter.Add(ctx, ratelimit.Scopes{KeyID: f.teamKey1.ID, TeamID: f.team1.ID, OrgID: f.org.ID}, ratelimit.Usage{Tokens: 850, CostMicros: 2_500_000})
+	f.counter.Add(ctx, ratelimit.Scopes{KeyID: f.teamKey1.ID, TeamID: f.team1.ID, OrgID: f.org.ID}, ratelimit.Usage{Tokens: 850, CostNanos: 2_500_000_000})
+	// 1500 more nano-units on the org only: the display rounds half up to
+	// whole micro-units (2.500002), the percent comes from the nano total.
+	f.counter.Add(ctx, ratelimit.Scopes{KeyID: "unlimited-key", OrgID: f.org.ID}, ratelimit.Usage{CostNanos: 1_500})
 
 	orgAdmin := f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleOrgAdmin, ID: "oa"})
 	got := f.status(t, orgAdmin)
@@ -302,7 +305,7 @@ func TestBudgetStatus_ValuesAndWindows(t *testing.T) {
 		t.Errorf("daily resets_at = %q", orgTok.ResetsAt)
 	}
 	orgCost := find("org", "cost", "monthly", f.org.ID)
-	if orgCost == nil || orgCost.Limit != "100.00" || orgCost.Used != "2.50" || orgCost.Percent != 2.5 {
+	if orgCost == nil || orgCost.Limit != "100.00" || orgCost.Used != "2.500002" || orgCost.Percent != 2.5 {
 		t.Fatalf("org monthly cost = %+v", orgCost)
 	}
 	if orgCost.ResetsAt != "2027-01-01T00:00:00Z" {

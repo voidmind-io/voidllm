@@ -553,7 +553,7 @@ func TestMemoryBudgetCounter_RolloverLosesNoIncrements(t *testing.T) {
 		goroutines = 16
 		addsEach   = 200
 		tokens     = 3
-		costMicros = 7
+		costNanos  = 7
 	)
 	before := time.Date(2026, 3, 31, 23, 59, 59, 0, time.UTC)
 	after := time.Date(2026, 4, 1, 0, 0, 1, 0, time.UTC)
@@ -582,7 +582,7 @@ func TestMemoryBudgetCounter_RolloverLosesNoIncrements(t *testing.T) {
 				defer wg.Done()
 				<-start
 				for range addsEach {
-					tc.Add(context.Background(), scopes, Usage{Tokens: tokens, CostMicros: costMicros})
+					tc.Add(context.Background(), scopes, Usage{Tokens: tokens, CostNanos: costNanos})
 				}
 			}()
 		}
@@ -606,7 +606,7 @@ func TestMemoryBudgetCounter_RolloverLosesNoIncrements(t *testing.T) {
 			KeyScope("roll-key"), UserScope("roll-org", "roll-user"), TeamScope("roll-team"), OrgScope("roll-org"),
 		} {
 			got := tc.usage(scope, w)
-			want := Usage{Tokens: n * tokens, CostMicros: n * costMicros}
+			want := Usage{Tokens: n * tokens, CostNanos: n * costNanos}
 			if got.Daily != want || got.Monthly != want {
 				t.Fatalf("round %d scope %s: usage = daily %+v / monthly %+v, want %+v for %d adds in the new window",
 					round, scope, got.Daily, got.Monthly, want, n)
@@ -686,10 +686,10 @@ func TestMemoryBudgetCounter_CostCarriedThrough(t *testing.T) {
 
 	tc := NewMemoryBudgetCounter()
 	scopes := Scopes{KeyID: "cost-key", UserID: "cost-user", TeamID: "cost-team", OrgID: "cost-org"}
-	tc.Add(context.Background(), scopes, Usage{Tokens: 10, CostMicros: 2_500_000})
-	tc.Add(context.Background(), scopes, Usage{Tokens: 5, CostMicros: 500_000})
+	tc.Add(context.Background(), scopes, Usage{Tokens: 10, CostNanos: 2_500_000_000})
+	tc.Add(context.Background(), scopes, Usage{Tokens: 5, CostNanos: 500_000_000})
 	// Negative amounts are ignored.
-	tc.Add(context.Background(), scopes, Usage{Tokens: -100, CostMicros: -100})
+	tc.Add(context.Background(), scopes, Usage{Tokens: -100, CostNanos: -100})
 
 	keys := []string{
 		KeyScope("cost-key"), UserScope("cost-org", "cost-user"), TeamScope("cost-team"), OrgScope("cost-org"),
@@ -702,7 +702,7 @@ func TestMemoryBudgetCounter_CostCarriedThrough(t *testing.T) {
 	if len(snap) != len(keys) {
 		t.Fatalf("Snapshot() returned %d entries, want %d", len(snap), len(keys))
 	}
-	want := Usage{Tokens: 15, CostMicros: 3_000_000}
+	want := Usage{Tokens: 15, CostNanos: 3_000_000_000}
 	for _, k := range keys[:4] {
 		if snap[k].Daily != want || snap[k].Monthly != want {
 			t.Errorf("Snapshot()[%q] = %+v, want daily and monthly %+v", k, snap[k], want)
@@ -818,12 +818,12 @@ func (f *fakeTotalsScanner) Scan(dest ...any) error {
 	*dest[2].(*string) = r.userID
 	*dest[3].(*string) = r.keyID
 	*dest[4].(*int64) = r.tokens
-	*dest[5].(*int64) = int64(money.FromCost(r.cost))
+	*dest[5].(*int64) = money.NanosFromCost(r.cost)
 	*dest[6].(*int64) = 0
 	*dest[7].(*int64) = 0
 	if !r.at.Before(f.dayStart) {
 		*dest[6].(*int64) = r.tokens
-		*dest[7].(*int64) = int64(money.FromCost(r.cost))
+		*dest[7].(*int64) = money.NanosFromCost(r.cost)
 	}
 	return nil
 }
@@ -906,15 +906,15 @@ func TestMemoryBudgetCounter_Seed_PopulatesUserScope(t *testing.T) {
 // TestMemoryBudgetCounter_Seed_OneQueryFeedsBothWindows verifies that Seed
 // reads the database once, that every row counts towards the month but only
 // rows of the current day towards the day, and that cost is converted to
-// micro-units by rounding.
+// nano-units by rounding.
 func TestMemoryBudgetCounter_Seed_OneQueryFeedsBothWindows(t *testing.T) {
 	t.Parallel()
 
 	tc := NewMemoryBudgetCounter()
 	seeder := &fakeUsageSeeder{rows: []seedRow{
 		{keyID: "seed-once-key", teamID: "seed-once-team", orgID: "seed-once-org", userID: "seed-once-user", tokens: 300, cost: 0.0123456},
-		{keyID: "seed-once-key", orgID: "seed-once-org", tokens: 200, cost: 0.0000004}, // rounds to 0
-		{keyID: "seed-once-key", orgID: "seed-once-org", tokens: 1, cost: 0.0000006},   // rounds to 1
+		{keyID: "seed-once-key", orgID: "seed-once-org", tokens: 200, cost: 0.0000004}, // 400 nanos
+		{keyID: "seed-once-key", orgID: "seed-once-org", tokens: 1, cost: 0.0000006},   // 600 nanos
 		{keyID: "seed-once-key", teamID: "seed-once-team", orgID: "seed-once-org", tokens: 4000, cost: 1, earlierThisMonth: true},
 	}}
 	if err := tc.Seed(context.Background(), seeder); err != nil {
@@ -929,15 +929,15 @@ func TestMemoryBudgetCounter_Seed_OneQueryFeedsBothWindows(t *testing.T) {
 		t.Fatalf("Snapshot() error = %v", err)
 	}
 	wantKey := WindowUsage{
-		Daily:   Usage{Tokens: 501, CostMicros: 12347},
-		Monthly: Usage{Tokens: 4501, CostMicros: 1_012_347},
+		Daily:   Usage{Tokens: 501, CostNanos: 12_346_600},
+		Monthly: Usage{Tokens: 4501, CostNanos: 1_012_346_600},
 	}
 	if got := snap[KeyScope("seed-once-key")]; got != wantKey {
 		t.Errorf("key usage = %+v, want %+v", got, wantKey)
 	}
 	wantTeam := WindowUsage{
-		Daily:   Usage{Tokens: 300, CostMicros: 12346},
-		Monthly: Usage{Tokens: 4300, CostMicros: 1_012_346},
+		Daily:   Usage{Tokens: 300, CostNanos: 12_345_600},
+		Monthly: Usage{Tokens: 4300, CostNanos: 1_012_345_600},
 	}
 	if got := snap[TeamScope("seed-once-team")]; got != wantTeam {
 		t.Errorf("team usage = %+v, want %+v", got, wantTeam)
@@ -1019,7 +1019,7 @@ func TestMemoryBudgetCounter_Seed_NegativeValuesCountAsZero(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Snapshot() error = %v", err)
 	}
-	want := Usage{Tokens: 300, CostMicros: 750_000}
+	want := Usage{Tokens: 300, CostNanos: 750_000_000}
 	if got := snap[OrgScope("neg-org")]; got.Daily != want || got.Monthly != want {
 		t.Errorf("usage = %+v, want daily and monthly %+v", got, want)
 	}

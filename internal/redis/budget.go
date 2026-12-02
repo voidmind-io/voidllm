@@ -12,8 +12,12 @@ import (
 const (
 	// BudgetMetricTokens is the key segment of token counters.
 	BudgetMetricTokens = "tok"
-	// BudgetMetricCost is the key segment of cost counters.
-	BudgetMetricCost = "cost"
+	// BudgetMetricCost is the key segment of cost counters. Cost counters hold
+	// nano-units; the segment is versioned ("costn", formerly "cost" with
+	// micro-units) so that instances of different versions during a rolling
+	// deploy never sum fields of different units. Counters under the old
+	// segment expire through their own expiry.
+	BudgetMetricCost = "costn"
 )
 
 // BudgetValue is the usage one instance reports for one budget counter,
@@ -30,9 +34,11 @@ type BudgetValue struct {
 // budgetSumScript returns, for every key, the sum of all fields of the hash
 // stored there (0 for a missing key). Summing on the server keeps a budget
 // check at one round trip and one small reply regardless of how many
-// instances reported into a counter. Sums are exact up to 2^53. A key of the
-// wrong type or a non-numeric field counts as 0 for that counter only, so one
-// broken counter cannot hide the others.
+// instances reported into a counter. Lua numbers are doubles, so sums are
+// exact up to 2^53 (about 9e15 nano-units, 9 million currency units); above
+// that they may be off by a few nano-units, far below the micro-unit
+// resolution of limits. A key of the wrong type or a non-numeric field counts
+// as 0 for that counter only, so one broken counter cannot hide the others.
 var budgetSumScript = goredis.NewScript(`
 local sums = {}
 for i, key in ipairs(KEYS) do

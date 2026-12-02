@@ -248,11 +248,11 @@ func (r *refreshedUsage) usage(scope string, w budgetWindows) WindowUsage {
 	base := view.base[scope]
 	if view.at.dayStart.Equal(w.dayStart) {
 		u.Daily.Tokens += base.Daily.Tokens
-		u.Daily.CostMicros += base.Daily.CostMicros
+		u.Daily.CostNanos = addSat(u.Daily.CostNanos, base.Daily.CostNanos)
 	}
 	if view.at.monthStart.Equal(w.monthStart) {
 		u.Monthly.Tokens += base.Monthly.Tokens
-		u.Monthly.CostMicros += base.Monthly.CostMicros
+		u.Monthly.CostNanos = addSat(u.Monthly.CostNanos, base.Monthly.CostNanos)
 	}
 	return u
 }
@@ -270,18 +270,18 @@ func scanUsageTotals(ctx context.Context, source UsageSeeder, from, until, daySt
 
 	for rows.Next() {
 		var orgID, teamID, userID, keyID string
-		var tokens, costMicros, dayTokens, dayCostMicros int64
-		if err := rows.Scan(&orgID, &teamID, &userID, &keyID, &tokens, &costMicros, &dayTokens, &dayCostMicros); err != nil {
+		var tokens, costNanos, dayTokens, dayCostNanos int64
+		if err := rows.Scan(&orgID, &teamID, &userID, &keyID, &tokens, &costNanos, &dayTokens, &dayCostNanos); err != nil {
 			return fmt.Errorf("scan usage totals row: %w", err)
 		}
-		monthly := Usage{Tokens: tokens, CostMicros: costMicros}.clamped()
-		daily := Usage{Tokens: dayTokens, CostMicros: dayCostMicros}.clamped()
+		monthly := Usage{Tokens: tokens, CostNanos: costNanos}.clamped()
+		daily := Usage{Tokens: dayTokens, CostNanos: dayCostNanos}.clamped()
 		forEachScope(Scopes{KeyID: keyID, UserID: userID, TeamID: teamID, OrgID: orgID}, func(scope string) {
 			t := totals[scope]
 			t.Daily.Tokens += daily.Tokens
-			t.Daily.CostMicros += daily.CostMicros
+			t.Daily.CostNanos = addSat(t.Daily.CostNanos, daily.CostNanos)
 			t.Monthly.Tokens += monthly.Tokens
-			t.Monthly.CostMicros += monthly.CostMicros
+			t.Monthly.CostNanos = addSat(t.Monthly.CostNanos, monthly.CostNanos)
 			totals[scope] = t
 		})
 	}

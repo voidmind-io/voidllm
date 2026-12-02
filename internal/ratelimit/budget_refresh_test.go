@@ -70,7 +70,7 @@ func TestRefreshedUsage_OwnUsageCountedOnce(t *testing.T) {
 	if d, m := viewTokens(r, org); d != 130 || m != 1130 {
 		t.Errorf("view with unpersisted own usage = %d/%d, want 130/1130", d, m)
 	}
-	if got := r.usage(org, windowsAt(clock.Now())); got.Monthly.CostMicros != 3_000_000 || got.Daily.CostMicros != 0 {
+	if got := r.usage(org, windowsAt(clock.Now())); got.Monthly.CostNanos != 3_000_000_000 || got.Daily.CostNanos != 0 {
 		t.Errorf("cost = %+v, want 3000000 for the month and 0 for the day", got)
 	}
 	if d, _ := viewTokens(r, TeamScope("tm")); d != 30 {

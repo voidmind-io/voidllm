@@ -88,57 +88,6 @@ func TestString(t *testing.T) {
 	}
 }
 
-func TestFromCost(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		in   float64
-		want Micros
-	}{
-		{"zero", 0, 0},
-		{"negative", -1.5, 0},
-		{"negative zero", math.Copysign(0, -1), 0},
-		{"nan", math.NaN(), 0},
-		{"positive infinity", math.Inf(1), MaxMicros},
-		{"negative infinity", math.Inf(-1), 0},
-		{"one micro", 0.000001, 1},
-		{"rounds up", 0.0000016, 2},
-		{"rounds down", 0.0000014, 1},
-		{"major units", 25, 25_000_000},
-		{"float noise", 0.000123, 123},
-		{"beyond int64", 1e300, MaxMicros},
-		{"just above max", float64(MaxUnits) + 1, MaxMicros},
-		{"exactly max", float64(MaxUnits), MaxMicros},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := FromCost(tc.in); got != tc.want {
-				t.Errorf("FromCost(%v) = %d, want %d", tc.in, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestFromCostRoundTripsThroughJSON(t *testing.T) {
-	t.Parallel()
-
-	for _, in := range []float64{1e300, math.Inf(1), float64(MaxUnits) * 2, 25.5} {
-		out, err := json.Marshal(FromCost(in))
-		if err != nil {
-			t.Fatalf("marshal FromCost(%v): %v", in, err)
-		}
-		var back Micros
-		if err := json.Unmarshal(out, &back); err != nil {
-			t.Fatalf("FromCost(%v) = %s does not round-trip: %v", in, out, err)
-		}
-		if back != FromCost(in) {
-			t.Errorf("FromCost(%v) round-tripped to %d, want %d", in, back, FromCost(in))
-		}
-	}
-}
-
 func TestJSON(t *testing.T) {
 	t.Parallel()
 
@@ -205,4 +154,63 @@ func FuzzParseRoundTrip(f *testing.F) {
 			t.Fatalf("round trip of %q: %d -> %q -> %d", s, m, m.String(), again)
 		}
 	})
+}
+
+func TestNanosFromCost(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   float64
+		want int64
+	}{
+		{"zero", 0, 0},
+		{"negative", -1, 0},
+		{"nan", math.NaN(), 0},
+		{"negative infinity", math.Inf(-1), 0},
+		{"sub micro", 0.00000008, 80},
+		{"haiku sized", 0.0000032, 3200},
+		{"one unit", 1, 1_000_000_000},
+		{"below half a nano", 0.0000000004, 0},
+		{"half a nano", 0.0000000005, 1},
+		{"just below event cap", 999_999.0, 999_999_000_000_000},
+		{"at event cap", 1_000_000.0, MaxEventNanos},
+		{"above event cap", float64(MaxUnits), MaxEventNanos},
+		{"infinity", math.Inf(1), MaxEventNanos},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := NanosFromCost(tc.in); got != tc.want {
+				t.Errorf("NanosFromCost(%v) = %d, want %d", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNanosMicrosConversion(t *testing.T) {
+	t.Parallel()
+
+	nanosToMicros := []struct {
+		in   int64
+		want Micros
+	}{
+		{-5, 0}, {0, 0}, {1, 0}, {499, 0}, {500, 1}, {1499, 1}, {1500, 2}, {3_200_000, 3200},
+	}
+	for _, tc := range nanosToMicros {
+		if got := NanosToMicros(tc.in); got != tc.want {
+			t.Errorf("NanosToMicros(%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+	microsToNanos := []struct {
+		in   Micros
+		want int64
+	}{
+		{-1, 0}, {0, 0}, {1, 1000}, {MaxMicros, MaxNanos}, {MaxMicros + 1, MaxNanos},
+	}
+	for _, tc := range microsToNanos {
+		if got := MicrosToNanos(tc.in); got != tc.want {
+			t.Errorf("MicrosToNanos(%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
 }
