@@ -24,6 +24,8 @@ func TestSPAHandler_FrameHeaders(t *testing.T) {
 		{path: "/index.html", wantFrame: true},
 		{path: "/some/client/route", wantFrame: true},
 		{path: "/v1/models", wantFrame: false},
+		{path: "/v1/unknown", wantFrame: true},
+		{path: "/api/v1/unknown", wantFrame: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.path, func(t *testing.T) {

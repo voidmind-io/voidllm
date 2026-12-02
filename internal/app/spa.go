@@ -46,12 +46,17 @@ func registerSPAHandler(fiberApp *fiber.App, log *slog.Logger) {
 	fiberApp.Get("/*", func(c fiber.Ctx) error {
 		reqPath := c.Path()
 
-		// Forbid framing of every UI response (clickjacking). API and proxy
-		// paths that fall through to this catch-all are not UI pages and keep
-		// their headers untouched.
-		if !strings.HasPrefix(reqPath, "/v1/") && !strings.HasPrefix(reqPath, "/api/v1/") {
+		// Forbid framing of every UI response (clickjacking). The headers are
+		// skipped only for non-HTML responses on API and proxy paths that fall
+		// through to this catch-all; any HTML page served here, including the
+		// index fallback for such a path, always carries them.
+		apiPath := strings.HasPrefix(reqPath, "/v1/") || strings.HasPrefix(reqPath, "/api/v1/")
+		setFrameHeaders := func() {
 			c.Set("X-Frame-Options", "DENY")
 			c.Set("Content-Security-Policy", spaFrameCSP)
+		}
+		if !apiPath {
+			setFrameHeaders()
 		}
 
 		// Root always serves index.html.
@@ -72,6 +77,9 @@ func registerSPAHandler(fiberApp *fiber.App, log *slog.Logger) {
 						ct = "application/octet-stream"
 					}
 					c.Set("Content-Type", ct)
+					if apiPath && strings.HasPrefix(ct, "text/html") {
+						setFrameHeaders()
+					}
 					c.Set("X-Content-Type-Options", "nosniff")
 					// Vite hashes asset filenames — safe to cache permanently.
 					if strings.HasPrefix(cleanPath, "assets/") {
@@ -85,6 +93,7 @@ func registerSPAHandler(fiberApp *fiber.App, log *slog.Logger) {
 
 		// SPA fallback: let the React router handle the path.
 		// embed.FS rejects paths containing ".." — no traversal risk.
+		setFrameHeaders()
 		c.Set("Content-Type", "text/html; charset=utf-8")
 		c.Set("Cache-Control", "no-cache, no-store, must-revalidate")
 		c.Set("X-Content-Type-Options", "nosniff")
