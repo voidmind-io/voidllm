@@ -280,6 +280,28 @@ func (d *DB) UpdateAPIKey(ctx context.Context, id string, params UpdateAPIKeyPar
 		return d.GetAPIKey(ctx, id)
 	}
 
+	// The token and cost limits are budget limits: they apply to every active
+	// key of the budget lineage, so the new values are written to the sibling
+	// keys too. The other fields stay per key.
+	var sibClauses []string
+	var sibArgs []any
+	addSibling := func(col string, v any) {
+		sibClauses = append(sibClauses, col+" = "+p(len(sibArgs)+1))
+		sibArgs = append(sibArgs, v)
+	}
+	if params.DailyTokenLimit != nil {
+		addSibling("daily_token_limit", *params.DailyTokenLimit)
+	}
+	if params.MonthlyTokenLimit != nil {
+		addSibling("monthly_token_limit", *params.MonthlyTokenLimit)
+	}
+	if params.DailyCostLimit != nil {
+		addSibling("daily_cost_limit", int64(*params.DailyCostLimit))
+	}
+	if params.MonthlyCostLimit != nil {
+		addSibling("monthly_cost_limit", int64(*params.MonthlyCostLimit))
+	}
+
 	setClauses = append(setClauses, "updated_at = CURRENT_TIMESTAMP")
 
 	updateQuery := "UPDATE api_keys SET " + strings.Join(setClauses, ", ") +
@@ -307,12 +329,74 @@ func (d *DB) UpdateAPIKey(ctx context.Context, id string, params UpdateAPIKeyPar
 		row := q.QueryRowContext(ctx, selectQuery, id)
 		var scanErr error
 		key, scanErr = scanAPIKey(row)
-		return scanErr
+		if scanErr != nil {
+			return scanErr
+		}
+
+		if len(sibClauses) == 0 {
+			return nil
+		}
+		// The edited key now carries its lineage id in key.BudgetKeyID (nil
+		// means it is its own root).
+		lineage := key.ID
+		if key.BudgetKeyID != nil && *key.BudgetKeyID != "" {
+			lineage = *key.BudgetKeyID
+		}
+		nArgs := len(sibArgs)
+		sibQuery := "UPDATE api_keys SET " + strings.Join(sibClauses, ", ") + ", updated_at = CURRENT_TIMESTAMP" +
+			" WHERE COALESCE(budget_key_id, id) = " + p(nArgs+1) +
+			" AND id != " + p(nArgs+2) + " AND org_id = " + p(nArgs+3) +
+			" AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > " + p(nArgs+4) + ")"
+		sibArgs = append(sibArgs, lineage, key.ID, key.OrgID, FormatTimestamp(time.Now()))
+		if _, execErr := q.ExecContext(ctx, sibQuery, sibArgs...); execErr != nil {
+			return fmt.Errorf("update lineage limits: %w", translateError(execErr))
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("update api key %s: %w", id, err)
 	}
 	return key, nil
+}
+
+// ListBudgetLineageKeys returns the active (not deleted, not expired) keys that
+// share the budget of the key id, excluding the key itself. Callers use it to
+// refresh the cache entries of keys whose limits changed together with id's.
+// It returns an empty slice when id is unknown or has no siblings.
+func (d *DB) ListBudgetLineageKeys(ctx context.Context, id string) ([]APIKey, error) {
+	p := d.dialect.Placeholder
+	query := "SELECT " + apiKeySelectColumns + " FROM api_keys" +
+		" WHERE COALESCE(budget_key_id, id) = (SELECT COALESCE(budget_key_id, id) FROM api_keys WHERE id = " + p(1) + ")" +
+		" AND id != " + p(2) +
+		" AND org_id = (SELECT org_id FROM api_keys WHERE id = " + p(3) + ")" +
+		" AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > " + p(4) + ")" +
+		" ORDER BY id"
+	rows, err := d.sql.QueryContext(ctx, query, id, id, id, FormatTimestamp(time.Now()))
+	if err != nil {
+		return nil, fmt.Errorf("ListBudgetLineageKeys query: %w", err)
+	}
+	defer rows.Close()
+
+	var keys []APIKey
+	for rows.Next() {
+		var k APIKey
+		if err := rows.Scan(
+			&k.ID, &k.KeyHash, &k.KeyHint, &k.KeyType, &k.Name,
+			&k.OrgID, &k.TeamID, &k.UserID, &k.ServiceAccountID,
+			&k.DailyTokenLimit, &k.MonthlyTokenLimit,
+			&k.RequestsPerMinute, &k.RequestsPerDay,
+			&k.DailyCostLimit, &k.MonthlyCostLimit,
+			&k.ExpiresAt, &k.LastUsedAt,
+			&k.CreatedBy, &k.CreatedAt, &k.UpdatedAt, &k.DeletedAt, &k.BudgetKeyID,
+		); err != nil {
+			return nil, fmt.Errorf("ListBudgetLineageKeys scan: %w", err)
+		}
+		keys = append(keys, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ListBudgetLineageKeys rows: %w", err)
+	}
+	return keys, nil
 }
 
 // sessionAccessTables lists the tables whose rows reference api_keys(id) and
@@ -605,13 +689,14 @@ func (d *DB) RotateKeyTx(ctx context.Context, oldID string, oldExpiresAt string,
 	selectQuery := "SELECT " + apiKeySelectColumns +
 		" FROM api_keys WHERE id = " + p(1)
 
-	lineageQuery := "SELECT COALESCE(budget_key_id, id) FROM api_keys WHERE id = " + p(1)
+	lineageQuery := "SELECT COALESCE(budget_key_id, id) FROM api_keys WHERE id = " + p(1) +
+		" AND deleted_at IS NULL AND org_id = " + p(2)
 
 	var result RotateKeyTxResult
 	txErr := d.WithTx(ctx, func(q Querier) error {
 		// The new key shares the budget of the root of the old key's lineage.
 		var budgetKeyID string
-		if lineageErr := q.QueryRowContext(ctx, lineageQuery, oldID).Scan(&budgetKeyID); lineageErr != nil {
+		if lineageErr := q.QueryRowContext(ctx, lineageQuery, oldID, newParams.OrgID).Scan(&budgetKeyID); lineageErr != nil {
 			return fmt.Errorf("resolve budget lineage: %w", translateError(lineageErr))
 		}
 

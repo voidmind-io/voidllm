@@ -33,8 +33,12 @@ func TestBudgetStatus_RotatedKeyShowsSharedUsage(t *testing.T) {
 		t.Fatalf("RotateKeyTx: %v", err)
 	}
 
+	if res.NewKey.BudgetKeyID == nil || *res.NewKey.BudgetKeyID != f.keyB.ID {
+		t.Fatalf("new key BudgetKeyID = %v, want %q", res.NewKey.BudgetKeyID, f.keyB.ID)
+	}
+
 	// Usage of the old key, counted under the lineage root.
-	f.counter.Add(ctx, ratelimit.Scopes{KeyID: f.keyB.ID, OrgID: f.org.ID}, ratelimit.Usage{Tokens: 30})
+	f.counter.Add(ctx, ratelimit.Scopes{KeyID: f.keyB.ID, BudgetKeyID: f.keyB.ID, OrgID: f.org.ID}, ratelimit.Usage{Tokens: 30})
 
 	member := f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, ID: "mb", UserID: f.userB.ID})
 	got := f.status(t, member)

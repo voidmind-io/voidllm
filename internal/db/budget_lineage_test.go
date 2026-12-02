@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/voidmind-io/voidllm/internal/money"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
@@ -15,6 +16,7 @@ func rotateForTest(t *testing.T, d *DB, old *APIKey, plain, createdBy string) *A
 		KeyHash: keygen.Hash(plain, testHMACSecret), KeyHint: keygen.Hint(plain),
 		KeyType: old.KeyType, Name: "rotated", OrgID: old.OrgID,
 		TeamID: old.TeamID, UserID: old.UserID, CreatedBy: createdBy,
+		DailyTokenLimit: old.DailyTokenLimit, MonthlyTokenLimit: old.MonthlyTokenLimit, RequestsPerMinute: old.RequestsPerMinute,
 	})
 	if err != nil {
 		t.Fatalf("RotateKeyTx: %v", err)
@@ -103,4 +105,115 @@ func TestUsageQueries_BudgetLineage(t *testing.T) {
 			t.Errorf("unrelated totals = %+v, want 80 tokens", g)
 		}
 	})
+}
+
+// TestUsageQueries_BudgetLineageAfterRootDeleted verifies that the seed and
+// totals queries still attribute the usage of a soft-deleted root key to its
+// lineage.
+func TestUsageQueries_BudgetLineageAfterRootDeleted(t *testing.T) {
+	t.Parallel()
+
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "O", Slug: "lineage-del-org"})
+		user := mustCreateUser(t, d, CreateUserParams{Email: "lineage-del@example.com", DisplayName: "U"})
+		team := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "T", Slug: "lineage-del-team"})
+		root := mustCreateAPIKey(t, d, testKeyParams(org.ID, user.ID, team.ID, user.ID))
+		second := rotateForTest(t, d, root, "vl_uk_lineagedel100000000000000000000000000000000", user.ID)
+		third := rotateForTest(t, d, second, "vl_uk_lineagedel200000000000000000000000000000000", user.ID)
+
+		monthStart := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+		dayStart := monthStart.Add(48 * time.Hour)
+		for _, e := range []seedEvent{
+			{id: "d1", keyID: root.ID, orgID: org.ID, userID: user.ID, tokens: 10, createdAt: monthStart.Add(time.Hour)},
+			{id: "d2", keyID: third.ID, orgID: org.ID, userID: user.ID, tokens: 20, createdAt: dayStart.Add(time.Hour)},
+		} {
+			insertSeedEvent(t, d, e)
+		}
+		if err := d.DeleteAPIKey(context.Background(), root.ID); err != nil {
+			t.Fatalf("DeleteAPIKey: %v", err)
+		}
+		if err := d.DeleteAPIKey(context.Background(), second.ID); err != nil {
+			t.Fatalf("DeleteAPIKey: %v", err)
+		}
+
+		seed := map[string]int64{}
+		for _, r := range querySeedRows(t, d, monthStart, dayStart) {
+			seed[r.keyID] += r.tokens
+		}
+		if len(seed) != 1 || seed[root.ID] != 30 {
+			t.Errorf("seed tokens by key = %v, want {%s: 30}", seed, root.ID)
+		}
+		totals := queryTotals(t, d, monthStart, time.Time{}, dayStart)
+		if got := totals[root.ID+"//"+user.ID]; len(totals) != 1 || got.tokens != 30 || got.dayTokens != 20 {
+			t.Errorf("totals = %+v, want one lineage row with 30 tokens, 20 today", totals)
+		}
+	})
+}
+
+// TestUpdateAPIKey_AppliesBudgetLimitsToLineage verifies that changing a token
+// or cost limit is written to the other active keys of the lineage, while
+// request rate limits, deleted keys and unrelated keys stay untouched.
+func TestUpdateAPIKey_AppliesBudgetLimitsToLineage(t *testing.T) {
+	t.Parallel()
+
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "O", Slug: "lineage-upd-org"})
+		user := mustCreateUser(t, d, CreateUserParams{Email: "lineage-upd@example.com", DisplayName: "U"})
+		team := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "T", Slug: "lineage-upd-team"})
+		params := testKeyParams(org.ID, user.ID, team.ID, user.ID)
+		params.DailyTokenLimit = 100
+		params.MonthlyTokenLimit = 1000
+		params.RequestsPerMinute = 5
+		root := mustCreateAPIKey(t, d, params)
+		second := rotateForTest(t, d, root, "vl_uk_lineageupd100000000000000000000000000000000", user.ID)
+		third := rotateForTest(t, d, second, "vl_uk_lineageupd200000000000000000000000000000000", user.ID)
+		if err := d.DeleteAPIKey(ctx, second.ID); err != nil {
+			t.Fatalf("DeleteAPIKey: %v", err)
+		}
+		otherParams := params
+		otherParams.KeyHash = keygen.Hash("vl_uk_unrelated0000000000000000000000000000000000", testHMACSecret)
+		other := mustCreateAPIKey(t, d, otherParams)
+
+		daily, cost, rpm := int64(40), money.Micros(5_000_000), 9
+		if _, err := d.UpdateAPIKey(ctx, third.ID, UpdateAPIKeyParams{
+			DailyTokenLimit: &daily, DailyCostLimit: &cost, RequestsPerMinute: &rpm,
+		}); err != nil {
+			t.Fatalf("UpdateAPIKey: %v", err)
+		}
+
+		get := func(id string) *APIKey {
+			k, err := d.GetAPIKey(ctx, id)
+			if err != nil {
+				t.Fatalf("GetAPIKey(%s): %v", id, err)
+			}
+			return k
+		}
+		if k := get(root.ID); k.DailyTokenLimit != 40 || k.DailyCostLimit != cost || k.MonthlyTokenLimit != 1000 || k.RequestsPerMinute != 5 {
+			t.Errorf("root = daily %d cost %d monthly %d rpm %d, want 40, %d, 1000, 5", k.DailyTokenLimit, k.DailyCostLimit, k.MonthlyTokenLimit, k.RequestsPerMinute, cost)
+		}
+		if k := get(third.ID); k.DailyTokenLimit != 40 || k.RequestsPerMinute != 9 {
+			t.Errorf("edited key = daily %d rpm %d, want 40, 9", k.DailyTokenLimit, k.RequestsPerMinute)
+		}
+		if k, err := d.sqlGetAPIKeyIncludingDeleted(ctx, second.ID); err != nil || k.DailyTokenLimit != 100 {
+			t.Errorf("deleted key = %+v, %v, want daily limit untouched at 100", k, err)
+		}
+		if k := get(other.ID); k.DailyTokenLimit != 100 {
+			t.Errorf("unrelated key daily limit = %d, want 100", k.DailyTokenLimit)
+		}
+
+		siblings, err := d.ListBudgetLineageKeys(ctx, third.ID)
+		if err != nil {
+			t.Fatalf("ListBudgetLineageKeys: %v", err)
+		}
+		if len(siblings) != 1 || siblings[0].ID != root.ID {
+			t.Errorf("lineage siblings = %+v, want only the root key", siblings)
+		}
+	})
+}
+
+// sqlGetAPIKeyIncludingDeleted reads a key row regardless of soft deletion.
+func (d *DB) sqlGetAPIKeyIncludingDeleted(ctx context.Context, id string) (*APIKey, error) {
+	row := d.sql.QueryRowContext(ctx, "SELECT "+apiKeySelectColumns+" FROM api_keys WHERE id = "+d.dialect.Placeholder(1), id)
+	return scanAPIKey(row)
 }

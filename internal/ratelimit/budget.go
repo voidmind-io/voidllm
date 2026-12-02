@@ -319,6 +319,9 @@ func scanUsageSeed(ctx context.Context, seeder UsageSeeder, w budgetWindows, fn 
 		// A negative token count can only be bad data; it must not lower
 		// the usage of a scope.
 		u := Usage{Tokens: tokens, CostNanos: money.NanosFromCost(cost)}.clamped()
+		// keyID is already the lineage id resolved by the SQL query
+		// (COALESCE(api_keys.budget_key_id, key_id)), so it goes into KeyID
+		// and BudgetKeyID stays empty.
 		forEachScope(Scopes{KeyID: keyID, UserID: userID, TeamID: teamID, OrgID: orgID}, func(scope string) {
 			fn(scope, u, inDay != 0)
 		})

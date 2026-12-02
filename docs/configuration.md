@@ -166,7 +166,7 @@ Costs are counted at nano-unit precision (one billionth of a unit per step), so 
 
 While old and new versions run side by side during the upgrade to the version that introduced this, cost budgets may be exceeded for up to about one database refresh interval, because the two versions keep separate shared counters. Token budgets are unaffected.
 
-A rotated key keeps the daily and monthly token and cost budget of the key it replaced: the new key continues the same counters, and requests the old key makes during its grace period count toward them too. Request rate limits (requests per minute and per day) are not carried over and stay per key. Usage reports still list each key on its own.
+A rotated key keeps the daily and monthly token and cost budget of the key it replaced: the new key continues the same counters, and requests the old key makes during its grace period count toward them too. Request rate limits (requests per minute and per day) are not carried over and stay per key. Changing a token or cost limit of one key of such a rotation lineage applies the same new value to its other active keys, so the old and the new key never carry different budgets; request rate limits and all other fields stay per key. Usage reports still list each key on its own.
 
 Without Redis, budget counters live in the memory of each instance and are loaded from the usage events of the current month at startup, so a restart does not reset them. Run a single instance, or see [Redis](#redis-enterprise) for shared budgets.
 

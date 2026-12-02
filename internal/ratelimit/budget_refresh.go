@@ -276,6 +276,9 @@ func scanUsageTotals(ctx context.Context, source UsageSeeder, from, until, daySt
 		}
 		monthly := Usage{Tokens: tokens, CostNanos: costNanos}.clamped()
 		daily := Usage{Tokens: dayTokens, CostNanos: dayCostNanos}.clamped()
+		// keyID is already the lineage id resolved by the SQL query
+		// (COALESCE(api_keys.budget_key_id, key_id)), so it goes into KeyID
+		// and BudgetKeyID stays empty.
 		forEachScope(Scopes{KeyID: keyID, UserID: userID, TeamID: teamID, OrgID: orgID}, func(scope string) {
 			t := totals[scope]
 			t.Daily.Tokens += daily.Tokens
