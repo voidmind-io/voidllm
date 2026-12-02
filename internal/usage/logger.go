@@ -113,10 +113,11 @@ func (l *Logger) Log(event Event) {
 		}
 		if used.Tokens > 0 || used.CostNanos > 0 {
 			l.budget.Add(context.Background(), ratelimit.Scopes{
-				KeyID:  event.KeyID,
-				UserID: event.UserID,
-				TeamID: event.TeamID,
-				OrgID:  event.OrgID,
+				KeyID:       event.KeyID,
+				BudgetKeyID: event.BudgetKeyID,
+				UserID:      event.UserID,
+				TeamID:      event.TeamID,
+				OrgID:       event.OrgID,
 			}, used)
 		}
 	}

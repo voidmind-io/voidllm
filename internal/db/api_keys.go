@@ -17,7 +17,7 @@ import (
 const apiKeySelectColumns = "id, key_hash, key_hint, key_type, name, " +
 	"org_id, team_id, user_id, service_account_id, " +
 	"daily_token_limit, monthly_token_limit, requests_per_minute, requests_per_day, daily_cost_limit, monthly_cost_limit, " +
-	"expires_at, last_used_at, created_by, created_at, updated_at, deleted_at"
+	"expires_at, last_used_at, created_by, created_at, updated_at, deleted_at, budget_key_id"
 
 // APIKey represents an API key record in the database.
 // KeyHash is included for cache keying and must never be included in API responses.
@@ -43,6 +43,10 @@ type APIKey struct {
 	CreatedAt         string
 	UpdatedAt         string
 	DeletedAt         *string
+	// BudgetKeyID is the key ID the key's token and cost budget counters are
+	// keyed by. Nil means the key's own ID; a key created by a rotation holds
+	// the root key ID of its rotation lineage.
+	BudgetKeyID *string
 }
 
 // CreateAPIKeyParams holds the input for creating an API key.
@@ -208,7 +212,7 @@ func (d *DB) ListAPIKeys(ctx context.Context, orgID, userID, teamID, cursor stri
 			&k.RequestsPerMinute, &k.RequestsPerDay,
 			&k.DailyCostLimit, &k.MonthlyCostLimit,
 			&k.ExpiresAt, &k.LastUsedAt,
-			&k.CreatedBy, &k.CreatedAt, &k.UpdatedAt, &k.DeletedAt,
+			&k.CreatedBy, &k.CreatedAt, &k.UpdatedAt, &k.DeletedAt, &k.BudgetKeyID,
 		); err != nil {
 			return nil, fmt.Errorf("list api keys scan: %w", err)
 		}
@@ -587,12 +591,12 @@ func (d *DB) RotateKeyTx(ctx context.Context, oldID string, oldExpiresAt string,
 		"(id, key_hash, key_hint, key_type, name, " +
 		"org_id, team_id, user_id, service_account_id, " +
 		"daily_token_limit, monthly_token_limit, requests_per_minute, requests_per_day, daily_cost_limit, monthly_cost_limit, " +
-		"expires_at, created_by, created_at, updated_at) " +
+		"expires_at, created_by, budget_key_id, created_at, updated_at) " +
 		"VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " +
 		p(6) + ", " + p(7) + ", " + p(8) + ", " + p(9) + ", " +
 		p(10) + ", " + p(11) + ", " + p(12) + ", " + p(13) + ", " +
-		p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " +
+		p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " + p(18) + ", " +
 		"CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
 
 	updateQuery := "UPDATE api_keys SET expires_at = " + p(1) + ", updated_at = CURRENT_TIMESTAMP" +
@@ -601,8 +605,16 @@ func (d *DB) RotateKeyTx(ctx context.Context, oldID string, oldExpiresAt string,
 	selectQuery := "SELECT " + apiKeySelectColumns +
 		" FROM api_keys WHERE id = " + p(1)
 
+	lineageQuery := "SELECT COALESCE(budget_key_id, id) FROM api_keys WHERE id = " + p(1)
+
 	var result RotateKeyTxResult
 	txErr := d.WithTx(ctx, func(q Querier) error {
+		// The new key shares the budget of the root of the old key's lineage.
+		var budgetKeyID string
+		if lineageErr := q.QueryRowContext(ctx, lineageQuery, oldID).Scan(&budgetKeyID); lineageErr != nil {
+			return fmt.Errorf("resolve budget lineage: %w", translateError(lineageErr))
+		}
+
 		_, execErr := q.ExecContext(ctx, insertQuery,
 			newID.String(),
 			newParams.KeyHash,
@@ -621,6 +633,7 @@ func (d *DB) RotateKeyTx(ctx context.Context, oldID string, oldExpiresAt string,
 			newParams.MonthlyCostLimit,
 			newParams.ExpiresAt,
 			newParams.CreatedBy,
+			budgetKeyID,
 		)
 		if execErr != nil {
 			return fmt.Errorf("insert new key: %w", translateError(execErr))
@@ -792,7 +805,7 @@ func scanAPIKey(row *sql.Row) (*APIKey, error) {
 		&k.RequestsPerMinute, &k.RequestsPerDay,
 		&k.DailyCostLimit, &k.MonthlyCostLimit,
 		&k.ExpiresAt, &k.LastUsedAt,
-		&k.CreatedBy, &k.CreatedAt, &k.UpdatedAt, &k.DeletedAt,
+		&k.CreatedBy, &k.CreatedAt, &k.UpdatedAt, &k.DeletedAt, &k.BudgetKeyID,
 	)
 	if err != nil {
 		return nil, err

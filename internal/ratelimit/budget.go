@@ -142,7 +142,7 @@ func OrgScope(orgID string) string { return scopeKindOrg + ":" + orgID }
 // the order key, user, team, org. The user and team scopes are skipped when
 // their ID is empty.
 func forEachScope(s Scopes, fn func(scope string)) {
-	fn(KeyScope(s.KeyID))
+	fn(KeyScope(s.budgetKey()))
 	if s.UserID != "" {
 		fn(UserScope(s.OrgID, s.UserID))
 	}
@@ -199,7 +199,7 @@ func (c budgetCheck) spentOf(u WindowUsage) int64 {
 // request without budgets yields no checks at all.
 func appendBudgetChecks(dst []budgetCheck, s Scopes, l ScopeLimits) []budgetCheck {
 	if hasBudget(l.Key) {
-		dst = appendScopeChecks(dst, scopeKindKey, KeyScope(s.KeyID), l.Key)
+		dst = appendScopeChecks(dst, scopeKindKey, KeyScope(s.budgetKey()), l.Key)
 	}
 	if s.UserID != "" && hasBudget(l.User) {
 		dst = appendScopeChecks(dst, scopeKindUser, UserScope(s.OrgID, s.UserID), l.User)

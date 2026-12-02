@@ -12,6 +12,10 @@ import "time"
 type Event struct {
 	// KeyID is the unique identifier of the API key that made the request.
 	KeyID string
+	// BudgetKeyID is the ID the key's budget counters are keyed by (the root
+	// of its rotation lineage). Empty means KeyID. It is not stored; usage
+	// events keep the real KeyID for reporting.
+	BudgetKeyID string
 	// KeyType is the category of the key: user_key, team_key, or sa_key.
 	KeyType string
 	// OrgID is the organization the key belongs to.

@@ -1068,10 +1068,11 @@ func (p *ProxyHandler) checkLimits(c fiber.Ctx, keyInfo *auth.KeyInfo) error {
 	}
 
 	scopes := ratelimit.Scopes{
-		KeyID:  keyInfo.ID,
-		UserID: keyInfo.UserID,
-		TeamID: keyInfo.TeamID,
-		OrgID:  keyInfo.OrgID,
+		KeyID:       keyInfo.ID,
+		BudgetKeyID: keyInfo.BudgetKeyID,
+		UserID:      keyInfo.UserID,
+		TeamID:      keyInfo.TeamID,
+		OrgID:       keyInfo.OrgID,
 	}
 	limits := ratelimit.ScopeLimits{
 		Key: ratelimit.Limits{
@@ -2401,6 +2402,7 @@ func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui Usag
 
 	p.UsageLogger.Log(usage.Event{
 		KeyID:              keyInfo.ID,
+		BudgetKeyID:        keyInfo.BudgetKeyID,
 		KeyType:            keyInfo.KeyType,
 		OrgID:              keyInfo.OrgID,
 		TeamID:             keyInfo.TeamID,

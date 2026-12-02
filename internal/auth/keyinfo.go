@@ -43,6 +43,7 @@ import (
 func KeyInfoFromRecord(r db.KeyRecord) (KeyInfo, bool) {
 	ki := KeyInfo{
 		ID:                    r.ID,
+		BudgetKeyID:           r.BudgetKeyID,
 		KeyType:               r.KeyType,
 		Name:                  r.Name,
 		OrgID:                 r.OrgID,
@@ -73,6 +74,9 @@ func KeyInfoFromRecord(r db.KeyRecord) (KeyInfo, bool) {
 		ExpiresAt:             r.ExpiresAt,
 	}
 
+	if ki.BudgetKeyID == "" {
+		ki.BudgetKeyID = r.ID
+	}
 	if r.TeamID != nil {
 		ki.TeamID = *r.TeamID
 	}
