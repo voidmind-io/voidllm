@@ -2470,10 +2470,10 @@ func TestMutateRequestBody_StreamOptionsAndDropsCompose(t *testing.T) {
 	}
 }
 
-func TestHandle_HeadAndOptionsAreNot405(t *testing.T) {
+func TestHandle_HeadAndOptionsOnPostOnlyPathsAre405(t *testing.T) {
 	t.Parallel()
 
-	upstream, _ := upstreamCapture(t, http.StatusOK, `{}`, nil)
+	upstream, captured := upstreamCapture(t, http.StatusOK, `{}`, nil)
 	app := testApp(t, testProxyHandler(t, upstream.URL))
 	for _, method := range []string{http.MethodHead, http.MethodOptions} {
 		for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
@@ -2482,10 +2482,13 @@ func TestHandle_HeadAndOptionsAreNot405(t *testing.T) {
 				t.Fatalf("app.Test: %v", err)
 			}
 			resp.Body.Close()
-			if resp.StatusCode == http.StatusMethodNotAllowed {
-				t.Errorf("%s %s: got 405, want the pre-existing behavior", method, path)
+			if resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != "POST" {
+				t.Errorf("%s %s: status %d Allow %q, want 405 with Allow: POST", method, path, resp.StatusCode, resp.Header.Get("Allow"))
 			}
 		}
+	}
+	if captured.Path != "" {
+		t.Errorf("upstream was contacted at %q", captured.Path)
 	}
 }
 

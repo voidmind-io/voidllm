@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	stdjson "encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -263,21 +262,20 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	}
 
 	// Method guard, checked before any limit is charged or upstream is
-	// contacted. OPTIONS is left to the CORS handling and HEAD behaves as it
-	// always did. The model listing accepts GET and HEAD; every other /v1
-	// endpoint accepts POST only.
-	if method := c.Method(); method != fiber.MethodOptions && method != fiber.MethodHead {
-		if upstreamPath == "models" || strings.HasPrefix(upstreamPath, "models/") {
-			if method != fiber.MethodGet {
-				c.Set(fiber.HeaderAllow, "GET, HEAD")
-				return apierror.SendProxy(c, fiber.StatusMethodNotAllowed,
-					"method_not_allowed", "method not allowed")
-			}
-		} else if method != fiber.MethodPost {
-			c.Set(fiber.HeaderAllow, fiber.MethodPost)
+	// contacted. The model listing accepts GET and HEAD; every other /v1
+	// endpoint accepts POST only, including HEAD and OPTIONS (a CORS preflight
+	// is answered by the CORS middleware before this handler when one is
+	// configured).
+	if method := c.Method(); upstreamPath == "models" || strings.HasPrefix(upstreamPath, "models/") {
+		if method != fiber.MethodGet && method != fiber.MethodHead {
+			c.Set(fiber.HeaderAllow, "GET, HEAD")
 			return apierror.SendProxy(c, fiber.StatusMethodNotAllowed,
 				"method_not_allowed", "method not allowed")
 		}
+	} else if method != fiber.MethodPost {
+		c.Set(fiber.HeaderAllow, fiber.MethodPost)
+		return apierror.SendProxy(c, fiber.StatusMethodNotAllowed,
+			"method_not_allowed", "method not allowed")
 	}
 
 	trackDone := p.initShutdownTracking()
@@ -1029,14 +1027,13 @@ func (p *ProxyHandler) readAndValidateBody(c fiber.Ctx, maxRequestBody int) ([]b
 	}
 
 	var envelope requestEnvelope
-	if !stdjson.Valid(body) {
-		if err := apierror.SendProxy(c, fiber.StatusBadRequest, "bad_request", "invalid JSON body"); err != nil {
-			return nil, requestEnvelope{}, err
-		}
-		return nil, requestEnvelope{}, errResponseSent
-	}
 	if jsonx.Unmarshal(body, &envelope) != nil {
-		if err := apierror.SendProxy(c, fiber.StatusBadRequest, "bad_request", "invalid request body"); err != nil {
+		// Only on failure decide between a syntax error and a type error.
+		message := "invalid request body"
+		if !jsonx.Valid(body) {
+			message = "invalid JSON body"
+		}
+		if err := apierror.SendProxy(c, fiber.StatusBadRequest, "bad_request", message); err != nil {
 			return nil, requestEnvelope{}, err
 		}
 		return nil, requestEnvelope{}, errResponseSent

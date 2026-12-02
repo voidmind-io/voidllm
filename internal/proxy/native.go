@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -118,6 +119,18 @@ func (p *ProxyHandler) endpointUsableModel(m Model, f apiFormat, upstreamPath st
 		}
 		return m, nativeProviderBlocked
 	}
+	// Fast path: when every deployment can serve the endpoint, the original
+	// slice is passed on untouched (no copy on the chat hot path).
+	all := true
+	for _, d := range m.Deployments {
+		if !providerServesPath(d.Provider, upstreamPath) {
+			all = false
+			break
+		}
+	}
+	if all {
+		return m, nativeUsable
+	}
 	kept := make([]Deployment, 0, len(m.Deployments))
 	for _, d := range m.Deployments {
 		if providerServesPath(d.Provider, upstreamPath) {
@@ -128,6 +141,7 @@ func (p *ProxyHandler) endpointUsableModel(m Model, f apiFormat, upstreamPath st
 		return m, nativeProviderBlocked
 	}
 	m.Deployments = kept
+	m.RoutingClass = "non-chat"
 	return m, nativeUsable
 }
 
@@ -224,6 +238,9 @@ func (p *ProxyHandler) nativeUsableModel(m Model, f apiFormat) (Model, nativeBlo
 			return m, nativePIIBlocked
 		}
 		return m, nativeProviderBlocked
+	}
+	if len(kept) < len(m.Deployments) {
+		m.RoutingClass = "native-" + strconv.Itoa(int(f))
 	}
 	m.Deployments = kept
 	return m, nativeUsable

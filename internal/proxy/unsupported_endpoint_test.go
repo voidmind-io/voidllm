@@ -224,3 +224,31 @@ func TestUnsupportedEndpoint_NativePrimaryIncompatibleFallbackServes(t *testing.
 		t.Errorf("status %d, want 400 when no fallback hop is allowed", status)
 	}
 }
+
+func TestUnsupportedEndpoint_RoundRobinNotSkewedByMixedTraffic(t *testing.T) {
+	t.Parallel()
+
+	// Two embedding-capable deployments and one chat-only deployment. With one
+	// shared counter, alternating chat/embedding requests would pin the
+	// embedding requests to a single capable deployment.
+	oai1 := jsonUpstream(t, http.StatusOK, `{"data":[{"embedding":[0.1]}],"choices":[]}`)
+	oai2 := jsonUpstream(t, http.StatusOK, `{"data":[{"embedding":[0.1]}],"choices":[]}`)
+	anth := jsonUpstream(t, http.StatusOK, `{"id":"m","type":"message","content":[{"type":"text","text":"x"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+	m := config.ModelConfig{Name: "rr", Provider: "openai", Strategy: "round-robin", Deployments: []config.DeploymentConfig{
+		{Name: "oai1", Provider: "openai", BaseURL: oai1.srv.URL, APIKey: upstreamSecret},
+		{Name: "anth", Provider: "anthropic", BaseURL: anth.srv.URL, APIKey: upstreamSecret},
+		{Name: "oai2", Provider: "openai", BaseURL: oai2.srv.URL, APIKey: upstreamSecret},
+	}}
+	env := newNHEnv(t, nhOpts{models: []config.ModelConfig{m}, useRouter: true})
+
+	const rounds = 6
+	for i := 0; i < rounds; i++ {
+		env.post(t, "/v1/chat/completions", `{"model":"rr","messages":[{"role":"user","content":"hi"}]}`)
+		if status, body := env.post(t, "/v1/embeddings", `{"model":"rr","input":"x"}`); status != http.StatusOK {
+			t.Fatalf("embeddings #%d: status %d body %s", i, status, body)
+		}
+	}
+	if oai1.hits.Load() == 0 || oai2.hits.Load() == 0 {
+		t.Errorf("embedding hits oai1/oai2 = %d/%d, want both deployments used", oai1.hits.Load(), oai2.hits.Load())
+	}
+}

@@ -79,17 +79,25 @@ func (r *Router) Pick(model proxy.Model) []proxy.Deployment {
 		copy(candidates, model.Deployments)
 	}
 
+	// Round-robin state is per model, and per capability class when the
+	// deployment list was narrowed for this request, so the narrowed set
+	// rotates independently of mixed traffic on the full list.
+	rrKey := model.Name
+	if model.RoutingClass != "" {
+		rrKey += "#" + model.RoutingClass
+	}
+
 	// Order candidates according to the model's routing strategy.
 	var ordered []proxy.Deployment
 	switch model.Strategy {
 	case "least-latency":
-		ordered = r.leastLatency(model.Name, candidates)
+		ordered = r.leastLatency(model.Name, rrKey, candidates)
 	case "weighted":
 		ordered = r.weighted(candidates)
 	case "priority":
 		ordered = r.priority(candidates)
 	default: // "round-robin" or ""
-		ordered = r.roundRobin(model.Name, candidates)
+		ordered = r.roundRobin(rrKey, candidates)
 	}
 
 	// Deprioritize deployments that are currently rate-limit-cooling: a
@@ -206,9 +214,9 @@ func (r *Router) roundRobin(modelName string, candidates []proxy.Deployment) []p
 // leastLatency sorts candidates by ascending health-checker latency. If the
 // health checker is not configured, or no latency data exists for any
 // candidate, it falls back to round-robin.
-func (r *Router) leastLatency(modelName string, candidates []proxy.Deployment) []proxy.Deployment {
+func (r *Router) leastLatency(modelName, rrKey string, candidates []proxy.Deployment) []proxy.Deployment {
 	if r.healthChecker == nil {
-		return r.roundRobin(modelName, candidates)
+		return r.roundRobin(rrKey, candidates)
 	}
 
 	// Build a copy so we do not sort the caller's slice.
@@ -228,7 +236,7 @@ func (r *Router) leastLatency(modelName string, candidates []proxy.Deployment) [
 	}
 
 	if !hasData {
-		return r.roundRobin(modelName, candidates)
+		return r.roundRobin(rrKey, candidates)
 	}
 
 	sort.SliceStable(ordered, func(i, j int) bool {
