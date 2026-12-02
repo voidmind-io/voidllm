@@ -525,3 +525,47 @@ func TestRequestID_VoidLLMIDWinsOverUpstream(t *testing.T) {
 		})
 	}
 }
+
+func TestValidUpstreamRequestID(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in   string
+		want bool
+	}{
+		{"req_abc-123.x:y", true},
+		{strings.Repeat("a", 128), true},
+		{strings.Repeat("a", 129), false},
+		{"", false},
+		{"has space", false},
+		{"semi;colon", false},
+		{"unié", false},
+		{"a/b", false},
+	}
+	for _, tc := range tests {
+		if got := validUpstreamRequestID(tc.in); got != tc.want {
+			t.Errorf("validUpstreamRequestID(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestUpstreamRequestID_InvalidDroppedEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	upstream, _ := upstreamCapture(t, http.StatusOK, `{}`, map[string]string{
+		"Content-Type": "application/json",
+		"X-Request-ID": "bad value;with spaces",
+	})
+	app := testAppWithRequestID(t, testProxyHandler(t, upstream.URL))
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"test-model","messages":[]}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req, testTimeout)
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer resp.Body.Close()
+	if v := resp.Header.Get("X-Upstream-Request-Id"); v != "" {
+		t.Errorf("X-Upstream-Request-Id = %q, want dropped", v)
+	}
+}

@@ -65,6 +65,20 @@ func setUpstreamHeaders(req *http.Request, c fiber.Ctx, model Model) {
 	req.Header.Set("User-Agent", "VoidLLM/0.1")
 }
 
+// maxUpstreamRequestIDLen caps the length of a re-exposed upstream request id.
+const maxUpstreamRequestIDLen = 128
+
+// upstreamRequestIDRe is the charset an upstream request id must match to be
+// re-exposed to the client.
+var upstreamRequestIDRe = regexp.MustCompile(`^[A-Za-z0-9._:\-]+$`)
+
+// validUpstreamRequestID reports whether v is safe to expose as
+// X-Upstream-Request-Id: non-empty, at most 128 bytes and limited to
+// letters, digits and . _ : -.
+func validUpstreamRequestID(v string) bool {
+	return v != "" && len(v) <= maxUpstreamRequestIDLen && upstreamRequestIDRe.MatchString(v)
+}
+
 // copyResponseHeaders copies allowlisted upstream response headers onto the
 // Fiber response context. Hop-by-hop headers and implementation-detail headers
 // such as Server and X-Powered-By are never forwarded. X-RateLimit-* headers
@@ -85,7 +99,7 @@ func copyResponseHeaders(c fiber.Ctx, resp *http.Response) {
 
 	// The upstream X-Request-ID must not overwrite VoidLLM's own request ID,
 	// so it is re-exposed under a distinct name.
-	if v := resp.Header.Get("X-Request-ID"); v != "" {
+	if v := resp.Header.Get("X-Request-ID"); validUpstreamRequestID(v) {
 		c.Set("X-Upstream-Request-Id", v)
 	}
 
