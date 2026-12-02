@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 )
@@ -698,10 +697,12 @@ func (a *GeminiAdapter) TransformResponse(body []byte) ([]byte, error) {
 		msg.ToolCalls = toolCalls
 	}
 
+	respID, respCreated := a.meta.get()
 	resp := openAIResponse{
-		ID:     fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano()),
-		Object: "chat.completion",
-		Model:  model,
+		ID:      respID,
+		Object:  "chat.completion",
+		Created: respCreated,
+		Model:   model,
 		Choices: []openAIChoice{
 			{
 				Index:        0,

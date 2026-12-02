@@ -128,3 +128,76 @@ func TestGeminiStream_StableIDCreatedModel(t *testing.T) {
 	})
 	assertStableChunkIdentity(t, chunks, "gemini-x")
 }
+
+func TestGeminiNonStream_MintedIDAndCreated(t *testing.T) {
+	t.Parallel()
+
+	a := &GeminiAdapter{}
+	if _, err := a.TransformRequest([]byte(`{"model":"gemini-x","messages":[{"role":"user","content":"hi"}]}`), Model{}); err != nil {
+		t.Fatalf("TransformRequest: %v", err)
+	}
+	wantID, wantCreated := a.meta.id, a.meta.created
+	out, err := a.TransformResponse([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`))
+	if err != nil {
+		t.Fatalf("TransformResponse: %v", err)
+	}
+	var r struct {
+		ID      string `json:"id"`
+		Created int64  `json:"created"`
+		Model   string `json:"model"`
+	}
+	if err := json.Unmarshal(out, &r); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(r.ID, "chatcmpl-") || r.ID != wantID {
+		t.Errorf("id = %q, want minted %q", r.ID, wantID)
+	}
+	if r.Created == 0 || r.Created != wantCreated {
+		t.Errorf("created = %d, want non-zero minted %d", r.Created, wantCreated)
+	}
+	if r.Model != "gemini-x" {
+		t.Errorf("model = %q", r.Model)
+	}
+}
+
+func TestBedrockNonStream_CreatedAndMintedID(t *testing.T) {
+	t.Parallel()
+
+	a := &BedrockAdapter{}
+	if _, err := a.TransformRequest([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`), Model{}); err != nil {
+		t.Fatalf("TransformRequest: %v", err)
+	}
+	out, err := a.TransformResponse([]byte(`{"output":{"message":{"role":"assistant","content":[{"text":"hello"}]}},"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}`))
+	if err != nil {
+		t.Fatalf("TransformResponse: %v", err)
+	}
+	var r struct {
+		ID      string `json:"id"`
+		Created int64  `json:"created"`
+	}
+	if err := json.Unmarshal(out, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.ID != a.responseID || !strings.HasPrefix(r.ID, "chatcmpl-") || r.Created == 0 || r.Created != a.created {
+		t.Errorf("id = %q created = %d, want minted %q / %d", r.ID, r.Created, a.responseID, a.created)
+	}
+}
+
+func TestBedrockStream_EveryChunkHasCreatedAndModel(t *testing.T) {
+	t.Parallel()
+
+	a := &BedrockAdapter{responseID: "chatcmpl-9", created: 1700000000, modelName: "m"}
+	lines, err := bsFeed(a, bsStart, bsText(0, "Hel"), bsText(0, "lo"), bsBlkStop, bsStop, bsMeta)
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	chunks := bsChunks(t, lines)
+	if len(chunks) < 3 {
+		t.Fatalf("chunks = %d", len(chunks))
+	}
+	for i, c := range chunks {
+		if c["id"] != "chatcmpl-9" || c["created"] != float64(1700000000) || c["model"] != "m" {
+			t.Errorf("chunk %d = %v, want id chatcmpl-9, created 1700000000, model m", i, c)
+		}
+	}
+}
