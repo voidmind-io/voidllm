@@ -292,21 +292,14 @@ func TestGeminiTransformRequest(t *testing.T) {
 			},
 		},
 		{
-			name:  "content array with non-text blocks skipped",
-			input: `{"model":"gemini-1.5-pro","messages":[{"role":"user","content":[{"type":"image_url","url":"http://example.com/img.png"},{"type":"text","text":"describe it"}]}]}`,
-			checkFn: func(t *testing.T, req geminiRequest, _ *GeminiAdapter) {
-				t.Helper()
-				if len(req.Contents) != 1 {
-					t.Fatalf("len(contents) = %d, want 1", len(req.Contents))
-				}
-				// Only the text block should appear.
-				if len(req.Contents[0].Parts) != 1 {
-					t.Fatalf("len(parts) = %d, want 1 (non-text block should be skipped)", len(req.Contents[0].Parts))
-				}
-				if req.Contents[0].Parts[0].Text != "describe it" {
-					t.Errorf("parts[0].text = %q, want %q", req.Contents[0].Parts[0].Text, "describe it")
-				}
-			},
+			name:    "content array with unsupported block type is rejected",
+			input:   `{"model":"gemini-1.5-pro","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"x","format":"wav"}},{"type":"text","text":"describe it"}]}]}`,
+			wantErr: true,
+		},
+		{
+			name:    "https image URL is rejected",
+			input:   `{"model":"gemini-1.5-pro","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/img.png"}}]}]}`,
+			wantErr: true,
 		},
 		{
 			name:  "n maps to candidateCount in generationConfig",
@@ -3256,8 +3249,8 @@ func TestGeminiWrapToolResult_NonTextOnly(t *testing.T) {
 
 	t.Run("array with only non-text parts produces empty content array not null", func(t *testing.T) {
 		t.Parallel()
-		// An array of image_url parts — no text parts at all.
-		content := json.RawMessage(`[{"type":"image_url","url":"http://example.com/img.png"}]`)
+		// An array of unknown, non-attachment parts — no text parts at all.
+		content := json.RawMessage(`[{"type":"input_audio","input_audio":{"data":"x","format":"wav"}}]`)
 		result, err := geminiWrapToolResult(content)
 		if err != nil {
 			t.Fatalf("geminiWrapToolResult() error = %v", err)
