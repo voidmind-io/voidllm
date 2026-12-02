@@ -2,6 +2,39 @@
 
 All notable changes to VoidLLM are documented in this file.
 
+## [0.0.34] - 2026-12-02
+
+### Features
+- Per-model `drop_params` (YAML, Admin API, UI): listed request parameters are removed before forwarding, for chat completions, `/v1/messages` and `/v1/responses`, including fallback hops. Claude 5.5 models reject `temperature`, `top_p` and `top_k`; set `drop_params: [temperature, top_p, top_k]` on them so OpenAI-compatible clients keep working (#332)
+- Rotated API keys keep their daily and monthly token and cost budget; the old key in its grace period counts toward the same budget, and budget limit changes apply to every key of the rotation chain. Request rate limits stay per key (#349)
+- Playground: temperature is optional and off by default ("Model default temperature") (#330)
+
+### Fixes
+- Cost budgets are counted at nano-USD precision; requests cheaper than 0.5 µUSD (e.g. small embeddings) now count, and small requests are no longer booked a few percent low (#348)
+- Editing a load-balanced model through the Admin API or UI no longer removes its deployments from routing until a restart; deployments whose stored key cannot be decrypted are excluded instead of routed without a key; renames swap atomically (#332)
+- Deleting a user removes their org and team memberships and revokes their user and session keys on all instances (#350)
+- `X-Request-Id` on responses is always VoidLLM's id; a well-formed upstream id is exposed as `X-Upstream-Request-Id` (#350)
+- Anthropic, Gemini, Vertex and Bedrock models return a clean 400 for endpoints they cannot serve (`/v1/embeddings`, `/v1/completions`, images, audio, rerank, score) instead of a broken upstream call; deployments and fallback models that can serve the endpoint are still used (#350)
+- Malformed JSON returns "invalid JSON body", wrong field types "invalid request body"; wrong HTTP methods on POST-only `/v1` routes return 405 with `Allow` (#350)
+- Translated chat completions (Anthropic, Gemini, Bedrock) carry one stable `chatcmpl-` id per request plus `created` and `model` on every response and stream chunk (#350)
+- License tests no longer depend on the current date (#331)
+
+### Security
+- Security hardening of the admin UI and user deletion (#350)
+- react-router 7.18.6 (#351)
+
+### Upgrade notes
+- Database migrations `0023_model_drop_params` and `0024_api_key_budget_lineage` run automatically (#332, #349)
+- While old and new versions run side by side during the upgrade, cost budgets may be exceeded for up to about one DB refresh interval, because the two versions keep separate shared cost counters. Token budgets are unaffected (#348)
+- Requests to Anthropic, Gemini, Vertex and Bedrock models on endpoints other than chat completions now get 400 locally (#350)
+- Wrong HTTP methods on POST-only `/v1` routes (incl. HEAD and OPTIONS) return 405 instead of 400 (#350)
+- `X-Request-Id` is no longer replaced by the upstream provider's id (#350)
+
+### Dependencies
+- react-router-dom 7.18.6, actions/setup-go 7.1.0 (#351)
+
+---
+
 ## [0.0.33] - 2026-11-30
 
 ### Features
