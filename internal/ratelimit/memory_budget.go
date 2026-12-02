@@ -179,7 +179,7 @@ func addToWindow(p *atomic.Pointer[usageWindow], start int64, u Usage) bool {
 			return false
 		case w != nil && w.start == start:
 			w.tokens.Add(u.Tokens)
-			w.cost.Add(u.CostNanos)
+			addSatCost(&w.cost, u.CostNanos)
 			return true
 		case w != nil && w.start > start:
 			return true
@@ -189,6 +189,16 @@ func addToWindow(p *atomic.Pointer[usageWindow], start int64, u Usage) bool {
 		fresh.cost.Store(u.CostNanos)
 		if p.CompareAndSwap(w, fresh) {
 			return true
+		}
+	}
+}
+
+// addSatCost adds n to c, saturating at math.MaxInt64.
+func addSatCost(c *atomic.Int64, n int64) {
+	for {
+		old := c.Load()
+		if c.CompareAndSwap(old, addSat(old, n)) {
+			return
 		}
 	}
 }

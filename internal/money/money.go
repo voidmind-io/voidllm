@@ -119,43 +119,32 @@ func (m Micros) String() string {
 	return out
 }
 
-// FromCost converts a cost in major currency units to micro-units, rounded to
-// the nearest micro-unit (half away from zero). Values that are not positive
-// (including NaN) convert to 0 and values above MaxMicros are clamped to
-// MaxMicros, so every returned value round-trips through JSON. Live usage and
-// seeded usage both go through it, so a request counts the same before and
-// after a restart. SQL aggregates round per event with FLOOR(x+0.5) and may
-// differ from this in the last micro for pathological values.
-func FromCost(cost float64) Micros {
-	if !(cost > 0) {
-		return 0
-	}
-	micros := math.Round(cost * Scale)
-	if micros >= float64(MaxMicros) {
-		return MaxMicros
-	}
-	return Micros(micros)
-}
-
 // NanosPerMicro is the number of nano-units in one micro-unit.
 const NanosPerMicro = 1000
 
-// MaxNanos is the largest usage amount, in nano-units, that NanosFromCost
-// returns. It equals MaxMicros expressed in nano-units.
+// MaxNanos is MaxMicros expressed in nano-units, the largest limit that
+// MicrosToNanos returns.
 const MaxNanos int64 = int64(MaxMicros) * NanosPerMicro
+
+// MaxEventNanos is the largest cost, in nano-units, that NanosFromCost
+// returns for one event (1,000,000 currency units). It is far above the cost
+// of any real request and keeps a sum of many events from overflowing int64
+// quickly; sums are additionally saturated where they are accumulated.
+const MaxEventNanos int64 = 1_000_000_000_000_000
 
 // NanosFromCost converts a cost in major currency units to nano-units (1e-9
 // of a unit), rounded to the nearest nano-unit. Usage counters use this finer
 // resolution so that requests costing less than half a micro-unit still count
 // and small costs are not booked low. Values that are not positive (including
-// NaN) convert to 0 and values above MaxNanos are clamped to MaxNanos.
+// NaN) convert to 0 and values above MaxEventNanos are clamped to
+// MaxEventNanos.
 func NanosFromCost(cost float64) int64 {
 	if !(cost > 0) {
 		return 0
 	}
 	nanos := math.Round(cost * Scale * NanosPerMicro)
-	if nanos >= float64(MaxNanos) {
-		return MaxNanos
+	if nanos >= float64(MaxEventNanos) {
+		return MaxEventNanos
 	}
 	return int64(nanos)
 }

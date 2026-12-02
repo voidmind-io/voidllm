@@ -37,9 +37,8 @@ type BudgetValue struct {
 // instances reported into a counter. Lua numbers are doubles, so sums are
 // exact up to 2^53 (about 9e15 nano-units, 9 million currency units); above
 // that they may be off by a few nano-units, far below the micro-unit
-// resolution of limits. A key of the
-// wrong type or a non-numeric field counts as 0 for that counter only, so one
-// broken counter cannot hide the others.
+// resolution of limits. A key of the wrong type or a non-numeric field counts
+// as 0 for that counter only, so one broken counter cannot hide the others.
 var budgetSumScript = goredis.NewScript(`
 local sums = {}
 for i, key in ipairs(KEYS) do

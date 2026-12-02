@@ -164,6 +164,8 @@ Budgets are checked before a request is forwarded, against the usage recorded so
 
 Costs are counted at nano-unit precision (one billionth of a unit per step), so very small requests still count towards a budget; limits and reported usage stay in micro-units.
 
+While old and new versions run side by side during the upgrade to the version that introduced this, cost budgets may be exceeded for up to about one database refresh interval, because the two versions keep separate shared counters. Token budgets are unaffected.
+
 Without Redis, budget counters live in the memory of each instance and are loaded from the usage events of the current month at startup, so a restart does not reset them. Run a single instance, or see [Redis](#redis-enterprise) for shared budgets.
 
 ## Load Balancing

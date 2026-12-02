@@ -553,7 +553,7 @@ func TestMemoryBudgetCounter_RolloverLosesNoIncrements(t *testing.T) {
 		goroutines = 16
 		addsEach   = 200
 		tokens     = 3
-		costMicros = 7
+		costNanos  = 7
 	)
 	before := time.Date(2026, 3, 31, 23, 59, 59, 0, time.UTC)
 	after := time.Date(2026, 4, 1, 0, 0, 1, 0, time.UTC)
@@ -582,7 +582,7 @@ func TestMemoryBudgetCounter_RolloverLosesNoIncrements(t *testing.T) {
 				defer wg.Done()
 				<-start
 				for range addsEach {
-					tc.Add(context.Background(), scopes, Usage{Tokens: tokens, CostNanos: costMicros})
+					tc.Add(context.Background(), scopes, Usage{Tokens: tokens, CostNanos: costNanos})
 				}
 			}()
 		}
@@ -606,7 +606,7 @@ func TestMemoryBudgetCounter_RolloverLosesNoIncrements(t *testing.T) {
 			KeyScope("roll-key"), UserScope("roll-org", "roll-user"), TeamScope("roll-team"), OrgScope("roll-org"),
 		} {
 			got := tc.usage(scope, w)
-			want := Usage{Tokens: n * tokens, CostNanos: n * costMicros}
+			want := Usage{Tokens: n * tokens, CostNanos: n * costNanos}
 			if got.Daily != want || got.Monthly != want {
 				t.Fatalf("round %d scope %s: usage = daily %+v / monthly %+v, want %+v for %d adds in the new window",
 					round, scope, got.Daily, got.Monthly, want, n)

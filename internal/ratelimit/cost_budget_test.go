@@ -50,7 +50,7 @@ func limitErrorOf(t *testing.T, err error) *LimitError {
 // TestCostBudget_ExceedPerScopeAndWindow verifies, for both backends, that a
 // used-up daily or monthly cost budget of each of the four scopes rejects with
 // ErrCostBudgetExceeded and describes that budget, and that usage one
-// micro-unit below the limit still passes.
+// micro-unit below the limit still passes (limits are micro-units, usage nano-units).
 func TestCostBudget_ExceedPerScopeAndWindow(t *testing.T) {
 	s := Scopes{KeyID: "k", UserID: "u", TeamID: "tm", OrgID: "o"}
 	scopes := []struct {
@@ -382,7 +382,7 @@ func TestRedisBudgetCounter_TwoInstancesShareOneCostBudget(t *testing.T) {
 	flushNow(a)
 	flushNow(b)
 	if got := env.sum(t, env.key("costn", redisTestDay, "org:org-1")); got != 11_000_000 {
-		t.Fatalf("shared org cost = %d, want 11000", got)
+		t.Fatalf("shared org cost = %d, want 11000000 nanos (11000 micro-units)", got)
 	}
 
 	roomy := ScopeLimits{Org: Limits{DailyCostLimit: 11_001}, Team: Limits{MonthlyCostLimit: 11_001}}
@@ -408,7 +408,7 @@ func TestRedisBudgetCounter_TwoInstancesShareOneCostBudget(t *testing.T) {
 		}
 	}
 
-	// A token budget of the same size is measured in tokens, not micro-units:
+	// A token budget of the same size is measured in tokens, not nano-units:
 	// no tokens were recorded, so it is free.
 	if err := checkTokens(a, Scopes{KeyID: "key-a", OrgID: "org-1"}, ScopeLimits{Org: Limits{DailyTokenLimit: 1}}); err != nil {
 		t.Errorf("token Check() = %v, want nil (cost must not count as tokens)", err)

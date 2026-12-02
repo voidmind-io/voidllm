@@ -107,3 +107,48 @@ func TestRedisBudgetCounter_IgnoresLegacyMicroCounters(t *testing.T) {
 		t.Fatalf("Check() = %v, want nil: the legacy micro counter must not count", err)
 	}
 }
+
+// TestNanoCost_TotalsSaturateInsteadOfWrapping verifies that adding more
+// maximal events than int64 can hold keeps the counter at its maximum on
+// both backends, so a budget stays exceeded.
+func TestNanoCost_TotalsSaturateInsteadOfWrapping(t *testing.T) {
+	s := Scopes{KeyID: "k", OrgID: "o"}
+	maxEvent := money.NanosFromCost(1e30)
+	if maxEvent != money.MaxEventNanos {
+		t.Fatalf("NanosFromCost(1e30) = %d, want %d", maxEvent, money.MaxEventNanos)
+	}
+
+	costBackends(t, func(t *testing.T, c BudgetCounter) {
+		for range 10_000 {
+			c.Add(context.Background(), s, Usage{CostNanos: maxEvent})
+		}
+		snap, err := c.Snapshot(context.Background(), []string{OrgScope("o")})
+		if err != nil {
+			t.Fatalf("Snapshot() error = %v", err)
+		}
+		if got := snap[OrgScope("o")].Daily.CostNanos; got <= 0 {
+			t.Fatalf("daily cost = %d after 10000 maximal events, want a positive saturated total", got)
+		}
+		if err := checkTokens(c, s, ScopeLimits{Org: Limits{DailyCostLimit: int64(money.MaxMicros)}}); !errors.Is(err, ErrCostBudgetExceeded) {
+			t.Fatalf("Check() = %v, want ErrCostBudgetExceeded", err)
+		}
+	})
+}
+
+// TestAddSat verifies that addSat saturates instead of wrapping.
+func TestAddSat(t *testing.T) {
+	t.Parallel()
+
+	const maxInt64 = int64(^uint64(0) >> 1)
+	for _, tc := range []struct{ a, b, want int64 }{
+		{1, 2, 3},
+		{maxInt64, 1, maxInt64},
+		{maxInt64 - 1, 1, maxInt64},
+		{maxInt64 - 1, 5, maxInt64},
+		{0, maxInt64, maxInt64},
+	} {
+		if got := addSat(tc.a, tc.b); got != tc.want {
+			t.Errorf("addSat(%d, %d) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+}

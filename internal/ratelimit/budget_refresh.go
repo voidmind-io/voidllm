@@ -248,11 +248,11 @@ func (r *refreshedUsage) usage(scope string, w budgetWindows) WindowUsage {
 	base := view.base[scope]
 	if view.at.dayStart.Equal(w.dayStart) {
 		u.Daily.Tokens += base.Daily.Tokens
-		u.Daily.CostNanos += base.Daily.CostNanos
+		u.Daily.CostNanos = addSat(u.Daily.CostNanos, base.Daily.CostNanos)
 	}
 	if view.at.monthStart.Equal(w.monthStart) {
 		u.Monthly.Tokens += base.Monthly.Tokens
-		u.Monthly.CostNanos += base.Monthly.CostNanos
+		u.Monthly.CostNanos = addSat(u.Monthly.CostNanos, base.Monthly.CostNanos)
 	}
 	return u
 }
@@ -279,9 +279,9 @@ func scanUsageTotals(ctx context.Context, source UsageSeeder, from, until, daySt
 		forEachScope(Scopes{KeyID: keyID, UserID: userID, TeamID: teamID, OrgID: orgID}, func(scope string) {
 			t := totals[scope]
 			t.Daily.Tokens += daily.Tokens
-			t.Daily.CostNanos += daily.CostNanos
+			t.Daily.CostNanos = addSat(t.Daily.CostNanos, daily.CostNanos)
 			t.Monthly.Tokens += monthly.Tokens
-			t.Monthly.CostNanos += monthly.CostNanos
+			t.Monthly.CostNanos = addSat(t.Monthly.CostNanos, monthly.CostNanos)
 			totals[scope] = t
 		})
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/money"
@@ -26,6 +27,15 @@ type Usage struct {
 	// Limits stay in micro-units (money.Micros); counters run in the finer
 	// unit so that sub-micro requests still count.
 	CostNanos int64
+}
+
+// addSat returns a+b for non-negative a and b, saturating at math.MaxInt64
+// instead of wrapping around.
+func addSat(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
 }
 
 // WindowUsage is the accumulated usage of one scope in the current windows.

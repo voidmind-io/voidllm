@@ -2,11 +2,12 @@ package db
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 )
 
-// totalsRow is one scanned QueryUsageTotals row; costs are in micro-units.
+// totalsRow is one scanned QueryUsageTotals row; costs are in nano-units.
 type totalsRow struct {
 	orgID, teamID, userID, keyID string
 	tokens, dayTokens            int64
@@ -125,6 +126,37 @@ func TestQueryUsageTotals(t *testing.T) {
 		future := monthStart.AddDate(1, 0, 0)
 		if none := queryTotals(t, d, future, time.Time{}, future); len(none) != 0 {
 			t.Errorf("QueryUsageTotals(future) = %+v, want no rows", none)
+		}
+	})
+}
+
+// TestQueryUsageTotals_RoundsPerEventAndCapsHugeCosts verifies that costs are
+// rounded per event to nano-units (three events of 0.4 nano-units count 0, not
+// 1 as their sum would), and that an absurdly large stored estimate is capped
+// per event and does not make the query fail.
+func TestQueryUsageTotals_RoundsPerEventAndCapsHugeCosts(t *testing.T) {
+	t.Parallel()
+
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		monthStart := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+		dayStart := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+		noon := dayStart.Add(12 * time.Hour)
+		cost := func(v float64) *float64 { return &v }
+
+		for i, c := range []float64{4e-10, 4e-10, 4e-10} {
+			insertSeedEvent(t, d, seedEvent{id: fmt.Sprintf("r%d", i), keyID: "kr", orgID: "o1", tokens: 1, cost: cost(c), createdAt: noon})
+		}
+		for i := range 10 {
+			insertSeedEvent(t, d, seedEvent{id: fmt.Sprintf("h%d", i), keyID: "kh", orgID: "o1", tokens: 1, cost: cost(1e30), createdAt: noon})
+		}
+
+		got := queryTotals(t, d, monthStart, time.Time{}, dayStart)
+		if r := got["kr//"]; r.cost != 0 || r.dayCost != 0 {
+			t.Errorf("three events of 0.4 nano-units = %+v, want cost 0", r)
+		}
+		const wantHuge = 10 * 1_000_000_000_000_000
+		if h := got["kh//"]; h.cost != wantHuge || h.dayCost != wantHuge {
+			t.Errorf("ten huge events = %+v, want cost %d (each capped at 1e15)", h, int64(wantHuge))
 		}
 	})
 }
