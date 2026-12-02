@@ -25,7 +25,7 @@ const defaultBetweenBatch = 100 * time.Millisecond
 // runTimeout caps how long a single cleanup pass may run end-to-end.
 const runTimeout = 10 * time.Minute
 
-// Cleaner periodically deletes old rows from usage_events and audit_logs.
+// Cleaner periodically deletes old rows from usage_events, audit_logs and budget_alert_events.
 // Disabled configurations produce a zero-cost no-op: Start logs once and
 // returns without launching any background goroutine.
 type Cleaner struct {
@@ -59,7 +59,7 @@ func New(database *db.DB, cfg config.RetentionConfig, log *slog.Logger) *Cleaner
 // Start begins the background cleanup ticker. If retention is disabled for
 // all tables, Start logs a single info message and returns. Safe to call once.
 func (c *Cleaner) Start() {
-	if !c.cfg.Enabled() {
+	if !c.cfg.PurgesAny() {
 		c.log.Info("data retention disabled (all retention durations are zero)")
 		return
 	}
@@ -67,6 +67,7 @@ func (c *Cleaner) Start() {
 	c.log.Info("data retention enabled",
 		slog.Duration("usage_events", c.cfg.UsageEvents),
 		slog.Duration("audit_logs", c.cfg.AuditLogs),
+		slog.Duration("budget_alert_events", c.cfg.BudgetAlertEvents),
 		slog.Duration("interval", c.cfg.Interval),
 	)
 
@@ -119,6 +120,9 @@ func (c *Cleaner) runOnce(ctx context.Context) {
 	}
 	if c.cfg.AuditLogs > 0 {
 		c.runTable(ctx, "audit_logs", "timestamp", c.cfg.AuditLogs)
+	}
+	if c.cfg.BudgetAlertEvents > 0 {
+		c.runTable(ctx, "budget_alert_events", "created_at", c.cfg.BudgetAlertEvents)
 	}
 }
 

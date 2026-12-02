@@ -755,3 +755,30 @@ func TestCleanupTable_MultipleBatches_AuditLogs(t *testing.T) {
 		t.Errorf("audit_logs remaining = %d, want 0", got)
 	}
 }
+
+func TestRunOnce_BudgetAlertEvents(t *testing.T) {
+	t.Parallel()
+	database := newTestDB(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for i, age := range []time.Duration{time.Hour, 100 * 24 * time.Hour} {
+		id, err := uuid.NewV7()
+		if err != nil {
+			t.Fatalf("uuid: %v", err)
+		}
+		_, err = database.SQL().ExecContext(ctx,
+			"INSERT INTO budget_alert_events (id, org_id, channel_id, scope, scope_id, metric, budget_window, window_start, threshold, created_at)"+
+				" VALUES (?, 'o', 'c', 'key', ?, 'tokens', 'daily', '2026-01-01T00:00:00Z', 80, ?)",
+			id.String(), "k"+string(rune('a'+i)), db.FormatTimestamp(now.Add(-age)))
+		if err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+
+	c := newTestCleaner(database, config.RetentionConfig{BudgetAlertEvents: config.DefaultBudgetAlertEventRetention})
+	c.runOnce(ctx)
+
+	if got := countTableRows(t, database, "budget_alert_events"); got != 1 {
+		t.Errorf("rows after purge = %d, want 1 (only the recent event kept)", got)
+	}
+}

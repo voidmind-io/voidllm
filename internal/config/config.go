@@ -611,6 +611,10 @@ type HealthProbeConfig struct {
 	Interval time.Duration `yaml:"interval"`
 }
 
+// DefaultBudgetAlertEventRetention is how long budget alert history is kept
+// when settings.retention.budget_alert_events is not set.
+const DefaultBudgetAlertEventRetention = 90 * 24 * time.Hour
+
 // RetentionConfig controls periodic deletion of old usage and audit records.
 // Retention is opt-in: a zero duration means "keep forever".
 type RetentionConfig struct {
@@ -620,6 +624,11 @@ type RetentionConfig struct {
 	// AuditLogs is the maximum age of rows in the audit_logs table.
 	// A zero value means rows are kept forever.
 	AuditLogs time.Duration `yaml:"audit_logs" json:"audit_logs"`
+	// BudgetAlertEvents is the maximum age of rows in the budget_alert_events
+	// table. Zero selects the default of 90 days; a negative value keeps rows
+	// forever. Unlike the other tables this one is purged by default because
+	// it only holds alert history.
+	BudgetAlertEvents time.Duration `yaml:"budget_alert_events" json:"budget_alert_events"`
 	// Interval controls how often the cleanup job runs.
 	// Defaults to 24h when retention is enabled.
 	Interval time.Duration `yaml:"interval" json:"interval"`
@@ -628,6 +637,12 @@ type RetentionConfig struct {
 // Enabled reports whether any retention job is active.
 func (r RetentionConfig) Enabled() bool {
 	return r.UsageEvents > 0 || r.AuditLogs > 0
+}
+
+// PurgesAny reports whether the cleanup job has any table to purge, including
+// the budget alert history that is purged by default.
+func (r RetentionConfig) PurgesAny() bool {
+	return r.Enabled() || r.BudgetAlertEvents > 0
 }
 
 // PIIPatternConfig defines a single custom PII detection pattern to add on
@@ -1045,6 +1060,9 @@ func (c *Config) setDefaults() {
 	}
 
 	// Settings retention
+	if c.Settings.Retention.BudgetAlertEvents == 0 {
+		c.Settings.Retention.BudgetAlertEvents = DefaultBudgetAlertEventRetention
+	}
 	if c.Settings.Retention.Interval <= 0 {
 		c.Settings.Retention.Interval = 24 * time.Hour
 	}
