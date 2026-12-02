@@ -193,7 +193,7 @@ func addToWindow(p *atomic.Pointer[usageWindow], start int64, u Usage) bool {
 	}
 }
 
-// addSatCost adds n to c, saturating at math.MaxInt64.
+// addSatCost adds n to c, saturating at money.MaxNanos.
 func addSatCost(c *atomic.Int64, n int64) {
 	for {
 		old := c.Load()

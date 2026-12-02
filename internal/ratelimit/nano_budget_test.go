@@ -126,8 +126,8 @@ func TestNanoCost_TotalsSaturateInsteadOfWrapping(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Snapshot() error = %v", err)
 		}
-		if got := snap[OrgScope("o")].Daily.CostNanos; got <= 0 {
-			t.Fatalf("daily cost = %d after 10000 maximal events, want a positive saturated total", got)
+		if got := snap[OrgScope("o")].Daily.CostNanos; got != money.MaxNanos {
+			t.Fatalf("daily cost = %d after 10000 maximal events, want exactly %d", got, money.MaxNanos)
 		}
 		if err := checkTokens(c, s, ScopeLimits{Org: Limits{DailyCostLimit: int64(money.MaxMicros)}}); !errors.Is(err, ErrCostBudgetExceeded) {
 			t.Fatalf("Check() = %v, want ErrCostBudgetExceeded", err)
@@ -139,13 +139,14 @@ func TestNanoCost_TotalsSaturateInsteadOfWrapping(t *testing.T) {
 func TestAddSat(t *testing.T) {
 	t.Parallel()
 
-	const maxInt64 = int64(^uint64(0) >> 1)
+	maxInt64 := money.MaxNanos
 	for _, tc := range []struct{ a, b, want int64 }{
 		{1, 2, 3},
 		{maxInt64, 1, maxInt64},
 		{maxInt64 - 1, 1, maxInt64},
 		{maxInt64 - 1, 5, maxInt64},
 		{0, maxInt64, maxInt64},
+		{maxInt64, maxInt64, maxInt64},
 	} {
 		if got := addSat(tc.a, tc.b); got != tc.want {
 			t.Errorf("addSat(%d, %d) = %d, want %d", tc.a, tc.b, got, tc.want)

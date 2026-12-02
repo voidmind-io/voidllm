@@ -1,6 +1,7 @@
 package money
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"testing"
@@ -85,6 +86,74 @@ func TestString(t *testing.T) {
 			t.Errorf("Micros(%d).String() = %q, want %q", tc.in, got, tc.want)
 		}
 	}
+}
+
+func TestJSON(t *testing.T) {
+	t.Parallel()
+
+	out, err := json.Marshal(struct {
+		A Micros `json:"a"`
+	}{A: 25_500_000})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if string(out) != `{"a":"25.50"}` {
+		t.Errorf("Marshal = %s, want {\"a\":\"25.50\"}", out)
+	}
+
+	tests := []struct {
+		in      string
+		want    Micros
+		wantErr bool
+	}{
+		{`"25.00"`, 25_000_000, false},
+		{`"0"`, 0, false},
+		{`25`, 25_000_000, false},
+		{`0.5`, 500_000, false},
+		{`25.000001`, 25_000_001, false},
+		{`1e3`, 0, true},
+		{`-1`, 0, true},
+		{`"-1"`, 0, true},
+		{`"abc"`, 0, true},
+		{`""`, 0, true},
+		{`true`, 0, true},
+		{`[]`, 0, true},
+		{`{}`, 0, true},
+		{`0.0000001`, 0, true},
+	}
+	for _, tc := range tests {
+		var got Micros
+		err := json.Unmarshal([]byte(tc.in), &got)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("Unmarshal(%s) error = %v, wantErr %v", tc.in, err, tc.wantErr)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("Unmarshal(%s) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
+
+func FuzzParseRoundTrip(f *testing.F) {
+	for _, seed := range []string{"0", "0.5", "25.00", "1e3", "-1", "1000000000", ".5", "0.000001", "9999999999999999999"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		m, err := Parse(s)
+		if err != nil {
+			return
+		}
+		if m < 0 || m > MaxMicros {
+			t.Fatalf("Parse(%q) = %d, out of range", s, m)
+		}
+		again, err := Parse(m.String())
+		if err != nil {
+			t.Fatalf("Parse(%q) = %d but String() %q does not parse: %v", s, m, m.String(), err)
+		}
+		if again != m {
+			t.Fatalf("round trip of %q: %d -> %q -> %d", s, m, m.String(), again)
+		}
+	})
 }
 
 func TestNanosFromCost(t *testing.T) {

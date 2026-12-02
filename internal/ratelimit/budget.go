@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/money"
@@ -29,11 +28,13 @@ type Usage struct {
 	CostNanos int64
 }
 
-// addSat returns a+b for non-negative a and b, saturating at math.MaxInt64
-// instead of wrapping around.
+// addSat returns a+b for non-negative a and b, saturating at money.MaxNanos
+// instead of wrapping around. The cap keeps every total exactly representable
+// as a float64, so a published Redis field survives the Lua double sum and
+// the integer reply unchanged.
 func addSat(a, b int64) int64 {
-	if a > math.MaxInt64-b {
-		return math.MaxInt64
+	if a >= money.MaxNanos-b {
+		return money.MaxNanos
 	}
 	return a + b
 }
