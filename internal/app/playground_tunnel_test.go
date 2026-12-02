@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -57,7 +58,7 @@ func tunnelUpstream(t *testing.T) (*httptest.Server, *tunnelCapturedRequest) {
 // routes are registered but not exercised). adminPort mirrors
 // config.AdminConfig.Port semantics: 0 (or equal to proxyPort) selects
 // single-port mode, any other value selects dual-port mode.
-func newTunnelTestApp(t *testing.T, upstreamURL string, proxyPort, adminPort int, proxyCfg config.ProxyConfig) *Application {
+func newTunnelTestApp(t *testing.T, upstreamURL string, proxyPort, adminPort int, proxyCfg config.ProxyConfig, adminMaxBody ...int) *Application {
 	t.Helper()
 
 	reg, err := proxy.NewRegistry([]config.ModelConfig{
@@ -81,7 +82,7 @@ func newTunnelTestApp(t *testing.T, upstreamURL string, proxyPort, adminPort int
 		cfg: &config.Config{
 			Server: config.ServerConfig{
 				Proxy: proxyCfg,
-				Admin: config.AdminConfig{Port: adminPort},
+				Admin: config.AdminConfig{Port: adminPort, MaxRequestBody: firstOrZero(adminMaxBody)},
 			},
 		},
 		log:          silent,
@@ -99,6 +100,14 @@ func newTunnelTestApp(t *testing.T, upstreamURL string, proxyPort, adminPort int
 		}
 	})
 	return a
+}
+
+// firstOrZero returns the first element of v, or 0 when v is empty.
+func firstOrZero(v []int) int {
+	if len(v) == 0 {
+		return 0
+	}
+	return v[0]
 }
 
 // issueTunnelTestKey generates a plaintext API key, hashes it with the app's
@@ -554,10 +563,11 @@ func TestPlaygroundTunnel_Streaming(t *testing.T) {
 // ──────────────────────────────────────────────────────────────────────────
 // Admin app timeouts / body limit: adopt the proxy's configured values so
 // the tunnel can carry long-lived streaming completions, but only within
-// [floor, maxAdminTunnelTimeout]; the body limit follows the proxy's
-// max_request_body exactly. See maxAdminTunnelTimeout in routes.go for why
-// the timeout cap exists (Fiber v3 has no per-route timeout, so an unbounded
-// value here would also apply to the admin app's unauthenticated endpoints).
+// [floor, maxAdminTunnelTimeout]; the body limit is server.admin.max_request_body
+// (default 8 MiB, never above the proxy limit). See maxAdminTunnelTimeout in
+// routes.go for why the caps exist (Fiber v3 has no per-route timeout or body
+// limit, so an unbounded value here would also apply to the admin app's
+// unauthenticated endpoints).
 // ──────────────────────────────────────────────────────────────────────────
 
 // TestSetupRoutes_AdminTimeoutsFloorWhenProxySmaller covers the regime where
@@ -615,8 +625,8 @@ func TestSetupRoutes_AdminTimeoutsAdoptProxyBetweenFloorAndCap(t *testing.T) {
 
 // TestSetupRoutes_AdminTimeoutsCappedWhenProxyLarger covers the regime where
 // the proxy's configured timeouts are ABOVE maxAdminTunnelTimeout: the cap
-// applies instead of the proxy value, while the body limit still follows the
-// proxy's max_request_body. This is the security-relevant regression test for
+// applies instead of the proxy value, and the body limit stays at the 8 MiB
+// admin default instead of following the proxy's max_request_body. This is the security-relevant regression test for
 // the timeouts — without the cap, a generous proxy timeout would be adopted
 // unbounded onto the admin app's unauthenticated endpoints (e.g. POST
 // /api/v1/auth/login).
@@ -638,24 +648,29 @@ func TestSetupRoutes_AdminTimeoutsCappedWhenProxyLarger(t *testing.T) {
 	if cfg.WriteTimeout != maxAdminTunnelTimeout {
 		t.Errorf("admin WriteTimeout = %v, want capped at %v", cfg.WriteTimeout, maxAdminTunnelTimeout)
 	}
-	if cfg.BodyLimit != proxyCfg.MaxRequestBody {
-		t.Errorf("admin BodyLimit = %d, want the proxy value %d", cfg.BodyLimit, proxyCfg.MaxRequestBody)
+	if cfg.BodyLimit != config.DefaultAdminMaxRequestBody {
+		t.Errorf("admin BodyLimit = %d, want the admin default %d", cfg.BodyLimit, config.DefaultAdminMaxRequestBody)
 	}
 }
 
+// largeImageBody builds a chat request whose base64 attachment is n bytes.
+func largeImageBody(n int) string {
+	return `{"model":"test-model","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` +
+		strings.Repeat("A", n) + `"}}]}]}`
+}
+
 // TestPlaygroundTunnel_DualPort_LargeBodyAccepted verifies that a 15 MiB chat
-// request (a base64 attachment) passes the admin app's body limit in dual-port
-// mode when the proxy allows 20 MiB.
+// request (a base64 attachment) passes the admin app in dual-port mode once
+// server.admin.max_request_body is raised to the proxy's 20 MiB.
 func TestPlaygroundTunnel_DualPort_LargeBodyAccepted(t *testing.T) {
 	t.Parallel()
 
 	upstream, captured := tunnelUpstream(t)
-	a := newTunnelTestApp(t, upstream.URL, 18092, 18454, config.ProxyConfig{MaxRequestBody: 20 * 1024 * 1024})
+	a := newTunnelTestApp(t, upstream.URL, 18092, 18454,
+		config.ProxyConfig{MaxRequestBody: 20 * 1024 * 1024}, 20*1024*1024)
 	rawKey := issueTunnelTestKey(t, a, auth.KeyInfo{ID: "key-big", OrgID: "org-1", Role: "member"})
 
-	payload := strings.Repeat("A", 15*1024*1024)
-	body := `{"model":"test-model","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + payload + `"}}]}]}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/playground/chat/completions", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/playground/chat/completions", strings.NewReader(largeImageBody(15*1024*1024)))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+rawKey)
 
@@ -671,6 +686,47 @@ func TestPlaygroundTunnel_DualPort_LargeBodyAccepted(t *testing.T) {
 	}
 	if captured.Path != "/chat/completions" {
 		t.Errorf("upstream path = %q, want %q", captured.Path, "/chat/completions")
+	}
+}
+
+// TestPlaygroundTunnel_DualPort_DefaultAdminLimitReturnsJSON413 verifies that
+// with the default admin limit (8 MiB) a 15 MiB request is refused with the
+// proxy's JSON request_too_large error instead of Fiber's plain text.
+func TestPlaygroundTunnel_DualPort_DefaultAdminLimitReturnsJSON413(t *testing.T) {
+	t.Parallel()
+
+	upstream, _ := tunnelUpstream(t)
+	a := newTunnelTestApp(t, upstream.URL, 18093, 18455, config.ProxyConfig{MaxRequestBody: 20 * 1024 * 1024})
+	rawKey := issueTunnelTestKey(t, a, auth.KeyInfo{ID: "key-big2", OrgID: "org-1", Role: "member"})
+
+	baseURL := startTunnelListener(t, a.adminApp)
+
+	// Send only the headers announcing an oversized body: the server rejects
+	// the request before the body is read, so no body needs to be written.
+	conn, err := net.Dial("tcp", strings.TrimPrefix(baseURL, "http://"))
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	fmt.Fprintf(conn, "POST /api/v1/playground/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n", rawKey, 15*1024*1024)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413; body %s", resp.StatusCode, b)
+	}
+	var eb struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(b, &eb); err != nil || eb.Error.Code != "request_too_large" {
+		t.Errorf("body = %s (err %v), want JSON error code request_too_large", b, err)
 	}
 }
 

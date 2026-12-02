@@ -161,7 +161,10 @@ func parseRoute(c fiber.Ctx) (action, resourceType, resourceID string) {
 	}
 
 	// The playground tunnel forwards LLM requests whose bodies may carry
-	// prompts and attached files. Nothing about them is ever audited.
+	// prompts and attached files. Nothing about them is ever audited: the
+	// prefix is skipped explicitly so that a future route or resource-name
+	// change under /api/v1/playground/ can never start recording a request
+	// body (see buildDescription).
 	if strings.HasPrefix(routePath, "/api/v1/playground/") {
 		return "", "", ""
 	}

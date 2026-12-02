@@ -43,10 +43,19 @@ type ProxyConfig struct {
 	DrainTimeout      time.Duration `yaml:"drain_timeout"`       // graceful shutdown drain window; default 25s
 }
 
+// DefaultAdminMaxRequestBody is the default server.admin.max_request_body in
+// bytes (8 MiB).
+const DefaultAdminMaxRequestBody = 8 * 1024 * 1024
+
 // AdminConfig holds configuration for the admin HTTP server.
 type AdminConfig struct {
 	Port int       `yaml:"port"`
 	TLS  TLSConfig `yaml:"tls"`
+	// MaxRequestBody is the largest request body, in bytes, the admin server
+	// accepts in dual-port mode (0 = default of 8 MiB, capped at the proxy
+	// limit). It also bounds Playground requests with attachments there. In
+	// single-port mode the proxy limit applies instead.
+	MaxRequestBody int `yaml:"max_request_body"`
 }
 
 // TLSConfig holds TLS certificate configuration for the admin server.
@@ -970,6 +979,9 @@ func (c *Config) setDefaults() {
 	}
 	if c.Server.Proxy.MaxRequestBody <= 0 {
 		c.Server.Proxy.MaxRequestBody = 20 * 1024 * 1024 // 20 MB
+	}
+	if c.Server.Admin.MaxRequestBody == 0 {
+		c.Server.Admin.MaxRequestBody = min(DefaultAdminMaxRequestBody, c.Server.Proxy.MaxRequestBody)
 	}
 	if c.Server.Proxy.MaxResponseBody <= 0 {
 		c.Server.Proxy.MaxResponseBody = 50 * 1024 * 1024 // 50 MB
