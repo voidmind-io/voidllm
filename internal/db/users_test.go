@@ -1111,3 +1111,35 @@ func TestDeleteUserAndCleanup(t *testing.T) {
 		}
 	})
 }
+
+func TestCreateSessionKey_RefusesDeletedUser(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "O", Slug: "session-deleted-org"})
+		live := mustCreateUser(t, d, CreateUserParams{Email: "session-live@example.com", DisplayName: "L"})
+		gone := mustCreateUser(t, d, CreateUserParams{Email: "session-gone@example.com", DisplayName: "G"})
+		if _, err := d.DeleteUserAndCleanup(ctx, gone.ID); err != nil {
+			t.Fatalf("DeleteUserAndCleanup: %v", err)
+		}
+
+		mk := func(u *User, name string) (*APIKey, error) {
+			plain := "vl_sk_" + name + strings.Repeat("0", 40-len(name))
+			return d.CreateAPIKey(ctx, CreateAPIKeyParams{
+				KeyHash: keygen.Hash(plain, testHMACSecret), KeyHint: keygen.Hint(plain),
+				KeyType: "session_key", Name: name, OrgID: org.ID, UserID: &u.ID, CreatedBy: u.ID,
+			})
+		}
+		if _, err := mk(live, "livesess"); err != nil {
+			t.Fatalf("session for live user: %v", err)
+		}
+		if _, err := mk(gone, "gonesess"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("session for deleted user err = %v, want ErrNotFound", err)
+		}
+		var n int
+		if err := d.SQL().QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM api_keys WHERE user_id = "+d.Dialect().Placeholder(1), gone.ID).Scan(&n); err != nil || n != 0 {
+			t.Errorf("rows for deleted user = %d, %v; want 0", n, err)
+		}
+	})
+}

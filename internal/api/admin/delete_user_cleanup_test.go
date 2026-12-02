@@ -93,3 +93,22 @@ func TestDeleteUser_CleansUpMembershipsAndKeys(t *testing.T) {
 		t.Errorf("dashboard total_members = %v, want 1", stats["total_members"])
 	}
 }
+
+func TestLogin_DeletedUserGetsNoSession(t *testing.T) {
+	t.Parallel()
+
+	const email = "login-deleted@example.com"
+	app, database, _ := setupTestApp(t, "file:TestLogin_DeletedUser?mode=memory&cache=private")
+	user := setupLocalUser(t, database, "login-deleted-org", email, "Deleted Login", "hunter2batteries")
+	if _, err := database.DeleteUserAndCleanup(context.Background(), user.ID); err != nil {
+		t.Fatalf("DeleteUserAndCleanup: %v", err)
+	}
+	if got := doLoginStatus(t, app, email, "hunter2batteries"); got != fiber.StatusUnauthorized {
+		t.Errorf("login status = %d, want 401", got)
+	}
+	var n int
+	if err := database.SQL().QueryRowContext(context.Background(),
+		"SELECT COUNT(*) FROM api_keys WHERE user_id = ?", user.ID).Scan(&n); err != nil || n != 0 {
+		t.Errorf("api_keys rows for deleted user = %d, %v; want 0", n, err)
+	}
+}

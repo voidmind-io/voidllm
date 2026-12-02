@@ -104,6 +104,28 @@ func (d *DB) CreateAPIKey(ctx context.Context, params CreateAPIKeyParams) (*APIK
 
 	var key *APIKey
 	err = d.WithTx(ctx, func(q Querier) error {
+		// A session key must never outlive its user. Touching the owning
+		// user row first takes its row lock, so a concurrent
+		// DeleteUserAndCleanup either waits for this transaction (and then
+		// deletes the new session) or has already committed (and this
+		// update matches nothing). Either way no live session row is left
+		// behind for a soft-deleted user.
+		if params.KeyType == "session_key" && params.UserID != nil {
+			result, lockErr := q.ExecContext(ctx,
+				"UPDATE users SET updated_at = updated_at WHERE id = "+p(1)+" AND deleted_at IS NULL",
+				*params.UserID)
+			if lockErr != nil {
+				return translateError(lockErr)
+			}
+			n, rowsErr := result.RowsAffected()
+			if rowsErr != nil {
+				return fmt.Errorf("lock session owner rows affected: %w", rowsErr)
+			}
+			if n == 0 {
+				return ErrNotFound
+			}
+		}
+
 		_, execErr := q.ExecContext(ctx, insertQuery,
 			id.String(),
 			params.KeyHash,

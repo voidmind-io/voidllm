@@ -201,6 +201,11 @@ func (h *Handler) Login(c fiber.Ctx) error {
 		CreatedBy: userID,
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			// The user was deleted after the password check; no session was created.
+			h.auditLoginFailed(c, req.Email, fiber.StatusUnauthorized)
+			return apierror.Send(c, fiber.StatusUnauthorized, "unauthorized", "invalid email or password")
+		}
 		h.Log.ErrorContext(ctx, "login: create api key", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "authentication failed")
 	}
