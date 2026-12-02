@@ -294,3 +294,453 @@ describe('PlaygroundPage — default tab and model selection', () => {
     expect(screen.queryByRole('tab')).not.toBeInTheDocument()
   })
 })
+
+// ---------------------------------------------------------------------------
+// Attachments
+// ---------------------------------------------------------------------------
+
+describe('PlaygroundPage - attachments', () => {
+  const CHAT_URL = 'POST:/api/v1/playground/chat/completions'
+
+  class FakeImage {
+    onload: (() => void) | null = null
+    onerror: (() => void) | null = null
+    naturalWidth = imgSize.width
+    naturalHeight = imgSize.height
+    set src(_v: string) {
+      void (gate ?? Promise.resolve()).then(() => this.onload?.())
+    }
+  }
+
+  let gate: Promise<void> | null = null
+  let imgSize = { width: 64, height: 64 }
+
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    Element.prototype.scrollIntoView = vi.fn()
+    gate = null
+    imgSize = { width: 64, height: 64 }
+    vi.stubGlobal('Image', FakeImage)
+    localStorage.clear()
+    sessionStorage.clear()
+  })
+
+  function setup(capturedBodies: Map<string, string>[] | Map<string, string>) {
+    const bodies = capturedBodies instanceof Map ? capturedBodies : capturedBodies[0]
+    setupFetchMock(
+      [
+        availableModelsEntry(CHAT_MODELS),
+        {
+          matcher: (u) => u.includes('/api/v1/playground/chat/completions'),
+          method: 'POST',
+          response: {
+            choices: [{ message: { content: 'ok' } }],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          },
+        },
+      ],
+      bodies,
+    )
+  }
+
+  async function ready() {
+    renderPlaygroundPage()
+    await waitFor(() => expect(getModelSelect()).toHaveTextContent('chat-alpha'))
+    await userEvent.click(screen.getByRole('switch', { name: 'Stream response' }))
+  }
+
+  function fileInput(): HTMLInputElement {
+    return screen.getByLabelText('Attachment file input') as HTMLInputElement
+  }
+
+  const png = () => new File(['png-bytes'], 'pic.png', { type: 'image/png' })
+  const pdf = () => new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' })
+
+  async function send(text: string) {
+    if (text) await userEvent.type(screen.getByPlaceholderText('Type your message...'), text)
+    await userEvent.click(screen.getByRole('button', { name: /send message/i }))
+  }
+
+  function lastBody(bodies: Map<string, string>) {
+    return JSON.parse(bodies.get(CHAT_URL) ?? '{}')
+  }
+
+  it('sends an image and a PDF as content parts, text first', async () => {
+    const bodies = new Map<string, string>()
+    setup(bodies)
+    await ready()
+    await userEvent.upload(fileInput(), [png(), pdf()])
+    await screen.findByText('pic.png')
+    await screen.findByText('doc.pdf')
+    await send('look')
+    await waitFor(() => expect(bodies.has(CHAT_URL)).toBe(true))
+    const userMsg = lastBody(bodies).messages.find((m: { role: string }) => m.role === 'user')
+    expect(userMsg.content).toEqual([
+      { type: 'text', text: 'look' },
+      { type: 'image_url', image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) } },
+      {
+        type: 'file',
+        file: { filename: 'doc.pdf', file_data: expect.stringMatching(/^data:application\/pdf;base64,/) },
+      },
+    ])
+    // Rendered in the user bubble and chips are cleared from the composer
+    expect(await screen.findByAltText('pic.png')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove pic.png' })).not.toBeInTheDocument()
+  })
+
+  it('keeps messages without attachments as plain strings', async () => {
+    const bodies = new Map<string, string>()
+    setup(bodies)
+    await ready()
+    await send('plain')
+    await waitFor(() => expect(bodies.has(CHAT_URL)).toBe(true))
+    const userMsg = lastBody(bodies).messages.find((m: { role: string }) => m.role === 'user')
+    expect(userMsg.content).toBe('plain')
+  })
+
+  it('re-sends earlier attachments with the history', async () => {
+    const bodies = new Map<string, string>()
+    setup(bodies)
+    await ready()
+    await userEvent.upload(fileInput(), png())
+    await screen.findByText('pic.png')
+    await send('first')
+    await screen.findByText('ok')
+    bodies.clear()
+    await send('second')
+    await waitFor(() => expect(bodies.has(CHAT_URL)).toBe(true))
+    const users = lastBody(bodies).messages.filter((m: { role: string }) => m.role === 'user')
+    expect(users).toHaveLength(2)
+    expect(Array.isArray(users[0].content)).toBe(true)
+    expect(users[0].content[1].type).toBe('image_url')
+    expect(users[1].content).toBe('second')
+  })
+
+  it('removes an attachment before sending', async () => {
+    const bodies = new Map<string, string>()
+    setup(bodies)
+    await ready()
+    await userEvent.upload(fileInput(), png())
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove pic.png' }))
+    expect(screen.queryByText('pic.png')).not.toBeInTheDocument()
+    await send('x')
+    await waitFor(() => expect(bodies.has(CHAT_URL)).toBe(true))
+    const userMsg = lastBody(bodies).messages.find((m: { role: string }) => m.role === 'user')
+    expect(userMsg.content).toBe('x')
+  })
+
+  it('attaches a pasted image', async () => {
+    setup(new Map())
+    await ready()
+    const textarea = screen.getByPlaceholderText('Type your message...')
+    fireEvent.paste(textarea, { clipboardData: { files: [png()], getData: () => '' } })
+    expect(await screen.findByText('pic.png')).toBeInTheDocument()
+  })
+
+  it('attaches files dropped on the composer', async () => {
+    setup(new Map())
+    await ready()
+    fireEvent.drop(screen.getByTestId('composer'), { dataTransfer: { files: [pdf()] } })
+    expect(await screen.findByText('doc.pdf')).toBeInTheDocument()
+  })
+
+  it('rejects an oversize PDF with an inline message', async () => {
+    setup(new Map())
+    await ready()
+    const big = new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'huge.pdf', {
+      type: 'application/pdf',
+    })
+    await userEvent.upload(fileInput(), big)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/huge\.pdf.*larger/)
+    expect(screen.queryByRole('button', { name: 'Remove huge.pdf' })).not.toBeInTheDocument()
+  })
+
+  it('refuses to send when the conversation exceeds 19 MB', async () => {
+    const bodies = new Map<string, string>()
+    setup(bodies)
+    await ready()
+    // Two 9.9 MB PDFs plus a 1 MB-ish system prompt/history pushes base64 over 19 MB
+    const mk = (n: string) =>
+      new File([new Uint8Array(9.9 * 1024 * 1024)], n, { type: 'application/pdf' })
+    await userEvent.upload(fileInput(), [mk('a.pdf'), mk('b.pdf')])
+    await screen.findByText('b.pdf')
+    await send('go')
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Conversation too large: remove attachments or clear the chat',
+    )
+    expect(bodies.has(CHAT_URL)).toBe(false)
+    // Draft is preserved so the user can remove attachments
+    expect(screen.getByRole('button', { name: 'Remove a.pdf' })).toBeInTheDocument()
+  })
+
+  it('never writes attachments to storage', async () => {
+    const bodies = new Map<string, string>()
+    setup(bodies)
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    await ready()
+    await userEvent.upload(fileInput(), png())
+    await send('stored?')
+    await waitFor(() => expect(bodies.has(CHAT_URL)).toBe(true))
+    expect(setItem).not.toHaveBeenCalled()
+    expect(JSON.stringify({ ...localStorage })).not.toContain('base64')
+    expect(JSON.stringify({ ...sessionStorage })).not.toContain('base64')
+  })
+
+  it('labels the attach button', async () => {
+    setup(new Map())
+    await ready()
+    expect(screen.getByRole('button', { name: 'Attach files' })).toBeInTheDocument()
+  })
+
+  function holdGate() {
+    let release: () => void = () => {}
+    gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return release
+  }
+
+  const pngs = (n: number, prefix = 'p') =>
+    Array.from({ length: n }, (_, i) => new File(['x'], `${prefix}${i}.png`, { type: 'image/png' }))
+
+  it('disables Send while preparing and enables it afterwards', async () => {
+    setup(new Map())
+    await ready()
+    const release = holdGate()
+    await userEvent.type(screen.getByPlaceholderText('Type your message...'), 'hello')
+    await userEvent.upload(fileInput(), png())
+    expect(await screen.findByText('Preparing attachments...')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /send message/i })).toBeDisabled()
+    release()
+    expect(await screen.findByRole('button', { name: 'Remove pic.png' })).toBeInTheDocument()
+    expect(screen.queryByText('Preparing attachments...')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /send message/i })).toBeEnabled()
+  })
+
+  it('Clear discards a running preparation so it never lands in a later draft', async () => {
+    setup(new Map())
+    await ready()
+    await send('first')
+    await screen.findByText('ok')
+    const release = holdGate()
+    await userEvent.upload(fileInput(), png())
+    await screen.findByText('Preparing attachments...')
+    await userEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    release()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByText('pic.png')).not.toBeInTheDocument()
+    expect(screen.queryByText('Preparing attachments...')).not.toBeInTheDocument()
+  })
+
+  it('counts overlapping adds against the limit and reports skipped files', async () => {
+    setup(new Map())
+    await ready()
+    const release = holdGate()
+    await userEvent.upload(fileInput(), pngs(6, 'a'))
+    await userEvent.upload(fileInput(), pngs(6, 'b'))
+    release()
+    await screen.findByRole('button', { name: 'Remove a0.png' })
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(10),
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('2 files were skipped')
+  })
+
+  it('accepts exactly 10 files and skips the 11th with a message', async () => {
+    setup(new Map())
+    await ready()
+    await userEvent.upload(fileInput(), pngs(10))
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(10),
+    )
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled()
+    fireEvent.drop(screen.getByTestId('composer'), {
+      dataTransfer: { files: [new File(['x'], 'eleven.png', { type: 'image/png' })] },
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent('1 file was skipped')
+    expect(screen.queryByText('eleven.png')).not.toBeInTheDocument()
+  })
+
+  it('accepts a PDF of exactly 10 MiB and rejects one byte more', async () => {
+    setup(new Map())
+    await ready()
+    const mib = 10 * 1024 * 1024
+    await userEvent.upload(
+      fileInput(),
+      new File([new Uint8Array(mib)], 'exact.pdf', { type: 'application/pdf' }),
+    )
+    expect(await screen.findByRole('button', { name: 'Remove exact.pdf' })).toBeInTheDocument()
+    await userEvent.upload(
+      fileInput(),
+      new File([new Uint8Array(mib + 1)], 'over.pdf', { type: 'application/pdf' }),
+    )
+    expect(await screen.findByRole('alert')).toHaveTextContent('over.pdf')
+    expect(screen.queryByRole('button', { name: 'Remove over.pdf' })).not.toBeInTheDocument()
+  })
+
+  it('request guard trips only because of base64 overhead', async () => {
+    const mib = 1024 * 1024
+    const mk = (n: string, size: number) =>
+      new File([new Uint8Array(size)], n, { type: 'application/pdf' })
+
+    // 2 x 7.4 MiB raw = 14.8 MiB (< 19 MiB) but ~19.7 MiB once base64 encoded
+    const blocked = new Map<string, string>()
+    setup(blocked)
+    const { unmount } = renderPlaygroundPage()
+    await waitFor(() => expect(getModelSelect()).toHaveTextContent('chat-alpha'))
+    await userEvent.click(screen.getByRole('switch', { name: 'Stream response' }))
+    await userEvent.upload(fileInput(), [mk('a.pdf', 7.4 * mib), mk('b.pdf', 7.4 * mib)])
+    await screen.findByText('b.pdf')
+    await send('go')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Conversation too large')
+    expect(blocked.has(CHAT_URL)).toBe(false)
+    unmount()
+
+    // 2 x 7 MiB raw = ~18.7 MiB encoded, just under the limit
+    const allowed = new Map<string, string>()
+    setup(allowed)
+    renderPlaygroundPage()
+    await waitFor(() => expect(getModelSelect()).toHaveTextContent('chat-alpha'))
+    await userEvent.click(screen.getByRole('switch', { name: 'Stream response' }))
+    await userEvent.upload(fileInput(), [mk('c.pdf', 7 * mib), mk('d.pdf', 7 * mib)])
+    await screen.findByText('d.pdf')
+    await send('go')
+    await waitFor(() => expect(allowed.has(CHAT_URL)).toBe(true))
+  })
+
+  it('rejects a GIF larger than 2048 px', async () => {
+    setup(new Map())
+    await ready()
+    imgSize = { width: 3000, height: 100 }
+    await userEvent.upload(fileInput(), new File(['GIF89a'], 'wide.gif', { type: 'image/gif' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/wide\.gif.*2048px/)
+    expect(screen.queryByRole('button', { name: 'Remove wide.gif' })).not.toBeInTheDocument()
+  })
+
+  it('keeps pasted text when the clipboard also carries an image', async () => {
+    setup(new Map())
+    await ready()
+    const textarea = screen.getByPlaceholderText('Type your message...')
+    const notPrevented = fireEvent.paste(textarea, {
+      clipboardData: { files: [png()], getData: () => 'some text' },
+    })
+    expect(notPrevented).toBe(true)
+    expect(await screen.findByText('pic.png')).toBeInTheDocument()
+  })
+
+  it('attaches a pasted PDF', async () => {
+    setup(new Map())
+    await ready()
+    fireEvent.paste(screen.getByPlaceholderText('Type your message...'), {
+      clipboardData: { files: [pdf()], getData: () => '' },
+    })
+    expect(await screen.findByText('doc.pdf')).toBeInTheDocument()
+  })
+
+  it('renders a PDF chip in the user bubble after sending', async () => {
+    setup(new Map())
+    await ready()
+    await userEvent.upload(fileInput(), pdf())
+    await screen.findByRole('button', { name: 'Remove doc.pdf' })
+    await send('read this')
+    await screen.findByText('ok')
+    expect(screen.getByText('doc.pdf')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove doc.pdf' })).not.toBeInTheDocument()
+  })
+
+  it('sends an attachments-only message without a text part', async () => {
+    const bodies = new Map<string, string>()
+    setup(bodies)
+    await ready()
+    await userEvent.upload(fileInput(), png())
+    await screen.findByText('pic.png')
+    await send('')
+    await waitFor(() => expect(bodies.has(CHAT_URL)).toBe(true))
+    const userMsg = lastBody(bodies).messages.find((m: { role: string }) => m.role === 'user')
+    expect(userMsg.content).toHaveLength(1)
+    expect(userMsg.content[0].type).toBe('image_url')
+  })
+  it('keeps the valid PNG when an oversized GIF precedes it with one slot left', async () => {
+    setup(new Map())
+    await ready()
+    await userEvent.upload(fileInput(), pngs(9, 'f'))
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(9),
+    )
+    const queue = [{ width: 3000, height: 10 }, { width: 64, height: 64 }]
+    class SequencedImage extends FakeImage {
+      constructor() {
+        super()
+        const next = queue.shift()
+        if (next) {
+          this.naturalWidth = next.width
+          this.naturalHeight = next.height
+        }
+      }
+    }
+    vi.stubGlobal('Image', SequencedImage)
+    await userEvent.upload(fileInput(), [
+      new File(['GIF89a'], 'wide.gif', { type: 'image/gif' }),
+      new File(['x'], 'last.png', { type: 'image/png' }),
+    ])
+    expect(await screen.findByRole('button', { name: 'Remove last.png' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('wide.gif')
+    expect(screen.getByRole('alert')).not.toHaveTextContent('skipped')
+  })
+
+  it('a late batch does not overwrite a newer error', async () => {
+    setup(new Map())
+    await ready()
+    imgSize = { width: 3000, height: 10 }
+    const release = holdGate()
+    await userEvent.upload(fileInput(), new File(['GIF89a'], 'late.gif', { type: 'image/gif' }))
+    await screen.findByText('Preparing attachments...')
+    await userEvent.upload(
+      fileInput(),
+      new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'newer.pdf', { type: 'application/pdf' }),
+    )
+    expect(await screen.findByRole('alert')).toHaveTextContent('newer.pdf')
+    release()
+    await waitFor(() => expect(screen.queryByText('Preparing attachments...')).not.toBeInTheDocument())
+    expect(screen.getByRole('alert')).toHaveTextContent('newer.pdf')
+    expect(screen.getByRole('alert')).not.toHaveTextContent('late.gif')
+  })
+
+  it('enables Clear when only attachments are pending', async () => {
+    setup(new Map())
+    await ready()
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled()
+    await userEvent.upload(fileInput(), png())
+    await screen.findByText('pic.png')
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeEnabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    expect(screen.queryByText('pic.png')).not.toBeInTheDocument()
+  })
+
+  it('ignores an error from a request aborted by Clear', async () => {
+    let resolveChat: (v: unknown) => void = () => {}
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url.includes('/api/v1/me/available-models')) {
+          return { ok: true, status: 200, json: () => Promise.resolve({ models: CHAT_MODELS }) }
+        }
+        if ((init?.method ?? 'GET') === 'POST') {
+          return new Promise((resolve) => {
+            resolveChat = resolve
+          })
+        }
+        return { ok: true, status: 200, json: () => Promise.resolve({}) }
+      }),
+    )
+    await ready()
+    await send('hello')
+    await userEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    resolveChat({ ok: false, status: 500, text: () => Promise.resolve('boom') })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByPlaceholderText('Type your message...')).toBeEnabled()
+  })
+})

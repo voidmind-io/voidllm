@@ -11,6 +11,19 @@ import TabSwitcher from '../components/ui/TabSwitcher'
 import apiClient from '../api/client'
 import { LOCAL_STORAGE_KEY } from '../lib/constants'
 import { cn } from '../lib/utils'
+import {
+  ACCEPTED_ATTACHMENT_TYPES,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_REQUEST_BYTES,
+  REQUEST_TOO_LARGE_MESSAGE,
+  AttachmentError,
+  buildContent,
+  checkFile,
+  formatBytes,
+  prepareAttachment,
+  requestBodySize,
+} from '../lib/attachments'
+import type { Attachment } from '../lib/attachments'
 
 interface AvailableModel {
   name: string
@@ -25,6 +38,8 @@ interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
+  // In-memory only - never persisted to any storage.
+  attachments?: Attachment[]
 }
 
 interface UsageInfo {
@@ -110,6 +125,80 @@ function AssistantMessageContent({ content }: { content: string }) {
 }
 
 // ---------------------------------------------------------------------------
+// Attachment display: PDF icon, chips (composer) and thumbnails (bubbles)
+// ---------------------------------------------------------------------------
+function PdfIcon() {
+  return (
+    <svg
+      className="h-4 w-4 shrink-0 text-error"
+      fill="none"
+      viewBox="0 0 24 24"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      aria-hidden="true"
+    >
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"
+      />
+    </svg>
+  )
+}
+
+function AttachmentChip({ attachment, onRemove }: { attachment: Attachment; onRemove: () => void }) {
+  return (
+    <div className="flex items-center gap-2 rounded-lg border border-border bg-bg-secondary pl-1.5 pr-1 py-1 max-w-[220px]">
+      {attachment.kind === 'image' ? (
+        <img src={attachment.dataUrl} alt="" className="h-8 w-8 rounded object-cover shrink-0" />
+      ) : (
+        <PdfIcon />
+      )}
+      <div className="min-w-0">
+        <p className="truncate text-xs text-text-primary">{attachment.name}</p>
+        <p className="text-[10px] text-text-tertiary">{formatBytes(attachment.size)}</p>
+      </div>
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={`Remove ${attachment.name}`}
+        className="shrink-0 rounded p-1 text-text-tertiary hover:text-text-primary hover:bg-bg-tertiary focus:outline-none focus:ring-2 focus:ring-accent"
+      >
+        <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5} aria-hidden="true">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+  )
+}
+
+function MessageAttachments({ attachments }: { attachments: Attachment[] }) {
+  return (
+    <div className="flex flex-wrap gap-2 mb-2">
+      {attachments.map((a) =>
+        a.kind === 'image' ? (
+          <img
+            key={a.id}
+            src={a.dataUrl}
+            alt={a.name}
+            className="max-h-40 max-w-full rounded-lg border border-border object-contain"
+          />
+        ) : (
+          <div
+            key={a.id}
+            className="flex items-center gap-2 rounded-lg border border-border bg-bg-secondary px-2.5 py-1.5"
+          >
+            <PdfIcon />
+            <span className="text-xs text-text-primary truncate max-w-[180px]">{a.name}</span>
+            <span className="text-[10px] text-text-tertiary">{formatBytes(a.size)}</span>
+          </div>
+        ),
+      )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Label used above controls in the config panel
 // ---------------------------------------------------------------------------
 function ConfigLabel({ htmlFor, children }: { htmlFor?: string; children: React.ReactNode }) {
@@ -176,12 +265,15 @@ export default function PlaygroundPage() {
   const [message, setMessage] = useState('')
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([])
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setErrorState] = useState<string | null>(null)
   const [lastUsage, setLastUsage] = useState<UsageInfo | null>(null)
   const [streaming, setStreaming] = useState(true)
   const [temperature, setTemperature] = useState(DEFAULT_TEMPERATURE)
   const [useModelDefaultTemp, setUseModelDefaultTemp] = useState(true)
   const [maxTokens, setMaxTokens] = useState(DEFAULT_MAX_TOKENS)
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [dragActive, setDragActive] = useState(false)
+  const [preparing, setPreparing] = useState(0)
 
   // Embedding state
   const [embedInput, setEmbedInput] = useState('')
@@ -195,14 +287,29 @@ export default function PlaygroundPage() {
   const chatEndRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  // Mirrors of attachment state for use inside async handlers.
+  const attachmentsRef = useRef<Attachment[]>([])
+  const errorSeqRef = useRef(0)
+  const embedAbortRef = useRef<AbortController | null>(null)
+  const simAbortRef = useRef<AbortController | null>(null)
+  const preparingRef = useRef(0)
+  const generationRef = useRef(0)
+  const dragDepthRef = useRef(0)
 
   const tempLabelId = useId()
   const maxTokensLabelId = useId()
+
+  useEffect(() => {
+    attachmentsRef.current = attachments
+  }, [attachments])
 
   // Cancel any in-flight request on unmount
   useEffect(() => {
     return () => {
       abortRef.current?.abort()
+      embedAbortRef.current?.abort()
+      simAbortRef.current?.abort()
     }
   }, [])
 
@@ -237,6 +344,12 @@ export default function PlaygroundPage() {
     label: m.name,
   }))
 
+  // Every error write bumps a sequence so older async work can tell it was superseded.
+  function setError(value: string | null) {
+    errorSeqRef.current += 1
+    setErrorState(value)
+  }
+
   function handleTabChange(key: string) {
     setActiveTab(key)
     setError(null)
@@ -250,42 +363,158 @@ export default function PlaygroundPage() {
       setEmbedInput('')
       setSimTextA('')
       setSimTextB('')
+      embedAbortRef.current?.abort()
+      embedAbortRef.current = null
+      simAbortRef.current?.abort()
+      simAbortRef.current = null
+      setEmbedLoading(false)
+      setSimLoading(false)
     } else {
+      // Abort any in-flight request and invalidate running attachment preparation
+      abortRef.current?.abort()
+      abortRef.current = null
+      setLoading(false)
+      invalidatePreparation()
       setChatHistory([])
+      setAttachments([])
+      attachmentsRef.current = []
       setLastUsage(null)
     }
   }
 
-  async function handleSend() {
-    if (!effectiveModel || !message.trim() || loading) return
+  // Cancels running preparation: late results are discarded and slots freed.
+  function invalidatePreparation() {
+    generationRef.current += 1
+    preparingRef.current = 0
+    setPreparing(0)
+  }
 
-    // Cancel any previous in-flight request
-    abortRef.current?.abort()
-    const controller = new AbortController()
-    abortRef.current = controller
+  async function addFiles(files: File[]) {
+    if (files.length === 0) return
+    const errors: string[] = []
+    const valid: File[] = []
+    for (const file of files) {
+      const problem = checkFile(file)
+      if (problem) errors.push(problem)
+      else valid.push(file)
+    }
+
+    const generation = generationRef.current
+    if (valid.length > 0) {
+      preparingRef.current += 1
+      setPreparing(preparingRef.current)
+    }
+    const errorSeq = errorSeqRef.current
+
+    // Fully prepare files first; slots are only taken afterwards so a file that
+    // fails never costs a valid file its place. Stop once enough succeeded.
+    const prepared: Attachment[] = []
+    let untried = 0
+    for (let i = 0; i < valid.length; i++) {
+      if (prepared.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+        untried = valid.length - i
+        break
+      }
+      try {
+        prepared.push(await prepareAttachment(valid[i]))
+      } catch (err) {
+        errors.push(
+          err instanceof AttachmentError ? err.message : `${valid[i].name || 'file'}: failed to read file`,
+        )
+      }
+      if (generation !== generationRef.current) return
+    }
+
+    if (valid.length > 0) {
+      preparingRef.current -= 1
+      setPreparing(preparingRef.current)
+    }
+    const room = Math.max(0, MAX_ATTACHMENTS_PER_MESSAGE - attachmentsRef.current.length)
+    const accepted = prepared.slice(0, room)
+    const skipped = prepared.length - accepted.length + untried
+    if (accepted.length > 0) {
+      const next = [...attachmentsRef.current, ...accepted]
+      attachmentsRef.current = next
+      setAttachments(next)
+    }
+    if (skipped > 0) {
+      errors.push(
+        `${skipped} ${skipped === 1 ? 'file was' : 'files were'} skipped: limit of ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message`,
+      )
+    }
+    // Never overwrite an error written by a newer batch or request.
+    if (errors.length > 0 && errorSeqRef.current === errorSeq) setError(errors.join('. '))
+  }
+
+  function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const files = Array.from(e.clipboardData.files).filter(
+      (f) => f.type.startsWith('image/') || f.type === 'application/pdf',
+    )
+    if (files.length === 0) return
+    // Keep default paste when the clipboard also carries text
+    if (!e.clipboardData.getData('text/plain')) e.preventDefault()
+    void addFiles(files)
+  }
+
+  function handleDrop(e: React.DragEvent<HTMLDivElement>) {
+    e.preventDefault()
+    dragDepthRef.current = 0
+    setDragActive(false)
+    if (loading) return
+    void addFiles(Array.from(e.dataTransfer.files))
+  }
+
+  async function handleSend() {
+    if (!effectiveModel || (!message.trim() && attachments.length === 0) || loading) return
+    if (preparingRef.current > 0) return
 
     const userMessage: ChatMessage = {
       id: crypto.randomUUID(),
       role: 'user',
       content: message.trim(),
+      ...(attachments.length > 0 ? { attachments } : {}),
     }
 
     // Cap stored history at MAX_MESSAGES
     const newHistory = [...chatHistory, userMessage].slice(-MAX_MESSAGES)
-    setChatHistory(newHistory)
-    setMessage('')
-    setLoading(true)
-    setError(null)
-    // Focus after React re-render from state updates above
-    requestAnimationFrame(() => textareaRef.current?.focus())
 
     // Strip `id` from messages sent to the API
     const messages = [
       ...(systemPrompt.trim()
         ? [{ role: 'system' as const, content: systemPrompt.trim() }]
         : []),
-      ...newHistory.map(({ role, content }) => ({ role, content })),
+      ...newHistory.map(({ role, content, attachments: atts }) => ({
+        role,
+        content: buildContent(content, atts),
+      })),
     ]
+
+    const requestBody = JSON.stringify({
+      model: effectiveModel,
+      messages,
+      stream: streaming,
+      ...(useModelDefaultTemp ? {} : { temperature }),
+      max_tokens: maxTokens,
+    })
+    if (requestBodySize(requestBody) > MAX_REQUEST_BYTES) {
+      setError(REQUEST_TOO_LARGE_MESSAGE)
+      return
+    }
+
+    // Cancel any previous in-flight request
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+
+    invalidatePreparation()
+    setChatHistory(newHistory)
+    setMessage('')
+    setAttachments([])
+    attachmentsRef.current = []
+    setLoading(true)
+    setError(null)
+    // Focus after React re-render from state updates above
+    requestAnimationFrame(() => textareaRef.current?.focus())
 
     const token = apiKey.trim() || localStorage.getItem(LOCAL_STORAGE_KEY) || ''
     const startTime = Date.now()
@@ -297,13 +526,7 @@ export default function PlaygroundPage() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({
-          model: effectiveModel,
-          messages,
-          stream: streaming,
-          ...(useModelDefaultTemp ? {} : { temperature }),
-          max_tokens: maxTokens,
-        }),
+        body: requestBody,
         signal: controller.signal,
       })
 
@@ -316,7 +539,9 @@ export default function PlaygroundPage() {
       }
 
       if (!res.ok) {
-        setError(await errorMessageFromResponse(res))
+        const msg = await errorMessageFromResponse(res)
+        if (controller.signal.aborted) return
+        setError(msg)
         return
       }
 
@@ -348,6 +573,7 @@ export default function PlaygroundPage() {
         try {
           while (true) {
             const { done, value } = await reader.read()
+            if (controller.signal.aborted) return
             if (done) break
 
             buffer += decoder.decode(value, { stream: true })
@@ -413,6 +639,7 @@ export default function PlaygroundPage() {
           }
         }
 
+        if (controller.signal.aborted) return
         const duration = (Date.now() - startTime) / 1000
         const assistantContent = data.choices?.[0]?.message?.content ?? ''
         setChatHistory((prev) => [
@@ -430,15 +657,20 @@ export default function PlaygroundPage() {
         }
       }
     } catch (err) {
+      if (controller.signal.aborted) return
       if (err instanceof DOMException && err.name === 'AbortError') return
       const raw = err instanceof Error ? err.message : 'Request failed'
       setError(raw.length > 200 ? raw.slice(0, 200) + '...' : raw)
     } finally {
-      setLoading(false)
+      // A cleared or superseded request must not reset loading for a newer one
+      if (!controller.signal.aborted) setLoading(false)
     }
   }
 
-  async function fetchEmbeddings(input: string | string[]): Promise<number[][]> {
+  async function fetchEmbeddings(
+    input: string | string[],
+    signal: AbortSignal,
+  ): Promise<number[][]> {
     const token = apiKey.trim() || localStorage.getItem(LOCAL_STORAGE_KEY) || ''
     const res = await fetch(EMBEDDINGS_ENDPOINT, {
       method: 'POST',
@@ -447,6 +679,7 @@ export default function PlaygroundPage() {
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ model: effectiveModel, input }),
+      signal,
     })
     if (!res.ok) {
       throw new Error(await errorMessageFromResponse(res))
@@ -457,25 +690,32 @@ export default function PlaygroundPage() {
 
   async function handleEmbed() {
     if (!effectiveModel || !embedInput.trim() || embedLoading) return
+    const controller = new AbortController()
+    embedAbortRef.current = controller
     setEmbedLoading(true)
     setError(null)
     try {
-      const vectors = await fetchEmbeddings(embedInput.trim())
+      const vectors = await fetchEmbeddings(embedInput.trim(), controller.signal)
+      if (controller.signal.aborted) return
       const vector = vectors[0] ?? []
       setEmbedResult({ dimensions: vector.length, vector })
     } catch (err) {
+      if (controller.signal.aborted) return
       setError(err instanceof Error ? err.message : 'Request failed')
     } finally {
-      setEmbedLoading(false)
+      if (!controller.signal.aborted) setEmbedLoading(false)
     }
   }
 
   async function handleCompare() {
     if (!effectiveModel || !simTextA.trim() || !simTextB.trim() || simLoading) return
+    const controller = new AbortController()
+    simAbortRef.current = controller
     setSimLoading(true)
     setError(null)
     try {
-      const vectors = await fetchEmbeddings([simTextA.trim(), simTextB.trim()])
+      const vectors = await fetchEmbeddings([simTextA.trim(), simTextB.trim()], controller.signal)
+      if (controller.signal.aborted) return
       const vecA = vectors[0]
       const vecB = vectors[1]
       if (!vecA?.length || !vecB?.length) {
@@ -484,13 +724,14 @@ export default function PlaygroundPage() {
       }
       setSimilarity(cosineSimilarity(vecA, vecB))
     } catch (err) {
+      if (controller.signal.aborted) return
       setError(err instanceof Error ? err.message : 'Request failed')
     } finally {
-      setSimLoading(false)
+      if (!controller.signal.aborted) setSimLoading(false)
     }
   }
 
-  const canSend = !!effectiveModel && !!message.trim() && !loading
+  const canSend = !!effectiveModel && (!!message.trim() || attachments.length > 0) && !loading && preparing === 0
   const isEmbedding = effectiveTab === 'embedding'
 
   return (
@@ -740,7 +981,7 @@ export default function PlaygroundPage() {
               disabled={
                 isEmbedding
                   ? !embedInput && !simTextA && !simTextB && embedResult === null && similarity === null
-                  : chatHistory.length === 0
+                  : chatHistory.length === 0 && attachments.length === 0 && preparing === 0
               }
             >
               Clear
@@ -796,7 +1037,12 @@ export default function PlaygroundPage() {
                       )}
                     >
                       {msg.role === 'user' ? (
-                        <p className="whitespace-pre-wrap">{msg.content}</p>
+                        <>
+                          {msg.attachments && msg.attachments.length > 0 && (
+                            <MessageAttachments attachments={msg.attachments} />
+                          )}
+                          {msg.content && <p className="whitespace-pre-wrap">{msg.content}</p>}
+                        </>
                       ) : (
                         <AssistantMessageContent content={msg.content} />
                       )}
@@ -858,11 +1104,45 @@ export default function PlaygroundPage() {
                   </div>
                 )}
 
-                <div className="rounded-xl border border-border bg-bg-tertiary focus-within:border-accent/60 focus-within:ring-1 focus-within:ring-accent/30 transition-colors duration-150">
+                <div
+                  onDragEnter={(e) => {
+                    e.preventDefault()
+                    dragDepthRef.current += 1
+                    setDragActive(true)
+                  }}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDragLeave={() => {
+                    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+                    if (dragDepthRef.current === 0) setDragActive(false)
+                  }}
+                  onDrop={handleDrop}
+                  data-testid="composer"
+                  className={cn(
+                    'rounded-xl border bg-bg-tertiary focus-within:border-accent/60 focus-within:ring-1 focus-within:ring-accent/30 transition-colors duration-150',
+                    dragActive ? 'border-accent' : 'border-border',
+                  )}
+                >
+                  {(attachments.length > 0 || preparing > 0) && (
+                    <div className="flex flex-wrap items-center gap-2 px-4 pt-3">
+                      {attachments.map((a) => (
+                        <AttachmentChip
+                          key={a.id}
+                          attachment={a}
+                          onRemove={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
+                        />
+                      ))}
+                      {preparing > 0 && (
+                        <span role="status" className="text-xs text-text-tertiary">
+                          Preparing attachments...
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <textarea
                     ref={textareaRef}
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
+                    onPaste={handlePaste}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault()
@@ -879,9 +1159,37 @@ export default function PlaygroundPage() {
                     )}
                   />
                   <div className="flex items-center justify-between px-4 pb-3 pt-1">
-                    <span className="text-xs text-text-tertiary">
-                      Enter to send · Shift+Enter for new line
-                    </span>
+                    <div className="flex items-center gap-3">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        multiple
+                        accept={ACCEPTED_ATTACHMENT_TYPES}
+                        aria-label="Attachment file input"
+                        tabIndex={-1}
+                        className="hidden"
+                        onChange={(e) => {
+                          const files = Array.from(e.target.files ?? [])
+                          e.target.value = ''
+                          void addFiles(files)
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={loading || attachments.length >= MAX_ATTACHMENTS_PER_MESSAGE}
+                        onClick={() => fileInputRef.current?.click()}
+                        aria-label="Attach files"
+                        aria-busy={preparing > 0}
+                        className="flex items-center justify-center w-8 h-8 rounded-lg text-text-tertiary hover:text-text-primary hover:bg-bg-secondary transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75} aria-hidden="true">
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13" />
+                        </svg>
+                      </button>
+                      <span className="text-xs text-text-tertiary">
+                        Enter to send · Shift+Enter for new line
+                      </span>
+                    </div>
                     <button
                       type="button"
                       disabled={!canSend}
