@@ -119,6 +119,10 @@ type requestEnvelope struct {
 // as already sent. No other package ever sees this value.
 var errResponseSent = errors.New("response sent")
 
+// attachmentsNotAnonymizableMessage is the static client message returned when
+// every candidate would anonymize a request that carries attachments.
+const attachmentsNotAnonymizableMessage = "attachments cannot be sent while PII anonymization is active for this model"
+
 // errBedrockCredentials is returned by buildUpstreamRequest when a Bedrock IAM
 // request could not be signed. No response has been written; tryModel treats it
 // as an availability failure of the deployment. It carries no detail on purpose.
@@ -427,11 +431,25 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// The anonymous function signature matches what tryModel expects: only
 	// a Deployment is passed as the first argument. We capture currentModel
 	// by reference so the closure always sees the active hop's model.
-	pickBody := func(dep Deployment) []byte {
+	//
+	// When anonymization applies but the request carries attachments (images,
+	// PDFs), the hop is refused with errAttachmentsNotAnonymizable: the
+	// anonymizer cannot inspect file content, so the original must not be sent
+	// and the anonymized body would not protect it. The attachment scan runs
+	// at most once and only when anonymization would apply.
+	var attachmentsScanned, hasAttachments bool
+	pickBody := func(dep Deployment) ([]byte, error) {
 		if piiFilter != nil && shouldAnonymize(dep, currentModel) {
-			return anonBody
+			if !attachmentsScanned {
+				hasAttachments = chatBodyHasAttachments(body)
+				attachmentsScanned = true
+			}
+			if hasAttachments {
+				return nil, errAttachmentsNotAnonymizable
+			}
+			return anonBody, nil
 		}
-		return body
+		return body, nil
 	}
 
 	// Per-model timeout overrides the global stream duration limit when set.
@@ -583,6 +601,10 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 				return apierror.SendProxy(c, fiber.StatusBadRequest,
 					"bad_request", "endpoint not supported for this model")
 			}
+			if errors.Is(lastErr, errAttachmentsNotAnonymizable) {
+				return apierror.SendProxy(c, fiber.StatusBadRequest,
+					"attachments_not_anonymizable", attachmentsNotAnonymizableMessage)
+			}
 			if errors.Is(lastErr, errBedrockCredentials) {
 				return apierror.SendProxy(c, fiber.StatusBadGateway, "upstream_unavailable", bedrockCredentialsMessage)
 			}
@@ -652,7 +674,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 func (p *ProxyHandler) tryModel(
 	c fiber.Ctx,
 	model Model,
-	pickBody func(dep Deployment) []byte,
+	pickBody func(dep Deployment) ([]byte, error),
 	envelope requestEnvelope,
 	maxRespBody int,
 ) (*http.Response, context.CancelFunc, Adapter, Deployment, error, int, error) {
@@ -765,7 +787,14 @@ func (p *ProxyHandler) tryModel(
 		// the full Deployment so pickBody can read the flag directly. This is
 		// evaluated AFTER applyDeployment so the per-deployment BaseURL is used,
 		// not the model-level BaseURL which may differ.
-		effectiveBody := pickBody(d)
+		effectiveBody, pickErr := pickBody(d)
+		if pickErr != nil {
+			// Anonymization applies to this deployment but the request carries
+			// attachments. Nothing was sent: skip it like an incompatible
+			// candidate; the deferred release settles any breaker reservation.
+			lastErr = pickErr
+			continue
+		}
 
 		var buildErr error
 		req, cancelUpstream, currentAdapter, buildErr = p.buildUpstreamRequest(c, m, effectiveBody, envelope)
