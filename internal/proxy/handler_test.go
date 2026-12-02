@@ -2469,3 +2469,91 @@ func TestMutateRequestBody_StreamOptionsAndDropsCompose(t *testing.T) {
 		t.Errorf("stream = %s", got["stream"])
 	}
 }
+
+func TestHandle_HeadAndOptionsAreNot405(t *testing.T) {
+	t.Parallel()
+
+	upstream, _ := upstreamCapture(t, http.StatusOK, `{}`, nil)
+	app := testApp(t, testProxyHandler(t, upstream.URL))
+	for _, method := range []string{http.MethodHead, http.MethodOptions} {
+		for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+			resp, err := app.Test(httptest.NewRequest(method, path, nil), testTimeout)
+			if err != nil {
+				t.Fatalf("app.Test: %v", err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusMethodNotAllowed {
+				t.Errorf("%s %s: got 405, want the pre-existing behavior", method, path)
+			}
+		}
+	}
+}
+
+func TestHandle_ModelsMethods(t *testing.T) {
+	t.Parallel()
+
+	upstream, _ := upstreamCapture(t, http.StatusOK, `{}`, nil)
+	app := testApp(t, testProxyHandler(t, upstream.URL))
+	for _, path := range []string{"/v1/models/x"} {
+		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch} {
+			resp, err := app.Test(httptest.NewRequest(method, path, strings.NewReader(`{}`)), testTimeout)
+			if err != nil {
+				t.Fatalf("app.Test: %v", err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != "GET, HEAD" {
+				t.Errorf("%s %s: status %d Allow %q, want 405 with Allow: GET, HEAD", method, path, resp.StatusCode, resp.Header.Get("Allow"))
+			}
+		}
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			resp, err := app.Test(httptest.NewRequest(method, path, nil), testTimeout)
+			if err != nil {
+				t.Fatalf("app.Test: %v", err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusMethodNotAllowed {
+				t.Errorf("%s %s: got 405", method, path)
+			}
+		}
+	}
+}
+
+func TestHandle_ResponsesSubpathIs400NotMisleading405(t *testing.T) {
+	t.Parallel()
+
+	upstream, _ := upstreamCapture(t, http.StatusOK, `{}`, nil)
+	app := testApp(t, testProxyHandler(t, upstream.URL))
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		resp, err := app.Test(httptest.NewRequest(method, "/v1/responses/resp_1", nil), testTimeout)
+		if err != nil {
+			t.Fatalf("app.Test: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest || resp.Header.Get("Allow") != "" {
+			t.Errorf("%s: status %d Allow %q, want 400 without Allow", method, resp.StatusCode, resp.Header.Get("Allow"))
+		}
+	}
+}
+
+func TestHandle_TypeErrorIsInvalidRequestBody(t *testing.T) {
+	t.Parallel()
+
+	upstream, _ := upstreamCapture(t, http.StatusOK, `{}`, nil)
+	app := testApp(t, testProxyHandler(t, upstream.URL))
+	for body, want := range map[string]string{
+		`{"model":123}`:                       "invalid request body",
+		`{"model":"test-model","stream":"x"}`: "invalid request body",
+		`{"model":`:                           "invalid JSON body",
+	} {
+		resp, err := app.Test(httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)), testTimeout)
+		if err != nil {
+			t.Fatalf("app.Test: %v", err)
+		}
+		var errResp apierror.Response
+		_ = json.NewDecoder(resp.Body).Decode(&errResp)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest || errResp.Error.Message != want {
+			t.Errorf("body %s: status %d message %q, want 400 %q", body, resp.StatusCode, errResp.Error.Message, want)
+		}
+	}
+}

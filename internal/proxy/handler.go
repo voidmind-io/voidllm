@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	stdjson "encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -250,23 +251,33 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			"service_unavailable", "server is shutting down")
 	}
 
-	// Every /v1 endpoint except the model listing accepts POST only. Other
-	// methods are rejected before any limit is charged or upstream is
-	// contacted.
 	upstreamPath := path.Clean(strings.TrimPrefix(c.Path(), "/v1/"))
-	if c.Method() != fiber.MethodPost && upstreamPath != "models" && !strings.HasPrefix(upstreamPath, "models/") {
-		c.Set(fiber.HeaderAllow, fiber.MethodPost)
-		return apierror.SendProxy(c, fiber.StatusMethodNotAllowed,
-			"method_not_allowed", "method not allowed")
-	}
-
-	// format is derived once from the path. Sub-resources of native endpoints
-	// such as GET /v1/responses/{id} are not proxied and are rejected the same
-	// way.
 	format := formatForPath(upstreamPath)
+
+	// Sub-resources of native endpoints such as GET /v1/responses/{id} are not
+	// proxied. They are rejected before any limit is charged or upstream is
+	// contacted, whatever the method.
 	if isUnsupportedNativeSubpath(upstreamPath) {
 		return apierror.SendProxy(c, fiber.StatusBadRequest,
 			"bad_request", "unsupported API endpoint")
+	}
+
+	// Method guard, checked before any limit is charged or upstream is
+	// contacted. OPTIONS is left to the CORS handling and HEAD behaves as it
+	// always did. The model listing accepts GET and HEAD; every other /v1
+	// endpoint accepts POST only.
+	if method := c.Method(); method != fiber.MethodOptions && method != fiber.MethodHead {
+		if upstreamPath == "models" || strings.HasPrefix(upstreamPath, "models/") {
+			if method != fiber.MethodGet {
+				c.Set(fiber.HeaderAllow, "GET, HEAD")
+				return apierror.SendProxy(c, fiber.StatusMethodNotAllowed,
+					"method_not_allowed", "method not allowed")
+			}
+		} else if method != fiber.MethodPost {
+			c.Set(fiber.HeaderAllow, fiber.MethodPost)
+			return apierror.SendProxy(c, fiber.StatusMethodNotAllowed,
+				"method_not_allowed", "method not allowed")
+		}
 	}
 
 	trackDone := p.initShutdownTracking()
@@ -1018,8 +1029,14 @@ func (p *ProxyHandler) readAndValidateBody(c fiber.Ctx, maxRequestBody int) ([]b
 	}
 
 	var envelope requestEnvelope
-	if len(body) == 0 || jsonx.Unmarshal(body, &envelope) != nil {
+	if !stdjson.Valid(body) {
 		if err := apierror.SendProxy(c, fiber.StatusBadRequest, "bad_request", "invalid JSON body"); err != nil {
+			return nil, requestEnvelope{}, err
+		}
+		return nil, requestEnvelope{}, errResponseSent
+	}
+	if jsonx.Unmarshal(body, &envelope) != nil {
+		if err := apierror.SendProxy(c, fiber.StatusBadRequest, "bad_request", "invalid request body"); err != nil {
 			return nil, requestEnvelope{}, err
 		}
 		return nil, requestEnvelope{}, errResponseSent

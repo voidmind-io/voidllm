@@ -741,8 +741,6 @@ func TestNative_UnsupportedMethodsAndSubpaths(t *testing.T) {
 		hits.Add(1)
 	}))
 	for _, tc := range []struct{ method, path string }{
-		{http.MethodGet, "/v1/responses/resp_1"},
-		{http.MethodDelete, "/v1/responses/resp_1"},
 		{http.MethodGet, "/v1/responses"},
 		{http.MethodGet, "/v1/messages"},
 	} {
@@ -757,10 +755,12 @@ func TestNative_UnsupportedMethodsAndSubpaths(t *testing.T) {
 			t.Errorf("%s %s: body is not an Anthropic error envelope: %s", tc.method, tc.path, body)
 		}
 	}
-	status, _, body := rig.do(t, http.MethodPost, "/v1/responses/resp_1", `{"model":"native-model"}`,
-		map[string]string{"Authorization": "Bearer " + rig.key})
-	if status != http.StatusBadRequest {
-		t.Errorf("POST /v1/responses/resp_1: status = %d, want 400; body %s", status, body)
+	for _, method := range []string{http.MethodGet, http.MethodDelete, http.MethodPost} {
+		status, _, body := rig.do(t, method, "/v1/responses/resp_1", `{"model":"native-model"}`,
+			map[string]string{"Authorization": "Bearer " + rig.key})
+		if status != http.StatusBadRequest || !strings.Contains(body, "unsupported API endpoint") {
+			t.Errorf("%s /v1/responses/resp_1: status = %d, want 400 unsupported; body %s", method, status, body)
+		}
 	}
 	if hits.Load() != 0 {
 		t.Errorf("upstream was contacted %d times", hits.Load())
