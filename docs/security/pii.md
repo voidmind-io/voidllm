@@ -171,6 +171,8 @@ models:
     pii_filter: false     # WARNING: sends PII in clear text to this upstream
 ```
 
+**Attachments are never sent to a destination that anonymizes.** The detectors scan text, not images or PDFs. A chat request that contains `image_url`, `file` or `input_image` parts is therefore not sent to any deployment for which anonymization applies, and the original is not sent either. Deployments without anonymization (for example a private vLLM) and fallback models without anonymization still serve the request. If no such candidate exists, the request is rejected with `400` and code `attachments_not_anonymizable`, and nothing is forwarded. Text-only requests are unaffected.
+
 The native endpoints (`/v1/messages`, `/v1/messages/count_tokens`, `/v1/responses`) are never anonymized, because the PII walkers only understand the chat completions format. When PII anonymization is enabled, a native request is only sent to deployments for which anonymization does not apply under the rules above. If there is none, it is rejected with `400` and nothing is forwarded. See [Native endpoints](../api/overview.md#pii-filtering-on-native-endpoints).
 
 ## Operational notes

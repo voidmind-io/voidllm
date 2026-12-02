@@ -29,6 +29,7 @@ server:
     # Hard cap on a single streaming response, used when the model sets no
     # timeout of its own. Default 5m; accepted range 10s–1h inclusive.
     max_stream_duration: 5m
+    max_request_body: 20971520  # Largest accepted request body in bytes. Default 20 MB, maximum 100 MB
 
   # Optional: separate admin port for UI + Admin API
   admin:
@@ -38,6 +39,12 @@ server:
       cert: /certs/tls.crt
       key: /certs/tls.key
 ```
+
+**Request body size and attachments.** `max_request_body` bounds every request body on the proxy
+port, and the Playground tunnel on the admin port (dual-port mode) uses the same limit. Images and
+PDFs sent in chat completions travel as base64 data URLs inside the JSON body, and base64 is about
+33% larger than the original file, so a 15 MB PDF needs roughly 20 MB of body. Raise
+`max_request_body` if you expect large attachments.
 
 **Streaming and timeouts.** Several independent settings can end a streaming response, and
 whichever is reached first wins.
