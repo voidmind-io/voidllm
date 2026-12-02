@@ -278,8 +278,8 @@ func TestAnthropicTransformStreamLine_NormalCases(t *testing.T) {
 				if chunk.Choices[0].Delta.Role != "assistant" {
 					t.Errorf("delta.role = %q, want assistant", chunk.Choices[0].Delta.Role)
 				}
-				if chunk.ID != "msg_norm" {
-					t.Errorf("chunk.id = %q, want msg_norm", chunk.ID)
+				if !strings.HasPrefix(chunk.ID, "chatcmpl-") {
+					t.Errorf("chunk.id = %q, want a chatcmpl- id (upstream id must not be echoed)", chunk.ID)
 				}
 			},
 		},

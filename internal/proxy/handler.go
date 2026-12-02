@@ -250,14 +250,32 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			"service_unavailable", "server is shutting down")
 	}
 
-	// format is derived once from the path. Native endpoints accept POST only,
-	// and sub-resources such as GET /v1/responses/{id} are not proxied. Both
-	// are rejected before any limit is charged or upstream is contacted.
 	upstreamPath := path.Clean(strings.TrimPrefix(c.Path(), "/v1/"))
 	format := formatForPath(upstreamPath)
-	if (format.native() && c.Method() != fiber.MethodPost) || isUnsupportedNativeSubpath(upstreamPath) {
+
+	// Sub-resources of native endpoints such as GET /v1/responses/{id} are not
+	// proxied. They are rejected before any limit is charged or upstream is
+	// contacted, whatever the method.
+	if isUnsupportedNativeSubpath(upstreamPath) {
 		return apierror.SendProxy(c, fiber.StatusBadRequest,
 			"bad_request", "unsupported API endpoint")
+	}
+
+	// Method guard, checked before any limit is charged or upstream is
+	// contacted. The model listing accepts GET and HEAD; every other /v1
+	// endpoint accepts POST only, including HEAD and OPTIONS (a CORS preflight
+	// is answered by the CORS middleware before this handler when one is
+	// configured).
+	if method := c.Method(); upstreamPath == "models" || strings.HasPrefix(upstreamPath, "models/") {
+		if method != fiber.MethodGet && method != fiber.MethodHead {
+			c.Set(fiber.HeaderAllow, "GET, HEAD")
+			return apierror.SendProxy(c, fiber.StatusMethodNotAllowed,
+				"method_not_allowed", "method not allowed")
+		}
+	} else if method != fiber.MethodPost {
+		c.Set(fiber.HeaderAllow, fiber.MethodPost)
+		return apierror.SendProxy(c, fiber.StatusMethodNotAllowed,
+			"method_not_allowed", "method not allowed")
 	}
 
 	trackDone := p.initShutdownTracking()
@@ -327,16 +345,21 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// PII scanning. Narrow the model to the deployments that can serve the
 	// endpoint; a model with none is a clean client error, never an upstream
 	// call.
-	if format.native() {
-		usable, block := p.nativeUsableModel(model, format)
-		switch block {
-		case nativeProviderBlocked:
+	maxFallbackDepth := p.FallbackMaxDepth
+	usable, block := p.endpointUsableModel(model, format, upstreamPath)
+	switch block {
+	case nativeProviderBlocked:
+		// The requested model cannot serve the endpoint. That is only an
+		// error when no fallback target can either; otherwise tryModel skips
+		// this model without sending anything and the chain takes over.
+		if !p.fallbackServes(model, format, upstreamPath, keyInfo, maxFallbackDepth) {
 			return apierror.SendProxy(c, fiber.StatusBadRequest,
 				"bad_request", "endpoint not supported for this model")
-		case nativePIIBlocked:
-			return apierror.SendProxy(c, fiber.StatusBadRequest,
-				"bad_request", "not available while PII filtering is enabled for this model")
 		}
+	case nativePIIBlocked:
+		return apierror.SendProxy(c, fiber.StatusBadRequest,
+			"bad_request", "not available while PII filtering is enabled for this model")
+	default:
 		model = usable
 	}
 
@@ -464,7 +487,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			break
 		}
 
-		next, hasFallback := p.nextFallback(currentModel.Name, visited, format, keyInfo)
+		next, hasFallback := p.nextFallback(currentModel.Name, visited, format, upstreamPath, keyInfo)
 		if !hasFallback {
 			// No fallback model configured — keep resp as-is so it can be
 			// forwarded to the client (even if it is a 5xx).
@@ -556,7 +579,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// All candidates (and fallback chain) exhausted without a usable response.
 	if resp == nil {
 		if lastErr != nil {
-			if errors.Is(lastErr, errNativeIncompatible) {
+			if errors.Is(lastErr, errNativeIncompatible) || errors.Is(lastErr, errEndpointUnsupported) {
 				return apierror.SendProxy(c, fiber.StatusBadRequest,
 					"bad_request", "endpoint not supported for this model")
 			}
@@ -633,6 +656,17 @@ func (p *ProxyHandler) tryModel(
 	envelope requestEnvelope,
 	maxRespBody int,
 ) (*http.Response, context.CancelFunc, Adapter, Deployment, error, int, error) {
+	// Drop deployments that cannot serve this endpoint before the router
+	// orders them and applies its retry limit, so an incompatible deployment
+	// can never take the place of a compatible one. A model left with none
+	// sends nothing and reports errEndpointUnsupported.
+	reqPath := path.Clean(strings.TrimPrefix(c.Path(), "/v1/"))
+	usableModel, usableBlock := p.endpointUsableModel(model, formatForPath(reqPath), reqPath)
+	if usableBlock != nativeUsable {
+		return nil, nil, nil, Deployment{}, errEndpointUnsupported, 0, nil
+	}
+	model = usableModel
+
 	// Build the ordered list of deployment candidates. When Router is nil or
 	// the model has no multi-deployment configuration, synthesize a single
 	// candidate from the model's own fields so the retry loop is uniform.
@@ -753,7 +787,7 @@ func (p *ProxyHandler) tryModel(
 				metrics.RoutingRetriesTotal.WithLabelValues(model.Name, model.Strategy).Inc()
 				continue
 			}
-			if errors.Is(buildErr, errNativeIncompatible) {
+			if errors.Is(buildErr, errNativeIncompatible) || errors.Is(buildErr, errEndpointUnsupported) {
 				// The deployment's provider cannot serve this native endpoint.
 				// Nothing was sent: skip it like an unavailable candidate; the
 				// deferred release settles any breaker reservation.
@@ -993,7 +1027,18 @@ func (p *ProxyHandler) readAndValidateBody(c fiber.Ctx, maxRequestBody int) ([]b
 	}
 
 	var envelope requestEnvelope
-	if err := jsonx.Unmarshal(body, &envelope); err != nil || envelope.Model == "" {
+	if jsonx.Unmarshal(body, &envelope) != nil {
+		// Only on failure decide between a syntax error and a type error.
+		message := "invalid request body"
+		if !jsonx.Valid(body) {
+			message = "invalid JSON body"
+		}
+		if err := apierror.SendProxy(c, fiber.StatusBadRequest, "bad_request", message); err != nil {
+			return nil, requestEnvelope{}, err
+		}
+		return nil, requestEnvelope{}, errResponseSent
+	}
+	if envelope.Model == "" {
 		if err := apierror.SendProxy(c, fiber.StatusBadRequest, "bad_request", "model field is required"); err != nil {
 			return nil, requestEnvelope{}, err
 		}
@@ -1226,15 +1271,12 @@ func (p *ProxyHandler) buildUpstreamRequest(c fiber.Ctx, model Model, body []byt
 		adapter = GetAdapter(model.Provider)
 	}
 
-	// Rerank and score have no translation for the Anthropic and Gemini/Vertex
-	// adapters, which only understand chat requests. Reject them here instead of
-	// forwarding a malformed chat request upstream.
-	if adapter != nil && !isAzureAdapter(adapter) && (upstreamPath == "rerank" || upstreamPath == "score") {
-		if err := apierror.SendProxy(c, fiber.StatusBadRequest,
-			"bad_request", "endpoint not supported for this model"); err != nil {
-			return nil, nil, nil, err
-		}
-		return nil, nil, nil, errResponseSent
+	// The Anthropic, Gemini/Vertex and Bedrock adapters only translate chat
+	// completions. Any other endpoint (completions, embeddings, rerank, score,
+	// images, audio) would be forwarded as a malformed request, so the
+	// deployment is skipped and a fallback to a capable model can take over.
+	if adapter != nil && !providerServesPath(model.Provider, upstreamPath) {
+		return nil, nil, nil, errEndpointUnsupported
 	}
 
 	bedrockIAM := model.Provider == provider.Bedrock && model.BedrockAuth == provider.BedrockAuthIAM

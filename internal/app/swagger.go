@@ -43,6 +43,7 @@ func registerSwaggerHandlers(fiberApp *fiber.App) {
 	fiberApp.Get("/api/docs", func(c fiber.Ctx) error {
 		c.Set("Content-Type", "text/html; charset=utf-8")
 		c.Set("Content-Security-Policy", swaggerUICSP)
+		c.Set("X-Frame-Options", "DENY")
 		return c.SendString(swaggerUIHTML)
 	})
 }

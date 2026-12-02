@@ -354,7 +354,8 @@ func TestRerankScore_StreamingUsage(t *testing.T) {
 
 // TestRerankScore_FallbackToTranslatingAdapter verifies that when a vllm
 // primary fails with 503 on /v1/rerank and its fallback is an anthropic model,
-// the client gets the clean 400 and the anthropic upstream is never called.
+// the anthropic upstream is never called and the primary's real 503 is kept
+// instead of being replaced by the skipped hop's 400.
 func TestRerankScore_FallbackToTranslatingAdapter(t *testing.T) {
 	t.Parallel()
 
@@ -384,10 +385,10 @@ func TestRerankScore_FallbackToTranslatingAdapter(t *testing.T) {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("status = %d, want 400; body: %s", resp.StatusCode, b)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503; body: %s", resp.StatusCode, b)
 	}
-	if !strings.Contains(string(b), "endpoint not supported for this model") {
+	if !strings.Contains(string(b), "down") {
 		t.Errorf("unexpected body: %s", b)
 	}
 	if n := atomic.LoadInt32(primaryCalls); n != 1 {

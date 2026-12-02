@@ -107,6 +107,11 @@ type Model struct {
 	// DropParams lists top-level request body parameters removed before the
 	// request is forwarded upstream. Normalized (lowercase, sorted, unique).
 	DropParams []string
+	// RoutingClass is set on a per-request copy of the model when its
+	// deployment list was narrowed by endpoint capability. The router keys its
+	// round-robin state by model and class, so the narrowed set rotates on its
+	// own counter. Empty for the full deployment list.
+	RoutingClass string
 	// Strategy is the deployment selection strategy used when Deployments is
 	// non-empty. Valid values: round-robin, least-latency, weighted, priority.
 	Strategy string

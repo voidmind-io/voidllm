@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bytes"
-	"time"
 
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 )
@@ -276,20 +275,19 @@ func (a *BedrockAdapter) StreamUsage() UsageInfo {
 	}
 }
 
-// streamID returns the id used for every chunk of this stream.
-func (a *BedrockAdapter) streamID() string {
-	if a.responseID == "" {
-		return "chatcmpl-proxy"
-	}
-	return a.responseID
-}
-
-// buildChunk assembles an OpenAI streaming chunk. It returns nil on a marshal
-// failure.
+// buildChunk assembles an OpenAI streaming chunk carrying the per-request id,
+// created timestamp and model. It returns nil on a marshal failure.
 func (a *BedrockAdapter) buildChunk(delta openAIChunkDelta, finishReason *string) []byte {
+	id, created := a.responseMeta()
+	model := a.modelName
+	if model == "" {
+		model = "bedrock"
+	}
 	out, err := jsonx.Marshal(openAIChunk{
-		ID:     a.streamID(),
-		Object: "chat.completion.chunk",
+		ID:      id,
+		Object:  "chat.completion.chunk",
+		Created: &created,
+		Model:   &model,
 		Choices: []openAIChunkChoice{{
 			Index:        0,
 			Delta:        delta,
@@ -307,13 +305,13 @@ func (a *BedrockAdapter) buildChunk(delta openAIChunkDelta, finishReason *string
 // marshal failure.
 func (a *BedrockAdapter) buildUsageChunk() []byte {
 	ui := a.StreamUsage()
-	created := time.Now().Unix()
+	id, created := a.responseMeta()
 	model := a.modelName
 	if model == "" {
 		model = "bedrock"
 	}
 	out, err := jsonx.Marshal(openAIChunk{
-		ID:      a.streamID(),
+		ID:      id,
 		Object:  "chat.completion.chunk",
 		Created: &created,
 		Model:   &model,

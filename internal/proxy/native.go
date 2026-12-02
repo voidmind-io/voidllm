@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -84,6 +85,86 @@ func providerSupportsFormat(providerName string, f apiFormat) bool {
 // response has been written; tryModel skips the deployment.
 var errNativeIncompatible = errors.New("endpoint not supported for provider")
 
+// errEndpointUnsupported is returned by buildUpstreamRequest when a translating
+// adapter (Anthropic, Gemini, Vertex, Bedrock) is asked for an endpoint it
+// cannot translate. No response has been written; tryModel skips the
+// deployment so a fallback to a capable model still works.
+var errEndpointUnsupported = errors.New("endpoint not supported by adapter")
+
+// providerServesPath reports whether a deployment with the given provider can
+// serve the non-native endpoint upstreamPath. Anthropic, Gemini, Vertex and
+// Bedrock adapters only translate chat completions; every other provider
+// (OpenAI-compatible passthrough, Azure) accepts the path as-is.
+func providerServesPath(providerName, upstreamPath string) bool {
+	switch providerName {
+	case "anthropic", "gemini", "vertex", "bedrock":
+		return upstreamPath == "chat/completions"
+	}
+	return true
+}
+
+// endpointUsableModel narrows m to the deployments that can serve the endpoint
+// upstreamPath of format f. Native formats follow nativeUsableModel. For other
+// formats, deployments whose adapter cannot translate upstreamPath are dropped
+// (see providerServesPath); when none remain the reason is
+// nativeProviderBlocked and m is returned unchanged. The returned model is a
+// copy; the registry's own state is never modified.
+func (p *ProxyHandler) endpointUsableModel(m Model, f apiFormat, upstreamPath string) (Model, nativeBlock) {
+	if f.native() {
+		return p.nativeUsableModel(m, f)
+	}
+	if p.Router == nil || len(m.Deployments) == 0 {
+		if providerServesPath(m.Provider, upstreamPath) {
+			return m, nativeUsable
+		}
+		return m, nativeProviderBlocked
+	}
+	// Fast path: when every deployment can serve the endpoint, the original
+	// slice is passed on untouched (no copy on the chat hot path).
+	all := true
+	for _, d := range m.Deployments {
+		if !providerServesPath(d.Provider, upstreamPath) {
+			all = false
+			break
+		}
+	}
+	if all {
+		return m, nativeUsable
+	}
+	kept := make([]Deployment, 0, len(m.Deployments))
+	for _, d := range m.Deployments {
+		if providerServesPath(d.Provider, upstreamPath) {
+			kept = append(kept, d)
+		}
+	}
+	if len(kept) == 0 {
+		return m, nativeProviderBlocked
+	}
+	m.Deployments = kept
+	m.RoutingClass = "non-chat"
+	return m, nativeUsable
+}
+
+// fallbackServes reports whether the fallback chain behind m reaches a model
+// that can serve the endpoint, using the same skip, access and depth rules as
+// the request loop: incompatible hops are skipped without consuming depth, a
+// target denied to keyInfo ends the chain, and no hop is possible when
+// maxDepth is zero.
+func (p *ProxyHandler) fallbackServes(m Model, f apiFormat, upstreamPath string, keyInfo *auth.KeyInfo, maxDepth int) bool {
+	if maxDepth <= 0 {
+		return false
+	}
+	visited := map[string]bool{m.Name: true}
+	next, ok := p.nextFallback(m.Name, visited, f, upstreamPath, keyInfo)
+	if !ok {
+		return false
+	}
+	if p.AccessCache != nil && keyInfo != nil && !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, next.Name) {
+		return false
+	}
+	return true
+}
+
 // nativeBlock explains why a model cannot serve a native endpoint.
 type nativeBlock int
 
@@ -158,23 +239,23 @@ func (p *ProxyHandler) nativeUsableModel(m Model, f apiFormat) (Model, nativeBlo
 		}
 		return m, nativeProviderBlocked
 	}
+	if len(kept) < len(m.Deployments) {
+		m.RoutingClass = "native-" + strconv.Itoa(int(f))
+	}
 	m.Deployments = kept
 	return m, nativeUsable
 }
 
-// nextFallback returns the next fallback model for currentName. For native
-// endpoints, fallback targets without a usable deployment are skipped (and
+// nextFallback returns the next fallback model for currentName. Fallback
+// targets without a deployment that can serve the endpoint are skipped (and
 // marked visited) rather than ending the chain, and the returned model is
 // narrowed to its usable deployments. Access is checked before skipping: a
 // target denied to keyInfo is returned as-is so the chain stops there.
-func (p *ProxyHandler) nextFallback(currentName string, visited map[string]bool, f apiFormat, keyInfo *auth.KeyInfo) (Model, bool) {
+func (p *ProxyHandler) nextFallback(currentName string, visited map[string]bool, f apiFormat, upstreamPath string, keyInfo *auth.KeyInfo) (Model, bool) {
 	for {
 		next, ok := p.Registry.FallbackFor(currentName, visited)
 		if !ok {
 			return Model{}, false
-		}
-		if !f.native() {
-			return next, true
 		}
 		// A target the key may not use ends the chain exactly like in the chat
 		// loop: it is returned unchanged so the caller's access check stops
@@ -182,7 +263,7 @@ func (p *ProxyHandler) nextFallback(currentName string, visited map[string]bool,
 		if p.AccessCache != nil && keyInfo != nil && !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, next.Name) {
 			return next, true
 		}
-		usable, block := p.nativeUsableModel(next, f)
+		usable, block := p.endpointUsableModel(next, f, upstreamPath)
 		if block == nativeUsable {
 			return usable, true
 		}

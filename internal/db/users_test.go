@@ -3,9 +3,11 @@ package db
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/voidmind-io/voidllm/pkg/keygen"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -1031,4 +1033,113 @@ func TestDeleteUser(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeleteUserAndCleanup(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "O", Slug: "delete-cleanup-org"})
+		team := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "T", Slug: "delete-cleanup-team"})
+		user := mustCreateUser(t, d, CreateUserParams{Email: "cleanup-user@example.com", DisplayName: "U"})
+		other := mustCreateUser(t, d, CreateUserParams{Email: "cleanup-other@example.com", DisplayName: "O"})
+		for _, u := range []*User{user, other} {
+			mustCreateMembership(t, d, CreateOrgMembershipParams{OrgID: org.ID, UserID: u.ID, Role: "member"})
+			mustCreateTeamMembership(t, d, CreateTeamMembershipParams{TeamID: team.ID, UserID: u.ID, Role: "member"})
+		}
+
+		n := 0
+		mk := func(keyType string, userID *string) *APIKey {
+			n++
+			plain := fmt.Sprintf("vl_xx_cleanup%04d", n)
+			return mustCreateAPIKey(t, d, CreateAPIKeyParams{
+				KeyHash: keygen.Hash(plain, testHMACSecret), KeyHint: keygen.Hint(plain),
+				KeyType: keyType, Name: plain, OrgID: org.ID, UserID: userID, CreatedBy: user.ID,
+			})
+		}
+		uk := mk("user_key", &user.ID)
+		sess := mk("session_key", &user.ID)
+		teamKey := mk("team_key", nil)
+		otherKey := mk("user_key", &other.ID)
+
+		hashes, err := d.DeleteUserAndCleanup(ctx, user.ID)
+		if err != nil {
+			t.Fatalf("DeleteUserAndCleanup: %v", err)
+		}
+		got := map[string]bool{}
+		for _, h := range hashes {
+			got[h] = true
+		}
+		if len(hashes) != 2 || !got[uk.KeyHash] || !got[sess.KeyHash] {
+			t.Errorf("hashes = %v, want the user key and session key hashes", hashes)
+		}
+
+		count := func(query string, args ...any) int {
+			var c int
+			if err := d.SQL().QueryRowContext(ctx, query, args...).Scan(&c); err != nil {
+				t.Fatalf("count: %v", err)
+			}
+			return c
+		}
+		p := d.Dialect().Placeholder
+		if c := count("SELECT COUNT(*) FROM org_memberships WHERE user_id = "+p(1), user.ID); c != 0 {
+			t.Errorf("org memberships left = %d", c)
+		}
+		if c := count("SELECT COUNT(*) FROM team_memberships WHERE user_id = "+p(1), user.ID); c != 0 {
+			t.Errorf("team memberships left = %d", c)
+		}
+		if c := count("SELECT COUNT(*) FROM org_memberships WHERE user_id = "+p(1), other.ID); c != 1 {
+			t.Errorf("other org membership = %d, want 1", c)
+		}
+		if c := count("SELECT COUNT(*) FROM api_keys WHERE id = "+p(1)+" AND deleted_at IS NOT NULL", uk.ID); c != 1 {
+			t.Error("user key not soft-deleted")
+		}
+		if c := count("SELECT COUNT(*) FROM api_keys WHERE id = "+p(1), sess.ID); c != 0 {
+			t.Error("session key not hard-deleted")
+		}
+		for _, k := range []*APIKey{teamKey, otherKey} {
+			if c := count("SELECT COUNT(*) FROM api_keys WHERE id = "+p(1)+" AND deleted_at IS NULL", k.ID); c != 1 {
+				t.Errorf("key %s (%s) was touched", k.ID, k.KeyType)
+			}
+		}
+		if _, err := d.GetUser(ctx, user.ID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("GetUser after delete err = %v, want ErrNotFound", err)
+		}
+
+		if _, err := d.DeleteUserAndCleanup(ctx, user.ID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("second delete err = %v, want ErrNotFound", err)
+		}
+	})
+}
+
+func TestCreateSessionKey_RefusesDeletedUser(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "O", Slug: "session-deleted-org"})
+		live := mustCreateUser(t, d, CreateUserParams{Email: "session-live@example.com", DisplayName: "L"})
+		gone := mustCreateUser(t, d, CreateUserParams{Email: "session-gone@example.com", DisplayName: "G"})
+		if _, err := d.DeleteUserAndCleanup(ctx, gone.ID); err != nil {
+			t.Fatalf("DeleteUserAndCleanup: %v", err)
+		}
+
+		mk := func(u *User, name string) (*APIKey, error) {
+			plain := "vl_sk_" + name + strings.Repeat("0", 40-len(name))
+			return d.CreateAPIKey(ctx, CreateAPIKeyParams{
+				KeyHash: keygen.Hash(plain, testHMACSecret), KeyHint: keygen.Hint(plain),
+				KeyType: "session_key", Name: name, OrgID: org.ID, UserID: &u.ID, CreatedBy: u.ID,
+			})
+		}
+		if _, err := mk(live, "livesess"); err != nil {
+			t.Fatalf("session for live user: %v", err)
+		}
+		if _, err := mk(gone, "gonesess"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("session for deleted user err = %v, want ErrNotFound", err)
+		}
+		var n int
+		if err := d.SQL().QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM api_keys WHERE user_id = "+d.Dialect().Placeholder(1), gone.ID).Scan(&n); err != nil || n != 0 {
+			t.Errorf("rows for deleted user = %d, %v; want 0", n, err)
+		}
+	})
 }

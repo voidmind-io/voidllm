@@ -998,11 +998,8 @@ func TestAnthropicStream_UsageChunk(t *testing.T) {
 
 // ── Gemini chunk shape is unaffected by the new shared fields ────────────────
 
-// TestGeminiChunkOutputUnchangedByNewSharedFields verifies that adding
-// Created, Model, and Usage (all omitempty pointers) to the shared openAIChunk
-// struct did not change a single byte of the Gemini adapter's stream chunk
-// output — Gemini never populates those fields, so they must stay entirely
-// absent from the marshaled JSON.
+// TestGeminiChunkOutputUnchangedByNewSharedFields verifies the exact JSON shape
+// of a Gemini stream chunk: id, created and model are set, usage stays absent.
 func TestGeminiChunkOutputUnchangedByNewSharedFields(t *testing.T) {
 	t.Parallel()
 
@@ -1029,19 +1026,16 @@ func TestGeminiChunkOutputUnchangedByNewSharedFields(t *testing.T) {
 	if chunk.ID == "" {
 		t.Fatal("chunk id is empty")
 	}
-	if chunk.Created != nil {
-		t.Errorf("created = %v, want nil (Gemini never sets it)", *chunk.Created)
-	}
-	if chunk.Model != nil {
-		t.Errorf("model = %v, want nil (Gemini never sets it)", *chunk.Model)
+	if chunk.Created == nil || chunk.Model == nil {
+		t.Fatalf("created = %v, model = %v; want both set", chunk.Created, chunk.Model)
 	}
 	if chunk.Usage != nil {
 		t.Errorf("usage = %+v, want nil (Gemini never sets it)", *chunk.Usage)
 	}
 
 	golden := fmt.Sprintf(
-		`data: {"id":%q,"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]}`,
-		chunk.ID,
+		`data: {"id":%q,"object":"chat.completion.chunk","created":%d,"model":%q,"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]}`,
+		chunk.ID, *chunk.Created, *chunk.Model,
 	)
 	if string(out) != golden {
 		t.Errorf("Gemini chunk output changed shape:\n got:  %s\n want: %s", out, golden)

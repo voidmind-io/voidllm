@@ -240,7 +240,7 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 		})
 		if memberErr != nil {
 			// Compensate: delete the orphan user so the DB stays consistent.
-			if delErr := h.DB.DeleteUser(ctx, newUser.ID); delErr != nil {
+			if _, delErr := h.DB.DeleteUserAndCleanup(ctx, newUser.ID); delErr != nil {
 				h.Log.ErrorContext(ctx, "oidc callback: delete orphan user after membership failure",
 					slog.String("user_id", newUser.ID),
 					slog.String("error", delErr.Error()),

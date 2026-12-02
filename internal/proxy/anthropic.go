@@ -31,14 +31,39 @@ const maxAnthropicToolBlocks = 64
 // is a separate Stage 0a concern; this regex is the adapter-scoped defense.
 var anthropicToolIDRe = regexp.MustCompile(`^[A-Za-z0-9_.+\-]+$`)
 
+// completionMeta holds the OpenAI-facing identity of one translated completion:
+// a proxy-generated chatcmpl id and the creation timestamp. It is minted once
+// per request so every chunk of a stream (and the non-stream response) carries
+// the same values; upstream ids are never echoed.
+type completionMeta struct {
+	id      string
+	created int64
+}
+
+// mint sets a fresh id and creation time for a new request.
+func (m *completionMeta) mint() {
+	now := time.Now()
+	m.id = fmt.Sprintf("chatcmpl-%d", now.UnixNano())
+	m.created = now.Unix()
+}
+
+// get returns the id and creation time, minting them first when TransformRequest
+// never ran for this adapter instance.
+func (m *completionMeta) get() (string, int64) {
+	if m.id == "" {
+		m.mint()
+	}
+	return m.id, m.created
+}
+
 // AnthropicAdapter translates between the OpenAI chat completion wire format
 // and the Anthropic Messages API. An instance must not be reused across
 // requests because TransformStreamLine tracks per-stream state.
 type AnthropicAdapter struct {
-	msgID        string // populated by the first message_start event in a stream
-	modelName    string // stored from TransformRequest for use in TransformResponse
-	inputTokens  int    // accumulated from message_start usage
-	outputTokens int    // accumulated from message_delta usage
+	meta         completionMeta // id and created minted once per request in TransformRequest
+	modelName    string         // stored from TransformRequest for use in TransformResponse
+	inputTokens  int            // accumulated from message_start usage
+	outputTokens int            // accumulated from message_delta usage
 	// cacheReadTokens is cache_read_input_tokens from message_start usage: the
 	// portion of prompt tokens served from Anthropic's prompt cache, billed
 	// below the normal input rate. Anthropic reports this IN ADDITION TO
@@ -198,6 +223,7 @@ type anthropicResponseBlock struct {
 type openAIResponse struct {
 	ID      string         `json:"id"`
 	Object  string         `json:"object"`
+	Created int64          `json:"created"`
 	Model   string         `json:"model"`
 	Choices []openAIChoice `json:"choices"`
 	Usage   openAIUsage    `json:"usage"`
@@ -262,13 +288,12 @@ func cacheUsageDetails(cachedRead, cacheWrite int) *openAIPromptTokensDetails {
 	}
 }
 
-// openAIChunk is the shape of a single OpenAI streaming chunk. Created,
-// Model, and Usage are only populated for the trailing usage-only chunk that
-// Anthropic's adapter emits when stream_options.include_usage was requested
-// (see AnthropicAdapter.buildStreamUsageChunk); every other producer of this
-// type (Anthropic's per-event chunks, Gemini's chunks) leaves them nil, so
-// the omitempty pointers keep their JSON output byte-identical to before
-// these fields existed.
+// openAIChunk is the shape of a single OpenAI streaming chunk. The Anthropic
+// and Gemini adapters set ID, Created and Model identically on every chunk of
+// a stream (one id and timestamp per request). Usage is only populated for the
+// trailing usage-only chunk emitted when stream_options.include_usage was
+// requested (see AnthropicAdapter.buildStreamUsageChunk). Other producers may
+// leave the omitempty pointers nil.
 type openAIChunk struct {
 	ID      string              `json:"id"`
 	Object  string              `json:"object"`
@@ -382,6 +407,8 @@ func (a *AnthropicAdapter) TransformRequest(body []byte, _ Model) ([]byte, error
 	if err := jsonx.Unmarshal(body, &doc); err != nil {
 		return nil, fmt.Errorf("anthropic transform request: unmarshal body: %w", err)
 	}
+
+	a.meta.mint()
 
 	// Capture the model name for use in TransformResponse synthesis.
 	if raw, ok := doc["model"]; ok {
@@ -1111,10 +1138,12 @@ func (a *AnthropicAdapter) TransformResponse(body []byte) ([]byte, error) {
 	// all-inclusive meaning for Anthropic as it does for every other
 	// provider; this is the under-reporting fix for #179.
 	promptTokens := ar.Usage.InputTokens + ar.Usage.CacheReadInputTokens + ar.Usage.CacheCreationInputTokens
+	respID, respCreated := a.meta.get()
 	resp := openAIResponse{
-		ID:     fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano()),
-		Object: "chat.completion",
-		Model:  respModel,
+		ID:      respID,
+		Object:  "chat.completion",
+		Created: respCreated,
+		Model:   respModel,
 		Choices: []openAIChoice{
 			{
 				Index:        0,
@@ -1237,15 +1266,9 @@ func (a *AnthropicAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 			return nil, errStreamTransformAborted
 		}
 		a.startSeen = true
-		if ms.Message.ID != "" {
-			a.msgID = ms.Message.ID
-		}
 		a.inputTokens = ms.Message.Usage.InputTokens
 		a.cacheReadTokens = ms.Message.Usage.CacheReadInputTokens
 		a.cacheWriteTokens = ms.Message.Usage.CacheCreationInputTokens
-		if a.msgID == "" {
-			a.msgID = "chatcmpl-proxy"
-		}
 		chunk := a.buildChunk(openAIChunkDelta{Role: "assistant"}, nil)
 		return [][]byte{appendDataPrefix(chunk)}, nil
 
@@ -1429,16 +1452,19 @@ func (a *AnthropicAdapter) StreamUsage() UsageInfo {
 	}
 }
 
-// buildChunk assembles an OpenAI streaming chunk using the adapter's current
-// message ID.
+// buildChunk assembles an OpenAI streaming chunk carrying the per-request id,
+// created timestamp and model.
 func (a *AnthropicAdapter) buildChunk(delta openAIChunkDelta, finishReason *string) []byte {
-	id := a.msgID
-	if id == "" {
-		id = "chatcmpl-proxy"
+	id, created := a.meta.get()
+	model := a.modelName
+	if model == "" {
+		model = "claude"
 	}
 	chunk := openAIChunk{
-		ID:     id,
-		Object: "chat.completion.chunk",
+		ID:      id,
+		Object:  "chat.completion.chunk",
+		Created: &created,
+		Model:   &model,
 		Choices: []openAIChunkChoice{
 			{
 				Index:        0,
@@ -1464,12 +1490,8 @@ func (a *AnthropicAdapter) buildChunk(delta openAIChunkDelta, finishReason *stri
 // matching TransformResponse's fallback.
 // Returns nil on a marshal failure so the caller falls back to a bare [DONE].
 func (a *AnthropicAdapter) buildStreamUsageChunk() []byte {
-	id := a.msgID
-	if id == "" {
-		id = "chatcmpl-proxy"
-	}
+	id, created := a.meta.get()
 	ui := a.StreamUsage()
-	created := time.Now().Unix()
 	model := a.modelName
 	if model == "" {
 		model = "claude"

@@ -1748,8 +1748,8 @@ func TestAnthropicStream_ToolUseHeaderDelta(t *testing.T) {
 	}
 
 	chunk := parseChunk(t, out)
-	if chunk.ID != "msg_hdr" {
-		t.Errorf("chunk.id = %q, want msg_hdr", chunk.ID)
+	if !strings.HasPrefix(chunk.ID, "chatcmpl-") {
+		t.Errorf("chunk.id = %q, want a chatcmpl- id", chunk.ID)
 	}
 	if chunk.Object != "chat.completion.chunk" {
 		t.Errorf("chunk.object = %q, want chat.completion.chunk", chunk.Object)
@@ -2369,8 +2369,8 @@ func TestAnthropicTransformStreamLine(t *testing.T) {
 					t.Errorf("delta.role = %q, want %q", chunk.Choices[0].Delta.Role, "assistant")
 				}
 				// The message ID from the event should be stored and used.
-				if chunk.ID != "msg_123" {
-					t.Errorf("id = %q, want %q", chunk.ID, "msg_123")
+				if !strings.HasPrefix(chunk.ID, "chatcmpl-") {
+					t.Errorf("id = %q, want a chatcmpl- id (upstream id must not be echoed)", chunk.ID)
 				}
 			},
 		},
@@ -2554,8 +2554,8 @@ func TestAnthropicTransformStreamLine_IDPropagation(t *testing.T) {
 	}
 
 	chunk := parseChunk(t, out)
-	if chunk.ID != "msg_propagate" {
-		t.Errorf("chunk.ID = %q, want %q", chunk.ID, "msg_propagate")
+	if !strings.HasPrefix(chunk.ID, "chatcmpl-") {
+		t.Errorf("chunk.ID = %q, want a chatcmpl- id (upstream id must not be echoed)", chunk.ID)
 	}
 }
 
@@ -2603,8 +2603,8 @@ func TestAnthropicStreamToolCallFlow(t *testing.T) {
 	if len(roleChunk.Choices) != 1 || roleChunk.Choices[0].Delta.Role != "assistant" {
 		t.Errorf("message_start chunk: delta.role = %q, want %q", roleChunk.Choices[0].Delta.Role, "assistant")
 	}
-	if roleChunk.ID != "msg_tool_stream" {
-		t.Errorf("message_start chunk: id = %q, want %q", roleChunk.ID, "msg_tool_stream")
+	if !strings.HasPrefix(roleChunk.ID, "chatcmpl-") {
+		t.Errorf("message_start chunk: id = %q, want a chatcmpl- id", roleChunk.ID)
 	}
 
 	// 2. content_block_start(tool_use) → header delta.

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gofiber/fiber/v3"
+	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/config"
 )
 
@@ -35,7 +37,6 @@ func TestSetUpstreamHeaders_AllowlistedHeadersForwarded(t *testing.T) {
 	}{
 		{name: "Content-Type forwarded", headerKey: "Content-Type", headerVal: "application/json", wantForwarded: true},
 		{name: "Accept forwarded", headerKey: "Accept", headerVal: "application/json", wantForwarded: true},
-		{name: "X-Request-ID forwarded", headerKey: "X-Request-ID", headerVal: "req-abc-123", wantForwarded: true},
 		{name: "Accept-Language forwarded", headerKey: "Accept-Language", headerVal: "en-US", wantForwarded: true},
 	}
 
@@ -235,8 +236,8 @@ func TestCopyResponseHeaders_AllowlistedForwarded(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
 		t.Errorf("Content-Type = %q, want %q", ct, "application/json")
 	}
-	if rid := resp.Header.Get("X-Request-ID"); rid != "upstream-req-id-123" {
-		t.Errorf("X-Request-ID = %q, want %q", rid, "upstream-req-id-123")
+	if rid := resp.Header.Get("X-Upstream-Request-Id"); rid != "upstream-req-id-123" {
+		t.Errorf("X-Upstream-Request-Id = %q, want %q", rid, "upstream-req-id-123")
 	}
 }
 
@@ -418,7 +419,7 @@ func TestHandle_RoundTripHeaders(t *testing.T) {
 	}
 
 	handler := NewProxyHandler(r, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	app := testApp(t, handler)
+	app := testAppWithRequestID(t, handler)
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
 		strings.NewReader(`{"model":"roundtrip-model","messages":[]}`))
@@ -434,8 +435,8 @@ func TestHandle_RoundTripHeaders(t *testing.T) {
 	defer resp.Body.Close()
 
 	// Upstream request assertions.
-	if capturedHeaders.Get("X-Request-ID") != "client-req-id" {
-		t.Errorf("upstream X-Request-ID = %q, want %q", capturedHeaders.Get("X-Request-ID"), "client-req-id")
+	if v := capturedHeaders.Get("X-Request-ID"); v == "client-req-id" || v == "" {
+		t.Errorf("upstream X-Request-ID = %q, want VoidLLM-generated id", v)
 	}
 	if capturedHeaders.Get("Authorization") != "Bearer rt-secret" {
 		t.Errorf("upstream Authorization = %q, want %q", capturedHeaders.Get("Authorization"), "Bearer rt-secret")
@@ -448,8 +449,11 @@ func TestHandle_RoundTripHeaders(t *testing.T) {
 	}
 
 	// Client response assertions.
-	if resp.Header.Get("X-Request-ID") != "srv-req-id" {
-		t.Errorf("client X-Request-ID = %q, want %q", resp.Header.Get("X-Request-ID"), "srv-req-id")
+	if resp.Header.Get("X-Request-ID") == "srv-req-id" {
+		t.Error("client X-Request-ID must be VoidLLM's id, not the upstream's")
+	}
+	if resp.Header.Get("X-Upstream-Request-Id") != "srv-req-id" {
+		t.Errorf("client X-Upstream-Request-Id = %q, want %q", resp.Header.Get("X-Upstream-Request-Id"), "srv-req-id")
 	}
 	if resp.Header.Get("X-RateLimit-Remaining") != "99" {
 		t.Errorf("client X-RateLimit-Remaining = %q, want %q", resp.Header.Get("X-RateLimit-Remaining"), "99")
@@ -459,5 +463,109 @@ func TestHandle_RoundTripHeaders(t *testing.T) {
 	}
 	if v := resp.Header.Get("Connection"); v == "keep-alive" {
 		t.Error("hop-by-hop Connection header from upstream was forwarded to client")
+	}
+}
+
+// testAppWithRequestID is testApp with the request ID middleware installed.
+func testAppWithRequestID(t *testing.T, handler *ProxyHandler) *fiber.App {
+	t.Helper()
+	app := fiber.New()
+	app.Use(apierror.RequestIDMiddleware())
+	app.Get("/v1/models", handler.ModelsHandler)
+	app.All("/v1/*", handler.Handle)
+	return app
+}
+
+func TestRequestID_VoidLLMIDWinsOverUpstream(t *testing.T) {
+	t.Parallel()
+
+	const clientID = "0198a3c2-7d3e-7a10-8c11-2b5f6e7d8a90"
+	tests := []struct {
+		name     string
+		clientID string
+	}{
+		{name: "client-sent valid uuid", clientID: clientID},
+		{name: "generated", clientID: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			upstream, captured := upstreamCapture(t, http.StatusOK, `{}`, map[string]string{
+				"Content-Type": "application/json",
+				"X-Request-ID": "upstream-own-id",
+			})
+			app := testAppWithRequestID(t, testProxyHandler(t, upstream.URL))
+
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+				strings.NewReader(`{"model":"test-model","messages":[]}`))
+			req.Header.Set("Content-Type", "application/json")
+			if tc.clientID != "" {
+				req.Header.Set("X-Request-ID", tc.clientID)
+			}
+			resp, err := app.Test(req, testTimeout)
+			if err != nil {
+				t.Fatalf("app.Test: %v", err)
+			}
+			defer resp.Body.Close()
+
+			got := resp.Header.Get("X-Request-Id")
+			if got == "" || got == "upstream-own-id" {
+				t.Fatalf("X-Request-Id = %q, want VoidLLM id", got)
+			}
+			if tc.clientID != "" && got != tc.clientID {
+				t.Errorf("X-Request-Id = %q, want %q", got, tc.clientID)
+			}
+			if up := captured.Header.Get("X-Request-ID"); up != got {
+				t.Errorf("upstream X-Request-ID = %q, want %q", up, got)
+			}
+			if v := resp.Header.Get("X-Upstream-Request-Id"); v != "upstream-own-id" {
+				t.Errorf("X-Upstream-Request-Id = %q, want upstream-own-id", v)
+			}
+		})
+	}
+}
+
+func TestValidUpstreamRequestID(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in   string
+		want bool
+	}{
+		{"req_abc-123.x:y", true},
+		{strings.Repeat("a", 128), true},
+		{strings.Repeat("a", 129), false},
+		{"", false},
+		{"has space", false},
+		{"semi;colon", false},
+		{"unié", false},
+		{"a/b", false},
+	}
+	for _, tc := range tests {
+		if got := validUpstreamRequestID(tc.in); got != tc.want {
+			t.Errorf("validUpstreamRequestID(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestUpstreamRequestID_InvalidDroppedEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	upstream, _ := upstreamCapture(t, http.StatusOK, `{}`, map[string]string{
+		"Content-Type": "application/json",
+		"X-Request-ID": "bad value;with spaces",
+	})
+	app := testAppWithRequestID(t, testProxyHandler(t, upstream.URL))
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"test-model","messages":[]}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req, testTimeout)
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer resp.Body.Close()
+	if v := resp.Header.Get("X-Upstream-Request-Id"); v != "" {
+		t.Errorf("X-Upstream-Request-Id = %q, want dropped", v)
 	}
 }

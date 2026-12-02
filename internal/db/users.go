@@ -379,12 +379,18 @@ func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams)
 // It returns ErrNotFound if the user does not exist or is already deleted.
 // It returns ErrConflict when a legacy row occupies the tombstone value; rename that row to resolve.
 func (d *DB) DeleteUser(ctx context.Context, id string) error {
+	return d.deleteUser(ctx, d.sql, id)
+}
+
+// deleteUser soft-deletes the user row using q and applies the tombstone
+// rules documented on DeleteUser.
+func (d *DB) deleteUser(ctx context.Context, q Querier, id string) error {
 	p := d.dialect.Placeholder
 	query := "UPDATE users SET email = email || ':deleted:' || id, " +
 		"deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP " +
 		"WHERE id = " + p(1) + " AND deleted_at IS NULL"
 
-	result, err := d.sql.ExecContext(ctx, query, id)
+	result, err := q.ExecContext(ctx, query, id)
 	if err != nil {
 		translated := translateError(err)
 		if errors.Is(translated, ErrConflict) {
@@ -402,6 +408,75 @@ func (d *DB) DeleteUser(ctx context.Context, id string) error {
 	}
 
 	return nil
+}
+
+// DeleteUserAndCleanup soft-deletes the user (see DeleteUser), removes all of
+// the user's org and team memberships, soft-deletes the user's user keys and
+// hard-deletes their session keys, all in one transaction. Service-account
+// keys and team keys created by the user are not touched. It returns the key
+// hashes of every deleted key so the caller can evict them from caches, and
+// the same errors as DeleteUser.
+func (d *DB) DeleteUserAndCleanup(ctx context.Context, id string) ([]string, error) {
+	p := d.dialect.Placeholder
+	var hashes []string
+	err := d.WithTx(ctx, func(q Querier) error {
+		if err := d.deleteUser(ctx, q, id); err != nil {
+			return err
+		}
+		for _, table := range []string{"org_memberships", "team_memberships"} {
+			if _, err := q.ExecContext(ctx, "DELETE FROM "+table+" WHERE user_id = "+p(1), id); err != nil {
+				return fmt.Errorf("delete %s: %w", table, translateError(err))
+			}
+		}
+
+		rows, err := q.QueryContext(ctx,
+			"SELECT id, key_hash FROM api_keys WHERE user_id = "+p(1)+
+				" AND key_type = 'user_key' AND deleted_at IS NULL", id)
+		if err != nil {
+			return fmt.Errorf("select user keys: %w", translateError(err))
+		}
+		defer rows.Close()
+		var ids []string
+		for rows.Next() {
+			var keyID, hash string
+			if err := rows.Scan(&keyID, &hash); err != nil {
+				return fmt.Errorf("scan user key: %w", err)
+			}
+			ids = append(ids, keyID)
+			hashes = append(hashes, hash)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterate user keys: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("close user keys: %w", err)
+		}
+
+		if len(ids) > 0 {
+			placeholders := make([]string, len(ids))
+			idArgs := make([]any, len(ids))
+			for i, keyID := range ids {
+				placeholders[i] = p(i + 1)
+				idArgs[i] = keyID
+			}
+			update := "UPDATE api_keys SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP " +
+				"WHERE deleted_at IS NULL AND id IN (" + strings.Join(placeholders, ", ") + ")"
+			if _, err := q.ExecContext(ctx, update, idArgs...); err != nil {
+				return fmt.Errorf("revoke user keys: %w", translateError(err))
+			}
+		}
+
+		sessionHashes, err := d.deleteSessionKeys(ctx, q, "user_id = "+p(1)+" AND key_type = "+p(2), id, "session_key")
+		if err != nil {
+			return err
+		}
+		hashes = append(hashes, sessionHashes...)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("DeleteUserAndCleanup %s: %w", id, err)
+	}
+	return hashes, nil
 }
 
 // GetUserPasswordHash retrieves the user ID and bcrypt password hash for login

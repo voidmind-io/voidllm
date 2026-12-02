@@ -34,6 +34,7 @@ type BedrockAdapter struct {
 	includeUsage bool
 	modelName    string
 	responseID   string
+	created      int64 // unix time minted with responseID in TransformRequest
 
 	// toolCallCounter and blockToToolCall map Bedrock content block indices to
 	// OpenAI tool-call indices while streaming.
@@ -225,7 +226,9 @@ func (a *BedrockAdapter) TransformRequest(body []byte, _ Model) ([]byte, error) 
 			a.modelName = name
 		}
 	}
-	a.responseID = fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano())
+	now := time.Now()
+	a.responseID = fmt.Sprintf("chatcmpl-%d", now.UnixNano())
+	a.created = now.Unix()
 
 	if _, ok := doc["system"]; ok {
 		return nil, newClientRequestError(`top-level system is not supported; send a message with role "system" instead`)
@@ -694,10 +697,7 @@ func (a *BedrockAdapter) TransformResponse(body []byte) ([]byte, error) {
 	if respModel == "" {
 		respModel = "bedrock"
 	}
-	respID := a.responseID
-	if respID == "" {
-		respID = fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano())
-	}
+	respID, respCreated := a.responseMeta()
 
 	// inputTokens counts only the non-cached input; the cache buckets are
 	// reported in addition, so the total prompt is the sum of all three.
@@ -705,9 +705,10 @@ func (a *BedrockAdapter) TransformResponse(body []byte) ([]byte, error) {
 	a.zeroInputUsage = prompt == 0
 	a.usagePresent = br.Usage != nil
 	resp := openAIResponse{
-		ID:     respID,
-		Object: "chat.completion",
-		Model:  respModel,
+		ID:      respID,
+		Object:  "chat.completion",
+		Created: respCreated,
+		Model:   respModel,
 		Choices: []openAIChoice{{
 			Index: 0,
 			Message: openAIMessage{
@@ -729,6 +730,20 @@ func (a *BedrockAdapter) TransformResponse(body []byte) ([]byte, error) {
 		return nil, errors.New("bedrock transform response: marshal failed")
 	}
 	return out, nil
+}
+
+// responseMeta returns the per-request id and created timestamp, minting them
+// when TransformRequest never ran for this adapter instance.
+func (a *BedrockAdapter) responseMeta() (string, int64) {
+	if a.responseID == "" {
+		now := time.Now()
+		a.responseID = fmt.Sprintf("chatcmpl-%d", now.UnixNano())
+		a.created = now.Unix()
+	}
+	if a.created == 0 {
+		a.created = time.Now().Unix()
+	}
+	return a.responseID, a.created
 }
 
 // mapBedrockStopReason converts a Converse stopReason to an OpenAI

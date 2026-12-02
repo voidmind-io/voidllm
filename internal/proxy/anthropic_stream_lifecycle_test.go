@@ -152,14 +152,10 @@ func TestAnthropicStreamLifecycle_NormalStream(t *testing.T) {
 		}
 	}
 	joined := strings.Join(all, "")
-	for _, want := range []string{`"role":"assistant"`, `"content":"hello"`, `"finish_reason":"stop"`, "[DONE]", "chatcmpl-proxy"} {
-		if want == "chatcmpl-proxy" {
-			// message id from message_start must be used instead.
-			if strings.Contains(joined, want) {
-				t.Errorf("output uses fallback id, want msg_lc\n%s", joined)
-			}
-			continue
-		}
+	if strings.Contains(joined, "msg_lc") {
+		t.Errorf("output echoes the upstream message id\n%s", joined)
+	}
+	for _, want := range []string{`"role":"assistant"`, `"content":"hello"`, `"finish_reason":"stop"`, "[DONE]", "chatcmpl-"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("output missing %q\n%s", want, joined)
 		}
