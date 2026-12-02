@@ -86,6 +86,28 @@ type bedrockContentBlock struct {
 	ToolUse    *bedrockToolUseBlock    `json:"toolUse,omitempty"`
 	ToolResult *bedrockToolResultBlock `json:"toolResult,omitempty"`
 	CachePoint *bedrockCachePoint      `json:"cachePoint,omitempty"`
+	Image      *bedrockImageBlock      `json:"image,omitempty"`
+	Document   *bedrockDocumentBlock   `json:"document,omitempty"`
+}
+
+// bedrockBytesSource is the source of a Converse image or document. Bytes is
+// the base64 payload; the Converse JSON API takes base64 in this field.
+type bedrockBytesSource struct {
+	Bytes string `json:"bytes"`
+}
+
+// bedrockImageBlock is a Converse image content block.
+type bedrockImageBlock struct {
+	Format string             `json:"format"`
+	Source bedrockBytesSource `json:"source"`
+}
+
+// bedrockDocumentBlock is a Converse document content block. Format is always
+// "pdf" and Name is sanitized (see bedrockDocNamer).
+type bedrockDocumentBlock struct {
+	Format string             `json:"format"`
+	Name   string             `json:"name"`
+	Source bedrockBytesSource `json:"source"`
 }
 
 // bedrockSystemBlock is a union: exactly one member is non-nil.
@@ -124,8 +146,9 @@ type bedrockToolResultBlock struct {
 
 // bedrockToolResultContent is a union: exactly one member is set.
 type bedrockToolResultContent struct {
-	Text *string          `json:"text,omitempty"`
-	JSON jsonx.RawMessage `json:"json,omitempty"`
+	Text  *string            `json:"text,omitempty"`
+	JSON  jsonx.RawMessage   `json:"json,omitempty"`
+	Image *bedrockImageBlock `json:"image,omitempty"`
 }
 
 // bedrockToolConfig declares the tools and the tool choice.
@@ -432,6 +455,7 @@ func buildBedrockToolConfig(doc map[string]jsonx.RawMessage) (*bedrockToolConfig
 func buildBedrockMessages(msgs []anthropicIncomingMessage) ([]bedrockSystemBlock, []bedrockMessage, error) {
 	var system []bedrockSystemBlock
 	var out []bedrockMessage
+	var namer bedrockDocNamer
 
 	add := func(role string, blocks []bedrockContentBlock) {
 		if n := len(out); n > 0 && out[n-1].Role == role {
@@ -460,7 +484,7 @@ func buildBedrockMessages(msgs []anthropicIncomingMessage) ([]bedrockSystemBlock
 			}
 
 		case "user":
-			blocks, err := bedrockTextBlocks(m.Content)
+			blocks, err := bedrockTextBlocks(m.Content, &namer)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -470,7 +494,7 @@ func buildBedrockMessages(msgs []anthropicIncomingMessage) ([]bedrockSystemBlock
 			add("user", blocks)
 
 		case "assistant":
-			blocks, err := bedrockTextBlocks(m.Content)
+			blocks, err := bedrockTextBlocks(m.Content, nil)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -530,10 +554,12 @@ func bedrockContentError(err error) error {
 	return newClientRequestError("unsupported message content")
 }
 
-// bedrockTextBlocks converts OpenAI message content (string, array of text
-// parts, or null) into text blocks, one per non-empty part, followed by a
-// cachePoint after every part that carried cache_control.
-func bedrockTextBlocks(content jsonx.RawMessage) ([]bedrockContentBlock, error) {
+// bedrockTextBlocks converts OpenAI message content (string, array of parts,
+// or null) into content blocks, one per non-empty text part, followed by a
+// cachePoint after every part that carried cache_control. When namer is
+// non-nil, image_url and file parts become image and document blocks;
+// otherwise they are rejected.
+func bedrockTextBlocks(content jsonx.RawMessage, namer *bedrockDocNamer) ([]bedrockContentBlock, error) {
 	if len(content) == 0 || isJSONNull(content) {
 		return nil, nil
 	}
@@ -544,25 +570,55 @@ func bedrockTextBlocks(content jsonx.RawMessage) ([]bedrockContentBlock, error) 
 		}
 		return []bedrockContentBlock{{Text: &s}}, nil
 	}
-	parts, err := parseTextContentParts(content)
+	parts, err := parseContentParts(content, namer != nil)
 	if err != nil {
 		return nil, bedrockContentError(err)
 	}
 	blocks := make([]bedrockContentBlock, 0, len(parts))
 	for _, p := range parts {
-		text := p.Text
-		blocks = append(blocks, bedrockContentBlock{Text: &text})
-		if cp := bedrockCachePointFrom(p.CacheControl); cp != nil {
-			blocks = append(blocks, bedrockContentBlock{CachePoint: cp})
+		switch p.Type {
+		case "image":
+			img, err := bedrockImageFrom(p)
+			if err != nil {
+				return nil, err
+			}
+			blocks = append(blocks, bedrockContentBlock{Image: img})
+		case "document":
+			if p.Source == nil || p.Source.Type != "base64" {
+				return nil, errAttachmentURLUnsupported
+			}
+			blocks = append(blocks, bedrockContentBlock{Document: &bedrockDocumentBlock{
+				Format: "pdf",
+				Name:   namer.name(p.docName),
+				Source: bedrockBytesSource{Bytes: p.Source.Data},
+			}})
+		default:
+			text := p.Text
+			blocks = append(blocks, bedrockContentBlock{Text: &text})
+			if cp := bedrockCachePointFrom(p.CacheControl); cp != nil {
+				blocks = append(blocks, bedrockContentBlock{CachePoint: cp})
+			}
 		}
 	}
 	return blocks, nil
 }
 
+// bedrockImageFrom converts an Anthropic style image block into a Converse
+// image block. URL sources are rejected: Converse only accepts inline bytes
+// and VoidLLM never fetches URLs on the caller's behalf.
+func bedrockImageFrom(b anthropicContentBlock) (*bedrockImageBlock, error) {
+	if b.Source == nil || b.Source.Type != "base64" {
+		return nil, errAttachmentURLUnsupported
+	}
+	format := strings.TrimPrefix(b.Source.MediaType, "image/")
+	return &bedrockImageBlock{Format: format, Source: bedrockBytesSource{Bytes: b.Source.Data}}, nil
+}
+
 // bedrockToolResultContents converts the content of a tool message into
 // toolResult content items. A string becomes one text item, an array of parts
-// one text item per non-empty part (boundaries preserved), and empty content
-// becomes an empty JSON object.
+// one text item per non-empty part (boundaries preserved) and one image item
+// per image_url part; PDFs are rejected. Empty content becomes an empty JSON
+// object.
 func bedrockToolResultContents(content jsonx.RawMessage) ([]bedrockToolResultContent, error) {
 	var items []bedrockToolResultContent
 	if len(content) > 0 && !isJSONNull(content) {
@@ -572,13 +628,24 @@ func bedrockToolResultContents(content jsonx.RawMessage) ([]bedrockToolResultCon
 				items = append(items, bedrockToolResultContent{Text: &s})
 			}
 		} else {
-			parts, err := parseTextContentParts(content)
+			parts, err := parseContentParts(content, true)
 			if err != nil {
 				return nil, bedrockContentError(err)
 			}
 			for _, p := range parts {
-				text := p.Text
-				items = append(items, bedrockToolResultContent{Text: &text})
+				switch p.Type {
+				case "image":
+					img, err := bedrockImageFrom(p)
+					if err != nil {
+						return nil, err
+					}
+					items = append(items, bedrockToolResultContent{Image: img})
+				case "document":
+					return nil, errAttachmentToolPDF
+				default:
+					text := p.Text
+					items = append(items, bedrockToolResultContent{Text: &text})
+				}
 			}
 		}
 	}

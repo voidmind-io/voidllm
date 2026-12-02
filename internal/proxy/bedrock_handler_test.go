@@ -480,7 +480,7 @@ func TestBedrockHandler_ClientRequestErrorNeverReachesUpstream(t *testing.T) {
 	env := newBHEnv(t, bhRegistry(t, up.URL))
 
 	tests := []struct{ name, body, wantMsg string }{
-		{"image part", `{"model":"claude","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]}`, "only text content parts are supported for this model"},
+		{"image part", `{"model":"claude","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]}`, "attachment content part is malformed"},
 		{"top-level system", `{"model":"claude","system":"x","messages":[{"role":"user","content":"a"}]}`, `top-level system is not supported; send a message with role "system" instead`},
 		{"only system", `{"model":"claude","messages":[{"role":"system","content":"a"}]}`, "messages must contain a user or assistant message"},
 		{"bad tool name", `{"model":"claude","messages":[{"role":"user","content":"a"}],"tools":[{"type":"function","function":{"name":"bad name"}}]}`, "tool function name is invalid"},
