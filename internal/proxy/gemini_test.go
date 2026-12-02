@@ -292,9 +292,14 @@ func TestGeminiTransformRequest(t *testing.T) {
 			},
 		},
 		{
-			name:    "content array with unsupported block type is rejected",
-			input:   `{"model":"gemini-1.5-pro","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"x","format":"wav"}},{"type":"text","text":"describe it"}]}]}`,
-			wantErr: true,
+			name:  "content array with unknown block type skipped",
+			input: `{"model":"gemini-1.5-pro","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"x","format":"wav"}},{"type":"text","text":"describe it"}]}]}`,
+			checkFn: func(t *testing.T, req geminiRequest, _ *GeminiAdapter) {
+				t.Helper()
+				if len(req.Contents) != 1 || len(req.Contents[0].Parts) != 1 || req.Contents[0].Parts[0].Text != "describe it" {
+					t.Fatalf("contents = %+v, want only the text part", req.Contents)
+				}
+			},
 		},
 		{
 			name:    "https image URL is rejected",

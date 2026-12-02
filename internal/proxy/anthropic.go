@@ -806,7 +806,7 @@ func (a *AnthropicAdapter) TransformRequest(body []byte, _ Model) ([]byte, error
 						if jsonx.Unmarshal(m.Content, &parts) == nil {
 							// Build an array of Anthropic content blocks: one text block
 							// per non-empty text part and one image block per image_url
-							// part. File parts are rejected; other part types are skipped
+							// part. File parts become document blocks; other part types are skipped
 							// (zero-knowledge: we only forward what we understand).
 							// Per-part cache_control
 							// is validated against the closed schema (see
@@ -826,7 +826,12 @@ func (a *AnthropicAdapter) TransformRequest(body []byte, _ Model) ([]byte, error
 									continue
 								}
 								if p.Type == "file" {
-									return nil, fmt.Errorf("anthropic transform request: tool result content: %w", errAttachmentToolPDF)
+									att, err := parseFileAttachment(p.File)
+									if err != nil {
+										return nil, fmt.Errorf("anthropic transform request: tool result content: %w", err)
+									}
+									blocks = append(blocks, att.toAnthropicBlock())
+									continue
 								}
 								if p.Type == "text" {
 									cc, err := validateCacheControl(p.CacheControl)

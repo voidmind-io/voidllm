@@ -146,9 +146,10 @@ type bedrockToolResultBlock struct {
 
 // bedrockToolResultContent is a union: exactly one member is set.
 type bedrockToolResultContent struct {
-	Text  *string            `json:"text,omitempty"`
-	JSON  jsonx.RawMessage   `json:"json,omitempty"`
-	Image *bedrockImageBlock `json:"image,omitempty"`
+	Text     *string               `json:"text,omitempty"`
+	JSON     jsonx.RawMessage      `json:"json,omitempty"`
+	Image    *bedrockImageBlock    `json:"image,omitempty"`
+	Document *bedrockDocumentBlock `json:"document,omitempty"`
 }
 
 // bedrockToolConfig declares the tools and the tool choice.
@@ -491,6 +492,7 @@ func buildBedrockMessages(msgs []anthropicIncomingMessage) ([]bedrockSystemBlock
 			if len(blocks) == 0 {
 				return nil, nil, newClientRequestError("message content must not be empty")
 			}
+			blocks = ensureTextWithDocument(blocks)
 			add("user", blocks)
 
 		case "assistant":
@@ -524,7 +526,7 @@ func buildBedrockMessages(msgs []anthropicIncomingMessage) ([]bedrockSystemBlock
 			if !bedrockToolUseIDRe.MatchString(m.ToolCallID) {
 				return nil, nil, newClientRequestError("tool_call_id is missing or invalid")
 			}
-			content, err := bedrockToolResultContents(m.Content)
+			content, err := bedrockToolResultContents(m.Content, &namer)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -603,6 +605,29 @@ func bedrockTextBlocks(content jsonx.RawMessage, namer *bedrockDocNamer) ([]bedr
 	return blocks, nil
 }
 
+// bedrockDocumentOnlyText is the text block added to a message that holds a
+// document but no text: Converse rejects a document without accompanying text.
+const bedrockDocumentOnlyText = "Attached document."
+
+// ensureTextWithDocument appends a minimal text block when blocks contain a
+// document and no text block.
+func ensureTextWithDocument(blocks []bedrockContentBlock) []bedrockContentBlock {
+	hasDoc, hasText := false, false
+	for _, b := range blocks {
+		if b.Document != nil {
+			hasDoc = true
+		}
+		if b.Text != nil {
+			hasText = true
+		}
+	}
+	if hasDoc && !hasText {
+		text := bedrockDocumentOnlyText
+		blocks = append(blocks, bedrockContentBlock{Text: &text})
+	}
+	return blocks
+}
+
 // bedrockImageFrom converts an Anthropic style image block into a Converse
 // image block. URL sources are rejected: Converse only accepts inline bytes
 // and VoidLLM never fetches URLs on the caller's behalf.
@@ -617,9 +642,9 @@ func bedrockImageFrom(b anthropicContentBlock) (*bedrockImageBlock, error) {
 // bedrockToolResultContents converts the content of a tool message into
 // toolResult content items. A string becomes one text item, an array of parts
 // one text item per non-empty part (boundaries preserved) and one image item
-// per image_url part; PDFs are rejected. Empty content becomes an empty JSON
+// per image_url part and one document item per file part. Empty content becomes an empty JSON
 // object.
-func bedrockToolResultContents(content jsonx.RawMessage) ([]bedrockToolResultContent, error) {
+func bedrockToolResultContents(content jsonx.RawMessage, namer *bedrockDocNamer) ([]bedrockToolResultContent, error) {
 	var items []bedrockToolResultContent
 	if len(content) > 0 && !isJSONNull(content) {
 		var s string
@@ -641,7 +666,14 @@ func bedrockToolResultContents(content jsonx.RawMessage) ([]bedrockToolResultCon
 					}
 					items = append(items, bedrockToolResultContent{Image: img})
 				case "document":
-					return nil, errAttachmentToolPDF
+					if p.Source == nil || p.Source.Type != "base64" {
+						return nil, errAttachmentURLUnsupported
+					}
+					items = append(items, bedrockToolResultContent{Document: &bedrockDocumentBlock{
+						Format: "pdf",
+						Name:   namer.name(p.docName),
+						Source: bedrockBytesSource{Bytes: p.Source.Data},
+					}})
 				default:
 					text := p.Text
 					items = append(items, bedrockToolResultContent{Text: &text})

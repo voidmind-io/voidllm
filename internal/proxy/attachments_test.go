@@ -102,6 +102,12 @@ func TestChatBodyHasAttachments(t *testing.T) {
 		{"image_url", `{"messages":[{"role":"user","content":[` + imgPart + `]}]}`, true},
 		{"file", `{"messages":[{"role":"user","content":[` + pdfPart + `]}]}`, true},
 		{"input_image", `{"messages":[{"role":"user","content":[{"type":"input_image","image_url":"x"}]}]}`, true},
+		{"escaped type value", `{"messages":[{"role":"user","content":[{"type":"\u0069mage_url","image_url":{"url":"x"}}]}]}`, true},
+		{"escaped type value input_image", `{"messages":[{"role":"user","content":[{"type":"input\u005fimage","image_url":"x"}]}]}`, true},
+		{"escaped type value file", `{"messages":[{"role":"user","content":[{"type":"\u0066ile","file":{}}]}]}`, true},
+		{"escaped keys", `{"\u006dessages":[{"role":"user","\u0063ontent":[{"\u0074ype":"image_url"}]}]}`, true},
+		{"audio part", `{"messages":[{"role":"user","content":[{"type":"input_audio"}]}]}`, true},
+		{"unparseable", `{"messages":[`, true},
 		{"image in later message", `{"messages":[{"role":"user","content":"a"},{"role":"tool","content":[` + imgPart + `]}]}`, true},
 	}
 	for _, tc := range tests {
@@ -220,8 +226,19 @@ func TestAnthropicAttachments(t *testing.T) {
 		}
 	})
 
+	t.Run("pdf in tool result becomes a document block", func(t *testing.T) {
+		t.Parallel()
+		body := `{"model":"m","messages":[{"role":"user","content":"q"},` +
+			`{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"fn","arguments":"{}"}}]},` +
+			`{"role":"tool","tool_call_id":"c1","content":[` + pdfPart + `]}]}`
+		got, raw := anthropicOut(t, body)
+		last := got.Messages[len(got.Messages)-1].Content[0]
+		if last.Type != "tool_result" || len(last.Content) != 1 || last.Content[0].Type != "document" || last.Content[0].Source.Data != testPDFData {
+			t.Errorf("tool_result = %+v\n%s", last, raw)
+		}
+	})
+
 	rejects := []struct{ name, body, msg string }{
-		{"pdf in tool result", `{"model":"m","messages":[{"role":"user","content":"q"},{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"fn","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":[` + pdfPart + `]}]}`, "PDF attachments are not supported in tool results for this model"},
 		{"image in system", `{"model":"m","messages":[{"role":"system","content":[` + imgPart + `]},{"role":"user","content":"hi"}]}`, "only text content parts are supported for this model"},
 		{"image in assistant", `{"model":"m","messages":[{"role":"user","content":"q"},{"role":"assistant","content":[` + imgPart + `]}]}`, "only text content parts are supported for this model"},
 		{"file_id", attReq(`[{"type":"file","file":{"file_id":"f1"}}]`), "file_id attachments are not supported; send the file as a base64 data URL"},
@@ -258,7 +275,7 @@ func TestBedrockAttachments(t *testing.T) {
 	t.Run("unnamed pdf gets fallback name", func(t *testing.T) {
 		t.Parallel()
 		doc, _ := bedrockXform(t, attReq(`[{"type":"file","file":{"file_data":"`+testPDFURL+`"}}]`))
-		assertJSONEq(t, "messages", doc["messages"], `[{"role":"user","content":[{"document":{"format":"pdf","name":"document-1","source":{"bytes":"`+testPDFData+`"}}}]}]`)
+		assertJSONEq(t, "messages", doc["messages"], `[{"role":"user","content":[{"document":{"format":"pdf","name":"document-1","source":{"bytes":"`+testPDFData+`"}}},{"text":"Attached document."}]}]`)
 	})
 
 	t.Run("image in tool result", func(t *testing.T) {
@@ -272,13 +289,23 @@ func TestBedrockAttachments(t *testing.T) {
 		}
 	})
 
+	t.Run("pdf in tool result becomes a document item", func(t *testing.T) {
+		t.Parallel()
+		body := `{"model":"m","messages":[{"role":"user","content":"q"},` +
+			`{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"fn","arguments":"{}"}}]},` +
+			`{"role":"tool","tool_call_id":"c1","content":[` + pdfPart + `]}]}`
+		doc, _ := bedrockXform(t, body)
+		if !strings.Contains(string(doc["messages"]), `"toolResult":{"toolUseId":"c1","content":[{"document":{"format":"pdf","name":"My Report","source":{"bytes":"`+testPDFData+`"}}}]}`) {
+			t.Errorf("tool result document missing: %s", doc["messages"])
+		}
+	})
+
 	rejects := []struct{ name, body, msg string }{
 		{"https image", attReq(`[` + httpsImg + `]`), "this model does not accept attachment URLs; send the attachment as a base64 data URL"},
 		{"bad mime", attReq(`[{"type":"image_url","image_url":{"url":"data:image/bmp;base64,` + testPNGData + `"}}]`), "unsupported attachment type; supported are PNG, JPEG, GIF and WebP images and PDF documents"},
 		{"file_id", attReq(`[{"type":"file","file":{"file_id":"f1"}}]`), "file_id attachments are not supported; send the file as a base64 data URL"},
 		{"image in system", `{"model":"m","messages":[{"role":"system","content":[` + imgPart + `]},{"role":"user","content":"hi"}]}`, "only text content parts are supported for this model"},
 		{"image in assistant", `{"model":"m","messages":[{"role":"user","content":"q"},{"role":"assistant","content":[` + imgPart + `]}]}`, "only text content parts are supported for this model"},
-		{"pdf in tool result", `{"model":"m","messages":[{"role":"user","content":"q"},{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"fn","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":[` + pdfPart + `]}]}`, "PDF attachments are not supported in tool results for this model"},
 	}
 	for _, tc := range rejects {
 		t.Run(tc.name, func(t *testing.T) {
@@ -338,7 +365,6 @@ func TestGeminiAttachments(t *testing.T) {
 		{"https image", attReq(`[` + httpsImg + `]`), "this model does not accept attachment URLs; send the attachment as a base64 data URL"},
 		{"bad mime", attReq(`[{"type":"image_url","image_url":{"url":"data:image/bmp;base64,` + testPNGData + `"}}]`), "unsupported attachment type; supported are PNG, JPEG, GIF and WebP images and PDF documents"},
 		{"file_id", attReq(`[{"type":"file","file":{"file_id":"f1"}}]`), "file_id attachments are not supported; send the file as a base64 data URL"},
-		{"unknown part", attReq(`[{"type":"input_audio","input_audio":{}}]`), "only text content parts are supported for this model"},
 		{"image in system", `{"model":"m","messages":[{"role":"system","content":[` + imgPart + `]},{"role":"user","content":"hi"}]}`, "only text content parts are supported for this model"},
 		{"image in assistant", `{"model":"m","messages":[{"role":"user","content":"q"},{"role":"assistant","content":[` + imgPart + `]}]}`, "only text content parts are supported for this model"},
 		{"image in tool result", `{"model":"m","messages":[{"role":"user","content":"q"},{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"fn","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":[` + imgPart + `]}]}`, "attachments are not supported in tool results for this model"},

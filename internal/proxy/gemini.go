@@ -313,10 +313,10 @@ func (a *GeminiAdapter) TransformRequest(body []byte, _ Model) ([]byte, error) {
 					}
 					if err := jsonx.Unmarshal(m.Content, &blocks); err == nil {
 						for _, b := range blocks {
-							if b.Type != "text" {
+							if b.Type == "image_url" || b.Type == "file" {
 								return nil, errUnsupportedContentPart
 							}
-							if b.Text != "" {
+							if b.Type == "text" && b.Text != "" {
 								systemParts = append(systemParts, geminiPart{Text: b.Text})
 							}
 						}
@@ -1033,7 +1033,8 @@ func (a *GeminiAdapter) StreamUsage() UsageInfo {
 // or null) into geminiParts. Text parts become text parts; when
 // allowAttachments is true, image_url and file parts become inlineData parts.
 // https image URLs are rejected because Gemini cannot fetch them inline, and
-// every other part type is rejected rather than silently dropped. A value
+// attachments where they are not allowed are rejected. Every other part type is
+// skipped. A value
 // that yields no parts becomes a single empty text part.
 func geminiTextParts(content jsonx.RawMessage, allowAttachments bool) ([]geminiPart, error) {
 	if content == nil {
@@ -1059,15 +1060,17 @@ func geminiTextParts(content jsonx.RawMessage, allowAttachments bool) ([]geminiP
 				if b.Text != "" {
 					parts = append(parts, geminiPart{Text: b.Text})
 				}
-			case allowAttachments && (b.Type == "image_url" || b.Type == "file"):
+			case b.Type == "image_url" || b.Type == "file":
+				if !allowAttachments {
+					return nil, errUnsupportedContentPart
+				}
 				part, err := geminiAttachmentPart(b.Type, b.ImageURL, b.File)
 				if err != nil {
 					return nil, err
 				}
 				parts = append(parts, part)
-			default:
-				return nil, errUnsupportedContentPart
 			}
+			// Every other part type is skipped, as before.
 		}
 		if len(parts) > 0 {
 			return parts, nil

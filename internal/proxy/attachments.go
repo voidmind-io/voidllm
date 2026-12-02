@@ -36,7 +36,6 @@ var (
 	errAttachmentType           = newClientRequestError("unsupported attachment type; supported are PNG, JPEG, GIF and WebP images and PDF documents")
 	errAttachmentURLScheme      = newClientRequestError("attachment URLs must use https")
 	errAttachmentURLUnsupported = newClientRequestError("this model does not accept attachment URLs; send the attachment as a base64 data URL")
-	errAttachmentToolPDF        = newClientRequestError("PDF attachments are not supported in tool results for this model")
 	errAttachmentToolResult     = newClientRequestError("attachments are not supported in tool results for this model")
 )
 
@@ -205,9 +204,11 @@ func validateHTTPSURL(s string) error {
 // toAnthropicBlock converts a validated attachment into an Anthropic image or
 // document content block.
 func (a attachment) toAnthropicBlock() anthropicContentBlock {
-	src := &anthropicSource{Type: "base64", MediaType: a.mime, Data: a.data}
+	var src *anthropicSource
 	if a.url != "" {
 		src = &anthropicSource{Type: "url", URL: a.url}
+	} else {
+		src = &anthropicSource{Type: "base64", MediaType: a.mime, Data: a.data}
 	}
 	blockType := "image"
 	if a.kind == attachmentPDF {
@@ -216,37 +217,19 @@ func (a attachment) toAnthropicBlock() anthropicContentBlock {
 	return anthropicContentBlock{Type: blockType, Source: src, docName: a.filename}
 }
 
-// attachmentPartTypes are the OpenAI chat content part types that carry an
-// attachment.
-var attachmentPartTypes = [][]byte{
-	[]byte(`"image_url"`),
-	[]byte(`"input_image"`),
-	[]byte(`"file"`),
-}
-
 // chatBodyHasAttachments reports whether a chat completions request body holds
-// an image_url, input_image or file content part in any message. A cheap byte
-// scan rules out most bodies; only candidates are parsed, so the type names
-// appearing in text never produce a false positive.
+// a non-text content part (image_url, input_image, file, audio or any other
+// media type) in any message. The body is always parsed: a byte scan for type
+// names is bypassed by JSON unicode escapes in keys or values. It fails
+// closed, so a body or content value that cannot be parsed counts as carrying
+// attachments. Callers only run it for hops where anonymization applies.
 func chatBodyHasAttachments(body []byte) bool {
-	candidate := false
-	for _, marker := range attachmentPartTypes {
-		if bytes.Contains(body, marker) {
-			candidate = true
-			break
-		}
-	}
-	if !candidate {
-		return false
-	}
 	var doc struct {
 		Messages []struct {
 			Content jsonx.RawMessage `json:"content"`
 		} `json:"messages"`
 	}
 	if jsonx.Unmarshal(body, &doc) != nil {
-		// An unparseable body with attachment markers is treated as carrying
-		// attachments: fail closed.
 		return true
 	}
 	for _, m := range doc.Messages {
@@ -261,8 +244,7 @@ func chatBodyHasAttachments(body []byte) bool {
 			return true
 		}
 		for _, p := range parts {
-			switch p.Type {
-			case "image_url", "input_image", "file":
+			if p.Type != "text" {
 				return true
 			}
 		}
