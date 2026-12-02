@@ -661,4 +661,86 @@ describe('PlaygroundPage - attachments', () => {
     expect(userMsg.content).toHaveLength(1)
     expect(userMsg.content[0].type).toBe('image_url')
   })
+  it('keeps the valid PNG when an oversized GIF precedes it with one slot left', async () => {
+    setup(new Map())
+    await ready()
+    await userEvent.upload(fileInput(), pngs(9, 'f'))
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(9),
+    )
+    const queue = [{ width: 3000, height: 10 }, { width: 64, height: 64 }]
+    class SequencedImage extends FakeImage {
+      constructor() {
+        super()
+        const next = queue.shift()
+        if (next) {
+          this.naturalWidth = next.width
+          this.naturalHeight = next.height
+        }
+      }
+    }
+    vi.stubGlobal('Image', SequencedImage)
+    await userEvent.upload(fileInput(), [
+      new File(['GIF89a'], 'wide.gif', { type: 'image/gif' }),
+      new File(['x'], 'last.png', { type: 'image/png' }),
+    ])
+    expect(await screen.findByRole('button', { name: 'Remove last.png' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('wide.gif')
+    expect(screen.getByRole('alert')).not.toHaveTextContent('skipped')
+  })
+
+  it('a late batch does not overwrite a newer error', async () => {
+    setup(new Map())
+    await ready()
+    imgSize = { width: 3000, height: 10 }
+    const release = holdGate()
+    await userEvent.upload(fileInput(), new File(['GIF89a'], 'late.gif', { type: 'image/gif' }))
+    await screen.findByText('Preparing attachments...')
+    await userEvent.upload(
+      fileInput(),
+      new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'newer.pdf', { type: 'application/pdf' }),
+    )
+    expect(await screen.findByRole('alert')).toHaveTextContent('newer.pdf')
+    release()
+    await waitFor(() => expect(screen.queryByText('Preparing attachments...')).not.toBeInTheDocument())
+    expect(screen.getByRole('alert')).toHaveTextContent('newer.pdf')
+    expect(screen.getByRole('alert')).not.toHaveTextContent('late.gif')
+  })
+
+  it('enables Clear when only attachments are pending', async () => {
+    setup(new Map())
+    await ready()
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled()
+    await userEvent.upload(fileInput(), png())
+    await screen.findByText('pic.png')
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeEnabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    expect(screen.queryByText('pic.png')).not.toBeInTheDocument()
+  })
+
+  it('ignores an error from a request aborted by Clear', async () => {
+    let resolveChat: (v: unknown) => void = () => {}
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url.includes('/api/v1/me/available-models')) {
+          return { ok: true, status: 200, json: () => Promise.resolve({ models: CHAT_MODELS }) }
+        }
+        if ((init?.method ?? 'GET') === 'POST') {
+          return new Promise((resolve) => {
+            resolveChat = resolve
+          })
+        }
+        return { ok: true, status: 200, json: () => Promise.resolve({}) }
+      }),
+    )
+    await ready()
+    await send('hello')
+    await userEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    resolveChat({ ok: false, status: 500, text: () => Promise.resolve('boom') })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByPlaceholderText('Type your message...')).toBeEnabled()
+  })
 })

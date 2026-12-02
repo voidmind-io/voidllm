@@ -265,7 +265,7 @@ export default function PlaygroundPage() {
   const [message, setMessage] = useState('')
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([])
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setErrorState] = useState<string | null>(null)
   const [lastUsage, setLastUsage] = useState<UsageInfo | null>(null)
   const [streaming, setStreaming] = useState(true)
   const [temperature, setTemperature] = useState(DEFAULT_TEMPERATURE)
@@ -290,7 +290,9 @@ export default function PlaygroundPage() {
   const fileInputRef = useRef<HTMLInputElement>(null)
   // Mirrors of attachment state for use inside async handlers.
   const attachmentsRef = useRef<Attachment[]>([])
-  const reservedRef = useRef(0)
+  const errorSeqRef = useRef(0)
+  const embedAbortRef = useRef<AbortController | null>(null)
+  const simAbortRef = useRef<AbortController | null>(null)
   const preparingRef = useRef(0)
   const generationRef = useRef(0)
   const dragDepthRef = useRef(0)
@@ -306,6 +308,8 @@ export default function PlaygroundPage() {
   useEffect(() => {
     return () => {
       abortRef.current?.abort()
+      embedAbortRef.current?.abort()
+      simAbortRef.current?.abort()
     }
   }, [])
 
@@ -340,6 +344,12 @@ export default function PlaygroundPage() {
     label: m.name,
   }))
 
+  // Every error write bumps a sequence so older async work can tell it was superseded.
+  function setError(value: string | null) {
+    errorSeqRef.current += 1
+    setErrorState(value)
+  }
+
   function handleTabChange(key: string) {
     setActiveTab(key)
     setError(null)
@@ -353,6 +363,12 @@ export default function PlaygroundPage() {
       setEmbedInput('')
       setSimTextA('')
       setSimTextB('')
+      embedAbortRef.current?.abort()
+      embedAbortRef.current = null
+      simAbortRef.current?.abort()
+      simAbortRef.current = null
+      setEmbedLoading(false)
+      setSimLoading(false)
     } else {
       // Abort any in-flight request and invalidate running attachment preparation
       abortRef.current?.abort()
@@ -369,7 +385,6 @@ export default function PlaygroundPage() {
   // Cancels running preparation: late results are discarded and slots freed.
   function invalidatePreparation() {
     generationRef.current += 1
-    reservedRef.current = 0
     preparingRef.current = 0
     setPreparing(0)
   }
@@ -383,51 +398,52 @@ export default function PlaygroundPage() {
       if (problem) errors.push(problem)
       else valid.push(file)
     }
-    const room = Math.max(
-      0,
-      MAX_ATTACHMENTS_PER_MESSAGE - attachmentsRef.current.length - reservedRef.current,
-    )
-    const accepted = valid.slice(0, room)
-    const skipped = valid.length - accepted.length
-    if (skipped > 0) {
-      errors.push(
-        `${skipped} ${skipped === 1 ? 'file was' : 'files were'} skipped: limit of ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message`,
-      )
-    }
-    if (accepted.length === 0) {
-      if (errors.length > 0) setError(errors.join('. '))
-      return
-    }
 
     const generation = generationRef.current
-    reservedRef.current += accepted.length
-    preparingRef.current += 1
-    setPreparing(preparingRef.current)
-    // Immediate feedback for files rejected up front
-    if (errors.length > 0) setError(errors.join('. '))
+    if (valid.length > 0) {
+      preparingRef.current += 1
+      setPreparing(preparingRef.current)
+    }
+    const errorSeq = errorSeqRef.current
 
-    const added: Attachment[] = []
-    const lateErrors: string[] = []
-    for (const file of accepted) {
+    // Fully prepare files first; slots are only taken afterwards so a file that
+    // fails never costs a valid file its place. Stop once enough succeeded.
+    const prepared: Attachment[] = []
+    let untried = 0
+    for (let i = 0; i < valid.length; i++) {
+      if (prepared.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+        untried = valid.length - i
+        break
+      }
       try {
-        added.push(await prepareAttachment(file))
+        prepared.push(await prepareAttachment(valid[i]))
       } catch (err) {
-        lateErrors.push(
-          err instanceof AttachmentError ? err.message : `${file.name || 'file'}: failed to read file`,
+        errors.push(
+          err instanceof AttachmentError ? err.message : `${valid[i].name || 'file'}: failed to read file`,
         )
       }
       if (generation !== generationRef.current) return
     }
 
-    reservedRef.current -= accepted.length
-    preparingRef.current -= 1
-    setPreparing(preparingRef.current)
-    if (added.length > 0) {
-      const next = [...attachmentsRef.current, ...added].slice(0, MAX_ATTACHMENTS_PER_MESSAGE)
+    if (valid.length > 0) {
+      preparingRef.current -= 1
+      setPreparing(preparingRef.current)
+    }
+    const room = Math.max(0, MAX_ATTACHMENTS_PER_MESSAGE - attachmentsRef.current.length)
+    const accepted = prepared.slice(0, room)
+    const skipped = prepared.length - accepted.length + untried
+    if (accepted.length > 0) {
+      const next = [...attachmentsRef.current, ...accepted]
       attachmentsRef.current = next
       setAttachments(next)
     }
-    if (lateErrors.length > 0) setError([...errors, ...lateErrors].join('. '))
+    if (skipped > 0) {
+      errors.push(
+        `${skipped} ${skipped === 1 ? 'file was' : 'files were'} skipped: limit of ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message`,
+      )
+    }
+    // Never overwrite an error written by a newer batch or request.
+    if (errors.length > 0 && errorSeqRef.current === errorSeq) setError(errors.join('. '))
   }
 
   function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
@@ -523,7 +539,9 @@ export default function PlaygroundPage() {
       }
 
       if (!res.ok) {
-        setError(await errorMessageFromResponse(res))
+        const msg = await errorMessageFromResponse(res)
+        if (controller.signal.aborted) return
+        setError(msg)
         return
       }
 
@@ -555,6 +573,7 @@ export default function PlaygroundPage() {
         try {
           while (true) {
             const { done, value } = await reader.read()
+            if (controller.signal.aborted) return
             if (done) break
 
             buffer += decoder.decode(value, { stream: true })
@@ -620,6 +639,7 @@ export default function PlaygroundPage() {
           }
         }
 
+        if (controller.signal.aborted) return
         const duration = (Date.now() - startTime) / 1000
         const assistantContent = data.choices?.[0]?.message?.content ?? ''
         setChatHistory((prev) => [
@@ -637,15 +657,20 @@ export default function PlaygroundPage() {
         }
       }
     } catch (err) {
+      if (controller.signal.aborted) return
       if (err instanceof DOMException && err.name === 'AbortError') return
       const raw = err instanceof Error ? err.message : 'Request failed'
       setError(raw.length > 200 ? raw.slice(0, 200) + '...' : raw)
     } finally {
-      setLoading(false)
+      // A cleared or superseded request must not reset loading for a newer one
+      if (!controller.signal.aborted) setLoading(false)
     }
   }
 
-  async function fetchEmbeddings(input: string | string[]): Promise<number[][]> {
+  async function fetchEmbeddings(
+    input: string | string[],
+    signal: AbortSignal,
+  ): Promise<number[][]> {
     const token = apiKey.trim() || localStorage.getItem(LOCAL_STORAGE_KEY) || ''
     const res = await fetch(EMBEDDINGS_ENDPOINT, {
       method: 'POST',
@@ -654,6 +679,7 @@ export default function PlaygroundPage() {
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ model: effectiveModel, input }),
+      signal,
     })
     if (!res.ok) {
       throw new Error(await errorMessageFromResponse(res))
@@ -664,25 +690,32 @@ export default function PlaygroundPage() {
 
   async function handleEmbed() {
     if (!effectiveModel || !embedInput.trim() || embedLoading) return
+    const controller = new AbortController()
+    embedAbortRef.current = controller
     setEmbedLoading(true)
     setError(null)
     try {
-      const vectors = await fetchEmbeddings(embedInput.trim())
+      const vectors = await fetchEmbeddings(embedInput.trim(), controller.signal)
+      if (controller.signal.aborted) return
       const vector = vectors[0] ?? []
       setEmbedResult({ dimensions: vector.length, vector })
     } catch (err) {
+      if (controller.signal.aborted) return
       setError(err instanceof Error ? err.message : 'Request failed')
     } finally {
-      setEmbedLoading(false)
+      if (!controller.signal.aborted) setEmbedLoading(false)
     }
   }
 
   async function handleCompare() {
     if (!effectiveModel || !simTextA.trim() || !simTextB.trim() || simLoading) return
+    const controller = new AbortController()
+    simAbortRef.current = controller
     setSimLoading(true)
     setError(null)
     try {
-      const vectors = await fetchEmbeddings([simTextA.trim(), simTextB.trim()])
+      const vectors = await fetchEmbeddings([simTextA.trim(), simTextB.trim()], controller.signal)
+      if (controller.signal.aborted) return
       const vecA = vectors[0]
       const vecB = vectors[1]
       if (!vecA?.length || !vecB?.length) {
@@ -691,9 +724,10 @@ export default function PlaygroundPage() {
       }
       setSimilarity(cosineSimilarity(vecA, vecB))
     } catch (err) {
+      if (controller.signal.aborted) return
       setError(err instanceof Error ? err.message : 'Request failed')
     } finally {
-      setSimLoading(false)
+      if (!controller.signal.aborted) setSimLoading(false)
     }
   }
 
@@ -947,7 +981,7 @@ export default function PlaygroundPage() {
               disabled={
                 isEmbedding
                   ? !embedInput && !simTextA && !simTextB && embedResult === null && similarity === null
-                  : chatHistory.length === 0
+                  : chatHistory.length === 0 && attachments.length === 0 && preparing === 0
               }
             >
               Clear
