@@ -19,7 +19,7 @@
     "react-dom": "^19.2.8",
     "react-markdown": "^10.1.0",
     "react-router-dom": "^7.18.6",
-    "recharts": "^3.10.1",
+    "recharts": "^3.11.2",
     "remark-gfm": "^4.0.1",
     "tailwind-merge": "^3.7.0"
   },
