@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/api/health"
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/auth"
+	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 )
@@ -40,14 +42,6 @@ const playgroundTunnelPrefix = "/api/v1/playground/"
 // need longer-running completions should drive them against the proxy port
 // directly, which carries no such cap.
 const maxAdminTunnelTimeout = 120 * time.Second
-
-// maxAdminTunnelBodyLimit bounds how far setupRoutes may raise the admin
-// app's BodyLimit for the same reason as maxAdminTunnelTimeout: BodyLimit is
-// per-app in Fiber v3, so raising it for the playground tunnel raises it for
-// every unauthenticated admin endpoint too. Playground prompts are typed
-// into a browser, so 8 MiB is far beyond realistic interactive use, while
-// still capping the memory a single unauthenticated admin request can pin.
-const maxAdminTunnelBodyLimit = 8 << 20 // 8 MiB
 
 // adminTunnelStreamHeadroom is the safety margin subtracted from the
 // effective WriteTimeout of whichever Fiber app hosts the playground tunnel
@@ -310,6 +304,7 @@ func (a *Application) setupRoutes() {
 		WriteTimeout:   a.cfg.Server.Proxy.WriteTimeout,
 		IdleTimeout:    a.cfg.Server.Proxy.IdleTimeout,
 		BodyLimit:      a.cfg.Server.Proxy.MaxRequestBody,
+		ErrorHandler:   bodyLimitErrorHandler,
 		ReadBufferSize: 16384, // 16 KB — default 4 KB too small for browser headers
 		JSONEncoder:    func(v any) ([]byte, error) { return jsonx.Marshal(v) },
 		JSONDecoder:    func(data []byte, v any) error { return jsonx.Unmarshal(data, v) },
@@ -377,8 +372,12 @@ func (a *Application) setupRoutes() {
 	// and a shorter timeout or body limit here would silently cut those
 	// requests off.
 	//
-	// The adopted value is capped at maxAdminTunnelTimeout / maxAdminTunnelBodyLimit
-	// — see those constants for why the cap must never be removed.
+	// The timeouts are capped at maxAdminTunnelTimeout — see that constant for
+	// why the cap must never be removed. The body limit is the separate
+	// server.admin.max_request_body (default 8 MiB, never above the proxy
+	// limit): BodyLimit is per-app, so it also applies to the unauthenticated
+	// admin endpoints, and operators who want larger Playground attachments
+	// raise it deliberately.
 	adminReadTimeout := 30 * time.Second
 	if a.cfg.Server.Proxy.ReadTimeout > adminReadTimeout {
 		adminReadTimeout = a.cfg.Server.Proxy.ReadTimeout
@@ -393,12 +392,18 @@ func (a *Application) setupRoutes() {
 	if adminWriteTimeout > maxAdminTunnelTimeout {
 		adminWriteTimeout = maxAdminTunnelTimeout
 	}
-	adminBodyLimit := fiber.DefaultBodyLimit
-	if a.cfg.Server.Proxy.MaxRequestBody > adminBodyLimit {
-		adminBodyLimit = a.cfg.Server.Proxy.MaxRequestBody
+	adminBodyLimit := a.cfg.Server.Admin.MaxRequestBody
+	if adminBodyLimit <= 0 {
+		adminBodyLimit = config.DefaultAdminMaxRequestBody
 	}
-	if adminBodyLimit > maxAdminTunnelBodyLimit {
-		adminBodyLimit = maxAdminTunnelBodyLimit
+	proxyMax := a.cfg.Server.Proxy.MaxRequestBody
+	if proxyMax > 0 && adminBodyLimit > proxyMax {
+		adminBodyLimit = proxyMax
+	}
+	// Fiber's 4 MiB default is a floor for the admin API itself, but never
+	// lifts the limit above the proxy's.
+	if adminBodyLimit < fiber.DefaultBodyLimit && (proxyMax <= 0 || fiber.DefaultBodyLimit <= proxyMax) {
+		adminBodyLimit = fiber.DefaultBodyLimit
 	}
 
 	a.adminApp = fiber.New(fiber.Config{
@@ -406,6 +411,7 @@ func (a *Application) setupRoutes() {
 		WriteTimeout:   adminWriteTimeout,
 		IdleTimeout:    60 * time.Second,
 		BodyLimit:      adminBodyLimit,
+		ErrorHandler:   bodyLimitErrorHandler,
 		ReadBufferSize: 16384, // 16 KB — default 4 KB too small for browser headers
 		JSONEncoder:    func(v any) ([]byte, error) { return jsonx.Marshal(v) },
 		JSONDecoder:    func(data []byte, v any) error { return jsonx.Unmarshal(data, v) },
@@ -514,4 +520,19 @@ func (a *Application) startListening() {
 			)
 		}
 	}()
+}
+
+// bodyLimitErrorHandler is the Fiber error handler of the proxy app and of the
+// admin app in dual-port mode. A request over the body limit is rejected by the
+// server before routing; it is answered with the JSON request_too_large error
+// (the Anthropic envelope on /v1/messages paths) instead of Fiber's plain
+// text, so clients and the Playground get a clear message. Everything else
+// keeps Fiber's default handling.
+func bodyLimitErrorHandler(c fiber.Ctx, err error) error {
+	var fe *fiber.Error
+	if errors.As(err, &fe) && fe.Code == fiber.StatusRequestEntityTooLarge {
+		return apierror.SendProxy(c, fiber.StatusRequestEntityTooLarge,
+			"request_too_large", "request body exceeds size limit")
+	}
+	return fiber.DefaultErrorHandler(c, err)
 }

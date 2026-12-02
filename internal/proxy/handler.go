@@ -119,6 +119,65 @@ type requestEnvelope struct {
 // as already sent. No other package ever sees this value.
 var errResponseSent = errors.New("response sent")
 
+// attachmentsNotAnonymizableMessage is the static client message returned when
+// every candidate would anonymize a request that carries attachments.
+const attachmentsNotAnonymizableMessage = "attachments cannot be sent while PII anonymization is active for this model"
+
+// errPIIAnonymizeFailed marks a deployment skipped because anonymization
+// applies to it but the anonymizer rejected the request. Nothing was sent.
+var errPIIAnonymizeFailed = errors.New("pii anonymization failed")
+
+// errUpstreamFailed records that an upstream answered a hop with a retryable
+// failure whose response was discarded to continue the fallback chain.
+var errUpstreamFailed = errors.New("upstream failed")
+
+// routingErrRank orders the errors collected while walking candidates and
+// fallbacks: a real upstream error is the most informative, then a PII policy
+// outcome, then pure routing failures (unsupported endpoint), then nothing.
+func routingErrRank(err error) int {
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, errNativeIncompatible), errors.Is(err, errEndpointUnsupported),
+		errors.Is(err, errBedrockCredentials):
+		// Local failures: nothing was sent upstream.
+		return 1
+	case errors.Is(err, errAttachmentsNotAnonymizable), errors.Is(err, errPIIAnonymizeFailed):
+		return 2
+	}
+	return 3
+}
+
+// dropAttachmentBlocked removes from m.Deployments (on the caller's copy) the
+// deployments for which blocked reports true and returns the remaining ones.
+// A nil blocked keeps everything. When something was removed, m gets its own
+// routing class so round-robin state is not shared with the unfiltered set.
+func dropAttachmentBlocked(m *Model, blocked func(Deployment) bool) []Deployment {
+	if blocked == nil {
+		return m.Deployments
+	}
+	kept := make([]Deployment, 0, len(m.Deployments))
+	for _, d := range m.Deployments {
+		if !blocked(d) {
+			kept = append(kept, d)
+		}
+	}
+	if len(kept) < len(m.Deployments) {
+		m.RoutingClass += "#attach"
+		m.Deployments = kept
+	}
+	return kept
+}
+
+// mergeRoutingErr returns the more informative of old and next. On equal rank
+// the later error wins; a nil next never replaces anything.
+func mergeRoutingErr(old, next error) error {
+	if next != nil && routingErrRank(next) >= routingErrRank(old) {
+		return next
+	}
+	return old
+}
+
 // errBedrockCredentials is returned by buildUpstreamRequest when a Bedrock IAM
 // request could not be signed. No response has been written; tryModel treats it
 // as an availability failure of the deployment. It carries no detail on purpose.
@@ -386,10 +445,11 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// multiple goroutines.
 	//
 	// Fail-closed: if anonymization fails (parse error, mapping cap exceeded),
-	// the request is rejected immediately. We never forward the original body
-	// when the engine is enabled and anonymization cannot be guaranteed.
+	// every hop that requires anonymization is refused (see pickBody). We never
+	// forward the original body to such a hop. When no hop remains the request
+	// is rejected with 422.
 	var piiFilter *pii.Filter
-	var anonBody []byte // anonymized body; nil when PII engine is disabled
+	var anonBody []byte // anonymized body; set lazily by pickBody
 	if p.PIIEngine != nil && !format.native() {
 		// OrgID is always non-empty for authenticated requests because the auth
 		// middleware (internal/auth) validates the API key and rejects requests
@@ -403,14 +463,6 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			orgID = keyInfo.OrgID
 		}
 		piiFilter = p.PIIEngine.NewFilter(orgID)
-		var anonErr error
-		anonBody, anonErr = piiFilter.AnonymizeJSON(body)
-		if anonErr != nil {
-			// Fail-closed: reject the request rather than risk sending PII
-			// to an external provider on any hop in the fallback chain.
-			return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
-				"pii_policy", "request rejected by PII policy")
-		}
 	}
 
 	// shouldAnonymize reports whether PII anonymization must be applied for the
@@ -427,11 +479,51 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// The anonymous function signature matches what tryModel expects: only
 	// a Deployment is passed as the first argument. We capture currentModel
 	// by reference so the closure always sees the active hop's model.
-	pickBody := func(dep Deployment) []byte {
-		if piiFilter != nil && shouldAnonymize(dep, currentModel) {
-			return anonBody
+	//
+	// When anonymization applies but the request carries attachments (images,
+	// PDFs), the hop is refused with errAttachmentsNotAnonymizable: the
+	// anonymizer cannot inspect file content, so the original must not be sent
+	// and the anonymized body would not protect it. The attachment scan runs
+	// at most once and only when anonymization would apply.
+	//
+	// Anonymization itself runs lazily, on the first hop that needs it and
+	// after the attachment check, so a request with attachments is never
+	// anonymized for nothing and an anonymizer failure only blocks the hops
+	// that require anonymization: a non-anonymizing fallback is still tried.
+	// Fail-closed: a hop that requires anonymization never receives the
+	// original body, whatever the reason anonymization is unavailable.
+	var (
+		attachmentsScanned, hasAttachments bool
+		anonDone                           bool
+		anonErr                            error
+	)
+	// attachmentBlocked reports whether dep must not serve the request: PII
+	// anonymization applies to it and the request carries attachments.
+	attachmentBlocked := func(dep Deployment) bool {
+		if piiFilter == nil || !shouldAnonymize(dep, currentModel) {
+			return false
 		}
-		return body
+		if !attachmentsScanned {
+			hasAttachments = chatBodyHasAttachments(body)
+			attachmentsScanned = true
+		}
+		return hasAttachments
+	}
+	pickBody := func(dep Deployment) ([]byte, error) {
+		if piiFilter == nil || !shouldAnonymize(dep, currentModel) {
+			return body, nil
+		}
+		if attachmentBlocked(dep) {
+			return nil, errAttachmentsNotAnonymizable
+		}
+		if !anonDone {
+			anonBody, anonErr = piiFilter.AnonymizeJSON(body)
+			anonDone = true
+		}
+		if anonErr != nil {
+			return nil, errPIIAnonymizeFailed
+		}
+		return anonBody, nil
 	}
 
 	// Per-model timeout overrides the global stream duration limit when set.
@@ -450,6 +542,9 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		usedDep        Deployment
 		lastErr        error
 		lastStatus     int
+		// finalErr is the most informative error across the whole chain (see
+		// mergeRoutingErr); it decides the response when nothing is served.
+		finalErr error
 	)
 
 	// Chain wall time is bounded by the sum of per-model Timeout values
@@ -465,7 +560,9 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		// body variant per deployment, after applyDeployment has resolved the
 		// effective provider. This is the fix for VULN-001: the body selection
 		// must happen inside the deployment loop, not at the loop's call site.
-		resp, cancelUpstream, adapter, usedDep, lastErr, lastStatus, tryErr = p.tryModel(c, currentModel, pickBody, envelope, maxRespBody)
+		var reportErr error
+		resp, cancelUpstream, adapter, usedDep, lastErr, lastStatus, reportErr, tryErr = p.tryModel(c, currentModel, pickBody, attachmentBlocked, envelope, maxRespBody)
+		finalErr = mergeRoutingErr(finalErr, reportErr)
 		if tryErr != nil {
 			// tryModel wrote an error response to c (errResponseSent) or
 			// returned a framework error. Either way, stop immediately.
@@ -563,6 +660,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		// boundedDrainAndClose — so a stalled or endlessly streaming upstream
 		// cannot block this fallback hop indefinitely.
 		if resp != nil {
+			finalErr = mergeRoutingErr(finalErr, errUpstreamFailed)
 			boundedDrainAndClose(resp.Body, cancelUpstream, maxRespBody)
 			resp = nil
 			cancelUpstream = nil
@@ -578,12 +676,20 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 
 	// All candidates (and fallback chain) exhausted without a usable response.
 	if resp == nil {
-		if lastErr != nil {
-			if errors.Is(lastErr, errNativeIncompatible) || errors.Is(lastErr, errEndpointUnsupported) {
+		if finalErr != nil {
+			if errors.Is(finalErr, errNativeIncompatible) || errors.Is(finalErr, errEndpointUnsupported) {
 				return apierror.SendProxy(c, fiber.StatusBadRequest,
 					"bad_request", "endpoint not supported for this model")
 			}
-			if errors.Is(lastErr, errBedrockCredentials) {
+			if errors.Is(finalErr, errPIIAnonymizeFailed) {
+				return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
+					"pii_policy", "request rejected by PII policy")
+			}
+			if errors.Is(finalErr, errAttachmentsNotAnonymizable) {
+				return apierror.SendProxy(c, fiber.StatusBadRequest,
+					"attachments_not_anonymizable", attachmentsNotAnonymizableMessage)
+			}
+			if errors.Is(finalErr, errBedrockCredentials) {
 				return apierror.SendProxy(c, fiber.StatusBadGateway, "upstream_unavailable", bedrockCredentialsMessage)
 			}
 			return apierror.SendProxy(c, fiber.StatusBadGateway, "upstream_unavailable", "upstream provider is unavailable")
@@ -645,17 +751,22 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 //     when resp is non-nil. Must be called by the caller when done.
 //   - adapter: the provider adapter selected for this model. May be nil.
 //   - usedDep: the deployment that produced the response. Valid only when resp != nil.
-//   - lastErr: the last transport-level error seen, or nil.
+//   - lastErr: the last outcome that decides fallback eligibility: the last
+//     transport-level or local availability error, or, when there was none, the
+//     policy skip that kept every candidate from being tried. Nil otherwise.
+//   - reportErr: the most informative error for the client (see
+//     mergeRoutingErr); it never decides fallback eligibility.
 //   - lastStatus: the HTTP status of the last response seen (0 for transport errors).
 //   - err: a framework-level error (including errResponseSent). When non-nil the
 //     caller must propagate it immediately without inspecting the other values.
 func (p *ProxyHandler) tryModel(
 	c fiber.Ctx,
 	model Model,
-	pickBody func(dep Deployment) []byte,
+	pickBody func(dep Deployment) ([]byte, error),
+	attachmentBlocked func(dep Deployment) bool,
 	envelope requestEnvelope,
 	maxRespBody int,
-) (*http.Response, context.CancelFunc, Adapter, Deployment, error, int, error) {
+) (*http.Response, context.CancelFunc, Adapter, Deployment, error, int, error, error) {
 	// Drop deployments that cannot serve this endpoint before the router
 	// orders them and applies its retry limit, so an incompatible deployment
 	// can never take the place of a compatible one. A model left with none
@@ -663,7 +774,7 @@ func (p *ProxyHandler) tryModel(
 	reqPath := path.Clean(strings.TrimPrefix(c.Path(), "/v1/"))
 	usableModel, usableBlock := p.endpointUsableModel(model, formatForPath(reqPath), reqPath)
 	if usableBlock != nativeUsable {
-		return nil, nil, nil, Deployment{}, errEndpointUnsupported, 0, nil
+		return nil, nil, nil, Deployment{}, errEndpointUnsupported, 0, errEndpointUnsupported, nil
 	}
 	model = usableModel
 
@@ -672,6 +783,13 @@ func (p *ProxyHandler) tryModel(
 	// candidate from the model's own fields so the retry loop is uniform.
 	var candidates []Deployment
 	if p.Router != nil && len(model.Deployments) > 0 {
+		// Drop deployments that must not serve a request with attachments
+		// before the router orders them and applies MaxRetries, so blocked
+		// deployments cannot crowd out eligible ones. A model left with none
+		// sends nothing.
+		if kept := dropAttachmentBlocked(&model, attachmentBlocked); len(kept) == 0 {
+			return nil, nil, nil, Deployment{}, errAttachmentsNotAnonymizable, 0, errAttachmentsNotAnonymizable, nil
+		}
 		candidates = p.Router.Pick(model)
 	} else {
 		// Synthesize a single deployment from the model's own fields.
@@ -704,7 +822,11 @@ func (p *ProxyHandler) tryModel(
 		currentAdapter Adapter
 		currentResp    *http.Response
 		dep            Deployment
-		lastErr        error
+		// lastErr decides fallback eligibility: the last transport-level or
+		// local availability error. skipErr records a policy skip and is only
+		// consulted when nothing else happened. reportErr is the ranked error
+		// for the client and never decides eligibility.
+		lastErr, skipErr, reportErr error
 	)
 
 	for i, d := range candidates {
@@ -765,7 +887,15 @@ func (p *ProxyHandler) tryModel(
 		// the full Deployment so pickBody can read the flag directly. This is
 		// evaluated AFTER applyDeployment so the per-deployment BaseURL is used,
 		// not the model-level BaseURL which may differ.
-		effectiveBody := pickBody(d)
+		effectiveBody, pickErr := pickBody(d)
+		if pickErr != nil {
+			// Anonymization applies to this deployment but the request carries
+			// attachments. Nothing was sent: skip it like an incompatible
+			// candidate; the deferred release settles any breaker reservation.
+			skipErr = pickErr
+			reportErr = mergeRoutingErr(reportErr, pickErr)
+			continue
+		}
 
 		var buildErr error
 		req, cancelUpstream, currentAdapter, buildErr = p.buildUpstreamRequest(c, m, effectiveBody, envelope)
@@ -781,6 +911,7 @@ func (p *ProxyHandler) tryModel(
 				}
 				metrics.UpstreamErrorsTotal.WithLabelValues(m.Name, m.Provider).Inc()
 				lastErr = buildErr
+				reportErr = mergeRoutingErr(reportErr, buildErr)
 				req = nil
 				cancelUpstream = nil
 				currentAdapter = nil
@@ -792,12 +923,13 @@ func (p *ProxyHandler) tryModel(
 				// Nothing was sent: skip it like an unavailable candidate; the
 				// deferred release settles any breaker reservation.
 				lastErr = buildErr
+				reportErr = mergeRoutingErr(reportErr, buildErr)
 				req = nil
 				cancelUpstream = nil
 				currentAdapter = nil
 				continue
 			}
-			return nil, nil, nil, Deployment{}, nil, 0, buildErr
+			return nil, nil, nil, Deployment{}, nil, 0, nil, buildErr
 		}
 
 		// Send the request to the upstream. The upstream span measures
@@ -839,6 +971,7 @@ func (p *ProxyHandler) tryModel(
 				slog.String("error", doErr.Error()),
 			)
 			lastErr = doErr
+			reportErr = mergeRoutingErr(reportErr, doErr)
 			req = nil
 			cancelUpstream = nil
 			currentResp = nil
@@ -897,6 +1030,7 @@ func (p *ProxyHandler) tryModel(
 				)
 			}
 			lastErr = errors.New("upstream returned " + strconv.Itoa(currentResp.StatusCode))
+			reportErr = mergeRoutingErr(reportErr, lastErr)
 			req = nil
 			cancelUpstream = nil
 			currentResp = nil
@@ -948,10 +1082,13 @@ func (p *ProxyHandler) tryModel(
 		break
 	}
 
-	if currentResp != nil {
-		return currentResp, cancelUpstream, currentAdapter, dep, lastErr, currentResp.StatusCode, nil
+	if lastErr == nil {
+		lastErr = skipErr
 	}
-	return nil, nil, nil, Deployment{}, lastErr, 0, nil
+	if currentResp != nil {
+		return currentResp, cancelUpstream, currentAdapter, dep, lastErr, currentResp.StatusCode, reportErr, nil
+	}
+	return nil, nil, nil, Deployment{}, lastErr, 0, reportErr, nil
 }
 
 // resolveEffectiveLimits returns the effective request body, response body, and

@@ -45,6 +45,8 @@ models:
 
 Anthropic models also serve the native Messages API: `POST /v1/messages` and `POST /v1/messages/count_tokens` are forwarded unchanged to `{base_url}/v1/messages` (so `base_url` has no `/v1` suffix). This is what Claude Code uses, see [Coding Agents for Teams](../guides/coding-agents.md#claude-code). You can also add VoidLLM to Claude Code as an [MCP server](../mcp/ide-integration.md).
 
+**Images and PDFs.** `image_url` parts (base64 data URL with `image/png`, `image/jpeg`, `image/gif` or `image/webp`, or an `https://` URL) and `file` parts (`file_data` as a base64 `application/pdf` data URL) on user messages are translated to Anthropic image and document blocks. https image URLs are passed to Anthropic as URL sources; VoidLLM never fetches them itself. In tool messages images and PDFs are supported (as image and document blocks inside the tool result). System and assistant messages accept text only. `file_id` is not supported. `image_url.detail` and `filename` are ignored.
+
 Claude 5.5 models reject `temperature`, `top_p` and `top_k`. If clients send these parameters, set `drop_params` on the model so VoidLLM removes them before forwarding:
 
 ```yaml
@@ -73,6 +75,8 @@ models:
 The `azure_deployment` is your Azure deployment name (not the model name). VoidLLM constructs the URL as `{base_url}/openai/deployments/{deployment}/chat/completions?api-version={version}`.
 
 Azure uses the `api-key` header instead of `Authorization: Bearer`. VoidLLM handles this automatically.
+
+Request bodies are forwarded unchanged, so image and PDF content parts (`image_url`, `file`) reach Azure exactly as the client sent them. Whether a deployment accepts them depends on the model.
 
 ## AWS Bedrock
 
@@ -305,7 +309,7 @@ When updating a model through the Admin API from `api_key` to `iam`, send `"api_
 | `cache_control` on a text part | Adds a Converse `cachePoint` after that part. `ttl: "1h"` is sent as a one-hour cache point; `"5m"` or no ttl uses the default lifetime. Support depends on the model. A `cache_control` on a tool result part gets no cache point. |
 | Top-level `system`, `stop_sequences` | Rejected. Use a `system` message and `stop`. |
 
-Only text content parts are supported. `image_url`, `input_audio`, and `file` parts are rejected.
+Images and PDFs are supported on user messages. An `image_url` part with a base64 data URL (`image/png`, `image/jpeg`, `image/gif`, `image/webp`) becomes a Converse `image` block, and a `file` part with a base64 `application/pdf` data URL becomes a `document` block (`format: "pdf"`). The document `name` is derived from the filename, reduced to the characters Bedrock accepts, with `document-N` as fallback. https image URLs are rejected because Converse only takes inline bytes and VoidLLM does not fetch URLs. In tool messages images and PDFs are supported. A user message with a document and no text gets a short text block ("Attached document.") because Converse requires one. System and assistant messages accept text only. `file_id` is not supported. `input_audio` and other part types are rejected.
 
 Everything else is dropped silently, including `n`, `response_format`, `user`, `metadata`, `logprobs`, `top_logprobs`, `seed`, `top_k`, `reasoning_effort`, `functions`, `function_call`, and any native Bedrock field such as `inferenceConfig`, `toolConfig`, `guardrailConfig`, or `additionalModelRequestFields`. Request bodies are rebuilt from a fixed set of fields, so nothing from the client is forwarded verbatim.
 
@@ -391,7 +395,7 @@ models:
 
 - **Endpoints:** chat completions is the supported translation. The `stream` field of the request selects the upstream endpoint (`generateContent` or `streamGenerateContent?alt=sse`). Rerank and score requests are rejected with `400 endpoint not supported for this model`. The adapter has no embeddings translation, and health probes and the connection test do not use a models-list or embeddings endpoint for these providers.
 - **Request fields translated:** `messages`, `tools`, `tool_choice`, `temperature`, `top_p`, `max_completion_tokens` (takes precedence over `max_tokens`), `stop`, `n`, and `response_format` of type `json_object`. Request bodies are rebuilt from these fields, so other fields are not forwarded. `response_format` of type `json_schema` is not mapped.
-- **Messages:** system messages become Gemini's system instruction. Message content is sent as text. Content blocks that are not of type `text` are not forwarded.
+- **Messages:** system messages become Gemini's system instruction. Message content is sent as text. On user messages, `image_url` parts (base64 data URL with `image/png`, `image/jpeg`, `image/gif` or `image/webp`) and `file` parts (base64 `application/pdf` data URL) are sent as inline data. https URLs are rejected with `400` because the adapter does not fetch URLs. Attachments in system, assistant and tool messages are rejected. Other content part types are skipped. `file_id` is not supported.
 - **Tool calls:** OpenAI `tools` become Gemini function declarations, assistant `tool_calls` become function calls, and `tool` messages become function responses. Responses and streams are translated back to OpenAI tool calls. A stream with too many or invalid tool call parts is aborted.
 - **Usage:** token counts come from Gemini's usage metadata. Cached prompt tokens are reported by Gemini as part of the prompt tokens.
 - **Health probe:** the chat probe is a real, billable generateContent request, as with other translating providers.
@@ -408,6 +412,8 @@ models:
     aliases: [local]
 ```
 
+Image and PDF content parts are forwarded unchanged; whether they work depends on the model Ollama serves.
+
 No API key needed for local Ollama. `POST /v1/responses` is forwarded to `{base_url}/responses`; it works if your Ollama version implements that endpoint.
 
 ## vLLM
@@ -422,6 +428,8 @@ models:
     aliases: [large]
 ```
 
+Image and PDF content parts are forwarded unchanged; whether they work depends on the served model.
+
 No API key needed - vLLM doesn't have built-in auth. Use network policies to restrict access to the vLLM endpoint. `POST /v1/responses` is forwarded to `{base_url}/responses`; it works if your vLLM version implements that endpoint.
 
 ## Custom (any OpenAI-compatible endpoint)
@@ -435,6 +443,8 @@ models:
     base_url: https://my-provider.com/v1
     api_key: ${MY_KEY}
 ```
+
+Image and PDF content parts are forwarded unchanged.
 
 This works with any service that implements `/v1/chat/completions` in OpenAI format: Together AI, Fireworks, Groq, Replicate, local inference servers, etc. `POST /v1/responses` is forwarded to `{base_url}/responses` if the service implements it.
 

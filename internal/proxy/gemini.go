@@ -54,6 +54,13 @@ type geminiPart struct {
 	Text             string                  `json:"text,omitempty"`
 	FunctionCall     *geminiFunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFunctionResponse `json:"functionResponse,omitempty"`
+	InlineData       *geminiInlineData       `json:"inlineData,omitempty"`
+}
+
+// geminiInlineData carries an inline image or PDF as base64 data.
+type geminiInlineData struct {
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
 }
 
 // geminiFunctionCall is a model-initiated function invocation in a Gemini part.
@@ -306,6 +313,9 @@ func (a *GeminiAdapter) TransformRequest(body []byte, _ Model) ([]byte, error) {
 					}
 					if err := jsonx.Unmarshal(m.Content, &blocks); err == nil {
 						for _, b := range blocks {
+							if b.Type == "image_url" || b.Type == "file" {
+								return nil, errUnsupportedContentPart
+							}
 							if b.Type == "text" && b.Text != "" {
 								systemParts = append(systemParts, geminiPart{Text: b.Text})
 							}
@@ -377,7 +387,10 @@ func (a *GeminiAdapter) TransformRequest(body []byte, _ Model) ([]byte, error) {
 					})
 				} else {
 					// Plain text assistant message.
-					parts := geminiTextParts(m.Content)
+					parts, err := geminiTextParts(m.Content, false)
+					if err != nil {
+						return nil, err
+					}
 					contents = append(contents, geminiContent{
 						Role:  "model",
 						Parts: parts,
@@ -433,6 +446,10 @@ func (a *GeminiAdapter) TransformRequest(body []byte, _ Model) ([]byte, error) {
 
 				response, err := geminiWrapToolResult(m.Content)
 				if err != nil {
+					var clientErr *clientRequestError
+					if errors.As(err, &clientErr) {
+						return nil, clientErr
+					}
 					return nil, errors.New("gemini transform request: cannot wrap tool result")
 				}
 
@@ -461,7 +478,10 @@ func (a *GeminiAdapter) TransformRequest(body []byte, _ Model) ([]byte, error) {
 				if geminiRole == "assistant" {
 					geminiRole = "model"
 				}
-				parts := geminiTextParts(m.Content)
+				parts, err := geminiTextParts(m.Content, m.Role == "user")
+				if err != nil {
+					return nil, err
+				}
 				contents = append(contents, geminiContent{
 					Role:  geminiRole,
 					Parts: parts,
@@ -1009,36 +1029,74 @@ func (a *GeminiAdapter) StreamUsage() UsageInfo {
 
 // ── Helper functions ──────────────────────────────────────────────────────────
 
-// geminiTextParts extracts plain-text geminiParts from a raw OpenAI content
-// value (string or array of text blocks). A null or nil content yields a
-// single empty-text part so the message is well-formed.
-func geminiTextParts(content jsonx.RawMessage) []geminiPart {
+// geminiTextParts converts a raw OpenAI content value (string, array of parts
+// or null) into geminiParts. Text parts become text parts; when
+// allowAttachments is true, image_url and file parts become inlineData parts.
+// https image URLs are rejected because Gemini cannot fetch them inline, and
+// attachments where they are not allowed are rejected. Every other part type is
+// skipped. A value
+// that yields no parts becomes a single empty text part.
+func geminiTextParts(content jsonx.RawMessage, allowAttachments bool) ([]geminiPart, error) {
 	if content == nil {
-		return []geminiPart{{Text: ""}}
+		return []geminiPart{{Text: ""}}, nil
 	}
 	// Try plain string first.
 	var text string
 	if err := jsonx.Unmarshal(content, &text); err == nil {
-		return []geminiPart{{Text: text}}
+		return []geminiPart{{Text: text}}, nil
 	}
 	// Try array of content blocks.
 	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
+		Type     string           `json:"type"`
+		Text     string           `json:"text"`
+		ImageURL jsonx.RawMessage `json:"image_url,omitempty"`
+		File     jsonx.RawMessage `json:"file,omitempty"`
 	}
 	if err := jsonx.Unmarshal(content, &blocks); err == nil {
 		var parts []geminiPart
 		for _, b := range blocks {
-			if b.Type == "text" && b.Text != "" {
-				parts = append(parts, geminiPart{Text: b.Text})
+			switch {
+			case b.Type == "text":
+				if b.Text != "" {
+					parts = append(parts, geminiPart{Text: b.Text})
+				}
+			case b.Type == "image_url" || b.Type == "file":
+				if !allowAttachments {
+					return nil, errUnsupportedContentPart
+				}
+				part, err := geminiAttachmentPart(b.Type, b.ImageURL, b.File)
+				if err != nil {
+					return nil, err
+				}
+				parts = append(parts, part)
 			}
+			// Every other part type is skipped, as before.
 		}
 		if len(parts) > 0 {
-			return parts
+			return parts, nil
 		}
 	}
 	// Fall back to a single empty text part.
-	return []geminiPart{{Text: ""}}
+	return []geminiPart{{Text: ""}}, nil
+}
+
+// geminiAttachmentPart validates an image_url or file part and converts it to
+// an inlineData part. URL sources are rejected.
+func geminiAttachmentPart(partType string, imageURL, file jsonx.RawMessage) (geminiPart, error) {
+	var att attachment
+	var err error
+	if partType == "image_url" {
+		att, err = parseImageURLAttachment(imageURL)
+	} else {
+		att, err = parseFileAttachment(file)
+	}
+	if err != nil {
+		return geminiPart{}, err
+	}
+	if att.url != "" {
+		return geminiPart{}, errAttachmentURLUnsupported
+	}
+	return geminiPart{InlineData: &geminiInlineData{MimeType: att.mime, Data: att.data}}, nil
 }
 
 // geminiWrapToolResult converts an OpenAI tool-result content value into a
@@ -1075,6 +1133,11 @@ func geminiWrapToolResult(content jsonx.RawMessage) (jsonx.RawMessage, error) {
 		Text string `json:"text"`
 	}
 	if err := jsonx.Unmarshal(content, &parts); err == nil {
+		for _, p := range parts {
+			if p.Type == "image_url" || p.Type == "file" {
+				return nil, errAttachmentToolResult
+			}
+		}
 		// FIX 3: initialise to an empty slice (not nil) so that zero text-part
 		// arrays serialise as {"content":[]} rather than {"content":null}.
 		// An all-image or all-non-text array legitimately produces zero text

@@ -29,15 +29,31 @@ server:
     # Hard cap on a single streaming response, used when the model sets no
     # timeout of its own. Default 5m; accepted range 10s–1h inclusive.
     max_stream_duration: 5m
+    max_request_body: 20971520  # Largest accepted request body in bytes. Default 20 MB, maximum 100 MB
 
   # Optional: separate admin port for UI + Admin API
   admin:
     port: 0                 # 0 = everything on proxy port (default)
+    # Dual-port mode only: largest request body the admin port accepts, in bytes.
+    # Default 8 MiB, never above server.proxy.max_request_body.
+    # max_request_body: 8388608
     tls:
       enabled: false
       cert: /certs/tls.crt
       key: /certs/tls.key
 ```
+
+**Request body size and attachments.** `server.proxy.max_request_body` bounds every request body on
+the proxy port. Images and PDFs sent in chat completions travel as base64 data URLs inside the JSON
+body, and base64 is about 33% larger than the original file, so a 15 MB PDF needs roughly 20 MB of
+body. Raise `max_request_body` if you expect large attachments.
+
+In single-port mode the Playground uses the proxy limit. In dual-port mode the Playground tunnel is
+served by the admin port, which has its own limit, `server.admin.max_request_body` (default 8 MiB,
+and never above the proxy limit). The limit also applies to the admin port's unauthenticated
+endpoints, so it stays low by default. Dual-port operators who want larger Playground attachments
+raise `server.admin.max_request_body` deliberately, up to `server.proxy.max_request_body`. A request
+over the limit is answered with `413` and the JSON error `request_too_large`.
 
 **Streaming and timeouts.** Several independent settings can end a streaming response, and
 whichever is reached first wins.

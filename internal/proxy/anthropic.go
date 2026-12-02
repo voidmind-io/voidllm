@@ -129,6 +129,21 @@ type anthropicContentBlock struct {
 	// schema in validateCacheControl and re-marshaled — the raw client bytes
 	// are never forwarded verbatim.
 	CacheControl jsonx.RawMessage `json:"cache_control,omitempty"`
+	// Source carries the data of an image or document block.
+	Source *anthropicSource `json:"source,omitempty"`
+	// docName is the caller supplied filename of a document block. It is
+	// never sent to Anthropic; the Bedrock adapter derives a sanitized
+	// document name from it.
+	docName string
+}
+
+// anthropicSource is the source object of an Anthropic image or document
+// block: base64 data with its media type, or an https URL.
+type anthropicSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type,omitempty"`
+	Data      string `json:"data,omitempty"`
+	URL       string `json:"url,omitempty"`
 }
 
 // anthropicOutboundMessage is the Anthropic Messages API message shape sent
@@ -785,11 +800,15 @@ func (a *AnthropicAdapter) TransformRequest(body []byte, _ Model) ([]byte, error
 							Type         string           `json:"type"`
 							Text         string           `json:"text"`
 							CacheControl jsonx.RawMessage `json:"cache_control,omitempty"`
+							ImageURL     jsonx.RawMessage `json:"image_url,omitempty"`
+							File         jsonx.RawMessage `json:"file,omitempty"`
 						}
 						if jsonx.Unmarshal(m.Content, &parts) == nil {
-							// Build an array of Anthropic text blocks, one per non-empty
-							// text part. Non-text part types are skipped (zero-knowledge:
-							// we only forward what we understand). Per-part cache_control
+							// Build an array of Anthropic content blocks: one text block
+							// per non-empty text part and one image block per image_url
+							// part. File parts become document blocks; other part types are skipped
+							// (zero-knowledge: we only forward what we understand).
+							// Per-part cache_control
 							// is validated against the closed schema (see
 							// validateCacheControl) and re-marshaled — validation runs
 							// before the empty-text skip below, so an invalid
@@ -798,6 +817,22 @@ func (a *AnthropicAdapter) TransformRequest(body []byte, _ Model) ([]byte, error
 							// empty text.
 							blocks := make([]anthropicContentBlock, 0, len(parts))
 							for _, p := range parts {
+								if p.Type == "image_url" {
+									att, err := parseImageURLAttachment(p.ImageURL)
+									if err != nil {
+										return nil, fmt.Errorf("anthropic transform request: tool result content: %w", err)
+									}
+									blocks = append(blocks, att.toAnthropicBlock())
+									continue
+								}
+								if p.Type == "file" {
+									att, err := parseFileAttachment(p.File)
+									if err != nil {
+										return nil, fmt.Errorf("anthropic transform request: tool result content: %w", err)
+									}
+									blocks = append(blocks, att.toAnthropicBlock())
+									continue
+								}
 								if p.Type == "text" {
 									cc, err := validateCacheControl(p.CacheControl)
 									if err != nil {
@@ -1847,38 +1882,63 @@ func serializeInputToArguments(input jsonx.RawMessage) (string, error) {
 }
 
 // anthropicTextContentPart is a single array-content part accepted on a
-// user, assistant, or tool-result text position. Only type:"text" parts are
-// meaningful to Anthropic; any other type is rejected fail-closed by
-// parseTextContentParts.
+// user, assistant, or tool-result position. type:"text" parts are meaningful
+// everywhere; image_url and file parts only where attachments are allowed
+// (see parseContentParts). Any other type is rejected fail-closed.
 type anthropicTextContentPart struct {
 	Type         string           `json:"type"`
 	Text         string           `json:"text"`
 	CacheControl jsonx.RawMessage `json:"cache_control,omitempty"`
+	ImageURL     jsonx.RawMessage `json:"image_url,omitempty"`
+	File         jsonx.RawMessage `json:"file,omitempty"`
 }
 
 // errUnsupportedContentPart is the client-safe, static error returned
-// whenever a content-part type other than "text" is rejected fail-closed
-// (parseTextContentParts and collectSystemBlocks). The message never echoes
-// the caller-supplied type value.
+// whenever a content-part type that is not accepted at a position is rejected
+// fail-closed (parseContentParts and collectSystemBlocks). The message never
+// echoes the caller-supplied type value.
 var errUnsupportedContentPart = newClientRequestError("only text content parts are supported for this model")
 
-// parseTextContentParts parses a raw JSON array of OpenAI content parts into
-// Anthropic text content blocks — one block per non-empty type:"text" part,
-// in order, never concatenated. Per-part cache_control is validated against
-// the closed schema (validateCacheControl) and re-marshaled before the
+// parseTextContentParts parses a raw JSON array of OpenAI content parts that
+// may only contain text. See parseContentParts.
+func parseTextContentParts(content jsonx.RawMessage) ([]anthropicContentBlock, error) {
+	return parseContentParts(content, false)
+}
+
+// parseContentParts parses a raw JSON array of OpenAI content parts into
+// Anthropic content blocks, in order, never concatenated. Each non-empty
+// type:"text" part becomes one text block. Per-part cache_control is validated
+// against the closed schema (validateCacheControl) and re-marshaled before the
 // empty-text check, so an invalid cache_control on an otherwise-empty part
 // is still rejected fail-closed rather than silently dropped along with the
 // empty text; the raw client bytes are never forwarded verbatim. Empty text
-// parts (with a valid cache_control, or none) are skipped without error. Any
-// other part type is rejected fail-closed. Returns an error if content does
-// not unmarshal as an array of objects shaped like anthropicTextContentPart.
-func parseTextContentParts(content jsonx.RawMessage) ([]anthropicContentBlock, error) {
+// parts (with a valid cache_control, or none) are skipped without error.
+// When allowAttachments is true, image_url parts become image blocks and file
+// parts become document blocks (see parseImageURLAttachment and
+// parseFileAttachment); otherwise they are rejected like every other part
+// type. Returns an error if content does not unmarshal as an array of objects
+// shaped like anthropicTextContentPart.
+func parseContentParts(content jsonx.RawMessage, allowAttachments bool) ([]anthropicContentBlock, error) {
 	var parts []anthropicTextContentPart
 	if err := jsonx.Unmarshal(content, &parts); err != nil {
 		return nil, errors.New("unrecognised content shape")
 	}
 	var blocks []anthropicContentBlock
 	for _, p := range parts {
+		if allowAttachments && (p.Type == "image_url" || p.Type == "file") {
+			var att attachment
+			var err error
+			if p.Type == "image_url" {
+				att, err = parseImageURLAttachment(p.ImageURL)
+			} else {
+				att, err = parseFileAttachment(p.File)
+			}
+			if err != nil {
+				return nil, err
+			}
+			blocks = append(blocks, att.toAnthropicBlock())
+			continue
+		}
 		if p.Type != "text" {
 			// Fail-closed for unsupported part types to avoid silent corruption.
 			return nil, errUnsupportedContentPart
@@ -1937,8 +1997,8 @@ func buildTextMessage(role string, content jsonx.RawMessage) (anthropicOutboundM
 		}, nil
 	}
 
-	// Try array of content parts.
-	blocks, err := parseTextContentParts(content)
+	// Try array of content parts. Attachments are accepted on user messages only.
+	blocks, err := parseContentParts(content, role == "user")
 	if err != nil {
 		return anthropicOutboundMessage{}, err
 	}

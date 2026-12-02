@@ -89,6 +89,14 @@ func (c *Config) validate() error {
 		errs = append(errs, fmt.Errorf("server.proxy.max_request_body: must not exceed 100 MB"))
 	}
 
+	// --- server.admin.max_request_body ---
+	if c.Server.Admin.MaxRequestBody < 0 {
+		errs = append(errs, fmt.Errorf("server.admin.max_request_body: must not be negative"))
+	}
+	if c.Server.Admin.MaxRequestBody > c.Server.Proxy.MaxRequestBody && c.Server.Proxy.MaxRequestBody > 0 {
+		errs = append(errs, fmt.Errorf("server.admin.max_request_body: must not exceed server.proxy.max_request_body"))
+	}
+
 	// --- server.proxy.max_response_body ---
 	if c.Server.Proxy.MaxResponseBody > 500*1024*1024 {
 		errs = append(errs, fmt.Errorf("server.proxy.max_response_body: must not exceed 500 MB"))

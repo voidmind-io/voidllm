@@ -333,3 +333,33 @@ func TestMiddleware_VerbOverride(t *testing.T) {
 		})
 	}
 }
+
+// TestMiddleware_SkipsPlaygroundTunnel verifies that successful mutations on
+// the playground tunnel (whose bodies may carry prompts and attached files)
+// never produce audit events.
+func TestMiddleware_SkipsPlaygroundTunnel(t *testing.T) {
+	t.Parallel()
+
+	logger, database := setupMiddlewareLogger(t, "TestMiddleware_SkipsPlaygroundTunnel")
+	app := buildApp(t, logger, []middlewareRoute{
+		{method: "POST", path: "/playground/chat/completions", handler: handlerWithStatus(200)},
+		// A route shaped like an audited resource: only the explicit skip keeps
+		// it out of the audit log.
+		{method: "POST", path: "/playground/teams", handler: handlerWithStatus(200)},
+	})
+
+	for _, path := range []string{"/api/v1/playground/chat/completions", "/api/v1/playground/teams"} {
+		req := httptest.NewRequest("POST", path, nil)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("app.Test %s: %v", path, err)
+		}
+		resp.Body.Close()
+	}
+
+	logger.Stop()
+
+	if got := countAuditLogs(t, database); got != 0 {
+		t.Errorf("audit_logs row count = %d after playground POSTs, want 0", got)
+	}
+}
