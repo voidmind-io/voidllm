@@ -554,10 +554,10 @@ func TestPlaygroundTunnel_Streaming(t *testing.T) {
 // ──────────────────────────────────────────────────────────────────────────
 // Admin app timeouts / body limit: adopt the proxy's configured values so
 // the tunnel can carry long-lived streaming completions, but only within
-// [floor, maxAdminTunnelTimeout] / [floor, maxAdminTunnelBodyLimit] — see
-// those constants in routes.go for why the cap exists (Fiber v3 has no
-// per-route timeout, so an unbounded value here would also apply to the
-// admin app's unauthenticated endpoints).
+// [floor, maxAdminTunnelTimeout]; the body limit follows the proxy's
+// max_request_body exactly. See maxAdminTunnelTimeout in routes.go for why
+// the timeout cap exists (Fiber v3 has no per-route timeout, so an unbounded
+// value here would also apply to the admin app's unauthenticated endpoints).
 // ──────────────────────────────────────────────────────────────────────────
 
 // TestSetupRoutes_AdminTimeoutsFloorWhenProxySmaller covers the regime where
@@ -589,8 +589,7 @@ func TestSetupRoutes_AdminTimeoutsFloorWhenProxySmaller(t *testing.T) {
 
 // TestSetupRoutes_AdminTimeoutsAdoptProxyBetweenFloorAndCap covers the
 // regime where the proxy's configured values sit strictly between the floor
-// and maxAdminTunnelTimeout/maxAdminTunnelBodyLimit: the proxy's values are
-// adopted as-is.
+// and maxAdminTunnelTimeout: the proxy's values are adopted as-is.
 func TestSetupRoutes_AdminTimeoutsAdoptProxyBetweenFloorAndCap(t *testing.T) {
 	t.Parallel()
 
@@ -615,11 +614,12 @@ func TestSetupRoutes_AdminTimeoutsAdoptProxyBetweenFloorAndCap(t *testing.T) {
 }
 
 // TestSetupRoutes_AdminTimeoutsCappedWhenProxyLarger covers the regime where
-// the proxy's configured values are ABOVE maxAdminTunnelTimeout /
-// maxAdminTunnelBodyLimit: the cap applies instead of the proxy value. This
-// is the security-relevant regression test — without the cap, a generous
-// proxy timeout would be adopted unbounded onto the admin app's
-// unauthenticated endpoints (e.g. POST /api/v1/auth/login).
+// the proxy's configured timeouts are ABOVE maxAdminTunnelTimeout: the cap
+// applies instead of the proxy value, while the body limit still follows the
+// proxy's max_request_body. This is the security-relevant regression test for
+// the timeouts — without the cap, a generous proxy timeout would be adopted
+// unbounded onto the admin app's unauthenticated endpoints (e.g. POST
+// /api/v1/auth/login).
 func TestSetupRoutes_AdminTimeoutsCappedWhenProxyLarger(t *testing.T) {
 	t.Parallel()
 
@@ -638,8 +638,39 @@ func TestSetupRoutes_AdminTimeoutsCappedWhenProxyLarger(t *testing.T) {
 	if cfg.WriteTimeout != maxAdminTunnelTimeout {
 		t.Errorf("admin WriteTimeout = %v, want capped at %v", cfg.WriteTimeout, maxAdminTunnelTimeout)
 	}
-	if cfg.BodyLimit != maxAdminTunnelBodyLimit {
-		t.Errorf("admin BodyLimit = %d, want capped at %d", cfg.BodyLimit, maxAdminTunnelBodyLimit)
+	if cfg.BodyLimit != proxyCfg.MaxRequestBody {
+		t.Errorf("admin BodyLimit = %d, want the proxy value %d", cfg.BodyLimit, proxyCfg.MaxRequestBody)
+	}
+}
+
+// TestPlaygroundTunnel_DualPort_LargeBodyAccepted verifies that a 15 MiB chat
+// request (a base64 attachment) passes the admin app's body limit in dual-port
+// mode when the proxy allows 20 MiB.
+func TestPlaygroundTunnel_DualPort_LargeBodyAccepted(t *testing.T) {
+	t.Parallel()
+
+	upstream, captured := tunnelUpstream(t)
+	a := newTunnelTestApp(t, upstream.URL, 18092, 18454, config.ProxyConfig{MaxRequestBody: 20 * 1024 * 1024})
+	rawKey := issueTunnelTestKey(t, a, auth.KeyInfo{ID: "key-big", OrgID: "org-1", Role: "member"})
+
+	payload := strings.Repeat("A", 15*1024*1024)
+	body := `{"model":"test-model","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + payload + `"}}]}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/playground/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+rawKey)
+
+	resp, err := a.adminApp.Test(req, fiber.TestConfig{Timeout: 30 * time.Second})
+	if err != nil {
+		t.Fatalf("adminApp.Test: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d, want %d, body = %s", resp.StatusCode, http.StatusOK, b)
+	}
+	if captured.Path != "/chat/completions" {
+		t.Errorf("upstream path = %q, want %q", captured.Path, "/chat/completions")
 	}
 }
 

@@ -41,14 +41,6 @@ const playgroundTunnelPrefix = "/api/v1/playground/"
 // directly, which carries no such cap.
 const maxAdminTunnelTimeout = 120 * time.Second
 
-// maxAdminTunnelBodyLimit bounds how far setupRoutes may raise the admin
-// app's BodyLimit for the same reason as maxAdminTunnelTimeout: BodyLimit is
-// per-app in Fiber v3, so raising it for the playground tunnel raises it for
-// every unauthenticated admin endpoint too. Playground prompts are typed
-// into a browser, so 8 MiB is far beyond realistic interactive use, while
-// still capping the memory a single unauthenticated admin request can pin.
-const maxAdminTunnelBodyLimit = 8 << 20 // 8 MiB
-
 // adminTunnelStreamHeadroom is the safety margin subtracted from the
 // effective WriteTimeout of whichever Fiber app hosts the playground tunnel
 // (a.proxyApp in single-port mode, a.adminApp in dual-port mode) when
@@ -377,8 +369,11 @@ func (a *Application) setupRoutes() {
 	// and a shorter timeout or body limit here would silently cut those
 	// requests off.
 	//
-	// The adopted value is capped at maxAdminTunnelTimeout / maxAdminTunnelBodyLimit
-	// — see those constants for why the cap must never be removed.
+	// The timeouts are capped at maxAdminTunnelTimeout — see that constant for
+	// why the cap must never be removed. The body limit follows the proxy's
+	// max_request_body exactly, so one size limit applies everywhere: the
+	// Playground attaches images and PDFs as base64, which can legitimately
+	// approach the proxy limit.
 	adminReadTimeout := 30 * time.Second
 	if a.cfg.Server.Proxy.ReadTimeout > adminReadTimeout {
 		adminReadTimeout = a.cfg.Server.Proxy.ReadTimeout
@@ -396,9 +391,6 @@ func (a *Application) setupRoutes() {
 	adminBodyLimit := fiber.DefaultBodyLimit
 	if a.cfg.Server.Proxy.MaxRequestBody > adminBodyLimit {
 		adminBodyLimit = a.cfg.Server.Proxy.MaxRequestBody
-	}
-	if adminBodyLimit > maxAdminTunnelBodyLimit {
-		adminBodyLimit = maxAdminTunnelBodyLimit
 	}
 
 	a.adminApp = fiber.New(fiber.Config{
