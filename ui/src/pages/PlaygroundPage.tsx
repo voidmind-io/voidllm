@@ -11,6 +11,18 @@ import TabSwitcher from '../components/ui/TabSwitcher'
 import apiClient from '../api/client'
 import { LOCAL_STORAGE_KEY } from '../lib/constants'
 import { cn } from '../lib/utils'
+import {
+  ACCEPTED_ATTACHMENT_TYPES,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_REQUEST_BYTES,
+  REQUEST_TOO_LARGE_MESSAGE,
+  AttachmentError,
+  buildContent,
+  formatBytes,
+  prepareAttachment,
+  requestBodySize,
+} from '../lib/attachments'
+import type { Attachment } from '../lib/attachments'
 
 interface AvailableModel {
   name: string
@@ -25,6 +37,8 @@ interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
+  // In-memory only - never persisted to any storage.
+  attachments?: Attachment[]
 }
 
 interface UsageInfo {
@@ -110,6 +124,80 @@ function AssistantMessageContent({ content }: { content: string }) {
 }
 
 // ---------------------------------------------------------------------------
+// Attachment display: PDF icon, chips (composer) and thumbnails (bubbles)
+// ---------------------------------------------------------------------------
+function PdfIcon() {
+  return (
+    <svg
+      className="h-4 w-4 shrink-0 text-error"
+      fill="none"
+      viewBox="0 0 24 24"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      aria-hidden="true"
+    >
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"
+      />
+    </svg>
+  )
+}
+
+function AttachmentChip({ attachment, onRemove }: { attachment: Attachment; onRemove: () => void }) {
+  return (
+    <div className="flex items-center gap-2 rounded-lg border border-border bg-bg-secondary pl-1.5 pr-1 py-1 max-w-[220px]">
+      {attachment.kind === 'image' ? (
+        <img src={attachment.dataUrl} alt="" className="h-8 w-8 rounded object-cover shrink-0" />
+      ) : (
+        <PdfIcon />
+      )}
+      <div className="min-w-0">
+        <p className="truncate text-xs text-text-primary">{attachment.name}</p>
+        <p className="text-[10px] text-text-tertiary">{formatBytes(attachment.size)}</p>
+      </div>
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={`Remove ${attachment.name}`}
+        className="shrink-0 rounded p-1 text-text-tertiary hover:text-text-primary hover:bg-bg-tertiary focus:outline-none focus:ring-2 focus:ring-accent"
+      >
+        <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5} aria-hidden="true">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+  )
+}
+
+function MessageAttachments({ attachments }: { attachments: Attachment[] }) {
+  return (
+    <div className="flex flex-wrap gap-2 mb-2">
+      {attachments.map((a) =>
+        a.kind === 'image' ? (
+          <img
+            key={a.id}
+            src={a.dataUrl}
+            alt={a.name}
+            className="max-h-40 max-w-full rounded-lg border border-border object-contain"
+          />
+        ) : (
+          <div
+            key={a.id}
+            className="flex items-center gap-2 rounded-lg border border-border bg-bg-secondary px-2.5 py-1.5"
+          >
+            <PdfIcon />
+            <span className="text-xs text-text-primary truncate max-w-[180px]">{a.name}</span>
+            <span className="text-[10px] text-text-tertiary">{formatBytes(a.size)}</span>
+          </div>
+        ),
+      )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Label used above controls in the config panel
 // ---------------------------------------------------------------------------
 function ConfigLabel({ htmlFor, children }: { htmlFor?: string; children: React.ReactNode }) {
@@ -182,6 +270,8 @@ export default function PlaygroundPage() {
   const [temperature, setTemperature] = useState(DEFAULT_TEMPERATURE)
   const [useModelDefaultTemp, setUseModelDefaultTemp] = useState(true)
   const [maxTokens, setMaxTokens] = useState(DEFAULT_MAX_TOKENS)
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [dragActive, setDragActive] = useState(false)
 
   // Embedding state
   const [embedInput, setEmbedInput] = useState('')
@@ -195,6 +285,7 @@ export default function PlaygroundPage() {
   const chatEndRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const tempLabelId = useId()
   const maxTokensLabelId = useId()
@@ -252,40 +343,94 @@ export default function PlaygroundPage() {
       setSimTextB('')
     } else {
       setChatHistory([])
+      setAttachments([])
       setLastUsage(null)
     }
   }
 
-  async function handleSend() {
-    if (!effectiveModel || !message.trim() || loading) return
+  async function addFiles(files: File[]) {
+    if (files.length === 0) return
+    const room = MAX_ATTACHMENTS_PER_MESSAGE - attachments.length
+    const errors: string[] = []
+    if (files.length > room) {
+      errors.push(`At most ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message`)
+    }
+    const added: Attachment[] = []
+    for (const file of files.slice(0, Math.max(0, room))) {
+      try {
+        added.push(await prepareAttachment(file))
+      } catch (err) {
+        errors.push(err instanceof AttachmentError ? err.message : `${file.name}: failed to read file`)
+      }
+    }
+    if (added.length > 0) {
+      setAttachments((prev) => [...prev, ...added].slice(0, MAX_ATTACHMENTS_PER_MESSAGE))
+    }
+    setError(errors.length > 0 ? errors.join('. ') : null)
+  }
 
-    // Cancel any previous in-flight request
-    abortRef.current?.abort()
-    const controller = new AbortController()
-    abortRef.current = controller
+  function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const images = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
+    if (images.length === 0) return
+    e.preventDefault()
+    void addFiles(images)
+  }
+
+  function handleDrop(e: React.DragEvent<HTMLDivElement>) {
+    e.preventDefault()
+    setDragActive(false)
+    if (loading) return
+    void addFiles(Array.from(e.dataTransfer.files))
+  }
+
+  async function handleSend() {
+    if (!effectiveModel || (!message.trim() && attachments.length === 0) || loading) return
 
     const userMessage: ChatMessage = {
       id: crypto.randomUUID(),
       role: 'user',
       content: message.trim(),
+      ...(attachments.length > 0 ? { attachments } : {}),
     }
 
     // Cap stored history at MAX_MESSAGES
     const newHistory = [...chatHistory, userMessage].slice(-MAX_MESSAGES)
-    setChatHistory(newHistory)
-    setMessage('')
-    setLoading(true)
-    setError(null)
-    // Focus after React re-render from state updates above
-    requestAnimationFrame(() => textareaRef.current?.focus())
 
     // Strip `id` from messages sent to the API
     const messages = [
       ...(systemPrompt.trim()
         ? [{ role: 'system' as const, content: systemPrompt.trim() }]
         : []),
-      ...newHistory.map(({ role, content }) => ({ role, content })),
+      ...newHistory.map(({ role, content, attachments: atts }) => ({
+        role,
+        content: buildContent(content, atts),
+      })),
     ]
+
+    const requestBody = JSON.stringify({
+      model: effectiveModel,
+      messages,
+      stream: streaming,
+      ...(useModelDefaultTemp ? {} : { temperature }),
+      max_tokens: maxTokens,
+    })
+    if (requestBodySize(requestBody) > MAX_REQUEST_BYTES) {
+      setError(REQUEST_TOO_LARGE_MESSAGE)
+      return
+    }
+
+    // Cancel any previous in-flight request
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+
+    setChatHistory(newHistory)
+    setMessage('')
+    setAttachments([])
+    setLoading(true)
+    setError(null)
+    // Focus after React re-render from state updates above
+    requestAnimationFrame(() => textareaRef.current?.focus())
 
     const token = apiKey.trim() || localStorage.getItem(LOCAL_STORAGE_KEY) || ''
     const startTime = Date.now()
@@ -297,13 +442,7 @@ export default function PlaygroundPage() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({
-          model: effectiveModel,
-          messages,
-          stream: streaming,
-          ...(useModelDefaultTemp ? {} : { temperature }),
-          max_tokens: maxTokens,
-        }),
+        body: requestBody,
         signal: controller.signal,
       })
 
@@ -490,7 +629,7 @@ export default function PlaygroundPage() {
     }
   }
 
-  const canSend = !!effectiveModel && !!message.trim() && !loading
+  const canSend = !!effectiveModel && (!!message.trim() || attachments.length > 0) && !loading
   const isEmbedding = effectiveTab === 'embedding'
 
   return (
@@ -796,7 +935,12 @@ export default function PlaygroundPage() {
                       )}
                     >
                       {msg.role === 'user' ? (
-                        <p className="whitespace-pre-wrap">{msg.content}</p>
+                        <>
+                          {msg.attachments && msg.attachments.length > 0 && (
+                            <MessageAttachments attachments={msg.attachments} />
+                          )}
+                          {msg.content && <p className="whitespace-pre-wrap">{msg.content}</p>}
+                        </>
                       ) : (
                         <AssistantMessageContent content={msg.content} />
                       )}
@@ -858,11 +1002,35 @@ export default function PlaygroundPage() {
                   </div>
                 )}
 
-                <div className="rounded-xl border border-border bg-bg-tertiary focus-within:border-accent/60 focus-within:ring-1 focus-within:ring-accent/30 transition-colors duration-150">
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault()
+                    setDragActive(true)
+                  }}
+                  onDragLeave={() => setDragActive(false)}
+                  onDrop={handleDrop}
+                  data-testid="composer"
+                  className={cn(
+                    'rounded-xl border bg-bg-tertiary focus-within:border-accent/60 focus-within:ring-1 focus-within:ring-accent/30 transition-colors duration-150',
+                    dragActive ? 'border-accent' : 'border-border',
+                  )}
+                >
+                  {attachments.length > 0 && (
+                    <div className="flex flex-wrap gap-2 px-4 pt-3">
+                      {attachments.map((a) => (
+                        <AttachmentChip
+                          key={a.id}
+                          attachment={a}
+                          onRemove={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
+                        />
+                      ))}
+                    </div>
+                  )}
                   <textarea
                     ref={textareaRef}
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
+                    onPaste={handlePaste}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault()
@@ -879,9 +1047,36 @@ export default function PlaygroundPage() {
                     )}
                   />
                   <div className="flex items-center justify-between px-4 pb-3 pt-1">
-                    <span className="text-xs text-text-tertiary">
-                      Enter to send · Shift+Enter for new line
-                    </span>
+                    <div className="flex items-center gap-3">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        multiple
+                        accept={ACCEPTED_ATTACHMENT_TYPES}
+                        aria-label="Attachment file input"
+                        tabIndex={-1}
+                        className="hidden"
+                        onChange={(e) => {
+                          const files = Array.from(e.target.files ?? [])
+                          e.target.value = ''
+                          void addFiles(files)
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={loading || attachments.length >= MAX_ATTACHMENTS_PER_MESSAGE}
+                        onClick={() => fileInputRef.current?.click()}
+                        aria-label="Attach files"
+                        className="flex items-center justify-center w-8 h-8 rounded-lg text-text-tertiary hover:text-text-primary hover:bg-bg-secondary transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75} aria-hidden="true">
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13" />
+                        </svg>
+                      </button>
+                      <span className="text-xs text-text-tertiary">
+                        Enter to send · Shift+Enter for new line
+                      </span>
+                    </div>
                     <button
                       type="button"
                       disabled={!canSend}
