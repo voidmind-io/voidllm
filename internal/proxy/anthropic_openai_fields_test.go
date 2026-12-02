@@ -247,11 +247,18 @@ func TestAnthropicTransformRequest_ClientSuppliedNativeFieldsRejected(t *testing
 			wantMsg: `cache_control must be {"type":"ephemeral"} with optional ttl "5m" or "1h"`,
 		},
 		{
-			name: "non-text content part on a user message is rejected",
+			name: "unsupported content part type on a user message is rejected",
+			input: `{"model":"claude-3","messages":[` +
+				`{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"x","format":"wav"}}]}` +
+				`]}`,
+			wantMsg: "only text content parts are supported for this model",
+		},
+		{
+			name: "http image URL on a user message is rejected",
 			input: `{"model":"claude-3","messages":[` +
 				`{"role":"user","content":[{"type":"image_url","image_url":{"url":"http://example.com/img.png"}}]}` +
 				`]}`,
-			wantMsg: "only text content parts are supported for this model",
+			wantMsg: "attachment URLs must use https",
 		},
 		{
 			name: "non-text content part on a system message is rejected",
@@ -2225,7 +2232,7 @@ func TestAnthropicTransformRequest_ToolResultEmptyContentOmitsKey(t *testing.T) 
 	input := `{"model":"claude-3","messages":[` +
 		`{"role":"user","content":"q"},` +
 		`{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"fn","arguments":"{}"}}]},` +
-		`{"role":"tool","tool_call_id":"c1","content":[{"type":"text","text":""},{"type":"image_url","image_url":{"url":"https://example.com/x.png"}}]}` +
+		`{"role":"tool","tool_call_id":"c1","content":[{"type":"text","text":""},{"type":"input_audio","input_audio":{"data":"x","format":"wav"}}]}` +
 		`]}`
 	doc := transformRequest(t, input)
 	remaining, ok := doc["messages"]

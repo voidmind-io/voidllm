@@ -1279,7 +1279,7 @@ func TestAnthropicTransformRequest_ToolResultArrayContent(t *testing.T) {
 		input := `{"model":"claude-3","messages":[` +
 			`{"role":"user","content":"q"},` +
 			`{"role":"assistant","content":null,"tool_calls":[{"id":"c3","type":"function","function":{"name":"fn","arguments":"{}"}}]},` +
-			`{"role":"tool","tool_call_id":"c3","content":[{"type":"image_url","text":""}]}` +
+			`{"role":"tool","tool_call_id":"c3","content":[{"type":"input_audio","text":""}]}` +
 			`]}`
 		doc := transformRequest(t, input)
 		msgs := unmarshalMessages(t, doc)
