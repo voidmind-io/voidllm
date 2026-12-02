@@ -75,9 +75,23 @@ describe('downscaleImage', () => {
     expect(toDataURL).toHaveBeenCalledWith('image/png')
   })
 
-  it('re-encodes large WebP as JPEG quality 0.9', async () => {
+  it('keeps large WebP as WebP quality 0.9', async () => {
     imageSize = { width: 1000, height: 3000 }
     const r = await downscaleImage('data:image/webp;base64,QQ==', 'image/webp')
+    expect(r.mime).toBe('image/webp')
+    expect(toDataURL).toHaveBeenCalledWith('image/webp', 0.9)
+  })
+
+  it('falls back to PNG when the browser cannot encode WebP', async () => {
+    imageSize = { width: 1000, height: 3000 }
+    toDataURL.mockImplementationOnce(() => 'data:image/png;base64,AAAA')
+    const r = await downscaleImage('data:image/webp;base64,QQ==', 'image/webp')
+    expect(r.mime).toBe('image/png')
+  })
+
+  it('keeps large JPEG as JPEG', async () => {
+    imageSize = { width: 3000, height: 1000 }
+    const r = await downscaleImage('data:image/jpeg;base64,QQ==', 'image/jpeg')
     expect(r.mime).toBe('image/jpeg')
     expect(toDataURL).toHaveBeenCalledWith('image/jpeg', 0.9)
   })
@@ -99,6 +113,18 @@ describe('prepareAttachment', () => {
     expect(a.kind).toBe('image')
     expect(a.mime).toBe('image/gif')
     expect(a.dataUrl.startsWith('data:image/gif;base64,')).toBe(true)
+  })
+
+  it('rejects non-GIF images above 20 MB before decoding', async () => {
+    const big = new File([new Uint8Array(20 * 1024 * 1024 + 1)], 'huge.png', { type: 'image/png' })
+    await expect(prepareAttachment(big)).rejects.toThrow(/larger than 20\.0 MB/)
+  })
+
+  it('rejects GIFs wider than 2048 px', async () => {
+    imageSize = { width: 2049, height: 10 }
+    await expect(
+      prepareAttachment(new File(['GIF89a'], 'w.gif', { type: 'image/gif' })),
+    ).rejects.toThrow(/2048px/)
   })
 
   it('rejects unsupported types', async () => {

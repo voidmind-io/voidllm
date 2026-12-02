@@ -23,6 +23,7 @@ export const ACCEPTED_ATTACHMENT_TYPES =
 export const MAX_IMAGE_DIMENSION = 2048
 export const JPEG_QUALITY = 0.9
 export const MAX_GIF_BYTES = 5 * 1024 * 1024
+export const MAX_RAW_IMAGE_BYTES = 20 * 1024 * 1024
 export const MAX_PDF_BYTES = 10 * 1024 * 1024
 export const MAX_ATTACHMENTS_PER_MESSAGE = 10
 export const MAX_REQUEST_BYTES = 19 * 1024 * 1024
@@ -72,7 +73,7 @@ function loadImage(dataUrl: string): Promise<HTMLImageElement> {
 
 /**
  * Scales an image data URL so its longest side is at most MAX_IMAGE_DIMENSION.
- * PNG stays PNG, JPEG/WebP are re-encoded as JPEG (quality 0.9). Images that
+ * PNG stays PNG, WebP stays WebP and JPEG stays JPEG (quality 0.9). Images that
  * already fit are returned unchanged.
  */
 export async function downscaleImage(
@@ -96,7 +97,34 @@ export async function downscaleImage(
   if (mime === 'image/png') {
     return { dataUrl: canvas.toDataURL('image/png'), mime: 'image/png' }
   }
+  if (mime === 'image/webp') {
+    const webp = canvas.toDataURL('image/webp', JPEG_QUALITY)
+    if (webp.startsWith('data:image/webp')) return { dataUrl: webp, mime: 'image/webp' }
+    // Browser cannot encode WebP and fell back to PNG.
+    return { dataUrl: webp, mime: 'image/png' }
+  }
   return { dataUrl: canvas.toDataURL('image/jpeg', JPEG_QUALITY), mime: 'image/jpeg' }
+}
+
+/** Synchronous pre-checks on type and size. Returns a user-facing message or null. */
+export function checkFile(file: File): string | null {
+  const name = file.name || 'attachment'
+  if (file.type === 'application/pdf') {
+    return file.size > MAX_PDF_BYTES
+      ? `${name}: PDF is larger than ${formatBytes(MAX_PDF_BYTES)}`
+      : null
+  }
+  if (!IMAGE_TYPES.includes(file.type)) {
+    return `${name}: unsupported file type (use PNG, JPEG, GIF, WebP or PDF)`
+  }
+  if (file.type === 'image/gif') {
+    return file.size > MAX_GIF_BYTES
+      ? `${name}: GIF is larger than ${formatBytes(MAX_GIF_BYTES)}`
+      : null
+  }
+  return file.size > MAX_RAW_IMAGE_BYTES
+    ? `${name}: image is larger than ${formatBytes(MAX_RAW_IMAGE_BYTES)}`
+    : null
 }
 
 /** Validates and converts a File into an Attachment. Throws AttachmentError. */
@@ -104,27 +132,31 @@ export async function prepareAttachment(file: File): Promise<Attachment> {
   const name = file.name || 'attachment'
   const id = crypto.randomUUID()
 
+  const problem = checkFile(file)
+  if (problem) throw new AttachmentError(problem)
+
   if (file.type === 'application/pdf') {
-    if (file.size > MAX_PDF_BYTES) {
-      throw new AttachmentError(`${name}: PDF is larger than ${formatBytes(MAX_PDF_BYTES)}`)
-    }
     const dataUrl = await readAsDataURL(file)
     return { id, kind: 'pdf', name, mime: file.type, dataUrl, size: file.size }
   }
 
-  if (!IMAGE_TYPES.includes(file.type)) {
-    throw new AttachmentError(`${name}: unsupported file type (use PNG, JPEG, GIF, WebP or PDF)`)
-  }
+  const original = await readAsDataURL(file)
 
   if (file.type === 'image/gif') {
-    if (file.size > MAX_GIF_BYTES) {
-      throw new AttachmentError(`${name}: GIF is larger than ${formatBytes(MAX_GIF_BYTES)}`)
+    // Re-encoding would drop the animation, so oversized GIFs are rejected.
+    let img: HTMLImageElement
+    try {
+      img = await loadImage(original)
+    } catch {
+      throw new AttachmentError(`${name}: could not process image`)
     }
-    const dataUrl = await readAsDataURL(file)
-    return { id, kind: 'image', name, mime: file.type, dataUrl, size: file.size }
+    const longest = Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height)
+    if (longest > MAX_IMAGE_DIMENSION) {
+      throw new AttachmentError(`${name}: GIF is larger than ${MAX_IMAGE_DIMENSION}px`)
+    }
+    return { id, kind: 'image', name, mime: file.type, dataUrl: original, size: file.size }
   }
 
-  const original = await readAsDataURL(file)
   let result: { dataUrl: string; mime: string }
   try {
     result = await downscaleImage(original, file.type)

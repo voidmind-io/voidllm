@@ -18,6 +18,7 @@ import {
   REQUEST_TOO_LARGE_MESSAGE,
   AttachmentError,
   buildContent,
+  checkFile,
   formatBytes,
   prepareAttachment,
   requestBodySize,
@@ -272,6 +273,7 @@ export default function PlaygroundPage() {
   const [maxTokens, setMaxTokens] = useState(DEFAULT_MAX_TOKENS)
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [dragActive, setDragActive] = useState(false)
+  const [preparing, setPreparing] = useState(0)
 
   // Embedding state
   const [embedInput, setEmbedInput] = useState('')
@@ -286,9 +288,19 @@ export default function PlaygroundPage() {
   const abortRef = useRef<AbortController | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  // Mirrors of attachment state for use inside async handlers.
+  const attachmentsRef = useRef<Attachment[]>([])
+  const reservedRef = useRef(0)
+  const preparingRef = useRef(0)
+  const generationRef = useRef(0)
+  const dragDepthRef = useRef(0)
 
   const tempLabelId = useId()
   const maxTokensLabelId = useId()
+
+  useEffect(() => {
+    attachmentsRef.current = attachments
+  }, [attachments])
 
   // Cancel any in-flight request on unmount
   useEffect(() => {
@@ -342,42 +354,95 @@ export default function PlaygroundPage() {
       setSimTextA('')
       setSimTextB('')
     } else {
+      // Abort any in-flight request and invalidate running attachment preparation
+      abortRef.current?.abort()
+      abortRef.current = null
+      setLoading(false)
+      invalidatePreparation()
       setChatHistory([])
       setAttachments([])
+      attachmentsRef.current = []
       setLastUsage(null)
     }
   }
 
+  // Cancels running preparation: late results are discarded and slots freed.
+  function invalidatePreparation() {
+    generationRef.current += 1
+    reservedRef.current = 0
+    preparingRef.current = 0
+    setPreparing(0)
+  }
+
   async function addFiles(files: File[]) {
     if (files.length === 0) return
-    const room = MAX_ATTACHMENTS_PER_MESSAGE - attachments.length
     const errors: string[] = []
-    if (files.length > room) {
-      errors.push(`At most ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message`)
+    const valid: File[] = []
+    for (const file of files) {
+      const problem = checkFile(file)
+      if (problem) errors.push(problem)
+      else valid.push(file)
     }
+    const room = Math.max(
+      0,
+      MAX_ATTACHMENTS_PER_MESSAGE - attachmentsRef.current.length - reservedRef.current,
+    )
+    const accepted = valid.slice(0, room)
+    const skipped = valid.length - accepted.length
+    if (skipped > 0) {
+      errors.push(
+        `${skipped} ${skipped === 1 ? 'file was' : 'files were'} skipped: limit of ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message`,
+      )
+    }
+    if (accepted.length === 0) {
+      if (errors.length > 0) setError(errors.join('. '))
+      return
+    }
+
+    const generation = generationRef.current
+    reservedRef.current += accepted.length
+    preparingRef.current += 1
+    setPreparing(preparingRef.current)
+    // Immediate feedback for files rejected up front
+    if (errors.length > 0) setError(errors.join('. '))
+
     const added: Attachment[] = []
-    for (const file of files.slice(0, Math.max(0, room))) {
+    const lateErrors: string[] = []
+    for (const file of accepted) {
       try {
         added.push(await prepareAttachment(file))
       } catch (err) {
-        errors.push(err instanceof AttachmentError ? err.message : `${file.name}: failed to read file`)
+        lateErrors.push(
+          err instanceof AttachmentError ? err.message : `${file.name || 'file'}: failed to read file`,
+        )
       }
+      if (generation !== generationRef.current) return
     }
+
+    reservedRef.current -= accepted.length
+    preparingRef.current -= 1
+    setPreparing(preparingRef.current)
     if (added.length > 0) {
-      setAttachments((prev) => [...prev, ...added].slice(0, MAX_ATTACHMENTS_PER_MESSAGE))
+      const next = [...attachmentsRef.current, ...added].slice(0, MAX_ATTACHMENTS_PER_MESSAGE)
+      attachmentsRef.current = next
+      setAttachments(next)
     }
-    setError(errors.length > 0 ? errors.join('. ') : null)
+    if (lateErrors.length > 0) setError([...errors, ...lateErrors].join('. '))
   }
 
   function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
-    const images = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
-    if (images.length === 0) return
-    e.preventDefault()
-    void addFiles(images)
+    const files = Array.from(e.clipboardData.files).filter(
+      (f) => f.type.startsWith('image/') || f.type === 'application/pdf',
+    )
+    if (files.length === 0) return
+    // Keep default paste when the clipboard also carries text
+    if (!e.clipboardData.getData('text/plain')) e.preventDefault()
+    void addFiles(files)
   }
 
   function handleDrop(e: React.DragEvent<HTMLDivElement>) {
     e.preventDefault()
+    dragDepthRef.current = 0
     setDragActive(false)
     if (loading) return
     void addFiles(Array.from(e.dataTransfer.files))
@@ -385,6 +450,7 @@ export default function PlaygroundPage() {
 
   async function handleSend() {
     if (!effectiveModel || (!message.trim() && attachments.length === 0) || loading) return
+    if (preparingRef.current > 0) return
 
     const userMessage: ChatMessage = {
       id: crypto.randomUUID(),
@@ -424,9 +490,11 @@ export default function PlaygroundPage() {
     const controller = new AbortController()
     abortRef.current = controller
 
+    invalidatePreparation()
     setChatHistory(newHistory)
     setMessage('')
     setAttachments([])
+    attachmentsRef.current = []
     setLoading(true)
     setError(null)
     // Focus after React re-render from state updates above
@@ -629,7 +697,7 @@ export default function PlaygroundPage() {
     }
   }
 
-  const canSend = !!effectiveModel && (!!message.trim() || attachments.length > 0) && !loading
+  const canSend = !!effectiveModel && (!!message.trim() || attachments.length > 0) && !loading && preparing === 0
   const isEmbedding = effectiveTab === 'embedding'
 
   return (
@@ -1003,11 +1071,16 @@ export default function PlaygroundPage() {
                 )}
 
                 <div
-                  onDragOver={(e) => {
+                  onDragEnter={(e) => {
                     e.preventDefault()
+                    dragDepthRef.current += 1
                     setDragActive(true)
                   }}
-                  onDragLeave={() => setDragActive(false)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDragLeave={() => {
+                    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+                    if (dragDepthRef.current === 0) setDragActive(false)
+                  }}
                   onDrop={handleDrop}
                   data-testid="composer"
                   className={cn(
@@ -1015,8 +1088,8 @@ export default function PlaygroundPage() {
                     dragActive ? 'border-accent' : 'border-border',
                   )}
                 >
-                  {attachments.length > 0 && (
-                    <div className="flex flex-wrap gap-2 px-4 pt-3">
+                  {(attachments.length > 0 || preparing > 0) && (
+                    <div className="flex flex-wrap items-center gap-2 px-4 pt-3">
                       {attachments.map((a) => (
                         <AttachmentChip
                           key={a.id}
@@ -1024,6 +1097,11 @@ export default function PlaygroundPage() {
                           onRemove={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
                         />
                       ))}
+                      {preparing > 0 && (
+                        <span role="status" className="text-xs text-text-tertiary">
+                          Preparing attachments...
+                        </span>
+                      )}
                     </div>
                   )}
                   <textarea
@@ -1067,6 +1145,7 @@ export default function PlaygroundPage() {
                         disabled={loading || attachments.length >= MAX_ATTACHMENTS_PER_MESSAGE}
                         onClick={() => fileInputRef.current?.click()}
                         aria-label="Attach files"
+                        aria-busy={preparing > 0}
                         className="flex items-center justify-center w-8 h-8 rounded-lg text-text-tertiary hover:text-text-primary hover:bg-bg-secondary transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75} aria-hidden="true">
