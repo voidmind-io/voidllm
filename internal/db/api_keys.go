@@ -280,9 +280,9 @@ func (d *DB) UpdateAPIKey(ctx context.Context, id string, params UpdateAPIKeyPar
 		return d.GetAPIKey(ctx, id)
 	}
 
-	// The token and cost limits are budget limits: they apply to every active
-	// key of the budget lineage, so the new values are written to the sibling
-	// keys too. The other fields stay per key.
+	// The token and cost limits are budget limits: they apply to every
+	// non-deleted key of the budget lineage, so the new values are written to
+	// the sibling keys too. The other fields stay per key.
 	var sibClauses []string
 	var sibArgs []any
 	addSibling := func(col string, v any) {
@@ -313,6 +313,22 @@ func (d *DB) UpdateAPIKey(ctx context.Context, id string, params UpdateAPIKeyPar
 
 	var key *APIKey
 	err := d.WithTx(ctx, func(q Querier) error {
+		// A budget limit change is written to every non-deleted key of the
+		// lineage (expired ones included, so reactivating a key never brings
+		// back stale limits) in one statement, which takes the row locks in a
+		// single pass. Two concurrent edits on different keys of a lineage
+		// therefore queue instead of deadlocking on each other's rows.
+		if len(sibClauses) > 0 {
+			sibQuery := "UPDATE api_keys SET " + strings.Join(sibClauses, ", ") + ", updated_at = CURRENT_TIMESTAMP" +
+				" WHERE COALESCE(budget_key_id, id) = (SELECT COALESCE(budget_key_id, id) FROM api_keys WHERE id = " + p(len(sibArgs)+1) + " AND deleted_at IS NULL)" +
+				" AND org_id = (SELECT org_id FROM api_keys WHERE id = " + p(len(sibArgs)+2) + " AND deleted_at IS NULL)" +
+				" AND deleted_at IS NULL"
+			sibArgs = append(sibArgs, id, id)
+			if _, execErr := q.ExecContext(ctx, sibQuery, sibArgs...); execErr != nil {
+				return fmt.Errorf("update lineage limits: %w", translateError(execErr))
+			}
+		}
+
 		result, execErr := q.ExecContext(ctx, updateQuery, args...)
 		if execErr != nil {
 			return translateError(execErr)
@@ -329,29 +345,7 @@ func (d *DB) UpdateAPIKey(ctx context.Context, id string, params UpdateAPIKeyPar
 		row := q.QueryRowContext(ctx, selectQuery, id)
 		var scanErr error
 		key, scanErr = scanAPIKey(row)
-		if scanErr != nil {
-			return scanErr
-		}
-
-		if len(sibClauses) == 0 {
-			return nil
-		}
-		// The edited key now carries its lineage id in key.BudgetKeyID (nil
-		// means it is its own root).
-		lineage := key.ID
-		if key.BudgetKeyID != nil && *key.BudgetKeyID != "" {
-			lineage = *key.BudgetKeyID
-		}
-		nArgs := len(sibArgs)
-		sibQuery := "UPDATE api_keys SET " + strings.Join(sibClauses, ", ") + ", updated_at = CURRENT_TIMESTAMP" +
-			" WHERE COALESCE(budget_key_id, id) = " + p(nArgs+1) +
-			" AND id != " + p(nArgs+2) + " AND org_id = " + p(nArgs+3) +
-			" AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > " + p(nArgs+4) + ")"
-		sibArgs = append(sibArgs, lineage, key.ID, key.OrgID, FormatTimestamp(time.Now()))
-		if _, execErr := q.ExecContext(ctx, sibQuery, sibArgs...); execErr != nil {
-			return fmt.Errorf("update lineage limits: %w", translateError(execErr))
-		}
-		return nil
+		return scanErr
 	})
 	if err != nil {
 		return nil, fmt.Errorf("update api key %s: %w", id, err)
@@ -689,41 +683,15 @@ func (d *DB) RotateKeyTx(ctx context.Context, oldID string, oldExpiresAt string,
 	selectQuery := "SELECT " + apiKeySelectColumns +
 		" FROM api_keys WHERE id = " + p(1)
 
-	lineageQuery := "SELECT COALESCE(budget_key_id, id) FROM api_keys WHERE id = " + p(1) +
+	lineageQuery := "SELECT COALESCE(budget_key_id, id), daily_token_limit, monthly_token_limit, " +
+		"daily_cost_limit, monthly_cost_limit FROM api_keys WHERE id = " + p(1) +
 		" AND deleted_at IS NULL AND org_id = " + p(2)
 
 	var result RotateKeyTxResult
 	txErr := d.WithTx(ctx, func(q Querier) error {
-		// The new key shares the budget of the root of the old key's lineage.
-		var budgetKeyID string
-		if lineageErr := q.QueryRowContext(ctx, lineageQuery, oldID, newParams.OrgID).Scan(&budgetKeyID); lineageErr != nil {
-			return fmt.Errorf("resolve budget lineage: %w", translateError(lineageErr))
-		}
-
-		_, execErr := q.ExecContext(ctx, insertQuery,
-			newID.String(),
-			newParams.KeyHash,
-			newParams.KeyHint,
-			newParams.KeyType,
-			newParams.Name,
-			newParams.OrgID,
-			newParams.TeamID,
-			newParams.UserID,
-			newParams.ServiceAccountID,
-			newParams.DailyTokenLimit,
-			newParams.MonthlyTokenLimit,
-			newParams.RequestsPerMinute,
-			newParams.RequestsPerDay,
-			newParams.DailyCostLimit,
-			newParams.MonthlyCostLimit,
-			newParams.ExpiresAt,
-			newParams.CreatedBy,
-			budgetKeyID,
-		)
-		if execErr != nil {
-			return fmt.Errorf("insert new key: %w", translateError(execErr))
-		}
-
+		// Writing the old key's expiry first locks its row, so the limits
+		// read below cannot be changed by a concurrent edit before this
+		// transaction ends.
 		updateResult, execErr := q.ExecContext(ctx, updateQuery, oldExpiresAt, oldID)
 		if execErr != nil {
 			return fmt.Errorf("update old key expiry: %w", translateError(execErr))
@@ -734,6 +702,40 @@ func (d *DB) RotateKeyTx(ctx context.Context, oldID string, oldExpiresAt string,
 		}
 		if n == 0 {
 			return fmt.Errorf("update old key expiry: %w", ErrNotFound)
+		}
+
+		// The new key shares the budget of the root of the old key's lineage
+		// and takes the budget limits the old key holds right now.
+		var budgetKeyID string
+		var dailyTok, monthlyTok int64
+		var dailyCost, monthlyCost money.Micros
+		if lineageErr := q.QueryRowContext(ctx, lineageQuery, oldID, newParams.OrgID).Scan(
+			&budgetKeyID, &dailyTok, &monthlyTok, &dailyCost, &monthlyCost); lineageErr != nil {
+			return fmt.Errorf("resolve budget lineage: %w", translateError(lineageErr))
+		}
+
+		_, execErr = q.ExecContext(ctx, insertQuery,
+			newID.String(),
+			newParams.KeyHash,
+			newParams.KeyHint,
+			newParams.KeyType,
+			newParams.Name,
+			newParams.OrgID,
+			newParams.TeamID,
+			newParams.UserID,
+			newParams.ServiceAccountID,
+			dailyTok,
+			monthlyTok,
+			newParams.RequestsPerMinute,
+			newParams.RequestsPerDay,
+			dailyCost,
+			monthlyCost,
+			newParams.ExpiresAt,
+			newParams.CreatedBy,
+			budgetKeyID,
+		)
+		if execErr != nil {
+			return fmt.Errorf("insert new key: %w", translateError(execErr))
 		}
 
 		if copyErr := copyKeyAccessRows(ctx, q, d.dialect, "key_model_access", "model_name", oldID, newID.String()); copyErr != nil {

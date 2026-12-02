@@ -217,3 +217,73 @@ func (d *DB) sqlGetAPIKeyIncludingDeleted(ctx context.Context, id string) (*APIK
 	row := d.sql.QueryRowContext(ctx, "SELECT "+apiKeySelectColumns+" FROM api_keys WHERE id = "+d.dialect.Placeholder(1), id)
 	return scanAPIKey(row)
 }
+
+// TestRotateKeyTx_UsesLimitsOfOldRowInTransaction verifies that the new key
+// takes the budget limits the old key holds when the rotation runs, not the
+// ones in the params (read before the transaction), so a limit change made in
+// between is not lost.
+func TestRotateKeyTx_UsesLimitsOfOldRowInTransaction(t *testing.T) {
+	t.Parallel()
+
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "O", Slug: "lineage-race-org"})
+		user := mustCreateUser(t, d, CreateUserParams{Email: "lineage-race@example.com", DisplayName: "U"})
+		team := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "T", Slug: "lineage-race-team"})
+		params := testKeyParams(org.ID, user.ID, team.ID, user.ID)
+		params.DailyTokenLimit = 100
+		root := mustCreateAPIKey(t, d, params)
+
+		stale := root // the limits a handler read before the concurrent edit
+		daily := int64(40)
+		if _, err := d.UpdateAPIKey(ctx, root.ID, UpdateAPIKeyParams{DailyTokenLimit: &daily}); err != nil {
+			t.Fatalf("UpdateAPIKey: %v", err)
+		}
+		res, err := d.RotateKeyTx(ctx, root.ID, FormatTimestamp(time.Now().Add(time.Hour)), CreateAPIKeyParams{
+			KeyHash: keygen.Hash("vl_uk_lineagerace0000000000000000000000000000000000", testHMACSecret),
+			KeyHint: "hint", KeyType: stale.KeyType, Name: "rotated", OrgID: stale.OrgID,
+			TeamID: stale.TeamID, UserID: stale.UserID, CreatedBy: user.ID,
+			DailyTokenLimit: stale.DailyTokenLimit,
+		})
+		if err != nil {
+			t.Fatalf("RotateKeyTx: %v", err)
+		}
+		if res.NewKey.DailyTokenLimit != 40 {
+			t.Errorf("new key daily limit = %d, want 40 (the old row's current value)", res.NewKey.DailyTokenLimit)
+		}
+	})
+}
+
+// TestUpdateAPIKey_BudgetLimitsReachExpiredLineageKey verifies that an expired
+// but not deleted key of the lineage gets the new budget limits too, so it
+// never comes back with stale ones.
+func TestUpdateAPIKey_BudgetLimitsReachExpiredLineageKey(t *testing.T) {
+	t.Parallel()
+
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "O", Slug: "lineage-exp-org"})
+		user := mustCreateUser(t, d, CreateUserParams{Email: "lineage-exp@example.com", DisplayName: "U"})
+		team := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "T", Slug: "lineage-exp-team"})
+		params := testKeyParams(org.ID, user.ID, team.ID, user.ID)
+		params.DailyTokenLimit = 100
+		root := mustCreateAPIKey(t, d, params)
+		second := rotateForTest(t, d, root, "vl_uk_lineageexp100000000000000000000000000000000", user.ID)
+
+		past := FormatTimestamp(time.Now().Add(-time.Hour))
+		if _, err := d.UpdateAPIKey(ctx, root.ID, UpdateAPIKeyParams{ExpiresAt: &past}); err != nil {
+			t.Fatalf("expire root: %v", err)
+		}
+		daily := int64(7)
+		if _, err := d.UpdateAPIKey(ctx, second.ID, UpdateAPIKeyParams{DailyTokenLimit: &daily}); err != nil {
+			t.Fatalf("UpdateAPIKey: %v", err)
+		}
+		got, err := d.GetAPIKey(ctx, root.ID)
+		if err != nil {
+			t.Fatalf("GetAPIKey: %v", err)
+		}
+		if got.DailyTokenLimit != 7 {
+			t.Errorf("expired root daily limit = %d, want 7", got.DailyTokenLimit)
+		}
+	})
+}
