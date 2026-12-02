@@ -336,20 +336,22 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// PII scanning. Narrow the model to the deployments that can serve the
 	// endpoint; a model with none is a clean client error, never an upstream
 	// call.
-	if format.native() {
-		usable, block := p.nativeUsableModel(model, format)
-		switch block {
-		case nativeProviderBlocked:
+	maxFallbackDepth := p.FallbackMaxDepth
+	usable, block := p.endpointUsableModel(model, format, upstreamPath)
+	switch block {
+	case nativeProviderBlocked:
+		// The requested model cannot serve the endpoint. That is only an
+		// error when no fallback target can either; otherwise tryModel skips
+		// this model without sending anything and the chain takes over.
+		if !p.fallbackServes(model, format, upstreamPath, keyInfo, maxFallbackDepth) {
 			return apierror.SendProxy(c, fiber.StatusBadRequest,
 				"bad_request", "endpoint not supported for this model")
-		case nativePIIBlocked:
-			return apierror.SendProxy(c, fiber.StatusBadRequest,
-				"bad_request", "not available while PII filtering is enabled for this model")
 		}
-		model = usable
-	} else if upstreamPath != "chat/completions" && !p.chainServesPath(model, upstreamPath) {
+	case nativePIIBlocked:
 		return apierror.SendProxy(c, fiber.StatusBadRequest,
-			"bad_request", "endpoint not supported for this model")
+			"bad_request", "not available while PII filtering is enabled for this model")
+	default:
+		model = usable
 	}
 
 	// visited tracks the canonical names of all models attempted in this
@@ -476,7 +478,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			break
 		}
 
-		next, hasFallback := p.nextFallback(currentModel.Name, visited, format, keyInfo)
+		next, hasFallback := p.nextFallback(currentModel.Name, visited, format, upstreamPath, keyInfo)
 		if !hasFallback {
 			// No fallback model configured — keep resp as-is so it can be
 			// forwarded to the client (even if it is a 5xx).
@@ -645,6 +647,17 @@ func (p *ProxyHandler) tryModel(
 	envelope requestEnvelope,
 	maxRespBody int,
 ) (*http.Response, context.CancelFunc, Adapter, Deployment, error, int, error) {
+	// Drop deployments that cannot serve this endpoint before the router
+	// orders them and applies its retry limit, so an incompatible deployment
+	// can never take the place of a compatible one. A model left with none
+	// sends nothing and reports errEndpointUnsupported.
+	reqPath := path.Clean(strings.TrimPrefix(c.Path(), "/v1/"))
+	usableModel, usableBlock := p.endpointUsableModel(model, formatForPath(reqPath), reqPath)
+	if usableBlock != nativeUsable {
+		return nil, nil, nil, Deployment{}, errEndpointUnsupported, 0, nil
+	}
+	model = usableModel
+
 	// Build the ordered list of deployment candidates. When Router is nil or
 	// the model has no multi-deployment configuration, synthesize a single
 	// candidate from the model's own fields so the retry loop is uniform.
