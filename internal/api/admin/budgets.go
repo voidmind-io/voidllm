@@ -345,7 +345,7 @@ func (h *Handler) budgetSubjects(c fiber.Ctx, caller *auth.KeyInfo) ([]budgetSub
 	for i := range keys {
 		k := &keys[i]
 		subjects = append(subjects, budgetSubject{
-			scope: "key", id: k.ID, name: k.Name, counterKey: ratelimit.KeyScope(k.ID),
+			scope: "key", id: k.ID, name: k.Name, counterKey: ratelimit.KeyScope(budgetKeyID(k)),
 			dailyTok: k.DailyTokenLimit, monthlyTok: k.MonthlyTokenLimit,
 			dailyCost: k.DailyCostLimit, monthlyCost: k.MonthlyCostLimit,
 		})
@@ -354,4 +354,14 @@ func (h *Handler) budgetSubjects(c fiber.Ctx, caller *auth.KeyInfo) ([]budgetSub
 		subjects = subjects[:maxBudgetSubjects]
 	}
 	return subjects, nil
+}
+
+// budgetKeyID returns the ID the key's budget counters are keyed by: the root
+// of its rotation lineage, or its own ID when it was never rotated from
+// another key.
+func budgetKeyID(k *db.APIKey) string {
+	if k.BudgetKeyID != nil && *k.BudgetKeyID != "" {
+		return *k.BudgetKeyID
+	}
+	return k.ID
 }

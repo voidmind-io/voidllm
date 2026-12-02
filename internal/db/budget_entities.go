@@ -164,7 +164,7 @@ func (d *DB) ListKeysWithBudgets(ctx context.Context, orgID string, f KeyBudgetF
 			&k.RequestsPerMinute, &k.RequestsPerDay,
 			&k.DailyCostLimit, &k.MonthlyCostLimit,
 			&k.ExpiresAt, &k.LastUsedAt,
-			&k.CreatedBy, &k.CreatedAt, &k.UpdatedAt, &k.DeletedAt,
+			&k.CreatedBy, &k.CreatedAt, &k.UpdatedAt, &k.DeletedAt, &k.BudgetKeyID,
 		); err != nil {
 			return nil, fmt.Errorf("ListKeysWithBudgets scan: %w", err)
 		}

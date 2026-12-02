@@ -19,6 +19,10 @@ type KeyRecord struct {
 	ID string
 	// KeyHash is the HMAC-SHA256 hash of the raw key used as the cache key.
 	KeyHash string
+	// BudgetKeyID is the key ID the key's token and cost budget counters are
+	// keyed by. Empty when the key is its own budget root (never rotated from
+	// another key).
+	BudgetKeyID string
 	// KeyType is one of the keygen package constants (user_key, team_key, sa_key, session_key).
 	KeyType string
 	// Name is the human-readable label assigned to the key.
@@ -162,7 +166,8 @@ SELECT
     CASE WHEN u.id IS NOT NULL THEN 1 ELSE 0 END,
     CASE WHEN m.id IS NOT NULL THEN 1 ELSE 0 END,
     CASE WHEN t.id IS NOT NULL THEN 1 ELSE 0 END,
-    CASE WHEN tm.id IS NOT NULL THEN 1 ELSE 0 END
+    CASE WHEN tm.id IS NOT NULL THEN 1 ELSE 0 END,
+    COALESCE(k.budget_key_id, '')
 FROM api_keys k
 JOIN organizations o ON o.id = k.org_id AND o.deleted_at IS NULL
 LEFT JOIN service_accounts sa ON sa.id = k.service_account_id AND k.key_type = 'sa_key' AND sa.org_id = k.org_id
@@ -208,6 +213,7 @@ func scanKeyRecord(row interface {
 		&r.IsSystemAdmin, &r.MembershipRole,
 		&r.ServiceAccountTeamID, &serviceAccountActive,
 		&userActive, &membershipExists, &teamActive, &teamMemberExists,
+		&r.BudgetKeyID,
 	); err != nil {
 		return KeyRecord{}, fmt.Errorf("scan row: %w", err)
 	}

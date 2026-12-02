@@ -371,18 +371,26 @@ func (d *DB) GetCrossOrgUsageAggregates(ctx context.Context, from, to time.Time,
 }
 
 // QueryUsageSeed implements ratelimit.UsageSeeder. It returns rows of
-// (key_id, team_id, org_id, user_id, total_tokens, cost_estimate, in_day) for
-// all usage events recorded on or after monthStart. team_id and user_id are
+// (budget_key_id, team_id, org_id, user_id, total_tokens, cost_estimate,
+// in_day) for all usage events recorded on or after monthStart. team_id and user_id are
 // returned as empty strings when NULL; cost_estimate is returned in major
 // currency units as a float, 0 when NULL (no pricing configured); in_day is 1
 // for events recorded on or after dayStart and 0 otherwise, so one read
 // serves both the monthly and the daily window. The returned *sql.Rows must
-// be closed by the caller.
+// be closed by the caller. The key id of a row is the budget key of the
+// event's key (api_keys.budget_key_id), so usage of a rotated key counts
+// toward the budget lineage it shares; it is the event's own key_id when the
+// key has none or is no longer in api_keys.
 func (d *DB) QueryUsageSeed(ctx context.Context, monthStart, dayStart time.Time) (*sql.Rows, error) {
-	query := "SELECT key_id, COALESCE(team_id, ''), org_id, COALESCE(user_id, ''), total_tokens, " +
-		"COALESCE(cost_estimate, 0), " +
-		"CASE WHEN created_at >= " + d.dialect.Placeholder(1) + " THEN 1 ELSE 0 END " +
-		"FROM usage_events WHERE created_at >= " + d.dialect.Placeholder(2)
+	// The api_keys join has no deleted_at filter on purpose: the lineage must
+	// resolve for soft-deleted keys too, or their usage would drop out of the
+	// shared budget.
+	query := "SELECT COALESCE(k.budget_key_id, usage_events.key_id), COALESCE(usage_events.team_id, ''), usage_events.org_id, " +
+		"COALESCE(usage_events.user_id, ''), usage_events.total_tokens, " +
+		"COALESCE(usage_events.cost_estimate, 0), " +
+		"CASE WHEN usage_events.created_at >= " + d.dialect.Placeholder(1) + " THEN 1 ELSE 0 END " +
+		"FROM usage_events LEFT JOIN api_keys k ON k.id = usage_events.key_id " +
+		"WHERE usage_events.created_at >= " + d.dialect.Placeholder(2)
 	rows, err := d.sql.QueryContext(ctx, query, FormatTimestamp(dayStart), FormatTimestamp(monthStart))
 	if err != nil {
 		return nil, fmt.Errorf("QueryUsageSeed: %w", err)
@@ -393,7 +401,7 @@ func (d *DB) QueryUsageSeed(ctx context.Context, monthStart, dayStart time.Time)
 // QueryUsageTotals implements ratelimit.UsageSeeder. It aggregates the usage
 // events recorded from from (inclusive) until until (exclusive; the zero time
 // means no upper bound) and returns one row per (org_id, team_id, user_id,
-// key_id) with the columns (org_id, team_id, user_id, key_id, tokens,
+// budget key id) with the columns (org_id, team_id, user_id, key_id, tokens,
 // cost_nanos, day_tokens, day_cost_nanos): tokens and cost sum every event
 // in the range, the day columns only those recorded on or after dayStart.
 // team_id and user_id are empty strings when NULL. Costs are integers in
@@ -403,10 +411,12 @@ func (d *DB) QueryUsageSeed(ctx context.Context, monthStart, dayStart time.Time)
 // counted event by event. Events without pricing cost 0, and negative token
 // counts or costs count as 0. The range filter uses the created_at index, so
 // the cost of the query follows the size of the range. The returned *sql.Rows
-// must be closed by the caller.
+// must be closed by the caller. The key_id column is the budget key of the
+// event's key (api_keys.budget_key_id, see QueryUsageSeed), not necessarily
+// the key that made the request.
 func (d *DB) QueryUsageTotals(ctx context.Context, from, until, dayStart time.Time) (*sql.Rows, error) {
 	p := d.dialect.Placeholder
-	const tokens = "CASE WHEN total_tokens > 0 THEN total_tokens ELSE 0 END"
+	const tokens = "CASE WHEN ue.total_tokens > 0 THEN ue.total_tokens ELSE 0 END"
 	// FLOOR(x + 0.5) rounds half up on both dialects; ROUND would not
 	// (PostgreSQL rounds double precision half to even). cost_estimate is
 	// single precision on PostgreSQL and is widened before the arithmetic,
@@ -417,31 +427,39 @@ func (d *DB) QueryUsageTotals(ctx context.Context, from, until, dayStart time.Ti
 	// portable across both dialects.
 	const eventCap = "1000000000000000.0"
 	const sumCap = "9000000000000000000.0"
-	const nanos = "CASE WHEN cost_estimate > 0 THEN CASE WHEN " +
-		"CAST(cost_estimate AS DOUBLE PRECISION) * 1000000000.0 >= " + eventCap + " THEN " + eventCap + " ELSE " +
-		"FLOOR(CAST(cost_estimate AS DOUBLE PRECISION) * 1000000000.0 + 0.5) END ELSE 0 END"
+	const nanos = "CASE WHEN ue.cost_estimate > 0 THEN CASE WHEN " +
+		"CAST(ue.cost_estimate AS DOUBLE PRECISION) * 1000000000.0 >= " + eventCap + " THEN " + eventCap + " ELSE " +
+		"FLOOR(CAST(ue.cost_estimate AS DOUBLE PRECISION) * 1000000000.0 + 0.5) END ELSE 0 END"
 	capped := func(col string) string {
 		return "CAST(CASE WHEN " + col + " > " + sumCap + " THEN " + sumCap + " ELSE " + col + " END AS BIGINT)"
 	}
+	// A rotated key shares the budget of its lineage root, so events are
+	// attributed to k.budget_key_id when the key has one.
+	const budgetKey = "COALESCE(k.budget_key_id, ue.key_id)"
 	// The sums are aggregated as double precision in an inner query and capped
 	// and cast in the outer one, so the capped expression is not repeated
 	// (SQLite placeholders cannot be reused). The day start is bound twice
 	// for the same reason.
+	// The api_keys join has no deleted_at filter on purpose: the lineage must
+	// resolve for soft-deleted keys too, or their usage would drop out of the
+	// shared budget.
 	query := "SELECT org_id, team_id, user_id, key_id, tokens, " + capped("cost_nanos") + ", day_tokens, " +
 		capped("day_cost_nanos") + " FROM (" +
-		"SELECT org_id, COALESCE(team_id, '') AS team_id, COALESCE(user_id, '') AS user_id, key_id, " +
+		"SELECT ue.org_id AS org_id, COALESCE(ue.team_id, '') AS team_id, COALESCE(ue.user_id, '') AS user_id, " +
+		budgetKey + " AS key_id, " +
 		"CAST(COALESCE(SUM(" + tokens + "), 0) AS BIGINT) AS tokens, " +
 		"CAST(COALESCE(SUM(" + nanos + "), 0) AS DOUBLE PRECISION) AS cost_nanos, " +
-		"CAST(COALESCE(SUM(CASE WHEN created_at >= " + p(1) + " THEN " + tokens + " ELSE 0 END), 0) AS BIGINT) AS day_tokens, " +
-		"CAST(COALESCE(SUM(CASE WHEN created_at >= " + p(2) + " THEN " + nanos + " ELSE 0 END), 0) AS DOUBLE PRECISION) AS day_cost_nanos " +
-		"FROM usage_events WHERE created_at >= " + p(3)
+		"CAST(COALESCE(SUM(CASE WHEN ue.created_at >= " + p(1) + " THEN " + tokens + " ELSE 0 END), 0) AS BIGINT) AS day_tokens, " +
+		"CAST(COALESCE(SUM(CASE WHEN ue.created_at >= " + p(2) + " THEN " + nanos + " ELSE 0 END), 0) AS DOUBLE PRECISION) AS day_cost_nanos " +
+		"FROM usage_events ue LEFT JOIN api_keys k ON k.id = ue.key_id " +
+		"WHERE ue.created_at >= " + p(3)
 	day := FormatTimestamp(dayStart)
 	args := []any{day, day, FormatTimestamp(from)}
 	if !until.IsZero() {
-		query += " AND created_at < " + p(4)
+		query += " AND ue.created_at < " + p(4)
 		args = append(args, FormatTimestamp(until))
 	}
-	query += " GROUP BY org_id, COALESCE(team_id, ''), COALESCE(user_id, ''), key_id) totals"
+	query += " GROUP BY ue.org_id, COALESCE(ue.team_id, ''), COALESCE(ue.user_id, ''), " + budgetKey + ") totals"
 
 	rows, err := d.sql.QueryContext(ctx, query, args...)
 	if err != nil {

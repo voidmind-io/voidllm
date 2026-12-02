@@ -937,32 +937,61 @@ func (h *Handler) UpdateAPIKey(c fiber.Ctx) error {
 	// than failing the request — the update itself already succeeded, and
 	// the next periodic reload (at most 30s later) will reconcile the cache
 	// regardless.
-	rec, err := h.DB.LoadActiveKey(c.Context(), existing.ID)
+	reload := h.refreshKeyCache(c.Context(), existing.ID, existing.KeyHash)
+
+	// A change to a token or cost limit was also written to the other active
+	// keys of the budget lineage: refresh them as well. One reload is
+	// published for the whole request.
+	if req.DailyTokenLimit != nil || req.MonthlyTokenLimit != nil || costLimits.Daily != nil || costLimits.Monthly != nil {
+		siblings, sibErr := h.DB.ListBudgetLineageKeys(c.Context(), existing.ID)
+		if sibErr != nil {
+			h.Log.ErrorContext(c.Context(), "update api key: list lineage keys", slog.String("error", sibErr.Error()))
+			reload = true
+		}
+		for i := range siblings {
+			if h.refreshKeyCache(c.Context(), siblings[i].ID, siblings[i].KeyHash) {
+				reload = true
+			}
+		}
+	}
+	if reload {
+		h.publishKeyReload("update api key")
+	}
+
+	return c.JSON(apiKeyToResponse(apiKey))
+}
+
+// refreshKeyCache reloads the cache entry of key id (cached under keyHash)
+// from a fresh DB read, or evicts it when the key is no longer active or
+// cacheable. Evictions are published to the other instances right away; the
+// result reports whether the caller still has to publish one key reload.
+func (h *Handler) refreshKeyCache(ctx context.Context, id, keyHash string) (reload bool) {
+	rec, err := h.DB.LoadActiveKey(ctx, id)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			h.KeyCache.Delete(existing.KeyHash)
+			h.KeyCache.Delete(keyHash)
 			if h.Redis != nil {
-				if pubErr := h.Redis.PublishInvalidation(c.Context(), voidredis.ChannelKeys, existing.KeyHash); pubErr != nil {
-					h.Log.LogAttrs(c.Context(), slog.LevelWarn, "redis: publish key invalidation failed",
+				if pubErr := h.Redis.PublishInvalidation(ctx, voidredis.ChannelKeys, keyHash); pubErr != nil {
+					h.Log.LogAttrs(ctx, slog.LevelWarn, "redis: publish key invalidation failed",
 						slog.String("error", pubErr.Error()),
 					)
 				}
 			}
 		} else {
-			h.Log.ErrorContext(c.Context(), "update api key: load for cache", slog.String("error", err.Error()))
+			h.Log.ErrorContext(ctx, "update api key: load for cache", slog.String("error", err.Error()))
 			// The update is committed; peers reload from the database even
 			// though the local cache could not be refreshed.
-			h.publishKeyReload("update api key")
+			reload = true
 		}
 	} else if !auth.Cacheable(*rec) {
-		h.Log.LogAttrs(c.Context(), slog.LevelWarn, "update api key: evicting non-cacheable key",
+		h.Log.LogAttrs(ctx, slog.LevelWarn, "update api key: evicting non-cacheable key",
 			slog.String("key_id", rec.ID),
 			slog.String("key_type", rec.KeyType),
 		)
 		h.KeyCache.Delete(rec.KeyHash)
 		if h.Redis != nil {
-			if pubErr := h.Redis.PublishInvalidation(c.Context(), voidredis.ChannelKeys, rec.KeyHash); pubErr != nil {
-				h.Log.LogAttrs(c.Context(), slog.LevelWarn, "redis: publish key invalidation failed",
+			if pubErr := h.Redis.PublishInvalidation(ctx, voidredis.ChannelKeys, rec.KeyHash); pubErr != nil {
+				h.Log.LogAttrs(ctx, slog.LevelWarn, "redis: publish key invalidation failed",
 					slog.String("error", pubErr.Error()),
 				)
 			}
@@ -970,16 +999,15 @@ func (h *Handler) UpdateAPIKey(c fiber.Ctx) error {
 	} else {
 		ki, ok := auth.KeyInfoFromRecord(*rec)
 		if !ok {
-			h.Log.LogAttrs(c.Context(), slog.LevelWarn, "update api key: could not resolve a definite role, defaulting to member",
+			h.Log.LogAttrs(ctx, slog.LevelWarn, "update api key: could not resolve a definite role, defaulting to member",
 				slog.String("key_type", rec.KeyType),
 				slog.String("key_id", rec.ID),
 			)
 		}
 		h.KeyCache.Set(rec.KeyHash, ki)
-		h.publishKeyReload("update api key")
+		reload = true
 	}
-
-	return c.JSON(apiKeyToResponse(apiKey))
+	return reload
 }
 
 // rotateKeyGracePeriod is the duration an old key remains valid after rotation.

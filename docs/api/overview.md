@@ -166,6 +166,8 @@ Management endpoints for organizations, teams, users, keys, models, and MCP serv
 | `DELETE` | `/api/v1/orgs/:org_id/keys/:key_id` |
 | `POST` | `/api/v1/orgs/:org_id/keys/:key_id/rotate` |
 
+Rotating a key carries its daily and monthly token and cost budget over to the new key; the old key's usage during its grace period counts toward the same budget. Changing a daily or monthly token or cost limit on either key applies it to every non-deleted key of the lineage. Request rate limits stay per key.
+
 ### Models
 
 `GET /api/v1/models/health` is open to any authenticated member. The other model routes require a system admin.

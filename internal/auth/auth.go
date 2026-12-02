@@ -17,6 +17,11 @@ import (
 type KeyInfo struct {
 	// ID is the unique identifier of the API key record.
 	ID string
+	// BudgetKeyID is the ID the key's token and cost budget counters are keyed
+	// by. A rotated key shares the budget of the key it replaced, so this is
+	// the root key ID of its rotation lineage; it equals ID for a key that was
+	// never created by a rotation.
+	BudgetKeyID string
 	// KeyType is the category of the key: keygen.KeyTypeUser, KeyTypeTeam, or KeyTypeSA.
 	KeyType string
 	// Role is the RBAC role assigned to this key: RoleSystemAdmin, RoleOrgAdmin, RoleTeamAdmin, or RoleMember.

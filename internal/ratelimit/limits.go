@@ -30,8 +30,13 @@ type Limits struct {
 // that are not team-scoped. Both are skipped by Checker and BudgetCounter
 // implementations when empty.
 type Scopes struct {
-	// KeyID is the API key's own ID. Always non-empty.
+	// KeyID is the API key's own ID. Always non-empty. Request rate limits
+	// (RPM/RPD) are counted per KeyID.
 	KeyID string
+	// BudgetKeyID is the ID the key's token and cost budget counters are
+	// keyed by. A rotated key shares the budget of the key it replaced, so it
+	// carries the lineage's root key ID. Empty means KeyID.
+	BudgetKeyID string
 	// UserID is the ID of the user the key belongs to, for enforcing per-user
 	// limits set on the org membership across every key that user owns in
 	// this org. Empty for keys that are not user-scoped.
@@ -41,6 +46,14 @@ type Scopes struct {
 	TeamID string
 	// OrgID is the organization the key belongs to. Always non-empty.
 	OrgID string
+}
+
+// budgetKey returns the ID the key-scope budget counters are keyed by.
+func (s Scopes) budgetKey() string {
+	if s.BudgetKeyID != "" {
+		return s.BudgetKeyID
+	}
+	return s.KeyID
 }
 
 // ScopeLimits pairs each scope in Scopes with the Limits that apply to it.
