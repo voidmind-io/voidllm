@@ -395,10 +395,13 @@ func (a *Application) setupRoutes() {
 	if adminBodyLimit <= 0 {
 		adminBodyLimit = config.DefaultAdminMaxRequestBody
 	}
-	if proxyMax := a.cfg.Server.Proxy.MaxRequestBody; proxyMax > 0 && adminBodyLimit > proxyMax {
+	proxyMax := a.cfg.Server.Proxy.MaxRequestBody
+	if proxyMax > 0 && adminBodyLimit > proxyMax {
 		adminBodyLimit = proxyMax
 	}
-	if adminBodyLimit < fiber.DefaultBodyLimit {
+	// Fiber's 4 MiB default is a floor for the admin API itself, but never
+	// lifts the limit above the proxy's.
+	if adminBodyLimit < fiber.DefaultBodyLimit && (proxyMax <= 0 || fiber.DefaultBodyLimit <= proxyMax) {
 		adminBodyLimit = fiber.DefaultBodyLimit
 	}
 

@@ -572,12 +572,12 @@ func TestPlaygroundTunnel_Streaming(t *testing.T) {
 
 // TestSetupRoutes_AdminTimeoutsFloorWhenProxySmaller covers the regime where
 // the proxy's configured values are BELOW the admin app's own floor: the
-// floor (30s / fiber.DefaultBodyLimit) applies.
+// floor (30s) applies, and the body limit never exceeds the proxy limit.
 func TestSetupRoutes_AdminTimeoutsFloorWhenProxySmaller(t *testing.T) {
 	t.Parallel()
 
 	upstream, _ := tunnelUpstream(t)
-	// Proxy configured with values below the admin app's own 30s/4MB floor.
+	// Proxy configured with values below the admin app's own 30s floor.
 	proxyCfg := config.ProxyConfig{
 		ReadTimeout:    5 * time.Second,
 		WriteTimeout:   5 * time.Second,
@@ -592,8 +592,8 @@ func TestSetupRoutes_AdminTimeoutsFloorWhenProxySmaller(t *testing.T) {
 	if cfg.WriteTimeout != 30*time.Second {
 		t.Errorf("admin WriteTimeout = %v, want the 30s floor", cfg.WriteTimeout)
 	}
-	if cfg.BodyLimit != fiber.DefaultBodyLimit {
-		t.Errorf("admin BodyLimit = %d, want Fiber's default floor %d", cfg.BodyLimit, fiber.DefaultBodyLimit)
+	if cfg.BodyLimit != proxyCfg.MaxRequestBody {
+		t.Errorf("admin BodyLimit = %d, want the proxy limit %d (never above it)", cfg.BodyLimit, proxyCfg.MaxRequestBody)
 	}
 }
 

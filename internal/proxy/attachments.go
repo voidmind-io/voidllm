@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	stdjson "encoding/json"
 	"errors"
 	"net/url"
 	"strconv"
@@ -219,37 +220,99 @@ func (a attachment) toAnthropicBlock() anthropicContentBlock {
 
 // chatBodyHasAttachments reports whether a chat completions request body holds
 // a non-text content part (image_url, input_image, file, audio or any other
-// media type) in any message. The body is always parsed: a byte scan for type
-// names is bypassed by JSON unicode escapes in keys or values. It fails
-// closed, so a body or content value that cannot be parsed counts as carrying
-// attachments. Callers only run it for hops where anonymization applies.
+// media type) in any message. The body is always parsed, because a byte scan
+// for type names is bypassed by JSON unicode escapes. Keys are read with the
+// same exact-match semantics as the PII anonymizer, never with case-insensitive
+// struct decoding. It fails closed: a body, message or part that cannot be
+// parsed, an object holding a duplicate or case-variant spelling of a key that
+// matters ("messages", "content", "type"), or a "type" that is not a string
+// counts as carrying attachments. Callers only run it for hops where
+// anonymization applies.
 func chatBodyHasAttachments(body []byte) bool {
-	var doc struct {
-		Messages []struct {
-			Content jsonx.RawMessage `json:"content"`
-		} `json:"messages"`
-	}
-	if jsonx.Unmarshal(body, &doc) != nil {
+	doc, suspicious, err := scanObject(body, "messages")
+	if err != nil || suspicious {
 		return true
 	}
-	for _, m := range doc.Messages {
-		trimmed := bytes.TrimSpace(m.Content)
-		if len(trimmed) == 0 || trimmed[0] != '[' {
-			continue
-		}
-		var parts []struct {
-			Type string `json:"type"`
-		}
-		if jsonx.Unmarshal(trimmed, &parts) != nil {
+	rawMessages, ok := doc["messages"]
+	if !ok {
+		return false
+	}
+	var messages []stdjson.RawMessage
+	if jsonx.Unmarshal(rawMessages, &messages) != nil {
+		return true
+	}
+	for _, rawMsg := range messages {
+		msg, suspicious, err := scanObject(rawMsg, "content")
+		if err != nil || suspicious {
 			return true
 		}
-		for _, p := range parts {
-			if p.Type != "text" {
+		content := bytes.TrimSpace(msg["content"])
+		if len(content) == 0 || content[0] != '[' {
+			continue
+		}
+		var parts []stdjson.RawMessage
+		if jsonx.Unmarshal(content, &parts) != nil {
+			return true
+		}
+		for _, rawPart := range parts {
+			part, suspicious, err := scanObject(rawPart, "type")
+			if err != nil || suspicious {
+				return true
+			}
+			var typ string
+			if jsonx.Unmarshal(part["type"], &typ) != nil || typ != "text" {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// scanObject reads the members of the JSON object raw with exact key matching.
+// suspicious is true when a key listed in watch occurs more than once, or when
+// any key equals a watched key case-insensitively without being identical to
+// it. err is non-nil when raw is not a JSON object.
+func scanObject(raw []byte, watch ...string) (fields map[string]stdjson.RawMessage, suspicious bool, err error) {
+	dec := stdjson.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, false, err
+	}
+	if d, ok := tok.(stdjson.Delim); !ok || d != '{' {
+		return nil, false, errors.New("not an object")
+	}
+	fields = make(map[string]stdjson.RawMessage)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, false, err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, false, errors.New("bad key")
+		}
+		var val stdjson.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return nil, false, err
+		}
+		for _, w := range watch {
+			if strings.EqualFold(key, w) && key != w {
+				suspicious = true
+			}
+		}
+		if _, dup := fields[key]; dup {
+			for _, w := range watch {
+				if key == w {
+					suspicious = true
+				}
+			}
+		}
+		fields[key] = val
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, false, err
+	}
+	return fields, suspicious, nil
 }
 
 // bedrockDocNamer assigns Converse document names. Bedrock restricts names to
