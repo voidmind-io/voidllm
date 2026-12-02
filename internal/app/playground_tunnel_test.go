@@ -855,3 +855,62 @@ func TestSetupRoutes_TunnelStreamBudget_SinglePortUnlimitedWriteTimeout(t *testi
 		t.Errorf("tunnelStreamBudget = %v, want 0 when the hosting app has no WriteTimeout configured", a.tunnelStreamBudget)
 	}
 }
+
+// TestProxyApp_OversizedBodyReturnsJSON413 verifies that, in single-port mode,
+// a body over max_request_body is answered with the JSON request_too_large
+// error on /v1/* and on the playground tunnel, and with the Anthropic envelope
+// on /v1/messages, instead of the server's plain text.
+func TestProxyApp_OversizedBodyReturnsJSON413(t *testing.T) {
+	t.Parallel()
+
+	upstream, _ := tunnelUpstream(t)
+	a := newTunnelTestApp(t, upstream.URL, 18094, 0, config.ProxyConfig{MaxRequestBody: 1024 * 1024})
+	rawKey := issueTunnelTestKey(t, a, auth.KeyInfo{ID: "key-big3", OrgID: "org-1", Role: "member"})
+	baseURL := startTunnelListener(t, a.proxyApp)
+
+	tests := []struct {
+		path     string
+		wantCode bool // OpenAI-style envelope with code; otherwise Anthropic
+	}{
+		{"/v1/chat/completions", true},
+		{"/api/v1/playground/chat/completions", true},
+		{"/v1/messages", false},
+	}
+	for _, tc := range tests {
+		conn, err := net.Dial("tcp", strings.TrimPrefix(baseURL, "http://"))
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n", tc.path, rawKey, 5*1024*1024)
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			conn.Close()
+			t.Fatalf("%s: read response: %v", tc.path, err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		conn.Close()
+
+		if resp.StatusCode != http.StatusRequestEntityTooLarge {
+			t.Fatalf("%s: status = %d, want 413; body %s", tc.path, resp.StatusCode, b)
+		}
+		var eb struct {
+			Type  string `json:"type"`
+			Error struct {
+				Code    string `json:"code"`
+				Type    string `json:"type"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(b, &eb); err != nil {
+			t.Fatalf("%s: body %s is not JSON: %v", tc.path, b, err)
+		}
+		if tc.wantCode && eb.Error.Code != "request_too_large" {
+			t.Errorf("%s: body = %s, want code request_too_large", tc.path, b)
+		}
+		if !tc.wantCode && (eb.Type != "error" || eb.Error.Message == "") {
+			t.Errorf("%s: body = %s, want Anthropic error envelope", tc.path, b)
+		}
+	}
+}

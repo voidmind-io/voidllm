@@ -304,6 +304,7 @@ func (a *Application) setupRoutes() {
 		WriteTimeout:   a.cfg.Server.Proxy.WriteTimeout,
 		IdleTimeout:    a.cfg.Server.Proxy.IdleTimeout,
 		BodyLimit:      a.cfg.Server.Proxy.MaxRequestBody,
+		ErrorHandler:   bodyLimitErrorHandler,
 		ReadBufferSize: 16384, // 16 KB — default 4 KB too small for browser headers
 		JSONEncoder:    func(v any) ([]byte, error) { return jsonx.Marshal(v) },
 		JSONDecoder:    func(data []byte, v any) error { return jsonx.Unmarshal(data, v) },
@@ -410,7 +411,7 @@ func (a *Application) setupRoutes() {
 		WriteTimeout:   adminWriteTimeout,
 		IdleTimeout:    60 * time.Second,
 		BodyLimit:      adminBodyLimit,
-		ErrorHandler:   adminErrorHandler,
+		ErrorHandler:   bodyLimitErrorHandler,
 		ReadBufferSize: 16384, // 16 KB — default 4 KB too small for browser headers
 		JSONEncoder:    func(v any) ([]byte, error) { return jsonx.Marshal(v) },
 		JSONDecoder:    func(data []byte, v any) error { return jsonx.Unmarshal(data, v) },
@@ -521,15 +522,16 @@ func (a *Application) startListening() {
 	}()
 }
 
-// adminErrorHandler is the admin app's Fiber error handler in dual-port mode.
-// A request over the body limit is rejected by the server before routing; it
-// is answered with the same JSON error the proxy sends instead of Fiber's
-// plain text, so the Playground can show a clear message. Everything else
+// bodyLimitErrorHandler is the Fiber error handler of the proxy app and of the
+// admin app in dual-port mode. A request over the body limit is rejected by the
+// server before routing; it is answered with the JSON request_too_large error
+// (the Anthropic envelope on /v1/messages paths) instead of Fiber's plain
+// text, so clients and the Playground get a clear message. Everything else
 // keeps Fiber's default handling.
-func adminErrorHandler(c fiber.Ctx, err error) error {
+func bodyLimitErrorHandler(c fiber.Ctx, err error) error {
 	var fe *fiber.Error
 	if errors.As(err, &fe) && fe.Code == fiber.StatusRequestEntityTooLarge {
-		return apierror.Send(c, fiber.StatusRequestEntityTooLarge,
+		return apierror.SendProxy(c, fiber.StatusRequestEntityTooLarge,
 			"request_too_large", "request body exceeds size limit")
 	}
 	return fiber.DefaultErrorHandler(c, err)
