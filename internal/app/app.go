@@ -24,6 +24,7 @@ import (
 	otelapi "go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/voidmind-io/voidllm/internal/alerts"
 	"github.com/voidmind-io/voidllm/internal/api/admin"
 	apihealth "github.com/voidmind-io/voidllm/internal/api/health"
 	"github.com/voidmind-io/voidllm/internal/audit"
@@ -94,6 +95,8 @@ type Application struct {
 	mcpLogger        *usage.MCPLogger
 	auditLogger      *audit.Logger
 	retentionCleaner *retention.Cleaner
+	// alertService evaluates budget thresholds and delivers alerts.
+	alertService     *alerts.Service
 	healthChecker    *health.Checker
 	mcpHealthChecker *health.MCPHealthChecker
 
@@ -1222,6 +1225,17 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	adminHandler.FallbackMaxDepth = cfg.Settings.FallbackMaxDepth
 	adminHandler.Currency = cfg.Settings.Currency
 	adminHandler.BudgetCounter = budgetCounter
+	alertSender := alerts.NewSender(cfg.Settings.MCP.AllowPrivateURLs)
+	adminHandler.AlertSender = alertSender
+	alertService := alerts.New(alerts.Config{
+		Store:         database,
+		Counter:       budgetCounter,
+		License:       licHolder,
+		EncryptionKey: encKey,
+		Sender:        alertSender,
+		Currency:      cfg.Settings.Currency,
+		Log:           log,
+	})
 
 	mcpLogger := usage.NewMCPLogger(database, 1000, log)
 	adminHandler.MCPLogger = mcpLogger
@@ -1294,6 +1308,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		mcpLogger:         mcpLogger,
 		auditLogger:       auditLogger,
 		retentionCleaner:  retentionCleaner,
+		alertService:      alertService,
 		healthChecker:     healthChecker,
 		mcpHealthChecker:  mcpHealthChecker,
 		shutdownState:     shutdownState,
@@ -1404,6 +1419,15 @@ func (a *Application) Start() error {
 				)
 			}
 		}),
+	)
+
+	// Budget alerts: workers deliver, the ticker evaluates thresholds. The
+	// stop function is registered after the ticker so it runs first on
+	// shutdown (LIFO); Tick is a no-op once the service is stopped.
+	a.alertService.Start()
+	a.stopFuncs = append(a.stopFuncs,
+		startTicker(time.Minute, a.alertService.Tick),
+		a.alertService.Stop,
 	)
 
 	// Register retention cleaner stop so it is halted during graceful shutdown.

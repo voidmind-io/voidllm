@@ -219,3 +219,72 @@ func TestMiddleware_Redaction_MultipleSecretsInOneRequest(t *testing.T) {
 		t.Errorf("description %q must contain non-sensitive \"issuer\" field", description)
 	}
 }
+
+// TestMiddleware_Redaction_BudgetAlertURLAndSecret verifies that the
+// destination URL and signing secret of a budget alert channel never reach the
+// audit description, while the URL of other resources stays visible.
+func TestMiddleware_Redaction_BudgetAlertURLAndSecret(t *testing.T) {
+	t.Parallel()
+
+	logger, database := setupMiddlewareLogger(t, "TestMiddleware_Redaction_BudgetAlert")
+	app := buildApp(t, logger, []middlewareRoute{
+		{method: "POST", path: "/orgs/:org_id/budget-alerts", handler: handlerWithStatus(201)},
+		{method: "PATCH", path: "/orgs/:org_id/budget-alerts/:id", handler: handlerWithStatus(200)},
+		{method: "POST", path: "/mcp-servers", handler: handlerWithStatus(201)},
+	})
+
+	send := func(method, path, body string) {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("app.Test: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	send("POST", "/api/v1/orgs/o1/budget-alerts", `{"name":"Ops","kind":"slack","url":"https://hooks.slack.com/services/T0/B0/TOKEN-ONE"}`)
+	send("PATCH", "/api/v1/orgs/o1/budget-alerts/c1", `{"URL":"https://hooks.slack.com/services/T0/B0/TOKEN-TWO","signing_secret":"whsec_leak"}`)
+	send("POST", "/api/v1/mcp-servers", `{"name":"m","url":"https://mcp.example.com/mcp"}`)
+
+	logger.Stop()
+
+	rows, err := database.SQL().QueryContext(context.Background(),
+		"SELECT resource_type, description FROM audit_logs ORDER BY timestamp")
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	defer rows.Close()
+	got := map[string][]string{}
+	for rows.Next() {
+		var rt, desc string
+		if err := rows.Scan(&rt, &desc); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		got[rt] = append(got[rt], desc)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows: %v", err)
+	}
+
+	if len(got["budget_alert"]) != 2 {
+		t.Fatalf("budget_alert rows = %v", got)
+	}
+	for _, d := range got["budget_alert"] {
+		for _, secret := range []string{"TOKEN-ONE", "TOKEN-TWO", "whsec_leak", "hooks.slack.com"} {
+			if strings.Contains(d, secret) {
+				t.Errorf("description %q leaks %q", d, secret)
+			}
+		}
+		if !strings.Contains(d, "[REDACTED]") {
+			t.Errorf("description %q lacks the redaction marker", d)
+		}
+	}
+	if !strings.Contains(got["budget_alert"][0], `"name":"Ops"`) {
+		t.Errorf("non-sensitive fields dropped: %q", got["budget_alert"][0])
+	}
+	if len(got["mcp_server"]) != 1 || !strings.Contains(got["mcp_server"][0], "mcp.example.com") {
+		t.Errorf("mcp server url must stay visible: %v", got["mcp_server"])
+	}
+}

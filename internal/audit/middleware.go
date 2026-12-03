@@ -28,6 +28,7 @@ import (
 //   - "auth_token":          createMCPServerRequest, updateMCPServerRequest (mcp_servers.go)
 //   - "oauth_client_secret": createMCPServerRequest, updateMCPServerRequest (mcp_servers.go)
 //   - "client_secret":       ssoConfigRequest (org_sso.go)
+//   - "signing_secret":      defense-in-depth for webhook signing secrets
 //   - "key":                 setLicenseRequest (license.go)
 //   - "token":               defense-in-depth for invite tokens and similar
 //     single-field token payloads
@@ -37,6 +38,7 @@ var sensitiveFields = map[string]struct{}{
 	"auth_token":          {},
 	"oauth_client_secret": {},
 	"client_secret":       {},
+	"signing_secret":      {},
 	"key":                 {},
 	"token":               {},
 }
@@ -57,6 +59,7 @@ var normalizeResourceType = map[string]string{
 	"mcp-servers":      "mcp_server",
 	"mcp-access":       "mcp_access",
 	"sso":              "sso_config",
+	"budget-alerts":    "budget_alert",
 	"settings":         "setting",
 }
 
@@ -118,7 +121,7 @@ func Middleware(logger *Logger) fiber.Handler {
 			}
 		}
 
-		description := buildDescription(c.Body())
+		description := buildDescriptionFor(resourceType, c.Body())
 
 		logger.Log(Event{
 			Timestamp:    time.Now().UTC(),
@@ -251,6 +254,39 @@ func parseRoute(c fiber.Ctx) (action, resourceType, resourceID string) {
 
 // redactedValue is the JSON literal substituted for any sensitive field value.
 const redactedValue = `"[REDACTED]"`
+
+// resourceSensitiveFields lists JSON field names that are sensitive only on
+// requests for one resource type. The destination "url" of a budget alert
+// channel embeds credentials (Slack and Teams webhook URLs), while "url" on
+// other resources, such as MCP servers, is not secret.
+var resourceSensitiveFields = map[string][]string{
+	"budget_alert": {"url"},
+}
+
+// buildDescriptionFor is buildDescription with the resource-specific
+// sensitive fields redacted as well.
+func buildDescriptionFor(resourceType string, body []byte) string {
+	fields := resourceSensitiveFields[resourceType]
+	if len(fields) == 0 || len(body) == 0 {
+		return buildDescription(body)
+	}
+	var raw map[string]any
+	if jsonx.Unmarshal(body, &raw) != nil {
+		return ""
+	}
+	for k := range raw {
+		for _, f := range fields {
+			if strings.EqualFold(k, f) {
+				raw[k] = "[REDACTED]"
+			}
+		}
+	}
+	redacted, err := jsonx.Marshal(raw)
+	if err != nil {
+		return ""
+	}
+	return buildDescription(redacted)
+}
 
 // buildDescription creates a compact JSON representation of the request body
 // fields that were sent. This shows exactly what the caller changed without

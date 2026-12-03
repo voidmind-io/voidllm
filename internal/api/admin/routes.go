@@ -168,6 +168,16 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	api.Delete("/orgs/:org_id/sso", auth.RequireRole(auth.RoleOrgAdmin), handler.DeleteOrgSSOConfig)
 	api.Post("/orgs/:org_id/sso/test", auth.RequireRole(auth.RoleOrgAdmin), handler.TestSSOConnection)
 
+	// Budget alert channels — org_admin and above; the handlers also enforce the
+	// org boundary. The static "events" path cannot collide with the :id routes
+	// because they use different methods.
+	api.Get("/orgs/:org_id/budget-alerts", auth.RequireRole(auth.RoleOrgAdmin), handler.ListBudgetAlertChannels)
+	api.Post("/orgs/:org_id/budget-alerts", auth.RequireRole(auth.RoleOrgAdmin), handler.CreateBudgetAlertChannel)
+	api.Get("/orgs/:org_id/budget-alerts/events", auth.RequireRole(auth.RoleOrgAdmin), handler.ListBudgetAlertEvents)
+	api.Patch("/orgs/:org_id/budget-alerts/:id", auth.RequireRole(auth.RoleOrgAdmin), handler.UpdateBudgetAlertChannel)
+	api.Delete("/orgs/:org_id/budget-alerts/:id", auth.RequireRole(auth.RoleOrgAdmin), handler.DeleteBudgetAlertChannel)
+	api.Post("/orgs/:org_id/budget-alerts/:id/test", auth.RequireRole(auth.RoleOrgAdmin), handler.TestBudgetAlertChannel)
+
 	// Global SSO configuration — system admin only, read-only view of YAML config.
 	api.Get("/settings/sso", auth.RequireRole(auth.RoleSystemAdmin), handler.GetGlobalSSOConfig)
 
