@@ -490,6 +490,12 @@ settings:
   # Currency of model prices, cost reports and cost limits (ISO 4217, default USD).
   # A label only: no exchange rates are applied.
   currency: USD
+
+  # Suggested list prices (data from models.dev, MIT). The bundled catalog is
+  # always available; this setting only enables the daily online refresh.
+  # See models/pricing.md.
+  pricing:
+    catalog_refresh: false
 ```
 
 ## Cache

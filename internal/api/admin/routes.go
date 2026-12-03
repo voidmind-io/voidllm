@@ -105,6 +105,11 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	api.Delete("/orgs/:org_id/keys/:key_id", auth.RequireRole(auth.RoleMember), handler.DeleteAPIKey)
 	api.Post("/orgs/:org_id/keys/:key_id/rotate", auth.RequireRole(auth.RoleMember), handler.RotateAPIKey)
 
+	// Suggested list prices (suggestions only, nothing is applied).
+	api.Get("/pricing/catalog/lookup", auth.RequireRole(auth.RoleOrgAdmin), handler.LookupPricing)
+	api.Get("/pricing/catalog/info", auth.RequireRole(auth.RoleOrgAdmin), handler.PricingCatalogInfo)
+	api.Get("/pricing/suggestions", auth.RequireRole(auth.RoleSystemAdmin), handler.PricingSuggestions)
+
 	// Models — global resources managed by system admins only.
 	// An org_admin in a multi-org deployment must not be able to add or modify
 	// models that are visible to all organisations.

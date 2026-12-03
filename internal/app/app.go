@@ -42,6 +42,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/metrics"
 	voidotel "github.com/voidmind-io/voidllm/internal/otel"
 	"github.com/voidmind-io/voidllm/internal/pii"
+	"github.com/voidmind-io/voidllm/internal/pricing"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
@@ -95,6 +96,9 @@ type Application struct {
 	mcpLogger        *usage.MCPLogger
 	auditLogger      *audit.Logger
 	retentionCleaner *retention.Cleaner
+	// pricingManager serves the suggested list price catalog and refreshes it
+	// when settings.pricing.catalog_refresh is enabled.
+	pricingManager *pricing.Manager
 	// alertService evaluates budget thresholds and delivers alerts.
 	alertService     *alerts.Service
 	healthChecker    *health.Checker
@@ -1232,6 +1236,16 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	adminHandler.MCPAllowedOrigins = cfg.Settings.MCP.AllowedOrigins
 	adminHandler.FallbackMaxDepth = cfg.Settings.FallbackMaxDepth
 	adminHandler.Currency = cfg.Settings.Currency
+	pricingManager, err := pricing.NewManager(pricing.Options{
+		Enabled:   cfg.Settings.Pricing.CatalogRefresh,
+		Store:     database,
+		UserAgent: "VoidLLM/" + apihealth.Version,
+		Log:       log,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("init pricing catalog: %w", err)
+	}
+	adminHandler.Pricing = pricingManager
 	adminHandler.BudgetCounter = budgetCounter
 	alertSender := alerts.NewSender(cfg.Settings.BudgetAlerts.AllowPrivateDestinations)
 	adminHandler.AlertSender = alertSender
@@ -1319,6 +1333,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		mcpLogger:         mcpLogger,
 		auditLogger:       auditLogger,
 		retentionCleaner:  retentionCleaner,
+		pricingManager:    pricingManager,
 		alertService:      alertService,
 		healthChecker:     healthChecker,
 		mcpHealthChecker:  mcpHealthChecker,
@@ -1438,6 +1453,10 @@ func (a *Application) Start() error {
 	a.alertService.Start()
 	a.stopFuncs = append(a.stopFuncs, startTicker(time.Minute, a.alertService.Tick))
 	a.stopFuncs = append(a.stopFuncs, a.alertService.Stop)
+
+	// The pricing manager loads its cache and refreshes in the background only
+	// when settings.pricing.catalog_refresh is enabled.
+	a.stopFuncs = append(a.stopFuncs, a.pricingManager.Start(context.Background()))
 
 	// Register retention cleaner stop so it is halted during graceful shutdown.
 	// LIFO ordering ensures retention stops before the usage and audit loggers.

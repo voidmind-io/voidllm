@@ -1,0 +1,180 @@
+{
+ "id": "amazon-bedrock",
+ "models": {
+  "amazon.nova-2-multimodal-embeddings-v1:0": {
+   "canonical_id": "amazon/nova-2-multimodal-embeddings",
+   "cost": {
+    "audio": {
+     "input": {
+      "price": 0.00014,
+      "unit": "second"
+     }
+    },
+    "image": {
+     "input": {
+      "price": 6e-05,
+      "unit": "image"
+     }
+    },
+    "multipliers": [
+     {
+      "factor": {
+       "audio": 0.8,
+       "image": 0.5,
+       "text": 0.5,
+       "video": 0.8
+      },
+      "when": {
+       "batch": {
+        "equals": true
+       }
+      }
+     }
+    ],
+    "text": {
+     "input": {
+      "price": 0.135
+     }
+    },
+    "video": {
+     "input": {
+      "price": 0.0007,
+      "unit": "second"
+     }
+    }
+   },
+   "id": "amazon.nova-2-multimodal-embeddings-v1:0",
+   "name": "Nova Multimodal Embeddings",
+   "type": "embedding"
+  },
+  "anthropic.claude-haiku-4-5-20251001-v1:0": {
+   "canonical_id": "anthropic/claude-haiku-4-5-20251001",
+   "cost": {
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.11,
+       "write": {
+        "1h": 2.2,
+        "5m": 1.375
+       }
+      },
+      "price": 1.1
+     },
+     "output": {
+      "price": 5.5
+     }
+    }
+   },
+   "id": "anthropic.claude-haiku-4-5-20251001-v1:0",
+   "name": "Claude Haiku 4.5",
+   "type": "chat"
+  },
+  "anthropic.claude-opus-4-7": {
+   "canonical_id": "anthropic/claude-opus-4-7",
+   "cost": {
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.55,
+       "write": {
+        "1h": 11,
+        "5m": 6.875
+       }
+      },
+      "price": 5.5
+     },
+     "output": {
+      "price": 27.5
+     }
+    }
+   },
+   "id": "anthropic.claude-opus-4-7",
+   "name": "Claude Opus 4.7",
+   "type": "chat"
+  },
+  "apac.amazon.nova-lite-v1:0": {
+   "canonical_id": "amazon/nova-lite",
+   "cost": {
+    "multipliers": [
+     {
+      "factor": {
+       "text": 0.5
+      },
+      "when": {
+       "batch": {
+        "equals": true
+       }
+      }
+     }
+    ],
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.01575,
+       "write": 0.063
+      },
+      "price": 0.063
+     },
+     "output": {
+      "price": 0.252
+     }
+    }
+   },
+   "id": "apac.amazon.nova-lite-v1:0",
+   "name": "Nova Lite (APAC)",
+   "type": "chat"
+  },
+  "au.anthropic.claude-haiku-5-5": {
+   "canonical_id": "anthropic/claude-haiku-5-5",
+   "cost": {
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.011,
+       "write": {
+        "1h": 0.22,
+        "5m": 0.1375
+       }
+      },
+      "overrides": [
+       {
+        "cache": {
+         "read": 0.055,
+         "write": {
+          "1h": 1.1,
+          "5m": 0.6875
+         }
+        },
+        "price": 0.55,
+        "when": {
+         "context": {
+          "gt": 100000
+         }
+        }
+       }
+      ],
+      "price": 0.11
+     },
+     "output": {
+      "overrides": [
+       {
+        "price": 2.75,
+        "when": {
+         "context": {
+          "gt": 100000
+         }
+        }
+       }
+      ],
+      "price": 0.55
+     }
+    }
+   },
+   "id": "au.anthropic.claude-haiku-5-5",
+   "name": "Claude Haiku 5.5 (AU)",
+   "type": "chat"
+  }
+ },
+ "name": "Amazon Bedrock"
+}

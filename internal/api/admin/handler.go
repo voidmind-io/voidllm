@@ -21,6 +21,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/health"
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/mcp"
+	"github.com/voidmind-io/voidllm/internal/pricing"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
@@ -78,6 +79,9 @@ type Handler struct {
 	// Currency is the ISO 4217 code that model prices and cost limits are
 	// denominated in, from settings.currency. Exposed read-only on GET /me.
 	Currency string
+	// Pricing holds the list price catalog. Nil serves the embedded catalog
+	// with refresh reported as disabled.
+	Pricing *pricing.Manager
 	// BudgetCounter provides the usage of token and cost budgets for
 	// GET /budgets/status. It must be the counter the proxy enforces with.
 	// Nil reports zero usage.

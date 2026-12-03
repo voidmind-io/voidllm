@@ -620,6 +620,15 @@ type BudgetAlertsConfig struct {
 	AllowPrivateDestinations bool `yaml:"allow_private_destinations" json:"allow_private_destinations"`
 }
 
+// PricingCatalogConfig controls the list price catalog that suggests model
+// prices. Prices are only ever suggestions; nothing is applied automatically.
+type PricingCatalogConfig struct {
+	// CatalogRefresh enables the daily online refresh of the list price
+	// catalog from models.dev. Default false: the catalog bundled with the
+	// binary is used and no network request is made.
+	CatalogRefresh bool `yaml:"catalog_refresh" json:"catalog_refresh"`
+}
+
 // MinBudgetAlertEventRetention is the shortest time budget alert events are
 // kept after their budget window started. It exceeds the longest (monthly)
 // window so an event is never purged while its window is still running, which
@@ -783,6 +792,8 @@ type SettingsConfig struct {
 	MCP            MCPConfig            `yaml:"mcp"`
 	Retention      RetentionConfig      `yaml:"retention"`
 	BudgetAlerts   BudgetAlertsConfig   `yaml:"budget_alerts"`
+	// Pricing configures the suggested list price catalog.
+	Pricing PricingCatalogConfig `yaml:"pricing"`
 	// Currency is the ISO 4217 code (three uppercase letters, default "USD")
 	// that model prices and cost limits are denominated in. It is a label
 	// only: no exchange rates are applied and changing it converts nothing.

@@ -1,0 +1,92 @@
+{
+ "id": "google",
+ "models": {
+  "gemini-3-flash-preview": {
+   "cost": {
+    "audio": {
+     "input": {
+      "cache": {
+       "read": 0.1,
+       "storage": 1
+      },
+      "price": 1
+     }
+    },
+    "multipliers": [
+     {
+      "factor": {
+       "audio": 1.8,
+       "text": 1.8
+      },
+      "when": {
+       "service_tier": {
+        "equals": "priority"
+       }
+      }
+     },
+     {
+      "factor": {
+       "audio": {
+        "input": {
+         "price": 0.5
+        }
+       },
+       "text": {
+        "input": {
+         "price": 0.5
+        },
+        "output": {
+         "price": 0.5
+        }
+       }
+      },
+      "when": {
+       "service_tier": {
+        "equals": "flex"
+       }
+      }
+     },
+     {
+      "factor": {
+       "audio": {
+        "input": {
+         "price": 0.5
+        }
+       },
+       "text": {
+        "input": {
+         "price": 0.5
+        },
+        "output": 0.5
+       }
+      },
+      "when": {
+       "batch": {
+        "equals": true
+       }
+      }
+     }
+    ],
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.05,
+       "storage": 1
+      },
+      "price": 0.5
+     },
+     "output": {
+      "price": 3
+     }
+    },
+    "web_search": {
+     "price": 14
+    }
+   },
+   "id": "gemini-3-flash-preview",
+   "name": "Gemini 3 Flash Preview",
+   "type": "chat"
+  }
+ },
+ "name": "Google"
+}

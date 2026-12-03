@@ -1,0 +1,72 @@
+{
+ "id": "xai",
+ "models": {
+  "grok-4.20-0309-non-reasoning": {
+   "cost": {
+    "multipliers": [
+     {
+      "factor": {
+       "text": 2
+      },
+      "when": {
+       "service_tier": {
+        "equals": "priority"
+       }
+      }
+     },
+     {
+      "factor": {
+       "text": 0.8
+      },
+      "when": {
+       "batch": {
+        "equals": true
+       }
+      }
+     }
+    ],
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.2
+      },
+      "overrides": [
+       {
+        "cache": {
+         "read": 0.4
+        },
+        "price": 2.5,
+        "when": {
+         "context": {
+          "gte": 200000
+         }
+        }
+       }
+      ],
+      "price": 1.25
+     },
+     "output": {
+      "overrides": [
+       {
+        "price": 5,
+        "when": {
+         "context": {
+          "gte": 200000
+         }
+        }
+       }
+      ],
+      "price": 2.5
+     }
+    },
+    "web_search": {
+     "price": 5
+    }
+   },
+   "id": "grok-4.20-0309-non-reasoning",
+   "name": "Grok 4.20 (Non-Reasoning)",
+   "type": "chat"
+  }
+ },
+ "name": "xAI"
+}
