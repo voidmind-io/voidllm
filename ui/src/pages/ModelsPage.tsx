@@ -2267,14 +2267,8 @@ export default function ModelsPage() {
     () => new Set(suggestions.filter((s) => s.reason === 'unpriced').map((s) => s.model_id)),
     [suggestions],
   )
-  const differsCount = suggestions.length - unpricedSuggestionIds.size
-  const unpricedCount = allModels.filter(
-    (m) =>
-      m.input_price_per_1m === 0 &&
-      m.output_price_per_1m === 0 &&
-      (m.cached_input_price_per_1m ?? 0) === 0 &&
-      (m.cache_write_price_per_1m ?? 0) === 0,
-  ).length
+  const unpricedCount = suggestionData?.unpriced_count ?? unpricedSuggestionIds.size
+  const differsCount = suggestionData?.differs_count ?? suggestions.length - unpricedSuggestionIds.size
 
   // Build O(1) lookup: model name → health info
   const healthByName = React.useMemo(() => {
@@ -2531,12 +2525,12 @@ export default function ModelsPage() {
             className="flex-1"
             variant="info"
             title={
-              unpricedSuggestionIds.size > 0
-                ? `${unpricedCount} ${unpricedCount === 1 ? 'model has' : 'models have'} no price; list prices are available for ${unpricedSuggestionIds.size} of them`
+              unpricedCount > 0
+                ? `${unpricedCount} ${unpricedCount === 1 ? 'model has' : 'models have'} no price and a list price is available`
                 : `${differsCount} ${differsCount === 1 ? 'model differs' : 'models differ'} from the current list price`
             }
             description={
-              unpricedSuggestionIds.size > 0 && differsCount > 0
+              unpricedCount > 0 && differsCount > 0
                 ? `${differsCount} ${differsCount === 1 ? 'model differs' : 'models differ'} from the current list price`
                 : undefined
             }

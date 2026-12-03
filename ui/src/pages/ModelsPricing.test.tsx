@@ -78,7 +78,14 @@ function install(s: Setup) {
         return reply(l.status, l.body)
       }
       if (url.includes('/pricing/suggestions')) {
-        return reply(200, { data: s.suggestions ?? [], source: 'models.dev', snapshot_date: '2026-11-30' })
+        const data = (s.suggestions ?? []) as { reason: string }[]
+        return reply(200, {
+          data,
+          unpriced_count: data.filter((d) => d.reason === 'unpriced').length,
+          differs_count: data.filter((d) => d.reason === 'differs').length,
+          source: 'models.dev',
+          snapshot_date: '2026-11-30',
+        })
       }
       if (url.includes('/pricing/catalog/info')) {
         return reply(200, { source: 'models.dev', license: 'MIT', snapshot_date: '2026-11-30', refresh_enabled: true, entries: 10 })
@@ -119,7 +126,10 @@ const LOOKUP_OK = { status: 200, body: { match: MATCH, source: 'models.dev', sna
 async function openCreate() {
   await screen.findByText('gpt-4o')
   await userEvent.click(screen.getAllByRole('button', { name: /add model/i })[0])
-  return screen.getByRole('dialog')
+  const dialog = screen.getByRole('dialog')
+  // The dialog moves focus to its first control on the next frame; wait for it so typing is not interrupted.
+  await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
+  return dialog
 }
 
 async function openEdit(name: string) {
@@ -220,39 +230,112 @@ const BULK_MODELS = [
   makeModel({ id: 'm4', name: 'no-list', provider: 'vllm' }),
 ]
 
-describe('currency warning', () => {
+describe('currency conversion', () => {
   beforeEach(() => vi.restoreAllMocks())
 
-  it('hint warns when instance currency is not USD', async () => {
+  it('hint asks for an exchange rate and converts on apply', async () => {
     install({ models: [makeModel()], lookup: LOOKUP_OK, currency: 'EUR' })
     renderPage()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
     const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
-    expect(hint).toHaveTextContent('List prices are in USD; your instance uses EUR. Convert before applying.')
+    expect(hint).toHaveTextContent('in $2.5')
+    const apply = within(hint).getByRole('button', { name: /apply/i })
+    expect(apply).toBeDisabled()
+    const rate = within(hint).getByLabelText('Exchange rate (1 USD = x EUR)')
+    await userEvent.type(rate, '0')
+    expect(apply).toBeDisabled()
+    await userEvent.clear(rate)
+    await userEvent.type(rate, '0.9')
+    expect(apply).toBeEnabled()
+    await userEvent.click(apply)
+    expect(within(dialog).getByLabelText(/^input price/i)).toHaveValue(2.25)
+    expect(within(dialog).getByLabelText(/^output price/i)).toHaveValue(9)
+    expect(within(dialog).getByLabelText(/cached input price/i)).toHaveValue(1.125)
   })
 
-  it('hint has no warning for USD', async () => {
+  it('hint shows current prices with the instance currency symbol', async () => {
+    install({ models: [makeModel({ input_price_per_1m: 1, output_price_per_1m: 2 })], lookup: LOOKUP_OK, currency: 'EUR' })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
+    await userEvent.type(within(dialog).getByLabelText(/^input price/i), '1')
+    const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
+    expect(hint).toHaveTextContent('Current: in €1')
+  })
+
+  it('hint has no exchange rate input for USD', async () => {
     install({ models: [makeModel()], lookup: LOOKUP_OK })
     renderPage()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
     const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
-    expect(hint).not.toHaveTextContent(/List prices are in USD/)
+    expect(within(hint).queryByLabelText(/Exchange rate/)).toBeNull()
   })
 
-  it('review dialog disables Apply until the USD confirmation is ticked', async () => {
-    const calls = install({ models: BULK_MODELS, suggestions: SUGGESTIONS, currency: 'EUR' })
+  it('review dialog disables Apply until a positive rate is entered and sends converted values', async () => {
+    const calls = install({ models: BULK_MODELS, suggestions: SUGGESTIONS.slice(0, 1), currency: 'EUR' })
     renderPage()
     await userEvent.click(await screen.findByRole('button', { name: /^review$/i }))
     const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByText(/your instance uses EUR/)).toBeInTheDocument()
-    const apply = within(dialog).getByRole('button', { name: /apply selected/i })
-    expect(apply).toBeDisabled()
-    await userEvent.click(within(dialog).getByLabelText(/I converted \/ apply USD values anyway/))
-    expect(apply).toBeEnabled()
-    await userEvent.click(apply)
-    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH').length).toBeGreaterThan(0))
+    const apply = () => within(dialog).getByRole('button', { name: /apply selected/i })
+    expect(apply()).toBeDisabled()
+    // The dialog moves focus to its first control on the next frame; wait for it so typing is not interrupted.
+    await waitFor(() => expect(dialog.contains(document.activeElement) && document.activeElement !== document.body).toBe(true))
+    const rateInput = within(dialog).getByLabelText('Exchange rate (1 USD = x EUR)')
+    await userEvent.type(rateInput, '0.923456789')
+    await waitFor(() => expect(apply()).toBeEnabled())
+    await userEvent.click(apply())
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1))
+    expect(JSON.parse(calls.filter((c) => c.method === 'PATCH')[0].body)).toEqual({
+      input_price_per_1m: 2.308642,
+      output_price_per_1m: 9.234568,
+      cached_input_price_per_1m: 1.154321,
+    })
+  })
+})
+
+describe('stale and self-hosted lookups', () => {
+  beforeEach(() => vi.restoreAllMocks())
+
+  it('hides the hint immediately when the name changes (stale result cannot be applied)', async () => {
+    install({ models: [makeModel()], lookup: LOOKUP_OK })
+    renderPage()
+    const dialog = await openCreate()
+    const nameBox = within(dialog).getByRole('textbox', { name: /^name$/i })
+    await userEvent.type(nameBox, 'gpt-4o')
+    await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
+    await userEvent.type(nameBox, 'x')
+    expect(within(dialog).queryByTestId('price-list-hint')).toBeNull()
+  })
+
+  it('hides the hint immediately when the provider becomes self-hosted', async () => {
+    install({ models: [makeModel()], lookup: LOOKUP_OK })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
+    await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
+    await userEvent.click(within(dialog).getByRole('combobox', { name: /provider/i }))
+    await userEvent.click(await screen.findByRole('option', { name: /vllm/i }))
+    expect(within(dialog).queryByTestId('price-list-hint')).toBeNull()
+  })
+})
+
+describe('partial list prices', () => {
+  beforeEach(() => vi.restoreAllMocks())
+
+  it('edit: apply keeps existing cache prices the list price does not carry', async () => {
+    install({
+      models: [makeModel({ input_price_per_1m: 1, output_price_per_1m: 2, cached_input_price_per_1m: 0.5, cache_write_price_per_1m: 3 })],
+      lookup: LOOKUP_OK,
+    })
+    renderPage()
+    const dialog = await openEdit('gpt-4o')
+    const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
+    await userEvent.click(within(hint).getByRole('button', { name: /apply/i }))
+    expect(within(dialog).getByLabelText(/^input price/i)).toHaveValue(2.5)
+    expect(within(dialog).getByLabelText(/cached input price/i)).toHaveValue(1.25)
+    expect(within(dialog).getByLabelText(/cache write price/i)).toHaveValue(3)
   })
 })
 
@@ -264,7 +347,7 @@ describe('bulk list price suggestions', () => {
     renderPage()
     await screen.findByText('gpt-4o')
     const banner = await screen.findByRole('status')
-    expect(banner).toHaveTextContent('3 models have no price; list prices are available for 2 of them')
+    expect(banner).toHaveTextContent('2 models have no price and a list price is available')
     expect(banner).toHaveTextContent('1 model differs from the current list price')
     expect(screen.getAllByRole('img', { name: 'List price available' })).toHaveLength(2)
   })
@@ -297,7 +380,6 @@ describe('bulk list price suggestions', () => {
       input_price_per_1m: 2.5,
       output_price_per_1m: 10,
       cached_input_price_per_1m: 1.25,
-      cache_write_price_per_1m: 0,
     })
   })
 

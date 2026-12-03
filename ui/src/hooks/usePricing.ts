@@ -50,6 +50,9 @@ export interface PriceSuggestion {
 
 export interface PriceSuggestionsResponse {
   data: PriceSuggestion[]
+  unpriced_count?: number
+  differs_count?: number
+  currency?: string
   source: string
   snapshot_date: string
 }
@@ -82,21 +85,22 @@ export function useDebouncedValue<T>(value: T, delayMs: number): T {
 
 /** Looks up a list price; resolves to null when the catalog has no match. */
 export function useCatalogLookup(params: LookupParams, delayMs = 400) {
-  const debounced = useDebouncedValue(
-    { provider: params.provider, name: params.name.trim(), bedrockModelId: (params.bedrockModelId ?? '').trim() },
-    delayMs,
-  )
-  const enabled =
-    providerHasListPrice(debounced.provider) &&
-    (debounced.name !== '' || debounced.bedrockModelId !== '')
-  return useQuery({
-    queryKey: ['pricing-lookup', debounced.provider, debounced.name, debounced.bedrockModelId],
+  const provider = params.provider
+  const name = params.name.trim()
+  const bedrockModelId = (params.bedrockModelId ?? '').trim()
+  // Debounce each primitive on its own so a fresh object never retriggers the effect.
+  const dProvider = useDebouncedValue(provider, delayMs)
+  const dName = useDebouncedValue(name, delayMs)
+  const dBedrock = useDebouncedValue(bedrockModelId, delayMs)
+  const enabled = providerHasListPrice(dProvider) && (dName !== '' || dBedrock !== '')
+  const query = useQuery({
+    queryKey: ['pricing-lookup', dProvider, dName, dBedrock],
     enabled,
     retry: false,
     staleTime: 5 * 60 * 1000,
     queryFn: async ({ signal }): Promise<CatalogLookupResponse | null> => {
-      const qs = new URLSearchParams({ provider: debounced.provider, name: debounced.name })
-      if (debounced.bedrockModelId !== '') qs.set('bedrock_model_id', debounced.bedrockModelId)
+      const qs = new URLSearchParams({ provider: dProvider, name: dName })
+      if (dBedrock !== '') qs.set('bedrock_model_id', dBedrock)
       try {
         const res = await apiClient<CatalogLookupResponse>(`/pricing/catalog/lookup?${qs}`, { signal })
         return res?.match ? res : null
@@ -106,6 +110,11 @@ export function useCatalogLookup(params: LookupParams, delayMs = 400) {
       }
     },
   })
+  // The result belongs to the debounced inputs; it only counts while they equal the
+  // current inputs, and never for providers without list prices.
+  const isCurrent =
+    enabled && dProvider === provider && dName === name && dBedrock === bedrockModelId && providerHasListPrice(provider)
+  return { data: isCurrent ? query.data : undefined, isCurrent }
 }
 
 /** Fetches list price suggestions for unpriced or differing models (system admin only). */

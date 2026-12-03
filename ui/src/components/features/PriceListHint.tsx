@@ -1,8 +1,16 @@
+import { useState } from 'react'
 import { Button } from '../ui/Button'
 import { useMe } from '../../hooks/useMe'
-import { currencyWarning } from '../../lib/listPrice'
 import { useCatalogLookup, type ListPrice } from '../../hooks/usePricing'
-import { describeListPrice, listPriceToForm, type PriceFormValues } from '../../lib/listPrice'
+import {
+  applyListPrice,
+  currencySymbol,
+  describeListPrice,
+  describePrices,
+  isUsd,
+  parseRate,
+  type PriceFormValues,
+} from '../../lib/listPrice'
 
 function num(v: string): number {
   const n = Number(v)
@@ -37,16 +45,21 @@ export interface PriceListHintProps {
 export function PriceListHint({ provider, name, bedrockModelId, values, onApply, mode, disabled }: PriceListHintProps) {
   const { data } = useCatalogLookup({ provider, name, bedrockModelId })
   const { data: me } = useMe()
-  const warning = currencyWarning(me?.currency)
+  const [rateText, setRateText] = useState('')
+  const currency = me?.currency
+  const usd = isUsd(currency)
   const match = data?.match
   if (!data || !match) return null
 
-  const matches = sameAsList(values, match)
-  const differs = mode === 'edit' && !isEmpty(values) && !matches
-  if (mode === 'edit' && matches) return null
+  const rate = usd ? 1 : parseRate(rateText)
+  const matches = usd && sameAsList(values, match)
+  // Prices in another currency cannot be compared with a USD list price.
+  const differs = mode === 'edit' && usd && !isEmpty(values) && !matches
+  if (mode === 'edit' && (matches || (!usd && !isEmpty(values)))) return null
 
   const label = differs ? 'List price differs' : `List price (models.dev, ${data.snapshot_date})`
   const suffix = differs ? ` (models.dev, ${data.snapshot_date})` : ''
+  const code = (currency ?? '').toUpperCase()
 
   return (
     <div
@@ -62,16 +75,41 @@ export function PriceListHint({ provider, name, bedrockModelId, values, onApply,
           </span>
         )}
       </span>
-      {warning !== null && (
-        <span role="alert" className="basis-full text-warning">
-          {warning}
-        </span>
+      {!usd && (
+        <div className="basis-full space-y-1">
+          {!isEmpty(values) && (
+            <p>
+              Current: {describePrices(
+                {
+                  input_price_per_1m: num(values.input),
+                  output_price_per_1m: num(values.output),
+                  cached_input_price_per_1m: num(values.cachedInput),
+                  cache_write_price_per_1m: num(values.cacheWrite),
+                },
+                currency,
+              )}
+            </p>
+          )}
+          <label className="flex items-center gap-2">
+            <span>Exchange rate (1 USD = x {code})</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label={`Exchange rate (1 USD = x ${code})`}
+              value={rateText}
+              onChange={(e) => setRateText(e.target.value)}
+              disabled={disabled}
+              placeholder={currencySymbol(currency)}
+              className="w-24 rounded border border-border bg-bg-secondary px-2 py-1 text-text-primary"
+            />
+          </label>
+        </div>
       )}
       <Button
         variant="secondary"
         size="sm"
-        onClick={() => onApply(listPriceToForm(match))}
-        disabled={disabled}
+        onClick={() => rate !== null && onApply(applyListPrice(values, match, rate))}
+        disabled={disabled || rate === null}
         aria-label="Apply list price"
       >
         Apply
