@@ -593,10 +593,10 @@ func (a *GeminiAdapter) TransformURL(baseURL, _ string, model Model) string {
 
 	if isVertex {
 		return fmt.Sprintf("%s/v1/projects/%s/locations/%s/publishers/google/models/%s:%s",
-			base, model.GCPProject, model.GCPLocation, model.Name, endpoint)
+			base, model.GCPProject, model.GCPLocation, model.UpstreamID(), endpoint)
 	}
 
-	return fmt.Sprintf("%s/v1beta/models/%s:%s", base, model.Name, endpoint)
+	return fmt.Sprintf("%s/v1beta/models/%s:%s", base, model.UpstreamID(), endpoint)
 }
 
 // SetHeaders configures the outbound request for the Gemini or Vertex AI API.

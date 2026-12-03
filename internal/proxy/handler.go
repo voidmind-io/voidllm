@@ -76,6 +76,10 @@ type ProxyHandler struct {
 	// bodies and restores original values in responses. A nil value
 	// disables PII anonymization entirely with zero overhead on the hot path.
 	PIIEngine *pii.Engine
+	// PriceCatalog supplies list prices for requests served by pattern entries
+	// that carry no explicit price. A nil value leaves such requests unpriced.
+	PriceCatalog PriceCatalogSource
+	priceMemo    priceMemo
 }
 
 // NewProxyHandler constructs a ProxyHandler with a pre-configured HTTP client.
@@ -410,10 +414,17 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	}
 
 	// requestedModelName is the canonical name of the model originally requested
-	// by the client. It is preserved across fallback hops so usage events can
-	// record both the originally-requested model and the one that actually served
-	// the request.
-	requestedModelName := model.Name
+	// by the client (the concrete id for a pattern entry). It is preserved
+	// across fallback hops so usage events can record both the originally
+	// requested model and the one that actually served the request.
+	requestedModelName := model.ConcreteID()
+
+	if err := p.requireModelPrice(c, keyInfo, model); err != nil {
+		if errors.Is(err, errResponseSent) {
+			return nil
+		}
+		return err
+	}
 
 	// Native endpoints are forwarded without adapter translation and without
 	// PII scanning. Narrow the model to the deployments that can serve the
@@ -620,7 +631,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		// here — instead we silently stop the chain and preserve the primary's
 		// error, so the existence of the fallback target is not disclosed.
 		if p.AccessCache != nil && keyInfo != nil {
-			if !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, next.Name) {
+			if !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, next.ConcreteID(), next.Name) {
 				p.Log.LogAttrs(c.Context(), slog.LevelInfo, "fallback target not permitted by access policy",
 					slog.String("requested", requestedModelName),
 					slog.String("target", next.Name),
@@ -1414,7 +1425,7 @@ func (p *ProxyHandler) resolveModel(c fiber.Ctx, keyInfo *auth.KeyInfo, modelNam
 	}
 
 	if p.AccessCache != nil && keyInfo != nil {
-		if !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, model.Name) {
+		if !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, model.ConcreteID(), model.Name) {
 			if err := apierror.SendProxy(c, fiber.StatusForbidden, "model_access_denied", "model access denied"); err != nil {
 				return Model{}, err
 			}
@@ -1475,12 +1486,12 @@ func (p *ProxyHandler) buildUpstreamRequest(c fiber.Ctx, model Model, body []byt
 	}
 
 	// Determine if body needs mutation.
-	needsModelReplace := envelope.Model != model.Name
+	needsModelReplace := envelope.Model != model.UpstreamID()
 	needsStreamOpts := envelope.Stream && !format.native() && (adapter == nil || isAzureAdapter(adapter))
 
 	var modifiedBody []byte
 	if needsModelReplace || needsStreamOpts || len(model.DropParams) > 0 {
-		modifiedBody = mutateRequestBody(body, model.Name, needsStreamOpts, model.DropParams)
+		modifiedBody = mutateRequestBody(body, model.UpstreamID(), needsStreamOpts, model.DropParams)
 	} else {
 		// No JSON parse/serialize needed — model name is already canonical
 		// and no stream_options injection required. A defensive copy is still
@@ -2384,7 +2395,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			if streamIncomplete {
 				eventStatusCode = http.StatusBadGateway
 			}
-			p.logUsageEvent(keyInfo, model, streamUI, durationMS, ttftMS, eventStatusCode, requestID, requestedModelName)
+			p.logUsageEvent(keyInfo, servedModel(model, usedDep), streamUI, durationMS, ttftMS, eventStatusCode, requestID, requestedModelName)
 		}
 
 		metrics.ProxyDurationSeconds.WithLabelValues(model.Name, "true").Observe(time.Since(startTime).Seconds())
@@ -2525,7 +2536,7 @@ func (p *ProxyHandler) handleBufferedResponse(c fiber.Ctx, resp *http.Response, 
 				)
 			}
 		}
-		p.logUsageEvent(keyInfo, model, ui, durationMS, &ttftMS, resp.StatusCode, requestID, requestedModelName)
+		p.logUsageEvent(keyInfo, servedModel(model, usedDep), ui, durationMS, &ttftMS, resp.StatusCode, requestID, requestedModelName)
 	}
 
 	metrics.ProxyDurationSeconds.WithLabelValues(model.Name, "false").Observe(time.Since(startTime).Seconds())
@@ -2541,14 +2552,16 @@ func (p *ProxyHandler) handleBufferedResponse(c fiber.Ctx, resp *http.Response, 
 // be captured from the Fiber context before Handle returns because the context
 // is recycled by fasthttp after the handler exits.
 // requestedModelName is the canonical name the client originally asked for; equal
-// to model.Name when no fallback occurred.
+// to model.ConcreteID() when no fallback occurred. Usage events record the
+// concrete model id (the requested id for a pattern entry); metrics keep the
+// entry name so label cardinality stays bounded.
 func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui UsageInfo, durationMS int, ttftMS *int, statusCode int, requestID string, requestedModelName string) {
 	if keyInfo == nil {
 		return
 	}
 
 	var cost *float64
-	pricing := model.Pricing
+	pricing, _ := p.effectivePricing(model)
 	if pricing.InputPer1M > 0 || pricing.OutputPer1M > 0 || pricing.CachedInputPer1M > 0 || pricing.CacheWritePer1M > 0 {
 		// Fall back to the base input rate for either cache bucket when its
 		// dedicated price is unconfigured (zero). Pricing a configured bucket
@@ -2591,7 +2604,7 @@ func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui Usag
 		TeamID:             keyInfo.TeamID,
 		UserID:             keyInfo.UserID,
 		ServiceAccountID:   keyInfo.ServiceAccountID,
-		ModelName:          model.Name,
+		ModelName:          model.ConcreteID(),
 		RequestedModelName: requestedModelName,
 		PromptTokens:       ui.PromptTokens,
 		CompletionTokens:   ui.CompletionTokens,
@@ -2611,6 +2624,15 @@ func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui Usag
 	metrics.TokensTotal.WithLabelValues(model.Name, "completion").Add(float64(ui.CompletionTokens))
 	metrics.TokensTotal.WithLabelValues(model.Name, "cached_read").Add(float64(ui.CachedReadTokens))
 	metrics.TokensTotal.WithLabelValues(model.Name, "cache_write").Add(float64(ui.CacheWriteTokens))
+}
+
+// servedModel returns m with the provider of the deployment that served the
+// request, so a price lookup uses the provider that actually answered.
+func servedModel(m Model, dep Deployment) Model {
+	if dep.Provider != "" {
+		m.Provider = dep.Provider
+	}
+	return m
 }
 
 // deploymentKey returns the circuit breaker / health-checker lookup key for a

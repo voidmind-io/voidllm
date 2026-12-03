@@ -387,6 +387,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	if err := loadModelsIntoRegistry(ctx, true); err != nil {
 		return nil, fmt.Errorf("load models from database: %w", err)
 	}
+	registry.WarnWildcardNames(log)
 
 	// Warn operators who have configured fallback targets in their models but
 	// have not set fallback_max_depth (which defaults to 0 = disabled). Without
@@ -717,6 +718,16 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// disabled; cdRegistry is always non-nil (see above).
 	modelRouter := router.NewRouter(healthChecker, cbRegistry, cdRegistry)
 
+	pricingManager, err := pricing.NewManager(pricing.Options{
+		Enabled:   cfg.Settings.Pricing.CatalogRefresh,
+		Store:     database,
+		UserAgent: "VoidLLM",
+		Log:       log,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("init pricing catalog: %w", err)
+	}
+
 	proxyHandler := proxy.NewProxyHandler(registry, log)
 	proxyHandler.AWSSigner = awsSigner
 	proxyHandler.AccessCache = accessCache
@@ -729,6 +740,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	proxyHandler.TokenRate = tokenRateChecker
 	proxyHandler.BudgetCounter = budgetCounter
 	proxyHandler.License = licHolder
+	proxyHandler.PriceCatalog = pricingManager
 	proxyHandler.ShutdownState = shutdownState
 	proxyHandler.Tracer = tracer
 	proxyHandler.MaxRequestBody = cfg.Server.Proxy.MaxRequestBody
@@ -924,7 +936,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			infos := registry.ListInfo()
 			result := make([]map[string]any, 0, len(infos))
 			for _, info := range infos {
-				if accessCache == nil || accessCache.Check(id.OrgID, "", id.KeyID, info.Name) {
+				if accessCache == nil || accessCache.Check(id.OrgID, "", id.KeyID, info.Name, info.Name) {
 					modelType := info.Type
 					if modelType == "" {
 						modelType = "chat"
@@ -1236,15 +1248,6 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	adminHandler.MCPAllowedOrigins = cfg.Settings.MCP.AllowedOrigins
 	adminHandler.FallbackMaxDepth = cfg.Settings.FallbackMaxDepth
 	adminHandler.Currency = cfg.Settings.Currency
-	pricingManager, err := pricing.NewManager(pricing.Options{
-		Enabled:   cfg.Settings.Pricing.CatalogRefresh,
-		Store:     database,
-		UserAgent: "VoidLLM",
-		Log:       log,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("init pricing catalog: %w", err)
-	}
 	adminHandler.Pricing = pricingManager
 	adminHandler.BudgetCounter = budgetCounter
 	alertSender := alerts.NewSender(cfg.Settings.BudgetAlerts.AllowPrivateDestinations)

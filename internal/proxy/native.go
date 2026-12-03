@@ -159,7 +159,7 @@ func (p *ProxyHandler) fallbackServes(m Model, f apiFormat, upstreamPath string,
 	if !ok {
 		return false
 	}
-	if p.AccessCache != nil && keyInfo != nil && !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, next.Name) {
+	if p.AccessCache != nil && keyInfo != nil && !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, next.ConcreteID(), next.Name) {
 		return false
 	}
 	return true
@@ -260,7 +260,7 @@ func (p *ProxyHandler) nextFallback(currentName string, visited map[string]bool,
 		// A target the key may not use ends the chain exactly like in the chat
 		// loop: it is returned unchanged so the caller's access check stops
 		// there. Only provider-incompatible targets the key may use are skipped.
-		if p.AccessCache != nil && keyInfo != nil && !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, next.Name) {
+		if p.AccessCache != nil && keyInfo != nil && !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, next.ConcreteID(), next.Name) {
 			return next, true
 		}
 		usable, block := p.endpointUsableModel(next, f, upstreamPath)

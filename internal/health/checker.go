@@ -61,6 +61,12 @@ type probeTarget struct {
 	bedrockAuth string
 	// bedrockRoleARN is the optional IAM role assumed in "iam" mode.
 	bedrockRoleARN string
+	// pattern is true for a wildcard model entry. It has no concrete model id
+	// of its own, so functional probes need functionalModel.
+	pattern bool
+	// functionalModel is the concrete model id functional probes of a pattern
+	// entry send. Empty means the functional probe is skipped.
+	functionalModel string
 }
 
 // asProbeTarget converts t to the exported ProbeTarget shape that
@@ -282,6 +288,8 @@ func (c *Checker) runAll(level probeLevel) {
 				bedrockModelID:  m.BedrockModelID,
 				bedrockAuth:     m.BedrockAuth,
 				bedrockRoleARN:  m.BedrockRoleARN,
+				pattern:         m.IsPattern(),
+				functionalModel: m.ProbeModel,
 			}
 			c.runOne(t, level)
 			continue
@@ -303,6 +311,8 @@ func (c *Checker) runAll(level probeLevel) {
 				bedrockModelID:  d.BedrockModelID,
 				bedrockAuth:     d.BedrockAuth,
 				bedrockRoleARN:  d.BedrockRoleARN,
+				pattern:         m.IsPattern(),
+				functionalModel: m.ProbeModel,
 			}
 			c.runOne(t, level)
 		}
@@ -543,6 +553,15 @@ func probeModels(ctx context.Context, client *http.Client, signer proxy.BedrockS
 // (ErrProbeNotApplicable) because they are too expensive or require special
 // binary input to probe meaningfully.
 func probeFunctional(ctx context.Context, client *http.Client, signer proxy.BedrockSigner, t probeTarget) (int64, error) {
+	if t.pattern {
+		// A pattern entry has no concrete model to call. Without a probe
+		// model the functional probe is skipped, never sent with the pattern
+		// as the model id.
+		if t.functionalModel == "" {
+			return 0, ErrProbeNotApplicable
+		}
+		t.modelName = t.functionalModel
+	}
 	switch t.modelType {
 	case "embedding":
 		return probeWithIntent(ctx, client, signer, IntentEmbeddings, t)

@@ -208,6 +208,10 @@ type ModelConfig struct {
 	//
 	// UI/DB persistence of this flag is a follow-up; for now it is YAML-only.
 	PIIFilter *bool `yaml:"pii_filter"`
+	// ProbeModel is the concrete model id used for functional health probes of
+	// a pattern entry (a name ending with "*"). Empty means a pattern entry
+	// gets no functional probe. It must match the pattern.
+	ProbeModel string `yaml:"probe_model" json:"probe_model,omitempty"`
 }
 
 // LogValue implements slog.LogValuer to prevent API keys from appearing in logs.

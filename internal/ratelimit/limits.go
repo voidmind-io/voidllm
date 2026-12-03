@@ -82,6 +82,17 @@ func (l ScopeLimits) WithoutCostLimits() ScopeLimits {
 	return l
 }
 
+// HasCostLimits reports whether any scope of l sets a daily or monthly cost
+// limit.
+func (l ScopeLimits) HasCostLimits() bool {
+	for _, s := range []Limits{l.Key, l.User, l.Team, l.Org} {
+		if s.DailyCostLimit > 0 || s.MonthlyCostLimit > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // ScopeMask is a bit set naming the scopes of a request, used to tell a
 // TokenRateRecorder which scopes carry a tokens-per-minute limit.
 type ScopeMask uint8

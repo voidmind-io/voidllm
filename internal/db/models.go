@@ -20,7 +20,7 @@ const modelSelectColumns = "id, name, provider, model_type, base_url, api_key_en
 	"cached_input_price_per_1m, cache_write_price_per_1m, " +
 	"azure_deployment, azure_api_version, gcp_project, gcp_location, region, bedrock_model_id, bedrock_auth, bedrock_role_arn, " +
 	"is_active, source, created_by, created_at, updated_at, deleted_at, aliases, timeout, " +
-	"strategy, max_retries, fallback_model_id, pii_filter, drop_params"
+	"strategy, max_retries, fallback_model_id, pii_filter, drop_params, probe_model"
 
 // Model represents a model record in the database.
 // This is the storage layer representation; see proxy.Model for the in-memory registry type.
@@ -88,6 +88,9 @@ type Model struct {
 	// DropParams lists the request parameters removed from the request body
 	// before it is forwarded upstream. Stored comma-joined; nil or empty means none.
 	DropParams []string
+	// ProbeModel is the concrete model id used for functional health probes of a
+	// pattern entry. Empty means no functional probe.
+	ProbeModel string
 }
 
 // CreateModelParams holds the input for creating a model.
@@ -146,6 +149,9 @@ type CreateModelParams struct {
 	// Pass an empty or nil slice to store none. Names must already be normalized
 	// (see dropparams.Normalize).
 	DropParams []string
+	// ProbeModel is the concrete model id for functional health probes of a
+	// pattern entry. Empty stores none.
+	ProbeModel string
 }
 
 // UpdateModelParams holds optional fields for updating a model.
@@ -211,6 +217,9 @@ type UpdateModelParams struct {
 	// DropParams, when non-nil, replaces the stored drop_params list. Set to a
 	// pointer to an empty slice to clear it.
 	DropParams *[]string
+	// ProbeModel, when non-nil, replaces the stored probe model. Set to a
+	// pointer to an empty string to clear it.
+	ProbeModel *string
 }
 
 // CreateModel inserts a new model and returns the persisted record.
@@ -250,7 +259,7 @@ func (d *DB) CreateModel(ctx context.Context, params CreateModelParams) (*Model,
 		"cached_input_price_per_1m, cache_write_price_per_1m, " +
 		"azure_deployment, azure_api_version, gcp_project, gcp_location, region, bedrock_model_id, bedrock_auth, bedrock_role_arn, " +
 		"is_active, source, created_by, aliases, timeout, strategy, max_retries, " +
-		"fallback_model_id, pii_filter, drop_params, created_at, updated_at) " +
+		"fallback_model_id, pii_filter, drop_params, probe_model, created_at, updated_at) " +
 		"VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " +
 		p(7) + ", " + p(8) + ", " + p(9) + ", " +
@@ -258,7 +267,7 @@ func (d *DB) CreateModel(ctx context.Context, params CreateModelParams) (*Model,
 		p(12) + ", " + p(13) + ", " + p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " +
 		p(18) + ", " + p(19) + ", " +
 		"1, " + p(20) + ", " + p(21) + ", " + p(22) + ", " + p(23) + ", " + p(24) + ", " + p(25) + ", " +
-		p(26) + ", " + p(27) + ", " + p(28) + ", " +
+		p(26) + ", " + p(27) + ", " + p(28) + ", " + p(29) + ", " +
 		"CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
 
 	selectQuery := "SELECT " + modelSelectColumns +
@@ -295,6 +304,7 @@ func (d *DB) CreateModel(ctx context.Context, params CreateModelParams) (*Model,
 			params.FallbackModelID,
 			boolPtrToNullableInt(params.PIIFilter),
 			dropparams.Join(params.DropParams),
+			params.ProbeModel,
 		)
 		if execErr != nil {
 			return translateError(execErr)
@@ -539,6 +549,12 @@ func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParam
 		argN++
 	}
 
+	if params.ProbeModel != nil {
+		setClauses = append(setClauses, "probe_model = "+p(argN))
+		args = append(args, *params.ProbeModel)
+		argN++
+	}
+
 	if len(setClauses) == 0 {
 		return d.GetModel(ctx, id)
 	}
@@ -743,7 +759,7 @@ func scanModel(scanner interface{ Scan(...any) error }) (*Model, error) {
 		&isActiveInt, &m.Source, &m.CreatedBy,
 		&m.CreatedAt, &m.UpdatedAt, &m.DeletedAt, &m.Aliases, &m.Timeout,
 		&m.Strategy, &m.MaxRetries, &m.FallbackModelID,
-		&piiFilterInt, &dropParams,
+		&piiFilterInt, &dropParams, &m.ProbeModel,
 	)
 	if err != nil {
 		return nil, err
@@ -834,6 +850,7 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 				Aliases:               aliases,
 				Timeout:               m.Timeout,
 				DropParams:            dropParams,
+				ProbeModel:            m.ProbeModel,
 				Strategy:              &strategy,
 				MaxRetries:            &maxRetries,
 				PIIFilter:             m.PIIFilter,
@@ -897,6 +914,7 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 		}
 		strategy := m.Strategy
 		maxRetries := m.MaxRetries
+		probeModel := m.ProbeModel
 
 		params := UpdateModelParams{
 			Name:                  &name,
@@ -919,6 +937,7 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 			Aliases:               &aliases,
 			Timeout:               &timeout,
 			DropParams:            &dropParams,
+			ProbeModel:            &probeModel,
 			Strategy:              &strategy,
 			MaxRetries:            &maxRetries,
 			// Sync the YAML pii_filter value. If the YAML does not set pii_filter
