@@ -64,12 +64,17 @@ func (c *Cleaner) Start() {
 		return
 	}
 
-	c.log.Info("data retention enabled",
-		slog.Duration("usage_events", c.cfg.UsageEvents),
-		slog.Duration("audit_logs", c.cfg.AuditLogs),
-		slog.Duration("budget_alert_events", c.cfg.BudgetAlertEvents),
-		slog.Duration("interval", c.cfg.Interval),
-	)
+	attrs := []slog.Attr{slog.Duration("interval", c.cfg.Interval)}
+	if c.cfg.UsageEvents > 0 {
+		attrs = append(attrs, slog.Duration("usage_events", c.cfg.UsageEvents))
+	}
+	if c.cfg.AuditLogs > 0 {
+		attrs = append(attrs, slog.Duration("audit_logs", c.cfg.AuditLogs))
+	}
+	if c.cfg.BudgetAlertEvents > 0 {
+		attrs = append(attrs, slog.Duration("budget_alert_events", max(c.cfg.BudgetAlertEvents, config.MinBudgetAlertEventRetention)))
+	}
+	c.log.LogAttrs(context.Background(), slog.LevelInfo, "data retention enabled for the listed tables", attrs...)
 
 	c.done = make(chan struct{})
 
@@ -122,7 +127,10 @@ func (c *Cleaner) runOnce(ctx context.Context) {
 		c.runTable(ctx, "audit_logs", "timestamp", c.cfg.AuditLogs)
 	}
 	if c.cfg.BudgetAlertEvents > 0 {
-		c.runTable(ctx, "budget_alert_events", "created_at", c.cfg.BudgetAlertEvents)
+		// The age counts from the start of the budget window, and is never
+		// shorter than the longest window, so a live window keeps the rows
+		// that dedupe its alerts.
+		c.runTable(ctx, "budget_alert_events", "window_start", max(c.cfg.BudgetAlertEvents, config.MinBudgetAlertEventRetention))
 	}
 }
 

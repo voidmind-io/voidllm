@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -24,7 +25,14 @@ const (
 	BudgetAlertStatusSent = "sent"
 	// BudgetAlertStatusFailed marks an event whose delivery was given up.
 	BudgetAlertStatusFailed = "failed"
+	// BudgetAlertStatusCancelled marks an event that was not delivered because
+	// its channel was disabled or deleted, or the feature is unlicensed.
+	BudgetAlertStatusCancelled = "cancelled"
 )
+
+// ErrBudgetAlertChannelLimit is returned by CreateBudgetAlertChannel when the
+// org already has MaxBudgetAlertChannelsPerOrg active channels.
+var ErrBudgetAlertChannelLimit = errors.New("budget alert channel limit reached")
 
 // budgetAlertChannelColumns is the ordered column list of every
 // budget_alert_channels SELECT; it must match scanBudgetAlertChannel.
@@ -58,15 +66,32 @@ type BudgetAlertChannel struct {
 	UpdatedAt string
 }
 
-// BudgetAlertChannelParams holds the writable fields of a channel. URLEnc and
+// BudgetAlertChannelUpdate holds the changes to a channel. Nil fields are left
+// untouched. Ciphertexts must already be encrypted by the caller.
+type BudgetAlertChannelUpdate struct {
+	// Name is the new display name.
+	Name *string
+	// URLEnc is the new encrypted destination URL.
+	URLEnc *string
+	// SigningSecretEnc is the new encrypted signing secret.
+	SigningSecretEnc *string
+	// Thresholds are the new alert percentages.
+	Thresholds *[]int
+	// Scopes is the new scope filter.
+	Scopes *[]string
+	// Enabled is the new enabled state.
+	Enabled *bool
+}
+
+// BudgetAlertChannelParams holds the fields of a new channel. URLEnc and
 // SigningSecretEnc must already be encrypted by the caller.
 type BudgetAlertChannelParams struct {
-	// ID is the channel ID; only used by CreateBudgetAlertChannel and must
-	// match the ID the secrets were encrypted for.
+	// ID is the channel ID; it must match the ID the secrets were encrypted
+	// for.
 	ID string
 	// Name is the display name.
 	Name string
-	// Kind is "webhook", "slack" or "teams"; ignored on update.
+	// Kind is "webhook", "slack" or "teams".
 	Kind string
 	// URLEnc is the encrypted destination URL.
 	URLEnc string
@@ -108,6 +133,10 @@ type BudgetAlertEvent struct {
 	Threshold int
 	// Status is pending, sent or failed.
 	Status string
+	// Payload is the metadata-only JSON alert body, without secrets.
+	Payload string
+	// NextAttemptAt is the earliest time the next delivery attempt may start.
+	NextAttemptAt time.Time
 	// Attempts is the number of delivery attempts made.
 	Attempts int
 	// LastErrorCode is a static error code of the last failed attempt.
@@ -137,41 +166,68 @@ func scanBudgetAlertChannel(sc interface{ Scan(dest ...any) error }) (*BudgetAle
 	return &ch, nil
 }
 
-// encodeBudgetAlertLists JSON-encodes the thresholds and scopes of p.
-func encodeBudgetAlertLists(p BudgetAlertChannelParams) (thresholds, scopes string, err error) {
-	t := p.Thresholds
+// encodeBudgetAlertLists JSON-encodes thresholds and scopes.
+func encodeBudgetAlertLists(t []int, sc []string) (thresholds, scopes string, err error) {
 	if t == nil {
 		t = []int{}
 	}
-	s := p.Scopes
-	if s == nil {
-		s = []string{}
+	if sc == nil {
+		sc = []string{}
 	}
 	tb, err := jsonx.Marshal(t)
 	if err != nil {
 		return "", "", fmt.Errorf("encode thresholds: %w", err)
 	}
-	sb, err := jsonx.Marshal(s)
+	sb, err := jsonx.Marshal(sc)
 	if err != nil {
 		return "", "", fmt.Errorf("encode scopes: %w", err)
 	}
 	return string(tb), string(sb), nil
 }
 
-// CreateBudgetAlertChannel inserts a channel and returns the stored row.
+// CreateBudgetAlertChannel inserts a channel and returns the stored row. The
+// org row is locked for the duration of the transaction so concurrent creates
+// cannot exceed MaxBudgetAlertChannelsPerOrg; it returns ErrNotFound for an
+// unknown org and ErrBudgetAlertChannelLimit at the cap.
 func (d *DB) CreateBudgetAlertChannel(ctx context.Context, orgID string, p BudgetAlertChannelParams) (*BudgetAlertChannel, error) {
-	thresholds, scopes, err := encodeBudgetAlertLists(p)
+	thresholds, scopes, err := encodeBudgetAlertLists(p.Thresholds, p.Scopes)
 	if err != nil {
 		return nil, fmt.Errorf("CreateBudgetAlertChannel: %w", err)
 	}
 	now := FormatTimestamp(time.Now())
-	q := d.newQueryArgs()
-	query := "INSERT INTO budget_alert_channels (" + budgetAlertChannelColumns + ") VALUES (" +
-		q.bind(p.ID) + ", " + q.bind(orgID) + ", " + q.bind(p.Name) + ", " + q.bind(p.Kind) + ", " +
-		q.bind(p.URLEnc) + ", " + q.bind(p.SigningSecretEnc) + ", " + q.bind(thresholds) + ", " +
-		q.bind(scopes) + ", " + q.bind(boolToInt(p.Enabled)) + ", " + q.bind(now) + ", " + q.bind(now) + ")"
-	if _, err := d.sql.ExecContext(ctx, query, q.args...); err != nil {
-		return nil, fmt.Errorf("CreateBudgetAlertChannel: %w", translateError(err))
+	err = d.WithTx(ctx, func(tx Querier) error {
+		lock := d.newQueryArgs()
+		res, err := tx.ExecContext(ctx, "UPDATE organizations SET updated_at = updated_at WHERE id = "+lock.bind(orgID)+" AND deleted_at IS NULL", lock.args...)
+		if err != nil {
+			return translateError(err)
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNotFound
+		}
+
+		cnt := d.newQueryArgs()
+		var count int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM budget_alert_channels WHERE org_id = "+cnt.bind(orgID)+" AND deleted_at IS NULL", cnt.args...).Scan(&count); err != nil {
+			return err
+		}
+		if count >= MaxBudgetAlertChannelsPerOrg {
+			return ErrBudgetAlertChannelLimit
+		}
+
+		q := d.newQueryArgs()
+		query := "INSERT INTO budget_alert_channels (" + budgetAlertChannelColumns + ") VALUES (" +
+			q.bind(p.ID) + ", " + q.bind(orgID) + ", " + q.bind(p.Name) + ", " + q.bind(p.Kind) + ", " +
+			q.bind(p.URLEnc) + ", " + q.bind(p.SigningSecretEnc) + ", " + q.bind(thresholds) + ", " +
+			q.bind(scopes) + ", " + q.bind(boolToInt(p.Enabled)) + ", " + q.bind(now) + ", " + q.bind(now) + ")"
+		if _, err := tx.ExecContext(ctx, query, q.args...); err != nil {
+			return translateError(err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("CreateBudgetAlertChannel: %w", err)
 	}
 	return d.GetBudgetAlertChannel(ctx, orgID, p.ID)
 }
@@ -226,33 +282,58 @@ func (d *DB) queryBudgetAlertChannels(ctx context.Context, op, query string, arg
 	return out, nil
 }
 
-// CountBudgetAlertChannels returns the number of active channels of an org.
-func (d *DB) CountBudgetAlertChannels(ctx context.Context, orgID string) (int, error) {
+// GetBudgetAlertChannelForDelivery returns an active channel by ID without
+// an org check, for the delivery dispatcher. It returns ErrNotFound for a
+// deleted channel.
+func (d *DB) GetBudgetAlertChannelForDelivery(ctx context.Context, id string) (*BudgetAlertChannel, error) {
 	q := d.newQueryArgs()
-	query := "SELECT COUNT(*) FROM budget_alert_channels WHERE org_id = " + q.bind(orgID) + " AND deleted_at IS NULL"
-	var n int
-	if err := d.sql.QueryRowContext(ctx, query, q.args...).Scan(&n); err != nil {
-		return 0, fmt.Errorf("CountBudgetAlertChannels: %w", err)
+	query := "SELECT " + budgetAlertChannelColumns + " FROM budget_alert_channels" +
+		" WHERE id = " + q.bind(id) + " AND deleted_at IS NULL"
+	ch, err := scanBudgetAlertChannel(d.sql.QueryRowContext(ctx, query, q.args...))
+	if err != nil {
+		return nil, fmt.Errorf("GetBudgetAlertChannelForDelivery %s: %w", id, translateError(err))
 	}
-	return n, nil
+	return ch, nil
 }
 
-// UpdateBudgetAlertChannel overwrites the writable fields of an active channel
-// and returns the stored row, or ErrNotFound.
-func (d *DB) UpdateBudgetAlertChannel(ctx context.Context, orgID, id string, p BudgetAlertChannelParams) (*BudgetAlertChannel, error) {
-	thresholds, scopes, err := encodeBudgetAlertLists(p)
-	if err != nil {
-		return nil, fmt.Errorf("UpdateBudgetAlertChannel: %w", err)
-	}
+// UpdateBudgetAlertChannel applies the non-nil fields of u to an active
+// channel and returns the stored row, or ErrNotFound. Only the provided
+// columns are written, so concurrent updates of different fields do not
+// overwrite each other.
+func (d *DB) UpdateBudgetAlertChannel(ctx context.Context, orgID, id string, u BudgetAlertChannelUpdate) (*BudgetAlertChannel, error) {
 	q := d.newQueryArgs()
-	query := "UPDATE budget_alert_channels SET name = " + q.bind(p.Name) +
-		", url_enc = " + q.bind(p.URLEnc) +
-		", signing_secret_enc = " + q.bind(p.SigningSecretEnc) +
-		", thresholds = " + q.bind(thresholds) +
-		", scopes = " + q.bind(scopes) +
-		", enabled = " + q.bind(boolToInt(p.Enabled)) +
-		", updated_at = " + q.bind(FormatTimestamp(time.Now())) +
-		" WHERE id = " + q.bind(id) + " AND org_id = " + q.bind(orgID) + " AND deleted_at IS NULL"
+	query := "UPDATE budget_alert_channels SET updated_at = " + q.bind(FormatTimestamp(time.Now()))
+	if u.Name != nil {
+		query += ", name = " + q.bind(*u.Name)
+	}
+	if u.URLEnc != nil {
+		query += ", url_enc = " + q.bind(*u.URLEnc)
+	}
+	if u.SigningSecretEnc != nil {
+		query += ", signing_secret_enc = " + q.bind(*u.SigningSecretEnc)
+	}
+	if u.Thresholds != nil {
+		b, err := jsonx.Marshal(*u.Thresholds)
+		if err != nil {
+			return nil, fmt.Errorf("UpdateBudgetAlertChannel: encode thresholds: %w", err)
+		}
+		query += ", thresholds = " + q.bind(string(b))
+	}
+	if u.Scopes != nil {
+		sc := *u.Scopes
+		if sc == nil {
+			sc = []string{}
+		}
+		b, err := jsonx.Marshal(sc)
+		if err != nil {
+			return nil, fmt.Errorf("UpdateBudgetAlertChannel: encode scopes: %w", err)
+		}
+		query += ", scopes = " + q.bind(string(b))
+	}
+	if u.Enabled != nil {
+		query += ", enabled = " + q.bind(boolToInt(*u.Enabled))
+	}
+	query += " WHERE id = " + q.bind(id) + " AND org_id = " + q.bind(orgID) + " AND deleted_at IS NULL"
 	res, err := d.sql.ExecContext(ctx, query, q.args...)
 	if err != nil {
 		return nil, fmt.Errorf("UpdateBudgetAlertChannel %s: %w", id, translateError(err))
@@ -288,26 +369,33 @@ func (d *DB) DeleteBudgetAlertChannel(ctx context.Context, orgID, id string) err
 	return nil
 }
 
-// ClaimBudgetAlertEvent records e as pending unless an event with the same
-// (channel, scope, scope id, metric, window, window start, threshold) exists.
-// It reports whether this call inserted the row; only the caller that gets
-// true may deliver the alert. e.ID and e.CreatedAt are generated here.
+// ClaimBudgetAlertEvent records e as pending and due at e.NextAttemptAt unless an event with
+// the same (channel, scope, scope id, metric, window, window start, threshold)
+// exists. It reports whether this call inserted the row; only then is the
+// alert queued for delivery. e.ID is generated when empty; e.CreatedAt and
+// e.NextAttemptAt are set here.
 func (d *DB) ClaimBudgetAlertEvent(ctx context.Context, e *BudgetAlertEvent) (bool, error) {
-	id, err := uuid.NewV7()
-	if err != nil {
-		return false, fmt.Errorf("ClaimBudgetAlertEvent: generate id: %w", err)
+	if e.ID == "" {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return false, fmt.Errorf("ClaimBudgetAlertEvent: generate id: %w", err)
+		}
+		e.ID = id.String()
 	}
-	e.ID = id.String()
-	e.CreatedAt = FormatTimestamp(time.Now())
+	now := time.Now().UTC()
+	e.CreatedAt = FormatTimestamp(now)
+	if e.NextAttemptAt.IsZero() {
+		e.NextAttemptAt = now
+	}
 	e.Status = BudgetAlertStatusPending
 
 	q := d.newQueryArgs()
 	query := "INSERT INTO budget_alert_events (id, org_id, channel_id, scope, scope_id, scope_name, metric, " +
-		"budget_window, window_start, threshold, status, attempts, last_error_code, created_at) VALUES (" +
+		"budget_window, window_start, threshold, status, attempts, last_error_code, payload, next_attempt_at, created_at) VALUES (" +
 		q.bind(e.ID) + ", " + q.bind(e.OrgID) + ", " + q.bind(e.ChannelID) + ", " + q.bind(e.Scope) + ", " +
 		q.bind(e.ScopeID) + ", " + q.bind(e.ScopeName) + ", " + q.bind(e.Metric) + ", " + q.bind(e.Window) + ", " +
 		q.bind(FormatTimestamp(e.WindowStart)) + ", " + q.bind(e.Threshold) + ", " + q.bind(e.Status) +
-		", 0, '', " + q.bind(e.CreatedAt) + ")" +
+		", 0, '', " + q.bind(e.Payload) + ", " + q.bind(FormatTimestamp(e.NextAttemptAt)) + ", " + q.bind(e.CreatedAt) + ")" +
 		" ON CONFLICT (channel_id, scope, scope_id, metric, budget_window, window_start, threshold) DO NOTHING"
 	res, err := d.sql.ExecContext(ctx, query, q.args...)
 	if err != nil {
@@ -320,18 +408,122 @@ func (d *DB) ClaimBudgetAlertEvent(ctx context.Context, e *BudgetAlertEvent) (bo
 	return n == 1, nil
 }
 
-// UpdateBudgetAlertEventDelivery records the delivery outcome of an event.
-// sentAt is only stored for BudgetAlertStatusSent.
-func (d *DB) UpdateBudgetAlertEventDelivery(ctx context.Context, id, status string, attempts int, errCode string, sentAt time.Time) error {
+// LeaseDueBudgetAlertEvents leases up to limit pending events whose next
+// attempt is due at now and whose lease is free or expired, for owner, until
+// now+lease. The lease is taken with a conditional UPDATE, so each event is
+// leased by exactly one caller even when several instances poll at once. The
+// returned events carry their current state.
+func (d *DB) LeaseDueBudgetAlertEvents(ctx context.Context, owner string, now time.Time, lease time.Duration, limit int) ([]BudgetAlertEvent, error) {
+	nowStr := FormatTimestamp(now)
+	q := d.newQueryArgs()
+	query := "SELECT id FROM budget_alert_events WHERE status = " + q.bind(BudgetAlertStatusPending) +
+		" AND next_attempt_at <= " + q.bind(nowStr) +
+		" AND (lease_until IS NULL OR lease_until < " + q.bind(nowStr) + ") ORDER BY next_attempt_at ASC, id ASC LIMIT " + q.bind(limit)
+	rows, err := d.sql.QueryContext(ctx, query, q.args...)
+	if err != nil {
+		return nil, fmt.Errorf("LeaseDueBudgetAlertEvents query: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("LeaseDueBudgetAlertEvents scan: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("LeaseDueBudgetAlertEvents rows: %w", err)
+	}
+	rows.Close()
+
+	var out []BudgetAlertEvent
+	leaseUntil := FormatTimestamp(now.Add(lease))
+	for _, id := range ids {
+		u := d.newQueryArgs()
+		upd := "UPDATE budget_alert_events SET lease_until = " + u.bind(leaseUntil) + ", lease_owner = " + u.bind(owner) +
+			" WHERE id = " + u.bind(id) + " AND status = " + u.bind(BudgetAlertStatusPending) +
+			" AND next_attempt_at <= " + u.bind(nowStr) +
+			" AND (lease_until IS NULL OR lease_until < " + u.bind(nowStr) + ")"
+		res, err := d.sql.ExecContext(ctx, upd, u.args...)
+		if err != nil {
+			return out, fmt.Errorf("LeaseDueBudgetAlertEvents lease: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			if err != nil {
+				return out, fmt.Errorf("LeaseDueBudgetAlertEvents rows affected: %w", err)
+			}
+			continue
+		}
+		ev, err := d.getBudgetAlertEvent(ctx, id)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, *ev)
+	}
+	return out, nil
+}
+
+// getBudgetAlertEvent loads one event with its delivery state.
+func (d *DB) getBudgetAlertEvent(ctx context.Context, id string) (*BudgetAlertEvent, error) {
+	q := d.newQueryArgs()
+	query := "SELECT id, org_id, channel_id, scope, scope_id, scope_name, metric, budget_window, window_start, " +
+		"threshold, status, attempts, last_error_code, payload, next_attempt_at, created_at FROM budget_alert_events WHERE id = " + q.bind(id)
+	var e BudgetAlertEvent
+	var windowStart, nextAttempt string
+	if err := d.sql.QueryRowContext(ctx, query, q.args...).Scan(&e.ID, &e.OrgID, &e.ChannelID, &e.Scope, &e.ScopeID,
+		&e.ScopeName, &e.Metric, &e.Window, &windowStart, &e.Threshold, &e.Status, &e.Attempts, &e.LastErrorCode,
+		&e.Payload, &nextAttempt, &e.CreatedAt); err != nil {
+		return nil, fmt.Errorf("getBudgetAlertEvent %s: %w", id, translateError(err))
+	}
+	if t, err := ParseStoredTimestamp(windowStart); err == nil {
+		e.WindowStart = t
+	}
+	if t, err := ParseStoredTimestamp(nextAttempt); err == nil {
+		e.NextAttemptAt = t
+	}
+	return &e, nil
+}
+
+// CompleteBudgetAlertEvent records the outcome of a delivery attempt and
+// frees the lease. status is sent, failed, cancelled, or pending to schedule a
+// retry at nextAttempt. It only applies while owner still holds the event, so
+// an instance whose lease expired and was taken over cannot overwrite the new
+// holder's result; ok reports whether it applied. Unleased events have the
+// empty owner.
+func (d *DB) CompleteBudgetAlertEvent(ctx context.Context, id, owner, status string, attempts int, errCode string, nextAttempt, sentAt time.Time) (bool, error) {
 	q := d.newQueryArgs()
 	query := "UPDATE budget_alert_events SET status = " + q.bind(status) +
-		", attempts = " + q.bind(attempts) + ", last_error_code = " + q.bind(errCode)
+		", attempts = " + q.bind(attempts) + ", last_error_code = " + q.bind(errCode) +
+		", lease_until = NULL, lease_owner = ''"
+	if status == BudgetAlertStatusPending {
+		query += ", next_attempt_at = " + q.bind(FormatTimestamp(nextAttempt))
+	}
 	if status == BudgetAlertStatusSent {
 		query += ", sent_at = " + q.bind(FormatTimestamp(sentAt))
 	}
-	query += " WHERE id = " + q.bind(id)
+	query += " WHERE id = " + q.bind(id) + " AND lease_owner = " + q.bind(owner) + " AND status = " + q.bind(BudgetAlertStatusPending)
+	res, err := d.sql.ExecContext(ctx, query, q.args...)
+	if err != nil {
+		return false, fmt.Errorf("CompleteBudgetAlertEvent %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("CompleteBudgetAlertEvent %s rows affected: %w", id, err)
+	}
+	return n == 1, nil
+}
+
+// ReleaseBudgetAlertEventLease frees the lease of an event owner did not get to
+// deliver, leaving attempts and schedule untouched so another instance can
+// take it immediately.
+func (d *DB) ReleaseBudgetAlertEventLease(ctx context.Context, id, owner string) error {
+	q := d.newQueryArgs()
+	query := "UPDATE budget_alert_events SET lease_until = NULL, lease_owner = '' WHERE id = " + q.bind(id) +
+		" AND lease_owner = " + q.bind(owner) + " AND status = " + q.bind(BudgetAlertStatusPending)
 	if _, err := d.sql.ExecContext(ctx, query, q.args...); err != nil {
-		return fmt.Errorf("UpdateBudgetAlertEventDelivery %s: %w", id, err)
+		return fmt.Errorf("ReleaseBudgetAlertEventLease %s: %w", id, err)
 	}
 	return nil
 }

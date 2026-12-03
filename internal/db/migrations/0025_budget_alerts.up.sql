@@ -50,8 +50,13 @@ CREATE INDEX idx_budget_alert_channels_org
 -- metric: 'tokens' | 'cost'; budget_window: 'daily' | 'monthly'
 -- (named budget_window because WINDOW is a reserved word in PostgreSQL).
 -- scope_name: display name of the scope when the alert fired, for the history view.
--- status: 'pending' | 'sent' | 'failed'
+-- status: 'pending' | 'sent' | 'failed' | 'cancelled'
 -- last_error_code: static error code only, never upstream response text.
+-- Outbox: the claim inserts the event as pending with its metadata-only
+-- payload (JSON, no secrets) and next_attempt_at. Any instance may lease a due
+-- pending row (lease_until/lease_owner) and deliver it; an expired lease can be
+-- taken over, so a crashed instance never strands an alert. All timestamps are
+-- canonical RFC3339 UTC text, so they compare as strings.
 
 CREATE TABLE budget_alert_events (
     id               TEXT PRIMARY KEY,
@@ -67,6 +72,10 @@ CREATE TABLE budget_alert_events (
     status           TEXT NOT NULL DEFAULT 'pending',
     attempts         INTEGER NOT NULL DEFAULT 0,
     last_error_code  TEXT NOT NULL DEFAULT '',
+    payload          TEXT NOT NULL DEFAULT '',
+    next_attempt_at  TEXT NOT NULL DEFAULT '',
+    lease_until      TEXT,
+    lease_owner      TEXT NOT NULL DEFAULT '',
     created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     sent_at          TEXT,
 
@@ -76,3 +85,7 @@ CREATE TABLE budget_alert_events (
 -- History listing per org, newest first, and retention purge by created_at
 CREATE INDEX idx_budget_alert_events_org
     ON budget_alert_events (org_id, created_at);
+
+-- Dispatcher lookup of due pending events
+CREATE INDEX idx_budget_alert_events_due
+    ON budget_alert_events (status, next_attempt_at);

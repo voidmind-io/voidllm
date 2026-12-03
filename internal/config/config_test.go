@@ -2211,3 +2211,27 @@ func TestLoad_NoFileUsesEnv(t *testing.T) {
 		t.Errorf("env not applied: admin=%q dsn=%q driver=%q", cfg.Settings.AdminKey, cfg.Database.DSN, cfg.Database.Driver)
 	}
 }
+
+func TestLoad_BudgetAlertsSettings(t *testing.T) {
+	t.Parallel()
+
+	cfg, _, err := config.Load(writeTemp(t, "voidllm.yaml", minimalValidYAML()))
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if cfg.Settings.BudgetAlerts.AllowPrivateDestinations {
+		t.Errorf("allow_private_destinations defaults to true, want false")
+	}
+	if cfg.Settings.Retention.BudgetAlertEvents != config.DefaultBudgetAlertEventRetention {
+		t.Errorf("budget_alert_events retention = %v, want the 90 day default", cfg.Settings.Retention.BudgetAlertEvents)
+	}
+
+	yaml := strings.Replace(minimalValidYAML(), "settings:\n", "settings:\n  budget_alerts:\n    allow_private_destinations: true\n", 1)
+	cfg, _, err = config.Load(writeTemp(t, "voidllm.yaml", yaml))
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if !cfg.Settings.BudgetAlerts.AllowPrivateDestinations {
+		t.Errorf("allow_private_destinations = false, want true")
+	}
+}

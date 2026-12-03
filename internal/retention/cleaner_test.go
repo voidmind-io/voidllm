@@ -756,29 +756,47 @@ func TestCleanupTable_MultipleBatches_AuditLogs(t *testing.T) {
 	}
 }
 
-func TestRunOnce_BudgetAlertEvents(t *testing.T) {
+func TestRunOnce_BudgetAlertEventsKeepLiveWindows(t *testing.T) {
 	t.Parallel()
 	database := newTestDB(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
-	for i, age := range []time.Duration{time.Hour, 100 * 24 * time.Hour} {
+	// Rows are aged by the start of their budget window. A monthly window that
+	// started 30 days ago is still running and must survive a short retention.
+	for name, age := range map[string]time.Duration{
+		"fresh": time.Hour, "monthly-live": 30 * 24 * time.Hour, "old": 100 * 24 * time.Hour,
+	} {
 		id, err := uuid.NewV7()
 		if err != nil {
 			t.Fatalf("uuid: %v", err)
 		}
 		_, err = database.SQL().ExecContext(ctx,
 			"INSERT INTO budget_alert_events (id, org_id, channel_id, scope, scope_id, metric, budget_window, window_start, threshold, created_at)"+
-				" VALUES (?, 'o', 'c', 'key', ?, 'tokens', 'daily', '2026-01-01T00:00:00Z', 80, ?)",
-			id.String(), "k"+string(rune('a'+i)), db.FormatTimestamp(now.Add(-age)))
+				" VALUES (?, 'o', 'c', 'key', ?, 'tokens', 'monthly', ?, 80, ?)",
+			id.String(), name, db.FormatTimestamp(now.Add(-age)), db.FormatTimestamp(now))
 		if err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 	}
 
-	c := newTestCleaner(database, config.RetentionConfig{BudgetAlertEvents: config.DefaultBudgetAlertEventRetention})
+	// A one day retention is raised to the 40 day minimum.
+	c := newTestCleaner(database, config.RetentionConfig{BudgetAlertEvents: 24 * time.Hour})
 	c.runOnce(ctx)
 
-	if got := countTableRows(t, database, "budget_alert_events"); got != 1 {
-		t.Errorf("rows after purge = %d, want 1 (only the recent event kept)", got)
+	rows, err := database.SQL().QueryContext(ctx, "SELECT scope_id FROM budget_alert_events ORDER BY scope_id")
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	defer rows.Close()
+	var kept []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		kept = append(kept, s)
+	}
+	if len(kept) != 2 || kept[0] != "fresh" || kept[1] != "monthly-live" {
+		t.Errorf("kept = %v, want [fresh monthly-live]", kept)
 	}
 }
