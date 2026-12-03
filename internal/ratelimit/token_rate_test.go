@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -13,6 +14,29 @@ import (
 
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
 )
+
+// restartRedis brings mr back and waits until client reaches it again, so the
+// probe a test drives next does not race the pool's reconnect against the
+// short Redis call timeouts.
+func restartRedis(t *testing.T, mr *miniredis.Miniredis, client *voidredis.Client) {
+	t.Helper()
+	if err := mr.Restart(); err != nil {
+		t.Fatalf("restart miniredis: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		err := client.Ping(ctx)
+		cancel()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("redis not reachable after restart: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
 
 // tpmNow is a point 20 seconds into a minute.
 var tpmNow = time.Date(2026, 3, 10, 12, 0, 20, 0, time.UTC)
@@ -421,9 +445,7 @@ func TestTokenRate_RedisOutageDegradesToLocalCounters(t *testing.T) {
 
 	// Redis comes back; after the backoff one request probes it and the
 	// checker returns to Redis with a single recovery log.
-	if err := mr.Restart(); err != nil {
-		t.Fatalf("restart miniredis: %v", err)
-	}
+	restartRedis(t, mr, client)
 	mr.SetTime(tpmNow)
 	clock.Add(degradedBackoff + time.Second)
 	next := clock.Now()
@@ -506,9 +528,7 @@ func TestRedisOutage_TPMOnlyKeyLogsOneWarnAndNoFalseRecovery(t *testing.T) {
 	}
 
 	// Recovery is only reported after a Redis call succeeded.
-	if err := mr.Restart(); err != nil {
-		t.Fatalf("restart miniredis: %v", err)
-	}
+	restartRedis(t, mr, client)
 	mr.SetTime(clock.Now())
 	clock.Add(degradedBackoff)
 	if err := rc.CheckRate(tpmScopes, l); err != nil {
