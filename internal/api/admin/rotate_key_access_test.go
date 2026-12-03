@@ -46,7 +46,7 @@ func newRotateAccessEnv(t *testing.T, dsn string) rotateAccessEnv {
 		t.Fatalf("open test DB: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
-	if err := db.RunMigrations(ctx, database.SQL(), db.SQLiteDialect{}, slog.Default()); err != nil {
+	if err := migrateTestDB(ctx, database.SQL()); err != nil {
 		t.Fatalf("run migrations: %v", err)
 	}
 

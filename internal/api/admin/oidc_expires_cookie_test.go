@@ -93,7 +93,7 @@ func TestOIDCCallback_SetsExpiresAtCookie(t *testing.T) {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
-	if err := db.RunMigrations(ctx, database.SQL(), db.SQLiteDialect{}, slog.Default()); err != nil {
+	if err := migrateTestDB(ctx, database.SQL()); err != nil {
 		t.Fatalf("migrations: %v", err)
 	}
 	mustCreateOrg(t, database, "SSO Org", "sso-org")

@@ -3,7 +3,6 @@ package admin_test
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -63,7 +62,7 @@ func setupReconcileTestApp(t *testing.T, dsn string) *reconcileTestApp {
 	}
 	t.Cleanup(func() { _ = database.Close() })
 
-	if err := db.RunMigrations(ctx, database.SQL(), db.SQLiteDialect{}, slog.Default()); err != nil {
+	if err := migrateTestDB(ctx, database.SQL()); err != nil {
 		t.Fatalf("run migrations: %v", err)
 	}
 

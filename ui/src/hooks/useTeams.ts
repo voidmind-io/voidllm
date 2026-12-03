@@ -13,6 +13,7 @@ export interface TeamResponse {
   daily_cost_limit?: string
   monthly_cost_limit?: string
   requests_per_minute: number
+  tokens_per_minute: number
   requests_per_day: number
   created_at: string
   updated_at: string
@@ -39,6 +40,7 @@ export interface CreateTeamParams {
   daily_cost_limit?: string
   monthly_cost_limit?: string
   requests_per_minute?: number
+  tokens_per_minute?: number
   requests_per_day?: number
 }
 

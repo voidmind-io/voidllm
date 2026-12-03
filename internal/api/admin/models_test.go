@@ -44,7 +44,7 @@ func setupModelTestApp(t *testing.T, dsn string) (*fiber.App, *db.DB, *cache.Cac
 	}
 	t.Cleanup(func() { _ = database.Close() })
 
-	if err := db.RunMigrations(ctx, database.SQL(), db.SQLiteDialect{}, slog.Default()); err != nil {
+	if err := migrateTestDB(ctx, database.SQL()); err != nil {
 		t.Fatalf("run migrations: %v", err)
 	}
 
@@ -2063,7 +2063,7 @@ func setupModelTestAppWithLicense(t *testing.T, dsn string, lic license.License)
 	}
 	t.Cleanup(func() { _ = database.Close() })
 
-	if err := db.RunMigrations(ctx, database.SQL(), db.SQLiteDialect{}, slog.Default()); err != nil {
+	if err := migrateTestDB(ctx, database.SQL()); err != nil {
 		t.Fatalf("run migrations: %v", err)
 	}
 

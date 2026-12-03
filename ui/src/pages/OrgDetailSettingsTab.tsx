@@ -21,6 +21,7 @@ interface FormState {
   dailyCostLimit: string
   monthlyCostLimit: string
   requestsPerMinute: string
+  tokensPerMinute: string
   requestsPerDay: string
 }
 
@@ -33,6 +34,7 @@ function formFromOrg(org: OrgResponse): FormState {
     dailyCostLimit: costLimitToInput(org.daily_cost_limit),
     monthlyCostLimit: costLimitToInput(org.monthly_cost_limit),
     requestsPerMinute: String(org.requests_per_minute),
+    tokensPerMinute: String(org.tokens_per_minute),
     requestsPerDay: String(org.requests_per_day),
   }
 }
@@ -62,6 +64,7 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
   const dailyCostLimit = effectiveMoneyInput(form.dailyCostLimit, costOpen, base.daily_cost_limit)
   const monthlyCostLimit = effectiveMoneyInput(form.monthlyCostLimit, costOpen, base.monthly_cost_limit)
   const requestsPerMinute = parseLimitInput(form.requestsPerMinute)
+  const tokensPerMinute = parseLimitInput(form.tokensPerMinute)
   const requestsPerDay = parseLimitInput(form.requestsPerDay)
 
   const hasLimitError = Boolean(
@@ -70,6 +73,7 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
       dailyCostLimit.error ||
       monthlyCostLimit.error ||
       requestsPerMinute.error ||
+      tokensPerMinute.error ||
       requestsPerDay.error,
   )
 
@@ -81,6 +85,7 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
     !decimalEquals(dailyCostLimit.value, base.daily_cost_limit) ||
     !decimalEquals(monthlyCostLimit.value, base.monthly_cost_limit) ||
     requestsPerMinute.value !== base.requests_per_minute ||
+    tokensPerMinute.value !== base.tokens_per_minute ||
     requestsPerDay.value !== base.requests_per_day
 
   function patch(field: keyof FormState) {
@@ -122,6 +127,7 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
     if (!decimalEquals(dailyCostLimit.value, base.daily_cost_limit)) params.daily_cost_limit = dailyCostLimit.value
     if (!decimalEquals(monthlyCostLimit.value, base.monthly_cost_limit)) params.monthly_cost_limit = monthlyCostLimit.value
     if (requestsPerMinute.value !== base.requests_per_minute) params.requests_per_minute = requestsPerMinute.value
+    if (tokensPerMinute.value !== base.tokens_per_minute) params.tokens_per_minute = tokensPerMinute.value
     if (requestsPerDay.value !== base.requests_per_day) params.requests_per_day = requestsPerDay.value
 
     updateOrg.mutate(params, {
@@ -209,6 +215,16 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
             onChange={patch('requestsPerMinute')}
             description="0 = unlimited"
             error={requestsPerMinute.error}
+            disabled={updateOrg.isPending}
+          />
+          <Input
+            label="Tokens / minute"
+            type="text"
+            inputMode="numeric"
+            value={form.tokensPerMinute}
+            onChange={patch('tokensPerMinute')}
+            description="Burst limit on tokens per minute (prompt-cache reads are not counted). 0 = unlimited."
+            error={tokensPerMinute.error}
             disabled={updateOrg.isPending}
           />
           <Input

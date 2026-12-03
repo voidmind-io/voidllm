@@ -97,7 +97,7 @@ func setupMCPAccessHooksApp(t *testing.T, dsn string) (app *fiber.App, database 
 	}
 	t.Cleanup(func() { _ = database.Close() })
 
-	if err := db.RunMigrations(ctx, database.SQL(), db.SQLiteDialect{}, slog.Default()); err != nil {
+	if err := migrateTestDB(ctx, database.SQL()); err != nil {
 		t.Fatalf("run migrations: %v", err)
 	}
 

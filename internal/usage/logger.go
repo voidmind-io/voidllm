@@ -31,8 +31,9 @@ type Logger struct {
 	interval   time.Duration
 	dropOnFull bool
 	done       chan struct{}
-	stopped    chan struct{}           // closed by run() when it exits
-	budget     ratelimit.BudgetCounter // nil disables budget counting
+	stopped    chan struct{}               // closed by run() when it exits
+	budget     ratelimit.BudgetCounter     // nil disables budget counting
+	tokenRate  ratelimit.TokenRateRecorder // nil disables tokens-per-minute counting
 }
 
 // NewLogger constructs a Logger wired to the given database connection.
@@ -63,6 +64,13 @@ func NewLogger(database *db.DB, cfg config.UsageConfig, log *slog.Logger, budget
 		stopped:    make(chan struct{}),
 		budget:     budget,
 	}
+}
+
+// SetTokenRateRecorder wires the recorder that counts tokens per minute. It
+// must be called before Log is used. A nil recorder disables
+// tokens-per-minute counting.
+func (l *Logger) SetTokenRateRecorder(r ratelimit.TokenRateRecorder) {
+	l.tokenRate = r
 }
 
 // Start launches the background flush goroutine. It must be called exactly once
@@ -119,6 +127,21 @@ func (l *Logger) Log(event Event) {
 				TeamID:      event.TeamID,
 				OrgID:       event.OrgID,
 			}, used)
+		}
+	}
+
+	// Count the tokens against the per-minute limits of the scopes that have
+	// one. Tokens served from an upstream prompt cache are not counted.
+	if l.tokenRate != nil && event.TokenRateScopes != 0 {
+		tokens := int64(event.TotalTokens) - int64(event.CachedReadTokens)
+		if tokens > 0 {
+			l.tokenRate.AddTokens(ratelimit.Scopes{
+				KeyID:       event.KeyID,
+				BudgetKeyID: event.BudgetKeyID,
+				UserID:      event.UserID,
+				TeamID:      event.TeamID,
+				OrgID:       event.OrgID,
+			}, event.TokenRateScopes, tokens)
 		}
 	}
 

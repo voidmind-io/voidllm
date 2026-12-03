@@ -23,6 +23,7 @@ interface FormState {
   dailyCostLimit: string
   monthlyCostLimit: string
   requestsPerMinute: string
+  tokensPerMinute: string
   requestsPerDay: string
 }
 
@@ -35,6 +36,7 @@ function formFromTeam(team: TeamResponse): FormState {
     dailyCostLimit: costLimitToInput(team.daily_cost_limit),
     monthlyCostLimit: costLimitToInput(team.monthly_cost_limit),
     requestsPerMinute: String(team.requests_per_minute),
+    tokensPerMinute: String(team.tokens_per_minute),
     requestsPerDay: String(team.requests_per_day),
   }
 }
@@ -66,6 +68,7 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
   const dailyCostLimit = effectiveMoneyInput(form.dailyCostLimit, costOpen, base.daily_cost_limit)
   const monthlyCostLimit = effectiveMoneyInput(form.monthlyCostLimit, costOpen, base.monthly_cost_limit)
   const requestsPerMinute = parseLimitInput(form.requestsPerMinute)
+  const tokensPerMinute = parseLimitInput(form.tokensPerMinute)
   const requestsPerDay = parseLimitInput(form.requestsPerDay)
 
   const hasLimitError = Boolean(
@@ -74,6 +77,7 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
       dailyCostLimit.error ||
       monthlyCostLimit.error ||
       requestsPerMinute.error ||
+      tokensPerMinute.error ||
       requestsPerDay.error,
   )
 
@@ -85,6 +89,7 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
     !decimalEquals(dailyCostLimit.value, base.daily_cost_limit) ||
     !decimalEquals(monthlyCostLimit.value, base.monthly_cost_limit) ||
     requestsPerMinute.value !== base.requests_per_minute ||
+    tokensPerMinute.value !== base.tokens_per_minute ||
     requestsPerDay.value !== base.requests_per_day
 
   function patch(field: keyof FormState) {
@@ -126,6 +131,7 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
     if (!decimalEquals(dailyCostLimit.value, base.daily_cost_limit)) params.daily_cost_limit = dailyCostLimit.value
     if (!decimalEquals(monthlyCostLimit.value, base.monthly_cost_limit)) params.monthly_cost_limit = monthlyCostLimit.value
     if (requestsPerMinute.value !== base.requests_per_minute) params.requests_per_minute = requestsPerMinute.value
+    if (tokensPerMinute.value !== base.tokens_per_minute) params.tokens_per_minute = tokensPerMinute.value
     if (requestsPerDay.value !== base.requests_per_day) params.requests_per_day = requestsPerDay.value
 
     updateTeam.mutate(params,
@@ -221,6 +227,16 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
             onChange={patch('requestsPerMinute')}
             description="0 = unlimited"
             error={requestsPerMinute.error}
+            disabled={!canEdit || updateTeam.isPending}
+          />
+          <Input
+            label="Tokens / minute"
+            type="text"
+            inputMode="numeric"
+            value={form.tokensPerMinute}
+            onChange={patch('tokensPerMinute')}
+            description="Burst limit on tokens per minute (prompt-cache reads are not counted). 0 = unlimited."
+            error={tokensPerMinute.error}
             disabled={!canEdit || updateTeam.isPending}
           />
           <Input

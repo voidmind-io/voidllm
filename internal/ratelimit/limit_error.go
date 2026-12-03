@@ -60,3 +60,8 @@ func nextUTCMonth(now time.Time) time.Time {
 	n := now.UTC()
 	return time.Date(n.Year(), n.Month()+1, 1, 0, 0, 0, 0, time.UTC)
 }
+
+// nextMinute returns the first minute boundary after now.
+func nextMinute(now time.Time) time.Time {
+	return now.UTC().Truncate(time.Minute).Add(time.Minute)
+}

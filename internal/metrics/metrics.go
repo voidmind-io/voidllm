@@ -68,8 +68,8 @@ var UpstreamErrorsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 
 // RateLimitRejectionsTotal counts requests rejected before being proxied due
 // to rate or budget limits, partitioned by scope: "request" for
-// requests-per-minute/day limits, "token" for daily/monthly token budgets and
-// "cost" for daily/monthly cost budgets. A request that exceeds token and cost
+// requests-per-minute/day limits, "tpm" for tokens-per-minute limits, "token"
+// for daily/monthly token budgets and "cost" for daily/monthly cost budgets. A request that exceeds token and cost
 // budgets together counts as "token".
 var RateLimitRejectionsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "voidllm_ratelimit_rejections_total",

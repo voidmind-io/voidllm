@@ -53,7 +53,7 @@ func newBedrockEnvWithSigner(t *testing.T, signer proxy.BedrockSigner) *bedrockE
 		t.Fatalf("open test DB: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
-	if err := db.RunMigrations(ctx, database.SQL(), db.SQLiteDialect{}, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+	if err := migrateTestDB(ctx, database.SQL()); err != nil {
 		t.Fatalf("run migrations: %v", err)
 	}
 	registry, err := proxy.NewRegistry(nil)

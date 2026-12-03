@@ -35,6 +35,8 @@ type updateOrgMembershipRequest struct {
 	MonthlyTokenLimit *int64  `json:"monthly_token_limit"`
 	RequestsPerMinute *int    `json:"requests_per_minute"`
 	RequestsPerDay    *int    `json:"requests_per_day"`
+	// TokensPerMinute is the maximum tokens (cached prompt-cache reads excluded) per minute. 0 means unlimited.
+	TokensPerMinute *int64 `json:"tokens_per_minute"`
 	// DailyCostLimit is the user's daily cost budget in this org in major
 	// currency units as a decimal string, for example "25.00". Omitted or null
 	// leaves it unchanged, "0" means unlimited. Requires a license with cost budgets.
@@ -56,6 +58,8 @@ type orgMembershipResponse struct {
 	MonthlyTokenLimit int64  `json:"monthly_token_limit"`
 	RequestsPerMinute int    `json:"requests_per_minute"`
 	RequestsPerDay    int    `json:"requests_per_day"`
+	// TokensPerMinute is the maximum tokens (cached prompt-cache reads excluded) per minute. 0 means unlimited.
+	TokensPerMinute int64 `json:"tokens_per_minute"`
 	// DailyCostLimit is the daily cost budget as a decimal string in major
 	// currency units. "0.00" means unlimited.
 	DailyCostLimit money.Micros `json:"daily_cost_limit" swaggertype:"string" example:"25.00"`
@@ -94,6 +98,7 @@ func orgMembershipToResponse(m *db.OrgMembership) orgMembershipResponse {
 		MonthlyTokenLimit: m.MonthlyTokenLimit,
 		RequestsPerMinute: m.RequestsPerMinute,
 		RequestsPerDay:    m.RequestsPerDay,
+		TokensPerMinute:   m.TokensPerMinute,
 		DailyCostLimit:    m.DailyCostLimit,
 		MonthlyCostLimit:  m.MonthlyCostLimit,
 	}
@@ -327,6 +332,12 @@ func (h *Handler) UpdateOrgMembership(c fiber.Ctx) error {
 	if req.RequestsPerDay != nil && *req.RequestsPerDay < 0 {
 		return apierror.BadRequest(c, "requests_per_day must be >= 0")
 	}
+	if req.TokensPerMinute != nil && *req.TokensPerMinute < 0 {
+		return apierror.BadRequest(c, "tokens_per_minute must be >= 0")
+	}
+	if tokensPerMinuteTooLarge(req.TokensPerMinute) {
+		return apierror.BadRequest(c, errTokensPerMinuteTooLarge)
+	}
 	costLimits, sent, err := parseCostLimits(c, req.DailyCostLimit, req.MonthlyCostLimit)
 	if sent {
 		return err
@@ -345,6 +356,7 @@ func (h *Handler) UpdateOrgMembership(c fiber.Ctx) error {
 		MonthlyTokenLimit: req.MonthlyTokenLimit,
 		RequestsPerMinute: req.RequestsPerMinute,
 		RequestsPerDay:    req.RequestsPerDay,
+		TokensPerMinute:   req.TokensPerMinute,
 		DailyCostLimit:    costLimits.Daily,
 		MonthlyCostLimit:  costLimits.Monthly,
 	})

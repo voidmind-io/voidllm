@@ -16,6 +16,7 @@ export interface APIKeyResponse {
   daily_cost_limit?: string
   monthly_cost_limit?: string
   requests_per_minute: number
+  tokens_per_minute: number
   requests_per_day: number
   expires_at: string | null
   last_used_at: string | null
@@ -49,6 +50,7 @@ export interface CreateAPIKeyParams {
   daily_cost_limit?: string
   monthly_cost_limit?: string
   requests_per_minute?: number
+  tokens_per_minute?: number
   requests_per_day?: number
 }
 

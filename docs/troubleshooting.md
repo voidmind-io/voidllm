@@ -51,7 +51,8 @@ If you missed them, delete the database and restart to re-bootstrap.
 - If using load balancing, check individual deployment health
 
 ### 429 Rate limit exceeded
-- The caller has exceeded their rate limit (RPM/RPD), token budget or cost budget; the error code (`rate_limit_exceeded`, `token_limit_exceeded`, `cost_limit_exceeded`) says which
+- The caller has exceeded their rate limit (RPM/RPD, tokens per minute), token budget or cost budget; the error code (`rate_limit_exceeded`, `tpm_limit_exceeded`, `token_limit_exceeded`, `cost_limit_exceeded`) says which
+- `tpm_limit_exceeded` clears at the next full minute (`Retry-After` says in how many seconds); tokens served from a prompt cache are not counted, and one large request can overshoot the limit before the next one is rejected
 - `GET /api/v1/budgets/status` shows how much of each budget is used and when it resets
 - Check limits on the org, team, user, and key level
 - Most-restrictive-wins: the tightest limit anywhere in the hierarchy applies

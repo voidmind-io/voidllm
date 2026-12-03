@@ -50,6 +50,8 @@ type KeyInfo struct {
 	DailyCostLimit money.Micros
 	// MonthlyCostLimit is the maximum cost allowed per calendar month (UTC). Zero means unlimited.
 	MonthlyCostLimit money.Micros
+	// TokensPerMinute is the maximum tokens per minute for this key. Zero means unlimited.
+	TokensPerMinute int64
 	// ExpiresAt is the expiration time of the key. Nil means no expiration.
 	ExpiresAt *time.Time
 
@@ -84,6 +86,9 @@ type KeyInfo struct {
 	// OrgMonthlyCostLimit is the org-level monthly cost limit cached alongside the key.
 	// Zero means unlimited.
 	OrgMonthlyCostLimit money.Micros
+	// OrgTokensPerMinute is the maximum tokens per minute at this level, cached
+	// alongside the key. Zero means unlimited.
+	OrgTokensPerMinute int64
 
 	// TeamDailyTokenLimit is the team-level daily token limit cached alongside the key.
 	// Zero means unlimited.
@@ -103,6 +108,9 @@ type KeyInfo struct {
 	// TeamMonthlyCostLimit is the team-level monthly cost limit cached alongside the key.
 	// Zero means unlimited.
 	TeamMonthlyCostLimit money.Micros
+	// TeamTokensPerMinute is the maximum tokens per minute at this level, cached
+	// alongside the key. Zero means unlimited.
+	TeamTokensPerMinute int64
 
 	// UserDailyTokenLimit is the per-user daily token limit cached alongside the
 	// key, sourced from the org membership. It applies across every key the
@@ -126,6 +134,9 @@ type KeyInfo struct {
 	// UserMonthlyCostLimit is the per-user monthly cost limit cached alongside
 	// the key, sourced from the org membership. Zero means unlimited.
 	UserMonthlyCostLimit money.Micros
+	// UserTokensPerMinute is the maximum tokens per minute at this level, cached
+	// alongside the key. Zero means unlimited.
+	UserTokensPerMinute int64
 }
 
 // Middleware returns a Fiber handler that authenticates requests via Bearer token

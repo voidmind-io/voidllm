@@ -263,6 +263,7 @@ Orgs, teams and API keys accept the same limit fields on create (`POST`) and upd
 | Field | Type | Meaning |
 |---|---|---|
 | `requests_per_minute`, `requests_per_day` | integer | Request rate limits |
+| `tokens_per_minute` | integer | Tokens per clock minute, cached prompt-cache reads not counted |
 | `daily_token_limit`, `monthly_token_limit` | integer | Token budgets |
 | `daily_cost_limit`, `monthly_cost_limit` | decimal string | Cost budgets in the instance currency (`settings.currency`) |
 
@@ -368,13 +369,14 @@ All errors follow a consistent format, except VoidLLM errors on `/v1/messages` a
 | 404 | `model_not_found` | The requested model does not exist (proxy API) |
 | 413 | `request_too_large` | Request body exceeds the size limit (proxy API) |
 | 429 | `rate_limit_exceeded` | Request rate limit exceeded |
+| 429 | `tpm_limit_exceeded` | Tokens-per-minute limit reached |
 | 429 | `token_limit_exceeded` | Daily or monthly token budget exceeded |
 | 429 | `cost_limit_exceeded` | Daily or monthly cost budget exceeded |
 | 502 | `upstream_unavailable` | LLM provider unreachable |
 
 ### Limit rejections
 
-A `429` caused by a VoidLLM limit carries a `Retry-After` header with the number of seconds until the limit resets (with Redis-backed request rate limits, the window length as an upper bound). For a token or cost budget that is the next midnight UTC (daily) or the 1st of the next month UTC (monthly). A budget rejection also sets `x-should-retry: false`, because retrying before the reset cannot succeed. On `/v1/responses` its error additionally has `"type": "insufficient_quota"`, which OpenAI clients such as Codex CLI treat as final:
+A `429` caused by a VoidLLM limit carries a `Retry-After` header with the number of seconds until the limit resets (with Redis-backed request rate limits, the window length as an upper bound). For `tpm_limit_exceeded` it is the exact number of seconds to the next full minute, with and without Redis, and the response has no `x-should-retry: false`: clients should wait that long and retry. Its message is `token rate limit exceeded`. For a token or cost budget that is the next midnight UTC (daily) or the 1st of the next month UTC (monthly). A budget rejection also sets `x-should-retry: false`, because retrying before the reset cannot succeed. On `/v1/responses` its error additionally has `"type": "insufficient_quota"`, which OpenAI clients such as Codex CLI treat as final:
 
 ```json
 {"error":{"type":"insufficient_quota","code":"token_limit_exceeded","message":"token budget exceeded","request_id":"..."}}

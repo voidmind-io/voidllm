@@ -16,7 +16,7 @@ import (
 // key_hash is included for cache population; it must never be exposed in API responses.
 const apiKeySelectColumns = "id, key_hash, key_hint, key_type, name, " +
 	"org_id, team_id, user_id, service_account_id, " +
-	"daily_token_limit, monthly_token_limit, requests_per_minute, requests_per_day, daily_cost_limit, monthly_cost_limit, " +
+	"daily_token_limit, monthly_token_limit, requests_per_minute, requests_per_day, daily_cost_limit, monthly_cost_limit, tokens_per_minute, " +
 	"expires_at, last_used_at, created_by, created_at, updated_at, deleted_at, budget_key_id"
 
 // APIKey represents an API key record in the database.
@@ -37,6 +37,7 @@ type APIKey struct {
 	RequestsPerDay    int
 	DailyCostLimit    money.Micros
 	MonthlyCostLimit  money.Micros
+	TokensPerMinute   int64
 	ExpiresAt         *string
 	LastUsedAt        *string
 	CreatedBy         string
@@ -66,6 +67,7 @@ type CreateAPIKeyParams struct {
 	RequestsPerDay    int
 	DailyCostLimit    money.Micros
 	MonthlyCostLimit  money.Micros
+	TokensPerMinute   int64
 	ExpiresAt         *string
 	CreatedBy         string
 }
@@ -80,6 +82,7 @@ type UpdateAPIKeyParams struct {
 	RequestsPerDay    *int
 	DailyCostLimit    *money.Micros
 	MonthlyCostLimit  *money.Micros
+	TokensPerMinute   *int64
 	ExpiresAt         *string
 }
 
@@ -95,12 +98,12 @@ func (d *DB) CreateAPIKey(ctx context.Context, params CreateAPIKeyParams) (*APIK
 		"(id, key_hash, key_hint, key_type, name, " +
 		"org_id, team_id, user_id, service_account_id, " +
 		"daily_token_limit, monthly_token_limit, requests_per_minute, requests_per_day, daily_cost_limit, monthly_cost_limit, " +
-		"expires_at, created_by, created_at, updated_at) " +
+		"expires_at, created_by, tokens_per_minute, created_at, updated_at) " +
 		"VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " +
 		p(6) + ", " + p(7) + ", " + p(8) + ", " + p(9) + ", " +
 		p(10) + ", " + p(11) + ", " + p(12) + ", " + p(13) + ", " +
-		p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " +
+		p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " + p(18) + ", " +
 		"CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
 
 	selectQuery := "SELECT " + apiKeySelectColumns +
@@ -148,6 +151,7 @@ func (d *DB) CreateAPIKey(ctx context.Context, params CreateAPIKeyParams) (*APIK
 			params.MonthlyCostLimit,
 			params.ExpiresAt,
 			params.CreatedBy,
+			params.TokensPerMinute,
 		)
 		if execErr != nil {
 			return translateError(execErr)
@@ -211,6 +215,7 @@ func (d *DB) ListAPIKeys(ctx context.Context, orgID, userID, teamID, cursor stri
 			&k.DailyTokenLimit, &k.MonthlyTokenLimit,
 			&k.RequestsPerMinute, &k.RequestsPerDay,
 			&k.DailyCostLimit, &k.MonthlyCostLimit,
+			&k.TokensPerMinute,
 			&k.ExpiresAt, &k.LastUsedAt,
 			&k.CreatedBy, &k.CreatedAt, &k.UpdatedAt, &k.DeletedAt, &k.BudgetKeyID,
 		); err != nil {
@@ -268,6 +273,11 @@ func (d *DB) UpdateAPIKey(ctx context.Context, id string, params UpdateAPIKeyPar
 	if params.MonthlyCostLimit != nil {
 		setClauses = append(setClauses, "monthly_cost_limit = "+p(argN))
 		args = append(args, int64(*params.MonthlyCostLimit))
+		argN++
+	}
+	if params.TokensPerMinute != nil {
+		setClauses = append(setClauses, "tokens_per_minute = "+p(argN))
+		args = append(args, *params.TokensPerMinute)
 		argN++
 	}
 	if params.ExpiresAt != nil {
@@ -380,6 +390,7 @@ func (d *DB) ListBudgetLineageKeys(ctx context.Context, id string) ([]APIKey, er
 			&k.DailyTokenLimit, &k.MonthlyTokenLimit,
 			&k.RequestsPerMinute, &k.RequestsPerDay,
 			&k.DailyCostLimit, &k.MonthlyCostLimit,
+			&k.TokensPerMinute,
 			&k.ExpiresAt, &k.LastUsedAt,
 			&k.CreatedBy, &k.CreatedAt, &k.UpdatedAt, &k.DeletedAt, &k.BudgetKeyID,
 		); err != nil {
@@ -669,12 +680,12 @@ func (d *DB) RotateKeyTx(ctx context.Context, oldID string, oldExpiresAt string,
 		"(id, key_hash, key_hint, key_type, name, " +
 		"org_id, team_id, user_id, service_account_id, " +
 		"daily_token_limit, monthly_token_limit, requests_per_minute, requests_per_day, daily_cost_limit, monthly_cost_limit, " +
-		"expires_at, created_by, budget_key_id, created_at, updated_at) " +
+		"expires_at, created_by, budget_key_id, tokens_per_minute, created_at, updated_at) " +
 		"VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " +
 		p(6) + ", " + p(7) + ", " + p(8) + ", " + p(9) + ", " +
 		p(10) + ", " + p(11) + ", " + p(12) + ", " + p(13) + ", " +
-		p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " + p(18) + ", " +
+		p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " + p(18) + ", " + p(19) + ", " +
 		"CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
 
 	updateQuery := "UPDATE api_keys SET expires_at = " + p(1) + ", updated_at = CURRENT_TIMESTAMP" +
@@ -733,6 +744,7 @@ func (d *DB) RotateKeyTx(ctx context.Context, oldID string, oldExpiresAt string,
 			newParams.ExpiresAt,
 			newParams.CreatedBy,
 			budgetKeyID,
+			newParams.TokensPerMinute,
 		)
 		if execErr != nil {
 			return fmt.Errorf("insert new key: %w", translateError(execErr))
@@ -891,6 +903,7 @@ func scanAPIKey(row *sql.Row) (*APIKey, error) {
 		&k.DailyTokenLimit, &k.MonthlyTokenLimit,
 		&k.RequestsPerMinute, &k.RequestsPerDay,
 		&k.DailyCostLimit, &k.MonthlyCostLimit,
+		&k.TokensPerMinute,
 		&k.ExpiresAt, &k.LastUsedAt,
 		&k.CreatedBy, &k.CreatedAt, &k.UpdatedAt, &k.DeletedAt, &k.BudgetKeyID,
 	)
