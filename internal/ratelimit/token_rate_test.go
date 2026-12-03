@@ -373,3 +373,100 @@ func TestTokenRate_EvictStaleKeepsCurrentWindow(t *testing.T) {
 		t.Fatal("current-window counter evicted")
 	}
 }
+
+func TestTokenRate_RedisOutageDegradesToLocalCounters(t *testing.T) {
+	t.Parallel()
+	mr := miniredis.RunT(t)
+	mr.SetTime(tpmNow)
+	client, err := voidredis.New("redis://"+mr.Addr(), "t")
+	if err != nil {
+		t.Fatalf("voidredis.New: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	logs := &lockedLog{}
+	clock := newFakeClock(tpmNow)
+	rc := NewRedisCheckerWithClock(client, slog.New(slog.NewTextHandler(logs, nil)), clock.Now)
+	l := tpmLimits(100, 0, 0, 0)
+	mask := l.TokenRateScopes(tpmScopes)
+
+	mr.Close()
+
+	// The first request after the outage starts pays the timeout once.
+	if err := rc.CheckTokenRate(tpmScopes, l); err != nil {
+		t.Fatalf("first check during outage: %v", err)
+	}
+
+	// Later requests do not wait on Redis: 200 checks and adds are quick.
+	start := time.Now()
+	for i := 0; i < 100; i++ {
+		_ = rc.CheckTokenRate(tpmScopes, l)
+		rc.AddTokens(tpmScopes, mask, 1)
+	}
+	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+		t.Errorf("200 calls while degraded took %v, want no Redis wait", elapsed)
+	}
+
+	// Enforcement continues locally: 100 tokens were added.
+	err = rc.CheckTokenRate(tpmScopes, l)
+	if !errors.Is(err, ErrTokenRateExceeded) {
+		t.Fatalf("local enforcement during outage: err = %v, want ErrTokenRateExceeded", err)
+	}
+	if got, ok := RetryAfterFromError(err); !ok || got != 40*time.Second {
+		t.Errorf("RetryAfter = %v (ok=%v), want 40s", got, ok)
+	}
+
+	if n := logs.count("level=WARN"); n != 1 {
+		t.Errorf("WARN lines = %d, want exactly 1 for the outage\n%s", n, logs.buf.String())
+	}
+
+	// Redis comes back; after the backoff one request probes it and the
+	// checker returns to Redis with a single recovery log.
+	if err := mr.Restart(); err != nil {
+		t.Fatalf("restart miniredis: %v", err)
+	}
+	mr.SetTime(tpmNow)
+	clock.Add(degradedBackoff + time.Second)
+	next := clock.Now()
+	if err := rc.CheckTokenRate(tpmScopes, l); err != nil {
+		t.Fatalf("check after recovery: %v", err)
+	}
+	rc.AddTokens(tpmScopes, mask, 100)
+	if err := rc.CheckTokenRate(tpmScopes, l); !errors.Is(err, ErrTokenRateExceeded) {
+		t.Fatalf("enforcement through Redis after recovery: err = %v", err)
+	}
+	if n := logs.count("level=INFO"); n != 1 {
+		t.Errorf("INFO lines = %d, want exactly 1 recovery log", n)
+	}
+	if n := logs.count("level=WARN"); n != 1 {
+		t.Errorf("WARN lines after recovery = %d, want still 1", n)
+	}
+	key := "t:rate:tpm:key:k1:" + strconv.FormatInt(next.Unix()/60, 10)
+	if got, err := mr.Get(key); err != nil || got != "100" {
+		t.Errorf("Redis counter %q = %q, %v; want 100", key, got, err)
+	}
+}
+
+func TestRequestRate_RedisOutageDegradesToLocalCounters(t *testing.T) {
+	t.Parallel()
+	mr := miniredis.RunT(t)
+	client, err := voidredis.New("redis://"+mr.Addr(), "t")
+	if err != nil {
+		t.Fatalf("voidredis.New: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	logs := &lockedLog{}
+	rc := NewRedisCheckerWithClock(client, slog.New(slog.NewTextHandler(logs, nil)), newFakeClock(tpmNow).Now)
+	l := ScopeLimits{Key: Limits{RequestsPerMinute: 2}}
+	mr.Close()
+	for i := 0; i < 2; i++ {
+		if err := rc.CheckRate(tpmScopes, l); err != nil {
+			t.Fatalf("request %d during outage: %v", i+1, err)
+		}
+	}
+	if err := rc.CheckRate(tpmScopes, l); !errors.Is(err, ErrRateLimitExceeded) {
+		t.Fatalf("third request: err = %v, want local rate limit", err)
+	}
+	if n := logs.count("level=WARN"); n != 1 {
+		t.Errorf("WARN lines = %d, want 1", n)
+	}
+}
