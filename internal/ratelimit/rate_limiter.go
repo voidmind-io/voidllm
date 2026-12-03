@@ -10,6 +10,10 @@ import (
 // ErrRateLimitExceeded is returned by CheckRate when a rate limit is exceeded.
 var ErrRateLimitExceeded = errors.New("rate limit exceeded")
 
+// ErrTokenRateExceeded is returned by CheckTokenRate when a tokens-per-minute
+// limit is reached.
+var ErrTokenRateExceeded = errors.New("token rate limit exceeded")
+
 // counterEntry holds an atomic request counter and the start of its current
 // sliding window, both stored as Unix seconds. mu is held only during the
 // window rollover path; the common case (same window) is entirely lock-free.
@@ -19,19 +23,32 @@ type counterEntry struct {
 	mu          sync.Mutex
 }
 
-// Compile-time assertion: RateLimiter must implement Checker.
-var _ Checker = (*RateLimiter)(nil)
+// Compile-time assertions: RateLimiter implements Checker and the token rate
+// interfaces.
+var (
+	_ Checker           = (*RateLimiter)(nil)
+	_ TokenRateChecker  = (*RateLimiter)(nil)
+	_ TokenRateRecorder = (*RateLimiter)(nil)
+)
 
 // RateLimiter enforces requests-per-minute and requests-per-day limits using
 // in-memory atomic counters. It never calls the database.
 type RateLimiter struct {
 	minuteCounters sync.Map // scope string → *counterEntry
 	dayCounters    sync.Map // scope string → *counterEntry
+	tokenCounters  sync.Map // scope string → *counterEntry, tokens of the current minute
+	now            func() time.Time
 }
 
 // NewRateLimiter constructs a RateLimiter ready for use.
 func NewRateLimiter() *RateLimiter {
-	return &RateLimiter{}
+	return &RateLimiter{now: time.Now}
+}
+
+// NewRateLimiterWithClock constructs a RateLimiter that reads the time from
+// now. It exists so tests can move through window boundaries deterministically.
+func NewRateLimiterWithClock(now func() time.Time) *RateLimiter {
+	return &RateLimiter{now: now}
 }
 
 // scopeLimits pairs a counter scope with the rate limits that apply to it.
@@ -51,7 +68,7 @@ type scopeLimits struct {
 // back — the over-count by 1 is self-correcting at the next window reset.
 // Returns ErrRateLimitExceeded if any limit is exceeded.
 func (r *RateLimiter) CheckRate(s Scopes, l ScopeLimits) error {
-	now := time.Now().UTC()
+	now := r.now().UTC()
 	minuteWindow := now.Truncate(time.Minute).Unix()
 	dayWindow := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).Unix()
 
@@ -112,7 +129,7 @@ func (r *RateLimiter) CheckRate(s Scopes, l ScopeLimits) error {
 // called periodically (e.g. every 5 minutes) to reclaim memory for keys that
 // are no longer active.
 func (r *RateLimiter) EvictStale() {
-	now := time.Now().UTC()
+	now := r.now().UTC()
 	minuteWindow := now.Truncate(time.Minute).Unix()
 	dayWindow := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).Unix()
 
@@ -125,6 +142,12 @@ func (r *RateLimiter) EvictStale() {
 	r.dayCounters.Range(func(key, value any) bool {
 		if value.(*counterEntry).windowStart.Load() < dayWindow {
 			r.dayCounters.Delete(key)
+		}
+		return true
+	})
+	r.tokenCounters.Range(func(key, value any) bool {
+		if value.(*counterEntry).windowStart.Load() < minuteWindow {
+			r.tokenCounters.Delete(key)
 		}
 		return true
 	})
@@ -180,6 +203,76 @@ func (r *RateLimiter) tryIncrement(entry *counterEntry, currentWindow int64, lim
 		}
 		// Another goroutine already rolled the window while we were acquiring
 		// the lock. Fall through to the same-window path.
+		entry.mu.Unlock()
+	}
+}
+
+// tokenScopeKeys returns the counter scope keys of the scopes in mask, with the
+// limit each carries in l. Scopes outside mask or without a limit are left out.
+// The scope keys are those CheckRate uses; the key scope is the request key
+// itself, not the budget lineage.
+func tokenScopeKeys(s Scopes, l ScopeLimits, mask ScopeMask) (keys []string, limits []int64) {
+	if mask&ScopeKey != 0 {
+		keys = append(keys, "key:"+s.KeyID)
+		limits = append(limits, l.Key.TokensPerMinute)
+	}
+	if mask&ScopeUser != 0 && s.UserID != "" {
+		keys = append(keys, "user:"+s.OrgID+":"+s.UserID)
+		limits = append(limits, l.User.TokensPerMinute)
+	}
+	if mask&ScopeTeam != 0 && s.TeamID != "" {
+		keys = append(keys, "team:"+s.TeamID)
+		limits = append(limits, l.Team.TokensPerMinute)
+	}
+	if mask&ScopeOrg != 0 {
+		keys = append(keys, "org:"+s.OrgID)
+		limits = append(limits, l.Org.TokensPerMinute)
+	}
+	return keys, limits
+}
+
+// CheckTokenRate returns a *LimitError wrapping ErrTokenRateExceeded when the
+// tokens counted in the current minute have reached the limit of the key, user,
+// team or org scope. Only scopes with a non-zero TokensPerMinute are consulted.
+// RetryAfter is the exact time to the next minute boundary.
+func (r *RateLimiter) CheckTokenRate(s Scopes, l ScopeLimits) error {
+	keys, limits := tokenScopeKeys(s, l, l.TokenRateScopes(s))
+	if len(keys) == 0 {
+		return nil
+	}
+	now := r.now().UTC()
+	window := now.Truncate(time.Minute).Unix()
+	for i, k := range keys {
+		v, ok := r.tokenCounters.Load(k)
+		if !ok {
+			continue
+		}
+		entry := v.(*counterEntry)
+		if entry.windowStart.Load() == window && entry.count.Load() >= limits[i] {
+			return &LimitError{Err: ErrTokenRateExceeded, RetryAfter: nextMinute(now).Sub(now)}
+		}
+	}
+	return nil
+}
+
+// AddTokens adds tokens to the current minute of every scope in mask. The
+// scope's counter is reset when its window has rolled over.
+func (r *RateLimiter) AddTokens(s Scopes, mask ScopeMask, tokens int64) {
+	if tokens <= 0 {
+		return
+	}
+	// Only the scope keys are needed here, not the limits.
+	var l ScopeLimits
+	keys, _ := tokenScopeKeys(s, l, mask)
+	window := r.now().UTC().Truncate(time.Minute).Unix()
+	for _, k := range keys {
+		entry := r.loadOrCreate(&r.tokenCounters, k)
+		entry.mu.Lock()
+		if entry.windowStart.Load() != window {
+			entry.windowStart.Store(window)
+			entry.count.Store(0)
+		}
+		entry.count.Add(tokens)
 		entry.mu.Unlock()
 	}
 }

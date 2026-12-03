@@ -15,7 +15,7 @@ func TestOrgTeamLimits_RejectNegative(t *testing.T) {
 	team := mustCreateTeam(t, database, org.ID, "Neg Team", "neg-team")
 	adminKey := mustCreateSystemAdminCallerKey(t, database, keyCache, org.ID)
 
-	fields := []string{"daily_token_limit", "monthly_token_limit", "requests_per_minute", "requests_per_day"}
+	fields := []string{"daily_token_limit", "monthly_token_limit", "requests_per_minute", "requests_per_day", "tokens_per_minute"}
 	endpoints := []struct {
 		name, method, path string
 		extra              map[string]any

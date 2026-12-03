@@ -73,6 +73,8 @@ When a key's daily or monthly token or cost budget (or one inherited from its te
 
 A used-up cost budget is answered the same way, with code `cost_limit_exceeded` and message `cost budget exceeded` instead of the token ones. Status, headers and error type are identical, so Claude Code and Codex CLI stop at once there as well (the table above was run with a token budget). A request rate limit (`requests_per_minute`, `requests_per_day`) also sets `Retry-After`, but not `x-should-retry`.
 
+A tokens-per-minute limit (`tokens_per_minute`) behaves like a request rate limit: `429` with code `tpm_limit_exceeded`, message `token rate limit exceeded`, `Retry-After` set to the exact seconds to the next full minute and no `x-should-retry: false`, so agents back off and retry on their own. Tokens read from the upstream prompt cache are not counted, which keeps agents with heavy caching well below the limit. Because tokens are counted when a response completes, a single large request can exceed the limit once before requests are rejected.
+
 Cursor documents that requests made with your own API key are routed through Cursor's servers ([bring your own API key](https://cursor.com/help/models-and-usage/api-keys.md)). The current Cursor docs list OpenAI, Anthropic, Google, Azure and AWS Bedrock keys and do not describe a custom base URL. We did not test Cursor against VoidLLM, so check that your Cursor version has the setting before you plan around it.
 
 Anything that speaks OpenAI Chat Completions and lets you set a base URL can use the setup below. If you try one, tell us what happened in a [GitHub issue](https://github.com/voidmind-io/voidllm/issues).
@@ -85,7 +87,7 @@ Access is organized as organization, team, user and key:
 - Each team has its own limits.
 - CI jobs use a service account with a `vl_sa_` key, so no pipeline runs on a person's key.
 
-Limits (tokens per day and month, cost per day and month, requests per minute and per day) can be set on the org, the team, the user's org membership and the key. Every level is checked on each request, once the request has passed authentication and body validation, and the most restrictive one wins. `0` means unlimited at that level. See [RBAC](../security/rbac.md) for the details.
+Limits (tokens per day and month, tokens per minute, cost per day and month, requests per minute and per day) can be set on the org, the team, the user's org membership and the key. Every level is checked on each request, once the request has passed authentication and body validation, and the most restrictive one wins. `0` means unlimited at that level. See [RBAC](../security/rbac.md) for the details.
 
 ## Setup
 
@@ -239,6 +241,7 @@ Many tools read these two variables, others have the same two fields in their se
 These are the responses seen in the local test (commit `a8a93d9`, 2026-11-22). The numbers were small on purpose.
 
 - A key with `requests_per_minute` exhausted: `429` with `rate_limit_exceeded`.
+- A key whose `tokens_per_minute` is reached: `429` with `tpm_limit_exceeded`, message `token rate limit exceeded`, until the next full minute.
 - A key whose `daily_token_limit` is used up: `429` with `token_limit_exceeded`, message `token budget exceeded`.
 - A key with no limit of its own, in a team whose `daily_token_limit` is used up: the same `429 token_limit_exceeded`.
 

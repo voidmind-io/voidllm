@@ -15,7 +15,7 @@ import (
 // teamSelectColumns is the ordered column list used in all team SELECT queries.
 // It must match the scan order in scanTeam.
 const teamSelectColumns = "id, org_id, name, slug, daily_token_limit, monthly_token_limit, " +
-	"requests_per_minute, requests_per_day, daily_cost_limit, monthly_cost_limit, created_at, updated_at, deleted_at"
+	"requests_per_minute, requests_per_day, daily_cost_limit, monthly_cost_limit, tokens_per_minute, created_at, updated_at, deleted_at"
 
 // Team represents a team record in the database.
 type Team struct {
@@ -29,6 +29,7 @@ type Team struct {
 	RequestsPerDay    int
 	DailyCostLimit    money.Micros
 	MonthlyCostLimit  money.Micros
+	TokensPerMinute   int64
 	CreatedAt         string
 	UpdatedAt         string
 	DeletedAt         *string
@@ -45,6 +46,7 @@ type CreateTeamParams struct {
 	RequestsPerDay    int
 	DailyCostLimit    money.Micros
 	MonthlyCostLimit  money.Micros
+	TokensPerMinute   int64
 }
 
 // UpdateTeamParams holds optional fields for updating a team.
@@ -58,6 +60,7 @@ type UpdateTeamParams struct {
 	RequestsPerDay    *int
 	DailyCostLimit    *money.Micros
 	MonthlyCostLimit  *money.Micros
+	TokensPerMinute   *int64
 }
 
 // CreateTeam inserts a new team and returns the persisted record.
@@ -76,10 +79,10 @@ func (d *DB) CreateTeam(ctx context.Context, params CreateTeamParams) (*Team, er
 
 	p := d.dialect.Placeholder
 	insertQuery := "INSERT INTO teams " +
-		"(id, org_id, name, slug, daily_token_limit, monthly_token_limit, requests_per_minute, requests_per_day, daily_cost_limit, monthly_cost_limit, created_at, updated_at) " +
+		"(id, org_id, name, slug, daily_token_limit, monthly_token_limit, requests_per_minute, requests_per_day, daily_cost_limit, monthly_cost_limit, tokens_per_minute, created_at, updated_at) " +
 		"VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " +
-		p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", " + p(9) + ", " + p(10) + ", " +
+		p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", " + p(9) + ", " + p(10) + ", " + p(11) + ", " +
 		"CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
 
 	selectQuery := "SELECT " + teamSelectColumns +
@@ -98,6 +101,7 @@ func (d *DB) CreateTeam(ctx context.Context, params CreateTeamParams) (*Team, er
 			params.RequestsPerDay,
 			params.DailyCostLimit,
 			params.MonthlyCostLimit,
+			params.TokensPerMinute,
 		)
 		if execErr != nil {
 			return translateError(execErr)
@@ -188,6 +192,7 @@ func (d *DB) ListTeams(ctx context.Context, orgID string, cursor string, limit i
 			&t.DailyTokenLimit, &t.MonthlyTokenLimit,
 			&t.RequestsPerMinute, &t.RequestsPerDay,
 			&t.DailyCostLimit, &t.MonthlyCostLimit,
+			&t.TokensPerMinute,
 			&t.CreatedAt, &t.UpdatedAt, &t.DeletedAt,
 		); err != nil {
 			return nil, fmt.Errorf("ListTeams scan: %w", err)
@@ -256,6 +261,11 @@ func (d *DB) UpdateTeam(ctx context.Context, id string, params UpdateTeamParams)
 	if params.MonthlyCostLimit != nil {
 		setClauses = append(setClauses, "monthly_cost_limit = "+p(argN))
 		args = append(args, int64(*params.MonthlyCostLimit))
+		argN++
+	}
+	if params.TokensPerMinute != nil {
+		setClauses = append(setClauses, "tokens_per_minute = "+p(argN))
+		args = append(args, *params.TokensPerMinute)
 		argN++
 	}
 
@@ -344,7 +354,7 @@ type TeamWithCounts struct {
 const teamWithCountsBase = "SELECT t.id, t.org_id, t.name, t.slug, " +
 	"t.daily_token_limit, t.monthly_token_limit, " +
 	"t.requests_per_minute, t.requests_per_day, " +
-	"t.daily_cost_limit, t.monthly_cost_limit, " +
+	"t.daily_cost_limit, t.monthly_cost_limit, t.tokens_per_minute, " +
 	"t.created_at, t.updated_at, t.deleted_at, " +
 	"COUNT(DISTINCT tm.user_id) AS member_count, " +
 	"COUNT(DISTINCT " + teamActiveKeyCase + ") AS key_count" +
@@ -371,6 +381,7 @@ func scanTeamWithCounts(rows interface {
 		&t.DailyTokenLimit, &t.MonthlyTokenLimit,
 		&t.RequestsPerMinute, &t.RequestsPerDay,
 		&t.DailyCostLimit, &t.MonthlyCostLimit,
+		&t.TokensPerMinute,
 		&t.CreatedAt, &t.UpdatedAt, &t.DeletedAt,
 		&t.MemberCount, &t.KeyCount,
 	)
@@ -480,6 +491,7 @@ func scanTeam(row *sql.Row) (*Team, error) {
 		&t.DailyTokenLimit, &t.MonthlyTokenLimit,
 		&t.RequestsPerMinute, &t.RequestsPerDay,
 		&t.DailyCostLimit, &t.MonthlyCostLimit,
+		&t.TokensPerMinute,
 		&t.CreatedAt, &t.UpdatedAt, &t.DeletedAt,
 	)
 	if err != nil {

@@ -56,13 +56,14 @@ type ProxyHandler struct {
 	Cooldowns         *cooldown.Registry       // per-deployment rate-limit cooldown tracker; nil disables cooldown tracking
 	Router            DeploymentPicker         // deployment selector; nil falls back to single-deployment behavior
 	HTTPClient        *http.Client
-	UsageLogger       *usage.Logger           // nil disables usage logging
-	RateLimiter       ratelimit.Checker       // nil disables rate limiting
-	BudgetCounter     ratelimit.BudgetCounter // nil disables token and cost budget enforcement
-	License           *license.Holder         // gates cost budget enforcement at request time; nil disables it
-	ShutdownState     *shutdown.State         // nil disables in-flight tracking and graceful drain
-	Tracer            trace.Tracer            // nil disables distributed tracing
-	AWSSigner         BedrockSigner           // signs bedrock models with bedrock_auth "iam"; nil makes them fail with 502
+	UsageLogger       *usage.Logger              // nil disables usage logging
+	RateLimiter       ratelimit.Checker          // nil disables rate limiting
+	TokenRate         ratelimit.TokenRateChecker // nil disables tokens-per-minute limits
+	BudgetCounter     ratelimit.BudgetCounter    // nil disables token and cost budget enforcement
+	License           *license.Holder            // gates cost budget enforcement at request time; nil disables it
+	ShutdownState     *shutdown.State            // nil disables in-flight tracking and graceful drain
+	Tracer            trace.Tracer               // nil disables distributed tracing
+	AWSSigner         BedrockSigner              // signs bedrock models with bedrock_auth "iam"; nil makes them fail with 502
 	Log               *slog.Logger
 	MaxRequestBody    int           // maximum allowed request body size in bytes
 	MaxResponseBody   int           // maximum allowed non-streaming response body size in bytes
@@ -1204,47 +1205,8 @@ func (p *ProxyHandler) checkLimits(c fiber.Ctx, keyInfo *auth.KeyInfo) error {
 		return nil
 	}
 
-	scopes := ratelimit.Scopes{
-		KeyID:       keyInfo.ID,
-		BudgetKeyID: keyInfo.BudgetKeyID,
-		UserID:      keyInfo.UserID,
-		TeamID:      keyInfo.TeamID,
-		OrgID:       keyInfo.OrgID,
-	}
-	limits := ratelimit.ScopeLimits{
-		Key: ratelimit.Limits{
-			RequestsPerMinute: keyInfo.RequestsPerMinute,
-			RequestsPerDay:    keyInfo.RequestsPerDay,
-			DailyTokenLimit:   keyInfo.DailyTokenLimit,
-			MonthlyTokenLimit: keyInfo.MonthlyTokenLimit,
-			DailyCostLimit:    int64(keyInfo.DailyCostLimit),
-			MonthlyCostLimit:  int64(keyInfo.MonthlyCostLimit),
-		},
-		User: ratelimit.Limits{
-			RequestsPerMinute: keyInfo.UserRequestsPerMinute,
-			RequestsPerDay:    keyInfo.UserRequestsPerDay,
-			DailyTokenLimit:   keyInfo.UserDailyTokenLimit,
-			MonthlyTokenLimit: keyInfo.UserMonthlyTokenLimit,
-			DailyCostLimit:    int64(keyInfo.UserDailyCostLimit),
-			MonthlyCostLimit:  int64(keyInfo.UserMonthlyCostLimit),
-		},
-		Team: ratelimit.Limits{
-			RequestsPerMinute: keyInfo.TeamRequestsPerMinute,
-			RequestsPerDay:    keyInfo.TeamRequestsPerDay,
-			DailyTokenLimit:   keyInfo.TeamDailyTokenLimit,
-			MonthlyTokenLimit: keyInfo.TeamMonthlyTokenLimit,
-			DailyCostLimit:    int64(keyInfo.TeamDailyCostLimit),
-			MonthlyCostLimit:  int64(keyInfo.TeamMonthlyCostLimit),
-		},
-		Org: ratelimit.Limits{
-			RequestsPerMinute: keyInfo.OrgRequestsPerMinute,
-			RequestsPerDay:    keyInfo.OrgRequestsPerDay,
-			DailyTokenLimit:   keyInfo.OrgDailyTokenLimit,
-			MonthlyTokenLimit: keyInfo.OrgMonthlyTokenLimit,
-			DailyCostLimit:    int64(keyInfo.OrgDailyCostLimit),
-			MonthlyCostLimit:  int64(keyInfo.OrgMonthlyCostLimit),
-		},
-	}
+	scopes := scopesFromKeyInfo(keyInfo)
+	limits := scopeLimitsFromKeyInfo(keyInfo)
 
 	if p.RateLimiter != nil {
 		if err := p.RateLimiter.CheckRate(scopes, limits); err != nil {
@@ -1255,6 +1217,23 @@ func (p *ProxyHandler) checkLimits(c fiber.Ctx, keyInfo *auth.KeyInfo) error {
 			)
 			setRetryAfter(c, err)
 			if err := apierror.SendProxy(c, fiber.StatusTooManyRequests, "rate_limit_exceeded", "rate limit exceeded"); err != nil {
+				return err
+			}
+			return errResponseSent
+		}
+	}
+
+	if p.TokenRate != nil {
+		if err := p.TokenRate.CheckTokenRate(scopes, limits); err != nil {
+			metrics.RateLimitRejectionsTotal.WithLabelValues("tpm").Inc()
+			p.Log.LogAttrs(c.Context(), slog.LevelWarn, "token rate limit exceeded",
+				slog.String("key_id", keyInfo.ID),
+				slog.String("org_id", keyInfo.OrgID),
+			)
+			// The window is a minute: clients should back off until the next
+			// minute boundary and retry, so x-should-retry is left alone.
+			setRetryAfter(c, err)
+			if err := apierror.SendProxy(c, fiber.StatusTooManyRequests, "tpm_limit_exceeded", "token rate limit exceeded"); err != nil {
 				return err
 			}
 			return errResponseSent
@@ -1300,6 +1279,59 @@ func (p *ProxyHandler) checkLimits(c fiber.Ctx, keyInfo *auth.KeyInfo) error {
 	}
 
 	return nil
+}
+
+// scopesFromKeyInfo returns the counter scopes of the request made with keyInfo.
+func scopesFromKeyInfo(keyInfo *auth.KeyInfo) ratelimit.Scopes {
+	return ratelimit.Scopes{
+		KeyID:       keyInfo.ID,
+		BudgetKeyID: keyInfo.BudgetKeyID,
+		UserID:      keyInfo.UserID,
+		TeamID:      keyInfo.TeamID,
+		OrgID:       keyInfo.OrgID,
+	}
+}
+
+// scopeLimitsFromKeyInfo returns the limits of every scope of keyInfo.
+func scopeLimitsFromKeyInfo(keyInfo *auth.KeyInfo) ratelimit.ScopeLimits {
+	return ratelimit.ScopeLimits{
+		Key: ratelimit.Limits{
+			RequestsPerMinute: keyInfo.RequestsPerMinute,
+			RequestsPerDay:    keyInfo.RequestsPerDay,
+			DailyTokenLimit:   keyInfo.DailyTokenLimit,
+			MonthlyTokenLimit: keyInfo.MonthlyTokenLimit,
+			DailyCostLimit:    int64(keyInfo.DailyCostLimit),
+			MonthlyCostLimit:  int64(keyInfo.MonthlyCostLimit),
+			TokensPerMinute:   keyInfo.TokensPerMinute,
+		},
+		User: ratelimit.Limits{
+			RequestsPerMinute: keyInfo.UserRequestsPerMinute,
+			RequestsPerDay:    keyInfo.UserRequestsPerDay,
+			DailyTokenLimit:   keyInfo.UserDailyTokenLimit,
+			MonthlyTokenLimit: keyInfo.UserMonthlyTokenLimit,
+			DailyCostLimit:    int64(keyInfo.UserDailyCostLimit),
+			MonthlyCostLimit:  int64(keyInfo.UserMonthlyCostLimit),
+			TokensPerMinute:   keyInfo.UserTokensPerMinute,
+		},
+		Team: ratelimit.Limits{
+			RequestsPerMinute: keyInfo.TeamRequestsPerMinute,
+			RequestsPerDay:    keyInfo.TeamRequestsPerDay,
+			DailyTokenLimit:   keyInfo.TeamDailyTokenLimit,
+			MonthlyTokenLimit: keyInfo.TeamMonthlyTokenLimit,
+			DailyCostLimit:    int64(keyInfo.TeamDailyCostLimit),
+			MonthlyCostLimit:  int64(keyInfo.TeamMonthlyCostLimit),
+			TokensPerMinute:   keyInfo.TeamTokensPerMinute,
+		},
+		Org: ratelimit.Limits{
+			RequestsPerMinute: keyInfo.OrgRequestsPerMinute,
+			RequestsPerDay:    keyInfo.OrgRequestsPerDay,
+			DailyTokenLimit:   keyInfo.OrgDailyTokenLimit,
+			MonthlyTokenLimit: keyInfo.OrgMonthlyTokenLimit,
+			DailyCostLimit:    int64(keyInfo.OrgDailyCostLimit),
+			MonthlyCostLimit:  int64(keyInfo.OrgMonthlyCostLimit),
+			TokensPerMinute:   keyInfo.OrgTokensPerMinute,
+		},
+	}
 }
 
 // budgetRejection describes how a used-up budget is reported.
@@ -2558,6 +2590,7 @@ func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui Usag
 		TokensPerSecond:    tps,
 		StatusCode:         statusCode,
 		RequestID:          requestID,
+		TokenRateScopes:    scopeLimitsFromKeyInfo(keyInfo).TokenRateScopes(scopesFromKeyInfo(keyInfo)),
 	})
 
 	metrics.TokensTotal.WithLabelValues(model.Name, "prompt").Add(float64(ui.PromptTokens))

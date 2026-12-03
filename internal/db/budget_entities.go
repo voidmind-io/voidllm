@@ -57,6 +57,7 @@ func (d *DB) ListTeamsWithBudgets(ctx context.Context, orgID, teamID string, lim
 			&t.DailyTokenLimit, &t.MonthlyTokenLimit,
 			&t.RequestsPerMinute, &t.RequestsPerDay,
 			&t.DailyCostLimit, &t.MonthlyCostLimit,
+			&t.TokensPerMinute,
 			&t.CreatedAt, &t.UpdatedAt, &t.DeletedAt,
 		); err != nil {
 			return nil, fmt.Errorf("ListTeamsWithBudgets scan: %w", err)
@@ -163,6 +164,7 @@ func (d *DB) ListKeysWithBudgets(ctx context.Context, orgID string, f KeyBudgetF
 			&k.DailyTokenLimit, &k.MonthlyTokenLimit,
 			&k.RequestsPerMinute, &k.RequestsPerDay,
 			&k.DailyCostLimit, &k.MonthlyCostLimit,
+			&k.TokensPerMinute,
 			&k.ExpiresAt, &k.LastUsedAt,
 			&k.CreatedBy, &k.CreatedAt, &k.UpdatedAt, &k.DeletedAt, &k.BudgetKeyID,
 		); err != nil {

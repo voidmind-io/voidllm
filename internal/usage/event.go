@@ -3,7 +3,11 @@
 // in batches by a background goroutine.
 package usage
 
-import "time"
+import (
+	"time"
+
+	"github.com/voidmind-io/voidllm/internal/ratelimit"
+)
 
 // Event represents a single proxy request for usage tracking. All fields are
 // populated by the proxy handler immediately after the response is sent; none
@@ -59,6 +63,10 @@ type Event struct {
 	// RequestID is the per-request trace ID set by the request ID middleware.
 	// It correlates the usage record with the proxy access log and audit log.
 	RequestID string
+	// TokenRateScopes names the scopes of the request that carry a
+	// tokens-per-minute limit; the usage logger counts the request's tokens
+	// (cached prompt-cache reads excluded) into exactly those. It is not stored.
+	TokenRateScopes ratelimit.ScopeMask
 	// CreatedAt is the wall-clock time the request completed, used both as
 	// the stored created_at value and as the basis for the hourly rollup
 	// bucket. Callers do not need to set it — Logger.Log stamps it with the

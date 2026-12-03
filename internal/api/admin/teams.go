@@ -20,6 +20,8 @@ type createTeamRequest struct {
 	MonthlyTokenLimit int64  `json:"monthly_token_limit"`
 	RequestsPerMinute int    `json:"requests_per_minute"`
 	RequestsPerDay    int    `json:"requests_per_day"`
+	// TokensPerMinute is the maximum tokens (cached prompt-cache reads excluded) per minute. 0 means unlimited.
+	TokensPerMinute int64 `json:"tokens_per_minute"`
 	// DailyCostLimit is the daily cost budget in major currency units as a
 	// decimal string, for example "25.00". "0" or omitted means unlimited.
 	// Requires a license with cost budgets.
@@ -39,6 +41,8 @@ type updateTeamRequest struct {
 	MonthlyTokenLimit *int64  `json:"monthly_token_limit"`
 	RequestsPerMinute *int    `json:"requests_per_minute"`
 	RequestsPerDay    *int    `json:"requests_per_day"`
+	// TokensPerMinute is the maximum tokens (cached prompt-cache reads excluded) per minute. 0 means unlimited.
+	TokensPerMinute *int64 `json:"tokens_per_minute"`
 	// DailyCostLimit is the daily cost budget in major currency units as a
 	// decimal string, for example "25.00". Omitted or null leaves it
 	// unchanged, "0" means unlimited. Requires a license with cost budgets.
@@ -59,6 +63,8 @@ type teamResponse struct {
 	MonthlyTokenLimit int64  `json:"monthly_token_limit"`
 	RequestsPerMinute int    `json:"requests_per_minute"`
 	RequestsPerDay    int    `json:"requests_per_day"`
+	// TokensPerMinute is the maximum tokens (cached prompt-cache reads excluded) per minute. 0 means unlimited.
+	TokensPerMinute int64 `json:"tokens_per_minute"`
 	// DailyCostLimit is the daily cost budget as a decimal string in major
 	// currency units. "0.00" means unlimited.
 	DailyCostLimit money.Micros `json:"daily_cost_limit" swaggertype:"string" example:"25.00"`
@@ -116,6 +122,7 @@ func teamToResponse(t *db.Team, memberCount, keyCount int) teamResponse {
 		MonthlyTokenLimit: t.MonthlyTokenLimit,
 		RequestsPerMinute: t.RequestsPerMinute,
 		RequestsPerDay:    t.RequestsPerDay,
+		TokensPerMinute:   t.TokensPerMinute,
 		DailyCostLimit:    t.DailyCostLimit,
 		MonthlyCostLimit:  t.MonthlyCostLimit,
 		MemberCount:       memberCount,
@@ -160,7 +167,7 @@ func (h *Handler) CreateTeam(c fiber.Ctx) error {
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")
 	}
-	if sent, err := rejectNegativeLimits(c, &req.DailyTokenLimit, &req.MonthlyTokenLimit, &req.RequestsPerMinute, &req.RequestsPerDay); sent {
+	if sent, err := rejectNegativeLimits(c, &req.DailyTokenLimit, &req.MonthlyTokenLimit, &req.RequestsPerMinute, &req.RequestsPerDay, &req.TokensPerMinute); sent {
 		return err
 	}
 	costLimits, sent, err := parseCostLimits(c, req.DailyCostLimit, req.MonthlyCostLimit)
@@ -201,6 +208,7 @@ func (h *Handler) CreateTeam(c fiber.Ctx) error {
 		MonthlyTokenLimit: req.MonthlyTokenLimit,
 		RequestsPerMinute: req.RequestsPerMinute,
 		RequestsPerDay:    req.RequestsPerDay,
+		TokensPerMinute:   req.TokensPerMinute,
 		DailyCostLimit:    costLimits.dailyValue(),
 		MonthlyCostLimit:  costLimits.monthlyValue(),
 	})
@@ -373,7 +381,8 @@ func changesTeamLimits(current *db.Team, req *updateTeamRequest, cost costLimitC
 		(req.DailyTokenLimit != nil && *req.DailyTokenLimit != current.DailyTokenLimit) ||
 		(req.MonthlyTokenLimit != nil && *req.MonthlyTokenLimit != current.MonthlyTokenLimit) ||
 		(req.RequestsPerMinute != nil && *req.RequestsPerMinute != current.RequestsPerMinute) ||
-		(req.RequestsPerDay != nil && *req.RequestsPerDay != current.RequestsPerDay)
+		(req.RequestsPerDay != nil && *req.RequestsPerDay != current.RequestsPerDay) ||
+		(req.TokensPerMinute != nil && *req.TokensPerMinute != current.TokensPerMinute)
 }
 
 // teamUpdateParams turns req into the fields to write for a caller with
@@ -392,6 +401,7 @@ func teamUpdateParams(callerRole string, current *db.Team, req *updateTeamReques
 	params.MonthlyTokenLimit = req.MonthlyTokenLimit
 	params.RequestsPerMinute = req.RequestsPerMinute
 	params.RequestsPerDay = req.RequestsPerDay
+	params.TokensPerMinute = req.TokensPerMinute
 	params.DailyCostLimit = cost.Daily
 	params.MonthlyCostLimit = cost.Monthly
 	return params, true
@@ -430,7 +440,7 @@ func (h *Handler) UpdateTeam(c fiber.Ctx) error {
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")
 	}
-	if sent, err := rejectNegativeLimits(c, req.DailyTokenLimit, req.MonthlyTokenLimit, req.RequestsPerMinute, req.RequestsPerDay); sent {
+	if sent, err := rejectNegativeLimits(c, req.DailyTokenLimit, req.MonthlyTokenLimit, req.RequestsPerMinute, req.RequestsPerDay, req.TokensPerMinute); sent {
 		return err
 	}
 	costLimits, sent, err := parseCostLimits(c, req.DailyCostLimit, req.MonthlyCostLimit)

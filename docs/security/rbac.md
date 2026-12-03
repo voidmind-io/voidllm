@@ -30,7 +30,7 @@ Roles are hierarchical: `system_admin` > `org_admin` > `team_admin` > `member`. 
 
 ## Limits Inheritance
 
-Rate limits (requests per minute / requests per day), token budgets (daily /
+Rate limits (requests per minute / requests per day / tokens per minute), token budgets (daily /
 monthly) and cost budgets (daily / monthly) can be set at four levels:
 **org -> team -> user -> key**. Every level is checked independently on each
 request, so the **most restrictive** limit anywhere in the hierarchy wins:
@@ -40,6 +40,14 @@ request, so the **most restrictive** limit anywhere in the hierarchy wins:
 - User (the caller's org membership) allows 2,000 tokens/day
 - Key allows 1,000 tokens/day
 - Result: the key can use 1,000 tokens/day
+
+Tokens per minute (`tokens_per_minute`) follow the same rule: a request is
+rejected when the tokens counted in the current minute have reached the limit
+at any level. Tokens served from an upstream prompt cache are not counted, so
+the counter is the total tokens of a request minus its cached prompt-cache
+reads. The counters of the key level are per key (a rotated key starts with its
+own counter and keeps the limit), the others are shared by everything that
+belongs to the user, team or org.
 
 Token and cost budgets apply side by side: a request is rejected as soon as
 any one of them is used up, at any level.

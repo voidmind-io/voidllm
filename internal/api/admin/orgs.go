@@ -27,6 +27,8 @@ type createOrgRequest struct {
 	MonthlyTokenLimit int64   `json:"monthly_token_limit"`
 	RequestsPerMinute int     `json:"requests_per_minute"`
 	RequestsPerDay    int     `json:"requests_per_day"`
+	// TokensPerMinute is the maximum tokens (cached prompt-cache reads excluded) per minute. 0 means unlimited.
+	TokensPerMinute int64 `json:"tokens_per_minute"`
 	// DailyCostLimit is the daily cost budget in major currency units as a
 	// decimal string, for example "25.00". "0" or omitted means unlimited.
 	// Requires a license with cost budgets.
@@ -47,6 +49,8 @@ type updateOrgRequest struct {
 	MonthlyTokenLimit *int64  `json:"monthly_token_limit"`
 	RequestsPerMinute *int    `json:"requests_per_minute"`
 	RequestsPerDay    *int    `json:"requests_per_day"`
+	// TokensPerMinute is the maximum tokens (cached prompt-cache reads excluded) per minute. 0 means unlimited.
+	TokensPerMinute *int64 `json:"tokens_per_minute"`
 	// DailyCostLimit is the daily cost budget in major currency units as a
 	// decimal string, for example "25.00". Omitted or null leaves it
 	// unchanged, "0" means unlimited. Requires a license with cost budgets.
@@ -67,6 +71,8 @@ type orgResponse struct {
 	MonthlyTokenLimit int64   `json:"monthly_token_limit"`
 	RequestsPerMinute int     `json:"requests_per_minute"`
 	RequestsPerDay    int     `json:"requests_per_day"`
+	// TokensPerMinute is the maximum tokens (cached prompt-cache reads excluded) per minute. 0 means unlimited.
+	TokensPerMinute int64 `json:"tokens_per_minute"`
 	// DailyCostLimit is the daily cost budget as a decimal string in major
 	// currency units. "0.00" means unlimited.
 	DailyCostLimit money.Micros `json:"daily_cost_limit" swaggertype:"string" example:"25.00"`
@@ -119,6 +125,7 @@ func orgToResponse(o *db.OrgWithCounts) orgResponse {
 		MonthlyTokenLimit: o.MonthlyTokenLimit,
 		RequestsPerMinute: o.RequestsPerMinute,
 		RequestsPerDay:    o.RequestsPerDay,
+		TokensPerMinute:   o.TokensPerMinute,
 		DailyCostLimit:    o.DailyCostLimit,
 		MonthlyCostLimit:  o.MonthlyCostLimit,
 		MemberCount:       o.MemberCount,
@@ -151,7 +158,7 @@ func (h *Handler) CreateOrg(c fiber.Ctx) error {
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")
 	}
-	if sent, err := rejectNegativeLimits(c, &req.DailyTokenLimit, &req.MonthlyTokenLimit, &req.RequestsPerMinute, &req.RequestsPerDay); sent {
+	if sent, err := rejectNegativeLimits(c, &req.DailyTokenLimit, &req.MonthlyTokenLimit, &req.RequestsPerMinute, &req.RequestsPerDay, &req.TokensPerMinute); sent {
 		return err
 	}
 	costLimits, sent, err := parseCostLimits(c, req.DailyCostLimit, req.MonthlyCostLimit)
@@ -192,6 +199,7 @@ func (h *Handler) CreateOrg(c fiber.Ctx) error {
 		MonthlyTokenLimit: req.MonthlyTokenLimit,
 		RequestsPerMinute: req.RequestsPerMinute,
 		RequestsPerDay:    req.RequestsPerDay,
+		TokensPerMinute:   req.TokensPerMinute,
 		DailyCostLimit:    costLimits.dailyValue(),
 		MonthlyCostLimit:  costLimits.monthlyValue(),
 	})
@@ -373,7 +381,7 @@ func (h *Handler) UpdateOrg(c fiber.Ctx) error {
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")
 	}
-	if sent, err := rejectNegativeLimits(c, req.DailyTokenLimit, req.MonthlyTokenLimit, req.RequestsPerMinute, req.RequestsPerDay); sent {
+	if sent, err := rejectNegativeLimits(c, req.DailyTokenLimit, req.MonthlyTokenLimit, req.RequestsPerMinute, req.RequestsPerDay, req.TokensPerMinute); sent {
 		return err
 	}
 	costLimits, sent, err := parseCostLimits(c, req.DailyCostLimit, req.MonthlyCostLimit)
@@ -403,6 +411,7 @@ func (h *Handler) UpdateOrg(c fiber.Ctx) error {
 		MonthlyTokenLimit: req.MonthlyTokenLimit,
 		RequestsPerMinute: req.RequestsPerMinute,
 		RequestsPerDay:    req.RequestsPerDay,
+		TokensPerMinute:   req.TokensPerMinute,
 		DailyCostLimit:    costLimits.Daily,
 		MonthlyCostLimit:  costLimits.Monthly,
 	})

@@ -22,6 +22,9 @@ type Limits struct {
 	// MonthlyCostLimit is the maximum cost allowed per calendar month (UTC), in
 	// micro-units of the configured currency. Zero means unlimited.
 	MonthlyCostLimit int64
+	// TokensPerMinute is the maximum number of tokens (cached prompt-cache reads
+	// excluded) allowed per minute. Zero means unlimited.
+	TokensPerMinute int64
 }
 
 // Scopes identifies the key, user, team, and org a request belongs to, for
@@ -77,4 +80,40 @@ func (l ScopeLimits) WithoutCostLimits() ScopeLimits {
 	l.Team.DailyCostLimit, l.Team.MonthlyCostLimit = 0, 0
 	l.Org.DailyCostLimit, l.Org.MonthlyCostLimit = 0, 0
 	return l
+}
+
+// ScopeMask is a bit set naming the scopes of a request, used to tell a
+// TokenRateRecorder which scopes carry a tokens-per-minute limit.
+type ScopeMask uint8
+
+// Scope bits of a ScopeMask.
+const (
+	// ScopeKey is the API key scope.
+	ScopeKey ScopeMask = 1 << iota
+	// ScopeUser is the per-user (org membership) scope.
+	ScopeUser
+	// ScopeTeam is the team scope.
+	ScopeTeam
+	// ScopeOrg is the organization scope.
+	ScopeOrg
+)
+
+// TokenRateScopes returns the scopes of s whose limits set a non-zero
+// TokensPerMinute. Scopes that do not exist for the request (an empty user or
+// team ID) are left out.
+func (l ScopeLimits) TokenRateScopes(s Scopes) ScopeMask {
+	var m ScopeMask
+	if l.Key.TokensPerMinute > 0 {
+		m |= ScopeKey
+	}
+	if l.User.TokensPerMinute > 0 && s.UserID != "" {
+		m |= ScopeUser
+	}
+	if l.Team.TokensPerMinute > 0 && s.TeamID != "" {
+		m |= ScopeTeam
+	}
+	if l.Org.TokensPerMinute > 0 {
+		m |= ScopeOrg
+	}
+	return m
 }

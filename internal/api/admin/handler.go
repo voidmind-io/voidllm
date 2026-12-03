@@ -435,7 +435,7 @@ func (h *Handler) refreshMCPAccessCache(ctx context.Context, scope MCPAccessRefr
 // negativeLimitField returns the JSON name of the first negative limit among
 // the given values, or "" when none is negative. Nil pointers (unchanged
 // fields in update requests) are skipped.
-func negativeLimitField(daily, monthly *int64, perMinute, perDay *int) string {
+func negativeLimitField(daily, monthly *int64, perMinute, perDay *int, tokensPerMinute *int64) string {
 	switch {
 	case daily != nil && *daily < 0:
 		return "daily_token_limit"
@@ -445,14 +445,16 @@ func negativeLimitField(daily, monthly *int64, perMinute, perDay *int) string {
 		return "requests_per_minute"
 	case perDay != nil && *perDay < 0:
 		return "requests_per_day"
+	case tokensPerMinute != nil && *tokensPerMinute < 0:
+		return "tokens_per_minute"
 	}
 	return ""
 }
 
 // rejectNegativeLimits sends a 400 naming the offending field when any limit
 // is negative. The bool result reports whether a response was sent.
-func rejectNegativeLimits(c fiber.Ctx, daily, monthly *int64, perMinute, perDay *int) (bool, error) {
-	if name := negativeLimitField(daily, monthly, perMinute, perDay); name != "" {
+func rejectNegativeLimits(c fiber.Ctx, daily, monthly *int64, perMinute, perDay *int, tokensPerMinute *int64) (bool, error) {
+	if name := negativeLimitField(daily, monthly, perMinute, perDay, tokensPerMinute); name != "" {
 		return true, apierror.BadRequest(c, name+" must be >= 0")
 	}
 	return false, nil

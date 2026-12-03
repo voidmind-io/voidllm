@@ -608,14 +608,21 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// Select rate limiter implementation: distributed (Redis) when available,
 	// in-memory otherwise. This must run after the Redis connection attempt so
 	// that redisClient is non-nil only when the connection succeeded.
+	// The same implementation counts tokens per minute: it checks them before
+	// a request and receives them from the usage logger afterwards.
 	var rateLimiter ratelimit.Checker
+	var tokenRateChecker ratelimit.TokenRateChecker
+	var tokenRateRecorder ratelimit.TokenRateRecorder
 	if redisClient != nil {
-		rateLimiter = ratelimit.NewRedisChecker(redisClient, log)
+		redisChecker := ratelimit.NewRedisChecker(redisClient, log)
+		rateLimiter, tokenRateChecker, tokenRateRecorder = redisChecker, redisChecker, redisChecker
 		log.LogAttrs(ctx, slog.LevelInfo, "rate limiting: distributed (Redis)")
 	} else {
-		rateLimiter = ratelimit.NewRateLimiter()
+		memLimiter := ratelimit.NewRateLimiter()
+		rateLimiter, tokenRateChecker, tokenRateRecorder = memLimiter, memLimiter, memLimiter
 		log.LogAttrs(ctx, slog.LevelInfo, "rate limiting: in-memory (single instance)")
 	}
+	usageLogger.SetTokenRateRecorder(tokenRateRecorder)
 
 	// Step 11: create shutdown state, proxy handler, admin handler.
 	shutdownState := shutdown.New()
@@ -715,6 +722,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	proxyHandler.Router = modelRouter
 	proxyHandler.UsageLogger = usageLogger
 	proxyHandler.RateLimiter = rateLimiter
+	proxyHandler.TokenRate = tokenRateChecker
 	proxyHandler.BudgetCounter = budgetCounter
 	proxyHandler.License = licHolder
 	proxyHandler.ShutdownState = shutdownState

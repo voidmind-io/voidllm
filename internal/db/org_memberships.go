@@ -14,7 +14,7 @@ import (
 // SELECT queries. It must match the scan order in scanOrgMembership.
 const orgMembershipSelectColumns = "id, org_id, user_id, role, created_at, " +
 	"daily_token_limit, monthly_token_limit, requests_per_minute, requests_per_day, " +
-	"daily_cost_limit, monthly_cost_limit"
+	"daily_cost_limit, monthly_cost_limit, tokens_per_minute"
 
 // OrgMembership represents a single org_memberships record in the database.
 // The four limit fields cap a single user's aggregate usage within this org,
@@ -45,6 +45,10 @@ type OrgMembership struct {
 	// MonthlyCostLimit is the maximum cost this user may incur per calendar
 	// month (UTC) across all their keys in this org. Zero means unlimited.
 	MonthlyCostLimit money.Micros
+	// TokensPerMinute is the maximum number of tokens (cached prompt-cache reads
+	// excluded) this user may consume per minute across all their keys in this
+	// org. Zero means unlimited.
+	TokensPerMinute int64
 }
 
 // CreateOrgMembershipParams holds the input for creating an org membership.
@@ -65,6 +69,7 @@ type UpdateOrgMembershipParams struct {
 	RequestsPerDay    *int
 	DailyCostLimit    *money.Micros
 	MonthlyCostLimit  *money.Micros
+	TokensPerMinute   *int64
 }
 
 // CreateOrgMembership inserts a new org membership and returns the persisted record.
@@ -146,6 +151,7 @@ func (d *DB) ListOrgMemberships(ctx context.Context, orgID string, cursor string
 			&m.ID, &m.OrgID, &m.UserID, &m.Role, &m.CreatedAt,
 			&m.DailyTokenLimit, &m.MonthlyTokenLimit, &m.RequestsPerMinute, &m.RequestsPerDay,
 			&m.DailyCostLimit, &m.MonthlyCostLimit,
+			&m.TokensPerMinute,
 		); err != nil {
 			return nil, fmt.Errorf("ListOrgMemberships scan: %w", err)
 		}
@@ -165,7 +171,8 @@ func (d *DB) ListOrgMemberships(ctx context.Context, orgID string, cursor string
 func (d *DB) UpdateOrgMembership(ctx context.Context, id string, params UpdateOrgMembershipParams) (*OrgMembership, error) {
 	if params.Role == nil && params.DailyTokenLimit == nil && params.MonthlyTokenLimit == nil &&
 		params.RequestsPerMinute == nil && params.RequestsPerDay == nil &&
-		params.DailyCostLimit == nil && params.MonthlyCostLimit == nil {
+		params.DailyCostLimit == nil && params.MonthlyCostLimit == nil &&
+		params.TokensPerMinute == nil {
 		return d.GetOrgMembership(ctx, id)
 	}
 
@@ -207,6 +214,11 @@ func (d *DB) UpdateOrgMembership(ctx context.Context, id string, params UpdateOr
 	if params.MonthlyCostLimit != nil {
 		setClauses = append(setClauses, "monthly_cost_limit = "+p(argN))
 		args = append(args, int64(*params.MonthlyCostLimit))
+		argN++
+	}
+	if params.TokensPerMinute != nil {
+		setClauses = append(setClauses, "tokens_per_minute = "+p(argN))
+		args = append(args, *params.TokensPerMinute)
 		argN++
 	}
 
@@ -272,6 +284,7 @@ func scanOrgMembership(row *sql.Row) (*OrgMembership, error) {
 		&m.ID, &m.OrgID, &m.UserID, &m.Role, &m.CreatedAt,
 		&m.DailyTokenLimit, &m.MonthlyTokenLimit, &m.RequestsPerMinute, &m.RequestsPerDay,
 		&m.DailyCostLimit, &m.MonthlyCostLimit,
+		&m.TokensPerMinute,
 	)
 	if err != nil {
 		return nil, err
