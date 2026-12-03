@@ -4,6 +4,8 @@ import { useMe } from '../hooks/useMe'
 import { useModels } from '../hooks/useModels'
 import { useTeamModelAccess, useSetTeamModelAccess } from '../hooks/useTeamModelAccess'
 import { Badge } from '../components/ui/Badge'
+import { PatternBadge } from '../components/ui/PatternBadge'
+import { isPatternName } from '../lib/modelPattern'
 import { Button } from '../components/ui/Button'
 import { StatCard } from '../components/ui/StatCard'
 import { useToast } from '../hooks/useToast'
@@ -180,6 +182,7 @@ export default function TeamModelsTab() {
                     <span className="font-mono text-sm text-text-primary flex-1">
                       {model.name}
                     </span>
+                    {(model.is_pattern || isPatternName(model.name)) && <PatternBadge withAccessHint />}
                     <Badge variant={providerBadgeVariant[providerKey]}>
                       {model.provider}
                     </Badge>

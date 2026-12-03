@@ -1,4 +1,6 @@
 import React, { useMemo, useState, useEffect } from 'react'
+import { PatternBadge } from '../components/ui/PatternBadge'
+import { isPatternName } from '../lib/modelPattern'
 import { useQuery } from '@tanstack/react-query'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Table } from '../components/ui/Table'
@@ -257,7 +259,7 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
 
   const { data: availableModels } = useQuery({
     queryKey: ['available-models'],
-    queryFn: ({ signal }) => apiClient<{ models: string[] }>('/me/available-models', { signal }),
+    queryFn: ({ signal }) => apiClient<{ models: { name: string; type?: string; pattern?: boolean }[] }>('/me/available-models', { signal }),
   })
 
   const dailyTokenLimitResult = parseLimitInput(dailyTokenLimit)
@@ -580,19 +582,20 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
             <div className="mt-3 space-y-1.5">
               {availableModels?.models && availableModels.models.length > 0 ? (
                 <div className="max-h-48 overflow-y-auto rounded-lg border border-border p-1.5">
-                  {availableModels.models.map((modelName) => (
+                  {availableModels.models.map((m) => (
                     <label
-                      key={modelName}
+                      key={m.name}
                       className="flex cursor-pointer items-center gap-3 rounded px-2 py-1.5 hover:bg-bg-tertiary"
                     >
                       <input
                         type="checkbox"
-                        checked={selectedModels.has(modelName)}
-                        onChange={() => toggleModel(modelName)}
+                        checked={selectedModels.has(m.name)}
+                        onChange={() => toggleModel(m.name)}
                         className="accent-accent h-4 w-4 shrink-0 cursor-pointer"
                         disabled={createKey.isPending}
                       />
-                      <span className="font-mono text-sm text-text-primary">{modelName}</span>
+                      <span className="font-mono text-sm text-text-primary">{m.name}</span>
+                      {(m.pattern || isPatternName(m.name)) && <PatternBadge withAccessHint />}
                     </label>
                   ))}
                 </div>

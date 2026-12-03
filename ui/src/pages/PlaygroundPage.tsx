@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { isPatternName, patternPrefix, validateConcreteId } from '../lib/modelPattern'
 import { useQuery } from '@tanstack/react-query'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Button } from '../components/ui/Button'
@@ -28,6 +29,7 @@ import type { Attachment } from '../lib/attachments'
 interface AvailableModel {
   name: string
   type: string
+  pattern?: boolean
 }
 
 interface AvailableModelsResponse {
@@ -258,6 +260,7 @@ function cosineSimilarity(a: number[], b: number[]): number {
 export default function PlaygroundPage() {
   const [activeTab, setActiveTab] = useState('')
   const [model, setModel] = useState('')
+  const [concreteId, setConcreteId] = useState('')
   const [apiKey, setApiKey] = useState('')
 
   // Chat state
@@ -338,6 +341,13 @@ export default function PlaygroundPage() {
   const tabModels = (modelsData?.models ?? []).filter((m) => m.type === effectiveTab)
 
   const effectiveModel = tabModels.some((m) => m.name === model) ? model : (tabModels[0]?.name ?? '')
+
+  const selectedEntry = tabModels.find((m) => m.name === effectiveModel)
+  const isPatternModel = effectiveModel !== '' && (selectedEntry?.pattern === true || isPatternName(effectiveModel))
+  const concreteIdError =
+    isPatternModel && concreteId.trim() !== '' ? validateConcreteId(concreteId.trim(), effectiveModel) : null
+  const modelReady = effectiveModel !== '' && (!isPatternModel || (concreteId.trim() !== '' && concreteIdError === null))
+  const requestModel = isPatternModel ? concreteId.trim() : effectiveModel
 
   const modelOptions: SelectOption[] = tabModels.map((m) => ({
     value: m.name,
@@ -465,7 +475,7 @@ export default function PlaygroundPage() {
   }
 
   async function handleSend() {
-    if (!effectiveModel || (!message.trim() && attachments.length === 0) || loading) return
+    if (!modelReady || (!message.trim() && attachments.length === 0) || loading) return
     if (preparingRef.current > 0) return
 
     const userMessage: ChatMessage = {
@@ -490,7 +500,7 @@ export default function PlaygroundPage() {
     ]
 
     const requestBody = JSON.stringify({
-      model: effectiveModel,
+      model: requestModel,
       messages,
       stream: streaming,
       ...(useModelDefaultTemp ? {} : { temperature }),
@@ -678,7 +688,7 @@ export default function PlaygroundPage() {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ model: effectiveModel, input }),
+      body: JSON.stringify({ model: requestModel, input }),
       signal,
     })
     if (!res.ok) {
@@ -689,7 +699,7 @@ export default function PlaygroundPage() {
   }
 
   async function handleEmbed() {
-    if (!effectiveModel || !embedInput.trim() || embedLoading) return
+    if (!modelReady || !embedInput.trim() || embedLoading) return
     const controller = new AbortController()
     embedAbortRef.current = controller
     setEmbedLoading(true)
@@ -708,7 +718,7 @@ export default function PlaygroundPage() {
   }
 
   async function handleCompare() {
-    if (!effectiveModel || !simTextA.trim() || !simTextB.trim() || simLoading) return
+    if (!modelReady || !simTextA.trim() || !simTextB.trim() || simLoading) return
     const controller = new AbortController()
     simAbortRef.current = controller
     setSimLoading(true)
@@ -731,7 +741,7 @@ export default function PlaygroundPage() {
     }
   }
 
-  const canSend = !!effectiveModel && (!!message.trim() || attachments.length > 0) && !loading && preparing === 0
+  const canSend = modelReady && (!!message.trim() || attachments.length > 0) && !loading && preparing === 0
   const isEmbedding = effectiveTab === 'embedding'
 
   return (
@@ -788,7 +798,7 @@ export default function PlaygroundPage() {
               <Select
                 options={modelOptions}
                 value={effectiveModel}
-                onChange={setModel}
+                onChange={(v) => { setModel(v); setConcreteId('') }}
                 placeholder={
                   modelsData
                     ? modelOptions.length === 0
@@ -800,6 +810,21 @@ export default function PlaygroundPage() {
                 disabled={modelOptions.length === 0}
                 fullWidth
               />
+              {isPatternModel && (
+                <div className="mt-3">
+                  <Input
+                    label="Model id"
+                    value={concreteId}
+                    onChange={(e) => setConcreteId(e.target.value)}
+                    placeholder={`${patternPrefix(effectiveModel)}...`}
+                    description={`Concrete model id to send. Must start with '${patternPrefix(effectiveModel)}'.`}
+                    error={concreteIdError ?? undefined}
+                    required
+                    spellCheck={false}
+                    autoComplete="off"
+                  />
+                </div>
+              )}
             </div>
 
             {/* Chat/completion-only controls */}
@@ -1280,7 +1305,7 @@ export default function PlaygroundPage() {
                   variant="primary"
                   size="sm"
                   onClick={() => void handleEmbed()}
-                  disabled={!effectiveModel || !embedInput.trim() || embedLoading}
+                  disabled={!modelReady || !embedInput.trim() || embedLoading}
                   loading={embedLoading}
                 >
                   Generate Embedding
@@ -1325,7 +1350,7 @@ export default function PlaygroundPage() {
                   variant="primary"
                   size="sm"
                   onClick={() => void handleCompare()}
-                  disabled={!effectiveModel || !simTextA.trim() || !simTextB.trim() || simLoading}
+                  disabled={!modelReady || !simTextA.trim() || !simTextB.trim() || simLoading}
                   loading={simLoading}
                 >
                   Compare

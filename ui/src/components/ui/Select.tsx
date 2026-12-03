@@ -13,6 +13,8 @@ export interface SelectOption {
   value: string
   label: string
   description?: string
+  /** Option is shown but cannot be chosen. */
+  disabled?: boolean
 }
 
 // Height used to decide whether the menu should render above or below the
@@ -319,7 +321,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
     // and Space (trigger only, menu open).
     const selectHighlighted = () => {
       const opt = filteredOptions[clampedHighlight]
-      if (opt != null) {
+      if (opt != null && !opt.disabled) {
         onChange(opt.value)
         closeDropdown()
         // Fix 4: Return focus to trigger after selection via keyboard
@@ -407,6 +409,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
     }
 
     const handleOptionClick = (optValue: string) => {
+      if (options.find((o) => o.value === optValue)?.disabled) return
       onChange(optValue)
       closeDropdown()
       // Fix 4: Return focus to trigger after option click
@@ -553,11 +556,13 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
                     id={optionId(i)}
                     role="option"
                     aria-selected={opt.value === value}
+                    aria-disabled={opt.disabled === true ? true : undefined}
                     onClick={() => handleOptionClick(opt.value)}
                     onMouseEnter={() => setHighlightIndex(i)}
                     className={cn(
-                      'px-3 py-2 text-sm cursor-pointer transition-colors',
-                      i === clampedHighlight && 'bg-bg-tertiary',
+                      'px-3 py-2 text-sm transition-colors',
+                      opt.disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
+                      i === clampedHighlight && !opt.disabled && 'bg-bg-tertiary',
                       opt.value === value && 'text-accent bg-accent/5',
                       opt.value !== value && 'text-text-primary',
                     )}

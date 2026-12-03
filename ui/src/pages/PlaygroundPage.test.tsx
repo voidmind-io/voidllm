@@ -12,6 +12,7 @@ import PlaygroundPage from './PlaygroundPage'
 interface MockAvailableModel {
   name: string
   type: string
+  pattern?: boolean
 }
 
 // ---------------------------------------------------------------------------
@@ -742,5 +743,72 @@ describe('PlaygroundPage - attachments', () => {
     await new Promise((r) => setTimeout(r, 20))
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.getByPlaceholderText('Type your message...')).toBeEnabled()
+  })
+})
+
+describe('PlaygroundPage - pattern entries', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    Element.prototype.scrollIntoView = vi.fn()
+  })
+
+  const PATTERN_MODELS: MockAvailableModel[] = [{ name: 'claude-*', type: 'chat', pattern: true }]
+
+  async function setupPattern() {
+    const capturedBodies = new Map<string, string>()
+    setupFetchMock(
+      [
+        availableModelsEntry(PATTERN_MODELS),
+        {
+          matcher: (u) => u.includes('/api/v1/playground/chat/completions'),
+          method: 'POST',
+          response: {
+            choices: [{ message: { content: 'ok' } }],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          },
+        },
+      ],
+      capturedBodies,
+    )
+    renderPlaygroundPage()
+    await waitFor(() => expect(getModelSelect()).toHaveTextContent('claude-*'))
+    await userEvent.click(screen.getByRole('switch', { name: 'Stream response' }))
+    return capturedBodies
+  }
+
+  it('requires a concrete model id and sends it as the model', async () => {
+    const capturedBodies = await setupPattern()
+    const idInput = screen.getByRole('textbox', { name: /model id/i })
+    expect(idInput).toHaveAttribute('placeholder', 'claude-...')
+
+    await userEvent.type(screen.getByPlaceholderText('Type your message...'), 'Hi')
+    expect(screen.getByRole('button', { name: /send message/i })).toBeDisabled()
+
+    await userEvent.type(idInput, 'gpt-4')
+    expect(screen.getByText(/must start with 'claude-'/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /send message/i })).toBeDisabled()
+
+    await userEvent.clear(idInput)
+    await userEvent.type(idInput, 'claude-haiku-4-5')
+    await userEvent.click(screen.getByRole('button', { name: /send message/i }))
+
+    await waitFor(() =>
+      expect(capturedBodies.has('POST:/api/v1/playground/chat/completions')).toBe(true),
+    )
+    const body = JSON.parse(capturedBodies.get('POST:/api/v1/playground/chat/completions') ?? '{}')
+    expect(body.model).toBe('claude-haiku-4-5')
+  })
+
+  it('rejects ids with disallowed characters', async () => {
+    await setupPattern()
+    await userEvent.type(screen.getByRole('textbox', { name: /model id/i }), 'claude-a b')
+    expect(screen.getByText(/letters, digits/i)).toBeInTheDocument()
+  })
+
+  it('does not show the model id input for exact entries', async () => {
+    setupFetchMock([availableModelsEntry(CHAT_MODELS)])
+    renderPlaygroundPage()
+    await waitFor(() => expect(getModelSelect()).toHaveTextContent('chat-alpha'))
+    expect(screen.queryByRole('textbox', { name: /model id/i })).toBeNull()
   })
 })
