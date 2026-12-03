@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestNewRateLimiter(t *testing.T) {
@@ -20,7 +21,7 @@ func TestNewRateLimiter(t *testing.T) {
 func TestCheckRate_ZeroLimitsAlwaysAllowed(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	unlimited := Limits{}
 	scopes := Scopes{KeyID: "key1", TeamID: "team1", OrgID: "org1"}
 	limits := ScopeLimits{Key: unlimited, Team: unlimited, Org: unlimited}
@@ -35,7 +36,7 @@ func TestCheckRate_ZeroLimitsAlwaysAllowed(t *testing.T) {
 func TestCheckRate_WithinRPMLimit(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	keyLimits := Limits{RequestsPerMinute: 10}
 	noLimits := Limits{}
 	scopes := Scopes{KeyID: "key-rpm-ok", OrgID: "org-rpm-ok"}
@@ -51,7 +52,7 @@ func TestCheckRate_WithinRPMLimit(t *testing.T) {
 func TestCheckRate_ExceedingRPMLimit(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	keyLimits := Limits{RequestsPerMinute: 3}
 	noLimits := Limits{}
 	scopes := Scopes{KeyID: "key-rpm-exceed", OrgID: "org-rpm-exceed"}
@@ -74,7 +75,7 @@ func TestCheckRate_ExceedingRPMLimit(t *testing.T) {
 func TestCheckRate_WithinRPDLimit(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	keyLimits := Limits{RequestsPerDay: 5}
 	noLimits := Limits{}
 	scopes := Scopes{KeyID: "key-rpd-ok", OrgID: "org-rpd-ok"}
@@ -90,7 +91,7 @@ func TestCheckRate_WithinRPDLimit(t *testing.T) {
 func TestCheckRate_ExceedingRPDLimit(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	keyLimits := Limits{RequestsPerDay: 2}
 	noLimits := Limits{}
 	scopes := Scopes{KeyID: "key-rpd-exceed", OrgID: "org-rpd-exceed"}
@@ -111,7 +112,7 @@ func TestCheckRate_ExceedingRPDLimit(t *testing.T) {
 func TestCheckRate_OrgLimitSharedAcrossKeys(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	noLimits := Limits{}
 	orgLimits := Limits{RequestsPerMinute: 8}
 	limits := ScopeLimits{Key: noLimits, Team: noLimits, Org: orgLimits}
@@ -148,7 +149,7 @@ func TestCheckRate_OrgLimitSharedAcrossKeys(t *testing.T) {
 func TestCheckRate_TeamLimitCheckedAlongside(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	noLimits := Limits{}
 	teamLimits := Limits{RequestsPerMinute: 4}
 
@@ -172,7 +173,7 @@ func TestCheckRate_TeamLimitCheckedAlongside(t *testing.T) {
 func TestCheckRate_MostRestrictiveWins_KeyRPM10_OrgRPM3(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	keyLimits := Limits{RequestsPerMinute: 10}
 	noLimits := Limits{}
 	orgLimits := Limits{RequestsPerMinute: 3}
@@ -197,7 +198,7 @@ func TestCheckRate_EmptyTeamIDNoTeamCounter(t *testing.T) {
 
 	// When teamID is empty no team-scoped counter should be created. This test
 	// verifies that a non-empty teamID and an empty teamID do not share counters.
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	noLimits := Limits{}
 	keyLimits := Limits{RequestsPerMinute: 5}
 	scopes := Scopes{KeyID: "key-no-team", OrgID: "org-no-team"}
@@ -222,7 +223,7 @@ func TestCheckRate_CountersNotIncrementedOnFailure(t *testing.T) {
 
 	// When CheckRate returns ErrRateLimitExceeded the counters must not be
 	// incremented, so the next successful window still has the full budget.
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	keyLimits := Limits{RequestsPerMinute: 2}
 	noLimits := Limits{}
 	scopes := Scopes{KeyID: "key-no-incr", OrgID: "org-no-incr"}
@@ -244,7 +245,7 @@ func TestCheckRate_CountersNotIncrementedOnFailure(t *testing.T) {
 func TestCheckRate_RPMAndRPDIndependent(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	// RPM=3 and RPD=10 — RPM should trigger before RPD.
 	keyLimits := Limits{RequestsPerMinute: 3, RequestsPerDay: 10}
 	noLimits := Limits{}
@@ -266,7 +267,7 @@ func TestCheckRate_RPMAndRPDIndependent(t *testing.T) {
 func TestCheckRate_UniqueKeysSeparateCounters(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	keyLimits := Limits{RequestsPerMinute: 2}
 	noLimits := Limits{}
 	limits := ScopeLimits{Key: keyLimits, Team: noLimits, Org: noLimits}
@@ -306,7 +307,7 @@ func TestCheckRate_ConcurrentCASCorrectness(t *testing.T) {
 		limit      = 50
 	)
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	keyLimits := Limits{RequestsPerMinute: limit}
 	noLimits := Limits{}
 	scopes := Scopes{KeyID: "cas-key", OrgID: "cas-org"}
@@ -349,7 +350,7 @@ func TestCheckRate_ConcurrentCASCorrectness(t *testing.T) {
 func TestEvictStale_RemovesExpiredEntries(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	keyLimits := Limits{RequestsPerMinute: 10, RequestsPerDay: 10}
 	noLimits := Limits{}
 	limits := ScopeLimits{Key: keyLimits, Team: noLimits, Org: noLimits}
@@ -406,7 +407,7 @@ func TestEvictStale_RemovesExpiredEntries(t *testing.T) {
 func TestCheckRate_OrgNotCappedByKeyLimit(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	keyLimits := Limits{RequestsPerMinute: 5}
 	noLimits := Limits{}
 	orgLimits := Limits{RequestsPerMinute: 50}
@@ -436,7 +437,7 @@ func TestCheckRate_OrgNotCappedByKeyLimit(t *testing.T) {
 func TestCheckRate_KeyLimitDoesNotConsumeOtherKeys(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	keyLimits := Limits{RequestsPerMinute: 3}
 	noLimits := Limits{}
 	orgID := "org-key-isolation"
@@ -467,7 +468,7 @@ func TestCheckRate_KeyLimitDoesNotConsumeOtherKeys(t *testing.T) {
 func TestCheckRate_TeamLimitSharedAcrossKeys(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	noLimits := Limits{}
 	teamLimits := Limits{RequestsPerMinute: 5}
 	orgID := "org-team-shared"
@@ -505,7 +506,7 @@ func TestCheckRate_TeamLimitSharedAcrossKeys(t *testing.T) {
 func TestCheckRate_OrgNotCappedByKeyLimit_RPD(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	keyLimits := Limits{RequestsPerDay: 5}
 	noLimits := Limits{}
 	orgLimits := Limits{RequestsPerDay: 50}
@@ -533,7 +534,7 @@ func TestCheckRate_OrgNotCappedByKeyLimit_RPD(t *testing.T) {
 func TestCheckRate_ScopesWithoutLimitCreateNoCounters(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	keyLimits := Limits{RequestsPerMinute: 3}
 	noLimits := Limits{}
 	teamID := "team-no-counter"
@@ -575,7 +576,7 @@ func TestCheckRate_ScopesWithoutLimitCreateNoCounters(t *testing.T) {
 func TestCheckRate_UserScopeCheckedAlongside(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	noLimits := Limits{}
 	userLimits := Limits{RequestsPerMinute: 4}
 	keyLimits := Limits{RequestsPerMinute: 100}
@@ -606,7 +607,7 @@ func TestCheckRate_UserScopeCheckedAlongside(t *testing.T) {
 func TestCheckRate_UserScopeIsolatedPerOrg(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	noLimits := Limits{}
 	userLimits := Limits{RequestsPerMinute: 2}
 	limits := ScopeLimits{Key: noLimits, User: userLimits, Team: noLimits, Org: noLimits}
@@ -635,7 +636,7 @@ func TestCheckRate_UserScopeIsolatedPerOrg(t *testing.T) {
 func TestCheckRate_EmptyUserIDNoUserCounter(t *testing.T) {
 	t.Parallel()
 
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	userLimits := Limits{RequestsPerMinute: 5}
 	noLimits := Limits{}
 
@@ -649,7 +650,7 @@ func TestCheckRate_EmptyUserIDNoUserCounter(t *testing.T) {
 }
 
 func BenchmarkCheckRate(b *testing.B) {
-	rl := NewRateLimiter()
+	rl := newFixedRateLimiter()
 	// Use a high limit so the benchmark does not hit the ceiling.
 	keyLimits := Limits{RequestsPerMinute: 1_000_000}
 	noLimits := Limits{}
@@ -664,4 +665,11 @@ func BenchmarkCheckRate(b *testing.B) {
 			}
 		}
 	})
+}
+
+// newFixedRateLimiter returns a RateLimiter whose clock is fixed in the middle
+// of a minute and a day, so tests cannot cross a window boundary by chance.
+func newFixedRateLimiter() *RateLimiter {
+	fixed := time.Date(2026, 3, 10, 12, 0, 30, 0, time.UTC)
+	return NewRateLimiterWithClock(func() time.Time { return fixed })
 }
