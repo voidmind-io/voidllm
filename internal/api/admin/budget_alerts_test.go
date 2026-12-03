@@ -54,10 +54,10 @@ func newAlertFixture(t *testing.T, name string, licensed, allowPrivate bool) *al
 	keyCache := cache.New[string, auth.KeyInfo]()
 	handler := &admin.Handler{
 		DB: database, HMACSecret: testHMACSecret, KeyCache: keyCache, EncryptionKey: alertTestKey,
-		License:             license.NewHolder(license.Verify("", licensed)),
-		MCPAllowPrivateURLs: allowPrivate,
-		AlertSender:         alerts.NewSender(allowPrivate),
-		Log:                 slog.New(slog.NewTextHandler(io.Discard, nil)),
+		License:                       license.NewHolder(license.Verify("", licensed)),
+		AlertAllowPrivateDestinations: allowPrivate,
+		AlertSender:                   alerts.NewSender(allowPrivate),
+		Log:                           slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	app := fiber.New()
 	admin.RegisterRoutes(app, handler, keyCache, testHMACSecret, nil)
@@ -413,12 +413,13 @@ func TestBudgetAlerts_TestEndpoint(t *testing.T) {
 
 	var mu sync.Mutex
 	var gotBody []byte
-	var gotSig string
+	var gotSig, gotTS, gotEventID string
 	status := http.StatusOK
 	rcv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		gotBody, gotSig = b, r.Header.Get("X-VoidLLM-Signature")
+		gotTS, gotEventID = r.Header.Get("X-VoidLLM-Timestamp"), r.Header.Get("X-VoidLLM-Event-Id")
 		st := status
 		mu.Unlock()
 		w.WriteHeader(st)
@@ -433,20 +434,32 @@ func TestBudgetAlerts_TestEndpoint(t *testing.T) {
 		t.Fatalf("test result = %d %s", code, raw)
 	}
 	mu.Lock()
-	body, sig := gotBody, gotSig
+	body, sig, ts, eventID := gotBody, gotSig, gotTS, gotEventID
 	mu.Unlock()
 	if !strings.Contains(string(body), `"test":true`) || !strings.Contains(string(body), f.org.ID) {
 		t.Errorf("test payload = %s", body)
 	}
-	if sig != alerts.Sign(secret, body) {
+	if sig != alerts.Sign(secret, ts, body) {
 		t.Errorf("test signature = %q", sig)
 	}
+	if eventID == "" || !strings.Contains(string(body), `"id":"`+eventID+`"`) {
+		t.Errorf("event id header %q does not match the payload id in %s", eventID, body)
+	}
 
+	// A second test within the cooldown is refused without contacting the
+	// destination.
+	code, res, _ = f.call(t, "POST", f.path("/"+id+"/test"), f.orgAdmin, nil)
+	if code != 429 {
+		t.Errorf("second test status = %d, want 429 (cooldown)", code)
+	}
+
+	// Another channel failing at HTTP level reports only a coarse code.
 	mu.Lock()
 	status = http.StatusBadGateway
 	mu.Unlock()
-	code, res, _ = f.call(t, "POST", f.path("/"+id+"/test"), f.orgAdmin, nil)
-	if code != 200 || res["ok"] != false || res["status_code"] != float64(502) || res["error"] != "http_5xx" {
+	_, ch2, _ := f.create(t, map[string]any{"name": "hook2", "kind": "webhook", "url": rcv.URL})
+	code, res, _ = f.call(t, "POST", f.path("/"+ch2["id"].(string)+"/test"), f.orgAdmin, nil)
+	if code != 200 || res["ok"] != false || res["status_code"] != float64(502) || res["error"] != "http_error" {
 		t.Errorf("failed test result = %d %v", code, res)
 	}
 
@@ -476,7 +489,7 @@ func TestBudgetAlerts_TestEndpointBlocksInternalDestinations(t *testing.T) {
 		t.Fatalf("insert: %v", err)
 	}
 	code, res, _ := f.call(t, "POST", f.path("/"+id+"/test"), f.orgAdmin, nil)
-	if code != 200 || res["ok"] != false || res["error"] != "blocked_destination" {
+	if code != 200 || res["ok"] != false || res["error"] != "unreachable" || res["status_code"] != float64(0) {
 		t.Errorf("result = %d %v", code, res)
 	}
 }
@@ -497,8 +510,8 @@ func TestBudgetAlerts_Events(t *testing.T) {
 	if ok, err := f.database.ClaimBudgetAlertEvent(ctx, pending); err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
-	if err := f.database.UpdateBudgetAlertEventDelivery(ctx, ev.ID, "sent", 1, "", time.Now()); err != nil {
-		t.Fatalf("update: %v", err)
+	if ok, err := f.database.CompleteBudgetAlertEvent(ctx, ev.ID, "", "sent", 1, "", time.Time{}, time.Now()); err != nil || !ok {
+		t.Fatalf("complete: %v %v", ok, err)
 	}
 	foreign := &db.BudgetAlertEvent{OrgID: f.other.ID, ChannelID: "x", Scope: "org", ScopeID: "o", Metric: "tokens", Window: "daily", WindowStart: day, Threshold: 80}
 	if ok, err := f.database.ClaimBudgetAlertEvent(ctx, foreign); err != nil || !ok {
@@ -534,5 +547,48 @@ func TestBudgetAlerts_Events(t *testing.T) {
 	}
 	if status, resp, _ := f.call(t, "GET", f.path("/events?limit=1"), f.orgAdmin, nil); status != 200 || len(resp["data"].([]any)) != 1 {
 		t.Errorf("limit=1 = %d %v", status, resp)
+	}
+}
+
+func TestBudgetAlerts_TestCooldownIsPerChannelAndSetsRetryAfter(t *testing.T) {
+	t.Parallel()
+	f := newAlertFixture(t, "ba-cooldown", true, true)
+	rcv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer rcv.Close()
+	_, a, _ := f.create(t, map[string]any{"name": "a", "kind": "slack", "url": rcv.URL})
+	_, b, _ := f.create(t, map[string]any{"name": "b", "kind": "slack", "url": rcv.URL})
+
+	if code, _, _ := f.call(t, "POST", f.path("/"+a["id"].(string)+"/test"), f.orgAdmin, nil); code != 200 {
+		t.Fatalf("first test status = %d", code)
+	}
+	req := httptest.NewRequest("POST", f.path("/"+a["id"].(string)+"/test"), nil)
+	req.Header.Set("Authorization", "Bearer "+f.orgAdmin)
+	resp, err := f.app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 429 {
+		t.Errorf("repeat test status = %d, want 429", resp.StatusCode)
+	}
+	if ra := resp.Header.Get("Retry-After"); ra == "" || ra == "0" {
+		t.Errorf("Retry-After = %q, want seconds until the cooldown ends", ra)
+	}
+	if code, _, _ := f.call(t, "POST", f.path("/"+b["id"].(string)+"/test"), f.orgAdmin, nil); code != 200 {
+		t.Errorf("other channel status = %d, want 200 (cooldown is per channel)", code)
+	}
+}
+
+func TestBudgetAlerts_PrivateDestinationsFollowTheirOwnSetting(t *testing.T) {
+	t.Parallel()
+	// The MCP private-URL switch must not open alert destinations.
+	f := newAlertFixture(t, "ba-private-mcp", true, false)
+	status, _, raw := f.create(t, map[string]any{"name": "a", "kind": "webhook", "url": "http://127.0.0.1:9/x"})
+	if status != 400 {
+		t.Errorf("private destination status = %d, want 400, body %s", status, raw)
+	}
+	allowed := newAlertFixture(t, "ba-private-on", true, true)
+	if status, _, raw := allowed.create(t, map[string]any{"name": "a", "kind": "webhook", "url": "http://127.0.0.1:9/x"}); status != 201 {
+		t.Errorf("allowed private destination status = %d, body %s", status, raw)
 	}
 }

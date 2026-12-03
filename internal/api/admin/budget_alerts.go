@@ -34,6 +34,11 @@ const (
 	budgetAlertMaxEventLimit     = 200
 	// budgetAlertTestTimeout bounds the test delivery.
 	budgetAlertTestTimeout = 15 * time.Second
+	// budgetAlertTestCooldown is the minimum time between two tests of one
+	// channel.
+	budgetAlertTestCooldown = 10 * time.Second
+	// budgetAlertTestConcurrency caps the tests running at once.
+	budgetAlertTestConcurrency = 4
 )
 
 // defaultBudgetAlertThresholds are the thresholds of a channel created
@@ -325,7 +330,7 @@ func (h *Handler) CreateBudgetAlertChannel(c fiber.Ctx) error {
 	if req.Kind != alerts.KindWebhook && req.Kind != alerts.KindSlack && req.Kind != alerts.KindTeams {
 		return apierror.BadRequest(c, "kind must be webhook, slack or teams")
 	}
-	if err := validateBudgetAlertURL(req.URL, h.MCPAllowPrivateURLs); err != nil {
+	if err := validateBudgetAlertURL(req.URL, h.AlertAllowPrivateDestinations); err != nil {
 		return apierror.BadRequest(c, err.Error())
 	}
 	thresholds := defaultBudgetAlertThresholds
@@ -342,22 +347,6 @@ func (h *Handler) CreateBudgetAlertChannel(c fiber.Ctx) error {
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
-	}
-
-	if _, err := h.DB.GetOrg(ctx, orgID); err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			return apierror.NotFound(c, "organization not found")
-		}
-		h.Log.ErrorContext(ctx, "create budget alert channel: load org", slog.String("org_id", orgID), slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to create budget alert channel")
-	}
-	count, err := h.DB.CountBudgetAlertChannels(ctx, orgID)
-	if err != nil {
-		h.Log.ErrorContext(ctx, "create budget alert channel: count", slog.String("org_id", orgID), slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to create budget alert channel")
-	}
-	if count >= db.MaxBudgetAlertChannelsPerOrg {
-		return apierror.Conflict(c, fmt.Sprintf("an organization may have at most %d alert channels", db.MaxBudgetAlertChannelsPerOrg))
 	}
 
 	id, err := uuid.NewV7()
@@ -383,6 +372,12 @@ func (h *Handler) CreateBudgetAlertChannel(c fiber.Ctx) error {
 		Thresholds: thresholds, Scopes: scopes, Enabled: enabled,
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return apierror.NotFound(c, "organization not found")
+		}
+		if errors.Is(err, db.ErrBudgetAlertChannelLimit) {
+			return apierror.Conflict(c, fmt.Sprintf("an organization may have at most %d alert channels", db.MaxBudgetAlertChannelsPerOrg))
+		}
 		h.Log.ErrorContext(ctx, "create budget alert channel", slog.String("org_id", orgID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to create budget alert channel")
 	}
@@ -430,52 +425,60 @@ func (h *Handler) UpdateBudgetAlertChannel(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to update budget alert channel")
 	}
 
-	p := db.BudgetAlertChannelParams{
-		Name: existing.Name, URLEnc: existing.URLEnc, SigningSecretEnc: existing.SigningSecretEnc,
-		Thresholds: existing.Thresholds, Scopes: existing.Scopes, Enabled: existing.Enabled,
-	}
+	var u db.BudgetAlertChannelUpdate
 	if req.Name != nil {
-		if p.Name, err = validateBudgetAlertName(*req.Name); err != nil {
+		name, err := validateBudgetAlertName(*req.Name)
+		if err != nil {
 			return apierror.BadRequest(c, err.Error())
 		}
+		u.Name = &name
 	}
 	if req.Thresholds != nil {
-		if p.Thresholds, err = validateBudgetAlertThresholds(*req.Thresholds); err != nil {
+		thresholds, err := validateBudgetAlertThresholds(*req.Thresholds)
+		if err != nil {
 			return apierror.BadRequest(c, err.Error())
 		}
+		u.Thresholds = &thresholds
 	}
 	if req.Scopes != nil {
-		if p.Scopes, err = validateBudgetAlertScopes(*req.Scopes); err != nil {
+		scopes, err := validateBudgetAlertScopes(*req.Scopes)
+		if err != nil {
 			return apierror.BadRequest(c, err.Error())
 		}
+		u.Scopes = &scopes
 	}
 	if req.Enabled != nil {
 		if *req.Enabled && !existing.Enabled && !h.budgetAlertLicensed() {
 			return sendAlertsUnlicensed(c)
 		}
-		p.Enabled = *req.Enabled
+		u.Enabled = req.Enabled
 	}
 	if req.URL != "" {
-		if err := validateBudgetAlertURL(req.URL, h.MCPAllowPrivateURLs); err != nil {
+		if err := validateBudgetAlertURL(req.URL, h.AlertAllowPrivateDestinations); err != nil {
 			return apierror.BadRequest(c, err.Error())
 		}
-		if p.URLEnc, err = h.encryptBudgetAlertURL(orgID, id, req.URL); err != nil {
+		urlEnc, err := h.encryptBudgetAlertURL(orgID, id, req.URL)
+		if err != nil {
 			h.Log.ErrorContext(ctx, "update budget alert channel: encrypt", slog.String("org_id", orgID), slog.String("error", err.Error()))
 			return apierror.InternalError(c, "failed to protect the destination url")
 		}
+		u.URLEnc = &urlEnc
 	}
 	secret := ""
 	if req.RotateSigningSecret {
 		if existing.Kind != alerts.KindWebhook {
 			return apierror.BadRequest(c, "only webhook channels have a signing secret")
 		}
-		if secret, p.SigningSecretEnc, err = h.newBudgetAlertSecret(orgID, id); err != nil {
+		var secretEnc string
+		var err error
+		if secret, secretEnc, err = h.newBudgetAlertSecret(orgID, id); err != nil {
 			h.Log.ErrorContext(ctx, "update budget alert channel: secret", slog.String("org_id", orgID), slog.String("error", err.Error()))
 			return apierror.InternalError(c, "failed to create a signing secret")
 		}
+		u.SigningSecretEnc = &secretEnc
 	}
 
-	ch, err := h.DB.UpdateBudgetAlertChannel(ctx, orgID, id, p)
+	ch, err := h.DB.UpdateBudgetAlertChannel(ctx, orgID, id, u)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "alert channel not found")
@@ -520,7 +523,7 @@ func (h *Handler) DeleteBudgetAlertChannel(c fiber.Ctx) error {
 // TestBudgetAlertChannel handles POST /api/v1/orgs/:org_id/budget-alerts/:id/test.
 //
 // @Summary      Send a test alert
-// @Description  Delivers a clearly marked test alert ("test": true) to the channel once, without retries, and reports the outcome. Requires a Pro license.
+// @Description  Delivers a clearly marked test alert ("test": true) to the channel once, without retries, and reports a coarse outcome: ok, http_error with the status code, or unreachable. Limited to one test per channel every 10 seconds (429 with Retry-After). Requires a Pro license.
 // @Tags         budget-alerts
 // @Produce      json
 // @Param        org_id  path      string  true  "Organization ID"
@@ -529,6 +532,7 @@ func (h *Handler) DeleteBudgetAlertChannel(c fiber.Ctx) error {
 // @Failure      401     {object}  swaggerErrorResponse
 // @Failure      403     {object}  swaggerErrorResponse
 // @Failure      404     {object}  swaggerErrorResponse
+// @Failure      429     {object}  swaggerErrorResponse
 // @Failure      500     {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /orgs/{org_id}/budget-alerts/{id}/test [post]
@@ -553,6 +557,13 @@ func (h *Handler) TestBudgetAlertChannel(c fiber.Ctx) error {
 		h.Log.ErrorContext(ctx, "test budget alert channel: load", slog.String("org_id", orgID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to test budget alert channel")
 	}
+	retryAfter, release := h.acquireBudgetAlertTest(ch.ID)
+	if release == nil {
+		c.Set(fiber.HeaderRetryAfter, strconv.Itoa(int(retryAfter.Seconds())+1))
+		return apierror.Send(c, fiber.StatusTooManyRequests, "rate_limited", "too many alert tests, try again shortly")
+	}
+	defer release()
+
 	org, err := h.DB.GetOrg(ctx, orgID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
@@ -577,8 +588,9 @@ func (h *Handler) TestBudgetAlertChannel(c fiber.Ctx) error {
 	}
 
 	now := time.Now().UTC()
+	eventID := uuid.NewString()
 	body, err := alerts.BuildBody(ch.Kind, alerts.Payload{
-		Event: alerts.EventThresholdReached, Test: true,
+		ID: eventID, Event: alerts.EventThresholdReached, Test: true,
 		Org:   alerts.OrgRef{ID: org.ID, Name: org.Name},
 		Scope: "org", ScopeID: org.ID, ScopeName: org.Name,
 		Metric: "tokens", Window: "daily", Threshold: 80, Percent: 80,
@@ -592,8 +604,53 @@ func (h *Handler) TestBudgetAlertChannel(c fiber.Ctx) error {
 
 	sendCtx, cancel := context.WithTimeout(ctx, budgetAlertTestTimeout)
 	defer cancel()
-	res := h.AlertSender.Send(sendCtx, ch.Kind, rawURL, secret, body)
-	return c.JSON(testBudgetAlertResponse{OK: res.OK, StatusCode: res.StatusCode, Error: res.ErrorCode})
+	res := h.AlertSender.Send(sendCtx, alerts.Request{Kind: ch.Kind, URL: rawURL, Secret: secret, EventID: eventID, Body: body})
+	return c.JSON(coarseBudgetAlertTestResult(res))
+}
+
+// coarseBudgetAlertTestResult reduces a delivery result to what the test
+// endpoint may reveal. A caller who can set the destination URL must not be
+// able to probe internal networks through detailed errors, so everything that
+// is not an HTTP answer is just "unreachable"; the precise code stays in the
+// alert history of real deliveries.
+func coarseBudgetAlertTestResult(res alerts.Result) testBudgetAlertResponse {
+	switch {
+	case res.OK:
+		return testBudgetAlertResponse{OK: true, StatusCode: res.StatusCode}
+	case res.StatusCode > 0:
+		return testBudgetAlertResponse{StatusCode: res.StatusCode, Error: "http_error"}
+	default:
+		return testBudgetAlertResponse{Error: "unreachable"}
+	}
+}
+
+// acquireBudgetAlertTest reserves a test delivery for a channel. It enforces
+// a per-channel cooldown and a small cap on concurrent tests. On success it
+// returns a release function; otherwise release is nil and retryAfter says how
+// long to wait.
+func (h *Handler) acquireBudgetAlertTest(channelID string) (retryAfter time.Duration, release func()) {
+	h.alertTestMu.Lock()
+	defer h.alertTestMu.Unlock()
+	if h.alertTestSem == nil {
+		h.alertTestSem = make(chan struct{}, budgetAlertTestConcurrency)
+		h.alertTestLast = make(map[string]time.Time)
+	}
+	now := time.Now()
+	for id, at := range h.alertTestLast {
+		if now.Sub(at) >= budgetAlertTestCooldown {
+			delete(h.alertTestLast, id)
+		}
+	}
+	if at, ok := h.alertTestLast[channelID]; ok {
+		return budgetAlertTestCooldown - now.Sub(at), nil
+	}
+	select {
+	case h.alertTestSem <- struct{}{}:
+	default:
+		return time.Second, nil
+	}
+	h.alertTestLast[channelID] = now
+	return 0, func() { <-h.alertTestSem }
 }
 
 // ListBudgetAlertEvents handles GET /api/v1/orgs/:org_id/budget-alerts/events.

@@ -1225,8 +1225,9 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	adminHandler.FallbackMaxDepth = cfg.Settings.FallbackMaxDepth
 	adminHandler.Currency = cfg.Settings.Currency
 	adminHandler.BudgetCounter = budgetCounter
-	alertSender := alerts.NewSender(cfg.Settings.MCP.AllowPrivateURLs)
+	alertSender := alerts.NewSender(cfg.Settings.BudgetAlerts.AllowPrivateDestinations)
 	adminHandler.AlertSender = alertSender
+	adminHandler.AlertAllowPrivateDestinations = cfg.Settings.BudgetAlerts.AllowPrivateDestinations
 	alertService := alerts.New(alerts.Config{
 		Store:         database,
 		Counter:       budgetCounter,
@@ -1425,10 +1426,8 @@ func (a *Application) Start() error {
 	// stop function is registered after the ticker so it runs first on
 	// shutdown (LIFO); Tick is a no-op once the service is stopped.
 	a.alertService.Start()
-	a.stopFuncs = append(a.stopFuncs,
-		startTicker(time.Minute, a.alertService.Tick),
-		a.alertService.Stop,
-	)
+	a.stopFuncs = append(a.stopFuncs, startTicker(time.Minute, a.alertService.Tick))
+	a.stopFuncs = append(a.stopFuncs, a.alertService.Stop)
 
 	// Register retention cleaner stop so it is halted during graceful shutdown.
 	// LIFO ordering ensures retention stops before the usage and audit loggers.
