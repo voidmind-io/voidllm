@@ -18,13 +18,9 @@ var (
 )
 
 const (
-	// tokenRateCheckTimeout bounds the Redis read of a token rate check.
-	tokenRateCheckTimeout = 100 * time.Millisecond
-	// tokenRateAddTimeout bounds the Redis write of AddTokens.
-	tokenRateAddTimeout = 100 * time.Millisecond
-	// rateCheckTimeout bounds all Redis calls of one request rate check, like
-	// the token rate calls.
-	rateCheckTimeout = 100 * time.Millisecond
+	// redisCallTimeout bounds the Redis calls of one rate check, token rate
+	// check or AddTokens.
+	redisCallTimeout = 100 * time.Millisecond
 	// degradedBackoff is how long the checker serves from its local counters
 	// after a Redis error before it probes Redis again.
 	degradedBackoff = 5 * time.Second
@@ -50,6 +46,9 @@ type RedisChecker struct {
 	log    *slog.Logger
 	now    func() time.Time
 	local  *RateLimiter
+	// callTimeout bounds each Redis call; tests raise it so a slow machine
+	// does not degrade the checker.
+	callTimeout time.Duration
 
 	mu       sync.Mutex
 	degraded bool
@@ -114,6 +113,8 @@ func NewRedisCheckerWithClock(client *voidredis.Client, log *slog.Logger, now fu
 		log:    log,
 		now:    now,
 		local:  NewRateLimiterWithClock(now),
+
+		callTimeout: redisCallTimeout,
 	}
 }
 
@@ -165,7 +166,7 @@ func (r *RedisChecker) CheckRate(s Scopes, l ScopeLimits) error {
 	if !r.useRedis() {
 		return r.local.CheckRate(s, l)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), rateCheckTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), r.callTimeout)
 	defer cancel()
 
 	for _, c := range checks {
@@ -228,7 +229,7 @@ func (r *RedisChecker) CheckTokenRate(s Scopes, l ScopeLimits) error {
 		return r.local.CheckTokenRate(s, l)
 	}
 	readAt := r.now().UTC()
-	ctx, cancel := context.WithTimeout(context.Background(), tokenRateCheckTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), r.callTimeout)
 	defer cancel()
 
 	used, err := r.client.TokenRateUsage(ctx, readAt, scopes)
@@ -267,7 +268,7 @@ func (r *RedisChecker) AddTokens(s Scopes, mask ScopeMask, tokens int64) {
 		r.local.AddTokens(s, mask, tokens)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), tokenRateAddTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), r.callTimeout)
 	defer cancel()
 	if err := r.client.AddTokenRate(ctx, r.now().UTC(), scopes, tokens); err != nil {
 		r.markDegraded(err)
