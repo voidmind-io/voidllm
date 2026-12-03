@@ -1,0 +1,37 @@
+{
+ "id": "mistral",
+ "models": {
+  "codestral-2508": {
+   "canonical_id": "mistral/codestral-2508",
+   "cost": {
+    "multipliers": [
+     {
+      "factor": {
+       "text": 0.5
+      },
+      "when": {
+       "batch": {
+        "equals": true
+       }
+      }
+     }
+    ],
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.03
+      },
+      "price": 0.3
+     },
+     "output": {
+      "price": 0.9
+     }
+    }
+   },
+   "id": "codestral-2508",
+   "name": "Codestral 25.08",
+   "type": "chat"
+  }
+ },
+ "name": "Mistral"
+}

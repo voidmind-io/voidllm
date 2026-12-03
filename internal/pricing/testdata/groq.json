@@ -1,0 +1,22 @@
+{
+ "id": "groq",
+ "models": {
+  "llama-3.1-8b-instant": {
+   "canonical_id": "meta/llama-3.1-8b-instruct",
+   "cost": {
+    "text": {
+     "input": {
+      "price": 0.05
+     },
+     "output": {
+      "price": 0.08
+     }
+    }
+   },
+   "id": "llama-3.1-8b-instant",
+   "name": "Llama 3.1 8B",
+   "type": "chat"
+  }
+ },
+ "name": "Groq"
+}

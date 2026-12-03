@@ -47,6 +47,17 @@ air
 6. **Commit** with a descriptive message (see Commit Messages below)
 7. **Open a Pull Request** against `main`
 
+## Refreshing the Price Catalog
+
+The suggested list prices are compiled into the binary from `internal/pricing/catalog.json`, generated from [models.dev](https://models.dev) (MIT license). Refresh the snapshot before a release:
+
+```bash
+go run ./internal/pricing/gen -out internal/pricing/catalog.json
+go test ./internal/pricing/...
+```
+
+The generator downloads the v2 provider files for the supported providers, keeps text token prices only and writes the file with sorted keys. Review the diff and commit it.
+
 ## Code Conventions
 
 ### Go

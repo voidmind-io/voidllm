@@ -1,0 +1,178 @@
+{
+ "id": "google",
+ "models": {
+  "gemini-2.5-flash": {
+   "canonical_id": "google/gemini-2.5-flash",
+   "cost": {
+    "audio": {
+     "input": {
+      "cache": {
+       "read": 0.03,
+       "storage": 1
+      },
+      "price": 0.3
+     }
+    },
+    "multipliers": [
+     {
+      "factor": {
+       "audio": {
+        "input": {
+         "cache": {
+          "read": 1.6666666666666667
+         },
+         "price": 1.8
+        }
+       },
+       "text": {
+        "input": {
+         "cache": {
+          "read": 1.6666666666666667
+         },
+         "price": 1.8
+        },
+        "output": 1.8
+       }
+      },
+      "when": {
+       "service_tier": {
+        "equals": "priority"
+       }
+      }
+     },
+     {
+      "factor": {
+       "audio": {
+        "input": {
+         "cache": {
+          "read": 0.6666666666666666
+         },
+         "price": 0.5
+        }
+       },
+       "text": {
+        "input": {
+         "cache": {
+          "read": 0.6666666666666666
+         },
+         "price": 0.5
+        },
+        "output": 0.5
+       }
+      },
+      "when": {
+       "service_tier": {
+        "equals": "flex"
+       }
+      }
+     }
+    ],
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.03,
+       "storage": 1
+      },
+      "price": 0.3
+     },
+     "output": {
+      "price": 2.5
+     }
+    },
+    "web_search": {
+     "price": 35
+    }
+   },
+   "id": "gemini-2.5-flash",
+   "name": "Gemini 2.5 Flash",
+   "type": "chat"
+  },
+  "gemini-3-flash-preview": {
+   "cost": {
+    "audio": {
+     "input": {
+      "cache": {
+       "read": 0.1,
+       "storage": 1
+      },
+      "price": 1
+     }
+    },
+    "multipliers": [
+     {
+      "factor": {
+       "audio": 1.8,
+       "text": 1.8
+      },
+      "when": {
+       "service_tier": {
+        "equals": "priority"
+       }
+      }
+     },
+     {
+      "factor": {
+       "audio": {
+        "input": {
+         "price": 0.5
+        }
+       },
+       "text": {
+        "input": {
+         "price": 0.5
+        },
+        "output": {
+         "price": 0.5
+        }
+       }
+      },
+      "when": {
+       "service_tier": {
+        "equals": "flex"
+       }
+      }
+     },
+     {
+      "factor": {
+       "audio": {
+        "input": {
+         "price": 0.5
+        }
+       },
+       "text": {
+        "input": {
+         "price": 0.5
+        },
+        "output": 0.5
+       }
+      },
+      "when": {
+       "batch": {
+        "equals": true
+       }
+      }
+     }
+    ],
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.05,
+       "storage": 1
+      },
+      "price": 0.5
+     },
+     "output": {
+      "price": 3
+     }
+    },
+    "web_search": {
+     "price": 14
+    }
+   },
+   "id": "gemini-3-flash-preview",
+   "name": "Gemini 3 Flash Preview",
+   "type": "chat"
+  }
+ },
+ "name": "Google"
+}

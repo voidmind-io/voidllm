@@ -313,6 +313,13 @@ settings:
   #   insecure: false
   #   sample_rate: 1.0
 
+  # Suggested list prices for models (data from models.dev, MIT license).
+  # The catalog bundled with the binary is always available. Enabling the
+  # refresh downloads newer price data once a day from models.dev; nothing
+  # about this instance is sent. Prices are suggestions only.
+  # pricing:
+  #   catalog_refresh: false
+
   # Data retention - periodic deletion of old usage and audit records.
   # Disabled by default (zero duration = keep forever).
   # retention:

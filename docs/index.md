@@ -32,6 +32,7 @@ Privacy-first LLM proxy and AI gateway. Self-hosted, single binary, sub-500us ov
 - [Provider Setup](models/providers.md) - OpenAI, Anthropic, Azure, Gemini, Vertex AI, AWS Bedrock, Ollama, vLLM, custom
 - [Load Balancing](models/load-balancing.md) - strategies, failover, circuit breakers
 - [Aliases](models/aliases.md) - logical names for models (per org/team)
+- [Suggested List Prices](models/pricing.md) - official list prices from models.dev, applied by an admin
 
 ## MCP Gateway
 

@@ -1,0 +1,90 @@
+{
+ "id": "anthropic",
+ "models": {
+  "claude-haiku-4-5-20251001": {
+   "cost": {
+    "multipliers": [
+     {
+      "factor": {
+       "text": 0.5
+      },
+      "when": {
+       "batch": {
+        "equals": true
+       }
+      }
+     }
+    ],
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.1,
+       "write": {
+        "1h": 2,
+        "5m": 1.25
+       }
+      },
+      "price": 1
+     },
+     "output": {
+      "price": 5
+     }
+    },
+    "web_search": {
+     "price": 10
+    }
+   },
+   "id": "claude-haiku-4-5-20251001",
+   "name": "Claude Haiku 4.5",
+   "type": "chat"
+  },
+  "claude-opus-4-7": {
+   "cost": {
+    "multipliers": [
+     {
+      "factor": {
+       "text": 1.1
+      },
+      "when": {
+       "region": {
+        "equals": "us"
+       }
+      }
+     },
+     {
+      "factor": {
+       "text": 0.5
+      },
+      "when": {
+       "batch": {
+        "equals": true
+       }
+      }
+     }
+    ],
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.5,
+       "write": {
+        "1h": 10,
+        "5m": 6.25
+       }
+      },
+      "price": 5
+     },
+     "output": {
+      "price": 25
+     }
+    },
+    "web_search": {
+     "price": 10
+    }
+   },
+   "id": "claude-opus-4-7",
+   "name": "Claude Opus 4.7",
+   "type": "chat"
+  }
+ },
+ "name": "Anthropic"
+}

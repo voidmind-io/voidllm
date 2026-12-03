@@ -209,6 +209,12 @@ async function openCreateDialog() {
   // The page header button is the first "Add Model" button on the page.
   const buttons = screen.getAllByRole('button', { name: /add model/i })
   await userEvent.click(buttons[0])
+  // The dialog moves focus to its first control on the next frame. Wait for that so
+  // typing that follows is not interrupted by a late focus change under load.
+  await waitFor(() => {
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.contains(document.activeElement)).toBe(true)
+  })
 }
 
 /** Returns the dialog element rendered in the portal. */

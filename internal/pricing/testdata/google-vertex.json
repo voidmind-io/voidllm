@@ -1,0 +1,185 @@
+{
+ "id": "google-vertex",
+ "models": {
+  "claude-opus-4-7@default": {
+   "canonical_id": "anthropic/claude-opus-4-7",
+   "cost": {
+    "multipliers": [
+     {
+      "factor": {
+       "text": 1.1
+      },
+      "when": {
+       "not": {
+        "region": {
+         "equals": "global"
+        }
+       }
+      }
+     },
+     {
+      "factor": {
+       "text": 0.5
+      },
+      "when": {
+       "batch": {
+        "equals": true
+       }
+      }
+     }
+    ],
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.5,
+       "write": {
+        "1h": 10,
+        "5m": 6.25
+       }
+      },
+      "price": 5
+     },
+     "output": {
+      "price": 25
+     }
+    },
+    "web_search": {
+     "price": 10
+    }
+   },
+   "id": "claude-opus-4-7@default",
+   "name": "Claude Opus 4.7",
+   "type": "chat"
+  },
+  "gemini-3-flash-preview": {
+   "canonical_id": "google/gemini-3-flash-preview",
+   "cost": {
+    "audio": {
+     "input": {
+      "cache": {
+       "read": 0.1,
+       "storage": 1
+      },
+      "price": 1
+     }
+    },
+    "multipliers": [
+     {
+      "factor": {
+       "audio": {
+        "input": {
+         "cache": {
+          "read": 1.8
+         },
+         "price": 1.8
+        }
+       },
+       "text": {
+        "input": {
+         "cache": {
+          "read": 1.8
+         },
+         "price": 1.8
+        },
+        "output": 1.8
+       }
+      },
+      "when": {
+       "service_tier": {
+        "equals": "priority"
+       }
+      }
+     },
+     {
+      "factor": {
+       "audio": {
+        "input": {
+         "price": 0.5
+        }
+       },
+       "text": {
+        "input": {
+         "price": 0.5
+        },
+        "output": 0.5
+       }
+      },
+      "when": {
+       "service_tier": {
+        "equals": "flex"
+       }
+      }
+     },
+     {
+      "factor": {
+       "audio": {
+        "input": {
+         "price": 0.5
+        }
+       },
+       "text": {
+        "input": {
+         "price": 0.5
+        },
+        "output": 0.5
+       }
+      },
+      "when": {
+       "batch": {
+        "equals": true
+       }
+      }
+     }
+    ],
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.05,
+       "storage": 1
+      },
+      "price": 0.5
+     },
+     "output": {
+      "price": 3
+     }
+    },
+    "web_search": {
+     "price": 14
+    }
+   },
+   "id": "gemini-3-flash-preview",
+   "name": "Gemini 3 Flash Preview",
+   "type": "chat"
+  },
+  "text-embedding-005": {
+   "canonical_id": "google/text-embedding-005",
+   "cost": {
+    "multipliers": [
+     {
+      "factor": {
+       "text": 0.8
+      },
+      "when": {
+       "batch": {
+        "equals": true
+       }
+      }
+     }
+    ],
+    "text": {
+     "input": {
+      "price": 0.025,
+      "unit": "character"
+     },
+     "output": {
+      "price": 0
+     }
+    }
+   },
+   "id": "text-embedding-005",
+   "name": "Text Embedding 005",
+   "type": "embedding"
+  }
+ },
+ "name": "Vertex"
+}

@@ -139,7 +139,7 @@ export interface UpdateModelParams {
 }
 
 function invalidateModelQueries(queryClient: QueryClient): void {
-  for (const key of ['models', 'available-models', 'model-health', 'model-access', 'team-model-access']) {
+  for (const key of ['models', 'available-models', 'model-health', 'model-access', 'team-model-access', 'pricing-suggestions']) {
     queryClient.invalidateQueries({ queryKey: [key] })
   }
 }

@@ -1,0 +1,77 @@
+{
+ "id": "deepseek",
+ "models": {
+  "deepseek-flash": {
+   "canonical_id": "deepseek/deepseek-v4.1-flash-1017",
+   "cost": {
+    "multipliers": [
+     {
+      "factor": 2,
+      "when": {
+       "any": [
+        {
+         "all": [
+          {
+           "utc_hours": {
+            "gte": "01:00"
+           }
+          },
+          {
+           "utc_hours": {
+            "lt": "04:00"
+           }
+          }
+         ]
+        },
+        {
+         "all": [
+          {
+           "utc_hours": {
+            "gte": "06:00"
+           }
+          },
+          {
+           "utc_hours": {
+            "lt": "10:00"
+           }
+          }
+         ]
+        }
+       ],
+       "not": {
+        "holiday": {
+         "equals": "CN"
+        }
+       },
+       "utc_days": {
+        "in": [
+         "mon",
+         "tue",
+         "wed",
+         "thu",
+         "fri"
+        ]
+       }
+      }
+     }
+    ],
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.003
+      },
+      "price": 0.15
+     },
+     "output": {
+      "price": 0.6,
+      "reasoning": 0.6
+     }
+    }
+   },
+   "id": "deepseek-flash",
+   "name": "DeepSeek V4.1 Flash 1017",
+   "type": "chat"
+  }
+ },
+ "name": "DeepSeek"
+}
