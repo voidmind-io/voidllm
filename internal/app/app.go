@@ -1236,6 +1236,8 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		Sender:        alertSender,
 		Currency:      cfg.Settings.Currency,
 		Log:           log,
+
+		AllowPrivateDestinations: cfg.Settings.BudgetAlerts.AllowPrivateDestinations,
 	})
 
 	mcpLogger := usage.NewMCPLogger(database, 1000, log)

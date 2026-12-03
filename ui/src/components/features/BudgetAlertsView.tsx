@@ -486,10 +486,11 @@ export function BudgetAlertsView({ orgId }: BudgetAlertsViewProps) {
   const [deleting, setDeleting] = useState<BudgetAlertChannel | null>(null)
   const [secret, setSecret] = useState<string | null>(null)
   const [tests, setTests] = useState<Record<string, TestState>>({})
-  // Set when the server rejected an action with feature_unavailable although
-  // the license endpoint reported the feature.
+  // Set when the server rejected an action with feature_unavailable. It only
+  // counts while the license query does not report the feature, so a license
+  // that becomes active again lifts the banner without a reload.
   const [serverGated, setServerGated] = useState(false)
-  const gated = (!!license && !licensed) || serverGated
+  const gated = (!!license && !licensed) || (serverGated && !licensed)
 
   function handleToggle(ch: BudgetAlertChannel, enabled: boolean) {
     update.mutate(

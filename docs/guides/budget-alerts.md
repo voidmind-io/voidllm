@@ -76,7 +76,7 @@ Create a workflow with the trigger "When a Teams webhook request is received" an
 { "ok": false, "status_code": 502, "error": "http_error" }
 ```
 
-`error` is empty on success, `http_error` when the destination answered with a non-2xx status (see `status_code`), and `unreachable` for everything else (DNS, connection, timeout, blocked address). The detail is deliberately not revealed, so the endpoint cannot be used to probe internal networks. Each channel can be tested once every 10 seconds; more often returns `429` with `Retry-After`.
+`error` is empty on success, `http_error` when the destination answered with a non-2xx status (see `status_code`), and `unreachable` for everything else (DNS, connection, timeout, blocked address). The detail is deliberately not revealed, so the endpoint cannot be used to probe internal networks. Each channel can be tested once every 10 seconds; more often returns `429` with `Retry-After`. The cooldown and the cap of four concurrent tests are enforced per instance, not across a cluster.
 
 ## Payload reference
 
@@ -162,7 +162,7 @@ def verify(secret: str, timestamp: str, header: str, body: bytes) -> bool:
 
 Alerts are delivered from the database, not from memory. When a threshold is reached the alert is recorded as `pending`, and a dispatcher on any instance picks it up, so alerts survive restarts and crashes. Delivery uses the channel as it is at that moment: a changed URL or rotated secret applies to alerts still waiting, and an alert for a channel that was disabled or deleted in the meantime ends as `cancelled`.
 
-Up to three attempts are made, waiting 1 second and then 5 seconds between them. A destination that answers `429` or `503` with `Retry-After` is waited for, up to one minute. Timeouts, network errors, `429` and `5xx` answers are retried; other `4xx` answers and redirects are not (redirects are never followed). Each request times out after 10 seconds. At most four alerts are sent at the same time per instance.
+Up to three attempts are made, waiting 1 second and then 5 seconds between them. A destination that answers `429` or `503` with `Retry-After` is waited for, up to one minute. Timeouts, network errors, `429` and `5xx` answers are retried; other `4xx` answers and redirects are not (redirects are never followed). Each request times out after 10 seconds. At most four alerts are sent at the same time per instance. The attempt is counted in the database before each request, so even a crash can never cause more than three requests for one alert.
 
 On shutdown VoidLLM stops picking up alerts and gives running deliveries a few seconds to finish. Anything unfinished is released without counting an attempt, and is delivered after the restart or by another instance. Because a delivery can be interrupted after the destination received it, an alert may in rare cases arrive twice; use the `id` to deduplicate.
 
@@ -187,5 +187,7 @@ History is kept for 90 days by default. Change it with `settings.retention.budge
 Before sending, an instance records the alert in the database under a unique key made of channel, budget, window and threshold. Only the instance whose insert succeeded creates the alert, so it is sent once even when several instances share one database, or after a restart. Deleting and re-creating a channel starts fresh, and so does a threshold that was edited into a channel.
 
 Accuracy depends on the budget counters. With one instance, or several instances sharing Redis for budgets, every instance sees the full usage. Several instances with in-memory counters each see only their own traffic, so alerts fire later than they should, the same way budget limits are enforced too loosely there.
+
+Leases and retry times use each instance's wall clock, so keep the clocks of all instances synchronized (NTP). A clock that runs far ahead can take over an alert another instance is still sending.
 
 Limitation: usage is checked once a minute. A threshold that is crossed after the last check of a window (for example in the final seconds before midnight UTC) is not alerted, because the next check already belongs to the new window.

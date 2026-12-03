@@ -214,8 +214,16 @@ func parseRetryAfter(v string) time.Duration {
 		return 0
 	}
 	var d time.Duration
-	if secs, err := strconv.Atoi(v); err == nil {
-		d = time.Duration(secs) * time.Second
+	if secs, err := strconv.ParseInt(v, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
+		// Clamp before converting: seconds * 1e9 would overflow a Duration.
+		switch {
+		case strings.HasPrefix(v, "-"):
+			d = 0
+		case err != nil || secs > int64(maxRetryAfter/time.Second):
+			d = maxRetryAfter
+		default:
+			d = time.Duration(secs) * time.Second
+		}
 	} else if t, err := http.ParseTime(v); err == nil {
 		d = time.Until(t)
 	}

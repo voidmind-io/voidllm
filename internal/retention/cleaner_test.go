@@ -771,8 +771,8 @@ func TestRunOnce_BudgetAlertEventsKeepLiveWindows(t *testing.T) {
 			t.Fatalf("uuid: %v", err)
 		}
 		_, err = database.SQL().ExecContext(ctx,
-			"INSERT INTO budget_alert_events (id, org_id, channel_id, scope, scope_id, metric, budget_window, window_start, threshold, created_at)"+
-				" VALUES (?, 'o', 'c', 'key', ?, 'tokens', 'monthly', ?, 80, ?)",
+			"INSERT INTO budget_alert_events (id, org_id, channel_id, scope, scope_id, metric, budget_window, window_start, threshold, status, created_at)"+
+				" VALUES (?, 'o', 'c', 'key', ?, 'tokens', 'monthly', ?, 80, 'sent', ?)",
 			id.String(), name, db.FormatTimestamp(now.Add(-age)), db.FormatTimestamp(now))
 		if err != nil {
 			t.Fatalf("seed: %v", err)
@@ -798,5 +798,32 @@ func TestRunOnce_BudgetAlertEventsKeepLiveWindows(t *testing.T) {
 	}
 	if len(kept) != 2 || kept[0] != "fresh" || kept[1] != "monthly-live" {
 		t.Errorf("kept = %v, want [fresh monthly-live]", kept)
+	}
+}
+
+func TestRunOnce_BudgetAlertEventsKeepPendingRows(t *testing.T) {
+	t.Parallel()
+	database := newTestDB(t)
+	ctx := context.Background()
+	old := db.FormatTimestamp(time.Now().UTC().Add(-200 * 24 * time.Hour))
+	for _, status := range []string{"pending", "sent"} {
+		id, err := uuid.NewV7()
+		if err != nil {
+			t.Fatalf("uuid: %v", err)
+		}
+		_, err = database.SQL().ExecContext(ctx,
+			"INSERT INTO budget_alert_events (id, org_id, channel_id, scope, scope_id, metric, budget_window, window_start, threshold, status, created_at)"+
+				" VALUES (?, 'o', 'c', 'key', ?, 'tokens', 'daily', ?, 80, ?, ?)",
+			id.String(), status, old, status, old)
+		if err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	c := newTestCleaner(database, config.RetentionConfig{BudgetAlertEvents: config.DefaultBudgetAlertEventRetention})
+	c.runOnce(ctx)
+
+	var status string
+	if err := database.SQL().QueryRowContext(ctx, "SELECT status FROM budget_alert_events").Scan(&status); err != nil || status != "pending" {
+		t.Errorf("remaining row = %q, %v, want only the pending one", status, err)
 	}
 }

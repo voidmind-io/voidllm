@@ -167,6 +167,10 @@ func (c *Cleaner) runTable(ctx context.Context, table, tsColumn string, maxAge t
 func (c *Cleaner) cleanupTable(ctx context.Context, table, tsColumn string, cutoff time.Time) (int64, error) {
 	ph := c.db.Dialect().Placeholder(1)
 	predicate := c.db.Dialect().TimestampLessThan(tsColumn, ph)
+	// Alerts that are still waiting for delivery are never purged, however old.
+	if table == "budget_alert_events" {
+		predicate += " AND status <> 'pending'"
+	}
 	query := fmt.Sprintf(
 		"DELETE FROM %s WHERE id IN (SELECT id FROM %s WHERE %s LIMIT %d)",
 		table, table, predicate, c.batchSize,

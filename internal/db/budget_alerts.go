@@ -408,61 +408,91 @@ func (d *DB) ClaimBudgetAlertEvent(ctx context.Context, e *BudgetAlertEvent) (bo
 	return n == 1, nil
 }
 
-// LeaseDueBudgetAlertEvents leases up to limit pending events whose next
-// attempt is due at now and whose lease is free or expired, for owner, until
-// now+lease. The lease is taken with a conditional UPDATE, so each event is
-// leased by exactly one caller even when several instances poll at once. The
-// returned events carry their current state.
-func (d *DB) LeaseDueBudgetAlertEvents(ctx context.Context, owner string, now time.Time, lease time.Duration, limit int) ([]BudgetAlertEvent, error) {
+// LeaseDueBudgetAlertEvent leases one pending event whose next attempt is due
+// at now and whose lease is free or expired, until now+lease. token must be
+// unique to this lease (not just to the instance): every later call about the
+// event matches on it, so a holder whose lease expired cannot touch the new
+// holder's work. The lease is taken with a conditional UPDATE, so each event is
+// leased by exactly one caller even when several instances poll at once. It
+// returns nil when nothing is due. If the lease is taken but the event cannot
+// be loaded, the lease is released again before the error is returned.
+func (d *DB) LeaseDueBudgetAlertEvent(ctx context.Context, token string, now time.Time, lease time.Duration) (*BudgetAlertEvent, error) {
 	nowStr := FormatTimestamp(now)
 	q := d.newQueryArgs()
 	query := "SELECT id FROM budget_alert_events WHERE status = " + q.bind(BudgetAlertStatusPending) +
 		" AND next_attempt_at <= " + q.bind(nowStr) +
-		" AND (lease_until IS NULL OR lease_until < " + q.bind(nowStr) + ") ORDER BY next_attempt_at ASC, id ASC LIMIT " + q.bind(limit)
+		" AND (lease_until IS NULL OR lease_until < " + q.bind(nowStr) + ") ORDER BY next_attempt_at ASC, id ASC LIMIT 8"
 	rows, err := d.sql.QueryContext(ctx, query, q.args...)
 	if err != nil {
-		return nil, fmt.Errorf("LeaseDueBudgetAlertEvents query: %w", err)
+		return nil, fmt.Errorf("LeaseDueBudgetAlertEvent query: %w", err)
 	}
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return nil, fmt.Errorf("LeaseDueBudgetAlertEvents scan: %w", err)
+			return nil, fmt.Errorf("LeaseDueBudgetAlertEvent scan: %w", err)
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return nil, fmt.Errorf("LeaseDueBudgetAlertEvents rows: %w", err)
+		return nil, fmt.Errorf("LeaseDueBudgetAlertEvent rows: %w", err)
 	}
 	rows.Close()
 
-	var out []BudgetAlertEvent
 	leaseUntil := FormatTimestamp(now.Add(lease))
 	for _, id := range ids {
 		u := d.newQueryArgs()
-		upd := "UPDATE budget_alert_events SET lease_until = " + u.bind(leaseUntil) + ", lease_owner = " + u.bind(owner) +
+		upd := "UPDATE budget_alert_events SET lease_until = " + u.bind(leaseUntil) + ", lease_owner = " + u.bind(token) +
 			" WHERE id = " + u.bind(id) + " AND status = " + u.bind(BudgetAlertStatusPending) +
 			" AND next_attempt_at <= " + u.bind(nowStr) +
 			" AND (lease_until IS NULL OR lease_until < " + u.bind(nowStr) + ")"
 		res, err := d.sql.ExecContext(ctx, upd, u.args...)
 		if err != nil {
-			return out, fmt.Errorf("LeaseDueBudgetAlertEvents lease: %w", err)
+			return nil, fmt.Errorf("LeaseDueBudgetAlertEvent lease: %w", err)
 		}
-		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			if err != nil {
-				return out, fmt.Errorf("LeaseDueBudgetAlertEvents rows affected: %w", err)
-			}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return nil, fmt.Errorf("LeaseDueBudgetAlertEvent rows affected: %w", err)
+		}
+		if n != 1 {
 			continue
 		}
 		ev, err := d.getBudgetAlertEvent(ctx, id)
 		if err != nil {
-			return out, err
+			// Do not leave the event reserved for a minute for nothing.
+			relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if relErr := d.ReleaseBudgetAlertEventLease(relCtx, id, token, -1); relErr != nil {
+				err = errors.Join(err, relErr)
+			}
+			return nil, err
 		}
-		out = append(out, *ev)
+		return ev, nil
 	}
-	return out, nil
+	return nil, nil
+}
+
+// RenewBudgetAlertEventLease extends the lease of an event to now+lease and
+// counts one more delivery attempt, in a single atomic statement. A holder
+// calls it immediately before sending, so a crash after this point can never
+// lead to more attempts than the maximum, and a holder whose lease was lost
+// learns it before sending. ok is false when token no longer holds the event.
+func (d *DB) RenewBudgetAlertEventLease(ctx context.Context, id, token string, now time.Time, lease time.Duration) (bool, error) {
+	q := d.newQueryArgs()
+	query := "UPDATE budget_alert_events SET lease_until = " + q.bind(FormatTimestamp(now.Add(lease))) +
+		", attempts = attempts + 1 WHERE id = " + q.bind(id) + " AND lease_owner = " + q.bind(token) +
+		" AND status = " + q.bind(BudgetAlertStatusPending)
+	res, err := d.sql.ExecContext(ctx, query, q.args...)
+	if err != nil {
+		return false, fmt.Errorf("RenewBudgetAlertEventLease %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("RenewBudgetAlertEventLease %s rows affected: %w", id, err)
+	}
+	return n == 1, nil
 }
 
 // getBudgetAlertEvent loads one event with its delivery state.
@@ -490,8 +520,8 @@ func (d *DB) getBudgetAlertEvent(ctx context.Context, id string) (*BudgetAlertEv
 // frees the lease. status is sent, failed, cancelled, or pending to schedule a
 // retry at nextAttempt. It only applies while owner still holds the event, so
 // an instance whose lease expired and was taken over cannot overwrite the new
-// holder's result; ok reports whether it applied. Unleased events have the
-// empty owner.
+// holder's result; ok reports whether it applied. owner is the lease token;
+// unleased events have the empty one.
 func (d *DB) CompleteBudgetAlertEvent(ctx context.Context, id, owner, status string, attempts int, errCode string, nextAttempt, sentAt time.Time) (bool, error) {
 	q := d.newQueryArgs()
 	query := "UPDATE budget_alert_events SET status = " + q.bind(status) +
@@ -515,13 +545,17 @@ func (d *DB) CompleteBudgetAlertEvent(ctx context.Context, id, owner, status str
 	return n == 1, nil
 }
 
-// ReleaseBudgetAlertEventLease frees the lease of an event owner did not get to
-// deliver, leaving attempts and schedule untouched so another instance can
-// take it immediately.
-func (d *DB) ReleaseBudgetAlertEventLease(ctx context.Context, id, owner string) error {
+// ReleaseBudgetAlertEventLease frees the lease of an event the token holder did
+// not deliver, so another dispatcher can take it immediately. A non-negative
+// attempts also resets the attempt counter to that value (undoing the count of
+// an attempt that never reached the destination); negative leaves it as is.
+func (d *DB) ReleaseBudgetAlertEventLease(ctx context.Context, id, token string, attempts int) error {
 	q := d.newQueryArgs()
-	query := "UPDATE budget_alert_events SET lease_until = NULL, lease_owner = '' WHERE id = " + q.bind(id) +
-		" AND lease_owner = " + q.bind(owner) + " AND status = " + q.bind(BudgetAlertStatusPending)
+	query := "UPDATE budget_alert_events SET lease_until = NULL, lease_owner = ''"
+	if attempts >= 0 {
+		query += ", attempts = " + q.bind(attempts)
+	}
+	query += " WHERE id = " + q.bind(id) + " AND lease_owner = " + q.bind(token) + " AND status = " + q.bind(BudgetAlertStatusPending)
 	if _, err := d.sql.ExecContext(ctx, query, q.args...); err != nil {
 		return fmt.Errorf("ReleaseBudgetAlertEventLease %s: %w", id, err)
 	}

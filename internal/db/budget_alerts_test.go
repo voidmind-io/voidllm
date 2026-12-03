@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -239,47 +240,69 @@ func TestBudgetAlertLeaseLifecycle(t *testing.T) {
 		}
 		now := e.NextAttemptAt.Add(time.Second)
 
-		got, err := d.LeaseDueBudgetAlertEvents(ctx, "a", now, time.Minute, 10)
-		if err != nil || len(got) != 1 || got[0].ID != e.ID || got[0].Payload != `{"id":"x"}` || got[0].Attempts != 0 {
+		got, err := d.LeaseDueBudgetAlertEvent(ctx, "a:1", now, time.Minute)
+		if err != nil || got == nil || got.ID != e.ID || got.Payload != `{"id":"x"}` || got.Attempts != 0 {
 			t.Fatalf("first lease = %+v, %v", got, err)
 		}
-		// Held by a: nobody else gets it, and a stale owner cannot finish it.
-		if got, err := d.LeaseDueBudgetAlertEvents(ctx, "b", now.Add(30*time.Second), time.Minute, 10); err != nil || len(got) != 0 {
+		// Held by a:1: nobody else gets it.
+		if got, err := d.LeaseDueBudgetAlertEvent(ctx, "b:1", now.Add(30*time.Second), time.Minute); err != nil || got != nil {
 			t.Errorf("lease while held = %+v, %v", got, err)
 		}
-		// Expired: b takes over.
-		got, err = d.LeaseDueBudgetAlertEvents(ctx, "b", now.Add(2*time.Minute), time.Minute, 10)
-		if err != nil || len(got) != 1 {
+		// Expired: b:1 takes over.
+		if got, err := d.LeaseDueBudgetAlertEvent(ctx, "b:1", now.Add(2*time.Minute), time.Minute); err != nil || got == nil {
 			t.Fatalf("takeover = %+v, %v", got, err)
 		}
-		if ok, err := d.CompleteBudgetAlertEvent(ctx, e.ID, "a", BudgetAlertStatusSent, 1, "", time.Time{}, now); err != nil || ok {
-			t.Errorf("stale owner completed the event: %v %v", ok, err)
+		// The previous holder's token is stale for every operation.
+		if ok, err := d.CompleteBudgetAlertEvent(ctx, e.ID, "a:1", BudgetAlertStatusSent, 1, "", time.Time{}, now); err != nil || ok {
+			t.Errorf("stale token completed the event: %v %v", ok, err)
 		}
+		if ok, err := d.RenewBudgetAlertEventLease(ctx, e.ID, "a:1", now.Add(2*time.Minute), time.Minute); err != nil || ok {
+			t.Errorf("stale token renewed the lease: %v %v", ok, err)
+		}
+		if err := d.ReleaseBudgetAlertEventLease(ctx, e.ID, "a:1", -1); err != nil {
+			t.Fatalf("stale release: %v", err)
+		}
+		if got, err := d.LeaseDueBudgetAlertEvent(ctx, "c:1", now.Add(2*time.Minute+time.Second), time.Minute); err != nil || got != nil {
+			t.Errorf("a stale release freed the new holder's lease: %+v, %v", got, err)
+		}
+
+		// Renewing counts the attempt atomically, before any send.
+		if ok, err := d.RenewBudgetAlertEventLease(ctx, e.ID, "b:1", now.Add(2*time.Minute), time.Minute); err != nil || !ok {
+			t.Fatalf("renew: %v %v", ok, err)
+		}
+		var attempts int
+		if err := d.SQL().QueryRowContext(ctx, "SELECT attempts FROM budget_alert_events WHERE id = "+d.Dialect().Placeholder(1), e.ID).Scan(&attempts); err != nil || attempts != 1 {
+			t.Fatalf("attempts after renew = %d, %v, want 1", attempts, err)
+		}
+
 		// Retry later: not due until the scheduled time.
 		next := now.Add(10 * time.Minute)
-		if ok, err := d.CompleteBudgetAlertEvent(ctx, e.ID, "b", BudgetAlertStatusPending, 1, "http_5xx", next, time.Time{}); err != nil || !ok {
+		if ok, err := d.CompleteBudgetAlertEvent(ctx, e.ID, "b:1", BudgetAlertStatusPending, 1, "http_5xx", next, time.Time{}); err != nil || !ok {
 			t.Fatalf("reschedule: %v %v", ok, err)
 		}
-		if got, err := d.LeaseDueBudgetAlertEvents(ctx, "b", now.Add(5*time.Minute), time.Minute, 10); err != nil || len(got) != 0 {
+		if got, err := d.LeaseDueBudgetAlertEvent(ctx, "b:2", now.Add(5*time.Minute), time.Minute); err != nil || got != nil {
 			t.Errorf("lease before next attempt = %+v, %v", got, err)
 		}
-		got, err = d.LeaseDueBudgetAlertEvents(ctx, "c", next, time.Minute, 10)
-		if err != nil || len(got) != 1 || got[0].Attempts != 1 || got[0].LastErrorCode != "http_5xx" {
+		got, err = d.LeaseDueBudgetAlertEvent(ctx, "c:2", next, time.Minute)
+		if err != nil || got == nil || got.Attempts != 1 || got.LastErrorCode != "http_5xx" {
 			t.Fatalf("lease at next attempt = %+v, %v", got, err)
 		}
-		// Release keeps the attempts and makes it available at once.
-		if err := d.ReleaseBudgetAlertEventLease(ctx, e.ID, "c"); err != nil {
+		// Release can undo a counted attempt and makes the event available at once.
+		if ok, err := d.RenewBudgetAlertEventLease(ctx, e.ID, "c:2", next, time.Minute); err != nil || !ok {
+			t.Fatalf("renew: %v %v", ok, err)
+		}
+		if err := d.ReleaseBudgetAlertEventLease(ctx, e.ID, "c:2", 1); err != nil {
 			t.Fatalf("release: %v", err)
 		}
-		got, err = d.LeaseDueBudgetAlertEvents(ctx, "d", next, time.Minute, 10)
-		if err != nil || len(got) != 1 || got[0].Attempts != 1 {
+		got, err = d.LeaseDueBudgetAlertEvent(ctx, "d:1", next, time.Minute)
+		if err != nil || got == nil || got.Attempts != 1 {
 			t.Fatalf("lease after release = %+v, %v", got, err)
 		}
 		// Finished events are never leased again.
-		if ok, err := d.CompleteBudgetAlertEvent(ctx, e.ID, "d", BudgetAlertStatusCancelled, 1, "channel_unavailable", time.Time{}, time.Time{}); err != nil || !ok {
+		if ok, err := d.CompleteBudgetAlertEvent(ctx, e.ID, "d:1", BudgetAlertStatusCancelled, 1, "channel_unavailable", time.Time{}, time.Time{}); err != nil || !ok {
 			t.Fatalf("cancel: %v %v", ok, err)
 		}
-		if got, err := d.LeaseDueBudgetAlertEvents(ctx, "d", next.Add(time.Hour), time.Minute, 10); err != nil || len(got) != 0 {
+		if got, err := d.LeaseDueBudgetAlertEvent(ctx, "d:2", next.Add(time.Hour), time.Minute); err != nil || got != nil {
 			t.Errorf("lease after cancel = %+v, %v", got, err)
 		}
 	})
@@ -303,22 +326,33 @@ func TestBudgetAlertLeaseIsExclusiveUnderConcurrency(t *testing.T) {
 			}
 		}
 		now := time.Now().Add(time.Second)
-		var total atomic.Int32
+		var mu sync.Mutex
+		seen := map[string]int{}
 		var wg sync.WaitGroup
-		for _, owner := range []string{"a", "b", "c", "d"} {
+		for i := 0; i < 12; i++ {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				got, err := d.LeaseDueBudgetAlertEvents(ctx, owner, now, time.Minute, 10)
+				got, err := d.LeaseDueBudgetAlertEvent(ctx, "w:"+strconv.Itoa(i), now, time.Minute)
 				if err != nil {
 					t.Errorf("lease: %v", err)
+					return
 				}
-				total.Add(int32(len(got)))
+				if got != nil {
+					mu.Lock()
+					seen[got.ID]++
+					mu.Unlock()
+				}
 			}()
 		}
 		wg.Wait()
-		if total.Load() != events {
-			t.Errorf("leased %d events in total, want each of %d exactly once", total.Load(), events)
+		if len(seen) != events {
+			t.Errorf("leased %d distinct events, want %d", len(seen), events)
+		}
+		for id, n := range seen {
+			if n != 1 {
+				t.Errorf("event %s leased %d times", id, n)
+			}
 		}
 	})
 }
@@ -376,4 +410,35 @@ func TestBudgetAlertChannelCapAndConcurrentUpdates(t *testing.T) {
 			t.Errorf("after concurrent updates = %+v, %v", got, err)
 		}
 	})
+}
+
+func TestLeaseIsReleasedWhenTheEventCannotBeLoaded(t *testing.T) {
+	t.Parallel()
+	d := openMigratedDB(t) // SQLite stores any value in any column, which lets the row be unreadable
+	ctx := context.Background()
+	org := mustCreateOrg(t, d, CreateOrgParams{Name: "Org", Slug: "org-fetch"})
+	ch, err := d.CreateBudgetAlertChannel(ctx, org.ID, newAlertParams(t, "c"))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	e := newAlertEvent(org.ID, ch.ID, time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), 80)
+	if ok, err := d.ClaimBudgetAlertEvent(ctx, e); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	if _, err := d.SQL().ExecContext(ctx, "UPDATE budget_alert_events SET attempts = 'not a number'"); err != nil {
+		t.Fatalf("corrupt row: %v", err)
+	}
+
+	got, err := d.LeaseDueBudgetAlertEvent(ctx, "a:1", e.NextAttemptAt.Add(time.Second), time.Hour)
+	if err == nil || got != nil {
+		t.Fatalf("lease = %+v, %v, want an error", got, err)
+	}
+	var owner string
+	var until *string
+	if err := d.SQL().QueryRowContext(ctx, "SELECT lease_owner, lease_until FROM budget_alert_events").Scan(&owner, &until); err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	if owner != "" || until != nil {
+		t.Errorf("lease left behind after the failed fetch: owner %q until %v", owner, until)
+	}
 }

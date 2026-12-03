@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	neturl "net/url"
 	"slices"
 	"strconv"
 	"sync"
@@ -39,6 +40,11 @@ const (
 	defaultShutdownGrace = 5 * time.Second
 	// codeInvalidPayload is recorded when the stored payload cannot be read.
 	codeInvalidPayload = "invalid_payload"
+	// codeAttemptsExhausted is recorded when an alert used all attempts without
+	// an outcome being recorded, for example because the process died.
+	codeAttemptsExhausted = "attempts_exhausted"
+	// codeChannelLoad is recorded when the channel could not be loaded.
+	codeChannelLoad = "channel_load"
 )
 
 // defaultBackoff are the waits before the second and third attempt.
@@ -52,12 +58,14 @@ type Store interface {
 	// ClaimBudgetAlertEvent records an alert and reports whether the caller
 	// inserted it first.
 	ClaimBudgetAlertEvent(ctx context.Context, e *db.BudgetAlertEvent) (bool, error)
-	// LeaseDueBudgetAlertEvents leases due pending alerts.
-	LeaseDueBudgetAlertEvents(ctx context.Context, owner string, now time.Time, lease time.Duration, limit int) ([]db.BudgetAlertEvent, error)
+	// LeaseDueBudgetAlertEvent leases one due pending alert for token.
+	LeaseDueBudgetAlertEvent(ctx context.Context, token string, now time.Time, lease time.Duration) (*db.BudgetAlertEvent, error)
+	// RenewBudgetAlertEventLease extends the lease and counts an attempt.
+	RenewBudgetAlertEventLease(ctx context.Context, id, token string, now time.Time, lease time.Duration) (bool, error)
 	// CompleteBudgetAlertEvent records the outcome of an attempt.
 	CompleteBudgetAlertEvent(ctx context.Context, id, owner, status string, attempts int, errCode string, nextAttempt, sentAt time.Time) (bool, error)
 	// ReleaseBudgetAlertEventLease frees the lease of an undelivered alert.
-	ReleaseBudgetAlertEventLease(ctx context.Context, id, owner string) error
+	ReleaseBudgetAlertEventLease(ctx context.Context, id, token string, attempts int) error
 	// GetBudgetAlertChannelForDelivery returns the current active channel.
 	GetBudgetAlertChannelForDelivery(ctx context.Context, id string) (*db.BudgetAlertChannel, error)
 }
@@ -92,6 +100,10 @@ type Config struct {
 	// ShutdownGrace is how long Stop lets in-flight deliveries finish; zero
 	// means 5s.
 	ShutdownGrace time.Duration
+	// AllowPrivateDestinations permits plain http destinations. It is
+	// checked again when sending, so turning the setting off stops delivery
+	// to channels that were saved while it was on.
+	AllowPrivateDestinations bool
 }
 
 // Service evaluates budgets against the enabled alert channels and delivers
@@ -111,10 +123,8 @@ type Service struct {
 	sendCtx    context.Context
 	sendCancel context.CancelFunc
 
-	wake       chan struct{}
-	jobs       chan db.BudgetAlertEvent
-	dispatchWG sync.WaitGroup
-	workerWG   sync.WaitGroup
+	wake     chan struct{}
+	workerWG sync.WaitGroup
 
 	mu      sync.Mutex
 	stopped bool
@@ -163,13 +173,12 @@ func New(cfg Config) *Service {
 		pickCancel: pickCancel,
 		sendCtx:    sendCtx,
 		sendCancel: sendCancel,
-		wake:       make(chan struct{}, 1),
-		jobs:       make(chan db.BudgetAlertEvent, cfg.Workers),
+		wake:       make(chan struct{}, cfg.Workers),
 		seen:       make(map[string]time.Time),
 	}
 }
 
-// Start launches the dispatcher and the delivery workers and runs one
+// Start launches the delivery workers and runs one
 // evaluation right away, so a restart does not wait a full interval. It must
 // be called once.
 func (s *Service) Start() {
@@ -177,8 +186,6 @@ func (s *Service) Start() {
 		s.workerWG.Add(1)
 		go s.worker()
 	}
-	s.dispatchWG.Add(1)
-	go s.dispatcher()
 	go s.Tick()
 }
 
@@ -197,8 +204,6 @@ func (s *Service) Stop() {
 
 	s.pickCancel()
 	s.tickWG.Wait()
-	s.dispatchWG.Wait()
-	close(s.jobs)
 
 	done := make(chan struct{})
 	go func() {
@@ -339,10 +344,13 @@ func (s *Service) claim(ctx context.Context, org *db.Org, ch db.BudgetAlertChann
 		s.logError(ctx, "generate event id", err)
 		return
 	}
+	// Names are capped in the stored snapshot itself, so what is kept and
+	// what is sent are bounded alike.
+	scopeName := truncate(e.AlertName, maxNameRunes)
 	p := Payload{
 		ID: id.String(), Event: EventThresholdReached,
-		Org:   OrgRef{ID: org.ID, Name: org.Name},
-		Scope: e.Scope, ScopeID: e.ScopeID, ScopeName: e.AlertName,
+		Org:   OrgRef{ID: org.ID, Name: truncate(org.Name, maxNameRunes)},
+		Scope: e.Scope, ScopeID: e.ScopeID, ScopeName: scopeName,
 		Metric: e.Metric, Window: e.Window, Threshold: threshold, Percent: e.Percent,
 		Used: e.Used, Limit: e.Limit, ResetsAt: e.ResetsAt,
 		SentAt: s.cfg.Clock().UTC().Format(time.RFC3339),
@@ -356,7 +364,7 @@ func (s *Service) claim(ctx context.Context, org *db.Org, ch db.BudgetAlertChann
 		return
 	}
 	ev := &db.BudgetAlertEvent{
-		ID: id.String(), OrgID: org.ID, ChannelID: ch.ID, Scope: e.Scope, ScopeID: e.DedupeID, ScopeName: e.AlertName,
+		ID: id.String(), OrgID: org.ID, ChannelID: ch.ID, Scope: e.Scope, ScopeID: e.DedupeID, ScopeName: scopeName,
 		Metric: e.Metric, Window: e.Window, WindowStart: e.WindowStart, Threshold: threshold, Payload: string(raw),
 		NextAttemptAt: s.cfg.Clock().UTC(),
 	}
@@ -388,13 +396,30 @@ func (s *Service) pruneSeen() {
 	}
 }
 
-// dispatcher leases due alerts and hands them to the workers until stopped.
-func (s *Service) dispatcher() {
-	defer s.dispatchWG.Done()
+// worker leases one due alert at a time, only when it is ready to process it,
+// until the service is stopped. Leasing never runs ahead of the workers, so a
+// lease cannot expire while its alert waits in a queue.
+func (s *Service) worker() {
+	defer s.workerWG.Done()
 	ticker := time.NewTicker(s.cfg.PollInterval)
 	defer ticker.Stop()
 	for {
-		s.dispatchDue()
+		for s.pickCtx.Err() == nil {
+			token := s.instance + ":" + uuid.NewString()
+			ev, err := s.cfg.Store.LeaseDueBudgetAlertEvent(s.pickCtx, token, s.cfg.Clock(), s.cfg.Lease)
+			if err != nil {
+				s.logError(s.pickCtx, "lease event", err)
+			}
+			if ev == nil {
+				break
+			}
+			// More may be due: let an idle worker look too.
+			select {
+			case s.wake <- struct{}{}:
+			default:
+			}
+			s.deliver(ev, token)
+		}
 		select {
 		case <-s.pickCtx.Done():
 			return
@@ -404,67 +429,63 @@ func (s *Service) dispatcher() {
 	}
 }
 
-// dispatchDue leases and queues due alerts until none are left. Handing a
-// batch over blocks while the workers are busy, so the number of leased but
-// unstarted alerts never exceeds the worker count.
-func (s *Service) dispatchDue() {
-	for s.pickCtx.Err() == nil {
-		events, err := s.cfg.Store.LeaseDueBudgetAlertEvents(s.pickCtx, s.instance, s.cfg.Clock(), s.cfg.Lease, s.cfg.Workers)
-		if err != nil {
-			s.logError(s.pickCtx, "lease events", err)
-		}
-		if len(events) == 0 {
-			return
-		}
-		for _, ev := range events {
-			select {
-			case s.jobs <- ev:
-			case <-s.pickCtx.Done():
-				s.release(ev.ID)
-			}
-		}
-	}
-}
-
-// worker delivers leased alerts until the job queue is closed.
-func (s *Service) worker() {
-	defer s.workerWG.Done()
-	for ev := range s.jobs {
-		s.deliver(ev)
-	}
-}
-
 // deliver sends one leased alert using the channel as it is now, and records
-// the outcome: sent, failed, cancelled, or rescheduled with a backoff.
-func (s *Service) deliver(ev db.BudgetAlertEvent) {
-	if s.pickCtx.Err() != nil {
-		s.release(ev.ID)
+// the outcome: sent, failed, cancelled, or rescheduled with a backoff. The
+// attempt is counted in the database before the request is made.
+func (s *Service) deliver(ev *db.BudgetAlertEvent, token string) {
+	ctx := s.sendCtx
+	prior := ev.Attempts
+	attempts := prior + 1
+	if prior >= maxAttempts {
+		// A holder died after counting its last attempt: never send again.
+		s.complete(ev, token, db.BudgetAlertStatusFailed, prior, codeAttemptsExhausted, time.Time{})
 		return
 	}
-	ctx := s.sendCtx
 
 	ch, err := s.cfg.Store.GetBudgetAlertChannelForDelivery(ctx, ev.ChannelID)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
-		s.complete(ev, db.BudgetAlertStatusCancelled, ev.Attempts, CodeChannelUnavailable, time.Time{})
+		s.complete(ev, token, db.BudgetAlertStatusCancelled, prior, CodeChannelUnavailable, time.Time{})
 		return
 	case err != nil:
+		if ctx.Err() != nil {
+			s.release(ev, token, prior)
+			return
+		}
+		// A channel that cannot be loaded counts as an attempt, so a
+		// persistent failure ends instead of cycling forever.
 		s.logError(ctx, "load channel", err)
-		s.release(ev.ID)
+		s.failAttempt(ev, token, attempts, codeChannelLoad)
 		return
 	case !ch.Enabled:
-		s.complete(ev, db.BudgetAlertStatusCancelled, ev.Attempts, CodeChannelUnavailable, time.Time{})
+		s.complete(ev, token, db.BudgetAlertStatusCancelled, prior, CodeChannelUnavailable, time.Time{})
+		return
+	}
+	if _, err := s.cfg.Store.GetOrg(ctx, ev.OrgID); errors.Is(err, db.ErrNotFound) {
+		s.complete(ev, token, db.BudgetAlertStatusCancelled, prior, CodeChannelUnavailable, time.Time{})
+		return
+	} else if err != nil {
+		if ctx.Err() != nil {
+			s.release(ev, token, prior)
+			return
+		}
+		s.logError(ctx, "load org", err)
+		s.failAttempt(ev, token, attempts, codeChannelLoad)
 		return
 	}
 	if !s.licensed() {
-		s.complete(ev, db.BudgetAlertStatusCancelled, ev.Attempts, CodeUnlicensed, time.Time{})
+		s.complete(ev, token, db.BudgetAlertStatusCancelled, prior, CodeUnlicensed, time.Time{})
 		return
 	}
 
 	url, err := crypto.DecryptString(ch.URLEnc, s.cfg.EncryptionKey, URLAAD(ch.OrgID, ch.ID))
 	if err != nil {
 		s.log.LogAttrs(ctx, slog.LevelError, "budget alert: decrypt destination", slog.String("channel_id", ch.ID))
-		s.complete(ev, db.BudgetAlertStatusFailed, ev.Attempts, CodeDecrypt, time.Time{})
+		s.complete(ev, token, db.BudgetAlertStatusFailed, prior, CodeDecrypt, time.Time{})
+		return
+	}
+	if !s.schemeAllowed(url) {
+		s.complete(ev, token, db.BudgetAlertStatusFailed, prior, CodeBlocked, time.Time{})
 		return
 	}
 	secret := ""
@@ -472,43 +493,74 @@ func (s *Service) deliver(ev db.BudgetAlertEvent) {
 		secret, err = crypto.DecryptString(ch.SigningSecretEnc, s.cfg.EncryptionKey, SecretAAD(ch.OrgID, ch.ID))
 		if err != nil {
 			s.log.LogAttrs(ctx, slog.LevelError, "budget alert: decrypt signing secret", slog.String("channel_id", ch.ID))
-			s.complete(ev, db.BudgetAlertStatusFailed, ev.Attempts, CodeDecrypt, time.Time{})
+			s.complete(ev, token, db.BudgetAlertStatusFailed, prior, CodeDecrypt, time.Time{})
 			return
 		}
 	}
 	var p Payload
 	if err := jsonx.Unmarshal([]byte(ev.Payload), &p); err != nil {
-		s.complete(ev, db.BudgetAlertStatusFailed, ev.Attempts, codeInvalidPayload, time.Time{})
+		s.complete(ev, token, db.BudgetAlertStatusFailed, prior, codeInvalidPayload, time.Time{})
 		return
 	}
 	body, err := BuildBody(ch.Kind, p)
 	if err != nil {
-		s.complete(ev, db.BudgetAlertStatusFailed, ev.Attempts, codeInvalidPayload, time.Time{})
+		s.complete(ev, token, db.BudgetAlertStatusFailed, prior, codeInvalidPayload, time.Time{})
 		return
 	}
 
-	if ctx.Err() != nil {
-		s.release(ev.ID)
+	if ctx.Err() != nil || s.pickCtx.Err() != nil {
+		s.release(ev, token, prior)
 		return
 	}
+	// Renew the lease and count the attempt right before the request. If the
+	// lease was lost meanwhile (expired and taken over), do not send at all.
+	ok, err := s.cfg.Store.RenewBudgetAlertEventLease(ctx, ev.ID, token, s.cfg.Clock(), s.cfg.Lease)
+	if err != nil {
+		s.logError(ctx, "renew lease", err)
+		s.release(ev, token, prior)
+		return
+	}
+	if !ok {
+		return
+	}
+
 	res := s.cfg.Sender.Send(ctx, Request{Kind: ch.Kind, URL: url, Secret: secret, EventID: ev.ID, Body: body})
 	if res.OK {
-		s.complete(ev, db.BudgetAlertStatusSent, ev.Attempts+1, "", time.Time{})
+		s.complete(ev, token, db.BudgetAlertStatusSent, attempts, "", time.Time{})
 		return
 	}
 	if ctx.Err() != nil {
 		// Aborted by shutdown: the attempt did not really happen.
-		s.release(ev.ID)
+		s.release(ev, token, prior)
 		return
 	}
-	attempts := ev.Attempts + 1
 	if !res.Retryable || attempts >= maxAttempts {
 		s.log.LogAttrs(ctx, slog.LevelWarn, "budget alert delivery failed",
 			slog.String("channel_id", ch.ID), slog.String("code", res.ErrorCode), slog.Int("attempts", attempts))
-		s.complete(ev, db.BudgetAlertStatusFailed, attempts, res.ErrorCode, time.Time{})
+		s.complete(ev, token, db.BudgetAlertStatusFailed, attempts, res.ErrorCode, time.Time{})
 		return
 	}
-	s.complete(ev, db.BudgetAlertStatusPending, attempts, res.ErrorCode, s.cfg.Clock().Add(max(s.backoff(attempts), res.RetryAfter)))
+	s.complete(ev, token, db.BudgetAlertStatusPending, attempts, res.ErrorCode, s.cfg.Clock().Add(max(s.backoff(attempts), res.RetryAfter)))
+}
+
+// failAttempt records a failed attempt that did not reach the destination:
+// it ends as failed after the last attempt, otherwise it is retried later.
+func (s *Service) failAttempt(ev *db.BudgetAlertEvent, token string, attempts int, code string) {
+	if attempts >= maxAttempts {
+		s.complete(ev, token, db.BudgetAlertStatusFailed, attempts, code, time.Time{})
+		return
+	}
+	s.complete(ev, token, db.BudgetAlertStatusPending, attempts, code, s.cfg.Clock().Add(s.backoff(attempts)))
+}
+
+// schemeAllowed reports whether rawURL may be requested: https always, plain
+// http only when private destinations are allowed.
+func (s *Service) schemeAllowed(rawURL string) bool {
+	u, err := neturl.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	return u.Scheme == "https" || (u.Scheme == "http" && s.cfg.AllowPrivateDestinations)
 }
 
 // backoff returns the wait after the given failed attempt (1-based).
@@ -520,20 +572,21 @@ func (s *Service) backoff(attempt int) time.Duration {
 }
 
 // complete records an outcome on a context that outlives shutdown. It only
-// applies while this instance still holds the lease.
-func (s *Service) complete(ev db.BudgetAlertEvent, status string, attempts int, code string, next time.Time) {
+// applies while this lease token still holds the event.
+func (s *Service) complete(ev *db.BudgetAlertEvent, token, status string, attempts int, code string, next time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), dbWriteTimeout)
 	defer cancel()
-	if _, err := s.cfg.Store.CompleteBudgetAlertEvent(ctx, ev.ID, s.instance, status, attempts, code, next, s.cfg.Clock().UTC()); err != nil {
+	if _, err := s.cfg.Store.CompleteBudgetAlertEvent(ctx, ev.ID, token, status, attempts, code, next, s.cfg.Clock().UTC()); err != nil {
 		s.logError(ctx, "complete event", err)
 	}
 }
 
-// release frees the lease of an alert this instance did not deliver.
-func (s *Service) release(id string) {
+// release frees the lease of an alert this instance did not deliver and
+// resets its attempt counter to attempts.
+func (s *Service) release(ev *db.BudgetAlertEvent, token string, attempts int) {
 	ctx, cancel := context.WithTimeout(context.Background(), dbWriteTimeout)
 	defer cancel()
-	if err := s.cfg.Store.ReleaseBudgetAlertEventLease(ctx, id, s.instance); err != nil {
+	if err := s.cfg.Store.ReleaseBudgetAlertEventLease(ctx, ev.ID, token, attempts); err != nil {
 		s.logError(ctx, "release lease", err)
 	}
 }

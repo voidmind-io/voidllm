@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -179,6 +180,7 @@ func (f *fixture) buildService(licensed bool, sender *alerts.Sender) *alerts.Ser
 		Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Clock: f.clock, Backoff: []time.Duration{time.Millisecond, time.Millisecond},
 		PollInterval: 10 * time.Millisecond, ShutdownGrace: 200 * time.Millisecond,
+		AllowPrivateDestinations: true,
 	})
 }
 
@@ -696,8 +698,8 @@ func TestCrashedHolderIsReplacedOnceItsLeaseExpires(t *testing.T) {
 	f.manualEvent(t, ch, 50)
 
 	// A dispatcher leases the alert and then dies without recording anything.
-	got, err := f.db.LeaseDueBudgetAlertEvents(context.Background(), "crashed-instance", f.clock(), 30*time.Second, 5)
-	if err != nil || len(got) != 1 {
+	got, err := f.db.LeaseDueBudgetAlertEvent(context.Background(), "crashed-instance:1", f.clock(), 30*time.Second)
+	if err != nil || got == nil {
 		t.Fatalf("simulated lease = %v, %v", got, err)
 	}
 
@@ -1141,5 +1143,186 @@ func TestSlackAndTeamsTruncateLongNames(t *testing.T) {
 	}
 	if !strings.Contains(sm.Text, "…") {
 		t.Errorf("a cut name should end with an ellipsis")
+	}
+}
+
+// hookStore wraps the database to fail or observe individual operations.
+type hookStore struct {
+	*db.DB
+	denyRenew   bool
+	failChannel bool
+	onRenew     func()
+}
+
+func (h *hookStore) RenewBudgetAlertEventLease(ctx context.Context, id, token string, now time.Time, lease time.Duration) (bool, error) {
+	if h.onRenew != nil {
+		h.onRenew()
+	}
+	if h.denyRenew {
+		return false, nil
+	}
+	return h.DB.RenewBudgetAlertEventLease(ctx, id, token, now, lease)
+}
+
+func (h *hookStore) GetBudgetAlertChannelForDelivery(ctx context.Context, id string) (*db.BudgetAlertChannel, error) {
+	if h.failChannel {
+		return nil, errors.New("database unavailable")
+	}
+	return h.DB.GetBudgetAlertChannelForDelivery(ctx, id)
+}
+
+// serviceWith builds an unstarted service on store with the fixture's other settings.
+func (f *fixture) serviceWith(store alerts.Store, allowPrivate bool) *alerts.Service {
+	return alerts.New(alerts.Config{
+		Store: store, Counter: f.counter, License: license.NewHolder(license.Verify("", true)),
+		EncryptionKey: testKey, Sender: alerts.NewSender(true), Currency: "EUR",
+		Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Clock: f.clock, Backoff: []time.Duration{time.Millisecond, time.Millisecond},
+		PollInterval: 10 * time.Millisecond, ShutdownGrace: 200 * time.Millisecond,
+		AllowPrivateDestinations: allowPrivate,
+	})
+}
+
+func TestLostLeaseAbortsTheSend(t *testing.T) {
+	t.Parallel()
+	f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+	rcv := newReceiver(t)
+	ch, _ := f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{50}, nil)
+	f.manualEvent(t, ch, 50)
+
+	svc := f.serviceWith(&hookStore{DB: f.db, denyRenew: true}, true)
+	t.Cleanup(svc.Stop)
+	svc.Start()
+	time.Sleep(300 * time.Millisecond)
+	if rcv.count.Load() != 0 {
+		t.Errorf("the alert was sent although the lease could not be renewed")
+	}
+	if status, attempts, _ := f.eventRow(t); status != db.BudgetAlertStatusPending || attempts != 0 {
+		t.Errorf("event = %s with %d attempts, want untouched pending", status, attempts)
+	}
+}
+
+func TestAttemptIsPersistedBeforeTheRequest(t *testing.T) {
+	t.Parallel()
+	f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+	var seen atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		var attempts int
+		var status string
+		_ = f.db.SQL().QueryRowContext(context.Background(), "SELECT attempts, status FROM budget_alert_events").Scan(&attempts, &status)
+		if status == db.BudgetAlertStatusPending {
+			seen.Store(int32(attempts))
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	ch, _ := f.addChannel(alerts.KindWebhook, srv.URL, []int{50}, nil)
+	f.manualEvent(t, ch, 50)
+	f.svc.Start()
+	f.waitSettled(1)
+	if seen.Load() != 1 {
+		t.Errorf("attempts visible to the destination while the request ran = %d, want 1", seen.Load())
+	}
+}
+
+func TestChannelLoadErrorBacksOffAndEndsFailed(t *testing.T) {
+	t.Parallel()
+	f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+	rcv := newReceiver(t)
+	ch, _ := f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{50}, nil)
+	f.manualEvent(t, ch, 50)
+
+	svc := f.serviceWith(&hookStore{DB: f.db, failChannel: true}, true)
+	t.Cleanup(svc.Stop)
+	svc.Start()
+	ev := f.waitSettled(1)
+	if ev[0].Status != db.BudgetAlertStatusFailed || ev[0].Attempts != 3 || ev[0].LastErrorCode != "channel_load" {
+		t.Errorf("event = %+v, want failed after 3 attempts with channel_load", ev[0])
+	}
+	if rcv.count.Load() != 0 {
+		t.Errorf("destination contacted although the channel never loaded")
+	}
+}
+
+func TestAlertOfDeletedOrgIsCancelled(t *testing.T) {
+	t.Parallel()
+	f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+	rcv := newReceiver(t)
+	ch, _ := f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{50}, nil)
+	f.manualEvent(t, ch, 50)
+	if err := f.db.DeleteOrg(context.Background(), f.org.ID); err != nil {
+		t.Fatalf("delete org: %v", err)
+	}
+	f.svc.Start()
+	ev := f.waitSettled(1)
+	if ev[0].Status != db.BudgetAlertStatusCancelled || rcv.count.Load() != 0 {
+		t.Errorf("event = %+v, deliveries = %d", ev[0], rcv.count.Load())
+	}
+}
+
+func TestPlainHTTPIsRefusedOnceTheSettingIsOff(t *testing.T) {
+	t.Parallel()
+	f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+	rcv := newReceiver(t) // http://127.0.0.1:...
+	ch, _ := f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{50}, nil)
+	f.manualEvent(t, ch, 50)
+
+	svc := f.serviceWith(f.db, false) // allow_private_destinations turned off since the channel was saved
+	t.Cleanup(svc.Stop)
+	svc.Start()
+	ev := f.waitSettled(1)
+	if ev[0].Status != db.BudgetAlertStatusFailed || ev[0].LastErrorCode != alerts.CodeBlocked || ev[0].Attempts != 0 {
+		t.Errorf("event = %+v", ev[0])
+	}
+	if rcv.count.Load() != 0 {
+		t.Errorf("an http destination was contacted with the setting off")
+	}
+}
+
+func TestHugeRetryAfterIsClamped(t *testing.T) {
+	t.Parallel()
+	for _, v := range []string{"99999999999999999999", "9223372036854775807", "3600", "-5", "garbage"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", v)
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		res := alerts.NewSender(true).Send(context.Background(), alerts.Request{Kind: alerts.KindSlack, URL: srv.URL, Body: []byte("{}")})
+		srv.Close()
+		want := time.Minute
+		if v == "-5" || v == "garbage" {
+			want = 0
+		}
+		if res.RetryAfter != want {
+			t.Errorf("Retry-After %q parsed to %v, want %v", v, res.RetryAfter, want)
+		}
+	}
+}
+
+func TestNamesAreCappedInTheStoredSnapshot(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("n", 500)
+	f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+	if _, err := f.db.SQL().ExecContext(context.Background(), "UPDATE organizations SET name = ?", long); err != nil {
+		t.Fatalf("rename org: %v", err)
+	}
+	rcv := newReceiver(t)
+	f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{50}, nil)
+	f.counter.set("org:"+f.org.ID, orgUsage(60))
+	f.evaluate()
+
+	var payload, scopeName string
+	if err := f.db.SQL().QueryRowContext(context.Background(), "SELECT payload, scope_name FROM budget_alert_events").Scan(&payload, &scopeName); err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	var p alerts.Payload
+	if err := jsonx.Unmarshal([]byte(payload), &p); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if n := len([]rune(p.Org.Name)); n > 200 {
+		t.Errorf("stored org name has %d characters", n)
+	}
+	if n := len([]rune(p.ScopeName)); n > 200 || len([]rune(scopeName)) > 200 {
+		t.Errorf("stored scope name has %d / %d characters", n, len([]rune(scopeName)))
 	}
 }

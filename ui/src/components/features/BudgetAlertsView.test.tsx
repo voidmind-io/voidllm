@@ -159,7 +159,7 @@ describe('BudgetAlertsView', () => {
     expect(await screen.findByRole('switch', { name: 'Enable finops-slack' })).toBeDisabled()
   })
 
-  it('shows the upgrade banner when the server answers feature_unavailable', async () => {
+  it('shows the server message, not a sticky banner, when feature_unavailable arrives while the license looks active', async () => {
     const user = userEvent.setup()
     stub({ channels: [], failures: { POST: { status: 403, code: 'feature_unavailable', message: 'budget alerts require a Pro license' } } })
     renderView()
@@ -171,7 +171,29 @@ describe('BudgetAlertsView', () => {
     await user.type(screen.getByLabelText('Name'), 'hook')
     await user.type(screen.getByLabelText('Webhook URL'), 'https://example.com/h')
     await user.click(screen.getByRole('button', { name: 'Create channel' }))
+    expect(await screen.findByText('budget alerts require a Pro license')).toBeInTheDocument()
+    expect(screen.queryByText(/require a Pro or Enterprise license/i)).not.toBeInTheDocument()
+  })
+
+  it('lifts the banner when the license query reports the feature again', async () => {
+    // The license endpoint says the feature is missing.
+    stub({ features: [], channels: [] })
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider>
+          <BudgetAlertsView orgId="org-1" />
+        </ToastProvider>
+      </QueryClientProvider>,
+    )
     expect(await screen.findByText(/require a Pro or Enterprise license/i)).toBeInTheDocument()
+
+    // A license is activated: the same view, once the license is refetched, no longer shows the banner.
+    vi.unstubAllGlobals()
+    stub({ features: ['cost_reports'], channels: [] })
+    await queryClient.invalidateQueries()
+    await waitFor(() => expect(screen.queryByText(/require a Pro or Enterprise license/i)).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Add channel' })).toBeEnabled()
   })
 
   it('does not treat a plain 403 as a missing license', async () => {

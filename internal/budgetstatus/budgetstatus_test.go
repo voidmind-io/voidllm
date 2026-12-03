@@ -120,6 +120,9 @@ func TestUserAlertName(t *testing.T) {
 		want string
 	}{
 		{"display name wins", db.UserBudget{UserID: "u1", DisplayName: "Alice", Email: "alice@example.com"}, "Alice"},
+		{"display name equal to email is masked", db.UserBudget{UserID: "u1", DisplayName: "Alice@Example.com", Email: "alice@example.com"}, "A***@Example.com"},
+		{"email-shaped display name is masked", db.UserBudget{UserID: "u1", DisplayName: "bob@corp.example", Email: "other@example.com"}, "b***@corp.example"},
+		{"display name with an at sign but no email shape is kept", db.UserBudget{UserID: "u1", DisplayName: "Team @ Platform", Email: "x@example.com"}, "Team @ Platform"},
 		{"masked email", db.UserBudget{UserID: "u1", Email: "alice@example.com"}, "a***@example.com"},
 		{"multibyte first char", db.UserBudget{UserID: "u1", Email: "ünal@example.com"}, "ü***@example.com"},
 		{"no usable email falls back to id", db.UserBudget{UserID: "u1", Email: "garbage"}, "u1"},

@@ -206,17 +206,34 @@ func LoadSubjects(ctx context.Context, store Store, orgID string, v Visibility) 
 }
 
 // userAlertName returns the name of a user in alerts: the display name, else
-// the email masked to its first character and domain, else the user ID. The
-// full email address is never used because alerts leave the system.
+// the email masked to its first character and domain, else the user ID. A
+// display name that equals the email or looks like an email address is masked
+// too. The full email address is never used because alerts leave the system.
 func userAlertName(u db.UserBudget) string {
 	if u.DisplayName != "" {
+		if strings.EqualFold(u.DisplayName, u.Email) || looksLikeEmail(u.DisplayName) {
+			return maskEmail(u.DisplayName, u.UserID)
+		}
 		return u.DisplayName
 	}
-	if local, domain, ok := strings.Cut(u.Email, "@"); ok && local != "" && domain != "" {
-		r, _ := utf8.DecodeRuneInString(local)
-		return string(r) + "***@" + domain
+	return maskEmail(u.Email, u.UserID)
+}
+
+// looksLikeEmail reports whether s has the shape local@domain.
+func looksLikeEmail(s string) bool {
+	local, domain, ok := strings.Cut(s, "@")
+	return ok && local != "" && domain != "" && !strings.ContainsAny(s, " \t") && !strings.Contains(domain, "@")
+}
+
+// maskEmail keeps the first character of the local part and the domain. It
+// returns fallback when s is not an email address.
+func maskEmail(s, fallback string) string {
+	if !looksLikeEmail(s) {
+		return fallback
 	}
-	return u.UserID
+	local, domain, _ := strings.Cut(s, "@")
+	r, _ := utf8.DecodeRuneInString(local)
+	return string(r) + "***@" + domain
 }
 
 // budgetKeyID returns the ID the key's budget counters are keyed by: the root
