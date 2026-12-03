@@ -28,6 +28,11 @@ import { useToast } from '../hooks/useToast'
 import { useLicense } from '../hooks/useLicense'
 import { providerBadgeVariant, isKnownProvider } from '../lib/providers'
 import type { ProviderKey } from '../lib/providers'
+import { PriceListHint } from '../components/features/PriceListHint'
+import { PriceReviewDialog } from '../components/features/PriceReviewDialog'
+import { Banner } from '../components/ui/Banner'
+import { useMe } from '../hooks/useMe'
+import { usePriceSuggestions, usePricingCatalogInfo } from '../hooks/usePricing'
 import apiClient from '../api/client'
 import { cn } from '../lib/utils'
 
@@ -1735,6 +1740,20 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
                 disabled={isPending}
               />
             </div>
+            <PriceListHint
+              mode="create"
+              provider={provider}
+              name={name}
+              bedrockModelId={provider === 'bedrock' ? bedrockModelId : undefined}
+              values={{ input: inputPricePer1m, output: outputPricePer1m, cachedInput: cachedInputPricePer1m, cacheWrite: cacheWritePricePer1m }}
+              disabled={isPending}
+              onApply={(v) => {
+                setInputPricePer1m(v.input)
+                setOutputPricePer1m(v.output)
+                setCachedInputPricePer1m(v.cachedInput)
+                setCacheWritePricePer1m(v.cacheWrite)
+              }}
+            />
             <Input
               label="Timeout"
               value={timeout}
@@ -2098,6 +2117,20 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
             disabled={updateModel.isPending}
           />
         </div>
+        <PriceListHint
+          mode="edit"
+          provider={provider}
+          name={name}
+          bedrockModelId={isBedrock ? bedrockModelId : undefined}
+          values={{ input: inputPrice, output: outputPrice, cachedInput: cachedInputPrice, cacheWrite: cacheWritePrice }}
+          disabled={updateModel.isPending}
+          onApply={(v) => {
+            setInputPrice(v.input)
+            setOutputPrice(v.output)
+            setCachedInputPrice(v.cachedInput)
+            setCacheWritePrice(v.cacheWrite)
+          }}
+        />
         {isBedrock && (
           <BedrockFields
             region={region}
@@ -2212,6 +2245,11 @@ export default function ModelsPage() {
 
   const { data: models, isLoading } = useModels()
   const { data: healthData } = useModelHealth()
+  const { data: me } = useMe()
+  const isSystemAdmin = me?.is_system_admin === true
+  const { data: suggestionData } = usePriceSuggestions(isSystemAdmin)
+  const { data: catalogInfo } = usePricingCatalogInfo(isSystemAdmin)
+  const [showPriceReview, setShowPriceReview] = useState(false)
   const deleteModel = useDeleteModel()
   const toggleModel = useToggleModel()
   const deleteDeploymentMutation = useDeleteDeployment()
@@ -2220,6 +2258,23 @@ export default function ModelsPage() {
   const allModels = models?.data ?? []
   const activeCount = allModels.filter((m) => m.is_active).length
   const inactiveCount = allModels.length - activeCount
+
+  const suggestions = useMemo(
+    () => (Array.isArray(suggestionData?.data) ? suggestionData.data : []),
+    [suggestionData],
+  )
+  const unpricedSuggestionIds = useMemo(
+    () => new Set(suggestions.filter((s) => s.reason === 'unpriced').map((s) => s.model_id)),
+    [suggestions],
+  )
+  const differsCount = suggestions.length - unpricedSuggestionIds.size
+  const unpricedCount = allModels.filter(
+    (m) =>
+      m.input_price_per_1m === 0 &&
+      m.output_price_per_1m === 0 &&
+      (m.cached_input_price_per_1m ?? 0) === 0 &&
+      (m.cache_write_price_per_1m ?? 0) === 0,
+  ).length
 
   // Build O(1) lookup: model name → health info
   const healthByName = React.useMemo(() => {
@@ -2235,7 +2290,21 @@ export default function ModelsPage() {
       key: 'name',
       header: 'Name',
       render: (row) => (
-        <span className="font-mono text-text-primary text-sm">{row.name}</span>
+        <span className="inline-flex items-center gap-2">
+          <span className="font-mono text-text-primary text-sm">{row.name}</span>
+          {unpricedSuggestionIds.has(row.id) && (
+            <span
+              title="List price available"
+              aria-label="List price available"
+              role="img"
+              className="text-accent"
+            >
+              <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v12m-3-2.8.9.9c1.2.9 3 .9 4.2 0 1.2-1 1.2-2.5 0-3.4-.6-.5-1.4-.7-2.1-.9-.7-.2-1.5-.4-2.1-.9-1.2-1-1.2-2.5 0-3.4 1.2-.9 3-.9 4.2 0l.9.9" />
+              </svg>
+            </span>
+          )}
+        </span>
       ),
     },
     {
@@ -2456,6 +2525,28 @@ export default function ModelsPage() {
         }
       />
 
+      {isSystemAdmin && suggestions.length > 0 && (
+        <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center">
+          <Banner
+            className="flex-1"
+            variant="info"
+            title={
+              unpricedSuggestionIds.size > 0
+                ? `${unpricedCount} ${unpricedCount === 1 ? 'model has' : 'models have'} no price; list prices are available for ${unpricedSuggestionIds.size} of them`
+                : `${differsCount} ${differsCount === 1 ? 'model differs' : 'models differ'} from the current list price`
+            }
+            description={
+              unpricedSuggestionIds.size > 0 && differsCount > 0
+                ? `${differsCount} ${differsCount === 1 ? 'model differs' : 'models differ'} from the current list price`
+                : undefined
+            }
+          />
+          <Button variant="secondary" onClick={() => setShowPriceReview(true)}>
+            Review
+          </Button>
+        </div>
+      )}
+
       {/* Stat cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
         <StatCard
@@ -2583,6 +2674,17 @@ export default function ModelsPage() {
         open={showCreateDialog}
         onClose={() => setShowCreateDialog(false)}
       />
+
+      {showPriceReview && (
+        <PriceReviewDialog
+          open
+          onClose={() => setShowPriceReview(false)}
+          suggestions={suggestions}
+          snapshotDate={suggestionData?.snapshot_date ?? ''}
+          info={catalogInfo}
+          currency={me?.currency}
+        />
+      )}
 
       {editModel !== null && (
         <EditModelDialog
