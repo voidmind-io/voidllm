@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,12 +50,7 @@ func newRedisTPM(t *testing.T) (*tpmHarness, *miniredis.Miniredis) {
 	t.Cleanup(func() { _ = client.Close() })
 	clock := newFakeClock(tpmNow)
 	rc := NewRedisCheckerWithClock(client, slog.New(slog.NewTextHandler(io.Discard, nil)), clock.Now)
-	settle := func() {
-		deadline := time.Now().Add(5 * time.Second)
-		for len(rc.inflight) > 0 && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond)
-		}
-	}
+	settle := func() {}
 	return &tpmHarness{backend: rc, clock: clock, settle: settle}, mr
 }
 
@@ -256,5 +252,124 @@ func TestTokenRate_MemoryEvictStale(t *testing.T) {
 	rl.tokenCounters.Range(func(_, _ any) bool { n++; return true })
 	if n != 0 {
 		t.Errorf("token counters after eviction = %d, want 0", n)
+	}
+}
+
+// stepClock returns start for the first free calls and advances by step on
+// every call after that.
+func stepClock(start time.Time, free int, step time.Duration) func() time.Time {
+	var mu sync.Mutex
+	t, n := start, 0
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		n++
+		if n > free {
+			t = t.Add(step)
+		}
+		return t
+	}
+}
+
+func TestTokenRate_CheckCrossingMinuteBoundaryAllows(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 3, 10, 12, 0, 59, 900_000_000, time.UTC)
+	l := tpmLimits(10, 0, 0, 0)
+
+	t.Run("memory", func(t *testing.T) {
+		t.Parallel()
+		// AddTokens reads the clock once; the check reads it once, after
+		// the counters, and sees the next minute.
+		clock := newFakeClock(start)
+		rl := NewRateLimiterWithClock(clock.Now)
+		rl.AddTokens(tpmScopes, ScopeKey, 10)
+		rl.now = func() time.Time { return start.Add(200 * time.Millisecond) }
+		if err := rl.CheckTokenRate(tpmScopes, l); err != nil {
+			t.Fatalf("check after boundary: %v", err)
+		}
+		rl.now = func() time.Time { return start }
+		got, ok := RetryAfterFromError(rl.CheckTokenRate(tpmScopes, l))
+		if !ok || got != 100*time.Millisecond {
+			t.Fatalf("RetryAfter before boundary = %v (ok=%v), want 100ms", got, ok)
+		}
+	})
+
+	t.Run("redis", func(t *testing.T) {
+		t.Parallel()
+		h, mr := newRedisTPM(t)
+		mr.SetTime(start)
+		rc := h.backend.(*RedisChecker)
+		rc.now = func() time.Time { return start }
+		rc.AddTokens(tpmScopes, ScopeKey, 10)
+		// First clock read (before the MGET) is in the old minute, the
+		// second (after it) in the next one.
+		rc.now = stepClock(start, 1, 200*time.Millisecond)
+		if err := rc.CheckTokenRate(tpmScopes, l); err != nil {
+			t.Fatalf("check crossing the boundary: %v", err)
+		}
+		// Both reads in the old minute: rejected with the time left.
+		rc.now = stepClock(start, 2, 0)
+		got, ok := RetryAfterFromError(rc.CheckTokenRate(tpmScopes, l))
+		if !ok || got != 100*time.Millisecond {
+			t.Fatalf("RetryAfter = %v (ok=%v), want 100ms", got, ok)
+		}
+	})
+}
+
+func TestTokenRate_RedisAddIsVisibleToNextCheck(t *testing.T) {
+	t.Parallel()
+	h, _ := newRedisTPM(t)
+	l := tpmLimits(10, 0, 0, 0)
+	h.backend.AddTokens(tpmScopes, l.TokenRateScopes(tpmScopes), 10)
+	// No waiting: AddTokens returned, so the counter is written.
+	if err := h.backend.CheckTokenRate(tpmScopes, l); !errors.Is(err, ErrTokenRateExceeded) {
+		t.Fatalf("immediate check: err = %v, want ErrTokenRateExceeded", err)
+	}
+}
+
+func TestTokenRate_MemoryRolloverRace(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock(tpmNow)
+	rl := NewRateLimiterWithClock(clock.Now)
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 500; i++ {
+				rl.AddTokens(tpmScopes, ScopeKey, 1)
+				_ = rl.CheckTokenRate(tpmScopes, tpmLimits(1_000_000, 0, 0, 0))
+				if i%50 == 0 {
+					rl.EvictStale()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	v, ok := rl.tokenCounters.Load("key:k1")
+	if !ok || v.(*tokenWindow).count != 8*500 {
+		t.Fatalf("count = %+v, want %d (no add lost without a rollover)", v, 8*500)
+	}
+
+	// Rollover: new minute starts over; a late add for the old minute is
+	// dropped and cannot reset the newer window.
+	next := tpmNow.Truncate(time.Minute).Add(time.Minute)
+	clock.Set(next)
+	rl.AddTokens(tpmScopes, ScopeKey, 5)
+	rl.addTokens("key:k1", tpmNow.Truncate(time.Minute).Unix(), 999)
+	w := func() *tokenWindow { v, _ := rl.tokenCounters.Load("key:k1"); return v.(*tokenWindow) }()
+	if w.start != next.Unix() || w.count != 5 {
+		t.Fatalf("window = %+v, want start %d count 5", w, next.Unix())
+	}
+}
+
+func TestTokenRate_EvictStaleKeepsCurrentWindow(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock(tpmNow)
+	rl := NewRateLimiterWithClock(clock.Now)
+	rl.AddTokens(tpmScopes, ScopeKey, 3)
+	rl.EvictStale()
+	if _, ok := rl.tokenCounters.Load("key:k1"); !ok {
+		t.Fatal("current-window counter evicted")
 	}
 }

@@ -2,13 +2,22 @@ package proxy
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/voidmind-io/voidllm/internal/auth"
+	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
+	voidredis "github.com/voidmind-io/voidllm/internal/redis"
+	"github.com/voidmind-io/voidllm/internal/usage"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
@@ -126,5 +135,86 @@ func TestUsageEventCarriesTokenRateScopes(t *testing.T) {
 	}
 	if got := scopeLimitsFromKeyInfo(&auth.KeyInfo{ID: "k", OrgID: "o"}).TokenRateScopes(ratelimit.Scopes{KeyID: "k", OrgID: "o"}); got != 0 {
 		t.Errorf("mask without limits = %b, want 0", got)
+	}
+}
+
+// tpmUpstream answers every request with a chat completion that used 100
+// tokens, 20 of them read from the prompt cache.
+func tpmUpstream(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"c","object":"chat.completion","model":"test-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":60,"completion_tokens":40,"total_tokens":100,"prompt_tokens_details":{"cached_tokens":20}}}`)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// tpmHandlerBackend is a token rate implementation under test, with a request
+// to check the clock-dependent state against.
+type tpmHandlerBackend interface {
+	ratelimit.TokenRateChecker
+	ratelimit.TokenRateRecorder
+}
+
+func TestTokenRate_EndToEndThroughHandler(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 3, 10, 12, 0, 20, 0, time.UTC)
+	backends := map[string]func(t *testing.T, clock func() time.Time) tpmHandlerBackend{
+		"memory": func(t *testing.T, clock func() time.Time) tpmHandlerBackend {
+			return ratelimit.NewRateLimiterWithClock(clock)
+		},
+		"redis": func(t *testing.T, clock func() time.Time) tpmHandlerBackend {
+			mr := miniredis.RunT(t)
+			mr.SetTime(start)
+			client, err := voidredis.New("redis://"+mr.Addr(), "e2e")
+			if err != nil {
+				t.Fatalf("voidredis.New: %v", err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			return ratelimit.NewRedisCheckerWithClock(client, slog.New(slog.NewTextHandler(io.Discard, nil)), clock)
+		},
+	}
+	for name, mk := range backends {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			upstream := tpmUpstream(t)
+			d := openCostFormulaDB(t)
+			ul := usage.NewLogger(d, config.UsageConfig{BufferSize: 16, FlushInterval: time.Hour},
+				slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+			ul.Start()
+			t.Cleanup(ul.Stop)
+
+			var nowNanos atomic.Int64
+			nowNanos.Store(start.UnixNano())
+			backend := mk(t, func() time.Time { return time.Unix(0, nowNanos.Load()).UTC() })
+			ul.SetTokenRateRecorder(backend)
+			h := testProxyHandler(t, upstream.URL)
+			h.UsageLogger = ul
+			h.TokenRate = backend
+			info := auth.KeyInfo{ID: "e2e-key", KeyType: keygen.KeyTypeUser, OrgID: "e2e-org", Role: auth.RoleMember, TokensPerMinute: 100}
+			app, key := testAppWithAuth(t, h, info)
+
+			// Each request counts 80 tokens (100 minus 20 cache reads). With
+			// the cache reads counted the second request would be rejected.
+			for i := 1; i <= 2; i++ {
+				if resp := postLimited(t, app, "/v1/chat/completions", key); resp.StatusCode != http.StatusOK {
+					t.Fatalf("request %d: status = %d, want 200", i, resp.StatusCode)
+				}
+			}
+			resp := postLimited(t, app, "/v1/chat/completions", key)
+			if resp.StatusCode != http.StatusTooManyRequests {
+				t.Fatalf("request 3: status = %d, want 429 (160 tokens counted of 100)", resp.StatusCode)
+			}
+			if got := resp.Header.Get("Retry-After"); got != "40" {
+				t.Errorf("Retry-After = %q, want 40 (20s into the minute)", got)
+			}
+
+			// The next minute starts over.
+			nowNanos.Add(int64(time.Minute))
+			if resp := postLimited(t, app, "/v1/chat/completions", key); resp.StatusCode != http.StatusOK {
+				t.Fatalf("next minute: status = %d, want 200", resp.StatusCode)
+			}
+		})
 	}
 }

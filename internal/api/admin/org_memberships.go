@@ -335,6 +335,9 @@ func (h *Handler) UpdateOrgMembership(c fiber.Ctx) error {
 	if req.TokensPerMinute != nil && *req.TokensPerMinute < 0 {
 		return apierror.BadRequest(c, "tokens_per_minute must be >= 0")
 	}
+	if tokensPerMinuteTooLarge(req.TokensPerMinute) {
+		return apierror.BadRequest(c, errTokensPerMinuteTooLarge)
+	}
 	costLimits, sent, err := parseCostLimits(c, req.DailyCostLimit, req.MonthlyCostLimit)
 	if sent {
 		return err

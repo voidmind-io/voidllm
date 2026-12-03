@@ -28,6 +28,7 @@ type GeminiAdapter struct {
 	modelName        string         // stored from TransformRequest for use in TransformResponse
 	promptTokens     int            // accumulated from usageMetadata during streaming
 	completionTokens int            // accumulated from usageMetadata during streaming
+	totalTokens      int            // usageMetadata.totalTokenCount during streaming; includes tokens (such as thinking) that candidatesTokenCount omits
 	// cachedReadTokens is accumulated from usageMetadata.cachedContentTokenCount
 	// during streaming. Gemini reports this as a SUBSET of promptTokens (unlike
 	// Anthropic) — see UsageInfo's doc for the cross-provider reconciliation.
@@ -738,6 +739,10 @@ func (a *GeminiAdapter) TransformResponse(body []byte) ([]byte, error) {
 		},
 	}
 
+	if resp.Usage.TotalTokens == 0 {
+		resp.Usage.TotalTokens = resp.Usage.PromptTokens + resp.Usage.CompletionTokens
+	}
+
 	out, err := jsonx.Marshal(resp)
 	if err != nil {
 		return nil, fmt.Errorf("gemini transform response: marshal: %w", err)
@@ -843,16 +848,20 @@ func (a *GeminiAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 		}
 	}
 
-	// Accumulate usage when present.
-	hasFinish := len(gr.Candidates) > 0 && gr.Candidates[0].FinishReason != ""
-	if gr.UsageMetadata.PromptTokenCount > 0 || hasFinish {
-		a.promptTokens = gr.UsageMetadata.PromptTokenCount
+	// Accumulate usage when present. A chunk that carries no usage, or zero
+	// counts, never overwrites counts an earlier chunk reported.
+	um := gr.UsageMetadata
+	if um.PromptTokenCount > 0 {
+		a.promptTokens = um.PromptTokenCount
 	}
-	if gr.UsageMetadata.CandidatesTokenCount > 0 || hasFinish {
-		a.completionTokens = gr.UsageMetadata.CandidatesTokenCount
+	if um.CandidatesTokenCount > 0 {
+		a.completionTokens = um.CandidatesTokenCount
 	}
-	if gr.UsageMetadata.CachedContentTokenCount > 0 || hasFinish {
-		a.cachedReadTokens = gr.UsageMetadata.CachedContentTokenCount
+	if um.CachedContentTokenCount > 0 {
+		a.cachedReadTokens = um.CachedContentTokenCount
+	}
+	if um.TotalTokenCount > 0 {
+		a.totalTokens = um.TotalTokenCount
 	}
 
 	// Drop content-free intermediate chunks that carry no delta text, no tool
@@ -1019,10 +1028,14 @@ func (a *GeminiAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 // has been processed by TransformStreamLine. CachedReadTokens is a subset of
 // PromptTokens, not additive — see UsageInfo's doc.
 func (a *GeminiAdapter) StreamUsage() UsageInfo {
+	total := a.totalTokens
+	if total == 0 {
+		total = a.promptTokens + a.completionTokens
+	}
 	return UsageInfo{
 		PromptTokens:     a.promptTokens,
 		CompletionTokens: a.completionTokens,
-		TotalTokens:      a.promptTokens + a.completionTokens,
+		TotalTokens:      total,
 		CachedReadTokens: a.cachedReadTokens,
 	}
 }

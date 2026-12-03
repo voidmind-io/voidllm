@@ -36,7 +36,7 @@ var (
 type RateLimiter struct {
 	minuteCounters sync.Map // scope string → *counterEntry
 	dayCounters    sync.Map // scope string → *counterEntry
-	tokenCounters  sync.Map // scope string → *counterEntry, tokens of the current minute
+	tokenCounters  sync.Map // scope string → *tokenWindow, immutable and replaced on every update
 	now            func() time.Time
 }
 
@@ -146,8 +146,10 @@ func (r *RateLimiter) EvictStale() {
 		return true
 	})
 	r.tokenCounters.Range(func(key, value any) bool {
-		if value.(*counterEntry).windowStart.Load() < minuteWindow {
-			r.tokenCounters.Delete(key)
+		// Delete only the exact state that was seen stale; a concurrent add
+		// that has replaced it leaves the entry alone.
+		if w := value.(*tokenWindow); w.start < minuteWindow {
+			r.tokenCounters.CompareAndDelete(key, w)
 		}
 		return true
 	})
@@ -231,48 +233,78 @@ func tokenScopeKeys(s Scopes, l ScopeLimits, mask ScopeMask) (keys []string, lim
 	return keys, limits
 }
 
+// tokenWindow is the token count of one minute window. It is immutable: every
+// update stores a new value, so a reader always sees a window start together
+// with the count that belongs to it.
+type tokenWindow struct {
+	start int64 // Unix seconds of the minute
+	count int64
+}
+
 // CheckTokenRate returns a *LimitError wrapping ErrTokenRateExceeded when the
 // tokens counted in the current minute have reached the limit of the key, user,
 // team or org scope. Only scopes with a non-zero TokensPerMinute are consulted.
-// RetryAfter is the exact time to the next minute boundary.
+// RetryAfter is the exact time to the next minute boundary. The time is
+// sampled after the counters are read; a counter of a minute that has ended by
+// then is not counted, so a check that crosses a boundary never rejects on the
+// old minute.
 func (r *RateLimiter) CheckTokenRate(s Scopes, l ScopeLimits) error {
 	keys, limits := tokenScopeKeys(s, l, l.TokenRateScopes(s))
 	if len(keys) == 0 {
 		return nil
 	}
+	seen := make([]*tokenWindow, len(keys))
+	for i, k := range keys {
+		if v, ok := r.tokenCounters.Load(k); ok {
+			seen[i] = v.(*tokenWindow)
+		}
+	}
 	now := r.now().UTC()
 	window := now.Truncate(time.Minute).Unix()
-	for i, k := range keys {
-		v, ok := r.tokenCounters.Load(k)
-		if !ok {
-			continue
-		}
-		entry := v.(*counterEntry)
-		if entry.windowStart.Load() == window && entry.count.Load() >= limits[i] {
+	for i, w := range seen {
+		if w != nil && w.start == window && w.count >= limits[i] {
 			return &LimitError{Err: ErrTokenRateExceeded, RetryAfter: nextMinute(now).Sub(now)}
 		}
 	}
 	return nil
 }
 
-// AddTokens adds tokens to the current minute of every scope in mask. The
-// scope's counter is reset when its window has rolled over.
+// AddTokens adds tokens to the current minute of every scope in mask. A scope
+// whose counter belongs to an older minute starts over; an add for a minute
+// older than the stored one (a late writer) is dropped, never resetting a
+// newer window. Same-window adds are lock-free.
 func (r *RateLimiter) AddTokens(s Scopes, mask ScopeMask, tokens int64) {
 	if tokens <= 0 {
 		return
 	}
 	// Only the scope keys are needed here, not the limits.
-	var l ScopeLimits
-	keys, _ := tokenScopeKeys(s, l, mask)
+	keys, _ := tokenScopeKeys(s, ScopeLimits{}, mask)
 	window := r.now().UTC().Truncate(time.Minute).Unix()
 	for _, k := range keys {
-		entry := r.loadOrCreate(&r.tokenCounters, k)
-		entry.mu.Lock()
-		if entry.windowStart.Load() != window {
-			entry.windowStart.Store(window)
-			entry.count.Store(0)
+		r.addTokens(k, window, tokens)
+	}
+}
+
+// addTokens adds tokens to the counter of scope key for window with a CAS loop.
+func (r *RateLimiter) addTokens(key string, window, tokens int64) {
+	for {
+		v, ok := r.tokenCounters.Load(key)
+		if !ok {
+			if _, loaded := r.tokenCounters.LoadOrStore(key, &tokenWindow{start: window, count: tokens}); !loaded {
+				return
+			}
+			continue
 		}
-		entry.count.Add(tokens)
-		entry.mu.Unlock()
+		cur := v.(*tokenWindow)
+		if cur.start > window {
+			return
+		}
+		next := &tokenWindow{start: window, count: tokens}
+		if cur.start == window {
+			next.count = cur.count + tokens
+		}
+		if r.tokenCounters.CompareAndSwap(key, cur, next) {
+			return
+		}
 	}
 }

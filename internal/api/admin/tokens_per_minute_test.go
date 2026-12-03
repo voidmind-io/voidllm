@@ -136,3 +136,54 @@ func TestTokensPerMinute_TeamAdminCannotChangeTeamLimit(t *testing.T) {
 		t.Errorf("team admin PATCH tokens_per_minute status = %d, want 403", resp.StatusCode)
 	}
 }
+
+func TestTokensPerMinute_RejectsAboveMaximum(t *testing.T) {
+	t.Parallel()
+	app, database, keyCache := setupTestApp(t, "file:TestTPMMax?mode=memory&cache=private")
+	org := mustCreateOrg(t, database, "O", "tpm-max")
+	team := mustCreateTeam(t, database, org.ID, "T", "tpm-max-team")
+	adminKey := mustCreateSystemAdminCallerKey(t, database, keyCache, org.ID)
+
+	cases := []struct {
+		name, method, path string
+		body               map[string]any
+	}{
+		{"create org", "POST", "/api/v1/orgs", map[string]any{"name": "N", "slug": "tpm-max-2"}},
+		{"update org", "PATCH", "/api/v1/orgs/" + org.ID, map[string]any{}},
+		{"create team", "POST", "/api/v1/orgs/" + org.ID + "/teams", map[string]any{"name": "T2", "slug": "tpm-max-t2"}},
+		{"update team", "PATCH", "/api/v1/orgs/" + org.ID + "/teams/" + team.ID, map[string]any{}},
+		{"create key", "POST", keysURL(org.ID), map[string]any{"name": "K", "key_type": keygen.KeyTypeTeam, "team_id": team.ID}},
+	}
+	for _, tc := range cases {
+		for _, v := range []int64{1_000_000_000_001, 9_000_000_000_000_000_000} {
+			body := map[string]any{"tokens_per_minute": v}
+			for k, x := range tc.body {
+				body[k] = x
+			}
+			req := httptest.NewRequest(tc.method, tc.path, bodyJSON(t, body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+adminKey)
+			resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+			if err != nil {
+				t.Fatalf("app.Test: %v", err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != fiber.StatusBadRequest {
+				t.Errorf("%s with %d: status = %d, want 400", tc.name, v, resp.StatusCode)
+			}
+		}
+	}
+
+	// The maximum itself is accepted.
+	req := httptest.NewRequest("PATCH", "/api/v1/orgs/"+org.ID, bodyJSON(t, map[string]any{"tokens_per_minute": 1_000_000_000_000}))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+adminKey)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != fiber.StatusOK {
+		t.Errorf("maximum value: status = %d, want 200", resp.StatusCode)
+	}
+}

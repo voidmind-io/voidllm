@@ -19,11 +19,8 @@ var (
 const (
 	// tokenRateCheckTimeout bounds the Redis read of a token rate check.
 	tokenRateCheckTimeout = 500 * time.Millisecond
-	// tokenRateAddTimeout bounds the asynchronous Redis write of AddTokens.
-	tokenRateAddTimeout = 2 * time.Second
-	// tokenRateMaxInflight caps concurrent asynchronous writes; further
-	// writes are dropped while Redis is slow, like a failed write.
-	tokenRateMaxInflight = 256
+	// tokenRateAddTimeout bounds the Redis write of AddTokens.
+	tokenRateAddTimeout = 250 * time.Millisecond
 )
 
 // rateCheck describes a single scope/window combination to evaluate against Redis.
@@ -39,10 +36,9 @@ type rateCheck struct {
 // error it fails open — the request is allowed and a warning is logged — so
 // that a Redis outage never blocks traffic.
 type RedisChecker struct {
-	client   *voidredis.Client
-	log      *slog.Logger
-	now      func() time.Time
-	inflight chan struct{}
+	client *voidredis.Client
+	log    *slog.Logger
+	now    func() time.Time
 }
 
 // NewRedisChecker returns a RedisChecker backed by the given Redis client.
@@ -54,10 +50,9 @@ func NewRedisChecker(client *voidredis.Client, log *slog.Logger) *RedisChecker {
 // It exists so tests can move through minute boundaries deterministically.
 func NewRedisCheckerWithClock(client *voidredis.Client, log *slog.Logger, now func() time.Time) *RedisChecker {
 	return &RedisChecker{
-		client:   client,
-		log:      log,
-		now:      now,
-		inflight: make(chan struct{}, tokenRateMaxInflight),
+		client: client,
+		log:    log,
+		now:    now,
 	}
 }
 
@@ -144,23 +139,29 @@ func tokenScopes(s Scopes, l ScopeLimits, mask ScopeMask) (scopes []voidredis.To
 // CheckTokenRate reads the minute counters of the scopes that carry a
 // tokens-per-minute limit with a single Redis round trip and rejects the
 // request when one has reached its limit. Without any such limit Redis is not
-// contacted. On a Redis error the request is allowed (fail-open). RetryAfter is
-// the exact time to the next minute boundary.
+// contacted. On a Redis error the request is allowed (fail-open). The time is
+// sampled again after the read: when the minute that was read has ended by
+// then the request is allowed, otherwise RetryAfter is the exact time to the
+// next minute boundary.
 func (r *RedisChecker) CheckTokenRate(s Scopes, l ScopeLimits) error {
 	scopes, limits := tokenScopes(s, l, l.TokenRateScopes(s))
 	if len(scopes) == 0 {
 		return nil
 	}
-	now := r.now().UTC()
+	readAt := r.now().UTC()
 	ctx, cancel := context.WithTimeout(context.Background(), tokenRateCheckTimeout)
 	defer cancel()
 
-	used, err := r.client.TokenRateUsage(ctx, now, scopes)
+	used, err := r.client.TokenRateUsage(ctx, readAt, scopes)
 	if err != nil {
 		r.log.Warn("redis token rate check failed, allowing request",
 			slog.String("error", err.Error()),
 		)
 		return nil // fail open
+	}
+	now := r.now().UTC()
+	if now.Truncate(time.Minute) != readAt.Truncate(time.Minute) {
+		return nil
 	}
 	for i, u := range used {
 		if u >= limits[i] {
@@ -170,9 +171,10 @@ func (r *RedisChecker) CheckTokenRate(s Scopes, l ScopeLimits) error {
 	return nil
 }
 
-// AddTokens adds tokens to the current minute of every scope in mask. The
-// write runs in the background under a short timeout so the caller is never
-// delayed; a failed or dropped write is logged and not retried (fail-open).
+// AddTokens adds tokens to the current minute of every scope in mask with one
+// Redis round trip under a short timeout. It runs synchronously, from the
+// usage logger after the response has been sent, so the next request's check
+// sees these tokens. A failed write is logged and not retried (fail-open).
 func (r *RedisChecker) AddTokens(s Scopes, mask ScopeMask, tokens int64) {
 	if tokens <= 0 {
 		return
@@ -181,21 +183,11 @@ func (r *RedisChecker) AddTokens(s Scopes, mask ScopeMask, tokens int64) {
 	if len(scopes) == 0 {
 		return
 	}
-	select {
-	case r.inflight <- struct{}{}:
-	default:
-		r.log.Warn("redis token rate writes saturated, dropping update")
-		return
+	ctx, cancel := context.WithTimeout(context.Background(), tokenRateAddTimeout)
+	defer cancel()
+	if err := r.client.AddTokenRate(ctx, r.now().UTC(), scopes, tokens); err != nil {
+		r.log.Warn("redis token rate update failed",
+			slog.String("error", err.Error()),
+		)
 	}
-	now := r.now().UTC()
-	go func() {
-		defer func() { <-r.inflight }()
-		ctx, cancel := context.WithTimeout(context.Background(), tokenRateAddTimeout)
-		defer cancel()
-		if err := r.client.AddTokenRate(ctx, now, scopes, tokens); err != nil {
-			r.log.Warn("redis token rate update failed",
-				slog.String("error", err.Error()),
-			)
-		}
-	}()
 }

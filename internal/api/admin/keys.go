@@ -392,6 +392,9 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 	if !validKeyTypes[req.KeyType] {
 		return apierror.BadRequest(c, "key_type must be one of: user_key, team_key, sa_key")
 	}
+	if tokensPerMinuteTooLarge(&req.TokensPerMinute) {
+		return apierror.BadRequest(c, errTokensPerMinuteTooLarge)
+	}
 	if req.DailyTokenLimit < 0 || req.MonthlyTokenLimit < 0 || req.RequestsPerMinute < 0 || req.RequestsPerDay < 0 || req.TokensPerMinute < 0 {
 		return apierror.BadRequest(c, "limit fields must be >= 0")
 	}
@@ -874,6 +877,9 @@ func (h *Handler) UpdateAPIKey(c fiber.Ctx) error {
 	}
 	if req.TokensPerMinute != nil && *req.TokensPerMinute < 0 {
 		return apierror.BadRequest(c, "tokens_per_minute must be >= 0")
+	}
+	if tokensPerMinuteTooLarge(req.TokensPerMinute) {
+		return apierror.BadRequest(c, errTokensPerMinuteTooLarge)
 	}
 	costLimits, sent, err := parseCostLimits(c, req.DailyCostLimit, req.MonthlyCostLimit)
 	if sent {
