@@ -184,6 +184,7 @@ describe('Models page - pattern entries', () => {
     await waitFor(() => expect(captured.has('POST:/api/v1/models')).toBe(true))
     const body = JSON.parse(captured.get('POST:/api/v1/models') as string) as Record<string, unknown>
     expect(body.name).toBe('claude-*')
+    expect(body.match_prefix).toBe(true)
     expect(body.probe_model).toBe('claude-haiku-4-5')
     expect(body.aliases).toBeUndefined()
   })

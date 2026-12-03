@@ -51,6 +51,7 @@ export interface ModelResponse {
   pii_filter?: boolean
   deployments?: DeploymentResponse[]
   is_pattern?: boolean
+  match_prefix?: boolean
   probe_model?: string
 }
 
@@ -85,6 +86,7 @@ export interface CreateModelParams {
   fallback_model_name?: string
   pii_filter?: boolean
   probe_model?: string
+  match_prefix?: boolean
 }
 
 export interface CreateDeploymentParams {
@@ -140,6 +142,7 @@ export interface UpdateModelParams {
   fallback_model_name?: string | null
   pii_filter?: boolean | null
   probe_model?: string
+  match_prefix?: boolean
 }
 
 function invalidateModelQueries(queryClient: QueryClient): void {

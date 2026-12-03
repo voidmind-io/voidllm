@@ -1149,6 +1149,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
       if (timeout.trim()) params.timeout = timeout.trim()
       if (dropParams.length > 0) params.drop_params = dropParams
       if (parsedAliases.length > 0) params.aliases = parsedAliases
+      if (isPattern) params.match_prefix = true
       if (isPattern && probeModel.trim()) params.probe_model = probeModel.trim()
       const piiFilterValue = piiFilterToParam(piiFilter)
       if (piiFilterValue !== undefined) params.pii_filter = piiFilterValue
@@ -1200,6 +1201,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
       if (timeout.trim()) params.timeout = timeout.trim()
       if (dropParams.length > 0) params.drop_params = dropParams
       if (parsedAliases.length > 0) params.aliases = parsedAliases
+      if (isPattern) params.match_prefix = true
       if (isPattern && probeModel.trim()) params.probe_model = probeModel.trim()
       const piiFilterValueLB = piiFilterToParam(piiFilter)
       if (piiFilterValueLB !== undefined) params.pii_filter = piiFilterValueLB
@@ -1907,7 +1909,8 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
   const isAzure = provider === 'azure'
   const isBedrock = provider === 'bedrock'
   const isIam = isBedrock && bedrockAuth === 'iam'
-  const isPattern = isPatternName(name.trim())
+  // An existing exact name that merely contains '*' stays exact until it is renamed.
+  const isPattern = isPatternName(name.trim()) && (!!model.is_pattern || name.trim() !== model.name)
   const nameError = errors.name ?? (name.includes('*') ? (validatePatternName(name.trim()) ?? undefined) : undefined)
 
   const fallbackOptions: SelectOption[] = useMemo(() => {
@@ -2050,8 +2053,15 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
       params.aliases = []
     }
 
+    if (isPattern !== !!model.is_pattern) {
+      params.match_prefix = isPattern
+    }
+
     if (isPattern && probeModel.trim() !== (model.probe_model ?? '')) {
       params.probe_model = probeModel.trim()
+    }
+    if (!isPattern && (model.probe_model ?? '') !== '') {
+      params.probe_model = ''
     }
 
     if (fallbackModelName !== (model.fallback_model_name ?? '')) {
@@ -2377,7 +2387,7 @@ export default function ModelsPage() {
       render: (row) => (
         <span className="inline-flex items-center gap-2">
           <span className="font-mono text-text-primary text-sm">{row.name}</span>
-          {(row.is_pattern || isPatternName(row.name)) && <PatternBadge />}
+          {row.is_pattern && <PatternBadge />}
           {!isPatternName(row.name) && unpricedSuggestionIds.has(row.id) && (
             <span
               title="List price available"
