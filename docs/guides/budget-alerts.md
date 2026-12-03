@@ -14,11 +14,15 @@ Alerts contain metadata only: who, which budget, how much. They never contain pr
 
 ## How it works
 
-Every 60 seconds VoidLLM reads the usage of every budget of each org that has an enabled channel, using the same counters that enforce the budgets. For each channel it checks every threshold of the channel against every budget. A threshold that is reached for the first time in a budget window is sent once. The next day or month the window resets and the thresholds can fire again.
+VoidLLM checks right after it starts and then every 60 seconds. For each org that has an enabled channel it reads the usage of every budget, using the same counters that enforce the budgets, and compares it with every threshold of the channel. A threshold counts as reached when `used * 100 >= threshold * limit`, computed exactly, so 79,995 of 100,000 tokens has not reached 80 percent even though it displays as 80.00. A threshold that is reached for the first time in a budget window is sent once. The next day or month the window resets and the thresholds can fire again.
+
+A check that is cut short (many orgs, a slow database) continues with the next org on the following pass, so one slow org cannot starve the others.
 
 - **Thresholds**: 1 to 5 percentages between 1 and 100. The default is 80 and 100.
 - **Scopes**: restrict a channel to `org`, `team`, `user` and `key` budgets. An empty list means all.
 - **Budgets**: token and cost budgets, daily and monthly. A budget with no limit never alerts.
+- **Names**: users appear by display name. Without one, the email is masked (`a***@example.com`), or the user ID is used. Names in Slack and Teams messages are cut to 200 characters.
+- **Keys**: an alert follows a key through rotation. Rotating a key does not fire its thresholds again.
 - **Limit**: up to 10 channels per organization.
 
 If usage jumps past several thresholds between two checks (say from 40 to 100 percent), one alert per crossed threshold is sent.
@@ -42,7 +46,15 @@ curl -X POST https://voidllm.example.com/api/v1/orgs/$ORG_ID/budget-alerts \
 
 The destination URL is stored encrypted and is never returned by the API. Lists only show a hint such as `hooks.slack.com/…`. To change the URL, send a new one in a `PATCH`; leave it out to keep the stored one.
 
-Destinations must use `https`. They must not point at loopback, private or cloud metadata addresses; this is checked when you save and again each time a connection is made, so a hostname that later resolves to an internal address is refused as well. If you run VoidLLM next to internal services and need that, set `settings.mcp.allow_private_urls: true`, which also allows plain `http` for alert URLs.
+Destinations must use `https`. They must not point at loopback, private or cloud metadata addresses; this is checked when you save and again each time a connection is made, so a hostname that later resolves to an internal address is refused as well. If you run VoidLLM next to internal services and need that, set:
+
+```yaml
+settings:
+  budget_alerts:
+    allow_private_destinations: true
+```
+
+This also allows plain `http`. It is independent of `settings.mcp.allow_private_urls`.
 
 ### Slack
 
@@ -50,7 +62,7 @@ Create an incoming webhook in your Slack workspace (Slack app, Incoming Webhooks
 
 ### Microsoft Teams
 
-Create a workflow with the trigger "When a Teams webhook request is received" and a "Post card in a chat or channel" action, then use the generated URL with `"kind": "teams"`. VoidLLM posts an Adaptive Card in the message format these workflows accept.
+Create a workflow with the trigger "When a Teams webhook request is received" and a "Post card in a chat or channel" action, then use the generated URL with `"kind": "teams"`. VoidLLM posts an Adaptive Card in the message format these workflows accept. The workflow's trigger must be set to allow anyone to trigger it, because VoidLLM does not send credentials; keep the URL secret.
 
 ### Generic webhook
 
@@ -58,16 +70,19 @@ Create a workflow with the trigger "When a Teams webhook request is received" an
 
 ### Test a channel
 
-`POST /api/v1/orgs/:org_id/budget-alerts/:id/test` sends one alert with `"test": true` and returns the outcome without retrying:
+`POST /api/v1/orgs/:org_id/budget-alerts/:id/test` sends one alert with `"test": true` and returns a coarse outcome without retrying:
 
 ```json
-{ "ok": false, "status_code": 502, "error": "http_5xx" }
+{ "ok": false, "status_code": 502, "error": "http_error" }
 ```
+
+`error` is empty on success, `http_error` when the destination answered with a non-2xx status (see `status_code`), and `unreachable` for everything else (DNS, connection, timeout, blocked address). The detail is deliberately not revealed, so the endpoint cannot be used to probe internal networks. Each channel can be tested once every 10 seconds; more often returns `429` with `Retry-After`.
 
 ## Payload reference
 
 ```json
 {
+  "id": "01J...",
   "event": "budget.threshold_reached",
   "test": false,
   "org": { "id": "01J...", "name": "Acme" },
@@ -88,6 +103,7 @@ Create a workflow with the trigger "When a Teams webhook request is received" an
 
 | Field | Meaning |
 |---|---|
+| `id` | Unique alert ID, the same on every retry. Use it to ignore duplicates |
 | `event` | Always `budget.threshold_reached` |
 | `test` | `true` for the test button, `false` for real alerts |
 | `scope` | `org`, `team`, `user` or `key` |
@@ -102,13 +118,24 @@ Create a workflow with the trigger "When a Teams webhook request is received" an
 
 ## Verify the signature
 
-Each webhook request carries `X-VoidLLM-Signature: sha256=<hex>`, the HMAC-SHA256 of the raw request body keyed with the channel's signing secret, and `X-VoidLLM-Timestamp` with the Unix time of the attempt. Compute the HMAC over the exact bytes you received, compare in constant time, and reject alerts whose `sent_at` is far in the past if you want replay protection. Slack and Teams requests are not signed; keep those URLs secret.
+Each webhook request carries:
+
+- `X-VoidLLM-Timestamp`: Unix time in seconds when this attempt was sent,
+- `X-VoidLLM-Signature: sha256=<hex>`: the HMAC-SHA256 of `"<timestamp>.<raw body>"`, keyed with the channel's signing secret,
+- `X-VoidLLM-Event-Id`: the alert ID (also `id` in the body), stable across retries.
+
+Compute the HMAC over the exact bytes you received, compare in constant time, and reject requests whose timestamp is more than 5 minutes off to prevent replays. Slack and Teams requests are not signed; keep those URLs secret.
 
 Go:
 
 ```go
-func verify(secret string, body []byte, header string) bool {
+func verify(secret, timestamp, header string, body []byte) bool {
+	ts, err := strconv.ParseInt(timestamp, 10, 64)
+	if err != nil || time.Since(time.Unix(ts, 0)).Abs() > 5*time.Minute {
+		return false
+	}
 	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(timestamp + "."))
 	mac.Write(body)
 	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	return subtle.ConstantTimeCompare([]byte(want), []byte(header)) == 1
@@ -118,18 +145,28 @@ func verify(secret string, body []byte, header string) bool {
 Python:
 
 ```python
-import hmac, hashlib
+import hashlib, hmac, time
 
-def verify(secret: str, body: bytes, header: str) -> bool:
-    want = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+def verify(secret: str, timestamp: str, header: str, body: bytes) -> bool:
+    try:
+        if abs(time.time() - int(timestamp)) > 300:
+            return False
+    except ValueError:
+        return False
+    msg = timestamp.encode() + b"." + body
+    want = "sha256=" + hmac.new(secret.encode(), msg, hashlib.sha256).hexdigest()
     return hmac.compare_digest(want, header)
 ```
 
 ## Delivery and history
 
-Alerts are delivered in the background. Up to three attempts are made, waiting 1 second and then 5 seconds between them. Timeouts, network errors, `429` and `5xx` answers are retried; other `4xx` answers and redirects are not (redirects are never followed). Each request times out after 10 seconds.
+Alerts are delivered from the database, not from memory. When a threshold is reached the alert is recorded as `pending`, and a dispatcher on any instance picks it up, so alerts survive restarts and crashes. Delivery uses the channel as it is at that moment: a changed URL or rotated secret applies to alerts still waiting, and an alert for a channel that was disabled or deleted in the meantime ends as `cancelled`.
 
-`GET /api/v1/orgs/:org_id/budget-alerts/events?limit=50` lists the latest alerts, newest first, with `status` (`pending`, `sent` or `failed`), the number of `attempts` and a static `last_error_code`:
+Up to three attempts are made, waiting 1 second and then 5 seconds between them. A destination that answers `429` or `503` with `Retry-After` is waited for, up to one minute. Timeouts, network errors, `429` and `5xx` answers are retried; other `4xx` answers and redirects are not (redirects are never followed). Each request times out after 10 seconds. At most four alerts are sent at the same time per instance.
+
+On shutdown VoidLLM stops picking up alerts and gives running deliveries a few seconds to finish. Anything unfinished is released without counting an attempt, and is delivered after the restart or by another instance. Because a delivery can be interrupted after the destination received it, an alert may in rare cases arrive twice; use the `id` to deduplicate.
+
+`GET /api/v1/orgs/:org_id/budget-alerts/events?limit=50` lists the latest alerts, newest first, with `status` (`pending`, `sent`, `failed` or `cancelled`), the number of `attempts` and a static `last_error_code`:
 
 | Code | Meaning |
 |---|---|
@@ -138,17 +175,17 @@ Alerts are delivered in the background. Up to three attempts are made, waiting 1
 | `blocked_destination` | The destination resolved to an internal address |
 | `http_3xx`, `http_4xx`, `http_5xx` | The destination answered with that class of status |
 | `decrypt` | The stored URL could not be decrypted (wrong encryption key) |
-| `queue_full` | Too many alerts were waiting; the alert was dropped |
-| `shutdown` | VoidLLM stopped before delivery finished |
+| `channel_unavailable` | The channel was disabled or deleted before delivery |
+| `unlicensed` | The license no longer covers budget alerts |
 
 Response bodies of destinations are never stored or logged, and neither are destination URLs.
 
-History is kept for 90 days by default. Change it with `settings.retention.budget_alert_events` (a duration such as `720h`; a negative value keeps it forever).
+History is kept for 90 days by default. Change it with `settings.retention.budget_alert_events` (a duration such as `1000h`; a negative value keeps it forever). The age counts from the start of the budget window an alert belongs to, and is never shorter than 40 days, so the record that prevents an alert from repeating is never removed while its window is still running.
 
 ## Deduplication and multiple instances
 
-Before sending, an instance records the alert in the database under a unique key made of channel, budget, window and threshold. Only the instance whose insert succeeded sends, so an alert is sent once even when several instances share one database, or after a restart. Deleting and re-creating a channel starts fresh, and so does a threshold that was edited into a channel.
+Before sending, an instance records the alert in the database under a unique key made of channel, budget, window and threshold. Only the instance whose insert succeeded creates the alert, so it is sent once even when several instances share one database, or after a restart. Deleting and re-creating a channel starts fresh, and so does a threshold that was edited into a channel.
 
 Accuracy depends on the budget counters. With one instance, or several instances sharing Redis for budgets, every instance sees the full usage. Several instances with in-memory counters each see only their own traffic, so alerts fire later than they should, the same way budget limits are enforced too loosely there.
 
-An alert that was recorded but not delivered because the process was killed stays `pending` and is not retried after a restart.
+Limitation: usage is checked once a minute. A threshold that is crossed after the last check of a window (for example in the final seconds before midnight UTC) is not alerted, because the next check already belongs to the new window.
