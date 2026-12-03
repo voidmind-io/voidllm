@@ -1911,7 +1911,9 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
   const isIam = isBedrock && bedrockAuth === 'iam'
   // An existing exact name that merely contains '*' stays exact until it is renamed.
   const isPattern = isPatternName(name.trim()) && (!!model.is_pattern || name.trim() !== model.name)
-  const nameError = errors.name ?? (name.includes('*') ? (validatePatternName(name.trim()) ?? undefined) : undefined)
+  // An unchanged existing exact name that contains '*' is never rejected.
+  const keepsLegacyName = !model.is_pattern && name.trim() === model.name
+  const nameError = errors.name ?? (name.includes('*') && !keepsLegacyName ? (validatePatternName(name.trim()) ?? undefined) : undefined)
 
   const fallbackOptions: SelectOption[] = useMemo(() => {
     const allModels = modelsData?.data ?? []
@@ -1926,7 +1928,7 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
   function handleSubmit(e: React.FormEvent | React.MouseEvent) {
     e.preventDefault()
 
-    const patternNameError = validatePatternName(name.trim())
+    const patternNameError = keepsLegacyName ? null : validatePatternName(name.trim())
     if (patternNameError || (isPattern && PATTERN_PROVIDERS_BLOCKED.includes(provider))) {
       setErrors({
         name: patternNameError ?? undefined,

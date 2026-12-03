@@ -9,12 +9,14 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -1595,8 +1597,8 @@ func (p *ProxyHandler) buildUpstreamRequest(c fiber.Ctx, model Model, body []byt
 	if err != nil {
 		upstreamCancel()
 		p.Log.LogAttrs(c.Context(), slog.LevelError, "failed to build upstream request",
-			slog.String("url", upstreamURL),
-			slog.String("error", err.Error()),
+			slog.String("model", model.Name),
+			slog.String("error_kind", fmt.Sprintf("%T", err)),
 		)
 		if err := apierror.SendProxy(c, fiber.StatusInternalServerError, "internal_error", "failed to build upstream request"); err != nil {
 			return nil, nil, nil, err
@@ -2997,13 +2999,25 @@ func spanURL(u *url.URL, m Model) string {
 	return out
 }
 
-// transportErrText returns the text of a transport error without the request
+// transportErrText classifies a transport error as a static message without the request
 // URL that net/http embeds in it, so neither logs nor spans carry the URL and
 // with it a client-chosen model id.
 func transportErrText(err error) string {
-	var ue *url.Error
-	if errors.As(err, &ue) && ue.Err != nil {
-		return ue.Err.Error()
+	var dnsErr *net.DNSError
+	var netErr net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "request canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "request timeout"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "connection reset"
+	case errors.As(err, &dnsErr):
+		return "dns lookup failed"
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return "request timeout"
 	}
-	return err.Error()
+	return "upstream transport error"
 }

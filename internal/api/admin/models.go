@@ -318,7 +318,7 @@ func modelToResponse(m *db.Model, fallbackName string) modelResponse {
 		MaxRetries:            m.MaxRetries,
 		FallbackModelName:     fallbackName,
 		PIIFilter:             m.PIIFilter,
-		IsPattern:             m.MatchPrefix && modelpattern.IsPattern(m.Name),
+		IsPattern:             m.MatchPrefix && modelpattern.IsValidPattern(m.Name),
 		MatchPrefix:           m.MatchPrefix,
 		ProbeModel:            m.ProbeModel,
 		CreatedAt:             m.CreatedAt,
@@ -501,7 +501,7 @@ func (h *Handler) validateUpdatedPattern(ctx context.Context, existing *db.Model
 			}
 		}
 	}
-	legacyName := name == existing.Name && !existing.MatchPrefix
+	legacyName := name == existing.Name
 	out.msg = validateModelPattern(name, matchPrefix, legacyName, providerName, probe, hasAliases, depProviders)
 	if out.msg == "" && matchPrefix && (!existing.MatchPrefix || name != existing.Name) {
 		target, err := h.DB.IsFallbackTarget(ctx, existing.ID)
@@ -522,7 +522,7 @@ func (h *Handler) fallbackTargetIsPattern(ctx context.Context, targetID string) 
 	if err != nil {
 		return false, fmt.Errorf("get fallback target: %w", err)
 	}
-	return target.MatchPrefix && modelpattern.IsPattern(target.Name), nil
+	return target.MatchPrefix && modelpattern.IsValidPattern(target.Name), nil
 }
 
 // modelAAD returns the additional authenticated data used when encrypting or

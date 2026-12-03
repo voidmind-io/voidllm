@@ -230,6 +230,9 @@ func TestPattern_GeminiURLRedactedInSpansAndTransportErrors(t *testing.T) {
 			if strings.Contains(env.logs.String(), secretID) {
 				t.Errorf("logs contain the client chosen id:\n%s", env.logs.String())
 			}
+			if strings.Contains(env.logs.String(), url) {
+				t.Errorf("logs contain the upstream URL %s", url)
+			}
 		})
 	}
 }

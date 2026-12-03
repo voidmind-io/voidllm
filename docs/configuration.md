@@ -222,6 +222,12 @@ name that matches only itself.
 - **Listing.** `GET /v1/models` and `GET /api/v1/me/available-models` list the pattern entry
   as it is (`claude-*`, with `"pattern": true` in the second); they do not expand it.
 
+Discovery lists the concrete ids that an allowlist grants as written; org and team aliases are
+not applied to that list. A pattern entry whose provider or deployments cannot serve a pattern
+(or whose deployments use different providers, which the Admin API prevents but concurrent
+edits could still produce) is not routable; VoidLLM logs a warning for it at startup and treats
+its name as an exact name.
+
 Existing models are not affected: a model becomes a pattern entry only when `match: prefix`
 (`match_prefix: true`) is set, so names that already contained a `*` stay exact names and
 VoidLLM only logs an informational line for each at startup. In the Admin API, `probe_model`

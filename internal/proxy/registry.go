@@ -163,7 +163,7 @@ type Model struct {
 // IsPattern reports whether the model is a pattern entry: it is marked
 // MatchPrefix and its name ends with a single "*". A name that merely contains
 // "*" is an exact name.
-func (m Model) IsPattern() bool { return m.MatchPrefix && modelpattern.IsPattern(m.Name) }
+func (m Model) IsPattern() bool { return m.MatchPrefix && modelpattern.IsValidPattern(m.Name) }
 
 // UpstreamID returns the model id to send upstream: the requested id for a
 // resolved pattern entry, otherwise Name.
@@ -445,13 +445,14 @@ func (r *Registry) Entry(name string) (Model, bool) {
 }
 
 // IsPatternEntry reports whether name is the name of a registered pattern
-// entry.
+// entry that routing serves (a valid pattern name on providers and deployments
+// that take the requested id upstream). Anything else is an exact name.
 func (r *Registry) IsPatternEntry(name string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
 	m, ok := r.models[name]
-	return ok && m.IsPattern()
+	return ok && m.IsPattern() && m.servesPatterns()
 }
 
 // WarnWildcardNames logs an informational warning for every exact entry whose
@@ -462,6 +463,11 @@ func (r *Registry) WarnWildcardNames(log *slog.Logger) {
 	defer r.mu.RUnlock()
 
 	for _, m := range r.sorted {
+		if m.IsPattern() && !m.servesPatterns() {
+			log.LogAttrs(context.Background(), slog.LevelWarn, "pattern entry is not routable: its provider or deployments cannot take the requested model id upstream, or its deployments use different providers",
+				slog.String("model", m.Name),
+			)
+		}
 		if modelpattern.ContainsWildcard(m.Name) && !m.IsPattern() {
 			log.LogAttrs(context.Background(), slog.LevelWarn, "model name contains '*' and is an exact name; set match prefix to make it a pattern entry",
 				slog.String("model", m.Name),

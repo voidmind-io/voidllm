@@ -211,7 +211,7 @@ func (h *Handler) createDeployment(c fiber.Ctx) error {
 	if msg := validateDeploymentBaseURL(req.BaseURL, req.Provider); msg != "" {
 		return apierror.BadRequest(c, msg)
 	}
-	if parent.MatchPrefix && modelpattern.IsPattern(parent.Name) {
+	if parent.MatchPrefix && modelpattern.IsValidPattern(parent.Name) {
 		if msg, perr := h.patternDeploymentMessage(ctx, parent.ID, "", req.Provider); perr != nil {
 			h.Log.ErrorContext(ctx, "create deployment: list deployments", slog.String("error", perr.Error()))
 			return apierror.InternalError(c, "failed to get model deployments")
@@ -413,7 +413,7 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 	if msg := validateDeploymentBaseURL(mergedBaseURL, mergedProvider); msg != "" {
 		return apierror.BadRequest(c, msg)
 	}
-	if parent.MatchPrefix && modelpattern.IsPattern(parent.Name) {
+	if parent.MatchPrefix && modelpattern.IsValidPattern(parent.Name) {
 		if msg, perr := h.patternDeploymentMessage(ctx, parent.ID, deploymentID, mergedProvider); perr != nil {
 			h.Log.ErrorContext(ctx, "update deployment: list deployments", slog.String("error", perr.Error()))
 			return apierror.InternalError(c, "failed to get model deployments")

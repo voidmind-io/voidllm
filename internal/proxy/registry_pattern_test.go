@@ -1,9 +1,12 @@
 package proxy
 
 import (
+	"context"
 	"errors"
 	"log/slog"
+	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/config"
@@ -148,5 +151,49 @@ func TestRegistry_WarnWildcardNames(t *testing.T) {
 	}
 	if strings.Contains(out, "plain") {
 		t.Errorf("warning output names an exact entry:\n%s", out)
+	}
+}
+
+func TestRegistry_FlaggedMalformedOrUnroutablePatternIsNeverAPattern(t *testing.T) {
+	t.Parallel()
+
+	r := patternRegistry(t,
+		config.ModelConfig{Name: "foo**", Match: "prefix", Provider: "openai", BaseURL: "http://a"},
+		config.ModelConfig{Name: "bed-*", Match: "prefix", Provider: "bedrock", Region: "us-east-1", BedrockModelID: "x"},
+		config.ModelConfig{Name: "ok-*", Match: "prefix", Provider: "openai", BaseURL: "http://a"},
+	)
+	if _, err := r.Resolve("foo-x"); !errors.Is(err, ErrModelNotFound) {
+		t.Errorf("flagged foo** resolved: %v", err)
+	}
+	for name, want := range map[string]bool{"foo**": false, "bed-*": false, "ok-*": true} {
+		if got := r.IsPatternEntry(name); got != want {
+			t.Errorf("IsPatternEntry(%q) = %v, want %v", name, got, want)
+		}
+	}
+	c := NewModelAccessCache()
+	c.SetPatternResolver(r.IsPatternEntry)
+	c.Load(nil, nil, map[string][]string{"k": {"bed-*", "ok-*"}})
+	if c.Check("o", "", "k", "bed-1", "bed-1") {
+		t.Error("an unroutable pattern in an allowlist granted another id")
+	}
+	if !c.Check("o", "", "k", "ok-1", "ok-*") {
+		t.Error("a routable pattern in an allowlist did not grant its id")
+	}
+}
+
+func TestTransportErrTextIsStatic(t *testing.T) {
+	t.Parallel()
+
+	const secret = "gemini-zzclientid-99"
+	raw := &url.Error{Op: "Post", URL: "http://host/v1beta/models/" + secret + ":generateContent", Err: errors.New("weird failure for " + secret)}
+	tests := map[string]error{
+		"refused": &url.Error{Op: "Post", URL: raw.URL, Err: syscall.ECONNREFUSED},
+		"timeout": &url.Error{Op: "Post", URL: raw.URL, Err: context.DeadlineExceeded},
+		"other":   raw,
+	}
+	for name, err := range tests {
+		if got := transportErrText(err); strings.Contains(got, secret) || strings.Contains(got, "http") {
+			t.Errorf("%s: transportErrText = %q leaks the URL or inner text", name, got)
+		}
 	}
 }

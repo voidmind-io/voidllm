@@ -140,3 +140,10 @@ func Covered(allowlist []string, name string, isPattern func(string) bool) bool 
 	}
 	return false
 }
+
+// IsValidPattern reports whether name is a well-formed pattern entry name:
+// exactly one "*", at the end, with a prefix from the model id charset. It is
+// the single check used by config, the Admin API and the runtime.
+func IsValidPattern(name string) bool {
+	return IsPattern(name) && Validate(name) == nil
+}

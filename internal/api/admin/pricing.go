@@ -284,7 +284,7 @@ func (h *Handler) PricingSuggestions(c fiber.Ctx) error {
 // that differ from the list price are only reported when compareDiffs is true:
 // the list price is USD, so a comparison is meaningless in another currency.
 func suggestionFor(cat *pricing.Catalog, m *db.Model, compareDiffs bool) (priceSuggestion, bool) {
-	if m.MatchPrefix && modelpattern.IsPattern(m.Name) {
+	if m.MatchPrefix && modelpattern.IsValidPattern(m.Name) {
 		return patternSuggestion(m)
 	}
 	match, ok := cat.Lookup(m.Provider, m.Name, m.BedrockModelID)

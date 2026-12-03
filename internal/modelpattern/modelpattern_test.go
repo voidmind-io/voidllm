@@ -85,3 +85,12 @@ func TestAllowedProvider(t *testing.T) {
 		}
 	}
 }
+
+func TestIsValidPattern(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]bool{"claude-*": true, "*": true, "foo**": false, "a*b": false, "plain": false, "bad id*": false} {
+		if got := IsValidPattern(name); got != want {
+			t.Errorf("IsValidPattern(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

@@ -468,3 +468,28 @@ func TestModelPattern_AvailableModelsListsConcreteGrants(t *testing.T) {
 		t.Errorf("available models = %v, want gpt-4o and claude-opus-9 (not flagged as pattern)", got)
 	}
 }
+
+func TestModelPattern_PatternBecomesExactKeepingTheLiteralName(t *testing.T) {
+	t.Parallel()
+
+	env := newDropParamsEnv(t)
+	if status, body := patCallEnv(env, "POST", "/api/v1/models", `{"name":"gpt-*","match_prefix":true,"provider":"openai","base_url":"https://api.openai.com/v1","probe_model":"gpt-4o-mini"}`); status != 201 {
+		t.Fatalf("create: %d %s", status, body)
+	}
+	status, body := patCallEnv(env, "PATCH", "/api/v1/models/"+patID(t, env, "gpt-*"), `{"match_prefix":false}`)
+	if status != 200 || strings.Contains(body, "probe_model") || !strings.Contains(body, `"is_pattern":false`) || !strings.Contains(body, `"name":"gpt-*"`) {
+		t.Errorf("pattern to exact with the same name: %d %s", status, body)
+	}
+	if _, err := env.reg.Resolve("gpt-4o"); err == nil {
+		t.Error("the exact gpt-* still serves other ids")
+	}
+}
+
+func TestModelPattern_MalformedFlaggedNameRejected(t *testing.T) {
+	t.Parallel()
+
+	env := newDropParamsEnv(t)
+	if status, _ := patCallEnv(env, "POST", "/api/v1/models", `{"name":"foo**","match_prefix":true,"provider":"openai","base_url":"https://api.openai.com/v1"}`); status != 400 {
+		t.Errorf("flagged foo**: status %d, want 400", status)
+	}
+}

@@ -189,6 +189,25 @@ describe('Models page - pattern entries', () => {
     expect(body.aliases).toBeUndefined()
   })
 
+  it('does not reject an unchanged existing exact name that contains *', async () => {
+    const captured = new Map<string, string>()
+    const legacy = makeModel({ id: 'model-9', name: 'foo*bar', is_pattern: false })
+    setupFetch(
+      [{ matcher: (u) => u.includes('/api/v1/models/model-9'), method: 'PATCH', response: legacy }, ...modelEntries([legacy])],
+      captured,
+    )
+    wrap(<ModelsPage />)
+    const row = (await screen.findByText('foo*bar')).closest('tr') as HTMLElement
+    await userEvent.click(within(row).getByTitle('Edit model'))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).queryByText(/only a single/i)).toBeNull()
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), '/x')
+    await userEvent.click(within(dialog).getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(captured.has('PATCH:/api/v1/models/model-9')).toBe(true))
+    const body = JSON.parse(captured.get('PATCH:/api/v1/models/model-9') as string) as Record<string, unknown>
+    expect(body.match_prefix).toBeUndefined()
+  })
+
   it('excludes pattern entries from the fallback select', async () => {
     setupFetch(modelEntries())
     wrap(<ModelsPage />)
