@@ -74,6 +74,7 @@ func newRedisTPM(t *testing.T) (*tpmHarness, *miniredis.Miniredis) {
 	t.Cleanup(func() { _ = client.Close() })
 	clock := newFakeClock(tpmNow)
 	rc := NewRedisCheckerWithClock(client, slog.New(slog.NewTextHandler(io.Discard, nil)), clock.Now)
+	rc.callTimeout = 10 * time.Second
 	settle := func() {}
 	return &tpmHarness{backend: rc, clock: clock, settle: settle}, mr
 }
