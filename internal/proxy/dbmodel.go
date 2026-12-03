@@ -117,6 +117,7 @@ func ModelFromDB(ctx context.Context, store *db.DB, encKey []byte, m *db.Model, 
 		FallbackModelName: fallbackName,
 		PIIFilter:         m.PIIFilter,
 		ProbeModel:        m.ProbeModel,
+		MatchPrefix:       m.MatchPrefix,
 	}, nil
 }
 

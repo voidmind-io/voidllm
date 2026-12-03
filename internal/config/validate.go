@@ -475,7 +475,7 @@ func (c *Config) validate() error {
 			errs = append(errs, fmt.Errorf("model %q: fallback target %q not found", m.Name, m.Fallback))
 			continue
 		}
-		if modelpattern.IsPattern(target.Name) {
+		if target.IsPattern() {
 			errs = append(errs, fmt.Errorf("model %q: fallback target %q is a pattern entry and cannot be a fallback target", m.Name, m.Fallback))
 			continue
 		}
@@ -636,10 +636,12 @@ func validateBedrock(prefix, modelPrefix, baseURL, region, modelID, auth, roleAR
 	return errs
 }
 
-// validateModelPattern checks the wildcard rules of one model entry: a "*" is
-// only valid as the last character of the name, pattern entries run on
-// providers that take the requested model id as the upstream id, carry no
-// aliases, and probe_model is only set on a pattern entry and matches it.
+// validateModelPattern checks the pattern rules of one model entry. A model is
+// a pattern entry only with match: prefix; then its name must end with a single
+// "*", it runs on providers that take the requested model id as the upstream id
+// (all deployments on one provider), carries no aliases, and probe_model
+// matches the pattern. Names of exact models are not restricted, so names that
+// contain "*" from before pattern entries existed keep loading.
 func validateModelPattern(prefix string, m ModelConfig) []error {
 	var errs []error
 	for _, alias := range m.Aliases {
@@ -647,14 +649,18 @@ func validateModelPattern(prefix string, m ModelConfig) []error {
 			errs = append(errs, fmt.Errorf("%s.aliases: alias %q must not contain %q", prefix, alias, modelpattern.Wildcard))
 		}
 	}
-	if err := modelpattern.Validate(m.Name); err != nil {
-		errs = append(errs, fmt.Errorf("%s.name: %w", prefix, err))
+	if m.Match != "" && m.Match != MatchPrefix {
+		errs = append(errs, fmt.Errorf("%s.match: must be empty or %q, got %q", prefix, MatchPrefix, m.Match))
 		return errs
 	}
-	if !modelpattern.IsPattern(m.Name) {
+	if !m.IsPattern() {
 		if m.ProbeModel != "" {
-			errs = append(errs, fmt.Errorf("%s.probe_model: only valid for a pattern entry (name ending with %q)", prefix, modelpattern.Wildcard))
+			errs = append(errs, fmt.Errorf("%s.probe_model: only valid for a pattern entry (match: %s)", prefix, MatchPrefix))
 		}
+		return errs
+	}
+	if err := modelpattern.Validate(m.Name); err != nil || !modelpattern.IsPattern(m.Name) {
+		errs = append(errs, fmt.Errorf("%s.name: match: %s needs a name ending with a single %q such as \"claude-*\"", prefix, MatchPrefix, modelpattern.Wildcard))
 		return errs
 	}
 	if len(m.Aliases) > 0 {
@@ -668,6 +674,8 @@ func validateModelPattern(prefix string, m ModelConfig) []error {
 	for j, d := range m.Deployments {
 		if !modelpattern.AllowedProvider(d.Provider) {
 			errs = append(errs, fmt.Errorf("%s.deployments[%d].provider: %q cannot back a pattern entry", prefix, j, d.Provider))
+		} else if d.Provider != m.Deployments[0].Provider {
+			errs = append(errs, fmt.Errorf("%s.deployments[%d].provider: all deployments of a pattern entry must use the same provider", prefix, j))
 		}
 	}
 	if m.ProbeModel != "" && !modelpattern.Match(m.Name, m.ProbeModel) {

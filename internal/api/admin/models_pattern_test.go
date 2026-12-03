@@ -57,15 +57,15 @@ func TestModelPattern_CreateValidation(t *testing.T) {
 		wantStatus int
 		wantIn     string
 	}{
-		{"valid pattern", `{"name":"claude-*","provider":"anthropic","base_url":"https://api.anthropic.com","probe_model":"claude-haiku-4-5"}`, 201, `"is_pattern":true`},
-		{"valid catch-all", `{"name":"*","provider":"openai","base_url":"https://api.openai.com/v1"}`, 201, `"is_pattern":true`},
+		{"valid pattern", `{"name":"claude-*","match_prefix":true,"provider":"anthropic","base_url":"https://api.anthropic.com","probe_model":"claude-haiku-4-5"}`, 201, `"is_pattern":true`},
+		{"valid catch-all", `{"name":"*","match_prefix":true,"provider":"openai","base_url":"https://api.openai.com/v1"}`, 201, `"is_pattern":true`},
 		{"exact entry is not a pattern", `{"name":"gpt-4o","provider":"openai","base_url":"https://api.openai.com/v1"}`, 201, `"is_pattern":false`},
-		{"wildcard in the middle", `{"name":"cl*ude","provider":"anthropic","base_url":"https://api.anthropic.com"}`, 400, "last character"},
-		{"double wildcard", `{"name":"claude-**","provider":"anthropic","base_url":"https://api.anthropic.com"}`, 400, "last character"},
-		{"bedrock rejected", `{"name":"claude-*","provider":"bedrock","region":"eu-central-1","bedrock_model_id":"eu.anthropic.claude-sonnet-4-5-20250929-v1:0"}`, 400, "cannot back a pattern"},
-		{"azure rejected", `{"name":"gpt-*","provider":"azure","base_url":"https://x.openai.azure.com","azure_deployment":"d"}`, 400, "cannot back a pattern"},
-		{"aliases rejected", `{"name":"claude-*","provider":"anthropic","base_url":"https://api.anthropic.com","aliases":["claude"]}`, 400, "aliases"},
-		{"probe model must match", `{"name":"claude-*","provider":"anthropic","base_url":"https://api.anthropic.com","probe_model":"gpt-4o"}`, 400, "probe_model"},
+		{"wildcard in the middle", `{"name":"cl*ude","provider":"anthropic","base_url":"https://api.anthropic.com"}`, 400, "match_prefix"},
+		{"double wildcard", `{"name":"claude-**","match_prefix":true,"provider":"anthropic","base_url":"https://api.anthropic.com"}`, 400, "single"},
+		{"bedrock rejected", `{"name":"claude-*","match_prefix":true,"provider":"bedrock","region":"eu-central-1","bedrock_model_id":"eu.anthropic.claude-sonnet-4-5-20250929-v1:0"}`, 400, "cannot back a pattern"},
+		{"azure rejected", `{"name":"gpt-*","match_prefix":true,"provider":"azure","base_url":"https://x.openai.azure.com","azure_deployment":"d"}`, 400, "cannot back a pattern"},
+		{"aliases rejected", `{"name":"claude-*","match_prefix":true,"provider":"anthropic","base_url":"https://api.anthropic.com","aliases":["claude"]}`, 400, "aliases"},
+		{"probe model must match", `{"name":"claude-*","match_prefix":true,"provider":"anthropic","base_url":"https://api.anthropic.com","probe_model":"gpt-4o"}`, 400, "probe_model"},
 		{"probe model on exact entry", `{"name":"claude-x","provider":"anthropic","base_url":"https://api.anthropic.com","probe_model":"claude-x"}`, 400, "probe_model"},
 		{"alias with wildcard", `{"name":"plain","provider":"openai","base_url":"https://api.openai.com/v1","aliases":["a*"]}`, 400, "alias"},
 	}
@@ -87,7 +87,7 @@ func TestModelPattern_RegistryAndFallbackAndDeployments(t *testing.T) {
 
 	env := newDropParamsEnv(t)
 
-	status, body := patCallEnv(env, "POST", "/api/v1/models", `{"name":"claude-*","provider":"anthropic","base_url":"https://api.anthropic.com"}`)
+	status, body := patCallEnv(env, "POST", "/api/v1/models", `{"name":"claude-*","match_prefix":true,"provider":"anthropic","base_url":"https://api.anthropic.com"}`)
 	if status != 201 {
 		t.Fatalf("create pattern: %d %s", status, body)
 	}
@@ -131,14 +131,14 @@ func TestModelPattern_UpdateValidation(t *testing.T) {
 	if status, body := patCallEnv(env, "POST", "/api/v1/models", `{"name":"plain","provider":"openai","base_url":"https://api.openai.com/v1","aliases":["p"]}`); status != 201 {
 		t.Fatalf("create: %d %s", status, body)
 	}
-	if status, body := patCallEnv(env, "POST", "/api/v1/models", `{"name":"gpt-*","provider":"openai","base_url":"https://api.openai.com/v1"}`); status != 201 {
+	if status, body := patCallEnv(env, "POST", "/api/v1/models", `{"name":"gpt-*","match_prefix":true,"provider":"openai","base_url":"https://api.openai.com/v1"}`); status != 201 {
 		t.Fatalf("create pattern: %d %s", status, body)
 	}
 	plainID := patID(t, env, "plain")
 	patternID := patID(t, env, "gpt-*")
 
 	// Renaming an entry that has aliases into a pattern is rejected.
-	if status, body := patCallEnv(env, "PATCH", "/api/v1/models/"+plainID, `{"name":"plain-*"}`); status != 400 || !strings.Contains(body, "aliases") {
+	if status, body := patCallEnv(env, "PATCH", "/api/v1/models/"+plainID, `{"name":"plain-*","match_prefix":true}`); status != 400 || !strings.Contains(body, "aliases") {
 		t.Errorf("rename with aliases: %d %s, want 400", status, body)
 	}
 	// Moving a pattern entry to bedrock is rejected.
@@ -212,8 +212,8 @@ func TestModelPattern_AccessNamesAndSubsets(t *testing.T) {
 			app, database, keyCache := setupModelTestApp(t, fmt.Sprintf("file:modelpat_access_%d?mode=memory&cache=private", i))
 			sys := addTestKey(t, keyCache, auth.RoleSystemAdmin, "")
 			for _, m := range []string{
-				`{"name":"claude-*","provider":"anthropic","base_url":"https://api.anthropic.com"}`,
-				`{"name":"claude-opus-*","provider":"anthropic","base_url":"https://api.anthropic.com"}`,
+				`{"name":"claude-*","match_prefix":true,"provider":"anthropic","base_url":"https://api.anthropic.com"}`,
+				`{"name":"claude-opus-*","match_prefix":true,"provider":"anthropic","base_url":"https://api.anthropic.com"}`,
 				`{"name":"gpt-4o","provider":"openai","base_url":"https://api.openai.com/v1"}`,
 			} {
 				if status, body := patCall(t, app, "POST", modelURL(), sys, m); status != 201 {
@@ -249,8 +249,8 @@ func TestModelPattern_PricingSuggestionListsUnpricedPattern(t *testing.T) {
 
 	app, database, keyCache := setupTestApp(t, "file:modelpat_suggestions?mode=memory&cache=private")
 	key := addTestKey(t, keyCache, auth.RoleSystemAdmin, "")
-	unpriced := mustCreateModelRow(t, database, db.CreateModelParams{Name: "claude-*", Provider: "anthropic", Source: "api"})
-	_ = mustCreateModelRow(t, database, db.CreateModelParams{Name: "gpt-*", Provider: "openai", Source: "api", InputPricePer1M: 1, OutputPricePer1M: 2})
+	unpriced := mustCreateModelRow(t, database, db.CreateModelParams{Name: "claude-*", MatchPrefix: true, Provider: "anthropic", Source: "api"})
+	_ = mustCreateModelRow(t, database, db.CreateModelParams{Name: "gpt-*", MatchPrefix: true, Provider: "openai", Source: "api", InputPricePer1M: 1, OutputPricePer1M: 2})
 
 	status, body := pricingGet(t, app, key, "/api/v1/pricing/suggestions")
 	if status != 200 {
@@ -271,8 +271,8 @@ func TestModelPattern_BudgetUnpricedModelsIncludesPattern(t *testing.T) {
 
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	models := []config.ModelConfig{
-		{Name: "claude-*", Provider: "anthropic", BaseURL: "http://localhost:1"},
-		{Name: "gpt-*", Provider: "openai", BaseURL: "http://localhost:1", Pricing: config.PricingConfig{InputPer1M: 1, OutputPer1M: 2}},
+		{Name: "claude-*", Match: "prefix", Provider: "anthropic", BaseURL: "http://localhost:1"},
+		{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: "http://localhost:1", Pricing: config.PricingConfig{InputPer1M: 1, OutputPer1M: 2}},
 	}
 	f := newBudgetFixture(t, "BudgetPatternUnpriced", true, now, models)
 	got := f.status(t, f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, ID: "pm", UserID: f.userB.ID}))
@@ -286,7 +286,7 @@ func TestModelPattern_AvailableModelsFlagsPatterns(t *testing.T) {
 
 	env := newDropParamsEnv(t)
 	for _, m := range []string{
-		`{"name":"claude-*","provider":"anthropic","base_url":"https://api.anthropic.com"}`,
+		`{"name":"claude-*","match_prefix":true,"provider":"anthropic","base_url":"https://api.anthropic.com"}`,
 		`{"name":"gpt-4o","provider":"openai","base_url":"https://api.openai.com/v1"}`,
 	} {
 		if status, body := patCallEnv(env, "POST", "/api/v1/models", m); status != 201 {
@@ -312,5 +312,159 @@ func TestModelPattern_AvailableModelsFlagsPatterns(t *testing.T) {
 	}
 	if len(got) != 2 || !got["claude-*"] || got["gpt-4o"] {
 		t.Errorf("available models = %v, want claude-* flagged as pattern and gpt-4o not", got)
+	}
+}
+
+func TestModelPattern_RenameIntoPatternRejectedForFallbackTarget(t *testing.T) {
+	t.Parallel()
+
+	env := newDropParamsEnv(t)
+	for _, m := range []string{
+		`{"name":"backup","provider":"openai","base_url":"https://api.openai.com/v1"}`,
+		`{"name":"main","provider":"openai","base_url":"https://api.openai.com/v1","fallback_model_name":"backup"}`,
+		`{"name":"free","provider":"openai","base_url":"https://api.openai.com/v1"}`,
+	} {
+		if status, body := patCallEnv(env, "POST", "/api/v1/models", m); status != 201 {
+			t.Fatalf("create: %d %s", status, body)
+		}
+	}
+	status, body := patCallEnv(env, "PATCH", "/api/v1/models/"+patID(t, env, "backup"), `{"name":"backup-*","match_prefix":true}`)
+	if status != 409 || !strings.Contains(body, "fallback target") {
+		t.Errorf("rename fallback target into pattern: %d %s, want 409", status, body)
+	}
+	if status, body := patCallEnv(env, "PATCH", "/api/v1/models/"+patID(t, env, "free"), `{"name":"free-*","match_prefix":true}`); status != 200 || !strings.Contains(body, `"is_pattern":true`) {
+		t.Errorf("rename a free model into a pattern: %d %s, want 200", status, body)
+	}
+}
+
+func TestModelPattern_BackToExactClearsProbeModel(t *testing.T) {
+	t.Parallel()
+
+	env := newDropParamsEnv(t)
+	if status, body := patCallEnv(env, "POST", "/api/v1/models", `{"name":"gpt-*","match_prefix":true,"provider":"openai","base_url":"https://api.openai.com/v1","probe_model":"gpt-4o-mini"}`); status != 201 {
+		t.Fatalf("create: %d %s", status, body)
+	}
+	id := patID(t, env, "gpt-*")
+	status, body := patCallEnv(env, "PATCH", "/api/v1/models/"+id, `{"name":"gpt-exact","match_prefix":false}`)
+	if status != 200 || strings.Contains(body, "probe_model") || !strings.Contains(body, `"is_pattern":false`) {
+		t.Errorf("back to exact: %d %s, want 200 without probe_model", status, body)
+	}
+	if m, ok := env.reg.Entry("gpt-exact"); !ok || m.ProbeModel != "" || m.IsPattern() {
+		t.Errorf("registry entry = %+v, %v", m, ok)
+	}
+}
+
+func TestModelPattern_LegacyWildcardNameIsExactAndEditable(t *testing.T) {
+	t.Parallel()
+
+	env := newDropParamsEnv(t)
+	legacy := mustCreateModelRow(t, env.db, db.CreateModelParams{Name: "foo-*", Provider: "openai", Source: "api"})
+	if legacy.MatchPrefix {
+		t.Fatal("a row created without the flag is a pattern")
+	}
+	// Editing other fields of a legacy exact name keeps working.
+	if status, body := patCallEnv(env, "PATCH", "/api/v1/models/"+legacy.ID, `{"max_context_tokens":1000}`); status != 200 || !strings.Contains(body, `"is_pattern":false`) {
+		t.Errorf("update legacy: %d %s", status, body)
+	}
+	// A new name with * needs the flag.
+	if status, _ := patCallEnv(env, "POST", "/api/v1/models", `{"name":"bar-*","provider":"openai","base_url":"https://api.openai.com/v1"}`); status != 400 {
+		t.Errorf("create bar-* without match_prefix: %d, want 400", status)
+	}
+}
+
+func TestModelPattern_DeploymentsMustShareOneProvider(t *testing.T) {
+	t.Parallel()
+
+	env := newDropParamsEnv(t)
+	if status, body := patCallEnv(env, "POST", "/api/v1/models", `{"name":"gpt-*","match_prefix":true,"provider":"openai","strategy":"round-robin"}`); status != 201 {
+		t.Fatalf("create: %d %s", status, body)
+	}
+	id := patID(t, env, "gpt-*")
+	if status, body := patCallEnv(env, "POST", "/api/v1/models/"+id+"/deployments", `{"name":"a","provider":"openai","base_url":"https://api.openai.com/v1"}`); status != 201 {
+		t.Fatalf("first deployment: %d %s", status, body)
+	}
+	status, body := patCallEnv(env, "POST", "/api/v1/models/"+id+"/deployments", `{"name":"b","provider":"vllm","base_url":"http://vllm:8000/v1"}`)
+	if status != 400 || !strings.Contains(body, "same provider") {
+		t.Errorf("second deployment on another provider: %d %s, want 400", status, body)
+	}
+	if status, body := patCallEnv(env, "POST", "/api/v1/models/"+id+"/deployments", `{"name":"c","provider":"openai","base_url":"https://eu.api.openai.com/v1"}`); status != 201 {
+		t.Errorf("second deployment on the same provider: %d %s, want 201", status, body)
+	}
+}
+
+func TestModelPattern_AliasCreationNotBlockedByCatchAll(t *testing.T) {
+	t.Parallel()
+
+	env := newDropParamsEnv(t)
+	for _, m := range []string{
+		`{"name":"*","match_prefix":true,"provider":"openai","base_url":"https://api.openai.com/v1"}`,
+		`{"name":"gpt-4o","provider":"openai","base_url":"https://api.openai.com/v1"}`,
+	} {
+		if status, body := patCallEnv(env, "POST", "/api/v1/models", m); status != 201 {
+			t.Fatalf("create: %d %s", status, body)
+		}
+	}
+	// An alias on an exact model, and an org alias, are accepted although the
+	// catch-all pattern would match their names.
+	if status, body := patCallEnv(env, "POST", "/api/v1/models", `{"name":"o3","provider":"openai","base_url":"https://api.openai.com/v1","aliases":["smart"]}`); status != 201 {
+		t.Errorf("model alias beside a catch-all: %d %s", status, body)
+	}
+	org := mustCreateOrg(t, env.db, "Alias Org", "pattern-alias-org")
+	user := mustCreateUser(t, env.db, "alias-owner@example.com", "Owner")
+	orgAdmin := addRegistryTestKey(t, env.keys, auth.RoleOrgAdmin, org.ID, user.ID)
+	status, body := patCall(t, env.app, "POST", orgAliasURL(org.ID), orgAdmin, `{"alias":"fast","model_name":"gpt-4o"}`)
+	if status != 201 {
+		t.Errorf("org alias beside a catch-all: %d %s", status, body)
+	}
+}
+
+func TestModelPattern_AllowlistStoresCanonicalNames(t *testing.T) {
+	t.Parallel()
+
+	env := newDropParamsEnv(t)
+	if status, body := patCallEnv(env, "POST", "/api/v1/models", `{"name":"gpt-4o","provider":"openai","base_url":"https://api.openai.com/v1","aliases":["smart"]}`); status != 201 {
+		t.Fatalf("create: %d %s", status, body)
+	}
+	org := mustCreateOrg(t, env.db, "Canon Org", "pattern-canon-org")
+	status, body := patCallEnv(env, "PUT", orgModelAccessURL(org.ID), `{"models":["smart"]}`)
+	if status != 200 || !strings.Contains(body, `"gpt-4o"`) || strings.Contains(body, "smart") {
+		t.Errorf("alias in allowlist: %d %s, want the canonical name stored", status, body)
+	}
+}
+
+func TestModelPattern_AvailableModelsListsConcreteGrants(t *testing.T) {
+	t.Parallel()
+
+	env := newDropParamsEnv(t)
+	for _, m := range []string{
+		`{"name":"claude-*","match_prefix":true,"provider":"anthropic","base_url":"https://api.anthropic.com"}`,
+		`{"name":"gpt-4o","provider":"openai","base_url":"https://api.openai.com/v1"}`,
+	} {
+		if status, body := patCallEnv(env, "POST", "/api/v1/models", m); status != 201 {
+			t.Fatalf("create: %d %s", status, body)
+		}
+	}
+	// The system admin test key has no org, so its org scope is "".
+	env.access.Load(map[string][]string{"": {"claude-opus-9", "gpt-4o"}}, nil, nil)
+	status, body := patCallEnv(env, "GET", "/api/v1/me/available-models", "")
+	if status != 200 {
+		t.Fatalf("status %d %s", status, body)
+	}
+	var out struct {
+		Models []struct {
+			Name    string `json:"name"`
+			Pattern bool   `json:"pattern"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, m := range out.Models {
+		got[m.Name] = m.Pattern
+	}
+	pattern, ok := got["claude-opus-9"]
+	if len(got) != 2 || !ok || pattern {
+		t.Errorf("available models = %v, want gpt-4o and claude-opus-9 (not flagged as pattern)", got)
 	}
 }

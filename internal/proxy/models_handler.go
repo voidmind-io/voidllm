@@ -55,6 +55,13 @@ func (p *ProxyHandler) ModelsHandler(c fiber.Ctx) error {
 			Aliases: m.Aliases,
 		}
 	}
+	// Concrete ids granted one by one that a pattern entry serves are listed
+	// as items of their own next to the pattern entry.
+	if keyInfo != nil {
+		for _, g := range ConcreteGrants(p.Registry, p.AccessCache, keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID) {
+			data = append(data, modelEntry{ID: g.ConcreteID(), Object: "model", OwnedBy: "voidllm"})
+		}
+	}
 
 	return c.JSON(modelsResponse{Object: "list", Data: data})
 }

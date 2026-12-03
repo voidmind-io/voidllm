@@ -35,7 +35,11 @@ func bodyModel(t *testing.T, body string) string {
 }
 
 func patternModel(name, provider, url string) config.ModelConfig {
-	return config.ModelConfig{Name: name, Provider: provider, BaseURL: url, APIKey: upstreamSecret}
+	m := config.ModelConfig{Name: name, Provider: provider, BaseURL: url, APIKey: upstreamSecret}
+	if strings.HasSuffix(name, "*") {
+		m.Match = config.MatchPrefix
+	}
+	return m
 }
 
 func TestPattern_OpenAIUpstreamModelAndUsageNames(t *testing.T) {
@@ -289,6 +293,7 @@ func TestModelAccessCache_CheckMatrix(t *testing.T) {
 	t.Parallel()
 
 	c := proxy.NewModelAccessCache()
+	c.SetPatternResolver(func(name string) bool { return strings.HasSuffix(name, "*") })
 	c.Load(
 		map[string][]string{"org": {"claude-*", "gpt-4o"}},
 		map[string][]string{"team": {"claude-*"}},

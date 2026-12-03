@@ -19,6 +19,7 @@ func TestValidate_ModelPatterns(t *testing.T) {
 			name: "valid pattern entry with probe model",
 			models: `
   - name: "claude-*"
+    match: prefix
     provider: anthropic
     base_url: https://api.anthropic.com
     api_key: k
@@ -29,6 +30,7 @@ func TestValidate_ModelPatterns(t *testing.T) {
 			name: "catch-all pattern and exact entry",
 			models: `
   - name: "*"
+    match: prefix
     provider: openai
     base_url: https://api.openai.com/v1
     api_key: k
@@ -42,16 +44,60 @@ func TestValidate_ModelPatterns(t *testing.T) {
 			name: "wildcard not at the end",
 			models: `
   - name: "cl*ude"
+    match: prefix
     provider: anthropic
     base_url: https://api.anthropic.com
     api_key: k
 `,
-			wantErr: []string{"models[0].name", "single trailing"},
+			wantErr: []string{"models[0].name", "single"},
+		},
+		{
+			name: "legacy exact names containing a wildcard still load",
+			models: `
+  - name: "foo-*"
+    provider: openai
+    base_url: https://api.openai.com/v1
+    api_key: k
+  - name: "cl*ude"
+    provider: openai
+    base_url: https://api.openai.com/v1
+    api_key: k
+`,
+		},
+		{
+			name: "unknown match value",
+			models: `
+  - name: "foo-*"
+    match: suffix
+    provider: openai
+    base_url: https://api.openai.com/v1
+    api_key: k
+`,
+			wantErr: []string{"models[0].match"},
+		},
+		{
+			name: "mixed deployment providers rejected",
+			models: `
+  - name: "gpt-*"
+    match: prefix
+    provider: openai
+    strategy: round-robin
+    deployments:
+      - name: a
+        provider: openai
+        base_url: https://api.openai.com/v1
+        api_key: k
+      - name: b
+        provider: vllm
+        base_url: http://vllm:8000/v1
+`,
+			wantErr: []string{"deployments[1].provider", "same provider"},
 		},
 		{
 			name: "two wildcards",
 			models: `
   - name: "claude-**"
+    match: prefix
     provider: anthropic
     base_url: https://api.anthropic.com
     api_key: k
@@ -62,10 +108,12 @@ func TestValidate_ModelPatterns(t *testing.T) {
 			name: "duplicate pattern",
 			models: `
   - name: "claude-*"
+    match: prefix
     provider: anthropic
     base_url: https://api.anthropic.com
     api_key: k
   - name: "claude-*"
+    match: prefix
     provider: anthropic
     base_url: https://api.anthropic.com
     api_key: k
@@ -76,6 +124,7 @@ func TestValidate_ModelPatterns(t *testing.T) {
 			name: "bedrock rejected",
 			models: `
   - name: "claude-*"
+    match: prefix
     provider: bedrock
     region: eu-central-1
     api_key: k
@@ -87,6 +136,7 @@ func TestValidate_ModelPatterns(t *testing.T) {
 			name: "azure rejected",
 			models: `
   - name: "gpt-*"
+    match: prefix
     provider: azure
     base_url: https://x.openai.azure.com
     azure_deployment: d
@@ -98,6 +148,7 @@ func TestValidate_ModelPatterns(t *testing.T) {
 			name: "azure deployment rejected",
 			models: `
   - name: "gpt-*"
+    match: prefix
     provider: openai
     strategy: round-robin
     deployments:
@@ -117,6 +168,7 @@ func TestValidate_ModelPatterns(t *testing.T) {
 			name: "aliases rejected",
 			models: `
   - name: "claude-*"
+    match: prefix
     provider: anthropic
     base_url: https://api.anthropic.com
     api_key: k
@@ -128,6 +180,7 @@ func TestValidate_ModelPatterns(t *testing.T) {
 			name: "probe model must match",
 			models: `
   - name: "claude-*"
+    match: prefix
     provider: anthropic
     base_url: https://api.anthropic.com
     api_key: k
@@ -155,6 +208,7 @@ func TestValidate_ModelPatterns(t *testing.T) {
     api_key: k
     fallback: "claude-*"
   - name: "claude-*"
+    match: prefix
     provider: anthropic
     base_url: https://api.anthropic.com
     api_key: k
@@ -165,6 +219,7 @@ func TestValidate_ModelPatterns(t *testing.T) {
 			name: "pattern may have an exact fallback",
 			models: `
   - name: "claude-*"
+    match: prefix
     provider: anthropic
     base_url: https://api.anthropic.com
     api_key: k

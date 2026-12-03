@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"github.com/voidmind-io/voidllm/internal/proxy"
 	"log/slog"
 	"time"
 
@@ -322,6 +323,15 @@ func (h *Handler) AvailableModels(c fiber.Ctx) error {
 			}
 			models = append(models, availableModel{Name: m.Name, Type: modelType, Pattern: m.Pattern})
 		}
+	}
+	// Concrete ids granted one by one that a pattern entry serves are listed as
+	// items of their own.
+	for _, g := range proxy.ConcreteGrants(h.Registry, h.AccessCache, keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID) {
+		modelType := g.Type
+		if modelType == "" {
+			modelType = "chat"
+		}
+		models = append(models, availableModel{Name: g.ConcreteID(), Type: modelType})
 	}
 
 	return c.JSON(availableModelsResponse{Models: models})

@@ -510,6 +510,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 
 	// Step 9: load model access cache and alias cache from DB.
 	accessCache := proxy.NewModelAccessCache()
+	accessCache.SetPatternResolver(registry.IsPatternEntry)
 	orgA, teamA, keyA, err := database.LoadAllModelAccess(ctx)
 	if err != nil {
 		redisCancel()
@@ -741,6 +742,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	proxyHandler.BudgetCounter = budgetCounter
 	proxyHandler.License = licHolder
 	proxyHandler.PriceCatalog = pricingManager
+	proxyHandler.Currency = cfg.Settings.Currency
 	proxyHandler.ShutdownState = shutdownState
 	proxyHandler.Tracer = tracer
 	proxyHandler.MaxRequestBody = cfg.Server.Proxy.MaxRequestBody

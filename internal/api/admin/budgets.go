@@ -1,6 +1,8 @@
 package admin
 
 import (
+	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/proxy"
 	"log/slog"
 	"sort"
 	"time"
@@ -151,6 +153,26 @@ func (h *Handler) unpricedModels(caller *auth.KeyInfo) []string {
 		}
 		names = append(names, m.Name)
 	}
+	// Concrete ids granted one by one that a pattern entry serves, and that
+	// neither the entry nor the list price catalog prices.
+	cat := h.catalog()
+	listPrices := h.instanceCurrency() == currencyUSD
+	for _, g := range proxy.ConcreteGrants(h.Registry, h.AccessCache, caller.OrgID, caller.TeamID, caller.ID) {
+		if hasExplicitModelPrice(g.Pricing) {
+			continue
+		}
+		if listPrices && cat != nil {
+			if _, ok := cat.Lookup(g.Provider, g.ConcreteID(), ""); ok {
+				continue
+			}
+		}
+		names = append(names, g.ConcreteID())
+	}
 	sort.Strings(names)
 	return names
+}
+
+// hasExplicitModelPrice reports whether any of the four prices is set.
+func hasExplicitModelPrice(p config.PricingConfig) bool {
+	return p.InputPer1M != 0 || p.OutputPer1M != 0 || p.CachedInputPer1M != 0 || p.CacheWritePer1M != 0
 }

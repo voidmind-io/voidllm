@@ -159,13 +159,14 @@ deployments.
 
 ### Pattern entries
 
-A model whose name ends with a single `*` is a pattern entry. It serves every requested
-model id that starts with the text before the `*`, so one entry covers new models of a
-provider without a config change:
+A model with `match: prefix` and a name that ends with a single `*` is a pattern entry. It
+serves every requested model id that starts with the text before the `*`, so one entry
+covers new models of a provider without a config change:
 
 ```yaml
 models:
   - name: "claude-*"              # any id starting with "claude-"
+    match: prefix                 # makes the name a pattern; without it "claude-*" is an exact name
     provider: anthropic
     base_url: https://api.anthropic.com
     api_key: ${ANTHROPIC_API_KEY}
@@ -174,7 +175,10 @@ models:
 
 The id the client asks for is sent upstream as the model id, so `claude-sonnet-4-6` is
 forwarded to Anthropic as `claude-sonnet-4-6`. `claude-*`, `gpt-5*` and `*` (everything on
-this provider) are valid names; a `*` anywhere but the end is rejected.
+this provider) are valid names; with `match: prefix` a `*` anywhere but the end is rejected.
+In the Admin API the flag is `match_prefix` (the UI sets it when the name ends with `*`).
+Only models with the flag are patterns: a name containing `*` without it stays an exact
+name that matches only itself.
 
 - **Resolution order.** An exact model name wins, then an alias, then the longest matching
   pattern. Org and team aliases are resolved first, as for any model, and may point to a
@@ -184,20 +188,29 @@ this provider) are valid names; a `*` anywhere but the end is rejected.
   the pattern name itself.
 - **Providers.** `openai`, `anthropic`, `gemini`, `vertex`, `vllm`, `ollama` and `custom`.
   `bedrock` and `azure` are rejected (their upstream id comes from `bedrock_model_id` or
-  `azure_deployment`), also on a deployment of a pattern entry.
+  `azure_deployment`), also on a deployment of a pattern entry. All deployments of a
+  pattern entry must use the same provider.
 - **No aliases, no duplicates.** A pattern entry cannot have aliases, and a pattern name can
   exist once. A pattern entry cannot be the `fallback` target of another model; it can have
   an exact model as its own fallback, and the fallback is called with its own model id.
 - **Access.** Model allowlists (org, team, key) may contain a pattern name, which grants
   every id it matches, including models released later, or concrete ids. A concrete id is
   accepted in an allowlist when an entry serves it, and within a narrower list when the wider
-  list names it or contains a matching pattern. Granting a pattern grants new models
-  automatically, so list concrete ids where that is not wanted.
+  list names it or contains a matching pattern. Only names of pattern entries act as
+  patterns in a list. Aliases in a list are stored as the model name they stand for.
+  Granting a pattern grants new models automatically, so list concrete ids where that is not
+  wanted. Concrete ids granted one by one are listed as items of their own by
+  `GET /v1/models` and `GET /api/v1/me/available-models`.
 - **Names in usage and metrics.** Usage events record the concrete model id, for example
   `claude-sonnet-4-6`, so reports group per real model. Prometheus labels and traces use the
   entry name (`claude-*`) only, which keeps their number bounded.
 - **Pricing.** The price of the entry is used when it sets one. Otherwise the cost comes from
   the built-in list price catalog by the concrete id (see [Cost budgets](#cost-budgets)).
+  The price is fixed when the request is admitted, so a catalog refresh while it runs does
+  not change its cost. Catalog prices are USD: they are only used when `settings.currency`
+  is `USD`, in any other currency only the price set on the entry counts. The check covers
+  the deployments that can serve the requested endpoint. Cache savings in usage reports are
+  not computed for ids served by a pattern entry.
   When a cost limit applies to the caller and the concrete model has no price, the request
   is rejected with `400 model_unpriced` ("this model has no price; ask an admin to set one")
   instead of being counted as free. Without a cost limit, or while cost budgets are not
@@ -209,9 +222,12 @@ this provider) are valid names; a `*` anywhere but the end is rejected.
 - **Listing.** `GET /v1/models` and `GET /api/v1/me/available-models` list the pattern entry
   as it is (`claude-*`, with `"pattern": true` in the second); they do not expand it.
 
-A model name that already contained a `*` before this feature is treated as a pattern from now
-on. VoidLLM logs a warning at startup for each such name. In the Admin API, `probe_model` is a
-field of model create, update and response, and `is_pattern` is part of the response.
+Existing models are not affected: a model becomes a pattern entry only when `match: prefix`
+(`match_prefix: true`) is set, so names that already contained a `*` stay exact names and
+VoidLLM only logs an informational line for each at startup. In the Admin API, `probe_model`
+and `match_prefix` are fields of model create, update and response, and `is_pattern` is part
+of the response. Turning a pattern entry back into an exact name clears its `probe_model`; a
+model that is the fallback target of another model cannot become a pattern entry.
 
 ## Cost budgets
 

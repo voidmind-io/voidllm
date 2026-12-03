@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"sort"
 	"sync"
 
 	"github.com/voidmind-io/voidllm/internal/modelpattern"
@@ -19,6 +20,19 @@ type ModelAccessCache struct {
 	orgAllow  map[string]modelSet // orgID  → set of allowed model names
 	teamAllow map[string]modelSet // teamID → set of allowed model names
 	keyAllow  map[string]modelSet // keyID  → set of allowed model names
+	// isPattern reports whether a name is a registered pattern entry. Only
+	// those names in an allowlist grant every id they match; a name that merely
+	// ends with "*" is an exact name. Nil means no name is a pattern.
+	isPattern func(name string) bool
+}
+
+// SetPatternResolver sets the function that tells pattern entry names from
+// exact names in allowlists, normally Registry.IsPatternEntry. It must be
+// called before the cache serves requests.
+func (c *ModelAccessCache) SetPatternResolver(isPattern func(name string) bool) {
+	c.mu.Lock()
+	c.isPattern = isPattern
+	c.mu.Unlock()
 }
 
 // NewModelAccessCache returns an empty, ready-to-use ModelAccessCache.
@@ -67,21 +81,21 @@ func (c *ModelAccessCache) Check(orgID, teamID, keyID, concrete, entryName strin
 	defer c.mu.RUnlock()
 
 	if orgSet, ok := c.orgAllow[orgID]; ok && len(orgSet) > 0 {
-		if !orgSet.allows(concrete, entryName) {
+		if !orgSet.allows(concrete, entryName, c.isPattern) {
 			return false
 		}
 	}
 
 	if teamID != "" {
 		if teamSet, ok := c.teamAllow[teamID]; ok && len(teamSet) > 0 {
-			if !teamSet.allows(concrete, entryName) {
+			if !teamSet.allows(concrete, entryName, c.isPattern) {
 				return false
 			}
 		}
 	}
 
 	if keySet, ok := c.keyAllow[keyID]; ok && len(keySet) > 0 {
-		if !keySet.allows(concrete, entryName) {
+		if !keySet.allows(concrete, entryName, c.isPattern) {
 			return false
 		}
 	}
@@ -126,16 +140,46 @@ type modelSet map[string]bool
 
 // allows reports whether the set grants the concrete id served through the
 // entry named entryName.
-func (s modelSet) allows(concrete, entryName string) bool {
+func (s modelSet) allows(concrete, entryName string, isPattern func(string) bool) bool {
 	if s[concrete] || s[entryName] {
 		return true
 	}
+	if isPattern == nil {
+		return false
+	}
 	for name := range s {
-		if modelpattern.Match(name, concrete) {
+		if modelpattern.IsPattern(name) && isPattern(name) && modelpattern.Match(name, concrete) {
 			return true
 		}
 	}
 	return false
+}
+
+// ExplicitNames returns the names listed in the org, team and key allowlists
+// of a caller that are not wildcard names, without duplicates. They are the
+// candidates for concrete model ids that were granted one by one.
+func (c *ModelAccessCache) ExplicitNames(orgID, teamID, keyID string) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(set modelSet) {
+		for name := range set {
+			if _, dup := seen[name]; dup || modelpattern.ContainsWildcard(name) {
+				continue
+			}
+			seen[name] = struct{}{}
+			out = append(out, name)
+		}
+	}
+	add(c.orgAllow[orgID])
+	if teamID != "" {
+		add(c.teamAllow[teamID])
+	}
+	add(c.keyAllow[keyID])
+	sort.Strings(out)
+	return out
 }
 
 // toSetMap converts a map of string slices into a map of string sets (bool

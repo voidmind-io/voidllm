@@ -106,7 +106,7 @@ func (h *Handler) CreateOrgAlias(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "unknown model: "+req.ModelName)
 	}
 
-	if _, err := h.Registry.Resolve(aliasName); err == nil {
+	if _, found := h.Registry.ResolveConfigured(aliasName); found {
 		return apierror.BadRequest(c, "alias conflicts with model name")
 	}
 
@@ -265,7 +265,7 @@ func (h *Handler) CreateTeamAlias(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "unknown model: "+req.ModelName)
 	}
 
-	if _, err := h.Registry.Resolve(aliasName); err == nil {
+	if _, found := h.Registry.ResolveConfigured(aliasName); found {
 		return apierror.BadRequest(c, "alias conflicts with model name")
 	}
 

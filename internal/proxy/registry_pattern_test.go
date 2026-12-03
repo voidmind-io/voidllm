@@ -22,8 +22,8 @@ func TestRegistry_ResolvePrecedence(t *testing.T) {
 	t.Parallel()
 
 	r := patternRegistry(t,
-		config.ModelConfig{Name: "claude-*", Provider: "anthropic", BaseURL: "http://a"},
-		config.ModelConfig{Name: "claude-opus-*", Provider: "anthropic", BaseURL: "http://b"},
+		config.ModelConfig{Name: "claude-*", Match: "prefix", Provider: "anthropic", BaseURL: "http://a"},
+		config.ModelConfig{Name: "claude-opus-*", Match: "prefix", Provider: "anthropic", BaseURL: "http://b"},
 		config.ModelConfig{Name: "claude-exact", Provider: "anthropic", BaseURL: "http://c", Aliases: []string{"claude-short"}},
 	)
 
@@ -57,7 +57,7 @@ func TestRegistry_ResolvePrecedence(t *testing.T) {
 func TestRegistry_ResolveRejectsInvalidAndPatternNames(t *testing.T) {
 	t.Parallel()
 
-	r := patternRegistry(t, config.ModelConfig{Name: "claude-*", Provider: "anthropic", BaseURL: "http://a"})
+	r := patternRegistry(t, config.ModelConfig{Name: "claude-*", Match: "prefix", Provider: "anthropic", BaseURL: "http://a"})
 	for _, id := range []string{"claude-*", "claude- x", "claude-é", "gpt-4", "", "claude-" + strings.Repeat("x", 130)} {
 		if _, err := r.Resolve(id); !errors.Is(err, ErrModelNotFound) {
 			t.Errorf("Resolve(%q) error = %v, want ErrModelNotFound", id, err)
@@ -69,9 +69,9 @@ func TestRegistry_PatternOnUnsupportedProviderNeverResolves(t *testing.T) {
 	t.Parallel()
 
 	r := patternRegistry(t,
-		config.ModelConfig{Name: "bed-*", Provider: "bedrock", Region: "us-east-1", BedrockModelID: "x"},
-		config.ModelConfig{Name: "az-*", Provider: "azure", BaseURL: "http://a", AzureDeployment: "d"},
-		config.ModelConfig{Name: "mixed-*", Provider: "openai", Strategy: "round-robin", Deployments: []config.DeploymentConfig{
+		config.ModelConfig{Name: "bed-*", Match: "prefix", Provider: "bedrock", Region: "us-east-1", BedrockModelID: "x"},
+		config.ModelConfig{Name: "az-*", Match: "prefix", Provider: "azure", BaseURL: "http://a", AzureDeployment: "d"},
+		config.ModelConfig{Name: "mixed-*", Match: "prefix", Provider: "openai", Strategy: "round-robin", Deployments: []config.DeploymentConfig{
 			{Name: "a", Provider: "openai", BaseURL: "http://a"},
 			{Name: "b", Provider: "azure", BaseURL: "http://b", AzureDeployment: "d"},
 		}},
@@ -90,7 +90,7 @@ func TestRegistry_PatternAddRemoveAndFallbackTarget(t *testing.T) {
 	if _, err := r.Resolve("gpt-4"); err == nil {
 		t.Fatal("pattern resolved before it was added")
 	}
-	r.AddModel(Model{Name: "gpt-*", Provider: "openai", BaseURL: "http://b"})
+	r.AddModel(Model{Name: "gpt-*", MatchPrefix: true, Provider: "openai", BaseURL: "http://b"})
 	if _, err := r.Resolve("gpt-4"); err != nil {
 		t.Fatalf("Resolve after add: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestRegistry_ResolveConfiguredIgnoresPatterns(t *testing.T) {
 	t.Parallel()
 
 	r := patternRegistry(t,
-		config.ModelConfig{Name: "claude-*", Provider: "anthropic", BaseURL: "http://a"},
+		config.ModelConfig{Name: "claude-*", Match: "prefix", Provider: "anthropic", BaseURL: "http://a"},
 		config.ModelConfig{Name: "plain", Provider: "openai", BaseURL: "http://a", Aliases: []string{"p"}},
 	)
 	if _, ok := r.ResolveConfigured("claude-9"); ok {

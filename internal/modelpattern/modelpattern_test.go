@@ -66,7 +66,7 @@ func TestCovered(t *testing.T) {
 		{nil, "x", false},
 	}
 	for _, tt := range tests {
-		if got := Covered(tt.list, tt.name); got != tt.want {
+		if got := Covered(tt.list, tt.name, IsPattern); got != tt.want {
 			t.Errorf("Covered(%v, %q) = %v, want %v", tt.list, tt.name, got, tt.want)
 		}
 	}

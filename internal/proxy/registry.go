@@ -112,6 +112,8 @@ type Model struct {
 	// DropParams lists top-level request body parameters removed before the
 	// request is forwarded upstream. Normalized (lowercase, sorted, unique).
 	DropParams []string
+	// MatchPrefix marks the entry as a pattern entry (see IsPattern).
+	MatchPrefix bool
 	// UpstreamModel is the model id sent upstream. It is set on the per-request
 	// copy of a pattern entry to the requested id; empty means Name.
 	UpstreamModel string
@@ -158,8 +160,10 @@ type Model struct {
 	PIIFilter *bool
 }
 
-// IsPattern reports whether the model is a wildcard entry.
-func (m Model) IsPattern() bool { return modelpattern.IsPattern(m.Name) }
+// IsPattern reports whether the model is a pattern entry: it is marked
+// MatchPrefix and its name ends with a single "*". A name that merely contains
+// "*" is an exact name.
+func (m Model) IsPattern() bool { return m.MatchPrefix && modelpattern.IsPattern(m.Name) }
 
 // UpstreamID returns the model id to send upstream: the requested id for a
 // resolved pattern entry, otherwise Name.
@@ -186,7 +190,7 @@ func (m *Model) servesPatterns() bool {
 		return modelpattern.AllowedProvider(m.Provider)
 	}
 	for _, d := range m.Deployments {
-		if !modelpattern.AllowedProvider(d.Provider) {
+		if !modelpattern.AllowedProvider(d.Provider) || d.Provider != m.Deployments[0].Provider {
 			return false
 		}
 	}
@@ -354,6 +358,7 @@ func NewRegistry(models []config.ModelConfig) (*Registry, error) {
 			destPrivate:       classifyDestPrivate(baseURL),
 			PIIFilter:         mc.PIIFilter,
 			ProbeModel:        mc.ProbeModel,
+			MatchPrefix:       mc.IsPattern(),
 		}
 		r.models[mc.Name] = m
 	}
@@ -439,18 +444,27 @@ func (r *Registry) Entry(name string) (Model, bool) {
 	return copyModel(m), true
 }
 
-// WarnWildcardNames logs a warning for every entry whose name contains "*".
-// A trailing "*" makes the entry a pattern since pattern entries exist; names
-// stored before that carry the same meaning change.
+// IsPatternEntry reports whether name is the name of a registered pattern
+// entry.
+func (r *Registry) IsPatternEntry(name string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	m, ok := r.models[name]
+	return ok && m.IsPattern()
+}
+
+// WarnWildcardNames logs an informational warning for every exact entry whose
+// name contains "*". Such a name matches only itself; it is not a pattern
+// entry unless it is marked as one.
 func (r *Registry) WarnWildcardNames(log *slog.Logger) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
 	for _, m := range r.sorted {
-		if modelpattern.ContainsWildcard(m.Name) {
-			log.LogAttrs(context.Background(), slog.LevelWarn, "model name contains '*' and is treated as a pattern entry",
+		if modelpattern.ContainsWildcard(m.Name) && !m.IsPattern() {
+			log.LogAttrs(context.Background(), slog.LevelWarn, "model name contains '*' and is an exact name; set match prefix to make it a pattern entry",
 				slog.String("model", m.Name),
-				slog.Bool("pattern", m.IsPattern()),
 			)
 		}
 	}
@@ -590,6 +604,7 @@ func (r *Registry) addModelLocked(m Model) {
 		destPrivate:       classifyDestPrivate(baseURL),
 		PIIFilter:         m.PIIFilter,
 		ProbeModel:        m.ProbeModel,
+		MatchPrefix:       m.MatchPrefix,
 	}
 	r.models[m.Name] = entry
 

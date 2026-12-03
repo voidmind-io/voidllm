@@ -155,6 +155,7 @@ func newNHEnv(t *testing.T, o nhOpts) *nhEnv {
 	env.key, env.info = env.addKey(t, "nh-key", o.mutateKey)
 	if o.access != nil {
 		h.AccessCache = o.access(env.info.ID)
+		h.AccessCache.SetPatternResolver(reg.IsPatternEntry)
 	}
 
 	app := fiber.New()

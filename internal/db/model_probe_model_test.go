@@ -22,7 +22,7 @@ func TestProbeModel_RoundTripAndYAMLSync(t *testing.T) {
 
 		created, err := d.CreateModel(ctx, CreateModelParams{
 			Name: "pm-claude-*", Provider: "anthropic", BaseURL: "https://api.anthropic.com",
-			Source: "api", ProbeModel: "pm-claude-haiku",
+			Source: "api", ProbeModel: "pm-claude-haiku", MatchPrefix: true,
 		})
 		if err != nil {
 			t.Fatalf("CreateModel: %v", err)
@@ -50,7 +50,7 @@ func TestProbeModel_RoundTripAndYAMLSync(t *testing.T) {
 
 		key := make([]byte, 32)
 		yaml := []config.ModelConfig{{
-			Name: "pm-yaml-*", Provider: "openai", BaseURL: "https://api.openai.com/v1", ProbeModel: "pm-yaml-mini",
+			Name: "pm-yaml-*", Match: "prefix", Provider: "openai", BaseURL: "https://api.openai.com/v1", ProbeModel: "pm-yaml-mini",
 		}}
 		if err := d.SyncYAMLModels(ctx, yaml, key); err != nil {
 			t.Fatalf("SyncYAMLModels: %v", err)
@@ -83,14 +83,23 @@ func TestProbeModel_RoundTripAndYAMLSync(t *testing.T) {
 func TestMigration0027_DownThenUp(t *testing.T) {
 	t.Parallel()
 	forEachDialect(t, func(t *testing.T, d *DB) {
+		legacy := mustCreateModel(t, d, "foo-*")
 		execInTx(t, d, readMigration0020(t, "0027_model_probe_model.down.sql"))
 		if columnExists(t, d, "models", "probe_model") {
 			t.Fatal("column models.probe_model still exists after the down migration")
 		}
 		execInTx(t, d, readMigration0020(t, "0027_model_probe_model.up.sql"))
 		m := mustCreateModel(t, d, "m0027-model")
-		if m.ProbeModel != "" {
-			t.Errorf("ProbeModel after down+up = %q, want empty", m.ProbeModel)
+		if m.ProbeModel != "" || m.MatchPrefix {
+			t.Errorf("ProbeModel/MatchPrefix after down+up = %q/%v, want empty/false", m.ProbeModel, m.MatchPrefix)
+		}
+		// A row whose name contains "*" stays an exact name.
+		got, err := d.GetModelByName(context.Background(), legacy.Name)
+		if err != nil {
+			t.Fatalf("GetModelByName: %v", err)
+		}
+		if got.MatchPrefix {
+			t.Error("legacy name foo-* is a pattern entry after the migration")
 		}
 	})
 }

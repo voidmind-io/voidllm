@@ -87,6 +87,7 @@ func (h *Handler) SetOrgModelAccess(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "invalid request body")
 	}
 
+	req.Models = h.canonicalModelNames(req.Models)
 	if err := h.validateModelNames(c, req.Models); err != nil {
 		return handled(err)
 	}
@@ -208,6 +209,7 @@ func (h *Handler) SetTeamModelAccess(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "invalid request body")
 	}
 
+	req.Models = h.canonicalModelNames(req.Models)
 	if err := h.validateModelNames(c, req.Models); err != nil {
 		return handled(err)
 	}
@@ -308,6 +310,7 @@ func (h *Handler) SetKeyModelAccess(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "invalid request body")
 	}
 
+	req.Models = h.canonicalModelNames(req.Models)
 	if err := h.validateModelNames(c, req.Models); err != nil {
 		return handled(err)
 	}
@@ -367,7 +370,7 @@ func (h *Handler) requireSubsetOfOrgModels(c fiber.Ctx, orgID string, models []s
 	}
 
 	for _, name := range models {
-		if !modelpattern.Covered(orgModels, name) {
+		if !modelpattern.Covered(orgModels, name, h.Registry.IsPatternEntry) {
 			return responseWritten(apierror.BadRequest(c, "model not allowed by org: "+name))
 		}
 	}
@@ -397,7 +400,7 @@ func (h *Handler) requireSubsetOfKeyEffectiveModels(c fiber.Ctx, orgID, keyID st
 		}
 		if len(teamModels) > 0 {
 			for _, name := range models {
-				if !modelpattern.Covered(teamModels, name) {
+				if !modelpattern.Covered(teamModels, name, h.Registry.IsPatternEntry) {
 					return responseWritten(apierror.BadRequest(c, "model not allowed by team: "+name))
 				}
 			}
@@ -456,4 +459,18 @@ func (h *Handler) publishAccessInvalidation(ctx context.Context) {
 			slog.String("error", err.Error()),
 		)
 	}
+}
+
+// canonicalModelNames replaces configured aliases in an allowlist by the name
+// of the entry they stand for, because proxy requests are checked against the
+// entry name, never the alias. Other names are returned unchanged.
+func (h *Handler) canonicalModelNames(models []string) []string {
+	out := make([]string, len(models))
+	for i, name := range models {
+		out[i] = name
+		if m, ok := h.Registry.ResolveConfigured(name); ok && m.Name != name {
+			out[i] = m.Name
+		}
+	}
+	return out
 }

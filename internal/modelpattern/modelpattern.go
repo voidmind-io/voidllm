@@ -115,17 +115,20 @@ func AllowedProvider(provider string) bool {
 }
 
 // Covered reports whether name is granted by the allowlist: it is listed
-// itself, or the list contains a pattern that matches it. When name is a
-// pattern, a listed pattern covers it when its prefix is a prefix of name's.
-func Covered(allowlist []string, name string) bool {
+// itself, or the list contains a pattern entry that matches it. isPattern tells
+// whether a listed name is a pattern entry; a name that only ends with "*" but
+// is not one is an exact name. When name is a pattern entry, a listed pattern
+// covers it when its prefix is a prefix of name's.
+func Covered(allowlist []string, name string, isPattern func(string) bool) bool {
+	namePattern := IsPattern(name) && isPattern(name)
 	for _, entry := range allowlist {
 		if entry == name {
 			return true
 		}
-		if !IsPattern(entry) {
+		if !IsPattern(entry) || !isPattern(entry) {
 			continue
 		}
-		if IsPattern(name) {
+		if namePattern {
 			if strings.HasPrefix(Prefix(name), Prefix(entry)) {
 				return true
 			}

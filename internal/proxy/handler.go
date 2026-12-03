@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
@@ -79,7 +80,10 @@ type ProxyHandler struct {
 	// PriceCatalog supplies list prices for requests served by pattern entries
 	// that carry no explicit price. A nil value leaves such requests unpriced.
 	PriceCatalog PriceCatalogSource
-	priceMemo    priceMemo
+	// Currency is the instance currency (settings.currency). Catalog prices
+	// are USD and are only used when it is USD or empty.
+	Currency  string
+	priceMemo priceMemo
 }
 
 // NewProxyHandler constructs a ProxyHandler with a pre-configured HTTP client.
@@ -419,12 +423,9 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// requested model and the one that actually served the request.
 	requestedModelName := model.ConcreteID()
 
-	if err := p.requireModelPrice(c, keyInfo, model); err != nil {
-		if errors.Is(err, errResponseSent) {
-			return nil
-		}
-		return err
-	}
+	// requestedEntryName is the registry entry of the requested model. Logs use
+	// it instead of requestedModelName so a client-chosen id never reaches them.
+	requestedEntryName := model.Name
 
 	// Native endpoints are forwarded without adapter translation and without
 	// PII scanning. Narrow the model to the deployments that can serve the
@@ -445,7 +446,16 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		return apierror.SendProxy(c, fiber.StatusBadRequest,
 			"bad_request", "not available while PII filtering is enabled for this model")
 	default:
-		model = usable
+		// The price is fixed here, over the deployments that can serve this
+		// endpoint, and travels with the model to billing.
+		priced, perr := p.admitModelPrice(c, keyInfo, usable)
+		if perr != nil {
+			if errors.Is(perr, errResponseSent) {
+				return nil
+			}
+			return perr
+		}
+		model = priced
 	}
 
 	// visited tracks the canonical names of all models attempted in this
@@ -618,7 +628,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		}
 		if depth >= maxDepth {
 			p.Log.LogAttrs(c.Context(), slog.LevelWarn, "fallback chain depth limit reached",
-				slog.String("model", requestedModelName),
+				slog.String("model", requestedEntryName),
 				slog.Int("max_depth", maxDepth),
 			)
 			break
@@ -633,7 +643,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		if p.AccessCache != nil && keyInfo != nil {
 			if !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, next.ConcreteID(), next.Name) {
 				p.Log.LogAttrs(c.Context(), slog.LevelInfo, "fallback target not permitted by access policy",
-					slog.String("requested", requestedModelName),
+					slog.String("requested", requestedEntryName),
 					slog.String("target", next.Name),
 				)
 				// Preserve lastErr from the failed primary; do not leak
@@ -646,7 +656,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		// so that the next hop uses the correct model name regardless of
 		// which body variant is ultimately sent. The rewrite only modifies
 		// the "model" field, not any content field.
-		newBody, berr := rewriteModelInBody(body, next.Name)
+		newBody, berr := rewriteModelInBody(body, next.UpstreamID())
 		if berr != nil {
 			p.Log.LogAttrs(c.Context(), slog.LevelWarn, "fallback: cannot rewrite request body; stopping chain",
 				slog.String("from", currentModel.Name),
@@ -658,7 +668,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		}
 		body = newBody
 		if anonBody != nil {
-			newAnonBody, anonBerr := rewriteModelInBody(anonBody, next.Name)
+			newAnonBody, anonBerr := rewriteModelInBody(anonBody, next.UpstreamID())
 			if anonBerr != nil {
 				p.Log.LogAttrs(c.Context(), slog.LevelWarn, "fallback: cannot rewrite anonymized request body; stopping chain",
 					slog.String("from", currentModel.Name),
@@ -675,7 +685,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		// This log fires only after all checks pass, so it never fires unless the
 		// hop is actually going to happen.
 		p.Log.LogAttrs(c.Context(), slog.LevelInfo, "falling back to next model",
-			slog.String("from", requestedModelName),
+			slog.String("from", requestedEntryName),
 			slog.String("to", next.Name),
 			slog.Int("depth", depth+1),
 		)
@@ -965,14 +975,14 @@ func (p *ProxyHandler) tryModel(
 			_, upstreamSpan := p.Tracer.Start(req.Context(), "proxy.upstream",
 				trace.WithAttributes(
 					attribute.String("http.request.method", req.Method),
-					attribute.String("url.full", req.URL.String()),
+					attribute.String("url.full", spanURL(req.URL, m)),
 				),
 			)
 			otel.GetTextMapPropagator().Inject(req.Context(), propagation.HeaderCarrier(req.Header))
 			currentResp, doErr = p.HTTPClient.Do(req)
 			if doErr != nil {
-				upstreamSpan.RecordError(doErr)
-				upstreamSpan.SetStatus(codes.Error, doErr.Error())
+				upstreamSpan.RecordError(errors.New(transportErrText(doErr)))
+				upstreamSpan.SetStatus(codes.Error, transportErrText(doErr))
 			} else {
 				upstreamSpan.SetAttributes(attribute.Int("http.response.status_code", currentResp.StatusCode))
 			}
@@ -994,7 +1004,7 @@ func (p *ProxyHandler) tryModel(
 				slog.String("deployment", d.Name),
 				slog.String("provider", m.Provider),
 				slog.Int("candidate", i),
-				slog.String("error", doErr.Error()),
+				slog.String("error", transportErrText(doErr)),
 			)
 			lastErr = doErr
 			reportErr = mergeRoutingErr(reportErr, doErr)
@@ -1809,7 +1819,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			// On terminal=true (clean [DONE] received), the loop is broken via
 			// break (not early return) so that the post-stream usage-logging and
 			// metrics code below still runs.
-			restorer := pii.NewStreamRestorer(filter, model.Name)
+			restorer := pii.NewStreamRestorer(filter, model.ConcreteID())
 			// streamAborted is true when a genuine upstream or protocol error
 			// occurred — triggers breaker.RecordFailure().
 			streamAborted := false
@@ -2561,7 +2571,7 @@ func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui Usag
 	}
 
 	var cost *float64
-	pricing, _ := p.effectivePricing(model)
+	pricing := model.Pricing
 	if pricing.InputPer1M > 0 || pricing.OutputPer1M > 0 || pricing.CachedInputPer1M > 0 || pricing.CacheWritePer1M > 0 {
 		// Fall back to the base input rate for either cache bucket when its
 		// dedicated price is unconfigured (zero). Pricing a configured bucket
@@ -2974,4 +2984,26 @@ func isStreamingResponse(resp *http.Response, adapter Adapter) bool {
 		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), bs.StreamContentType())
 	}
 	return false
+}
+
+// spanURL returns the URL recorded on trace spans. For a request served by a
+// pattern entry the requested model id is client chosen and may be part of the
+// path (Gemini and Vertex), so it is replaced by a placeholder.
+func spanURL(u *url.URL, m Model) string {
+	out := u.String()
+	if m.IsPattern() && m.UpstreamID() != "" {
+		out = strings.ReplaceAll(out, m.UpstreamID(), "{model}")
+	}
+	return out
+}
+
+// transportErrText returns the text of a transport error without the request
+// URL that net/http embeds in it, so neither logs nor spans carry the URL and
+// with it a client-chosen model id.
+func transportErrText(err error) string {
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		return ue.Err.Error()
+	}
+	return err.Error()
 }

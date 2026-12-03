@@ -866,7 +866,7 @@ func TestProbeFunctional_PatternEntrySkippedWithoutProbeModel(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	t.Run("no probe model", func(t *testing.T) {
-		reg := newRegistryWithConfig(t, config.ModelConfig{Name: "gpt-*", Provider: "openai", BaseURL: srv.URL})
+		reg := newRegistryWithConfig(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: srv.URL})
 		c := health.NewChecker(reg, cfg(false, false, true), newLogger())
 		stop := c.Start()
 		t.Cleanup(stop)
@@ -884,7 +884,7 @@ func TestProbeFunctional_PatternEntrySkippedWithoutProbeModel(t *testing.T) {
 	})
 
 	t.Run("with probe model", func(t *testing.T) {
-		reg := newRegistryWithConfig(t, config.ModelConfig{Name: "gpt-*", Provider: "openai", BaseURL: srv.URL, ProbeModel: "gpt-4o-mini"})
+		reg := newRegistryWithConfig(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: srv.URL, ProbeModel: "gpt-4o-mini"})
 		c := health.NewChecker(reg, cfg(false, false, true), newLogger())
 		stop := c.Start()
 		t.Cleanup(stop)
