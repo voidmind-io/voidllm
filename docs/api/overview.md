@@ -228,6 +228,7 @@ These are registered in `internal/api/admin/routes.go` and are not in the [OpenA
 - MCP server management: `/api/v1/mcp-servers`, `/api/v1/orgs/:org_id/mcp-servers`, `/api/v1/orgs/:org_id/teams/:team_id/mcp-servers`, and per-server routes under `/api/v1/mcp-servers/:server_id` (activate, test, blocklist, tools, refresh).
 - MCP access control: `mcp-access` under the org, team and key paths, and `/api/v1/orgs/:org_id/available-mcp-servers`.
 - Org SSO: `/api/v1/orgs/:org_id/sso` and `/sso/test`, plus `GET /api/v1/settings/sso` for the global configuration.
+- Budget alerts (Pro): `GET` and `POST /api/v1/orgs/:org_id/budget-alerts`, `PATCH` and `DELETE /api/v1/orgs/:org_id/budget-alerts/:id`, `POST .../:id/test` and `GET /api/v1/orgs/:org_id/budget-alerts/events`. See the [Budget Alerts guide](../guides/budget-alerts.md).
 - License: `GET /api/v1/license`, `PUT /api/v1/settings/license`, `POST /api/v1/license/trial`.
 - `GET /api/v1/system/update-check` for the cached update status, open to any authenticated key.
 
