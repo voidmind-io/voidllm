@@ -9,6 +9,7 @@ import {
   describePrices,
   isUsd,
   parseRate,
+  RATE_MESSAGE,
   type PriceFormValues,
 } from '../../lib/listPrice'
 
@@ -18,11 +19,12 @@ function num(v: string): number {
 }
 
 function sameAsList(values: PriceFormValues, list: ListPrice): boolean {
+  // Only fields the list price carries are compared.
   return (
-    num(values.input) === (list.input_price_per_1m ?? 0) &&
-    num(values.output) === (list.output_price_per_1m ?? 0) &&
-    num(values.cachedInput) === (list.cached_input_price_per_1m ?? 0) &&
-    num(values.cacheWrite) === (list.cache_write_price_per_1m ?? 0)
+    num(values.input) === list.input_price_per_1m &&
+    (list.output_price_per_1m == null || num(values.output) === list.output_price_per_1m) &&
+    (list.cached_input_price_per_1m == null || num(values.cachedInput) === list.cached_input_price_per_1m) &&
+    (list.cache_write_price_per_1m == null || num(values.cacheWrite) === list.cache_write_price_per_1m)
   )
 }
 
@@ -103,6 +105,11 @@ export function PriceListHint({ provider, name, bedrockModelId, values, onApply,
               className="w-24 rounded border border-border bg-bg-secondary px-2 py-1 text-text-primary"
             />
           </label>
+          {rateText.trim() !== '' && rate === null && (
+            <p role="alert" className="text-warning">
+              {RATE_MESSAGE}
+            </p>
+          )}
         </div>
       )}
       <Button

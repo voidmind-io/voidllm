@@ -346,12 +346,12 @@ func TestManager_LoadCacheAtStartup(t *testing.T) {
 		}
 		return string(b)
 	}
-	embDay, perr := time.Parse(time.DateOnly, emb.SnapshotDate)
+	gen, perr := time.Parse(time.RFC3339, emb.GeneratedAt)
 	if perr != nil {
 		t.Fatal(perr)
 	}
 	rfc := func(ts time.Time) string { return ts.UTC().Format(time.RFC3339) }
-	newer := rfc(embDay.AddDate(1, 0, 0))
+	newer := rfc(gen.AddDate(1, 0, 0))
 
 	tests := []struct {
 		name      string
@@ -360,10 +360,11 @@ func TestManager_LoadCacheAtStartup(t *testing.T) {
 	}{
 		{"newer cache is used", build(newer), true},
 		{"older cache is ignored", build("2000-01-01T00:00:00Z"), false},
-		{"cache from the snapshot day is used", build(rfc(embDay.Add(time.Hour))), true},
-		{"cache just before the snapshot day is ignored", build(rfc(embDay.Add(-time.Second))), false},
+		{"cache one second newer than the embedded catalog is used", build(rfc(gen.Add(time.Second))), true},
+		{"cache generated at the same time is ignored", build(rfc(gen)), false},
+		{"cache just before the embedded catalog is ignored", build(rfc(gen.Add(-time.Second))), false},
 		{"corrupt cache is ignored", "{broken", false},
-		{"invalid prices are ignored", `{"source":"models.dev","snapshot_date":"2030-01-01","fetched_at":"` + newer + `","providers":{"openai":{"m":{"input":-1}}}}`, false},
+		{"invalid prices are ignored", `{"source":"models.dev","snapshot_date":"2030-01-01","generated_at":"` + newer + `","fetched_at":"` + newer + `","providers":{"openai":{"m":{"input":-1}}}}`, false},
 		{"empty cache is ignored", "", false},
 	}
 	for _, tt := range tests {
@@ -542,5 +543,25 @@ func TestManager_ConcurrentRefreshIsSerialized(t *testing.T) {
 	wg.Wait()
 	if got := f.shardHits(); got != len(providerSources) {
 		t.Errorf("shard downloads = %d, want %d (serialized runs reuse the first result)", got, len(providerSources))
+	}
+}
+
+func TestManager_DirtyCacheRetriedBeforeNetworkEvenWhenFetchFails(t *testing.T) {
+	t.Parallel()
+	f := newFakeSource(t)
+	store := &flakyStore{fakeStore: newFakeStore(), fails: 1}
+	m := newTestManager(t, f, store, &warnCounter{})
+	ctx := context.Background()
+
+	m.RefreshOnce(ctx) // swaps the catalog, cache write fails
+	if v, _ := store.GetSetting(ctx, CacheSettingKey); v != "" {
+		t.Fatal("cache written despite failure")
+	}
+	f.mu.Lock()
+	f.fail = http.StatusBadGateway
+	f.mu.Unlock()
+	m.RefreshOnce(ctx) // network fails, the pending cache write still happens
+	if v, _ := store.GetSetting(ctx, CacheSettingKey); v == "" {
+		t.Fatal("cache write was not retried while the network failed")
 	}
 }

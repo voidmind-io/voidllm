@@ -49,7 +49,8 @@ export function formatListPrice(n: number): string {
 
 /** Describes the price components of a price set on one line. */
 export function describePrices(p: PriceSet | ListPrice, currency?: string): string {
-  const parts = [`in ${formatMoney(p.input_price_per_1m, currency)}`, `out ${formatMoney(p.output_price_per_1m, currency)}`]
+  const out = p.output_price_per_1m == null ? 'n/a' : formatMoney(p.output_price_per_1m, currency)
+  const parts = [`in ${formatMoney(p.input_price_per_1m, currency)}`, `out ${out}`]
   if ((p.cached_input_price_per_1m ?? 0) > 0) parts.push(`cache read ${formatMoney(p.cached_input_price_per_1m ?? 0, currency)}`)
   if ((p.cache_write_price_per_1m ?? 0) > 0) parts.push(`cache write ${formatMoney(p.cache_write_price_per_1m ?? 0, currency)}`)
   return parts.join(' · ')
@@ -60,10 +61,16 @@ export function describeListPrice(p: ListPrice): string {
   return describePrices(p, 'USD')
 }
 
-/** Parses an exchange rate input; returns null unless it is a positive finite number. */
+/** Largest accepted exchange rate. */
+export const MAX_RATE = 1_000_000
+
+/** Message shown for an unusable exchange rate. */
+export const RATE_MESSAGE = 'Enter an exchange rate above 0 and up to 1,000,000.'
+
+/** Parses an exchange rate input; returns null unless it is finite, above 0 and at most MAX_RATE. */
 export function parseRate(s: string): number | null {
   const n = Number(s)
-  return s.trim() !== '' && Number.isFinite(n) && n > 0 ? n : null
+  return s.trim() !== '' && Number.isFinite(n) && n > 0 && n <= MAX_RATE ? n : null
 }
 
 /** Converts a USD price with an exchange rate, rounded to 6 decimals. */
@@ -77,7 +84,8 @@ export function convertPrice(usd: number, rate: number): number {
  */
 export function listPriceParams(p: ListPrice, rate = 1): PriceParams {
   const out: PriceParams = { input_price_per_1m: convertPrice(p.input_price_per_1m, rate) }
-  if ((p.output_price_per_1m ?? 0) > 0) out.output_price_per_1m = convertPrice(p.output_price_per_1m, rate)
+  // An explicit 0 output price is applied; only an absent one is left alone.
+  if (p.output_price_per_1m != null) out.output_price_per_1m = convertPrice(p.output_price_per_1m, rate)
   if ((p.cached_input_price_per_1m ?? 0) > 0) out.cached_input_price_per_1m = convertPrice(p.cached_input_price_per_1m ?? 0, rate)
   if ((p.cache_write_price_per_1m ?? 0) > 0) out.cache_write_price_per_1m = convertPrice(p.cache_write_price_per_1m ?? 0, rate)
   return out

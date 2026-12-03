@@ -28,12 +28,12 @@ type pricingMatchResponse struct {
 	CanonicalID string `json:"canonical_id"`
 	// InputPricePer1M is the list price per million input tokens.
 	InputPricePer1M float64 `json:"input_price_per_1m"`
-	// OutputPricePer1M is the list price per million output tokens.
-	OutputPricePer1M float64 `json:"output_price_per_1m"`
-	// CachedInputPricePer1M is the list price per million cached-read tokens; 0 when not listed.
-	CachedInputPricePer1M float64 `json:"cached_input_price_per_1m"`
-	// CacheWritePricePer1M is the list price per million cache-write tokens; 0 when not listed.
-	CacheWritePricePer1M float64 `json:"cache_write_price_per_1m"`
+	// OutputPricePer1M is the list price per million output tokens; null when not listed (embedding models).
+	OutputPricePer1M *float64 `json:"output_price_per_1m"`
+	// CachedInputPricePer1M is the list price per million cached-read tokens; null when not listed.
+	CachedInputPricePer1M *float64 `json:"cached_input_price_per_1m"`
+	// CacheWritePricePer1M is the list price per million cache-write tokens; null when not listed.
+	CacheWritePricePer1M *float64 `json:"cache_write_price_per_1m"`
 	// Approximate is true when the match is indirect and may not apply.
 	Approximate bool `json:"approximate"`
 }
@@ -75,12 +75,13 @@ type suggestionCurrent struct {
 // suggestionList holds the suggested list prices of a model.
 type suggestionList struct {
 	// ModelID is the catalog model id that matched.
-	ModelID               string  `json:"model_id"`
-	CanonicalID           string  `json:"canonical_id"`
-	InputPricePer1M       float64 `json:"input_price_per_1m"`
-	OutputPricePer1M      float64 `json:"output_price_per_1m"`
-	CachedInputPricePer1M float64 `json:"cached_input_price_per_1m"`
-	CacheWritePricePer1M  float64 `json:"cache_write_price_per_1m"`
+	ModelID         string  `json:"model_id"`
+	CanonicalID     string  `json:"canonical_id"`
+	InputPricePer1M float64 `json:"input_price_per_1m"`
+	// The optional prices are null when the catalog does not list them.
+	OutputPricePer1M      *float64 `json:"output_price_per_1m"`
+	CachedInputPricePer1M *float64 `json:"cached_input_price_per_1m"`
+	CacheWritePricePer1M  *float64 `json:"cache_write_price_per_1m"`
 	// Approximate is true when the match is indirect and may not apply.
 	Approximate bool `json:"approximate"`
 }
@@ -90,7 +91,7 @@ type priceSuggestion struct {
 	ModelID   string `json:"model_id"`
 	ModelName string `json:"model_name"`
 	Provider  string `json:"provider"`
-	// Reason is "unpriced" (no input and output price stored) or "differs"
+	// Reason is "unpriced" (all four stored prices are 0) or "differs"
 	// (a stored price differs from the list price).
 	Reason string `json:"reason"`
 	// ReadOnly is true for models defined in the YAML config, which cannot be
@@ -289,7 +290,8 @@ func suggestionFor(cat *pricing.Catalog, m *db.Model, compareDiffs bool) (priceS
 	e := match.Entry
 	var reason string
 	switch {
-	case cur.InputPricePer1M == 0 && cur.OutputPricePer1M == 0:
+	case cur.InputPricePer1M == 0 && cur.OutputPricePer1M == 0 &&
+		cur.CachedInputPricePer1M == 0 && cur.CacheWritePricePer1M == 0:
 		reason = "unpriced"
 	case !compareDiffs:
 		return priceSuggestion{}, false
@@ -312,9 +314,9 @@ func suggestionFor(cat *pricing.Catalog, m *db.Model, compareDiffs bool) (priceS
 			ModelID:               match.ModelID,
 			CanonicalID:           match.CanonicalID,
 			InputPricePer1M:       e.Input,
-			OutputPricePer1M:      e.OutputOrZero(),
-			CachedInputPricePer1M: e.CachedInputOrZero(),
-			CacheWritePricePer1M:  e.CacheWriteOrZero(),
+			OutputPricePer1M:      e.Output,
+			CachedInputPricePer1M: e.CachedInput,
+			CacheWritePricePer1M:  e.CacheWrite,
 			Approximate:           match.Approximate,
 		},
 	}, true
@@ -332,9 +334,9 @@ func toMatchResponse(m pricing.Match) pricingMatchResponse {
 		ModelID:               m.ModelID,
 		CanonicalID:           m.CanonicalID,
 		InputPricePer1M:       m.Entry.Input,
-		OutputPricePer1M:      m.Entry.OutputOrZero(),
-		CachedInputPricePer1M: m.Entry.CachedInputOrZero(),
-		CacheWritePricePer1M:  m.Entry.CacheWriteOrZero(),
+		OutputPricePer1M:      m.Entry.Output,
+		CachedInputPricePer1M: m.Entry.CachedInput,
+		CacheWritePricePer1M:  m.Entry.CacheWrite,
 		Approximate:           m.Approximate,
 	}
 }

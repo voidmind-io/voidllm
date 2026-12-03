@@ -21,9 +21,11 @@ Suggestions never change anything on their own. An admin reviews a suggested pri
 | `azure` | the Azure entry of the same name; otherwise the OpenAI entry by name or canonical id, marked approximate (Azure deployment names are free-form and prices differ by region) |
 | `vllm`, `ollama`, `custom` | never |
 
-Prices are USD per one million tokens: input, output, cached input (cache read) and cache write (the 5 minute tier). Prices are shown as numbers in the same units as the model price fields. Only prices the source lists are suggested: a missing cache read or cache write price stays absent, and applying a suggestion never clears a price you already stored.
+Prices are USD per one million tokens: input, output, cached input (cache read) and cache write (the 5 minute tier). Prices are shown as numbers in the same units as the model price fields. Only prices the source lists are suggested (the API returns `null` for a price the source does not list, which is different from 0; the UI shows `n/a` for an absent output price). A model is `unpriced` only when all four stored prices are 0. Applying a list price sets an explicit 0 output price when the source lists 0.
 
-If you run VoidLLM with a `settings.currency` other than `USD`, the review dialog shows your current prices in your currency and the list prices in USD, and asks for an exchange rate (1 USD = x). Applied values are the USD price times that rate, rounded to six decimals. VoidLLM does not look up exchange rates. Because a stored price cannot be compared with a USD list price, only models without a price (`unpriced`) are suggested on such instances; `differs` suggestions are skipped.
+Only prices the source lists are suggested: a missing cache read or cache write price stays absent, and applying a suggestion never clears a price you already stored.
+
+If you run VoidLLM with a `settings.currency` other than `USD`, the review dialog shows your current prices in your currency and the list prices in USD, and asks for an exchange rate (1 USD = x). Applied values are the USD price times that rate, rounded to six decimals. The rate must be above 0 and at most 1,000,000. VoidLLM does not look up exchange rates. Because a stored price cannot be compared with a USD list price, only models without a price (`unpriced`) are suggested on such instances; `differs` suggestions are skipped.
 
 ## Limitations
 

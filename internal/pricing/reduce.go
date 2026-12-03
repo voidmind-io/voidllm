@@ -102,7 +102,7 @@ func cacheWritePrice(raw json.RawMessage) *float64 {
 	}
 	for _, name := range []string{"5m", "1h"} {
 		var v float64
-		if r, ok := tiers[name]; ok && json.Unmarshal(r, &v) == nil {
+		if r, ok := tiers[name]; ok && json.Unmarshal(r, &v) == nil && v > 0 {
 			return &v
 		}
 	}

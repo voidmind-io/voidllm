@@ -136,11 +136,11 @@ func (m *Manager) LoadCache(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	snapshot, err := time.Parse(time.DateOnly, m.embedded.SnapshotDate)
+	generated, err := time.Parse(time.RFC3339, m.embedded.GeneratedAt)
 	if err != nil {
 		return
 	}
-	if !fetched.Before(snapshot) {
+	if fetched.After(generated) {
 		m.mu.Lock()
 		m.cur.Store(c)
 		m.mu.Unlock()
@@ -184,6 +184,10 @@ func (m *Manager) RefreshOnce(ctx context.Context) {
 	m.refreshMu.Lock()
 	defer m.refreshMu.Unlock()
 
+	// A cache write that failed earlier is retried first, whatever the
+	// network does.
+	m.flushCache(ctx)
+
 	m.mu.Lock()
 	etag := m.indexETag
 	m.mu.Unlock()
@@ -212,10 +216,17 @@ func (m *Manager) RefreshOnce(ctx context.Context) {
 		m.cur.Store(cat)
 		m.dirty = true
 	}
-	retry := m.dirty
 	m.mu.Unlock()
 
-	if !retry {
+	m.flushCache(ctx)
+}
+
+// flushCache writes the active catalog to the cache when a write is pending.
+func (m *Manager) flushCache(ctx context.Context) {
+	m.mu.Lock()
+	pending := m.dirty
+	m.mu.Unlock()
+	if !pending {
 		return
 	}
 	if err := m.cache(ctx, m.cur.Load()); err != nil {

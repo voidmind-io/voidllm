@@ -113,9 +113,10 @@ func splitBedrockPrefix(id string) (prefix, rest string) {
 }
 
 // bedrock matches in this order: the exact id; the same region without the
-// revision suffix; the same canonical model in the same region; the unprefixed
-// id; the canonical model in any other region. Every match after the exact one
-// changes region or revision and is approximate.
+// revision suffix; the unprefixed id; the unprefixed id without the revision
+// suffix; the same canonical model in the same region; the same canonical
+// model in any other region. Every match after the exact one changes region
+// or revision and is approximate.
 func (c *Catalog) bedrock(name, bedrockModelID string) (Match, bool) {
 	id := bedrockModelID
 	if id == "" {
@@ -132,8 +133,18 @@ func (c *Catalog) bedrock(name, bedrockModelID string) (Match, bool) {
 	}
 	prefix, rest := splitBedrockPrefix(id)
 	base := bedrockVersionSuffix.ReplaceAllString(rest, "")
+	candidates := []string{}
 	if base != rest {
-		if m, ok := c.exact(ProviderBedrock, prefix+base, true); ok {
+		candidates = append(candidates, prefix+base)
+	}
+	if prefix != "" {
+		candidates = append(candidates, rest)
+		if base != rest {
+			candidates = append(candidates, base)
+		}
+	}
+	for _, cand := range candidates {
+		if m, ok := c.exact(ProviderBedrock, cand, true); ok {
 			return m, true
 		}
 	}
@@ -142,20 +153,13 @@ func (c *Catalog) bedrock(name, bedrockModelID string) (Match, bool) {
 		canonical = canonical[:i] + "/" + canonical[i+1:]
 	}
 	ids := c.byCanonical[ProviderBedrock][canonical]
-	for _, want := range []string{prefix, ""} {
-		for _, cand := range ids {
-			if p, _ := splitBedrockPrefix(cand); p == want {
-				return c.exact(ProviderBedrock, cand, true)
-			}
+	for _, cand := range ids {
+		if p, _ := splitBedrockPrefix(cand); p == prefix {
+			return c.exact(ProviderBedrock, cand, true)
 		}
 	}
 	if len(ids) > 0 {
 		return c.exact(ProviderBedrock, ids[0], true)
-	}
-	if prefix != "" {
-		if m, ok := c.exact(ProviderBedrock, base, true); ok {
-			return m, true
-		}
 	}
 	return Match{}, false
 }

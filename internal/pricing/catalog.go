@@ -116,6 +116,10 @@ type Catalog struct {
 	SnapshotDate string `json:"snapshot_date"`
 	// FetchedAt is the RFC 3339 UTC time the data was taken.
 	FetchedAt string `json:"fetched_at"`
+	// GeneratedAt is the RFC 3339 UTC time the catalog was generated. A
+	// cached catalog replaces the embedded one only when it was fetched
+	// strictly after this time.
+	GeneratedAt string `json:"generated_at"`
 	// Hashes holds the models.dev content hash per models.dev provider id
 	// that the entries were built from. It lets a refresh skip unchanged
 	// providers.
@@ -164,6 +168,7 @@ func New(fetchedAt time.Time, hashes map[string]string, providers map[string]map
 		License:      LicenseName,
 		SnapshotDate: fetchedAt.Format(time.DateOnly),
 		FetchedAt:    fetchedAt.Format(time.RFC3339),
+		GeneratedAt:  fetchedAt.Format(time.RFC3339),
 		Hashes:       hashes,
 		Providers:    providers,
 	}
@@ -186,6 +191,9 @@ func (c *Catalog) Validate() error {
 	}
 	if _, err := time.Parse(time.RFC3339, c.FetchedAt); err != nil {
 		return fmt.Errorf("%w: fetched at", ErrInvalidCatalog)
+	}
+	if _, err := time.Parse(time.RFC3339, c.GeneratedAt); err != nil {
+		return fmt.Errorf("%w: generated at", ErrInvalidCatalog)
 	}
 	for provider := range providerSources {
 		if len(c.Providers[provider]) == 0 {

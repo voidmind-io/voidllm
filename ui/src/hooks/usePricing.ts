@@ -10,11 +10,12 @@ export function providerHasListPrice(provider: string): boolean {
   return provider !== '' && !NO_LIST_PRICE_PROVIDERS.has(provider)
 }
 
+/** A list price. Optional prices are null when the catalog does not list them (absent is not 0). */
 export interface ListPrice {
   input_price_per_1m: number
-  output_price_per_1m: number
-  cached_input_price_per_1m?: number
-  cache_write_price_per_1m?: number
+  output_price_per_1m?: number | null
+  cached_input_price_per_1m?: number | null
+  cache_write_price_per_1m?: number | null
   approximate?: boolean
   model_id?: string
   canonical_id?: string

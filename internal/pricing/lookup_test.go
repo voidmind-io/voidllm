@@ -36,6 +36,7 @@ func TestLookup(t *testing.T) {
 		{"bedrock missing region with revision", "bedrock", "x", "eu.anthropic.claude-haiku-4-5-20251001-v1:0", true, "anthropic.claude-haiku-4-5-20251001-v1:0", true, 1.1},
 		{"bedrock other region by canonical", "bedrock", "x", "global.anthropic.claude-haiku-5-5", true, "au.anthropic.claude-haiku-5-5", true, 0.11},
 		{"bedrock eu amazon by canonical", "bedrock", "x", "eu.amazon.nova-lite-v1:0", true, "apac.amazon.nova-lite-v1:0", true, 0.063},
+		{"bedrock eu meta falls back to unprefixed with revision", "bedrock", "x", "eu.meta.llama3-1-8b-instruct-v1:0", true, "meta.llama3-1-8b-instruct-v1:0", true, 0.22},
 		{"bedrock apac exact", "bedrock", "x", "apac.amazon.nova-lite-v1:0", true, "apac.amazon.nova-lite-v1:0", false, 0.063},
 		{"bedrock arn", "bedrock", "x", "arn:aws:bedrock:eu-central-1:123456789012:inference-profile/us.anthropic.claude-opus-4-7", true, "us.anthropic.claude-opus-4-7", false, 5.5},
 		{"bedrock falls back to name", "bedrock", "anthropic.claude-opus-4-7", "", true, "anthropic.claude-opus-4-7", false, 5.5},

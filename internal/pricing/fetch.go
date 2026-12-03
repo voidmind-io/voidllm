@@ -179,6 +179,9 @@ func (c *Client) Build(ctx context.Context, prev *Catalog, indexETag string, now
 	sort.Strings(vls)
 
 	providers := make(map[string]map[string]Entry, len(vls))
+	// The index is read before the shards, so a shard may be newer than the
+	// hash recorded for it. The next run sees the newer hash and downloads the
+	// shard again, so a concurrent upstream change is picked up then.
 	// used records a hash only for providers whose entries were downloaded in
 	// this run, or reused from prev because prev recorded the same hash.
 	used := make(map[string]string, len(vls))

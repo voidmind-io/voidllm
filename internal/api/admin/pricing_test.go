@@ -370,3 +370,65 @@ func TestPricingSuggestions_NonUSDOnlyUnpriced(t *testing.T) {
 		t.Errorf("body = %v", body)
 	}
 }
+
+func TestPricingSuggestions_NullableAndUnpriced(t *testing.T) {
+	t.Parallel()
+	app, database, keyCache := setupTestApp(t, "file:pricing_nullable?mode=memory&cache=private")
+	key := addTestKey(t, keyCache, auth.RoleSystemAdmin, "")
+	ctx := context.Background()
+	emb, err := pricing.Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, ok := emb.Lookup("azure", "gpt-4.1-nano", "")
+	if !ok || g.Entry.CacheWrite != nil {
+		t.Fatalf("precondition: %+v %v", g, ok)
+	}
+	// Only a cache price stored: not unpriced, and compared like any other price.
+	cacheOnly, err := database.CreateModel(ctx, db.CreateModelParams{
+		Name: "gpt-4.1-nano", Provider: "azure", BaseURL: "https://x.invalid", Source: "api",
+		CachedInputPricePer1M: g.Entry.CachedInputOrZero(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// All four prices zero: unpriced.
+	zero, err := database.CreateModel(ctx, db.CreateModelParams{
+		Name: "gpt-5.5", Provider: "openai", BaseURL: "https://x.invalid", Source: "api",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body := pricingGet(t, app, key, "/api/v1/pricing/suggestions")
+	by := map[string]map[string]any{}
+	for _, d := range body["data"].([]any) {
+		m := d.(map[string]any)
+		by[m["model_id"].(string)] = m
+	}
+	if by[zero.ID]["reason"] != "unpriced" {
+		t.Errorf("zero model = %v", by[zero.ID])
+	}
+	if by[cacheOnly.ID]["reason"] != "differs" {
+		t.Errorf("cache-only model = %v", by[cacheOnly.ID])
+	}
+	if body["unpriced_count"] != float64(1) || body["differs_count"] != float64(1) {
+		t.Errorf("counts = %v/%v", body["unpriced_count"], body["differs_count"])
+	}
+	list := by[cacheOnly.ID]["list"].(map[string]any)
+	if v, present := list["cache_write_price_per_1m"]; !present || v != nil {
+		t.Errorf("absent cache write must be null, got %v (present=%v)", v, present)
+	}
+	if list["output_price_per_1m"] == nil {
+		t.Errorf("output must be a number: %v", list)
+	}
+
+	// Lookup: an absent price is null too.
+	status, lk := pricingGet(t, app, key, "/api/v1/pricing/catalog/lookup?provider=azure&name=gpt-4.1-nano")
+	if status != 200 {
+		t.Fatalf("lookup = %d", status)
+	}
+	match := lk["match"].(map[string]any)
+	if v, present := match["cache_write_price_per_1m"]; !present || v != nil {
+		t.Errorf("lookup cache write = %v (present=%v)", v, present)
+	}
+}

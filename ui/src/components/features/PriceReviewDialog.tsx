@@ -7,7 +7,7 @@ import type { Column } from '../ui/Table'
 import { useUpdateModel } from '../../hooks/useModels'
 import { useToast } from '../../hooks/useToast'
 import type { PriceSuggestion, PriceSet, CatalogInfo } from '../../hooks/usePricing'
-import { describeListPrice, describePrices, isUsd, listPriceParams, parseRate } from '../../lib/listPrice'
+import { describeListPrice, describePrices, isUsd, listPriceParams, parseRate, RATE_MESSAGE } from '../../lib/listPrice'
 
 type RowStatus = { state: 'pending' } | { state: 'done' } | { state: 'error'; message: string }
 
@@ -194,6 +194,7 @@ export function PriceReviewDialog({ open, onClose, suggestions, snapshotDate, in
                 className="w-28 rounded border border-border bg-bg-secondary px-2 py-1 text-text-primary"
               />
             </label>
+            {rateText.trim() !== '' && rate === null && <p role="alert">{RATE_MESSAGE}</p>}
           </div>
         )}
         <label className="flex items-center gap-2 text-sm text-text-secondary">

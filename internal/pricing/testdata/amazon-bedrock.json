@@ -198,6 +198,22 @@
    "name": "Claude Opus 4.7 (Global)",
    "type": "chat"
   },
+  "meta.llama3-1-8b-instruct-v1:0": {
+   "canonical_id": "meta/llama-3.1-8b-instruct",
+   "cost": {
+    "text": {
+     "input": {
+      "price": 0.22
+     },
+     "output": {
+      "price": 0.22
+     }
+    }
+   },
+   "id": "meta.llama3-1-8b-instruct-v1:0",
+   "name": "Llama 3.1 8B Instruct",
+   "type": "chat"
+  },
   "us.anthropic.claude-opus-4-7": {
    "canonical_id": "anthropic/claude-opus-4-7",
    "cost": {

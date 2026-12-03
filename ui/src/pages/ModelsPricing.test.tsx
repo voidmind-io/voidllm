@@ -47,7 +47,7 @@ const LIST = {
   input_price_per_1m: 2.5,
   output_price_per_1m: 10,
   cached_input_price_per_1m: 1.25,
-  cache_write_price_per_1m: 0,
+  cache_write_price_per_1m: null,
 }
 
 interface Setup {
@@ -205,6 +205,30 @@ describe('list price hint in dialogs', () => {
     await waitFor(() => expect(within(dialog).queryByTestId('price-list-hint')).toBeNull())
   })
 
+  it('edit: a stored cache write price the list does not carry does not count as a difference', async () => {
+    const calls = install({
+      models: [makeModel({ input_price_per_1m: 2.5, output_price_per_1m: 10, cached_input_price_per_1m: 1.25, cache_write_price_per_1m: 3 })],
+      lookup: LOOKUP_OK,
+    })
+    renderPage()
+    const dialog = await openEdit('gpt-4o')
+    await waitFor(() => expect(lookupCalls(calls).length).toBeGreaterThan(0), { timeout: 6000 })
+    await new Promise((r) => setTimeout(r, 200))
+    expect(within(dialog).queryByTestId('price-list-hint')).toBeNull()
+  })
+
+  it('create: shows n/a for an absent output price', async () => {
+    install({
+      models: [makeModel()],
+      lookup: { status: 200, body: { match: { ...MATCH, output_price_per_1m: null }, source: 'models.dev', snapshot_date: '2026-11-30' } },
+    })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
+    const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
+    expect(hint).toHaveTextContent('out n/a')
+  })
+
   it('edit: no hint when stored prices equal the list price', async () => {
     const calls = install({
       models: [makeModel({ input_price_per_1m: 2.5, output_price_per_1m: 10, cached_input_price_per_1m: 1.25 })],
@@ -262,6 +286,17 @@ describe('currency conversion', () => {
     await userEvent.type(within(dialog).getByLabelText(/^input price/i), '1')
     const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
     expect(hint).toHaveTextContent('Current: in €1')
+  })
+
+  it('hint rejects rates above 1,000,000 and shows a message', async () => {
+    install({ models: [makeModel()], lookup: LOOKUP_OK, currency: 'EUR' })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
+    const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
+    await userEvent.type(within(hint).getByLabelText('Exchange rate (1 USD = x EUR)'), '1000001')
+    expect(within(hint).getByRole('button', { name: /apply/i })).toBeDisabled()
+    expect(hint).toHaveTextContent('up to 1,000,000')
   })
 
   it('hint has no exchange rate input for USD', async () => {
