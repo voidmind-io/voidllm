@@ -25,7 +25,7 @@ const defaultBetweenBatch = 100 * time.Millisecond
 // runTimeout caps how long a single cleanup pass may run end-to-end.
 const runTimeout = 10 * time.Minute
 
-// Cleaner periodically deletes old rows from usage_events and audit_logs.
+// Cleaner periodically deletes old rows from usage_events, audit_logs and budget_alert_events.
 // Disabled configurations produce a zero-cost no-op: Start logs once and
 // returns without launching any background goroutine.
 type Cleaner struct {
@@ -59,16 +59,22 @@ func New(database *db.DB, cfg config.RetentionConfig, log *slog.Logger) *Cleaner
 // Start begins the background cleanup ticker. If retention is disabled for
 // all tables, Start logs a single info message and returns. Safe to call once.
 func (c *Cleaner) Start() {
-	if !c.cfg.Enabled() {
+	if !c.cfg.PurgesAny() {
 		c.log.Info("data retention disabled (all retention durations are zero)")
 		return
 	}
 
-	c.log.Info("data retention enabled",
-		slog.Duration("usage_events", c.cfg.UsageEvents),
-		slog.Duration("audit_logs", c.cfg.AuditLogs),
-		slog.Duration("interval", c.cfg.Interval),
-	)
+	attrs := []slog.Attr{slog.Duration("interval", c.cfg.Interval)}
+	if c.cfg.UsageEvents > 0 {
+		attrs = append(attrs, slog.Duration("usage_events", c.cfg.UsageEvents))
+	}
+	if c.cfg.AuditLogs > 0 {
+		attrs = append(attrs, slog.Duration("audit_logs", c.cfg.AuditLogs))
+	}
+	if c.cfg.BudgetAlertEvents > 0 {
+		attrs = append(attrs, slog.Duration("budget_alert_events", max(c.cfg.BudgetAlertEvents, config.MinBudgetAlertEventRetention)))
+	}
+	c.log.LogAttrs(context.Background(), slog.LevelInfo, "data retention enabled for the listed tables", attrs...)
 
 	c.done = make(chan struct{})
 
@@ -120,6 +126,12 @@ func (c *Cleaner) runOnce(ctx context.Context) {
 	if c.cfg.AuditLogs > 0 {
 		c.runTable(ctx, "audit_logs", "timestamp", c.cfg.AuditLogs)
 	}
+	if c.cfg.BudgetAlertEvents > 0 {
+		// The age counts from the start of the budget window, and is never
+		// shorter than the longest window, so a live window keeps the rows
+		// that dedupe its alerts.
+		c.runTable(ctx, "budget_alert_events", "window_start", max(c.cfg.BudgetAlertEvents, config.MinBudgetAlertEventRetention))
+	}
 }
 
 func (c *Cleaner) runTable(ctx context.Context, table, tsColumn string, maxAge time.Duration) {
@@ -155,6 +167,10 @@ func (c *Cleaner) runTable(ctx context.Context, table, tsColumn string, maxAge t
 func (c *Cleaner) cleanupTable(ctx context.Context, table, tsColumn string, cutoff time.Time) (int64, error) {
 	ph := c.db.Dialect().Placeholder(1)
 	predicate := c.db.Dialect().TimestampLessThan(tsColumn, ph)
+	// Alerts that are still waiting for delivery are never purged, however old.
+	if table == "budget_alert_events" {
+		predicate += " AND status <> 'pending'"
+	}
 	query := fmt.Sprintf(
 		"DELETE FROM %s WHERE id IN (SELECT id FROM %s WHERE %s LIMIT %d)",
 		table, table, predicate, c.batchSize,

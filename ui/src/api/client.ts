@@ -5,14 +5,16 @@ import { loginUrlWithNext } from '../lib/nextPath'
 
 const DEFAULT_TIMEOUT_MS = 15_000
 
-/** Error thrown for non-OK API responses, carrying the HTTP status. */
+/** Error thrown for non-OK API responses, carrying the HTTP status and, when the server sent one, its error code. */
 export class ApiError extends Error {
   status: number
+  code?: string
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.code = code
   }
 }
 
@@ -66,10 +68,8 @@ const apiClient = async <T>(endpoint: string, options?: ApiClientOptions): Promi
       if (wrapAbort(err) !== err) throw wrapAbort(err)
       error = { error: { message: res.statusText } }
     }
-    throw new ApiError(
-      res.status,
-      (error as { error?: { message?: string } })?.error?.message ?? 'Unknown error',
-    )
+    const body = error as { error?: { message?: string; code?: string } }
+    throw new ApiError(res.status, body?.error?.message ?? 'Unknown error', body?.error?.code)
   }
 
   if (res.status === 204) {

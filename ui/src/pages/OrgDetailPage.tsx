@@ -24,6 +24,7 @@ export default function OrgDetailPage() {
     { label: 'Teams', path: `/orgs/${orgId}/teams` },
     { label: 'Settings', path: `/orgs/${orgId}/settings` },
     { label: 'SSO', path: `/orgs/${orgId}/sso` },
+    { label: 'Alerts', path: `/orgs/${orgId}/alerts` },
   ]
 
   return (

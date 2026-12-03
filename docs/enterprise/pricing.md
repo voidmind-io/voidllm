@@ -42,7 +42,7 @@ No feature is time-limited or artificially crippled.
 Everything in Community, plus:
 
 - Unlimited organizations + teams
-- Cost reports + budget alerts
+- Cost reports + budget alerts (Slack, Teams, webhook) - [Setup guide](../guides/budget-alerts.md)
 - Cost budgets (daily / monthly spend limits per org, team, user and key)
 - Cross-org analytics
 - Priority email support (48h)
@@ -55,7 +55,6 @@ Everything in Pro, plus:
 - Per-org SSO configuration
 - Audit logs (API + UI) - [Setup guide](audit.md)
 - Cross-model fallback chains (`fallback:`) - [Load balancing](../models/load-balancing.md)
-- Custom roles
 - OpenTelemetry tracing - [Setup guide](otel.md)
 - Multi-instance support (Redis)
 - Dedicated Slack support (24h)

@@ -150,7 +150,7 @@ Any OpenAI-compatible SDK works out of the box - just change the base URL to you
 | | |
 | **Pro (€99/mo · €990/yr)** | **Everything above, plus:** |
 | Unlimited orgs + teams | No limit on organizations or teams |
-| Cost reports | Model breakdown, daily trends, budget alerts |
+| Cost reports | Model breakdown, daily trends, [budget alerts](docs/guides/budget-alerts.md) to Slack, Teams or webhooks |
 | Cost budgets | Daily/monthly spend limits per org, team, user and key |
 | Cross-org analytics | Usage and cost across all organizations |
 | Support | Priority email (48h) |

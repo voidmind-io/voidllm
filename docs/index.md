@@ -25,6 +25,7 @@ Privacy-first LLM proxy and AI gateway. Self-hosted, single binary, sub-500us ov
 ## Guides
 
 - [Coding Agents for Teams](guides/coding-agents.md) - one key per developer, budgets per team, Claude Code and Codex CLI through the proxy
+- [Budget Alerts](guides/budget-alerts.md) - notify Slack, Teams or a webhook when a budget reaches 80 or 100 percent
 
 ## Models
 

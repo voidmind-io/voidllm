@@ -11,6 +11,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
+	"github.com/voidmind-io/voidllm/internal/alerts"
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/audit"
 	"github.com/voidmind-io/voidllm/internal/auth"
@@ -84,7 +85,19 @@ type Handler struct {
 	// BudgetClock returns the current time for the budget windows and reset
 	// times. Nil means time.Now. It must match the clock of BudgetCounter.
 	BudgetClock func() time.Time
-	Log         *slog.Logger
+	// AlertSender delivers the test alert of a budget alert channel. Nil
+	// makes the test endpoint report that delivery is unavailable.
+	AlertSender *alerts.Sender
+	// AlertAllowPrivateDestinations permits budget alert destinations on
+	// private addresses and plain http, from
+	// settings.budget_alerts.allow_private_destinations.
+	AlertAllowPrivateDestinations bool
+	// alertTestMu guards alertTestLast and alertTestSem, which rate-limit the
+	// budget alert test endpoint; both are created on first use.
+	alertTestMu   sync.Mutex
+	alertTestLast map[string]time.Time
+	alertTestSem  chan struct{}
+	Log           *slog.Logger
 	// AWSSigner signs Bedrock IAM test-connection probes. Nil makes such
 	// probes report that credentials are unavailable.
 	AWSSigner proxy.BedrockSigner

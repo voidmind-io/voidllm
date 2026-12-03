@@ -611,6 +611,25 @@ type HealthProbeConfig struct {
 	Interval time.Duration `yaml:"interval"`
 }
 
+// BudgetAlertsConfig controls budget alert delivery.
+type BudgetAlertsConfig struct {
+	// AllowPrivateDestinations permits alert destinations on loopback,
+	// private and link-local addresses, and plain http. It applies to saving
+	// a channel and to every delivery. Default false. It is independent of
+	// settings.mcp.allow_private_urls.
+	AllowPrivateDestinations bool `yaml:"allow_private_destinations" json:"allow_private_destinations"`
+}
+
+// MinBudgetAlertEventRetention is the shortest time budget alert events are
+// kept after their budget window started. It exceeds the longest (monthly)
+// window so an event is never purged while its window is still running, which
+// would let the same alert fire again. Shorter configured values are raised.
+const MinBudgetAlertEventRetention = 40 * 24 * time.Hour
+
+// DefaultBudgetAlertEventRetention is how long budget alert history is kept
+// when settings.retention.budget_alert_events is not set.
+const DefaultBudgetAlertEventRetention = 90 * 24 * time.Hour
+
 // RetentionConfig controls periodic deletion of old usage and audit records.
 // Retention is opt-in: a zero duration means "keep forever".
 type RetentionConfig struct {
@@ -620,6 +639,13 @@ type RetentionConfig struct {
 	// AuditLogs is the maximum age of rows in the audit_logs table.
 	// A zero value means rows are kept forever.
 	AuditLogs time.Duration `yaml:"audit_logs" json:"audit_logs"`
+	// BudgetAlertEvents is the maximum age of rows in the budget_alert_events
+	// table. Zero selects the default of 90 days; a negative value keeps rows
+	// forever. Unlike the other tables this one is purged by default because
+	// it only holds alert history. The age is measured from the start of the
+	// budget window an alert belongs to and is never below
+	// MinBudgetAlertEventRetention.
+	BudgetAlertEvents time.Duration `yaml:"budget_alert_events" json:"budget_alert_events"`
 	// Interval controls how often the cleanup job runs.
 	// Defaults to 24h when retention is enabled.
 	Interval time.Duration `yaml:"interval" json:"interval"`
@@ -628,6 +654,12 @@ type RetentionConfig struct {
 // Enabled reports whether any retention job is active.
 func (r RetentionConfig) Enabled() bool {
 	return r.UsageEvents > 0 || r.AuditLogs > 0
+}
+
+// PurgesAny reports whether the cleanup job has any table to purge, including
+// the budget alert history that is purged by default.
+func (r RetentionConfig) PurgesAny() bool {
+	return r.Enabled() || r.BudgetAlertEvents > 0
 }
 
 // PIIPatternConfig defines a single custom PII detection pattern to add on
@@ -750,6 +782,7 @@ type SettingsConfig struct {
 	HealthCheck    HealthCheckConfig    `yaml:"health_check"`
 	MCP            MCPConfig            `yaml:"mcp"`
 	Retention      RetentionConfig      `yaml:"retention"`
+	BudgetAlerts   BudgetAlertsConfig   `yaml:"budget_alerts"`
 	// Currency is the ISO 4217 code (three uppercase letters, default "USD")
 	// that model prices and cost limits are denominated in. It is a label
 	// only: no exchange rates are applied and changing it converts nothing.
@@ -1045,6 +1078,9 @@ func (c *Config) setDefaults() {
 	}
 
 	// Settings retention
+	if c.Settings.Retention.BudgetAlertEvents == 0 {
+		c.Settings.Retention.BudgetAlertEvents = DefaultBudgetAlertEventRetention
+	}
 	if c.Settings.Retention.Interval <= 0 {
 		c.Settings.Retention.Interval = 24 * time.Hour
 	}
