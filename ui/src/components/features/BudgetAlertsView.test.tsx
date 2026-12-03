@@ -33,7 +33,7 @@ const EVENT = {
   threshold: 80,
   status: 'failed',
   attempts: 3,
-  last_error_code: 'http_500',
+  last_error_code: 'http_5xx',
   created_at: '2026-01-02T00:00:00Z',
   sent_at: null,
 }
@@ -44,7 +44,24 @@ interface Call {
   body?: Record<string, unknown>
 }
 
-function stub(opts: { features?: string[]; channels?: unknown[]; role?: string; testResult?: unknown; createResult?: unknown } = {}) {
+interface Failure {
+  status: number
+  code: string
+  message?: string
+}
+
+function stub(
+  opts: {
+    features?: string[]
+    channels?: unknown[]
+    role?: string
+    testResult?: unknown
+    createResult?: unknown
+    /** Fail requests: key is the HTTP method, or "test" for the test endpoint. */
+    failures?: Record<string, Failure>
+    testDelayMs?: number
+  } = {},
+) {
   const calls: Call[] = []
   const features = opts.features ?? ['cost_reports']
   vi.stubGlobal(
@@ -55,6 +72,18 @@ function stub(opts: { features?: string[]; channels?: unknown[]; role?: string; 
       calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined })
       let body: unknown = {}
       let status = 200
+      const failure = opts.failures?.[url.endsWith('/test') ? 'test' : method]
+      if (failure) {
+        return {
+          ok: false,
+          status: failure.status,
+          statusText: 'error',
+          json: () => Promise.resolve({ error: { code: failure.code, message: failure.message ?? failure.code } }),
+        }
+      }
+      if (opts.testDelayMs && url.endsWith('/test')) {
+        await new Promise((resolve) => setTimeout(resolve, opts.testDelayMs))
+      }
       if (url.endsWith('/license')) body = { edition: 'pro', valid: true, features }
       else if (url.endsWith('/me'))
         body = { id: 'u1', email: 'a@b.c', display_name: 'A', role: opts.role ?? 'org_admin', org_id: 'org-1', is_system_admin: false }
@@ -70,6 +99,11 @@ function stub(opts: { features?: string[]; channels?: unknown[]; role?: string; 
     }),
   )
   return calls
+}
+
+/** The dialog moves focus to its first control on the next animation frame; wait for that before typing. */
+function settleDialogFocus(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
 }
 
 function renderView() {
@@ -96,23 +130,73 @@ describe('BudgetAlertsView', () => {
     expect(screen.getByText('https://hooks.slack.com/...abcd')).toBeInTheDocument()
     expect(screen.getAllByText('80%').length).toBeGreaterThan(0)
     expect(await screen.findByText('Platform')).toBeInTheDocument()
-    expect(screen.getByText('http_500')).toBeInTheDocument()
+    expect(screen.getByText('http_5xx')).toBeInTheDocument()
     expect(screen.getByText('failed')).toBeInTheDocument()
     expect(screen.getByText('monthly')).toBeInTheDocument()
   })
 
-  it('shows the upgrade prompt without the cost_reports license', async () => {
+  it('keeps history, disable and delete available without the cost_reports license', async () => {
+    const user = userEvent.setup()
     const calls = stub({ features: [] })
     renderView()
-    expect(await screen.findByText(/requires a Pro or Enterprise/i)).toBeInTheDocument()
-    expect(calls.some((c) => c.url.includes('/budget-alerts'))).toBe(false)
+    expect(await screen.findByText(/require a Pro or Enterprise license/i)).toBeInTheDocument()
+    // The existing channel and the history are still shown.
+    expect(await screen.findByText('finops-slack', { selector: 'span.font-medium' })).toBeInTheDocument()
+    expect(await screen.findByText('Platform')).toBeInTheDocument()
+    // Only create and test are blocked.
+    expect(screen.getByRole('button', { name: 'Add channel' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Test finops-slack' })).toBeDisabled()
+    // Switching the channel off and deleting it still work.
+    await user.click(screen.getByRole('switch', { name: 'Enable finops-slack' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true))
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ enabled: false })
+    expect(screen.getByRole('button', { name: 'Delete finops-slack' })).toBeEnabled()
+  })
+
+  it('does not allow enabling a disabled channel without the license', async () => {
+    stub({ features: [], channels: [{ ...CHANNEL, enabled: false }] })
+    renderView()
+    expect(await screen.findByRole('switch', { name: 'Enable finops-slack' })).toBeDisabled()
+  })
+
+  it('shows the upgrade banner when the server answers feature_unavailable', async () => {
+    const user = userEvent.setup()
+    stub({ channels: [], failures: { POST: { status: 403, code: 'feature_unavailable', message: 'budget alerts require a Pro license' } } })
+    renderView()
+    expect(screen.queryByText(/require a Pro or Enterprise license/i)).not.toBeInTheDocument()
+    // Let the initial queries settle: a re-render while typing would move focus.
+    await screen.findByText('Platform')
+    await user.click(await screen.findByRole('button', { name: 'Add channel' }))
+    await settleDialogFocus()
+    await user.type(screen.getByLabelText('Name'), 'hook')
+    await user.type(screen.getByLabelText('Webhook URL'), 'https://example.com/h')
+    await user.click(screen.getByRole('button', { name: 'Create channel' }))
+    expect(await screen.findByText(/require a Pro or Enterprise license/i)).toBeInTheDocument()
+  })
+
+  it('does not treat a plain 403 as a missing license', async () => {
+    const user = userEvent.setup()
+    stub({ channels: [], failures: { POST: { status: 403, code: 'forbidden', message: 'insufficient permissions' } } })
+    renderView()
+    // Let the initial queries settle: a re-render while typing would move focus.
+    await screen.findByText('Platform')
+    await user.click(await screen.findByRole('button', { name: 'Add channel' }))
+    await settleDialogFocus()
+    await user.type(screen.getByLabelText('Name'), 'hook')
+    await user.type(screen.getByLabelText('Webhook URL'), 'https://example.com/h')
+    await user.click(screen.getByRole('button', { name: 'Create channel' }))
+    expect(await screen.findByText('insufficient permissions')).toBeInTheDocument()
+    expect(screen.queryByText(/require a Pro or Enterprise license/i)).not.toBeInTheDocument()
   })
 
   it('creates a webhook channel and shows the signing secret once', async () => {
     const user = userEvent.setup()
     const calls = stub({ channels: [], createResult: { ...CHANNEL, id: 'ch-2', kind: 'webhook', has_signing_secret: true, signing_secret: 'whsec_abc123' } })
     renderView()
+    // Let the initial queries settle: a re-render while typing would move focus.
+    await screen.findByText('Platform')
     await user.click(await screen.findByRole('button', { name: 'Add channel' }))
+    await settleDialogFocus()
     await user.type(screen.getByLabelText('Name'), 'hook')
     await user.type(screen.getByLabelText('Webhook URL'), 'https://example.com/h')
     await user.click(screen.getByRole('button', { name: 'Create channel' }))
@@ -131,7 +215,10 @@ describe('BudgetAlertsView', () => {
     const user = userEvent.setup()
     const calls = stub({ channels: [] })
     renderView()
+    // Let the initial queries settle: a re-render while typing would move focus.
+    await screen.findByText('Platform')
     await user.click(await screen.findByRole('button', { name: 'Add channel' }))
+    await settleDialogFocus()
     await user.click(screen.getByRole('button', { name: 'Create channel' }))
     expect(await screen.findByText('Name is required')).toBeInTheDocument()
     expect(screen.getByText('URL is required')).toBeInTheDocument()
@@ -142,7 +229,10 @@ describe('BudgetAlertsView', () => {
     const user = userEvent.setup()
     stub({ channels: [] })
     renderView()
+    // Let the initial queries settle: a re-render while typing would move focus.
+    await screen.findByText('Platform')
     await user.click(await screen.findByRole('button', { name: 'Add channel' }))
+    await settleDialogFocus()
     const custom = screen.getByLabelText('Custom threshold percent')
     await user.type(custom, '150')
     await user.click(screen.getByRole('button', { name: 'Add' }))
@@ -174,10 +264,12 @@ describe('BudgetAlertsView', () => {
     const user = userEvent.setup()
     const calls = stub()
     renderView()
+    await screen.findByText('Platform')
     await user.click(await screen.findByRole('button', { name: 'Edit finops-slack' }))
+    await settleDialogFocus()
     const url = screen.getByLabelText('Webhook URL')
     expect(url).toHaveValue('')
-    expect(screen.getByText('Leave blank to keep the existing URL.')).toBeInTheDocument()
+    expect(screen.getByText(/Leave blank to keep the existing URL\. HTTPS is required\./)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Save changes' }))
     await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true))
     const patch = calls.find((c) => c.method === 'PATCH')
@@ -187,15 +279,42 @@ describe('BudgetAlertsView', () => {
 
   it('shows the test result', async () => {
     const user = userEvent.setup()
-    stub({ testResult: { ok: false, status_code: 500, error: 'upstream error' } })
+    stub({ testResult: { ok: false, status_code: 500, error: 'http_error' } })
     renderView()
     await user.click(await screen.findByRole('button', { name: 'Test finops-slack' }))
-    expect(await screen.findByText('Failed')).toBeInTheDocument()
+    const failed = await screen.findByText('Failed')
+    expect(failed).toHaveAttribute('title', 'HTTP 500')
+
+    vi.unstubAllGlobals()
+    stub({ testResult: { ok: false, status_code: 0, error: 'unreachable' } })
+    await user.click(screen.getByRole('button', { name: 'Test finops-slack' }))
+    await waitFor(() => expect(screen.getByText('Failed')).toHaveAttribute('title', 'Destination unreachable'))
 
     vi.unstubAllGlobals()
     stub()
     await user.click(screen.getByRole('button', { name: 'Test finops-slack' }))
     expect(await screen.findByText('Delivered (200)')).toBeInTheDocument()
+  })
+
+  it('tells the user to wait when the test is rate limited', async () => {
+    const user = userEvent.setup()
+    stub({ failures: { test: { status: 429, code: 'rate_limited', message: 'too many alert tests' } } })
+    renderView()
+    await user.click(await screen.findByRole('button', { name: 'Test finops-slack' }))
+    expect(await screen.findByText('Failed')).toHaveAttribute('title', 'Wait a few seconds before testing again')
+  })
+
+  it('tracks the test of every row independently', async () => {
+    const user = userEvent.setup()
+    stub({ channels: [CHANNEL, { ...CHANNEL, id: 'ch-2', name: 'second' }], testDelayMs: 40 })
+    renderView()
+    await user.click(await screen.findByRole('button', { name: 'Test finops-slack' }))
+    await user.click(screen.getByRole('button', { name: 'Test second' }))
+    // Both rows show a pending state while their requests run ...
+    expect(screen.getAllByText('Testing…')).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Test second' })).toBeDisabled()
+    // ... and both settle, not only the last one started.
+    await waitFor(() => expect(screen.getAllByText('Delivered (200)')).toHaveLength(2))
   })
 
   it('requires confirmation before deleting', async () => {

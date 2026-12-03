@@ -8,7 +8,6 @@ import { Table } from '../ui/Table'
 import type { Column } from '../ui/Table'
 import { Dialog, ConfirmDialog } from '../ui/Dialog'
 import { CopyButton } from '../ui/CopyButton'
-import { UpgradePrompt } from '../ui/UpgradePrompt'
 import { useToast } from '../../hooks/useToast'
 import { useLicense } from '../../hooks/useLicense'
 import { ApiError } from '../../api/client'
@@ -48,7 +47,8 @@ const KIND_LABEL: Record<BudgetAlertKind, string> = {
 
 const KIND_HELP: Record<BudgetAlertKind, string> = {
   slack: 'Paste an incoming webhook URL from your Slack app.',
-  teams: 'Paste the webhook URL of a Teams Workflows or incoming webhook connector.',
+  teams:
+    'Paste the URL of a Teams Workflows webhook. The workflow must allow anyone to trigger it.',
   webhook: 'Receives a signed JSON POST. The signing secret is shown once after creation.',
 }
 
@@ -60,8 +60,16 @@ function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback
 }
 
-function isForbidden(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 403
+/** True for the license gate of create, enable and test, not for plain permission errors. */
+function isFeatureUnavailable(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 403 && err.code === 'feature_unavailable'
+}
+
+/** Message shown next to a row after a test delivery failed. */
+function testFailureMessage(res: { status_code: number; error: string }): string {
+  if (res.error === 'http_error') return `HTTP ${res.status_code}`
+  if (res.error === 'unreachable') return 'Destination unreachable'
+  return res.error || `HTTP ${res.status_code}`
 }
 
 function KindIcon({ kind }: { kind: BudgetAlertKind }) {
@@ -214,9 +222,12 @@ interface ChannelDialogProps {
   open: boolean
   onClose: () => void
   onSecret: (secret: string) => void
+  /** Whether the license allows enabling channels; without it a channel can only be disabled. */
+  licensed: boolean
+  onUnlicensed: () => void
 }
 
-function ChannelDialog({ orgId, channel, open, onClose, onSecret }: ChannelDialogProps) {
+function ChannelDialog({ orgId, channel, open, onClose, onSecret, licensed, onUnlicensed }: ChannelDialogProps) {
   const isEdit = channel !== null
   const [name, setName] = useState(channel?.name ?? '')
   const [kind, setKind] = useState<BudgetAlertKind>(channel?.kind ?? 'slack')
@@ -262,6 +273,7 @@ function ChannelDialog({ orgId, channel, open, onClose, onSecret }: ChannelDialo
       if (res.signing_secret) onSecret(res.signing_secret)
     }
     const onError = (err: unknown) => {
+      if (isFeatureUnavailable(err)) onUnlicensed()
       toast({ variant: 'error', message: errorMessage(err, 'Failed to save alert channel') })
     }
 
@@ -334,7 +346,11 @@ function ChannelDialog({ orgId, channel, open, onClose, onSecret }: ChannelDialo
           value={url}
           onChange={(e) => setUrl(e.target.value)}
           placeholder={isEdit ? channel.url_hint : 'https://...'}
-          description={isEdit ? 'Leave blank to keep the existing URL.' : undefined}
+          description={
+            isEdit
+              ? 'Leave blank to keep the existing URL. HTTPS is required.'
+              : 'HTTPS is required (plain http only if the server allows private destinations).'
+          }
           error={errors.url}
           disabled={pending}
           className="font-mono"
@@ -378,7 +394,15 @@ function ChannelDialog({ orgId, channel, open, onClose, onSecret }: ChannelDialo
           </label>
         )}
 
-        <Toggle label="Enabled" checked={enabled} onChange={setEnabled} disabled={pending} />
+        <Toggle
+          label="Enabled"
+          checked={enabled}
+          onChange={setEnabled}
+          disabled={pending || (!licensed && !channel?.enabled)}
+        />
+        {!licensed && (
+          <p className="text-xs text-text-tertiary -mt-2">Enabling a channel requires a Pro license.</p>
+        )}
       </div>
     </Dialog>
   )
@@ -448,10 +472,11 @@ export interface BudgetAlertsViewProps {
 export function BudgetAlertsView({ orgId }: BudgetAlertsViewProps) {
   const { data: license } = useLicense()
   const licensed = !!license && Array.isArray(license.features) && license.features.includes('cost_reports')
-  const licenseLoading = !license
 
-  const channels = useBudgetAlerts(orgId, { enabled: licensed })
-  const events = useBudgetAlertEvents(orgId, 50, { enabled: licensed })
+  // History and the controls that only switch things off (disable, delete)
+  // stay available without a license; create, enable and test need it.
+  const channels = useBudgetAlerts(orgId)
+  const events = useBudgetAlertEvents(orgId, 50)
   const update = useUpdateBudgetAlert(orgId)
   const remove = useDeleteBudgetAlert(orgId)
   const test = useTestBudgetAlert(orgId)
@@ -461,43 +486,41 @@ export function BudgetAlertsView({ orgId }: BudgetAlertsViewProps) {
   const [deleting, setDeleting] = useState<BudgetAlertChannel | null>(null)
   const [secret, setSecret] = useState<string | null>(null)
   const [tests, setTests] = useState<Record<string, TestState>>({})
-
-  if ((license && !licensed) || isForbidden(channels.error)) {
-    return (
-      <UpgradePrompt
-        title="Budget Alerts"
-        description="Budget alerts notify Slack, Teams or a webhook when spend crosses a threshold. They require a Pro or Enterprise license."
-      />
-    )
-  }
+  // Set when the server rejected an action with feature_unavailable although
+  // the license endpoint reported the feature.
+  const [serverGated, setServerGated] = useState(false)
+  const gated = (!!license && !licensed) || serverGated
 
   function handleToggle(ch: BudgetAlertChannel, enabled: boolean) {
     update.mutate(
       { id: ch.id, enabled },
       {
-        onError: (err) => toast({ variant: 'error', message: errorMessage(err, 'Failed to update channel') }),
+        onError: (err) => {
+          if (isFeatureUnavailable(err)) setServerGated(true)
+          toast({ variant: 'error', message: errorMessage(err, 'Failed to update channel') })
+        },
       },
     )
   }
 
-  function handleTest(ch: BudgetAlertChannel) {
+  async function handleTest(ch: BudgetAlertChannel) {
     setTests((prev) => ({ ...prev, [ch.id]: { status: 'loading' } }))
-    test.mutate(ch.id, {
-      onSuccess: (res) => {
-        setTests((prev) => ({
-          ...prev,
-          [ch.id]: res.ok
-            ? { status: 'ok', code: res.status_code }
-            : { status: 'error', message: res.error || `HTTP ${res.status_code}` },
-        }))
-      },
-      onError: (err) => {
-        setTests((prev) => ({
-          ...prev,
-          [ch.id]: { status: 'error', message: errorMessage(err, 'Test failed') },
-        }))
-      },
-    })
+    try {
+      // mutateAsync keeps every row's request independent; a shared mutate()
+      // would only report the latest call.
+      const res = await test.mutateAsync(ch.id)
+      setTests((prev) => ({
+        ...prev,
+        [ch.id]: res.ok ? { status: 'ok', code: res.status_code } : { status: 'error', message: testFailureMessage(res) },
+      }))
+    } catch (err) {
+      if (isFeatureUnavailable(err)) setServerGated(true)
+      const message =
+        err instanceof ApiError && err.status === 429
+          ? 'Wait a few seconds before testing again'
+          : errorMessage(err, 'Test failed')
+      setTests((prev) => ({ ...prev, [ch.id]: { status: 'error', message } }))
+    }
   }
 
   function handleDelete() {
@@ -583,7 +606,7 @@ export function BudgetAlertsView({ orgId }: BudgetAlertsViewProps) {
           aria-label={`Enable ${ch.name}`}
           checked={ch.enabled}
           onChange={(v) => handleToggle(ch, v)}
-          disabled={update.isPending}
+          disabled={update.isPending || (gated && !ch.enabled)}
         />
       ),
     },
@@ -598,8 +621,8 @@ export function BudgetAlertsView({ orgId }: BudgetAlertsViewProps) {
             variant="secondary"
             size="sm"
             aria-label={`Test ${ch.name}`}
-            onClick={() => handleTest(ch)}
-            disabled={tests[ch.id]?.status === 'loading'}
+            onClick={() => void handleTest(ch)}
+            disabled={gated || tests[ch.id]?.status === 'loading'}
           >
             Test
           </Button>
@@ -664,6 +687,26 @@ export function BudgetAlertsView({ orgId }: BudgetAlertsViewProps) {
 
   return (
     <div className="space-y-6">
+      {gated && (
+        <div
+          role="status"
+          className="rounded-xl border border-warning/40 bg-warning/10 px-6 py-4 text-sm text-text-secondary"
+        >
+          <p className="font-medium text-text-primary">Budget alerts require a Pro or Enterprise license</p>
+          <p className="mt-1">
+            Creating, enabling and testing channels is unavailable. Existing channels can still be disabled
+            or deleted, and the history stays visible.{' '}
+            <a
+              href="https://voidllm.ai"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-accent hover:underline"
+            >
+              Upgrade
+            </a>
+          </p>
+        </div>
+      )}
       <div className="rounded-xl border border-border bg-bg-secondary">
         <div className="px-6 py-4 border-b border-border flex items-center justify-between gap-4">
           <div>
@@ -672,7 +715,7 @@ export function BudgetAlertsView({ orgId }: BudgetAlertsViewProps) {
               Get notified when spend crosses a share of a cost budget.
             </p>
           </div>
-          <Button size="sm" onClick={() => setDialog({ channel: null })}>
+          <Button size="sm" onClick={() => setDialog({ channel: null })} disabled={gated}>
             Add channel
           </Button>
         </div>
@@ -689,7 +732,7 @@ export function BudgetAlertsView({ orgId }: BudgetAlertsViewProps) {
               columns={channelColumns}
               data={channels.data?.data ?? []}
               keyExtractor={(ch) => ch.id}
-              loading={licenseLoading || channels.isLoading}
+              loading={channels.isLoading}
               emptyMessage="No alert channels yet."
             />
           )}
@@ -713,7 +756,7 @@ export function BudgetAlertsView({ orgId }: BudgetAlertsViewProps) {
               columns={eventColumns}
               data={events.data?.data ?? []}
               keyExtractor={(e) => e.id}
-              loading={licenseLoading || events.isLoading}
+              loading={events.isLoading}
               emptyMessage="No alerts have fired yet."
               compact
             />
@@ -729,6 +772,8 @@ export function BudgetAlertsView({ orgId }: BudgetAlertsViewProps) {
           open
           onClose={() => setDialog(null)}
           onSecret={setSecret}
+          licensed={!gated}
+          onUnlicensed={() => setServerGated(true)}
         />
       )}
 

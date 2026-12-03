@@ -41,6 +41,11 @@ export interface UpdateBudgetAlertParams {
   rotate_signing_secret?: boolean
 }
 
+/**
+ * Outcome of a test delivery. error is coarse on purpose: "" when ok,
+ * "http_error" when the destination answered with status_code, and
+ * "unreachable" for anything else.
+ */
 export interface BudgetAlertTestResult {
   ok: boolean
   status_code: number
