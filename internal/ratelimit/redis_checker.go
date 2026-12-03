@@ -22,8 +22,9 @@ const (
 	tokenRateCheckTimeout = 100 * time.Millisecond
 	// tokenRateAddTimeout bounds the Redis write of AddTokens.
 	tokenRateAddTimeout = 100 * time.Millisecond
-	// rateCheckTimeout bounds all Redis calls of one request rate check.
-	rateCheckTimeout = 250 * time.Millisecond
+	// rateCheckTimeout bounds all Redis calls of one request rate check, like
+	// the token rate calls.
+	rateCheckTimeout = 100 * time.Millisecond
 	// degradedBackoff is how long the checker serves from its local counters
 	// after a Redis error before it probes Redis again.
 	degradedBackoff = 5 * time.Second
@@ -124,12 +125,6 @@ func NewRedisCheckerWithClock(client *voidredis.Client, log *slog.Logger, now fu
 // org membership. On a Redis error the checker degrades (see RedisChecker) and
 // this request is checked against the local counters instead.
 func (r *RedisChecker) CheckRate(s Scopes, l ScopeLimits) error {
-	if !r.useRedis() {
-		return r.local.CheckRate(s, l)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), rateCheckTimeout)
-	defer cancel()
-
 	checks := []rateCheck{
 		{"key", s.KeyID, l.Key.RequestsPerMinute, time.Minute},
 		{"key", s.KeyID, l.Key.RequestsPerDay, 24 * time.Hour},
@@ -155,6 +150,24 @@ func (r *RedisChecker) CheckRate(s Scopes, l ScopeLimits) error {
 		rateCheck{"org", s.OrgID, l.Org.RequestsPerDay, 24 * time.Hour},
 	)
 
+	// A request without any request rate limit has nothing to send to Redis;
+	// it must neither take the probe slot nor change the health state.
+	needsRedis := false
+	for _, c := range checks {
+		if c.limit > 0 {
+			needsRedis = true
+			break
+		}
+	}
+	if !needsRedis {
+		return nil
+	}
+	if !r.useRedis() {
+		return r.local.CheckRate(s, l)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), rateCheckTimeout)
+	defer cancel()
+
 	for _, c := range checks {
 		if c.limit <= 0 {
 			continue
@@ -164,13 +177,13 @@ func (r *RedisChecker) CheckRate(s Scopes, l ScopeLimits) error {
 			r.markDegraded(err)
 			return r.local.CheckRate(s, l)
 		}
+		r.markHealthy()
 		if !allowed {
 			// The window length is a conservative upper bound on the reset time.
 			return &LimitError{Err: ErrRateLimitExceeded, RetryAfter: c.window}
 		}
 	}
 
-	r.markHealthy()
 	return nil
 }
 

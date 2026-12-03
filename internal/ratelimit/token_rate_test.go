@@ -470,3 +470,57 @@ func TestRequestRate_RedisOutageDegradesToLocalCounters(t *testing.T) {
 		t.Errorf("WARN lines = %d, want 1", n)
 	}
 }
+
+func TestRedisOutage_TPMOnlyKeyLogsOneWarnAndNoFalseRecovery(t *testing.T) {
+	t.Parallel()
+	mr := miniredis.RunT(t)
+	mr.SetTime(tpmNow)
+	client, err := voidredis.New("redis://"+mr.Addr(), "t")
+	if err != nil {
+		t.Fatalf("voidredis.New: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	logs := &lockedLog{}
+	clock := newFakeClock(tpmNow)
+	rc := NewRedisCheckerWithClock(client, slog.New(slog.NewTextHandler(logs, nil)), clock.Now)
+	l := tpmLimits(1_000_000, 0, 0, 0) // no request rate limit anywhere
+	mask := l.TokenRateScopes(tpmScopes)
+	mr.Close()
+
+	// Steady traffic for 30 seconds of fake time, one request per second.
+	for i := 0; i < 30; i++ {
+		if err := rc.CheckRate(tpmScopes, l); err != nil {
+			t.Fatalf("CheckRate: %v", err)
+		}
+		if err := rc.CheckTokenRate(tpmScopes, l); err != nil {
+			t.Fatalf("CheckTokenRate: %v", err)
+		}
+		rc.AddTokens(tpmScopes, mask, 10)
+		clock.Add(time.Second)
+	}
+	if n := logs.count("level=WARN"); n != 1 {
+		t.Errorf("WARN lines = %d, want exactly 1\n%s", n, logs.buf.String())
+	}
+	if n := logs.count("level=INFO"); n != 0 {
+		t.Errorf("INFO lines = %d, want 0 while Redis is down\n%s", n, logs.buf.String())
+	}
+
+	// Recovery is only reported after a Redis call succeeded.
+	if err := mr.Restart(); err != nil {
+		t.Fatalf("restart miniredis: %v", err)
+	}
+	mr.SetTime(clock.Now())
+	clock.Add(degradedBackoff)
+	if err := rc.CheckRate(tpmScopes, l); err != nil {
+		t.Fatalf("CheckRate: %v", err)
+	}
+	if n := logs.count("level=INFO"); n != 0 {
+		t.Errorf("INFO after a check that made no Redis call = %d, want 0", n)
+	}
+	if err := rc.CheckTokenRate(tpmScopes, l); err != nil {
+		t.Fatalf("CheckTokenRate: %v", err)
+	}
+	if n := logs.count("level=INFO"); n != 1 {
+		t.Errorf("INFO after a successful Redis call = %d, want 1", n)
+	}
+}
