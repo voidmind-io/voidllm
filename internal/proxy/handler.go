@@ -250,6 +250,20 @@ func boundedDrainAndClose(body io.ReadCloser, cancel context.CancelFunc, maxResp
 	cancel()
 }
 
+// mergeStreamUsage combines the usage an adapter reported with the one the
+// SSE extractor saw. When the adapter reports no prompt and completion counts
+// the extractor's usage replaces it, but a larger positive total the adapter
+// did report is kept, so a later result without usage never lowers it.
+func mergeStreamUsage(adapter, extracted UsageInfo) UsageInfo {
+	if adapter.PromptTokens != 0 || adapter.CompletionTokens != 0 {
+		return adapter
+	}
+	if adapter.TotalTokens > extracted.TotalTokens {
+		extracted.TotalTokens = adapter.TotalTokens
+	}
+	return extracted
+}
+
 // streamUsageExtractor observes OpenAI-format SSE lines and records the last
 // usage object seen. Passthrough providers (vllm, custom) emit usage only on
 // the final data chunk when stream_options.include_usage is set.
@@ -2340,8 +2354,8 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			// Fall back to the extractor when the adapter reports zero tokens.
 			// AzureAdapter.StreamUsage always returns zero because Azure uses
 			// the OpenAI SSE format and the extractor handles usage directly.
-			if nat == nil && streamUI.PromptTokens == 0 && streamUI.CompletionTokens == 0 {
-				streamUI = extractor.lastUsage
+			if nat == nil {
+				streamUI = mergeStreamUsage(streamUI, extractor.lastUsage)
 			}
 			if rep, ok := adapter.(usageAnomalyReporter); ok {
 				if zero, present := rep.ZeroInputUsageReported(); zero {

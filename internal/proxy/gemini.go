@@ -739,9 +739,7 @@ func (a *GeminiAdapter) TransformResponse(body []byte) ([]byte, error) {
 		},
 	}
 
-	if resp.Usage.TotalTokens == 0 {
-		resp.Usage.TotalTokens = resp.Usage.PromptTokens + resp.Usage.CompletionTokens
-	}
+	resp.Usage.TotalTokens = max(resp.Usage.TotalTokens, resp.Usage.PromptTokens+resp.Usage.CompletionTokens)
 
 	out, err := jsonx.Marshal(resp)
 	if err != nil {
@@ -1028,10 +1026,7 @@ func (a *GeminiAdapter) TransformStreamLine(line []byte) ([][]byte, error) {
 // has been processed by TransformStreamLine. CachedReadTokens is a subset of
 // PromptTokens, not additive — see UsageInfo's doc.
 func (a *GeminiAdapter) StreamUsage() UsageInfo {
-	total := a.totalTokens
-	if total == 0 {
-		total = a.promptTokens + a.completionTokens
-	}
+	total := max(a.totalTokens, a.promptTokens+a.completionTokens)
 	return UsageInfo{
 		PromptTokens:     a.promptTokens,
 		CompletionTokens: a.completionTokens,
