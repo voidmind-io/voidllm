@@ -18,6 +18,7 @@ interface MockMembership {
   daily_token_limit: number
   monthly_token_limit: number
   requests_per_minute: number
+  tokens_per_minute: number
   requests_per_day: number
   created_at: string
 }
@@ -45,6 +46,7 @@ function makeMembership(overrides: Partial<MockMembership> = {}): MockMembership
     daily_token_limit: 0,
     monthly_token_limit: 0,
     requests_per_minute: 0,
+    tokens_per_minute: 0,
     requests_per_day: 0,
     created_at: '2024-01-01T00:00:00Z',
     ...overrides,
@@ -74,6 +76,7 @@ const MEMBER_UNLIMITED = makeMembership({
   daily_token_limit: 0,
   monthly_token_limit: 0,
   requests_per_minute: 0,
+  tokens_per_minute: 0,
   requests_per_day: 0,
 })
 
@@ -84,6 +87,7 @@ const MEMBER_WITH_LIMITS = makeMembership({
   daily_token_limit: 500,
   monthly_token_limit: 0,
   requests_per_minute: 5,
+  tokens_per_minute: 2000,
   requests_per_day: 0,
 })
 
@@ -247,8 +251,8 @@ describe('OrgUsersPage — Limits column', () => {
     renderOrgUsersPage()
 
     const row = await findRowByDisplayName('Bob')
-    // requests_per_minute=5, daily_token_limit=500 -> "5 rpm · 500 tok/day"
-    expect(within(row).getByText('5 rpm · 500 tok/day')).toBeInTheDocument()
+    // requests_per_minute=5, tokens_per_minute=2000, daily_token_limit=500
+    expect(within(row).getByText('5 rpm · 2K tpm · 500 tok/day')).toBeInTheDocument()
   })
 })
 
@@ -426,6 +430,60 @@ describe('OrgUsersPage — EditLimitsDialog', () => {
     )
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/orgs/org-1/members/mem-2')!)
     expect(body).toEqual({ daily_token_limit: 0 })
+  })
+
+  it('sends tokens_per_minute when it is changed', async () => {
+    const capturedBodies = new Map<string, string>()
+    setupFetchMock(
+      [
+        {
+          matcher: (u) => u.includes('/api/v1/orgs/org-1/members/mem-2'),
+          method: 'PATCH',
+          response: { ...MEMBER_WITH_LIMITS, tokens_per_minute: 7000 },
+        },
+        ...defaultEntries(MOCK_ME_ADMIN, [MEMBER_WITH_LIMITS]),
+      ],
+      capturedBodies,
+    )
+    renderOrgUsersPage()
+
+    const dialog = await openEditLimitsDialog('Bob')
+    const tpmInput = within(dialog).getByLabelText(/tokens \/ minute/i)
+    expect(tpmInput).toHaveValue(2000)
+    await userEvent.clear(tpmInput)
+    await userEvent.type(tpmInput, '7000')
+    await userEvent.click(within(dialog).getByRole('button', { name: /save changes/i }))
+
+    await waitFor(() =>
+      expect(capturedBodies.has('PATCH:/api/v1/orgs/org-1/members/mem-2')).toBe(true),
+    )
+    const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/orgs/org-1/members/mem-2')!)
+    expect(body).toEqual({ tokens_per_minute: 7000 })
+  })
+
+  it('rejects a negative tokens_per_minute inline and sends no PATCH', async () => {
+    const capturedBodies = new Map<string, string>()
+    setupFetchMock(
+      [
+        {
+          matcher: (u) => u.includes('/api/v1/orgs/org-1/members/mem-2'),
+          method: 'PATCH',
+          response: MEMBER_WITH_LIMITS,
+        },
+        ...defaultEntries(MOCK_ME_ADMIN, [MEMBER_WITH_LIMITS]),
+      ],
+      capturedBodies,
+    )
+    renderOrgUsersPage()
+
+    const dialog = await openEditLimitsDialog('Bob')
+    const tpmInput = within(dialog).getByLabelText(/tokens \/ minute/i)
+    await userEvent.clear(tpmInput)
+    await userEvent.type(tpmInput, '-1')
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/whole number of 0 or greater/i)
+    expect(within(dialog).getByRole('button', { name: /save changes/i })).toBeDisabled()
+    expect(capturedBodies.has('PATCH:/api/v1/orgs/org-1/members/mem-2')).toBe(false)
   })
 
   it('shows an inline error and disables Save when a negative limit is entered, and sends no PATCH', async () => {

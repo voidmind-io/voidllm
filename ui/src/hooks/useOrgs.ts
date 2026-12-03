@@ -9,6 +9,7 @@ export interface OrgListItem {
   daily_token_limit: number
   monthly_token_limit: number
   requests_per_minute: number
+  tokens_per_minute: number
   requests_per_day: number
   member_count: number
   team_count: number

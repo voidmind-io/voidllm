@@ -59,6 +59,7 @@ function formatCompact(n: number): string {
 function formatLimitsSummary(m: OrgMembershipResponse): string {
   const parts: string[] = []
   if (m.requests_per_minute > 0) parts.push(`${formatCompact(m.requests_per_minute)} rpm`)
+  if (m.tokens_per_minute > 0) parts.push(`${formatCompact(m.tokens_per_minute)} tpm`)
   if (m.requests_per_day > 0) parts.push(`${formatCompact(m.requests_per_day)} req/day`)
   if (m.daily_token_limit > 0) parts.push(`${formatCompact(m.daily_token_limit)} tok/day`)
   if (m.monthly_token_limit > 0) parts.push(`${formatCompact(m.monthly_token_limit)} tok/mo`)
@@ -71,6 +72,7 @@ interface LimitsFormState {
   dailyCostLimit: string
   monthlyCostLimit: string
   requestsPerMinute: string
+  tokensPerMinute: string
   requestsPerDay: string
 }
 
@@ -81,6 +83,7 @@ function limitsFormFromMember(m: OrgMembershipResponse): LimitsFormState {
     dailyCostLimit: costLimitToInput(m.daily_cost_limit),
     monthlyCostLimit: costLimitToInput(m.monthly_cost_limit),
     requestsPerMinute: m.requests_per_minute > 0 ? String(m.requests_per_minute) : '',
+    tokensPerMinute: m.tokens_per_minute > 0 ? String(m.tokens_per_minute) : '',
     requestsPerDay: m.requests_per_day > 0 ? String(m.requests_per_day) : '',
   }
 }
@@ -299,6 +302,7 @@ function EditLimitsDialog({ member, onClose, orgId }: EditLimitsDialogProps) {
   const dailyCostLimit = effectiveMoneyInput(form.dailyCostLimit, costOpen, member.daily_cost_limit)
   const monthlyCostLimit = effectiveMoneyInput(form.monthlyCostLimit, costOpen, member.monthly_cost_limit)
   const requestsPerMinute = parseLimitInput(form.requestsPerMinute)
+  const tokensPerMinute = parseLimitInput(form.tokensPerMinute)
   const requestsPerDay = parseLimitInput(form.requestsPerDay)
 
   const hasError = Boolean(
@@ -307,6 +311,7 @@ function EditLimitsDialog({ member, onClose, orgId }: EditLimitsDialogProps) {
       dailyCostLimit.error ||
       monthlyCostLimit.error ||
       requestsPerMinute.error ||
+      tokensPerMinute.error ||
       requestsPerDay.error,
   )
 
@@ -316,6 +321,7 @@ function EditLimitsDialog({ member, onClose, orgId }: EditLimitsDialogProps) {
     !decimalEquals(dailyCostLimit.value, member.daily_cost_limit) ||
     !decimalEquals(monthlyCostLimit.value, member.monthly_cost_limit) ||
     requestsPerMinute.value !== member.requests_per_minute ||
+    tokensPerMinute.value !== member.tokens_per_minute ||
     requestsPerDay.value !== member.requests_per_day
 
   function handleSubmit(e: React.FormEvent | React.MouseEvent) {
@@ -332,6 +338,7 @@ function EditLimitsDialog({ member, onClose, orgId }: EditLimitsDialogProps) {
       daily_cost_limit?: string
       monthly_cost_limit?: string
       requests_per_minute?: number
+      tokens_per_minute?: number
       requests_per_day?: number
     } = {}
 
@@ -340,6 +347,7 @@ function EditLimitsDialog({ member, onClose, orgId }: EditLimitsDialogProps) {
     if (!decimalEquals(dailyCostLimit.value, member.daily_cost_limit)) params.daily_cost_limit = dailyCostLimit.value
     if (!decimalEquals(monthlyCostLimit.value, member.monthly_cost_limit)) params.monthly_cost_limit = monthlyCostLimit.value
     if (requestsPerMinute.value !== member.requests_per_minute) params.requests_per_minute = requestsPerMinute.value
+    if (tokensPerMinute.value !== member.tokens_per_minute) params.tokens_per_minute = tokensPerMinute.value
     if (requestsPerDay.value !== member.requests_per_day) params.requests_per_day = requestsPerDay.value
 
     updateMember.mutate(
@@ -408,6 +416,17 @@ function EditLimitsDialog({ member, onClose, orgId }: EditLimitsDialogProps) {
             onChange={patch('requestsPerMinute')}
             placeholder="0 = unlimited"
             error={requestsPerMinute.error}
+            disabled={updateMember.isPending}
+          />
+          <Input
+            label="Tokens / minute"
+            type="number"
+            min="0"
+            value={form.tokensPerMinute}
+            onChange={patch('tokensPerMinute')}
+            placeholder="0 = unlimited"
+            description="Burst limit on tokens per minute (prompt-cache reads are not counted). 0 = unlimited."
+            error={tokensPerMinute.error}
             disabled={updateMember.isPending}
           />
           <Input

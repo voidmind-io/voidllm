@@ -23,6 +23,7 @@ interface MockAPIKey {
   daily_token_limit: number
   monthly_token_limit: number
   requests_per_minute: number
+  tokens_per_minute: number
   requests_per_day: number
   expires_at: string | null
   last_used_at: string | null
@@ -48,6 +49,7 @@ function makeKey(overrides: Partial<MockAPIKey> = {}): MockAPIKey {
     daily_token_limit: 1000,
     monthly_token_limit: 0,
     requests_per_minute: 60,
+    tokens_per_minute: 9000,
     requests_per_day: 0,
     expires_at: null,
     last_used_at: null,
@@ -415,6 +417,7 @@ describe('KeysPage — EditKeyDialog for members', () => {
     expect(getReadOnlyValue(dialog, 'Daily Token Limit')).toBe('1,000')
     expect(getReadOnlyValue(dialog, 'Monthly Token Limit')).toBe('Unlimited')
     expect(getReadOnlyValue(dialog, 'Requests per Minute')).toBe('60')
+    expect(getReadOnlyValue(dialog, 'Tokens / minute')).toBe('9,000')
     expect(getReadOnlyValue(dialog, 'Requests per Day')).toBe('Unlimited')
 
     expect(
@@ -492,6 +495,60 @@ describe('KeysPage — EditKeyDialog for org admins', () => {
     )
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/orgs/org-1/keys/key-1')!)
     expect(body).toEqual({ requests_per_minute: 120 })
+  })
+
+  it('sends tokens_per_minute when it is changed', async () => {
+    const capturedBodies = new Map<string, string>()
+    setupFetchMock(
+      [
+        {
+          matcher: (u) => u.includes('/api/v1/orgs/org-1/keys/key-1'),
+          method: 'PATCH',
+          response: { ...KEY_WITH_LIMITS, tokens_per_minute: 5000 },
+        },
+        ...defaultEntries(MOCK_ME_ORG_ADMIN, [KEY_WITH_LIMITS]),
+      ],
+      capturedBodies,
+    )
+    renderKeysPage()
+
+    const dialog = await openEditDialogForKey('Prod Key')
+    const tpmInput = within(dialog).getByLabelText(/tokens \/ minute/i)
+    expect(tpmInput).toHaveValue(9000)
+    await userEvent.clear(tpmInput)
+    await userEvent.type(tpmInput, '5000')
+    await userEvent.click(within(dialog).getByRole('button', { name: /save changes/i }))
+
+    await waitFor(() =>
+      expect(capturedBodies.has('PATCH:/api/v1/orgs/org-1/keys/key-1')).toBe(true),
+    )
+    const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/orgs/org-1/keys/key-1')!)
+    expect(body).toEqual({ tokens_per_minute: 5000 })
+  })
+
+  it('rejects a negative tokens_per_minute inline and sends no PATCH', async () => {
+    const capturedBodies = new Map<string, string>()
+    setupFetchMock(
+      [
+        {
+          matcher: (u) => u.includes('/api/v1/orgs/org-1/keys/key-1'),
+          method: 'PATCH',
+          response: KEY_WITH_LIMITS,
+        },
+        ...defaultEntries(MOCK_ME_ORG_ADMIN, [KEY_WITH_LIMITS]),
+      ],
+      capturedBodies,
+    )
+    renderKeysPage()
+
+    const dialog = await openEditDialogForKey('Prod Key')
+    const tpmInput = within(dialog).getByLabelText(/tokens \/ minute/i)
+    await userEvent.clear(tpmInput)
+    await userEvent.type(tpmInput, '-1')
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/whole number of 0 or greater/i)
+    expect(within(dialog).getByRole('button', { name: /save changes/i })).toBeDisabled()
+    expect(capturedBodies.has('PATCH:/api/v1/orgs/org-1/keys/key-1')).toBe(false)
   })
 
   it('shows an inline error and disables Save when a negative limit is entered, and sends no PATCH', async () => {

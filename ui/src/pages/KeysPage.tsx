@@ -241,6 +241,7 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
   const [dailyCostLimit, setDailyCostLimit] = useState('')
   const [monthlyCostLimit, setMonthlyCostLimit] = useState('')
   const [requestsPerMinute, setRequestsPerMinute] = useState('')
+  const [tokensPerMinute, setTokensPerMinute] = useState('')
   const [requestsPerDay, setRequestsPerDay] = useState('')
 
   const { data: me } = useMe()
@@ -265,6 +266,7 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
   const dailyCostLimitResult = effectiveMoneyInput(dailyCostLimit, costOpen)
   const monthlyCostLimitResult = effectiveMoneyInput(monthlyCostLimit, costOpen)
   const requestsPerMinuteResult = parseLimitInput(requestsPerMinute)
+  const tokensPerMinuteResult = parseLimitInput(tokensPerMinute)
   const requestsPerDayResult = parseLimitInput(requestsPerDay)
   const hasLimitErrors =
     isOrgAdmin &&
@@ -274,6 +276,7 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
         dailyCostLimitResult.error ||
         monthlyCostLimitResult.error ||
         requestsPerMinuteResult.error ||
+        tokensPerMinuteResult.error ||
         requestsPerDayResult.error,
     )
 
@@ -294,6 +297,7 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
     setDailyCostLimit('')
     setMonthlyCostLimit('')
     setRequestsPerMinute('')
+    setTokensPerMinute('')
     setRequestsPerDay('')
     onClose()
   }
@@ -382,6 +386,7 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
       if (costOpen && dailyCostLimit.trim()) params.daily_cost_limit = dailyCostLimitResult.value
       if (costOpen && monthlyCostLimit.trim()) params.monthly_cost_limit = monthlyCostLimitResult.value
       if (requestsPerMinute.trim()) params.requests_per_minute = requestsPerMinuteResult.value
+      if (tokensPerMinute.trim()) params.tokens_per_minute = tokensPerMinuteResult.value
       if (requestsPerDay.trim()) params.requests_per_day = requestsPerDayResult.value
     }
 
@@ -524,6 +529,16 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
                     onChange={(e) => setRequestsPerMinute(e.target.value)}
                     placeholder="0 = unlimited"
                     error={requestsPerMinuteResult.error}
+                    disabled={createKey.isPending}
+                  />
+                  <Input
+                    label="Tokens / minute"
+                    type="number"
+                    value={tokensPerMinute}
+                    onChange={(e) => setTokensPerMinute(e.target.value)}
+                    placeholder="0 = unlimited"
+                    description="Burst limit on tokens per minute (prompt-cache reads are not counted). 0 = unlimited."
+                    error={tokensPerMinuteResult.error}
                     disabled={createKey.isPending}
                   />
                   <Input
@@ -726,6 +741,9 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
   const [requestsPerMinute, setRequestsPerMinute] = useState(
     apiKey.requests_per_minute > 0 ? String(apiKey.requests_per_minute) : '',
   )
+  const [tokensPerMinute, setTokensPerMinute] = useState(
+    apiKey.tokens_per_minute > 0 ? String(apiKey.tokens_per_minute) : '',
+  )
   const [requestsPerDay, setRequestsPerDay] = useState(
     apiKey.requests_per_day > 0 ? String(apiKey.requests_per_day) : '',
   )
@@ -740,6 +758,7 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
   const dailyCostLimitResult = effectiveMoneyInput(dailyCostLimit, costOpen, apiKey.daily_cost_limit)
   const monthlyCostLimitResult = effectiveMoneyInput(monthlyCostLimit, costOpen, apiKey.monthly_cost_limit)
   const requestsPerMinuteResult = parseLimitInput(requestsPerMinute)
+  const tokensPerMinuteResult = parseLimitInput(tokensPerMinute)
   const requestsPerDayResult = parseLimitInput(requestsPerDay)
   const hasLimitErrors =
     isOrgAdmin &&
@@ -749,6 +768,7 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
         dailyCostLimitResult.error ||
         monthlyCostLimitResult.error ||
         requestsPerMinuteResult.error ||
+        tokensPerMinuteResult.error ||
         requestsPerDayResult.error,
     )
 
@@ -787,6 +807,9 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
       }
       if (requestsPerMinuteResult.value !== apiKey.requests_per_minute) {
         params.requests_per_minute = requestsPerMinuteResult.value
+      }
+      if (tokensPerMinuteResult.value !== apiKey.tokens_per_minute) {
+        params.tokens_per_minute = tokensPerMinuteResult.value
       }
       if (requestsPerDayResult.value !== apiKey.requests_per_day) {
         params.requests_per_day = requestsPerDayResult.value
@@ -877,6 +900,16 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
                 disabled={updateKey.isPending}
               />
               <Input
+                label="Tokens / minute"
+                type="number"
+                value={tokensPerMinute}
+                onChange={(e) => setTokensPerMinute(e.target.value)}
+                placeholder="0 = unlimited"
+                description="Burst limit on tokens per minute (prompt-cache reads are not counted). 0 = unlimited."
+                error={tokensPerMinuteResult.error}
+                disabled={updateKey.isPending}
+              />
+              <Input
                 label="Requests per Day"
                 type="number"
                 value={requestsPerDay}
@@ -896,6 +929,7 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
               <ReadOnlyLimit label="Daily Token Limit" value={apiKey.daily_token_limit} />
               <ReadOnlyLimit label="Monthly Token Limit" value={apiKey.monthly_token_limit} />
               <ReadOnlyLimit label="Requests per Minute" value={apiKey.requests_per_minute} />
+              <ReadOnlyLimit label="Tokens / minute" value={apiKey.tokens_per_minute} />
               <ReadOnlyLimit label="Requests per Day" value={apiKey.requests_per_day} />
             </div>
             <p className="mt-3 text-xs text-text-tertiary">

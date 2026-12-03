@@ -15,6 +15,7 @@ const LIMITS = {
   daily_cost_limit: '25.00',
   monthly_cost_limit: '0.00',
   requests_per_minute: 10,
+  tokens_per_minute: 30,
   requests_per_day: 50,
 }
 
@@ -158,6 +159,28 @@ describe.each(FORMS)('$name limit fields', ({ render: mount, queryKey, entity })
     await user.click(save)
     await waitFor(() => expect(patchBodies).toHaveLength(1))
     expect(patchBodies[0]).toEqual({ daily_token_limit: 12345 })
+  })
+
+  it('shows the stored tokens per minute and sends only that field when changed', async () => {
+    const { save, user } = await setup()
+    const tpm = screen.getByLabelText('Tokens / minute')
+    expect(tpm).toHaveValue('30')
+    await user.clear(tpm)
+    await user.type(tpm, '2500')
+    expect(save).toBeEnabled()
+    await user.click(save)
+    await waitFor(() => expect(patchBodies).toHaveLength(1))
+    expect(patchBodies[0]).toEqual({ tokens_per_minute: 2500 })
+  })
+
+  it.each(['-1', '1.5', 'abc'])('rejects %s for tokens per minute inline and disables Save', async (bad) => {
+    const { save, user } = await setup()
+    const tpm = screen.getByLabelText('Tokens / minute')
+    await user.clear(tpm)
+    await user.type(tpm, bad)
+    expect(tpm).toHaveAttribute('aria-invalid', 'true')
+    expect(save).toBeDisabled()
+    expect(patchBodies).toHaveLength(0)
   })
 
   it('typing 0 into a field that is already 0 is not dirty and sends nothing', async () => {
