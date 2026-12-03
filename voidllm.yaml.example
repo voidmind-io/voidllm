@@ -154,6 +154,15 @@ models:
       input_per_1m:  3.00
       output_per_1m: 15.00
 
+  # --- Pattern entry: serves any model id starting with "claude-" ---
+  # The requested id is sent upstream as is; exact names and aliases win over
+  # a pattern. Not available for bedrock and azure. No aliases.
+  # - name: "claude-*"
+  #   provider: anthropic
+  #   base_url: https://api.anthropic.com
+  #   api_key: ${ANTHROPIC_KEY}
+  #   probe_model: claude-haiku-4-5    # Optional concrete id for functional health probes
+
   - name: gpt-4o-azure
     provider: azure
     base_url: https://mycompany.openai.azure.com

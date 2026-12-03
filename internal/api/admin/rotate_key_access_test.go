@@ -158,10 +158,10 @@ func TestRotateAPIKey_CarriesKeyLevelAccess(t *testing.T) {
 		t.Errorf("new key servers in DB = %v, want [%s]", servers, serverID)
 	}
 
-	if !accessCache.Check(orgID, "", newID, "allowed-model") {
+	if !accessCache.Check(orgID, "", newID, "allowed-model", "allowed-model") {
 		t.Error("model cache: new key denied its allowed model")
 	}
-	if accessCache.Check(orgID, "", newID, "other-model") {
+	if accessCache.Check(orgID, "", newID, "other-model", "other-model") {
 		t.Error("model cache: new key allowed a model outside its allowlist")
 	}
 	if !mcpAccessCache.Check(orgID, "", newID, serverID) {

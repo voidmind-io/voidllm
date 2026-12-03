@@ -11,6 +11,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/modelpattern"
 	"github.com/voidmind-io/voidllm/internal/pricing"
 )
 
@@ -99,6 +100,12 @@ type priceSuggestion struct {
 	ReadOnly bool              `json:"read_only"`
 	Current  suggestionCurrent `json:"current"`
 	List     suggestionList    `json:"list"`
+	// Pattern is true for a wildcard entry (name ending with "*") without a
+	// price. It has no single list price: requests are priced from the catalog
+	// by their concrete model id, and rejected while a cost limit applies when
+	// the model is not in the catalog. Its List holds no prices; set a price on
+	// the entry to cover models the catalog does not list.
+	Pattern bool `json:"pattern"`
 }
 
 // priceSuggestionsResponse is the body of GET /pricing/suggestions.
@@ -277,6 +284,9 @@ func (h *Handler) PricingSuggestions(c fiber.Ctx) error {
 // that differ from the list price are only reported when compareDiffs is true:
 // the list price is USD, so a comparison is meaningless in another currency.
 func suggestionFor(cat *pricing.Catalog, m *db.Model, compareDiffs bool) (priceSuggestion, bool) {
+	if modelpattern.IsPattern(m.Name) {
+		return patternSuggestion(m)
+	}
 	match, ok := cat.Lookup(m.Provider, m.Name, m.BedrockModelID)
 	if !ok {
 		return priceSuggestion{}, false
@@ -319,6 +329,30 @@ func suggestionFor(cat *pricing.Catalog, m *db.Model, compareDiffs bool) (priceS
 			CacheWritePricePer1M:  e.CacheWrite,
 			Approximate:           match.Approximate,
 		},
+	}, true
+}
+
+// patternSuggestion reports a pattern entry without any stored price as
+// "unpriced". Pattern entries have no single list price to suggest.
+func patternSuggestion(m *db.Model) (priceSuggestion, bool) {
+	cur := suggestionCurrent{
+		InputPricePer1M:       m.InputPricePer1M,
+		OutputPricePer1M:      m.OutputPricePer1M,
+		CachedInputPricePer1M: db.Float64Value(m.CachedInputPricePer1M),
+		CacheWritePricePer1M:  db.Float64Value(m.CacheWritePricePer1M),
+	}
+	if cur.InputPricePer1M != 0 || cur.OutputPricePer1M != 0 ||
+		cur.CachedInputPricePer1M != 0 || cur.CacheWritePricePer1M != 0 {
+		return priceSuggestion{}, false
+	}
+	return priceSuggestion{
+		ModelID:   m.ID,
+		ModelName: m.Name,
+		Provider:  m.Provider,
+		Reason:    "unpriced",
+		ReadOnly:  m.Source == "yaml",
+		Current:   cur,
+		Pattern:   true,
 	}, true
 }
 

@@ -157,6 +157,62 @@ rejected at startup (YAML) or with a 400 (Admin API: `drop_params` on create and
 an empty list clears it). The option is per model and not available on individual
 deployments.
 
+### Pattern entries
+
+A model whose name ends with a single `*` is a pattern entry. It serves every requested
+model id that starts with the text before the `*`, so one entry covers new models of a
+provider without a config change:
+
+```yaml
+models:
+  - name: "claude-*"              # any id starting with "claude-"
+    provider: anthropic
+    base_url: https://api.anthropic.com
+    api_key: ${ANTHROPIC_API_KEY}
+    # probe_model: claude-haiku-4-5   # Optional. Concrete id for functional health probes.
+```
+
+The id the client asks for is sent upstream as the model id, so `claude-sonnet-4-6` is
+forwarded to Anthropic as `claude-sonnet-4-6`. `claude-*`, `gpt-5*` and `*` (everything on
+this provider) are valid names; a `*` anywhere but the end is rejected.
+
+- **Resolution order.** An exact model name wins, then an alias, then the longest matching
+  pattern. Org and team aliases are resolved first, as for any model, and may point to a
+  concrete id that a pattern serves.
+- **Requested ids.** A pattern is only applied to ids of 1 to 128 characters from
+  `A-Z a-z 0-9 . _ : / @ -`. Any other id gets `404 model_not_found`, and so does asking for
+  the pattern name itself.
+- **Providers.** `openai`, `anthropic`, `gemini`, `vertex`, `vllm`, `ollama` and `custom`.
+  `bedrock` and `azure` are rejected (their upstream id comes from `bedrock_model_id` or
+  `azure_deployment`), also on a deployment of a pattern entry.
+- **No aliases, no duplicates.** A pattern entry cannot have aliases, and a pattern name can
+  exist once. A pattern entry cannot be the `fallback` target of another model; it can have
+  an exact model as its own fallback, and the fallback is called with its own model id.
+- **Access.** Model allowlists (org, team, key) may contain a pattern name, which grants
+  every id it matches, including models released later, or concrete ids. A concrete id is
+  accepted in an allowlist when an entry serves it, and within a narrower list when the wider
+  list names it or contains a matching pattern. Granting a pattern grants new models
+  automatically, so list concrete ids where that is not wanted.
+- **Names in usage and metrics.** Usage events record the concrete model id, for example
+  `claude-sonnet-4-6`, so reports group per real model. Prometheus labels and traces use the
+  entry name (`claude-*`) only, which keeps their number bounded.
+- **Pricing.** The price of the entry is used when it sets one. Otherwise the cost comes from
+  the built-in list price catalog by the concrete id (see [Cost budgets](#cost-budgets)).
+  When a cost limit applies to the caller and the concrete model has no price, the request
+  is rejected with `400 model_unpriced` ("this model has no price; ask an admin to set one")
+  instead of being counted as free. Without a cost limit, or while cost budgets are not
+  enforced, the request is served and records no cost. `GET /api/v1/budgets/status` and
+  `GET /api/v1/pricing/suggestions` list pattern entries without a price.
+- **Health.** `/models` and connectivity probes work per entry as for any model. The
+  functional probe needs a concrete model, so it is skipped unless `probe_model` is set (the
+  id must match the pattern; it is the model id that costs a request per interval).
+- **Listing.** `GET /v1/models` and `GET /api/v1/me/available-models` list the pattern entry
+  as it is (`claude-*`, with `"pattern": true` in the second); they do not expand it.
+
+A model name that already contained a `*` before this feature is treated as a pattern from now
+on. VoidLLM logs a warning at startup for each such name. In the Admin API, `probe_model` is a
+field of model create, update and response, and `is_pattern` is part of the response.
+
 ## Cost budgets
 
 The cost of a request is estimated from the model's `pricing` when the response completes:
@@ -171,6 +227,8 @@ cost = fresh input tokens  x input_per_1m        / 1,000,000
 `cached_input_per_1m` and `cache_write_per_1m` fall back to `input_per_1m` when they are not set. The cost is stored with each usage event, so a price change applies to new requests only.
 
 Prices, cost reports and cost budgets are all in one currency, set with `settings.currency` (an ISO 4217 code such as `USD` or `EUR`, default `USD`). It is a label: VoidLLM does not convert between currencies, and changing it does not convert stored prices, limits or usage. Enter prices in the currency you set.
+
+Requests served by a [pattern entry](#pattern-entries) without a price of its own are priced from the list price catalog by the concrete model id; if the model is not in the catalog and a cost limit applies, the request is rejected with `400 model_unpriced`.
 
 A model without any price (all four rates `0` or unset) records no cost. Its requests never use up a cost budget, but once a cost budget is used up by other models, requests to unpriced models in that scope are rejected too. `GET /api/v1/budgets/status` lists the unpriced models the caller can use (see [Budget status](api/overview.md#budget-status)).
 

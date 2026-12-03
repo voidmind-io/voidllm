@@ -9,6 +9,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/modelpattern"
 	"github.com/voidmind-io/voidllm/internal/provider"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
@@ -208,6 +209,9 @@ func (h *Handler) createDeployment(c fiber.Ctx) error {
 	if msg := validateDeploymentBaseURL(req.BaseURL, req.Provider); msg != "" {
 		return apierror.BadRequest(c, msg)
 	}
+	if modelpattern.IsPattern(parent.Name) && !modelpattern.AllowedProvider(req.Provider) {
+		return apierror.BadRequest(c, "deployment provider "+req.Provider+" cannot back a pattern entry; its upstream model id is not the requested id")
+	}
 	if req.Provider == provider.Bedrock {
 		if msg := validateBedrockFields(req.Region, req.BedrockModelID, parent.ModelType); msg != "" {
 			return apierror.BadRequest(c, msg)
@@ -401,6 +405,9 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 	}
 	if msg := validateDeploymentBaseURL(mergedBaseURL, mergedProvider); msg != "" {
 		return apierror.BadRequest(c, msg)
+	}
+	if modelpattern.IsPattern(parent.Name) && !modelpattern.AllowedProvider(mergedProvider) {
+		return apierror.BadRequest(c, "deployment provider "+mergedProvider+" cannot back a pattern entry; its upstream model id is not the requested id")
 	}
 	if mergedProvider == provider.Bedrock {
 		mergedRegion := dep.Region

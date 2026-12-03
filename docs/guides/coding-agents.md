@@ -46,6 +46,8 @@ export ANTHROPIC_API_KEY=vl_uk_...      # sent as x-api-key
 
 Claude Code sends Anthropic model IDs, so the models it asks for must exist in VoidLLM with `provider: anthropic`, either under that exact name or as an alias. That is the main model and, for background tasks, possibly the default Haiku model: Anthropic's guide says that behind `ANTHROPIC_BASE_URL` background tasks use the main model, or the default Haiku model when `ANTHROPIC_API_KEY` is set and `ANTHROPIC_AUTH_TOKEN` is not. To pin the models to names you have configured, set `ANTHROPIC_MODEL` (or use `--model`) and `ANTHROPIC_DEFAULT_HAIKU_MODEL`, see the [Claude Code model configuration](https://code.claude.com/docs/en/model-config.md).
 
+Instead of listing each Claude model, one pattern entry is enough: a model named `claude-*` with `provider: anthropic` serves every id that starts with `claude-` and sends the id Claude Code asks for upstream, so new Claude releases work without a config change. Exact entries and aliases still take precedence. If the entry has no price, set one or rely on the list price catalog, otherwise requests are rejected with `model_unpriced` while a cost limit applies. See [Pattern entries](../configuration.md#pattern-entries).
+
 `/v1/messages/count_tokens` is served too, so `/context` shows exact counts. It creates no usage record.
 
 Anthropic's guide asks gateways to forward `anthropic-beta` verbatim. VoidLLM forwards it only when it is a comma-separated list of lowercase letters, digits and hyphens, without spaces and at most 512 bytes; otherwise the header is dropped. See [Which headers reach the provider](#which-headers-reach-the-provider).
@@ -215,7 +217,7 @@ curl -X PUT $VOIDLLM/api/v1/orgs/$ORG_ID/teams/$TEAM_ID/model-access \
   -d '{"models": ["gpt-4o-mini"]}'
 ```
 
-The same call exists for the org (`/orgs/$ORG_ID/model-access`) and for a single key (`/orgs/$ORG_ID/keys/$KEY_ID/model-access`). An empty list means no restriction at that level.
+A list may contain a pattern entry such as `claude-*`, which allows every model it matches, including ones released later. The same call exists for the org (`/orgs/$ORG_ID/model-access`) and for a single key (`/orgs/$ORG_ID/keys/$KEY_ID/model-access`). An empty list means no restriction at that level.
 
 A key restricted to `gpt-4o-mini` that asks for another model gets:
 

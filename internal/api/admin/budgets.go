@@ -36,7 +36,10 @@ type budgetStatusResponse struct {
 	// CostEnforced reports whether the license enforces cost budgets.
 	CostEnforced bool `json:"cost_enforced"`
 	// UnpricedModels lists the models without any configured price; their
-	// requests count as zero cost.
+	// requests count as zero cost. A pattern entry (name ending with "*")
+	// without a price is listed too: its requests are priced from the list
+	// price catalog when the concrete model is in it and are rejected while a
+	// cost limit applies when it is not.
 	UnpricedModels []string `json:"unpriced_models"`
 	// Budgets lists the visible budgets, highest percent first.
 	Budgets []budgetStatusEntry `json:"budgets"`
@@ -143,7 +146,7 @@ func (h *Handler) unpricedModels(caller *auth.KeyInfo) []string {
 		if p.InputPer1M != 0 || p.OutputPer1M != 0 || p.CachedInputPer1M != 0 || p.CacheWritePer1M != 0 {
 			continue
 		}
-		if h.AccessCache != nil && !h.AccessCache.Check(caller.OrgID, caller.TeamID, caller.ID, m.Name) {
+		if h.AccessCache != nil && !h.AccessCache.Check(caller.OrgID, caller.TeamID, caller.ID, m.Name, m.Name) {
 			continue
 		}
 		names = append(names, m.Name)
