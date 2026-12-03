@@ -7,8 +7,11 @@ import (
 	"context"
 	"errors"
 	"math"
+	"math/bits"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/money"
@@ -40,6 +43,32 @@ type Entry struct {
 	// WindowStart is the start of the current window (UTC). It is not part of
 	// the JSON representation.
 	WindowStart time.Time `json:"-"`
+	// AlertName is the display name used in alerts. Unlike Name it never
+	// contains a full email address. Not part of the JSON representation.
+	AlertName string `json:"-"`
+	// DedupeID identifies the subject across key rotations: the root of a
+	// key's rotation lineage, otherwise ScopeID. Not part of the JSON
+	// representation.
+	DedupeID string `json:"-"`
+	// UsedRaw and LimitRaw are the exact usage and limit in the counters'
+	// unit (tokens, or nano-units for cost). Not part of the JSON
+	// representation.
+	UsedRaw, LimitRaw int64 `json:"-"`
+}
+
+// Reached reports whether usage is at or above threshold percent of the
+// limit, using exact integer math (used*100 >= threshold*limit) rather than
+// the rounded Percent.
+func (e Entry) Reached(threshold int) bool {
+	if e.LimitRaw <= 0 || e.UsedRaw < 0 || threshold < 0 {
+		return false
+	}
+	usedHi, usedLo := bits.Mul64(uint64(e.UsedRaw), 100)
+	limHi, limLo := bits.Mul64(uint64(e.LimitRaw), uint64(threshold))
+	if usedHi != limHi {
+		return usedHi > limHi
+	}
+	return usedLo >= limLo
 }
 
 // Subject is a scope with its configured limits, before usage is attached.
@@ -50,6 +79,10 @@ type Subject struct {
 	ID string
 	// Name is the display name.
 	Name string
+	// AlertName is the display name for alerts; see Entry.AlertName.
+	AlertName string
+	// DedupeID is the ID alerts are deduplicated by; see Entry.DedupeID.
+	DedupeID string
 	// CounterKey is the key of the scope in the budget counter.
 	CounterKey string
 	// DailyTokens is the daily token limit; zero means unlimited.
@@ -110,7 +143,7 @@ func LoadSubjects(ctx context.Context, store Store, orgID string, v Visibility) 
 		}
 		if err == nil {
 			subjects = append(subjects, Subject{
-				Scope: "org", ID: org.ID, Name: org.Name, CounterKey: ratelimit.OrgScope(org.ID),
+				Scope: "org", ID: org.ID, Name: org.Name, AlertName: org.Name, DedupeID: org.ID, CounterKey: ratelimit.OrgScope(org.ID),
 				DailyTokens: org.DailyTokenLimit, MonthlyTokens: org.MonthlyTokenLimit,
 				DailyCost: org.DailyCostLimit, MonthlyCost: org.MonthlyCostLimit,
 			})
@@ -124,7 +157,7 @@ func LoadSubjects(ctx context.Context, store Store, orgID string, v Visibility) 
 		}
 		for _, t := range teams {
 			subjects = append(subjects, Subject{
-				Scope: "team", ID: t.ID, Name: t.Name, CounterKey: ratelimit.TeamScope(t.ID),
+				Scope: "team", ID: t.ID, Name: t.Name, AlertName: t.Name, DedupeID: t.ID, CounterKey: ratelimit.TeamScope(t.ID),
 				DailyTokens: t.DailyTokenLimit, MonthlyTokens: t.MonthlyTokenLimit,
 				DailyCost: t.DailyCostLimit, MonthlyCost: t.MonthlyCostLimit,
 			})
@@ -144,7 +177,7 @@ func LoadSubjects(ctx context.Context, store Store, orgID string, v Visibility) 
 				name = u.Email
 			}
 			subjects = append(subjects, Subject{
-				Scope: "user", ID: u.UserID, Name: name, CounterKey: ratelimit.UserScope(orgID, u.UserID),
+				Scope: "user", ID: u.UserID, Name: name, AlertName: userAlertName(u), DedupeID: u.UserID, CounterKey: ratelimit.UserScope(orgID, u.UserID),
 				DailyTokens: u.DailyTokenLimit, MonthlyTokens: u.MonthlyTokenLimit,
 				DailyCost: u.DailyCostLimit, MonthlyCost: u.MonthlyCostLimit,
 			})
@@ -160,7 +193,8 @@ func LoadSubjects(ctx context.Context, store Store, orgID string, v Visibility) 
 	for i := range keys {
 		k := &keys[i]
 		subjects = append(subjects, Subject{
-			Scope: "key", ID: k.ID, Name: k.Name, CounterKey: ratelimit.KeyScope(budgetKeyID(k)),
+			Scope: "key", ID: k.ID, Name: k.Name, AlertName: k.Name, DedupeID: budgetKeyID(k),
+			CounterKey:  ratelimit.KeyScope(budgetKeyID(k)),
 			DailyTokens: k.DailyTokenLimit, MonthlyTokens: k.MonthlyTokenLimit,
 			DailyCost: k.DailyCostLimit, MonthlyCost: k.MonthlyCostLimit,
 		})
@@ -169,6 +203,20 @@ func LoadSubjects(ctx context.Context, store Store, orgID string, v Visibility) 
 		subjects = subjects[:v.Limit]
 	}
 	return subjects, nil
+}
+
+// userAlertName returns the name of a user in alerts: the display name, else
+// the email masked to its first character and domain, else the user ID. The
+// full email address is never used because alerts leave the system.
+func userAlertName(u db.UserBudget) string {
+	if u.DisplayName != "" {
+		return u.DisplayName
+	}
+	if local, domain, ok := strings.Cut(u.Email, "@"); ok && local != "" && domain != "" {
+		r, _ := utf8.DecodeRuneInString(local)
+		return string(r) + "***@" + domain
+	}
+	return u.UserID
 }
 
 // budgetKeyID returns the ID the key's budget counters are keyed by: the root
@@ -274,6 +322,10 @@ func appendTokenEntry(dst []Entry, s Subject, window string, limit, used int64, 
 		Percent:     Percent(used, limit),
 		ResetsAt:    resetsAt.Format(time.RFC3339),
 		WindowStart: start,
+		AlertName:   s.AlertName,
+		DedupeID:    s.DedupeID,
+		UsedRaw:     used,
+		LimitRaw:    limit,
 	})
 }
 
@@ -295,5 +347,9 @@ func appendCostEntry(dst []Entry, s Subject, window string, limit money.Micros, 
 		Percent:     Percent(usedNanos, money.MicrosToNanos(limit)),
 		ResetsAt:    resetsAt.Format(time.RFC3339),
 		WindowStart: start,
+		AlertName:   s.AlertName,
+		DedupeID:    s.DedupeID,
+		UsedRaw:     usedNanos,
+		LimitRaw:    money.MicrosToNanos(limit),
 	})
 }

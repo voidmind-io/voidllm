@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -149,6 +150,15 @@ func openDB(t *testing.T) *db.DB {
 
 func newFixture(t *testing.T, orgParams db.CreateOrgParams, licensed bool) *fixture {
 	t.Helper()
+	f := newUnstartedFixture(t, orgParams, licensed)
+	f.svc.Start()
+	return f
+}
+
+// newUnstartedFixture builds a fixture whose service is not running yet, so a
+// test can prepare database state before the dispatcher sees it.
+func newUnstartedFixture(t *testing.T, orgParams db.CreateOrgParams, licensed bool) *fixture {
+	t.Helper()
 	f := &fixture{t: t, db: openDB(t), counter: newFakeCounter(), now: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)}
 	orgParams.Name, orgParams.Slug = "Acme", "acme"
 	org, err := f.db.CreateOrg(context.Background(), orgParams)
@@ -156,18 +166,25 @@ func newFixture(t *testing.T, orgParams db.CreateOrgParams, licensed bool) *fixt
 		t.Fatalf("create org: %v", err)
 	}
 	f.org = org
-	f.svc = f.newService(licensed, alerts.NewSender(true))
+	f.svc = f.buildService(licensed, alerts.NewSender(true))
 	t.Cleanup(f.svc.Stop)
 	return f
 }
 
-func (f *fixture) newService(licensed bool, sender *alerts.Sender) *alerts.Service {
-	svc := alerts.New(alerts.Config{
+// buildService creates a service with fast polling that is not started.
+func (f *fixture) buildService(licensed bool, sender *alerts.Sender) *alerts.Service {
+	return alerts.New(alerts.Config{
 		Store: f.db, Counter: f.counter, License: license.NewHolder(license.Verify("", licensed)),
 		EncryptionKey: testKey, Sender: sender, Currency: "EUR",
 		Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Clock: f.clock, Backoff: []time.Duration{time.Millisecond, time.Millisecond},
+		PollInterval: 10 * time.Millisecond, ShutdownGrace: 200 * time.Millisecond,
 	})
+}
+
+// newService creates and starts an additional service on the same database.
+func (f *fixture) newService(licensed bool, sender *alerts.Sender) *alerts.Service {
+	svc := f.buildService(licensed, sender)
 	svc.Start()
 	return svc
 }
@@ -393,12 +410,11 @@ func TestEvaluateRequiresLicense(t *testing.T) {
 
 func TestEvaluateDisabledChannelIgnored(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+	f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
 	rcv := newReceiver(t)
 	ch, _ := f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{50}, nil)
-	if _, err := f.db.UpdateBudgetAlertChannel(context.Background(), f.org.ID, ch.ID, db.BudgetAlertChannelParams{
-		Name: ch.Name, URLEnc: ch.URLEnc, SigningSecretEnc: ch.SigningSecretEnc, Thresholds: ch.Thresholds, Enabled: false,
-	}); err != nil {
+	off := false
+	if _, err := f.db.UpdateBudgetAlertChannel(context.Background(), f.org.ID, ch.ID, db.BudgetAlertChannelUpdate{Enabled: &off}); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
 	f.counter.set("org:"+f.org.ID, orgUsage(99))
@@ -435,7 +451,7 @@ func TestTwoInstancesDeliverOnce(t *testing.T) {
 	}
 }
 
-func TestDeliverySignature(t *testing.T) {
+func TestDeliverySignatureCoversTimestampAndEventID(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
 	rcv := newReceiver(t)
@@ -443,22 +459,31 @@ func TestDeliverySignature(t *testing.T) {
 	f.counter.set("org:"+f.org.ID, orgUsage(60))
 	f.evaluate()
 	rcv.waitCount(t, 1)
-	f.waitSettled(1)
+	ev := f.waitSettled(1)
 
 	rcv.mu.Lock()
 	hdr := rcv.headers[0]
 	rcv.mu.Unlock()
+	body := rcv.body(0)
+	ts := hdr.Get("X-VoidLLM-Timestamp")
+	if n, err := strconv.ParseInt(ts, 10, 64); err != nil || time.Since(time.Unix(n, 0)) > time.Minute {
+		t.Errorf("timestamp header = %q", ts)
+	}
 	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(rcv.body(0))
+	mac.Write([]byte(ts + "." + string(body)))
 	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	if got := hdr.Get("X-VoidLLM-Signature"); got != want {
-		t.Errorf("signature = %q, want %q", got, want)
+		t.Errorf("signature = %q, want %q (HMAC of timestamp.body)", got, want)
 	}
-	if hdr.Get("X-VoidLLM-Timestamp") == "" || hdr.Get("Content-Type") != "application/json" {
+	// A body-only signature is not what is sent.
+	if hdr.Get("X-VoidLLM-Signature") == alerts.Sign(secret, "", body) {
+		t.Errorf("signature does not cover the timestamp")
+	}
+	if id := decode(t, body)["id"]; id != ev[0].ID || hdr.Get("X-VoidLLM-Event-Id") != ev[0].ID {
+		t.Errorf("payload id %v / header %q, want event id %s", id, hdr.Get("X-VoidLLM-Event-Id"), ev[0].ID)
+	}
+	if hdr.Get("Content-Type") != "application/json" {
 		t.Errorf("headers = %v", hdr)
-	}
-	if got := alerts.Sign(secret, rcv.body(0)); got != want {
-		t.Errorf("Sign = %q, want %q", got, want)
 	}
 }
 
@@ -540,11 +565,11 @@ func TestDeliveryBlockedDestination(t *testing.T) {
 func TestSenderTimeoutAndNetworkCodes(t *testing.T) {
 	t.Parallel()
 	s := alerts.NewSender(true)
-	res := s.Send(context.Background(), alerts.KindSlack, "http://127.0.0.1:1/x", "", []byte("{}"))
+	res := s.Send(context.Background(), alerts.Request{Kind: alerts.KindSlack, URL: "http://127.0.0.1:1/x", Body: []byte("{}")})
 	if res.OK || res.ErrorCode != alerts.CodeNetwork || !res.Retryable {
 		t.Errorf("refused connection result = %+v", res)
 	}
-	res = s.Send(context.Background(), alerts.KindSlack, "://bad", "", []byte("{}"))
+	res = s.Send(context.Background(), alerts.Request{Kind: alerts.KindSlack, URL: "://bad", Body: []byte("{}")})
 	if res.ErrorCode != alerts.CodeInvalidURL {
 		t.Errorf("invalid url result = %+v", res)
 	}
@@ -556,13 +581,24 @@ func TestSenderTimeoutAndNetworkCodes(t *testing.T) {
 	defer slow.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	res = s.Send(ctx, alerts.KindSlack, slow.URL, "", []byte("{}"))
+	res = s.Send(ctx, alerts.Request{Kind: alerts.KindSlack, URL: slow.URL, Body: []byte("{}")})
 	if res.ErrorCode != alerts.CodeTimeout {
 		t.Errorf("timeout result = %+v", res)
 	}
 }
 
-func TestStopMarksInFlightAlertFailed(t *testing.T) {
+// leasedAfterStop reads the lease state of the only event.
+func (f *fixture) eventRow(t *testing.T) (status string, attempts int, leaseOwner string) {
+	t.Helper()
+	err := f.db.SQL().QueryRowContext(context.Background(),
+		"SELECT status, attempts, lease_owner FROM budget_alert_events").Scan(&status, &attempts, &leaseOwner)
+	if err != nil {
+		t.Fatalf("event row: %v", err)
+	}
+	return status, attempts, leaseOwner
+}
+
+func TestStopReleasesInFlightAlertWithoutCountingAttempt(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
 	started := make(chan struct{}, 1)
@@ -594,20 +630,404 @@ func TestStopMarksInFlightAlertFailed(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Stop did not return")
 	}
-	ev := f.events()
-	if len(ev) != 1 || ev[0].Status != db.BudgetAlertStatusFailed || ev[0].LastErrorCode != alerts.CodeShutdown {
-		t.Errorf("events = %+v", ev)
+	status, attempts, owner := f.eventRow(t)
+	if status != db.BudgetAlertStatusPending || attempts != 0 || owner != "" {
+		t.Errorf("after stop: status %s attempts %d lease owner %q, want pending, 0, released", status, attempts, owner)
 	}
+
+	// Another instance picks the released alert up and delivers it.
+	rcv := newReceiver(t)
+	ch, _ := f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{99}, nil)
+	_, err := f.db.SQL().ExecContext(context.Background(), "UPDATE budget_alert_events SET channel_id = ?", ch.ID)
+	if err != nil {
+		t.Fatalf("repoint event: %v", err)
+	}
+	// Retire the slow channel so the evaluator does not claim for it again.
+	slowChannels, err := f.db.ListBudgetAlertChannels(context.Background(), f.org.ID)
+	if err != nil {
+		t.Fatalf("list channels: %v", err)
+	}
+	for _, c := range slowChannels {
+		if c.ID != ch.ID {
+			if err := f.db.DeleteBudgetAlertChannel(context.Background(), f.org.ID, c.ID); err != nil {
+				t.Fatalf("delete slow channel: %v", err)
+			}
+		}
+	}
+	other := f.newService(true, alerts.NewSender(true))
+	t.Cleanup(other.Stop)
+	rcv.waitCount(t, 1)
+	f.waitSettled(1)
 
 	// Tick and Stop are safe after Stop.
 	f.svc.Tick()
 	f.svc.Stop()
 }
 
+// manualEvent claims a pending event for ch with a valid payload without
+// running the evaluator.
+func (f *fixture) manualEvent(t *testing.T, ch db.BudgetAlertChannel, threshold int) *db.BudgetAlertEvent {
+	t.Helper()
+	id := uuid.NewString()
+	raw, err := jsonx.Marshal(alerts.Payload{
+		ID: id, Event: alerts.EventThresholdReached, Org: alerts.OrgRef{ID: f.org.ID, Name: "Acme"},
+		Scope: "org", ScopeID: f.org.ID, ScopeName: "Acme", Metric: "tokens", Window: "daily",
+		Threshold: threshold, Percent: 90, Used: "90", Limit: "100", ResetsAt: "2026-12-04T00:00:00Z", SentAt: "2026-12-03T10:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	ev := &db.BudgetAlertEvent{
+		ID: id, OrgID: f.org.ID, ChannelID: ch.ID, Scope: "org", ScopeID: f.org.ID, ScopeName: "Acme", Metric: "tokens",
+		Window: "daily", WindowStart: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), Threshold: threshold,
+		Payload: string(raw), NextAttemptAt: f.clock(),
+	}
+	if ok, err := f.db.ClaimBudgetAlertEvent(context.Background(), ev); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	return ev
+}
+
+func TestCrashedHolderIsReplacedOnceItsLeaseExpires(t *testing.T) {
+	t.Parallel()
+	f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+	rcv := newReceiver(t)
+	ch, _ := f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{50}, nil)
+	f.manualEvent(t, ch, 50)
+
+	// A dispatcher leases the alert and then dies without recording anything.
+	got, err := f.db.LeaseDueBudgetAlertEvents(context.Background(), "crashed-instance", f.clock(), 30*time.Second, 5)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("simulated lease = %v, %v", got, err)
+	}
+
+	f.svc.Start()
+	time.Sleep(150 * time.Millisecond)
+	if rcv.count.Load() != 0 {
+		t.Fatalf("an alert under a live lease was delivered by another instance")
+	}
+
+	// The lease runs out: the surviving dispatcher takes over.
+	f.setNow(f.clock().Add(time.Minute))
+	rcv.waitCount(t, 1)
+	ev := f.waitSettled(1)
+	if ev[0].Status != db.BudgetAlertStatusSent || ev[0].Attempts != 1 {
+		t.Errorf("event = %+v", ev[0])
+	}
+}
+
+func TestPendingAlertSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+	rcv := newReceiver(t)
+	ch, _ := f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{50}, nil)
+	f.manualEvent(t, ch, 50) // claimed by a process that then exited
+
+	f.svc.Start()
+	rcv.waitCount(t, 1)
+	f.waitSettled(1)
+}
+
+func TestAlertForDisabledOrDeletedChannelIsCancelled(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"disabled", "deleted"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+			rcv := newReceiver(t)
+			ch, _ := f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{50}, nil)
+			f.manualEvent(t, ch, 50)
+			if mode == "disabled" {
+				off := false
+				if _, err := f.db.UpdateBudgetAlertChannel(context.Background(), f.org.ID, ch.ID, db.BudgetAlertChannelUpdate{Enabled: &off}); err != nil {
+					t.Fatalf("disable: %v", err)
+				}
+			} else if err := f.db.DeleteBudgetAlertChannel(context.Background(), f.org.ID, ch.ID); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+
+			f.svc.Start()
+			ev := f.waitSettled(1)
+			if ev[0].Status != db.BudgetAlertStatusCancelled || ev[0].LastErrorCode != alerts.CodeChannelUnavailable || ev[0].Attempts != 0 {
+				t.Errorf("event = %+v", ev[0])
+			}
+			if rcv.count.Load() != 0 {
+				t.Errorf("a disabled or deleted channel was contacted")
+			}
+		})
+	}
+}
+
+func TestDeliveryUsesCurrentURLAndSecret(t *testing.T) {
+	t.Parallel()
+	f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+	oldRcv := newReceiver(t)
+	newRcv := newReceiver(t)
+	ch, _ := f.addChannel(alerts.KindWebhook, oldRcv.srv.URL, []int{50}, nil)
+	f.manualEvent(t, ch, 50)
+
+	// The admin points the channel elsewhere and rotates the secret while the
+	// alert is waiting.
+	urlEnc, err := crypto.EncryptString(newRcv.srv.URL, testKey, alerts.URLAAD(f.org.ID, ch.ID))
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	secretEnc, err := crypto.EncryptString("whsec_rotated", testKey, alerts.SecretAAD(f.org.ID, ch.ID))
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	if _, err := f.db.UpdateBudgetAlertChannel(context.Background(), f.org.ID, ch.ID,
+		db.BudgetAlertChannelUpdate{URLEnc: &urlEnc, SigningSecretEnc: &secretEnc}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	f.svc.Start()
+	newRcv.waitCount(t, 1)
+	f.waitSettled(1)
+	if oldRcv.count.Load() != 0 {
+		t.Errorf("the previous destination received the alert")
+	}
+	newRcv.mu.Lock()
+	hdr := newRcv.headers[0]
+	newRcv.mu.Unlock()
+	ts := hdr.Get("X-VoidLLM-Timestamp")
+	if hdr.Get("X-VoidLLM-Signature") != alerts.Sign("whsec_rotated", ts, newRcv.body(0)) {
+		t.Errorf("alert was not signed with the current secret")
+	}
+}
+
+func TestRetryAfterDelaysRetry(t *testing.T) {
+	t.Parallel()
+	f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	ch, _ := f.addChannel(alerts.KindWebhook, srv.URL, []int{50}, nil)
+	f.manualEvent(t, ch, 50)
+	f.svc.Start()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for calls.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if calls.Load() != 1 {
+		t.Fatalf("retry ignored Retry-After: %d calls", calls.Load())
+	}
+	var next string
+	if err := f.db.SQL().QueryRowContext(context.Background(), "SELECT next_attempt_at FROM budget_alert_events").Scan(&next); err != nil {
+		t.Fatalf("next_attempt_at: %v", err)
+	}
+	if want := db.FormatTimestamp(f.clock().Add(30 * time.Second)); next != want {
+		t.Errorf("next_attempt_at = %s, want %s", next, want)
+	}
+	f.setNow(f.clock().Add(31 * time.Second))
+	ev := f.waitSettled(1)
+	if ev[0].Status != db.BudgetAlertStatusSent || ev[0].Attempts != 2 {
+		t.Errorf("event = %+v", ev[0])
+	}
+}
+
+func TestRetryAfterIsCapped(t *testing.T) {
+	t.Parallel()
+	f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Retry-After", "86400")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	ch, _ := f.addChannel(alerts.KindWebhook, srv.URL, []int{50}, nil)
+	f.manualEvent(t, ch, 50)
+	f.svc.Start()
+	deadline := time.Now().Add(5 * time.Second)
+	var next string
+	for time.Now().Before(deadline) {
+		_ = f.db.SQL().QueryRowContext(context.Background(), "SELECT next_attempt_at FROM budget_alert_events").Scan(&next)
+		if next != db.FormatTimestamp(f.clock()) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if want := db.FormatTimestamp(f.clock().Add(time.Minute)); next != want {
+		t.Errorf("next_attempt_at = %s, want %s (capped at one minute)", next, want)
+	}
+}
+
+func TestStartEvaluatesImmediately(t *testing.T) {
+	t.Parallel()
+	f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+	rcv := newReceiver(t)
+	f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{50}, nil)
+	f.counter.set("org:"+f.org.ID, orgUsage(60))
+
+	f.svc.Start() // no explicit Tick or Evaluate
+	rcv.waitCount(t, 1)
+	f.waitSettled(1)
+}
+
+// orderStore records the order GetOrg is called in and can cancel a context
+// after the first call.
+type orderStore struct {
+	*db.DB
+	mu     sync.Mutex
+	orgs   []string
+	cancel context.CancelFunc
+}
+
+func (o *orderStore) GetOrg(ctx context.Context, id string) (*db.Org, error) {
+	org, err := o.DB.GetOrg(ctx, id)
+	o.mu.Lock()
+	// Each org is loaded twice in a row (evaluator and subject loading).
+	if n := len(o.orgs); n == 0 || o.orgs[n-1] != id {
+		o.orgs = append(o.orgs, id)
+	}
+	cancel := o.cancel
+	o.cancel = nil
+	o.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return org, err
+}
+
+func (o *orderStore) take() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	out := o.orgs
+	o.orgs = nil
+	return out
+}
+
+func TestEvaluationResumesWhereTheLastPassStopped(t *testing.T) {
+	t.Parallel()
+	f := newUnstartedFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
+	var orgs []string
+	orgs = append(orgs, f.org.ID)
+	for _, slug := range []string{"b", "c"} {
+		o, err := f.db.CreateOrg(context.Background(), db.CreateOrgParams{Name: slug, Slug: slug, DailyTokenLimit: 100})
+		if err != nil {
+			t.Fatalf("create org: %v", err)
+		}
+		orgs = append(orgs, o.ID)
+	}
+	rcv := newReceiver(t)
+	for _, id := range orgs {
+		urlEnc, _ := crypto.EncryptString(rcv.srv.URL, testKey, alerts.URLAAD(id, "chan-"+id))
+		if _, err := f.db.CreateBudgetAlertChannel(context.Background(), id, db.BudgetAlertChannelParams{
+			ID: "chan-" + id, Name: "c", Kind: alerts.KindSlack, URLEnc: urlEnc, Thresholds: []int{50}, Enabled: true,
+		}); err != nil {
+			t.Fatalf("channel: %v", err)
+		}
+	}
+
+	store := &orderStore{DB: f.db}
+	svc := alerts.New(alerts.Config{
+		Store: store, Counter: f.counter, License: license.NewHolder(license.Verify("", true)), EncryptionKey: testKey,
+		Sender: alerts.NewSender(true), Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Clock: f.clock,
+	})
+	t.Cleanup(svc.Stop)
+
+	// The first pass runs out of time after the first org.
+	ctx, cancel := context.WithCancel(context.Background())
+	store.cancel = cancel
+	svc.Evaluate(ctx)
+	if got := store.take(); len(got) != 1 || got[0] != orgs[0] {
+		t.Fatalf("first pass visited %v, want only %s", got, orgs[0])
+	}
+
+	// The next pass continues with the org that was not reached.
+	svc.Evaluate(context.Background())
+	got := store.take()
+	if len(got) != 3 || got[0] != orgs[1] || got[1] != orgs[2] || got[2] != orgs[0] {
+		t.Errorf("second pass order = %v, want %v then %v then %v", got, orgs[1], orgs[2], orgs[0])
+	}
+
+	// After a complete pass the start moves on by one.
+	svc.Evaluate(context.Background())
+	if got := store.take(); got[0] != orgs[2] {
+		t.Errorf("third pass starts at %s, want %s", got[0], orgs[2])
+	}
+}
+
+func TestKeyRotationDoesNotRefireAlerts(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, db.CreateOrgParams{}, true)
+	rcv := newReceiver(t)
+	f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{80}, []string{"key"})
+
+	user, err := f.db.CreateUser(context.Background(), db.CreateUserParams{Email: "k@example.com", DisplayName: "K", AuthProvider: "local"})
+	if err != nil {
+		t.Fatalf("user: %v", err)
+	}
+	oldKey, err := f.db.CreateAPIKey(context.Background(), db.CreateAPIKeyParams{
+		KeyHash: "hash-old", KeyHint: "vl_uk_old", KeyType: "user_key", Name: "ci", OrgID: f.org.ID, UserID: &user.ID,
+		CreatedBy: user.ID, DailyTokenLimit: 100,
+	})
+	if err != nil {
+		t.Fatalf("create key: %v", err)
+	}
+	f.counter.set("key:"+oldKey.ID, orgUsage(90))
+	f.evaluate()
+	rcv.waitCount(t, 1)
+	f.waitSettled(1)
+
+	// Rotate: the new key shares the old key's budget (lineage root).
+	expires := f.clock().Add(24 * time.Hour).Format(time.RFC3339)
+	res, err := f.db.RotateKeyTx(context.Background(), oldKey.ID, expires, db.CreateAPIKeyParams{
+		KeyHash: "hash-new", KeyHint: "vl_uk_new", KeyType: "user_key", Name: "ci", OrgID: f.org.ID, UserID: &user.ID, CreatedBy: user.ID,
+	})
+	if err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	if res.NewKey.BudgetKeyID == nil || *res.NewKey.BudgetKeyID != oldKey.ID {
+		t.Fatalf("new key lineage = %v, want %s", res.NewKey.BudgetKeyID, oldKey.ID)
+	}
+	for i := 0; i < 3; i++ {
+		f.evaluate()
+	}
+	// Once the old key is gone, only the new key is listed: still no re-fire.
+	if err := f.db.DeleteAPIKey(context.Background(), oldKey.ID); err != nil {
+		t.Fatalf("delete old key: %v", err)
+	}
+	f.evaluate()
+	time.Sleep(100 * time.Millisecond)
+	if got := len(f.events()); got != 1 || rcv.count.Load() != 1 {
+		t.Errorf("events = %d, deliveries = %d after rotation, want 1 and 1", got, rcv.count.Load())
+	}
+}
+
+func TestExactThresholdBoundaryIsNotAlertedEarly(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, db.CreateOrgParams{DailyTokenLimit: 100_000}, true)
+	rcv := newReceiver(t)
+	f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{80}, nil)
+
+	// 79.995 percent rounds to 80.00 but has not reached 80.
+	f.counter.set("org:"+f.org.ID, orgUsage(79_995))
+	f.evaluate()
+	time.Sleep(100 * time.Millisecond)
+	if len(f.events()) != 0 || rcv.count.Load() != 0 {
+		t.Fatalf("79,995 of 100,000 was alerted at the 80%% threshold")
+	}
+	f.counter.set("org:"+f.org.ID, orgUsage(80_000))
+	f.evaluate()
+	rcv.waitCount(t, 1)
+	f.waitSettled(1)
+}
+
 func TestBuildBodyShapes(t *testing.T) {
 	t.Parallel()
 	p := alerts.Payload{
-		Event: alerts.EventThresholdReached, Test: true, Org: alerts.OrgRef{ID: "o1", Name: "Acme <&>"},
+		ID: "evt-1", Event: alerts.EventThresholdReached, Test: true, Org: alerts.OrgRef{ID: "o1", Name: "Acme <&>"},
 		Scope: "key", ScopeID: "k1", ScopeName: "ci", Metric: "cost", Window: "monthly",
 		Threshold: 80, Percent: 82.5, Used: "8.25", Limit: "10.00", Currency: "EUR",
 		ResetsAt: "2027-01-01T00:00:00Z", SentAt: "2026-12-03T10:00:00Z",
@@ -618,7 +1038,7 @@ func TestBuildBodyShapes(t *testing.T) {
 		t.Fatalf("webhook: %v", err)
 	}
 	m := decode(t, hook)
-	for _, k := range []string{"event", "test", "org", "scope", "scope_id", "scope_name", "metric", "window",
+	for _, k := range []string{"id", "event", "test", "org", "scope", "scope_id", "scope_name", "metric", "window",
 		"threshold", "percent", "used", "limit", "currency", "resets_at", "sent_at"} {
 		if _, ok := m[k]; !ok {
 			t.Errorf("webhook payload lacks %q", k)
@@ -657,6 +1077,9 @@ func TestBuildBodyShapes(t *testing.T) {
 		t.Errorf("contentType = %v", att["contentType"])
 	}
 	card := att["content"].(map[string]any)
+	if v, ok := att["contentUrl"]; !ok || v != nil {
+		t.Errorf("contentUrl = %v (present %v), want an explicit null", v, ok)
+	}
 	if card["type"] != "AdaptiveCard" || card["version"] == "" || len(card["body"].([]any)) == 0 {
 		t.Errorf("card = %v", card)
 	}
@@ -675,5 +1098,48 @@ func TestNewSigningSecret(t *testing.T) {
 	b, _ := alerts.NewSigningSecret()
 	if !strings.HasPrefix(a, "whsec_") || len(a) != len("whsec_")+64 || a == b {
 		t.Errorf("secrets = %q %q", a, b)
+	}
+}
+
+func TestSlackAndTeamsTruncateLongNames(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("<&>x", 2000)
+	p := alerts.Payload{
+		ID: "e", Event: alerts.EventThresholdReached, Org: alerts.OrgRef{ID: "o", Name: long},
+		Scope: "key", ScopeID: "k", ScopeName: long, Metric: "tokens", Window: "daily", Threshold: 80,
+		Percent: 80, Used: "80", Limit: "100", ResetsAt: "2026-12-04T00:00:00Z", SentAt: "2026-12-03T00:00:00Z",
+	}
+	slack, err := alerts.BuildBody(alerts.KindSlack, p)
+	if err != nil {
+		t.Fatalf("slack: %v", err)
+	}
+	var sm struct {
+		Text   string `json:"text"`
+		Blocks []struct {
+			Text struct {
+				Text string `json:"text"`
+			} `json:"text"`
+		} `json:"blocks"`
+	}
+	if err := jsonx.Unmarshal(slack, &sm); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	for i, b := range sm.Blocks {
+		if n := len([]rune(b.Text.Text)); n >= 3000 {
+			t.Errorf("slack block %d has %d characters, want fewer than 3000", i, n)
+		}
+	}
+	if len(slack) > 8000 {
+		t.Errorf("slack body is %d bytes for a 8000 character name", len(slack))
+	}
+	teams, err := alerts.BuildBody(alerts.KindTeams, p)
+	if err != nil {
+		t.Fatalf("teams: %v", err)
+	}
+	if len(teams) > 4000 {
+		t.Errorf("teams body is %d bytes for a 8000 character name", len(teams))
+	}
+	if !strings.Contains(sm.Text, "…") {
+		t.Errorf("a cut name should end with an ellipsis")
 	}
 }

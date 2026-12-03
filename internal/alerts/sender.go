@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/mcp"
@@ -26,8 +27,14 @@ const (
 	maxResponseDrain = 64 << 10
 	// signatureHeader carries the HMAC-SHA256 of the request body.
 	signatureHeader = "X-VoidLLM-Signature"
-	// timestampHeader carries the Unix time the request was sent.
+	// timestampHeader carries the Unix time (seconds) the request was sent;
+	// it is part of the signed message.
 	timestampHeader = "X-VoidLLM-Timestamp"
+	// eventIDHeader carries the alert's event ID, stable across retries, for
+	// idempotent receivers.
+	eventIDHeader = "X-VoidLLM-Event-Id"
+	// maxRetryAfter caps how long a Retry-After answer can delay a retry.
+	maxRetryAfter = 60 * time.Second
 )
 
 // Static error codes recorded for failed deliveries. They never contain
@@ -50,10 +57,11 @@ const (
 	CodeInvalidURL = "invalid_url"
 	// CodeDecrypt means the stored destination could not be decrypted.
 	CodeDecrypt = "decrypt"
-	// CodeQueueFull means the delivery queue was full.
-	CodeQueueFull = "queue_full"
-	// CodeShutdown means the process stopped before delivery finished.
-	CodeShutdown = "shutdown"
+	// CodeChannelUnavailable means the channel was disabled or deleted before
+	// the alert was delivered.
+	CodeChannelUnavailable = "channel_unavailable"
+	// CodeUnlicensed means the license no longer covers budget alerts.
+	CodeUnlicensed = "unlicensed"
 )
 
 // Result is the outcome of one delivery attempt.
@@ -66,6 +74,23 @@ type Result struct {
 	ErrorCode string
 	// Retryable reports whether another attempt may succeed.
 	Retryable bool
+	// RetryAfter is the delay the destination asked for with a Retry-After
+	// header on a 429 or 503 answer, capped at one minute; zero otherwise.
+	RetryAfter time.Duration
+}
+
+// Request is one delivery attempt.
+type Request struct {
+	// Kind is the channel kind; only KindWebhook requests are signed.
+	Kind string
+	// URL is the destination.
+	URL string
+	// Secret is the signing secret of a webhook channel; empty means unsigned.
+	Secret string
+	// EventID identifies the alert; it is sent as X-VoidLLM-Event-Id.
+	EventID string
+	// Body is the request body.
+	Body []byte
 }
 
 // Sender posts alert bodies to channel URLs through an SSRF-guarded client.
@@ -99,10 +124,13 @@ func (s *Sender) Close() {
 	s.client.CloseIdleConnections()
 }
 
-// Sign returns the X-VoidLLM-Signature value for body: "sha256=" followed by
-// the hex HMAC-SHA256 of body keyed with secret.
-func Sign(secret string, body []byte) string {
+// Sign returns the X-VoidLLM-Signature value: "sha256=" followed by the hex
+// HMAC-SHA256 of "<timestamp>.<body>" keyed with secret. timestamp is the
+// X-VoidLLM-Timestamp value (Unix seconds).
+func Sign(secret, timestamp string, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(timestamp))
+	mac.Write([]byte("."))
 	mac.Write(body)
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
@@ -128,23 +156,31 @@ func SecretAAD(orgID, channelID string) []byte {
 	return []byte("budget_alert_secret:" + orgID + ":" + channelID)
 }
 
-// Send posts body to rawURL once. For KindWebhook with a non-empty secret the
-// request carries the signature headers. The response body is discarded.
-func (s *Sender) Send(ctx context.Context, kind, rawURL, secret string, body []byte) Result {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
+// Send posts r.Body to r.URL once, bounded by sendTimeout. For KindWebhook
+// with a secret the request carries the signature headers. The response body
+// is discarded.
+func (s *Sender) Send(ctx context.Context, r Request) Result {
+	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.URL, bytes.NewReader(r.Body))
 	if err != nil {
 		return Result{ErrorCode: CodeInvalidURL}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "VoidLLM-BudgetAlerts/1")
-	if kind == KindWebhook && secret != "" {
-		req.Header.Set(signatureHeader, Sign(secret, body))
-		req.Header.Set(timestampHeader, strconv.FormatInt(time.Now().Unix(), 10))
+	if r.EventID != "" {
+		req.Header.Set(eventIDHeader, r.EventID)
+	}
+	if r.Kind == KindWebhook && r.Secret != "" {
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		req.Header.Set(timestampHeader, ts)
+		req.Header.Set(signatureHeader, Sign(r.Secret, ts, r.Body))
 	}
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return Result{ErrorCode: classifyError(err), Retryable: !errors.Is(err, mcp.ErrDialInternalBlocked) && !errors.Is(err, mcp.ErrDialMetadataBlocked)}
+		blocked := errors.Is(err, mcp.ErrDialInternalBlocked) || errors.Is(err, mcp.ErrDialMetadataBlocked)
+		return Result{ErrorCode: classifyError(err), Retryable: !blocked}
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseDrain))
@@ -153,14 +189,37 @@ func (s *Sender) Send(ctx context.Context, kind, rawURL, secret string, body []b
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
 		return Result{OK: true, StatusCode: resp.StatusCode}
 	case resp.StatusCode >= 500:
-		return Result{StatusCode: resp.StatusCode, ErrorCode: CodeHTTP5xx, Retryable: true}
-	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout:
+		res := Result{StatusCode: resp.StatusCode, ErrorCode: CodeHTTP5xx, Retryable: true}
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			res.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
+		}
+		return res
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return Result{StatusCode: resp.StatusCode, ErrorCode: CodeHTTP4xx, Retryable: true,
+			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+	case resp.StatusCode == http.StatusRequestTimeout:
 		return Result{StatusCode: resp.StatusCode, ErrorCode: CodeHTTP4xx, Retryable: true}
 	case resp.StatusCode >= 400:
 		return Result{StatusCode: resp.StatusCode, ErrorCode: CodeHTTP4xx}
 	default:
 		return Result{StatusCode: resp.StatusCode, ErrorCode: CodeHTTP3xx}
 	}
+}
+
+// parseRetryAfter reads a Retry-After header, either delta-seconds or an HTTP
+// date, and caps it at maxRetryAfter. Anything unusable yields zero.
+func parseRetryAfter(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	var d time.Duration
+	if secs, err := strconv.Atoi(v); err == nil {
+		d = time.Duration(secs) * time.Second
+	} else if t, err := http.ParseTime(v); err == nil {
+		d = time.Until(t)
+	}
+	return min(max(d, 0), maxRetryAfter)
 }
 
 // classifyError maps a transport error to a static error code.

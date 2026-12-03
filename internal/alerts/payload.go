@@ -34,6 +34,9 @@ type OrgRef struct {
 
 // Payload is the generic webhook body of a budget alert.
 type Payload struct {
+	// ID is the alert's event ID, stable across retries. Receivers can use it
+	// to ignore duplicates.
+	ID string `json:"id"`
 	// Event is always EventThresholdReached.
 	Event string `json:"event"`
 	// Test marks a payload sent by the channel test button.
@@ -80,6 +83,20 @@ func BuildBody(kind string, p Payload) ([]byte, error) {
 	}
 }
 
+// maxNameRunes is the longest org or scope name shown in Slack and Teams
+// messages; longer names are cut so a message stays far below the platforms'
+// text limits (a Slack section allows 3000 characters).
+const maxNameRunes = 200
+
+// truncate cuts s to at most n runes, ending with an ellipsis when cut.
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}
+
 // headline returns the one-line human summary of an alert.
 func headline(p Payload) string {
 	prefix := ""
@@ -87,7 +104,7 @@ func headline(p Payload) string {
 		prefix = "[Test] "
 	}
 	return fmt.Sprintf("%sBudget alert: %s \"%s\" reached %d%% of its %s %s budget",
-		prefix, p.Scope, p.ScopeName, p.Threshold, p.Window, p.Metric)
+		prefix, p.Scope, truncate(p.ScopeName, maxNameRunes), p.Threshold, p.Window, p.Metric)
 }
 
 // amounts returns "used of limit" with the currency appended for cost.
@@ -125,7 +142,7 @@ type slackMessage struct {
 func slackBody(p Payload) slackMessage {
 	head := slackEscape(headline(p))
 	detail := fmt.Sprintf("*Usage:* %s (%.2f%%)\n*Organization:* %s\n*Resets at:* %s",
-		slackEscape(amounts(p)), p.Percent, slackEscape(p.Org.Name), slackEscape(p.ResetsAt))
+		slackEscape(amounts(p)), p.Percent, slackEscape(truncate(p.Org.Name, maxNameRunes)), slackEscape(p.ResetsAt))
 	return slackMessage{
 		Text: head,
 		Blocks: []slackBlock{
@@ -162,8 +179,10 @@ type teamsCard struct {
 
 // teamsAttachment wraps a card in a message attachment.
 type teamsAttachment struct {
-	ContentType string    `json:"contentType"`
-	Content     teamsCard `json:"content"`
+	ContentType string `json:"contentType"`
+	// ContentURL is always null; Teams Workflows expect the key.
+	ContentURL *string   `json:"contentUrl"`
+	Content    teamsCard `json:"content"`
 }
 
 // teamsMessage is the Teams Workflows incoming webhook payload.
@@ -187,7 +206,7 @@ func teamsBody(p Payload) teamsMessage {
 					{Type: "TextBlock", Size: "Medium", Weight: "Bolder", Wrap: true, Text: headline(p)},
 					{Type: "FactSet", Facts: []teamsFact{
 						{Title: "Usage", Value: fmt.Sprintf("%s (%.2f%%)", amounts(p), p.Percent)},
-						{Title: "Organization", Value: p.Org.Name},
+						{Title: "Organization", Value: truncate(p.Org.Name, maxNameRunes)},
 						{Title: "Resets at", Value: p.ResetsAt},
 					}},
 				},

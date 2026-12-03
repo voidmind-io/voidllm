@@ -3,9 +3,11 @@ package budgetstatus
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
 )
 
@@ -62,5 +64,123 @@ func TestComputeNilCounterReportsZero(t *testing.T) {
 	}
 	if got := entries[0].WindowStart; got.Day() != 1 {
 		t.Errorf("monthly window start = %v, want first of month", got)
+	}
+}
+
+func TestEntryReachedUsesExactRatio(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		used, limit int64
+		threshold   int
+		want        bool
+	}{
+		{"below by one token", 79_995, 100_000, 80, false}, // rounds to 80.00 but is not 80 percent
+		{"exactly at threshold", 80_000, 100_000, 80, true},
+		{"above", 80_001, 100_000, 80, true},
+		{"full", 100, 100, 100, true},
+		{"just short of full", 99, 100, 100, false},
+		{"over budget", 150, 100, 100, true},
+		{"zero limit never reaches", 5, 0, 1, false},
+		{"huge values do not overflow", 9_000_000_000_000_000_000, 9_000_000_000_000_000_000, 100, true},
+		{"huge values below", 8_999_999_999_999_999_999, 9_000_000_000_000_000_000, 100, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := Entry{UsedRaw: tc.used, LimitRaw: tc.limit}
+			if got := e.Reached(tc.threshold); got != tc.want {
+				t.Errorf("Reached(%d) for %d/%d = %v, want %v", tc.threshold, tc.used, tc.limit, got, tc.want)
+			}
+		})
+	}
+	// The rounded percent would have claimed it.
+	if p := Percent(79_995, 100_000); p != 80 {
+		t.Errorf("Percent = %v, test premise (rounds up to 80) broken", p)
+	}
+}
+
+func TestComputeCarriesRawValues(t *testing.T) {
+	t.Parallel()
+	subjects := []Subject{{Scope: "org", ID: "o", Name: "Org", AlertName: "Org", DedupeID: "o", CounterKey: "org:o", DailyCost: 10_000_000}}
+	counter := &chunkCounter{}
+	entries, err := Compute(context.Background(), counter, subjects, time.Now)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("Compute: %v %v", entries, err)
+	}
+	if entries[0].LimitRaw != 10_000_000_000 || entries[0].DedupeID != "o" || entries[0].AlertName != "Org" {
+		t.Errorf("entry = %+v", entries[0])
+	}
+}
+
+func TestUserAlertName(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		in   db.UserBudget
+		want string
+	}{
+		{"display name wins", db.UserBudget{UserID: "u1", DisplayName: "Alice", Email: "alice@example.com"}, "Alice"},
+		{"masked email", db.UserBudget{UserID: "u1", Email: "alice@example.com"}, "a***@example.com"},
+		{"multibyte first char", db.UserBudget{UserID: "u1", Email: "ünal@example.com"}, "ü***@example.com"},
+		{"no usable email falls back to id", db.UserBudget{UserID: "u1", Email: "garbage"}, "u1"},
+		{"empty local part falls back to id", db.UserBudget{UserID: "u1", Email: "@example.com"}, "u1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := userAlertName(tc.in); got != tc.want {
+				t.Errorf("userAlertName = %q, want %q", got, tc.want)
+			}
+			if strings.Contains(userAlertName(tc.in), "alice@") {
+				t.Errorf("full email leaked")
+			}
+		})
+	}
+}
+
+// subjectStore is a Store with fixed rows.
+type subjectStore struct {
+	users []db.UserBudget
+	keys  []db.APIKey
+}
+
+func (s subjectStore) GetOrg(context.Context, string) (*db.Org, error) {
+	return nil, db.ErrNotFound
+}
+func (s subjectStore) ListTeamsWithBudgets(context.Context, string, string, int) ([]db.Team, error) {
+	return nil, nil
+}
+func (s subjectStore) ListUserBudgets(context.Context, string, string, int) ([]db.UserBudget, error) {
+	return s.users, nil
+}
+func (s subjectStore) ListKeysWithBudgets(context.Context, string, db.KeyBudgetFilter) ([]db.APIKey, error) {
+	return s.keys, nil
+}
+
+func TestLoadSubjectsAlertIdentity(t *testing.T) {
+	t.Parallel()
+	root := "root-key"
+	store := subjectStore{
+		users: []db.UserBudget{{UserID: "u1", Email: "bob@example.com", DailyTokenLimit: 10}},
+		keys: []db.APIKey{
+			{ID: "k-rotated", Name: "ci", BudgetKeyID: &root, DailyTokenLimit: 10},
+			{ID: "k-plain", Name: "dev", DailyTokenLimit: 10},
+		},
+	}
+	subjects, err := LoadSubjects(context.Background(), store, "org", Visibility{All: true})
+	if err != nil {
+		t.Fatalf("LoadSubjects: %v", err)
+	}
+	byID := map[string]Subject{}
+	for _, s := range subjects {
+		byID[s.ID] = s
+	}
+	if u := byID["u1"]; u.Name != "bob@example.com" || u.AlertName != "b***@example.com" {
+		t.Errorf("user subject = %+v (endpoint keeps the email, alerts mask it)", u)
+	}
+	if k := byID["k-rotated"]; k.DedupeID != root || k.CounterKey != "key:"+root || k.AlertName != "ci" {
+		t.Errorf("rotated key = %+v, want lineage root as dedupe id", k)
+	}
+	if k := byID["k-plain"]; k.DedupeID != "k-plain" {
+		t.Errorf("plain key = %+v", k)
 	}
 }
