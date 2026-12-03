@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"log/slog"
 	"math"
 	"net/http"
@@ -101,9 +102,27 @@ type priceSuggestion struct {
 
 // priceSuggestionsResponse is the body of GET /pricing/suggestions.
 type priceSuggestionsResponse struct {
-	Data         []priceSuggestion `json:"data"`
-	Source       string            `json:"source"`
-	SnapshotDate string            `json:"snapshot_date"`
+	Data []priceSuggestion `json:"data"`
+	// UnpricedCount is the number of suggestions with reason "unpriced".
+	UnpricedCount int `json:"unpriced_count"`
+	// DiffersCount is the number of suggestions with reason "differs". It is
+	// always 0 when the instance currency is not USD.
+	DiffersCount int `json:"differs_count"`
+	// Currency is the instance currency of the stored prices. List prices are USD.
+	Currency     string `json:"currency"`
+	Source       string `json:"source"`
+	SnapshotDate string `json:"snapshot_date"`
+}
+
+// currencyUSD is the currency of the list prices.
+const currencyUSD = "USD"
+
+// instanceCurrency returns the instance currency, USD when unset.
+func (h *Handler) instanceCurrency() string {
+	if h.Currency == "" {
+		return currencyUSD
+	}
+	return h.Currency
 }
 
 // catalog returns the active price catalog, falling back to the embedded one
@@ -118,6 +137,8 @@ func (h *Handler) catalog() *pricing.Catalog {
 	}
 	return c
 }
+
+var errNoCatalog = errors.New("pricing catalog unavailable")
 
 // LookupPricing handles GET /api/v1/pricing/catalog/lookup.
 //
@@ -146,6 +167,9 @@ func (h *Handler) LookupPricing(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "name or bedrock_model_id is required")
 	}
 	cat := h.catalog()
+	if cat == nil {
+		return apierror.InternalError(c, errNoCatalog.Error())
+	}
 	m, ok := cat.Lookup(provider, name, bedrockID)
 	if !ok {
 		return apierror.NotFound(c, "no list price available")
@@ -170,6 +194,9 @@ func (h *Handler) LookupPricing(c fiber.Ctx) error {
 // @Router       /pricing/catalog/info [get]
 func (h *Handler) PricingCatalogInfo(c fiber.Ctx) error {
 	cat := h.catalog()
+	if cat == nil {
+		return apierror.InternalError(c, errNoCatalog.Error())
+	}
 	resp := pricingInfoResponse{
 		Source:       cat.Source,
 		License:      cat.License,
@@ -202,8 +229,13 @@ func (h *Handler) PricingCatalogInfo(c fiber.Ctx) error {
 // @Router       /pricing/suggestions [get]
 func (h *Handler) PricingSuggestions(c fiber.Ctx) error {
 	cat := h.catalog()
+	if cat == nil {
+		return apierror.InternalError(c, errNoCatalog.Error())
+	}
+	currency := h.instanceCurrency()
 	resp := priceSuggestionsResponse{
 		Data:         []priceSuggestion{},
+		Currency:     currency,
 		Source:       cat.Source,
 		SnapshotDate: cat.SnapshotDate,
 	}
@@ -216,8 +248,13 @@ func (h *Handler) PricingSuggestions(c fiber.Ctx) error {
 			return apierror.InternalError(c, "failed to list models")
 		}
 		for i := range models {
-			if s, ok := suggestionFor(cat, &models[i]); ok {
+			if s, ok := suggestionFor(cat, &models[i], currency == currencyUSD); ok {
 				resp.Data = append(resp.Data, s)
+				if s.Reason == "unpriced" {
+					resp.UnpricedCount++
+				} else {
+					resp.DiffersCount++
+				}
 			}
 		}
 		if len(models) < suggestionPageSize {
@@ -235,8 +272,10 @@ func (h *Handler) PricingSuggestions(c fiber.Ctx) error {
 	return c.Status(http.StatusOK).JSON(resp)
 }
 
-// suggestionFor builds the suggestion for a stored model, if any.
-func suggestionFor(cat *pricing.Catalog, m *db.Model) (priceSuggestion, bool) {
+// suggestionFor builds the suggestion for a stored model, if any. Stored prices
+// that differ from the list price are only reported when compareDiffs is true:
+// the list price is USD, so a comparison is meaningless in another currency.
+func suggestionFor(cat *pricing.Catalog, m *db.Model, compareDiffs bool) (priceSuggestion, bool) {
 	match, ok := cat.Lookup(m.Provider, m.Name, m.BedrockModelID)
 	if !ok {
 		return priceSuggestion{}, false
@@ -252,10 +291,12 @@ func suggestionFor(cat *pricing.Catalog, m *db.Model) (priceSuggestion, bool) {
 	switch {
 	case cur.InputPricePer1M == 0 && cur.OutputPricePer1M == 0:
 		reason = "unpriced"
+	case !compareDiffs:
+		return priceSuggestion{}, false
 	case priceDiffers(cur.InputPricePer1M, e.Input),
-		priceDiffers(cur.OutputPricePer1M, e.Output),
-		e.CachedInput > 0 && priceDiffers(cur.CachedInputPricePer1M, e.CachedInput),
-		e.CacheWrite > 0 && priceDiffers(cur.CacheWritePricePer1M, e.CacheWrite):
+		presentAndDiffers(cur.OutputPricePer1M, e.Output),
+		presentAndDiffers(cur.CachedInputPricePer1M, e.CachedInput),
+		presentAndDiffers(cur.CacheWritePricePer1M, e.CacheWrite):
 		reason = "differs"
 	default:
 		return priceSuggestion{}, false
@@ -271,9 +312,9 @@ func suggestionFor(cat *pricing.Catalog, m *db.Model) (priceSuggestion, bool) {
 			ModelID:               match.ModelID,
 			CanonicalID:           match.CanonicalID,
 			InputPricePer1M:       e.Input,
-			OutputPricePer1M:      e.Output,
-			CachedInputPricePer1M: e.CachedInput,
-			CacheWritePricePer1M:  e.CacheWrite,
+			OutputPricePer1M:      e.OutputOrZero(),
+			CachedInputPricePer1M: e.CachedInputOrZero(),
+			CacheWritePricePer1M:  e.CacheWriteOrZero(),
 			Approximate:           match.Approximate,
 		},
 	}, true
@@ -281,14 +322,19 @@ func suggestionFor(cat *pricing.Catalog, m *db.Model) (priceSuggestion, bool) {
 
 func priceDiffers(a, b float64) bool { return math.Abs(a-b) > priceEpsilon }
 
+// presentAndDiffers compares a stored price with a list price that may be absent.
+func presentAndDiffers(current float64, list *float64) bool {
+	return list != nil && priceDiffers(current, *list)
+}
+
 func toMatchResponse(m pricing.Match) pricingMatchResponse {
 	return pricingMatchResponse{
 		ModelID:               m.ModelID,
 		CanonicalID:           m.CanonicalID,
 		InputPricePer1M:       m.Entry.Input,
-		OutputPricePer1M:      m.Entry.Output,
-		CachedInputPricePer1M: m.Entry.CachedInput,
-		CacheWritePricePer1M:  m.Entry.CacheWrite,
+		OutputPricePer1M:      m.Entry.OutputOrZero(),
+		CachedInputPricePer1M: m.Entry.CachedInputOrZero(),
+		CacheWritePricePer1M:  m.Entry.CacheWriteOrZero(),
 		Approximate:           m.Approximate,
 	}
 }

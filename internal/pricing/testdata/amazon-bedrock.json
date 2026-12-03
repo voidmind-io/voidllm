@@ -174,6 +174,52 @@
    "id": "au.anthropic.claude-haiku-5-5",
    "name": "Claude Haiku 5.5 (AU)",
    "type": "chat"
+  },
+  "global.anthropic.claude-opus-4-7": {
+   "canonical_id": "anthropic/claude-opus-4-7",
+   "cost": {
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.5,
+       "write": {
+        "1h": 10,
+        "5m": 6.25
+       }
+      },
+      "price": 5
+     },
+     "output": {
+      "price": 25
+     }
+    }
+   },
+   "id": "global.anthropic.claude-opus-4-7",
+   "name": "Claude Opus 4.7 (Global)",
+   "type": "chat"
+  },
+  "us.anthropic.claude-opus-4-7": {
+   "canonical_id": "anthropic/claude-opus-4-7",
+   "cost": {
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.55,
+       "write": {
+        "1h": 11,
+        "5m": 6.875
+       }
+      },
+      "price": 5.5
+     },
+     "output": {
+      "price": 27.5
+     }
+    }
+   },
+   "id": "us.anthropic.claude-opus-4-7",
+   "name": "Claude Opus 4.7 (US)",
+   "type": "chat"
   }
  },
  "name": "Amazon Bedrock"

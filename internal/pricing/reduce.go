@@ -14,6 +14,7 @@ type shard struct {
 
 type shardModel struct {
 	CanonicalID string `json:"canonical_id"`
+	Type        string `json:"type"`
 	Cost        struct {
 		Text *shardText `json:"text"`
 	} `json:"cost"`
@@ -41,8 +42,9 @@ type shardOutput struct {
 // ReduceShard reduces a models.dev v2 provider file to catalog entries keyed
 // by the provider's model id. Only text token prices are kept: entries
 // without them, with a non-token unit, with invalid prices, or free of charge
-// are dropped. Tiers, overrides and multipliers are ignored. The cache write
-// price is the 5 minute tier when the source lists tiers.
+// are dropped, as are non-embedding entries without an output price. Prices
+// the source does not list stay absent. Tiers, overrides and multipliers are
+// ignored. The cache write price is the 5 minute tier, else the 1 hour tier.
 func ReduceShard(data []byte) (map[string]Entry, error) {
 	var s shard
 	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&s); err != nil {
@@ -55,21 +57,20 @@ func ReduceShard(data []byte) (map[string]Entry, error) {
 			continue
 		}
 		e := Entry{Input: *t.Input.Price, CanonicalID: m.CanonicalID}
-		if t.Output != nil {
-			if t.Output.Unit != "" {
-				continue
-			}
-			if t.Output.Price != nil {
-				e.Output = *t.Output.Price
-			}
+		if t.Output != nil && t.Output.Unit != "" {
+			continue
+		}
+		if t.Output != nil && t.Output.Price != nil {
+			v := *t.Output.Price
+			e.Output = &v
+		} else if m.Type != "embedding" {
+			continue
 		}
 		if c := t.Input.Cache; c != nil {
-			if c.Read != nil {
-				e.CachedInput = *c.Read
-			}
-			e.CacheWrite = cacheWritePrice(c.Write)
+			e.CachedInput = positive(c.Read)
+			e.CacheWrite = positive(cacheWritePrice(c.Write))
 		}
-		if e.validate() != nil || (e.Input == 0 && e.Output == 0) {
+		if e.validate() != nil || (e.Input == 0 && e.OutputOrZero() == 0) {
 			continue
 		}
 		out[id] = e
@@ -77,19 +78,33 @@ func ReduceShard(data []byte) (map[string]Entry, error) {
 	return out, nil
 }
 
+func positive(p *float64) *float64 {
+	if p == nil || *p <= 0 {
+		return nil
+	}
+	return p
+}
+
 // cacheWritePrice reads a cache write price that is either a plain number or
-// an object of per-duration prices, from which the 5 minute tier is used.
-func cacheWritePrice(raw json.RawMessage) float64 {
+// an object of per-duration prices. Each tier is decoded on its own so a
+// malformed tier does not hide the others; 5m is preferred over 1h.
+func cacheWritePrice(raw json.RawMessage) *float64 {
 	if len(raw) == 0 {
-		return 0
+		return nil
 	}
 	var n float64
 	if err := json.Unmarshal(raw, &n); err == nil {
-		return n
+		return &n
 	}
-	var tiers map[string]float64
-	if err := json.Unmarshal(raw, &tiers); err == nil {
-		return tiers["5m"]
+	var tiers map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &tiers); err != nil {
+		return nil
 	}
-	return 0
+	for _, name := range []string{"5m", "1h"} {
+		var v float64
+		if r, ok := tiers[name]; ok && json.Unmarshal(r, &v) == nil {
+			return &v
+		}
+	}
+	return nil
 }

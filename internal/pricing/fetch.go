@@ -179,6 +179,8 @@ func (c *Client) Build(ctx context.Context, prev *Catalog, indexETag string, now
 	sort.Strings(vls)
 
 	providers := make(map[string]map[string]Entry, len(vls))
+	// used records a hash only for providers whose entries were downloaded in
+	// this run, or reused from prev because prev recorded the same hash.
 	used := make(map[string]string, len(vls))
 	changed := prev == nil
 	for _, vl := range vls {
@@ -187,9 +189,9 @@ func (c *Client) Build(ctx context.Context, prev *Catalog, indexETag string, now
 		if !ok || hash == "" {
 			return nil, "", &FetchError{Code: ErrCodeInvalidData, Err: fmt.Errorf("provider %s missing from index", src)}
 		}
-		used[src] = hash
 		if prev != nil && prev.Hashes[src] == hash && len(prev.Providers[vl]) > 0 {
 			providers[vl] = prev.Providers[vl]
+			used[src] = hash
 			continue
 		}
 		entries, err := c.fetchShard(ctx, src)
@@ -197,12 +199,13 @@ func (c *Client) Build(ctx context.Context, prev *Catalog, indexETag string, now
 			return nil, "", err
 		}
 		providers[vl] = entries
+		used[src] = hash
 		changed = true
 	}
 	if !changed {
 		return nil, newETag, nil
 	}
-	cat, err = New(now.UTC().Format(time.DateOnly), used, providers)
+	cat, err = New(now, used, providers)
 	if err != nil {
 		return nil, "", &FetchError{Code: ErrCodeInvalidData, Err: err}
 	}

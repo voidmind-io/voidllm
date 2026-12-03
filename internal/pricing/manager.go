@@ -61,11 +61,17 @@ type Manager struct {
 	embedded *Catalog
 	cur      atomic.Pointer[Catalog]
 
+	// refreshMu serializes RefreshOnce.
+	refreshMu sync.Mutex
+	// mu guards the fields below; the catalog and the status are published
+	// together under it.
 	mu        sync.Mutex
 	indexETag string
 	lastAt    time.Time
 	lastCode  string
 	failing   bool
+	// dirty is true while the active catalog is not yet stored in the cache.
+	dirty bool
 }
 
 // NewManager creates a Manager serving the embedded catalog.
@@ -126,8 +132,18 @@ func (m *Manager) LoadCache(ctx context.Context) {
 		m.opts.Log.LogAttrs(ctx, slog.LevelWarn, "pricing catalog cache invalid, ignoring")
 		return
 	}
-	if c.SnapshotDate > m.embedded.SnapshotDate {
+	fetched, err := time.Parse(time.RFC3339, c.FetchedAt)
+	if err != nil {
+		return
+	}
+	snapshot, err := time.Parse(time.DateOnly, m.embedded.SnapshotDate)
+	if err != nil {
+		return
+	}
+	if !fetched.Before(snapshot) {
+		m.mu.Lock()
 		m.cur.Store(c)
+		m.mu.Unlock()
 	}
 }
 
@@ -162,8 +178,12 @@ func (m *Manager) Start(ctx context.Context) (stop func()) {
 }
 
 // RefreshOnce runs one refresh. On failure the previous catalog stays active
-// and one warning is logged per streak of failures.
+// and one warning is logged per streak of failures. A catalog whose cache
+// write failed is written again by the next run.
 func (m *Manager) RefreshOnce(ctx context.Context) {
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+
 	m.mu.Lock()
 	etag := m.indexETag
 	m.mu.Unlock()
@@ -188,16 +208,24 @@ func (m *Manager) RefreshOnce(ctx context.Context) {
 	m.lastCode = ""
 	m.failing = false
 	m.indexETag = newETag
+	if cat != nil {
+		m.cur.Store(cat)
+		m.dirty = true
+	}
+	retry := m.dirty
 	m.mu.Unlock()
 
-	if cat == nil {
+	if !retry {
 		return
 	}
-	m.cur.Store(cat)
-	if err := m.cache(ctx, cat); err != nil {
+	if err := m.cache(ctx, m.cur.Load()); err != nil {
 		m.opts.Log.LogAttrs(ctx, slog.LevelWarn, "pricing catalog cache write failed",
 			slog.String("error", err.Error()))
+		return
 	}
+	m.mu.Lock()
+	m.dirty = false
+	m.mu.Unlock()
 }
 
 func (m *Manager) cache(ctx context.Context, c *Catalog) error {
@@ -207,6 +235,9 @@ func (m *Manager) cache(ctx context.Context, c *Catalog) error {
 	data, err := c.Marshal()
 	if err != nil {
 		return err
+	}
+	if len(data) > maxCatalogBytes {
+		return fmt.Errorf("catalog of %d bytes exceeds the cache limit", len(data))
 	}
 	if err := m.opts.Store.SetSetting(ctx, CacheSettingKey, string(data)); err != nil {
 		return fmt.Errorf("store catalog cache: %w", err)

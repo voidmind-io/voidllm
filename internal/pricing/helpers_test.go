@@ -4,7 +4,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+var fixtureTime = time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+
+func fp(v float64) *float64 { return &v }
 
 // fixtureShards maps a models.dev provider id to its trimmed fixture shard.
 func fixtureShards(t *testing.T) map[string][]byte {
@@ -34,7 +39,7 @@ func fixtureCatalog(t *testing.T) *Catalog {
 		providers[vl] = entries
 		hashes[src] = "h-" + src
 	}
-	c, err := New("2026-12-01", hashes, providers)
+	c, err := New(fixtureTime, hashes, providers)
 	if err != nil {
 		t.Fatalf("new catalog: %v", err)
 	}

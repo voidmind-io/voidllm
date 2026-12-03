@@ -16,6 +16,9 @@ import (
 	"github.com/voidmind-io/voidllm/internal/pricing"
 )
 
+// now returns the current time; tests replace it.
+var now = time.Now
+
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "gen:", err)
@@ -34,8 +37,8 @@ func run(args []string, stdout io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	client := pricing.NewClient(*base, "VoidLLM-catalog-generator", nil)
-	cat, _, err := client.Build(ctx, nil, "", time.Now())
+	client := pricing.NewClient(*base, "VoidLLM", nil)
+	cat, _, err := client.Build(ctx, nil, "", now())
 	if err != nil {
 		return fmt.Errorf("build catalog: %w", err)
 	}

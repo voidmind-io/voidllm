@@ -327,7 +327,16 @@ func TestManager_LoadCacheAtStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	build := func(date string) string {
-		c, err := New(date, nil, map[string]map[string]Entry{ProviderOpenAI: {"cache-only-model": {Input: 1, Output: 2}}})
+		ts, perr := time.Parse(time.RFC3339, date)
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		providers := make(map[string]map[string]Entry)
+		for vl := range providerSources {
+			providers[vl] = map[string]Entry{"filler": {Input: 1, Output: fp(1)}}
+		}
+		providers[ProviderOpenAI]["cache-only-model"] = Entry{Input: 1, Output: fp(2)}
+		c, err := New(ts, nil, providers)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -337,7 +346,12 @@ func TestManager_LoadCacheAtStartup(t *testing.T) {
 		}
 		return string(b)
 	}
-	newer := time.Now().UTC().AddDate(1, 0, 0).Format(time.DateOnly)
+	embDay, perr := time.Parse(time.DateOnly, emb.SnapshotDate)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	rfc := func(ts time.Time) string { return ts.UTC().Format(time.RFC3339) }
+	newer := rfc(embDay.AddDate(1, 0, 0))
 
 	tests := []struct {
 		name      string
@@ -345,10 +359,11 @@ func TestManager_LoadCacheAtStartup(t *testing.T) {
 		wantCache bool
 	}{
 		{"newer cache is used", build(newer), true},
-		{"older cache is ignored", build("2000-01-01"), false},
-		{"same date is ignored", build(emb.SnapshotDate), false},
+		{"older cache is ignored", build("2000-01-01T00:00:00Z"), false},
+		{"cache from the snapshot day is used", build(rfc(embDay.Add(time.Hour))), true},
+		{"cache just before the snapshot day is ignored", build(rfc(embDay.Add(-time.Second))), false},
 		{"corrupt cache is ignored", "{broken", false},
-		{"invalid prices are ignored", `{"source":"models.dev","snapshot_date":"` + newer + `","providers":{"openai":{"m":{"input":-1}}}}`, false},
+		{"invalid prices are ignored", `{"source":"models.dev","snapshot_date":"2030-01-01","fetched_at":"` + newer + `","providers":{"openai":{"m":{"input":-1}}}}`, false},
 		{"empty cache is ignored", "", false},
 	}
 	for _, tt := range tests {
@@ -426,4 +441,106 @@ func TestClient_RefusesCrossHostRedirect(t *testing.T) {
 		t.Fatalf("err = %v, want network error", err)
 	}
 	_ = fmt.Sprint(err)
+}
+
+type flakyStore struct {
+	*fakeStore
+	mu    sync.Mutex
+	fails int
+	sets  int
+}
+
+func (s *flakyStore) SetSetting(ctx context.Context, key, value string) error {
+	s.mu.Lock()
+	s.sets++
+	if s.fails > 0 {
+		s.fails--
+		s.mu.Unlock()
+		return fmt.Errorf("db down")
+	}
+	s.mu.Unlock()
+	return s.fakeStore.SetSetting(ctx, key, value)
+}
+
+func TestManager_RetriesCacheWriteOnNextRun(t *testing.T) {
+	t.Parallel()
+	f := newFakeSource(t)
+	store := &flakyStore{fakeStore: newFakeStore(), fails: 1}
+	m := newTestManager(t, f, store, &warnCounter{})
+	ctx := context.Background()
+
+	m.RefreshOnce(ctx)
+	if v, _ := store.GetSetting(ctx, CacheSettingKey); v != "" {
+		t.Fatal("cache written despite failure")
+	}
+	// Index unchanged (304), catalog unchanged, but the cache is retried.
+	m.RefreshOnce(ctx)
+	v, _ := store.GetSetting(ctx, CacheSettingKey)
+	if v == "" {
+		t.Fatal("cache write was not retried")
+	}
+	if _, err := Parse([]byte(v)); err != nil {
+		t.Errorf("cached catalog invalid: %v", err)
+	}
+	m.RefreshOnce(ctx)
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.sets != 2 {
+		t.Errorf("SetSetting calls = %d, want 2 (no write once clean)", store.sets)
+	}
+}
+
+func TestManager_RefreshRecordsOnlyIndexHashes(t *testing.T) {
+	t.Parallel()
+	f := newFakeSource(t)
+	m := newTestManager(t, f, newFakeStore(), &warnCounter{})
+	m.RefreshOnce(context.Background())
+	got := m.Catalog().Hashes
+	if len(got) != len(providerSources) {
+		t.Fatalf("hashes = %v", got)
+	}
+	for src, h := range got {
+		if h != "hash-"+src {
+			t.Errorf("hash %s = %q", src, h)
+		}
+	}
+}
+
+func TestManager_CacheRejectsOversizedCatalog(t *testing.T) {
+	t.Parallel()
+	f := newFakeSource(t)
+	store := newFakeStore()
+	m := newTestManager(t, f, store, &warnCounter{})
+	big := make(map[string]Entry, 200000)
+	for i := 0; i < 200000; i++ {
+		big[fmt.Sprintf("model-with-a-long-identifier-%d", i)] = Entry{Input: 1, Output: fp(2), CanonicalID: "vendor/some-canonical-identifier"}
+	}
+	c := &Catalog{Source: SourceName, License: LicenseName, SnapshotDate: "2026-12-01",
+		FetchedAt: "2026-12-01T00:00:00Z", Providers: map[string]map[string]Entry{ProviderOpenAI: big}}
+	if err := m.cache(context.Background(), c); err == nil {
+		t.Fatal("expected size error")
+	}
+	if v, _ := store.GetSetting(context.Background(), CacheSettingKey); v != "" {
+		t.Error("oversized catalog was cached")
+	}
+}
+
+func TestManager_ConcurrentRefreshIsSerialized(t *testing.T) {
+	t.Parallel()
+	f := newFakeSource(t)
+	m := newTestManager(t, f, newFakeStore(), &warnCounter{})
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.RefreshOnce(context.Background())
+			_ = m.Status()
+			_ = m.Catalog()
+		}()
+	}
+	wg.Wait()
+	if got := f.shardHits(); got != len(providerSources) {
+		t.Errorf("shard downloads = %d, want %d (serialized runs reuse the first result)", got, len(providerSources))
+	}
 }

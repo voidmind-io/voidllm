@@ -1239,7 +1239,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	pricingManager, err := pricing.NewManager(pricing.Options{
 		Enabled:   cfg.Settings.Pricing.CatalogRefresh,
 		Store:     database,
-		UserAgent: "VoidLLM/" + apihealth.Version,
+		UserAgent: "VoidLLM",
 		Log:       log,
 	})
 	if err != nil {

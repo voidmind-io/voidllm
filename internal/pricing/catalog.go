@@ -72,20 +72,37 @@ func SourceProviders() map[string]string {
 }
 
 // Entry is the list price of one catalog model in USD per one million tokens.
+// Optional prices are nil when the source lists none.
 type Entry struct {
 	// Input is the price of regular prompt tokens.
 	Input float64 `json:"input"`
-	// Output is the price of completion tokens.
-	Output float64 `json:"output"`
-	// CachedInput is the price of cached-read prompt tokens. Zero means the
+	// Output is the price of completion tokens. Nil for embedding models.
+	Output *float64 `json:"output,omitempty"`
+	// CachedInput is the price of cached-read prompt tokens. Nil when the
 	// source lists none.
-	CachedInput float64 `json:"cached_input,omitempty"`
-	// CacheWrite is the price of cache-write prompt tokens (5 minute tier).
-	// Zero means the source lists none.
-	CacheWrite float64 `json:"cache_write,omitempty"`
+	CachedInput *float64 `json:"cached_input,omitempty"`
+	// CacheWrite is the price of cache-write prompt tokens (5 minute tier,
+	// else 1 hour). Nil when the source lists none.
+	CacheWrite *float64 `json:"cache_write,omitempty"`
 	// CanonicalID is the provider-independent model id, for example
 	// "anthropic/claude-opus-4-7". It may be empty.
 	CanonicalID string `json:"canonical_id,omitempty"`
+}
+
+// OutputOrZero returns the output price, or 0 when none is listed.
+func (e Entry) OutputOrZero() float64 { return valueOrZero(e.Output) }
+
+// CachedInputOrZero returns the cached-read price, or 0 when none is listed.
+func (e Entry) CachedInputOrZero() float64 { return valueOrZero(e.CachedInput) }
+
+// CacheWriteOrZero returns the cache-write price, or 0 when none is listed.
+func (e Entry) CacheWriteOrZero() float64 { return valueOrZero(e.CacheWrite) }
+
+func valueOrZero(p *float64) float64 {
+	if p == nil {
+		return 0
+	}
+	return *p
 }
 
 // Catalog is an immutable set of list prices. It is safe for concurrent use
@@ -97,6 +114,8 @@ type Catalog struct {
 	License string `json:"license"`
 	// SnapshotDate is the UTC date (YYYY-MM-DD) the data was taken.
 	SnapshotDate string `json:"snapshot_date"`
+	// FetchedAt is the RFC 3339 UTC time the data was taken.
+	FetchedAt string `json:"fetched_at"`
 	// Hashes holds the models.dev content hash per models.dev provider id
 	// that the entries were built from. It lets a refresh skip unchanged
 	// providers.
@@ -104,7 +123,7 @@ type Catalog struct {
 	// Providers maps a VoidLLM provider to its entries by model id.
 	Providers map[string]map[string]Entry `json:"providers"`
 
-	byCanonical map[string]map[string]string
+	byCanonical map[string]map[string][]string
 }
 
 //go:embed catalog.json
@@ -138,11 +157,13 @@ func Parse(data []byte) (*Catalog, error) {
 }
 
 // New builds a validated catalog from entries.
-func New(snapshotDate string, hashes map[string]string, providers map[string]map[string]Entry) (*Catalog, error) {
+func New(fetchedAt time.Time, hashes map[string]string, providers map[string]map[string]Entry) (*Catalog, error) {
+	fetchedAt = fetchedAt.UTC().Truncate(time.Second)
 	c := &Catalog{
 		Source:       SourceName,
 		License:      LicenseName,
-		SnapshotDate: snapshotDate,
+		SnapshotDate: fetchedAt.Format(time.DateOnly),
+		FetchedAt:    fetchedAt.Format(time.RFC3339),
 		Hashes:       hashes,
 		Providers:    providers,
 	}
@@ -163,8 +184,13 @@ func (c *Catalog) Validate() error {
 	if _, err := time.Parse(time.DateOnly, c.SnapshotDate); err != nil {
 		return fmt.Errorf("%w: snapshot date", ErrInvalidCatalog)
 	}
-	if len(c.Providers) == 0 {
-		return fmt.Errorf("%w: no providers", ErrInvalidCatalog)
+	if _, err := time.Parse(time.RFC3339, c.FetchedAt); err != nil {
+		return fmt.Errorf("%w: fetched at", ErrInvalidCatalog)
+	}
+	for provider := range providerSources {
+		if len(c.Providers[provider]) == 0 {
+			return fmt.Errorf("%w: provider %s missing or empty", ErrInvalidCatalog, provider)
+		}
 	}
 	for provider, models := range c.Providers {
 		if _, ok := providerSources[provider]; !ok {
@@ -183,7 +209,13 @@ func (c *Catalog) Validate() error {
 }
 
 func (e Entry) validate() error {
-	for _, p := range []float64{e.Input, e.Output, e.CachedInput, e.CacheWrite} {
+	prices := []float64{e.Input}
+	for _, p := range []*float64{e.Output, e.CachedInput, e.CacheWrite} {
+		if p != nil {
+			prices = append(prices, *p)
+		}
+	}
+	for _, p := range prices {
 		if math.IsNaN(p) || math.IsInf(p, 0) || p < 0 || p > MaxPricePer1M {
 			return errors.New("price out of range")
 		}
@@ -219,26 +251,25 @@ func (c *Catalog) Marshal() ([]byte, error) {
 	return data, nil
 }
 
-// buildIndex builds the canonical id index. For equal canonical ids the
-// shortest model id wins (the variant without a regional prefix), ties are
-// broken lexicographically, which keeps lookups deterministic.
+// buildIndex builds the canonical id index. The ids of one canonical id are
+// ordered shortest first (the variant without a regional prefix), then
+// lexicographically, which keeps lookups deterministic.
 func (c *Catalog) buildIndex() {
-	c.byCanonical = make(map[string]map[string]string, len(c.Providers))
+	c.byCanonical = make(map[string]map[string][]string, len(c.Providers))
 	for provider, models := range c.Providers {
-		ids := make([]string, 0, len(models))
-		for id := range models {
-			ids = append(ids, id)
+		idx := make(map[string][]string)
+		for id, e := range models {
+			if e.CanonicalID != "" {
+				idx[e.CanonicalID] = append(idx[e.CanonicalID], id)
+			}
 		}
-		sort.Strings(ids)
-		idx := make(map[string]string)
-		for _, id := range ids {
-			cid := models[id].CanonicalID
-			if cid == "" {
-				continue
-			}
-			if cur, exists := idx[cid]; !exists || len(id) < len(cur) {
-				idx[cid] = id
-			}
+		for _, ids := range idx {
+			sort.Slice(ids, func(i, j int) bool {
+				if len(ids[i]) != len(ids[j]) {
+					return len(ids[i]) < len(ids[j])
+				}
+				return ids[i] < ids[j]
+			})
 		}
 		c.byCanonical[provider] = idx
 	}

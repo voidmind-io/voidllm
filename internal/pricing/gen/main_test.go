@@ -8,12 +8,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/voidmind-io/voidllm/internal/pricing"
 )
 
 func TestRun_GeneratesDeterministicCatalogFromFixtures(t *testing.T) {
-	t.Parallel()
+	fixed := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+	now = func() time.Time { return fixed }
+	t.Cleanup(func() { now = time.Now })
 	fixtures := filepath.Join("..", "testdata")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/index.json" {
@@ -65,7 +68,7 @@ func TestRun_GeneratesDeterministicCatalogFromFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generated catalog invalid: %v", err)
 	}
-	if m, ok := cat.Lookup("anthropic", "claude-opus-4-7", ""); !ok || m.Entry.Input != 5 || m.Entry.CacheWrite != 6.25 {
+	if m, ok := cat.Lookup("anthropic", "claude-opus-4-7", ""); !ok || m.Entry.Input != 5 || m.Entry.CacheWrite == nil || *m.Entry.CacheWrite != 6.25 {
 		t.Errorf("anthropic lookup = %+v, %v", m, ok)
 	}
 	if !strings.Contains(stdout.String(), "entries") {
@@ -74,7 +77,6 @@ func TestRun_GeneratesDeterministicCatalogFromFixtures(t *testing.T) {
 }
 
 func TestRun_FailsWhenSourceUnavailable(t *testing.T) {
-	t.Parallel()
 	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()
 	out := filepath.Join(t.TempDir(), "x.json")

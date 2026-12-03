@@ -14,13 +14,14 @@ type Match struct {
 	// Entry holds the list prices.
 	Entry Entry
 	// Approximate is true when the match is indirect and the price may not
-	// apply to the caller's model (Azure).
+	// apply to the caller's model: another provider's price, another region
+	// or another revision.
 	Approximate bool
 }
 
-// bedrockRegionPrefixes are the geography prefixes of Bedrock inference
-// profile ids.
-var bedrockRegionPrefixes = []string{
+// BedrockRegionPrefixes are the geography prefixes of Bedrock inference
+// profile ids that the lookup knows. Longer prefixes come first.
+var BedrockRegionPrefixes = []string{
 	"us-gov.", "global.", "apac.", "us.", "eu.", "au.", "jp.", "ca.", "in.",
 }
 
@@ -42,17 +43,11 @@ func (c *Catalog) Lookup(provider, name, bedrockModelID string) (Match, bool) {
 		ProviderDeepSeek, ProviderXAI, ProviderGroq:
 		return c.exact(provider, name, false)
 	case ProviderVertex:
-		if m, ok := c.exact(provider, name, false); ok {
-			return m, true
-		}
-		if name == "" || strings.Contains(name, "@") {
-			return Match{}, false
-		}
-		return c.exact(provider, name+"@default", false)
+		return c.vertex(name)
 	case ProviderBedrock:
 		return c.bedrock(name, strings.TrimSpace(bedrockModelID))
 	case ProviderAzure:
-		return c.exact(ProviderOpenAI, name, true)
+		return c.azure(name)
 	default:
 		return Match{}, false
 	}
@@ -69,6 +64,58 @@ func (c *Catalog) exact(provider, id string, approximate bool) (Match, bool) {
 	return Match{ModelID: id, CanonicalID: e.CanonicalID, Entry: e, Approximate: approximate}, true
 }
 
+// vertex tries the name, then name@default, then the Gemini API entry of the
+// same name (approximate: the price can differ between the two services).
+func (c *Catalog) vertex(name string) (Match, bool) {
+	if m, ok := c.exact(ProviderVertex, name, false); ok {
+		return m, true
+	}
+	if name == "" {
+		return Match{}, false
+	}
+	if !strings.Contains(name, "@") {
+		if m, ok := c.exact(ProviderVertex, name+"@default", false); ok {
+			return m, true
+		}
+	}
+	return c.exact(ProviderGemini, name, true)
+}
+
+// azure tries the Azure entry of the name, then the OpenAI entry by name or
+// canonical id (approximate).
+func (c *Catalog) azure(name string) (Match, bool) {
+	if m, ok := c.exact(ProviderAzure, name, false); ok {
+		return m, true
+	}
+	if name == "" {
+		return Match{}, false
+	}
+	if m, ok := c.exact(ProviderOpenAI, name, true); ok {
+		return m, true
+	}
+	canonical := "openai/" + name
+	for _, provider := range []string{ProviderOpenAI, ProviderAzure} {
+		if ids := c.byCanonical[provider][canonical]; len(ids) > 0 {
+			return c.exact(provider, ids[0], true)
+		}
+	}
+	return Match{}, false
+}
+
+// splitBedrockPrefix splits a regional prefix off a Bedrock model id.
+func splitBedrockPrefix(id string) (prefix, rest string) {
+	for _, p := range BedrockRegionPrefixes {
+		if strings.HasPrefix(id, p) {
+			return p, id[len(p):]
+		}
+	}
+	return "", id
+}
+
+// bedrock matches in this order: the exact id; the same region without the
+// revision suffix; the same canonical model in the same region; the unprefixed
+// id; the canonical model in any other region. Every match after the exact one
+// changes region or revision and is approximate.
 func (c *Catalog) bedrock(name, bedrockModelID string) (Match, bool) {
 	id := bedrockModelID
 	if id == "" {
@@ -83,24 +130,32 @@ func (c *Catalog) bedrock(name, bedrockModelID string) (Match, bool) {
 	if m, ok := c.exact(ProviderBedrock, id, false); ok {
 		return m, true
 	}
-	stripped := id
-	for _, p := range bedrockRegionPrefixes {
-		if strings.HasPrefix(stripped, p) {
-			stripped = strings.TrimPrefix(stripped, p)
-			break
-		}
-	}
-	if stripped != id {
-		if m, ok := c.exact(ProviderBedrock, stripped, false); ok {
+	prefix, rest := splitBedrockPrefix(id)
+	base := bedrockVersionSuffix.ReplaceAllString(rest, "")
+	if base != rest {
+		if m, ok := c.exact(ProviderBedrock, prefix+base, true); ok {
 			return m, true
 		}
 	}
-	canonical := bedrockVersionSuffix.ReplaceAllString(stripped, "")
+	canonical := base
 	if i := strings.Index(canonical, "."); i > 0 {
 		canonical = canonical[:i] + "/" + canonical[i+1:]
 	}
-	if mid, ok := c.byCanonical[ProviderBedrock][canonical]; ok {
-		return c.exact(ProviderBedrock, mid, false)
+	ids := c.byCanonical[ProviderBedrock][canonical]
+	for _, want := range []string{prefix, ""} {
+		for _, cand := range ids {
+			if p, _ := splitBedrockPrefix(cand); p == want {
+				return c.exact(ProviderBedrock, cand, true)
+			}
+		}
+	}
+	if len(ids) > 0 {
+		return c.exact(ProviderBedrock, ids[0], true)
+	}
+	if prefix != "" {
+		if m, ok := c.exact(ProviderBedrock, base, true); ok {
+			return m, true
+		}
 	}
 	return Match{}, false
 }

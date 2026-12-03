@@ -3,13 +3,20 @@ package admin_test
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/auth"
+	"github.com/voidmind-io/voidllm/internal/cache"
+	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/pricing"
 )
 
@@ -87,7 +94,7 @@ func TestLookupPricing(t *testing.T) {
 		}
 	})
 	t.Run("azure is approximate", func(t *testing.T) {
-		_, body := pricingGet(t, app, key, "/api/v1/pricing/catalog/lookup?provider=azure&name=gpt-5.5")
+		_, body := pricingGet(t, app, key, "/api/v1/pricing/catalog/lookup?provider=azure&name=gpt-4o-2024-08-06")
 		m, _ := body["match"].(map[string]any)
 		if m["approximate"] != true {
 			t.Errorf("match = %v", m)
@@ -174,8 +181,8 @@ func TestPricingSuggestions(t *testing.T) {
 	unpriced := mk(db.CreateModelParams{Name: "claude-opus-4-7", Provider: "anthropic", Source: "yaml"})
 	same := mk(db.CreateModelParams{
 		Name: "gpt-5.5", Provider: "openai",
-		InputPricePer1M: gpt.Entry.Input, OutputPricePer1M: gpt.Entry.Output,
-		CachedInputPricePer1M: gpt.Entry.CachedInput,
+		InputPricePer1M: gpt.Entry.Input, OutputPricePer1M: gpt.Entry.OutputOrZero(),
+		CachedInputPricePer1M: gpt.Entry.CachedInputOrZero(),
 	})
 	_ = mk(db.CreateModelParams{Name: "gpt-4o", Provider: "vllm"})
 	_ = mk(db.CreateModelParams{Name: "my-custom", Provider: "custom"})
@@ -207,7 +214,7 @@ func TestPricingSuggestions(t *testing.T) {
 		t.Fatalf("unpriced suggestion = %v", u)
 	}
 	list := u["list"].(map[string]any)
-	if list["input_price_per_1m"] != opus.Entry.Input || list["output_price_per_1m"] != opus.Entry.Output || list["approximate"] != false {
+	if list["input_price_per_1m"] != opus.Entry.Input || list["output_price_per_1m"] != opus.Entry.OutputOrZero() || list["approximate"] != false {
 		t.Errorf("list = %v", list)
 	}
 	cur := u["current"].(map[string]any)
@@ -217,8 +224,17 @@ func TestPricingSuggestions(t *testing.T) {
 	if b := byID[bedrock.ID]; b == nil || b["read_only"] != false || b["reason"] != "unpriced" {
 		t.Errorf("bedrock suggestion = %v", b)
 	}
-	if a := byID[azure.ID]; a == nil || a["list"].(map[string]any)["approximate"] != true {
-		t.Errorf("azure suggestion = %v", a)
+	if a := byID[azure.ID]; a == nil {
+		t.Errorf("azure suggestion missing")
+	}
+	if got := body["unpriced_count"]; got != float64(3) {
+		t.Errorf("unpriced_count = %v, want 3", got)
+	}
+	if got := body["differs_count"]; got != float64(0) {
+		t.Errorf("differs_count = %v, want 0", got)
+	}
+	if body["currency"] != "USD" {
+		t.Errorf("currency = %v", body["currency"])
 	}
 	if _, ok := byID[same.ID]; ok {
 		t.Error("model with the list price was suggested")
@@ -244,5 +260,113 @@ func TestPricingSuggestions_DiffersAndPaging(t *testing.T) {
 	s := data[0].(map[string]any)
 	if s["model_id"] != m.ID || s["reason"] != "differs" || s["read_only"] != false {
 		t.Errorf("suggestion = %v", s)
+	}
+}
+
+func TestPricingSuggestions_PartialListPriceDoesNotDiffer(t *testing.T) {
+	t.Parallel()
+	app, database, keyCache := setupTestApp(t, "file:pricing_partial?mode=memory&cache=private")
+	key := addTestKey(t, keyCache, auth.RoleSystemAdmin, "")
+	emb, err := pricing.Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// gpt-4.1 lists no cache write price: a stored cache write price is
+	// neither compared nor a reason to suggest.
+	m, ok := emb.Lookup("azure", "gpt-4.1-nano", "")
+	if !ok || m.Entry.CacheWrite != nil {
+		t.Fatalf("precondition: %+v %v", m, ok)
+	}
+	if _, err := database.CreateModel(context.Background(), db.CreateModelParams{
+		Name: "gpt-4.1-nano", Provider: "azure", BaseURL: "https://x.invalid", Source: "api",
+		InputPricePer1M: m.Entry.Input, OutputPricePer1M: m.Entry.OutputOrZero(),
+		CachedInputPricePer1M: m.Entry.CachedInputOrZero(), CacheWritePricePer1M: 9,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, body := pricingGet(t, app, key, "/api/v1/pricing/suggestions")
+	if data := body["data"].([]any); len(data) != 0 {
+		t.Fatalf("suggestions = %v", data)
+	}
+}
+
+func TestPricingLookup_RealIDs(t *testing.T) {
+	t.Parallel()
+	app, _, keyCache := setupTestApp(t, "file:pricing_real?mode=memory&cache=private")
+	key := addTestKey(t, keyCache, auth.RoleOrgAdmin, "")
+	emb, err := pricing.Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameRegion, ok := emb.Providers["bedrock"]["global.anthropic.claude-opus-4-7"]
+	if !ok {
+		t.Fatal("global bedrock entry missing")
+	}
+	azureSol, ok := emb.Providers["azure"]["gpt-5.6-sol"]
+	if !ok {
+		t.Fatal("azure gpt-5.6-sol missing")
+	}
+	tests := []struct {
+		query       string
+		wantInput   float64
+		approximate bool
+	}{
+		{"provider=bedrock&name=x&bedrock_model_id=global.anthropic.claude-opus-4-7-v1:0", sameRegion.Input, true},
+		{"provider=azure&name=gpt-5.6-sol", azureSol.Input, false},
+	}
+	for _, tt := range tests {
+		status, body := pricingGet(t, app, key, "/api/v1/pricing/catalog/lookup?"+tt.query)
+		if status != 200 {
+			t.Fatalf("%s = %d", tt.query, status)
+		}
+		m := body["match"].(map[string]any)
+		if m["input_price_per_1m"] != tt.wantInput || m["approximate"] != tt.approximate {
+			t.Errorf("%s: match = %v", tt.query, m)
+		}
+	}
+	if emb.Providers["azure"]["gpt-4.1-nano"].Input == 0 {
+		t.Error("azure gpt-4.1-nano missing")
+	}
+}
+
+func TestPricingSuggestions_NonUSDOnlyUnpriced(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, err := db.Open(ctx, config.DatabaseConfig{
+		Driver: "sqlite", DSN: "file:pricing_eur?mode=memory&cache=private",
+		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	if err := migrateTestDB(ctx, database.SQL()); err != nil {
+		t.Fatal(err)
+	}
+	keyCache := cache.New[string, auth.KeyInfo]()
+	handler := &admin.Handler{
+		DB: database, HMACSecret: testHMACSecret, KeyCache: keyCache, Currency: "EUR",
+		License: license.NewHolder(license.Verify("", true)),
+		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	app := fiber.New()
+	admin.RegisterRoutes(app, handler, keyCache, testHMACSecret, nil)
+	key := addTestKey(t, keyCache, auth.RoleSystemAdmin, "")
+
+	for _, p := range []db.CreateModelParams{
+		{Name: "gpt-5.5", Provider: "openai", BaseURL: "https://x.invalid", Source: "api", InputPricePer1M: 1, OutputPricePer1M: 2},
+		{Name: "gpt-4.1", Provider: "openai", BaseURL: "https://x.invalid", Source: "api"},
+	} {
+		if _, err := database.CreateModel(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, body := pricingGet(t, app, key, "/api/v1/pricing/suggestions")
+	data := body["data"].([]any)
+	if len(data) != 1 || data[0].(map[string]any)["reason"] != "unpriced" {
+		t.Fatalf("suggestions = %v", data)
+	}
+	if body["currency"] != "EUR" || body["unpriced_count"] != float64(1) || body["differs_count"] != float64(0) {
+		t.Errorf("body = %v", body)
 	}
 }

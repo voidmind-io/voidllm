@@ -23,6 +23,94 @@
    "id": "claude-fable-5",
    "name": "Claude Fable 5",
    "type": "chat"
+  },
+  "gpt-5.6-sol": {
+   "canonical_id": "openai/gpt-5.6-sol",
+   "cost": {
+    "multipliers": [
+     {
+      "factor": {
+       "text": 2
+      },
+      "when": {
+       "service_tier": {
+        "equals": "priority"
+       }
+      }
+     },
+     {
+      "factor": {
+       "text": 0.5
+      },
+      "when": {
+       "service_tier": {
+        "equals": "flex"
+       }
+      }
+     },
+     {
+      "factor": {
+       "text": 1.1
+      },
+      "when": {
+       "region": {
+        "in": [
+         "us",
+         "eu"
+        ]
+       }
+      }
+     }
+    ],
+    "text": {
+     "input": {
+      "cache": {
+       "read": 0.4,
+       "write": {
+        "12h": 10,
+        "30m": 5
+       }
+      },
+      "overrides": [
+       {
+        "cache": {
+         "read": 0.8,
+         "write": {
+          "12h": 20,
+          "30m": 10
+         }
+        },
+        "price": 8,
+        "when": {
+         "context": {
+          "gt": 272000
+         }
+        }
+       }
+      ],
+      "price": 4
+     },
+     "output": {
+      "overrides": [
+       {
+        "price": 30,
+        "when": {
+         "context": {
+          "gt": 272000
+         }
+        }
+       }
+      ],
+      "price": 20
+     }
+    },
+    "web_search": {
+     "price": 14
+    }
+   },
+   "id": "gpt-5.6-sol",
+   "name": "GPT-5.6 Sol",
+   "type": "chat"
   }
  },
  "name": "Azure"
