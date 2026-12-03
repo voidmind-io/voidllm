@@ -52,7 +52,7 @@ func TestKeyChangesReachPeerInstance(t *testing.T) {
 		t.Fatalf("open DB: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
-	if err := db.RunMigrations(ctx, database.SQL(), db.SQLiteDialect{}, log); err != nil {
+	if err := migrateTestDB(ctx, database.SQL()); err != nil {
 		t.Fatalf("migrations: %v", err)
 	}
 
