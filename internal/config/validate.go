@@ -11,6 +11,7 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/dropparams"
 	"github.com/voidmind-io/voidllm/internal/mcp"
+	"github.com/voidmind-io/voidllm/internal/modelpattern"
 	"github.com/voidmind-io/voidllm/internal/provider"
 )
 
@@ -163,6 +164,8 @@ func (c *Config) validate() error {
 			}
 			seenNames[m.Name] = true
 		}
+
+		errs = append(errs, validateModelPattern(prefix, m)...)
 
 		if !validModelTypes[m.Type] {
 			errs = append(errs, fmt.Errorf("%s.type: must be one of chat, embedding, reranking, completion, image, audio_transcription, tts; got %q", prefix, m.Type))
@@ -472,6 +475,10 @@ func (c *Config) validate() error {
 			errs = append(errs, fmt.Errorf("model %q: fallback target %q not found", m.Name, m.Fallback))
 			continue
 		}
+		if target.IsPattern() {
+			errs = append(errs, fmt.Errorf("model %q: fallback target %q is a pattern entry and cannot be a fallback target", m.Name, m.Fallback))
+			continue
+		}
 		// Walk the chain looking for a cycle back to m
 		visited := map[string]bool{m.Name: true}
 		curr := target
@@ -625,6 +632,54 @@ func validateBedrock(prefix, modelPrefix, baseURL, region, modelID, auth, roleAR
 	}
 	if modelType != "" && modelType != "chat" {
 		errs = append(errs, fmt.Errorf("%s.type: bedrock supports only chat models", modelPrefix))
+	}
+	return errs
+}
+
+// validateModelPattern checks the pattern rules of one model entry. A model is
+// a pattern entry only with match: prefix; then its name must end with a single
+// "*", it runs on providers that take the requested model id as the upstream id
+// (all deployments on one provider), carries no aliases, and probe_model
+// matches the pattern. Names of exact models are not restricted, so names that
+// contain "*" from before pattern entries existed keep loading.
+func validateModelPattern(prefix string, m ModelConfig) []error {
+	var errs []error
+	for _, alias := range m.Aliases {
+		if modelpattern.ContainsWildcard(alias) {
+			errs = append(errs, fmt.Errorf("%s.aliases: alias %q must not contain %q", prefix, alias, modelpattern.Wildcard))
+		}
+	}
+	if m.Match != "" && m.Match != MatchPrefix {
+		errs = append(errs, fmt.Errorf("%s.match: must be empty or %q, got %q", prefix, MatchPrefix, m.Match))
+		return errs
+	}
+	if !m.IsPattern() {
+		if m.ProbeModel != "" {
+			errs = append(errs, fmt.Errorf("%s.probe_model: only valid for a pattern entry (match: %s)", prefix, MatchPrefix))
+		}
+		return errs
+	}
+	if err := modelpattern.Validate(m.Name); err != nil || !modelpattern.IsPattern(m.Name) {
+		errs = append(errs, fmt.Errorf("%s.name: match: %s needs a name ending with a single %q such as \"claude-*\"", prefix, MatchPrefix, modelpattern.Wildcard))
+		return errs
+	}
+	if len(m.Aliases) > 0 {
+		errs = append(errs, fmt.Errorf("%s.aliases: not allowed on a pattern entry", prefix))
+	}
+	if len(m.Deployments) == 0 {
+		if !modelpattern.AllowedProvider(m.Provider) {
+			errs = append(errs, fmt.Errorf("%s.provider: %q cannot back a pattern entry", prefix, m.Provider))
+		}
+	}
+	for j, d := range m.Deployments {
+		if !modelpattern.AllowedProvider(d.Provider) {
+			errs = append(errs, fmt.Errorf("%s.deployments[%d].provider: %q cannot back a pattern entry", prefix, j, d.Provider))
+		} else if d.Provider != m.Deployments[0].Provider {
+			errs = append(errs, fmt.Errorf("%s.deployments[%d].provider: all deployments of a pattern entry must use the same provider", prefix, j))
+		}
+	}
+	if m.ProbeModel != "" && !modelpattern.Match(m.Name, m.ProbeModel) {
+		errs = append(errs, fmt.Errorf("%s.probe_model: must be a model id matching %q", prefix, m.Name))
 	}
 	return errs
 }

@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"github.com/voidmind-io/voidllm/internal/proxy"
 	"log/slog"
 	"time"
 
@@ -282,6 +283,9 @@ func (h *Handler) Login(c fiber.Ctx) error {
 type availableModel struct {
 	Name string `json:"name"`
 	Type string `json:"type"`
+	// Pattern is true for a wildcard entry such as "claude-*": any model id
+	// starting with the text before the "*" is served by it.
+	Pattern bool `json:"pattern"`
 }
 
 // availableModelsResponse is the JSON body returned by AvailableModels.
@@ -312,13 +316,22 @@ func (h *Handler) AvailableModels(c fiber.Ctx) error {
 
 	models := make([]availableModel, 0, len(allModels))
 	for _, m := range allModels {
-		if h.AccessCache == nil || h.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, m.Name) {
+		if h.AccessCache == nil || h.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, m.Name, m.Name) {
 			modelType := m.Type
 			if modelType == "" {
 				modelType = "chat"
 			}
-			models = append(models, availableModel{Name: m.Name, Type: modelType})
+			models = append(models, availableModel{Name: m.Name, Type: modelType, Pattern: m.Pattern})
 		}
+	}
+	// Concrete ids granted one by one that a pattern entry serves are listed as
+	// items of their own.
+	for _, g := range proxy.ConcreteGrants(h.Registry, h.AccessCache, keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID) {
+		modelType := g.Type
+		if modelType == "" {
+			modelType = "chat"
+		}
+		models = append(models, availableModel{Name: g.ConcreteID(), Type: modelType})
 	}
 
 	return c.JSON(availableModelsResponse{Models: models})

@@ -32,6 +32,13 @@ import { PriceListHint } from '../components/features/PriceListHint'
 import { PriceReviewDialog } from '../components/features/PriceReviewDialog'
 import { Banner } from '../components/ui/Banner'
 import { useMe } from '../hooks/useMe'
+import { PatternBadge } from '../components/ui/PatternBadge'
+import {
+  PATTERN_PROVIDERS_BLOCKED,
+  isPatternName,
+  patternPrefix,
+  validatePatternName,
+} from '../lib/modelPattern'
 import { usePriceSuggestions, usePricingCatalogInfo } from '../hooks/usePricing'
 import apiClient from '../api/client'
 import { cn } from '../lib/utils'
@@ -59,6 +66,39 @@ const PROVIDER_OPTIONS = [
   { value: 'ollama', label: 'Ollama' },
   { value: 'custom', label: 'Custom' },
 ]
+
+function providerOptionsFor(pattern: boolean): SelectOption[] {
+  return PROVIDER_OPTIONS.map((o) => ({
+    ...o,
+    disabled: pattern && PATTERN_PROVIDERS_BLOCKED.includes(o.value),
+  }))
+}
+
+const PATTERN_PROVIDER_HINT =
+  'Pattern entries are not available for Azure and AWS Bedrock, which map to a fixed deployment or model id.'
+
+function patternHelp(name: string): string {
+  return `Matches any model id starting with '${patternPrefix(name)}'. The requested id is sent to the provider.`
+}
+
+interface ProbeModelFieldProps {
+  value: string
+  onChange: (v: string) => void
+  disabled?: boolean
+}
+
+function ProbeModelField({ value, onChange, disabled }: ProbeModelFieldProps) {
+  return (
+    <Input
+      label="Probe model"
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder="e.g. claude-haiku-4-5"
+      description="Optional. A concrete model id used for health probes of this pattern entry."
+      disabled={disabled}
+    />
+  )
+}
 
 const MODEL_TYPE_OPTIONS = [
   { value: 'chat', label: 'Chat' },
@@ -816,6 +856,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
   const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [aliases, setAliases] = useState('')
+  const [probeModel, setProbeModel] = useState('')
   const [maxContextTokens, setMaxContextTokens] = useState('')
   const [inputPricePer1m, setInputPricePer1m] = useState('')
   const [outputPricePer1m, setOutputPricePer1m] = useState('')
@@ -864,6 +905,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
     setBaseUrl('')
     setApiKey('')
     setAliases('')
+    setProbeModel('')
     setMaxContextTokens('')
     setInputPricePer1m('')
     setOutputPricePer1m('')
@@ -1017,10 +1059,14 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
 
     if (!name.trim()) {
       next.name = 'Name is required'
+    } else {
+      const patternError = validatePatternName(name.trim())
+      if (patternError) next.name = patternError
     }
 
     if (mode === 'single') {
       if (!provider) next.provider = 'Provider is required'
+      if (isPattern && PATTERN_PROVIDERS_BLOCKED.includes(provider)) next.provider = PATTERN_PROVIDER_HINT
       if (!isBedrock && !baseUrl.trim()) next.base_url = 'Base URL is required'
       if (isBedrock) {
         if (type !== 'chat') next.type = BEDROCK_CHAT_ONLY_ERROR
@@ -1059,7 +1105,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
     if (submittingRef.current) return
     if (!validate()) return
 
-    const parsedAliases = aliases.split(',').map((a) => a.trim()).filter(Boolean)
+    const parsedAliases = isPattern ? [] : aliases.split(',').map((a) => a.trim()).filter(Boolean)
 
     if (mode === 'single') {
       const params: CreateModelParams = {
@@ -1103,6 +1149,8 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
       if (timeout.trim()) params.timeout = timeout.trim()
       if (dropParams.length > 0) params.drop_params = dropParams
       if (parsedAliases.length > 0) params.aliases = parsedAliases
+      if (isPattern) params.match_prefix = true
+      if (isPattern && probeModel.trim()) params.probe_model = probeModel.trim()
       const piiFilterValue = piiFilterToParam(piiFilter)
       if (piiFilterValue !== undefined) params.pii_filter = piiFilterValue
 
@@ -1153,6 +1201,8 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
       if (timeout.trim()) params.timeout = timeout.trim()
       if (dropParams.length > 0) params.drop_params = dropParams
       if (parsedAliases.length > 0) params.aliases = parsedAliases
+      if (isPattern) params.match_prefix = true
+      if (isPattern && probeModel.trim()) params.probe_model = probeModel.trim()
       const piiFilterValueLB = piiFilterToParam(piiFilter)
       if (piiFilterValueLB !== undefined) params.pii_filter = piiFilterValueLB
 
@@ -1221,6 +1271,8 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
   }
 
   const isAzure = provider === 'azure'
+  const isPattern = isPatternName(name.trim())
+  const nameError = errors.name ?? (name.includes('*') ? (validatePatternName(name.trim()) ?? undefined) : undefined)
   const isBedrock = provider === 'bedrock'
   const isIam = isBedrock && bedrockAuth === 'iam'
   const isPending =
@@ -1235,7 +1287,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
     return [
       { value: '', label: 'None' },
       ...allModels
-        .filter((m) => m.name !== name && m.type === type)
+        .filter((m) => m.name !== name && m.type === type && !isPatternName(m.name))
         .map((m) => ({ value: m.name, label: m.name })),
     ]
   }, [modelsData, name, type])
@@ -1264,8 +1316,9 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
           label="Name"
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="e.g. gpt-4o"
-          error={errors.name}
+          placeholder="e.g. gpt-4o or claude-*"
+          description={isPattern && !nameError ? patternHelp(name.trim()) : undefined}
+          error={nameError}
           disabled={isPending}
         />
         <Select
@@ -1281,11 +1334,15 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
           <>
             <Select
               label="Provider"
-              options={PROVIDER_OPTIONS}
+              options={providerOptionsFor(isPattern)}
               value={provider}
               onChange={handleProviderChange}
+              error={errors.provider}
               disabled={isPending}
             />
+            {isPattern && (
+              <p className="-mt-2 text-xs text-text-tertiary">{PATTERN_PROVIDER_HINT}</p>
+            )}
             <Input
               label="Base URL"
               value={baseUrl}
@@ -1668,14 +1725,18 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
           </>
         )}
 
-        <Input
-          label="Aliases"
-          value={aliases}
-          onChange={(e) => setAliases(e.target.value)}
-          placeholder="default, gpt4, latest"
-          description="Comma-separated. Must be globally unique."
-          disabled={isPending}
-        />
+        {isPattern ? (
+          <ProbeModelField value={probeModel} onChange={setProbeModel} disabled={isPending} />
+        ) : (
+          <Input
+            label="Aliases"
+            value={aliases}
+            onChange={(e) => setAliases(e.target.value)}
+            placeholder="default, gpt4, latest"
+            description="Comma-separated. Must be globally unique."
+            disabled={isPending}
+          />
+        )}
 
         <details className="group">
           <summary className="flex items-center justify-between cursor-pointer list-none select-none py-2">
@@ -1811,6 +1872,7 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
   const [baseUrl, setBaseUrl] = useState(model.base_url)
   const [apiKey, setApiKey] = useState('')
   const [aliases, setAliases] = useState((model.aliases ?? []).join(', '))
+  const [probeModel, setProbeModel] = useState(model.probe_model ?? '')
   const [maxContextTokens, setMaxContextTokens] = useState(
     model.max_context_tokens > 0 ? String(model.max_context_tokens) : '',
   )
@@ -1847,19 +1909,33 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
   const isAzure = provider === 'azure'
   const isBedrock = provider === 'bedrock'
   const isIam = isBedrock && bedrockAuth === 'iam'
+  // An existing exact name that merely contains '*' stays exact until it is renamed.
+  const isPattern = isPatternName(name.trim()) && (!!model.is_pattern || name.trim() !== model.name)
+  // An unchanged existing exact name that contains '*' is never rejected.
+  const keepsLegacyName = !model.is_pattern && name.trim() === model.name
+  const nameError = errors.name ?? (name.includes('*') && !keepsLegacyName ? (validatePatternName(name.trim()) ?? undefined) : undefined)
 
   const fallbackOptions: SelectOption[] = useMemo(() => {
     const allModels = modelsData?.data ?? []
     return [
       { value: '', label: 'None' },
       ...allModels
-        .filter((m) => m.name !== name && m.type === type)
+        .filter((m) => m.name !== name && m.type === type && !isPatternName(m.name))
         .map((m) => ({ value: m.name, label: m.name })),
     ]
   }, [modelsData, name, type])
 
   function handleSubmit(e: React.FormEvent | React.MouseEvent) {
     e.preventDefault()
+
+    const patternNameError = keepsLegacyName ? null : validatePatternName(name.trim())
+    if (patternNameError || (isPattern && PATTERN_PROVIDERS_BLOCKED.includes(provider))) {
+      setErrors({
+        name: patternNameError ?? undefined,
+        provider: patternNameError ? undefined : PATTERN_PROVIDER_HINT,
+      })
+      return
+    }
 
     if (isBedrock) {
       const next: FormErrors = {}
@@ -1966,11 +2042,28 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
       params.drop_params = dropParams
     }
 
-    const newAliases = aliases.split(',').map((a) => a.trim()).filter(Boolean)
-    const sortedNew = [...newAliases].sort()
-    const sortedOld = [...(model.aliases ?? [])].sort()
-    if (JSON.stringify(sortedNew) !== JSON.stringify(sortedOld)) {
-      params.aliases = newAliases
+    if (!isPattern) {
+      const newAliases = aliases.split(',').map((a) => a.trim()).filter(Boolean)
+      const sortedNew = [...newAliases].sort()
+      const sortedOld = [...(model.aliases ?? [])].sort()
+      if (JSON.stringify(sortedNew) !== JSON.stringify(sortedOld)) {
+        params.aliases = newAliases
+      }
+    }
+
+    if (isPattern && (model.aliases ?? []).length > 0) {
+      params.aliases = []
+    }
+
+    if (isPattern !== !!model.is_pattern) {
+      params.match_prefix = isPattern
+    }
+
+    if (isPattern && probeModel.trim() !== (model.probe_model ?? '')) {
+      params.probe_model = probeModel.trim()
+    }
+    if (!isPattern && (model.probe_model ?? '') !== '') {
+      params.probe_model = ''
     }
 
     if (fallbackModelName !== (model.fallback_model_name ?? '')) {
@@ -2020,16 +2113,22 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
           label="Name"
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="e.g. gpt-4o"
+          placeholder="e.g. gpt-4o or claude-*"
+          description={isPattern && !nameError ? patternHelp(name.trim()) : undefined}
+          error={nameError}
           disabled={updateModel.isPending}
         />
         <Select
           label="Provider"
-          options={PROVIDER_OPTIONS}
+          options={providerOptionsFor(isPattern)}
           value={provider}
           onChange={setProvider}
+          error={errors.provider}
           disabled={updateModel.isPending}
         />
+        {isPattern && (
+          <p className="-mt-2 text-xs text-text-tertiary">{PATTERN_PROVIDER_HINT}</p>
+        )}
         <Select
           label="Type"
           options={MODEL_TYPE_OPTIONS}
@@ -2198,14 +2297,18 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
             </p>
           )}
         </div>
-        <Input
-          label="Aliases"
-          value={aliases}
-          onChange={(e) => setAliases(e.target.value)}
-          placeholder="default, gpt4, latest"
-          description="Comma-separated. Must be globally unique."
-          disabled={updateModel.isPending}
-        />
+        {isPattern ? (
+          <ProbeModelField value={probeModel} onChange={setProbeModel} disabled={updateModel.isPending} />
+        ) : (
+          <Input
+            label="Aliases"
+            value={aliases}
+            onChange={(e) => setAliases(e.target.value)}
+            placeholder="default, gpt4, latest"
+            description="Comma-separated. Must be globally unique."
+            disabled={updateModel.isPending}
+          />
+        )}
         <div>
           <Select
             label="PII Filter"
@@ -2286,7 +2389,8 @@ export default function ModelsPage() {
       render: (row) => (
         <span className="inline-flex items-center gap-2">
           <span className="font-mono text-text-primary text-sm">{row.name}</span>
-          {unpricedSuggestionIds.has(row.id) && (
+          {row.is_pattern && <PatternBadge />}
+          {!isPatternName(row.name) && unpricedSuggestionIds.has(row.id) && (
             <span
               title="List price available"
               aria-label="List price available"

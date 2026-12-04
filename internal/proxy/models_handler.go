@@ -39,7 +39,7 @@ func (p *ProxyHandler) ModelsHandler(c fiber.Ctx) error {
 	} else {
 		accessible = make([]ModelInfo, 0, len(allModels))
 		for _, m := range allModels {
-			if p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, m.Name) {
+			if p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, m.Name, m.Name) {
 				accessible = append(accessible, m)
 			}
 		}
@@ -53,6 +53,13 @@ func (p *ProxyHandler) ModelsHandler(c fiber.Ctx) error {
 			Created: 0,
 			OwnedBy: "voidllm",
 			Aliases: m.Aliases,
+		}
+	}
+	// Concrete ids granted one by one that a pattern entry serves are listed
+	// as items of their own next to the pattern entry.
+	if keyInfo != nil {
+		for _, g := range ConcreteGrants(p.Registry, p.AccessCache, keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID) {
+			data = append(data, modelEntry{ID: g.ConcreteID(), Object: "model", OwnedBy: "voidllm"})
 		}
 	}
 

@@ -208,7 +208,21 @@ type ModelConfig struct {
 	//
 	// UI/DB persistence of this flag is a follow-up; for now it is YAML-only.
 	PIIFilter *bool `yaml:"pii_filter"`
+	// Match selects how the name is matched against requested model ids:
+	// empty for an exact name (the default), "prefix" for a pattern entry whose
+	// name ends with a single "*" and serves every id with that prefix.
+	Match string `yaml:"match" json:"match,omitempty"`
+	// ProbeModel is the concrete model id used for functional health probes of
+	// a pattern entry (match: prefix). Empty means a pattern entry
+	// gets no functional probe. It must match the pattern.
+	ProbeModel string `yaml:"probe_model" json:"probe_model,omitempty"`
 }
+
+// MatchPrefix is the value of ModelConfig.Match that makes a model a pattern entry.
+const MatchPrefix = "prefix"
+
+// IsPattern reports whether the model is a pattern entry: match is "prefix".
+func (m ModelConfig) IsPattern() bool { return m.Match == MatchPrefix }
 
 // LogValue implements slog.LogValuer to prevent API keys from appearing in logs.
 func (m ModelConfig) LogValue() slog.Value {

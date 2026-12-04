@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"slices"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/modelpattern"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
 )
 
@@ -87,6 +87,7 @@ func (h *Handler) SetOrgModelAccess(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "invalid request body")
 	}
 
+	req.Models = h.canonicalModelNames(req.Models)
 	if err := h.validateModelNames(c, req.Models); err != nil {
 		return handled(err)
 	}
@@ -208,6 +209,7 @@ func (h *Handler) SetTeamModelAccess(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "invalid request body")
 	}
 
+	req.Models = h.canonicalModelNames(req.Models)
 	if err := h.validateModelNames(c, req.Models); err != nil {
 		return handled(err)
 	}
@@ -308,6 +310,7 @@ func (h *Handler) SetKeyModelAccess(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "invalid request body")
 	}
 
+	req.Models = h.canonicalModelNames(req.Models)
 	if err := h.validateModelNames(c, req.Models); err != nil {
 		return handled(err)
 	}
@@ -331,7 +334,8 @@ func (h *Handler) SetKeyModelAccess(c fiber.Ctx) error {
 }
 
 // validateModelNames checks that each name in models references a known model
-// in the registry and that there are no duplicates. It writes a 400 response
+// in the registry (an entry name including a pattern entry, an alias, or a
+// concrete id that a pattern entry serves) and that there are no duplicates. It writes a 400 response
 // and returns a non-nil error on the first violation found.
 func (h *Handler) validateModelNames(c fiber.Ctx, models []string) error {
 	seen := make(map[string]struct{}, len(models))
@@ -340,6 +344,9 @@ func (h *Handler) validateModelNames(c fiber.Ctx, models []string) error {
 			return responseWritten(apierror.BadRequest(c, "duplicate model: "+name))
 		}
 		seen[name] = struct{}{}
+		if _, isEntry := h.Registry.Entry(name); isEntry {
+			continue
+		}
 		if _, err := h.Registry.Resolve(name); err != nil {
 			return responseWritten(apierror.BadRequest(c, "unknown model: "+name))
 		}
@@ -348,6 +355,7 @@ func (h *Handler) validateModelNames(c fiber.Ctx, models []string) error {
 }
 
 // requireSubsetOfOrgModels checks that all requested models are permitted at the org level.
+// A model is permitted when the org list names it or contains a pattern that matches it.
 // If the org has no configured allowlist the check is skipped (empty = all allowed).
 // It writes a 400 response and returns a non-nil error on violation.
 func (h *Handler) requireSubsetOfOrgModels(c fiber.Ctx, orgID string, models []string) error {
@@ -362,7 +370,7 @@ func (h *Handler) requireSubsetOfOrgModels(c fiber.Ctx, orgID string, models []s
 	}
 
 	for _, name := range models {
-		if !slices.Contains(orgModels, name) {
+		if !modelpattern.Covered(orgModels, name, h.Registry.IsPatternEntry) {
 			return responseWritten(apierror.BadRequest(c, "model not allowed by org: "+name))
 		}
 	}
@@ -392,7 +400,7 @@ func (h *Handler) requireSubsetOfKeyEffectiveModels(c fiber.Ctx, orgID, keyID st
 		}
 		if len(teamModels) > 0 {
 			for _, name := range models {
-				if !slices.Contains(teamModels, name) {
+				if !modelpattern.Covered(teamModels, name, h.Registry.IsPatternEntry) {
 					return responseWritten(apierror.BadRequest(c, "model not allowed by team: "+name))
 				}
 			}
@@ -451,4 +459,18 @@ func (h *Handler) publishAccessInvalidation(ctx context.Context) {
 			slog.String("error", err.Error()),
 		)
 	}
+}
+
+// canonicalModelNames replaces configured aliases in an allowlist by the name
+// of the entry they stand for, because proxy requests are checked against the
+// entry name, never the alias. Other names are returned unchanged.
+func (h *Handler) canonicalModelNames(models []string) []string {
+	out := make([]string, len(models))
+	for i, name := range models {
+		out[i] = name
+		if m, ok := h.Registry.ResolveConfigured(name); ok && m.Name != name {
+			out[i] = m.Name
+		}
+	}
+	return out
 }

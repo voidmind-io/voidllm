@@ -50,6 +50,9 @@ export interface ModelResponse {
   fallback_model_name?: string
   pii_filter?: boolean
   deployments?: DeploymentResponse[]
+  is_pattern?: boolean
+  match_prefix?: boolean
+  probe_model?: string
 }
 
 interface PaginatedModels {
@@ -82,6 +85,8 @@ export interface CreateModelParams {
   max_retries?: number
   fallback_model_name?: string
   pii_filter?: boolean
+  probe_model?: string
+  match_prefix?: boolean
 }
 
 export interface CreateDeploymentParams {
@@ -136,6 +141,8 @@ export interface UpdateModelParams {
   aliases?: string[]
   fallback_model_name?: string | null
   pii_filter?: boolean | null
+  probe_model?: string
+  match_prefix?: boolean
 }
 
 function invalidateModelQueries(queryClient: QueryClient): void {

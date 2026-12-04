@@ -1,7 +1,9 @@
 package admin
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/modelpattern"
 	"github.com/voidmind-io/voidllm/internal/provider"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
@@ -208,6 +211,14 @@ func (h *Handler) createDeployment(c fiber.Ctx) error {
 	if msg := validateDeploymentBaseURL(req.BaseURL, req.Provider); msg != "" {
 		return apierror.BadRequest(c, msg)
 	}
+	if parent.MatchPrefix && modelpattern.IsValidPattern(parent.Name) {
+		if msg, perr := h.patternDeploymentMessage(ctx, parent.ID, "", req.Provider); perr != nil {
+			h.Log.ErrorContext(ctx, "create deployment: list deployments", slog.String("error", perr.Error()))
+			return apierror.InternalError(c, "failed to get model deployments")
+		} else if msg != "" {
+			return apierror.BadRequest(c, msg)
+		}
+	}
 	if req.Provider == provider.Bedrock {
 		if msg := validateBedrockFields(req.Region, req.BedrockModelID, parent.ModelType); msg != "" {
 			return apierror.BadRequest(c, msg)
@@ -402,6 +413,14 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 	if msg := validateDeploymentBaseURL(mergedBaseURL, mergedProvider); msg != "" {
 		return apierror.BadRequest(c, msg)
 	}
+	if parent.MatchPrefix && modelpattern.IsValidPattern(parent.Name) {
+		if msg, perr := h.patternDeploymentMessage(ctx, parent.ID, deploymentID, mergedProvider); perr != nil {
+			h.Log.ErrorContext(ctx, "update deployment: list deployments", slog.String("error", perr.Error()))
+			return apierror.InternalError(c, "failed to get model deployments")
+		} else if msg != "" {
+			return apierror.BadRequest(c, msg)
+		}
+	}
 	if mergedProvider == provider.Bedrock {
 		mergedRegion := dep.Region
 		if req.Region != nil {
@@ -588,4 +607,25 @@ func (h *Handler) deleteDeployment(c fiber.Ctx) error {
 	}
 
 	return c.SendStatus(fiber.StatusNoContent)
+}
+
+// patternDeploymentMessage checks a deployment provider against the rules of a
+// pattern entry: it must take the requested model id as the upstream id and
+// match the provider of every other deployment of the entry (exceptID is the
+// deployment being updated, empty on create). It returns a 400 message, or an
+// empty string when the provider is fine.
+func (h *Handler) patternDeploymentMessage(ctx context.Context, modelID, exceptID, providerName string) (string, error) {
+	if !modelpattern.AllowedProvider(providerName) {
+		return "deployment provider " + providerName + " cannot back a pattern entry; its upstream model id is not the requested id", nil
+	}
+	deps, err := h.DB.ListDeployments(ctx, modelID)
+	if err != nil {
+		return "", fmt.Errorf("list deployments: %w", err)
+	}
+	for i := range deps {
+		if deps[i].ID != exceptID && deps[i].Provider != providerName {
+			return "all deployments of a pattern entry must use the same provider", nil
+		}
+	}
+	return "", nil
 }

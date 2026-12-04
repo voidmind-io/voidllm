@@ -9,11 +9,14 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -76,6 +79,13 @@ type ProxyHandler struct {
 	// bodies and restores original values in responses. A nil value
 	// disables PII anonymization entirely with zero overhead on the hot path.
 	PIIEngine *pii.Engine
+	// PriceCatalog supplies list prices for requests served by pattern entries
+	// that carry no explicit price. A nil value leaves such requests unpriced.
+	PriceCatalog PriceCatalogSource
+	// Currency is the instance currency (settings.currency). Catalog prices
+	// are USD and are only used when it is USD or empty.
+	Currency  string
+	priceMemo priceMemo
 }
 
 // NewProxyHandler constructs a ProxyHandler with a pre-configured HTTP client.
@@ -410,10 +420,14 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	}
 
 	// requestedModelName is the canonical name of the model originally requested
-	// by the client. It is preserved across fallback hops so usage events can
-	// record both the originally-requested model and the one that actually served
-	// the request.
-	requestedModelName := model.Name
+	// by the client (the concrete id for a pattern entry). It is preserved
+	// across fallback hops so usage events can record both the originally
+	// requested model and the one that actually served the request.
+	requestedModelName := model.ConcreteID()
+
+	// requestedEntryName is the registry entry of the requested model. Logs use
+	// it instead of requestedModelName so a client-chosen id never reaches them.
+	requestedEntryName := model.Name
 
 	// Native endpoints are forwarded without adapter translation and without
 	// PII scanning. Narrow the model to the deployments that can serve the
@@ -434,7 +448,16 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		return apierror.SendProxy(c, fiber.StatusBadRequest,
 			"bad_request", "not available while PII filtering is enabled for this model")
 	default:
-		model = usable
+		// The price is fixed here, over the deployments that can serve this
+		// endpoint, and travels with the model to billing.
+		priced, perr := p.admitModelPrice(c, keyInfo, usable)
+		if perr != nil {
+			if errors.Is(perr, errResponseSent) {
+				return nil
+			}
+			return perr
+		}
+		model = priced
 	}
 
 	// visited tracks the canonical names of all models attempted in this
@@ -607,7 +630,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		}
 		if depth >= maxDepth {
 			p.Log.LogAttrs(c.Context(), slog.LevelWarn, "fallback chain depth limit reached",
-				slog.String("model", requestedModelName),
+				slog.String("model", requestedEntryName),
 				slog.Int("max_depth", maxDepth),
 			)
 			break
@@ -620,9 +643,9 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		// here — instead we silently stop the chain and preserve the primary's
 		// error, so the existence of the fallback target is not disclosed.
 		if p.AccessCache != nil && keyInfo != nil {
-			if !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, next.Name) {
+			if !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, next.ConcreteID(), next.Name) {
 				p.Log.LogAttrs(c.Context(), slog.LevelInfo, "fallback target not permitted by access policy",
-					slog.String("requested", requestedModelName),
+					slog.String("requested", requestedEntryName),
 					slog.String("target", next.Name),
 				)
 				// Preserve lastErr from the failed primary; do not leak
@@ -635,7 +658,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		// so that the next hop uses the correct model name regardless of
 		// which body variant is ultimately sent. The rewrite only modifies
 		// the "model" field, not any content field.
-		newBody, berr := rewriteModelInBody(body, next.Name)
+		newBody, berr := rewriteModelInBody(body, next.UpstreamID())
 		if berr != nil {
 			p.Log.LogAttrs(c.Context(), slog.LevelWarn, "fallback: cannot rewrite request body; stopping chain",
 				slog.String("from", currentModel.Name),
@@ -647,7 +670,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		}
 		body = newBody
 		if anonBody != nil {
-			newAnonBody, anonBerr := rewriteModelInBody(anonBody, next.Name)
+			newAnonBody, anonBerr := rewriteModelInBody(anonBody, next.UpstreamID())
 			if anonBerr != nil {
 				p.Log.LogAttrs(c.Context(), slog.LevelWarn, "fallback: cannot rewrite anonymized request body; stopping chain",
 					slog.String("from", currentModel.Name),
@@ -664,7 +687,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		// This log fires only after all checks pass, so it never fires unless the
 		// hop is actually going to happen.
 		p.Log.LogAttrs(c.Context(), slog.LevelInfo, "falling back to next model",
-			slog.String("from", requestedModelName),
+			slog.String("from", requestedEntryName),
 			slog.String("to", next.Name),
 			slog.Int("depth", depth+1),
 		)
@@ -954,14 +977,14 @@ func (p *ProxyHandler) tryModel(
 			_, upstreamSpan := p.Tracer.Start(req.Context(), "proxy.upstream",
 				trace.WithAttributes(
 					attribute.String("http.request.method", req.Method),
-					attribute.String("url.full", req.URL.String()),
+					attribute.String("url.full", spanURL(req.URL, m)),
 				),
 			)
 			otel.GetTextMapPropagator().Inject(req.Context(), propagation.HeaderCarrier(req.Header))
 			currentResp, doErr = p.HTTPClient.Do(req)
 			if doErr != nil {
-				upstreamSpan.RecordError(doErr)
-				upstreamSpan.SetStatus(codes.Error, doErr.Error())
+				upstreamSpan.RecordError(errors.New(transportErrText(doErr)))
+				upstreamSpan.SetStatus(codes.Error, transportErrText(doErr))
 			} else {
 				upstreamSpan.SetAttributes(attribute.Int("http.response.status_code", currentResp.StatusCode))
 			}
@@ -983,7 +1006,7 @@ func (p *ProxyHandler) tryModel(
 				slog.String("deployment", d.Name),
 				slog.String("provider", m.Provider),
 				slog.Int("candidate", i),
-				slog.String("error", doErr.Error()),
+				slog.String("error", transportErrText(doErr)),
 			)
 			lastErr = doErr
 			reportErr = mergeRoutingErr(reportErr, doErr)
@@ -1414,7 +1437,7 @@ func (p *ProxyHandler) resolveModel(c fiber.Ctx, keyInfo *auth.KeyInfo, modelNam
 	}
 
 	if p.AccessCache != nil && keyInfo != nil {
-		if !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, model.Name) {
+		if !p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, model.ConcreteID(), model.Name) {
 			if err := apierror.SendProxy(c, fiber.StatusForbidden, "model_access_denied", "model access denied"); err != nil {
 				return Model{}, err
 			}
@@ -1475,12 +1498,12 @@ func (p *ProxyHandler) buildUpstreamRequest(c fiber.Ctx, model Model, body []byt
 	}
 
 	// Determine if body needs mutation.
-	needsModelReplace := envelope.Model != model.Name
+	needsModelReplace := envelope.Model != model.UpstreamID()
 	needsStreamOpts := envelope.Stream && !format.native() && (adapter == nil || isAzureAdapter(adapter))
 
 	var modifiedBody []byte
 	if needsModelReplace || needsStreamOpts || len(model.DropParams) > 0 {
-		modifiedBody = mutateRequestBody(body, model.Name, needsStreamOpts, model.DropParams)
+		modifiedBody = mutateRequestBody(body, model.UpstreamID(), needsStreamOpts, model.DropParams)
 	} else {
 		// No JSON parse/serialize needed — model name is already canonical
 		// and no stream_options injection required. A defensive copy is still
@@ -1574,8 +1597,8 @@ func (p *ProxyHandler) buildUpstreamRequest(c fiber.Ctx, model Model, body []byt
 	if err != nil {
 		upstreamCancel()
 		p.Log.LogAttrs(c.Context(), slog.LevelError, "failed to build upstream request",
-			slog.String("url", upstreamURL),
-			slog.String("error", err.Error()),
+			slog.String("model", model.Name),
+			slog.String("error_kind", fmt.Sprintf("%T", err)),
 		)
 		if err := apierror.SendProxy(c, fiber.StatusInternalServerError, "internal_error", "failed to build upstream request"); err != nil {
 			return nil, nil, nil, err
@@ -1798,7 +1821,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			// On terminal=true (clean [DONE] received), the loop is broken via
 			// break (not early return) so that the post-stream usage-logging and
 			// metrics code below still runs.
-			restorer := pii.NewStreamRestorer(filter, model.Name)
+			restorer := pii.NewStreamRestorer(filter, model.ConcreteID())
 			// streamAborted is true when a genuine upstream or protocol error
 			// occurred — triggers breaker.RecordFailure().
 			streamAborted := false
@@ -2384,7 +2407,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			if streamIncomplete {
 				eventStatusCode = http.StatusBadGateway
 			}
-			p.logUsageEvent(keyInfo, model, streamUI, durationMS, ttftMS, eventStatusCode, requestID, requestedModelName)
+			p.logUsageEvent(keyInfo, servedModel(model, usedDep), streamUI, durationMS, ttftMS, eventStatusCode, requestID, requestedModelName)
 		}
 
 		metrics.ProxyDurationSeconds.WithLabelValues(model.Name, "true").Observe(time.Since(startTime).Seconds())
@@ -2525,7 +2548,7 @@ func (p *ProxyHandler) handleBufferedResponse(c fiber.Ctx, resp *http.Response, 
 				)
 			}
 		}
-		p.logUsageEvent(keyInfo, model, ui, durationMS, &ttftMS, resp.StatusCode, requestID, requestedModelName)
+		p.logUsageEvent(keyInfo, servedModel(model, usedDep), ui, durationMS, &ttftMS, resp.StatusCode, requestID, requestedModelName)
 	}
 
 	metrics.ProxyDurationSeconds.WithLabelValues(model.Name, "false").Observe(time.Since(startTime).Seconds())
@@ -2541,7 +2564,9 @@ func (p *ProxyHandler) handleBufferedResponse(c fiber.Ctx, resp *http.Response, 
 // be captured from the Fiber context before Handle returns because the context
 // is recycled by fasthttp after the handler exits.
 // requestedModelName is the canonical name the client originally asked for; equal
-// to model.Name when no fallback occurred.
+// to model.ConcreteID() when no fallback occurred. Usage events record the
+// concrete model id (the requested id for a pattern entry); metrics keep the
+// entry name so label cardinality stays bounded.
 func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui UsageInfo, durationMS int, ttftMS *int, statusCode int, requestID string, requestedModelName string) {
 	if keyInfo == nil {
 		return
@@ -2591,7 +2616,7 @@ func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui Usag
 		TeamID:             keyInfo.TeamID,
 		UserID:             keyInfo.UserID,
 		ServiceAccountID:   keyInfo.ServiceAccountID,
-		ModelName:          model.Name,
+		ModelName:          model.ConcreteID(),
 		RequestedModelName: requestedModelName,
 		PromptTokens:       ui.PromptTokens,
 		CompletionTokens:   ui.CompletionTokens,
@@ -2611,6 +2636,15 @@ func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui Usag
 	metrics.TokensTotal.WithLabelValues(model.Name, "completion").Add(float64(ui.CompletionTokens))
 	metrics.TokensTotal.WithLabelValues(model.Name, "cached_read").Add(float64(ui.CachedReadTokens))
 	metrics.TokensTotal.WithLabelValues(model.Name, "cache_write").Add(float64(ui.CacheWriteTokens))
+}
+
+// servedModel returns m with the provider of the deployment that served the
+// request, so a price lookup uses the provider that actually answered.
+func servedModel(m Model, dep Deployment) Model {
+	if dep.Provider != "" {
+		m.Provider = dep.Provider
+	}
+	return m
 }
 
 // deploymentKey returns the circuit breaker / health-checker lookup key for a
@@ -2952,4 +2986,38 @@ func isStreamingResponse(resp *http.Response, adapter Adapter) bool {
 		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), bs.StreamContentType())
 	}
 	return false
+}
+
+// spanURL returns the URL recorded on trace spans. For a request served by a
+// pattern entry the requested model id is client chosen and may be part of the
+// path (Gemini and Vertex), so it is replaced by a placeholder.
+func spanURL(u *url.URL, m Model) string {
+	out := u.String()
+	if m.IsPattern() && m.UpstreamID() != "" {
+		out = strings.ReplaceAll(out, m.UpstreamID(), "{model}")
+	}
+	return out
+}
+
+// transportErrText classifies a transport error as a static message without the request
+// URL that net/http embeds in it, so neither logs nor spans carry the URL and
+// with it a client-chosen model id.
+func transportErrText(err error) string {
+	var dnsErr *net.DNSError
+	var netErr net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "request canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "request timeout"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "connection reset"
+	case errors.As(err, &dnsErr):
+		return "dns lookup failed"
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return "request timeout"
+	}
+	return "upstream transport error"
 }

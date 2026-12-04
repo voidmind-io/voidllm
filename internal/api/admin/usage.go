@@ -213,8 +213,11 @@ func (h *Handler) attachCacheSavings(groupBy string, data []usageDataPoint) {
 		return
 	}
 	for i := range data {
-		m, err := h.Registry.Resolve(data[i].GroupKey)
-		if err != nil {
+		// Exact entries and aliases only: a model id served by a pattern entry
+		// has no stored price (its price is fixed per request), so no savings
+		// are reported for it.
+		m, ok := h.Registry.ResolveConfigured(data[i].GroupKey)
+		if !ok {
 			continue
 		}
 		data[i].CacheSavings = cacheSavings(m.Pricing, data[i].PromptTokens, data[i].CachedReadTokens, data[i].CacheWriteTokens)

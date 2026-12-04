@@ -20,6 +20,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/health"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 	"github.com/voidmind-io/voidllm/internal/license"
+	"github.com/voidmind-io/voidllm/internal/modelpattern"
 	"github.com/voidmind-io/voidllm/internal/provider"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
@@ -82,6 +83,13 @@ type createModelRequest struct {
 	// routed to this model. When omitted the network-level default is used.
 	// Pass true to force anonymization on, false to force it off.
 	PIIFilter *bool `json:"pii_filter,omitempty"`
+	// ProbeModel is the concrete model id used for functional health probes of
+	// a pattern entry (a name ending with "*"). It must match the pattern.
+	// Only valid for pattern entries.
+	ProbeModel string `json:"probe_model,omitempty"`
+	// MatchPrefix makes the model a pattern entry: its name must end with a
+	// single "*" and it serves every requested model id with that prefix.
+	MatchPrefix bool `json:"match_prefix,omitempty"`
 }
 
 // updateModelRequest is the JSON body accepted by UpdateModel.
@@ -142,6 +150,12 @@ type updateModelRequest struct {
 	// Send the JSON key with a null value to clear the override and revert to
 	// the network-level default (NULL in the DB).
 	PIIFilter *bool `json:"pii_filter"`
+	// ProbeModel, when non-nil, replaces the probe model of a pattern entry.
+	// Pass a pointer to an empty string to clear it.
+	ProbeModel *string `json:"probe_model"`
+	// MatchPrefix, when non-nil, turns the pattern flag on or off. The name
+	// must end with a single "*" while it is on.
+	MatchPrefix *bool `json:"match_prefix"`
 }
 
 // parsePIIFilterField inspects raw JSON bytes to determine how the pii_filter
@@ -218,6 +232,14 @@ type modelResponse struct {
 	// PIIFilter is the per-model PII anonymization override. Nil means the
 	// network-level default is used; true forces anonymization on; false off.
 	PIIFilter *bool `json:"pii_filter,omitempty"`
+	// IsPattern is true for a pattern entry (match_prefix with a name ending in
+	// "*") that serves every model id starting with the text before the "*".
+	IsPattern bool `json:"is_pattern"`
+	// MatchPrefix is the stored pattern flag.
+	MatchPrefix bool `json:"match_prefix"`
+	// ProbeModel is the concrete model id used for functional health probes of
+	// a pattern entry. Empty when none is set.
+	ProbeModel string `json:"probe_model,omitempty"`
 	// Deployments contains the model's deployment entries when present.
 	Deployments []deploymentResponse `json:"deployments,omitempty"`
 	CreatedAt   string               `json:"created_at"`
@@ -296,6 +318,9 @@ func modelToResponse(m *db.Model, fallbackName string) modelResponse {
 		MaxRetries:            m.MaxRetries,
 		FallbackModelName:     fallbackName,
 		PIIFilter:             m.PIIFilter,
+		IsPattern:             m.MatchPrefix && modelpattern.IsValidPattern(m.Name),
+		MatchPrefix:           m.MatchPrefix,
+		ProbeModel:            m.ProbeModel,
 		CreatedAt:             m.CreatedAt,
 		UpdatedAt:             m.UpdatedAt,
 	}
@@ -350,7 +375,10 @@ func (h *Handler) validateAndJoinAliases(ctx context.Context, aliases []string, 
 		}
 		seen[a] = struct{}{}
 		// Allow the alias if it resolves only to the model being updated.
-		if resolved, err := h.Registry.Resolve(a); err == nil && resolved.Name != excludeName {
+		if modelpattern.ContainsWildcard(a) {
+			return "", "alias must not contain \"*\": " + a
+		}
+		if resolved, found := h.Registry.ResolveConfigured(a); found && resolved.Name != excludeName {
 			return "", "alias conflicts with existing model or alias: " + a
 		}
 		// Also check the DB for inactive models with this name so that
@@ -361,6 +389,140 @@ func (h *Handler) validateAndJoinAliases(ctx context.Context, aliases []string, 
 		cleaned = append(cleaned, a)
 	}
 	return strings.Join(cleaned, ","), ""
+}
+
+// hasNonBlank reports whether any element of values is not blank.
+func hasNonBlank(values []string) bool {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// validateModelPattern checks the pattern rules of a model entry and returns
+// a message suitable for a 400 response, or an empty string when the entry is
+// valid. A pattern entry (matchPrefix) needs a name ending with a single "*"
+// and must run on providers that take the requested model id as the upstream
+// id (not bedrock or azure) with all deployments on one provider. It carries no
+// aliases, and an optional probe model must match the pattern. probe_model is
+// not valid on an exact entry. A name containing "*" without matchPrefix is
+// only accepted when legacyName is true (an existing exact name). providerName
+// may be empty in deployment mode, where the endpoints live on deployments
+// listed in deploymentProviders.
+func validateModelPattern(name string, matchPrefix, legacyName bool, providerName, probeModel string, hasAliases bool, deploymentProviders []string) string {
+	if !matchPrefix {
+		if modelpattern.ContainsWildcard(name) && !legacyName {
+			return "name: a name containing \"*\" needs match_prefix true and a single trailing \"*\" such as \"claude-*\""
+		}
+		if probeModel != "" {
+			return "probe_model is only valid for a pattern entry (match_prefix)"
+		}
+		return ""
+	}
+	if err := modelpattern.Validate(name); err != nil || !modelpattern.IsPattern(name) {
+		return "name: match_prefix needs a name ending with a single \"*\" such as \"claude-*\", using letters, digits and . _ : / @ -"
+	}
+	if hasAliases {
+		return "a pattern entry cannot have aliases"
+	}
+	if providerName != "" && !modelpattern.AllowedProvider(providerName) {
+		return "provider " + providerName + " cannot back a pattern entry; its upstream model id is not the requested id"
+	}
+	for _, dp := range deploymentProviders {
+		if !modelpattern.AllowedProvider(dp) {
+			return "deployment provider " + dp + " cannot back a pattern entry; its upstream model id is not the requested id"
+		}
+		if dp != deploymentProviders[0] {
+			return "all deployments of a pattern entry must use the same provider"
+		}
+	}
+	if probeModel != "" && !modelpattern.Match(name, probeModel) {
+		return "probe_model must be a model id that matches " + name
+	}
+	return ""
+}
+
+// patternUpdate is the outcome of validating the pattern rules of an update.
+type patternUpdate struct {
+	// msg is a 400 message; empty when the update is valid.
+	msg string
+	// conflict is a 409 message; empty when there is none.
+	conflict string
+	// matchPrefix is the pattern flag the model has after the update.
+	matchPrefix bool
+	// clearProbe is true when the stored probe model must be cleared because
+	// the model is no longer a pattern entry.
+	clearProbe bool
+}
+
+// validateUpdatedPattern applies validateModelPattern to the model as it will
+// look after the update: the merged name, pattern flag, provider, aliases,
+// probe model and, in deployment mode, the providers of its stored
+// deployments. A model that becomes a pattern entry must not be the fallback
+// target of another model. A non-nil error is a storage failure.
+func (h *Handler) validateUpdatedPattern(ctx context.Context, existing *db.Model, req *updateModelRequest, effectiveStrategy string) (patternUpdate, error) {
+	name := existing.Name
+	if req.Name != nil {
+		name = *req.Name
+	}
+	matchPrefix := existing.MatchPrefix
+	if req.MatchPrefix != nil {
+		matchPrefix = *req.MatchPrefix
+	}
+	providerName := existing.Provider
+	if req.Provider != nil {
+		providerName = *req.Provider
+	}
+	probe := existing.ProbeModel
+	if req.ProbeModel != nil {
+		probe = *req.ProbeModel
+	}
+	out := patternUpdate{matchPrefix: matchPrefix}
+	if !matchPrefix && req.ProbeModel == nil && probe != "" {
+		probe = ""
+		out.clearProbe = true
+	}
+	hasAliases := existing.Aliases != ""
+	if req.Aliases != nil {
+		hasAliases = hasNonBlank(*req.Aliases)
+	}
+	var depProviders []string
+	if effectiveStrategy != "" {
+		providerName = ""
+		if matchPrefix {
+			deps, err := h.DB.ListDeployments(ctx, existing.ID)
+			if err != nil {
+				return out, fmt.Errorf("list deployments: %w", err)
+			}
+			for i := range deps {
+				depProviders = append(depProviders, deps[i].Provider)
+			}
+		}
+	}
+	legacyName := name == existing.Name
+	out.msg = validateModelPattern(name, matchPrefix, legacyName, providerName, probe, hasAliases, depProviders)
+	if out.msg == "" && matchPrefix && (!existing.MatchPrefix || name != existing.Name) {
+		target, err := h.DB.IsFallbackTarget(ctx, existing.ID)
+		if err != nil {
+			return out, err
+		}
+		if target {
+			out.conflict = "this model is the fallback target of another model and cannot become a pattern entry"
+		}
+	}
+	return out, nil
+}
+
+// fallbackTargetIsPattern reports whether the fallback target with the given ID
+// is a pattern entry.
+func (h *Handler) fallbackTargetIsPattern(ctx context.Context, targetID string) (bool, error) {
+	target, err := h.DB.GetModel(ctx, targetID)
+	if err != nil {
+		return false, fmt.Errorf("get fallback target: %w", err)
+	}
+	return target.MatchPrefix && modelpattern.IsValidPattern(target.Name), nil
 }
 
 // modelAAD returns the additional authenticated data used when encrypting or
@@ -527,6 +689,9 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 	if req.Provider != "" && !provider.ValidProviders[req.Provider] {
 		return apierror.BadRequest(c, "provider must be one of: "+strings.Join(provider.Names(), ", "))
 	}
+	if msg := validateModelPattern(req.Name, req.MatchPrefix, false, req.Provider, req.ProbeModel, hasNonBlank(req.Aliases), nil); msg != "" {
+		return apierror.BadRequest(c, msg)
+	}
 	if req.Provider != provider.Bedrock && (req.BedrockAuth != "" || req.BedrockRoleARN != "") {
 		return apierror.BadRequest(c, "bedrock_auth and bedrock_role_arn are only valid for the bedrock provider")
 	}
@@ -591,6 +756,12 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 			h.Log.ErrorContext(ctx, "create model: resolve fallback model", slog.String("error", fbErr.Error()))
 			return apierror.InternalError(c, "failed to resolve fallback model")
 		}
+		if isPattern, pErr := h.fallbackTargetIsPattern(ctx, fbID); pErr != nil {
+			h.Log.ErrorContext(ctx, "create model: load fallback model", slog.String("error", pErr.Error()))
+			return apierror.InternalError(c, "failed to resolve fallback model")
+		} else if isPattern {
+			return apierror.BadRequest(c, "a pattern entry cannot be a fallback target")
+		}
 		// Self-reference check: the new model's ID is not known yet so we can
 		// only check by name (the model is being created, so no ID exists yet).
 		if req.FallbackModelName == req.Name {
@@ -650,6 +821,8 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 		MaxRetries:            &req.MaxRetries,
 		FallbackModelID:       fallbackModelID,
 		PIIFilter:             req.PIIFilter,
+		ProbeModel:            req.ProbeModel,
+		MatchPrefix:           req.MatchPrefix,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrConflict) {
@@ -965,6 +1138,17 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 			return apierror.BadRequest(c, "timeout must be a valid Go duration string (e.g. \"30s\", \"2m\")")
 		}
 	}
+	patternState, patternErr := h.validateUpdatedPattern(ctx, existing, &req, effectiveStrategy)
+	if patternErr != nil {
+		h.Log.ErrorContext(ctx, "update model: validate pattern", slog.String("error", patternErr.Error()))
+		return apierror.InternalError(c, "failed to validate model")
+	}
+	if patternState.msg != "" {
+		return apierror.BadRequest(c, patternState.msg)
+	}
+	if patternState.conflict != "" {
+		return apierror.Conflict(c, patternState.conflict)
+	}
 	var dropParams *[]string
 	if req.DropParams != nil {
 		normalized, dpErr := dropparams.Normalize(*req.DropParams)
@@ -1025,6 +1209,12 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 		MaxRetries:            req.MaxRetries,
 		PIIFilter:             piiFilter,
 		ClearPIIFilter:        clearPIIFilter,
+		ProbeModel:            req.ProbeModel,
+		MatchPrefix:           req.MatchPrefix,
+	}
+	if patternState.clearProbe {
+		noProbe := ""
+		params.ProbeModel = &noProbe
 	}
 
 	if params.BedrockAuth != nil && *params.BedrockAuth == "" {
@@ -1068,6 +1258,12 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 				}
 				h.Log.ErrorContext(ctx, "update model: resolve fallback model", slog.String("error", fbErr.Error()))
 				return apierror.InternalError(c, "failed to resolve fallback model")
+			}
+			if isPattern, pErr := h.fallbackTargetIsPattern(ctx, fbID); pErr != nil {
+				h.Log.ErrorContext(ctx, "update model: load fallback model", slog.String("error", pErr.Error()))
+				return apierror.InternalError(c, "failed to resolve fallback model")
+			} else if isPattern {
+				return apierror.BadRequest(c, "a pattern entry cannot be a fallback target")
 			}
 			if fbID == modelID {
 				return apierror.BadRequest(c, "model cannot reference itself as fallback")

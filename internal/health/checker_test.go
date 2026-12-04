@@ -843,3 +843,62 @@ func TestChecker_MultiDeployment_KeepsPerDeploymentKey(t *testing.T) {
 		t.Fatalf("GetAllHealth() len = %d, want 2", len(all))
 	}
 }
+
+// TestProbeFunctional_PatternEntrySkippedWithoutProbeModel verifies that a
+// pattern entry gets no functional probe unless probe_model is set, and that
+// the probe then sends the probe model, never the pattern.
+func TestProbeFunctional_PatternEntrySkippedWithoutProbeModel(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int32
+	var gotModel atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/chat/completions" && r.Method == http.MethodPost {
+			hits.Add(1)
+			b := make([]byte, 512)
+			n, _ := r.Body.Read(b)
+			gotModel.Store(string(b[:n]))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"hi"}}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	t.Run("no probe model", func(t *testing.T) {
+		reg := newRegistryWithConfig(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: srv.URL})
+		c := health.NewChecker(reg, cfg(false, false, true), newLogger())
+		stop := c.Start()
+		t.Cleanup(stop)
+
+		mh, ok := c.GetHealth("gpt-*")
+		if !ok {
+			t.Fatal("GetHealth returned false")
+		}
+		if mh.FunctionalOK != nil {
+			t.Errorf("FunctionalOK = %v, want nil (not probed)", *mh.FunctionalOK)
+		}
+		if hits.Load() != 0 {
+			t.Errorf("functional probe hits = %d, want 0", hits.Load())
+		}
+	})
+
+	t.Run("with probe model", func(t *testing.T) {
+		reg := newRegistryWithConfig(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: srv.URL, ProbeModel: "gpt-4o-mini"})
+		c := health.NewChecker(reg, cfg(false, false, true), newLogger())
+		stop := c.Start()
+		t.Cleanup(stop)
+
+		mh, ok := c.GetHealth("gpt-*")
+		if !ok {
+			t.Fatal("GetHealth returned false")
+		}
+		if mh.FunctionalOK == nil || !*mh.FunctionalOK {
+			t.Fatalf("FunctionalOK = %v, want true", mh.FunctionalOK)
+		}
+		body, _ := gotModel.Load().(string)
+		if !strings.Contains(body, `"model":"gpt-4o-mini"`) || strings.Contains(body, "gpt-*") {
+			t.Errorf("probe body = %s, want the probe model", body)
+		}
+	})
+}

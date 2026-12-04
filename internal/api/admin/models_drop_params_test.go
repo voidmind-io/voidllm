@@ -30,6 +30,10 @@ type dropParamsEnv struct {
 	db  *db.DB
 	// reloads counts ReloadModels invocations.
 	reloads *atomic.Int32
+	// access is the handler's model access cache.
+	access *proxy.ModelAccessCache
+	// keys is the key cache the app authenticates against.
+	keys *cache.Cache[string, auth.KeyInfo]
 }
 
 func newDropParamsEnv(t *testing.T) *dropParamsEnv {
@@ -63,6 +67,9 @@ func newDropParamsEnv(t *testing.T) *dropParamsEnv {
 		License:       license.NewHolder(license.Verify("", true)),
 		Log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
+	access := proxy.NewModelAccessCache()
+	access.SetPatternResolver(reg.IsPatternEntry)
+	h.AccessCache = access
 	reloads := &atomic.Int32{}
 	h.ReloadModels = func(ctx context.Context) error {
 		reloads.Add(1)
@@ -70,7 +77,7 @@ func newDropParamsEnv(t *testing.T) *dropParamsEnv {
 	}
 	app := fiber.New()
 	admin.RegisterRoutes(app, h, keyCache, testHMACSecret, nil)
-	return &dropParamsEnv{app: app, reg: reg, key: addTestKey(t, keyCache, auth.RoleSystemAdmin, ""), t: t, db: database, reloads: reloads}
+	return &dropParamsEnv{app: app, reg: reg, key: addTestKey(t, keyCache, auth.RoleSystemAdmin, ""), t: t, db: database, reloads: reloads, access: access, keys: keyCache}
 }
 
 func (e *dropParamsEnv) call(method, url, body string) (int, map[string]any) {

@@ -3,6 +3,7 @@
 package proxy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/dropparams"
+	"github.com/voidmind-io/voidllm/internal/modelpattern"
 	"github.com/voidmind-io/voidllm/internal/provider"
 )
 
@@ -76,6 +78,9 @@ func (d Deployment) LogValue() slog.Value {
 
 // Model holds a fully resolved model configuration ready for proxying.
 type Model struct {
+	// Name is the registry entry name. For a pattern entry it is the pattern
+	// (for example "claude-*"). It is the stable key for routing, circuit
+	// breaking, metrics and health, never the client-supplied model id.
 	Name     string
 	Provider string // "vllm" | "openai" | "anthropic" | "azure" | "ollama" | "custom"
 	// "completion", "image", "audio_transcription", or "tts". Defaults to "chat".
@@ -107,6 +112,18 @@ type Model struct {
 	// DropParams lists top-level request body parameters removed before the
 	// request is forwarded upstream. Normalized (lowercase, sorted, unique).
 	DropParams []string
+	// MatchPrefix marks the entry as a pattern entry (see IsPattern).
+	MatchPrefix bool
+	// UpstreamModel is the model id sent upstream. It is set on the per-request
+	// copy of a pattern entry to the requested id; empty means Name.
+	UpstreamModel string
+	// ConcreteName is the concrete model id that served the request, used for
+	// usage events and list-price lookups. It is set on the per-request copy
+	// of a pattern entry to the requested id; empty means Name.
+	ConcreteName string
+	// ProbeModel is the concrete model id used for functional health probes of
+	// a pattern entry. Empty means no functional probe.
+	ProbeModel string
 	// RoutingClass is set on a per-request copy of the model when its
 	// deployment list was narrowed by endpoint capability. The router keys its
 	// round-robin state by model and class, so the narrowed set rotates on its
@@ -143,6 +160,43 @@ type Model struct {
 	PIIFilter *bool
 }
 
+// IsPattern reports whether the model is a pattern entry: it is marked
+// MatchPrefix and its name ends with a single "*". A name that merely contains
+// "*" is an exact name.
+func (m Model) IsPattern() bool { return m.MatchPrefix && modelpattern.IsValidPattern(m.Name) }
+
+// UpstreamID returns the model id to send upstream: the requested id for a
+// resolved pattern entry, otherwise Name.
+func (m Model) UpstreamID() string {
+	if m.UpstreamModel != "" {
+		return m.UpstreamModel
+	}
+	return m.Name
+}
+
+// ConcreteID returns the concrete model id of the request: the requested id
+// for a resolved pattern entry, otherwise Name.
+func (m Model) ConcreteID() string {
+	if m.ConcreteName != "" {
+		return m.ConcreteName
+	}
+	return m.Name
+}
+
+// servesPatterns reports whether m can back a pattern entry: its provider and
+// every deployment provider take the requested model id as the upstream id.
+func (m *Model) servesPatterns() bool {
+	if len(m.Deployments) == 0 {
+		return modelpattern.AllowedProvider(m.Provider)
+	}
+	for _, d := range m.Deployments {
+		if !modelpattern.AllowedProvider(d.Provider) || d.Provider != m.Deployments[0].Provider {
+			return false
+		}
+	}
+	return true
+}
+
 // LogValue implements slog.LogValuer to prevent the upstream API key from
 // appearing in structured log output.
 func (m Model) LogValue() slog.Value {
@@ -161,6 +215,8 @@ type Registry struct {
 	models  map[string]*Model // canonical name → model
 	aliases map[string]string // alias → canonical name
 	sorted  []*Model          // pre-sorted by name for List()
+	// patterns holds the names of servable pattern entries, longest first.
+	patterns []string
 }
 
 // classifyDestPrivate reports whether the destination host in rawURL is a
@@ -301,6 +357,8 @@ func NewRegistry(models []config.ModelConfig) (*Registry, error) {
 			FallbackModelName: mc.Fallback,
 			destPrivate:       classifyDestPrivate(baseURL),
 			PIIFilter:         mc.PIIFilter,
+			ProbeModel:        mc.ProbeModel,
+			MatchPrefix:       mc.IsPattern(),
 		}
 		r.models[mc.Name] = m
 	}
@@ -325,20 +383,97 @@ func NewRegistry(models []config.ModelConfig) (*Registry, error) {
 	return r, nil
 }
 
-// Resolve looks up a model by its canonical name or by an alias. It returns a
-// copy of the Model so callers cannot mutate the registry's internal state.
-// ErrModelNotFound (wrapped) is returned when no match exists.
+// Resolve looks up a model by its canonical name, by an alias, or by the
+// longest pattern entry whose prefix the id starts with, in that order. It
+// returns a copy of the Model so callers cannot mutate the registry's internal
+// state. A pattern match sets UpstreamModel and ConcreteName on the copy to the
+// requested id; the id must pass modelpattern.ValidID. Asking for a pattern
+// entry by its own name never resolves. ErrModelNotFound (wrapped) is returned
+// when no match exists.
 func (r *Registry) Resolve(nameOrAlias string) (Model, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
 	if m, ok := r.models[nameOrAlias]; ok {
+		if m.IsPattern() {
+			return Model{}, fmt.Errorf("resolve %q: %w", nameOrAlias, ErrModelNotFound)
+		}
 		return copyModel(m), nil
 	}
 	if canonical, ok := r.aliases[nameOrAlias]; ok {
-		return copyModel(r.models[canonical]), nil
+		if target := r.models[canonical]; !target.IsPattern() {
+			return copyModel(target), nil
+		}
+		return Model{}, fmt.Errorf("resolve %q: %w", nameOrAlias, ErrModelNotFound)
+	}
+	if pattern, ok := modelpattern.Longest(r.patterns, nameOrAlias); ok {
+		res := copyModel(r.models[pattern])
+		res.UpstreamModel = nameOrAlias
+		res.ConcreteName = nameOrAlias
+		return res, nil
 	}
 	return Model{}, fmt.Errorf("resolve %q: %w", nameOrAlias, ErrModelNotFound)
+}
+
+// ResolveConfigured looks up a model by its entry name or alias only. Unlike
+// Resolve it never matches a pattern entry, so it answers whether a name is
+// already taken by a configured entry or alias.
+func (r *Registry) ResolveConfigured(nameOrAlias string) (Model, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	if m, ok := r.models[nameOrAlias]; ok {
+		return copyModel(m), true
+	}
+	if canonical, ok := r.aliases[nameOrAlias]; ok {
+		return copyModel(r.models[canonical]), true
+	}
+	return Model{}, false
+}
+
+// Entry returns a copy of the registry entry stored under name, which may be a
+// pattern entry. Unlike Resolve it does no alias or pattern matching.
+func (r *Registry) Entry(name string) (Model, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	m, ok := r.models[name]
+	if !ok {
+		return Model{}, false
+	}
+	return copyModel(m), true
+}
+
+// IsPatternEntry reports whether name is the name of a registered pattern
+// entry that routing serves (a valid pattern name on providers and deployments
+// that take the requested id upstream). Anything else is an exact name.
+func (r *Registry) IsPatternEntry(name string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	m, ok := r.models[name]
+	return ok && m.IsPattern() && m.servesPatterns()
+}
+
+// WarnWildcardNames logs an informational warning for every exact entry whose
+// name contains "*". Such a name matches only itself; it is not a pattern
+// entry unless it is marked as one.
+func (r *Registry) WarnWildcardNames(log *slog.Logger) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	for _, m := range r.sorted {
+		if m.IsPattern() && !m.servesPatterns() {
+			log.LogAttrs(context.Background(), slog.LevelWarn, "pattern entry is not routable: its provider or deployments cannot take the requested model id upstream, or its deployments use different providers",
+				slog.String("model", m.Name),
+			)
+		}
+		if modelpattern.ContainsWildcard(m.Name) && !m.IsPattern() {
+			log.LogAttrs(context.Background(), slog.LevelWarn, "model name contains '*' and is an exact name; set match prefix to make it a pattern entry",
+				slog.String("model", m.Name),
+			)
+		}
+	}
 }
 
 // List returns all registered models sorted by name. Each element is a copy;
@@ -369,6 +504,8 @@ type ModelInfo struct {
 	// DeploymentCount is the number of configured deployments. Zero for
 	// single-deployment models.
 	DeploymentCount int `json:"deployment_count,omitempty"`
+	// Pattern is true for a wildcard entry such as "claude-*".
+	Pattern bool `json:"pattern,omitempty"`
 }
 
 // ListInfo returns metadata for all registered models, omitting sensitive fields.
@@ -390,6 +527,7 @@ func (r *Registry) ListInfo() []ModelInfo {
 			MaxContextTokens: m.MaxContextTokens,
 			Strategy:         m.Strategy,
 			DeploymentCount:  len(m.Deployments),
+			Pattern:          m.IsPattern(),
 		}
 	}
 	return result
@@ -471,6 +609,8 @@ func (r *Registry) addModelLocked(m Model) {
 		FallbackModelName: m.FallbackModelName,
 		destPrivate:       classifyDestPrivate(baseURL),
 		PIIFilter:         m.PIIFilter,
+		ProbeModel:        m.ProbeModel,
+		MatchPrefix:       m.MatchPrefix,
 	}
 	r.models[m.Name] = entry
 
@@ -556,7 +696,7 @@ func (r *Registry) FallbackFor(currentName string, visited map[string]bool) (Mod
 		targetCanonical = alias
 	}
 	target, ok := r.models[targetCanonical]
-	if !ok {
+	if !ok || target.IsPattern() {
 		return Model{}, false
 	}
 	if visited[target.Name] {
@@ -583,6 +723,19 @@ func copyModel(m *Model) Model {
 // rebuildSorted rebuilds the pre-sorted slice of model pointers from the models map.
 // It must be called with r.mu held for writing.
 func (r *Registry) rebuildSorted() {
+	r.patterns = r.patterns[:0]
+	for name, m := range r.models {
+		if m.IsPattern() && m.servesPatterns() {
+			r.patterns = append(r.patterns, name)
+		}
+	}
+	sort.Slice(r.patterns, func(i, j int) bool {
+		if len(r.patterns[i]) != len(r.patterns[j]) {
+			return len(r.patterns[i]) > len(r.patterns[j])
+		}
+		return r.patterns[i] < r.patterns[j]
+	})
+
 	r.sorted = make([]*Model, 0, len(r.models))
 	for _, m := range r.models {
 		r.sorted = append(r.sorted, m)
