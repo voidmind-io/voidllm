@@ -2,6 +2,33 @@
 
 All notable changes to VoidLLM are documented in this file.
 
+## [0.0.35] - 2026-12-04
+
+### Features
+- Images and PDFs in chat completions for Claude, Gemini, Vertex and Bedrock (OpenAI-compatible providers already passed them through); attachments are rejected on hops that anonymize PII (#355)
+- Playground: attach images and PDFs (button, drag and drop, paste), downscaled in the browser, kept in memory only (#354)
+- Budget alerts: notify a webhook (HMAC-signed), Slack or Microsoft Teams when token or cost budgets cross thresholds per org, team, user or key; delivered exactly once per threshold and window, also across instances and restarts (#356)
+- Tokens-per-minute limits on orgs, teams, members and keys, counted without prompt-cache reads, shared through Redis across instances (#357)
+- List price suggestions for models from the open model database models.dev: shown in the model dialogs and a review dialog, applied only when an admin confirms; optional daily refresh (#358)
+- Wildcard model entries such as `claude-*`: one entry serves every matching model id of a provider, with per-model usage, costs and access control (#361)
+
+### Fixes
+- Redis rate limiting degrades to local counters during an outage instead of slowing every request; one log line per outage (#357)
+- Gemini streaming usage uses the reported total and no longer resets to zero on a final chunk without usage (#357)
+- Oversized requests get a JSON `413 request_too_large` on all routes (#355)
+- Test stability for Redis outage and minute-boundary tests (#359, #360)
+
+### Security
+- Security hardening of the Admin API
+
+### Upgrade notes
+- Migrations `0025_budget_alerts`, `0026_tokens_per_minute` and `0027_model_probe_model` run automatically.
+- In dual-port mode the admin port accepts request bodies up to `server.admin.max_request_body` (default 8 MiB); raise it for larger Playground attachments. Single-port mode uses the proxy limit as before (#355).
+- Budget alerts and list price refresh are configured with `settings.budget_alerts.allow_private_destinations` and `settings.pricing.catalog_refresh` (both off by default) (#356, #358).
+- Wildcard entries need an explicit flag (`match: prefix` / `match_prefix: true`); existing model names are unchanged. With a cost limit, requests to a model without a price through a wildcard entry are rejected with `400 model_unpriced` (#361).
+
+---
+
 ## [0.0.34] - 2026-12-02
 
 ### Features
