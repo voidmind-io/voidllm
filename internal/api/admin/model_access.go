@@ -88,7 +88,7 @@ func (h *Handler) SetOrgModelAccess(c fiber.Ctx) error {
 	}
 
 	if err := h.validateModelNames(c, req.Models); err != nil {
-		return err
+		return handled(err)
 	}
 
 	if err := h.DB.SetOrgModelAccess(c.Context(), orgID, req.Models); err != nil {
@@ -131,7 +131,7 @@ func (h *Handler) GetTeamModelAccess(c fiber.Ctx) error {
 	}
 
 	if err := h.requireTeamBelongsToOrg(c, teamID, orgID); err != nil {
-		return err
+		return handled(err)
 	}
 
 	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
@@ -189,7 +189,7 @@ func (h *Handler) SetTeamModelAccess(c fiber.Ctx) error {
 	}
 
 	if err := h.requireTeamBelongsToOrg(c, teamID, orgID); err != nil {
-		return err
+		return handled(err)
 	}
 
 	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
@@ -209,12 +209,12 @@ func (h *Handler) SetTeamModelAccess(c fiber.Ctx) error {
 	}
 
 	if err := h.validateModelNames(c, req.Models); err != nil {
-		return err
+		return handled(err)
 	}
 
 	if len(req.Models) > 0 {
 		if err := h.requireSubsetOfOrgModels(c, orgID, req.Models); err != nil {
-			return err
+			return handled(err)
 		}
 	}
 
@@ -256,7 +256,7 @@ func (h *Handler) GetKeyModelAccess(c fiber.Ctx) error {
 	}
 
 	if err := h.requireKeyBelongsToOrg(c, keyID, orgID); err != nil {
-		return err
+		return handled(err)
 	}
 
 	models, err := h.DB.GetKeyModelAccess(c.Context(), keyID)
@@ -300,7 +300,7 @@ func (h *Handler) SetKeyModelAccess(c fiber.Ctx) error {
 	}
 
 	if err := h.requireKeyBelongsToOrg(c, keyID, orgID); err != nil {
-		return err
+		return handled(err)
 	}
 
 	var req modelAccessRequest
@@ -309,12 +309,12 @@ func (h *Handler) SetKeyModelAccess(c fiber.Ctx) error {
 	}
 
 	if err := h.validateModelNames(c, req.Models); err != nil {
-		return err
+		return handled(err)
 	}
 
 	if len(req.Models) > 0 {
 		if err := h.requireSubsetOfKeyEffectiveModels(c, orgID, keyID, req.Models); err != nil {
-			return err
+			return handled(err)
 		}
 	}
 
@@ -337,11 +337,11 @@ func (h *Handler) validateModelNames(c fiber.Ctx, models []string) error {
 	seen := make(map[string]struct{}, len(models))
 	for _, name := range models {
 		if _, dup := seen[name]; dup {
-			return apierror.BadRequest(c, "duplicate model: "+name)
+			return responseWritten(apierror.BadRequest(c, "duplicate model: "+name))
 		}
 		seen[name] = struct{}{}
 		if _, err := h.Registry.Resolve(name); err != nil {
-			return apierror.BadRequest(c, "unknown model: "+name)
+			return responseWritten(apierror.BadRequest(c, "unknown model: "+name))
 		}
 	}
 	return nil
@@ -354,7 +354,7 @@ func (h *Handler) requireSubsetOfOrgModels(c fiber.Ctx, orgID string, models []s
 	orgModels, err := h.DB.GetOrgModelAccess(c.Context(), orgID)
 	if err != nil {
 		h.Log.ErrorContext(c.Context(), "set team model access: get org allowlist", slog.String("org_id", orgID), slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to validate org model access")
+		return responseWritten(apierror.InternalError(c, "failed to validate org model access"))
 	}
 
 	if len(orgModels) == 0 {
@@ -363,7 +363,7 @@ func (h *Handler) requireSubsetOfOrgModels(c fiber.Ctx, orgID string, models []s
 
 	for _, name := range models {
 		if !slices.Contains(orgModels, name) {
-			return apierror.BadRequest(c, "model not allowed by org: "+name)
+			return responseWritten(apierror.BadRequest(c, "model not allowed by org: "+name))
 		}
 	}
 	return nil
@@ -378,22 +378,22 @@ func (h *Handler) requireSubsetOfKeyEffectiveModels(c fiber.Ctx, orgID, keyID st
 	key, err := h.DB.GetAPIKey(c.Context(), keyID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			return apierror.NotFound(c, "api key not found")
+			return responseWritten(apierror.NotFound(c, "api key not found"))
 		}
 		h.Log.ErrorContext(c.Context(), "set key model access: get key", slog.String("key_id", keyID), slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to validate key model access")
+		return responseWritten(apierror.InternalError(c, "failed to validate key model access"))
 	}
 
 	if key.TeamID != nil && *key.TeamID != "" {
 		teamModels, err := h.DB.GetTeamModelAccess(c.Context(), *key.TeamID)
 		if err != nil {
 			h.Log.ErrorContext(c.Context(), "set key model access: get team allowlist", slog.String("team_id", *key.TeamID), slog.String("error", err.Error()))
-			return apierror.InternalError(c, "failed to validate team model access")
+			return responseWritten(apierror.InternalError(c, "failed to validate team model access"))
 		}
 		if len(teamModels) > 0 {
 			for _, name := range models {
 				if !slices.Contains(teamModels, name) {
-					return apierror.BadRequest(c, "model not allowed by team: "+name)
+					return responseWritten(apierror.BadRequest(c, "model not allowed by team: "+name))
 				}
 			}
 		}
@@ -409,13 +409,13 @@ func (h *Handler) requireTeamBelongsToOrg(c fiber.Ctx, teamID, orgID string) err
 	team, err := h.DB.GetTeam(c.Context(), teamID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			return apierror.NotFound(c, "team not found")
+			return responseWritten(apierror.NotFound(c, "team not found"))
 		}
 		h.Log.ErrorContext(c.Context(), "validate team ownership", slog.String("team_id", teamID), slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to validate team")
+		return responseWritten(apierror.InternalError(c, "failed to validate team"))
 	}
 	if team.OrgID != orgID {
-		return apierror.NotFound(c, "team not found")
+		return responseWritten(apierror.NotFound(c, "team not found"))
 	}
 	return nil
 }
@@ -427,13 +427,13 @@ func (h *Handler) requireKeyBelongsToOrg(c fiber.Ctx, keyID, orgID string) error
 	key, err := h.DB.GetAPIKey(c.Context(), keyID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			return apierror.NotFound(c, "api key not found")
+			return responseWritten(apierror.NotFound(c, "api key not found"))
 		}
 		h.Log.ErrorContext(c.Context(), "validate api key ownership", slog.String("key_id", keyID), slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to validate api key")
+		return responseWritten(apierror.InternalError(c, "failed to validate api key"))
 	}
 	if key.OrgID != orgID {
-		return apierror.NotFound(c, "api key not found")
+		return responseWritten(apierror.NotFound(c, "api key not found"))
 	}
 	return nil
 }

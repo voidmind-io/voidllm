@@ -246,7 +246,7 @@ func (h *Handler) CreateTeamAlias(c fiber.Ctx) error {
 	}
 
 	if err := h.requireTeamBelongsToOrg(c, teamID, orgID); err != nil {
-		return err
+		return handled(err)
 	}
 
 	var req createModelAliasRequest
@@ -321,7 +321,7 @@ func (h *Handler) ListTeamAliases(c fiber.Ctx) error {
 	}
 
 	if err := h.requireTeamBelongsToOrg(c, teamID, orgID); err != nil {
-		return err
+		return handled(err)
 	}
 
 	aliases, err := h.DB.ListModelAliases(c.Context(), "team", teamID)
@@ -368,7 +368,7 @@ func (h *Handler) DeleteTeamAlias(c fiber.Ctx) error {
 	}
 
 	if err := h.requireTeamBelongsToOrg(c, teamID, orgID); err != nil {
-		return err
+		return handled(err)
 	}
 
 	if err := h.DB.DeleteModelAlias(c.Context(), aliasID, "team", teamID); err != nil {

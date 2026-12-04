@@ -412,6 +412,13 @@ func TestSetOrgMCPAccess_Validation(t *testing.T) {
 				b, _ := io.ReadAll(resp.Body)
 				t.Errorf("status = %d, want %d; body: %s", resp.StatusCode, tc.wantStatus, b)
 			}
+			stored, err := database.GetOrgMCPAccess(context.Background(), org.ID)
+			if err != nil {
+				t.Fatalf("GetOrgMCPAccess: %v", err)
+			}
+			if len(stored) != 0 {
+				t.Errorf("rejected request persisted org MCP access %v", stored)
+			}
 		})
 	}
 }
@@ -566,6 +573,13 @@ func TestSetTeamMCPAccess_SubsetConstraint(t *testing.T) {
 	if teamDenyResp.StatusCode != fiber.StatusBadRequest {
 		b, _ := io.ReadAll(teamDenyResp.Body)
 		t.Errorf("team set C (not in org): status = %d, want 400; body: %s", teamDenyResp.StatusCode, b)
+	}
+	stored, err := database.GetTeamMCPAccess(context.Background(), team.ID)
+	if err != nil {
+		t.Fatalf("GetTeamMCPAccess: %v", err)
+	}
+	if len(stored) != 1 || stored[0] != serverA.ID {
+		t.Errorf("team MCP access = %v, want only [%s] (rejected request must not persist)", stored, serverA.ID)
 	}
 }
 
@@ -794,6 +808,13 @@ func TestSetKeyMCPAccess_SubsetConstraint(t *testing.T) {
 	if denyResp.StatusCode != fiber.StatusBadRequest {
 		b, _ := io.ReadAll(denyResp.Body)
 		t.Errorf("key set C (not in org): status = %d, want 400; body: %s", denyResp.StatusCode, b)
+	}
+	stored, err := database.GetKeyMCPAccess(context.Background(), apiKey.ID)
+	if err != nil {
+		t.Fatalf("GetKeyMCPAccess: %v", err)
+	}
+	if len(stored) != 1 || stored[0] != serverA.ID {
+		t.Errorf("key MCP access = %v, want only [%s] (rejected request must not persist)", stored, serverA.ID)
 	}
 }
 

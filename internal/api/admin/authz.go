@@ -13,6 +13,34 @@ import (
 	"github.com/voidmind-io/voidllm/internal/db"
 )
 
+// errResponseWritten is returned by helpers that have already written a
+// complete error response to the Fiber context. A helper that is checked by its
+// caller must never return the result of an apierror function directly, because
+// those return nil when the response was written successfully and the caller
+// would continue as if the check had passed. Callers pass the helper's error
+// through handled.
+var errResponseWritten = errors.New("response already written")
+
+// responseWritten turns the result of an apierror call made by a validation
+// helper into the helper's return value: a failed write is surfaced as is,
+// otherwise the helper reports errResponseWritten so its caller stops.
+func responseWritten(writeErr error) error {
+	if writeErr != nil {
+		return writeErr
+	}
+	return errResponseWritten
+}
+
+// handled converts the error returned by a response-writing helper into the
+// value a handler should return. The errResponseWritten sentinel maps to nil
+// because the response is already complete; any other error is returned as is.
+func handled(err error) error {
+	if errors.Is(err, errResponseWritten) {
+		return nil
+	}
+	return err
+}
+
 // requireOrgAccess checks that the caller belongs to the target org with at least
 // the member role. System admins pass regardless of OrgID.
 // On success it returns the caller's KeyInfo and true.

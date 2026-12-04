@@ -450,18 +450,18 @@ func (h *Handler) createMCPServerWithToken(c fiber.Ctx, params db.CreateMCPServe
 // is denied.
 func checkMCPServerReadPermission(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
 	if ki == nil {
-		return apierror.Unauthorized(c, "authentication required")
+		return responseWritten(apierror.Unauthorized(c, "authentication required"))
 	}
 	if ki.Role == auth.RoleSystemAdmin {
 		return nil
 	}
 	// Global servers are readable by system_admin only.
 	if server.OrgID == nil {
-		return apierror.Forbidden(c, "system_admin role required to access global servers")
+		return responseWritten(apierror.Forbidden(c, "system_admin role required to access global servers"))
 	}
 	// Org- or team-scoped: caller must belong to the same org.
 	if *server.OrgID != ki.OrgID {
-		return apierror.Forbidden(c, "access denied")
+		return responseWritten(apierror.Forbidden(c, "access denied"))
 	}
 	if server.TeamID != nil {
 		// Team-scoped: readable by org_admin (or higher) of the server's org,
@@ -470,7 +470,7 @@ func checkMCPServerReadPermission(c fiber.Ctx, server *db.MCPServer, ki *auth.Ke
 		// service-account key carries its service account's team in
 		// KeyInfo.TeamID (see auth.KeyInfoFromRecord).
 		if ki.Role != auth.RoleOrgAdmin && ki.TeamID != *server.TeamID {
-			return apierror.Forbidden(c, "access denied: server belongs to a different team")
+			return responseWritten(apierror.Forbidden(c, "access denied: server belongs to a different team"))
 		}
 	}
 	return nil
@@ -481,21 +481,21 @@ func checkMCPServerReadPermission(c fiber.Ctx, server *db.MCPServer, ki *auth.Ke
 // 403 response and returns an error when access is denied.
 func checkMCPServerScopePermission(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
 	if ki == nil {
-		return apierror.Forbidden(c, "authentication required")
+		return responseWritten(apierror.Forbidden(c, "authentication required"))
 	}
 
 	if server.TeamID != nil {
 		// Team-scoped: team_admin or higher, and the caller must belong to the same org.
 		if ki.Role != auth.RoleTeamAdmin && ki.Role != auth.RoleOrgAdmin && ki.Role != auth.RoleSystemAdmin {
-			return apierror.Forbidden(c, "team_admin role required to modify this server")
+			return responseWritten(apierror.Forbidden(c, "team_admin role required to modify this server"))
 		}
 		if ki.Role != auth.RoleSystemAdmin && *server.OrgID != ki.OrgID {
-			return apierror.Forbidden(c, "access denied: server belongs to a different organization")
+			return responseWritten(apierror.Forbidden(c, "access denied: server belongs to a different organization"))
 		}
 		// Team admins are scoped to their own team — they must not mutate servers
 		// belonging to sibling teams within the same org.
 		if ki.Role == auth.RoleTeamAdmin && ki.TeamID != *server.TeamID {
-			return apierror.Forbidden(c, "access denied: server belongs to a different team")
+			return responseWritten(apierror.Forbidden(c, "access denied: server belongs to a different team"))
 		}
 		return nil
 	}
@@ -503,17 +503,17 @@ func checkMCPServerScopePermission(c fiber.Ctx, server *db.MCPServer, ki *auth.K
 	if server.OrgID != nil {
 		// Org-scoped: org_admin or higher, and the caller must belong to the same org.
 		if ki.Role != auth.RoleOrgAdmin && ki.Role != auth.RoleSystemAdmin {
-			return apierror.Forbidden(c, "org_admin role required to modify this server")
+			return responseWritten(apierror.Forbidden(c, "org_admin role required to modify this server"))
 		}
 		if ki.Role != auth.RoleSystemAdmin && *server.OrgID != ki.OrgID {
-			return apierror.Forbidden(c, "access denied: server belongs to a different organization")
+			return responseWritten(apierror.Forbidden(c, "access denied: server belongs to a different organization"))
 		}
 		return nil
 	}
 
 	// Global: system_admin only.
 	if ki.Role != auth.RoleSystemAdmin {
-		return apierror.Forbidden(c, "system_admin role required to modify global servers")
+		return responseWritten(apierror.Forbidden(c, "system_admin role required to modify global servers"))
 	}
 	return nil
 }
@@ -906,7 +906,7 @@ func (h *Handler) GetMCPServer(c fiber.Ctx) error {
 
 	ki := auth.KeyInfoFromCtx(c)
 	if permErr := checkMCPServerReadPermission(c, s, ki); permErr != nil {
-		return permErr
+		return handled(permErr)
 	}
 
 	return c.JSON(mcpServerToResponse(s))
@@ -947,7 +947,7 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 
 	ki := auth.KeyInfoFromCtx(c)
 	if permErr := checkMCPServerScopePermission(c, existing, ki); permErr != nil {
-		return permErr
+		return handled(permErr)
 	}
 
 	var req updateMCPServerRequest
@@ -1203,7 +1203,7 @@ func (h *Handler) DeleteMCPServer(c fiber.Ctx) error {
 
 	ki := auth.KeyInfoFromCtx(c)
 	if permErr := checkMCPServerScopePermission(c, existing, ki); permErr != nil {
-		return permErr
+		return handled(permErr)
 	}
 
 	if err := h.DB.DeleteMCPServer(ctx, id); err != nil {
@@ -1279,7 +1279,10 @@ func (h *Handler) DeactivateMCPServer(c fiber.Ctx) error {
 
 // setMCPServerActive is the shared implementation for ActivateMCPServer and
 // DeactivateMCPServer. It fetches the server, checks scope permissions, and
-// writes the updated is_active value.
+// writes the updated is_active value. It writes its own error responses and
+// returns the result of apierror calls directly, so it must only ever be used
+// as a tail return (`return h.setMCPServerActive(...)`) of a route handler,
+// never as a check whose error a caller inspects.
 func (h *Handler) setMCPServerActive(c fiber.Ctx, active bool) error {
 	ctx := c.Context()
 	serverID := c.Params("server_id")
@@ -1296,7 +1299,7 @@ func (h *Handler) setMCPServerActive(c fiber.Ctx, active bool) error {
 
 	ki := auth.KeyInfoFromCtx(c)
 	if permErr := checkMCPServerScopePermission(c, server, ki); permErr != nil {
-		return permErr
+		return handled(permErr)
 	}
 
 	updated, err := h.DB.UpdateMCPServer(ctx, serverID, db.UpdateMCPServerParams{IsActive: &active})
@@ -1405,7 +1408,7 @@ func (h *Handler) ListMCPServerBlocklist(c fiber.Ctx) error {
 
 	ki := auth.KeyInfoFromCtx(c)
 	if permErr := checkMCPServerReadPermission(c, server, ki); permErr != nil {
-		return permErr
+		return handled(permErr)
 	}
 
 	entries, err := h.DB.ListToolBlocklist(ctx, serverID)
@@ -1454,7 +1457,7 @@ func (h *Handler) AddMCPServerBlocklist(c fiber.Ctx) error {
 
 	ki := auth.KeyInfoFromCtx(c)
 	if permErr := checkMCPServerScopePermission(c, server, ki); permErr != nil {
-		return permErr
+		return handled(permErr)
 	}
 
 	var req addMCPBlocklistRequest
@@ -1530,7 +1533,7 @@ func (h *Handler) RemoveMCPServerBlocklist(c fiber.Ctx) error {
 
 	ki := auth.KeyInfoFromCtx(c)
 	if permErr := checkMCPServerScopePermission(c, server, ki); permErr != nil {
-		return permErr
+		return handled(permErr)
 	}
 
 	if err := h.DB.DeleteToolBlocklistEntry(ctx, serverID, toolName); err != nil {
@@ -1584,7 +1587,7 @@ func (h *Handler) HandleRefreshMCPServerTools(c fiber.Ctx) error {
 
 	ki := auth.KeyInfoFromCtx(c)
 	if permErr := checkMCPServerReadPermission(c, server, ki); permErr != nil {
-		return permErr
+		return handled(permErr)
 	}
 
 	if h.ToolCache == nil {
@@ -1657,7 +1660,7 @@ func (h *Handler) HandleListMCPServerTools(c fiber.Ctx) error {
 
 	ki := auth.KeyInfoFromCtx(c)
 	if permErr := checkMCPServerReadPermission(c, server, ki); permErr != nil {
-		return permErr
+		return handled(permErr)
 	}
 
 	if h.ToolCache == nil {
@@ -1732,7 +1735,7 @@ func (h *Handler) TestMCPServerConnection(c fiber.Ctx) error {
 
 	ki := auth.KeyInfoFromCtx(c)
 	if permErr := checkMCPServerScopePermission(c, s, ki); permErr != nil {
-		return permErr
+		return handled(permErr)
 	}
 
 	// Build a transport using the same helper as the proxy path — handles both

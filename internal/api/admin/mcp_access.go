@@ -11,11 +11,6 @@ import (
 	"github.com/voidmind-io/voidllm/internal/db"
 )
 
-// errMCPAccessResponseWritten is returned by validation helpers that have
-// already written a complete error response to the Fiber context. Callers
-// map this to nil so Fiber treats the response as sent.
-var errMCPAccessResponseWritten = errors.New("mcp access: response written")
-
 // mcpAccessRequest is the JSON body accepted by the Set*MCPAccess handlers.
 type mcpAccessRequest struct {
 	Servers []string `json:"servers"`
@@ -91,7 +86,7 @@ func (h *Handler) SetOrgMCPAccess(c fiber.Ctx) error {
 	}
 
 	if err := h.validateMCPServerIDs(c, req.Servers); err != nil {
-		return nil // response already written
+		return handled(err)
 	}
 
 	if err := h.DB.SetOrgMCPAccess(c.Context(), orgID, req.Servers); err != nil {
@@ -133,7 +128,7 @@ func (h *Handler) GetTeamMCPAccess(c fiber.Ctx) error {
 	}
 
 	if err := h.requireTeamBelongsToOrg(c, teamID, orgID); err != nil {
-		return err
+		return handled(err)
 	}
 
 	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
@@ -191,7 +186,7 @@ func (h *Handler) SetTeamMCPAccess(c fiber.Ctx) error {
 	}
 
 	if err := h.requireTeamBelongsToOrg(c, teamID, orgID); err != nil {
-		return err
+		return handled(err)
 	}
 
 	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
@@ -211,12 +206,12 @@ func (h *Handler) SetTeamMCPAccess(c fiber.Ctx) error {
 	}
 
 	if err := h.validateMCPServerIDs(c, req.Servers); err != nil {
-		return nil // response already written
+		return handled(err)
 	}
 
 	if len(req.Servers) > 0 {
 		if err := h.requireSubsetOfOrgMCPServers(c, orgID, req.Servers); err != nil {
-			return nil // response already written
+			return handled(err)
 		}
 	}
 
@@ -257,7 +252,7 @@ func (h *Handler) GetKeyMCPAccess(c fiber.Ctx) error {
 	}
 
 	if err := h.requireKeyBelongsToOrg(c, keyID, orgID); err != nil {
-		return err
+		return handled(err)
 	}
 
 	servers, err := h.DB.GetKeyMCPAccess(c.Context(), keyID)
@@ -301,7 +296,7 @@ func (h *Handler) SetKeyMCPAccess(c fiber.Ctx) error {
 	}
 
 	if err := h.requireKeyBelongsToOrg(c, keyID, orgID); err != nil {
-		return err
+		return handled(err)
 	}
 
 	var req mcpAccessRequest
@@ -310,12 +305,12 @@ func (h *Handler) SetKeyMCPAccess(c fiber.Ctx) error {
 	}
 
 	if err := h.validateMCPServerIDs(c, req.Servers); err != nil {
-		return nil // response already written
+		return handled(err)
 	}
 
 	if len(req.Servers) > 0 {
 		if err := h.requireSubsetOfKeyEffectiveMCPServers(c, orgID, keyID, req.Servers); err != nil {
-			return nil // response already written
+			return handled(err)
 		}
 	}
 
@@ -375,31 +370,26 @@ func (h *Handler) validateMCPServerIDs(c fiber.Ctx, serverIDs []string) error {
 	seen := make(map[string]struct{}, len(serverIDs))
 	for _, id := range serverIDs {
 		if _, dup := seen[id]; dup {
-			apierror.BadRequest(c, "duplicate server: "+id)
-			return errMCPAccessResponseWritten
+			return responseWritten(apierror.BadRequest(c, "duplicate server: "+id))
 		}
 		seen[id] = struct{}{}
 
 		s, err := h.DB.GetMCPServer(c.Context(), id)
 		if err != nil {
 			if errors.Is(err, db.ErrNotFound) {
-				apierror.BadRequest(c, "unknown MCP server: "+id)
-				return errMCPAccessResponseWritten
+				return responseWritten(apierror.BadRequest(c, "unknown MCP server: "+id))
 			}
 			h.Log.ErrorContext(c.Context(), "validate mcp server ids",
 				slog.String("server_id", id), slog.String("error", err.Error()))
-			apierror.InternalError(c, "failed to validate MCP server")
-			return errMCPAccessResponseWritten
+			return responseWritten(apierror.InternalError(c, "failed to validate MCP server"))
 		}
 
 		if s.OrgID != nil || s.TeamID != nil {
-			apierror.BadRequest(c, "server is not global: "+id)
-			return errMCPAccessResponseWritten
+			return responseWritten(apierror.BadRequest(c, "server is not global: "+id))
 		}
 
 		if !s.IsActive {
-			apierror.BadRequest(c, "server is not active: "+id)
-			return errMCPAccessResponseWritten
+			return responseWritten(apierror.BadRequest(c, "server is not active: "+id))
 		}
 	}
 	return nil
@@ -413,19 +403,16 @@ func (h *Handler) requireSubsetOfOrgMCPServers(c fiber.Ctx, orgID string, server
 	orgServers, err := h.DB.GetOrgMCPAccess(c.Context(), orgID)
 	if err != nil {
 		h.Log.ErrorContext(c.Context(), "set team mcp access: get org allowlist", slog.String("org_id", orgID), slog.String("error", err.Error()))
-		apierror.InternalError(c, "failed to validate org mcp access")
-		return errMCPAccessResponseWritten
+		return responseWritten(apierror.InternalError(c, "failed to validate org mcp access"))
 	}
 
 	if len(orgServers) == 0 {
-		apierror.BadRequest(c, "organization has no MCP servers allowed")
-		return errMCPAccessResponseWritten
+		return responseWritten(apierror.BadRequest(c, "organization has no MCP servers allowed"))
 	}
 
 	for _, id := range serverIDs {
 		if !slices.Contains(orgServers, id) {
-			apierror.BadRequest(c, "server not allowed by org: "+id)
-			return errMCPAccessResponseWritten
+			return responseWritten(apierror.BadRequest(c, "server not allowed by org: "+id))
 		}
 	}
 	return nil
@@ -440,26 +427,22 @@ func (h *Handler) requireSubsetOfKeyEffectiveMCPServers(c fiber.Ctx, orgID, keyI
 	key, err := h.DB.GetAPIKey(c.Context(), keyID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			apierror.NotFound(c, "api key not found")
-			return errMCPAccessResponseWritten
+			return responseWritten(apierror.NotFound(c, "api key not found"))
 		}
 		h.Log.ErrorContext(c.Context(), "set key mcp access: get key", slog.String("key_id", keyID), slog.String("error", err.Error()))
-		apierror.InternalError(c, "failed to validate key mcp access")
-		return errMCPAccessResponseWritten
+		return responseWritten(apierror.InternalError(c, "failed to validate key mcp access"))
 	}
 
 	if key.TeamID != nil && *key.TeamID != "" {
 		teamServers, err := h.DB.GetTeamMCPAccess(c.Context(), *key.TeamID)
 		if err != nil {
 			h.Log.ErrorContext(c.Context(), "set key mcp access: get team allowlist", slog.String("team_id", *key.TeamID), slog.String("error", err.Error()))
-			apierror.InternalError(c, "failed to validate team mcp access")
-			return errMCPAccessResponseWritten
+			return responseWritten(apierror.InternalError(c, "failed to validate team mcp access"))
 		}
 		if len(teamServers) > 0 {
 			for _, id := range serverIDs {
 				if !slices.Contains(teamServers, id) {
-					apierror.BadRequest(c, "server not allowed by team: "+id)
-					return errMCPAccessResponseWritten
+					return responseWritten(apierror.BadRequest(c, "server not allowed by team: "+id))
 				}
 			}
 		}

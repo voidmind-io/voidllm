@@ -218,6 +218,16 @@ func TestSetOrgModelAccess(t *testing.T) {
 				return
 			}
 
+			if tc.wantStatus != fiber.StatusOK {
+				stored, err := database.GetOrgModelAccess(context.Background(), org.ID)
+				if err != nil {
+					t.Fatalf("GetOrgModelAccess: %v", err)
+				}
+				if len(stored) != 0 {
+					t.Errorf("rejected request persisted org models %v", stored)
+				}
+			}
+
 			if tc.wantModels != nil {
 				var got map[string]any
 				decodeBody(t, resp.Body, &got)
@@ -497,6 +507,16 @@ func TestSetTeamModelAccess(t *testing.T) {
 				b, _ := io.ReadAll(resp.Body)
 				t.Errorf("status = %d, want %d; body: %s", resp.StatusCode, tc.wantStatus, b)
 			}
+
+			if tc.wantStatus != fiber.StatusOK {
+				stored, err := database.GetTeamModelAccess(context.Background(), team.ID)
+				if err != nil {
+					t.Fatalf("GetTeamModelAccess: %v", err)
+				}
+				if len(stored) != 0 {
+					t.Errorf("rejected request persisted team models %v", stored)
+				}
+			}
 		})
 	}
 }
@@ -626,5 +646,8 @@ func TestSetTeamModelAccess_MostRestrictiveWins(t *testing.T) {
 	if teamResp.StatusCode != fiber.StatusBadRequest {
 		b, _ := io.ReadAll(teamResp.Body)
 		t.Errorf("status = %d, want 400 (model not allowed by org); body: %s", teamResp.StatusCode, b)
+	}
+	if stored, err := database.GetTeamModelAccess(context.Background(), team.ID); err != nil || len(stored) != 0 {
+		t.Errorf("rejected request persisted team models %v (err %v)", stored, err)
 	}
 }

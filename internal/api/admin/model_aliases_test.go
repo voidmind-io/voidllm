@@ -597,6 +597,16 @@ func TestCreateTeamAlias(t *testing.T) {
 				return
 			}
 
+			if tc.wantStatus != fiber.StatusCreated {
+				stored, err := database.ListModelAliases(context.Background(), "team", team.ID)
+				if err != nil {
+					t.Fatalf("ListModelAliases: %v", err)
+				}
+				if len(stored) != 0 {
+					t.Errorf("rejected request persisted aliases %v", stored)
+				}
+			}
+
 			if tc.checkField != "" {
 				var got map[string]any
 				decodeBody(t, resp.Body, &got)

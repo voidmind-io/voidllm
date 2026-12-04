@@ -573,10 +573,14 @@ func TestGetMCPServer_API_MemberForbiddenForGlobalServer(t *testing.T) {
 
 	resp := mcpServerRequest(t, app, http.MethodGet,
 		"/api/v1/mcp-servers/"+s.ID, memberKey, nil)
-	resp.Body.Close()
+	defer resp.Body.Close()
 
 	if resp.StatusCode != fiber.StatusForbidden {
 		t.Errorf("status = %d, want 403 for member reading global server", resp.StatusCode)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(b), "global-server.example.com") {
+		t.Errorf("403 body leaks the server: %s", b)
 	}
 }
 
@@ -702,6 +706,13 @@ func TestUpdateMCPServer_API_OrgAdminForbiddenForGlobal(t *testing.T) {
 
 	if resp.StatusCode != fiber.StatusForbidden {
 		t.Errorf("status = %d, want 403 for org admin patching global server", resp.StatusCode)
+	}
+	got, err := database.GetMCPServer(context.Background(), s.ID)
+	if err != nil {
+		t.Fatalf("get server: %v", err)
+	}
+	if got.Name != "Global Server" {
+		t.Errorf("rejected PATCH persisted name %q", got.Name)
 	}
 }
 
