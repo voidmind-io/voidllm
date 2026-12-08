@@ -211,7 +211,7 @@ IDS=$(curl -sS https://api.openai.com/v1/models -H @<(printf 'Authorization: Bea
   | jq -r '.data[].id | select(test("tts|transcribe|whisper|dall-e|image|realtime|audio|embedding|moderation|search"; "i") | not)' | sort)
 for id in $IDS; do
   printf '%s ' "$id"
-  vl GET "/api/v1/pricing/catalog/lookup?provider=openai&name=$id" 2>/dev/null | jq -c '[.match.input_price_per_1m, .match.output_price_per_1m, .match.approximate] // "no price"' 2>/dev/null || echo "no price"
+  vl GET "/api/v1/pricing/catalog/lookup?provider=openai&name=$id" 2>/dev/null | jq -c 'if .match then [.match.input_price_per_1m, .match.output_price_per_1m, .match.approximate] else "no price" end'
 done
 ```
 
