@@ -58,7 +58,7 @@ export function CostLimitFields({
   const { isLoading: licenseLoading } = useLicense()
   const { data: me } = useMe()
   const currency = me?.currency ?? 'USD'
-  const unpriced = useUnpricedModels()
+  const { unpriced, catalogPriced } = useUnpricedModels()
 
   const dailyError = parseMoneyInput(dailyValue).error
   const monthlyError = parseMoneyInput(monthlyValue).error
@@ -106,6 +106,11 @@ export function CostLimitFields({
       {unpriced.length > 0 && (
         <p className="sm:col-span-2 text-xs text-text-tertiary">
           Requests to these models count as 0 toward cost limits: {unpriced.join(', ')}
+        </p>
+      )}
+      {catalogPriced.length > 0 && (
+        <p className="sm:col-span-2 text-xs text-text-tertiary">
+          Priced per request from the official list prices: {catalogPriced.join(', ')}
         </p>
       )}
     </>

@@ -28,6 +28,7 @@ import { useToast } from '../hooks/useToast'
 import { useLicense } from '../hooks/useLicense'
 import { providerBadgeVariant, isKnownProvider } from '../lib/providers'
 import type { ProviderKey } from '../lib/providers'
+import { ModelIdSearch } from '../components/features/ModelIdSearch'
 import { PriceListHint } from '../components/features/PriceListHint'
 import { PriceReviewDialog } from '../components/features/PriceReviewDialog'
 import { Banner } from '../components/ui/Banner'
@@ -846,6 +847,47 @@ interface InlineDeploymentFormErrors {
   api_key?: string
 }
 
+interface TestResult {
+  success: boolean
+  message: string
+  models?: string[]
+}
+
+function TestModelList({ models, onPick }: { models: string[]; onPick: (id: string) => void }) {
+  const [open, setOpen] = useState(false)
+  if (models.length === 0) return null
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="text-xs text-accent hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        {open ? 'Hide' : 'Show'} {models.length} model {models.length === 1 ? 'id' : 'ids'}
+      </button>
+      {open && (
+        <ul
+          aria-label="Models returned by the endpoint"
+          className="max-h-48 overflow-y-auto rounded-md border border-border bg-bg-secondary"
+        >
+          {models.map((id) => (
+            <li key={id}>
+              <button
+                type="button"
+                onClick={() => onPick(id)}
+                className="w-full px-3 py-1 text-left font-mono text-xs text-text-secondary hover:bg-bg-tertiary hover:text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                {id}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
   const [mode, setMode] = useState<'single' | 'loadbalanced'>('single')
 
@@ -883,7 +925,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
   const [depFormErrors, setDepFormErrors] = useState<InlineDeploymentFormErrors>({})
 
   const [errors, setErrors] = useState<FormErrors>({})
-  const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null)
+  const [testResult, setTestResult] = useState<TestResult | null>(null)
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
   const submittingRef = useRef(false)
@@ -975,7 +1017,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
         body.bedrock_auth = bedrockAuth
         if (isIam && bedrockRoleArn.trim()) body.bedrock_role_arn = bedrockRoleArn.trim()
       }
-      const res = await apiClient<{ success: boolean; message: string }>('/models/test-connection', {
+      const res = await apiClient<TestResult>('/models/test-connection', {
         method: 'POST',
         body: JSON.stringify(body),
       })
@@ -1321,6 +1363,9 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
           error={nameError}
           disabled={isPending}
         />
+        {mode === 'single' && (
+          <ModelIdSearch provider={provider} onSelect={setName} disabled={isPending} />
+        )}
         <Select
           label="Type"
           options={MODEL_TYPE_OPTIONS}
@@ -1380,6 +1425,9 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
                 </span>
               )}
             </div>
+            {testResult?.success && testResult.models && (
+              <TestModelList models={testResult.models} onPick={setName} />
+            )}
             {isBedrock && (
               <BedrockFields
                 region={region}
@@ -2118,6 +2166,7 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
           error={nameError}
           disabled={updateModel.isPending}
         />
+        <ModelIdSearch provider={provider} onSelect={setName} disabled={updateModel.isPending} />
         <Select
           label="Provider"
           options={providerOptionsFor(isPattern)}

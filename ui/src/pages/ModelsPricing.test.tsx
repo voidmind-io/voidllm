@@ -57,6 +57,8 @@ interface Setup {
   lookup?: { status: number; body: unknown }
   suggestions?: unknown[]
   patchStatus?: Record<string, number>
+  catalogModels?: { status: number; body: unknown }
+  testConnection?: unknown
 }
 
 function install(s: Setup) {
@@ -73,6 +75,11 @@ function install(s: Setup) {
         statusText: status < 400 ? 'OK' : 'error',
         json: () => Promise.resolve(body),
       })
+      if (url.includes('/pricing/catalog/models')) {
+        const c = s.catalogModels ?? { status: 200, body: { data: [], source: 'models.dev', snapshot_date: '2026-11-30' } }
+        return reply(c.status, c.body)
+      }
+      if (url.includes('/models/test-connection')) return reply(200, s.testConnection ?? { success: true, message: 'ok' })
       if (url.includes('/pricing/catalog/lookup')) {
         const l = s.lookup ?? { status: 404, body: { error: { message: 'no match' } } }
         return reply(l.status, l.body)
@@ -427,5 +434,78 @@ describe('bulk list price suggestions', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: /apply selected \(1\)/i }))
     await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1))
     expect(calls.filter((c) => c.method === 'PATCH')[0].url).toBe('/api/v1/models/m1')
+  })
+})
+
+
+describe('model id search and test connection', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const NANO = {
+    model_id: 'gpt-5-nano',
+    canonical_id: 'gpt-5-nano',
+    type: 'chat',
+    release_date: '2025-08-07',
+    input_price_per_1m: 0.05,
+    output_price_per_1m: 0.4,
+  }
+
+  it('searches the catalog for the provider and fills the name on select', async () => {
+    const calls = install({
+      models: [makeModel()],
+      catalogModels: { status: 200, body: { data: [NANO], source: 'models.dev', snapshot_date: '2026-11-30' } },
+    })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.type(within(dialog).getByLabelText('Find model id'), 'nano')
+    const option = await within(dialog).findByRole('button', { name: /gpt-5-nano/ })
+    expect(option).toHaveTextContent('2025-08-07')
+    expect(option).toHaveTextContent('0.05')
+    await waitFor(() =>
+      expect(calls.some((c) => c.url.includes('/pricing/catalog/models') && c.url.includes('provider=openai') && c.url.includes('q=nano'))).toBe(true),
+    )
+    await userEvent.click(await within(dialog).findByRole('button', { name: /gpt-5-nano/ }))
+    expect(within(dialog).getByLabelText('Name')).toHaveValue('gpt-5-nano')
+  })
+
+  it('shows an empty state when nothing matches', async () => {
+    install({ models: [makeModel()] })
+    renderPage()
+    const dialog = await openCreate()
+    expect(await within(dialog).findByText(/no matching model ids/i)).toBeInTheDocument()
+  })
+
+  it('shows an error with retry when the search fails', async () => {
+    install({ models: [makeModel()], catalogModels: { status: 500, body: { error: { message: 'boom' } } } })
+    renderPage()
+    const dialog = await openCreate()
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/could not load model ids/i)
+    expect(within(dialog).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('hides the search for self-hosted providers', async () => {
+    install({ models: [makeModel()] })
+    renderPage()
+    const dialog = await openCreate()
+    expect(await within(dialog).findByLabelText('Find model id')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('combobox', { name: /provider/i }))
+    await userEvent.click(await screen.findByRole('option', { name: 'vLLM' }))
+    expect(within(dialog).queryByLabelText('Find model id')).toBeNull()
+  })
+
+  it('lists returned model ids after test connection and fills the name on click', async () => {
+    install({
+      models: [makeModel()],
+      testConnection: { success: true, message: 'Connected, 2 models', models: ['gpt-5-nano', 'gpt-5'] },
+    })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.type(within(dialog).getByLabelText(/base url/i), 'https://api.example.com/v1')
+    await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
+    await userEvent.click(await within(dialog).findByRole('button', { name: /show 2 model ids/i }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'gpt-5' }))
+    expect(within(dialog).getByLabelText('Name')).toHaveValue('gpt-5')
   })
 })
