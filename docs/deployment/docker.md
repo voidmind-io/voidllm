@@ -72,15 +72,17 @@ docker-compose up -d
 
 The `-v voidllm_data:/data` mount keeps your SQLite database across container restarts. Without it, you lose all users, keys, and usage data when the container stops.
 
-You can also use a bind mount to a local directory:
+You can also use a bind mount to a local directory, which makes the database file visible at `./data/voidllm.db`. The container runs as the non-root user `voidllm`, so the host directory must be writable by that user. Otherwise VoidLLM fails to start with `unable to open database file (14)`. Look up the user's ids and give the directory to them:
 
 ```bash
+docker run --rm --entrypoint id ghcr.io/voidmind-io/voidllm:latest
+mkdir -p data && sudo chown <uid>:<gid> data
 docker run -p 8080:8080 \
   -v $(pwd)/data:/data \
   ...
 ```
 
-This makes the database file visible at `./data/voidllm.db` - easier to back up and inspect.
+If you do not want to manage ownership, use the named volume above.
 
 The image runs as the non-root user `voidllm` (UID 101, GID 102). A bind-mounted directory must be writable by that user, otherwise VoidLLM refuses to start and reports the directory, the process ids and the directory owner and mode. Fix it with:
 
