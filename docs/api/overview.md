@@ -229,7 +229,7 @@ Rotating a key carries its daily and monthly token and cost budget over to the n
 
 ### Other routes
 
-These are registered in `internal/api/admin/routes.go` and are not in the [OpenAPI spec](swagger.yaml) yet:
+These are registered in `internal/api/admin/routes.go`. Most are in the [OpenAPI spec](swagger.yaml) too, which is generated from the handler annotations and is the complete reference:
 
 - MCP server management: `/api/v1/mcp-servers`, `/api/v1/orgs/:org_id/mcp-servers`, `/api/v1/orgs/:org_id/teams/:team_id/mcp-servers`, and per-server routes under `/api/v1/mcp-servers/:server_id` (activate, test, blocklist, tools, refresh).
 - MCP access control: `mcp-access` under the org, team and key paths, and `/api/v1/orgs/:org_id/available-mcp-servers`.
