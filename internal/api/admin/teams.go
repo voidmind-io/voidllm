@@ -127,9 +127,9 @@ func teamToResponse(t *db.Team, memberCount, keyCount int) teamResponse {
 		MonthlyCostLimit:  t.MonthlyCostLimit,
 		MemberCount:       memberCount,
 		KeyCount:          keyCount,
-		CreatedAt:         t.CreatedAt,
-		UpdatedAt:         t.UpdatedAt,
-		DeletedAt:         t.DeletedAt,
+		CreatedAt:         db.CanonicalTimestamp(t.CreatedAt),
+		UpdatedAt:         db.CanonicalTimestamp(t.UpdatedAt),
+		DeletedAt:         db.CanonicalTimestampPtr(t.DeletedAt),
 	}
 }
 

@@ -107,6 +107,7 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 
 	// Suggested list prices (suggestions only, nothing is applied).
 	api.Get("/pricing/catalog/lookup", auth.RequireRole(auth.RoleOrgAdmin), handler.LookupPricing)
+	api.Get("/pricing/catalog/models", auth.RequireRole(auth.RoleOrgAdmin), handler.SearchPricingCatalog)
 	api.Get("/pricing/catalog/info", auth.RequireRole(auth.RoleOrgAdmin), handler.PricingCatalogInfo)
 	api.Get("/pricing/suggestions", auth.RequireRole(auth.RoleSystemAdmin), handler.PricingSuggestions)
 

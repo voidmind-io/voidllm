@@ -227,8 +227,8 @@ func (h *Handler) toBudgetAlertResponse(ch *db.BudgetAlertChannel) budgetAlertCh
 		Thresholds:       ch.Thresholds,
 		Scopes:           ch.Scopes,
 		Enabled:          ch.Enabled,
-		CreatedAt:        ch.CreatedAt,
-		UpdatedAt:        ch.UpdatedAt,
+		CreatedAt:        db.CanonicalTimestamp(ch.CreatedAt),
+		UpdatedAt:        db.CanonicalTimestamp(ch.UpdatedAt),
 	}
 	if resp.Thresholds == nil {
 		resp.Thresholds = []int{}
@@ -691,10 +691,10 @@ func (h *Handler) ListBudgetAlertEvents(c fiber.Ctx) error {
 		item := budgetAlertEventResponse{
 			ID: e.ID, ChannelID: e.ChannelID, ChannelName: e.ChannelName, Scope: e.Scope, ScopeID: e.ScopeID,
 			ScopeName: e.ScopeName, Metric: e.Metric, Window: e.Window, Threshold: e.Threshold, Status: e.Status,
-			Attempts: e.Attempts, LastErrorCode: e.LastErrorCode, CreatedAt: e.CreatedAt,
+			Attempts: e.Attempts, LastErrorCode: e.LastErrorCode, CreatedAt: db.CanonicalTimestamp(e.CreatedAt),
 		}
 		if e.SentAt != "" {
-			sentAt := e.SentAt
+			sentAt := db.CanonicalTimestamp(e.SentAt)
 			item.SentAt = &sentAt
 		}
 		resp.Data = append(resp.Data, item)

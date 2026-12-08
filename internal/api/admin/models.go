@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -321,8 +322,8 @@ func modelToResponse(m *db.Model, fallbackName string) modelResponse {
 		IsPattern:             m.MatchPrefix && modelpattern.IsValidPattern(m.Name),
 		MatchPrefix:           m.MatchPrefix,
 		ProbeModel:            m.ProbeModel,
-		CreatedAt:             m.CreatedAt,
-		UpdatedAt:             m.UpdatedAt,
+		CreatedAt:             db.CanonicalTimestamp(m.CreatedAt),
+		UpdatedAt:             db.CanonicalTimestamp(m.UpdatedAt),
 	}
 }
 
@@ -1591,9 +1592,49 @@ type testConnectionRequest struct {
 }
 
 // testConnectionResponse is the JSON response returned by TestModelConnection.
+//
+// The request itself succeeded whenever a response is returned, so the HTTP
+// status is 200 and Success carries the outcome of the probe.
 type testConnectionResponse struct {
-	Success bool   `json:"success"`
+	// Success reports whether the upstream answered the probe successfully.
+	Success bool `json:"success"`
+	// Message describes the outcome.
 	Message string `json:"message"`
+	// Models lists the model ids the upstream reported, sorted and capped at
+	// 500. Only present when a models-list probe ran and its response parsed.
+	Models []string `json:"models,omitempty"`
+}
+
+const (
+	// testConnectionMaxBody is the most bytes of a probe response that are read.
+	testConnectionMaxBody = 1 << 20
+	// testConnectionMaxModels caps the number of model ids returned.
+	testConnectionMaxModels = 500
+	// testConnectionMaxIDLen is the longest model id returned.
+	testConnectionMaxIDLen = 256
+)
+
+// modelIDsFromList returns the distinct, non-empty model ids of a models-list
+// response, sorted and capped at testConnectionMaxModels. Ids longer than
+// testConnectionMaxIDLen are skipped.
+func modelIDsFromList(ids []string) []string {
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id == "" || len(id) > testConnectionMaxIDLen {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	if len(out) > testConnectionMaxModels {
+		out = out[:testConnectionMaxModels]
+	}
+	return out
 }
 
 // validateProviderIdentity checks that req carries the identity fields required
@@ -1730,7 +1771,7 @@ func validateBedrockFields(region, modelID, modelType string) string {
 // and authentication without persisting any data.
 //
 // @Summary      Test upstream provider connectivity
-// @Description  Probes the provider's /models endpoint to verify URL and API key without persisting any data. Requires system admin.
+// @Description  Probes the provider's /models endpoint to verify URL and API key without persisting any data. The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its ids (sorted, at most 500). Requires system admin.
 // @Tags         models
 // @Accept       json
 // @Produce      json
@@ -1890,7 +1931,17 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 		})
 	}
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, testConnectionMaxBody))
+	if readErr != nil {
+		h.Log.WarnContext(ctx, "test-connection: read response failed",
+			slog.String("url", req.BaseURL),
+			slog.String("error", readErr.Error()),
+		)
+		return c.JSON(testConnectionResponse{
+			Success: true,
+			Message: "connected successfully.",
+		})
+	}
 
 	// Only a models-list probe response has the OpenAI models-list envelope;
 	// a chat-probe fallback response (issued for azure/vertex/gemini) has a
@@ -1903,9 +1954,14 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 		}
 
 		if err := jsonx.Unmarshal(body, &modelsResp); err == nil && len(modelsResp.Data) > 0 {
+			ids := make([]string, len(modelsResp.Data))
+			for i, d := range modelsResp.Data {
+				ids[i] = d.ID
+			}
 			return c.JSON(testConnectionResponse{
 				Success: true,
 				Message: fmt.Sprintf("connected successfully. %d models available.", len(modelsResp.Data)),
+				Models:  modelIDsFromList(ids),
 			})
 		}
 	}

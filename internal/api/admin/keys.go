@@ -168,11 +168,11 @@ func apiKeyToResponse(k *db.APIKey) apiKeyResponse {
 		TokensPerMinute:   k.TokensPerMinute,
 		DailyCostLimit:    k.DailyCostLimit,
 		MonthlyCostLimit:  k.MonthlyCostLimit,
-		ExpiresAt:         k.ExpiresAt,
-		LastUsedAt:        k.LastUsedAt,
+		ExpiresAt:         db.CanonicalTimestampPtr(k.ExpiresAt),
+		LastUsedAt:        db.CanonicalTimestampPtr(k.LastUsedAt),
 		CreatedBy:         k.CreatedBy,
-		CreatedAt:         k.CreatedAt,
-		UpdatedAt:         k.UpdatedAt,
+		CreatedAt:         db.CanonicalTimestamp(k.CreatedAt),
+		UpdatedAt:         db.CanonicalTimestamp(k.UpdatedAt),
 	}
 }
 
@@ -648,10 +648,10 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 		TokensPerMinute:   apiKey.TokensPerMinute,
 		DailyCostLimit:    apiKey.DailyCostLimit,
 		MonthlyCostLimit:  apiKey.MonthlyCostLimit,
-		ExpiresAt:         apiKey.ExpiresAt,
+		ExpiresAt:         db.CanonicalTimestampPtr(apiKey.ExpiresAt),
 		CreatedBy:         apiKey.CreatedBy,
-		CreatedAt:         apiKey.CreatedAt,
-		UpdatedAt:         apiKey.UpdatedAt,
+		CreatedAt:         db.CanonicalTimestamp(apiKey.CreatedAt),
+		UpdatedAt:         db.CanonicalTimestamp(apiKey.UpdatedAt),
 	}
 	return c.Status(fiber.StatusCreated).JSON(resp)
 }
@@ -1313,12 +1313,12 @@ func (h *Handler) RotateAPIKey(c fiber.Ctx) error {
 			ID:        newKey.ID,
 			Key:       plaintextKey,
 			Hint:      newKey.KeyHint,
-			ExpiresAt: newKey.ExpiresAt,
+			ExpiresAt: db.CanonicalTimestampPtr(newKey.ExpiresAt),
 		},
 		OldKey: rotatedKeyInfo{
 			ID:        updatedOld.ID,
 			Hint:      updatedOld.KeyHint,
-			ExpiresAt: updatedOld.ExpiresAt,
+			ExpiresAt: db.CanonicalTimestampPtr(updatedOld.ExpiresAt),
 		},
 	}
 	return c.JSON(resp)

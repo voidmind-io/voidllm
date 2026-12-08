@@ -286,6 +286,10 @@ type availableModel struct {
 	// Pattern is true for a wildcard entry such as "claude-*": any model id
 	// starting with the text before the "*" is served by it.
 	Pattern bool `json:"pattern"`
+	// Examples lists concrete model ids that a pattern entry serves, taken
+	// from the price catalog and filtered by the caller's access, newest
+	// release first. Only set on pattern entries that have any.
+	Examples []string `json:"examples,omitempty"`
 }
 
 // availableModelsResponse is the JSON body returned by AvailableModels.
@@ -299,7 +303,7 @@ type availableModelsResponse struct {
 // Any authenticated key may call this endpoint — no additional role is required.
 //
 // @Summary      List models available to the authenticated key
-// @Description  Returns models accessible to the caller's org, team, and key scope.
+// @Description  Returns models accessible to the caller's org, team, and key scope. Wildcard entries are marked pattern and carry examples: concrete model ids from the price catalog that the entry serves and the caller may use, newest first.
 // @Tags         auth
 // @Produce      json
 // @Success      200  {object}  availableModelsResponse
@@ -313,6 +317,7 @@ func (h *Handler) AvailableModels(c fiber.Ctx) error {
 	}
 
 	allModels := h.Registry.ListInfo()
+	catalog := h.catalog()
 
 	models := make([]availableModel, 0, len(allModels))
 	for _, m := range allModels {
@@ -321,7 +326,15 @@ func (h *Handler) AvailableModels(c fiber.Ctx) error {
 			if modelType == "" {
 				modelType = "chat"
 			}
-			models = append(models, availableModel{Name: m.Name, Type: modelType, Pattern: m.Pattern})
+			entry := availableModel{Name: m.Name, Type: modelType, Pattern: m.Pattern}
+			if m.Pattern {
+				for _, x := range h.Registry.ExpandPattern(catalog, m.Name) {
+					if h.AccessCache == nil || h.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, x.ID, m.Name) {
+						entry.Examples = append(entry.Examples, x.ID)
+					}
+				}
+			}
+			models = append(models, entry)
 		}
 	}
 	// Concrete ids granted one by one that a pattern entry serves are listed as

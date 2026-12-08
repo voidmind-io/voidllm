@@ -34,7 +34,7 @@ The proxy forwards requests to upstream LLM providers. Any OpenAI-compatible end
 | `POST /v1/images/generations` | Image generation |
 | `POST /v1/audio/transcriptions` | Audio transcription |
 | `POST /v1/audio/speech` | Text to speech |
-| `GET /v1/models` | List available models |
+| `GET /v1/models` | List available models. A wildcard entry such as `claude-*` is listed as the concrete model ids of the price catalog that it serves and that the key may use, see [Pattern entries](../configuration.md#pattern-entries) |
 | `POST /v1/messages` | Anthropic Messages API, native passthrough (streaming supported). `provider: anthropic` only, see [Native endpoints](#native-endpoints) |
 | `POST /v1/messages/count_tokens` | Anthropic token counting, native passthrough. `provider: anthropic` only |
 | `POST /v1/responses` | OpenAI Responses API, native passthrough (streaming supported). `provider: openai`, `custom`, `vllm` or `ollama` only |
@@ -86,6 +86,8 @@ No prompt or response content is stored, logged or persisted on these endpoints,
 ## Admin API (`/api/v1/*`)
 
 Management endpoints for organizations, teams, users, keys, models, and MCP servers. Roles are described in [RBAC](../security/rbac.md). Routes below are grouped as registered in `internal/api/admin/routes.go`.
+
+Timestamps in Admin API responses (`created_at`, `updated_at`, `expires_at`, `last_used_at` and so on) are RFC 3339 in UTC with second precision, for example `2026-12-01T09:30:00Z`, on SQLite and PostgreSQL alike.
 
 ### Current user
 | Method | Endpoint |
@@ -187,6 +189,10 @@ Rotating a key carries its daily and monthly token and cost budget over to the n
 | `GET` | `/api/v1/models/:model_id/deployments` |
 | `PATCH` | `/api/v1/models/:model_id/deployments/:deployment_id` |
 | `DELETE` | `/api/v1/models/:model_id/deployments/:deployment_id` |
+
+`POST /api/v1/models/test-connection` answers with HTTP 200 whenever the probe could be run, and `success` tells whether the upstream accepted it. When the provider returned a model list, `models` holds its ids (sorted, at most 500), so you can pick the exact upstream id. `GET /api/v1/pricing/catalog/models` searches the built-in price catalog for the same purpose, see [Model pricing](../models/pricing.md).
+
+`POST /api/v1/users` returns the created user together with `org_id` and `org_role`, the organization membership that was created with it.
 
 ### Model access
 | Method | Endpoint |
@@ -293,6 +299,7 @@ curl -X PATCH $VOIDLLM/api/v1/orgs/$ORG_ID/keys/$KEY_ID \
   "currency": "USD",
   "cost_enforced": true,
   "unpriced_models": ["llama-local"],
+  "catalog_priced_models": ["claude-*"],
   "budgets": [
     {
       "scope": "team",
@@ -315,6 +322,7 @@ curl -X PATCH $VOIDLLM/api/v1/orgs/$ORG_ID/keys/$KEY_ID \
 | `currency` | ISO 4217 code of all cost values (`settings.currency`) |
 | `cost_enforced` | Whether the current license enforces cost budgets. When `false`, cost budgets are listed but not enforced |
 | `unpriced_models` | Models the caller may use that have no price configured. Their requests count as zero cost |
+| `catalog_priced_models` | Pattern entries (for example `claude-*`) the caller may use that have no price of their own but are priced per request from the official list price catalog. Always present, empty when `currency` is not `USD` or no such entry exists |
 | `budgets` | One entry per budget (scope, metric and window), highest `percent` first |
 | `budgets[].scope` | `org`, `team`, `user` or `key` |
 | `budgets[].metric` | `tokens` or `cost` |

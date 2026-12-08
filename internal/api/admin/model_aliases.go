@@ -40,7 +40,7 @@ func modelAliasToResponse(a *db.ModelAlias) modelAliasResponse {
 		OrgID:     a.OrgID,
 		TeamID:    a.TeamID,
 		CreatedBy: a.CreatedBy,
-		CreatedAt: a.CreatedAt,
+		CreatedAt: db.CanonicalTimestamp(a.CreatedAt),
 	}
 }
 

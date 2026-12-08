@@ -1,8 +1,6 @@
 package admin
 
 import (
-	"github.com/voidmind-io/voidllm/internal/config"
-	"github.com/voidmind-io/voidllm/internal/proxy"
 	"log/slog"
 	"sort"
 	"time"
@@ -11,7 +9,10 @@ import (
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/budgetstatus"
+	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/license"
+	"github.com/voidmind-io/voidllm/internal/pricing"
+	"github.com/voidmind-io/voidllm/internal/proxy"
 )
 
 const (
@@ -39,10 +40,16 @@ type budgetStatusResponse struct {
 	CostEnforced bool `json:"cost_enforced"`
 	// UnpricedModels lists the models without any configured price; their
 	// requests count as zero cost. A pattern entry (name ending with "*")
-	// without a price is listed too: its requests are priced from the list
-	// price catalog when the concrete model is in it and are rejected while a
-	// cost limit applies when it is not.
+	// without a price is listed too when the instance currency is not USD or
+	// the entry's provider has no list prices (self-hosted providers).
 	UnpricedModels []string `json:"unpriced_models"`
+	// CatalogPricedModels lists the pattern entries without a price of their
+	// own that are priced per request from the official list price catalog by
+	// the concrete model id. It is always present and only filled when the
+	// instance currency is USD (or unset), because list prices are USD. A
+	// request for a model the catalog does not list is rejected while a cost
+	// limit applies.
+	CatalogPricedModels []string `json:"catalog_priced_models"`
 	// Budgets lists the visible budgets, highest percent first.
 	Budgets []budgetStatusEntry `json:"budgets"`
 	// Warnings lists the budgets at or above 80 percent.
@@ -92,12 +99,14 @@ func (h *Handler) BudgetStatus(c fiber.Ctx) error {
 		entries = entries[:maxBudgetStatusEntries]
 	}
 
+	unpriced, catalogPriced := h.unpricedModels(keyInfo)
 	resp := budgetStatusResponse{
-		Currency:       h.Currency,
-		CostEnforced:   h.License != nil && license.CostBudgetsEnabled(h.License.Load()),
-		UnpricedModels: h.unpricedModels(keyInfo),
-		Budgets:        entries,
-		Warnings:       []budgetStatusEntry{},
+		Currency:            h.Currency,
+		CostEnforced:        h.License != nil && license.CostBudgetsEnabled(h.License.Load()),
+		UnpricedModels:      unpriced,
+		CatalogPricedModels: catalogPriced,
+		Budgets:             entries,
+		Warnings:            []budgetStatusEntry{},
 	}
 	if resp.Budgets == nil {
 		resp.Budgets = []budgetStatusEntry{}
@@ -137,26 +146,34 @@ func (h *Handler) budgetNow() time.Time {
 
 // unpricedModels returns the sorted names of the registry models whose prices
 // are all zero and that the caller may access, using the same access check as
-// /me/available-models. The result is never nil.
-func (h *Handler) unpricedModels(caller *auth.KeyInfo) []string {
-	names := []string{}
+// /me/available-models, split in two lists. The first holds the models that
+// really have no price. The second holds the pattern entries that have none of
+// their own but are priced per request from the list price catalog: only when
+// the instance currency is USD (the currency of the catalog) and the entry's
+// provider has catalog prices. Neither result is nil.
+func (h *Handler) unpricedModels(caller *auth.KeyInfo) (unpriced, catalogPriced []string) {
+	unpriced = []string{}
+	catalogPriced = []string{}
 	if h.Registry == nil {
-		return names
+		return unpriced, catalogPriced
 	}
+	listPrices := h.instanceCurrency() == currencyUSD
 	for _, m := range h.Registry.AllModels() {
-		p := m.Pricing
-		if p.InputPer1M != 0 || p.OutputPer1M != 0 || p.CachedInputPer1M != 0 || p.CacheWritePer1M != 0 {
+		if hasExplicitModelPrice(m.Pricing) {
 			continue
 		}
 		if h.AccessCache != nil && !h.AccessCache.Check(caller.OrgID, caller.TeamID, caller.ID, m.Name, m.Name) {
 			continue
 		}
-		names = append(names, m.Name)
+		if m.IsPattern() && listPrices && catalogServes(m) {
+			catalogPriced = append(catalogPriced, m.Name)
+			continue
+		}
+		unpriced = append(unpriced, m.Name)
 	}
 	// Concrete ids granted one by one that a pattern entry serves, and that
 	// neither the entry nor the list price catalog prices.
 	cat := h.catalog()
-	listPrices := h.instanceCurrency() == currencyUSD
 	for _, g := range proxy.ConcreteGrants(h.Registry, h.AccessCache, caller.OrgID, caller.TeamID, caller.ID) {
 		if hasExplicitModelPrice(g.Pricing) {
 			continue
@@ -166,10 +183,25 @@ func (h *Handler) unpricedModels(caller *auth.KeyInfo) []string {
 				continue
 			}
 		}
-		names = append(names, g.ConcreteID())
+		unpriced = append(unpriced, g.ConcreteID())
 	}
-	sort.Strings(names)
-	return names
+	sort.Strings(unpriced)
+	sort.Strings(catalogPriced)
+	return unpriced, catalogPriced
+}
+
+// catalogServes reports whether the list price catalog has prices for every
+// provider that serves the model.
+func catalogServes(m proxy.Model) bool {
+	if len(m.Deployments) == 0 {
+		return pricing.ValidProvider(m.Provider)
+	}
+	for _, d := range m.Deployments {
+		if !pricing.ValidProvider(d.Provider) {
+			return false
+		}
+	}
+	return true
 }
 
 // hasExplicitModelPrice reports whether any of the four prices is set.

@@ -130,9 +130,9 @@ func orgToResponse(o *db.OrgWithCounts) orgResponse {
 		MonthlyCostLimit:  o.MonthlyCostLimit,
 		MemberCount:       o.MemberCount,
 		TeamCount:         o.TeamCount,
-		CreatedAt:         o.CreatedAt,
-		UpdatedAt:         o.UpdatedAt,
-		DeletedAt:         o.DeletedAt,
+		CreatedAt:         db.CanonicalTimestamp(o.CreatedAt),
+		UpdatedAt:         db.CanonicalTimestamp(o.UpdatedAt),
+		DeletedAt:         db.CanonicalTimestampPtr(o.DeletedAt),
 	}
 }
 

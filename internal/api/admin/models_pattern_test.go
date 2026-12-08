@@ -244,12 +244,13 @@ func TestModelPattern_AccessNamesAndSubsets(t *testing.T) {
 	}
 }
 
-func TestModelPattern_PricingSuggestionListsUnpricedPattern(t *testing.T) {
+func TestModelPattern_PricingSuggestionSkipsCatalogPricedPattern(t *testing.T) {
 	t.Parallel()
 
 	app, database, keyCache := setupTestApp(t, "file:modelpat_suggestions?mode=memory&cache=private")
 	key := addTestKey(t, keyCache, auth.RoleSystemAdmin, "")
-	unpriced := mustCreateModelRow(t, database, db.CreateModelParams{Name: "claude-*", MatchPrefix: true, Provider: "anthropic", Source: "api"})
+	_ = mustCreateModelRow(t, database, db.CreateModelParams{Name: "claude-*", MatchPrefix: true, Provider: "anthropic", Source: "api"})
+	unpriced := mustCreateModelRow(t, database, db.CreateModelParams{Name: "local-*", MatchPrefix: true, Provider: "vllm", Source: "api"})
 	_ = mustCreateModelRow(t, database, db.CreateModelParams{Name: "gpt-*", MatchPrefix: true, Provider: "openai", Source: "api", InputPricePer1M: 1, OutputPricePer1M: 2})
 
 	status, body := pricingGet(t, app, key, "/api/v1/pricing/suggestions")
@@ -258,7 +259,7 @@ func TestModelPattern_PricingSuggestionListsUnpricedPattern(t *testing.T) {
 	}
 	data, _ := body["data"].([]any)
 	if len(data) != 1 {
-		t.Fatalf("suggestions = %v, want only the unpriced pattern entry", data)
+		t.Fatalf("suggestions = %v, want only the self-hosted pattern entry (claude-* is priced from the catalog)", data)
 	}
 	s := data[0].(map[string]any)
 	if s["model_id"] != unpriced.ID || s["reason"] != "unpriced" || s["pattern"] != true {
@@ -266,18 +267,22 @@ func TestModelPattern_PricingSuggestionListsUnpricedPattern(t *testing.T) {
 	}
 }
 
-func TestModelPattern_BudgetUnpricedModelsIncludesPattern(t *testing.T) {
+func TestModelPattern_BudgetCatalogPricedModelsListsPattern(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	models := []config.ModelConfig{
 		{Name: "claude-*", Match: "prefix", Provider: "anthropic", BaseURL: "http://localhost:1"},
 		{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: "http://localhost:1", Pricing: config.PricingConfig{InputPer1M: 1, OutputPer1M: 2}},
+		{Name: "local-*", Match: "prefix", Provider: "vllm", BaseURL: "http://localhost:1"},
 	}
 	f := newBudgetFixture(t, "BudgetPatternUnpriced", true, now, models)
 	got := f.status(t, f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, ID: "pm", UserID: f.userB.ID}))
-	if !equalStrings(got.UnpricedModels, []string{"claude-*"}) {
-		t.Errorf("unpriced_models = %v, want [claude-*]", got.UnpricedModels)
+	if !equalStrings(got.UnpricedModels, []string{"local-*"}) {
+		t.Errorf("unpriced_models = %v, want [local-*]", got.UnpricedModels)
+	}
+	if !equalStrings(got.CatalogPricedModels, []string{"claude-*"}) {
+		t.Errorf("catalog_priced_models = %v, want [claude-*]", got.CatalogPricedModels)
 	}
 }
 

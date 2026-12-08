@@ -65,9 +65,9 @@ func serviceAccountToResponse(sa *db.ServiceAccountWithCounts) serviceAccountRes
 		TeamID:    sa.TeamID,
 		CreatedBy: sa.CreatedBy,
 		KeyCount:  sa.KeyCount,
-		CreatedAt: sa.CreatedAt,
-		UpdatedAt: sa.UpdatedAt,
-		DeletedAt: sa.DeletedAt,
+		CreatedAt: db.CanonicalTimestamp(sa.CreatedAt),
+		UpdatedAt: db.CanonicalTimestamp(sa.UpdatedAt),
+		DeletedAt: db.CanonicalTimestampPtr(sa.DeletedAt),
 	}
 }
 

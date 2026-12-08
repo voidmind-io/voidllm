@@ -51,7 +51,7 @@ func teamMembershipToResponse(m *db.TeamMembership) teamMembershipResponse {
 		TeamID:    m.TeamID,
 		UserID:    m.UserID,
 		Role:      m.Role,
-		CreatedAt: m.CreatedAt,
+		CreatedAt: db.CanonicalTimestamp(m.CreatedAt),
 	}
 }
 
