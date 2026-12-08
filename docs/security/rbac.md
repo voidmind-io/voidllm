@@ -85,6 +85,26 @@ Cost budgets need a Pro license (or higher):
   The license is checked on each request, so enforcement starts and stops
   without a restart.
 
+### Limit spend on one model
+
+There is no per-model budget. Limits apply to a key, user, team or org across all the models it may use. To cap what is spent on one expensive model, give that model its own key and restrict the key to it:
+
+1. Create a key for the purpose, either a service-account key (`key_type: sa_key`) or a user key, with a `monthly_cost_limit` (Pro).
+2. Restrict that key to the model with a key allowlist: `PUT /api/v1/orgs/:org_id/keys/:key_id/model-access` with `{"models": ["claude-opus-*"]}`. A pattern entry such as `claude-opus-*` allows every model it matches. The models must also be allowed at the org and team level.
+3. Hand out that key only for work that needs the expensive model. Everything else uses the normal keys, which can exclude the model with their own allowlist.
+
+```bash
+curl -X POST "$VOIDLLM/api/v1/orgs/$ORG_ID/keys" \
+  -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "opus-budget", "key_type": "sa_key", "service_account_id": "'$SA_ID'", "monthly_cost_limit": "200.00"}'
+
+curl -X PUT "$VOIDLLM/api/v1/orgs/$ORG_ID/keys/$KEY_ID/model-access" \
+  -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: application/json" \
+  -d '{"models": ["claude-opus-*"]}'
+```
+
+The cap is per key: ten such keys have ten budgets, and a team's total spend on the model is not limited as a whole. To bound a whole team, also set a team cost limit, which applies to all of that team's keys together.
+
 ### Who may set limits
 
 The same rules apply to request, token and cost limits:

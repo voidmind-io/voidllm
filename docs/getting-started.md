@@ -34,7 +34,7 @@ Available for: Linux (amd64, arm64), Windows (amd64, arm64), macOS (amd64, arm64
 
 The database defaults to `./voidllm.db` in the current directory. No config file required - VoidLLM starts with sensible defaults and the bootstrap wizard handles initial setup.
 
-On first start, VoidLLM prints your credentials to stdout:
+On first start, VoidLLM prints your credentials once, to stderr:
 
 ```
 ========================================

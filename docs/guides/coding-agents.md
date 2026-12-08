@@ -93,7 +93,7 @@ Limits (tokens per day and month, tokens per minute, cost per day and month, req
 
 ## Setup
 
-The examples use `$VOIDLLM` for your base URL and `$ADMIN_KEY` for a `vl_uk_` key with the org admin role. IDs come from the responses of the previous call.
+You can also have an agent do this setup for you, see [Set Up VoidLLM with an AI Agent](agent-setup.md). The examples use `$VOIDLLM` for your base URL and `$ADMIN_KEY` for a `vl_uk_` key with the org admin role. IDs come from the responses of the previous call.
 
 ### 1. Add models
 
@@ -305,6 +305,7 @@ Note that the provider still sees the prompts. Your agreement with OpenAI, Anthr
 
 ## Related
 
+- [Set Up VoidLLM with an AI Agent](agent-setup.md) - let an agent do the setup in this guide through the Admin API
 - [RBAC](../security/rbac.md) - roles, limits inheritance, model access
 - [IDE Integration](../mcp/ide-integration.md) - Cursor, Windsurf, Claude Code
 - [Provider Setup](../models/providers.md) - OpenAI, Anthropic and others

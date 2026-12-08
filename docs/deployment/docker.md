@@ -19,7 +19,7 @@ docker run -d --name voidllm \
   ghcr.io/voidmind-io/voidllm:latest
 ```
 
-On first start, VoidLLM prints your credentials to stdout:
+On first start, VoidLLM prints your credentials once, to stderr:
 
 ```
 ========================================

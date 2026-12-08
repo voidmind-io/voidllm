@@ -56,7 +56,7 @@ Save these values somewhere secure. You will need the encryption key if you move
 
 ## First Start
 
-On first start, VoidLLM creates a SQLite database (`voidllm.db`) in the current directory and prints bootstrap credentials:
+On first start, VoidLLM creates a SQLite database (`voidllm.db`) in the current directory and prints bootstrap credentials once, to stderr:
 
     ========================================
      BOOTSTRAP COMPLETE - COPY THESE NOW
