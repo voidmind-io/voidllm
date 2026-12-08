@@ -21,7 +21,7 @@ func TestReduceShard_Fixtures(t *testing.T) {
 		{"openai", "gpt-5.5", Entry{Input: 5, Output: fp(30), CachedInput: fp(0.5)}, true},
 		{"openai", "tts-1", Entry{}, false},
 		{"google-vertex", "text-embedding-005", Entry{}, false},
-		{"amazon-bedrock", "amazon.nova-2-multimodal-embeddings-v1:0", Entry{Input: 0.135, CanonicalID: "amazon/nova-2-multimodal-embeddings"}, true},
+		{"amazon-bedrock", "amazon.nova-2-multimodal-embeddings-v1:0", Entry{Input: 0.135, CanonicalID: "amazon/nova-2-multimodal-embeddings", Type: "embedding"}, true},
 		{"amazon-bedrock", "anthropic.claude-opus-4-7", Entry{Input: 5.5, Output: fp(27.5), CachedInput: fp(0.55), CacheWrite: fp(6.875), CanonicalID: "anthropic/claude-opus-4-7"}, true},
 		{"openai", "gpt-5.6-sol", Entry{Input: 5, Output: fp(30), CachedInput: fp(0.5), CanonicalID: "openai/gpt-5.6-sol"}, true},
 	}
@@ -77,7 +77,7 @@ func TestReduceShard_Rules(t *testing.T) {
 		"write-zero-5m": {Input: 1, Output: fp(2), CacheWrite: fp(2)},
 		"write-null-5m": {Input: 1, Output: fp(2), CacheWrite: fp(3)},
 		"zero-cache":    {Input: 1, Output: fp(2)},
-		"embedding":     {Input: 0.1},
+		"embedding":     {Input: 0.1, Type: "embedding"},
 		"tiered":        {Input: 1, Output: fp(3)},
 	}
 	if len(got) != len(want) {

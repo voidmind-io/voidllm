@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // shard is the subset of a models.dev v2 provider file that the reduction
@@ -15,6 +16,7 @@ type shard struct {
 type shardModel struct {
 	CanonicalID string `json:"canonical_id"`
 	Type        string `json:"type"`
+	ReleaseDate string `json:"release_date"`
 	Cost        struct {
 		Text *shardText `json:"text"`
 	} `json:"cost"`
@@ -56,7 +58,12 @@ func ReduceShard(data []byte) (map[string]Entry, error) {
 		if id == "" || t == nil || t.Input == nil || t.Input.Price == nil || t.Input.Unit != "" {
 			continue
 		}
-		e := Entry{Input: *t.Input.Price, CanonicalID: m.CanonicalID}
+		e := Entry{
+			Input:       *t.Input.Price,
+			CanonicalID: m.CanonicalID,
+			Type:        storedType(m.Type),
+			ReleaseDate: storedReleaseDate(m.ReleaseDate),
+		}
 		if t.Output != nil && t.Output.Unit != "" {
 			continue
 		}
@@ -76,6 +83,29 @@ func ReduceShard(data []byte) (map[string]Entry, error) {
 		out[id] = e
 	}
 	return out, nil
+}
+
+// storedType returns the model type to store: empty for chat models and for
+// types that are not a plain lowercase word, so remote data cannot inject
+// arbitrary text into the catalog.
+func storedType(t string) string {
+	if t == "" || t == KindChat || len(t) > 32 {
+		return ""
+	}
+	for i := 0; i < len(t); i++ {
+		if (t[i] < 'a' || t[i] > 'z') && t[i] != '_' && t[i] != '-' {
+			return ""
+		}
+	}
+	return t
+}
+
+// storedReleaseDate returns d when it is a YYYY-MM-DD date, else empty.
+func storedReleaseDate(d string) string {
+	if _, err := time.Parse(time.DateOnly, d); err != nil {
+		return ""
+	}
+	return d
 }
 
 func positive(p *float64) *float64 {
