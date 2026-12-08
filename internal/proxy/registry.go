@@ -217,6 +217,15 @@ type Registry struct {
 	sorted  []*Model          // pre-sorted by name for List()
 	// patterns holds the names of servable pattern entries, longest first.
 	patterns []string
+	// version counts the changes of the model set. Cached expansions are
+	// valid for one version only.
+	version uint64
+	// expMu guards exp. It is taken after mu.
+	expMu sync.Mutex
+	// exp caches the expansion of the pattern entries.
+	exp *expansionCache
+	// upstream supplies upstream model lists for pattern entries; may be nil.
+	upstream UpstreamModelSource
 }
 
 // classifyDestPrivate reports whether the destination host in rawURL is a
@@ -723,6 +732,7 @@ func copyModel(m *Model) Model {
 // rebuildSorted rebuilds the pre-sorted slice of model pointers from the models map.
 // It must be called with r.mu held for writing.
 func (r *Registry) rebuildSorted() {
+	r.version++
 	r.patterns = r.patterns[:0]
 	for name, m := range r.models {
 		if m.IsPattern() && m.servesPatterns() {

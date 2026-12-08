@@ -1,8 +1,12 @@
 package proxy
 
 import (
+	"sort"
+	"time"
+
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/auth"
+	"github.com/voidmind-io/voidllm/internal/pricing"
 )
 
 // modelEntry is the OpenAI-compatible representation of a single model as
@@ -28,40 +32,67 @@ type modelsResponse struct {
 // When AccessCache is set, each model is filtered through the in-memory
 // org/team/key access control allowlists. Models that fail the access check
 // are excluded (fail-closed).
+//
+// A pattern entry such as "claude-*" is not listed itself. It is replaced by
+// the concrete chat model ids the price catalog knows for its provider and
+// prefix (embedding ids for embedding entries), each of which must pass the
+// access check. Entries of providers without catalog ids list nothing; concrete
+// ids granted one by one are still listed. The result is sorted by id and has
+// no duplicates.
 func (p *ProxyHandler) ModelsHandler(c fiber.Ctx) error {
 	allModels := p.Registry.ListInfo()
 	keyInfo := auth.KeyInfoFromCtx(c)
 
-	var accessible []ModelInfo
-	if p.AccessCache == nil || keyInfo == nil {
-		// No access-control available: return everything.
-		accessible = allModels
-	} else {
-		accessible = make([]ModelInfo, 0, len(allModels))
-		for _, m := range allModels {
-			if p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, m.Name, m.Name) {
-				accessible = append(accessible, m)
-			}
-		}
+	allowed := func(id, entry string) bool {
+		return p.AccessCache == nil || keyInfo == nil ||
+			p.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, id, entry)
 	}
 
-	data := make([]modelEntry, len(accessible))
-	for i, m := range accessible {
-		data[i] = modelEntry{
-			ID:      m.Name,
-			Object:  "model",
-			Created: 0,
-			OwnedBy: "voidllm",
-			Aliases: m.Aliases,
+	var catalog *pricing.Catalog
+	if p.PriceCatalog != nil {
+		catalog = p.PriceCatalog.Catalog()
+	}
+
+	data := make([]modelEntry, 0, len(allModels))
+	seen := make(map[string]bool, len(allModels))
+	add := func(e modelEntry) {
+		if seen[e.ID] {
+			return
+		}
+		seen[e.ID] = true
+		data = append(data, e)
+	}
+	for _, m := range allModels {
+		if m.Pattern {
+			for _, x := range p.Registry.ExpandPattern(catalog, m.Name) {
+				if allowed(x.ID, m.Name) {
+					add(modelEntry{ID: x.ID, Object: "model", Created: releaseUnix(x.ReleaseDate), OwnedBy: "voidllm"})
+				}
+			}
+			continue
+		}
+		if allowed(m.Name, m.Name) {
+			add(modelEntry{ID: m.Name, Object: "model", OwnedBy: "voidllm", Aliases: m.Aliases})
 		}
 	}
 	// Concrete ids granted one by one that a pattern entry serves are listed
-	// as items of their own next to the pattern entry.
+	// as items of their own.
 	if keyInfo != nil {
 		for _, g := range ConcreteGrants(p.Registry, p.AccessCache, keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID) {
-			data = append(data, modelEntry{ID: g.ConcreteID(), Object: "model", OwnedBy: "voidllm"})
+			add(modelEntry{ID: g.ConcreteID(), Object: "model", OwnedBy: "voidllm"})
 		}
 	}
+	sort.Slice(data, func(i, j int) bool { return data[i].ID < data[j].ID })
 
 	return c.JSON(modelsResponse{Object: "list", Data: data})
+}
+
+// releaseUnix converts a YYYY-MM-DD release date to a Unix timestamp. It
+// returns 0 for an empty or malformed date.
+func releaseUnix(date string) int64 {
+	t, err := time.Parse(time.DateOnly, date)
+	if err != nil {
+		return 0
+	}
+	return t.Unix()
 }
