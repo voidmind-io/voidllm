@@ -1,7 +1,10 @@
 package db
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
+	"sync"
 	"time"
 )
 
@@ -56,6 +59,40 @@ func ParseStoredTimestamp(raw string) (time.Time, error) {
 		}
 	}
 	return time.Time{}, fmt.Errorf("parse stored timestamp %q: no matching layout", raw)
+}
+
+// canonicalWarnOnce makes CanonicalTimestamp log an unparseable value once.
+var canonicalWarnOnce sync.Once
+
+// CanonicalTimestamp renders a stored timestamp in the canonical API format
+// (TimestampLayout, UTC, second precision, "Z" suffix) whatever shape the
+// database returned it in: SQLite's CURRENT_TIMESTAMP text, PostgreSQL's
+// timestamptz text or an RFC 3339 value. It makes SQLite and PostgreSQL
+// responses identical. An empty or unparseable value is returned unchanged;
+// the first unparseable value is logged at debug level without its content.
+func CanonicalTimestamp(raw string) string {
+	if raw == "" {
+		return raw
+	}
+	t, err := ParseStoredTimestamp(raw)
+	if err != nil {
+		canonicalWarnOnce.Do(func() {
+			slog.Default().LogAttrs(context.Background(), slog.LevelDebug,
+				"timestamp has an unknown format, returned unchanged")
+		})
+		return raw
+	}
+	return FormatTimestamp(t)
+}
+
+// CanonicalTimestampPtr is CanonicalTimestamp for an optional timestamp. It
+// returns nil for nil and a new pointer otherwise.
+func CanonicalTimestampPtr(raw *string) *string {
+	if raw == nil {
+		return nil
+	}
+	v := CanonicalTimestamp(*raw)
+	return &v
 }
 
 // dayBucketExpr is a portable SQL expression, valid against a TEXT column

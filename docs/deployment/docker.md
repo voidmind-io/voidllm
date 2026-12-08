@@ -82,6 +82,14 @@ docker run -p 8080:8080 \
 
 This makes the database file visible at `./data/voidllm.db` - easier to back up and inspect.
 
+The image runs as the non-root user `voidllm` (UID 101, GID 102). A bind-mounted directory must be writable by that user, otherwise VoidLLM refuses to start and reports the directory, the process ids and the directory owner and mode. Fix it with:
+
+```bash
+mkdir -p data && sudo chown 101:102 data
+```
+
+or use a named volume (`-v voidllm_data:/data`), which Docker initializes with the right owner. In Kubernetes the Helm chart sets `runAsUser` and `fsGroup` to 1000 for the pod, which overrides the image user; the mounted volume is made writable through `fsGroup`.
+
 The Docker image sets `VOIDLLM_DATABASE_DSN=/data/voidllm.db` by default. Override this environment variable to change the database location.
 
 ## Environment Variables

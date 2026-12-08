@@ -10,7 +10,7 @@ order: 3
 
 The Helm chart and Docker image include production security defaults:
 
-- Non-root container user (`voidllm:voidllm`, UID 1000)
+- Non-root container user (`voidllm:voidllm`, UID 101, GID 102 in the Docker image; the Helm chart runs the pod as UID/GID 1000 via `runAsUser` and `fsGroup`, which overrides the image user in Kubernetes)
 - Read-only root filesystem
 - All Linux capabilities dropped
 - No privilege escalation
