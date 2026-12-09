@@ -2,6 +2,34 @@
 
 All notable changes to VoidLLM are documented in this file.
 
+## [0.0.36] - 2026-12-09
+
+### Features
+- `GET /v1/models` lists concrete model ids for wildcard entries such as `claude-*`, taken from the provider's own model list with the configured key (refreshed hourly, Anthropic and Gemini pages followed, built-in catalog as fallback), filtered by access lists and scoped aliases; non-chat models are left out of chat entries (#369)
+- Catalog search `GET /api/v1/pricing/catalog/models?provider=&q=&type=`; the model dialog gets a model id search, the Playground suggests concrete ids for wildcard entries (#369)
+- `POST /api/v1/models/test-connection` returns the provider's model ids (`models`, `total`, `truncated`); the model dialog shows them (#369)
+- Budget status lists wildcard entries priced per request from the catalog under `catalog_priced_models` instead of `unpriced_models` (#369)
+- `POST /api/v1/users` returns the new member's `org_id` and `org_role` (#369)
+- Guide: set up VoidLLM with an AI agent (Claude Code, Codex or any LLM with a shell) through the Admin API; the docs are also published as markdown and `llms.txt` on voidllm.ai (#367)
+
+### Fixes
+- Creating org or team model aliases through the Admin API and UI failed with HTTP 500; keys without a user now get a clear 403 for aliases and invites, and replacing an invite no longer loses the existing one on failure (#368)
+- Admin timestamps are RFC 3339 UTC on SQLite and PostgreSQL; the UI showed SQLite times shifted by the browser's UTC offset (#369)
+- Clear startup error when the SQLite data directory is not writable, naming the directory, its owner and the process user (#369)
+- OpenAPI spec regenerated and checked in CI; bootstrap credentials documented as printed to stderr (#367)
+- Test stability for the budget alerts UI (#370)
+
+### Dependencies
+- modernc.org/sqlite 1.63.0, fasthttp 1.80.0, sonic 1.15.5, AWS SDK credentials 1.21.3; UI: react-router 7.18.7, recharts 3.11.1, typescript-eslint 8.74.0, globals 17.14.0; CI actions (CodeQL, Scorecard, Cosign installer, Codecov) (#366)
+
+### Upgrade notes
+- `GET /v1/models` no longer lists wildcard names like `claude-*`; it lists the concrete ids behind them. A wildcard on a self-hosted provider lists its ids after the first successful fetch (#369).
+- Admin API timestamps (`created_at`, `updated_at`, `expires_at`, ...) are now RFC 3339 UTC (`2026-12-09T10:11:12Z`) instead of the database's native format (#369).
+- `budgets/status`: catalog-priced wildcard entries moved from `unpriced_models` to the new `catalog_priced_models` (#369).
+- The Docker image user is pinned to uid 101 / gid 102 (unchanged from earlier images). Bind mounts must be writable by that user; named volumes need nothing (#369).
+
+---
+
 ## [0.0.35] - 2026-12-04
 
 ### Features
