@@ -66,7 +66,7 @@ which proxies to believe:
 server:
   trusted_proxies:
     - "203.0.113.10"        # the exact address of your reverse proxy
-    - "10.42.0.0/24"        # or the narrow range your proxies run in
+    - "10.42.0.0/24"        # or a narrow range holding only the proxies
   proxy_header: X-Forwarded-For   # default
 ```
 
@@ -78,7 +78,8 @@ TCP peer address is used. The Helm chart leaves it empty; set it to the pod CIDR
 controller.
 
 When the connection comes from a trusted proxy, VoidLLM reads the header from the right and skips
-every address that falls inside a trusted entry. The first address that is not trusted is the client.
+every address that falls inside a trusted entry. The rightmost address that is not trusted is the
+client; when every address in the header is trusted, the leftmost valid entry is used instead.
 Entries a client prepends on the left are not used as long as the client itself is outside the trusted
 entries. Addresses are normalised, so different spellings of one IPv6 address count as one client.
 
@@ -86,7 +87,7 @@ entries. Addresses are normalised, so different spellings of one IPv6 address co
 lies in a trusted range is skipped like a proxy, and the next entry to its left, which that client
 controls, is used instead. The login throttle then no longer limits that client. Therefore:
 
-- List only the exact proxy addresses or the narrowest CIDR that covers them.
+- List only the exact proxy addresses or the narrowest CIDR that covers them. A CIDR must cover only the ingress controller pods or nodes (for example a dedicated node pool), never the whole pod network, because workload pods in that range could reach VoidLLM directly and set their own header.
 - Use `private` only when no clients connect from private ranges (office LAN, VPN, other pods) and
   VoidLLM is reachable only through the proxy. Behind a Kubernetes ClusterIP, any pod can reach
   VoidLLM directly, so `private` is not a safe choice there.

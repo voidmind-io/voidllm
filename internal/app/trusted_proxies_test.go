@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,7 +30,11 @@ type trustedProxyHarness struct {
 	baseURL string
 	db      *db.DB
 	audit   *audit.Logger
+	stop    sync.Once
 }
+
+// stopAudit stops the audit logger once, flushing buffered events.
+func (h *trustedProxyHarness) stopAudit() { h.stop.Do(h.audit.Stop) }
 
 // harnessOpts selects the trusted proxy settings and port layout of a harness.
 type harnessOpts struct {
@@ -114,7 +119,9 @@ func newTrustedProxyHarness(t *testing.T, name string, o harnessOpts) *trustedPr
 		}
 	})
 
-	return &trustedProxyHarness{baseURL: "http://" + ln.Addr().String(), db: database, audit: auditLogger}
+	h := &trustedProxyHarness{baseURL: "http://" + ln.Addr().String(), db: database, audit: auditLogger}
+	t.Cleanup(h.stopAudit)
+	return h
 }
 
 // login posts a failing login for a unique email, sending forwardedFor as
@@ -149,7 +156,7 @@ func (h *trustedProxyHarness) loginWithHeader(t *testing.T, n int, header, forwa
 // all recorded failed logins.
 func (h *trustedProxyHarness) auditIPs(t *testing.T) map[string]int {
 	t.Helper()
-	h.audit.Stop()
+	h.stopAudit()
 	rows, err := h.db.SQL().QueryContext(context.Background(), "SELECT ip_address FROM audit_logs WHERE action = 'login_failed'")
 	if err != nil {
 		t.Fatalf("query audit_logs: %v", err)
