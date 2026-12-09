@@ -82,6 +82,7 @@ function stub(
           json: () => Promise.resolve({ error: { code: failure.code, message: failure.message ?? failure.code } }),
         }
       }
+      // A configured failure above takes precedence over holdTests.
       if (opts.holdTests && url.endsWith('/test')) await opts.holdTests
       if (url.endsWith('/license')) body = { edition: 'pro', valid: true, features }
       else if (url.endsWith('/me'))
@@ -333,13 +334,16 @@ describe('BudgetAlertsView', () => {
     })
     stub({ channels: [CHANNEL, { ...CHANNEL, id: 'ch-2', name: 'second' }], holdTests })
     renderView()
-    await user.click(await screen.findByRole('button', { name: 'Test finops-slack' }))
-    await user.click(screen.getByRole('button', { name: 'Test second' }))
-    // Both rows show a pending state while their requests run ...
-    expect(screen.getAllByText('Testing…')).toHaveLength(2)
-    expect(screen.getByRole('button', { name: 'Test second' })).toBeDisabled()
+    try {
+      await user.click(await screen.findByRole('button', { name: 'Test finops-slack' }))
+      await user.click(screen.getByRole('button', { name: 'Test second' }))
+      // Both rows show a pending state while their requests run ...
+      expect(screen.getAllByText('Testing…')).toHaveLength(2)
+      expect(screen.getByRole('button', { name: 'Test second' })).toBeDisabled()
+    } finally {
+      release()
+    }
     // ... and both settle, not only the last one started.
-    release()
     await waitFor(() => expect(screen.getAllByText('Delivered (200)')).toHaveLength(2))
   })
 
