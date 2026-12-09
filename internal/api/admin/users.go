@@ -233,7 +233,7 @@ func (h *Handler) CreateUser(c fiber.Ctx) error {
 				"role":            membershipRole,
 				"is_system_admin": strconv.FormatBool(req.IsSystemAdmin),
 			}),
-			IPAddress:  c.IP(),
+			IPAddress:  audit.ClientIP(c),
 			StatusCode: fiber.StatusCreated,
 			RequestID:  apierror.RequestIDFromCtx(c),
 		})

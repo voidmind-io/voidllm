@@ -26,6 +26,21 @@ serviceAccount:
 # ---------------------------------------------------------------------------
 config:
   server:
+    # -- Reverse proxies whose X-Forwarded-For header is believed when
+    # determining the client IP (login throttling, audit log). Off by default,
+    # so the TCP peer address is used. Entries are IPs, CIDR ranges or the
+    # keywords private, loopback, linklocal. List only the exact addresses of
+    # your ingress controller (a range covering only the ingress controller pods or
+    # nodes, never the whole pod network, since workload pods in it could reach
+    # VoidLLM directly and set their own header): every address inside a
+    # listed range is skipped when the header is read, so clients in that range
+    # (other pods, a VPN, an office LAN) are indistinguishable from proxies and
+    # can fake their address.
+    trusted_proxies: []
+    # trusted_proxies:
+    #   - 10.42.7.0/28   # example: a range holding only the ingress controller pods
+    # -- Header carrying the client address when trusted_proxies is set.
+    proxy_header: X-Forwarded-For
     proxy:
       port: 8080
       readTimeout: 30s

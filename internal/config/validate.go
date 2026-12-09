@@ -119,6 +119,16 @@ func (c *Config) validate() error {
 		errs = append(errs, fmt.Errorf("server.proxy.drain_timeout: must be at least 5s"))
 	}
 
+	// --- server.trusted_proxies / server.proxy_header ---
+	if len(c.Server.TrustedProxies) > 0 {
+		if _, err := ParseTrustedProxies(c.Server.TrustedProxies); err != nil {
+			errs = append(errs, err)
+		}
+		if h := c.Server.ProxyHeader; !IsHeaderToken(h) {
+			errs = append(errs, fmt.Errorf("server.proxy_header: must be a valid HTTP header name (RFC 9110 token) when server.trusted_proxies is set, got %q", h))
+		}
+	}
+
 	// --- server.admin.port ---
 	if c.Server.Admin.Port != 0 && (c.Server.Admin.Port < 1 || c.Server.Admin.Port > 65535) {
 		errs = append(errs, fmt.Errorf("server.admin.port: must be 0 or between 1 and 65535, got %d", c.Server.Admin.Port))

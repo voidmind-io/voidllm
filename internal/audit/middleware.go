@@ -133,7 +133,7 @@ func Middleware(logger *Logger) fiber.Handler {
 			ResourceType: resourceType,
 			ResourceID:   resourceID,
 			Description:  description,
-			IPAddress:    c.IP(),
+			IPAddress:    ClientIP(c),
 			StatusCode:   status,
 			RequestID:    apierror.RequestIDFromCtx(c),
 		})
