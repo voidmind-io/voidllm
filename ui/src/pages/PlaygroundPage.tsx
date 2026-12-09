@@ -366,6 +366,7 @@ export default function PlaygroundPage() {
 
   function handleTabChange(key: string) {
     setActiveTab(key)
+    setConcreteId(null)
     setError(null)
   }
 

@@ -851,11 +851,25 @@ interface TestResult {
   success: boolean
   message: string
   models?: string[]
+  /** Number of models the endpoint returned (may exceed models.length). */
+  total?: number
+  truncated?: boolean
 }
 
-function TestModelList({ models, onPick }: { models: string[]; onPick: (id: string) => void }) {
+function TestModelList({
+  models,
+  total,
+  truncated,
+  onPick,
+}: {
+  models: string[]
+  total?: number
+  truncated?: boolean
+  onPick: (id: string) => void
+}) {
   const [open, setOpen] = useState(false)
   if (models.length === 0) return null
+  const count = total ?? models.length
   return (
     <div className="space-y-2">
       <button
@@ -866,6 +880,9 @@ function TestModelList({ models, onPick }: { models: string[]; onPick: (id: stri
       >
         {open ? 'Hide' : 'Show'} {models.length} model {models.length === 1 ? 'id' : 'ids'}
       </button>
+      <p className="text-xs text-text-tertiary">
+        {count} {count === 1 ? 'model' : 'models'} available{truncated ? `, showing first ${models.length}` : ''}
+      </p>
       {open && (
         <ul
           aria-label="Models returned by the endpoint"
@@ -927,6 +944,14 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
   const [errors, setErrors] = useState<FormErrors>({})
   const [testResult, setTestResult] = useState<TestResult | null>(null)
   const [testing, setTesting] = useState(false)
+  const testSeqRef = useRef(0)
+
+  // Invalidates any in-flight probe so a late response cannot restore a stale result.
+  function resetTest() {
+    testSeqRef.current += 1
+    setTestResult(null)
+    setTesting(false)
+  }
   const [saving, setSaving] = useState(false)
   const submittingRef = useRef(false)
 
@@ -971,7 +996,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
     setDepFormEntry(emptyDeploymentEntry())
     setDepFormErrors({})
     setErrors({})
-    setTestResult(null)
+    resetTest()
     onClose()
   }
 
@@ -984,7 +1009,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
   function handleProviderChange(value: string) {
     setProvider(value)
     setBaseUrl('')
-    setTestResult(null)
+    resetTest()
   }
 
   async function handleTestConnection() {
@@ -993,13 +1018,14 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
       const endpointError = validateBedrockEndpoint(bedrockAuth, region, baseUrl)
       if (regionError || endpointError) {
         setErrors((prev) => ({ ...prev, region: regionError, base_url: endpointError }))
-        setTestResult(null)
+        resetTest()
         return
       }
       setErrors((prev) => ({ ...prev, region: undefined, base_url: undefined }))
     }
+    resetTest()
+    const seq = testSeqRef.current
     setTesting(true)
-    setTestResult(null)
     try {
       const body: Record<string, string> = {
         provider,
@@ -1021,11 +1047,13 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
         method: 'POST',
         body: JSON.stringify(body),
       })
+      if (seq !== testSeqRef.current) return
       setTestResult(res)
     } catch (err) {
+      if (seq !== testSeqRef.current) return
       setTestResult({ success: false, message: err instanceof Error ? err.message : 'Test failed' })
     } finally {
-      setTesting(false)
+      if (seq === testSeqRef.current) setTesting(false)
     }
   }
 
@@ -1391,7 +1419,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
             <Input
               label="Base URL"
               value={baseUrl}
-              onChange={(e) => { setBaseUrl(e.target.value); setTestResult(null) }}
+              onChange={(e) => { setBaseUrl(e.target.value); resetTest() }}
               placeholder={BASE_URL_PLACEHOLDERS[provider] ?? 'https://'}
               error={errors.base_url}
               disabled={isPending}
@@ -1401,7 +1429,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
                 label="API Key"
                 type="password"
                 value={apiKey}
-                onChange={(e) => { setApiKey(e.target.value); setTestResult(null) }}
+                onChange={(e) => { setApiKey(e.target.value); resetTest() }}
                 placeholder="sk-..."
                 description="Encrypted at rest, never shown again"
                 error={errors.api_key}
@@ -1426,18 +1454,23 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
               )}
             </div>
             {testResult?.success && testResult.models && (
-              <TestModelList models={testResult.models} onPick={setName} />
+              <TestModelList
+                models={testResult.models}
+                total={testResult.total}
+                truncated={testResult.truncated}
+                onPick={setName}
+              />
             )}
             {isBedrock && (
               <BedrockFields
                 region={region}
                 bedrockModelId={bedrockModelId}
-                onRegionChange={(v) => { setRegion(v); setTestResult(null) }}
-                onBedrockModelIdChange={(v) => { setBedrockModelId(v); setTestResult(null) }}
+                onRegionChange={(v) => { setRegion(v); resetTest() }}
+                onBedrockModelIdChange={(v) => { setBedrockModelId(v); resetTest() }}
                 auth={bedrockAuth}
                 roleArn={bedrockRoleArn}
-                onAuthChange={(v) => { setBedrockAuth(v); setTestResult(null) }}
-                onRoleArnChange={(v) => { setBedrockRoleArn(v); setTestResult(null) }}
+                onAuthChange={(v) => { setBedrockAuth(v); resetTest() }}
+                onRoleArnChange={(v) => { setBedrockRoleArn(v); resetTest() }}
                 regionError={errors.region}
                 bedrockModelIdError={errors.bedrock_model_id}
                 roleArnError={errors.bedrock_role_arn}

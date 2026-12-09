@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import apiClient, { ApiError } from '../api/client'
 
 /** Providers whose models have no public list price. */
@@ -162,7 +162,8 @@ export function useCatalogModelSearch(provider: string, q: string, enabled: bool
   const active = enabled && providerHasListPrice(provider)
   const query = useQuery({
     queryKey: ['pricing-catalog-models', provider, dQuery],
-    placeholderData: keepPreviousData,
+    placeholderData: (prev: CatalogModelSearchResponse | undefined, prevQuery) =>
+      prevQuery?.queryKey[1] === provider ? prev : undefined,
     enabled: active,
     retry: false,
     staleTime: 5 * 60 * 1000,

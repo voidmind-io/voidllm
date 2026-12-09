@@ -823,6 +823,20 @@ describe('PlaygroundPage - pattern entries', () => {
     expect(screen.getByText(/must start with 'claude-'/i)).toBeInTheDocument()
   })
 
+  it('resets the concrete id when switching tabs', async () => {
+    setupFetchMock([
+      availableModelsEntry([
+        { name: 'claude-*', type: 'chat', pattern: true, examples: ['claude-opus-5-5'] },
+        { name: 'embed-*', type: 'embedding', pattern: true, examples: ['embed-large'] },
+      ]),
+    ])
+    renderPlaygroundPage()
+    await waitFor(() => expect(getModelSelect()).toHaveTextContent('claude-*'))
+    expect(screen.getByRole('textbox', { name: /model id/i })).toHaveValue('claude-opus-5-5')
+    await userEvent.click(screen.getByRole('tab', { name: /embedding/i }))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: /model id/i })).toHaveValue('embed-large'))
+  })
+
   it('does not show the model id input for exact entries', async () => {
     setupFetchMock([availableModelsEntry(CHAT_MODELS)])
     renderPlaygroundPage()
