@@ -55,9 +55,9 @@ func startShutdownServer(t testing.TB, h http.Handler, useTLS bool) *testServer 
 		h.ServeHTTP(w, r.WithContext(ctx))
 	}))
 	if useTLS {
-		ts.Server.StartTLS()
+		ts.StartTLS()
 	} else {
-		ts.Server.Start()
+		ts.Start()
 	}
 	t.Cleanup(ts.Close)
 	return ts
