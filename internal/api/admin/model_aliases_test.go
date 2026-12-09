@@ -82,9 +82,9 @@ func setupTestAppWithRegistry(t *testing.T, dsn string) (*fiber.App, *db.DB, *ca
 	return app, database, keyCache
 }
 
-// addRegistryTestKey generates a key whose ID field is set to the given userID,
-// which satisfies the NOT NULL REFERENCES users(id) constraint on model_aliases.created_by.
-// It should be used whenever the handler writes keyInfo.ID to a DB column referencing users.
+// addRegistryTestKey generates a user key owned by userID. The key ID is
+// distinct from the user ID, as it is for real database-backed keys, so
+// handlers that wrongly write keyInfo.ID into a users foreign key fail.
 func addRegistryTestKey(t *testing.T, keyCache *cache.Cache[string, auth.KeyInfo], role, orgID, userID string) string {
 	t.Helper()
 
@@ -95,7 +95,7 @@ func addRegistryTestKey(t *testing.T, keyCache *cache.Cache[string, auth.KeyInfo
 
 	hash := keygen.Hash(plaintext, testHMACSecret)
 	keyCache.Set(hash, auth.KeyInfo{
-		ID:      userID, // handler passes keyInfo.ID as created_by
+		ID:      "key-" + userID,
 		KeyType: keygen.KeyTypeUser,
 		Role:    role,
 		OrgID:   orgID,
@@ -829,5 +829,41 @@ func TestCreateTeamAlias_DuplicateReturnsConflict(t *testing.T) {
 	if resp2.StatusCode != fiber.StatusConflict {
 		b, _ := io.ReadAll(resp2.Body)
 		t.Errorf("status = %d, want 409; body: %s", resp2.StatusCode, b)
+	}
+}
+
+// TestCreateAlias_KeyWithoutUserRejected verifies that a machine key with no
+// owning user gets 403 instead of a foreign key failure on created_by.
+func TestCreateAlias_KeyWithoutUserRejected(t *testing.T) {
+	t.Parallel()
+
+	app, database, keyCache := setupTestAppWithRegistry(t, "file:TestCreateAlias_NoUser?mode=memory&cache=private")
+	org := mustCreateOrg(t, database, "NoUser Org", "alias-org-nouser")
+	team := mustCreateTeam(t, database, org.ID, "NoUser Team", "alias-team-nouser")
+
+	plaintext, err := keygen.Generate(keygen.KeyTypeSA)
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	keyCache.Set(keygen.Hash(plaintext, testHMACSecret), auth.KeyInfo{
+		ID:      "sa-key-id",
+		KeyType: keygen.KeyTypeSA,
+		Role:    auth.RoleOrgAdmin,
+		OrgID:   org.ID,
+		Name:    "sa key",
+	})
+
+	for _, url := range []string{orgAliasURL(org.ID), teamAliasURL(org.ID, team.ID)} {
+		req := httptest.NewRequest("POST", url, bodyJSON(t, map[string]any{"alias": "sa-alias", "model_name": testModelName}))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+plaintext)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+		if err != nil {
+			t.Fatalf("app.Test: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != fiber.StatusForbidden {
+			t.Errorf("%s: status = %d, want 403", url, resp.StatusCode)
+		}
 	}
 }

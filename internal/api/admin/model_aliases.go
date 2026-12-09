@@ -90,6 +90,10 @@ func (h *Handler) CreateOrgAlias(c fiber.Ctx) error {
 		return nil
 	}
 
+	if keyInfo.UserID == "" {
+		return apierror.Forbidden(c, "creating a model alias requires a user-bound key")
+	}
+
 	var req createModelAliasRequest
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")
@@ -115,7 +119,7 @@ func (h *Handler) CreateOrgAlias(c fiber.Ctx) error {
 		ModelName: req.ModelName,
 		ScopeType: "org",
 		OrgID:     orgID,
-		CreatedBy: keyInfo.ID,
+		CreatedBy: keyInfo.UserID,
 	}
 	alias, err := h.DB.CreateModelAlias(c.Context(), params)
 	if err != nil {
@@ -249,6 +253,10 @@ func (h *Handler) CreateTeamAlias(c fiber.Ctx) error {
 		return handled(err)
 	}
 
+	if keyInfo.UserID == "" {
+		return apierror.Forbidden(c, "creating a model alias requires a user-bound key")
+	}
+
 	var req createModelAliasRequest
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")
@@ -275,7 +283,7 @@ func (h *Handler) CreateTeamAlias(c fiber.Ctx) error {
 		ScopeType: "team",
 		OrgID:     orgID,
 		TeamID:    &teamID,
-		CreatedBy: keyInfo.ID,
+		CreatedBy: keyInfo.UserID,
 	}
 	alias, err := h.DB.CreateModelAlias(c.Context(), params)
 	if err != nil {
