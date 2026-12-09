@@ -89,9 +89,10 @@ Cost budgets need a Pro license (or higher):
 
 There is no per-model budget. Limits apply to a key, user, team or org across all the models it may use. To cap what is spent on one expensive model, give that model its own key and restrict the key to it:
 
-1. Create a key for the purpose, either a service-account key (`key_type: sa_key`) or a user key, with a `monthly_cost_limit` (Pro).
-2. Restrict that key to the model with a key allowlist: `PUT /api/v1/orgs/:org_id/keys/:key_id/model-access` with `{"models": ["claude-opus-*"]}`. A pattern entry such as `claude-opus-*` allows every model it matches. The models must also be allowed at the org and team level.
-3. Hand out that key only for work that needs the expensive model. Everything else uses the normal keys, which can exclude the model with their own allowlist.
+1. Check that a pattern entry covers the name you will allow. An allowlist entry must name a known model or match a configured pattern entry: `claude-opus-*` is accepted when a `claude-*` entry (or an entry named `claude-opus-*`) exists, otherwise the call fails with 400 `unknown model`. Create the entry first (`GET /api/v1/models` lists them).
+2. Create a key for the purpose, either a service-account key (`key_type: sa_key`) or a user key, with a `monthly_cost_limit` (Pro).
+3. Restrict that key to the model with a key allowlist: `PUT /api/v1/orgs/:org_id/keys/:key_id/model-access` with `{"models": ["claude-opus-*"]}`. A pattern entry such as `claude-opus-*` allows every model it matches. The models must also be allowed at the org and team level. A key has no allowlist until this call succeeds, so it can use every model meanwhile: if the call fails, delete the key and start again.
+4. Hand out that key only for work that needs the expensive model. Everything else uses the normal keys, which can exclude the model with their own allowlist.
 
 ```bash
 curl -X POST "$VOIDLLM/api/v1/orgs/$ORG_ID/keys" \

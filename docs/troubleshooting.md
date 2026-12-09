@@ -26,7 +26,7 @@ export VOIDLLM_ENCRYPTION_KEY=$(openssl rand -base64 32)
 ### Can't find bootstrap credentials
 VoidLLM prints credentials to stderr on first start only (container logs include stderr). Check container logs:
 ```bash
-docker logs voidllm | grep "BOOTSTRAP"
+docker logs voidllm 2>&1 | grep "BOOTSTRAP"
 kubectl logs deploy/voidllm | grep "BOOTSTRAP"
 ```
 
