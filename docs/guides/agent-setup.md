@@ -61,7 +61,7 @@ This part is addressed to you, the agent. Follow the steps in order.
 
 Conventions used in every block:
 
-- `VL_DIR` is the directory for key files and helpers, `VL_ENV` the env file. Use the ones the user named; the defaults are `$HOME/.config/voidllm` and `$VL_DIR/voidllm.env`. Every shell call is a fresh shell, so each block starts with the same header line, which loads the helpers, the env file and `state.env`.
+- `VL_DIR` is the directory for key files and helpers, `VL_ENV` the env file. Use the ones the user named; the defaults are `$HOME/.config/voidllm` and `$VL_DIR/voidllm.env`. Every shell call is a fresh shell, so each block starts with the same header line, which loads the helpers, the env file and `state.env`. If the user named other locations, `export VL_DIR` (and `VL_ENV`) in every call.
 - Placeholders such as `"<concrete id>"` are written as quoted variable assignments at the top of a block. Replace the text between the quotes with a value from an earlier response.
 - Example names (`dev@example.com`, team `platform`, keys `dev-claude-code`, `dev-codex`) stand for the real names the user gives you.
 - Status codes: `vl` prints `HTTP <code>` to stderr and returns non-zero for HTTP 300 and above, in which case it prints only the error code and request id (to stderr, never the message, which may come from the upstream) and nothing to stdout. Check the status against the "Expected" text before you go on. `vl` sets `VL_CODE` to the last status.
@@ -338,28 +338,32 @@ RESP=$(vl POST "/api/v1/orgs/$ORG_ID/teams" -d '{"name":"Platform","slug":"platf
 
 Expected: HTTP 201. The slug is lowercase letters, digits and hyphens, 2 to 63 characters (409 `conflict` if it exists; then look the team up with `vl_all "/api/v1/orgs/$ORG_ID/teams"`). A cost limit (`"monthly_cost_limit":"500.00"`) needs a Pro license.
 
-Create the users. The password is required (8 to 72 bytes); generate it straight into a mode-600 file and tell the user the path. Roles are `member`, `team_admin` or `org_admin`. Use lowercase letters and digits for `PERSON` (it becomes part of variable and file names). Ids are saved per person (`USER_ID_<person>`), so a second person never overwrites the first. To avoid handling passwords, use [invite links](../security/rbac.md#user-onboarding) instead (they need a user-bound key, which the setup key is):
+Create the users. The password is required (8 to 72 bytes); generate it straight into a mode-600 file and tell the user the path. Roles are `member`, `team_admin` or `org_admin`. Use lowercase letters and digits for `PERSON` (it becomes part of variable and file names; the email and display name come from the triple). Ids are saved per person (`USER_ID_<person>`), so a second person never overwrites the first. To avoid handling passwords, use [invite links](../security/rbac.md#user-onboarding) instead (they need a user-bound key, which the setup key is):
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
 (umask 077; mkdir -p "$VL_DIR/passwords")
-for PERSON in carla dan; do   # the people the user named; email is built as <person>@example.com
-  EMAIL="$PERSON@example.com"; PW=$(openssl rand -base64 18)
-  if RESP=$(_S="$PW" jq -n --arg org "$ORG_ID" --arg email "$EMAIL" --arg n "$PERSON" \
-      '{email:$email, display_name:$n, password:$ENV._S, org_id:$org, role:"member"}' | vl POST /api/v1/users -d @-); then
+for P in carla:carla@example.com:"Carla Example" dan:dan@example.com:"Dan Example"; do   # person:email:Display Name
+  PERSON=${P%%:*}; REST=${P#*:}; EMAIL=${REST%%:*}; NAME=${REST#*:}; PW=$(openssl rand -base64 18); OUT=$(mktemp)
+  vl POST /api/v1/users -d @- >"$OUT" < <(_S="$PW" jq -n --arg org "$ORG_ID" --arg email "$EMAIL" --arg n "$NAME" \
+      '{email:$email, display_name:$n, password:$ENV._S, org_id:$org, role:"member"}')
+  RC=$?
+  if [ "$RC" = 0 ]; then
     printf '%s\n' "$PW" | vl_save "$VL_DIR/passwords/$EMAIL.txt" || echo "password for $EMAIL not saved"
-    jq '{id, email, display_name, org_id, org_role}' <<<"$RESP"
-    vl_state "USER_ID_$PERSON" "$(jq -r .id <<<"$RESP")"
-  else   # most likely 409: the user exists. Keep its password file, look the id up
-    vl_all /api/v1/users | _E="$EMAIL" jq -r 'select(.email==$ENV._E) | .id' | { read -r UID_FOUND && vl_state "USER_ID_$PERSON" "$UID_FOUND"; } \
-      && echo "$EMAIL exists, id saved" || echo "$EMAIL not created and not found"
+    jq '{id, email, display_name, org_id, org_role}' "$OUT"
+    vl_state "USER_ID_$PERSON" "$(jq -r .id "$OUT")"
+  elif [ "$VL_CODE" = 409 ]; then   # the user exists: keep its password file, look the id up
+    ID=$(vl_all /api/v1/users | _E="$EMAIL" jq -r 'select(.email==$ENV._E) | .id') && [ -n "$ID" ] \
+      && vl_state "USER_ID_$PERSON" "$ID" && echo "$EMAIL exists, id saved" || { echo "$EMAIL exists but was not found, stop"; break; }
+  else
+    echo "creating $EMAIL failed, stop"; break
   fi
-  PW=
+  rm -f "$OUT"; PW=
 done
-unset RESP
+rm -f "$OUT"
 ```
 
-Expected: HTTP 201 per user with `org_id` and `org_role` of the new membership; check that the role is the one you asked for. A password file is written only after a 201, so a rerun never overwrites the password of an existing user.
+Expected: HTTP 201 per user with `org_id` and `org_role` of the new membership; check that the role is the one you asked for. A password file is written only after a 201, so a rerun never overwrites the password of an existing user. On a rerun you see `HTTP 409` and `error code=conflict` for each existing user; that is expected. Any other failure stops the loop.
 
 Add the users to the team (HTTP 201; role is `team_admin` or `member`) and check it:
 
@@ -382,6 +386,7 @@ for PC in carla:claude-code dan:codex; do   # person:client pairs
   [ ! -e "$KF" ] || { echo "$PERSON-$CLIENT: key file exists, skipped"; continue; }
   FOUND=$(vl_all "/api/v1/orgs/$ORG_ID/keys" | _N="$PERSON-$CLIENT" _U="${!U}" jq -r 'select(.name==$ENV._N and .user_id==$ENV._U) | .id') || { echo "key listing failed, stop"; break; }
   [ -z "$FOUND" ] || { echo "$PERSON-$CLIENT: a live key with this name exists but has no local file; ask the user (revoke it and create a new one?)"; continue; }
+  # limits only if the user asked: add , monthly_token_limit:5000000, tokens_per_minute:200000, requests_per_minute:60 to the object
   RESP=$(jq -n --arg name "$PERSON-$CLIENT" --arg uid "${!U}" --arg tid "$TEAM_ID" --arg exp "$EXP" \
     '{name:$name, key_type:"user_key", user_id:$uid, team_id:$tid, expires_at:$exp}' \
     | vl POST "/api/v1/orgs/$ORG_ID/keys" -d @-) && vl_savekey "$KF" "KEY_ID_${PERSON}_${CLIENT//-/_}" <<<"$RESP"
@@ -406,6 +411,8 @@ Model access lists restrict which models a level may use. An empty list means no
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
 vl PUT "/api/v1/orgs/$ORG_ID/teams/$TEAM_ID/model-access" -d '{"models":["claude-*"]}'
 vl GET "/api/v1/orgs/$ORG_ID/teams/$TEAM_ID/model-access"
+# key level, for example Dan's Codex key (id saved in step 6):
+vl PUT "/api/v1/orgs/$ORG_ID/keys/$KEY_ID_dan_codex/model-access" -d '{"models":["gpt-*"]}'
 ```
 
 Expected: HTTP 200 with `{"models":["claude-*"]}` for both calls. To limit spend on one model, see [Limit spend on one model](../security/rbac.md#limit-spend-on-one-model).
@@ -440,7 +447,7 @@ for NAME in carla-claude-code dan-codex; do   # only the keys that belong to the
 done
 ```
 
-Other people receive the script and their key file through a secure channel chosen by the user; you do not send them.
+Other people receive the script and their key file through a secure channel chosen by the user; you do not send them. The proxy URL written into the templates (`VOIDLLM_PROXY_URL`, else `VOIDLLM_URL`) must be reachable from that person's machine; if it is an internal address, use the one they can reach.
 
 **Claude Code.** Claude Code sends requests to `/v1/messages` under `ANTHROPIC_BASE_URL`. Set the base URL to the VoidLLM proxy root **without `/v1`**. The models it asks for must exist with `provider: anthropic` (the `claude-*` wildcard covers it), and a model setting must be a concrete id. The script defines `claude-vl`, so plain `claude` stays as it is:
 
@@ -460,12 +467,12 @@ EOF
 
 Tell the user to run `source` on the script (with its real path) and then `claude-vl`. Adding that line to `~/.bashrc` or `~/.zshrc` is their choice. `CLAUDE_CONFIG_DIR` keeps the VoidLLM sessions separate from the normal ones. To pin models, set `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` to concrete ids. See [Coding Agents for Teams](coding-agents.md#claude-code).
 
-**Codex.** Codex uses the Responses API. The model must be a VoidLLM model with provider `openai`, `custom`, `vllm` or `ollama` whose upstream supports `/responses`, set to a concrete id: pick a current-generation chat id from `GET /v1/models`. Use a key of its own (`<person>-codex`, step 6). This block writes the config snippet and the launcher; the user adds the snippet to `~/.codex/config.toml` (keeping existing entries, and taking care if `model` or `model_provider` are already set) unless they ask you to do it:
+**Codex.** Codex uses the Responses API. The model must be a VoidLLM model with provider `openai`, `custom`, `vllm` or `ollama` whose upstream supports `/responses`, set to a concrete id: pick a current-generation chat id from `GET /v1/models`. Use a key of its own (`<person>-codex`, step 6). This block writes the config snippet (`codex-config-<person>.toml`) and the launcher; the user adds the snippet to `~/.codex/config.toml` (keeping existing entries, and taking care if `model` or `model_provider` are already set) unless they ask you to do it:
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
 PERSON="dan"; CODEX_MODEL="<concrete openai id>"; KEY_ON_DEVICE="\$HOME/.config/voidllm/$PERSON-codex.key"
-cat > "$VL_DIR/codex-config.toml" <<EOF
+cat > "$VL_DIR/codex-config-$PERSON.toml" <<EOF
 model = "$CODEX_MODEL"
 model_provider = "voidllm"
 
@@ -556,6 +563,9 @@ The bootstrap admin key in the env file has no expiry and stays valid. Recommend
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
 K="$VOIDLLM_ADMIN_API_KEY"; HINT="${K:0:6}...${K: -4}"; unset K   # same form as key_hint, not secret
 ENVF="${VL_ENV:-$VL_DIR/voidllm.env}"; NEW="$VL_DIR/admin.key.new"
+if [ -e "$VL_DIR/admin.key" ] && [ -z "${ROTATE_AGAIN:-}" ]; then
+  echo "admin key was already rotated in this setup; rotate again only if the user asks (then run with ROTATE_AGAIN=1)"
+else
 { LIST=$(vl_all "/api/v1/orgs/$ORG_ID/keys") \
   && IDS=$(_H="$HINT" _U="$ADMIN_USER_ID" jq -r 'select(.key_hint==$ENV._H and .user_id==$ENV._U) | .id' <<<"$LIST") \
   && [ "$(grep -c . <<<"$IDS")" = 1 ] \
@@ -569,10 +579,11 @@ ENVF="${VL_ENV:-$VL_DIR/voidllm.env}"; NEW="$VL_DIR/admin.key.new"
   && chmod 600 "$T" && mv "$T" "$ENVF" && mv "$NEW" "$VL_DIR/admin.key" \
   && vl DELETE "/api/v1/orgs/$ORG_ID/keys/$OLD_ID" && echo "rotated, env file updated, old key deleted"
 } || { rm -f "${T:-}"; echo "STOPPED: tell the user. Any new key is in $NEW or admin.key; the old key is still valid until its 24h expiry"; }
+fi
 unset RESP
 ```
 
-Expected: HTTP 200 for the rotation, 200 for `/me` with the new key, 204 for the delete, then the final message. Tell the user to keep `admin.key` in a password manager and delete the file. If the block stopped, the old key stays valid for at most 24 hours: report which step failed and let the user decide.
+Expected: HTTP 200 for the rotation, 200 for `/me` with the new key, 204 for the delete, then the final message. The new admin key has no expiry, like the old one. A rerun stops at the guard while `admin.key` exists. Tell the user to keep `admin.key` in a password manager and delete the file. If the block stopped, the old key stays valid for at most 24 hours: report which step failed and let the user decide.
 
 Revoke the setup key and delete the local copy only after both checks confirm it (HTTP 204 for the delete, then 401 for the old key):
 
@@ -587,7 +598,7 @@ KEYFILE="<a person's key file from step 6>"
 VL_KEYFILE="$KEYFILE" vl GET /api/v1/me | jq '{email, role}'
 ```
 
-The last line shows that the user's own key still works. `rm` does not guarantee that the bytes are gone from the disk (SSDs, snapshots, backups); the revocation is what makes the key useless. Final summary for the user, without any secret: the instance URL and version, the licence edition, the models created (and which are wildcards), the prices applied and the ones still missing, the teams, users and keys created (names and key hints only) and the path of each key file and password file, the limits set, the alert channel if any, the client files written (`claude-code.sh`, `codex.sh`, the `config.toml` change), and the open items. If you did not rotate the bootstrap admin key, say that it is still valid and has no expiry, and recommend rotating it or moving it out of the env file.
+The last line shows that the user's own key still works. `rm` does not guarantee that the bytes are gone from the disk (SSDs, snapshots, backups); the revocation is what makes the key useless. Final summary for the user, without any secret: the instance URL and version, the licence edition, the models created (and which are wildcards), the prices applied and the ones still missing, the teams, users and keys created (names and key hints only) and the path of each key file and password file, the limits set, the alert channel if any, the client files written per person (`claude-code-<person>.sh`, `codex-<person>.sh`, `codex-config-<person>.toml`) and the `config.toml` change, and the open items. If you did not rotate the bootstrap admin key, say that it is still valid and has no expiry, and recommend rotating it or moving it out of the env file.
 
 ### Crash recovery
 
