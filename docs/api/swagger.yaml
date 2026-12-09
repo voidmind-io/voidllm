@@ -2077,9 +2077,13 @@ definitions:
         description: |-
           Total is the number of distinct valid model ids the upstream reported,
           before the cap. Only present together with Models.
+          Present (possibly 0) whenever a models-list probe ran.
         type: integer
       truncated:
-        description: Truncated is true when Models holds fewer ids than Total.
+        description: |-
+          Truncated is true when Models holds fewer ids than Total or the upstream
+          reported more pages than the single page read. Present (possibly false)
+          whenever a models-list probe ran.
         type: boolean
     type: object
   internal_api_admin.testMCPServerResponse:
