@@ -258,7 +258,9 @@ func copyTables(ctx context.Context, srcDB, dstDB *db.DB, dryRun bool) error {
 	for _, table := range migrationOrder {
 		count, err := migrateTable(ctx, srcDB, dstDB, table, dryRun)
 		if err != nil {
-			return fmt.Errorf("  %-20s FAILED: %w\n\nMigration aborted. Fix the issue and re-run.\nCompleted tables are committed. Failed table was rolled back.", table, err)
+			fmt.Fprintln(os.Stderr, "\nMigration aborted. Fix the issue and re-run.")
+			fmt.Fprintln(os.Stderr, "Completed tables are committed. Failed table was rolled back.")
+			return fmt.Errorf("table %s failed: %w", table, err)
 		}
 		fmt.Printf("  %-20s %s rows %s\n", table, formatCount(count), checkmark(dryRun))
 		totalRows += count
@@ -286,12 +288,16 @@ func copyTables(ctx context.Context, srcDB, dstDB *db.DB, dryRun bool) error {
 }
 
 // tableColumns returns the sorted column names of table.
-func tableColumns(ctx context.Context, d *db.DB, table string) ([]string, error) {
+func tableColumns(ctx context.Context, d *db.DB, table string) (_ []string, err error) {
 	rows, err := d.SQL().QueryContext(ctx, "SELECT * FROM "+table+" LIMIT 0")
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("close columns query: %w", cerr))
+		}
+	}()
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err
@@ -354,7 +360,7 @@ func clearTarget(ctx context.Context, dst *db.DB) error {
 // checkSourceSchema verifies that the source database has exactly the schema
 // migrations this binary knows. A source that is older or newer cannot be
 // copied column for column into a target migrated by this binary.
-func checkSourceSchema(ctx context.Context, src *db.DB) error {
+func checkSourceSchema(ctx context.Context, src *db.DB) (err error) {
 	expected, err := db.MigrationNames()
 	if err != nil {
 		return err
@@ -363,7 +369,11 @@ func checkSourceSchema(ctx context.Context, src *db.DB) error {
 	if err != nil {
 		return fmt.Errorf("read source schema_migrations (is this a VoidLLM database?): %w", err)
 	}
-	defer rows.Close()
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("close schema_migrations query: %w", cerr))
+		}
+	}()
 	var applied []string
 	for rows.Next() {
 		var name string

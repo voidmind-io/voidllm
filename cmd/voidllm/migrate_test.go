@@ -48,7 +48,11 @@ func schemaTables(t *testing.T, sqlDB *sql.DB) []string {
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
 	}
-	defer rows.Close()
+	t.Cleanup(func() {
+		if err := rows.Close(); err != nil {
+			t.Errorf("close table list rows: %v", err)
+		}
+	})
 	var tables []string
 	for rows.Next() {
 		var n string
@@ -102,7 +106,11 @@ func foreignKeyTargets(t *testing.T, sqlDB *sql.DB, table string) []string {
 	if err != nil {
 		t.Fatalf("foreign_key_list %s: %v", table, err)
 	}
-	defer rows.Close()
+	t.Cleanup(func() {
+		if err := rows.Close(); err != nil {
+			t.Errorf("close foreign key rows %s: %v", table, err)
+		}
+	})
 	cols, err := rows.Columns()
 	if err != nil {
 		t.Fatalf("columns: %v", err)
@@ -160,7 +168,9 @@ func seedTable(t *testing.T, sqlDB *sql.DB, table string, minimal bool) {
 	if err := fr.Err(); err != nil {
 		t.Fatalf("fk rows %s: %v", table, err)
 	}
-	fr.Close()
+	if err := fr.Close(); err != nil {
+		t.Fatalf("close fk rows %s: %v", table, err)
+	}
 
 	var cols []tableColumn
 	cr, err := sqlDB.QueryContext(ctx, "SELECT name, type, \"notnull\" = 1 AND dflt_value IS NULL FROM pragma_table_info('"+table+"')")
@@ -177,7 +187,9 @@ func seedTable(t *testing.T, sqlDB *sql.DB, table string, minimal bool) {
 	if err := cr.Err(); err != nil {
 		t.Fatalf("column rows %s: %v", table, err)
 	}
-	cr.Close()
+	if err := cr.Close(); err != nil {
+		t.Fatalf("close column rows %s: %v", table, err)
+	}
 
 	if minimal {
 		cols = slices.DeleteFunc(cols, func(c tableColumn) bool { return !c.required && c.name != "id" })
@@ -458,8 +470,11 @@ func targetUsers(t *testing.T, path string) int {
 	if err != nil {
 		t.Fatalf("reopen target: %v", err)
 	}
-	defer d.Close()
-	return rowCount(t, d.SQL(), "users")
+	n := rowCount(t, d.SQL(), "users")
+	if err := d.Close(); err != nil {
+		t.Errorf("close target: %v", err)
+	}
+	return n
 }
 
 func mustExec(t *testing.T, d *db.DB, query string) {
