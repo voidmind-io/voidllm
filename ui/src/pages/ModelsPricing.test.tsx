@@ -566,4 +566,50 @@ describe('model id search and test connection', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
     expect(await within(dialog).findByText(/900 models available, showing first 2/i)).toBeInTheDocument()
   })
+
+  it('ignores a late test-connection result after editing the name or Azure fields', async () => {
+    let release: () => void = () => {}
+    const testHold = new Promise<void>((r) => { release = r })
+    install({
+      models: [makeModel()],
+      testHold,
+      testConnection: { success: true, message: 'Stale result', models: ['a'], total: 1, truncated: false },
+    })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.type(within(dialog).getByLabelText(/base url/i), 'https://api.example.com/v1')
+    await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
+    await userEvent.type(within(dialog).getByLabelText('Name'), 'gpt-4o')
+    release()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(within(dialog).queryByText(/stale result/i)).toBeNull()
+  })
+
+  it('ignores a late result after editing Azure deployment', async () => {
+    let release: () => void = () => {}
+    const testHold = new Promise<void>((r) => { release = r })
+    install({ models: [makeModel()], testHold, testConnection: { success: true, message: 'Stale result' } })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.click(within(dialog).getByRole('combobox', { name: /provider/i }))
+    await userEvent.click(await screen.findByRole('option', { name: 'Azure' }))
+    await userEvent.type(within(dialog).getByLabelText(/base url/i), 'https://x.openai.azure.com')
+    await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
+    await userEvent.type(within(dialog).getByLabelText('Azure Deployment'), 'dep')
+    release()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(within(dialog).queryByText(/stale result/i)).toBeNull()
+  })
+
+  it('says "at least" when truncated and total equals the shown count', async () => {
+    install({
+      models: [makeModel()],
+      testConnection: { success: true, message: 'ok', models: ['a', 'b'], total: 2, truncated: true },
+    })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.type(within(dialog).getByLabelText(/base url/i), 'https://api.example.com/v1')
+    await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
+    expect(await within(dialog).findByText(/at least 2 models available/i)).toBeInTheDocument()
+  })
 })

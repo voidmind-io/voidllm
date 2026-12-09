@@ -110,7 +110,7 @@ export function CostLimitFields({
       )}
       {catalogPriced.length > 0 && (
         <p className="sm:col-span-2 text-xs text-text-tertiary">
-          Priced per request from the official list prices where the model is listed: {catalogPriced.join(', ')}. Models not in the list are rejected while a cost limit applies.
+          Wildcard entries without a set price are priced per request from the official list prices: {catalogPriced.join(', ')}. A model the list does not cover is rejected while a cost limit applies.
         </p>
       )}
     </>

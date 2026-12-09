@@ -132,7 +132,7 @@ describe('CostLimitFields', () => {
   it('shows a neutral note for catalog-priced models', async () => {
     catalogPriced = ['claude-*']
     renderFields()
-    expect(await screen.findByText(/priced per request from the official list prices where the model is listed: claude-\*\. models not in the list are rejected/i)).toBeInTheDocument()
+    expect(await screen.findByText(/wildcard entries without a set price are priced per request from the official list prices: claude-\*\. a model the list does not cover is rejected/i)).toBeInTheDocument()
     expect(screen.queryByText(/count as 0/)).not.toBeInTheDocument()
   })
 })

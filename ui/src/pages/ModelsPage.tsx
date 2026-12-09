@@ -881,7 +881,9 @@ function TestModelList({
         {open ? 'Hide' : 'Show'} {models.length} model {models.length === 1 ? 'id' : 'ids'}
       </button>
       <p className="text-xs text-text-tertiary">
-        {count} {count === 1 ? 'model' : 'models'} available{truncated ? `, showing first ${models.length}` : ''}
+        {truncated && count <= models.length
+          ? `At least ${count} ${count === 1 ? 'model' : 'models'} available`
+          : `${count} ${count === 1 ? 'model' : 'models'} available${truncated ? `, showing first ${models.length}` : ''}`}
       </p>
       {open && (
         <ul
@@ -1385,14 +1387,18 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
         <Input
           label="Name"
           value={name}
-          onChange={(e) => setName(e.target.value)}
+          onChange={(e) => { setName(e.target.value); resetTest() }}
           placeholder="e.g. gpt-4o or claude-*"
           description={isPattern && !nameError ? patternHelp(name.trim()) : undefined}
           error={nameError}
           disabled={isPending}
         />
         {mode === 'single' && (
-          <ModelIdSearch provider={provider} onSelect={setName} disabled={isPending} />
+          <ModelIdSearch
+            provider={provider}
+            onSelect={(id) => { setName(id); resetTest() }}
+            disabled={isPending}
+          />
         )}
         <Select
           label="Type"
@@ -1482,14 +1488,14 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
                 <Input
                   label="Azure Deployment"
                   value={azureDeployment}
-                  onChange={(e) => setAzureDeployment(e.target.value)}
+                  onChange={(e) => { setAzureDeployment(e.target.value); resetTest() }}
                   placeholder="e.g. gpt-4o-deployment"
                   disabled={isPending}
                 />
                 <Input
                   label="Azure API Version"
                   value={azureApiVersion}
-                  onChange={(e) => setAzureApiVersion(e.target.value)}
+                  onChange={(e) => { setAzureApiVersion(e.target.value); resetTest() }}
                   placeholder="e.g. 2024-02-01"
                   disabled={isPending}
                 />
