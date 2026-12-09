@@ -21,14 +21,20 @@ import (
 // openSQLiteFile opens and migrates a SQLite database file in dir.
 func openSQLiteFile(t *testing.T, name string) *db.DB {
 	t.Helper()
+	return openSQLiteAt(t, filepath.Join(t.TempDir(), name))
+}
+
+// openSQLiteAt opens and migrates a SQLite database at path.
+func openSQLiteAt(t *testing.T, path string) *db.DB {
+	t.Helper()
 	ctx := context.Background()
-	d, err := db.Open(ctx, config.DatabaseConfig{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), name)})
+	d, err := db.Open(ctx, config.DatabaseConfig{Driver: "sqlite", DSN: path})
 	if err != nil {
-		t.Fatalf("open %s: %v", name, err)
+		t.Fatalf("open %s: %v", path, err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	if err := db.RunMigrations(ctx, d.SQL(), d.Dialect(), slog.Default()); err != nil {
-		t.Fatalf("migrate %s: %v", name, err)
+		t.Fatalf("migrate %s: %v", path, err)
 	}
 	return d
 }
@@ -329,7 +335,9 @@ func openFreshPostgres(t *testing.T, dsn string) *db.DB {
 		t.Fatalf("create schema: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = admin.SQL().ExecContext(context.Background(), `DROP SCHEMA IF EXISTS "`+schema+`" CASCADE`)
+		if _, err := admin.SQL().ExecContext(context.Background(), `DROP SCHEMA IF EXISTS "`+schema+`" CASCADE`); err != nil {
+			t.Errorf("drop schema %s: %v", schema, err)
+		}
 	})
 
 	u, err := url.Parse(dsn)
@@ -421,34 +429,128 @@ func TestMigrateTable_NullHeavyAndSoftDeletedMCPServer(t *testing.T) {
 	}
 }
 
-func TestExecuteMigration_RefusesMismatchedSourceBeforeTouchingTarget(t *testing.T) {
-	ctx := context.Background()
+// prepareSQLitePair creates a migrated source and target database file, lets
+// mutate adjust them, closes both, and returns their paths.
+func prepareSQLitePair(t *testing.T, mutate func(src, dst *db.DB)) (srcPath, dstPath string) {
+	t.Helper()
+	dir := t.TempDir()
+	srcPath = filepath.Join(dir, "src.db")
+	dstPath = filepath.Join(dir, "dst.db")
+	src := openSQLiteAt(t, srcPath)
+	dst := openSQLiteAt(t, dstPath)
+	seedTable(t, dst.SQL(), "users", false)
+	if mutate != nil {
+		mutate(src, dst)
+	}
+	if err := src.Close(); err != nil {
+		t.Fatalf("close source: %v", err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatalf("close target: %v", err)
+	}
+	return srcPath, dstPath
+}
+
+// targetUsers counts the users row of a closed SQLite target.
+func targetUsers(t *testing.T, path string) int {
+	t.Helper()
+	d, err := db.Open(context.Background(), config.DatabaseConfig{Driver: "sqlite", DSN: path})
+	if err != nil {
+		t.Fatalf("reopen target: %v", err)
+	}
+	defer d.Close()
+	return rowCount(t, d.SQL(), "users")
+}
+
+func mustExec(t *testing.T, d *db.DB, query string) {
+	t.Helper()
+	if _, err := d.SQL().ExecContext(context.Background(), query); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func TestMigrateDSNs_RefusesMismatchedSourceBeforeTouchingTarget(t *testing.T) {
 	names, err := db.MigrationNames()
 	if err != nil {
 		t.Fatalf("MigrationNames: %v", err)
 	}
-
 	cases := map[string]string{
 		"older": "DELETE FROM schema_migrations WHERE filename = '" + names[len(names)-1] + "'",
 		"newer": "INSERT INTO schema_migrations (filename) VALUES ('9999_future.up.sql')",
 	}
 	for name, mutation := range cases {
 		t.Run(name, func(t *testing.T) {
-			src := openSQLiteFile(t, "ver-src.db")
-			dst := openSQLiteFile(t, "ver-dst.db")
-			if _, err := src.SQL().ExecContext(ctx, mutation); err != nil {
-				t.Fatalf("mutate source: %v", err)
-			}
-			seedTable(t, dst.SQL(), "users", false)
-
-			err := executeMigration(ctx, src, dst, "sqlite", false)
+			src, dst := prepareSQLitePair(t, func(src, _ *db.DB) { mustExec(t, src, mutation) })
+			err := migrateDSNs(context.Background(), src, dst, false, false)
 			if err == nil || !strings.Contains(err.Error(), "source check failed") {
-				t.Fatalf("executeMigration error = %v, want source check failure", err)
+				t.Fatalf("migrateDSNs error = %v, want source check failure", err)
 			}
-			if got := rowCount(t, dst.SQL(), "users"); got != 1 {
+			if got := targetUsers(t, dst); got != 1 {
 				t.Errorf("target users = %d, want 1 (target must be untouched)", got)
 			}
 		})
+	}
+}
+
+func TestMigrateDSNs_DryRunNeverCreatesTarget(t *testing.T) {
+	src, _ := prepareSQLitePair(t, nil)
+	target := filepath.Join(t.TempDir(), "never.db")
+	if err := migrateDSNs(context.Background(), src, target, true, false); err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Errorf("dry run left a target file behind (stat err = %v)", err)
+	}
+}
+
+func TestMigrateDSNs_InstanceIDGuard(t *testing.T) {
+	setID := "INSERT OR REPLACE INTO settings (key, value) VALUES ('instance_id', 'same-id')"
+	src, dst := prepareSQLitePair(t, func(src, dst *db.DB) {
+		mustExec(t, src, setID)
+		mustExec(t, dst, setID)
+	})
+	err := migrateDSNs(context.Background(), src, dst, false, false)
+	if err == nil || !strings.Contains(err.Error(), "same database as the source or a copy of it") {
+		t.Fatalf("migrateDSNs error = %v, want instance id refusal", err)
+	}
+	if got := targetUsers(t, dst); got != 1 {
+		t.Errorf("target users = %d, want 1 after refusal", got)
+	}
+	if err := migrateDSNs(context.Background(), src, dst, false, true); err != nil {
+		t.Fatalf("migrateDSNs with force: %v", err)
+	}
+	if got := targetUsers(t, dst); got != 0 {
+		t.Errorf("target users = %d, want 0 after forced overwrite with empty source", got)
+	}
+}
+
+func TestMigrateDSNs_RefusesColumnDrift(t *testing.T) {
+	src, dst := prepareSQLitePair(t, func(_, dst *db.DB) {
+		mustExec(t, dst, "ALTER TABLE teams ADD COLUMN surprise TEXT")
+	})
+	err := migrateDSNs(context.Background(), src, dst, false, false)
+	if err == nil || !strings.Contains(err.Error(), "column mismatch in teams") || !strings.Contains(err.Error(), "surprise") {
+		t.Fatalf("migrateDSNs error = %v, want column mismatch naming teams and surprise", err)
+	}
+	if got := targetUsers(t, dst); got != 1 {
+		t.Errorf("target users = %d, want 1 (nothing cleared)", got)
+	}
+}
+
+func TestMigrateDSNs_RefusesHardLinkAndURIAlias(t *testing.T) {
+	src, _ := prepareSQLitePair(t, nil)
+	link := filepath.Join(t.TempDir(), "hard.db")
+	if err := os.Link(src, link); err != nil {
+		t.Skipf("hard links unsupported: %v", err)
+	}
+	for name, target := range map[string]string{
+		"hard link": link,
+		"file URI":  "file:" + src + "?cache=shared#frag",
+	} {
+		err := migrateDSNs(context.Background(), src, target, false, false)
+		if err == nil || !strings.Contains(err.Error(), "same database") {
+			t.Errorf("%s: migrateDSNs error = %v, want same database refusal", name, err)
+		}
 	}
 }
 

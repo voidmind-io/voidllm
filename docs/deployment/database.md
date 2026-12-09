@@ -37,7 +37,7 @@ voidllm migrate \
 
 The migration is bidirectional, transactional per table, and batched. Every table is transferred: users, organizations, teams, keys, models and deployments, MCP servers and access rules, budget alert channels and events, audit logs, usage data, SSO configuration, and the `settings` table.
 
-Before anything is written, the command checks the source: it must be a VoidLLM database whose schema matches this binary (start the source instance once with this version if it is older, or use the matching version if it is newer), and it must not be the same database as the target. The target is cleared in a single transaction only after those checks pass.
+Before anything is written, the command checks the source: it must be a VoidLLM database whose schema matches this binary (start the source instance once with this version if it is older, or use the matching version if it is newer), and it must not be the same database as the target (including hard links, symlinks and a target that already holds the source's instance id; pass `--force` to overwrite such a target on purpose). The target's columns must match the source's. With `--dry-run` the target is never opened. The target is cleared in a single transaction only after all checks pass.
 
 Two things to keep in mind:
 

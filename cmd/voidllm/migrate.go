@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -72,20 +74,21 @@ var timestampColumns = map[string][]string{
 	"output_schemas": {"inferred_at"},
 }
 
-// runMigrate is the entry point for the "migrate" subcommand. It opens source
-// and target databases, applies schema migrations to the target, clears all
-// target tables in reverse FK order, then copies all rows from each table in
-// migrationOrder. A --dry-run flag counts source rows without writing anything
-// to the target.
+// runMigrate is the entry point for the "migrate" subcommand. It validates
+// the source, then opens the target, applies schema migrations to it, clears
+// all target tables in reverse FK order and copies all rows from each table in
+// migrationOrder. A --dry-run flag counts source rows without opening or
+// writing the target at all.
 func runMigrate(args []string) {
 	fs := flag.NewFlagSet("migrate", flag.ExitOnError)
 	fromDSN := fs.String("from", "", "Source database DSN (e.g., /data/voidllm.db or postgres://...)")
 	toDSN := fs.String("to", "", "Target database DSN")
 	dryRun := fs.Bool("dry-run", false, "Count rows only, don't write")
+	force := fs.Bool("force", false, "Overwrite a target that already holds the same instance id as the source")
 	fs.Parse(args) //nolint:errcheck // ExitOnError handles the error
 
 	if *fromDSN == "" || *toDSN == "" {
-		fmt.Println("Usage: voidllm migrate --from <source-dsn> --to <target-dsn> [--dry-run]")
+		fmt.Println("Usage: voidllm migrate --from <source-dsn> --to <target-dsn> [--dry-run] [--force]")
 		fmt.Println()
 		fmt.Println("Examples:")
 		fmt.Println("  voidllm migrate --from /data/voidllm.db --to postgres://user:pass@host:5432/voidllm")
@@ -94,88 +97,160 @@ func runMigrate(args []string) {
 		os.Exit(1)
 	}
 
-	ctx := context.Background()
-
-	srcDriver := detectDriver(*fromDSN)
-	dstDriver := detectDriver(*toDSN)
-	srcDSN := cleanDSN(*fromDSN)
-	dstDSN := cleanDSN(*toDSN)
-
-	fmt.Println("VoidLLM Database Migration")
-	fmt.Printf("  Source: %s (%s)\n", redactDSN(srcDSN), srcDriver)
-	fmt.Printf("  Target: %s (%s)\n", redactDSN(dstDSN), dstDriver)
-	if *dryRun {
-		fmt.Println("  Mode:   DRY RUN (no writes)")
-	}
-	fmt.Println()
-
-	if sameDatabase(srcDriver, srcDSN, dstDriver, dstDSN) {
-		fmt.Fprintln(os.Stderr, "Source and target are the same database. Refusing to continue.")
-		os.Exit(1)
-	}
-	if srcDriver == "sqlite" {
-		if _, err := os.Stat(srcDSN); err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to open source: %v\n", err)
-			os.Exit(1)
-		}
-	}
-
-	srcDB, err := db.Open(ctx, config.DatabaseConfig{
-		Driver: srcDriver,
-		DSN:    srcDSN,
-	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to open source: %v\n", err)
-		os.Exit(1)
-	}
-	defer srcDB.Close()
-
-	dstDB, err := db.Open(ctx, config.DatabaseConfig{
-		Driver: dstDriver,
-		DSN:    dstDSN,
-	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to open target: %v\n", err)
-		os.Exit(1)
-	}
-	defer dstDB.Close()
-
-	if err := executeMigration(ctx, srcDB, dstDB, dstDriver, *dryRun); err != nil {
+	if err := migrateDSNs(context.Background(), *fromDSN, *toDSN, *dryRun, *force); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
 }
 
-// executeMigration verifies the source, then (unless dryRun) migrates the
-// target schema, clears it, copies every table and normalizes timestamps. All
-// source checks run before the target is modified in any way. It prints
-// progress to stdout and returns the first error.
-func executeMigration(ctx context.Context, srcDB, dstDB *db.DB, dstDriver string, dryRun bool) error {
-	if err := checkSourceSchema(ctx, srcDB); err != nil {
-		return fmt.Errorf("source check failed: %w", err)
+// sourceInfo carries what the source checks learned and the copy phase needs.
+type sourceInfo struct {
+	hasLicense bool
+	instanceID string
+	columns    map[string][]string
+}
+
+// migrateDSNs runs a complete migration between two DSNs. The source is
+// opened and fully validated first; the target is opened only afterwards and,
+// in dry-run mode, never. It prints progress to stdout and returns the first
+// error.
+func migrateDSNs(ctx context.Context, fromDSN, toDSN string, dryRun, force bool) error {
+	srcDriver := detectDriver(fromDSN)
+	dstDriver := detectDriver(toDSN)
+	srcDSN := cleanDSN(fromDSN)
+	dstDSN := cleanDSN(toDSN)
+
+	fmt.Println("VoidLLM Database Migration")
+	fmt.Printf("  Source: %s (%s)\n", redactDSN(srcDSN), srcDriver)
+	fmt.Printf("  Target: %s (%s)\n", redactDSN(dstDSN), dstDriver)
+	if dryRun {
+		fmt.Println("  Mode:   DRY RUN (no writes)")
 	}
-	if err := checkSourceRows(ctx, srcDB); err != nil {
-		return fmt.Errorf("source check failed: %w", err)
+	fmt.Println()
+
+	if sameDatabase(srcDriver, srcDSN, dstDriver, dstDSN) {
+		return errors.New("source and target are the same database; refusing to continue")
 	}
-	hasLicense, err := sourceHasLicense(ctx, srcDB)
+	if srcDriver == "sqlite" {
+		if path, ok := db.SQLiteFilePath(srcDSN); ok {
+			if _, err := os.Stat(path); err != nil {
+				return fmt.Errorf("failed to open source: %w", err)
+			}
+		}
+	}
+
+	srcDB, err := db.Open(ctx, config.DatabaseConfig{Driver: srcDriver, DSN: srcDSN})
+	if err != nil {
+		return fmt.Errorf("failed to open source: %w", err)
+	}
+	defer srcDB.Close()
+
+	info, err := checkSource(ctx, srcDB)
 	if err != nil {
 		return fmt.Errorf("source check failed: %w", err)
 	}
 
-	if !dryRun {
-		fmt.Print("Running schema migrations on target... ")
-		if err := db.RunMigrations(ctx, dstDB.SQL(), dstDB.Dialect(), slog.Default()); err != nil {
-			return fmt.Errorf("failed: %w", err)
-		}
-		fmt.Println("done")
-
-		fmt.Print("Clearing target tables... ")
-		if err := clearTarget(ctx, dstDB); err != nil {
-			return fmt.Errorf("failed: %w", err)
-		}
-		fmt.Println("done")
+	if dryRun {
+		return copyTables(ctx, srcDB, nil, true)
 	}
 
+	dstDB, err := db.Open(ctx, config.DatabaseConfig{Driver: dstDriver, DSN: dstDSN})
+	if err != nil {
+		return fmt.Errorf("failed to open target: %w", err)
+	}
+	defer dstDB.Close()
+
+	fmt.Print("Running schema migrations on target... ")
+	if err := db.RunMigrations(ctx, dstDB.SQL(), dstDB.Dialect(), slog.Default()); err != nil {
+		return fmt.Errorf("failed: %w", err)
+	}
+	fmt.Println("done")
+
+	if err := checkTarget(ctx, dstDB, info, force); err != nil {
+		return fmt.Errorf("target check failed: %w", err)
+	}
+
+	fmt.Print("Clearing target tables... ")
+	if err := clearTarget(ctx, dstDB); err != nil {
+		return fmt.Errorf("failed: %w", err)
+	}
+	fmt.Println("done")
+
+	if err := copyTables(ctx, srcDB, dstDB, false); err != nil {
+		return err
+	}
+
+	fmt.Println()
+	fmt.Println("All encrypted columns (upstream keys, MCP tokens and OAuth secrets, alert URLs and")
+	fmt.Println("signing secrets) were copied as stored. The new instance must use the same encryption")
+	fmt.Println("key: settings.encryption_key from the YAML, or VOIDLLM_ENCRYPTION_KEY when that is unset.")
+	if info.hasLicense {
+		fmt.Println("The settings table, including the cached licence and the instance id, was copied too.")
+		fmt.Println("Stop the old instance before starting one on the new database.")
+	}
+	fmt.Printf("To switch, set database.driver to %q and database.dsn to the target DSN in your config.\n", dstDriver)
+	return nil
+}
+
+// checkSource runs every read-only check against the source and collects what
+// the copy needs: schema ledger, countable tables, licence and instance id,
+// and the column set of every table.
+func checkSource(ctx context.Context, src *db.DB) (*sourceInfo, error) {
+	if err := checkSourceSchema(ctx, src); err != nil {
+		return nil, err
+	}
+	if err := checkSourceRows(ctx, src); err != nil {
+		return nil, err
+	}
+	info := &sourceInfo{columns: make(map[string][]string, len(migrationOrder))}
+	var err error
+	if info.hasLicense, err = sourceHasLicense(ctx, src); err != nil {
+		return nil, err
+	}
+	if info.instanceID, err = settingValue(ctx, src, "instance_id"); err != nil {
+		return nil, err
+	}
+	for _, table := range migrationOrder {
+		cols, err := tableColumns(ctx, src, table)
+		if err != nil {
+			return nil, fmt.Errorf("read source columns of %s: %w", table, err)
+		}
+		info.columns[table] = cols
+	}
+	return info, nil
+}
+
+// checkTarget runs after the target schema is migrated and before anything is
+// deleted. It refuses a target whose column sets differ from the source, and a
+// target that already holds the source's instance id (the same database
+// reached through another name, or a copy of it) unless force is set.
+func checkTarget(ctx context.Context, dst *db.DB, info *sourceInfo, force bool) error {
+	for _, table := range migrationOrder {
+		cols, err := tableColumns(ctx, dst, table)
+		if err != nil {
+			return fmt.Errorf("read target columns of %s: %w", table, err)
+		}
+		if missing, extra := diffColumns(info.columns[table], cols); len(missing) > 0 || len(extra) > 0 {
+			return fmt.Errorf("column mismatch in %s: missing in target [%s], not in source [%s]",
+				table, strings.Join(missing, ", "), strings.Join(extra, ", "))
+		}
+	}
+	if force || info.instanceID == "" {
+		return nil
+	}
+	id, err := settingValue(ctx, dst, "instance_id")
+	if err != nil {
+		return err
+	}
+	if id == info.instanceID {
+		return errors.New("target appears to be the same database as the source or a copy of it (same instance id); pass --force to overwrite it")
+	}
+	return nil
+}
+
+// copyTables copies every table in migrationOrder (or only counts them when
+// dryRun is set; dst may then be nil) and normalizes timestamps on the target.
+func copyTables(ctx context.Context, srcDB, dstDB *db.DB, dryRun bool) error {
 	fmt.Println("Migrating data:")
 	totalRows := 0
 	start := time.Now()
@@ -188,7 +263,6 @@ func executeMigration(ctx context.Context, srcDB, dstDB *db.DB, dstDriver string
 		fmt.Printf("  %-20s %s rows %s\n", table, formatCount(count), checkmark(dryRun))
 		totalRows += count
 	}
-
 	elapsed := time.Since(start)
 
 	if dryRun {
@@ -208,16 +282,52 @@ func executeMigration(ctx context.Context, srcDB, dstDB *db.DB, dstDriver string
 
 	fmt.Printf("\nMigration %s. %s total rows %s in %v.\n",
 		modeLabel(false), formatCount(totalRows), actionLabel(false), elapsed.Round(time.Millisecond))
-	fmt.Println()
-	fmt.Println("All encrypted columns (upstream keys, MCP tokens and OAuth secrets, alert URLs and")
-	fmt.Println("signing secrets) were copied as stored. The new instance must use the same encryption")
-	fmt.Println("key: settings.encryption_key from the YAML, or VOIDLLM_ENCRYPTION_KEY when that is unset.")
-	if hasLicense {
-		fmt.Println("The settings table, including the cached licence and the instance id, was copied too.")
-		fmt.Println("Stop the old instance before starting one on the new database.")
-	}
-	fmt.Printf("To switch, set database.driver to %q and database.dsn to the target DSN in your config.\n", dstDriver)
 	return nil
+}
+
+// tableColumns returns the sorted column names of table.
+func tableColumns(ctx context.Context, d *db.DB, table string) ([]string, error) {
+	rows, err := d.SQL().QueryContext(ctx, "SELECT * FROM "+table+" LIMIT 0")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(cols)
+	return cols, nil
+}
+
+// diffColumns returns the columns present in want but not in got, and the
+// columns present in got but not in want.
+func diffColumns(want, got []string) (missing, extra []string) {
+	for _, c := range want {
+		if !slices.Contains(got, c) {
+			missing = append(missing, c)
+		}
+	}
+	for _, c := range got {
+		if !slices.Contains(want, c) {
+			extra = append(extra, c)
+		}
+	}
+	return missing, extra
+}
+
+// settingValue returns the value stored under key in the settings table, or ""
+// when the key is absent.
+func settingValue(ctx context.Context, d *db.DB, key string) (string, error) {
+	var v string
+	err := d.SQL().QueryRowContext(ctx, "SELECT value FROM settings WHERE key = "+d.Dialect().Placeholder(1), key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read setting %s: %w", key, err)
+	}
+	return v, nil
 }
 
 // clearTarget deletes every row from every migrated table in a single
@@ -301,21 +411,33 @@ func checkSourceRows(ctx context.Context, src *db.DB) error {
 // licence.
 func sourceHasLicense(ctx context.Context, src *db.DB) (bool, error) {
 	var n int
-	if err := src.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM settings WHERE key = 'license_jwt'").Scan(&n); err != nil {
+	if err := src.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM settings WHERE key = 'license_jwt' AND value <> ''").Scan(&n); err != nil {
 		return false, fmt.Errorf("read source settings: %w", err)
 	}
 	return n > 0, nil
 }
 
 // sameDatabase reports whether two driver and DSN pairs address the same
-// database. SQLite DSNs are compared by absolute, symlink-resolved path.
+// database. SQLite DSNs are reduced to their file path (file: URIs, query and
+// fragment handled like the startup preflight) and compared by absolute,
+// symlink-resolved path and by os.SameFile, which also catches hard links.
 // PostgreSQL DSNs are compared by host, port, database name and search_path.
 func sameDatabase(srcDriver, srcDSN, dstDriver, dstDSN string) bool {
 	if srcDriver != dstDriver {
 		return false
 	}
 	if srcDriver == "sqlite" {
-		return canonicalPath(srcDSN) == canonicalPath(dstDSN)
+		srcPath, srcOK := db.SQLiteFilePath(srcDSN)
+		dstPath, dstOK := db.SQLiteFilePath(dstDSN)
+		if !srcOK || !dstOK {
+			return false
+		}
+		if canonicalPath(srcPath) == canonicalPath(dstPath) {
+			return true
+		}
+		srcInfo, srcErr := os.Stat(srcPath)
+		dstInfo, dstErr := os.Stat(dstPath)
+		return srcErr == nil && dstErr == nil && os.SameFile(srcInfo, dstInfo)
 	}
 	return postgresIdentity(srcDSN) == postgresIdentity(dstDSN)
 }

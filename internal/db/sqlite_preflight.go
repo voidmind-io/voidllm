@@ -105,3 +105,11 @@ func dirIdentity(info os.FileInfo) string {
 	}
 	return fmt.Sprintf("owner uid=%d gid=%d mode=%s", uid, gid, info.Mode())
 }
+
+// SQLiteFilePath extracts the database file path from a SQLite DSN, using the
+// same parsing as the startup preflight (file: URIs, query and fragment). It
+// returns false for in-memory and read-only databases and for DSNs it cannot
+// interpret.
+func SQLiteFilePath(dsn string) (string, bool) {
+	return sqliteFilePath(dsn)
+}
