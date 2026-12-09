@@ -731,8 +731,16 @@ func TestPII_FailClosed_DetectorError_422(t *testing.T) {
 	if resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("status = %d, want 422; body: %s", resp.StatusCode, body)
 	}
-	if !strings.Contains(string(body), "pii_policy") {
-		t.Errorf("response body %q does not contain code pii_policy", body)
+	var parsed struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		t.Fatalf("unmarshal error response %q: %v", body, err)
+	}
+	if parsed.Error.Code != "pii_policy" {
+		t.Errorf("error.code = %q, want %q; body: %s", parsed.Error.Code, "pii_policy", body)
 	}
 	if strings.Contains(string(body), piiTestEmail) {
 		t.Errorf("response body leaks request content: %q", body)

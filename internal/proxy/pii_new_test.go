@@ -488,7 +488,8 @@ func TestPIIFilter_MidStreamConnectionClose_WithholdsPartialOutput(t *testing.T)
 	t.Cleanup(upstream.Close)
 
 	reg := piiRegistryExternal(t, upstream.URL)
-	h := NewProxyHandler(reg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	logs := &lockedBuffer{}
+	h := NewProxyHandler(reg, slog.New(slog.NewTextHandler(logs, nil)))
 	h.PIIEngine = engine
 
 	baseURL := startTestServer(t, h)
@@ -510,6 +511,14 @@ func TestPIIFilter_MidStreamConnectionClose_WithholdsPartialOutput(t *testing.T)
 	raw, _ := io.ReadAll(resp.Body)
 	body := string(raw)
 
+	if !strings.Contains(body, "contact ") {
+		t.Errorf("safe prefix %q did not reach the client\nbody: %s", "contact ", body)
+	}
+	// Only the scanner.Err branch of the PII scan loop logs this line; a plain
+	// EOF without [DONE] ends the stream as incomplete without it.
+	if !strings.Contains(logs.String(), "pii: stream scan error") {
+		t.Errorf("scanner error was not observed by the PII scan loop\nlogs: %s", logs.String())
+	}
 	if strings.Contains(body, "[DONE]") {
 		t.Errorf("[DONE] present, want absent for an aborted stream\nbody: %s", body)
 	}
