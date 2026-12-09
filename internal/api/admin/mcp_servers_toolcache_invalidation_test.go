@@ -81,17 +81,23 @@ func setupToolCacheInvalidationApp(t *testing.T, dsn string, staticTools []mcp.T
 	return database, keyCache, app, toolCache
 }
 
-// primeToolCacheEntry populates toolCache's in-memory entry for serverID via
-// RefreshServer (a real fetch through the static fetcher
-// setupToolCacheInvalidationApp wires in), so a later invalidation (or lack
-// of one) has something to actually observe.
-func primeToolCacheEntry(t *testing.T, toolCache *mcp.ToolCache, serverID string) {
+// awaitCreateRefresh blocks until the background tool-listing refresh that
+// CreateMCPServer starts (a fire-and-forget goroutine, mcp_servers.go) has
+// published its entry for serverID. Without this wait that goroutine can be
+// scheduled arbitrarily late — under CPU load, after the PATCH under test —
+// and legitimately repopulate the cache right after the invalidation (its
+// fetch then starts under the new configuration, so production behaviour is
+// correct), which made the "evicted" assertion timing dependent. Once the
+// entry is present the goroutine has nothing left to publish, so a later
+// eviction can only come from, and be observed because of, the update itself.
+func awaitCreateRefresh(t *testing.T, toolCache *mcp.ToolCache, serverID string) {
 	t.Helper()
-	if err := toolCache.RefreshServer(context.Background(), serverID); err != nil {
-		t.Fatalf("RefreshServer(%q): %v", serverID, err)
-	}
-	if toolCache.FreshFor(serverID) < 0 {
-		t.Fatalf("FreshFor(%q) < 0 immediately after RefreshServer, want a cached entry", serverID)
+	deadline := time.Now().Add(10 * time.Second)
+	for toolCache.FreshFor(serverID) < 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("FreshFor(%q) < 0 after 10s, want the cached entry CreateMCPServer's background refresh publishes", serverID)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -154,7 +160,7 @@ func TestUpdateMCPServer_ToolCacheInvalidation(t *testing.T) {
 			})
 			serverID := created["id"].(string)
 
-			primeToolCacheEntry(t, toolCache, serverID)
+			awaitCreateRefresh(t, toolCache, serverID)
 
 			resp := mcpServerRequest(t, app, http.MethodPatch,
 				"/api/v1/mcp-servers/"+serverID, key, tc.patch)
