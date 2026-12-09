@@ -183,6 +183,7 @@ name that matches only itself.
 - **Resolution order.** An exact model name wins, then an alias, then the longest matching
   pattern. Org and team aliases are resolved first, as for any model, and may point to a
   concrete id that a pattern serves.
+- **Untyped model lists.** For `openai`, `anthropic`, `vllm`, `ollama` and `custom` the provider list carries no model type, so ids missing from the price catalog are classified by name: a chat entry drops ids with a token such as `tts`, `transcribe`, `audio`, `realtime`, `image`, `whisper`, `embedding`, `moderation` or `translate`, and an embedding entry keeps only embedding ids.
 - **Requested ids.** A pattern is only applied to ids of 1 to 128 characters from
   `A-Z a-z 0-9 . _ : / @ -`. Any other id gets `404 model_not_found`, and so does asking for
   the pattern name itself.

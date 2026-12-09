@@ -243,3 +243,51 @@ func upstreamCandidates(cat *pricing.Catalog, provider, prefix, kind string, ids
 	sort.Slice(out, func(i, j int) bool { return pricing.NewerFirst(out[i], out[j]) })
 	return out
 }
+
+// untypedListProviders are the providers whose model lists carry no type
+// information, so ids the catalog does not know are classified by name.
+var untypedListProviders = map[string]struct{}{
+	"openai": {}, "anthropic": {}, "vllm": {}, "ollama": {}, "custom": {},
+}
+
+// nonChatTokens is a heuristic for providers whose model lists carry no type
+// (see untypedListProviders). An id is treated as non-chat when one of its
+// dash, dot or underscore separated tokens equals one of these words, or when
+// it contains "dall-e". Ids with a codex or search token stay chat. The
+// catalog type, when known, always wins over this list.
+var nonChatTokens = map[string]struct{}{
+	"tts": {}, "transcribe": {}, "audio": {}, "realtime": {}, "image": {},
+	"whisper": {}, "embedding": {}, "embeddings": {}, "embed": {},
+	"moderation": {}, "translate": {},
+}
+
+// embeddingTokens are the tokens of nonChatTokens that mark an embedding model.
+var embeddingTokens = map[string]struct{}{"embedding": {}, "embeddings": {}, "embed": {}}
+
+// nameMatchesKind reports whether id, which the catalog does not know, fits
+// the catalog kind by the name heuristic of nonChatTokens. Kinds other than
+// chat and embedding are not filtered.
+func nameMatchesKind(id, kind string) bool {
+	lower := strings.ToLower(id)
+	tokens := strings.FieldsFunc(lower, func(r rune) bool { return r == '-' || r == '.' || r == '_' })
+	nonChat, embedding, keep := strings.Contains(lower, "dall-e"), false, false
+	for _, t := range tokens {
+		if _, ok := nonChatTokens[t]; ok {
+			nonChat = true
+		}
+		if _, ok := embeddingTokens[t]; ok {
+			embedding = true
+		}
+		if t == "codex" || t == "search" {
+			keep = true
+		}
+	}
+	switch kind {
+	case pricing.KindChat:
+		return keep || !nonChat
+	case pricing.KindEmbedding:
+		return embedding
+	default:
+		return true
+	}
+}

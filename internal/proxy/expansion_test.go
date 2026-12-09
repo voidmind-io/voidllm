@@ -203,3 +203,30 @@ func TestModelsHandler_ExpandsPatterns(t *testing.T) {
 		t.Errorf("restricted list = %v", got)
 	}
 }
+
+func TestNameMatchesKind(t *testing.T) {
+	t.Parallel()
+	chat := []string{"gpt-5.4-nano", "gpt-5.3-codex", "gpt-5-search-api", "claude-haiku-5-5"}
+	nonChat := []string{
+		"gpt-4o-mini-tts", "gpt-4o-mini-tts-2025-12-15", "gpt-4o-mini-transcribe", "gpt-live-transcribe",
+		"gpt-transcribe", "gpt-audio", "gpt-audio-mini", "gpt-image-1", "gpt-realtime-mini",
+		"gpt-realtime-whisper", "gpt-realtime-translate", "dall-e-3", "whisper-1", "omni-moderation-latest",
+		"text-embedding-3-small",
+	}
+	for _, id := range chat {
+		if !nameMatchesKind(id, pricing.KindChat) {
+			t.Errorf("chat id %q dropped from chat entry", id)
+		}
+		if nameMatchesKind(id, pricing.KindEmbedding) {
+			t.Errorf("chat id %q kept in embedding entry", id)
+		}
+	}
+	for _, id := range nonChat {
+		if nameMatchesKind(id, pricing.KindChat) {
+			t.Errorf("non-chat id %q kept in chat entry", id)
+		}
+	}
+	if !nameMatchesKind("text-embedding-3-small", pricing.KindEmbedding) || !nameMatchesKind("nomic-embed-text", pricing.KindEmbedding) {
+		t.Error("embedding ids dropped from embedding entry")
+	}
+}
