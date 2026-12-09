@@ -216,3 +216,25 @@ func applyMigration(ctx context.Context, runner migrationRunner, dialect Dialect
 
 	return tx.Commit()
 }
+
+// MigrationNames returns the sorted names of every schema migration this
+// binary applies: the embedded "*.up.sql" files plus the Go migrations. It
+// lets tooling compare a database's schema_migrations contents with what this
+// binary expects.
+func MigrationNames() ([]string, error) {
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("read migrations directory: %w", err)
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".up.sql") {
+			names = append(names, e.Name())
+		}
+	}
+	for _, gm := range goMigrations {
+		names = append(names, gm.name)
+	}
+	sort.Strings(names)
+	return names, nil
+}

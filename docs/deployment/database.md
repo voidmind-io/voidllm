@@ -35,7 +35,16 @@ voidllm migrate \
   --to postgres://user:pass@host:5432/voidllm
 ```
 
-The migration is bidirectional, transactional, and batched. Safe to run against production data. All tables, users, keys, usage events, and configuration are transferred.
+The migration is bidirectional, transactional per table, and batched. Every table is transferred: users, organizations, teams, keys, models and deployments, MCP servers and access rules, budget alert channels and events, audit logs, usage data, SSO configuration, and the `settings` table.
+
+Before anything is written, the command checks the source: it must be a VoidLLM database whose schema matches this binary (start the source instance once with this version if it is older, or use the matching version if it is newer), and it must not be the same database as the target (including hard links, symlinks and a target that already holds the source's instance id; pass `--force` to overwrite such a target on purpose). The target's columns must match the source's. With `--dry-run` the target is never opened. The target is cleared in a single transaction only after all checks pass.
+
+Two things to keep in mind:
+
+- All encrypted columns (upstream provider keys, MCP tokens and OAuth secrets, alert webhook URLs and signing secrets) are copied as stored. The new instance must use the same encryption key: `settings.encryption_key` from the YAML, or `VOIDLLM_ENCRYPTION_KEY` when that is unset. Otherwise these values cannot be decrypted.
+- The `settings` table is copied in full, including the instance id and any cached licence. Stop the old instance before starting one on the new database, so two running instances never share the same instance id.
+
+After the copy, set `database.driver` and `database.dsn` to the target.
 
 ## Backup
 
