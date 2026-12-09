@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/google/uuid"
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/db"
@@ -87,6 +88,11 @@ type mcpServerResponse struct {
 	CodeModeEnabled bool    `json:"code_mode_enabled"`
 	CreatedAt       string  `json:"created_at"`
 	UpdatedAt       string  `json:"updated_at"`
+
+	// HasAuthToken and HasOAuthClientSecret report whether a credential is
+	// stored. The values themselves are never returned.
+	HasAuthToken         bool `json:"has_auth_token"`
+	HasOAuthClientSecret bool `json:"has_oauth_client_secret"`
 
 	// OAuth Client Credentials Flow fields. Only present when auth_type is "oauth".
 	// The client secret is never returned.
@@ -311,6 +317,9 @@ func mcpServerToResponse(s *db.MCPServer) mcpServerResponse {
 		OAuthClientID:   s.OAuthClientID,
 		OAuthScopes:     s.OAuthScopes,
 		ProtocolVersion: s.ProtocolVersion,
+
+		HasAuthToken:         s.AuthTokenEnc != nil && *s.AuthTokenEnc != "",
+		HasOAuthClientSecret: s.OAuthClientSecretEnc != nil && *s.OAuthClientSecretEnc != "",
 	}
 }
 
@@ -368,6 +377,12 @@ func validateAndNormalizeMCPServerRequest(c fiber.Ctx, req *createMCPServerReque
 	if !validMCPAuthTypes[at] {
 		return fail("auth_type must be one of: none, bearer, header, oauth")
 	}
+	if req.AuthToken != "" && at != "bearer" && at != "header" {
+		return fail("auth_token is only accepted for auth_type bearer or header")
+	}
+	if req.OAuthClientSecret != "" && at != "oauth" {
+		return fail("oauth_client_secret is only accepted for auth_type oauth")
+	}
 	if at == "header" && req.AuthHeader == "" {
 		return fail(`auth_header is required when auth_type is "header"`)
 	}
@@ -400,14 +415,39 @@ func validateAndNormalizeMCPServerRequest(c fiber.Ctx, req *createMCPServerReque
 	return at, true
 }
 
-// createMCPServerWithTokenAndOAuth inserts the server record (without credentials) and
-// then, if a plaintext auth token or OAuth client secret was provided, encrypts them
-// using the server ID as AAD and writes them back. Returns the final persisted server.
-// On conflict it returns a wrapped db.ErrConflict; on other DB errors it logs
-// and returns the error unwrapped. Callers are responsible for translating
+// createMCPServerWithTokenAndOAuth generates the server ID, encrypts the
+// plaintext auth token and OAuth client secret (when provided) using that ID as
+// AAD, and inserts the row together with its credentials in a single INSERT, so
+// no active row without its credentials is ever visible. Returns the persisted
+// server. On conflict it returns a wrapped db.ErrConflict; on other errors it
+// logs and returns the error unwrapped. Callers are responsible for translating
 // errors to HTTP responses.
 func (h *Handler) createMCPServerWithTokenAndOAuth(c fiber.Ctx, params db.CreateMCPServerParams, authToken, oauthClientSecret string) (*db.MCPServer, error) {
 	ctx := c.Context()
+
+	id, idErr := uuid.NewV7()
+	if idErr != nil {
+		h.Log.ErrorContext(ctx, "create mcp server: generate id", slog.String("error", idErr.Error()))
+		return nil, idErr
+	}
+	params.ID = id.String()
+
+	if authToken != "" {
+		enc, encErr := crypto.EncryptString(authToken, h.EncryptionKey, mcpServerAAD(params.ID))
+		if encErr != nil {
+			h.Log.ErrorContext(ctx, "create mcp server: encrypt auth token", slog.String("error", encErr.Error()))
+			return nil, encErr
+		}
+		params.AuthTokenEnc = &enc
+	}
+	if oauthClientSecret != "" {
+		enc, encErr := crypto.EncryptString(oauthClientSecret, h.EncryptionKey, mcpServerAAD(params.ID))
+		if encErr != nil {
+			h.Log.ErrorContext(ctx, "create mcp server: encrypt oauth client secret", slog.String("error", encErr.Error()))
+			return nil, encErr
+		}
+		params.OAuthClientSecretEnc = &enc
+	}
 
 	s, err := h.DB.CreateMCPServer(ctx, params)
 	if err != nil {
@@ -416,37 +456,6 @@ func (h *Handler) createMCPServerWithTokenAndOAuth(c fiber.Ctx, params db.Create
 		}
 		return nil, err
 	}
-
-	var updateParams db.UpdateMCPServerParams
-	needsUpdate := false
-
-	if authToken != "" {
-		enc, encErr := crypto.EncryptString(authToken, h.EncryptionKey, mcpServerAAD(s.ID))
-		if encErr != nil {
-			h.Log.ErrorContext(ctx, "create mcp server: encrypt auth token", slog.String("error", encErr.Error()))
-			return nil, encErr
-		}
-		updateParams.AuthTokenEnc = &enc
-		needsUpdate = true
-	}
-	if oauthClientSecret != "" {
-		enc, encErr := crypto.EncryptString(oauthClientSecret, h.EncryptionKey, mcpServerAAD(s.ID))
-		if encErr != nil {
-			h.Log.ErrorContext(ctx, "create mcp server: encrypt oauth client secret", slog.String("error", encErr.Error()))
-			return nil, encErr
-		}
-		updateParams.OAuthClientSecretEnc = &enc
-		needsUpdate = true
-	}
-
-	if needsUpdate {
-		s, err = h.DB.UpdateMCPServer(ctx, s.ID, updateParams)
-		if err != nil {
-			h.Log.ErrorContext(ctx, "create mcp server: store encrypted credentials", slog.String("error", err.Error()))
-			return nil, err
-		}
-	}
-
 	return s, nil
 }
 
@@ -1003,6 +1012,25 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 	if req.AuthType != nil {
 		effectiveAuthType = *req.AuthType
 	}
+	// Credentials are written bound to exactly the destination submitted with
+	// them, so a credential update must carry that destination, and it must fit
+	// the effective auth type.
+	if req.AuthToken != nil {
+		if effectiveAuthType != "bearer" && effectiveAuthType != "header" {
+			return apierror.BadRequest(c, "auth_token is only accepted for auth_type bearer or header")
+		}
+		if req.URL == nil {
+			return apierror.BadRequest(c, "include url (and oauth_token_url) with new credentials")
+		}
+	}
+	if req.OAuthClientSecret != nil {
+		if effectiveAuthType != "oauth" {
+			return apierror.BadRequest(c, "oauth_client_secret is only accepted for auth_type oauth")
+		}
+		if req.URL == nil || req.OAuthTokenURL == nil {
+			return apierror.BadRequest(c, "include url (and oauth_token_url) with new credentials")
+		}
+	}
 	if effectiveAuthType == "oauth" {
 		// Require fields when switching TO oauth from a non-oauth auth type.
 		if req.AuthType != nil && existing.AuthType != "oauth" {
@@ -1013,13 +1041,20 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 				return apierror.BadRequest(c, "oauth_client_secret is required when switching to oauth")
 			}
 		}
-		// Always validate token_url when provided on an oauth server.
-		if req.OAuthTokenURL != nil && *req.OAuthTokenURL != "" {
-			if !strings.HasPrefix(*req.OAuthTokenURL, "https://") {
-				return apierror.BadRequest(c, "oauth_token_url must use HTTPS")
+		// Validate the effective token_url (submitted or stored) whenever the
+		// auth type or the token_url is being changed.
+		if req.AuthType != nil || req.OAuthTokenURL != nil {
+			tokenURL := existing.OAuthTokenURL
+			if req.OAuthTokenURL != nil {
+				tokenURL = *req.OAuthTokenURL
 			}
-			if err := validateMCPServerURL(c.Context(), h.hostResolver(), *req.OAuthTokenURL, h.MCPAllowPrivateURLs); err != nil {
-				return apierror.BadRequest(c, "oauth_token_url: "+err.Error())
+			if tokenURL != "" {
+				if !strings.HasPrefix(tokenURL, "https://") {
+					return apierror.BadRequest(c, "oauth_token_url must use HTTPS")
+				}
+				if err := validateMCPServerURL(c.Context(), h.hostResolver(), tokenURL, h.MCPAllowPrivateURLs); err != nil {
+					return apierror.BadRequest(c, "oauth_token_url: "+err.Error())
+				}
 			}
 		}
 	}
@@ -1035,6 +1070,11 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 		OAuthClientID:   req.OAuthClientID,
 		ProtocolVersion: req.ProtocolVersion,
 		OAuthScopes:     req.OAuthScopes,
+		// Credentials written without moving the destination apply only while
+		// the row still has the destination validated above.
+		ExpectedURL:           &existing.URL,
+		ExpectedOAuthTokenURL: &existing.OAuthTokenURL,
+		ExpectedAuthType:      &existing.AuthType,
 	}
 
 	// Encrypt the auth token using the immutable server ID as AAD.
@@ -1060,6 +1100,9 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "MCP server not found")
+		}
+		if errors.Is(err, db.ErrDestinationChanged) {
+			return apierror.Conflict(c, "server destination changed, retry")
 		}
 		if errors.Is(err, db.ErrConflict) {
 			return apierror.Conflict(c, "an MCP server with this alias already exists")

@@ -11,7 +11,10 @@ export interface MCPServerResponse {
   oauth_token_url?: string
   oauth_client_id?: string
   oauth_scopes?: string
-  // Note: oauth_client_secret is write-only, never returned
+  // Note: oauth_client_secret is write-only, never returned. These flags only
+  // report whether a credential is stored.
+  has_auth_token?: boolean
+  has_oauth_client_secret?: boolean
   /** source is "api" for Admin API-created servers and "yaml" for config-file-sourced servers. */
   source: string
   scope: string

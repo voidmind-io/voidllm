@@ -616,6 +616,17 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
   const { toast } = useToast()
 
   const isPending = updateMCPServer.isPending
+  const serverUsesToken = server.auth_type === 'bearer' || server.auth_type === 'header'
+  const hasStoredToken = server.has_auth_token ?? serverUsesToken
+  const hasStoredSecret = server.has_oauth_client_secret ?? server.auth_type === 'oauth'
+  const destinationChanged =
+    url.trim() !== server.url ||
+    (authType === 'oauth' && oauthTokenUrl.trim() !== (server.oauth_token_url ?? ''))
+  const tokenKept = hasStoredToken && (authType === 'bearer' || authType === 'header')
+  const secretKept = hasStoredSecret && authType === 'oauth'
+  const credentialsRemoved =
+    (hasStoredToken && (!tokenKept || destinationChanged)) ||
+    (hasStoredSecret && (!secretKept || destinationChanged))
 
   function validate(): boolean {
     const next: EditFormErrors = {}
@@ -641,19 +652,23 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
     if (authType !== server.auth_type) params.auth_type = authType
     if ((authType === 'bearer' || authType === 'header') && authToken.trim()) {
       params.auth_token = authToken.trim()
+      // New credentials are always written together with the destination they are for.
+      params.url = url.trim()
     }
     if (authType === 'header' && authHeader.trim() !== (server.auth_header ?? '')) {
       params.auth_header = authHeader.trim() || undefined
     }
     if (authType === 'oauth') {
       if (oauthTokenUrl.trim() !== (server.oauth_token_url ?? '')) {
-        params.oauth_token_url = oauthTokenUrl.trim() || undefined
+        params.oauth_token_url = oauthTokenUrl.trim()
       }
       if (oauthClientId.trim() !== (server.oauth_client_id ?? '')) {
         params.oauth_client_id = oauthClientId.trim() || undefined
       }
       if (oauthClientSecret.trim()) {
         params.oauth_client_secret = oauthClientSecret.trim()
+        params.url = url.trim()
+        params.oauth_token_url = oauthTokenUrl.trim()
       }
       if (oauthScopes.trim() !== (server.oauth_scopes ?? '')) {
         params.oauth_scopes = oauthScopes.trim() || undefined
@@ -717,15 +732,7 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
           <TabSwitcher
             tabs={AUTH_TYPE_OPTIONS.map(o => ({ key: o.value, label: o.label }))}
             activeKey={authType}
-            onChange={(val) => {
-              if (val !== 'oauth') {
-                setOauthTokenUrl('')
-                setOauthClientId('')
-                setOauthClientSecret('')
-                setOauthScopes('')
-              }
-              setAuthType(val)
-            }}
+            onChange={(val) => setAuthType(val)}
             className="mb-0"
           />
         </div>
@@ -739,14 +746,33 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
             </p>
           </div>
         )}
+        {credentialsRemoved && (
+          <p role="status" className="text-xs text-warning leading-relaxed">
+            {authType === 'none'
+              ? 'Stored credentials are removed when you save.'
+              : 'Stored credentials are removed unless you enter them again.'}
+          </p>
+        )}
         {(authType === 'bearer' || authType === 'header') && (
           <Input
             label="Auth Token"
             type="password"
             value={authToken}
             onChange={(e) => setAuthToken(e.target.value)}
-            placeholder="Leave empty to keep current"
-            description="Leave empty to keep current token. Enter a new value to replace."
+            placeholder={
+              tokenKept && !destinationChanged
+                ? 'Leave empty to keep current'
+                : destinationChanged
+                  ? 'Enter the token for the new destination'
+                  : 'Enter the token'
+            }
+            description={
+              tokenKept && !destinationChanged
+                ? 'Leave empty to keep current token. Enter a new value to replace.'
+                : destinationChanged
+                  ? 'Enter the token for the new destination.'
+                  : 'Enter the token for this server.'
+            }
             disabled={isPending}
           />
         )}
@@ -780,8 +806,20 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
               type="password"
               value={oauthClientSecret}
               onChange={(e) => setOauthClientSecret(e.target.value)}
-              placeholder="Leave empty to keep current"
-              description="Leave empty to keep current secret. Enter a new value to replace."
+              placeholder={
+                secretKept && !destinationChanged
+                  ? 'Leave empty to keep current'
+                  : destinationChanged
+                    ? 'Enter the secret for the new destination'
+                    : 'Enter the secret'
+              }
+              description={
+                secretKept && !destinationChanged
+                  ? 'Leave empty to keep current secret. Enter a new value to replace.'
+                  : destinationChanged
+                    ? 'Enter the secret for the new destination.'
+                    : 'Enter the secret for this server.'
+              }
               disabled={isPending}
             />
             <Input

@@ -2,12 +2,18 @@ package mcp
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,8 +60,20 @@ type cachedToken struct {
 // using the Client Credentials Flow (RFC 6749 Section 4.4). All methods are
 // safe for concurrent use.
 type OAuthTokenManager struct {
-	mu     sync.RWMutex
+	mu sync.RWMutex
+	// tokens is keyed by tokenKey (server ID plus a fingerprint of the
+	// configuration the token was granted for).
 	tokens map[string]*cachedToken
+	// gens counts evictions per server ID. A grant that started before an
+	// eviction is never stored.
+	gens map[string]uint64
+	// inflight lists the singleflight keys currently running per server ID so
+	// Evict can detach them.
+	inflight map[string]map[string]int
+	// fpKey keys the configuration fingerprint HMAC. It is random per manager,
+	// so fingerprints are never comparable across processes or restarts and
+	// do not expose the client secret.
+	fpKey  []byte
 	client *http.Client
 	flight singleflight.Group
 }
@@ -64,14 +82,49 @@ type OAuthTokenManager struct {
 // When client is nil a default client with a 30-second timeout is used whose
 // transport refuses connections to internal addresses (NewSSRFSafeTransport
 // with allowPrivate false).
+//
+// The manager works on its own copy of the client with redirects disabled: a
+// 3xx response from an authorization server is treated as a failure and never
+// followed, so a token request body (which carries the client secret) is only
+// ever sent to the configured endpoint.
 func NewOAuthTokenManager(client *http.Client) *OAuthTokenManager {
 	if client == nil {
 		client = &http.Client{Transport: NewSSRFSafeTransport(false), Timeout: 30 * time.Second}
 	}
-	return &OAuthTokenManager{
-		tokens: make(map[string]*cachedToken),
-		client: client,
+	noRedirect := *client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	fpKey := make([]byte, 32)
+	if _, err := rand.Read(fpKey); err != nil {
+		// crypto/rand does not fail on supported platforms; fall back to a
+		// fixed key only for fingerprint separation, which stays correct
+		// because fingerprints are compared, never trusted.
+		fpKey = []byte("voidllm-oauth-fingerprint")
 	}
+	return &OAuthTokenManager{
+		tokens:   make(map[string]*cachedToken),
+		gens:     make(map[string]uint64),
+		inflight: make(map[string]map[string]int),
+		fpKey:    fpKey,
+		client:   &noRedirect,
+	}
+}
+
+// tokenKey returns the cache and singleflight key for a server, its current
+// eviction generation, and the configuration a grant is made with. The
+// configuration part is an HMAC over the length-prefixed token URL, server URL,
+// client ID, scopes and client secret, so no delimiter collisions are possible,
+// a token granted for one configuration is never served for another, and no
+// plaintext secret appears in a key. Including the generation keeps a caller
+// that registered before an Evict from sharing a grant with a later caller.
+func (m *OAuthTokenManager) tokenKey(serverID string, gen uint64, cfg OAuthConfig) string {
+	mac := hmac.New(sha256.New, m.fpKey)
+	var n [8]byte
+	for _, part := range []string{cfg.TokenURL, cfg.ServerURL, cfg.ClientID, cfg.Scopes, cfg.ClientSecret} {
+		binary.BigEndian.PutUint64(n[:], uint64(len(part)))
+		mac.Write(n[:])
+		mac.Write([]byte(part))
+	}
+	return serverID + "\x00" + strconv.FormatUint(gen, 10) + "\x00" + hex.EncodeToString(mac.Sum(nil))
 }
 
 // GetToken returns a valid access token for the server identified by serverID.
@@ -79,20 +132,49 @@ func NewOAuthTokenManager(client *http.Client) *OAuthTokenManager {
 // a new Client Credentials grant. Concurrent callers for the same serverID are
 // deduplicated via singleflight — only one fetch runs at a time.
 func (m *OAuthTokenManager) GetToken(ctx context.Context, serverID string, cfg OAuthConfig) (string, error) {
+	if cfg.TokenURL != "" && !strings.HasPrefix(strings.ToLower(cfg.TokenURL), "https://") {
+		return "", fmt.Errorf("oauth token_url must use HTTPS")
+	}
+
 	// Fast path: read lock only, no contention with other readers.
 	m.mu.RLock()
-	if t, ok := m.tokens[serverID]; ok && time.Now().Before(t.expiresAt) {
+	gen := m.gens[serverID]
+	key := m.tokenKey(serverID, gen, cfg)
+	if t, ok := m.tokens[key]; ok && time.Now().Before(t.expiresAt) {
 		m.mu.RUnlock()
 		return t.accessToken, nil
 	}
 	m.mu.RUnlock()
 
-	// Slow path: singleflight deduplicates concurrent fetches for the same server.
-	v, err, _ := m.flight.Do(serverID, func() (any, error) {
+	m.mu.Lock()
+	if m.gens[serverID] != gen {
+		// An Evict ran between the two lock sections: recompute for the new generation.
+		gen = m.gens[serverID]
+		key = m.tokenKey(serverID, gen, cfg)
+	}
+	if m.inflight[serverID] == nil {
+		m.inflight[serverID] = make(map[string]int)
+	}
+	m.inflight[serverID][key]++
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		if m.inflight[serverID][key]--; m.inflight[serverID][key] <= 0 {
+			delete(m.inflight[serverID], key)
+		}
+		if len(m.inflight[serverID]) == 0 {
+			delete(m.inflight, serverID)
+		}
+		m.mu.Unlock()
+	}()
+
+	// Slow path: singleflight deduplicates concurrent fetches for the same
+	// server and configuration.
+	v, err, _ := m.flight.Do(key, func() (any, error) {
 		// Double-check under read lock; another goroutine may have populated the
 		// cache while this one was waiting for the singleflight slot.
 		m.mu.RLock()
-		if t, ok := m.tokens[serverID]; ok && time.Now().Before(t.expiresAt) {
+		if t, ok := m.tokens[key]; ok && time.Now().Before(t.expiresAt) {
 			m.mu.RUnlock()
 			return t.accessToken, nil
 		}
@@ -122,8 +204,12 @@ func (m *OAuthTokenManager) GetToken(ctx context.Context, serverID string, cfg O
 			expiry = time.Now().Add(30 * time.Second) // minimum 30-second cache
 		}
 
+		// A grant that began before an Evict belongs to a configuration that
+		// may no longer exist; hand it to its own caller but never cache it.
 		m.mu.Lock()
-		m.tokens[serverID] = &cachedToken{accessToken: token, expiresAt: expiry}
+		if m.gens[serverID] == gen {
+			m.tokens[key] = &cachedToken{accessToken: token, expiresAt: expiry}
+		}
 		m.mu.Unlock()
 
 		return token, nil
@@ -134,12 +220,23 @@ func (m *OAuthTokenManager) GetToken(ctx context.Context, serverID string, cfg O
 	return v.(string), nil
 }
 
-// Evict removes the cached token for the given server ID. It is a no-op when
-// the server has no cached token. Call this on server deletion or credential
-// rotation to force a fresh grant on the next GetToken call.
+// Evict removes every cached token for the given server ID, whatever
+// configuration it was granted for, and detaches grants that are still in
+// flight so their result is neither cached nor shared with later callers. It
+// is a no-op for a server with nothing cached. Call this on server deletion or
+// credential rotation to force a fresh grant on the next GetToken call.
 func (m *OAuthTokenManager) Evict(serverID string) {
+	prefix := serverID + "\x00"
 	m.mu.Lock()
-	delete(m.tokens, serverID)
+	m.gens[serverID]++
+	for key := range m.tokens {
+		if strings.HasPrefix(key, prefix) {
+			delete(m.tokens, key)
+		}
+	}
+	for key := range m.inflight[serverID] {
+		m.flight.Forget(key)
+	}
 	m.mu.Unlock()
 }
 
@@ -162,6 +259,10 @@ const oauthResponseMaxBytes int64 = 1 << 20 // 1 MiB
 // discovery at serverURL/.well-known/oauth-authorization-server and returns
 // the token_endpoint from the response.
 func (m *OAuthTokenManager) discoverTokenURL(ctx context.Context, serverURL string) (string, error) {
+	server, serverErr := url.Parse(serverURL)
+	if serverErr != nil || !strings.EqualFold(server.Scheme, "https") {
+		return "", fmt.Errorf("discovery requires an https server url; configure oauth_token_url")
+	}
 	base := strings.TrimSuffix(serverURL, "/")
 	wellKnownURL := base + "/.well-known/oauth-authorization-server"
 
@@ -203,7 +304,24 @@ func (m *OAuthTokenManager) discoverTokenURL(ctx context.Context, serverURL stri
 	if !strings.HasPrefix(meta.TokenEndpoint, "https://") {
 		return "", fmt.Errorf("discovered token_endpoint must use HTTPS")
 	}
+	// The discovered endpoint receives the client secret, so it must live on
+	// the MCP server's own host. A deployment whose authorization server is
+	// elsewhere configures oauth_token_url explicitly.
+	endpoint, endpointErr := url.Parse(meta.TokenEndpoint)
+	if endpointErr != nil || endpoint.Hostname() == "" || originOf(endpoint) != originOf(server) {
+		return "", fmt.Errorf("discovered token_endpoint is not on the server origin; configure oauth_token_url")
+	}
 	return meta.TokenEndpoint, nil
+}
+
+// originOf returns the scheme, lower-cased host and effective port of u, the
+// unit discovered endpoints are compared by.
+func originOf(u *url.URL) string {
+	port := u.Port()
+	if port == "" && strings.EqualFold(u.Scheme, "https") {
+		port = "443"
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Hostname()) + ":" + port
 }
 
 // fetchToken performs a Client Credentials grant against tokenURL and returns

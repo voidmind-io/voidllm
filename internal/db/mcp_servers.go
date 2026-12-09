@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -33,7 +34,7 @@ func validProtocolVersion(raw string) bool {
 // It must match the scan order in scanMCPServer exactly.
 const mcpServerSelectColumns = "id, name, alias, url, auth_type, auth_header, " +
 	"auth_token_enc, org_id, team_id, is_active, created_by, source, code_mode_enabled, created_at, updated_at, deleted_at, " +
-	"oauth_token_url, oauth_client_id, oauth_client_secret_enc, oauth_scopes, protocol_version"
+	"COALESCE(oauth_token_url, ''), COALESCE(oauth_client_id, ''), oauth_client_secret_enc, COALESCE(oauth_scopes, ''), protocol_version"
 
 // MCPServer represents an external MCP server record in the database.
 type MCPServer struct {
@@ -80,9 +81,13 @@ type CreateMCPServerParams struct {
 	AuthType     string
 	AuthHeader   string
 	AuthTokenEnc *string
-	OrgID        *string // nil for global servers
-	TeamID       *string // nil for global or org-scoped servers
-	CreatedBy    string
+	// ID, when non-empty, is used as the row ID instead of a freshly generated
+	// one. Callers that encrypt credentials with the row ID as AAD generate the
+	// ID first so the row is inserted together with its credentials.
+	ID        string
+	OrgID     *string // nil for global servers
+	TeamID    *string // nil for global or org-scoped servers
+	CreatedBy string
 	// Source is "yaml" for config-file-sourced servers or "api" for Admin
 	// API-created servers. Defaults to "api" when empty.
 	Source string
@@ -126,6 +131,20 @@ type UpdateMCPServerParams struct {
 	// ProtocolVersion, when non-nil, sets the protocol_version override. See
 	// MCPServer.ProtocolVersion.
 	ProtocolVersion *string
+
+	// ExpectedURL and ExpectedOAuthTokenURL carry the destination the caller
+	// validated before writing. A credential written without changing the
+	// url (auth token or client secret) is applied only while the row still
+	// has ExpectedURL; a client secret written without changing the token url
+	// additionally requires ExpectedOAuthTokenURL. When the row has moved on,
+	// the update is rejected with ErrDestinationChanged and nothing is written.
+	// Both are ignored for updates that do not write such a credential.
+	ExpectedURL           *string
+	ExpectedOAuthTokenURL *string
+	// ExpectedAuthType is the auth type the caller validated the credential
+	// against. A credential written without changing the auth type applies
+	// only while the row still has it.
+	ExpectedAuthType *string
 }
 
 // CreateMCPServer inserts a new MCP server record and returns the persisted row.
@@ -136,9 +155,13 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 		return nil, fmt.Errorf("create mcp server: protocol_version %q: %w", params.ProtocolVersion, ErrInvalidProtocolVersion)
 	}
 
-	id, err := uuid.NewV7()
-	if err != nil {
-		return nil, fmt.Errorf("create mcp server: generate id: %w", err)
+	idStr := params.ID
+	if idStr == "" {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return nil, fmt.Errorf("create mcp server: generate id: %w", err)
+		}
+		idStr = id.String()
 	}
 
 	source := params.Source
@@ -179,9 +202,9 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 	}
 
 	var server *MCPServer
-	err = d.WithTx(ctx, func(q Querier) error {
+	err := d.WithTx(ctx, func(q Querier) error {
 		_, execErr := q.ExecContext(ctx, insertQuery,
-			id.String(),
+			idStr,
 			params.Name,
 			params.Alias,
 			params.URL,
@@ -203,7 +226,7 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 			return translateError(execErr)
 		}
 
-		row := q.QueryRowContext(ctx, selectQuery, id.String())
+		row := q.QueryRowContext(ctx, selectQuery, idStr)
 		var scanErr error
 		server, scanErr = scanMCPServer(row)
 		return scanErr
@@ -482,11 +505,72 @@ func (d *DB) UpdateMCPServer(ctx context.Context, id string, params UpdateMCPSer
 		return d.GetMCPServer(ctx, id)
 	}
 
+	// Stored credentials are bound to the destination they were saved for.
+	// When the update moves the server to a different URL, or moves the OAuth
+	// token endpoint, any credential not re-supplied in the same update is
+	// cleared. The comparison is evaluated against the current row inside the
+	// UPDATE statement itself, so no read-then-write window exists.
+	leavesTokenAuth := params.AuthType != nil && *params.AuthType != "bearer" && *params.AuthType != "header"
+	leavesOAuth := params.AuthType != nil && *params.AuthType != "oauth"
+	switch {
+	case params.AuthTokenEnc != nil:
+	case leavesTokenAuth:
+		setClauses = append(setClauses, "auth_token_enc = NULL")
+	case params.URL != nil:
+		setClauses = append(setClauses,
+			"auth_token_enc = CASE WHEN url <> "+p(argN)+" THEN NULL ELSE auth_token_enc END")
+		args = append(args, *params.URL)
+		argN++
+	}
+	if params.OAuthClientSecretEnc == nil && leavesOAuth {
+		setClauses = append(setClauses, "oauth_client_secret_enc = NULL")
+	} else if params.OAuthClientSecretEnc == nil {
+		var conds []string
+		if params.URL != nil {
+			conds = append(conds, "url <> "+p(argN))
+			args = append(args, *params.URL)
+			argN++
+		}
+		if params.OAuthTokenURL != nil {
+			conds = append(conds, "COALESCE(oauth_token_url, '') <> "+p(argN))
+			args = append(args, *params.OAuthTokenURL)
+			argN++
+		}
+		if len(conds) > 0 {
+			setClauses = append(setClauses,
+				"oauth_client_secret_enc = CASE WHEN "+strings.Join(conds, " OR ")+" THEN NULL ELSE oauth_client_secret_enc END")
+		}
+	}
+
 	setClauses = append(setClauses, "updated_at = CURRENT_TIMESTAMP")
 
 	updateQuery := "UPDATE mcp_servers SET " + strings.Join(setClauses, ", ") +
 		" WHERE id = " + p(argN) + " AND deleted_at IS NULL"
 	args = append(args, id)
+	argN++
+
+	// A credential written without moving the destination must still target
+	// the destination the caller validated.
+	guarded := false
+	if params.ExpectedURL != nil && params.URL == nil &&
+		(params.AuthTokenEnc != nil || params.OAuthClientSecretEnc != nil) {
+		updateQuery += " AND url = " + p(argN)
+		args = append(args, *params.ExpectedURL)
+		argN++
+		guarded = true
+	}
+	if params.ExpectedAuthType != nil && params.AuthType == nil &&
+		(params.AuthTokenEnc != nil || params.OAuthClientSecretEnc != nil) {
+		updateQuery += " AND auth_type = " + p(argN)
+		args = append(args, *params.ExpectedAuthType)
+		argN++
+		guarded = true
+	}
+	if params.ExpectedOAuthTokenURL != nil && params.OAuthTokenURL == nil && params.OAuthClientSecretEnc != nil {
+		updateQuery += " AND COALESCE(oauth_token_url, '') = " + p(argN)
+		args = append(args, *params.ExpectedOAuthTokenURL)
+		guarded = true
+	}
 
 	selectQuery := "SELECT " + mcpServerSelectColumns +
 		" FROM mcp_servers WHERE id = " + p(1) + " AND deleted_at IS NULL"
@@ -503,6 +587,17 @@ func (d *DB) UpdateMCPServer(ctx context.Context, id string, params UpdateMCPSer
 			return fmt.Errorf("rows affected: %w", rowsErr)
 		}
 		if n == 0 {
+			if guarded {
+				var exists string
+				existsErr := q.QueryRowContext(ctx,
+					"SELECT id FROM mcp_servers WHERE id = "+p(1)+" AND deleted_at IS NULL", id).Scan(&exists)
+				if existsErr == nil {
+					return ErrDestinationChanged
+				}
+				if !errors.Is(existsErr, sql.ErrNoRows) {
+					return fmt.Errorf("check mcp server: %w", existsErr)
+				}
+			}
 			return ErrNotFound
 		}
 
@@ -655,8 +750,8 @@ func (d *DB) EnsureBuiltinMCPServer(ctx context.Context) (*MCPServer, error) {
 //
 // When a server entry carries an auth token it is encrypted with AES-256-GCM
 // using the server's database ID as additional authenticated data (AAD). For
-// newly created servers the token is written in a separate UPDATE after the
-// INSERT returns the generated ID.
+// newly created servers the row ID is generated first and the encrypted
+// credentials are inserted together with the row.
 //
 // encKey must be a 32-byte AES-256 key (see crypto.ParseKey).
 func (d *DB) SyncYAMLMCPServers(ctx context.Context, servers []config.MCPServerConfig, encKey []byte) error {
@@ -672,8 +767,15 @@ func (d *DB) SyncYAMLMCPServers(ctx context.Context, servers []config.MCPServerC
 		}
 
 		if errors.Is(err, ErrNotFound) {
-			// Server is not in the DB — create it with source="yaml".
-			created, createErr := d.CreateMCPServer(ctx, CreateMCPServerParams{
+			// Server is not in the DB — create it with source="yaml". The row ID is
+			// generated first so the credentials are encrypted with it as AAD and
+			// inserted together with the row.
+			newID, idErr := uuid.NewV7()
+			if idErr != nil {
+				return fmt.Errorf("sync yaml mcp servers: generate id for %s: %w", s.Alias, idErr)
+			}
+			createParams := CreateMCPServerParams{
+				ID:              newID.String(),
 				Name:            s.Name,
 				Alias:           s.Alias,
 				URL:             s.URL,
@@ -684,36 +786,23 @@ func (d *DB) SyncYAMLMCPServers(ctx context.Context, servers []config.MCPServerC
 				OAuthClientID:   s.OAuthClientID,
 				OAuthScopes:     s.OAuthScopes,
 				ProtocolVersion: s.ProtocolVersion,
-			})
-			if createErr != nil {
-				return fmt.Errorf("sync yaml mcp servers: create %s: %w", s.Alias, createErr)
 			}
-
-			// Encrypt credentials now that we have the server ID to use as AAD,
-			// then store them in a follow-up UPDATE.
-			var updateParams UpdateMCPServerParams
-			needsUpdate := false
-
 			if s.AuthToken != "" {
-				enc, encErr := crypto.EncryptString(s.AuthToken, encKey, mcpServerAAD(created.ID))
+				enc, encErr := crypto.EncryptString(s.AuthToken, encKey, mcpServerAAD(createParams.ID))
 				if encErr != nil {
 					return fmt.Errorf("sync yaml mcp servers: encrypt token for %s: %w", s.Alias, encErr)
 				}
-				updateParams.AuthTokenEnc = &enc
-				needsUpdate = true
+				createParams.AuthTokenEnc = &enc
 			}
 			if authType == "oauth" && s.OAuthClientSecret != "" {
-				enc, encErr := crypto.EncryptString(s.OAuthClientSecret, encKey, mcpServerAAD(created.ID))
+				enc, encErr := crypto.EncryptString(s.OAuthClientSecret, encKey, mcpServerAAD(createParams.ID))
 				if encErr != nil {
 					return fmt.Errorf("sync yaml mcp servers: encrypt oauth secret for %s: %w", s.Alias, encErr)
 				}
-				updateParams.OAuthClientSecretEnc = &enc
-				needsUpdate = true
+				createParams.OAuthClientSecretEnc = &enc
 			}
-			if needsUpdate {
-				if _, updateErr := d.UpdateMCPServer(ctx, created.ID, updateParams); updateErr != nil {
-					return fmt.Errorf("sync yaml mcp servers: set credentials for %s: %w", s.Alias, updateErr)
-				}
+			if _, createErr := d.CreateMCPServer(ctx, createParams); createErr != nil {
+				return fmt.Errorf("sync yaml mcp servers: create %s: %w", s.Alias, createErr)
 			}
 			continue
 		}

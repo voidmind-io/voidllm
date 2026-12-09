@@ -29,8 +29,20 @@ type testServer struct {
 // httptest.NewServer; t.Cleanup closes it if the test does not.
 func newShutdownServer(t testing.TB, h http.Handler) *testServer {
 	t.Helper()
+	return startShutdownServer(t, h, false)
+}
+
+// newShutdownTLSServer is newShutdownServer serving HTTPS; its Client method
+// returns a client that trusts the server's certificate.
+func newShutdownTLSServer(t testing.TB, h http.Handler) *testServer {
+	t.Helper()
+	return startShutdownServer(t, h, true)
+}
+
+func startShutdownServer(t testing.TB, h http.Handler, useTLS bool) *testServer {
+	t.Helper()
 	ts := &testServer{shutdown: make(chan struct{})}
-	ts.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		go func() {
@@ -42,6 +54,11 @@ func newShutdownServer(t testing.TB, h http.Handler) *testServer {
 		}()
 		h.ServeHTTP(w, r.WithContext(ctx))
 	}))
+	if useTLS {
+		ts.Server.StartTLS()
+	} else {
+		ts.Server.Start()
+	}
 	t.Cleanup(ts.Close)
 	return ts
 }

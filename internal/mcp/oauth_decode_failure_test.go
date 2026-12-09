@@ -27,7 +27,7 @@ func TestOAuthTokenManager_FetchToken_DecodeFailure_NeverLeaksUpstreamBytes(t *t
 
 	const sentinel = "SENTINEL-TOKEN-RESPONSE-3d8f1a-do-not-leak-me"
 
-	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		// Malformed JSON (unterminated object) with the sentinel embedded
@@ -36,7 +36,7 @@ func TestOAuthTokenManager_FetchToken_DecodeFailure_NeverLeaksUpstreamBytes(t *t
 	}))
 	t.Cleanup(srv.Close)
 
-	mgr := mcp.NewOAuthTokenManager(&http.Client{})
+	mgr := mcp.NewOAuthTokenManager(srv.Client())
 	_, err := mgr.GetToken(context.Background(), "decode-failure-server", oauthTestConfig(srv.URL))
 	if err == nil {
 		t.Fatal("GetToken() error = nil, want a decode error for malformed JSON")
@@ -55,7 +55,7 @@ func TestOAuthTokenManager_DiscoverTokenURL_DecodeFailure_NeverLeaksUpstreamByte
 
 	const sentinel = "SENTINEL-DISCOVERY-RESPONSE-6c4e2b-do-not-leak-me"
 
-	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newShutdownTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/.well-known/oauth-authorization-server") {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -66,7 +66,7 @@ func TestOAuthTokenManager_DiscoverTokenURL_DecodeFailure_NeverLeaksUpstreamByte
 	}))
 	t.Cleanup(srv.Close)
 
-	mgr := mcp.NewOAuthTokenManager(&http.Client{})
+	mgr := mcp.NewOAuthTokenManager(srv.Client())
 	cfg := mcp.OAuthConfig{ServerURL: srv.URL, ClientID: "test-client", ClientSecret: "test-secret"}
 	_, err := mgr.GetToken(context.Background(), "discovery-decode-failure-server", cfg)
 	if err == nil {

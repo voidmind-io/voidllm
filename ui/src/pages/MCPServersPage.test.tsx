@@ -1,5 +1,5 @@
 import React from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -27,6 +27,8 @@ interface MockMCPServerResponse {
   is_active: boolean
   code_mode_enabled: boolean
   protocol_version: string
+  has_auth_token?: boolean
+  has_oauth_client_secret?: boolean
   created_at: string
   updated_at: string
 }
@@ -444,5 +446,265 @@ describe('ServerExpandedRow - client config format', () => {
     expect(entry).not.toHaveProperty('type')
     expect(entry.url).toContain('/api/v1/mcp/github-mcp')
     expect(entry.headers).toBeDefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Tests: EditMCPServerDialog - credential notice
+// ---------------------------------------------------------------------------
+
+/** Appends text to an input in one change event (typing races the dialog's focus handling). */
+function appendTo(input: HTMLElement, suffix: string) {
+  fireEvent.change(input, { target: { value: (input as HTMLInputElement).value + suffix } })
+}
+
+describe('EditMCPServerDialog - credential notice', () => {
+  const notice = /stored credentials are removed unless you enter them again/i
+
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('is hidden until the URL is edited on a server with credentials', async () => {
+    const server = makeServer({ name: 'GitHub MCP', auth_type: 'bearer' })
+    setupFetchMock(defaultEntries([server]))
+    renderMCPServersPage()
+
+    const dialog = await openEditDialogForServer('GitHub MCP')
+    expect(within(dialog).queryByText(notice)).not.toBeInTheDocument()
+
+    appendTo(within(dialog).getByRole('textbox', { name: /^url$/i }), '/other')
+    expect(await within(dialog).findByText(notice)).toBeInTheDocument()
+  })
+
+  it('is hidden when the server has no authentication', async () => {
+    const server = makeServer({ name: 'GitHub MCP', auth_type: 'none' })
+    setupFetchMock(defaultEntries([server]))
+    renderMCPServersPage()
+
+    const dialog = await openEditDialogForServer('GitHub MCP')
+    appendTo(within(dialog).getByRole('textbox', { name: /^url$/i }), '/other')
+    expect(within(dialog).queryByText(notice)).not.toBeInTheDocument()
+  })
+
+  it('appears when the OAuth token URL is edited', async () => {
+    const server = makeServer({
+      name: 'GitHub MCP',
+      auth_type: 'oauth',
+      oauth_token_url: 'https://auth.example.com/token',
+      oauth_client_id: 'cid',
+    })
+    setupFetchMock(defaultEntries([server]))
+    renderMCPServersPage()
+
+    const dialog = await openEditDialogForServer('GitHub MCP')
+    expect(within(dialog).queryByText(notice)).not.toBeInTheDocument()
+
+    appendTo(within(dialog).getByRole('textbox', { name: /token url/i }), 'x')
+    expect(await within(dialog).findByText(notice)).toBeInTheDocument()
+  })
+})
+
+describe('EditMCPServerDialog - credential notice edge cases', () => {
+  const notice = /stored credentials are removed/i
+
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('asks for the token of the new destination when the URL is edited', async () => {
+    const server = makeServer({ name: 'GitHub MCP', auth_type: 'bearer', has_auth_token: true })
+    setupFetchMock(defaultEntries([server]))
+    renderMCPServersPage()
+
+    const dialog = await openEditDialogForServer('GitHub MCP')
+    expect(await within(dialog).findByPlaceholderText(/leave empty to keep current/i)).toBeInTheDocument()
+
+    appendTo(within(dialog).getByRole('textbox', { name: /^url$/i }), '/other')
+    expect(await within(dialog).findByPlaceholderText(/enter the token for the new destination/i)).toBeInTheDocument()
+  })
+
+  it('shows the notice when the URL changes while switching authentication to none', async () => {
+    const server = makeServer({ name: 'GitHub MCP', auth_type: 'bearer', has_auth_token: true })
+    setupFetchMock(defaultEntries([server]))
+    renderMCPServersPage()
+
+    const dialog = await openEditDialogForServer('GitHub MCP')
+    appendTo(within(dialog).getByRole('textbox', { name: /^url$/i }), '/other')
+    await userEvent.click(within(dialog).getByRole('tab', { name: /^none$/i }))
+    expect(await within(dialog).findByText(notice)).toBeInTheDocument()
+  })
+
+  it('is hidden when the server has no stored credential', async () => {
+    const server = makeServer({ name: 'GitHub MCP', auth_type: 'bearer', has_auth_token: false })
+    setupFetchMock(defaultEntries([server]))
+    renderMCPServersPage()
+
+    const dialog = await openEditDialogForServer('GitHub MCP')
+    appendTo(within(dialog).getByRole('textbox', { name: /^url$/i }), '/other')
+    expect(within(dialog).queryByText(notice)).not.toBeInTheDocument()
+  })
+
+  it('sends an empty token URL when it is cleared, matching the notice', async () => {
+    const capturedBodies = new Map<string, string>()
+    const server = makeServer({
+      name: 'GitHub MCP',
+      auth_type: 'oauth',
+      oauth_token_url: 'https://auth.example.com/token',
+      oauth_client_id: 'cid',
+      has_oauth_client_secret: true,
+    })
+    setupFetchMock(
+      [
+        ...defaultEntries([server]),
+        { matcher: (u) => u.includes('/api/v1/mcp-servers/server-1'), method: 'PATCH', response: server },
+      ],
+      capturedBodies,
+    )
+    renderMCPServersPage()
+
+    const dialog = await openEditDialogForServer('GitHub MCP')
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /token url/i }), { target: { value: '' } })
+    expect(await within(dialog).findByText(notice)).toBeInTheDocument()
+
+    await submitDialog(dialog, /save changes/i)
+    await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/mcp-servers/server-1')).toBe(true))
+    const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/mcp-servers/server-1')!)
+    expect(body.oauth_token_url).toBe('')
+  })
+})
+
+describe('EditMCPServerDialog - credentials travel with their destination', () => {
+  const notice = /stored credentials are removed/i
+
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows the notice for an auth-type-only change that drops a stored token', async () => {
+    const server = makeServer({ name: 'GitHub MCP', auth_type: 'bearer', has_auth_token: true })
+    setupFetchMock(defaultEntries([server]))
+    renderMCPServersPage()
+
+    const dialog = await openEditDialogForServer('GitHub MCP')
+    expect(within(dialog).queryByText(notice)).not.toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('tab', { name: /^none$/i }))
+    expect(await within(dialog).findByText(notice)).toBeInTheDocument()
+  })
+
+  it('does not offer to keep a bearer token when switching from oauth', async () => {
+    const server = makeServer({
+      name: 'GitHub MCP',
+      auth_type: 'oauth',
+      oauth_token_url: 'https://auth.example.com/token',
+      oauth_client_id: 'cid',
+      has_oauth_client_secret: true,
+    })
+    setupFetchMock(defaultEntries([server]))
+    renderMCPServersPage()
+
+    const dialog = await openEditDialogForServer('GitHub MCP')
+    await userEvent.click(within(dialog).getByRole('tab', { name: /bearer token/i }))
+    expect(within(dialog).queryByPlaceholderText(/leave empty to keep current/i)).not.toBeInTheDocument()
+    expect(await within(dialog).findByPlaceholderText(/^enter the token$/i)).toBeInTheDocument()
+  })
+
+  it('sends the url together with a new token', async () => {
+    const capturedBodies = new Map<string, string>()
+    const server = makeServer({ name: 'GitHub MCP', auth_type: 'bearer', has_auth_token: true })
+    setupFetchMock(
+      [
+        ...defaultEntries([server]),
+        { matcher: (u) => u.includes('/api/v1/mcp-servers/server-1'), method: 'PATCH', response: server },
+      ],
+      capturedBodies,
+    )
+    renderMCPServersPage()
+
+    const dialog = await openEditDialogForServer('GitHub MCP')
+    fireEvent.change(within(dialog).getByPlaceholderText(/leave empty to keep current/i), { target: { value: 'new-token' } })
+    await submitDialog(dialog, /save changes/i)
+
+    await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/mcp-servers/server-1')).toBe(true))
+    const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/mcp-servers/server-1')!)
+    expect(body.auth_token).toBe('new-token')
+    expect(body.url).toBe(server.url)
+  })
+
+  it('sends the url and token url together with a new client secret', async () => {
+    const capturedBodies = new Map<string, string>()
+    const server = makeServer({
+      name: 'GitHub MCP',
+      auth_type: 'oauth',
+      oauth_token_url: 'https://auth.example.com/token',
+      oauth_client_id: 'cid',
+      has_oauth_client_secret: true,
+    })
+    setupFetchMock(
+      [
+        ...defaultEntries([server]),
+        { matcher: (u) => u.includes('/api/v1/mcp-servers/server-1'), method: 'PATCH', response: server },
+      ],
+      capturedBodies,
+    )
+    renderMCPServersPage()
+
+    const dialog = await openEditDialogForServer('GitHub MCP')
+    fireEvent.change(within(dialog).getByPlaceholderText(/leave empty to keep current/i), { target: { value: 'new-secret' } })
+    await submitDialog(dialog, /save changes/i)
+
+    await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/mcp-servers/server-1')).toBe(true))
+    const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/mcp-servers/server-1')!)
+    expect(body.oauth_client_secret).toBe('new-secret')
+    expect(body.url).toBe(server.url)
+    expect(body.oauth_token_url).toBe('https://auth.example.com/token')
+  })
+})
+
+describe('EditMCPServerDialog - switching tabs keeps the OAuth configuration', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('does not send an empty token URL after leaving and returning to OAuth', async () => {
+    const capturedBodies = new Map<string, string>()
+    const server = makeServer({
+      name: 'GitHub MCP',
+      auth_type: 'oauth',
+      oauth_token_url: 'https://auth.example.com/token',
+      oauth_client_id: 'cid',
+      has_oauth_client_secret: true,
+    })
+    setupFetchMock(
+      [
+        ...defaultEntries([server]),
+        { matcher: (u) => u.includes('/api/v1/mcp-servers/server-1'), method: 'PATCH', response: server },
+      ],
+      capturedBodies,
+    )
+    renderMCPServersPage()
+
+    const dialog = await openEditDialogForServer('GitHub MCP')
+    await userEvent.click(within(dialog).getByRole('tab', { name: /bearer token/i }))
+    await userEvent.click(within(dialog).getByRole('tab', { name: /oauth/i }))
+    expect(await within(dialog).findByRole('textbox', { name: /token url/i })).toHaveValue('https://auth.example.com/token')
+
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /^name$/i }), { target: { value: 'Renamed' } })
+    await submitDialog(dialog, /save changes/i)
+
+    await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/mcp-servers/server-1')).toBe(true))
+    const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/mcp-servers/server-1')!)
+    expect(body).not.toHaveProperty('oauth_token_url')
+    expect(body).not.toHaveProperty('auth_type')
+  })
+
+  it('uses the stored-credential flags regardless of the active auth type', async () => {
+    const server = makeServer({ name: 'GitHub MCP', auth_type: 'oauth', has_oauth_client_secret: true })
+    setupFetchMock(defaultEntries([server]))
+    renderMCPServersPage()
+
+    const dialog = await openEditDialogForServer('GitHub MCP')
+    await userEvent.click(within(dialog).getByRole('tab', { name: /^none$/i }))
+    expect(await within(dialog).findByText(/stored credentials are removed/i)).toBeInTheDocument()
   })
 })

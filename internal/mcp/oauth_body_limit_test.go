@@ -40,14 +40,14 @@ func TestOAuthTokenManager_FetchToken_BodyOverLimit_Rejected(t *testing.T) {
 
 	oversized := bytes.Repeat([]byte(" "), int(mcp.OAuthResponseMaxBytes)+1)
 
-	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(oversized)
 	}))
 	t.Cleanup(srv.Close)
 
-	mgr := mcp.NewOAuthTokenManager(&http.Client{})
+	mgr := mcp.NewOAuthTokenManager(srv.Client())
 	_, err := mgr.GetToken(context.Background(), "over-limit-server", oauthTestConfig(srv.URL))
 	if err == nil {
 		t.Fatal("GetToken() error = nil, want an error for a token response exceeding oauthResponseMaxBytes " +
@@ -79,14 +79,14 @@ func TestOAuthTokenManager_FetchToken_BodyExactlyAtLimit_Accepted(t *testing.T) 
 		t.Fatalf("test setup: body length = %d, want exactly %d", len(body), mcp.OAuthResponseMaxBytes)
 	}
 
-	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)
 
-	mgr := mcp.NewOAuthTokenManager(&http.Client{})
+	mgr := mcp.NewOAuthTokenManager(srv.Client())
 	token, err := mgr.GetToken(context.Background(), "exact-limit-server", oauthTestConfig(srv.URL))
 	if err != nil {
 		t.Fatalf("GetToken() error = %v, want nil for a token response of exactly OAuthResponseMaxBytes", err)
@@ -104,14 +104,14 @@ func TestOAuthTokenManager_FetchToken_BodyOverLimit_NotAConnectionError(t *testi
 	t.Parallel()
 
 	oversized := bytes.Repeat([]byte(" "), int(mcp.OAuthResponseMaxBytes)+1)
-	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := newShutdownTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(oversized)
 	}))
 	t.Cleanup(srv.Close)
 
-	mgr := mcp.NewOAuthTokenManager(&http.Client{})
+	mgr := mcp.NewOAuthTokenManager(srv.Client())
 	_, err := mgr.GetToken(context.Background(), "over-limit-server-2", oauthTestConfig(srv.URL))
 	if err == nil {
 		t.Fatal("GetToken() error = nil, want an error")

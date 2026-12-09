@@ -96,6 +96,12 @@ System admins bypass access checks entirely.
 
 Auth tokens are encrypted at rest with AES-256-GCM.
 
+Stored credentials are bound to their destination. The auth token is bound to the server URL. The OAuth client secret is bound to the server URL and the token URL. When one of these changes, the credential bound to it is removed unless the same update supplies a new value. Switching the auth type away from `bearer`/`header` removes the auth token, and switching away from `oauth` removes the client secret. Credentials are always written together with their destination. A `PATCH` that sets `auth_token` must also send `url`, and one that sets `oauth_client_secret` must also send `url` and `oauth_token_url` (an empty `oauth_token_url` means discovery); otherwise the request is rejected with 400. The credential is bound to exactly the submitted values. API clients that rotate credentials must therefore include the current destination in the request. `auth_token` is only accepted for `bearer` and `header` servers, and `oauth_client_secret` only for `oauth` servers. An OAuth token URL must use HTTPS, including when switching a server to `oauth`.
+
+The server response reports `has_auth_token` and `has_oauth_client_secret` (never the values), so you can see whether a credential is stored.
+
+OAuth requests to the authorization server never follow redirects. When `oauth_token_url` is empty, the token endpoint is discovered from the server's `/.well-known/oauth-authorization-server` document, and discovery is only attempted for an https server URL, and the discovered endpoint is only accepted when it has the same origin (scheme, host and port) as the server URL. Redirects are not followed, so an authorization server that answers with a redirect must be configured with its final endpoint. If your authorization server is on another host, set `oauth_token_url` explicitly.
+
 ## Protocol Version
 
 VoidLLM auto-detects which MCP specification revision each upstream server speaks: it tries a modern `server/discover` request first and falls back to a legacy `initialize` handshake when the server doesn't understand it. This happens once per server (the result is cached for as long as the process runs) and needs no configuration.

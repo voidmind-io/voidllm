@@ -111,7 +111,7 @@ func TestUpdateMCPServer_ToolCacheInvalidation(t *testing.T) {
 		{
 			name:           "auth_token change invalidates the cached listing",
 			slug:           "auth-token-change",
-			patch:          map[string]any{"auth_token": "brand-new-credential"},
+			patch:          map[string]any{"auth_token": "brand-new-credential", "url": "https://original-upstream.example.com"},
 			wantInvalidate: true,
 		},
 		{
