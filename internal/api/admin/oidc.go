@@ -394,7 +394,7 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 			ResourceType: "session",
 			ResourceID:   apiKey.ID,
 			Description:  marshalDescription(map[string]string{"email": claims.Email, "provider": "oidc"}),
-			IPAddress:    c.IP(),
+			IPAddress:    audit.ClientIP(c),
 			StatusCode:   fiber.StatusFound,
 		})
 	}

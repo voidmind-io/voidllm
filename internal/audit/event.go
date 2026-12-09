@@ -4,7 +4,12 @@
 // is never touched — audit logging is admin-only.
 package audit
 
-import "time"
+import (
+	"strings"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+)
 
 // Event represents a single auditable action performed via the Admin API.
 type Event struct {
@@ -41,4 +46,12 @@ type Event struct {
 	// RequestID is the per-request trace ID set by the request ID middleware.
 	// It correlates the audit record with the proxy access log and usage record.
 	RequestID string
+}
+
+// ClientIP returns the client address of the request as a string that is safe
+// to keep after the handler returns. Fiber may return a string that aliases the
+// request buffer when the address comes from a proxy header, and audit events
+// and login throttle keys outlive the request.
+func ClientIP(c fiber.Ctx) string {
+	return strings.Clone(c.IP())
 }

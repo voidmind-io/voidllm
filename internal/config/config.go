@@ -3,8 +3,11 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -29,6 +32,64 @@ type Config struct {
 type ServerConfig struct {
 	Proxy ProxyConfig `yaml:"proxy"`
 	Admin AdminConfig `yaml:"admin"`
+	// TrustedProxies lists the reverse proxies whose forwarded client address
+	// is believed. Entries are IP addresses, CIDR ranges, or the keywords
+	// "private", "loopback" and "linklocal". Empty (the default) means the TCP
+	// peer address is always used as the client address.
+	TrustedProxies []string `yaml:"trusted_proxies"`
+	// ProxyHeader is the request header that carries the client address when
+	// TrustedProxies is set. Default "X-Forwarded-For".
+	ProxyHeader string `yaml:"proxy_header"`
+}
+
+// DefaultProxyHeader is the default server.proxy_header.
+const DefaultProxyHeader = "X-Forwarded-For"
+
+// TrustedProxySet is the parsed form of server.trusted_proxies.
+type TrustedProxySet struct {
+	// Addresses holds the IP and CIDR entries as written.
+	Addresses []string
+	// Private, Loopback and LinkLocal are set by the matching keywords.
+	Private, Loopback, LinkLocal bool
+}
+
+// ParseTrustedProxies validates the entries of server.trusted_proxies and
+// splits them into explicit addresses and keyword flags.
+func ParseTrustedProxies(entries []string) (TrustedProxySet, error) {
+	var set TrustedProxySet
+	var errs []error
+	for i, raw := range entries {
+		e := strings.TrimSpace(raw)
+		switch strings.ToLower(e) {
+		case "private":
+			set.Private = true
+			continue
+		case "loopback":
+			set.Loopback = true
+			continue
+		case "linklocal":
+			set.LinkLocal = true
+			continue
+		}
+		if e == "" {
+			errs = append(errs, fmt.Errorf("server.trusted_proxies[%d]: must not be empty", i))
+			continue
+		}
+		if strings.Contains(e, "/") {
+			if _, _, err := net.ParseCIDR(e); err != nil {
+				errs = append(errs, fmt.Errorf("server.trusted_proxies[%d]: invalid CIDR %q", i, e))
+				continue
+			}
+		} else if _, err := netip.ParseAddr(e); err != nil {
+			errs = append(errs, fmt.Errorf("server.trusted_proxies[%d]: %q is not an IP address, CIDR range or one of private, loopback, linklocal", i, e))
+			continue
+		}
+		set.Addresses = append(set.Addresses, e)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return TrustedProxySet{}, err
+	}
+	return set, nil
 }
 
 // ProxyConfig holds configuration for the proxy (hot path) HTTP server.
@@ -1008,6 +1069,9 @@ func loadDefaults() (*Config, error) {
 
 // setDefaults populates zero-value fields with their documented defaults.
 func (c *Config) setDefaults() {
+	if len(c.Server.TrustedProxies) > 0 && c.Server.ProxyHeader == "" {
+		c.Server.ProxyHeader = DefaultProxyHeader
+	}
 	// Bedrock auth mode
 	for i := range c.Models {
 		m := &c.Models[i]

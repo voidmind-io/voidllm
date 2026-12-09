@@ -294,12 +294,40 @@ func devCORSMiddleware() fiber.Handler {
 	}
 }
 
+// withTrustedProxies applies server.trusted_proxies and server.proxy_header to
+// a Fiber config so that c.IP() returns the real client address behind a
+// reverse proxy. The forwarded header is walked from the right and only hops
+// from trusted proxies are skipped, so a client cannot fake its address by
+// prepending entries. With no trusted proxies configured the config is
+// returned unchanged and c.IP() is the TCP peer address.
+func (a *Application) withTrustedProxies(fc fiber.Config) fiber.Config {
+	if len(a.cfg.Server.TrustedProxies) == 0 {
+		return fc
+	}
+	set, err := config.ParseTrustedProxies(a.cfg.Server.TrustedProxies)
+	if err != nil {
+		a.log.LogAttrs(context.Background(), slog.LevelError, "ignoring invalid server.trusted_proxies",
+			slog.String("error", err.Error()))
+		return fc
+	}
+	fc.ProxyHeader = a.cfg.Server.ProxyHeader
+	fc.TrustProxy = true
+	fc.TrustProxyConfig = fiber.TrustProxyConfig{
+		Proxies:   set.Addresses,
+		Private:   set.Private,
+		Loopback:  set.Loopback,
+		LinkLocal: set.LinkLocal,
+	}
+	fc.EnableIPValidation = true
+	return fc
+}
+
 // setupRoutes creates the Fiber app(s) and registers all routes. In single-port
 // mode one Fiber app handles everything; in dual-port mode proxy and admin run
 // on separate Fiber apps. The resulting apps are stored in a.proxyApp and
 // a.adminApp. setupRoutes must be called after all dependencies are initialised.
 func (a *Application) setupRoutes() {
-	a.proxyApp = fiber.New(fiber.Config{
+	a.proxyApp = fiber.New(a.withTrustedProxies(fiber.Config{
 		ReadTimeout:    a.cfg.Server.Proxy.ReadTimeout,
 		WriteTimeout:   a.cfg.Server.Proxy.WriteTimeout,
 		IdleTimeout:    a.cfg.Server.Proxy.IdleTimeout,
@@ -308,7 +336,7 @@ func (a *Application) setupRoutes() {
 		ReadBufferSize: 16384, // 16 KB — default 4 KB too small for browser headers
 		JSONEncoder:    func(v any) ([]byte, error) { return jsonx.Marshal(v) },
 		JSONDecoder:    func(data []byte, v any) error { return jsonx.Unmarshal(data, v) },
-	})
+	}))
 
 	// RequestID middleware must be FIRST so that all downstream handlers
 	// (including error responses) can include the trace ID.
@@ -406,7 +434,7 @@ func (a *Application) setupRoutes() {
 		adminBodyLimit = fiber.DefaultBodyLimit
 	}
 
-	a.adminApp = fiber.New(fiber.Config{
+	a.adminApp = fiber.New(a.withTrustedProxies(fiber.Config{
 		ReadTimeout:    adminReadTimeout,
 		WriteTimeout:   adminWriteTimeout,
 		IdleTimeout:    60 * time.Second,
@@ -415,7 +443,7 @@ func (a *Application) setupRoutes() {
 		ReadBufferSize: 16384, // 16 KB — default 4 KB too small for browser headers
 		JSONEncoder:    func(v any) ([]byte, error) { return jsonx.Marshal(v) },
 		JSONDecoder:    func(data []byte, v any) error { return jsonx.Unmarshal(data, v) },
-	})
+	}))
 
 	// Request ID middleware on the admin app in dual-port mode.
 	a.adminApp.Use(apierror.RequestIDMiddleware())

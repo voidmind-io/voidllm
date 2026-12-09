@@ -20,6 +20,10 @@ settings:
 
 ```yaml
 server:
+  # Reverse proxies whose forwarded client address is believed. See
+  # "Client IP and trusted proxies" in the reverse proxy guide.
+  # trusted_proxies: [private]     # IPs, CIDRs, or private / loopback / linklocal. Default: empty
+  # proxy_header: X-Forwarded-For  # Header carrying the client address. Default: X-Forwarded-For
   proxy:
     port: 8080              # Proxy port — LLM clients connect here
     read_timeout: 30s
@@ -42,6 +46,13 @@ server:
       cert: /certs/tls.crt
       key: /certs/tls.key
 ```
+
+**Client IP behind a reverse proxy.** By default VoidLLM uses the TCP peer address as the client
+address, so behind a reverse proxy every client appears to share the proxy's address and the login
+throttle (10 attempts per minute per address) is effectively global. Set `server.trusted_proxies`
+to the proxies in front of VoidLLM and the address from `server.proxy_header` is used instead, for
+login throttling and for the audit log. Invalid entries are rejected at startup. See
+[Reverse Proxy](deployment/reverse-proxy.md#client-ip-and-trusted-proxies).
 
 **Request body size and attachments.** `server.proxy.max_request_body` bounds every request body on
 the proxy port. Images and PDFs sent in chat completions travel as base64 data URLs inside the JSON

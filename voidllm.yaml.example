@@ -17,6 +17,13 @@
 # =============================================================================
 
 server:
+  # Reverse proxies whose forwarded client address is believed (login
+  # throttling, audit log). IPs, CIDR ranges, or the keywords private, loopback,
+  # linklocal. Empty (default) = always use the TCP peer address. Only list
+  # proxies you control, otherwise clients can fake their IP.
+  # trusted_proxies: [private]
+  # proxy_header: X-Forwarded-For
+
   # Proxy port — OpenAI-compatible API (/v1/*)
   # This is the hot path. LLM clients point here.
   proxy:

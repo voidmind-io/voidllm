@@ -7,6 +7,13 @@ metadata:
 data:
   voidllm.yaml: |
     server:
+      {{- with .Values.config.server.trusted_proxies }}
+      trusted_proxies:
+        {{- range . }}
+        - {{ . | quote }}
+        {{- end }}
+      proxy_header: {{ $.Values.config.server.proxy_header | default "X-Forwarded-For" | quote }}
+      {{- end }}
       proxy:
         port: {{ .Values.config.server.proxy.port }}
         read_timeout: {{ .Values.config.server.proxy.readTimeout }}
