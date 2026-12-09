@@ -61,10 +61,6 @@ func (h *RequestIDHandler) WithGroup(name string) slog.Handler {
 	return &RequestIDHandler{inner: h.inner.WithGroup(name), extract: h.extract}
 }
 
-// contextKey is an unexported type used as the key for storing a logger in a
-// context.Context. Using a struct prevents collisions with keys from other packages.
-type contextKey struct{}
-
 // New constructs a *slog.Logger configured according to cfg, writing log output to w.
 // Pass os.Stdout for production use.
 // AddSource is enabled only at debug level to avoid the overhead in production.
@@ -103,19 +99,4 @@ func New(cfg config.LoggingConfig, w io.Writer) *slog.Logger {
 	}
 
 	return slog.New(handler)
-}
-
-// WithContext returns a copy of ctx with the given logger stored inside it.
-// Retrieve the logger later with FromContext.
-func WithContext(ctx context.Context, l *slog.Logger) context.Context {
-	return context.WithValue(ctx, contextKey{}, l)
-}
-
-// FromContext retrieves the logger stored in ctx by WithContext.
-// If no logger has been stored, it returns slog.Default().
-func FromContext(ctx context.Context) *slog.Logger {
-	if l, ok := ctx.Value(contextKey{}).(*slog.Logger); ok && l != nil {
-		return l
-	}
-	return slog.Default()
 }

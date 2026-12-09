@@ -260,23 +260,6 @@ func (c *MCPTransportCache) LoadAll(servers []db.MCPServer) {
 	c.servers = next
 }
 
-// Invalidate moves the transport for serverID to the stale list (closed on the
-// next LoadAll or Close call) and removes the entry from the cache. It is a
-// no-op when serverID is not cached. Callers must ensure LoadAll runs within a
-// bounded time after Invalidate to reclaim the stale transport.
-func (c *MCPTransportCache) Invalidate(serverID string) {
-	c.mu.Lock()
-	if rs, ok := c.servers[serverID]; ok {
-		if rs.Transport != nil {
-			c.stale = append(c.stale, rs.Transport)
-		}
-		delete(c.servers, serverID)
-	}
-	c.mu.Unlock()
-	// Evict cached OAuth token outside the lock — Evict takes its own lock.
-	c.oauthManager.Evict(serverID)
-}
-
 // Close closes all cached and stale transports and empties the cache. It must
 // be called once on application shutdown to release idle HTTP connections.
 // Callers should stop routing new requests before calling Close — goroutines

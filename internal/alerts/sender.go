@@ -119,11 +119,6 @@ func NewSenderWithClient(client *http.Client) *Sender {
 	return &Sender{client: client}
 }
 
-// Close releases idle connections.
-func (s *Sender) Close() {
-	s.client.CloseIdleConnections()
-}
-
 // Sign returns the X-VoidLLM-Signature value: "sha256=" followed by the hex
 // HMAC-SHA256 of "<timestamp>.<body>" keyed with secret. timestamp is the
 // X-VoidLLM-Timestamp value (Unix seconds).

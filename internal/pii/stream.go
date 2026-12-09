@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -109,26 +108,6 @@ func isCanonicalPseudonym(s string) bool {
 	return canonicalPseudonymRe.MatchString(s)
 }
 
-// residualSubCanonicalTotal counts the number of times a sub-canonical PII_
-// marker (not a full canonical pseudonym shape) was observed in restored content
-// text. The counter is package-level, content-free (count only), and exported
-// for testing and metric collection. It is incremented atomically so it is safe
-// to read concurrently from multiple goroutines.
-//
-// A sub-canonical marker in content is passed through (the restorer cannot
-// recover what it did not anonymize, and blocking would cause false-positive
-// aborts on natural text). This counter lets operators detect anomalies without
-// recording any content value.
-var residualSubCanonicalTotal atomic.Int64
-
-// ResidualSubCanonicalCount returns the total number of sub-canonical PII_
-// markers observed in restored content across all requests since process start.
-// The value is informational only; it does not identify any specific request,
-// value, or user.
-func ResidualSubCanonicalCount() int64 {
-	return residualSubCanonicalTotal.Load()
-}
-
 // residualScan checks whether a canonical pseudonym spans the boundary between
 // previously-emitted bytes and the new fragment frag by inspecting the
 // accumulated view [emittedTail + frag]. It also checks for sub-canonical PII_
@@ -142,18 +121,13 @@ func ResidualSubCanonicalCount() int64 {
 //     regardless of inToolArgs.
 //  3. If strings.Contains(check, pseudonymMarker) and inToolArgs → fail-closed
 //     (sub-canonical marker in tool arguments is always fail-closed).
-//  4. If strings.Contains(check, pseudonymMarker) and !inToolArgs → increment
-//     residualSubCanonicalTotal (count-only; pass through).
+//  4. If strings.Contains(check, pseudonymMarker) and !inToolArgs → pass
+//     through (the restorer cannot recover what it did not anonymize, and
+//     blocking would abort on natural text).
 //  5. Updates *tail to the last min(len(check), pseudonymLen-1) bytes of check.
 //
 // The caller must call residualScan AFTER the Restore call, passing the
 // restored fragment as frag. residualScan does not read the lane's carry.
-//
-// Note: step 4 may over-count sub-canonical markers when the tail window
-// overlaps with the previous emission, causing a marker near an emission
-// boundary to be counted twice. The counter is an approximate anomaly signal
-// only — content-free and count-only — and should not be treated as an exact
-// occurrence tally.
 func residualScan(tail *[]byte, frag string, inToolArgs bool) error {
 	// Build the combined view: prior tail bytes + new fragment.
 	// We only need the last pseudonymLen-1 bytes of tail + all of frag to
@@ -169,13 +143,10 @@ func residualScan(tail *[]byte, frag string, inToolArgs bool) error {
 		return errStreamAborted
 	}
 
-	// Step 3/4: sub-canonical PII_ marker.
-	if strings.Contains(check, pseudonymMarker) {
-		if inToolArgs {
-			return errStreamAborted
-		}
-		// Content: count-only, pass through.
-		residualSubCanonicalTotal.Add(1)
+	// Step 3/4: sub-canonical PII_ marker. In tool arguments it is
+	// fail-closed; in content it passes through.
+	if inToolArgs && strings.Contains(check, pseudonymMarker) {
+		return errStreamAborted
 	}
 
 	// Step 5: update tail to last pseudonymLen-1 bytes of combined.
