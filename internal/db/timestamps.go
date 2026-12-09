@@ -1,7 +1,10 @@
 package db
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
+	"sync/atomic"
 	"time"
 )
 
@@ -56,6 +59,59 @@ func ParseStoredTimestamp(raw string) (time.Time, error) {
 		}
 	}
 	return time.Time{}, fmt.Errorf("parse stored timestamp %q: no matching layout", raw)
+}
+
+// canonicalWarnInterval is the shortest time between two debug logs about
+// unparseable timestamps.
+const canonicalWarnInterval = time.Minute
+
+// canonicalWarnAt is the Unix nanosecond time of the last such log.
+var canonicalWarnAt atomic.Int64
+
+// logUnparseableTimestamp logs, at most once per canonicalWarnInterval, that a
+// stored timestamp had an unknown format. Only the length of the value is
+// logged, never its content.
+func logUnparseableTimestamp(raw string) {
+	now := time.Now().UnixNano()
+	last := canonicalWarnAt.Load()
+	if last != 0 && now-last < int64(canonicalWarnInterval) {
+		return
+	}
+	if !canonicalWarnAt.CompareAndSwap(last, now) {
+		return
+	}
+	slog.Default().LogAttrs(context.Background(), slog.LevelDebug,
+		"timestamp has an unknown format, returned unchanged",
+		slog.Int("value_length", len(raw)),
+	)
+}
+
+// CanonicalTimestamp renders a stored timestamp in the canonical API format
+// (TimestampLayout, UTC, second precision, "Z" suffix) whatever shape the
+// database returned it in: SQLite's CURRENT_TIMESTAMP text, PostgreSQL's
+// timestamptz text or an RFC 3339 value. It makes SQLite and PostgreSQL
+// responses identical. An empty or unparseable value is returned unchanged;
+// the first unparseable value is logged at debug level without its content.
+func CanonicalTimestamp(raw string) string {
+	if raw == "" {
+		return raw
+	}
+	t, err := ParseStoredTimestamp(raw)
+	if err != nil {
+		logUnparseableTimestamp(raw)
+		return raw
+	}
+	return FormatTimestamp(t)
+}
+
+// CanonicalTimestampPtr is CanonicalTimestamp for an optional timestamp. It
+// returns nil for nil and a new pointer otherwise.
+func CanonicalTimestampPtr(raw *string) *string {
+	if raw == nil {
+		return nil
+	}
+	v := CanonicalTimestamp(*raw)
+	return &v
 }
 
 // dayBucketExpr is a portable SQL expression, valid against a TEXT column

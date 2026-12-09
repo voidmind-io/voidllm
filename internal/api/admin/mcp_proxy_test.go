@@ -53,6 +53,7 @@ func setupMCPProxyApp(t *testing.T, dsn string) (*fiber.App, *db.DB, *cache.Cach
 	mcp.RegisterVoidLLMTools(mcpServer, mcpTestDeps())
 
 	handler := &admin.Handler{
+		Resolver:            noLookupResolver{},
 		DB:                  database,
 		HMACSecret:          testHMACSecret,
 		EncryptionKey:       testEncryptionKey,
@@ -435,6 +436,7 @@ func TestMCPProxy_LoggerCalled(t *testing.T) {
 	logger := &mockMCPLogger{}
 
 	handler := &admin.Handler{
+		Resolver:            noLookupResolver{},
 		DB:                  database,
 		HMACSecret:          testHMACSecret,
 		EncryptionKey:       testEncryptionKey,
@@ -544,6 +546,7 @@ func TestMCPProxy_ValidMCPMethods_ModernEraMethodsNotLabeledUnknown(t *testing.T
 			logger := &mockMCPLogger{}
 
 			handler := &admin.Handler{
+				Resolver:            noLookupResolver{},
 				DB:                  database,
 				HMACSecret:          testHMACSecret,
 				EncryptionKey:       testEncryptionKey,

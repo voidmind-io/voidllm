@@ -199,13 +199,32 @@ func invalidMCPProtocolVersionMsg() string {
 	return "protocol_version must be one of: " + strings.Join(mcpProtocolVersionChoices(), ", ")
 }
 
+// hostLookupTimeout bounds the DNS lookup done while validating a URL.
+const hostLookupTimeout = 3 * time.Second
+
+// HostResolver resolves a host name to its addresses. *net.Resolver satisfies
+// it; tests substitute a fake so they never reach real DNS.
+type HostResolver interface {
+	// LookupHost returns the addresses host resolves to.
+	LookupHost(ctx context.Context, host string) ([]string, error)
+}
+
+// hostResolver returns the resolver used to validate URLs: Handler.Resolver,
+// or net.DefaultResolver when it is unset.
+func (h *Handler) hostResolver() HostResolver {
+	if h.Resolver != nil {
+		return h.Resolver
+	}
+	return net.DefaultResolver
+}
+
 // validateMCPServerURL checks that rawURL is an http/https URL that does not
 // point to or resolve to an address rejected by mcp.IsBlockedIP (loopback,
 // private, link-local, unspecified, shared address space, cloud metadata). It is called
 // on both creation and update to prevent SSRF attacks via registered MCP servers.
 // DNS resolution failures are tolerated at registration time — they are checked
 // again at call time by the transport layer.
-func validateMCPServerURL(rawURL string, allowPrivate bool) error {
+func validateMCPServerURL(ctx context.Context, resolver HostResolver, rawURL string, allowPrivate bool) error {
 	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
 		return fmt.Errorf("URL must start with http:// or https://")
 	}
@@ -229,7 +248,9 @@ func validateMCPServerURL(rawURL string, allowPrivate bool) error {
 		return nil
 	}
 
-	ips, err := net.LookupHost(host)
+	lookupCtx, cancel := context.WithTimeout(ctx, hostLookupTimeout)
+	defer cancel()
+	ips, err := resolver.LookupHost(lookupCtx, host)
 	if err != nil {
 		// DNS resolution failure is acceptable at registration time.
 		return nil
@@ -284,8 +305,8 @@ func mcpServerToResponse(s *db.MCPServer) mcpServerResponse {
 		OrgID:           s.OrgID,
 		TeamID:          s.TeamID,
 		CodeModeEnabled: s.CodeModeEnabled,
-		CreatedAt:       s.CreatedAt,
-		UpdatedAt:       s.UpdatedAt,
+		CreatedAt:       db.CanonicalTimestamp(s.CreatedAt),
+		UpdatedAt:       db.CanonicalTimestamp(s.UpdatedAt),
 		OAuthTokenURL:   s.OAuthTokenURL,
 		OAuthClientID:   s.OAuthClientID,
 		OAuthScopes:     s.OAuthScopes,
@@ -309,7 +330,10 @@ func validateMCPAlias(alias string) string {
 // request and returns the normalized auth type plus whether validation passed.
 // When ok is false the HTTP 400 response has already been written; the caller
 // must return nil to Fiber without further processing.
-func validateAndNormalizeMCPServerRequest(c fiber.Ctx, req *createMCPServerRequest, allowPrivate bool) (authType string, ok bool) {
+func validateAndNormalizeMCPServerRequest(c fiber.Ctx, req *createMCPServerRequest, h *Handler) (authType string, ok bool) {
+	allowPrivate := h.MCPAllowPrivateURLs
+	ctx := c.Context()
+	resolver := h.hostResolver()
 	fail := func(msg string) (string, bool) {
 		_ = apierror.BadRequest(c, msg)
 		return "", false
@@ -324,7 +348,7 @@ func validateAndNormalizeMCPServerRequest(c fiber.Ctx, req *createMCPServerReque
 	if req.URL == "" {
 		return fail("url is required")
 	}
-	if err := validateMCPServerURL(req.URL, allowPrivate); err != nil {
+	if err := validateMCPServerURL(ctx, resolver, req.URL, allowPrivate); err != nil {
 		return fail(err.Error())
 	}
 	if msg := validateMCPAlias(req.Alias); msg != "" {
@@ -368,7 +392,7 @@ func validateAndNormalizeMCPServerRequest(c fiber.Ctx, req *createMCPServerReque
 			if !strings.HasPrefix(req.OAuthTokenURL, "https://") {
 				return fail("oauth_token_url must use HTTPS")
 			}
-			if err := validateMCPServerURL(req.OAuthTokenURL, allowPrivate); err != nil {
+			if err := validateMCPServerURL(ctx, resolver, req.OAuthTokenURL, allowPrivate); err != nil {
 				return fail("oauth_token_url: " + err.Error())
 			}
 		}
@@ -547,7 +571,7 @@ func (h *Handler) CreateMCPServer(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "invalid request body")
 	}
 
-	authType, ok := validateAndNormalizeMCPServerRequest(c, &req, h.MCPAllowPrivateURLs)
+	authType, ok := validateAndNormalizeMCPServerRequest(c, &req, h)
 	if !ok {
 		return nil
 	}
@@ -635,7 +659,7 @@ func (h *Handler) CreateOrgMCPServer(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "invalid request body")
 	}
 
-	authType, authOK := validateAndNormalizeMCPServerRequest(c, &req, h.MCPAllowPrivateURLs)
+	authType, authOK := validateAndNormalizeMCPServerRequest(c, &req, h)
 	if !authOK {
 		return nil
 	}
@@ -721,7 +745,7 @@ func (h *Handler) CreateTeamMCPServer(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "invalid request body")
 	}
 
-	authType, authOK := validateAndNormalizeMCPServerRequest(c, &req, h.MCPAllowPrivateURLs)
+	authType, authOK := validateAndNormalizeMCPServerRequest(c, &req, h)
 	if !authOK {
 		return nil
 	}
@@ -956,7 +980,7 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 	}
 
 	if req.URL != nil {
-		if err := validateMCPServerURL(*req.URL, h.MCPAllowPrivateURLs); err != nil {
+		if err := validateMCPServerURL(c.Context(), h.hostResolver(), *req.URL, h.MCPAllowPrivateURLs); err != nil {
 			return apierror.BadRequest(c, err.Error())
 		}
 	}
@@ -1006,7 +1030,7 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 			if !strings.HasPrefix(*req.OAuthTokenURL, "https://") {
 				return apierror.BadRequest(c, "oauth_token_url must use HTTPS")
 			}
-			if err := validateMCPServerURL(*req.OAuthTokenURL, h.MCPAllowPrivateURLs); err != nil {
+			if err := validateMCPServerURL(c.Context(), h.hostResolver(), *req.OAuthTokenURL, h.MCPAllowPrivateURLs); err != nil {
 				return apierror.BadRequest(c, "oauth_token_url: "+err.Error())
 			}
 		}

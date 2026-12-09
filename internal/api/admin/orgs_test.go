@@ -53,6 +53,7 @@ func setupTestApp(t *testing.T, dsn string) (*fiber.App, *db.DB, *cache.Cache[st
 	keyCache := cache.New[string, auth.KeyInfo]()
 
 	handler := &admin.Handler{
+		Resolver:   noLookupResolver{},
 		DB:         database,
 		HMACSecret: testHMACSecret,
 		KeyCache:   keyCache,

@@ -69,6 +69,7 @@ func setupMCPProxyAppWithTransportCache(t *testing.T, dsn string) (*fiber.App, *
 	t.Cleanup(transportCache.Close)
 
 	handler := &admin.Handler{
+		Resolver:            noLookupResolver{},
 		DB:                  database,
 		HMACSecret:          testHMACSecret,
 		EncryptionKey:       testEncryptionKey,
@@ -137,6 +138,7 @@ func setupMCPProxyAppWithLogger(t *testing.T, dsn string, logger *slog.Logger) (
 	keyCache := cache.New[string, auth.KeyInfo]()
 
 	handler := &admin.Handler{
+		Resolver:            noLookupResolver{},
 		DB:                  database,
 		HMACSecret:          testHMACSecret,
 		EncryptionKey:       testEncryptionKey,

@@ -50,6 +50,16 @@ type userResponse struct {
 	DeletedAt     *string `json:"deleted_at,omitempty"`
 }
 
+// createUserResponse is the body of POST /api/v1/users: the created user plus
+// the organization membership that was created with it.
+type createUserResponse struct {
+	userResponse
+	// OrgID is the organization the user was added to.
+	OrgID string `json:"org_id"`
+	// OrgRole is the membership role in that organization.
+	OrgRole string `json:"org_role"`
+}
+
 // paginatedUsersResponse wraps a page of users with pagination metadata.
 type paginatedUsersResponse struct {
 	Data    []userResponse `json:"data"`
@@ -85,9 +95,9 @@ func userToResponse(u *db.User) userResponse {
 		DisplayName:   u.DisplayName,
 		AuthProvider:  u.AuthProvider,
 		IsSystemAdmin: u.IsSystemAdmin,
-		CreatedAt:     u.CreatedAt,
-		UpdatedAt:     u.UpdatedAt,
-		DeletedAt:     u.DeletedAt,
+		CreatedAt:     db.CanonicalTimestamp(u.CreatedAt),
+		UpdatedAt:     db.CanonicalTimestamp(u.UpdatedAt),
+		DeletedAt:     db.CanonicalTimestampPtr(u.DeletedAt),
 	}
 }
 
@@ -95,12 +105,12 @@ func userToResponse(u *db.User) userResponse {
 // Requires org_admin or higher. Only system admins may create system admin users.
 //
 // @Summary      Create a user
-// @Description  Creates a new user account. Only system admins may set is_system_admin=true.
+// @Description  Creates a new user account and adds it to the organization given by org_id with the given role (default member). The response echoes org_id and org_role. Only system admins may set is_system_admin=true.
 // @Tags         users
 // @Accept       json
 // @Produce      json
 // @Param        body  body      createUserRequest  true  "User parameters"
-// @Success      201   {object}  userResponse
+// @Success      201   {object}  createUserResponse
 // @Failure      400   {object}  swaggerErrorResponse
 // @Failure      401   {object}  swaggerErrorResponse
 // @Failure      403   {object}  swaggerErrorResponse
@@ -229,7 +239,11 @@ func (h *Handler) CreateUser(c fiber.Ctx) error {
 		})
 	}
 
-	return c.Status(fiber.StatusCreated).JSON(userToResponse(user))
+	return c.Status(fiber.StatusCreated).JSON(createUserResponse{
+		userResponse: userToResponse(user),
+		OrgID:        req.OrgID,
+		OrgRole:      membershipRole,
+	})
 }
 
 // GetUser handles GET /api/v1/users/:user_id.

@@ -31,6 +31,9 @@ func Open(ctx context.Context, cfg config.DatabaseConfig) (*DB, error) {
 	switch cfg.Driver {
 	case "sqlite":
 		dialect = SQLiteDialect{}
+		if err := checkSQLiteDir(cfg.DSN); err != nil {
+			return nil, err
+		}
 		sqlDB, err = sql.Open("sqlite", cfg.DSN)
 		if err != nil {
 			return nil, fmt.Errorf("open sqlite: %w", err)

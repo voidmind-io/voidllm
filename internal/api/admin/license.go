@@ -190,7 +190,7 @@ func (h *Handler) SetLicense(c fiber.Ctx) error {
 		Features: lic.Features(),
 	}
 	if !lic.ExpiresAt().IsZero() {
-		t := lic.ExpiresAt()
+		t := lic.ExpiresAt().UTC()
 		detail.ExpiresAt = &t
 	}
 
@@ -227,7 +227,7 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 		resp.Expired = true
 		resp.RestartRequired = h.LicenseExpiry.RestartRequired()
 		resp.ExpiredTrial = h.LicenseExpiry.WasTrial()
-		if t := h.LicenseExpiry.ExpiredAt(); !t.IsZero() {
+		if t := h.LicenseExpiry.ExpiredAt().UTC(); !t.IsZero() {
 			resp.ExpiresAt = &t
 			zero := 0
 			resp.DaysLeft = &zero
@@ -241,7 +241,7 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 	}
 
 	if !lic.ExpiresAt().IsZero() {
-		t := lic.ExpiresAt()
+		t := lic.ExpiresAt().UTC()
 		resp.ExpiresAt = &t
 		days := int(time.Until(t) / (24 * time.Hour))
 		if days < 0 {

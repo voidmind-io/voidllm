@@ -93,7 +93,7 @@ func orgMembershipToResponse(m *db.OrgMembership) orgMembershipResponse {
 		OrgID:             m.OrgID,
 		UserID:            m.UserID,
 		Role:              m.Role,
-		CreatedAt:         m.CreatedAt,
+		CreatedAt:         db.CanonicalTimestamp(m.CreatedAt),
 		DailyTokenLimit:   m.DailyTokenLimit,
 		MonthlyTokenLimit: m.MonthlyTokenLimit,
 		RequestsPerMinute: m.RequestsPerMinute,

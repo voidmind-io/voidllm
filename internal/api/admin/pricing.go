@@ -1,11 +1,15 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"math"
 	"net/http"
 	"sort"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -139,11 +143,29 @@ func (h *Handler) catalog() *pricing.Catalog {
 	if h.Pricing != nil {
 		return h.Pricing.Catalog()
 	}
-	c, err := pricing.Embedded()
-	if err != nil {
-		return nil
-	}
-	return c
+	return embeddedCatalog()
+}
+
+var (
+	embeddedOnce sync.Once
+	embeddedCat  *pricing.Catalog
+)
+
+// embeddedCatalog parses the embedded catalog once. It returns nil when the
+// embedded file is corrupt.
+func embeddedCatalog() *pricing.Catalog {
+	embeddedOnce.Do(func() {
+		c, err := pricing.Embedded()
+		if err != nil {
+			slog.Default().LogAttrs(context.Background(), slog.LevelError,
+				"embedded pricing catalog could not be parsed",
+				slog.String("error", err.Error()),
+			)
+			return
+		}
+		embeddedCat = c
+	})
+	return embeddedCat
 }
 
 var errNoCatalog = errors.New("pricing catalog unavailable")
@@ -187,6 +209,157 @@ func (h *Handler) LookupPricing(c fiber.Ctx) error {
 		Source:       cat.Source,
 		SnapshotDate: cat.SnapshotDate,
 	})
+}
+
+// Limits of GET /pricing/catalog/models.
+const (
+	// catalogSearchDefaultLimit is the page size when limit is not given.
+	catalogSearchDefaultLimit = 50
+	// catalogSearchMaxLimit is the largest accepted limit.
+	catalogSearchMaxLimit = 500
+	// catalogSearchMaxQueryLen is the longest accepted q or type value.
+	catalogSearchMaxQueryLen = 128
+)
+
+// catalogModelResponse is one model of the price catalog.
+type catalogModelResponse struct {
+	// ModelID is the provider's model id.
+	ModelID string `json:"model_id"`
+	// CanonicalID is the provider-independent model id; empty when unknown.
+	CanonicalID string `json:"canonical_id"`
+	// Type is the model type: chat, embedding, image, and so on.
+	Type string `json:"type"`
+	// ReleaseDate is the release date (YYYY-MM-DD); empty when unknown.
+	ReleaseDate string `json:"release_date"`
+	// InputPricePer1M is the list price per million input tokens.
+	InputPricePer1M float64 `json:"input_price_per_1m"`
+	// OutputPricePer1M is the list price per million output tokens; null when not listed.
+	OutputPricePer1M *float64 `json:"output_price_per_1m"`
+	// CachedInputPricePer1M is the list price per million cached-read tokens; null when not listed.
+	CachedInputPricePer1M *float64 `json:"cached_input_price_per_1m"`
+	// CacheWritePricePer1M is the list price per million cache-write tokens; null when not listed.
+	CacheWritePricePer1M *float64 `json:"cache_write_price_per_1m"`
+}
+
+// catalogSearchResponse is the body of GET /pricing/catalog/models.
+type catalogSearchResponse struct {
+	// Data lists the matching models, newest release first.
+	Data         []catalogModelResponse `json:"data"`
+	Source       string                 `json:"source"`
+	SnapshotDate string                 `json:"snapshot_date"`
+}
+
+// catalogSearchParams are the validated query parameters of SearchPricingCatalog.
+type catalogSearchParams struct {
+	provider string
+	query    string
+	kind     string
+	limit    int
+}
+
+// parseCatalogSearch validates the query of GET /pricing/catalog/models. On
+// invalid input it writes a 400 response and returns errResponseWritten.
+func parseCatalogSearch(c fiber.Ctx) (catalogSearchParams, error) {
+	p := catalogSearchParams{
+		provider: c.Query("provider"),
+		query:    strings.ToLower(strings.TrimSpace(c.Query("q"))),
+		kind:     c.Query("type"),
+		limit:    catalogSearchDefaultLimit,
+	}
+	if p.provider == "" {
+		return p, responseWritten(apierror.Send(c, http.StatusBadRequest, "provider_required", "provider is required"))
+	}
+	if !pricing.ValidProvider(p.provider) {
+		return p, responseWritten(apierror.Send(c, http.StatusBadRequest, "invalid_provider",
+			"provider must be one of openai, anthropic, gemini, vertex, bedrock, azure, mistral, deepseek, xai, groq"))
+	}
+	if len(p.query) > catalogSearchMaxQueryLen {
+		return p, responseWritten(apierror.Send(c, http.StatusBadRequest, "invalid_query", "q is too long"))
+	}
+	if p.kind != "" && !validCatalogType(p.kind) {
+		return p, responseWritten(apierror.Send(c, http.StatusBadRequest, "invalid_type",
+			"type must be a lowercase word such as chat or embedding"))
+	}
+	if raw := c.Query("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > catalogSearchMaxLimit {
+			return p, responseWritten(apierror.Send(c, http.StatusBadRequest, "invalid_limit",
+				"limit must be a number between 1 and "+strconv.Itoa(catalogSearchMaxLimit)))
+		}
+		p.limit = n
+	}
+	return p, nil
+}
+
+// validCatalogType reports whether t is a plausible model type: 1 to 32
+// lowercase letters, digits, "_" or "-".
+func validCatalogType(t string) bool {
+	if t == "" || len(t) > 32 {
+		return false
+	}
+	for i := 0; i < len(t); i++ {
+		b := t[i]
+		if (b < 'a' || b > 'z') && (b < '0' || b > '9') && b != '_' && b != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// SearchPricingCatalog handles GET /api/v1/pricing/catalog/models.
+//
+// @Summary      Search the price catalog
+// @Description  Lists the models of the models.dev price catalog for one provider, newest release first, to find the exact model id for a model entry. q is a case-insensitive substring of the model id, type filters by model type (chat, embedding, and so on). Prices are USD per million tokens; null means the source lists none. Requires org admin.
+// @Tags         pricing
+// @Produce      json
+// @Param        provider  query     string  true   "Provider (openai, anthropic, gemini, vertex, bedrock, azure, mistral, deepseek, xai, groq)"
+// @Param        q         query     string  false  "Case-insensitive substring of the model id"
+// @Param        type      query     string  false  "Model type, for example chat or embedding"
+// @Param        limit     query     int     false  "Maximum number of results (default 50, max 500)"
+// @Success      200       {object}  catalogSearchResponse
+// @Failure      400       {object}  swaggerErrorResponse
+// @Failure      401       {object}  swaggerErrorResponse
+// @Failure      403       {object}  swaggerErrorResponse
+// @Failure      500       {object}  swaggerErrorResponse
+// @Security     BearerAuth
+// @Router       /pricing/catalog/models [get]
+func (h *Handler) SearchPricingCatalog(c fiber.Ctx) error {
+	p, err := parseCatalogSearch(c)
+	if err != nil {
+		return handled(err)
+	}
+	cat := h.catalog()
+	if cat == nil {
+		return apierror.InternalError(c, errNoCatalog.Error())
+	}
+	resp := catalogSearchResponse{
+		Data:         []catalogModelResponse{},
+		Source:       cat.Source,
+		SnapshotDate: cat.SnapshotDate,
+	}
+	for _, l := range cat.Listings(p.provider) {
+		if len(resp.Data) >= p.limit {
+			break
+		}
+		if p.query != "" && !strings.Contains(strings.ToLower(l.ModelID), p.query) {
+			continue
+		}
+		if p.kind != "" && l.Entry.Kind() != p.kind {
+			continue
+		}
+		e := l.Entry
+		resp.Data = append(resp.Data, catalogModelResponse{
+			ModelID:               l.ModelID,
+			CanonicalID:           e.CanonicalID,
+			Type:                  e.Kind(),
+			ReleaseDate:           e.ReleaseDate,
+			InputPricePer1M:       e.Input,
+			OutputPricePer1M:      e.Output,
+			CachedInputPricePer1M: e.CachedInput,
+			CacheWritePricePer1M:  e.CacheWrite,
+		})
+	}
+	return c.Status(http.StatusOK).JSON(resp)
 }
 
 // PricingCatalogInfo handles GET /api/v1/pricing/catalog/info.
@@ -285,6 +458,10 @@ func (h *Handler) PricingSuggestions(c fiber.Ctx) error {
 // the list price is USD, so a comparison is meaningless in another currency.
 func suggestionFor(cat *pricing.Catalog, m *db.Model, compareDiffs bool) (priceSuggestion, bool) {
 	if m.MatchPrefix && modelpattern.IsValidPattern(m.Name) {
+		if compareDiffs && pricing.ValidProvider(m.Provider) {
+			// Priced per request from the catalog, nothing to suggest.
+			return priceSuggestion{}, false
+		}
 		return patternSuggestion(m)
 	}
 	match, ok := cat.Lookup(m.Provider, m.Name, m.BedrockModelID)

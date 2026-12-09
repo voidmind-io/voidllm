@@ -279,18 +279,9 @@ func (h *Handler) Login(c fiber.Ctx) error {
 	})
 }
 
-// availableModel is a single model entry in the available-models response.
-type availableModel struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
-	// Pattern is true for a wildcard entry such as "claude-*": any model id
-	// starting with the text before the "*" is served by it.
-	Pattern bool `json:"pattern"`
-}
-
 // availableModelsResponse is the JSON body returned by AvailableModels.
 type availableModelsResponse struct {
-	Models []availableModel `json:"models"`
+	Models []proxy.AvailableModel `json:"models"`
 }
 
 // AvailableModels handles GET /api/v1/me/available-models.
@@ -299,7 +290,7 @@ type availableModelsResponse struct {
 // Any authenticated key may call this endpoint — no additional role is required.
 //
 // @Summary      List models available to the authenticated key
-// @Description  Returns models accessible to the caller's org, team, and key scope.
+// @Description  Returns models accessible to the caller's org, team, and key scope. Wildcard entries are marked pattern and carry examples: concrete model ids from the price catalog that the entry serves and the caller may use, newest first.
 // @Tags         auth
 // @Produce      json
 // @Success      200  {object}  availableModelsResponse
@@ -312,27 +303,7 @@ func (h *Handler) AvailableModels(c fiber.Ctx) error {
 		return apierror.Send(c, fiber.StatusUnauthorized, "unauthorized", "missing authentication")
 	}
 
-	allModels := h.Registry.ListInfo()
-
-	models := make([]availableModel, 0, len(allModels))
-	for _, m := range allModels {
-		if h.AccessCache == nil || h.AccessCache.Check(keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID, m.Name, m.Name) {
-			modelType := m.Type
-			if modelType == "" {
-				modelType = "chat"
-			}
-			models = append(models, availableModel{Name: m.Name, Type: modelType, Pattern: m.Pattern})
-		}
-	}
-	// Concrete ids granted one by one that a pattern entry serves are listed as
-	// items of their own.
-	for _, g := range proxy.ConcreteGrants(h.Registry, h.AccessCache, keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID) {
-		modelType := g.Type
-		if modelType == "" {
-			modelType = "chat"
-		}
-		models = append(models, availableModel{Name: g.ConcreteID(), Type: modelType})
-	}
+	models := proxy.ListAvailableModels(h.Registry, h.AccessCache, h.AliasCache, h.catalog(), keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID)
 
 	return c.JSON(availableModelsResponse{Models: models})
 }

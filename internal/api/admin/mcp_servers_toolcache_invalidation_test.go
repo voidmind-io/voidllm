@@ -64,6 +64,7 @@ func setupToolCacheInvalidationApp(t *testing.T, dsn string, staticTools []mcp.T
 	toolCache := mcp.NewToolCache(fetcher, time.Hour)
 
 	handler := &admin.Handler{
+		Resolver:            noLookupResolver{},
 		DB:                  database,
 		HMACSecret:          testHMACSecret,
 		EncryptionKey:       testEncryptionKey,

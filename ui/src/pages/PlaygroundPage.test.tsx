@@ -13,6 +13,7 @@ interface MockAvailableModel {
   name: string
   type: string
   pattern?: boolean
+  examples?: string[]
 }
 
 // ---------------------------------------------------------------------------
@@ -803,6 +804,37 @@ describe('PlaygroundPage - pattern entries', () => {
     await setupPattern()
     await userEvent.type(screen.getByRole('textbox', { name: /model id/i }), 'claude-a b')
     expect(screen.getByText(/letters, digits/i)).toBeInTheDocument()
+  })
+
+  it('prefills the first example and offers suggestions', async () => {
+    setupFetchMock([
+      availableModelsEntry([
+        { name: 'claude-*', type: 'chat', pattern: true, examples: ['claude-opus-5-5', 'claude-sonnet-5-5'] },
+      ]),
+    ])
+    renderPlaygroundPage()
+    await waitFor(() => expect(getModelSelect()).toHaveTextContent('claude-*'))
+    const idInput = screen.getByRole('textbox', { name: /model id/i })
+    await waitFor(() => expect(idInput).toHaveValue('claude-opus-5-5'))
+    await userEvent.click(screen.getByRole('button', { name: 'claude-sonnet-5-5' }))
+    expect(idInput).toHaveValue('claude-sonnet-5-5')
+    await userEvent.clear(idInput)
+    await userEvent.type(idInput, 'gpt-4')
+    expect(screen.getByText(/must start with 'claude-'/i)).toBeInTheDocument()
+  })
+
+  it('resets the concrete id when switching tabs', async () => {
+    setupFetchMock([
+      availableModelsEntry([
+        { name: 'claude-*', type: 'chat', pattern: true, examples: ['claude-opus-5-5'] },
+        { name: 'embed-*', type: 'embedding', pattern: true, examples: ['embed-large'] },
+      ]),
+    ])
+    renderPlaygroundPage()
+    await waitFor(() => expect(getModelSelect()).toHaveTextContent('claude-*'))
+    expect(screen.getByRole('textbox', { name: /model id/i })).toHaveValue('claude-opus-5-5')
+    await userEvent.click(screen.getByRole('tab', { name: /embedding/i }))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: /model id/i })).toHaveValue('embed-large'))
   })
 
   it('does not show the model id input for exact entries', async () => {

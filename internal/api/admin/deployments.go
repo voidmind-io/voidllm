@@ -134,8 +134,8 @@ func deploymentToResponse(d *db.Deployment) deploymentResponse {
 		Priority:        d.Priority,
 		IsActive:        d.IsActive,
 		PIIFilter:       d.PIIFilter,
-		CreatedAt:       d.CreatedAt,
-		UpdatedAt:       d.UpdatedAt,
+		CreatedAt:       db.CanonicalTimestamp(d.CreatedAt),
+		UpdatedAt:       db.CanonicalTimestamp(d.UpdatedAt),
 	}
 }
 

@@ -99,6 +99,7 @@ func setupTestAppWithMCP(t *testing.T, dsn string) (*fiber.App, *cache.Cache[str
 	mcp.RegisterVoidLLMTools(mcpServer, mcpTestDeps())
 
 	handler := &admin.Handler{
+		Resolver:   noLookupResolver{},
 		DB:         database,
 		HMACSecret: testHMACSecret,
 		KeyCache:   keyCache,
@@ -428,6 +429,7 @@ func TestMCPHandler_KeyIdentityInjected(t *testing.T) {
 	mcp.RegisterVoidLLMTools(mcpServer, deps)
 
 	handler := &admin.Handler{
+		Resolver:   noLookupResolver{},
 		DB:         database,
 		HMACSecret: testHMACSecret,
 		KeyCache:   keyCache,
@@ -514,6 +516,7 @@ func TestMCPHandler_ListModels_MemberRBAC(t *testing.T) {
 	mcp.RegisterVoidLLMTools(mcpServer, deps)
 
 	handler := &admin.Handler{
+		Resolver:   noLookupResolver{},
 		DB:         database,
 		HMACSecret: testHMACSecret,
 		KeyCache:   keyCache,
@@ -613,6 +616,7 @@ func TestMCPHandler_ListModels_AdminRBAC(t *testing.T) {
 	mcp.RegisterVoidLLMTools(mcpServer, deps)
 
 	handler := &admin.Handler{
+		Resolver:   noLookupResolver{},
 		DB:         database,
 		HMACSecret: testHMACSecret,
 		KeyCache:   keyCache,
@@ -702,6 +706,7 @@ func TestMCPHandler_ErrorSanitized(t *testing.T) {
 	mcp.RegisterVoidLLMTools(mcpServer, deps)
 
 	handler := &admin.Handler{
+		Resolver:   noLookupResolver{},
 		DB:         database,
 		HMACSecret: testHMACSecret,
 		KeyCache:   keyCache,

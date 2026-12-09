@@ -24,6 +24,8 @@ export interface BudgetStatus {
   currency: string
   cost_enforced: boolean
   unpriced_models: string[]
+  /** Pattern entries priced per request from the official list prices. */
+  catalog_priced_models?: string[]
   budgets: BudgetEntry[]
   warnings: BudgetEntry[]
 }
@@ -41,10 +43,10 @@ export function useBudgetStatus(opts?: { enabled?: boolean }) {
 }
 
 /**
- * Unpriced model names only. Fetched once per 5 minutes with no polling, for forms that
+ * Unpriced and catalog-priced model names only. Fetched once per 5 minutes with no polling, for forms that
  * need the "count as 0" note but not live budget numbers.
  */
-export function useUnpricedModels(): string[] {
+export function useUnpricedModels(): { unpriced: string[]; catalogPriced: string[] } {
   const { data: me } = useMe()
   const userId = me?.id
   const { data } = useQuery({
@@ -53,5 +55,8 @@ export function useUnpricedModels(): string[] {
     queryFn: ({ signal }) => apiClient<BudgetStatus>('/budgets/status', { signal }),
     staleTime: 5 * 60 * 1000,
   })
-  return Array.isArray(data?.unpriced_models) ? data.unpriced_models : []
+  return {
+    unpriced: Array.isArray(data?.unpriced_models) ? data.unpriced_models : [],
+    catalogPriced: Array.isArray(data?.catalog_priced_models) ? data.catalog_priced_models : [],
+  }
 }

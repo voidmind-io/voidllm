@@ -51,6 +51,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/shutdown"
 	"github.com/voidmind-io/voidllm/internal/sso"
 	"github.com/voidmind-io/voidllm/internal/update"
+	"github.com/voidmind-io/voidllm/internal/upstreammodels"
 	"github.com/voidmind-io/voidllm/internal/usage"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
@@ -100,8 +101,11 @@ type Application struct {
 	// when settings.pricing.catalog_refresh is enabled.
 	pricingManager *pricing.Manager
 	// alertService evaluates budget thresholds and delivers alerts.
-	alertService     *alerts.Service
-	healthChecker    *health.Checker
+	alertService  *alerts.Service
+	healthChecker *health.Checker
+	// upstreamModels fetches the model lists of pattern entries in the
+	// background; it feeds GET /v1/models and model discovery.
+	upstreamModels   *upstreammodels.Refresher
 	mcpHealthChecker *health.MCPHealthChecker
 
 	shutdownState *shutdown.State
@@ -714,6 +718,11 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		)
 	}
 
+	// Pattern entries are listed by what their provider reports for the
+	// configured credentials; the lists are fetched in the background.
+	upstreamModels := upstreammodels.New(registry, upstreammodels.DefaultInterval, log)
+	registry.SetUpstreamModels(upstreamModels)
+
 	// Create the deployment router for load balancing. healthChecker and
 	// cbRegistry are optional and may be nil when the corresponding feature is
 	// disabled; cdRegistry is always non-nil (see above).
@@ -931,23 +940,21 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			return result, nil
 		},
 		ListAvailableModels: func(ctx context.Context) ([]map[string]any, error) {
-			// Return only name + type for models accessible to the caller.
-			// Uses the same access-cache logic as the /me/available-models endpoint
-			// but scoped via the KeyIdentity carried in the MCP context.
+			// Same listing as /me/available-models, scoped via the KeyIdentity
+			// carried in the MCP context.
 			id := mcp.KeyIdentityFromCtx(ctx)
-			infos := registry.ListInfo()
-			result := make([]map[string]any, 0, len(infos))
-			for _, info := range infos {
-				if accessCache == nil || accessCache.Check(id.OrgID, "", id.KeyID, info.Name, info.Name) {
-					modelType := info.Type
-					if modelType == "" {
-						modelType = "chat"
-					}
-					result = append(result, map[string]any{
-						"name": info.Name,
-						"type": modelType,
-					})
+			models := proxy.ListAvailableModels(registry, accessCache, aliasCache, pricingManager.Catalog(), id.OrgID, id.TeamID, id.KeyID)
+			result := make([]map[string]any, 0, len(models))
+			for _, m := range models {
+				entry := map[string]any{
+					"name":    m.Name,
+					"type":    m.Type,
+					"pattern": m.Pattern,
 				}
+				if len(m.Examples) > 0 {
+					entry["examples"] = m.Examples
+				}
+				result = append(result, entry)
 			}
 			return result, nil
 		},
@@ -1067,7 +1074,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				"key":        plaintextKey,
 				"key_hint":   apiKey.KeyHint,
 				"name":       apiKey.Name,
-				"expires_at": apiKey.ExpiresAt,
+				"expires_at": db.CanonicalTimestampPtr(apiKey.ExpiresAt),
 			}, nil
 		},
 		ListDeployments: func(ctx context.Context, modelID string) ([]map[string]any, error) {
@@ -1341,6 +1348,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		pricingManager:    pricingManager,
 		alertService:      alertService,
 		healthChecker:     healthChecker,
+		upstreamModels:    upstreamModels,
 		mcpHealthChecker:  mcpHealthChecker,
 		shutdownState:     shutdownState,
 		proxyHandler:      proxyHandler,
@@ -1476,6 +1484,9 @@ func (a *Application) Start() error {
 
 	// One-time rebuild of usage_hourly from usage_events, in the background.
 	a.stopFuncs = append(a.stopFuncs, startUsageHourlyBackfill(a.database, a.log, a.processStart))
+
+	// Fetch the upstream model lists of pattern entries.
+	a.stopFuncs = append(a.stopFuncs, a.upstreamModels.Start())
 
 	// Start upstream model health monitoring when at least one probe is enabled.
 	if a.healthChecker != nil {
@@ -1863,7 +1874,7 @@ func listKeysForCaller(ctx context.Context, database *db.DB, orgID, role string,
 			"key_hint":   k.KeyHint,
 			"key_type":   k.KeyType,
 			"name":       k.Name,
-			"created_at": k.CreatedAt,
+			"created_at": db.CanonicalTimestamp(k.CreatedAt),
 		}
 	}
 	return result, nil

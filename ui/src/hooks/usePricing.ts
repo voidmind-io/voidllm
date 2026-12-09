@@ -137,3 +137,41 @@ export function usePricingCatalogInfo(enabled: boolean) {
     queryFn: ({ signal }) => apiClient<CatalogInfo>('/pricing/catalog/info', { signal }),
   })
 }
+
+/** One entry of the catalog model search. Prices are null when the catalog does not list them. */
+export interface CatalogModelEntry {
+  model_id: string
+  canonical_id: string
+  type: string
+  release_date?: string | null
+  input_price_per_1m?: number | null
+  output_price_per_1m?: number | null
+  cached_input_price_per_1m?: number | null
+  cache_write_price_per_1m?: number | null
+}
+
+export interface CatalogModelSearchResponse {
+  data: CatalogModelEntry[]
+  source: string
+  snapshot_date: string
+}
+
+/** Searches catalog model ids for a provider (org admin and above). The query is debounced. */
+export function useCatalogModelSearch(provider: string, q: string, enabled: boolean, delayMs = 300) {
+  const dQuery = useDebouncedValue(q.trim(), delayMs)
+  const active = enabled && providerHasListPrice(provider)
+  const query = useQuery({
+    queryKey: ['pricing-catalog-models', provider, dQuery],
+    placeholderData: (prev: CatalogModelSearchResponse | undefined, prevQuery) =>
+      prevQuery?.queryKey[1] === provider ? prev : undefined,
+    enabled: active,
+    retry: false,
+    staleTime: 5 * 60 * 1000,
+    queryFn: ({ signal }) => {
+      const qs = new URLSearchParams({ provider, limit: '20' })
+      if (dQuery !== '') qs.set('q', dQuery)
+      return apiClient<CatalogModelSearchResponse>(`/pricing/catalog/models?${qs}`, { signal })
+    },
+  })
+  return { ...query, active }
+}

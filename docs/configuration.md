@@ -183,6 +183,7 @@ name that matches only itself.
 - **Resolution order.** An exact model name wins, then an alias, then the longest matching
   pattern. Org and team aliases are resolved first, as for any model, and may point to a
   concrete id that a pattern serves.
+- **Untyped model lists.** For `openai`, `anthropic`, `vllm`, `ollama` and `custom` the provider list carries no model type, so ids missing from the price catalog are classified by name: a chat entry drops ids with a token such as `tts`, `transcribe`, `audio`, `realtime`, `image`, `whisper`, `embedding`, `moderation` or `translate`, and an embedding entry keeps only embedding ids.
 - **Requested ids.** A pattern is only applied to ids of 1 to 128 characters from
   `A-Z a-z 0-9 . _ : / @ -`. Any other id gets `404 model_not_found`, and so does asking for
   the pattern name itself.
@@ -214,13 +215,43 @@ name that matches only itself.
   When a cost limit applies to the caller and the concrete model has no price, the request
   is rejected with `400 model_unpriced` ("this model has no price; ask an admin to set one")
   instead of being counted as free. Without a cost limit, or while cost budgets are not
-  enforced, the request is served and records no cost. `GET /api/v1/budgets/status` and
-  `GET /api/v1/pricing/suggestions` list pattern entries without a price.
+  enforced, the request is served and records no cost. When `settings.currency` is `USD`
+  (or unset), `GET /api/v1/budgets/status` lists such an entry under `catalog_priced_models`
+  instead of `unpriced_models`, and `GET /api/v1/pricing/suggestions` does not suggest a
+  price for it. That means: priced per request from the official list where the concrete
+  model is listed there; otherwise the request is rejected under cost limits, or counted
+  as 0 without one. The status judges every deployment that serves the entry, and a concrete
+  id granted one by one is judged against the deployments serving it. Pattern entries of self-hosted providers (`vllm`, `ollama`, `custom`) have no
+  catalog prices and stay in `unpriced_models`, as does every pattern entry without an
+  explicit price in another currency.
 - **Health.** `/models` and connectivity probes work per entry as for any model. The
   functional probe needs a concrete model, so it is skipped unless `probe_model` is set (the
   id must match the pattern; it is the model id that costs a request per interval).
-- **Listing.** `GET /v1/models` and `GET /api/v1/me/available-models` list the pattern entry
-  as it is (`claude-*`, with `"pattern": true` in the second); they do not expand it.
+- **Listing.** `GET /v1/models` does not list the pattern name itself. It lists the model ids
+  that the provider reports for the key configured on the entry (the provider's own model
+  list, for example `claude-opus-5-5` and `claude-sonnet-5-5` for `claude-*` on `anthropic`),
+  filtered by the entry's prefix and by the caller's org, team and key allowlists. VoidLLM
+  fetches these lists in the background at startup, when a pattern entry is added or its
+  endpoint or key changes, and then every hour; they are never fetched while a request is
+  served. Only ids are read from the response (at most 1 MB per page; `anthropic` and
+  `gemini` lists are followed for up to 10 pages). A response that is not a list, or that
+  holds no valid id, counts as a failed fetch. If a fetch fails, the last good list stays in
+  use and one warning without any provider response text is logged per failure streak. A
+  list is only used for the endpoint and key it was fetched with: after you change either,
+  the entry falls back as below until the new list arrives. For an entry with several
+  deployments, only ids that all deployments report are listed. Until the first successful
+  fetch, `openai`, `anthropic`, `gemini` and `vertex` entries fall back to the chat model ids
+  of the built-in price catalog. `vertex` has no model list VoidLLM can fetch and always
+  uses that catalog fallback. Entries of `vllm`, `ollama` and `custom` list nothing until
+  their first successful fetch, so use exact entries for self-hosted models if the endpoint
+  has no `/models` list. Ids that an exact entry, an alias or a longer pattern entry serves
+  are listed once, for that entry. An id that an org or team alias of the caller resolves to
+  another model is not listed, because a request for it would not reach the listed model.
+  The provider's list contains every id the key can see, including fine-tuned and
+  other account-specific models: a catch-all pattern such as `*` lists all of them, so use
+  specific prefixes (`claude-*`, `gpt-*`).
+  `GET /api/v1/me/available-models` keeps the pattern entry (`claude-*`, with `"pattern": true`)
+  and adds `examples`, the same ids filtered by access, newest catalog release first.
 
 Discovery lists the concrete ids that an allowlist grants as written; org and team aliases are
 not applied to that list. A pattern entry whose provider or deployments cannot serve a pattern
@@ -252,7 +283,7 @@ Prices, cost reports and cost budgets are all in one currency, set with `setting
 
 Requests served by a [pattern entry](#pattern-entries) without a price of its own are priced from the list price catalog by the concrete model id; if the model is not in the catalog and a cost limit applies, the request is rejected with `400 model_unpriced`.
 
-A model without any price (all four rates `0` or unset) records no cost. Its requests never use up a cost budget, but once a cost budget is used up by other models, requests to unpriced models in that scope are rejected too. `GET /api/v1/budgets/status` lists the unpriced models the caller can use (see [Budget status](api/overview.md#budget-status)).
+A model without any price (all four rates `0` or unset) records no cost. Its requests never use up a cost budget, but once a cost budget is used up by other models, requests to unpriced models in that scope are rejected too. `GET /api/v1/budgets/status` lists the unpriced models the caller can use (see [Budget status](api/overview.md#budget-status)). Pattern entries that are priced from the list price catalog are listed separately as `catalog_priced_models`.
 
 Cost limits themselves are set per org, team, user and key through the Admin API or the UI (see [Limit fields](api/overview.md#limit-fields) and [RBAC](security/rbac.md#cost-budgets)). Setting and enforcing non-zero cost limits needs a Pro license; cost usage is counted either way.
 

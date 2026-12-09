@@ -173,8 +173,8 @@ func ssoConfigToResponse(cfg *db.OrgSSOConfig) ssoConfigResponse {
 		DefaultRole:    cfg.DefaultRole,
 		GroupSync:      cfg.GroupSync,
 		GroupClaim:     cfg.GroupClaim,
-		CreatedAt:      cfg.CreatedAt,
-		UpdatedAt:      cfg.UpdatedAt,
+		CreatedAt:      db.CanonicalTimestamp(cfg.CreatedAt),
+		UpdatedAt:      db.CanonicalTimestamp(cfg.UpdatedAt),
 	}
 }
 

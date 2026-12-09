@@ -54,6 +54,7 @@ func setupLicenseTestApp(
 	keyCache := cache.New[string, auth.KeyInfo]()
 
 	handler := &admin.Handler{
+		Resolver:     noLookupResolver{},
 		DB:           database,
 		HMACSecret:   testHMACSecret,
 		KeyCache:     keyCache,

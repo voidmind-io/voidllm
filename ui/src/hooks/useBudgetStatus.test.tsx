@@ -43,13 +43,13 @@ describe('budget status query keys', () => {
   it('does not serve one user cached data to another', async () => {
     const { queryClient, wrapper } = setup()
     const first = renderHook(() => useUnpricedModels(), { wrapper })
-    await waitFor(() => expect(first.result.current).toEqual(['model-of-u1']))
+    await waitFor(() => expect(first.result.current.unpriced).toEqual(['model-of-u1']))
     first.unmount()
 
     userId = 'u2'
     queryClient.setQueryData(['me'], { id: 'u2', email: 'b@b.c', display_name: 'B', role: 'member', is_system_admin: false })
     const second = renderHook(() => useUnpricedModels(), { wrapper })
-    expect(second.result.current).toEqual([])
-    await waitFor(() => expect(second.result.current).toEqual(['model-of-u2']))
+    expect(second.result.current.unpriced).toEqual([])
+    await waitFor(() => expect(second.result.current.unpriced).toEqual(['model-of-u2']))
   })
 })

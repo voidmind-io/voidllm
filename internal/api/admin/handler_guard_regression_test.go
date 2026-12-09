@@ -103,6 +103,7 @@ func TestGuardHelpers_ReturnErrorWhenResponseWritten(t *testing.T) {
 		t.Fatalf("NewRegistry: %v", err)
 	}
 	g := admin.GuardHelpers{H: &admin.Handler{
+		Resolver: noLookupResolver{},
 		DB:       database,
 		Registry: registry,
 		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -616,6 +617,7 @@ func setupGuardProbeApp(t *testing.T, dsn string, fetches *atomic.Int32) (*db.DB
 		return &mcp.ToolListing{Tools: []mcp.Tool{{Name: "fetched_tool"}}}, nil
 	}), time.Hour)
 	handler := &admin.Handler{
+		Resolver:            noLookupResolver{},
 		DB:                  database,
 		HMACSecret:          testHMACSecret,
 		EncryptionKey:       testEncryptionKey,

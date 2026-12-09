@@ -71,6 +71,7 @@ func setupReconcileTestApp(t *testing.T, dsn string) *reconcileTestApp {
 	t.Cleanup(transportCache.Close)
 
 	handler := &admin.Handler{
+		Resolver:            noLookupResolver{},
 		DB:                  database,
 		HMACSecret:          testHMACSecret,
 		EncryptionKey:       testEncryptionKey,

@@ -179,6 +179,9 @@ func TestMCPHealthChecker_ModernSpecCompliantServer_AutoProbe_Healthy(t *testing
 	if got.LastError != "" {
 		t.Errorf("LastError = %q, want empty", got.LastError)
 	}
+	if !got.LastCheck.Equal(got.LastCheck.Truncate(time.Second)) || got.LastCheck.Location() != time.UTC {
+		t.Errorf("LastCheck = %v, want UTC with second precision", got.LastCheck)
+	}
 }
 
 // TestMCPHealthChecker_LegacyServer_AutoProbe_Healthy verifies that a legacy

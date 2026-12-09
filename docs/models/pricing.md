@@ -57,6 +57,7 @@ All endpoints are under `/api/v1`.
 | Endpoint | Role | Description |
 |---|---|---|
 | `GET /pricing/catalog/lookup?provider=&name=&bedrock_model_id=` | `org_admin` | List price for one model, or 404 when there is none |
+| `GET /pricing/catalog/models?provider=&q=&type=&limit=` | `org_admin` | Search the catalog of one provider (required) to find the exact model id: `q` is a case-insensitive substring of the model id, `type` filters by model type (`chat`, `embedding`, ...), `limit` defaults to 50 (maximum 500). Newest release first, with `type`, `release_date` and the list prices (`null` when not listed). Bad input returns 400 with the code `provider_required`, `invalid_provider`, `invalid_query`, `invalid_type` or `invalid_limit` |
 | `GET /pricing/catalog/info` | `org_admin` | Source, license, snapshot date, refresh state and number of entries |
 | `GET /pricing/suggestions` | `system_admin` | Models without a price or with a stored price that differs from the list price, with `unpriced_count`, `differs_count` and the instance `currency` |
 

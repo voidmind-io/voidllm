@@ -345,7 +345,8 @@ func TestPricingSuggestions_NonUSDOnlyUnpriced(t *testing.T) {
 	}
 	keyCache := cache.New[string, auth.KeyInfo]()
 	handler := &admin.Handler{
-		DB: database, HMACSecret: testHMACSecret, KeyCache: keyCache, Currency: "EUR",
+		Resolver: noLookupResolver{},
+		DB:       database, HMACSecret: testHMACSecret, KeyCache: keyCache, Currency: "EUR",
 		License: license.NewHolder(license.Verify("", true)),
 		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}

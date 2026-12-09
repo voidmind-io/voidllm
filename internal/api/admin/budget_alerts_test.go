@@ -53,7 +53,8 @@ func newAlertFixture(t *testing.T, name string, licensed, allowPrivate bool) *al
 	}
 	keyCache := cache.New[string, auth.KeyInfo]()
 	handler := &admin.Handler{
-		DB: database, HMACSecret: testHMACSecret, KeyCache: keyCache, EncryptionKey: alertTestKey,
+		Resolver: noLookupResolver{},
+		DB:       database, HMACSecret: testHMACSecret, KeyCache: keyCache, EncryptionKey: alertTestKey,
 		License:                       license.NewHolder(license.Verify("", licensed)),
 		AlertAllowPrivateDestinations: allowPrivate,
 		AlertSender:                   alerts.NewSender(allowPrivate),

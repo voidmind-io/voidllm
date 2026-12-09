@@ -57,6 +57,10 @@ interface Setup {
   lookup?: { status: number; body: unknown }
   suggestions?: unknown[]
   patchStatus?: Record<string, number>
+  catalogModels?: { status: number; body: unknown }
+  testConnection?: unknown
+  testHold?: Promise<void>
+  catalogHold?: { provider: string; promise: Promise<void> }
 }
 
 function install(s: Setup) {
@@ -73,6 +77,18 @@ function install(s: Setup) {
         statusText: status < 400 ? 'OK' : 'error',
         json: () => Promise.resolve(body),
       })
+      if (url.includes('/pricing/catalog/models')) {
+        if (s.catalogHold && url.includes(`provider=${s.catalogHold.provider}`)) {
+          await s.catalogHold.promise
+          return reply(200, { data: [], source: 'models.dev', snapshot_date: '2026-11-30' })
+        }
+        const c = s.catalogModels ?? { status: 200, body: { data: [], source: 'models.dev', snapshot_date: '2026-11-30' } }
+        return reply(c.status, c.body)
+      }
+      if (url.includes('/models/test-connection')) {
+        if (s.testHold) await s.testHold
+        return reply(200, s.testConnection ?? { success: true, message: 'ok' })
+      }
       if (url.includes('/pricing/catalog/lookup')) {
         const l = s.lookup ?? { status: 404, body: { error: { message: 'no match' } } }
         return reply(l.status, l.body)
@@ -427,5 +443,173 @@ describe('bulk list price suggestions', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: /apply selected \(1\)/i }))
     await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1))
     expect(calls.filter((c) => c.method === 'PATCH')[0].url).toBe('/api/v1/models/m1')
+  })
+})
+
+
+describe('model id search and test connection', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const NANO = {
+    model_id: 'gpt-5-nano',
+    canonical_id: 'gpt-5-nano',
+    type: 'chat',
+    release_date: '2025-08-07',
+    input_price_per_1m: 0.05,
+    output_price_per_1m: 0.4,
+  }
+
+  it('searches the catalog for the provider and fills the name on select', async () => {
+    const calls = install({
+      models: [makeModel()],
+      catalogModels: { status: 200, body: { data: [NANO], source: 'models.dev', snapshot_date: '2026-11-30' } },
+    })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.type(within(dialog).getByLabelText('Find model id'), 'nano')
+    const option = await within(dialog).findByRole('button', { name: /gpt-5-nano/ })
+    expect(option).toHaveTextContent('2025-08-07')
+    expect(option).toHaveTextContent('0.05')
+    await waitFor(() =>
+      expect(calls.some((c) => c.url.includes('/pricing/catalog/models') && c.url.includes('provider=openai') && c.url.includes('q=nano'))).toBe(true),
+    )
+    await userEvent.click(await within(dialog).findByRole('button', { name: /gpt-5-nano/ }))
+    expect(within(dialog).getByLabelText('Name')).toHaveValue('gpt-5-nano')
+  })
+
+  it('shows an empty state when nothing matches', async () => {
+    install({ models: [makeModel()] })
+    renderPage()
+    const dialog = await openCreate()
+    expect(await within(dialog).findByText(/no matching model ids/i)).toBeInTheDocument()
+  })
+
+  it('shows an error with retry when the search fails', async () => {
+    install({ models: [makeModel()], catalogModels: { status: 500, body: { error: { message: 'boom' } } } })
+    renderPage()
+    const dialog = await openCreate()
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/could not load model ids/i)
+    expect(within(dialog).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('hides the search for self-hosted providers', async () => {
+    install({ models: [makeModel()] })
+    renderPage()
+    const dialog = await openCreate()
+    expect(await within(dialog).findByLabelText('Find model id')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('combobox', { name: /provider/i }))
+    await userEvent.click(await screen.findByRole('option', { name: 'vLLM' }))
+    expect(within(dialog).queryByLabelText('Find model id')).toBeNull()
+  })
+
+  it('lists returned model ids after test connection and fills the name on click', async () => {
+    install({
+      models: [makeModel()],
+      testConnection: { success: true, message: 'Connected, 2 models', models: ['gpt-5-nano', 'gpt-5'] },
+    })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.type(within(dialog).getByLabelText(/base url/i), 'https://api.example.com/v1')
+    await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
+    await userEvent.click(await within(dialog).findByRole('button', { name: /show 2 model ids/i }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'gpt-5' }))
+    expect(within(dialog).getByLabelText('Name')).toHaveValue('gpt-5')
+  })
+
+  it('does not offer old provider results while the new provider loads', async () => {
+    let release: () => void = () => {}
+    const promise = new Promise<void>((r) => { release = r })
+    install({
+      models: [makeModel()],
+      catalogModels: { status: 200, body: { data: [NANO], source: 'models.dev', snapshot_date: '2026-11-30' } },
+      catalogHold: { provider: 'anthropic', promise },
+    })
+    renderPage()
+    const dialog = await openCreate()
+    await within(dialog).findByRole('button', { name: /gpt-5-nano/ })
+    await userEvent.click(within(dialog).getByRole('combobox', { name: /provider/i }))
+    await userEvent.click(await screen.findByRole('option', { name: 'Anthropic' }))
+    await waitFor(() => expect(within(dialog).queryByRole('button', { name: /gpt-5-nano/ })).toBeNull())
+    release()
+  })
+
+  it('ignores a test-connection response that finishes after the form changed', async () => {
+    let release: () => void = () => {}
+    const testHold = new Promise<void>((r) => { release = r })
+    install({
+      models: [makeModel()],
+      testHold,
+      testConnection: { success: true, message: 'Stale result', models: ['a', 'b'], total: 2 },
+    })
+    renderPage()
+    const dialog = await openCreate()
+    const url = within(dialog).getByLabelText(/base url/i)
+    await userEvent.type(url, 'https://api.example.com/v1')
+    await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
+    await userEvent.type(url, 'x')
+    release()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(within(dialog).queryByText(/stale result/i)).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: /model ids/i })).toBeNull()
+  })
+
+  it('shows total and truncation for the returned model list', async () => {
+    install({
+      models: [makeModel()],
+      testConnection: { success: true, message: 'ok', models: ['a', 'b'], total: 900, truncated: true },
+    })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.type(within(dialog).getByLabelText(/base url/i), 'https://api.example.com/v1')
+    await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
+    expect(await within(dialog).findByText(/900 models available, showing first 2/i)).toBeInTheDocument()
+  })
+
+  it('ignores a late test-connection result after editing the name or Azure fields', async () => {
+    let release: () => void = () => {}
+    const testHold = new Promise<void>((r) => { release = r })
+    install({
+      models: [makeModel()],
+      testHold,
+      testConnection: { success: true, message: 'Stale result', models: ['a'], total: 1, truncated: false },
+    })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.type(within(dialog).getByLabelText(/base url/i), 'https://api.example.com/v1')
+    await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
+    await userEvent.type(within(dialog).getByLabelText('Name'), 'gpt-4o')
+    release()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(within(dialog).queryByText(/stale result/i)).toBeNull()
+  })
+
+  it('ignores a late result after editing Azure deployment', async () => {
+    let release: () => void = () => {}
+    const testHold = new Promise<void>((r) => { release = r })
+    install({ models: [makeModel()], testHold, testConnection: { success: true, message: 'Stale result' } })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.click(within(dialog).getByRole('combobox', { name: /provider/i }))
+    await userEvent.click(await screen.findByRole('option', { name: 'Azure' }))
+    await userEvent.type(within(dialog).getByLabelText(/base url/i), 'https://x.openai.azure.com')
+    await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
+    await userEvent.type(within(dialog).getByLabelText('Azure Deployment'), 'dep')
+    release()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(within(dialog).queryByText(/stale result/i)).toBeNull()
+  })
+
+  it('says "at least" when truncated and total equals the shown count', async () => {
+    install({
+      models: [makeModel()],
+      testConnection: { success: true, message: 'ok', models: ['a', 'b'], total: 2, truncated: true },
+    })
+    renderPage()
+    const dialog = await openCreate()
+    await userEvent.type(within(dialog).getByLabelText(/base url/i), 'https://api.example.com/v1')
+    await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
+    expect(await within(dialog).findByText(/at least 2 models available/i)).toBeInTheDocument()
   })
 })

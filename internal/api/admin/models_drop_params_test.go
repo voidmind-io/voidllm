@@ -59,6 +59,7 @@ func newDropParamsEnv(t *testing.T) *dropParamsEnv {
 	}
 	keyCache := cache.New[string, auth.KeyInfo]()
 	h := &admin.Handler{
+		Resolver:      noLookupResolver{},
 		DB:            database,
 		HMACSecret:    testHMACSecret,
 		EncryptionKey: testEncryptionKey,

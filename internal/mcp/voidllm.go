@@ -139,9 +139,10 @@ type VoidLLMDeps struct {
 	// base URLs. It is called for system_admin and org_admin callers.
 	ListModels func(ctx context.Context) ([]map[string]any, error)
 
-	// ListAvailableModels returns models accessible to the caller (name and type
-	// only). It is called for member and team_admin callers so that strategy,
-	// deployment details, and provider information are not exposed.
+	// ListAvailableModels returns models accessible to the caller (name, type,
+	// pattern flag and, for pattern entries, example ids). It is called for
+	// member and team_admin callers so that strategy, deployment details, and
+	// provider information are not exposed.
 	ListAvailableModels func(ctx context.Context) ([]map[string]any, error)
 
 	// GetAllHealth returns health state for all probe targets. Each map must

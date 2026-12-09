@@ -87,6 +87,34 @@ type Entry struct {
 	// CanonicalID is the provider-independent model id, for example
 	// "anthropic/claude-opus-4-7". It may be empty.
 	CanonicalID string `json:"canonical_id,omitempty"`
+	// Type is the model type of the source ("embedding", "image", ...).
+	// Empty means a chat model. Use Kind to read it.
+	Type string `json:"type,omitempty"`
+	// ReleaseDate is the release date (YYYY-MM-DD) of the model, or empty
+	// when the source lists none.
+	ReleaseDate string `json:"release_date,omitempty"`
+}
+
+// Model kinds reported by Entry.Kind.
+const (
+	// KindChat is a text generation model.
+	KindChat = "chat"
+	// KindEmbedding is an embedding model.
+	KindEmbedding = "embedding"
+)
+
+// Kind returns the model type of the entry. Entries from older catalogs carry
+// no type; they are embedding models when they list no output price and chat
+// models otherwise.
+func (e Entry) Kind() string {
+	switch {
+	case e.Type != "":
+		return e.Type
+	case e.Output == nil:
+		return KindEmbedding
+	default:
+		return KindChat
+	}
 }
 
 // OutputOrZero returns the output price, or 0 when none is listed.

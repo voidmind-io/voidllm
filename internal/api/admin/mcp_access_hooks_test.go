@@ -106,6 +106,7 @@ func setupMCPAccessHooksApp(t *testing.T, dsn string) (app *fiber.App, database 
 	blocklistCalls = &hookRecorder{}
 
 	handler := &admin.Handler{
+		Resolver:      noLookupResolver{},
 		DB:            database,
 		HMACSecret:    testHMACSecret,
 		EncryptionKey: testEncryptionKey,

@@ -60,6 +60,7 @@ func setupTrialApp(t *testing.T, dsn string) (*fiber.App, *admin.Handler, *cache
 	logs := &lockedBuffer{}
 	keyCache := cache.New[string, auth.KeyInfo]()
 	handler := &admin.Handler{
+		Resolver:   noLookupResolver{},
 		DB:         database,
 		HMACSecret: testHMACSecret,
 		KeyCache:   keyCache,

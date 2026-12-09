@@ -39,11 +39,12 @@ type budgetEntryJSON struct {
 
 // budgetStatusJSON mirrors the status response.
 type budgetStatusJSON struct {
-	Currency       string            `json:"currency"`
-	CostEnforced   bool              `json:"cost_enforced"`
-	UnpricedModels []string          `json:"unpriced_models"`
-	Budgets        []budgetEntryJSON `json:"budgets"`
-	Warnings       []budgetEntryJSON `json:"warnings"`
+	Currency            string            `json:"currency"`
+	CostEnforced        bool              `json:"cost_enforced"`
+	UnpricedModels      []string          `json:"unpriced_models"`
+	CatalogPricedModels []string          `json:"catalog_priced_models"`
+	Budgets             []budgetEntryJSON `json:"budgets"`
+	Warnings            []budgetEntryJSON `json:"warnings"`
 }
 
 // budgetFixture is an org with teams, users and keys that all carry limits,
@@ -89,7 +90,8 @@ func newBudgetFixture(t *testing.T, name string, licensed bool, now time.Time, m
 	counter := ratelimit.NewMemoryBudgetCounterWithClock(clock)
 	keyCache := cache.New[string, auth.KeyInfo]()
 	handler := &admin.Handler{
-		DB: database, HMACSecret: testHMACSecret, KeyCache: keyCache,
+		Resolver: noLookupResolver{},
+		DB:       database, HMACSecret: testHMACSecret, KeyCache: keyCache,
 		Registry:      registry,
 		License:       license.NewHolder(license.Verify("", licensed)),
 		Currency:      "USD",
@@ -405,7 +407,7 @@ func TestBudgetStatus_NoBudgetsEmptyArrays(t *testing.T) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	for _, k := range []string{"budgets", "warnings", "unpriced_models"} {
+	for _, k := range []string{"budgets", "warnings", "unpriced_models", "catalog_priced_models"} {
 		arr, ok := m[k].([]any)
 		if !ok || len(arr) != 0 {
 			t.Errorf("%s = %v, want empty array", k, m[k])

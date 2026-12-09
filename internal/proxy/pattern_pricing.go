@@ -105,9 +105,9 @@ func (p *ProxyHandler) listPrice(provider, id string) (config.PricingConfig, boo
 	return p.priceMemo.lookup(p.PriceCatalog.Catalog(), provider, id)
 }
 
-// servingProviders returns the providers of the deployments that can serve
+// ServingProviders returns the providers of the deployments that can serve
 // model, or its own provider when it has none.
-func servingProviders(model Model) []string {
+func ServingProviders(model Model) []string {
 	if len(model.Deployments) == 0 {
 		return []string{model.Provider}
 	}
@@ -135,7 +135,7 @@ func (p *ProxyHandler) admitModelPrice(c fiber.Ctx, keyInfo *auth.KeyInfo, model
 	id := model.ConcreteID()
 	var captured config.PricingConfig
 	priced := true
-	for i, provider := range servingProviders(model) {
+	for i, provider := range ServingProviders(model) {
 		price, ok := p.listPrice(provider, id)
 		if !ok {
 			priced = false

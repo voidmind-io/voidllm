@@ -30,6 +30,8 @@ interface AvailableModel {
   name: string
   type: string
   pattern?: boolean
+  /** Concrete ids for pattern entries, newest first. */
+  examples?: string[]
 }
 
 interface AvailableModelsResponse {
@@ -260,7 +262,7 @@ function cosineSimilarity(a: number[], b: number[]): number {
 export default function PlaygroundPage() {
   const [activeTab, setActiveTab] = useState('')
   const [model, setModel] = useState('')
-  const [concreteId, setConcreteId] = useState('')
+  const [concreteIdState, setConcreteId] = useState<string | null>(null)
   const [apiKey, setApiKey] = useState('')
 
   // Chat state
@@ -344,6 +346,8 @@ export default function PlaygroundPage() {
 
   const selectedEntry = tabModels.find((m) => m.name === effectiveModel)
   const isPatternModel = effectiveModel !== '' && (selectedEntry?.pattern === true || isPatternName(effectiveModel))
+  const examples = isPatternModel ? (selectedEntry?.examples ?? []) : []
+  const concreteId = concreteIdState ?? examples[0] ?? ''
   const concreteIdError =
     isPatternModel && concreteId.trim() !== '' ? validateConcreteId(concreteId.trim(), effectiveModel) : null
   const modelReady = effectiveModel !== '' && (!isPatternModel || (concreteId.trim() !== '' && concreteIdError === null))
@@ -362,6 +366,7 @@ export default function PlaygroundPage() {
 
   function handleTabChange(key: string) {
     setActiveTab(key)
+    setConcreteId(null)
     setError(null)
   }
 
@@ -798,7 +803,7 @@ export default function PlaygroundPage() {
               <Select
                 options={modelOptions}
                 value={effectiveModel}
-                onChange={(v) => { setModel(v); setConcreteId('') }}
+                onChange={(v) => { setModel(v); setConcreteId(null) }}
                 placeholder={
                   modelsData
                     ? modelOptions.length === 0
@@ -823,6 +828,21 @@ export default function PlaygroundPage() {
                     spellCheck={false}
                     autoComplete="off"
                   />
+                  {examples.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1" role="group" aria-label="Suggested model ids">
+                      {examples.map((id) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setConcreteId(id)}
+                          aria-pressed={concreteId.trim() === id}
+                          className="rounded-md border border-border bg-bg-tertiary px-2 py-1 font-mono text-xs text-text-secondary hover:border-accent hover:text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          {id}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

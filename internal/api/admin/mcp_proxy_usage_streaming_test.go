@@ -92,6 +92,7 @@ func newMCPProxyAppWithRealUsageLogger(t *testing.T, dsn string, maxBytes int64)
 	logger := usage.NewMCPLogger(database, 10, noopLogger(t))
 
 	handler := &admin.Handler{
+		Resolver:            noLookupResolver{},
 		DB:                  database,
 		HMACSecret:          testHMACSecret,
 		EncryptionKey:       testEncryptionKey,

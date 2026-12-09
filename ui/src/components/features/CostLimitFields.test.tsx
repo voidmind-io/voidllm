@@ -7,6 +7,7 @@ import { CostLimitFields } from './CostLimitFields'
 
 let features: string[] = ['cost_reports']
 let unpriced: string[] = []
+let catalogPriced: string[] = []
 
 function json(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -15,12 +16,13 @@ function json(body: unknown): Response {
 beforeEach(() => {
   features = ['cost_reports']
   unpriced = []
+  catalogPriced = []
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
       if (url.includes('/license')) return json({ edition: 'x', valid: true, features })
       if (url.includes('/budgets/status')) {
-        return json({ currency: 'EUR', cost_enforced: true, unpriced_models: unpriced, budgets: [], warnings: [] })
+        return json({ currency: 'EUR', cost_enforced: true, unpriced_models: unpriced, catalog_priced_models: catalogPriced, budgets: [], warnings: [] })
       }
       return json({ id: 'u1', email: 'a@b.c', display_name: 'A', role: 'org_admin', is_system_admin: false, currency: 'EUR' })
     }),
@@ -124,6 +126,13 @@ describe('CostLimitFields', () => {
   it('shows no unpriced note when every model is priced', async () => {
     renderFields()
     await screen.findByLabelText(/Daily Cost Limit/)
+    expect(screen.queryByText(/count as 0/)).not.toBeInTheDocument()
+  })
+
+  it('shows a neutral note for catalog-priced models', async () => {
+    catalogPriced = ['claude-*']
+    renderFields()
+    expect(await screen.findByText(/wildcard entries without a set price are priced per request from the official list prices: claude-\*\. a model the list does not cover is rejected/i)).toBeInTheDocument()
     expect(screen.queryByText(/count as 0/)).not.toBeInTheDocument()
   })
 })

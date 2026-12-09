@@ -47,6 +47,16 @@ func (c *AliasCache) Resolve(orgID, teamID, alias string) (string, bool) {
 	return "", false
 }
 
+// Shadows reports whether id, requested by the org and team scope, resolves to
+// another model through a scoped alias. A nil cache shadows nothing.
+func (c *AliasCache) Shadows(orgID, teamID, id string) bool {
+	if c == nil {
+		return false
+	}
+	canonical, ok := c.Resolve(orgID, teamID, id)
+	return ok && canonical != id
+}
+
 // Len returns the total number of alias mappings across org and team scopes.
 // It counts the individual alias entries within each scope map, not the number
 // of scopes. It acquires a read lock so it is safe to call concurrently with

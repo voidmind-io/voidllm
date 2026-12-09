@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -321,8 +322,8 @@ func modelToResponse(m *db.Model, fallbackName string) modelResponse {
 		IsPattern:             m.MatchPrefix && modelpattern.IsValidPattern(m.Name),
 		MatchPrefix:           m.MatchPrefix,
 		ProbeModel:            m.ProbeModel,
-		CreatedAt:             m.CreatedAt,
-		UpdatedAt:             m.UpdatedAt,
+		CreatedAt:             db.CanonicalTimestamp(m.CreatedAt),
+		UpdatedAt:             db.CanonicalTimestamp(m.UpdatedAt),
 	}
 }
 
@@ -1591,9 +1592,58 @@ type testConnectionRequest struct {
 }
 
 // testConnectionResponse is the JSON response returned by TestModelConnection.
+//
+// The request itself succeeded whenever a response is returned, so the HTTP
+// status is 200 and Success carries the outcome of the probe.
 type testConnectionResponse struct {
-	Success bool   `json:"success"`
+	// Success reports whether the upstream answered the probe successfully.
+	Success bool `json:"success"`
+	// Message describes the outcome.
 	Message string `json:"message"`
+	// Models lists the model ids the upstream reported, sorted and capped at
+	// 500. Only present when a models-list probe ran and its response parsed.
+	Models []string `json:"models,omitempty"`
+	// Total is the number of distinct valid model ids the upstream reported,
+	// before the cap. Only present together with Models.
+	// Present (possibly 0) whenever a models-list probe ran.
+	Total *int `json:"total,omitempty"`
+	// Truncated is true when Models holds fewer ids than Total or the upstream
+	// reported more pages than the single page read. Present (possibly false)
+	// whenever a models-list probe ran.
+	Truncated *bool `json:"truncated,omitempty"`
+}
+
+const (
+	// testConnectionMaxBody is the most bytes of a probe response that are read.
+	testConnectionMaxBody = 1 << 20
+	// testConnectionMaxModels caps the number of model ids returned.
+	testConnectionMaxModels = 500
+)
+
+// modelIDsFromList returns the distinct valid model ids of a models-list
+// response, sorted and capped at testConnectionMaxModels, and the number of
+// distinct valid ids before the cap. Ids that are not valid model ids
+// (modelpattern.ValidID, which also bounds the length) are skipped: they come
+// from the upstream and are not trusted.
+func modelIDsFromList(ids []string) (capped []string, total int) {
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !modelpattern.ValidID(id) {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	total = len(out)
+	if len(out) > testConnectionMaxModels {
+		out = out[:testConnectionMaxModels]
+	}
+	return out, total
 }
 
 // validateProviderIdentity checks that req carries the identity fields required
@@ -1730,7 +1780,7 @@ func validateBedrockFields(region, modelID, modelType string) string {
 // and authentication without persisting any data.
 //
 // @Summary      Test upstream provider connectivity
-// @Description  Probes the provider's /models endpoint to verify URL and API key without persisting any data. Requires system admin.
+// @Description  Probes the provider's /models endpoint to verify URL and API key without persisting any data. The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.
 // @Tags         models
 // @Accept       json
 // @Produce      json
@@ -1890,7 +1940,17 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 		})
 	}
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, testConnectionMaxBody))
+	if readErr != nil {
+		h.Log.WarnContext(ctx, "test-connection: read response failed",
+			slog.String("url", req.BaseURL),
+			slog.String("error", readErr.Error()),
+		)
+		return c.JSON(testConnectionResponse{
+			Success: true,
+			Message: "connected successfully.",
+		})
+	}
 
 	// Only a models-list probe response has the OpenAI models-list envelope;
 	// a chat-probe fallback response (issued for azure/vertex/gemini) has a
@@ -1900,14 +1960,37 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 			Data []struct {
 				ID string `json:"id"`
 			} `json:"data"`
+			HasMore bool `json:"has_more"`
 		}
 
+		total, truncated := 0, false
 		if err := jsonx.Unmarshal(body, &modelsResp); err == nil && len(modelsResp.Data) > 0 {
-			return c.JSON(testConnectionResponse{
-				Success: true,
-				Message: fmt.Sprintf("connected successfully. %d models available.", len(modelsResp.Data)),
-			})
+			ids := make([]string, len(modelsResp.Data))
+			for i, d := range modelsResp.Data {
+				ids[i] = d.ID
+			}
+			models, n := modelIDsFromList(ids)
+			if n > 0 {
+				truncated = n > len(models) || modelsResp.HasMore
+				msg := fmt.Sprintf("connected successfully. %d models available.", n)
+				if modelsResp.HasMore {
+					msg = fmt.Sprintf("connected successfully. at least %d models available.", n)
+				}
+				return c.JSON(testConnectionResponse{
+					Success:   true,
+					Message:   msg,
+					Models:    models,
+					Total:     &n,
+					Truncated: &truncated,
+				})
+			}
 		}
+		return c.JSON(testConnectionResponse{
+			Success:   true,
+			Message:   "connected successfully.",
+			Total:     &total,
+			Truncated: &truncated,
+		})
 	}
 
 	return c.JSON(testConnectionResponse{

@@ -101,9 +101,9 @@ func inviteToResponse(t *db.InviteToken) inviteResponse {
 		Role:      t.Role,
 		OrgID:     t.OrgID,
 		Status:    inviteStatus(t),
-		ExpiresAt: t.ExpiresAt,
+		ExpiresAt: db.CanonicalTimestamp(t.ExpiresAt),
 		CreatedBy: t.CreatedBy,
-		CreatedAt: t.CreatedAt,
+		CreatedAt: db.CanonicalTimestamp(t.CreatedAt),
 	}
 }
 
@@ -194,8 +194,8 @@ func (h *Handler) CreateInvite(c fiber.Ctx) error {
 		Email:     invite.Email,
 		Role:      invite.Role,
 		OrgID:     invite.OrgID,
-		ExpiresAt: invite.ExpiresAt,
-		CreatedAt: invite.CreatedAt,
+		ExpiresAt: db.CanonicalTimestamp(invite.ExpiresAt),
+		CreatedAt: db.CanonicalTimestamp(invite.CreatedAt),
 	})
 }
 
@@ -349,7 +349,7 @@ func (h *Handler) PeekInvite(c fiber.Ctx) error {
 		Email:     invite.Email,
 		OrgName:   org.Name,
 		Role:      invite.Role,
-		ExpiresAt: invite.ExpiresAt,
+		ExpiresAt: db.CanonicalTimestamp(invite.ExpiresAt),
 	})
 }
 

@@ -57,6 +57,7 @@ func newRotateAccessEnv(t *testing.T, dsn string) rotateAccessEnv {
 		mcpAccessCache: proxy.NewMCPAccessCache(),
 	}
 	handler := &admin.Handler{
+		Resolver:       noLookupResolver{},
 		DB:             database,
 		HMACSecret:     testHMACSecret,
 		EncryptionKey:  testEncryptionKey,

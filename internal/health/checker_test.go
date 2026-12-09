@@ -1,6 +1,7 @@
 package health_test
 
 import (
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -901,4 +902,41 @@ func TestProbeFunctional_PatternEntrySkippedWithoutProbeModel(t *testing.T) {
 			t.Errorf("probe body = %s, want the probe model", body)
 		}
 	})
+}
+
+// TestModelHealth_LastCheckIsRFC3339Seconds verifies that the last_check value
+// of a model health record is serialized in UTC with second precision.
+func TestModelHealth_LastCheckIsRFC3339Seconds(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	reg, err := proxy.NewRegistry([]config.ModelConfig{{Name: "alpha", Provider: "openai", BaseURL: srv.URL}})
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	c := health.NewChecker(reg, cfg(true, false, false), newLogger())
+	stop := c.Start()
+	t.Cleanup(stop)
+
+	all := c.GetAllHealth()
+	if len(all) != 1 {
+		t.Fatalf("GetAllHealth returned %d results, want 1", len(all))
+	}
+	raw, err := json.Marshal(all[0])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var out struct {
+		LastCheck string `json:"last_check"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if _, err := time.Parse("2006-01-02T15:04:05Z", out.LastCheck); err != nil {
+		t.Errorf("last_check = %q, want RFC 3339 UTC with second precision: %v", out.LastCheck, err)
+	}
 }
