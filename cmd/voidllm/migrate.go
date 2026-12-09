@@ -53,6 +53,13 @@ var migrationOrder = []string{
 	"mcp_tool_calls",
 }
 
+// selfReferencingColumns maps tables with a foreign key to their own primary
+// key to that column. migrateTable copies these as NULL and restores them after
+// every row is inserted.
+var selfReferencingColumns = map[string]string{
+	"models": "fallback_model_id",
+}
+
 // runMigrate is the entry point for the "migrate" subcommand. It opens source
 // and target databases, applies schema migrations to the target, clears all
 // target tables in reverse FK order, then copies all rows from each table in
@@ -233,6 +240,22 @@ func migrateTable(ctx context.Context, src, dst *db.DB, table string, dryRun boo
 	}
 	unparseableCreatedAt := 0
 
+	// Self-referencing foreign keys are inserted as NULL and restored once all
+	// rows exist, so row order and batch boundaries never matter.
+	selfRefIdx, idIdx := -1, -1
+	if selfCol, ok := selfReferencingColumns[table]; ok {
+		for i, c := range columns {
+			switch c {
+			case selfCol:
+				selfRefIdx = i
+			case "id":
+				idIdx = i
+			}
+		}
+	}
+	type selfRef struct{ id, target any }
+	var selfRefs []selfRef
+
 	tx, err := dst.SQL().BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("begin transaction: %w", err)
@@ -279,6 +302,11 @@ func migrateTable(ctx context.Context, src, dst *db.DB, table string, dryRun boo
 		rowCopy := make([]any, len(columns))
 		copy(rowCopy, values)
 
+		if selfRefIdx >= 0 && idIdx >= 0 && rowCopy[selfRefIdx] != nil {
+			selfRefs = append(selfRefs, selfRef{id: rowCopy[idIdx], target: rowCopy[selfRefIdx]})
+			rowCopy[selfRefIdx] = nil
+		}
+
 		if createdAtIdx >= 0 {
 			if raw, ok := rowCopy[createdAtIdx].(string); ok {
 				if t, parseErr := db.ParseStoredTimestamp(raw); parseErr == nil {
@@ -305,6 +333,16 @@ func migrateTable(ctx context.Context, src, dst *db.DB, table string, dryRun boo
 
 	if err := flush(); err != nil {
 		return inserted, fmt.Errorf("final batch: %w", err)
+	}
+
+	if len(selfRefs) > 0 {
+		upd := "UPDATE " + table + " SET " + selfReferencingColumns[table] + " = " +
+			dst.Dialect().Placeholder(1) + " WHERE id = " + dst.Dialect().Placeholder(2)
+		for _, r := range selfRefs {
+			if _, err := tx.ExecContext(ctx, upd, r.target, r.id); err != nil {
+				return inserted, fmt.Errorf("restore %s.%s: %w", table, selfReferencingColumns[table], err)
+			}
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

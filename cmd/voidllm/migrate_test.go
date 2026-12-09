@@ -74,6 +74,9 @@ func TestMigrationOrder_ForeignKeysFirst(t *testing.T) {
 	for _, tbl := range migrationOrder {
 		for _, target := range foreignKeyTargets(t, d.SQL(), tbl) {
 			if target == tbl {
+				if _, ok := selfReferencingColumns[tbl]; !ok {
+					t.Errorf("%s references itself but is missing from selfReferencingColumns", tbl)
+				}
 				continue
 			}
 			if pos[target] >= pos[tbl] {
@@ -182,7 +185,7 @@ func seedTable(t *testing.T, sqlDB *sql.DB, table string) {
 			args[i] = "webhook"
 		case strings.HasSuffix(c.name, "_at"):
 			args[i] = "2026-01-02T03:04:05Z"
-		case strings.EqualFold(c.typ, "INTEGER"):
+		case strings.Contains(strings.ToUpper(c.typ), "INT"):
 			args[i] = 1
 		case strings.EqualFold(c.typ, "REAL"):
 			args[i] = 1.5
@@ -318,5 +321,53 @@ func TestMigrateTable_SQLiteToPostgres(t *testing.T) {
 		if got, want := rowCount(t, dst.SQL(), table), rowCount(t, src.SQL(), table); got != want {
 			t.Errorf("%s: target has %d rows, source %d", table, got, want)
 		}
+	}
+}
+
+func TestMigrateTable_ModelFallbackChainAcrossBatches(t *testing.T) {
+	ctx := context.Background()
+	src := openSQLiteFile(t, "chain-src.db")
+	dst := openSQLiteFile(t, "chain-dst.db")
+
+	// Each model falls back to the next one, and ids sort so that a child is
+	// read before its target. 200 rows span several insert batches.
+	const n = 200
+	if _, err := src.SQL().ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+		t.Fatalf("disable fk: %v", err)
+	}
+	seedTable(t, src.SQL(), "users")
+	seedTable(t, src.SQL(), "models")
+	if _, err := migrateTable(ctx, src, dst, "users", false); err != nil {
+		t.Fatalf("migrateTable users: %v", err)
+	}
+	if _, err := src.SQL().ExecContext(ctx, "UPDATE models SET fallback_model_id = NULL"); err != nil {
+		t.Fatalf("clear fallback: %v", err)
+	}
+	for i := 0; i < n; i++ {
+		if _, err := src.SQL().ExecContext(ctx,
+			`INSERT INTO models (id, name, provider, base_url, created_at, updated_at, fallback_model_id)
+			 SELECT ?, ?, provider, base_url, created_at, updated_at, ? FROM models WHERE id = 'models-1'`,
+			fmt.Sprintf("m-%03d", i), fmt.Sprintf("chain-%03d", i), fmt.Sprintf("m-%03d", i+1)); err != nil {
+			t.Fatalf("insert chain model %d: %v", i, err)
+		}
+	}
+	if _, err := src.SQL().ExecContext(ctx, "UPDATE models SET fallback_model_id = NULL WHERE id = ?", fmt.Sprintf("m-%03d", n-1)); err != nil {
+		t.Fatalf("end chain: %v", err)
+	}
+	if _, err := src.SQL().ExecContext(ctx, "PRAGMA foreign_keys = ON"); err != nil {
+		t.Fatalf("enable fk: %v", err)
+	}
+
+	if _, err := migrateTable(ctx, src, dst, "models", false); err != nil {
+		t.Fatalf("migrateTable models: %v", err)
+	}
+	if got := rowCount(t, dst.SQL(), "models"); got != n+1 {
+		t.Fatalf("models rows = %d, want %d", got, n+1)
+	}
+	if got := scalar(t, dst.SQL(), "SELECT COUNT(*) FROM models WHERE fallback_model_id IS NOT NULL"); got != fmt.Sprint(n-1) {
+		t.Errorf("fallback links = %s, want %d", got, n-1)
+	}
+	if got := scalar(t, dst.SQL(), "SELECT fallback_model_id FROM models WHERE id = 'm-000'"); got != "m-001" {
+		t.Errorf("m-000 fallback = %q, want m-001", got)
 	}
 }
