@@ -1024,3 +1024,39 @@ func TestCreateAPIKey_EmptyUserIDTreatedAsNull(t *testing.T) {
 		t.Errorf("user_key empty user_id status = %d, want 400", resp2.StatusCode)
 	}
 }
+
+// TestCreateAPIKey_EmptyUserIDSAKey verifies that an explicit empty user_id on
+// an sa_key is normalized to NULL instead of being rejected or failing the FK.
+func TestCreateAPIKey_EmptyUserIDSAKey(t *testing.T) {
+	t.Parallel()
+
+	app, database, keyCache := setupTestApp(t, "file:TestCreateAPIKey_EmptyUserIDSA?mode=memory&cache=private")
+	org := mustCreateOrg(t, database, "Empty UID SA Org", "empty-uid-sa-org")
+	user := mustCreateUser(t, database, "empty-uid-sa@example.com", "Creator")
+	sa := mustCreateServiceAccountHTTP(t, database, org.ID, user.ID, "sa", nil)
+	testKey := addTestKeyWithUser(t, keyCache, auth.RoleOrgAdmin, org.ID, user.ID)
+
+	body := map[string]any{
+		"name":               "SA Key",
+		"key_type":           keygen.KeyTypeSA,
+		"user_id":            "",
+		"service_account_id": sa.ID,
+	}
+	req := httptest.NewRequest("POST", keysURL(org.ID), bodyJSON(t, body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testKey)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != fiber.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d, want 201; body: %s", resp.StatusCode, b)
+	}
+	var got map[string]any
+	decodeBody(t, resp.Body, &got)
+	if v, ok := got["user_id"]; ok && v != nil {
+		t.Errorf("user_id = %v, want null/absent", v)
+	}
+}

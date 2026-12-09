@@ -44,9 +44,48 @@ type CreateInviteTokenParams struct {
 // It returns ErrConflict if an active (unredeemed) invite already exists for
 // the same org and email address.
 func (d *DB) CreateInviteToken(ctx context.Context, params CreateInviteTokenParams) (*InviteToken, error) {
+	var token *InviteToken
+	err := d.WithTx(ctx, func(q Querier) error {
+		var insErr error
+		token, insErr = d.insertInviteToken(ctx, q, params)
+		return insErr
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create invite token: %w", err)
+	}
+	return token, nil
+}
+
+// ReplaceInviteToken atomically deletes any unredeemed invite tokens for the
+// same org and email and inserts the new one in a single transaction. If the
+// insert fails, the transaction is rolled back and the previous invite remains
+// intact. It returns ErrConflict if a concurrent replacement committed an
+// active invite for the same org and email first.
+func (d *DB) ReplaceInviteToken(ctx context.Context, params CreateInviteTokenParams) (*InviteToken, error) {
+	p := d.dialect.Placeholder
+	deleteQuery := "DELETE FROM invite_tokens WHERE org_id = " + p(1) +
+		" AND email = " + p(2) + " AND redeemed_at IS NULL"
+
+	var token *InviteToken
+	err := d.WithTx(ctx, func(q Querier) error {
+		if _, execErr := q.ExecContext(ctx, deleteQuery, params.OrgID, params.Email); execErr != nil {
+			return translateError(execErr)
+		}
+		var insErr error
+		token, insErr = d.insertInviteToken(ctx, q, params)
+		return insErr
+	})
+	if err != nil {
+		return nil, fmt.Errorf("replace invite token: %w", err)
+	}
+	return token, nil
+}
+
+// insertInviteToken inserts an invite token using q and returns the stored row.
+func (d *DB) insertInviteToken(ctx context.Context, q Querier, params CreateInviteTokenParams) (*InviteToken, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
-		return nil, fmt.Errorf("create invite token: generate id: %w", err)
+		return nil, fmt.Errorf("generate id: %w", err)
 	}
 
 	p := d.dialect.Placeholder
@@ -59,31 +98,20 @@ func (d *DB) CreateInviteToken(ctx context.Context, params CreateInviteTokenPara
 	selectQuery := "SELECT " + inviteTokenSelectColumns +
 		" FROM invite_tokens WHERE id = " + p(1)
 
-	var token *InviteToken
-	err = d.WithTx(ctx, func(q Querier) error {
-		_, execErr := q.ExecContext(ctx, insertQuery,
-			id.String(),
-			params.TokenHash,
-			params.TokenHint,
-			params.OrgID,
-			params.Email,
-			params.Role,
-			params.ExpiresAt,
-			params.CreatedBy,
-		)
-		if execErr != nil {
-			return translateError(execErr)
-		}
-
-		row := q.QueryRowContext(ctx, selectQuery, id.String())
-		var scanErr error
-		token, scanErr = scanInviteToken(row)
-		return scanErr
-	})
-	if err != nil {
-		return nil, fmt.Errorf("create invite token: %w", err)
+	if _, err := q.ExecContext(ctx, insertQuery,
+		id.String(),
+		params.TokenHash,
+		params.TokenHint,
+		params.OrgID,
+		params.Email,
+		params.Role,
+		params.ExpiresAt,
+		params.CreatedBy,
+	); err != nil {
+		return nil, translateError(err)
 	}
-	return token, nil
+
+	return scanInviteToken(q.QueryRowContext(ctx, selectQuery, id.String()))
 }
 
 // GetInviteTokenByHash retrieves an invite token by its HMAC hash.
@@ -167,23 +195,6 @@ func (d *DB) RevokeInviteToken(ctx context.Context, id string, orgID string) err
 	}
 	if n == 0 {
 		return fmt.Errorf("revoke invite token %s: %w", id, ErrNotFound)
-	}
-
-	return nil
-}
-
-// RevokeInviteTokensByEmail hard-deletes all unredeemed invite tokens for the
-// given email address within an organization. It is used to ensure only one
-// active invite exists per email per org before issuing a new one.
-// No error is returned if no matching rows exist.
-func (d *DB) RevokeInviteTokensByEmail(ctx context.Context, orgID string, email string) error {
-	p := d.dialect.Placeholder
-	query := "DELETE FROM invite_tokens WHERE org_id = " + p(1) +
-		" AND email = " + p(2) + " AND redeemed_at IS NULL"
-
-	_, err := d.sql.ExecContext(ctx, query, orgID, email)
-	if err != nil {
-		return fmt.Errorf("revoke invite tokens for org %s: %w", orgID, translateError(err))
 	}
 
 	return nil
