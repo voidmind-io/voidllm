@@ -9230,6 +9230,13 @@ const docTemplate = `{
                 "created_at": {
                     "type": "string"
                 },
+                "has_auth_token": {
+                    "description": "HasAuthToken and HasOAuthClientSecret report whether a credential is\nstored. The values themselves are never returned.",
+                    "type": "boolean"
+                },
+                "has_oauth_client_secret": {
+                    "type": "boolean"
+                },
                 "id": {
                     "type": "string"
                 },

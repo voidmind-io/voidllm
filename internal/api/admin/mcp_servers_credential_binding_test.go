@@ -99,7 +99,11 @@ func (f *credBindingFixture) teamPath() string {
 func (f *credBindingFixture) create(t *testing.T, path, key string, body map[string]any) string {
 	t.Helper()
 	resp := mcpServerRequest(t, f.app, http.MethodPost, path, key, body)
-	defer resp.Body.Close()
+	t.Cleanup(func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("close response body: %v", err)
+		}
+	})
 	if resp.StatusCode != fiber.StatusCreated {
 		raw, _ := io.ReadAll(resp.Body)
 		t.Fatalf("create status = %d, want 201; body: %s", resp.StatusCode, raw)
@@ -112,7 +116,11 @@ func (f *credBindingFixture) create(t *testing.T, path, key string, body map[str
 func (f *credBindingFixture) patch(t *testing.T, id, key string, body map[string]any) {
 	t.Helper()
 	resp := mcpServerRequest(t, f.app, http.MethodPatch, "/api/v1/mcp-servers/"+id, key, body)
-	defer resp.Body.Close()
+	t.Cleanup(func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("close response body: %v", err)
+		}
+	})
 	if resp.StatusCode != fiber.StatusOK {
 		raw, _ := io.ReadAll(resp.Body)
 		t.Fatalf("patch status = %d, want 200; body: %s", resp.StatusCode, raw)
@@ -122,7 +130,11 @@ func (f *credBindingFixture) patch(t *testing.T, id, key string, body map[string
 func (f *credBindingFixture) probe(t *testing.T, id, key string) {
 	t.Helper()
 	resp := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/mcp-servers/"+id+"/test", key, nil)
-	defer resp.Body.Close()
+	t.Cleanup(func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("close response body: %v", err)
+		}
+	})
 	if resp.StatusCode != fiber.StatusOK {
 		raw, _ := io.ReadAll(resp.Body)
 		t.Fatalf("test status = %d, want 200; body: %s", resp.StatusCode, raw)
@@ -357,7 +369,11 @@ func TestMCPCredentialBinding_ResponseReportsStoredCredentials(t *testing.T) {
 func (f *credBindingFixture) patchStatus(t *testing.T, id, key string, body map[string]any) (int, string) {
 	t.Helper()
 	resp := mcpServerRequest(t, f.app, http.MethodPatch, "/api/v1/mcp-servers/"+id, key, body)
-	defer resp.Body.Close()
+	t.Cleanup(func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("close response body: %v", err)
+		}
+	})
 	raw, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(raw)
 }
