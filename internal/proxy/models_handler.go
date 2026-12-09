@@ -53,6 +53,7 @@ func (p *ProxyHandler) ModelsHandler(c fiber.Ctx) error {
 		catalog = p.PriceCatalog.Catalog()
 	}
 
+	expanded := p.Registry.ExpandAll(catalog)
 	data := make([]modelEntry, 0, len(allModels))
 	seen := make(map[string]bool, len(allModels))
 	add := func(e modelEntry) {
@@ -64,7 +65,10 @@ func (p *ProxyHandler) ModelsHandler(c fiber.Ctx) error {
 	}
 	for _, m := range allModels {
 		if m.Pattern {
-			for _, x := range p.Registry.ExpandPattern(catalog, m.Name) {
+			for _, x := range expanded[m.Name] {
+				if keyInfo != nil && p.AliasCache.Shadows(keyInfo.OrgID, keyInfo.TeamID, x.ID) {
+					continue
+				}
 				if allowed(x.ID, m.Name) {
 					add(modelEntry{ID: x.ID, Object: "model", Created: releaseUnix(x.ReleaseDate), OwnedBy: "voidllm"})
 				}
@@ -78,7 +82,7 @@ func (p *ProxyHandler) ModelsHandler(c fiber.Ctx) error {
 	// Concrete ids granted one by one that a pattern entry serves are listed
 	// as items of their own.
 	if keyInfo != nil {
-		for _, g := range ConcreteGrants(p.Registry, p.AccessCache, keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID) {
+		for _, g := range ConcreteGrants(p.Registry, p.AccessCache, p.AliasCache, keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID) {
 			add(modelEntry{ID: g.ConcreteID(), Object: "model", OwnedBy: "voidllm"})
 		}
 	}

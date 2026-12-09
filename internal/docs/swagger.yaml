@@ -59,6 +59,30 @@ definitions:
           recent successful tools/list probe. Zero when no probe has succeeded yet.
         type: integer
     type: object
+  github_com_voidmind-io_voidllm_internal_proxy.AvailableModel:
+    properties:
+      examples:
+        description: |-
+          Examples lists concrete model ids that a pattern entry serves, taken
+          from the price catalog and filtered by the caller's access, newest
+          release first. Ids listed as an item of their own are left out. Only set
+          on pattern entries that have any.
+        items:
+          type: string
+        type: array
+      name:
+        description: Name is the registry entry name, or the concrete id for a concrete
+          grant.
+        type: string
+      pattern:
+        description: |-
+          Pattern is true for a wildcard entry such as "claude-*": any model id
+          starting with the text before the "*" is served by it.
+        type: boolean
+      type:
+        description: Type is the model type, "chat" when unset.
+        type: string
+    type: object
   internal_api_admin.addMCPBlocklistRequest:
     properties:
       reason:
@@ -178,31 +202,11 @@ definitions:
       has_more:
         type: boolean
     type: object
-  internal_api_admin.availableModel:
-    properties:
-      examples:
-        description: |-
-          Examples lists concrete model ids that a pattern entry serves, taken
-          from the price catalog and filtered by the caller's access, newest
-          release first. Only set on pattern entries that have any.
-        items:
-          type: string
-        type: array
-      name:
-        type: string
-      pattern:
-        description: |-
-          Pattern is true for a wildcard entry such as "claude-*": any model id
-          starting with the text before the "*" is served by it.
-        type: boolean
-      type:
-        type: string
-    type: object
   internal_api_admin.availableModelsResponse:
     properties:
       models:
         items:
-          $ref: '#/definitions/internal_api_admin.availableModel'
+          $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_proxy.AvailableModel'
         type: array
     type: object
   internal_api_admin.budgetAlertChannelResponse:
@@ -2068,6 +2072,14 @@ definitions:
         type: array
       success:
         description: Success reports whether the upstream answered the probe successfully.
+        type: boolean
+      total:
+        description: |-
+          Total is the number of distinct valid model ids the upstream reported,
+          before the cap. Only present together with Models.
+        type: integer
+      truncated:
+        description: Truncated is true when Models holds fewer ids than Total.
         type: boolean
     type: object
   internal_api_admin.testMCPServerResponse:
@@ -4104,8 +4116,9 @@ paths:
       description: Probes the provider's /models endpoint to verify URL and API key
         without persisting any data. The HTTP status is 200 whenever the probe could
         be run; success tells whether the upstream accepted it. When the provider
-        returned a model list, models holds its ids (sorted, at most 500). Requires
-        system admin.
+        returned a model list, models holds its valid ids (sorted, at most 500), total
+        the number of distinct valid ids and truncated whether models was cut off.
+        Requires system admin.
       parameters:
       - description: Connection parameters
         in: body

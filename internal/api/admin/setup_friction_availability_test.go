@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/auth"
+	"github.com/voidmind-io/voidllm/internal/modelpattern"
+	"github.com/voidmind-io/voidllm/internal/proxy"
 )
 
 // staticUpstream is an upstream model list source with fixed lists.
@@ -20,10 +22,10 @@ type staticUpstream struct {
 	lists map[string][]string
 }
 
-func (s *staticUpstream) IDs(entry string) ([]string, bool) {
+func (s *staticUpstream) IDs(m *proxy.Model) ([]string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ids, ok := s.lists[entry]
+	ids, ok := s.lists[m.Name]
 	return ids, ok
 }
 
@@ -142,8 +144,8 @@ func sameSet(a, b []string) bool {
 func TestTestConnection_ModelsField(t *testing.T) {
 	t.Parallel()
 
-	long := strings.Repeat("m", 256)
-	tooLong := strings.Repeat("m", 257)
+	long := strings.Repeat("m", modelpattern.MaxIDLength)
+	tooLong := strings.Repeat("m", modelpattern.MaxIDLength+1)
 	tests := []struct {
 		name       string
 		provider   string
@@ -159,7 +161,7 @@ func TestTestConnection_ModelsField(t *testing.T) {
 			wantOK: true, wantModels: []string{"a", "b", "c"},
 		},
 		{
-			name: "ids over 256 characters are skipped, 256 is kept", provider: "openai", status: 200,
+			name: "ids over the valid id length are skipped, the maximum is kept", provider: "openai", status: 200,
 			body:   fmt.Sprintf(`{"data":[{"id":%q},{"id":%q},{"id":"ok"}]}`, tooLong, long),
 			wantOK: true, wantModels: []string{long, "ok"},
 		},

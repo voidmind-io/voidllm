@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"math"
@@ -156,6 +157,10 @@ func embeddedCatalog() *pricing.Catalog {
 	embeddedOnce.Do(func() {
 		c, err := pricing.Embedded()
 		if err != nil {
+			slog.Default().LogAttrs(context.Background(), slog.LevelError,
+				"embedded pricing catalog could not be parsed",
+				slog.String("error", err.Error()),
+			)
 			return
 		}
 		embeddedCat = c

@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"log/slog"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
@@ -82,4 +84,36 @@ func TestCanonicalTimestamp_StoredRows(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestCanonicalTimestamp_UnparseableLogIsRateLimited verifies that unparseable
+// values are reported at most once per interval, with the value length and
+// never the value itself. It must not run in parallel: it swaps the default
+// logger.
+func TestCanonicalTimestamp_UnparseableLogIsRateLimited(t *testing.T) {
+	var buf strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	canonicalWarnAt.Store(0)
+
+	for i := 0; i < 5; i++ {
+		if got := CanonicalTimestamp("not-a-time-secret"); got != "not-a-time-secret" {
+			t.Fatalf("unparseable value changed to %q", got)
+		}
+	}
+	out := buf.String()
+	if n := strings.Count(out, "unknown format"); n != 1 {
+		t.Fatalf("log lines = %d, want 1:\n%s", n, out)
+	}
+	if !strings.Contains(out, "value_length=17") || strings.Contains(out, "secret") {
+		t.Errorf("log must carry the length only: %s", out)
+	}
+
+	// After the interval has passed the next value is reported again.
+	canonicalWarnAt.Store(time.Now().Add(-2 * canonicalWarnInterval).UnixNano())
+	CanonicalTimestamp("another")
+	if n := strings.Count(buf.String(), "unknown format"); n != 2 {
+		t.Errorf("log lines after the interval = %d, want 2", n)
+	}
 }

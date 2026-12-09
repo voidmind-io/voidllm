@@ -220,8 +220,8 @@ type Registry struct {
 	// version counts the changes of the model set. Cached expansions are
 	// valid for one version only.
 	version uint64
-	// expMu guards exp. It is taken after mu.
-	expMu sync.Mutex
+	// expMu guards exp. It is never held while mu is held for writing.
+	expMu sync.RWMutex
 	// exp caches the expansion of the pattern entries.
 	exp *expansionCache
 	// upstream supplies upstream model lists for pattern entries; may be nil.

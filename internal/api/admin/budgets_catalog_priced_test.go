@@ -80,3 +80,27 @@ func TestBudgetStatus_CatalogPricedModelsRespectAccess(t *testing.T) {
 		t.Errorf("unpriced_models = %v, want none", got.UnpricedModels)
 	}
 }
+
+func TestBudgetStatus_ConcreteGrantsAreCheckedAgainstServingDeployments(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	models := []config.ModelConfig{
+		// The entry names openai but its deployments are self-hosted: the
+		// catalog cannot price a request that lands there.
+		{Name: "gpt-*", Match: "prefix", Provider: "openai", Deployments: []config.DeploymentConfig{
+			{Name: "a", Provider: "vllm", BaseURL: "http://localhost:1"},
+			{Name: "b", Provider: "vllm", BaseURL: "http://localhost:2"},
+		}},
+		{Name: "claude-*", Match: "prefix", Provider: "anthropic", BaseURL: "http://localhost:1"},
+	}
+	f := newBudgetFixture(t, "BudgetConcreteGrantDeployments", true, now, models)
+	ac := proxy.NewModelAccessCache()
+	ac.SetPatternResolver(f.handler.Registry.IsPatternEntry)
+	ac.Load(nil, nil, map[string][]string{"cg": {"gpt-5", "claude-opus-4-5"}})
+	f.handler.AccessCache = ac
+
+	got := f.status(t, f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, ID: "cg", UserID: f.userB.ID}))
+	if !equalStrings(got.UnpricedModels, []string{"gpt-5"}) {
+		t.Errorf("unpriced_models = %v, want [gpt-5] (a deployment the catalog cannot price serves it)", got.UnpricedModels)
+	}
+}

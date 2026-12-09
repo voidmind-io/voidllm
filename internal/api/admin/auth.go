@@ -303,7 +303,7 @@ func (h *Handler) AvailableModels(c fiber.Ctx) error {
 		return apierror.Send(c, fiber.StatusUnauthorized, "unauthorized", "missing authentication")
 	}
 
-	models := proxy.ListAvailableModels(h.Registry, h.AccessCache, h.catalog(), keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID)
+	models := proxy.ListAvailableModels(h.Registry, h.AccessCache, h.AliasCache, h.catalog(), keyInfo.OrgID, keyInfo.TeamID, keyInfo.ID)
 
 	return c.JSON(availableModelsResponse{Models: models})
 }

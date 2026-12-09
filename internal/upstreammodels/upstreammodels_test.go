@@ -81,6 +81,16 @@ func expand(reg *proxy.Registry, cat *pricing.Catalog, name string) []string {
 	return out
 }
 
+// idsOf returns the list the refresher reports for the current configuration
+// of the registry entry name.
+func idsOf(r *Refresher, reg *proxy.Registry, name string) ([]string, bool) {
+	m, found := reg.Entry(name)
+	if !found {
+		return nil, false
+	}
+	return r.IDs(&m)
+}
+
 func testCatalog(t *testing.T) *pricing.Catalog {
 	t.Helper()
 	cat, err := pricing.Embedded()
@@ -248,7 +258,7 @@ func TestRefresher_RequestPathNeverFetches(t *testing.T) {
 	reg.SetUpstreamModels(r)
 	for i := 0; i < 5; i++ {
 		expand(reg, testCatalog(t), "gpt-*")
-		r.IDs("gpt-*")
+		idsOf(r, reg, "gpt-*")
 	}
 	if n := srv.hits.Load(); n != 0 {
 		t.Errorf("%d upstream requests from the read path, want 0", n)
@@ -277,7 +287,7 @@ func TestRefresher_ChangedEntryIsRefetchedAndRemovedEntryForgotten(t *testing.T)
 
 	reg.RemoveModel("gpt-*")
 	r.Refresh(context.Background(), false)
-	if _, ok := r.IDs("gpt-*"); ok {
+	if _, ok := idsOf(r, reg, "gpt-*"); ok {
 		t.Error("removed entry still has a list")
 	}
 }
@@ -292,13 +302,13 @@ func TestRefresher_StartAndStop(t *testing.T) {
 	stop := r.Start()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, ok := r.IDs("gpt-*"); ok {
+		if _, ok := idsOf(r, reg, "gpt-*"); ok {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	stop()
-	if _, ok := r.IDs("gpt-*"); !ok {
+	if _, ok := idsOf(r, reg, "gpt-*"); !ok {
 		t.Error("no list after start")
 	}
 }
@@ -371,7 +381,7 @@ func TestRefresher_StartRefetchesAfterRegistryChange(t *testing.T) {
 	waitFor := func(want []string) bool {
 		deadline := time.Now().Add(watchInterval + 5*time.Second)
 		for time.Now().Before(deadline) {
-			if got, ok := r.IDs("gpt-*"); ok && reflect.DeepEqual(got, want) {
+			if got, ok := idsOf(r, reg, "gpt-*"); ok && reflect.DeepEqual(got, want) {
 				return true
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -468,7 +478,7 @@ func TestRefresher_DoesNotFollowRedirects(t *testing.T) {
 	if targetHits.Load() != 0 {
 		t.Error("redirect target was contacted")
 	}
-	if _, ok := r.IDs("gpt-*"); ok {
+	if _, ok := idsOf(r, reg, "gpt-*"); ok {
 		t.Error("a redirect response produced a list")
 	}
 	if !strings.Contains(logs.String(), "code=http_status") {
@@ -510,7 +520,7 @@ func TestRefresher_BodyCap(t *testing.T) {
 			r := New(reg, 0, log)
 			reg.SetUpstreamModels(r)
 			r.Refresh(context.Background(), true)
-			ids, ok := r.IDs("gpt-*")
+			ids, ok := idsOf(r, reg, "gpt-*")
 			if ok != tc.wantList {
 				t.Fatalf("list present = %v, want %v", ok, tc.wantList)
 			}
@@ -556,4 +566,276 @@ func (l *lockedBuffer) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.b.String()
+}
+
+func TestRefresher_IDsRequireCurrentConfiguration(t *testing.T) {
+	t.Parallel()
+	a := newListServer(t, "gpt-a")
+	b := newListServer(t, "gpt-b")
+	reg := testRegistry(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: a.URL, APIKey: "sk-1"})
+	log, _ := quietLogger()
+	r := New(reg, 0, log)
+	reg.SetUpstreamModels(r)
+	r.Refresh(context.Background(), true)
+	if _, ok := idsOf(r, reg, "gpt-*"); !ok {
+		t.Fatal("no list after refresh")
+	}
+
+	// The registry changes; the refresher has not run yet. The old list
+	// belongs to the old configuration and must not be served.
+	reg.ReplaceModel("gpt-*", proxy.Model{Name: "gpt-*", Provider: "openai", Type: "chat", BaseURL: b.URL, APIKey: "sk-1", MatchPrefix: true})
+	if got, ok := idsOf(r, reg, "gpt-*"); ok {
+		t.Errorf("list of the previous base URL served: %v", got)
+	}
+	reg.ReplaceModel("gpt-*", proxy.Model{Name: "gpt-*", Provider: "openai", Type: "chat", BaseURL: a.URL, APIKey: "sk-2", MatchPrefix: true})
+	if _, ok := idsOf(r, reg, "gpt-*"); ok {
+		t.Error("list of the previous key served")
+	}
+	r.Refresh(context.Background(), false)
+	if _, ok := idsOf(r, reg, "gpt-*"); !ok {
+		t.Error("no list after refetch")
+	}
+}
+
+func TestRefresher_InFlightFetchOfSupersededConfigurationIsDropped(t *testing.T) {
+	t.Parallel()
+	b := newListServer(t, "gpt-b")
+	var reg *proxy.Registry
+	var once sync.Once
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		once.Do(func() {
+			reg.ReplaceModel("gpt-*", proxy.Model{Name: "gpt-*", Provider: "openai", Type: "chat", BaseURL: b.URL, MatchPrefix: true})
+		})
+		_, _ = io.WriteString(w, `{"data":[{"id":"gpt-stale"}]}`)
+	}))
+	t.Cleanup(slow.Close)
+	reg = testRegistry(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: slow.URL})
+	log, _ := quietLogger()
+	r := New(reg, 0, log)
+	reg.SetUpstreamModels(r)
+	before := r.Version()
+	r.Refresh(context.Background(), true)
+
+	if got, ok := idsOf(r, reg, "gpt-*"); ok {
+		t.Errorf("stale in-flight list published: %v", got)
+	}
+	if r.Version() != before {
+		t.Error("version changed for a dropped result")
+	}
+	r.Refresh(context.Background(), false)
+	if got, ok := idsOf(r, reg, "gpt-*"); !ok || !reflect.DeepEqual(got, []string{"gpt-b"}) {
+		t.Errorf("list after the next pass = %v, %v", got, ok)
+	}
+}
+
+func TestRefresher_VersionChangesPerEntry(t *testing.T) {
+	t.Parallel()
+	a := newListServer(t, "gpt-a")
+	c := newListServer(t, "claude-a")
+	reg := testRegistry(t,
+		config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: a.URL},
+		config.ModelConfig{Name: "claude-*", Match: "prefix", Provider: "openai", BaseURL: c.URL},
+	)
+	log, _ := quietLogger()
+	r := New(reg, 0, log)
+	reg.SetUpstreamModels(r)
+	// Entries are fetched in name order, so "gpt-*" is fetched after
+	// "claude-*": its fetch sees whether the first entry already bumped the
+	// version.
+	var observed atomic.Uint64
+	a.Server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		observed.Store(r.Version())
+		_, _ = io.WriteString(w, `{"data":[{"id":"gpt-a"}]}`)
+	})
+	r.Refresh(context.Background(), true)
+	if observed.Load() == 0 {
+		t.Error("version did not change before the second entry was fetched")
+	}
+	if r.Version() < 2 {
+		t.Errorf("version = %d, want one bump per changed entry", r.Version())
+	}
+}
+
+func TestRefresher_InvalidListKeepsLastGood(t *testing.T) {
+	t.Parallel()
+	bodies := []struct{ name, body string }{
+		{"empty object", `{}`},
+		{"null data", `{"data":null}`},
+		{"data not an array", `{"data":{"id":"gpt-x"}}`},
+		{"empty array", `{"data":[]}`},
+		{"no valid ids", `{"data":[{"id":""},{"id":"bad id"}]}`},
+	}
+	for _, tc := range bodies {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			body := `{"data":[{"id":"gpt-good"}]}`
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				_, _ = io.WriteString(w, body)
+			}))
+			t.Cleanup(srv.Close)
+			reg := testRegistry(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: srv.URL})
+			log, logs := quietLogger()
+			r := New(reg, 0, log)
+			reg.SetUpstreamModels(r)
+			r.Refresh(context.Background(), true)
+
+			mu.Lock()
+			body = tc.body
+			mu.Unlock()
+			r.Refresh(context.Background(), true)
+			if got, ok := idsOf(r, reg, "gpt-*"); !ok || !reflect.DeepEqual(got, []string{"gpt-good"}) {
+				t.Errorf("list = %v, %v; want the last good list", got, ok)
+			}
+			if !strings.Contains(logs.String(), "code=invalid_data") {
+				t.Errorf("logs: %s", logs.String())
+			}
+		})
+	}
+}
+
+func TestRefresher_InvalidFirstListFallsBackToCatalog(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(srv.Close)
+	reg := testRegistry(t, config.ModelConfig{Name: "claude-*", Match: "prefix", Provider: "anthropic", BaseURL: srv.URL, APIKey: "k"})
+	log, _ := quietLogger()
+	r := New(reg, 0, log)
+	reg.SetUpstreamModels(r)
+	r.Refresh(context.Background(), true)
+	if got := expand(reg, testCatalog(t), "claude-*"); len(got) == 0 {
+		t.Error("no catalog fallback for an invalid list")
+	}
+}
+
+func TestRefresher_AnthropicPagination(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var afterIDs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		afterIDs = append(afterIDs, r.URL.Query().Get("after_id"))
+		mu.Unlock()
+		switch r.URL.Query().Get("after_id") {
+		case "":
+			_, _ = io.WriteString(w, `{"data":[{"id":"claude-a"},{"id":"claude-b"}],"has_more":true,"last_id":"claude-b"}`)
+		case "claude-b":
+			_, _ = io.WriteString(w, `{"data":[{"id":"claude-c"}],"has_more":false,"last_id":"claude-c"}`)
+		default:
+			http.Error(w, "unexpected", http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	reg := testRegistry(t, config.ModelConfig{Name: "claude-*", Match: "prefix", Provider: "anthropic", BaseURL: srv.URL, APIKey: "k"})
+	log, _ := quietLogger()
+	r := New(reg, 0, log)
+	reg.SetUpstreamModels(r)
+	r.Refresh(context.Background(), true)
+	if got, ok := idsOf(r, reg, "claude-*"); !ok || !reflect.DeepEqual(got, []string{"claude-a", "claude-b", "claude-c"}) {
+		t.Errorf("ids = %v, %v", got, ok)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(afterIDs, []string{"", "claude-b"}) {
+		t.Errorf("after_id sequence = %v", afterIDs)
+	}
+}
+
+func TestRefresher_PaginationIsBounded(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := hits.Add(1)
+		fmt.Fprintf(w, `{"data":[{"id":"claude-%d"}],"has_more":true,"last_id":"cursor-%d"}`, n, n)
+	}))
+	t.Cleanup(srv.Close)
+	reg := testRegistry(t, config.ModelConfig{Name: "claude-*", Match: "prefix", Provider: "anthropic", BaseURL: srv.URL, APIKey: "k"})
+	log, _ := quietLogger()
+	r := New(reg, 0, log)
+	reg.SetUpstreamModels(r)
+	r.Refresh(context.Background(), true)
+	if n := hits.Load(); n != maxPages {
+		t.Errorf("%d requests, want %d", n, maxPages)
+	}
+	if got, ok := idsOf(r, reg, "claude-*"); !ok || len(got) != maxPages {
+		t.Errorf("ids = %v, %v", got, ok)
+	}
+}
+
+func TestRefresher_GeminiList(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var headers []http.Header
+	var paths, tokens []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		headers = append(headers, r.Header.Clone())
+		paths = append(paths, r.URL.Path)
+		tokens = append(tokens, r.URL.Query().Get("pageToken"))
+		mu.Unlock()
+		if r.URL.Query().Get("pageToken") == "" {
+			_, _ = io.WriteString(w, `{"models":[{"name":"models/gemini-3-pro"},{"name":"models/embedding-001"}],"nextPageToken":"t2"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"models":[{"name":"models/gemini-3-flash"},{"name":"models/bad id"}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	reg := testRegistry(t, config.ModelConfig{Name: "gemini-*", Match: "prefix", Provider: "gemini", BaseURL: srv.URL, APIKey: "g-key"})
+	log, logs := quietLogger()
+	r := New(reg, 0, log)
+	reg.SetUpstreamModels(r)
+	r.Refresh(context.Background(), true)
+
+	if got := expand(reg, nil, "gemini-*"); !reflect.DeepEqual(got, []string{"gemini-3-flash", "gemini-3-pro"}) {
+		t.Errorf("expansion = %v", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(paths, []string{"/v1beta/models", "/v1beta/models"}) || !reflect.DeepEqual(tokens, []string{"", "t2"}) {
+		t.Errorf("paths = %v tokens = %v", paths, tokens)
+	}
+	if headers[0].Get("x-goog-api-key") != "g-key" || headers[0].Get("Authorization") != "" {
+		t.Errorf("headers = %v", headers[0])
+	}
+	if strings.Contains(logs.String(), "g-key") {
+		t.Error("log leaks the key")
+	}
+}
+
+func TestRefresher_VertexStaysCatalogOnly(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+	}))
+	t.Cleanup(srv.Close)
+	reg := testRegistry(t, config.ModelConfig{Name: "gemini-*", Match: "prefix", Provider: "vertex", BaseURL: srv.URL, APIKey: "k", GCPProject: "p", GCPLocation: "us-central1"})
+	log, _ := quietLogger()
+	r := New(reg, 0, log)
+	reg.SetUpstreamModels(r)
+	r.Refresh(context.Background(), true)
+	if hits.Load() != 0 {
+		t.Error("vertex provider was contacted")
+	}
+	if _, ok := idsOf(r, reg, "gemini-*"); ok {
+		t.Error("vertex has an upstream list")
+	}
+}
+
+func TestSignature_DoesNotContainKey(t *testing.T) {
+	t.Parallel()
+	m := proxy.Model{Name: "gpt-*", Provider: "openai", BaseURL: "http://x", APIKey: "sk-secret-key"}
+	sig := signature(m)
+	if strings.Contains(sig, "secret") || len(sig) != 64 {
+		t.Errorf("signature = %q", sig)
+	}
+	m2 := m
+	m2.APIKey = "sk-other"
+	if signature(m2) == sig {
+		t.Error("signature ignores the key")
+	}
 }

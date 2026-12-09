@@ -37,7 +37,7 @@ func TestListAvailableModels(t *testing.T) {
 			access.SetPatternResolver(reg.IsPatternEntry)
 			access.Load(nil, map[string][]string{"team-1": tc.team}, nil)
 
-			got := ListAvailableModels(reg, access, cat, "org-1", "team-1", "key-1")
+			got := ListAvailableModels(reg, access, nil, cat, "org-1", "team-1", "key-1")
 			var names []string
 			for _, m := range got {
 				names = append(names, m.Name)

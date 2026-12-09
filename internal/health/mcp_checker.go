@@ -182,7 +182,7 @@ func (c *MCPHealthChecker) runAll() {
 		if t.Source == "builtin" {
 			c.results.Store(t.ID, &MCPServerHealth{
 				ServerID: t.ID, ServerName: t.Name, Alias: t.Alias,
-				Status: "healthy", LastCheck: time.Now().UTC(),
+				Status: "healthy", LastCheck: time.Now().UTC().Truncate(time.Second),
 			})
 			updateMCPMetrics(t.Name, t.Alias, &MCPServerHealth{Status: "healthy"})
 			continue
@@ -259,7 +259,7 @@ func (c *MCPHealthChecker) runOne(t MCPServerTarget) {
 	updated.ServerID = t.ID
 	updated.ServerName = t.Name
 	updated.Alias = t.Alias
-	updated.LastCheck = time.Now().UTC()
+	updated.LastCheck = time.Now().UTC().Truncate(time.Second)
 
 	if err == nil {
 		updated.Status = "healthy"

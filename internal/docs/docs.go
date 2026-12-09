@@ -1749,7 +1749,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Probes the provider's /models endpoint to verify URL and API key without persisting any data. The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its ids (sorted, at most 500). Requires system admin.",
+                "description": "Probes the provider's /models endpoint to verify URL and API key without persisting any data. The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7893,6 +7893,30 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_voidmind-io_voidllm_internal_proxy.AvailableModel": {
+            "type": "object",
+            "properties": {
+                "examples": {
+                    "description": "Examples lists concrete model ids that a pattern entry serves, taken\nfrom the price catalog and filtered by the caller's access, newest\nrelease first. Ids listed as an item of their own are left out. Only set\non pattern entries that have any.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "description": "Name is the registry entry name, or the concrete id for a concrete grant.",
+                    "type": "string"
+                },
+                "pattern": {
+                    "description": "Pattern is true for a wildcard entry such as \"claude-*\": any model id\nstarting with the text before the \"*\" is served by it.",
+                    "type": "boolean"
+                },
+                "type": {
+                    "description": "Type is the model type, \"chat\" when unset.",
+                    "type": "string"
+                }
+            }
+        },
         "internal_api_admin.addMCPBlocklistRequest": {
             "type": "object",
             "properties": {
@@ -8056,35 +8080,13 @@ const docTemplate = `{
                 }
             }
         },
-        "internal_api_admin.availableModel": {
-            "type": "object",
-            "properties": {
-                "examples": {
-                    "description": "Examples lists concrete model ids that a pattern entry serves, taken\nfrom the price catalog and filtered by the caller's access, newest\nrelease first. Only set on pattern entries that have any.",
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "name": {
-                    "type": "string"
-                },
-                "pattern": {
-                    "description": "Pattern is true for a wildcard entry such as \"claude-*\": any model id\nstarting with the text before the \"*\" is served by it.",
-                    "type": "boolean"
-                },
-                "type": {
-                    "type": "string"
-                }
-            }
-        },
         "internal_api_admin.availableModelsResponse": {
             "type": "object",
             "properties": {
                 "models": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/internal_api_admin.availableModel"
+                        "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_proxy.AvailableModel"
                     }
                 }
             }
@@ -10511,6 +10513,14 @@ const docTemplate = `{
                 },
                 "success": {
                     "description": "Success reports whether the upstream answered the probe successfully.",
+                    "type": "boolean"
+                },
+                "total": {
+                    "description": "Total is the number of distinct valid model ids the upstream reported,\nbefore the cap. Only present together with Models.",
+                    "type": "integer"
+                },
+                "truncated": {
+                    "description": "Truncated is true when Models holds fewer ids than Total.",
                     "type": "boolean"
                 }
             }

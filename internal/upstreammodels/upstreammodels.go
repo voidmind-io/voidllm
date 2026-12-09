@@ -2,20 +2,24 @@
 // pattern entries report for the configured credentials. The lists feed
 // GET /v1/models and the model discovery of the admin API through
 // proxy.UpstreamModelSource. They are fetched in the background only, never
-// on the request path, and contain model ids only.
+// on the request path, and contain model ids only. Lists are fetched from the
+// OpenAI-compatible and Anthropic /models endpoints and from the Gemini API;
+// Vertex, Azure and Bedrock have no list VoidLLM can fetch, so their entries
+// use the price catalog.
 package upstreammodels
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,6 +41,12 @@ const (
 	// anthropicPageLimit is the page size asked of the Anthropic list, whose
 	// default page holds only 20 models.
 	anthropicPageLimit = "1000"
+	// geminiPageSize is the page size asked of the Gemini list.
+	geminiPageSize = "1000"
+	// maxPages bounds how many pages of one list are followed.
+	maxPages = 10
+	// geminiModelPrefix precedes every id of the Gemini list.
+	geminiModelPrefix = "models/"
 )
 
 // Fixed failure codes. They are the only description of a failure that is
@@ -105,13 +115,15 @@ func New(reg *proxy.Registry, interval time.Duration, log *slog.Logger) *Refresh
 	}
 }
 
-// IDs returns the ids last reported for the pattern entry. ok is false when
-// there is no successful list for the entry's current configuration.
-func (r *Refresher) IDs(entry string) ([]string, bool) {
+// IDs returns the ids last reported for the pattern entry m. ok is false when
+// there is no successful list for the entry's current configuration: a list
+// fetched with another provider, base URL or key is never returned.
+func (r *Refresher) IDs(m *proxy.Model) ([]string, bool) {
+	sig := signature(*m)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	st, found := r.entries[entry]
-	if !found || !st.ok {
+	st, found := r.entries[m.Name]
+	if !found || !st.ok || st.sig != sig {
 		return nil, false
 	}
 	return st.ids, true
@@ -158,7 +170,8 @@ func (r *Refresher) Start() (stop func()) {
 // Refresh fetches the lists of the pattern entries. With force every entry is
 // fetched, otherwise only entries that are new or whose configuration changed.
 // Entries that are no longer pattern entries are forgotten. A failed fetch
-// keeps the last successful list of an unchanged configuration.
+// keeps the last successful list of an unchanged configuration. The version
+// changes with every entry whose visible list changes.
 func (r *Refresher) Refresh(ctx context.Context, force bool) {
 	current := make(map[string]proxy.Model)
 	for _, m := range r.reg.AllModels() {
@@ -167,12 +180,11 @@ func (r *Refresher) Refresh(ctx context.Context, force bool) {
 		}
 	}
 
-	changed := false
 	r.mu.Lock()
 	for name := range r.entries {
 		if _, still := current[name]; !still {
 			delete(r.entries, name)
-			changed = true
+			r.version.Add(1)
 		}
 	}
 	r.mu.Unlock()
@@ -195,39 +207,46 @@ func (r *Refresher) Refresh(ctx context.Context, force bool) {
 		if skip {
 			continue
 		}
-		if r.refreshEntry(ctx, m, sig) {
-			changed = true
-		}
-	}
-	if changed {
-		r.version.Add(1)
+		r.refreshEntry(ctx, m, sig)
 	}
 }
 
-// refreshEntry fetches the list of one entry and stores the result. It
-// reports whether the visible list changed.
-func (r *Refresher) refreshEntry(ctx context.Context, m proxy.Model, sig string) bool {
+// stale reports whether the entry no longer exists as a pattern entry with the
+// configuration identified by sig, so a result fetched with sig must not be
+// published.
+func (r *Refresher) stale(name, sig string) bool {
+	live, found := r.reg.Entry(name)
+	return !found || !r.reg.IsPatternEntry(name) || signature(live) != sig
+}
+
+// refreshEntry fetches the list of one entry and stores the result unless the
+// entry changed while the fetch was in flight. The version is bumped when the
+// visible list of the entry changed.
+func (r *Refresher) refreshEntry(ctx context.Context, m proxy.Model, sig string) {
 	targets := probeTargets(m)
 	ids, err := r.fetchAll(ctx, targets)
-	if errors.Is(err, health.ErrProbeNotApplicable) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		prev, known := r.entries[m.Name]
-		r.entries[m.Name] = &entryState{sig: sig}
-		return known && prev.ok
+	if ctx.Err() != nil || r.stale(m.Name, sig) {
+		return
 	}
+	notApplicable := errors.Is(err, health.ErrProbeNotApplicable)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	prev := r.entries[m.Name]
+	if notApplicable {
+		r.entries[m.Name] = &entryState{sig: sig}
+		if prev != nil && prev.ok {
+			r.version.Add(1)
+		}
+		return
+	}
 	if err != nil {
 		code := codeNetwork
 		var fe *fetchError
 		if errors.As(err, &fe) {
 			code = fe.code
 		}
-		first := prev == nil || !prev.failing
-		if first && ctx.Err() == nil {
+		if prev == nil || !prev.failing {
 			r.log.LogAttrs(ctx, slog.LevelWarn, "upstream model list refresh failed, keeping previous list",
 				slog.String("model", m.Name),
 				slog.String("code", code),
@@ -235,13 +254,18 @@ func (r *Refresher) refreshEntry(ctx context.Context, m proxy.Model, sig string)
 		}
 		if prev != nil && prev.sig == sig {
 			prev.failing = true
-			return false
+			return
 		}
 		r.entries[m.Name] = &entryState{sig: sig, failing: true}
-		return prev != nil && prev.ok
+		if prev != nil && prev.ok {
+			r.version.Add(1)
+		}
+		return
 	}
 	r.entries[m.Name] = &entryState{sig: sig, ids: ids, ok: true}
-	return prev == nil || !prev.ok || !equalIDs(prev.ids, ids)
+	if prev == nil || !prev.ok || prev.sig != sig || !equalIDs(prev.ids, ids) {
+		r.version.Add(1)
+	}
 }
 
 // fetchAll fetches the list of every target and returns the ids available on
@@ -273,11 +297,56 @@ func (r *Refresher) fetchAll(ctx context.Context, targets []health.ProbeTarget) 
 	return out, nil
 }
 
-// fetch asks one provider for its model list and returns the valid ids.
+// page is one parsed page of a model list.
+type page struct {
+	ids []string
+	// next is the cursor of the next page; empty on the last page.
+	next string
+}
+
+// fetch asks one provider for its model list, following pagination for up to
+// maxPages pages, and returns the valid ids. A list without any valid id is
+// invalid, so an error body or an emptied list never replaces a good one.
 func (r *Refresher) fetch(ctx context.Context, t health.ProbeTarget) ([]string, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, fetchTimeout)
-	defer cancel()
-	req, err := health.BuildProbeRequest(reqCtx, health.IntentModelsList, t)
+	var all []string
+	cursor := ""
+	for i := 0; i < maxPages; i++ {
+		p, err := r.fetchPage(ctx, t, cursor)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, p.ids...)
+		if p.next == "" || p.next == cursor {
+			break
+		}
+		cursor = p.next
+	}
+	if len(all) == 0 {
+		return nil, &fetchError{code: codeInvalidData}
+	}
+	return all, nil
+}
+
+// buildRequest builds the list request of one page for the provider of t.
+func buildRequest(ctx context.Context, t health.ProbeTarget, cursor string) (*http.Request, error) {
+	if t.Provider == "gemini" {
+		u := strings.TrimRight(t.BaseURL, "/") + "/v1beta/models"
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, &fetchError{code: codeRequest}
+		}
+		q := req.URL.Query()
+		q.Set("pageSize", geminiPageSize)
+		if cursor != "" {
+			q.Set("pageToken", cursor)
+		}
+		req.URL.RawQuery = q.Encode()
+		if t.APIKey != "" {
+			req.Header.Set("x-goog-api-key", t.APIKey)
+		}
+		return req, nil
+	}
+	req, err := health.BuildProbeRequest(ctx, health.IntentModelsList, t)
 	if err != nil {
 		if errors.Is(err, health.ErrProbeNotApplicable) {
 			return nil, err
@@ -287,38 +356,85 @@ func (r *Refresher) fetch(ctx context.Context, t health.ProbeTarget) ([]string, 
 	if t.Provider == "anthropic" {
 		q := req.URL.Query()
 		q.Set("limit", anthropicPageLimit)
+		if cursor != "" {
+			q.Set("after_id", cursor)
+		}
 		req.URL.RawQuery = q.Encode()
+	}
+	return req, nil
+}
+
+// fetchPage requests and parses one page of the list.
+func (r *Refresher) fetchPage(ctx context.Context, t health.ProbeTarget, cursor string) (page, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	req, err := buildRequest(reqCtx, t, cursor)
+	if err != nil {
+		return page{}, err
 	}
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return nil, &fetchError{code: codeNetwork}
+		return page{}, &fetchError{code: codeNetwork}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &fetchError{code: codeHTTPStatus}
+		return page{}, &fetchError{code: codeHTTPStatus}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if err != nil {
-		return nil, &fetchError{code: codeNetwork}
+		return page{}, &fetchError{code: codeNetwork}
 	}
 	if len(body) > maxBodyBytes {
-		return nil, &fetchError{code: codeTooLarge}
+		return page{}, &fetchError{code: codeTooLarge}
 	}
+	return parsePage(t.Provider, body)
+}
+
+// parsePage extracts the ids and the next cursor from a response body. The
+// list must be present as a JSON array; a missing, null or non-array list is
+// invalid.
+func parsePage(providerName string, body []byte) (page, error) {
 	var parsed struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
+		Data          json.RawMessage `json:"data"`
+		HasMore       bool            `json:"has_more"`
+		LastID        string          `json:"last_id"`
+		Models        json.RawMessage `json:"models"`
+		NextPageToken string          `json:"nextPageToken"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, &fetchError{code: codeInvalidData}
+		return page{}, &fetchError{code: codeInvalidData}
 	}
-	ids := make([]string, 0, len(parsed.Data))
-	for _, d := range parsed.Data {
-		if modelpattern.ValidID(d.ID) {
-			ids = append(ids, d.ID)
+	raw := parsed.Data
+	if providerName == "gemini" {
+		raw = parsed.Models
+	}
+	if len(bytes.TrimSpace(raw)) == 0 || bytes.TrimSpace(raw)[0] != '[' {
+		return page{}, &fetchError{code: codeInvalidData}
+	}
+	var items []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return page{}, &fetchError{code: codeInvalidData}
+	}
+	p := page{ids: make([]string, 0, len(items))}
+	for _, it := range items {
+		id := it.ID
+		if providerName == "gemini" {
+			id = strings.TrimPrefix(it.Name, geminiModelPrefix)
+		}
+		if modelpattern.ValidID(id) {
+			p.ids = append(p.ids, id)
 		}
 	}
-	return ids, nil
+	switch {
+	case providerName == "anthropic" && parsed.HasMore:
+		p.next = parsed.LastID
+	case providerName == "gemini":
+		p.next = parsed.NextPageToken
+	}
+	return p, nil
 }
 
 // probeTargets returns one probe target per serving endpoint of the entry:
@@ -345,11 +461,17 @@ func probeTargets(m proxy.Model) []health.ProbeTarget {
 }
 
 // signature identifies the endpoints and credentials of an entry. Keys enter
-// as a hash only.
+// as a hash only, hashed on their own so no key text is ever formatted.
 func signature(m proxy.Model) string {
 	h := sha256.New()
 	for _, t := range probeTargets(m) {
-		fmt.Fprintf(h, "%s\x00%s\x00%s\x00", t.Provider, t.BaseURL, t.APIKey)
+		key := sha256.Sum256([]byte(t.APIKey))
+		h.Write([]byte(t.Provider))
+		h.Write([]byte{0})
+		h.Write([]byte(t.BaseURL))
+		h.Write([]byte{0})
+		h.Write(key[:])
+		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

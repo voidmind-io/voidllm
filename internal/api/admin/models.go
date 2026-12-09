@@ -1603,6 +1603,11 @@ type testConnectionResponse struct {
 	// Models lists the model ids the upstream reported, sorted and capped at
 	// 500. Only present when a models-list probe ran and its response parsed.
 	Models []string `json:"models,omitempty"`
+	// Total is the number of distinct valid model ids the upstream reported,
+	// before the cap. Only present together with Models.
+	Total int `json:"total,omitempty"`
+	// Truncated is true when Models holds fewer ids than Total.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 const (
@@ -1610,18 +1615,18 @@ const (
 	testConnectionMaxBody = 1 << 20
 	// testConnectionMaxModels caps the number of model ids returned.
 	testConnectionMaxModels = 500
-	// testConnectionMaxIDLen is the longest model id returned.
-	testConnectionMaxIDLen = 256
 )
 
-// modelIDsFromList returns the distinct, non-empty model ids of a models-list
-// response, sorted and capped at testConnectionMaxModels. Ids longer than
-// testConnectionMaxIDLen are skipped.
-func modelIDsFromList(ids []string) []string {
+// modelIDsFromList returns the distinct valid model ids of a models-list
+// response, sorted and capped at testConnectionMaxModels, and the number of
+// distinct valid ids before the cap. Ids that are not valid model ids
+// (modelpattern.ValidID, which also bounds the length) are skipped: they come
+// from the upstream and are not trusted.
+func modelIDsFromList(ids []string) (capped []string, total int) {
 	seen := make(map[string]struct{}, len(ids))
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if id == "" || len(id) > testConnectionMaxIDLen {
+		if !modelpattern.ValidID(id) {
 			continue
 		}
 		if _, dup := seen[id]; dup {
@@ -1631,10 +1636,11 @@ func modelIDsFromList(ids []string) []string {
 		out = append(out, id)
 	}
 	sort.Strings(out)
+	total = len(out)
 	if len(out) > testConnectionMaxModels {
 		out = out[:testConnectionMaxModels]
 	}
-	return out
+	return out, total
 }
 
 // validateProviderIdentity checks that req carries the identity fields required
@@ -1771,7 +1777,7 @@ func validateBedrockFields(region, modelID, modelType string) string {
 // and authentication without persisting any data.
 //
 // @Summary      Test upstream provider connectivity
-// @Description  Probes the provider's /models endpoint to verify URL and API key without persisting any data. The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its ids (sorted, at most 500). Requires system admin.
+// @Description  Probes the provider's /models endpoint to verify URL and API key without persisting any data. The HTTP status is 200 whenever the probe could be run; success tells whether the upstream accepted it. When the provider returned a model list, models holds its valid ids (sorted, at most 500), total the number of distinct valid ids and truncated whether models was cut off. Requires system admin.
 // @Tags         models
 // @Accept       json
 // @Produce      json
@@ -1958,12 +1964,14 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 			for i, d := range modelsResp.Data {
 				ids[i] = d.ID
 			}
-			models := modelIDsFromList(ids)
-			if len(models) > 0 {
+			models, total := modelIDsFromList(ids)
+			if total > 0 {
 				return c.JSON(testConnectionResponse{
-					Success: true,
-					Message: fmt.Sprintf("connected successfully. %d models available.", len(models)),
-					Models:  models,
+					Success:   true,
+					Message:   fmt.Sprintf("connected successfully. %d models available.", total),
+					Models:    models,
+					Total:     total,
+					Truncated: total > len(models),
 				})
 			}
 		}

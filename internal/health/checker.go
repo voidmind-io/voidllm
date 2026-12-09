@@ -346,7 +346,7 @@ func (c *Checker) runOne(t probeTarget, level probeLevel) {
 	// reader that already holds the old pointer (see GetHealth) never
 	// observes a partially-updated struct.
 	updated := *old
-	updated.LastCheck = time.Now().UTC()
+	updated.LastCheck = time.Now().UTC().Truncate(time.Second)
 
 	if errors.Is(err, ErrProbeNotApplicable) {
 		// This probe has no meaningful equivalent for the target's provider

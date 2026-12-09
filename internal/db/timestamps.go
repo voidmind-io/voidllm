@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -61,8 +61,30 @@ func ParseStoredTimestamp(raw string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("parse stored timestamp %q: no matching layout", raw)
 }
 
-// canonicalWarnOnce makes CanonicalTimestamp log an unparseable value once.
-var canonicalWarnOnce sync.Once
+// canonicalWarnInterval is the shortest time between two debug logs about
+// unparseable timestamps.
+const canonicalWarnInterval = time.Minute
+
+// canonicalWarnAt is the Unix nanosecond time of the last such log.
+var canonicalWarnAt atomic.Int64
+
+// logUnparseableTimestamp logs, at most once per canonicalWarnInterval, that a
+// stored timestamp had an unknown format. Only the length of the value is
+// logged, never its content.
+func logUnparseableTimestamp(raw string) {
+	now := time.Now().UnixNano()
+	last := canonicalWarnAt.Load()
+	if last != 0 && now-last < int64(canonicalWarnInterval) {
+		return
+	}
+	if !canonicalWarnAt.CompareAndSwap(last, now) {
+		return
+	}
+	slog.Default().LogAttrs(context.Background(), slog.LevelDebug,
+		"timestamp has an unknown format, returned unchanged",
+		slog.Int("value_length", len(raw)),
+	)
+}
 
 // CanonicalTimestamp renders a stored timestamp in the canonical API format
 // (TimestampLayout, UTC, second precision, "Z" suffix) whatever shape the
@@ -76,10 +98,7 @@ func CanonicalTimestamp(raw string) string {
 	}
 	t, err := ParseStoredTimestamp(raw)
 	if err != nil {
-		canonicalWarnOnce.Do(func() {
-			slog.Default().LogAttrs(context.Background(), slog.LevelDebug,
-				"timestamp has an unknown format, returned unchanged")
-		})
+		logUnparseableTimestamp(raw)
 		return raw
 	}
 	return FormatTimestamp(t)

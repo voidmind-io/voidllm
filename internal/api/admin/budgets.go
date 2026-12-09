@@ -174,14 +174,12 @@ func (h *Handler) unpricedModels(caller *auth.KeyInfo) (unpriced, catalogPriced 
 	// Concrete ids granted one by one that a pattern entry serves, and that
 	// neither the entry nor the list price catalog prices.
 	cat := h.catalog()
-	for _, g := range proxy.ConcreteGrants(h.Registry, h.AccessCache, caller.OrgID, caller.TeamID, caller.ID) {
+	for _, g := range proxy.ConcreteGrants(h.Registry, h.AccessCache, h.AliasCache, caller.OrgID, caller.TeamID, caller.ID) {
 		if hasExplicitModelPrice(g.Pricing) {
 			continue
 		}
-		if listPrices && cat != nil {
-			if _, ok := cat.Lookup(g.Provider, g.ConcreteID(), ""); ok {
-				continue
-			}
+		if listPrices && cat != nil && catalogPricesAll(cat, g) {
+			continue
 		}
 		unpriced = append(unpriced, g.ConcreteID())
 	}
@@ -193,11 +191,20 @@ func (h *Handler) unpricedModels(caller *auth.KeyInfo) (unpriced, catalogPriced 
 // catalogServes reports whether the list price catalog has prices for every
 // provider that serves the model.
 func catalogServes(m proxy.Model) bool {
-	if len(m.Deployments) == 0 {
-		return pricing.ValidProvider(m.Provider)
+	for _, provider := range proxy.ServingProviders(m) {
+		if !pricing.ValidProvider(provider) {
+			return false
+		}
 	}
-	for _, d := range m.Deployments {
-		if !pricing.ValidProvider(d.Provider) {
+	return true
+}
+
+// catalogPricesAll reports whether the catalog lists the concrete id of m for
+// every provider that serves it, as the proxy requires before it prices a
+// request from the catalog.
+func catalogPricesAll(cat *pricing.Catalog, m proxy.Model) bool {
+	for _, provider := range proxy.ServingProviders(m) {
+		if _, ok := cat.Lookup(provider, m.ConcreteID(), ""); !ok {
 			return false
 		}
 	}

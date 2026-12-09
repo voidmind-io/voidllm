@@ -2708,14 +2708,32 @@ func TestUpdateModel_ConcurrentFallbackMutations(t *testing.T) {
 func TestTestConnection_MessageCountMatchesModels(t *testing.T) {
 	t.Parallel()
 
+	var big strings.Builder
+	big.WriteString(`{"data":[`)
+	for i := 0; i < 600; i++ {
+		if i > 0 {
+			big.WriteString(",")
+		}
+		fmt.Fprintf(&big, `{"id":"m-%04d"}`, i)
+	}
+	big.WriteString(`]}`)
+	wantBig := make([]string, 500)
+	for i := range wantBig {
+		wantBig[i] = fmt.Sprintf("m-%04d", i)
+	}
+
 	tests := []struct {
-		name     string
-		upstream string
-		wantMsg  string
-		want     []string
+		name      string
+		upstream  string
+		wantMsg   string
+		want      []string
+		wantTotal int
+		wantTrunc bool
 	}{
-		{"duplicates and blanks", `{"data":[{"id":"a"},{"id":"a"},{"id":""},{"id":"b"}]}`, "connected successfully. 2 models available.", []string{"a", "b"}},
-		{"no usable id", `{"data":[{"id":""}]}`, "connected successfully.", nil},
+		{"duplicates and blanks", `{"data":[{"id":"a"},{"id":"a"},{"id":""},{"id":"b"}]}`, "connected successfully. 2 models available.", []string{"a", "b"}, 2, false},
+		{"no usable id", `{"data":[{"id":""}]}`, "connected successfully.", nil, 0, false},
+		{"invalid ids are dropped", `{"data":[{"id":"ok-1"},{"id":"has space"},{"id":"<script>"},{"id":"line\nbreak"}]}`, "connected successfully. 1 models available.", []string{"ok-1"}, 1, false},
+		{"capped list reports total", big.String(), "connected successfully. 600 models available.", wantBig, 600, true},
 	}
 	for i, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2744,10 +2762,15 @@ func TestTestConnection_MessageCountMatchesModels(t *testing.T) {
 			defer resp.Body.Close()
 
 			var got struct {
-				Message string   `json:"message"`
-				Models  []string `json:"models"`
+				Message   string   `json:"message"`
+				Models    []string `json:"models"`
+				Total     int      `json:"total"`
+				Truncated bool     `json:"truncated"`
 			}
 			decodeBody(t, resp.Body, &got)
+			if got.Total != tc.wantTotal || got.Truncated != tc.wantTrunc {
+				t.Errorf("total = %d truncated = %v, want %d %v", got.Total, got.Truncated, tc.wantTotal, tc.wantTrunc)
+			}
 			if got.Message != tc.wantMsg {
 				t.Errorf("message = %q, want %q", got.Message, tc.wantMsg)
 			}

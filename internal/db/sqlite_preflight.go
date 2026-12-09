@@ -15,6 +15,11 @@ import (
 // dropped and never returned.
 func sqliteFilePath(dsn string) (string, bool) {
 	rest, isURI := strings.CutPrefix(dsn, "file:")
+	if isURI {
+		// SQLite ends a URI path at the first "#"; the fragment is not part
+		// of the file name.
+		rest, _, _ = strings.Cut(rest, "#")
+	}
 	path, rawQuery, _ := strings.Cut(rest, "?")
 	if rawQuery != "" {
 		q, err := url.ParseQuery(rawQuery)
@@ -49,12 +54,16 @@ func sqliteFilePath(dsn string) (string, bool) {
 // checkSQLiteDir verifies that the directory of the SQLite database file named
 // by dsn exists and is writable by this process, by creating and removing a
 // temporary file in it. SQLite needs to create the database, journal and WAL
-// files there. The returned error names the directory, the process ids, the
+// files there. Nothing is probed when the database file already exists. The returned error names the directory, the process ids, the
 // directory owner and mode, and how to fix it. It returns nil for DSNs that do
 // not name a writable file location (in-memory, read-only).
 func checkSQLiteDir(dsn string) error {
 	path, ok := sqliteFilePath(dsn)
 	if !ok {
+		return nil
+	}
+	if existing, err := os.Stat(path); err == nil && !existing.IsDir() {
+		// The database exists: SQLite decides what it can open and write.
 		return nil
 	}
 	dir := filepath.Dir(path)

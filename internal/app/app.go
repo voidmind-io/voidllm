@@ -943,7 +943,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			// Same listing as /me/available-models, scoped via the KeyIdentity
 			// carried in the MCP context.
 			id := mcp.KeyIdentityFromCtx(ctx)
-			models := proxy.ListAvailableModels(registry, accessCache, pricingManager.Catalog(), id.OrgID, id.TeamID, id.KeyID)
+			models := proxy.ListAvailableModels(registry, accessCache, aliasCache, pricingManager.Catalog(), id.OrgID, id.TeamID, id.KeyID)
 			result := make([]map[string]any, 0, len(models))
 			for _, m := range models {
 				entry := map[string]any{

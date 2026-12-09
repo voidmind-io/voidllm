@@ -20,6 +20,9 @@ func TestSQLiteFilePath(t *testing.T) {
 		{"file:///data/voidllm.db", "/data/voidllm.db", true},
 		{"file://localhost/data/voidllm.db", "/data/voidllm.db", true},
 		{"file:/data/my%20db.db", "/data/my db.db", true},
+		{"file:/data/voidllm.db#frag", "/data/voidllm.db", true},
+		{"file:/data/voidllm.db?_pragma=busy_timeout(5000)#frag", "/data/voidllm.db", true},
+		{"file:/data/x.db?mode=ro#frag", "", false},
 		{":memory:", "", false},
 		{"file::memory:?cache=shared", "", false},
 		{"file:test?mode=memory&cache=private", "", false},
@@ -56,6 +59,34 @@ func TestCheckSQLiteDir(t *testing.T) {
 	err = checkSQLiteDir(filepath.Join(dir, "missing", "a.db"))
 	if err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Errorf("missing dir error = %v", err)
+	}
+}
+
+func TestCheckSQLiteDir_ExistingFileSkipsProbe(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root can write to any directory")
+	}
+	dir := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dbFile := filepath.Join(dir, "a.db")
+	if err := os.WriteFile(dbFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := checkSQLiteDir(dbFile); err != nil {
+		t.Errorf("existing database in a read-only directory: %v", err)
+	}
+	if err := checkSQLiteDir("file:" + dbFile + "#frag"); err != nil {
+		t.Errorf("existing database with fragment: %v", err)
+	}
+	if err := checkSQLiteDir(filepath.Join(dir, "new.db")); err == nil {
+		t.Error("new database in a read-only directory must fail")
 	}
 }
 

@@ -6,14 +6,18 @@ import "github.com/voidmind-io/voidllm/internal/pricing"
 // allowlists of a caller grant explicitly and that a pattern entry serves
 // (and no exact entry or alias does), sorted by name. Each is paired with the
 // pattern entry that serves it. Ids that fail the access check at any level
-// are left out. It returns nil when reg or access is nil.
-func ConcreteGrants(reg *Registry, access *ModelAccessCache, orgID, teamID, keyID string) []Model {
+// are left out, as are ids that a scoped alias of the caller resolves to
+// another model (aliases may be nil). It returns nil when reg or access is nil.
+func ConcreteGrants(reg *Registry, access *ModelAccessCache, aliases *AliasCache, orgID, teamID, keyID string) []Model {
 	if reg == nil || access == nil {
 		return nil
 	}
 	var out []Model
 	for _, name := range access.ExplicitNames(orgID, teamID, keyID) {
 		if _, configured := reg.ResolveConfigured(name); configured {
+			continue
+		}
+		if aliases.Shadows(orgID, teamID, name) {
 			continue
 		}
 		m, err := reg.Resolve(name)
@@ -46,18 +50,21 @@ type AvailableModel struct {
 // ListAvailableModels returns the models the org, team and key scope may use:
 // every accessible registry entry with its accessible pattern examples,
 // followed by the concrete ids granted one by one. An id listed as an item of
-// its own does not repeat in a pattern's examples. A nil access cache allows
-// everything.
-func ListAvailableModels(reg *Registry, access *ModelAccessCache, catalog *pricing.Catalog, orgID, teamID, keyID string) []AvailableModel {
+// its own does not repeat in a pattern's examples. Ids that a scoped alias of
+// the caller resolves to another model are left out, since a request for them
+// would not reach the listed model (aliases may be nil). A nil access cache
+// allows everything.
+func ListAvailableModels(reg *Registry, access *ModelAccessCache, aliases *AliasCache, catalog *pricing.Catalog, orgID, teamID, keyID string) []AvailableModel {
 	if reg == nil {
 		return []AvailableModel{}
 	}
-	grants := ConcreteGrants(reg, access, orgID, teamID, keyID)
+	grants := ConcreteGrants(reg, access, aliases, orgID, teamID, keyID)
 	own := make(map[string]struct{}, len(grants))
 	for _, g := range grants {
 		own[g.ConcreteID()] = struct{}{}
 	}
 
+	expanded := reg.ExpandAll(catalog)
 	allModels := reg.ListInfo()
 	models := make([]AvailableModel, 0, len(allModels)+len(grants))
 	for _, m := range allModels {
@@ -66,8 +73,11 @@ func ListAvailableModels(reg *Registry, access *ModelAccessCache, catalog *prici
 		}
 		entry := AvailableModel{Name: m.Name, Type: typeOrChat(m.Type), Pattern: m.Pattern}
 		if m.Pattern {
-			for _, x := range reg.ExpandPattern(catalog, m.Name) {
+			for _, x := range expanded[m.Name] {
 				if _, listed := own[x.ID]; listed {
+					continue
+				}
+				if aliases.Shadows(orgID, teamID, x.ID) {
 					continue
 				}
 				if access == nil || access.Check(orgID, teamID, keyID, x.ID, m.Name) {

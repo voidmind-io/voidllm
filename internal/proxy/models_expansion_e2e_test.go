@@ -25,10 +25,10 @@ func newFakeUpstream(lists map[string][]string) *fakeUpstream {
 	return &fakeUpstream{lists: lists}
 }
 
-func (f *fakeUpstream) IDs(entry string) ([]string, bool) {
+func (f *fakeUpstream) IDs(m *Model) ([]string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	ids, ok := f.lists[entry]
+	ids, ok := f.lists[m.Name]
 	return ids, ok
 }
 
@@ -214,5 +214,69 @@ func TestModelsHandler_CatalogFallbackBeforeFirstUpstreamList(t *testing.T) {
 	up.set("claude-*", []string{"claude-fresh"})
 	if got := listModelIDs(t, h, key); !reflect.DeepEqual(got, []string{"claude-fresh"}) {
 		t.Errorf("list after upstream = %v", got)
+	}
+}
+
+func TestModelsHandler_ScopedAliasShadowedIdsAreNotListed(t *testing.T) {
+	t.Parallel()
+	up := newFakeUpstream(map[string][]string{"claude-*": {"claude-opus-5", "claude-sonnet-5", "claude-old"}})
+	h, reg := newE2EHandler(t, up,
+		config.ModelConfig{Name: "claude-*", Match: "prefix", Provider: "anthropic", BaseURL: "http://localhost:1"},
+		config.ModelConfig{Name: "mine", Provider: "vllm", BaseURL: "http://localhost:1"},
+	)
+	// The key may use the claude-* pattern only, not "mine"; a team alias
+	// sends "claude-opus-5" to "mine".
+	h.AccessCache.Load(nil, nil, map[string][]string{"key-1": {"claude-*"}})
+	h.AliasCache = NewAliasCache()
+	h.AliasCache.Load(nil, map[string]map[string]string{"team-1": {"claude-opus-5": "mine"}})
+
+	key := auth.KeyInfo{ID: "key-1", OrgID: "org-1", TeamID: "team-1", Role: auth.RoleMember}
+	if got := listModelIDs(t, h, key); !reflect.DeepEqual(got, []string{"claude-old", "claude-sonnet-5"}) {
+		t.Errorf("/v1/models = %v, want the shadowed id left out", got)
+	}
+	// Another team does not have the alias.
+	other := auth.KeyInfo{ID: "key-1", OrgID: "org-1", TeamID: "team-2", Role: auth.RoleMember}
+	if got := listModelIDs(t, h, other); !reflect.DeepEqual(got, []string{"claude-old", "claude-opus-5", "claude-sonnet-5"}) {
+		t.Errorf("other team = %v", got)
+	}
+
+	got := ListAvailableModels(reg, h.AccessCache, h.AliasCache, expansionCatalog(t, claudeEntries()), "org-1", "team-1", "key-1")
+	for _, m := range got {
+		for _, ex := range m.Examples {
+			if ex == "claude-opus-5" {
+				t.Errorf("examples of %q list the shadowed id: %v", m.Name, m.Examples)
+			}
+		}
+	}
+}
+
+func TestExpandAll_ConcurrentReadersAndChanges(t *testing.T) {
+	t.Parallel()
+	up := newFakeUpstream(map[string][]string{"claude-*": {"claude-a", "claude-b"}})
+	reg := expansionRegistry(t, config.ModelConfig{Name: "claude-*", Match: "prefix", Provider: "anthropic", BaseURL: "http://localhost:1"})
+	reg.SetUpstreamModels(up)
+	cat := expansionCatalog(t, claudeEntries())
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				if got := reg.ExpandAll(cat)["claude-*"]; len(got) == 0 {
+					t.Error("empty expansion")
+					return
+				}
+			}
+		}()
+	}
+	for j := 0; j < 50; j++ {
+		up.set("claude-*", []string{"claude-a", "claude-b", "claude-c"})
+		reg.AddModel(Model{Name: "extra", Provider: "vllm", BaseURL: "http://localhost:1"})
+		reg.RemoveModel("extra")
+	}
+	wg.Wait()
+	if got := ids(reg.ExpandAll(cat)["claude-*"]); !reflect.DeepEqual(got, []string{"claude-a", "claude-b", "claude-c"}) {
+		t.Errorf("final expansion = %v", got)
 	}
 }
