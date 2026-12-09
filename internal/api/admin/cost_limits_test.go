@@ -59,6 +59,7 @@ func newCostFixture(t *testing.T, name string, licensed bool) *costFixture {
 
 	keyCache := cache.New[string, auth.KeyInfo]()
 	handler := &admin.Handler{
+		Resolver:   noLookupResolver{},
 		DB:         database,
 		HMACSecret: testHMACSecret,
 		KeyCache:   keyCache,

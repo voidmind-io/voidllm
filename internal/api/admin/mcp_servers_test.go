@@ -49,6 +49,7 @@ func setupMCPServersTestApp(t *testing.T, dsn string) (*fiber.App, *db.DB, *cach
 	keyCache := cache.New[string, auth.KeyInfo]()
 
 	handler := &admin.Handler{
+		Resolver:      noLookupResolver{},
 		DB:            database,
 		HMACSecret:    testHMACSecret,
 		EncryptionKey: testEncryptionKey,
@@ -89,6 +90,7 @@ func setupMCPServersTestAppAllowPrivate(t *testing.T, dsn string) (*db.DB, *cach
 	keyCache := cache.New[string, auth.KeyInfo]()
 
 	handler := &admin.Handler{
+		Resolver:            noLookupResolver{},
 		DB:                  database,
 		HMACSecret:          testHMACSecret,
 		EncryptionKey:       testEncryptionKey,
@@ -1216,6 +1218,7 @@ func setupMCPServersTestAppWithToolCache(t *testing.T, dsn string, staticTools [
 	toolCache := mcp.NewToolCache(fetcher, time.Hour)
 
 	handler := &admin.Handler{
+		Resolver:            noLookupResolver{},
 		DB:                  database,
 		HMACSecret:          testHMACSecret,
 		EncryptionKey:       testEncryptionKey,

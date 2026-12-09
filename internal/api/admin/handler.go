@@ -174,6 +174,9 @@ type Handler struct {
 	// MCPAllowPrivateURLs disables SSRF protection for MCP server URLs.
 	// Set via YAML config only — not exposed in Admin API.
 	MCPAllowPrivateURLs bool
+	// Resolver resolves host names when MCP server and alert destination URLs
+	// are validated against internal addresses. Nil uses net.DefaultResolver.
+	Resolver HostResolver
 	// MCPAllowedOrigins is the explicit Origin allowlist for MCP endpoints
 	// (docs/mcp-v2.md §4.1's mandatory Origin validation). Empty (the
 	// default) falls back to a built-in localhost-only allowlist — see

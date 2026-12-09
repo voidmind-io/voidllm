@@ -62,7 +62,8 @@ func newBedrockEnvWithSigner(t *testing.T, signer proxy.BedrockSigner) *bedrockE
 	}
 	keyCache := cache.New[string, auth.KeyInfo]()
 	h := &admin.Handler{
-		DB: database, HMACSecret: testHMACSecret, EncryptionKey: testEncryptionKey, Registry: registry,
+		Resolver: noLookupResolver{},
+		DB:       database, HMACSecret: testHMACSecret, EncryptionKey: testEncryptionKey, Registry: registry,
 		KeyCache: keyCache, License: license.NewHolder(license.Verify("", true)),
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), AWSSigner: signer,
 	}

@@ -45,6 +45,7 @@ func setupReloaderApp(t *testing.T, dsn string, withReloader bool) (*fiber.App, 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	keyCache := cache.New[string, auth.KeyInfo]()
 	handler := &admin.Handler{
+		Resolver:   noLookupResolver{},
 		DB:         database,
 		HMACSecret: testHMACSecret,
 		KeyCache:   keyCache,

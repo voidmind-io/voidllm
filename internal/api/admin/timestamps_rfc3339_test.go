@@ -65,7 +65,8 @@ func newTSEnv(t *testing.T, name string) *tsEnv {
 	}
 	keyCache := cache.New[string, auth.KeyInfo]()
 	h := &admin.Handler{
-		DB: database, HMACSecret: testHMACSecret, EncryptionKey: alertTestKey, Registry: reg, KeyCache: keyCache,
+		Resolver: noLookupResolver{},
+		DB:       database, HMACSecret: testHMACSecret, EncryptionKey: alertTestKey, Registry: reg, KeyCache: keyCache,
 		License:                       license.NewHolder(license.Verify("", true)),
 		AlertAllowPrivateDestinations: true,
 		AlertSender:                   alerts.NewSender(true),

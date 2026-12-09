@@ -940,37 +940,21 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			return result, nil
 		},
 		ListAvailableModels: func(ctx context.Context) ([]map[string]any, error) {
-			// Return only name + type for models accessible to the caller.
-			// Uses the same access-cache logic as the /me/available-models endpoint
-			// but scoped via the KeyIdentity carried in the MCP context.
+			// Same listing as /me/available-models, scoped via the KeyIdentity
+			// carried in the MCP context.
 			id := mcp.KeyIdentityFromCtx(ctx)
-			infos := registry.ListInfo()
-			catalog := pricingManager.Catalog()
-			result := make([]map[string]any, 0, len(infos))
-			for _, info := range infos {
-				if accessCache == nil || accessCache.Check(id.OrgID, "", id.KeyID, info.Name, info.Name) {
-					modelType := info.Type
-					if modelType == "" {
-						modelType = "chat"
-					}
-					entry := map[string]any{
-						"name":    info.Name,
-						"type":    modelType,
-						"pattern": info.Pattern,
-					}
-					if info.Pattern {
-						var examples []string
-						for _, x := range registry.ExpandPattern(catalog, info.Name) {
-							if accessCache == nil || accessCache.Check(id.OrgID, "", id.KeyID, x.ID, info.Name) {
-								examples = append(examples, x.ID)
-							}
-						}
-						if len(examples) > 0 {
-							entry["examples"] = examples
-						}
-					}
-					result = append(result, entry)
+			models := proxy.ListAvailableModels(registry, accessCache, pricingManager.Catalog(), id.OrgID, id.TeamID, id.KeyID)
+			result := make([]map[string]any, 0, len(models))
+			for _, m := range models {
+				entry := map[string]any{
+					"name":    m.Name,
+					"type":    m.Type,
+					"pattern": m.Pattern,
 				}
+				if len(m.Examples) > 0 {
+					entry["examples"] = m.Examples
+				}
+				result = append(result, entry)
 			}
 			return result, nil
 		},

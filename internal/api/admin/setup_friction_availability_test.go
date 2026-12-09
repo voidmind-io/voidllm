@@ -86,7 +86,7 @@ func TestAvailableModels_ExamplesFollowUpstreamListAndAccess(t *testing.T) {
 		{"unrestricted", nil, []string{"gpt-5", "gpt-4o"}, true, []string{"gpt-*", "gpt-mini", "plain"}},
 		{"pattern grant also grants the exact entries it matches", []string{"gpt-*", "plain"}, []string{"gpt-5", "gpt-4o"}, true, []string{"gpt-*", "gpt-mini", "plain"}},
 		{"concrete grant", []string{"gpt-5"}, nil, false, []string{"gpt-5"}},
-		{"concrete grant next to pattern entry grant", []string{"gpt-*", "gpt-5"}, []string{"gpt-5", "gpt-4o"}, true, []string{"gpt-*", "gpt-mini", "gpt-5"}},
+		{"concrete grant next to pattern entry grant", []string{"gpt-*", "gpt-5"}, []string{"gpt-4o"}, true, []string{"gpt-*", "gpt-mini", "gpt-5"}},
 		{"other entry only", []string{"plain"}, nil, false, []string{"plain"}},
 	}
 	for _, tc := range tests {

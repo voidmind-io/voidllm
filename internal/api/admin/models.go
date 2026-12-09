@@ -1958,11 +1958,14 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 			for i, d := range modelsResp.Data {
 				ids[i] = d.ID
 			}
-			return c.JSON(testConnectionResponse{
-				Success: true,
-				Message: fmt.Sprintf("connected successfully. %d models available.", len(modelsResp.Data)),
-				Models:  modelIDsFromList(ids),
-			})
+			models := modelIDsFromList(ids)
+			if len(models) > 0 {
+				return c.JSON(testConnectionResponse{
+					Success: true,
+					Message: fmt.Sprintf("connected successfully. %d models available.", len(models)),
+					Models:  models,
+				})
+			}
 		}
 	}
 

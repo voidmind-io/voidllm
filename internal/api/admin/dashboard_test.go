@@ -56,6 +56,7 @@ func setupDashboardTestApp(t *testing.T, dsn string, healthProvider admin.ModelH
 	keyCache := cache.New[string, auth.KeyInfo]()
 
 	handler := &admin.Handler{
+		Resolver:      noLookupResolver{},
 		DB:            database,
 		HMACSecret:    testHMACSecret,
 		KeyCache:      keyCache,

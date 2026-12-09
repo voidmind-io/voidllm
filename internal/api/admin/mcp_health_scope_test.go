@@ -83,6 +83,7 @@ func buildMCPHealthApp(t *testing.T, database *db.DB, keyCache *cache.Cache[stri
 	t.Cleanup(stop)
 
 	handler := &admin.Handler{
+		Resolver:         noLookupResolver{},
 		DB:               database,
 		HMACSecret:       testHMACSecret,
 		EncryptionKey:    testEncryptionKey,

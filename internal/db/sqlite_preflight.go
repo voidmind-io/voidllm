@@ -92,7 +92,7 @@ func processIdentity() string {
 func dirIdentity(info os.FileInfo) string {
 	uid, gid, ok := fileOwner(info)
 	if !ok {
-		return fmt.Sprintf("mode=%s", info.Mode().Perm())
+		return fmt.Sprintf("mode=%s", info.Mode())
 	}
-	return fmt.Sprintf("owner uid=%d gid=%d mode=%s", uid, gid, info.Mode().Perm())
+	return fmt.Sprintf("owner uid=%d gid=%d mode=%s", uid, gid, info.Mode())
 }

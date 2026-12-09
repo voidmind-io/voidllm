@@ -63,6 +63,7 @@ func setupMCPProxyAppWithStreamIdleTimeout(t *testing.T, dsn string, idle time.D
 	keyCache := cache.New[string, auth.KeyInfo]()
 
 	handler := &admin.Handler{
+		Resolver:      noLookupResolver{},
 		DB:            database,
 		HMACSecret:    testHMACSecret,
 		EncryptionKey: testEncryptionKey,
@@ -113,6 +114,7 @@ func setupMCPProxyAppWithMaxBytes(t *testing.T, dsn string, maxBytes int64) (*fi
 	keyCache := cache.New[string, auth.KeyInfo]()
 
 	handler := &admin.Handler{
+		Resolver:            noLookupResolver{},
 		DB:                  database,
 		HMACSecret:          testHMACSecret,
 		EncryptionKey:       testEncryptionKey,
@@ -163,6 +165,7 @@ func setupMCPProxyAppWithRequestID(t *testing.T, dsn string) (*fiber.App, *db.DB
 	keyCache := cache.New[string, auth.KeyInfo]()
 
 	handler := &admin.Handler{
+		Resolver:            noLookupResolver{},
 		DB:                  database,
 		HMACSecret:          testHMACSecret,
 		EncryptionKey:       testEncryptionKey,

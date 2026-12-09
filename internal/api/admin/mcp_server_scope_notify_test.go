@@ -158,6 +158,7 @@ func setupMCPServerScopeNotifyApp(t *testing.T, dsn string) (app *fiber.App, dat
 	codeModeServer.SetAccessChecker(scopeNotifyAccessChecker(database))
 
 	handler := &admin.Handler{
+		Resolver:   noLookupResolver{},
 		DB:         database,
 		HMACSecret: testHMACSecret,
 		KeyCache:   keyCache,

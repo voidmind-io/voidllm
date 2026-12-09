@@ -58,7 +58,8 @@ func TestKeyChangesReachPeerInstance(t *testing.T) {
 
 	keyCache := cache.New[string, auth.KeyInfo]()
 	handler := &admin.Handler{
-		DB: database, HMACSecret: testHMACSecret, KeyCache: keyCache, Redis: pub,
+		Resolver: noLookupResolver{},
+		DB:       database, HMACSecret: testHMACSecret, KeyCache: keyCache, Redis: pub,
 		License: license.NewHolder(license.Verify("", true)), Log: log,
 	}
 	app := fiber.New()

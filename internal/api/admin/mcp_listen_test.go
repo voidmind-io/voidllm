@@ -81,6 +81,7 @@ func setupMCPListenApp(t *testing.T, dsn string, maxDuration time.Duration) (app
 	codeModeServer.SetAccessChecker(func(mcp.KeyIdentity, string, *mcp.NotifiedServerScope) bool { return true })
 
 	handler := &admin.Handler{
+		Resolver:             noLookupResolver{},
 		DB:                   database,
 		HMACSecret:           testHMACSecret,
 		KeyCache:             keyCache,
@@ -1099,6 +1100,7 @@ func TestMCPListenHTTP_RevokedKey_StreamEndsGracefullyAndStopsDelivering(t *test
 	codeModeServer.SetKeyValidator(keyRevalidatorForTest(keyCache))
 
 	handler := &admin.Handler{
+		Resolver:             noLookupResolver{},
 		DB:                   database,
 		HMACSecret:           testHMACSecret,
 		KeyCache:             keyCache,

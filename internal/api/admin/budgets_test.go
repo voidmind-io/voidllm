@@ -90,7 +90,8 @@ func newBudgetFixture(t *testing.T, name string, licensed bool, now time.Time, m
 	counter := ratelimit.NewMemoryBudgetCounterWithClock(clock)
 	keyCache := cache.New[string, auth.KeyInfo]()
 	handler := &admin.Handler{
-		DB: database, HMACSecret: testHMACSecret, KeyCache: keyCache,
+		Resolver: noLookupResolver{},
+		DB:       database, HMACSecret: testHMACSecret, KeyCache: keyCache,
 		Registry:      registry,
 		License:       license.NewHolder(license.Verify("", licensed)),
 		Currency:      "USD",

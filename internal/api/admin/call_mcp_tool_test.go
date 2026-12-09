@@ -56,6 +56,7 @@ func newCallMCPToolHandler(t *testing.T, dsn string, logger admin.MCPToolCallLog
 	mcp.RegisterVoidLLMTools(mcpServer, mcpTestDeps())
 
 	h := &admin.Handler{
+		Resolver:            noLookupResolver{},
 		DB:                  database,
 		HMACSecret:          testHMACSecret,
 		EncryptionKey:       testEncryptionKey,

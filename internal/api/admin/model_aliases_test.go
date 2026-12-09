@@ -68,6 +68,7 @@ func setupTestAppWithRegistry(t *testing.T, dsn string) (*fiber.App, *db.DB, *ca
 	keyCache := cache.New[string, auth.KeyInfo]()
 
 	handler := &admin.Handler{
+		Resolver:   noLookupResolver{},
 		DB:         database,
 		HMACSecret: testHMACSecret,
 		KeyCache:   keyCache,

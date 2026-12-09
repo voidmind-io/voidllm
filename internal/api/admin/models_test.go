@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,6 +57,7 @@ func setupModelTestApp(t *testing.T, dsn string) (*fiber.App, *db.DB, *cache.Cac
 	keyCache := cache.New[string, auth.KeyInfo]()
 
 	handler := &admin.Handler{
+		Resolver:      noLookupResolver{},
 		DB:            database,
 		HMACSecret:    testHMACSecret,
 		EncryptionKey: testEncryptionKey,
@@ -2075,6 +2077,7 @@ func setupModelTestAppWithLicense(t *testing.T, dsn string, lic license.License)
 	keyCache := cache.New[string, auth.KeyInfo]()
 
 	handler := &admin.Handler{
+		Resolver:      noLookupResolver{},
 		DB:            database,
 		HMACSecret:    testHMACSecret,
 		EncryptionKey: testEncryptionKey,
@@ -2696,4 +2699,61 @@ func TestUpdateModel_ConcurrentFallbackMutations(t *testing.T) {
 	// No assertion on the specific outcome — reaching here without -race failure
 	// or panic is the pass condition. The mutex protecting the Registry's
 	// fallback state (Fix C3) prevents data corruption under concurrent access.
+}
+
+// TestTestConnection_MessageCountMatchesModels verifies that the model count in
+// the message equals the length of the returned models list, even when the
+// upstream list has duplicates and blank ids, and that a list without any
+// usable id falls back to the plain message.
+func TestTestConnection_MessageCountMatchesModels(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		upstream string
+		wantMsg  string
+		want     []string
+	}{
+		{"duplicates and blanks", `{"data":[{"id":"a"},{"id":"a"},{"id":""},{"id":"b"}]}`, "connected successfully. 2 models available.", []string{"a", "b"}},
+		{"no usable id", `{"data":[{"id":""}]}`, "connected successfully.", nil},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.upstream))
+			}))
+			t.Cleanup(upstream.Close)
+
+			dsn := fmt.Sprintf("file:TestTestConnection_MessageCount%d?mode=memory&cache=private", i)
+			app, _, keyCache := setupModelTestApp(t, dsn)
+			testKey := addTestKey(t, keyCache, auth.RoleSystemAdmin, "")
+
+			req := httptest.NewRequest("POST", modelTestConnectionURL(), bodyJSON(t, map[string]any{
+				"provider": "openai",
+				"base_url": upstream.URL,
+			}))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+testKey)
+
+			resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+			if err != nil {
+				t.Fatalf("app.Test: %v", err)
+			}
+			defer resp.Body.Close()
+
+			var got struct {
+				Message string   `json:"message"`
+				Models  []string `json:"models"`
+			}
+			decodeBody(t, resp.Body, &got)
+			if got.Message != tc.wantMsg {
+				t.Errorf("message = %q, want %q", got.Message, tc.wantMsg)
+			}
+			if !reflect.DeepEqual(got.Models, tc.want) {
+				t.Errorf("models = %v, want %v", got.Models, tc.want)
+			}
+		})
+	}
 }

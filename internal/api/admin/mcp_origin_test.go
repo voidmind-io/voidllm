@@ -59,6 +59,7 @@ func setupOriginTestApp(t *testing.T, dsn string, allowedOrigins []string) (*fib
 	codeModeServer := mcp.NewServer("codemode", "test")
 
 	handler := &admin.Handler{
+		Resolver:          noLookupResolver{},
 		DB:                database,
 		HMACSecret:        testHMACSecret,
 		KeyCache:          keyCache,

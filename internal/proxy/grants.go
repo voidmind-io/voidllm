@@ -1,5 +1,7 @@
 package proxy
 
+import "github.com/voidmind-io/voidllm/internal/pricing"
+
 // ConcreteGrants returns the concrete model ids that the org, team and key
 // allowlists of a caller grant explicitly and that a pattern entry serves
 // (and no exact entry or alias does), sorted by name. Each is paired with the
@@ -23,4 +25,68 @@ func ConcreteGrants(reg *Registry, access *ModelAccessCache, orgID, teamID, keyI
 		}
 	}
 	return out
+}
+
+// AvailableModel is one entry of the model list a caller may use.
+type AvailableModel struct {
+	// Name is the registry entry name, or the concrete id for a concrete grant.
+	Name string `json:"name"`
+	// Type is the model type, "chat" when unset.
+	Type string `json:"type"`
+	// Pattern is true for a wildcard entry such as "claude-*": any model id
+	// starting with the text before the "*" is served by it.
+	Pattern bool `json:"pattern"`
+	// Examples lists concrete model ids that a pattern entry serves, taken
+	// from the price catalog and filtered by the caller's access, newest
+	// release first. Ids listed as an item of their own are left out. Only set
+	// on pattern entries that have any.
+	Examples []string `json:"examples,omitempty"`
+}
+
+// ListAvailableModels returns the models the org, team and key scope may use:
+// every accessible registry entry with its accessible pattern examples,
+// followed by the concrete ids granted one by one. An id listed as an item of
+// its own does not repeat in a pattern's examples. A nil access cache allows
+// everything.
+func ListAvailableModels(reg *Registry, access *ModelAccessCache, catalog *pricing.Catalog, orgID, teamID, keyID string) []AvailableModel {
+	if reg == nil {
+		return []AvailableModel{}
+	}
+	grants := ConcreteGrants(reg, access, orgID, teamID, keyID)
+	own := make(map[string]struct{}, len(grants))
+	for _, g := range grants {
+		own[g.ConcreteID()] = struct{}{}
+	}
+
+	allModels := reg.ListInfo()
+	models := make([]AvailableModel, 0, len(allModels)+len(grants))
+	for _, m := range allModels {
+		if access != nil && !access.Check(orgID, teamID, keyID, m.Name, m.Name) {
+			continue
+		}
+		entry := AvailableModel{Name: m.Name, Type: typeOrChat(m.Type), Pattern: m.Pattern}
+		if m.Pattern {
+			for _, x := range reg.ExpandPattern(catalog, m.Name) {
+				if _, listed := own[x.ID]; listed {
+					continue
+				}
+				if access == nil || access.Check(orgID, teamID, keyID, x.ID, m.Name) {
+					entry.Examples = append(entry.Examples, x.ID)
+				}
+			}
+		}
+		models = append(models, entry)
+	}
+	for _, g := range grants {
+		models = append(models, AvailableModel{Name: g.ConcreteID(), Type: typeOrChat(g.Type)})
+	}
+	return models
+}
+
+// typeOrChat returns t, or "chat" when t is empty.
+func typeOrChat(t string) string {
+	if t == "" {
+		return "chat"
+	}
+	return t
 }
