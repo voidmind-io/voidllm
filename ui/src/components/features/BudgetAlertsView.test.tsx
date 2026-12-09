@@ -59,7 +59,8 @@ function stub(
     createResult?: unknown
     /** Fail requests: key is the HTTP method, or "test" for the test endpoint. */
     failures?: Record<string, Failure>
-    testDelayMs?: number
+    /** Test-endpoint responses wait until this promise resolves. */
+    holdTests?: Promise<void>
   } = {},
 ) {
   const calls: Call[] = []
@@ -81,9 +82,7 @@ function stub(
           json: () => Promise.resolve({ error: { code: failure.code, message: failure.message ?? failure.code } }),
         }
       }
-      if (opts.testDelayMs && url.endsWith('/test')) {
-        await new Promise((resolve) => setTimeout(resolve, opts.testDelayMs))
-      }
+      if (opts.holdTests && url.endsWith('/test')) await opts.holdTests
       if (url.endsWith('/license')) body = { edition: 'pro', valid: true, features }
       else if (url.endsWith('/me'))
         body = { id: 'u1', email: 'a@b.c', display_name: 'A', role: opts.role ?? 'org_admin', org_id: 'org-1', is_system_admin: false }
@@ -328,7 +327,11 @@ describe('BudgetAlertsView', () => {
 
   it('tracks the test of every row independently', async () => {
     const user = userEvent.setup()
-    stub({ channels: [CHANNEL, { ...CHANNEL, id: 'ch-2', name: 'second' }], testDelayMs: 40 })
+    let release: () => void = () => {}
+    const holdTests = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    stub({ channels: [CHANNEL, { ...CHANNEL, id: 'ch-2', name: 'second' }], holdTests })
     renderView()
     await user.click(await screen.findByRole('button', { name: 'Test finops-slack' }))
     await user.click(screen.getByRole('button', { name: 'Test second' }))
@@ -336,6 +339,7 @@ describe('BudgetAlertsView', () => {
     expect(screen.getAllByText('Testing…')).toHaveLength(2)
     expect(screen.getByRole('button', { name: 'Test second' })).toBeDisabled()
     // ... and both settle, not only the last one started.
+    release()
     await waitFor(() => expect(screen.getAllByText('Delivered (200)')).toHaveLength(2))
   })
 
