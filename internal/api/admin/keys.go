@@ -385,6 +385,11 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")
 	}
+	for _, id := range []**string{&req.UserID, &req.TeamID, &req.ServiceAccountID} {
+		if *id != nil && **id == "" {
+			*id = nil
+		}
+	}
 
 	if req.Name == "" {
 		return apierror.BadRequest(c, "name is required")

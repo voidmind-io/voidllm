@@ -249,12 +249,12 @@ func (h *Handler) CreateTeamAlias(c fiber.Ctx) error {
 		return nil
 	}
 
-	if err := h.requireTeamBelongsToOrg(c, teamID, orgID); err != nil {
-		return handled(err)
-	}
-
 	if keyInfo.UserID == "" {
 		return apierror.Forbidden(c, "creating a model alias requires a user-bound key")
+	}
+
+	if err := h.requireTeamBelongsToOrg(c, teamID, orgID); err != nil {
+		return handled(err)
 	}
 
 	var req createModelAliasRequest

@@ -293,6 +293,9 @@ func TestCreateOrgAlias_ResponseFields(t *testing.T) {
 	if got["org_id"] != org.ID {
 		t.Errorf("org_id = %q, want %q", got["org_id"], org.ID)
 	}
+	if got["created_by"] != creator.ID {
+		t.Errorf("created_by = %v, want %q", got["created_by"], creator.ID)
+	}
 }
 
 // ---- GET /api/v1/orgs/:org_id/model-aliases ---------------------------------
@@ -646,7 +649,7 @@ func TestCreateTeamAlias_ResponseFields(t *testing.T) {
 	var got map[string]any
 	decodeBody(t, resp.Body, &got)
 
-	for _, field := range []string{"id", "alias", "model_name", "scope_type", "org_id", "team_id", "created_at"} {
+	for _, field := range []string{"id", "alias", "model_name", "scope_type", "org_id", "team_id", "created_by", "created_at"} {
 		if _, ok := got[field]; !ok {
 			t.Errorf("response missing field %q; got: %v", field, got)
 		}
@@ -656,6 +659,9 @@ func TestCreateTeamAlias_ResponseFields(t *testing.T) {
 	}
 	if got["team_id"] != team.ID {
 		t.Errorf("team_id = %q, want %q", got["team_id"], team.ID)
+	}
+	if got["created_by"] != creator.ID {
+		t.Errorf("created_by = %v, want %q", got["created_by"], creator.ID)
 	}
 }
 

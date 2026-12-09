@@ -133,6 +133,10 @@ func (h *Handler) CreateInvite(c fiber.Ctx) error {
 		return nil
 	}
 
+	if keyInfo.UserID == "" {
+		return apierror.Forbidden(c, "creating an invite requires a user-bound key")
+	}
+
 	var req createInviteRequest
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")

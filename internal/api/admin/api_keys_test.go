@@ -974,3 +974,53 @@ func TestCreateAPIKey_CacheHasFullLimitsImmediately(t *testing.T) {
 		t.Errorf("UserRequestsPerDay = %d, want 55 (per-user membership limit must be populated immediately)", ki.UserRequestsPerDay)
 	}
 }
+
+// TestCreateAPIKey_EmptyUserIDTreatedAsNull verifies that an explicit empty
+// user_id on a team_key is stored as NULL instead of failing the users FK.
+func TestCreateAPIKey_EmptyUserIDTreatedAsNull(t *testing.T) {
+	t.Parallel()
+
+	app, database, keyCache := setupTestApp(t, "file:TestCreateAPIKey_EmptyUserID?mode=memory&cache=private")
+	org := mustCreateOrg(t, database, "Empty UID Org", "empty-uid-org")
+	user := mustCreateUser(t, database, "empty-uid@example.com", "Creator")
+	team := mustCreateTeam(t, database, org.ID, "Dev", "empty-uid-team")
+	testKey := addTestKeyWithUser(t, keyCache, auth.RoleOrgAdmin, org.ID, user.ID)
+
+	body := map[string]any{
+		"name":     "Team Key",
+		"key_type": keygen.KeyTypeTeam,
+		"user_id":  "",
+		"team_id":  team.ID,
+	}
+	req := httptest.NewRequest("POST", keysURL(org.ID), bodyJSON(t, body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testKey)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != fiber.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d, want 201; body: %s", resp.StatusCode, b)
+	}
+	var got map[string]any
+	decodeBody(t, resp.Body, &got)
+	if v, ok := got["user_id"]; ok && v != nil {
+		t.Errorf("user_id = %v, want null/absent", v)
+	}
+
+	// user_key with empty user_id must still be a 400.
+	body = map[string]any{"name": "U", "key_type": keygen.KeyTypeUser, "user_id": ""}
+	req = httptest.NewRequest("POST", keysURL(org.ID), bodyJSON(t, body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testKey)
+	resp2, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != fiber.StatusBadRequest {
+		t.Errorf("user_key empty user_id status = %d, want 400", resp2.StatusCode)
+	}
+}
