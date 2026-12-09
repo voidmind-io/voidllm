@@ -38,14 +38,14 @@ Global aliases are set in the YAML config or via the Create/Edit Model dialog in
 ## API
 
 ```bash
-# Set org alias
-curl -X PUT https://voidllm.example.com/api/v1/orgs/{org_id}/model-aliases \
-  -H "Authorization: Bearer vl_uk_..." \
+# Create an org alias
+curl -X POST https://voidllm.example.com/api/v1/orgs/{org_id}/model-aliases \
+  -H "Authorization: Bearer vl_uk_..." -H "Content-Type: application/json" \
   -d '{"alias": "default", "model_name": "claude-sonnet"}'
 
-# Set team alias
-curl -X PUT https://voidllm.example.com/api/v1/orgs/{org_id}/teams/{team_id}/model-aliases \
-  -H "Authorization: Bearer vl_uk_..." \
+# Create a team alias
+curl -X POST https://voidllm.example.com/api/v1/orgs/{org_id}/teams/{team_id}/model-aliases \
+  -H "Authorization: Bearer vl_uk_..." -H "Content-Type: application/json" \
   -d '{"alias": "fast", "model_name": "llama-70b"}'
 ```
 

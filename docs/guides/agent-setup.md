@@ -105,7 +105,7 @@ vl() {  # vl METHOD PATH [curl args]: body to stdout; non-zero on HTTP >= 400 or
     -H 'Content-Type: application/json' "${@:3}") || { VL_CODE=000; rm -f "$tmp"; return 1; }
   printf 'HTTP %s\n' "$VL_CODE" >&2
   if [ "$VL_CODE" -ge 400 ]; then
-    jq -c '{error: {code: .error.code, type: .error.type, message: (.error.message | tostring | .[0:200]), request_id: .error.request_id}}' "$tmp" >&2 2>/dev/null \
+    jq -c '{error: (.error | {code, type, message: ((.message // "") | tostring | .[0:200]), request_id} | with_entries(select(.value != null and .value != "")))}' "$tmp" >&2 2>/dev/null \
       || echo '(error body is not JSON, not shown)' >&2
     rm -f "$tmp"; return 1
   fi
@@ -270,6 +270,17 @@ Bodies for the other providers (same call, with the key passed as `_S="$VAR" jq 
 '{name:"llama-local", provider:"vllm", base_url:"http://gpu-host:8000/v1"}'
 ```
 
+Aliases give clients a short stable name. Org aliases (`/api/v1/orgs/$ORG_ID/model-aliases`) and team aliases (`/api/v1/orgs/$ORG_ID/teams/$TEAM_ID/model-aliases`) may point at a concrete id that a wildcard serves; only an alias on a pattern entry itself is rejected. Creation needs a user-bound key (the setup key is one):
+
+```bash
+VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
+TARGET_ID="<concrete id served by an entry>"
+jq -n --arg m "$TARGET_ID" '{alias:"fast", model_name:$m}' | vl POST "/api/v1/orgs/$ORG_ID/model-aliases" -d @- | jq '{id, alias, model_name}'
+vl GET "/api/v1/orgs/$ORG_ID/model-aliases" | jq -c '.[] | {alias, model_name}'
+```
+
+Expected: HTTP 201 (400 `unknown model` or `alias conflicts with model name`). The list is a bare array without pagination. Aliases are not listed in `/v1/models`, but requests may use them.
+
 Verify with what clients will see:
 
 ```bash
@@ -283,7 +294,7 @@ For a wildcard entry `GET /v1/models` lists concrete ids, not the pattern: the p
 
 A model without a price counts as zero cost. This silently weakens cost budgets and cost reports. Never invent a price. The only sources are the built-in list price catalog (models.dev data, USD per 1M tokens, step 4) and prices the user gives you.
 
-Show the user the prices from step 4 and the `snapshot_date`. Apply a price to an **exact** model only after the user confirms. Catalog prices are USD. If `$CURRENCY` is not `USD`, ask the user for the amount in their currency instead of converting yourself. Set `cached_input_price_per_1m` and `cache_write_price_per_1m` only when the catalog lists them:
+Show the user the prices from step 4 and the `snapshot_date`. Apply a price to an **exact** model only after the user confirms. Catalog prices are USD; a listed `0` is a real price of zero, `null` means not listed. If `$CURRENCY` is not `USD`, ask the user for the amount in their currency instead of converting yourself. Set `cached_input_price_per_1m` and `cache_write_price_per_1m` only when the catalog lists them:
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
@@ -304,7 +315,7 @@ vl GET /api/v1/pricing/suggestions \
   | jq '{unpriced_count, differs_count, currency, data: [.data[] | {model_name, provider, reason, pattern, read_only}]}'
 ```
 
-Expected: HTTP 200 listing only models that need attention (`unpriced`, or `differs` from the list price). `pattern: true` entries are wildcards, priced per request as above. Any exact `unpriced` model that is not self-hosted needs a price. `read_only: true` means the model comes from the config file; tell the user to edit it there. Self-hosted models have no list price and cost zero unless the user supplies one.
+Expected: HTTP 200 listing only models that need attention (`unpriced`, or `differs` from the list price). Wildcards that are priced from the catalog (see `catalog_priced_models` in step 9) do not appear here; a `pattern: true` entry is one the catalog cannot price. Any exact `unpriced` model that is not self-hosted needs a price. `read_only: true` means the model comes from the config file; tell the user to edit it there. Self-hosted models have no list price and cost zero unless the user supplies one.
 
 ### 6. Teams, users and keys
 
@@ -316,51 +327,60 @@ Limits on keys, teams and org memberships:
 - Where to put a budget: a **team** limit is a shared pool for all keys of that team. A **per-person** budget goes on the person's key, or on the person's org membership, which covers all of that person's keys (`PATCH /api/v1/orgs/$ORG_ID/members/<membership id>` with the same limit fields; find the membership with `vl_all "/api/v1/orgs/$ORG_ID/members"`).
 - Cost limits need a Pro license. Without it, a non-zero cost limit returns `403 feature_unavailable`. Token and request limits work in every edition. If you get this, tell the user and offer token limits instead of silently dropping the limit. Community also limits the number of teams (`403 limit_reached`).
 
-Create a team (token and rate limits, valid in every edition):
+Create a team. Add limits to the body only if the user asked for them (for example `"monthly_token_limit":40000000,"tokens_per_minute":400000`; valid in every edition):
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
-RESP=$(vl POST "/api/v1/orgs/$ORG_ID/teams" -d '{"name":"Platform","slug":"platform","monthly_token_limit":40000000,"tokens_per_minute":400000}') \
-  && jq '{id, name, slug, monthly_token_limit, tokens_per_minute}' <<<"$RESP" && vl_state TEAM_ID "$(jq -r .id <<<"$RESP")"
+RESP=$(vl POST "/api/v1/orgs/$ORG_ID/teams" -d '{"name":"Platform","slug":"platform"}') \
+  && jq '{id, name, slug}' <<<"$RESP" && vl_state TEAM_ID "$(jq -r .id <<<"$RESP")"
 ```
 
-Expected: HTTP 201. The slug is lowercase letters, digits and hyphens, 2 to 63 characters (409 `conflict` if it exists; then look the team up with `vl_all "/api/v1/orgs/$ORG_ID/teams"`). With a Pro license you can add `"monthly_cost_limit":"500.00"`.
+Expected: HTTP 201. The slug is lowercase letters, digits and hyphens, 2 to 63 characters (409 `conflict` if it exists; then look the team up with `vl_all "/api/v1/orgs/$ORG_ID/teams"`). A cost limit (`"monthly_cost_limit":"500.00"`) needs a Pro license.
 
-Create a user. The password is required (8 to 72 bytes); generate it straight into a mode-600 file and tell the user the path. Roles are `member`, `team_admin` or `org_admin`. To avoid handling passwords, use [invite links](../security/rbac.md#user-onboarding) instead (they need a user-bound key, which the setup key is):
+Create the users. The password is required (8 to 72 bytes); generate it straight into a mode-600 file and tell the user the path. Roles are `member`, `team_admin` or `org_admin`. Use lowercase letters and digits for `PERSON` (it becomes part of variable and file names). Ids are saved per person (`USER_ID_<person>`), so a second person never overwrites the first. To avoid handling passwords, use [invite links](../security/rbac.md#user-onboarding) instead (they need a user-bound key, which the setup key is):
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
-EMAIL="dev@example.com"; PERSON="dev"
-(umask 077; mkdir -p "$VL_DIR/passwords"); openssl rand -base64 18 | vl_save "$VL_DIR/passwords/$EMAIL.txt" || echo "password not saved"
-RESP=$(_S="$(cat "$VL_DIR/passwords/$EMAIL.txt")" jq -n --arg org "$ORG_ID" --arg email "$EMAIL" \
-  '{email:$email, display_name:"Dev One", password:$ENV._S, org_id:$org, role:"member"}' \
-  | vl POST /api/v1/users -d @-) \
-  && jq '{id, email, display_name, org_id, org_role}' <<<"$RESP" \
-  && vl_state PERSON "$PERSON" && vl_state USER_ID "$(jq -r .id <<<"$RESP")"
+(umask 077; mkdir -p "$VL_DIR/passwords")
+for PERSON in carla dan; do   # the people the user named; email is built as <person>@example.com
+  EMAIL="$PERSON@example.com"
+  openssl rand -base64 18 | vl_save "$VL_DIR/passwords/$EMAIL.txt" || { echo "password not saved"; continue; }
+  RESP=$(_S="$(cat "$VL_DIR/passwords/$EMAIL.txt")" jq -n --arg org "$ORG_ID" --arg email "$EMAIL" --arg n "$PERSON" \
+    '{email:$email, display_name:$n, password:$ENV._S, org_id:$org, role:"member"}' \
+    | vl POST /api/v1/users -d @-) \
+    && jq '{id, email, display_name, org_id, org_role}' <<<"$RESP" \
+    && vl_state "USER_ID_$PERSON" "$(jq -r .id <<<"$RESP")"
+done
 ```
 
-Expected: HTTP 201 (409 `conflict` if the email exists) with `org_id` and `org_role` of the new membership; check that the role is the one you asked for. `PERSON` and `USER_ID` are saved for the next blocks; for a second person run the block again with their values.
+Expected: HTTP 201 per user (409 `conflict` if the email exists) with `org_id` and `org_role` of the new membership; check that the role is the one you asked for.
 
-Add the user to the team (HTTP 201; role is `team_admin` or `member`) and check it:
+Add the users to the team (HTTP 201; role is `team_admin` or `member`) and check it:
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
-vl POST "/api/v1/orgs/$ORG_ID/teams/$TEAM_ID/members" -d "$(jq -n --arg u "$USER_ID" '{user_id:$u, role:"member"}')" | jq '{user_id, role}'
+for PERSON in carla dan; do
+  U="USER_ID_$PERSON"
+  vl POST "/api/v1/orgs/$ORG_ID/teams/$TEAM_ID/members" -d "$(jq -n --arg u "${!U}" '{user_id:$u, role:"member"}')" | jq '{user_id, role}'
+done
 vl_all "/api/v1/orgs/$ORG_ID/teams/$TEAM_ID/members" | jq -c '{user_id, role}'
 ```
 
-Create a key for the user, counted against the team. A user key with a `team_id` requires that the user is a member of that team (else 400 `user is not a member of the specified team`). Key types: `user_key` (needs `user_id`), `team_key` (needs `team_id`), `sa_key` (needs `service_account_id`; create the service account first with `POST /api/v1/orgs/$ORG_ID/service-accounts` and body `{"name":"ci-bot","team_id":"..."}`). Make one key per person and client, named `<person>-<client>` (`dev-claude-code`, `dev-codex`), so each can be revoked and measured alone. The plaintext key is shown once, so the block saves it to a file and never prints it. Run it again with `CLIENT="codex"` for the Codex key:
+Create one key per person and client, counted against the team, named `<person>-<client>` (`carla-claude-code`, `dan-codex`), so each can be revoked and measured alone. A user key with a `team_id` requires that the user is a member of that team (else 400 `user is not a member of the specified team`). Key types: `user_key` (needs `user_id`), `team_key` (needs `team_id`), `sa_key` (needs `service_account_id`; create the service account first with `POST /api/v1/orgs/$ORG_ID/service-accounts` and body `{"name":"ci-bot","team_id":"..."}`). The plaintext key is shown once, so the block saves it to `$VL_DIR/keys/<person>-<client>.key` and never prints it. The expiry is computed (RFC 3339; on macOS use `date -u -v+90d`):
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
-CLIENT="claude-code"
-RESP=$(jq -n --arg name "$PERSON-$CLIENT" --arg uid "$USER_ID" --arg tid "$TEAM_ID" \
-  '{name:$name, key_type:"user_key", user_id:$uid, team_id:$tid, monthly_token_limit:5000000, tokens_per_minute:200000, requests_per_minute:60, expires_at:"2027-06-30T00:00:00Z"}' \
-  | vl POST "/api/v1/orgs/$ORG_ID/keys" -d @-) && vl_savekey "$VL_DIR/keys/$PERSON-$CLIENT.key" <<<"$RESP"
+EXP=$(date -u -d '+90 days' +%Y-%m-%dT%H:%M:%SZ)
+for PC in carla:claude-code dan:codex; do   # person:client pairs
+  PERSON=${PC%%:*}; CLIENT=${PC#*:}; U="USER_ID_$PERSON"
+  RESP=$(jq -n --arg name "$PERSON-$CLIENT" --arg uid "${!U}" --arg tid "$TEAM_ID" --arg exp "$EXP" \
+    '{name:$name, key_type:"user_key", user_id:$uid, team_id:$tid, expires_at:$exp}' \
+    | vl POST "/api/v1/orgs/$ORG_ID/keys" -d @-) && vl_savekey "$VL_DIR/keys/$PERSON-$CLIENT.key" "KEY_ID_${PERSON}_${CLIENT//-/_}" <<<"$RESP"
+done
 unset RESP
 ```
 
-Expected: HTTP 201, the printed non-secret fields and the key file at `$VL_DIR/keys/<person>-<client>.key`. With a Pro license add `"monthly_cost_limit":"150.00"` for a per-person cost cap. Tell the user the path, never the value. A key for another person must reach them through a secure channel chosen by the user. Only org admins and system admins can set key limits. `expires_at` is optional and RFC 3339.
+Expected: HTTP 201, the printed non-secret fields and the key files. Add limits to the body only if the user asked for them: `monthly_token_limit`, `tokens_per_minute`, `requests_per_minute` (integers) and, with a Pro license, `monthly_cost_limit` (for example `"150.00"`). Tell the user the paths, never the values. A key for another person must reach them through a secure channel chosen by the user. Only org admins and system admins can set key limits.
 
 Verify (hints only):
 
@@ -371,7 +391,7 @@ vl_all "/api/v1/orgs/$ORG_ID/keys" | jq -c '{id, name, key_type, key_hint, month
 
 ### 7. Optional: model access and budget alerts
 
-Model access lists restrict which models a level may use. An empty list means no restriction. A list entry must name a model, an alias or a pattern entry, or match a pattern entry (`claude-opus-*` is accepted when a `claude-*` entry exists; otherwise 400 `unknown model: <name>`). A team or key list must be allowed by the levels above it. A key has no list until the call succeeds, so set it before you hand the key out. Levels: org (`/api/v1/orgs/$ORG_ID/model-access`), team (`.../teams/$TEAM_ID/model-access`) or key (`.../keys/<key id>/model-access`):
+Model access lists restrict which models a level may use. An empty list means no restriction. A list entry must name a model, an alias or a pattern entry, or match a pattern entry (`claude-opus-*` is accepted when a `claude-*` entry exists; otherwise 400 `unknown model: <name>`). A team or key list must be allowed by the levels above it. There is no per-provider allowlist: to restrict someone to one provider, list that provider's wildcard entries and exact entries (from step 2). A key has no list until the call succeeds, so set it before you hand the key out. Levels: org (`/api/v1/orgs/$ORG_ID/model-access`), team (`.../teams/$TEAM_ID/model-access`) or key (`.../keys/<key id>/model-access`):
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
@@ -398,20 +418,25 @@ Expected: HTTP 201 for the create. The test returns HTTP 200 even when delivery 
 
 ### 8. Clients
 
-Each client uses a key from step 6 that you wrote to a file. Never print it. Do not edit the user's shell profile or existing client configuration (`~/.bashrc`, `~/.zshrc`, `~/.codex/config.toml`) unless they ask. Write helper files into `$VL_DIR` and tell the user what to add.
-
-The scripts below read the key from a fixed place on the machine of the person who uses them: `$HOME/.config/voidllm/claude-code.key` and `$HOME/.config/voidllm/codex.key`. For the user you are working with, install their key there yourself (the Codex block below does it). For other people, the human hands over the script and the key file through a secure channel; you do not send them.
-
-**Claude Code.** Claude Code sends requests to `/v1/messages` under `ANTHROPIC_BASE_URL`. Set the base URL to the VoidLLM proxy root **without `/v1`**. The models it asks for must exist with `provider: anthropic` (the `claude-*` wildcard covers it), and a model setting must be a concrete id. Write a shell function the user can source, so that `claude-vl` uses VoidLLM and plain `claude` stays as it is:
+Each client uses a key from step 6 that you wrote to a file. Never print it. Do not edit the user's shell profile or existing client configuration (`~/.bashrc`, `~/.zshrc`, `~/.codex/config.toml`) unless they ask. Write the templates below into `$VL_DIR`, one per person and client, and tell the user what to add. The scripts read the key from the path in `KEY_ON_DEVICE`, the place where that person keeps their key. Installing the key there is a separate, optional step, only for the person who runs this agent and owns the key:
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
-install -d -m 700 "$HOME/.config/voidllm"
-install -m 600 "$VL_DIR/keys/$PERSON-claude-code.key" "$HOME/.config/voidllm/claude-code.key"
-cat > "$VL_DIR/claude-code.sh" <<EOF
+KEYFILE="$VL_DIR/keys/carla-claude-code.key"; KEY_ON_DEVICE="$HOME/.config/voidllm/carla-claude-code.key"
+install -d -m 700 "$(dirname "$KEY_ON_DEVICE")" && install -m 600 "$KEYFILE" "$KEY_ON_DEVICE"
+```
+
+Other people receive the script and their key file through a secure channel chosen by the user; you do not send them.
+
+**Claude Code.** Claude Code sends requests to `/v1/messages` under `ANTHROPIC_BASE_URL`. Set the base URL to the VoidLLM proxy root **without `/v1`**. The models it asks for must exist with `provider: anthropic` (the `claude-*` wildcard covers it), and a model setting must be a concrete id. The script defines `claude-vl`, so plain `claude` stays as it is:
+
+```bash
+VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
+PERSON="carla"; KEY_ON_DEVICE="\$HOME/.config/voidllm/$PERSON-claude-code.key"   # path on the person's machine
+cat > "$VL_DIR/claude-code-$PERSON.sh" <<EOF
 claude-vl() {
   ANTHROPIC_BASE_URL="$VL_PROXY" \\
-  ANTHROPIC_AUTH_TOKEN="\$(cat "\$HOME/.config/voidllm/claude-code.key")" \\
+  ANTHROPIC_AUTH_TOKEN="\$(cat "$KEY_ON_DEVICE")" \\
   ANTHROPIC_API_KEY= \\
   CLAUDE_CONFIG_DIR="\$HOME/.claude-vl" \\
   claude "\$@"
@@ -419,15 +444,13 @@ claude-vl() {
 EOF
 ```
 
-Tell the user to run `source` on the script (with its real path) and then `claude-vl`. Adding that line to `~/.bashrc` or `~/.zshrc` is their choice. `CLAUDE_CONFIG_DIR` keeps the VoidLLM sessions separate from the normal ones. To pin models, the user can set `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` to concrete ids. See [Coding Agents for Teams](coding-agents.md#claude-code).
+Tell the user to run `source` on the script (with its real path) and then `claude-vl`. Adding that line to `~/.bashrc` or `~/.zshrc` is their choice. `CLAUDE_CONFIG_DIR` keeps the VoidLLM sessions separate from the normal ones. To pin models, set `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` to concrete ids. See [Coding Agents for Teams](coding-agents.md#claude-code).
 
-**Codex.** Codex uses the Responses API. The model must be a VoidLLM model with provider `openai`, `custom`, `vllm` or `ollama` whose upstream supports `/responses`, set to a concrete id. Use a key of its own (`<person>-codex`, step 6). This block installs the key where the launcher reads it and writes the snippet and the launcher; the user adds the snippet to `~/.codex/config.toml` (keeping existing entries, and taking care if `model` or `model_provider` are already set) unless they ask you to do it:
+**Codex.** Codex uses the Responses API. The model must be a VoidLLM model with provider `openai`, `custom`, `vllm` or `ollama` whose upstream supports `/responses`, set to a concrete id: pick a current-generation chat id from `GET /v1/models`. Use a key of its own (`<person>-codex`, step 6). This block writes the config snippet and the launcher; the user adds the snippet to `~/.codex/config.toml` (keeping existing entries, and taking care if `model` or `model_provider` are already set) unless they ask you to do it:
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
-CODEX_MODEL="<concrete openai id>"
-install -d -m 700 "$HOME/.config/voidllm"
-install -m 600 "$VL_DIR/keys/$PERSON-codex.key" "$HOME/.config/voidllm/codex.key"
+PERSON="dan"; CODEX_MODEL="<concrete openai id>"; KEY_ON_DEVICE="\$HOME/.config/voidllm/$PERSON-codex.key"
 cat > "$VL_DIR/codex-config.toml" <<EOF
 model = "$CODEX_MODEL"
 model_provider = "voidllm"
@@ -438,12 +461,10 @@ base_url = "$VL_PROXY/v1"
 env_key = "VOIDLLM_API_KEY"
 wire_api = "responses"
 EOF
-cat > "$VL_DIR/codex.sh" <<'EOF'
-export VOIDLLM_API_KEY="$(cat "$HOME/.config/voidllm/codex.key")"
-EOF
+printf 'export VOIDLLM_API_KEY="$(cat "%s")"\n' "$KEY_ON_DEVICE" > "$VL_DIR/codex-$PERSON.sh"
 ```
 
-The user sources `codex.sh` before starting Codex. See [Coding Agents for Teams](coding-agents.md#codex-cli).
+The user sources `codex-<person>.sh` before starting Codex. See [Coding Agents for Teams](coding-agents.md#codex-cli).
 
 **Open WebUI.** Follow [Open WebUI](../deployment/open-webui.md): create a team key and pass it as `OPENAI_API_KEY` with `OPENAI_API_BASE_URL` set to the proxy URL plus `/v1`.
 
@@ -451,7 +472,7 @@ The user sources `codex.sh` before starting Codex. See [Coding Agents for Teams]
 
 ### 9. Verify, rotate, revoke and report
 
-Do all checks before you revoke the setup key. Send one tiny request per model, with a small token cap and a fixed neutral prompt, using a concrete id. Test each person's models with that person's key (`VL_KEYFILE` makes `vl` use that file), so that their budget shows usage and their access list is exercised. Ask the user first if there are more than a handful of models or if any is expensive. Use the endpoint that fits the model type:
+Do all checks before you revoke the setup key. Send one tiny request per model, with a small token cap and a fixed neutral prompt, using a concrete id. Test each person's models with that person's key (`VL_KEYFILE` makes `vl` use that file; every block below sets `KEYFILE` explicitly), so that their budget shows usage and their access list is exercised. Ask the user first if there are more than a handful of models or if any is expensive. Use the endpoint that fits the model type:
 
 | Model type | Request |
 |---|---|
@@ -462,13 +483,12 @@ Do all checks before you revoke the setup key. Send one tiny request per model, 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
 CLAUDE_ID="<concrete claude id>"; OPENAI_ID="<concrete openai id>"
-export VL_KEYFILE="$VL_DIR/keys/$PERSON-claude-code.key"
+KEYFILE="$VL_DIR/keys/carla-claude-code.key"
 jq -n --arg m "$CLAUDE_ID" '{model:$m, max_tokens:8, messages:[{role:"user",content:"Reply with the single word ok"}]}' \
-  | vl POST /v1/chat/completions -d @- | jq '{model, usage}'
-export VL_KEYFILE="$VL_DIR/keys/$PERSON-codex.key"
+  | VL_KEYFILE="$KEYFILE" vl POST /v1/chat/completions -d @- | jq '{model, usage}'
+KEYFILE="$VL_DIR/keys/dan-codex.key"
 jq -n --arg m "$OPENAI_ID" '{model:$m, max_completion_tokens:16, messages:[{role:"user",content:"Reply with the single word ok"}]}' \
-  | vl POST /v1/chat/completions -d @- | jq '{model, usage}'
-unset VL_KEYFILE
+  | VL_KEYFILE="$KEYFILE" vl POST /v1/chat/completions -d @- | jq '{model, usage}'
 ```
 
 Expected: HTTP 200 with `usage`. If a request fails, use the errors table below. Skip the lines for clients you did not set up.
@@ -477,9 +497,9 @@ When Codex is a client, test the Responses API with the Codex key (the model nee
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
-OPENAI_ID="<concrete openai id>"
+OPENAI_ID="<concrete openai id>"; KEYFILE="$VL_DIR/keys/dan-codex.key"
 jq -n --arg m "$OPENAI_ID" '{model:$m, max_output_tokens:16, input:"Reply with the single word ok"}' \
-  | VL_KEYFILE="$VL_DIR/keys/$PERSON-codex.key" vl POST /v1/responses -d @- | jq '{status, model, usage}'
+  | VL_KEYFILE="$KEYFILE" vl POST /v1/responses -d @- | jq '{status, model, usage}'
 ```
 
 Expected: `status: "completed"`. Any other status (`incomplete`, `failed`) is a failed check; report it.
@@ -488,9 +508,9 @@ When Claude Code is a client, also test the native endpoint the way Claude Code 
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
-CLAUDE_ID="<concrete claude id>"
+CLAUDE_ID="<concrete claude id>"; KEYFILE="$VL_DIR/keys/carla-claude-code.key"
 jq -n --arg m "$CLAUDE_ID" '{model:$m, max_tokens:8, messages:[{role:"user",content:"Reply with the single word ok"}]}' \
-  | VL_KEYFILE="$VL_DIR/keys/$PERSON-claude-code.key" vl POST /v1/messages -H 'anthropic-version: 2023-06-01' -d @- | jq '{type, model, usage}'
+  | VL_KEYFILE="$KEYFILE" vl POST /v1/messages -H 'anthropic-version: 2023-06-01' -d @- | jq '{type, model, usage}'
 ```
 
 Expected: HTTP 200 with `type: "message"`.
@@ -499,9 +519,9 @@ If you set a model access list in step 7, test it as a restriction. Use a concre
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
-DENIED_ID="<concrete id served by an entry, outside the list>"
+DENIED_ID="<concrete id served by an entry, outside the list>"; KEYFILE="<key file of the restricted person, e.g. $VL_DIR/keys/dan-codex.key>"
 jq -n --arg m "$DENIED_ID" '{model:$m, max_tokens:8, messages:[{role:"user",content:"Reply with the single word ok"}]}' \
-  | VL_KEYFILE="$VL_DIR/keys/$PERSON-claude-code.key" vl POST /v1/chat/completions -d @-
+  | VL_KEYFILE="$KEYFILE" vl POST /v1/chat/completions -d @-
 ```
 
 Expected: HTTP 403 with `model_access_denied` (shown on stderr). Any other result means the restriction is not in effect.
@@ -520,7 +540,7 @@ The bootstrap admin key in the env file has no expiry and stays valid. Recommend
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
-BOOT_ID=$(vl_all "/api/v1/orgs/$ORG_ID/keys" | jq -r 'select(.name=="Bootstrap Admin Key") | .id' | head -n1)
+BOOT_ID=$(vl_all "/api/v1/orgs/$ORG_ID/keys" | jq -r 'select(.name|startswith("Bootstrap Admin Key")) | select(.name|endswith("(rotated)")|not) | .id' | head -n1)
 [ -n "$BOOT_ID" ] || echo "bootstrap key not found"
 RESP=$(vl POST "/api/v1/orgs/$ORG_ID/keys/$BOOT_ID/rotate") && vl_savekey "$VL_DIR/admin.key" "" .new_key.key <<<"$RESP" \
   && VL_KEYFILE="$VL_DIR/admin.key" vl GET /api/v1/me | jq '{email, role}' \
@@ -529,7 +549,16 @@ RESP=$(vl POST "/api/v1/orgs/$ORG_ID/keys/$BOOT_ID/rotate") && vl_savekey "$VL_D
 unset RESP
 ```
 
-Expected: HTTP 200 for the rotation, HTTP 200 for `/me` with `role: "system_admin"` using the new key from the mode-600 file `$VL_DIR/admin.key`, then HTTP 204 for the delete. If any step fails, the chain stops and the old key stays valid until its grace period ends. Remove the `VOIDLLM_ADMIN_API_KEY` line from the env file or replace its value with the new key, with the user's agreement. Tell the user to keep `admin.key` in a password manager and delete the file.
+Expected: HTTP 200 for the rotation, HTTP 200 for `/me` with `role: "system_admin"` using the new key from the mode-600 file `$VL_DIR/admin.key`, then HTTP 204 for the delete. If any step fails, the chain stops and the old key stays valid until its grace period ends. With the user's agreement, replace the `VOIDLLM_ADMIN_API_KEY` line in the env file with the new key (the value never appears in an argument):
+
+```bash
+VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
+ENVF="${VL_ENV:-$VL_DIR/voidllm.env}"; T=$(umask 077; mktemp "$ENVF.XXXXXX") \
+  && { grep -v '^VOIDLLM_ADMIN_API_KEY=' "$ENVF"; printf 'VOIDLLM_ADMIN_API_KEY=%s\n' "$(cat "$VL_DIR/admin.key")"; } > "$T" \
+  && chmod 600 "$T" && mv "$T" "$ENVF" && echo "env file updated"
+```
+
+Tell the user to keep `admin.key` in a password manager and delete the file.
 
 Revoke the setup key and delete the local copy only after both checks confirm it (HTTP 204 for the delete, then 401 for the old key):
 
@@ -539,7 +568,8 @@ vl DELETE "/api/v1/orgs/$ORG_ID/keys/$SETUP_KEY_ID" >/dev/null 2>&1; DEL=$VL_COD
 vl GET /api/v1/me >/dev/null 2>&1; ME=$VL_CODE
 if [ "$DEL" = 204 ] && [ "$ME" = 401 ]; then rm -f "$VL_DIR/setup.key" && echo "setup key revoked, local copy removed"
 else echo "revoke NOT confirmed (delete=$DEL, me=$ME): keep setup.key and tell the user"; fi
-VL_KEYFILE="$VL_DIR/keys/$PERSON-claude-code.key" vl GET /api/v1/me | jq '{email, role}'
+KEYFILE="<a person's key file from step 6>"
+VL_KEYFILE="$KEYFILE" vl GET /api/v1/me | jq '{email, role}'
 ```
 
 The last line shows that the user's own key still works. `rm` does not guarantee that the bytes are gone from the disk (SSDs, snapshots, backups); the revocation is what makes the key useless. Final summary for the user, without any secret: the instance URL and version, the licence edition, the models created (and which are wildcards), the prices applied and the ones still missing, the teams, users and keys created (names and key hints only) and the path of each key file and password file, the limits set, the alert channel if any, the client files written (`claude-code.sh`, `codex.sh`, the `config.toml` change), and the open items. If you did not rotate the bootstrap admin key, say that it is still valid and has no expiry, and recommend rotating it or moving it out of the env file.
