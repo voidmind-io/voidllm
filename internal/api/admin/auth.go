@@ -108,9 +108,10 @@ func (h *Handler) Login(c fiber.Ctx) error {
 	// Brute-force protection: per-IP rate limit and per-account lockout.
 	// Called after field validation so that missing-field 400s are not throttled.
 	if h.LoginThrottle != nil {
-		if err := h.LoginThrottle.Allow(audit.ClientIP(c), req.Email); err != nil {
+		clientIP := audit.ClientIP(c)
+		if err := h.LoginThrottle.Allow(clientIP, req.Email); err != nil {
 			h.Log.LogAttrs(c.Context(), slog.LevelWarn, "login throttled",
-				slog.String("ip", audit.ClientIP(c)),
+				slog.String("ip", clientIP),
 				slog.String("email", req.Email),
 			)
 			// Burn bcrypt time before returning 429 so that a throttled response

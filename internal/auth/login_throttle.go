@@ -66,6 +66,13 @@ func NewLoginThrottle() *LoginThrottle {
 	return &LoginThrottle{now: time.Now}
 }
 
+// NewLoginThrottleWithClock constructs a LoginThrottle that reads the current
+// time from now. It lets tests fix the one-minute window instead of depending
+// on the wall clock.
+func NewLoginThrottleWithClock(now func() time.Time) *LoginThrottle {
+	return &LoginThrottle{now: now}
+}
+
 // Allow checks whether a login attempt from ip for email should be permitted.
 // It must be called before credential verification. Every call — whether the
 // credentials turn out to be valid or not — counts toward the per-IP limit.

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -34,7 +33,9 @@ type ServerConfig struct {
 	Admin AdminConfig `yaml:"admin"`
 	// TrustedProxies lists the reverse proxies whose forwarded client address
 	// is believed. Entries are IP addresses, CIDR ranges, or the keywords
-	// "private", "loopback" and "linklocal". Empty (the default) means the TCP
+	// "private", "loopback" and "linklocal". Every address inside a listed
+	// range is skipped when the forwarded header is read, so list only the
+	// proxies themselves. Empty (the default) means the TCP
 	// peer address is always used as the client address.
 	TrustedProxies []string `yaml:"trusted_proxies"`
 	// ProxyHeader is the request header that carries the client address when
@@ -51,6 +52,24 @@ type TrustedProxySet struct {
 	Addresses []string
 	// Private, Loopback and LinkLocal are set by the matching keywords.
 	Private, Loopback, LinkLocal bool
+}
+
+// IsHeaderToken reports whether s is a valid HTTP field name, which RFC 9110
+// section 5.6.2 defines as a non-empty token of tchar characters.
+func IsHeaderToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		switch {
+		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9':
+		case strings.IndexByte("!#$%&'*+-.^_`|~", ch) >= 0:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // ParseTrustedProxies validates the entries of server.trusted_proxies and
@@ -80,7 +99,7 @@ func ParseTrustedProxies(entries []string) (TrustedProxySet, error) {
 				errs = append(errs, fmt.Errorf("server.trusted_proxies[%d]: invalid CIDR %q", i, e))
 				continue
 			}
-		} else if _, err := netip.ParseAddr(e); err != nil {
+		} else if net.ParseIP(e) == nil {
 			errs = append(errs, fmt.Errorf("server.trusted_proxies[%d]: %q is not an IP address, CIDR range or one of private, loopback, linklocal", i, e))
 			continue
 		}

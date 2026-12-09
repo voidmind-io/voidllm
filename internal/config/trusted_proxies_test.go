@@ -36,9 +36,13 @@ func TestTrustedProxiesConfig(t *testing.T) {
 		{"header without proxies is ignored", "  proxy_header: X-Real-IP\n", "X-Real-IP", ""},
 		{"invalid cidr", "  trusted_proxies: [\"10.0.0.0/33\"]\n", "", "server.trusted_proxies[0]: invalid CIDR"},
 		{"invalid ip", "  trusted_proxies: [\"300.1.1.1\"]\n", "", "server.trusted_proxies[0]"},
+		{"ipv6 zone", "  trusted_proxies: [\"fe80::1%eth0\"]\n", "", "server.trusted_proxies[0]"},
+		{"ipv6 zone cidr", "  trusted_proxies: [\"fe80::%eth0/64\"]\n", "", "invalid CIDR"},
+		{"host name", "  trusted_proxies: [\"proxy.internal\"]\n", "", "server.trusted_proxies[0]"},
 		{"unknown keyword", "  trusted_proxies: [internal]\n", "", "private, loopback, linklocal"},
 		{"empty entry", "  trusted_proxies: [\"\"]\n", "", "must not be empty"},
 		{"blank header", "  trusted_proxies: [private]\n  proxy_header: \"  \"\n", "", "server.proxy_header"},
+		{"header with slash", "  trusted_proxies: [private]\n  proxy_header: \"X/Y\"\n", "", "server.proxy_header"},
 		{"header with colon", "  trusted_proxies: [private]\n  proxy_header: \"X-Forwarded-For:\"\n", "", "server.proxy_header"},
 	}
 	for _, tc := range tests {
@@ -73,5 +77,22 @@ func TestParseTrustedProxies(t *testing.T) {
 	}
 	if len(set.Addresses) != 2 || set.Addresses[0] != "10.1.2.3" || set.Addresses[1] != "172.16.0.0/12" {
 		t.Errorf("Addresses = %v", set.Addresses)
+	}
+}
+
+// TestIsHeaderToken checks the RFC 9110 token rule for proxy_header.
+func TestIsHeaderToken(t *testing.T) {
+	t.Parallel()
+	valid := []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "CF-Connecting-IP", "a_b.c~d"}
+	invalid := []string{"", " ", "X Real", "X-Real:", "X,Y", "X;Y", "X\tY", "X/Y", "Ünï", "X(Y)", "X\"Y\""}
+	for _, s := range valid {
+		if !config.IsHeaderToken(s) {
+			t.Errorf("IsHeaderToken(%q) = false, want true", s)
+		}
+	}
+	for _, s := range invalid {
+		if config.IsHeaderToken(s) {
+			t.Errorf("IsHeaderToken(%q) = true, want false", s)
+		}
 	}
 }

@@ -124,8 +124,8 @@ func (c *Config) validate() error {
 		if _, err := ParseTrustedProxies(c.Server.TrustedProxies); err != nil {
 			errs = append(errs, err)
 		}
-		if h := c.Server.ProxyHeader; strings.TrimSpace(h) == "" || strings.ContainsAny(h, " \t:,;\r\n") {
-			errs = append(errs, fmt.Errorf("server.proxy_header: must be a valid header name when server.trusted_proxies is set, got %q", h))
+		if h := c.Server.ProxyHeader; !IsHeaderToken(h) {
+			errs = append(errs, fmt.Errorf("server.proxy_header: must be a valid HTTP header name (RFC 9110 token) when server.trusted_proxies is set, got %q", h))
 		}
 	}
 
