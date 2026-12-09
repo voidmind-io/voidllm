@@ -80,7 +80,7 @@ docker run -p 8080:8080 \
   ghcr.io/voidmind-io/voidllm:latest
 ```
 
-On first start VoidLLM prints bootstrap credentials to stdout (shown below) - no config file is required. Add models in the UI, or mount a `voidllm.yaml` to declare them (see [Configuration](#configuration)).
+On first start VoidLLM prints bootstrap credentials to stderr (shown below) - no config file is required. Add models in the UI, or mount a `voidllm.yaml` to declare them (see [Configuration](#configuration)).
 
 ### Binary (no Docker needed)
 
@@ -96,7 +96,7 @@ export VOIDLLM_ENCRYPTION_KEY=$(openssl rand -base64 32)
 
 Available for: Linux (amd64, arm64), Windows (amd64, arm64), macOS (amd64, arm64).
 
-On first start, VoidLLM prints your credentials to stdout:
+On first start, VoidLLM prints your credentials once, to stderr:
 
 ```
 ========================================
@@ -254,6 +254,7 @@ This is the Claude Code format (it needs `"type": "http"`). Cursor uses the same
 | Configuration | [All YAML settings](docs/configuration.md) |
 | Docker | [Docker deployment](docs/deployment/docker.md) |
 | Kubernetes | [Helm chart](docs/deployment/kubernetes.md) |
+| Agent setup | [Let an AI agent set up your instance](docs/guides/agent-setup.md) |
 | Open WebUI | [Open WebUI + Ollama recipe](docs/deployment/open-webui.md) |
 | Providers | [OpenAI, Anthropic, Azure, Gemini, Vertex AI, AWS Bedrock, Ollama, vLLM](docs/models/providers.md) |
 | Load Balancing | [Strategies, failover, circuit breakers](docs/models/load-balancing.md) |

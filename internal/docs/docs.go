@@ -10516,11 +10516,10 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "total": {
-                    "description": "Total is the number of distinct valid model ids the upstream reported,\nbefore the cap. Only present together with Models.\nPresent (possibly 0) whenever a models-list probe ran.",
+                    "description": "Total is the number of distinct valid model ids the upstream reported,\nbefore the cap. Present (0 when the response held no valid ids) only\nwhen a models-list probe ran; absent for chat probes.",
                     "type": "integer"
                 },
                 "truncated": {
-                    "description": "Truncated is true when Models holds fewer ids than Total or the upstream\nreported more pages than the single page read. Present (possibly false)\nwhenever a models-list probe ran.",
                     "type": "boolean"
                 }
             }

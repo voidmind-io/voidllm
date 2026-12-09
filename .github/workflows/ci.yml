@@ -51,6 +51,16 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: OpenAPI spec is up to date
+        run: |
+          go run github.com/swaggo/swag/cmd/swag@v1.16.6 init \
+            -g cmd/voidllm/docs.go -o internal/docs --parseInternal --parseDependency
+          cp internal/docs/swagger.yaml docs/api/swagger.yaml
+          if ! git diff --exit-code -- internal/docs docs/api/swagger.yaml; then
+            echo "::error::The OpenAPI spec is out of date. Run: go run github.com/swaggo/swag/cmd/swag@v1.16.6 init -g cmd/voidllm/docs.go -o internal/docs --parseInternal --parseDependency && cp internal/docs/swagger.yaml docs/api/swagger.yaml, then commit the result."
+            exit 1
+          fi
+
       - name: Test
         env:
           VOIDLLM_TEST_POSTGRES_DSN: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable

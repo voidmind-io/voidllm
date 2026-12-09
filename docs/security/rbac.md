@@ -85,6 +85,35 @@ Cost budgets need a Pro license (or higher):
   The license is checked on each request, so enforcement starts and stops
   without a restart.
 
+### Limit spend on one model
+
+There is no per-model budget. Limits apply to a key, user, team or org across all the models it may use. To cap what is spent on one expensive model, give that model its own key and restrict the key to it:
+
+1. Create a `claude-opus-*` pattern entry first (`POST /api/v1/models` with `match_prefix: true`, the same provider and credentials as your `claude-*` entry), or plan to list concrete ids. An allowlist entry must be the name of an existing entry, an alias, or a concrete id that a pattern entry serves; `claude-opus-*` is otherwise rejected with 400 `unknown model`.
+2. Create a key for the purpose, either a service-account key (`key_type: sa_key`) or a user key, with a `monthly_cost_limit` (Pro). The key can use every model until step 3 succeeds: if that call fails, delete the key and start again.
+3. Restrict that key to the model with a key allowlist: `PUT /api/v1/orgs/:org_id/keys/:key_id/model-access` with `{"models": ["claude-opus-*"]}`. The models must also be allowed at the org and team level.
+4. Hand out that key only for work that needs the expensive model. Everything else uses the normal keys, which can exclude the model with their own allowlist.
+
+The key never appears on the command line or in the output here: the admin key goes in through a header file, and the minted key is saved to a mode-600 file.
+
+```bash
+umask 077
+printf 'Authorization: Bearer %s\n' "$ADMIN_KEY" > admin.hdr   # file with mode 600; delete it afterwards
+curl -sS -X POST "$VOIDLLM/api/v1/orgs/$ORG_ID/keys" \
+  -H @admin.hdr -H "Content-Type: application/json" \
+  -d "$(jq -n --arg sa "$SA_ID" '{name:"opus-budget", key_type:"sa_key", service_account_id:$sa, monthly_cost_limit:"200.00"}')" \
+  > resp.json
+jq -r .key resp.json > opus-budget.key && KEY_ID=$(jq -r .id resp.json)   # the key stays in the file
+rm resp.json
+
+curl -sS -X PUT "$VOIDLLM/api/v1/orgs/$ORG_ID/keys/$KEY_ID/model-access" \
+  -H @admin.hdr -H "Content-Type: application/json" \
+  -d '{"models": ["claude-opus-*"]}'
+rm admin.hdr
+```
+
+The cap is per key: ten such keys have ten budgets, and a team's total spend on the model is not limited as a whole. To bound a whole team, also set a team cost limit, which applies to all of that team's keys together.
+
 ### Who may set limits
 
 The same rules apply to request, token and cost limits:
