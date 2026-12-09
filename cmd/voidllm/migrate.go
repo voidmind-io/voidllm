@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,6 +62,16 @@ var selfReferencingColumns = map[string]string{
 	"models": "fallback_model_id",
 }
 
+// timestampColumns lists, per table, the TEXT timestamp columns that are
+// reformatted into the canonical layout while copying, because source and
+// target dialects render CURRENT_TIMESTAMP differently and readers parse
+// these columns strictly.
+var timestampColumns = map[string][]string{
+	"usage_events":   {"created_at"},
+	"mcp_tool_calls": {"created_at"},
+	"output_schemas": {"inferred_at"},
+}
+
 // runMigrate is the entry point for the "migrate" subcommand. It opens source
 // and target databases, applies schema migrations to the target, clears all
 // target tables in reverse FK order, then copies all rows from each table in
@@ -97,6 +109,17 @@ func runMigrate(args []string) {
 	}
 	fmt.Println()
 
+	if sameDatabase(srcDriver, srcDSN, dstDriver, dstDSN) {
+		fmt.Fprintln(os.Stderr, "Source and target are the same database. Refusing to continue.")
+		os.Exit(1)
+	}
+	if srcDriver == "sqlite" {
+		if _, err := os.Stat(srcDSN); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to open source: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
 	srcDB, err := db.Open(ctx, config.DatabaseConfig{
 		Driver: srcDriver,
 		DSN:    srcDSN,
@@ -117,23 +140,38 @@ func runMigrate(args []string) {
 	}
 	defer dstDB.Close()
 
-	if !*dryRun {
+	if err := executeMigration(ctx, srcDB, dstDB, dstDriver, *dryRun); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
+	}
+}
+
+// executeMigration verifies the source, then (unless dryRun) migrates the
+// target schema, clears it, copies every table and normalizes timestamps. All
+// source checks run before the target is modified in any way. It prints
+// progress to stdout and returns the first error.
+func executeMigration(ctx context.Context, srcDB, dstDB *db.DB, dstDriver string, dryRun bool) error {
+	if err := checkSourceSchema(ctx, srcDB); err != nil {
+		return fmt.Errorf("source check failed: %w", err)
+	}
+	if err := checkSourceRows(ctx, srcDB); err != nil {
+		return fmt.Errorf("source check failed: %w", err)
+	}
+	hasLicense, err := sourceHasLicense(ctx, srcDB)
+	if err != nil {
+		return fmt.Errorf("source check failed: %w", err)
+	}
+
+	if !dryRun {
 		fmt.Print("Running schema migrations on target... ")
 		if err := db.RunMigrations(ctx, dstDB.SQL(), dstDB.Dialect(), slog.Default()); err != nil {
-			fmt.Fprintf(os.Stderr, "failed: %v\n", err)
-			os.Exit(1)
+			return fmt.Errorf("failed: %w", err)
 		}
 		fmt.Println("done")
 
-		// Clear target in reverse FK order (children before parents) so that
-		// foreign-key constraints are never violated during the wipe.
 		fmt.Print("Clearing target tables... ")
-		for i := len(migrationOrder) - 1; i >= 0; i-- {
-			table := migrationOrder[i]
-			if _, err := dstDB.SQL().ExecContext(ctx, "DELETE FROM "+table); err != nil {
-				fmt.Fprintf(os.Stderr, "failed to clear %s: %v\n", table, err)
-				os.Exit(1)
-			}
+		if err := clearTarget(ctx, dstDB); err != nil {
+			return fmt.Errorf("failed: %w", err)
 		}
 		fmt.Println("done")
 	}
@@ -143,39 +181,171 @@ func runMigrate(args []string) {
 	start := time.Now()
 
 	for _, table := range migrationOrder {
-		count, err := migrateTable(ctx, srcDB, dstDB, table, *dryRun)
+		count, err := migrateTable(ctx, srcDB, dstDB, table, dryRun)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "  %-20s FAILED: %v\n", table, err)
-			fmt.Fprintf(os.Stderr, "\nMigration aborted. Fix the issue and re-run.\n")
-			fmt.Fprintf(os.Stderr, "Completed tables are committed. Failed table was rolled back.\n")
-			os.Exit(1)
+			return fmt.Errorf("  %-20s FAILED: %w\n\nMigration aborted. Fix the issue and re-run.\nCompleted tables are committed. Failed table was rolled back.", table, err)
 		}
-		fmt.Printf("  %-20s %s rows %s\n", table, formatCount(count), checkmark(*dryRun))
+		fmt.Printf("  %-20s %s rows %s\n", table, formatCount(count), checkmark(dryRun))
 		totalRows += count
 	}
 
 	elapsed := time.Since(start)
-	fmt.Printf("\nMigration %s. %s total rows %s in %v.\n",
-		modeLabel(*dryRun), formatCount(totalRows),
-		actionLabel(*dryRun), elapsed.Round(time.Millisecond))
 
-	if !*dryRun {
-		// Safety net: re-run the same normalization RunMigrations applies on
-		// startup, in case any created_at or expires_at value survived the
-		// per-row reformatting above in a non-canonical shape (e.g. a source
-		// dialect quirk migrateTable's parser did not anticipate).
-		fmt.Print("Normalizing timestamps on target... ")
-		if err := db.NormalizeEventTimestamps(ctx, dstDB.SQL(), dstDB.Dialect(), slog.Default()); err != nil {
-			fmt.Fprintf(os.Stderr, "failed: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Println("done")
-
-		fmt.Println("Note: encrypted columns (upstream keys, MCP tokens, alert URLs) were copied as-is;")
-		fmt.Println("      keep using the same VOIDLLM_ENCRYPTION_KEY. The settings table (instance id,")
-		fmt.Println("      cached licence) was copied too: stop the old instance before starting the new one.")
-		fmt.Printf("You can now switch database.driver to %q in your config.\n", dstDriver)
+	if dryRun {
+		fmt.Printf("\nMigration %s. %s total rows %s in %v.\n",
+			modeLabel(true), formatCount(totalRows), actionLabel(true), elapsed.Round(time.Millisecond))
+		return nil
 	}
+
+	// Safety net: re-run the same normalization RunMigrations applies on
+	// startup, in case any timestamp survived the per-row reformatting above in
+	// a non-canonical shape.
+	fmt.Print("Normalizing timestamps on target... ")
+	if err := db.NormalizeEventTimestamps(ctx, dstDB.SQL(), dstDB.Dialect(), slog.Default()); err != nil {
+		return fmt.Errorf("failed: %w", err)
+	}
+	fmt.Println("done")
+
+	fmt.Printf("\nMigration %s. %s total rows %s in %v.\n",
+		modeLabel(false), formatCount(totalRows), actionLabel(false), elapsed.Round(time.Millisecond))
+	fmt.Println()
+	fmt.Println("All encrypted columns (upstream keys, MCP tokens and OAuth secrets, alert URLs and")
+	fmt.Println("signing secrets) were copied as stored. The new instance must use the same encryption")
+	fmt.Println("key: settings.encryption_key from the YAML, or VOIDLLM_ENCRYPTION_KEY when that is unset.")
+	if hasLicense {
+		fmt.Println("The settings table, including the cached licence and the instance id, was copied too.")
+		fmt.Println("Stop the old instance before starting one on the new database.")
+	}
+	fmt.Printf("To switch, set database.driver to %q and database.dsn to the target DSN in your config.\n", dstDriver)
+	return nil
+}
+
+// clearTarget deletes every row from every migrated table in a single
+// transaction, children before parents, so a failure leaves the target
+// untouched.
+func clearTarget(ctx context.Context, dst *db.DB) error {
+	tx, err := dst.SQL().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // superseded by Commit on the success path
+	for i := len(migrationOrder) - 1; i >= 0; i-- {
+		table := migrationOrder[i]
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
+			return fmt.Errorf("clear %s: %w", table, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+// checkSourceSchema verifies that the source database has exactly the schema
+// migrations this binary knows. A source that is older or newer cannot be
+// copied column for column into a target migrated by this binary.
+func checkSourceSchema(ctx context.Context, src *db.DB) error {
+	expected, err := db.MigrationNames()
+	if err != nil {
+		return err
+	}
+	rows, err := src.SQL().QueryContext(ctx, "SELECT filename FROM schema_migrations")
+	if err != nil {
+		return fmt.Errorf("read source schema_migrations (is this a VoidLLM database?): %w", err)
+	}
+	defer rows.Close()
+	var applied []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return fmt.Errorf("scan schema_migrations: %w", err)
+		}
+		applied = append(applied, name)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read source schema_migrations: %w", err)
+	}
+	var unknown, missing []string
+	for _, n := range applied {
+		if !slices.Contains(expected, n) {
+			unknown = append(unknown, n)
+		}
+	}
+	for _, n := range expected {
+		if !slices.Contains(applied, n) {
+			missing = append(missing, n)
+		}
+	}
+	if len(unknown) > 0 {
+		return fmt.Errorf("the source schema is newer than this binary (unknown migrations: %s); use the VoidLLM version that created the source", strings.Join(unknown, ", "))
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the source schema is older than this binary (missing migrations: %s); start the source instance once with this VoidLLM version so it migrates itself, then re-run", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// checkSourceRows counts the rows of every migrated table in the source. A
+// failing count means the source does not match the expected schema.
+func checkSourceRows(ctx context.Context, src *db.DB) error {
+	for _, table := range migrationOrder {
+		var n int
+		if err := src.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil {
+			return fmt.Errorf("count source %s: %w", table, err)
+		}
+	}
+	return nil
+}
+
+// sourceHasLicense reports whether the source settings table holds a cached
+// licence.
+func sourceHasLicense(ctx context.Context, src *db.DB) (bool, error) {
+	var n int
+	if err := src.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM settings WHERE key = 'license_jwt'").Scan(&n); err != nil {
+		return false, fmt.Errorf("read source settings: %w", err)
+	}
+	return n > 0, nil
+}
+
+// sameDatabase reports whether two driver and DSN pairs address the same
+// database. SQLite DSNs are compared by absolute, symlink-resolved path.
+// PostgreSQL DSNs are compared by host, port, database name and search_path.
+func sameDatabase(srcDriver, srcDSN, dstDriver, dstDSN string) bool {
+	if srcDriver != dstDriver {
+		return false
+	}
+	if srcDriver == "sqlite" {
+		return canonicalPath(srcDSN) == canonicalPath(dstDSN)
+	}
+	return postgresIdentity(srcDSN) == postgresIdentity(dstDSN)
+}
+
+// canonicalPath returns the absolute path of p with symlinks resolved when the
+// file exists.
+func canonicalPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	return abs
+}
+
+// postgresIdentity reduces a PostgreSQL URL to the parts that select a
+// database: host, port, database name and search_path. Credentials are
+// ignored. An unparsable DSN is returned unchanged.
+func postgresIdentity(dsn string) string {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return dsn
+	}
+	port := u.Port()
+	if port == "" {
+		port = "5432"
+	}
+	return strings.ToLower(u.Hostname()) + ":" + port + u.Path + "?" + u.Query().Get("search_path")
 }
 
 // maxSQLiteParams is the default SQLITE_MAX_VARIABLE_NUMBER limit.
@@ -198,9 +368,8 @@ func batchRows(columnCount int) int {
 // inserted before the failure; the transaction is rolled back automatically
 // via the deferred call.
 //
-// For the usage_events and mcp_tool_calls tables, the created_at column is reformatted into the
-// canonical UTC timestamp shape (db.FormatTimestamp) as each row is copied,
-// since source and target may use different dialects with different
+// The columns listed in timestampColumns are reformatted into the canonical
+// UTC timestamp shape (db.FormatTimestamp) as each row is copied, since source and target may use different dialects with different
 // CURRENT_TIMESTAMP text renderings. A value that cannot be parsed is copied
 // unchanged and counted; runMigrate prints a warning with the count once
 // copying finishes, and the caller runs db.NormalizeEventTimestamps on the
@@ -229,16 +398,13 @@ func migrateTable(ctx context.Context, src, dst *db.DB, table string, dryRun boo
 
 	batchSize := batchRows(len(columns))
 
-	createdAtIdx := -1
-	if table == "usage_events" || table == "mcp_tool_calls" {
-		for i, c := range columns {
-			if c == "created_at" {
-				createdAtIdx = i
-				break
-			}
+	var tsIdx []int
+	for i, c := range columns {
+		if slices.Contains(timestampColumns[table], c) {
+			tsIdx = append(tsIdx, i)
 		}
 	}
-	unparseableCreatedAt := 0
+	unparseableTimestamps := 0
 
 	// Self-referencing foreign keys are inserted as NULL and restored once all
 	// rows exist, so row order and batch boundaries never matter.
@@ -307,12 +473,12 @@ func migrateTable(ctx context.Context, src, dst *db.DB, table string, dryRun boo
 			rowCopy[selfRefIdx] = nil
 		}
 
-		if createdAtIdx >= 0 {
-			if raw, ok := rowCopy[createdAtIdx].(string); ok {
+		for _, idx := range tsIdx {
+			if raw, ok := rowCopy[idx].(string); ok {
 				if t, parseErr := db.ParseStoredTimestamp(raw); parseErr == nil {
-					rowCopy[createdAtIdx] = db.FormatTimestamp(t)
+					rowCopy[idx] = db.FormatTimestamp(t)
 				} else {
-					unparseableCreatedAt++
+					unparseableTimestamps++
 				}
 			}
 		}
@@ -349,9 +515,9 @@ func migrateTable(ctx context.Context, src, dst *db.DB, table string, dryRun boo
 		return inserted, fmt.Errorf("commit: %w", err)
 	}
 
-	if unparseableCreatedAt > 0 {
-		fmt.Printf("  warning: %s.created_at could not be reformatted for %d row(s); copied as-is\n",
-			table, unparseableCreatedAt)
+	if unparseableTimestamps > 0 {
+		fmt.Printf("  warning: %s timestamps could not be reformatted for %d value(s); copied as-is\n",
+			table, unparseableTimestamps)
 	}
 
 	return inserted, nil

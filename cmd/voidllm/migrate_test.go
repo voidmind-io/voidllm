@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -123,13 +126,16 @@ func foreignKeyTargets(t *testing.T, sqlDB *sql.DB, table string) []string {
 // tableColumn describes one column as reported by PRAGMA table_info.
 type tableColumn struct {
 	name, typ string
+	required  bool
 }
 
 // seedTable inserts one row into table, filling every column. Primary keys get
 // "<table>-1", foreign keys point at the parent's seeded row, and remaining
-// columns get a type-appropriate value. Timestamps on the tables that
+// columns get a type-appropriate value. With minimal set, only NOT NULL
+// columns without a default are filled, leaving the rest NULL or defaulted.
+// Timestamps on the tables that
 // migration normalizes are seeded in a non-canonical shape on purpose.
-func seedTable(t *testing.T, sqlDB *sql.DB, table string) {
+func seedTable(t *testing.T, sqlDB *sql.DB, table string, minimal bool) {
 	t.Helper()
 	ctx := context.Background()
 
@@ -151,13 +157,13 @@ func seedTable(t *testing.T, sqlDB *sql.DB, table string) {
 	fr.Close()
 
 	var cols []tableColumn
-	cr, err := sqlDB.QueryContext(ctx, "SELECT name, type FROM pragma_table_info('"+table+"')")
+	cr, err := sqlDB.QueryContext(ctx, "SELECT name, type, \"notnull\" = 1 AND dflt_value IS NULL FROM pragma_table_info('"+table+"')")
 	if err != nil {
 		t.Fatalf("table_info %s: %v", table, err)
 	}
 	for cr.Next() {
 		var c tableColumn
-		if err := cr.Scan(&c.name, &c.typ); err != nil {
+		if err := cr.Scan(&c.name, &c.typ, &c.required); err != nil {
 			t.Fatalf("scan column %s: %v", table, err)
 		}
 		cols = append(cols, c)
@@ -166,6 +172,10 @@ func seedTable(t *testing.T, sqlDB *sql.DB, table string) {
 		t.Fatalf("column rows %s: %v", table, err)
 	}
 	cr.Close()
+
+	if minimal {
+		cols = slices.DeleteFunc(cols, func(c tableColumn) bool { return !c.required && c.name != "id" })
+	}
 
 	names := make([]string, len(cols))
 	marks := make([]string, len(cols))
@@ -181,6 +191,8 @@ func seedTable(t *testing.T, sqlDB *sql.DB, table string) {
 		case table == "api_keys" && c.name == "expires_at",
 			(table == "usage_events" || table == "mcp_tool_calls") && c.name == "created_at":
 			args[i] = "2026-01-02 03:04:05"
+		case table == "output_schemas" && c.name == "inferred_at":
+			args[i] = "2026-01-02 03:04:05.123456+00"
 		case c.name == "kind":
 			args[i] = "webhook"
 		case strings.HasSuffix(c.name, "_at"):
@@ -236,28 +248,10 @@ func TestMigrateTable_CopiesEveryTable(t *testing.T) {
 		t.Fatalf("clear seeded settings: %v", err)
 	}
 	for _, table := range migrationOrder {
-		seedTable(t, src.SQL(), table)
+		seedTable(t, src.SQL(), table, false)
 	}
 
-	// Mirror runMigrate: clear the target, copy in order, then normalize.
-	for i := len(migrationOrder) - 1; i >= 0; i-- {
-		if _, err := dst.SQL().ExecContext(ctx, "DELETE FROM "+migrationOrder[i]); err != nil {
-			t.Fatalf("clear %s: %v", migrationOrder[i], err)
-		}
-	}
-	for _, table := range migrationOrder {
-		n, err := migrateTable(ctx, src, dst, table, false)
-		if err != nil {
-			t.Fatalf("migrateTable %s: %v", table, err)
-		}
-		if n != 1 {
-			t.Errorf("migrateTable %s copied %d rows, want 1", table, n)
-		}
-	}
-	if err := db.NormalizeEventTimestamps(ctx, dst.SQL(), dst.Dialect(), slog.Default()); err != nil {
-		t.Fatalf("normalize: %v", err)
-	}
-
+	copyAllTables(t, src, dst)
 	for _, table := range schemaTables(t, src.SQL()) {
 		if got, want := rowCount(t, dst.SQL(), table), rowCount(t, src.SQL(), table); got != want {
 			t.Errorf("%s: target has %d rows, source %d", table, got, want)
@@ -280,6 +274,7 @@ func TestMigrateTable_CopiesEveryTable(t *testing.T) {
 		"SELECT created_at FROM usage_events",
 		"SELECT created_at FROM mcp_tool_calls",
 		"SELECT expires_at FROM api_keys",
+		"SELECT inferred_at FROM output_schemas",
 	} {
 		if got := scalar(t, dst.SQL(), q); got != "2026-01-02T03:04:05Z" {
 			t.Errorf("%s = %q, want canonical timestamp", q, got)
@@ -293,33 +288,197 @@ func TestMigrateTable_SQLiteToPostgres(t *testing.T) {
 		t.Skip("VOIDLLM_TEST_POSTGRES_DSN not set")
 	}
 	ctx := context.Background()
+	dst := openFreshPostgres(t, dsn)
 	src := openSQLiteFile(t, "src.db")
-	dst, err := db.Open(ctx, config.DatabaseConfig{Driver: "postgres", DSN: dsn})
-	if err != nil {
-		t.Fatalf("open postgres: %v", err)
-	}
-	t.Cleanup(func() { _ = dst.Close() })
-	if err := db.RunMigrations(ctx, dst.SQL(), dst.Dialect(), slog.Default()); err != nil {
-		t.Fatalf("migrate postgres: %v", err)
-	}
 
 	if _, err := src.SQL().ExecContext(ctx, "DELETE FROM settings"); err != nil {
 		t.Fatalf("clear seeded settings: %v", err)
 	}
 	for _, table := range migrationOrder {
-		seedTable(t, src.SQL(), table)
+		seedTable(t, src.SQL(), table, false)
 	}
-	for i := len(migrationOrder) - 1; i >= 0; i-- {
-		if _, err := dst.SQL().ExecContext(ctx, "DELETE FROM "+migrationOrder[i]); err != nil {
-			t.Fatalf("clear %s: %v", migrationOrder[i], err)
+	copyAllTables(t, src, dst)
+	for _, table := range migrationOrder {
+		if got, want := rowCount(t, dst.SQL(), table), rowCount(t, src.SQL(), table); got != want {
+			t.Errorf("%s: target has %d rows, source %d", table, got, want)
 		}
+	}
+	if got := scalar(t, dst.SQL(), "SELECT inferred_at FROM output_schemas"); got != "2026-01-02T03:04:05Z" {
+		t.Errorf("output_schemas.inferred_at = %q, want canonical timestamp", got)
+	}
+}
+
+// openFreshPostgres creates a uniquely named schema on the server at dsn,
+// opens a migrated pool scoped to it, and drops the schema on cleanup. The
+// default schema is never touched.
+func openFreshPostgres(t *testing.T, dsn string) *db.DB {
+	t.Helper()
+	ctx := context.Background()
+	admin, err := db.Open(ctx, config.DatabaseConfig{Driver: "postgres", DSN: dsn, MaxOpenConns: 1, MaxIdleConns: 1})
+	if err != nil {
+		t.Fatalf("open postgres: %v", err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatalf("random schema name: %v", err)
+	}
+	schema := "vlmig_" + hex.EncodeToString(buf)
+	if _, err := admin.SQL().ExecContext(ctx, `CREATE SCHEMA "`+schema+`"`); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.SQL().ExecContext(context.Background(), `DROP SCHEMA IF EXISTS "`+schema+`" CASCADE`)
+	})
+
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+
+	d, err := db.Open(ctx, config.DatabaseConfig{Driver: "postgres", DSN: u.String(), MaxOpenConns: 4, MaxIdleConns: 2})
+	if err != nil {
+		t.Fatalf("open scoped postgres: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	if err := db.RunMigrations(ctx, d.SQL(), d.Dialect(), slog.Default()); err != nil {
+		t.Fatalf("migrate postgres: %v", err)
+	}
+	return d
+}
+
+// copyAllTables mirrors the data phase of runMigrate: clear the target, copy
+// every table in order, then normalize timestamps.
+func copyAllTables(t *testing.T, src, dst *db.DB) {
+	t.Helper()
+	ctx := context.Background()
+	if err := clearTarget(ctx, dst); err != nil {
+		t.Fatalf("clearTarget: %v", err)
 	}
 	for _, table := range migrationOrder {
 		if _, err := migrateTable(ctx, src, dst, table, false); err != nil {
 			t.Fatalf("migrateTable %s: %v", table, err)
 		}
-		if got, want := rowCount(t, dst.SQL(), table), rowCount(t, src.SQL(), table); got != want {
-			t.Errorf("%s: target has %d rows, source %d", table, got, want)
+	}
+	if err := db.NormalizeEventTimestamps(ctx, dst.SQL(), dst.Dialect(), slog.Default()); err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+}
+
+func TestMigrateTable_MultiBatchTimestampReformat(t *testing.T) {
+	ctx := context.Background()
+	src := openSQLiteFile(t, "ts-src.db")
+	dst := openSQLiteFile(t, "ts-dst.db")
+
+	const n = 160
+	shapes := []string{
+		"2026-01-02 03:04:05",
+		"2026-01-02 03:04:05.123456+00",
+		"2026-01-02T03:04:05Z",
+		"2026-01-02T04:04:05+01:00",
+	}
+	for i := 0; i < n; i++ {
+		if _, err := src.SQL().ExecContext(ctx,
+			`INSERT INTO mcp_tool_calls (id, key_id, key_type, org_id, server_alias, tool_name, created_at)
+			 VALUES (?, 'k', 'user_key', 'o', 'a', 't', ?)`,
+			fmt.Sprintf("c-%03d", i), shapes[i%len(shapes)]); err != nil {
+			t.Fatalf("insert call %d: %v", i, err)
+		}
+	}
+	if got, err := migrateTable(ctx, src, dst, "mcp_tool_calls", false); err != nil || got != n {
+		t.Fatalf("migrateTable = %d, %v; want %d, nil", got, err, n)
+	}
+	if got := scalar(t, dst.SQL(), "SELECT COUNT(*) FROM mcp_tool_calls WHERE created_at = '2026-01-02T03:04:05Z'"); got != fmt.Sprint(n) {
+		t.Errorf("canonical rows = %s, want %d", got, n)
+	}
+}
+
+func TestMigrateTable_NullHeavyAndSoftDeletedMCPServer(t *testing.T) {
+	ctx := context.Background()
+	src := openSQLiteFile(t, "null-src.db")
+	dst := openSQLiteFile(t, "null-dst.db")
+
+	seedTable(t, src.SQL(), "mcp_servers", true)
+	if _, err := src.SQL().ExecContext(ctx,
+		`INSERT INTO mcp_servers (id, name, alias, url, deleted_at) VALUES ('del-1', 'gone:deleted:del-1', 'gone:deleted:del-1', 'http://x', '2026-01-02T03:04:05Z')`); err != nil {
+		t.Fatalf("insert soft-deleted server: %v", err)
+	}
+	if got, err := migrateTable(ctx, src, dst, "mcp_servers", false); err != nil || got != 2 {
+		t.Fatalf("migrateTable = %d, %v; want 2, nil", got, err)
+	}
+	if got := scalar(t, dst.SQL(), "SELECT COUNT(*) FROM mcp_servers WHERE auth_token_enc IS NULL AND org_id IS NULL AND team_id IS NULL AND deleted_at IS NULL"); got != "1" {
+		t.Errorf("rows with NULL columns preserved = %s, want 1", got)
+	}
+	if got := scalar(t, dst.SQL(), "SELECT name FROM mcp_servers WHERE id = 'del-1'"); got != "gone:deleted:del-1" {
+		t.Errorf("soft-deleted name = %q, want tombstone suffix kept", got)
+	}
+	if got := scalar(t, dst.SQL(), "SELECT deleted_at FROM mcp_servers WHERE id = 'del-1'"); got != "2026-01-02T03:04:05Z" {
+		t.Errorf("deleted_at = %q, want it kept", got)
+	}
+}
+
+func TestExecuteMigration_RefusesMismatchedSourceBeforeTouchingTarget(t *testing.T) {
+	ctx := context.Background()
+	names, err := db.MigrationNames()
+	if err != nil {
+		t.Fatalf("MigrationNames: %v", err)
+	}
+
+	cases := map[string]string{
+		"older": "DELETE FROM schema_migrations WHERE filename = '" + names[len(names)-1] + "'",
+		"newer": "INSERT INTO schema_migrations (filename) VALUES ('9999_future.up.sql')",
+	}
+	for name, mutation := range cases {
+		t.Run(name, func(t *testing.T) {
+			src := openSQLiteFile(t, "ver-src.db")
+			dst := openSQLiteFile(t, "ver-dst.db")
+			if _, err := src.SQL().ExecContext(ctx, mutation); err != nil {
+				t.Fatalf("mutate source: %v", err)
+			}
+			seedTable(t, dst.SQL(), "users", false)
+
+			err := executeMigration(ctx, src, dst, "sqlite", false)
+			if err == nil || !strings.Contains(err.Error(), "source check failed") {
+				t.Fatalf("executeMigration error = %v, want source check failure", err)
+			}
+			if got := rowCount(t, dst.SQL(), "users"); got != 1 {
+				t.Errorf("target users = %d, want 1 (target must be untouched)", got)
+			}
+		})
+	}
+}
+
+func TestSameDatabase(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a.db")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	link := filepath.Join(dir, "link.db")
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	tests := []struct {
+		name           string
+		sd, ss, dd, ds string
+		want           bool
+	}{
+		{"same path", "sqlite", file, "sqlite", file, true},
+		{"symlink", "sqlite", file, "sqlite", link, true},
+		{"unclean path", "sqlite", file, "sqlite", dir + "/./a.db", true},
+		{"other file", "sqlite", file, "sqlite", filepath.Join(dir, "b.db"), false},
+		{"pg same, other password", "postgres", "postgres://u:p1@Host/db", "postgres", "postgres://u:p2@host:5432/db", true},
+		{"pg other db", "postgres", "postgres://u@h/db1", "postgres", "postgres://u@h/db2", false},
+		{"pg other schema", "postgres", "postgres://u@h/db?search_path=a", "postgres", "postgres://u@h/db?search_path=b", false},
+		{"different drivers", "sqlite", file, "postgres", "postgres://u@h/db", false},
+	}
+	for _, tc := range tests {
+		if got := sameDatabase(tc.sd, tc.ss, tc.dd, tc.ds); got != tc.want {
+			t.Errorf("%s: sameDatabase = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
@@ -335,8 +494,8 @@ func TestMigrateTable_ModelFallbackChainAcrossBatches(t *testing.T) {
 	if _, err := src.SQL().ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
 		t.Fatalf("disable fk: %v", err)
 	}
-	seedTable(t, src.SQL(), "users")
-	seedTable(t, src.SQL(), "models")
+	seedTable(t, src.SQL(), "users", false)
+	seedTable(t, src.SQL(), "models", false)
 	if _, err := migrateTable(ctx, src, dst, "users", false); err != nil {
 		t.Fatalf("migrateTable users: %v", err)
 	}
