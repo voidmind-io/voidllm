@@ -176,14 +176,6 @@ func apiKeyToResponse(k *db.APIKey) apiKeyResponse {
 	}
 }
 
-// derefStr returns the string value pointed to by s, or "" if s is nil.
-func derefStr(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
-}
-
 // errInvalidExpiresAt is returned by normalizeExpiresAt when the supplied
 // value cannot be parsed as RFC3339. Its message is sent verbatim as the 400
 // response body.

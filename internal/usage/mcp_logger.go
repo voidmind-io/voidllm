@@ -45,12 +45,6 @@ type MCPToolCallEvent struct {
 	CreatedAt time.Time
 }
 
-// MCPToolCallLogger logs MCP tool call events asynchronously.
-// Implementations must be safe for concurrent use. Log must never block.
-type MCPToolCallLogger interface {
-	Log(event MCPToolCallEvent)
-}
-
 // MCPLogger collects MCP tool call events from the proxy handler and writes
 // them to the database in batches. It is safe for concurrent use. The zero
 // value is not usable; construct via NewMCPLogger.

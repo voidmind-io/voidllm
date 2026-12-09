@@ -14,6 +14,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -682,25 +683,71 @@ func TestPII_FailClosedOnAnonymizationError_BodyParseFails(t *testing.T) {
 	}
 }
 
-// TestPII_FailClosed_422_Documented documents the fail-closed 422 path and
-// notes the limitation: the handler returns 422 only when AnonymizeJSON succeeds
-// at JSON parsing but fails internally (e.g. mapping cap). This path cannot be
-// triggered from the handler level in the current design without a mock engine,
-// because the mapping cap requires 10,000 unique PII values in a single request
-// which exceeds the default 20 MB body limit with the current body format.
-//
-// The unit-level coverage for this path lives in TestFilter_MappingCapExceeded
-// in internal/pii/pii_test.go.
-//
-// This test is a documented placeholder confirming the gap and is intentionally
-// not a failing test.
-func TestPII_FailClosed_422_LimitationDocumented(t *testing.T) {
+// errTestDetectorFailure is the error returned by failingDetector.Find.
+var errTestDetectorFailure = errors.New("detector safety limit exceeded")
+
+// failingDetector is a pii.Detector whose Find always fails, simulating a
+// detector that exceeds a safety limit on the request text.
+type failingDetector struct{}
+
+// Find always returns errTestDetectorFailure.
+func (failingDetector) Find(string) ([]pii.Span, error) {
+	return nil, errTestDetectorFailure
+}
+
+// TestPII_FailClosed_DetectorError_422 verifies the handler-level fail-closed
+// path: when the PII detector returns an error for an anonymized destination,
+// the client receives 422 with code pii_policy and the upstream never sees a
+// request (the original body must not be forwarded as a fallback).
+func TestPII_FailClosed_DetectorError_422(t *testing.T) {
 	t.Parallel()
-	// No assertions. This test exists as documentation that the handler-level
-	// 422 fail-closed path for mapping-cap errors is covered at the pii package
-	// level (TestFilter_MappingCapExceeded) and cannot be triggered via the
-	// handler without mock injection.
-	t.Log("COVERAGE GAP: handler 422 for pii.mapping-cap is covered at pii package level only")
+
+	upstream, _, calls := captureUpstream(t,
+		http.StatusOK,
+		`{"id":"cmp-never","object":"chat.completion","choices":[{"message":{"role":"assistant","content":"unreachable"}}]}`,
+		map[string]string{"Content-Type": "application/json"},
+	)
+
+	reg := piiRegistryExternal(t, upstream.URL)
+	handler := NewProxyHandler(reg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler.PIIEngine = pii.NewEngine(piiTestSecret, []pii.Detector{failingDetector{}})
+	app := testApp(t, handler)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(chatBody("ext-model", "my email is "+piiTestEmail)))
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := app.Test(req, testTimeout)
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response body: %v", err)
+	}
+
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422; body: %s", resp.StatusCode, body)
+	}
+	var parsed struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		t.Fatalf("unmarshal error response %q: %v", body, err)
+	}
+	if parsed.Error.Code != "pii_policy" {
+		t.Errorf("error.code = %q, want %q; body: %s", parsed.Error.Code, "pii_policy", body)
+	}
+	if strings.Contains(string(body), piiTestEmail) {
+		t.Errorf("response body leaks request content: %q", body)
+	}
+	if n := atomic.LoadInt32(calls); n != 0 {
+		t.Errorf("upstream was called %d times, want 0 on fail-closed rejection", n)
+	}
 }
 
 // ── Test 7: Engine nil → no-op ────────────────────────────────────────────────

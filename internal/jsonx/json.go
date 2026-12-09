@@ -30,13 +30,6 @@ var Valid = sonic.Valid // Valid is stateless, no config needed
 // RawMessage is a raw encoded JSON value. It is compatible with encoding/json.RawMessage.
 type RawMessage = stdjson.RawMessage
 
-// NewEncoder returns a new streaming JSON encoder that writes to w.
-// Falls back to stdlib for streaming — sonic's Encoder has a different interface.
-// Streaming is only used in cold-path locations (license heartbeat).
-func NewEncoder(w io.Writer) *stdjson.Encoder {
-	return stdjson.NewEncoder(w)
-}
-
 // NewDecoder returns a new streaming JSON decoder that reads from r.
 // Falls back to stdlib for streaming — sonic's Decoder has a different interface.
 func NewDecoder(r io.Reader) *stdjson.Decoder {

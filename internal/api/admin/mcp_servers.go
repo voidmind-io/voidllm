@@ -400,12 +400,6 @@ func validateAndNormalizeMCPServerRequest(c fiber.Ctx, req *createMCPServerReque
 	return at, true
 }
 
-// createMCPServerWithToken inserts the server record (without auth token) and
-// then, if a plaintext auth token was provided, encrypts it using the server ID
-// as AAD and writes it back. Returns the final persisted server.
-// On conflict it returns a wrapped db.ErrConflict; on other DB errors it logs
-// and returns the error unwrapped. Callers are responsible for translating
-// errors to HTTP responses.
 // createMCPServerWithTokenAndOAuth inserts the server record (without credentials) and
 // then, if a plaintext auth token or OAuth client secret was provided, encrypts them
 // using the server ID as AAD and writes them back. Returns the final persisted server.
@@ -454,12 +448,6 @@ func (h *Handler) createMCPServerWithTokenAndOAuth(c fiber.Ctx, params db.Create
 	}
 
 	return s, nil
-}
-
-// createMCPServerWithToken is a backward-compatible wrapper around
-// createMCPServerWithTokenAndOAuth for callers that do not pass an OAuth secret.
-func (h *Handler) createMCPServerWithToken(c fiber.Ctx, params db.CreateMCPServerParams, authToken string) (*db.MCPServer, error) {
-	return h.createMCPServerWithTokenAndOAuth(c, params, authToken, "")
 }
 
 // checkMCPServerReadPermission verifies that the caller may read a server.

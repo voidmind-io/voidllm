@@ -12,7 +12,7 @@ import (
 
 // defaultResultTTLMs is the default freshness window, in milliseconds, for
 // CacheHints on cacheable results (server/discover, tools/list) when no
-// value has been set via SetResultTTLMs.
+// value has been configured.
 const defaultResultTTLMs int64 = 60000
 
 // ToolHandler is a function that handles a tool call.
@@ -71,15 +71,6 @@ func NewServer(name, version string) *Server {
 		resultTTLMs: defaultResultTTLMs,
 		subscribers: newSubscriberRegistry(),
 	}
-}
-
-// SetResultTTLMs sets the freshness window, in milliseconds, reported in the
-// CacheHint of cacheable results (server/discover, tools/list). It is safe
-// to call concurrently with Handle.
-func (s *Server) SetResultTTLMs(ms int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.resultTTLMs = ms
 }
 
 // RegisterTool adds a tool and its handler to the server. opts declare

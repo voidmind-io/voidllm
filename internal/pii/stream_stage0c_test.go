@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
-	"sync"
 	"testing"
 )
 
@@ -999,15 +998,13 @@ func TestToolCall_ResidualCheck(t *testing.T) {
 		t.Parallel()
 
 		// A sub-canonical "PII_" marker (not a full canonical token) in content
-		// must pass through and increment ResidualSubCanonicalCount.
+		// must pass through without error.
 		f := newTestFilter(t)
 
 		// "PII_GARBAGE" is sub-canonical: has PII_ prefix but not the full shape.
 		subCanonical := "say PII_GARBAGE ok"
 
 		r := NewStreamRestorer(f, "gpt-4o")
-
-		before := ResidualSubCanonicalCount()
 
 		if _, _, err := r.Push([]byte(chatChunk(0, subCanonical))); err != nil {
 			t.Fatalf("sub-canonical content: unexpected error: %v", err)
@@ -1020,12 +1017,6 @@ func TestToolCall_ResidualCheck(t *testing.T) {
 		r.Push([]byte{})
 		if _, _, err := r.Push([]byte("data: [DONE]")); err != nil {
 			t.Fatalf("sub-canonical content DONE: %v", err)
-		}
-
-		after := ResidualSubCanonicalCount()
-		// Counter must have incremented at least once for the sub-canonical marker.
-		if after <= before {
-			t.Errorf("ResidualSubCanonicalCount did not increment: before=%d after=%d", before, after)
 		}
 	})
 
@@ -1161,29 +1152,6 @@ func splitIntoN(s string, n int, rng *rand.Rand) []string {
 	}
 	frags = append(frags, remaining)
 	return frags
-}
-
-// ── Verify ResidualSubCanonicalCount is a package-level atomic (not reset) ────
-
-// TestResidualSubCanonicalCount_Atomicity verifies that ResidualSubCanonicalCount
-// returns a non-negative value and can be read from multiple goroutines without
-// a race (the -race flag will catch races if any exist).
-func TestResidualSubCanonicalCount_Atomicity(t *testing.T) {
-	t.Parallel()
-
-	// Multiple goroutines read the counter simultaneously; the -race detector
-	// will flag any data race. A WaitGroup replaces the busy-spin to avoid
-	// -race flakiness from the spin loop itself.
-	var wg sync.WaitGroup
-	const readers = 8
-	wg.Add(readers)
-	for i := 0; i < readers; i++ {
-		go func() {
-			defer wg.Done()
-			_ = ResidualSubCanonicalCount()
-		}()
-	}
-	wg.Wait()
 }
 
 // ── FIX 1: Accumulated/cross-emission residual canonical-pseudonym check ──────

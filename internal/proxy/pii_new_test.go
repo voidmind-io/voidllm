@@ -440,26 +440,97 @@ func TestPIIFilter_StreamCap_FailClosed(t *testing.T) {
 	// in correctly restored chunks that were emitted before the cap fired.
 }
 
-// TestPIIFilter_StreamCapNote documents the coverage gap for scanner.Err.
-// The scanner.Err path is triggered when the upstream connection is closed
-// mid-stream or when a single SSE line exceeds the scanner buffer (4MB).
-// These conditions are hard to trigger deterministically in tests because
-// httptest.Server and the Go HTTP client do not easily simulate transport-level
-// truncation on the streaming path.
-//
-// The fail-closed logic for scanner.Err is in handler.go's PII scan loop:
-// when scanErr != nil after the loop, the handler sets streamAborted=true,
-// records a circuit breaker failure, and does not emit further content.
-//
-// Coverage at the unit level lives in stream_test.go (the oracle
-// RestoreSSEStream function is tested with well-formed and broken inputs,
-// and StreamRestorer Push is tested directly in the pii package). This test
-// is intentionally a non-asserting placeholder documenting the gap.
-func TestPIIFilter_ScannerErr_CoverageGapDocumented(t *testing.T) {
+// TestPIIFilter_MidStreamConnectionClose_WithholdsPartialOutput verifies the
+// scanner-error fail-closed path: the upstream sends a content chunk ending in
+// a partial pseudonym and then abruptly closes the hijacked connection. The
+// handler must stop, emit the content-free pii_restore_aborted event, never send
+// [DONE], and never release the held-back partial pseudonym to the client.
+func TestPIIFilter_MidStreamConnectionClose_WithholdsPartialOutput(t *testing.T) {
 	t.Parallel()
-	t.Log("COVERAGE GAP: scanner.Err fail-closed path (mid-stream transport truncation) " +
-		"cannot be triggered deterministically via httptest.Server. " +
-		"The logic is covered by code inspection + pii package unit tests.")
+
+	engine := newTestPIIEngine(t)
+	anonBody, err := engine.NewFilter("").AnonymizeJSON([]byte(chatBody("ext-model", "email: "+piiTestEmail)))
+	if err != nil {
+		t.Fatalf("pre-compute AnonymizeJSON: %v", err)
+	}
+	pseudo := piiPseudonymPattern.FindString(string(anonBody))
+	if pseudo == "" {
+		t.Fatal("could not derive pseudonym for mid-stream test")
+	}
+	partial := pseudo[:len(pseudo)-10]
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			t.Error("upstream: no Flusher")
+			return
+		}
+		_, _ = fmt.Fprintf(w, "data: {\"id\":\"s1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":%q},\"finish_reason\":null}]}\n\n",
+			"contact "+partial)
+		flusher.Flush()
+
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("upstream: no Hijacker")
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		// Abrupt close without a chunked terminator: the proxy's scanner
+		// observes a genuine read error, not a clean EOF.
+		_ = conn.Close()
+	}))
+	t.Cleanup(upstream.Close)
+
+	reg := piiRegistryExternal(t, upstream.URL)
+	logs := &lockedBuffer{}
+	h := NewProxyHandler(reg, slog.New(slog.NewTextHandler(logs, nil)))
+	h.PIIEngine = engine
+
+	baseURL := startTestServer(t, h)
+
+	streamBody := fmt.Sprintf(`{"model":"ext-model","messages":[{"role":"user","content":"email: %s"}],"stream":true}`, piiTestEmail)
+	httpReq, err := http.NewRequest(http.MethodPost, baseURL+"/v1/chat/completions", strings.NewReader(streamBody))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	client := &http.Client{Timeout: testTimeout.Timeout}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		t.Fatalf("streaming request: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	raw, _ := io.ReadAll(resp.Body)
+	body := string(raw)
+
+	if !strings.Contains(body, "contact ") {
+		t.Errorf("safe prefix %q did not reach the client\nbody: %s", "contact ", body)
+	}
+	// Only the scanner.Err branch of the PII scan loop logs this line; a plain
+	// EOF without [DONE] ends the stream as incomplete without it.
+	if !strings.Contains(logs.String(), "pii: stream scan error") {
+		t.Errorf("scanner error was not observed by the PII scan loop\nlogs: %s", logs.String())
+	}
+	if strings.Contains(body, "[DONE]") {
+		t.Errorf("[DONE] present, want absent for an aborted stream\nbody: %s", body)
+	}
+	if !strings.Contains(body, "pii_restore_aborted") {
+		t.Errorf("abort event pii_restore_aborted missing\nbody: %s", body)
+	}
+	if strings.Contains(body, partial) || strings.Contains(body, "PII_") {
+		t.Errorf("partial pseudonym released to client\nbody: %s", body)
+	}
+	if strings.Contains(body, piiTestEmail) {
+		t.Errorf("restored original appeared although the stream aborted before the pseudonym completed\nbody: %s", body)
+	}
 }
 
 // ── 9. classifyDestPrivate ────────────────────────────────────────────────────
