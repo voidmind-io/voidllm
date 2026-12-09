@@ -302,3 +302,258 @@ func TestRefresher_StartAndStop(t *testing.T) {
 		t.Error("no list after start")
 	}
 }
+
+func TestRefresher_SignatureChangesTriggerRefetch(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		change func(m *proxy.Model, other string)
+		want   []string
+	}{
+		{"base url", func(m *proxy.Model, other string) { m.BaseURL = other }, []string{"gpt-b"}},
+		{"api key", func(m *proxy.Model, _ string) { m.APIKey = "sk-new" }, []string{"gpt-a"}},
+		{"provider", func(m *proxy.Model, _ string) { m.Provider = "vllm" }, []string{"gpt-a"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := newListServer(t, "gpt-a")
+			b := newListServer(t, "gpt-b")
+			reg := testRegistry(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: a.URL, APIKey: "sk-old"})
+			log, _ := quietLogger()
+			r := New(reg, 0, log)
+			reg.SetUpstreamModels(r)
+			r.Refresh(context.Background(), false)
+			before := r.Version()
+
+			m, ok := reg.ResolveConfigured("gpt-*")
+			if !ok {
+				t.Fatal("entry not found")
+			}
+			tc.change(&m, b.URL)
+			reg.ReplaceModel("gpt-*", m)
+			hitsBefore := a.hits.Load() + b.hits.Load()
+			r.Refresh(context.Background(), false)
+			if a.hits.Load()+b.hits.Load() != hitsBefore+1 {
+				t.Errorf("changed configuration was not fetched exactly once")
+			}
+			if got := expand(reg, nil, "gpt-*"); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("expansion = %v, want %v", got, tc.want)
+			}
+			if tc.name == "base url" && r.Version() == before {
+				t.Error("version did not change although the visible list did")
+			}
+
+			// An unchanged registry is not fetched again.
+			hitsBefore = a.hits.Load() + b.hits.Load()
+			r.Refresh(context.Background(), false)
+			if a.hits.Load()+b.hits.Load() != hitsBefore {
+				t.Error("unchanged entry fetched again")
+			}
+		})
+	}
+}
+
+func TestRefresher_StartRefetchesAfterRegistryChange(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the registry watch interval")
+	}
+	t.Parallel()
+	one := newListServer(t, "gpt-one")
+	two := newListServer(t, "gpt-two")
+	reg := testRegistry(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: one.URL})
+	log, _ := quietLogger()
+	r := New(reg, time.Hour, log)
+	reg.SetUpstreamModels(r)
+	stop := r.Start()
+	defer stop()
+
+	waitFor := func(want []string) bool {
+		deadline := time.Now().Add(watchInterval + 5*time.Second)
+		for time.Now().Before(deadline) {
+			if got, ok := r.IDs("gpt-*"); ok && reflect.DeepEqual(got, want) {
+				return true
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		return false
+	}
+	if !waitFor([]string{"gpt-one"}) {
+		t.Fatal("initial list never arrived")
+	}
+	reg.ReplaceModel("gpt-*", proxy.Model{Name: "gpt-*", Provider: "openai", Type: "chat", BaseURL: two.URL, MatchPrefix: true})
+	if !waitFor([]string{"gpt-two"}) {
+		t.Fatal("registry change did not trigger a refetch")
+	}
+}
+
+func TestRefresher_WarnsOncePerFailureStreakWithoutLeaks(t *testing.T) {
+	t.Parallel()
+	srv := newListServer(t)
+	srv.set(http.StatusBadGateway)
+	reg := testRegistry(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: srv.URL, APIKey: "sk-leaky"})
+	var buf lockedBuffer
+	r := New(reg, 0, slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	reg.SetUpstreamModels(r)
+
+	for i := 0; i < 3; i++ {
+		r.Refresh(context.Background(), true)
+	}
+	out := buf.String()
+	if n := strings.Count(out, "level=WARN"); n != 1 {
+		t.Fatalf("WARN count = %d, want 1:\n%s", n, out)
+	}
+	if !strings.Contains(out, "code=http_status") || !strings.Contains(out, "model=gpt-*") {
+		t.Errorf("warning lacks fixed code or model: %s", out)
+	}
+	for _, leak := range []string{"secret upstream text", srv.URL, "127.0.0.1", "sk-leaky", "Bearer"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("log leaks %q:\n%s", leak, out)
+		}
+	}
+
+	// Recovery ends the streak, a new failure logs again.
+	srv.set(http.StatusOK, "gpt-5")
+	r.Refresh(context.Background(), true)
+	srv.set(http.StatusBadGateway)
+	r.Refresh(context.Background(), true)
+	r.Refresh(context.Background(), true)
+	if n := strings.Count(buf.String(), "level=WARN"); n != 2 {
+		t.Errorf("WARN count after second streak = %d, want 2", n)
+	}
+}
+
+func TestRefresher_NetworkFailureLogsFixedCode(t *testing.T) {
+	t.Parallel()
+	dead := httptest.NewServer(http.NotFoundHandler())
+	url := dead.URL
+	dead.Close()
+	reg := testRegistry(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: url, APIKey: "sk-leaky"})
+	var buf lockedBuffer
+	r := New(reg, 0, slog.New(slog.NewTextHandler(&buf, nil)))
+	reg.SetUpstreamModels(r)
+	r.Refresh(context.Background(), true)
+	out := buf.String()
+	if !strings.Contains(out, "code=network") {
+		t.Errorf("want code=network:\n%s", out)
+	}
+	for _, leak := range []string{url, "127.0.0.1", "sk-leaky", "refused"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("log leaks %q:\n%s", leak, out)
+		}
+	}
+}
+
+func TestRefresher_DoesNotFollowRedirects(t *testing.T) {
+	t.Parallel()
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		_, _ = io.WriteString(w, `{"data":[{"id":"gpt-redirected"}]}`)
+	}))
+	t.Cleanup(target.Close)
+	var sawAuth atomic.Value
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAuth.Store(r.Header.Get("Authorization"))
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(redirector.Close)
+
+	reg := testRegistry(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: redirector.URL, APIKey: "sk-test"})
+	log, logs := quietLogger()
+	r := New(reg, 0, log)
+	reg.SetUpstreamModels(r)
+	r.Refresh(context.Background(), true)
+
+	if targetHits.Load() != 0 {
+		t.Error("redirect target was contacted")
+	}
+	if _, ok := r.IDs("gpt-*"); ok {
+		t.Error("a redirect response produced a list")
+	}
+	if !strings.Contains(logs.String(), "code=http_status") {
+		t.Errorf("redirect not reported as http_status: %s", logs.String())
+	}
+}
+
+func TestRefresher_BodyCap(t *testing.T) {
+	t.Parallel()
+	// idsFor builds a JSON list body of roughly the requested size.
+	body := func(size int) string {
+		var b strings.Builder
+		b.WriteString(`{"data":[{"id":"gpt-first"}`)
+		for i := 0; b.Len() < size-10; i++ {
+			fmt.Fprintf(&b, `,{"id":"gpt-%06d"}`, i)
+		}
+		b.WriteString(`]}`)
+		return b.String()
+	}
+	tests := []struct {
+		name     string
+		size     int
+		wantList bool
+		wantCode string
+	}{
+		{"just under 1 MB parses", maxBodyBytes - 1024, true, ""},
+		{"over 1 MB is rejected", maxBodyBytes + 4096, false, "code=too_large"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			payload := body(tc.size)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, payload)
+			}))
+			t.Cleanup(srv.Close)
+			reg := testRegistry(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: srv.URL})
+			log, logs := quietLogger()
+			r := New(reg, 0, log)
+			reg.SetUpstreamModels(r)
+			r.Refresh(context.Background(), true)
+			ids, ok := r.IDs("gpt-*")
+			if ok != tc.wantList {
+				t.Fatalf("list present = %v, want %v", ok, tc.wantList)
+			}
+			if tc.wantList && len(ids) < 1000 {
+				t.Errorf("only %d ids parsed", len(ids))
+			}
+			if tc.wantCode != "" && !strings.Contains(logs.String(), tc.wantCode) {
+				t.Errorf("logs lack %s: %s", tc.wantCode, logs.String())
+			}
+		})
+	}
+}
+
+func TestRefresher_InvalidBodyAndIDs(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `not json`)
+	}))
+	t.Cleanup(srv.Close)
+	reg := testRegistry(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: srv.URL})
+	log, logs := quietLogger()
+	r := New(reg, 0, log)
+	reg.SetUpstreamModels(r)
+	r.Refresh(context.Background(), true)
+	if !strings.Contains(logs.String(), "code=invalid_data") {
+		t.Errorf("logs: %s", logs.String())
+	}
+}
+
+// lockedBuffer is a goroutine-safe log sink.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
