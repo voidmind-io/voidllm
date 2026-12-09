@@ -133,6 +133,10 @@ func (h *Handler) CreateInvite(c fiber.Ctx) error {
 		return nil
 	}
 
+	if keyInfo.UserID == "" {
+		return apierror.Forbidden(c, "creating an invite requires a user-bound key")
+	}
+
 	var req createInviteRequest
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")
@@ -156,19 +160,7 @@ func (h *Handler) CreateInvite(c fiber.Ctx) error {
 
 	ctx := c.Context()
 
-	// Revoke any existing unredeemed invites for this email before creating
-	// the new one. If creation subsequently fails, the old invite is already
-	// gone — the admin can simply re-invite. This is an acceptable trade-off
-	// because the alternative (create-then-revoke) would fail against the
-	// UNIQUE index on (org_id, email) for unredeemed tokens.
-	if err := h.DB.RevokeInviteTokensByEmail(ctx, orgID, req.Email); err != nil {
-		h.Log.ErrorContext(ctx, "create invite: revoke existing invites",
-			slog.String("org_id", orgID),
-			slog.String("error", err.Error()),
-		)
-		return apierror.InternalError(c, "failed to create invite")
-	}
-
+	// Generate the token before touching the database.
 	plaintextToken, err := keygen.Generate(keygen.KeyTypeInvite)
 	if err != nil {
 		h.Log.ErrorContext(ctx, "create invite: generate token", slog.String("error", err.Error()))
@@ -179,7 +171,9 @@ func (h *Handler) CreateInvite(c fiber.Ctx) error {
 	tokenHint := keygen.Hint(plaintextToken)
 	expiresAt := db.FormatTimestamp(time.Now().Add(7 * 24 * time.Hour))
 
-	invite, err := h.DB.CreateInviteToken(ctx, db.CreateInviteTokenParams{
+	// Revoke-old and insert-new happen in one transaction so a failed insert
+	// never loses the existing invite.
+	invite, err := h.DB.ReplaceInviteToken(ctx, db.CreateInviteTokenParams{
 		TokenHash: tokenHash,
 		TokenHint: tokenHint,
 		OrgID:     orgID,

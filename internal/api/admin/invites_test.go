@@ -634,3 +634,36 @@ func TestRevokeInvite_ThenListShowsGone(t *testing.T) {
 		t.Errorf("len(data) = %d after revoke, want 0", len(data))
 	}
 }
+
+// TestCreateInvite_KeyWithoutUserRejected verifies a machine key gets 403 and
+// that an existing unredeemed invite for the email is left untouched.
+func TestCreateInvite_KeyWithoutUserRejected(t *testing.T) {
+	t.Parallel()
+
+	app, database, keyCache := setupTestApp(t, "file:TestCreateInvite_NoUser?mode=memory&cache=private")
+	org := mustCreateOrg(t, database, "NoUser Invite Org", "nouser-invite-org")
+	creator := mustCreateUser(t, database, "creator-nouser-inv@example.com", "Creator")
+	existing := mustCreateInviteDB(t, database, org.ID, "keep@example.com", "member", creator.ID)
+	saKey := addTestKey(t, keyCache, auth.RoleOrgAdmin, org.ID)
+
+	req := httptest.NewRequest("POST", invitesURL(org.ID),
+		bodyJSON(t, map[string]any{"email": "keep@example.com", "role": "member"}))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+saKey)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != fiber.StatusForbidden {
+		t.Fatalf("status = %d, want 403", resp.StatusCode)
+	}
+
+	tokens, err := database.ListInviteTokens(context.Background(), org.ID, "", 10)
+	if err != nil {
+		t.Fatalf("list invites: %v", err)
+	}
+	if len(tokens) != 1 || tokens[0].ID != existing.ID {
+		t.Errorf("existing invite not preserved; got %d tokens", len(tokens))
+	}
+}
