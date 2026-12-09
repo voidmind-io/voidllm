@@ -16,9 +16,13 @@ import (
 
 // migrationOrder lists tables in foreign-key-safe order so that referenced
 // tables are cleared and populated before the tables that reference them.
-// These names are hardcoded constants that match the schema exactly — they are
-// never derived from user input, so direct string interpolation into SQL is safe.
+// Every table created by the schema migrations must appear here; the test in
+// migrate_test.go fails when a table is missing or listed before a table it
+// references. These names are hardcoded constants that match the schema
+// exactly. They are never derived from user input, so direct string
+// interpolation into SQL is safe.
 var migrationOrder = []string{
+	"settings",
 	"users",
 	"organizations",
 	"org_memberships",
@@ -26,14 +30,27 @@ var migrationOrder = []string{
 	"team_memberships",
 	"service_accounts",
 	"models",
+	"model_deployments",
 	"api_keys",
 	"model_aliases",
 	"org_model_access",
 	"team_model_access",
 	"key_model_access",
 	"invite_tokens",
+	"org_sso_config",
+	"mcp_servers",
+	"org_mcp_access",
+	"team_mcp_access",
+	"key_mcp_access",
+	"mcp_tool_blocklist",
+	"mcp_server_tools",
+	"output_schemas",
+	"budget_alert_channels",
+	"budget_alert_events",
+	"audit_logs",
 	"usage_events",
 	"usage_hourly",
+	"mcp_tool_calls",
 }
 
 // runMigrate is the entry point for the "migrate" subcommand. It opens source
@@ -147,6 +164,9 @@ func runMigrate(args []string) {
 		}
 		fmt.Println("done")
 
+		fmt.Println("Note: encrypted columns (upstream keys, MCP tokens, alert URLs) were copied as-is;")
+		fmt.Println("      keep using the same VOIDLLM_ENCRYPTION_KEY. The settings table (instance id,")
+		fmt.Println("      cached licence) was copied too: stop the old instance before starting the new one.")
 		fmt.Printf("You can now switch database.driver to %q in your config.\n", dstDriver)
 	}
 }
@@ -171,7 +191,7 @@ func batchRows(columnCount int) int {
 // inserted before the failure; the transaction is rolled back automatically
 // via the deferred call.
 //
-// For the usage_events table, the created_at column is reformatted into the
+// For the usage_events and mcp_tool_calls tables, the created_at column is reformatted into the
 // canonical UTC timestamp shape (db.FormatTimestamp) as each row is copied,
 // since source and target may use different dialects with different
 // CURRENT_TIMESTAMP text renderings. A value that cannot be parsed is copied
@@ -203,7 +223,7 @@ func migrateTable(ctx context.Context, src, dst *db.DB, table string, dryRun boo
 	batchSize := batchRows(len(columns))
 
 	createdAtIdx := -1
-	if table == "usage_events" {
+	if table == "usage_events" || table == "mcp_tool_calls" {
 		for i, c := range columns {
 			if c == "created_at" {
 				createdAtIdx = i
