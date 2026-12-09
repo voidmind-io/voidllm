@@ -536,13 +536,14 @@ vl GET /api/v1/budgets/status \
 
 Expected: HTTP 200. `limit` and `used` are strings, `percent` is a number. Read `used`, not `percent`: with a large limit `percent` rounds to a small number. The key's budget shows `used` above zero after the test request. `cost_enforced: false` means the license does not enforce cost budgets. `catalog_priced_models` lists wildcard entries that are priced per request from the list price catalog (USD instances). `unpriced_models` lists models that count as zero cost: exact entries without a price, and wildcards that the catalog cannot price (a non-USD instance, or self-hosted providers). Tell the user precisely which names are in which list.
 
-The bootstrap admin key in the env file has no expiry and stays valid. Recommend that the user replaces it, and do it only after they agree. Rotating issues a new key for the same admin user and lets the old key expire after a 24-hour grace period. The block saves the new key, checks that it works, and only then deletes the old key. Do this while the setup key is still valid:
+The bootstrap admin key in the env file has no expiry and stays valid. Recommend that the user replaces it, and do it only after they agree. Rotating issues a new key for the same admin user, named like the old one plus " (rotated)", and lets the old key expire after a 24-hour grace period. The block finds the key that the env file holds by comparing its `key_hint` (first 6 characters, `...`, last 4) with the hint computed from the local value, for keys of the admin user; it never prints the key and never selects by name. With zero or several matches it stops and you ask the user which key to rotate. The block saves the new key, checks that it works, and only then deletes the old key. Do this while the setup key is still valid:
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
-BOOT_ID=$(vl_all "/api/v1/orgs/$ORG_ID/keys" | jq -r 'select(.name|startswith("Bootstrap Admin Key")) | select(.name|endswith("(rotated)")|not) | .id' | head -n1)
-[ -n "$BOOT_ID" ] || echo "bootstrap key not found"
-RESP=$(vl POST "/api/v1/orgs/$ORG_ID/keys/$BOOT_ID/rotate") && vl_savekey "$VL_DIR/admin.key" "" .new_key.key <<<"$RESP" \
+K="$VOIDLLM_ADMIN_API_KEY"; HINT="${K:0:6}...${K: -4}"; unset K   # same form as key_hint, not secret
+IDS=$(vl_all "/api/v1/orgs/$ORG_ID/keys" | _H="$HINT" _U="$ADMIN_USER_ID" jq -r 'select(.key_hint==$ENV._H and .user_id==$ENV._U) | .id')
+[ "$(printf '%s\n' "$IDS" | grep -c .)" = 1 ] && BOOT_ID="$IDS" || { echo "no unique key matches the env file key: ask the user which key to rotate"; BOOT_ID=; }
+[ -n "$BOOT_ID" ] && RESP=$(vl POST "/api/v1/orgs/$ORG_ID/keys/$BOOT_ID/rotate") && vl_savekey "$VL_DIR/admin.key" "" .new_key.key <<<"$RESP" \
   && VL_KEYFILE="$VL_DIR/admin.key" vl GET /api/v1/me | jq '{email, role}' \
   && OLD_ID=$(jq -r .old_key.id <<<"$RESP") \
   && vl DELETE "/api/v1/orgs/$ORG_ID/keys/$OLD_ID" && echo "old key deleted"
