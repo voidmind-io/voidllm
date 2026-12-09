@@ -1604,12 +1604,9 @@ type testConnectionResponse struct {
 	// 500. Only present when a models-list probe ran and its response parsed.
 	Models []string `json:"models,omitempty"`
 	// Total is the number of distinct valid model ids the upstream reported,
-	// before the cap. Only present together with Models.
-	// Present (possibly 0) whenever a models-list probe ran.
-	Total *int `json:"total,omitempty"`
-	// Truncated is true when Models holds fewer ids than Total or the upstream
-	// reported more pages than the single page read. Present (possibly false)
-	// whenever a models-list probe ran.
+	// before the cap. Present (0 when the response held no valid ids) only
+	// when a models-list probe ran; absent for chat probes.
+	Total     *int  `json:"total,omitempty"`
 	Truncated *bool `json:"truncated,omitempty"`
 }
 

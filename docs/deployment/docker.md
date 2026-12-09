@@ -75,9 +75,10 @@ The `-v voidllm_data:/data` mount keeps your SQLite database across container re
 You can also use a bind mount to a local directory:
 
 ```bash
-docker run -p 8080:8080 \
+docker run -d --name voidllm -p 8080:8080 \
+  -e VOIDLLM_ADMIN_KEY -e VOIDLLM_ENCRYPTION_KEY \
   -v "$(pwd)/data":/data \
-  ...
+  ghcr.io/voidmind-io/voidllm:latest
 ```
 
 This makes the database file visible at `./data/voidllm.db` - easier to back up and inspect.

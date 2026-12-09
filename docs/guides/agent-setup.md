@@ -64,7 +64,7 @@ Conventions used in every block:
 - `VL_DIR` is the directory for key files and helpers, `VL_ENV` the env file. Use the ones the user named; the defaults are `$HOME/.config/voidllm` and `$VL_DIR/voidllm.env`. Every shell call is a fresh shell, so each block starts with the same header line, which loads the helpers, the env file and `state.env`.
 - Placeholders such as `"<concrete id>"` are written as quoted variable assignments at the top of a block. Replace the text between the quotes with a value from an earlier response.
 - Example names (`dev@example.com`, team `platform`, keys `dev-claude-code`, `dev-codex`) stand for the real names the user gives you.
-- Status codes: `vl` prints `HTTP <code>` to stderr and returns non-zero for HTTP 400 and above, in which case it prints only the error code, message and request id (to stderr) and nothing to stdout. Check the status against the "Expected" text before you go on. `vl` sets `VL_CODE` to the last status.
+- Status codes: `vl` prints `HTTP <code>` to stderr and returns non-zero for HTTP 300 and above, in which case it prints only the error code and request id (to stderr, never the message, which may come from the upstream) and nothing to stdout. Check the status against the "Expected" text before you go on. `vl` sets `VL_CODE` to the last status.
 - Response conventions: a model's `input_price_per_1m` and `output_price_per_1m` come back as `0` when unset, and cache prices are left out when unset; in the price catalog a price the source does not list is `null`; `drop_params` come back sorted; Admin API timestamps are RFC 3339 in UTC; in `budgets/status` the `limit` and `used` values are strings and `percent` is a number. List endpoints return 20 items by default (at most 100) with `has_more` and `next_cursor`; use `vl_all` below instead of reading one page.
 
 ### 1. Safety rules, helpers and setup key
@@ -96,29 +96,30 @@ vl_key() {  # key of the caller: $VL_KEYFILE, or the admin key with VL_BOOT=1, o
   elif [ -n "${VL_BOOT:-}" ]; then printf '%s' "$VOIDLLM_ADMIN_API_KEY"
   else cat "$VL_DIR/setup.key"; fi
 }
-vl() {  # vl METHOD PATH [curl args]: body to stdout; non-zero on HTTP >= 400 or a network error
-  local tmp base="$VL_ADMIN"
+vl() {  # vl METHOD PATH [curl args]: body to stdout; non-zero on HTTP >= 300 or a network error
+  local tmp rc base="$VL_ADMIN"
   case "$2" in /v1/*) base="$VL_PROXY";; esac
-  tmp=$(mktemp) || return 1
+  VL_CODE=000; tmp=$(mktemp) || return 1
   VL_CODE=$(curl -sS -o "$tmp" -w '%{http_code}' -X "$1" "$base$2" \
     -H @<(printf 'Authorization: Bearer %s\n' "$(vl_key)") \
     -H 'Content-Type: application/json' "${@:3}") || { VL_CODE=000; rm -f "$tmp"; return 1; }
   printf 'HTTP %s\n' "$VL_CODE" >&2
-  if [ "$VL_CODE" -ge 400 ]; then
-    jq -c '{error: (.error | {code, type, message: ((.message // "") | tostring | .[0:200]), request_id} | with_entries(select(.value != null and .value != "")))}' "$tmp" >&2 2>/dev/null \
-      || echo '(error body is not JSON, not shown)' >&2
+  if [ "$VL_CODE" -ge 300 ]; then   # only the code and request id are shown: error text may come from the upstream
+    jq -r '.error | "error code=\(((.code // "") | tostring | select(test("^[a-z_]{1,64}$"))) // "-") request_id=\(((.request_id // "") | tostring | select(test("^[A-Za-z0-9-]{1,64}$"))) // "-")"' "$tmp" >&2 2>/dev/null \
+      || echo 'error body not shown' >&2
     rm -f "$tmp"; return 1
   fi
-  cat "$tmp"; rm -f "$tmp"
+  cat "$tmp"; rc=$?; rm -f "$tmp"; return $rc
 }
-vl_all() {  # vl_all PATH: every item of a paginated list, one JSON object per line
-  local sep='?' cur='' page
+vl_all() {  # vl_all PATH: every item of a paginated list, one JSON object per line; fails on any error
+  local sep='?' cur='' page items
   case "$1" in *\?*) sep='&';; esac
   while :; do
     page=$(vl GET "$1${sep}limit=100${cur:+&cursor=$cur}") || return 1
-    jq -c '.data[]' <<<"$page"
+    items=$(jq -c '.data[]' <<<"$page") || return 1
+    [ -z "$items" ] || printf '%s\n' "$items"
     [ "$(jq -r '.has_more' <<<"$page")" = true ] || return 0
-    cur=$(jq -r '.next_cursor // empty' <<<"$page"); [ -n "$cur" ] || return 0
+    cur=$(jq -r '.next_cursor // empty' <<<"$page"); [ -n "$cur" ] || return 1
   done
 }
 vl_state() {  # vl_state NAME VALUE: remember a non-secret value for later blocks
@@ -184,7 +185,7 @@ vl_all "/api/v1/orgs/$ORG_ID/teams" | jq -c '{id, name, slug}'
 Expected:
 
 - `/healthz`: `{"status":"ok","version":"...","uptime_seconds":N}`. Note the version.
-- `GET /api/v1/license` (any role): `edition` (`community`, `enterprise` or `dev`), `valid`, `features` (the enabled feature names). Cost limits and budget alerts need the feature `cost_reports` (a Pro license or higher). If it is not in `features`, plan with token and request limits only, and tell the user that cost caps need a license (there is a 30-day trial). `max_teams` is the maximum total number of teams across all organizations (`-1` is unlimited), not the number you may still create; compare it with the teams listed.
+- `GET /api/v1/license` (any role): `edition` (`community`, `enterprise` or `dev`), `valid`, `features` (the enabled feature names). Cost limits and budget alerts need the feature `cost_reports` (a Pro license or higher). If it is not in `features`, plan with token and request limits only, and tell the user that cost caps need a license (there is a 30-day trial). `max_teams` is the maximum number of teams per organization (`-1` is unlimited), not the number you may still create; compare it with the teams listed.
 - Models: those with `source: "yaml"` come from the config file. Do not change them through the API; tell the user.
 - `GET /api/v1/pricing/catalog/info`: `source`, `snapshot_date`, `refresh_enabled`, `last_refresh_error_code`, `entries`. A non-empty `last_refresh_error_code` means the last online refresh failed and the snapshot may be old.
 - No team output means there are no teams yet.
@@ -229,9 +230,9 @@ vl GET "/api/v1/pricing/catalog/models?provider=anthropic&type=chat&q=claude&lim
   | jq '{source, snapshot_date, models: [.data[] | {model_id, release_date, input_price_per_1m, output_price_per_1m, cached_input_price_per_1m, cache_write_price_per_1m}]}'
 ```
 
-A price the source does not list is `null`. The catalog is a snapshot of list prices (see `snapshot_date` and step 2), so a model released after it may be missing; ask the provider or the user then. For a self-hosted server, the test below returns the server's own model ids.
+`input_price_per_1m` is always a number; output and cache prices are `null` when the source does not list them (a listed `0` is a real zero). The catalog is a snapshot of list prices (see `snapshot_date` and step 2), so a model released after it may be missing; ask the provider or the user then. For a self-hosted server, the test below returns the server's own model ids.
 
-Test the connection before you create the entry. The call does not store anything. It is a system admin call; the response is HTTP 200 with `success` true or false for nearly all outcomes, so read `success`, not the HTTP status. For OpenAI-compatible providers and Anthropic it lists the provider's models (`model_name` is not needed) and returns them as `models` (sorted, at most 500) with `total` and `truncated`. For Azure, Vertex and Gemini it sends a minimal chat request that costs a few tokens and needs `model_name` (a concrete id). The key goes in through the environment:
+Test the connection before you create the entry. The call does not store anything. It is a system admin call; the response is HTTP 200 with `success` true or false for nearly all outcomes, so read `success`, not the HTTP status. For OpenAI-compatible providers and Anthropic it lists the provider's models (no model field is needed) and returns them as `models` (sorted, at most 500) with `total` and `truncated`; these two are present only for such a list probe. Azure, Vertex, Gemini and Bedrock get a minimal chat request instead, which costs a few tokens: it needs `azure_deployment` (Azure), `bedrock_model_id` (Bedrock) or `model_name` (a concrete id; Vertex, Gemini). The key goes in through the environment:
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
@@ -253,9 +254,9 @@ _S="$ANTHROPIC_API_KEY" jq -n '{name:"claude-*", match_prefix:true, provider:"an
 
 Expected: HTTP 201 with the model object, `is_active: true` and, for a wildcard, `is_pattern: true`. Errors: 400 `bad_request` with the field in the message (for example `provider must be one of: ...`, `name: match_prefix needs a name ending with a single "*"`), 409 `conflict` when a model with this name exists.
 
-Bodies for the other providers (same call, with the key passed as `_S="$VAR" jq ... '$ENV._S'`; `jq -n` bodies without a key need no `_S`):
+Bodies for the other providers (jq programs for `_S="$VAR" jq -n '<body>' | vl POST /api/v1/models -d @-`; bodies without a key need no `_S`):
 
-```bash
+```text
 # OpenAI wildcard
 '{name:"gpt-*", match_prefix:true, provider:"openai", base_url:"https://api.openai.com/v1", api_key:$ENV._S}'
 # OpenAI, one exact entry (use this when you need a model-specific price, alias or type)
@@ -294,7 +295,7 @@ For a wildcard entry `GET /v1/models` lists concrete ids, not the pattern: the p
 
 A model without a price counts as zero cost. This silently weakens cost budgets and cost reports. Never invent a price. The only sources are the built-in list price catalog (models.dev data, USD per 1M tokens, step 4) and prices the user gives you.
 
-Show the user the prices from step 4 and the `snapshot_date`. Apply a price to an **exact** model only after the user confirms. Catalog prices are USD; a listed `0` is a real price of zero, `null` means not listed. If `$CURRENCY` is not `USD`, ask the user for the amount in their currency instead of converting yourself. Set `cached_input_price_per_1m` and `cache_write_price_per_1m` only when the catalog lists them:
+Show the user the prices from step 4 and the `snapshot_date`. Apply a price to an **exact** model only after the user confirms. Catalog prices are USD; a listed `0` is a real zero, `null` (output and cache prices) means not listed. If `$CURRENCY` is not `USD`, ask the user for the amount in their currency instead of converting yourself. Set `cached_input_price_per_1m` and `cache_write_price_per_1m` only when the catalog lists them:
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
@@ -325,7 +326,7 @@ Limits on keys, teams and org memberships:
 - Cost limits are decimal strings in the instance currency: `daily_cost_limit`, `monthly_cost_limit`, for example `"150.00"`.
 - `0` or omitted means unlimited for every limit. The most restrictive level wins (org, team, membership, key).
 - Where to put a budget: a **team** limit is a shared pool for all keys of that team. A **per-person** budget goes on the person's key, or on the person's org membership, which covers all of that person's keys (`PATCH /api/v1/orgs/$ORG_ID/members/<membership id>` with the same limit fields; find the membership with `vl_all "/api/v1/orgs/$ORG_ID/members"`).
-- Cost limits need a Pro license. Without it, a non-zero cost limit returns `403 feature_unavailable`. Token and request limits work in every edition. If you get this, tell the user and offer token limits instead of silently dropping the limit. Community also limits the number of teams (`403 limit_reached`).
+- Cost limits need a Pro license. Without it, a non-zero cost limit returns `403 feature_unavailable`. Token and request limits work in every edition. If you get this, tell the user and offer token limits instead of silently dropping the limit. Community also limits the number of teams per organization (`403 limit_reached`).
 
 Create a team. Add limits to the body only if the user asked for them (for example `"monthly_token_limit":40000000,"tokens_per_minute":400000`; valid in every edition):
 
@@ -343,17 +344,22 @@ Create the users. The password is required (8 to 72 bytes); generate it straight
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
 (umask 077; mkdir -p "$VL_DIR/passwords")
 for PERSON in carla dan; do   # the people the user named; email is built as <person>@example.com
-  EMAIL="$PERSON@example.com"
-  openssl rand -base64 18 | vl_save "$VL_DIR/passwords/$EMAIL.txt" || { echo "password not saved"; continue; }
-  RESP=$(_S="$(cat "$VL_DIR/passwords/$EMAIL.txt")" jq -n --arg org "$ORG_ID" --arg email "$EMAIL" --arg n "$PERSON" \
-    '{email:$email, display_name:$n, password:$ENV._S, org_id:$org, role:"member"}' \
-    | vl POST /api/v1/users -d @-) \
-    && jq '{id, email, display_name, org_id, org_role}' <<<"$RESP" \
-    && vl_state "USER_ID_$PERSON" "$(jq -r .id <<<"$RESP")"
+  EMAIL="$PERSON@example.com"; PW=$(openssl rand -base64 18)
+  if RESP=$(_S="$PW" jq -n --arg org "$ORG_ID" --arg email "$EMAIL" --arg n "$PERSON" \
+      '{email:$email, display_name:$n, password:$ENV._S, org_id:$org, role:"member"}' | vl POST /api/v1/users -d @-); then
+    printf '%s\n' "$PW" | vl_save "$VL_DIR/passwords/$EMAIL.txt" || echo "password for $EMAIL not saved"
+    jq '{id, email, display_name, org_id, org_role}' <<<"$RESP"
+    vl_state "USER_ID_$PERSON" "$(jq -r .id <<<"$RESP")"
+  else   # most likely 409: the user exists. Keep its password file, look the id up
+    vl_all /api/v1/users | _E="$EMAIL" jq -r 'select(.email==$ENV._E) | .id' | { read -r UID_FOUND && vl_state "USER_ID_$PERSON" "$UID_FOUND"; } \
+      && echo "$EMAIL exists, id saved" || echo "$EMAIL not created and not found"
+  fi
+  PW=
 done
+unset RESP
 ```
 
-Expected: HTTP 201 per user (409 `conflict` if the email exists) with `org_id` and `org_role` of the new membership; check that the role is the one you asked for.
+Expected: HTTP 201 per user with `org_id` and `org_role` of the new membership; check that the role is the one you asked for. A password file is written only after a 201, so a rerun never overwrites the password of an existing user.
 
 Add the users to the team (HTTP 201; role is `team_admin` or `member`) and check it:
 
@@ -366,16 +372,19 @@ done
 vl_all "/api/v1/orgs/$ORG_ID/teams/$TEAM_ID/members" | jq -c '{user_id, role}'
 ```
 
-Create one key per person and client, counted against the team, named `<person>-<client>` (`carla-claude-code`, `dan-codex`), so each can be revoked and measured alone. A user key with a `team_id` requires that the user is a member of that team (else 400 `user is not a member of the specified team`). Key types: `user_key` (needs `user_id`), `team_key` (needs `team_id`), `sa_key` (needs `service_account_id`; create the service account first with `POST /api/v1/orgs/$ORG_ID/service-accounts` and body `{"name":"ci-bot","team_id":"..."}`). The plaintext key is shown once, so the block saves it to `$VL_DIR/keys/<person>-<client>.key` and never prints it. The expiry is computed (RFC 3339; on macOS use `date -u -v+90d`):
+Create one key per person and client, counted against the team, named `<person>-<client>` (`carla-claude-code`, `dan-codex`), so each can be revoked and measured alone. Key names are not unique (there is no 409), so the block looks for a live key of that user with the same name and skips it, and it never overwrites an existing key file. A user key with a `team_id` requires that the user is a member of that team (else 400 `user is not a member of the specified team`). Key types: `user_key` (needs `user_id`), `team_key` (needs `team_id`), `sa_key` (needs `service_account_id`; create the service account first with `POST /api/v1/orgs/$ORG_ID/service-accounts` and body `{"name":"ci-bot","team_id":"..."}`). The plaintext key is shown once, so the block saves it to `$VL_DIR/keys/<person>-<client>.key` and never prints it. The expiry is computed (RFC 3339; on macOS use `date -u -v+90d`):
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
 EXP=$(date -u -d '+90 days' +%Y-%m-%dT%H:%M:%SZ)
 for PC in carla:claude-code dan:codex; do   # person:client pairs
-  PERSON=${PC%%:*}; CLIENT=${PC#*:}; U="USER_ID_$PERSON"
+  PERSON=${PC%%:*}; CLIENT=${PC#*:}; U="USER_ID_$PERSON"; KF="$VL_DIR/keys/$PERSON-$CLIENT.key"
+  [ ! -e "$KF" ] || { echo "$PERSON-$CLIENT: key file exists, skipped"; continue; }
+  FOUND=$(vl_all "/api/v1/orgs/$ORG_ID/keys" | _N="$PERSON-$CLIENT" _U="${!U}" jq -r 'select(.name==$ENV._N and .user_id==$ENV._U) | .id') || { echo "key listing failed, stop"; break; }
+  [ -z "$FOUND" ] || { echo "$PERSON-$CLIENT: a live key with this name exists but has no local file; ask the user (revoke it and create a new one?)"; continue; }
   RESP=$(jq -n --arg name "$PERSON-$CLIENT" --arg uid "${!U}" --arg tid "$TEAM_ID" --arg exp "$EXP" \
     '{name:$name, key_type:"user_key", user_id:$uid, team_id:$tid, expires_at:$exp}' \
-    | vl POST "/api/v1/orgs/$ORG_ID/keys" -d @-) && vl_savekey "$VL_DIR/keys/$PERSON-$CLIENT.key" "KEY_ID_${PERSON}_${CLIENT//-/_}" <<<"$RESP"
+    | vl POST "/api/v1/orgs/$ORG_ID/keys" -d @-) && vl_savekey "$KF" "KEY_ID_${PERSON}_${CLIENT//-/_}" <<<"$RESP"
 done
 unset RESP
 ```
@@ -391,7 +400,7 @@ vl_all "/api/v1/orgs/$ORG_ID/keys" | jq -c '{id, name, key_type, key_hint, month
 
 ### 7. Optional: model access and budget alerts
 
-Model access lists restrict which models a level may use. An empty list means no restriction. A list entry must name a model, an alias or a pattern entry, or match a pattern entry (`claude-opus-*` is accepted when a `claude-*` entry exists; otherwise 400 `unknown model: <name>`). A team or key list must be allowed by the levels above it. There is no per-provider allowlist: to restrict someone to one provider, list that provider's wildcard entries and exact entries (from step 2). A key has no list until the call succeeds, so set it before you hand the key out. Levels: org (`/api/v1/orgs/$ORG_ID/model-access`), team (`.../teams/$TEAM_ID/model-access`) or key (`.../keys/<key id>/model-access`):
+Model access lists restrict which models a level may use. An empty list means no restriction. A list entry must be the name of an existing entry (a pattern entry such as `claude-*` included), an alias, or a concrete id that a pattern entry serves; anything else is 400 `unknown model: <name>`. To allow only part of a family, such as `claude-opus-*`, create that pattern entry first, or list concrete ids. A team or key list must be allowed by the levels above it. There is no per-provider allowlist: to restrict someone to one provider, list that provider's wildcard entries and exact entries (from step 2). A key has no list until the call succeeds, so set it before you hand the key out. Levels: org (`/api/v1/orgs/$ORG_ID/model-access`), team (`.../teams/$TEAM_ID/model-access`) or key (`.../keys/<key id>/model-access`):
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
@@ -405,12 +414,15 @@ Budget alert channel (Pro, `403 feature_unavailable` otherwise). The destination
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
-RESP=$(_S="$ALERT_WEBHOOK_URL" jq -n '{name:"Budget alerts", kind:"slack", url:$ENV._S, thresholds:[80,100], scopes:["org","team","key"]}' \
-  | vl POST "/api/v1/orgs/$ORG_ID/budget-alerts" -d @-) \
-  && jq '{id, name, kind, url_hint, thresholds, scopes, enabled, has_signing_secret}' <<<"$RESP"
-jq -er .signing_secret <<<"$RESP" | vl_save "$VL_DIR/keys/alert-signing-secret.txt" || echo "no signing secret (normal for slack and teams)"
-CHANNEL_ID="<channel id from the response>"
-vl POST "/api/v1/orgs/$ORG_ID/budget-alerts/$CHANNEL_ID/test" | jq '{ok, status_code, error}'
+if RESP=$(_S="$ALERT_WEBHOOK_URL" jq -n '{name:"Budget alerts", kind:"slack", url:$ENV._S, thresholds:[80,100], scopes:["org","team","key"]}' \
+    | vl POST "/api/v1/orgs/$ORG_ID/budget-alerts" -d @-); then
+  jq '{id, name, kind, url_hint, thresholds, scopes, enabled, has_signing_secret}' <<<"$RESP"
+  jq -er .signing_secret <<<"$RESP" | vl_save "$VL_DIR/keys/alert-signing-secret.txt" || echo "no signing secret (normal for slack and teams)"
+  CHANNEL_ID=$(jq -r .id <<<"$RESP")
+  vl POST "/api/v1/orgs/$ORG_ID/budget-alerts/$CHANNEL_ID/test" | jq '{ok, status_code, error}'
+else
+  echo "create failed, no test sent"
+fi
 unset RESP
 ```
 
@@ -422,8 +434,10 @@ Each client uses a key from step 6 that you wrote to a file. Never print it. Do 
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
-KEYFILE="$VL_DIR/keys/carla-claude-code.key"; KEY_ON_DEVICE="$HOME/.config/voidllm/carla-claude-code.key"
-install -d -m 700 "$(dirname "$KEY_ON_DEVICE")" && install -m 600 "$KEYFILE" "$KEY_ON_DEVICE"
+install -d -m 700 "$HOME/.config/voidllm"
+for NAME in carla-claude-code dan-codex; do   # only the keys that belong to the person running this agent
+  install -m 600 "$VL_DIR/keys/$NAME.key" "$HOME/.config/voidllm/$NAME.key"
+done
 ```
 
 Other people receive the script and their key file through a secure channel chosen by the user; you do not send them.
@@ -521,10 +535,10 @@ If you set a model access list in step 7, test it as a restriction. Use a concre
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
 DENIED_ID="<concrete id served by an entry, outside the list>"; KEYFILE="<key file of the restricted person, e.g. $VL_DIR/keys/dan-codex.key>"
 jq -n --arg m "$DENIED_ID" '{model:$m, max_tokens:8, messages:[{role:"user",content:"Reply with the single word ok"}]}' \
-  | VL_KEYFILE="$KEYFILE" vl POST /v1/chat/completions -d @-
+  | VL_KEYFILE="$KEYFILE" vl POST /v1/chat/completions -d @- >/dev/null
 ```
 
-Expected: HTTP 403 with `model_access_denied` (shown on stderr). Any other result means the restriction is not in effect.
+Expected: `HTTP 403` and `error code=model_access_denied` on stderr. The response body is never printed here. Any other result means the restriction is not in effect.
 
 Then check the budgets (usage is recorded asynchronously, so wait a few seconds):
 
@@ -536,37 +550,37 @@ vl GET /api/v1/budgets/status \
 
 Expected: HTTP 200. `limit` and `used` are strings, `percent` is a number. Read `used`, not `percent`: with a large limit `percent` rounds to a small number. The key's budget shows `used` above zero after the test request. `cost_enforced: false` means the license does not enforce cost budgets. `catalog_priced_models` lists wildcard entries that are priced per request from the list price catalog (USD instances). `unpriced_models` lists models that count as zero cost: exact entries without a price, and wildcards that the catalog cannot price (a non-USD instance, or self-hosted providers). Tell the user precisely which names are in which list.
 
-The bootstrap admin key in the env file has no expiry and stays valid. Recommend that the user replaces it, and do it only after they agree. Rotating issues a new key for the same admin user, named like the old one plus " (rotated)", and lets the old key expire after a 24-hour grace period. The block finds the key that the env file holds by comparing its `key_hint` (first 6 characters, `...`, last 4) with the hint computed from the local value, for keys of the admin user; it never prints the key and never selects by name. With zero or several matches it stops and you ask the user which key to rotate. The block saves the new key, checks that it works, and only then deletes the old key. Do this while the setup key is still valid:
+The bootstrap admin key in the env file has no expiry and stays valid. Recommend that the user replaces it, and do it only after they agree; the block below also rewrites the env file. Rotating issues a new key for the same admin user, named like the old one plus " (rotated)", and gives the old key a 24-hour expiry. The block finds the key that the env file holds by comparing its `key_hint` (first 6 characters, `...`, last 4) with the hint computed from the local value, among the keys of the admin user; it never selects by name and never prints a key. It stops at the first failure and does these steps in order: list, rotate, save the new key, check that the new key is the admin user with `role: "system_admin"`, update the env file atomically (checked), delete the old key. Do this while the setup key is still valid:
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
 K="$VOIDLLM_ADMIN_API_KEY"; HINT="${K:0:6}...${K: -4}"; unset K   # same form as key_hint, not secret
-IDS=$(vl_all "/api/v1/orgs/$ORG_ID/keys" | _H="$HINT" _U="$ADMIN_USER_ID" jq -r 'select(.key_hint==$ENV._H and .user_id==$ENV._U) | .id')
-[ "$(printf '%s\n' "$IDS" | grep -c .)" = 1 ] && BOOT_ID="$IDS" || { echo "no unique key matches the env file key: ask the user which key to rotate"; BOOT_ID=; }
-[ -n "$BOOT_ID" ] && RESP=$(vl POST "/api/v1/orgs/$ORG_ID/keys/$BOOT_ID/rotate") && vl_savekey "$VL_DIR/admin.key" "" .new_key.key <<<"$RESP" \
-  && VL_KEYFILE="$VL_DIR/admin.key" vl GET /api/v1/me | jq '{email, role}' \
+ENVF="${VL_ENV:-$VL_DIR/voidllm.env}"; NEW="$VL_DIR/admin.key.new"
+{ LIST=$(vl_all "/api/v1/orgs/$ORG_ID/keys") \
+  && IDS=$(_H="$HINT" _U="$ADMIN_USER_ID" jq -r 'select(.key_hint==$ENV._H and .user_id==$ENV._U) | .id' <<<"$LIST") \
+  && [ "$(grep -c . <<<"$IDS")" = 1 ] \
+  && RESP=$(vl POST "/api/v1/orgs/$ORG_ID/keys/$IDS/rotate") \
+  && vl_savekey "$NEW" "" .new_key.key <<<"$RESP" \
   && OLD_ID=$(jq -r .old_key.id <<<"$RESP") \
-  && vl DELETE "/api/v1/orgs/$ORG_ID/keys/$OLD_ID" && echo "old key deleted"
+  && VL_KEYFILE="$NEW" vl GET /api/v1/me | _U="$ADMIN_USER_ID" jq -e '.role=="system_admin" and .id==$ENV._U' >/dev/null \
+  && T=$(umask 077; mktemp "$ENVF.XXXXXX") \
+  && { grep -v '^VOIDLLM_ADMIN_API_KEY=' "$ENVF"; printf 'VOIDLLM_ADMIN_API_KEY=%s\n' "$(cat "$NEW")"; } > "$T" \
+  && grep -q '^VOIDLLM_URL=' "$T" && grep -q '^VOIDLLM_ADMIN_API_KEY=.' "$T" \
+  && chmod 600 "$T" && mv "$T" "$ENVF" && mv "$NEW" "$VL_DIR/admin.key" \
+  && vl DELETE "/api/v1/orgs/$ORG_ID/keys/$OLD_ID" && echo "rotated, env file updated, old key deleted"
+} || { rm -f "${T:-}"; echo "STOPPED: tell the user. Any new key is in $NEW or admin.key; the old key is still valid until its 24h expiry"; }
 unset RESP
 ```
 
-Expected: HTTP 200 for the rotation, HTTP 200 for `/me` with `role: "system_admin"` using the new key from the mode-600 file `$VL_DIR/admin.key`, then HTTP 204 for the delete. If any step fails, the chain stops and the old key stays valid until its grace period ends. With the user's agreement, replace the `VOIDLLM_ADMIN_API_KEY` line in the env file with the new key (the value never appears in an argument):
-
-```bash
-VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
-ENVF="${VL_ENV:-$VL_DIR/voidllm.env}"; T=$(umask 077; mktemp "$ENVF.XXXXXX") \
-  && { grep -v '^VOIDLLM_ADMIN_API_KEY=' "$ENVF"; printf 'VOIDLLM_ADMIN_API_KEY=%s\n' "$(cat "$VL_DIR/admin.key")"; } > "$T" \
-  && chmod 600 "$T" && mv "$T" "$ENVF" && echo "env file updated"
-```
-
-Tell the user to keep `admin.key` in a password manager and delete the file.
+Expected: HTTP 200 for the rotation, 200 for `/me` with the new key, 204 for the delete, then the final message. Tell the user to keep `admin.key` in a password manager and delete the file. If the block stopped, the old key stays valid for at most 24 hours: report which step failed and let the user decide.
 
 Revoke the setup key and delete the local copy only after both checks confirm it (HTTP 204 for the delete, then 401 for the old key):
 
 ```bash
 VL_DIR="${VL_DIR:-$HOME/.config/voidllm}"; . "$VL_DIR/vl.sh"
+export VL_KEYFILE="$VL_DIR/setup.key"
 vl DELETE "/api/v1/orgs/$ORG_ID/keys/$SETUP_KEY_ID" >/dev/null 2>&1; DEL=$VL_CODE
-vl GET /api/v1/me >/dev/null 2>&1; ME=$VL_CODE
+vl GET /api/v1/me >/dev/null 2>&1; ME=$VL_CODE; unset VL_KEYFILE
 if [ "$DEL" = 204 ] && [ "$ME" = 401 ]; then rm -f "$VL_DIR/setup.key" && echo "setup key revoked, local copy removed"
 else echo "revoke NOT confirmed (delete=$DEL, me=$ME): keep setup.key and tell the user"; fi
 KEYFILE="<a person's key file from step 6>"
@@ -596,7 +610,7 @@ If `ORG_ID` is not in `state.env`, run the identity block of step 1 first. A `se
 | 401 | `unauthorized` | The key is missing, wrong, expired or revoked. Check that you use a `vl_uk_`, `vl_tk_` or `vl_sa_` key (not the `VOIDLLM_ADMIN_KEY` secret) and that the setup key has not expired. Create a new setup key. |
 | 403 | `forbidden` | The role is too low for this call (for example models and pricing suggestions need `system_admin`), or the key may not do that in this org, or the key has no user (creating model aliases and invites needs a user-bound key; service-account and team keys get 403). Check `role` in `/me`. |
 | 403 | `feature_unavailable` | The feature needs a Pro license (cost limits, budget alerts). Offer token limits or tell the user. |
-| 403 | `limit_reached` | The plan's team limit is reached. |
+| 403 | `limit_reached` | The plan's team limit (per organization) is reached. |
 | 403 | `model_access_denied` | The key's allowlist (org, team or key) does not include the model. Adjust the access list or use another key. |
 | 400 | `bad_request` | A field is invalid. The message names it. Fix the body, do not retry unchanged. |
 | 400 | provider's own code, for example `unsupported_parameter` | The upstream provider rejected the request and VoidLLM passed its error through unchanged (the body is the provider's error, not VoidLLM's). Typical case: `max_tokens` on a model that needs `max_completion_tokens`. Fix the request. Upstream errors keep the upstream status (Bedrock errors are translated by VoidLLM instead). |
@@ -604,9 +618,9 @@ If `ORG_ID` is not in `state.env`, run the identity block of step 1 first. A `se
 | 404 | `not_found` | The resource or price does not exist. Check the id or org. |
 | 409 | `conflict` | The name, slug or email exists. Reuse the existing object. |
 | 400 | `model_unpriced` | A cost limit applies and the model, served through a wildcard, has no price. Create an exact entry with a price (step 5). |
-| 429 | `rate_limit_exceeded` | The request rate limit is reached. Wait for `Retry-After` and retry. |
-| 429 | `tpm_limit_exceeded` | The tokens-per-minute limit is reached. Retry after `Retry-After` (the next full minute). |
-| 429 | `token_limit_exceeded` | The daily or monthly token budget is used up. Do not retry. Raise the limit with the user's approval or wait for the reset (`Retry-After`). |
+| 429 | `rate_limit_exceeded` | The request rate limit is reached. Wait a few seconds and retry. |
+| 429 | `tpm_limit_exceeded` | The tokens-per-minute limit is reached. Retry after the next full minute. |
+| 429 | `token_limit_exceeded` | The daily or monthly token budget is used up. Do not retry. Raise the limit with the user's approval, or wait for the reset (the next day or month, UTC). |
 | 429 | `cost_limit_exceeded` | The daily or monthly cost budget is used up. Same as above. |
 
 VoidLLM's own errors have the form `{"error":{"code":"...","message":"...","request_id":"..."}}`. Give the `request_id` to the user when you report a problem. On `/v1/messages` the envelope is the Anthropic one, see [Errors on native endpoints](../api/overview.md#errors-on-native-endpoints).
