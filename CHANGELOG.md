@@ -2,6 +2,30 @@
 
 All notable changes to VoidLLM are documented in this file.
 
+## [0.0.37] - 2026-12-09
+
+### Features
+- Trusted proxies: `server.trusted_proxies` and `server.proxy_header` let VoidLLM use the real client IP behind a reverse proxy or ingress for the login throttle and audit logs; off by default (#372)
+- MCP server responses report whether credentials are stored (`has_auth_token`, `has_oauth_client_secret`)
+
+### Fixes
+- `voidllm migrate` copies every table (previously 15 of 29), checks the source schema version, refuses when source and target are the same database, and clears the target only after all checks passed (#373)
+- Client IPs taken from forwarded headers are stored safely in audit events (#372)
+- MCP OAuth token requests and discovery no longer follow redirects; a token endpoint on another host needs an explicit `oauth_token_url`
+
+### Security
+- Security hardening
+
+### CI
+- Dependency vulnerability checks (govulncheck, npm audit) and Go linting on every pull request; unused code removed; PII fail-closed tests that can fail (#374)
+
+### Upgrade notes
+- Behind a reverse proxy, set `server.trusted_proxies` to the proxy addresses (exact IPs or narrow CIDRs) so logins are throttled per client; see docs/deployment/reverse-proxy.md (#372).
+- Updating an MCP server's `auth_token` through the API now requires `url` in the same request, and updating `oauth_client_secret` requires `url` and `oauth_token_url`. Changing `url` or `oauth_token_url` removes stored credentials unless new ones are sent.
+- `voidllm migrate` refuses a source with a different schema version; start the source once with this version first. It needs the same encryption key on the new instance (#373).
+
+---
+
 ## [0.0.36] - 2026-12-09
 
 ### Features
