@@ -2734,6 +2734,7 @@ func TestTestConnection_MessageCountMatchesModels(t *testing.T) {
 		{"no usable id", `{"data":[{"id":""}]}`, "connected successfully.", nil, 0, false},
 		{"invalid ids are dropped", `{"data":[{"id":"ok-1"},{"id":"has space"},{"id":"<script>"},{"id":"line\nbreak"}]}`, "connected successfully. 1 models available.", []string{"ok-1"}, 1, false},
 		{"capped list reports total", big.String(), "connected successfully. 600 models available.", wantBig, 600, true},
+		{"has_more reports at least", `{"data":[{"id":"a"},{"id":"b"}],"has_more":true,"last_id":"b"}`, "connected successfully. at least 2 models available.", []string{"a", "b"}, 2, true},
 	}
 	for i, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2764,12 +2765,15 @@ func TestTestConnection_MessageCountMatchesModels(t *testing.T) {
 			var got struct {
 				Message   string   `json:"message"`
 				Models    []string `json:"models"`
-				Total     int      `json:"total"`
-				Truncated bool     `json:"truncated"`
+				Total     *int     `json:"total"`
+				Truncated *bool    `json:"truncated"`
 			}
 			decodeBody(t, resp.Body, &got)
-			if got.Total != tc.wantTotal || got.Truncated != tc.wantTrunc {
-				t.Errorf("total = %d truncated = %v, want %d %v", got.Total, got.Truncated, tc.wantTotal, tc.wantTrunc)
+			if got.Total == nil || got.Truncated == nil {
+				t.Fatalf("total and truncated must always be present for a models-list probe: %v %v", got.Total, got.Truncated)
+			}
+			if *got.Total != tc.wantTotal || *got.Truncated != tc.wantTrunc {
+				t.Errorf("total = %d truncated = %v, want %d %v", *got.Total, *got.Truncated, tc.wantTotal, tc.wantTrunc)
 			}
 			if got.Message != tc.wantMsg {
 				t.Errorf("message = %q, want %q", got.Message, tc.wantMsg)

@@ -1605,9 +1605,12 @@ type testConnectionResponse struct {
 	Models []string `json:"models,omitempty"`
 	// Total is the number of distinct valid model ids the upstream reported,
 	// before the cap. Only present together with Models.
-	Total int `json:"total,omitempty"`
-	// Truncated is true when Models holds fewer ids than Total.
-	Truncated bool `json:"truncated,omitempty"`
+	// Present (possibly 0) whenever a models-list probe ran.
+	Total *int `json:"total,omitempty"`
+	// Truncated is true when Models holds fewer ids than Total or the upstream
+	// reported more pages than the single page read. Present (possibly false)
+	// whenever a models-list probe ran.
+	Truncated *bool `json:"truncated,omitempty"`
 }
 
 const (
@@ -1957,24 +1960,37 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 			Data []struct {
 				ID string `json:"id"`
 			} `json:"data"`
+			HasMore bool `json:"has_more"`
 		}
 
+		total, truncated := 0, false
 		if err := jsonx.Unmarshal(body, &modelsResp); err == nil && len(modelsResp.Data) > 0 {
 			ids := make([]string, len(modelsResp.Data))
 			for i, d := range modelsResp.Data {
 				ids[i] = d.ID
 			}
-			models, total := modelIDsFromList(ids)
-			if total > 0 {
+			models, n := modelIDsFromList(ids)
+			if n > 0 {
+				truncated = n > len(models) || modelsResp.HasMore
+				msg := fmt.Sprintf("connected successfully. %d models available.", n)
+				if modelsResp.HasMore {
+					msg = fmt.Sprintf("connected successfully. at least %d models available.", n)
+				}
 				return c.JSON(testConnectionResponse{
 					Success:   true,
-					Message:   fmt.Sprintf("connected successfully. %d models available.", total),
+					Message:   msg,
 					Models:    models,
-					Total:     total,
-					Truncated: total > len(models),
+					Total:     &n,
+					Truncated: &truncated,
 				})
 			}
 		}
+		return c.JSON(testConnectionResponse{
+			Success:   true,
+			Message:   "connected successfully.",
+			Total:     &total,
+			Truncated: &truncated,
+		})
 	}
 
 	return c.JSON(testConnectionResponse{

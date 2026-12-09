@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -57,6 +58,7 @@ const (
 	codeTooLarge    = "too_large"
 	codeInvalidData = "invalid_data"
 	codeRequest     = "request"
+	codeIncomplete  = "incomplete"
 )
 
 // fetchError is a failed fetch with a fixed code.
@@ -66,8 +68,8 @@ func (e *fetchError) Error() string { return "upstream model list " + e.code }
 
 // entryState is the last known list of one pattern entry.
 type entryState struct {
-	// sig identifies the configuration the list was fetched with.
-	sig string
+	// fp identifies the configuration the list was fetched with.
+	fp fingerprint
 	// ids is the last successfully fetched list; valid when ok.
 	ids []string
 	ok  bool
@@ -119,11 +121,11 @@ func New(reg *proxy.Registry, interval time.Duration, log *slog.Logger) *Refresh
 // there is no successful list for the entry's current configuration: a list
 // fetched with another provider, base URL or key is never returned.
 func (r *Refresher) IDs(m *proxy.Model) ([]string, bool) {
-	sig := signature(*m)
+	fp := fingerprintOf(*m)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	st, found := r.entries[m.Name]
-	if !found || !st.ok || st.sig != sig {
+	if !found || !st.ok || !st.fp.equal(fp) {
 		return nil, false
 	}
 	return st.ids, true
@@ -199,42 +201,46 @@ func (r *Refresher) Refresh(ctx context.Context, force bool) {
 			break
 		}
 		m := current[name]
-		sig := signature(m)
+		fp := fingerprintOf(m)
 		r.mu.RLock()
 		st, known := r.entries[name]
-		skip := known && st.sig == sig && !force
+		skip := known && st.fp.equal(fp) && !force
 		r.mu.RUnlock()
 		if skip {
 			continue
 		}
-		r.refreshEntry(ctx, m, sig)
+		r.refreshEntry(ctx, m, fp)
 	}
 }
 
 // stale reports whether the entry no longer exists as a pattern entry with the
-// configuration identified by sig, so a result fetched with sig must not be
+// configuration identified by fp, so a result fetched with fp must not be
 // published.
-func (r *Refresher) stale(name, sig string) bool {
+func (r *Refresher) stale(name string, fp fingerprint) bool {
 	live, found := r.reg.Entry(name)
-	return !found || !r.reg.IsPatternEntry(name) || signature(live) != sig
+	return !found || !r.reg.IsPatternEntry(name) || !fingerprintOf(live).equal(fp)
 }
 
 // refreshEntry fetches the list of one entry and stores the result unless the
-// entry changed while the fetch was in flight. The version is bumped when the
-// visible list of the entry changed.
-func (r *Refresher) refreshEntry(ctx context.Context, m proxy.Model, sig string) {
+// entry changed while the fetch was in flight. The check and the store happen
+// under the same write lock. The version is bumped when the visible list of
+// the entry changed.
+func (r *Refresher) refreshEntry(ctx context.Context, m proxy.Model, fp fingerprint) {
 	targets := probeTargets(m)
-	ids, err := r.fetchAll(ctx, targets)
-	if ctx.Err() != nil || r.stale(m.Name, sig) {
+	ids, err := r.fetchAll(ctx, targets, m.Type)
+	if ctx.Err() != nil {
 		return
 	}
 	notApplicable := errors.Is(err, health.ErrProbeNotApplicable)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.stale(m.Name, fp) {
+		return
+	}
 	prev := r.entries[m.Name]
 	if notApplicable {
-		r.entries[m.Name] = &entryState{sig: sig}
+		r.entries[m.Name] = &entryState{fp: fp}
 		if prev != nil && prev.ok {
 			r.version.Add(1)
 		}
@@ -252,28 +258,28 @@ func (r *Refresher) refreshEntry(ctx context.Context, m proxy.Model, sig string)
 				slog.String("code", code),
 			)
 		}
-		if prev != nil && prev.sig == sig {
+		if prev != nil && prev.fp.equal(fp) {
 			prev.failing = true
 			return
 		}
-		r.entries[m.Name] = &entryState{sig: sig, failing: true}
+		r.entries[m.Name] = &entryState{fp: fp, failing: true}
 		if prev != nil && prev.ok {
 			r.version.Add(1)
 		}
 		return
 	}
-	r.entries[m.Name] = &entryState{sig: sig, ids: ids, ok: true}
-	if prev == nil || !prev.ok || prev.sig != sig || !equalIDs(prev.ids, ids) {
+	r.entries[m.Name] = &entryState{fp: fp, ids: ids, ok: true}
+	if prev == nil || !prev.ok || !prev.fp.equal(fp) || !equalIDs(prev.ids, ids) {
 		r.version.Add(1)
 	}
 }
 
 // fetchAll fetches the list of every target and returns the ids available on
 // all of them, sorted. It fails when any target fails.
-func (r *Refresher) fetchAll(ctx context.Context, targets []health.ProbeTarget) ([]string, error) {
+func (r *Refresher) fetchAll(ctx context.Context, targets []health.ProbeTarget, modelType string) ([]string, error) {
 	var common map[string]struct{}
 	for _, t := range targets {
-		ids, err := r.fetch(ctx, t)
+		ids, err := r.fetch(ctx, t, modelType)
 		if err != nil {
 			return nil, err
 		}
@@ -307,24 +313,32 @@ type page struct {
 // fetch asks one provider for its model list, following pagination for up to
 // maxPages pages, and returns the valid ids. A list without any valid id is
 // invalid, so an error body or an emptied list never replaces a good one.
-func (r *Refresher) fetch(ctx context.Context, t health.ProbeTarget) ([]string, error) {
+func (r *Refresher) fetch(ctx context.Context, t health.ProbeTarget, modelType string) ([]string, error) {
 	var all []string
 	cursor := ""
+	seen := make(map[string]struct{})
 	for i := 0; i < maxPages; i++ {
-		p, err := r.fetchPage(ctx, t, cursor)
+		p, err := r.fetchPage(ctx, t, cursor, modelType)
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, p.ids...)
-		if p.next == "" || p.next == cursor {
-			break
+		if i > 0 && len(p.ids) == 0 {
+			return nil, &fetchError{code: codeIncomplete}
 		}
+		all = append(all, p.ids...)
+		if p.next == "" {
+			if len(all) == 0 {
+				return nil, &fetchError{code: codeInvalidData}
+			}
+			return all, nil
+		}
+		if _, repeated := seen[p.next]; repeated || p.next == cursor {
+			return nil, &fetchError{code: codeIncomplete}
+		}
+		seen[p.next] = struct{}{}
 		cursor = p.next
 	}
-	if len(all) == 0 {
-		return nil, &fetchError{code: codeInvalidData}
-	}
-	return all, nil
+	return nil, &fetchError{code: codeIncomplete}
 }
 
 // buildRequest builds the list request of one page for the provider of t.
@@ -365,7 +379,7 @@ func buildRequest(ctx context.Context, t health.ProbeTarget, cursor string) (*ht
 }
 
 // fetchPage requests and parses one page of the list.
-func (r *Refresher) fetchPage(ctx context.Context, t health.ProbeTarget, cursor string) (page, error) {
+func (r *Refresher) fetchPage(ctx context.Context, t health.ProbeTarget, cursor, modelType string) (page, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 	req, err := buildRequest(reqCtx, t, cursor)
@@ -387,13 +401,13 @@ func (r *Refresher) fetchPage(ctx context.Context, t health.ProbeTarget, cursor 
 	if len(body) > maxBodyBytes {
 		return page{}, &fetchError{code: codeTooLarge}
 	}
-	return parsePage(t.Provider, body)
+	return parsePage(t.Provider, modelType, body)
 }
 
 // parsePage extracts the ids and the next cursor from a response body. The
 // list must be present as a JSON array; a missing, null or non-array list is
 // invalid.
-func parsePage(providerName string, body []byte) (page, error) {
+func parsePage(providerName, modelType string, body []byte) (page, error) {
 	var parsed struct {
 		Data          json.RawMessage `json:"data"`
 		HasMore       bool            `json:"has_more"`
@@ -412,8 +426,9 @@ func parsePage(providerName string, body []byte) (page, error) {
 		return page{}, &fetchError{code: codeInvalidData}
 	}
 	var items []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
+		ID                         string   `json:"id"`
+		Name                       string   `json:"name"`
+		SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
 	}
 	if err := json.Unmarshal(raw, &items); err != nil {
 		return page{}, &fetchError{code: codeInvalidData}
@@ -422,6 +437,9 @@ func parsePage(providerName string, body []byte) (page, error) {
 	for _, it := range items {
 		id := it.ID
 		if providerName == "gemini" {
+			if !geminiSupports(it.SupportedGenerationMethods, modelType) {
+				continue
+			}
 			id = strings.TrimPrefix(it.Name, geminiModelPrefix)
 		}
 		if modelpattern.ValidID(id) {
@@ -430,11 +448,38 @@ func parsePage(providerName string, body []byte) (page, error) {
 	}
 	switch {
 	case providerName == "anthropic" && parsed.HasMore:
+		if parsed.LastID == "" {
+			return page{}, &fetchError{code: codeIncomplete}
+		}
 		p.next = parsed.LastID
 	case providerName == "gemini":
 		p.next = parsed.NextPageToken
 	}
 	return p, nil
+}
+
+// geminiSupports reports whether a Gemini model with the given generation
+// methods serves the entry type: generateContent for chat entries,
+// embedContent or batchEmbedContents for embedding entries. Other types are
+// not filtered.
+func geminiSupports(methods []string, modelType string) bool {
+	var want []string
+	switch modelType {
+	case "", "chat":
+		want = []string{"generateContent"}
+	case "embedding":
+		want = []string{"embedContent", "batchEmbedContents"}
+	default:
+		return true
+	}
+	for _, m := range methods {
+		for _, w := range want {
+			if m == w {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // probeTargets returns one probe target per serving endpoint of the entry:
@@ -460,17 +505,44 @@ func probeTargets(m proxy.Model) []health.ProbeTarget {
 	return targets
 }
 
-// signature identifies the endpoints and credentials of an entry. Keys enter
-// as a hash only, hashed on their own so no key text is ever formatted.
+// fingerprint identifies the endpoints and credentials of an entry. sig covers
+// the non-secret target fields. keys holds the API key of every target as it
+// was when the list was fetched; they stay in process memory like the
+// registry's own copies, are compared in constant time and never logged.
+type fingerprint struct {
+	sig  string
+	keys []string
+}
+
+// fingerprintOf returns the fingerprint of the current configuration of m.
+func fingerprintOf(m proxy.Model) fingerprint {
+	targets := probeTargets(m)
+	fp := fingerprint{sig: signature(m), keys: make([]string, len(targets))}
+	for i, t := range targets {
+		fp.keys[i] = t.APIKey
+	}
+	return fp
+}
+
+// equal reports whether both fingerprints describe the same configuration.
+func (f fingerprint) equal(o fingerprint) bool {
+	if f.sig != o.sig || len(f.keys) != len(o.keys) {
+		return false
+	}
+	same := 1
+	for i := range f.keys {
+		same &= subtle.ConstantTimeCompare([]byte(f.keys[i]), []byte(o.keys[i]))
+	}
+	return same == 1
+}
+
+// signature identifies the non-secret endpoint fields of an entry.
 func signature(m proxy.Model) string {
 	h := sha256.New()
 	for _, t := range probeTargets(m) {
-		key := sha256.Sum256([]byte(t.APIKey))
 		h.Write([]byte(t.Provider))
 		h.Write([]byte{0})
 		h.Write([]byte(t.BaseURL))
-		h.Write([]byte{0})
-		h.Write(key[:])
 		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))

@@ -761,8 +761,8 @@ func TestRefresher_PaginationIsBounded(t *testing.T) {
 	if n := hits.Load(); n != maxPages {
 		t.Errorf("%d requests, want %d", n, maxPages)
 	}
-	if got, ok := idsOf(r, reg, "claude-*"); !ok || len(got) != maxPages {
-		t.Errorf("ids = %v, %v", got, ok)
+	if got, ok := idsOf(r, reg, "claude-*"); ok {
+		t.Errorf("ids = %v, a list cut off at the page cap must not be published", got)
 	}
 }
 
@@ -778,10 +778,10 @@ func TestRefresher_GeminiList(t *testing.T) {
 		tokens = append(tokens, r.URL.Query().Get("pageToken"))
 		mu.Unlock()
 		if r.URL.Query().Get("pageToken") == "" {
-			_, _ = io.WriteString(w, `{"models":[{"name":"models/gemini-3-pro"},{"name":"models/embedding-001"}],"nextPageToken":"t2"}`)
+			_, _ = io.WriteString(w, `{"models":[{"name":"models/gemini-3-pro","supportedGenerationMethods":["generateContent"]},{"name":"models/embedding-001","supportedGenerationMethods":["embedContent"]}],"nextPageToken":"t2"}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"models":[{"name":"models/gemini-3-flash"},{"name":"models/bad id"}]}`)
+		_, _ = io.WriteString(w, `{"models":[{"name":"models/gemini-3-flash","supportedGenerationMethods":["generateContent","countTokens"]},{"name":"models/bad id","supportedGenerationMethods":["generateContent"]}]}`)
 	}))
 	t.Cleanup(srv.Close)
 	reg := testRegistry(t, config.ModelConfig{Name: "gemini-*", Match: "prefix", Provider: "gemini", BaseURL: srv.URL, APIKey: "g-key"})
@@ -826,16 +826,89 @@ func TestRefresher_VertexStaysCatalogOnly(t *testing.T) {
 	}
 }
 
-func TestSignature_DoesNotContainKey(t *testing.T) {
+func TestFingerprint_KeyChangeInvalidatesAndSignatureHasNoKey(t *testing.T) {
 	t.Parallel()
 	m := proxy.Model{Name: "gpt-*", Provider: "openai", BaseURL: "http://x", APIKey: "sk-secret-key"}
-	sig := signature(m)
-	if strings.Contains(sig, "secret") || len(sig) != 64 {
-		t.Errorf("signature = %q", sig)
+	fp := fingerprintOf(m)
+	if strings.Contains(fp.sig, "secret") || len(fp.sig) != 64 {
+		t.Errorf("signature = %q", fp.sig)
+	}
+	if !fp.equal(fingerprintOf(m)) {
+		t.Error("identical configuration differs")
 	}
 	m2 := m
 	m2.APIKey = "sk-other"
-	if signature(m2) == sig {
-		t.Error("signature ignores the key")
+	if fp.equal(fingerprintOf(m2)) {
+		t.Error("a key change does not invalidate the fingerprint")
+	}
+	if signature(m2) != fp.sig {
+		t.Error("signature depends on the key")
+	}
+}
+
+// TestRefresher_IncompleteListKeepsLastGood covers pagination that cannot be
+// completed.
+func TestRefresher_IncompleteListKeepsLastGood(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ name, page1, page2 string }{
+		{"repeated cursor", `{"data":[{"id":"claude-x"}],"has_more":true,"last_id":"c"}`, `{"data":[{"id":"claude-y"}],"has_more":true,"last_id":"c"}`},
+		{"missing last_id", `{"data":[{"id":"claude-x"}],"has_more":true}`, ``},
+		{"empty later page", `{"data":[{"id":"claude-x"}],"has_more":true,"last_id":"c"}`, `{"data":[],"has_more":false}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var broken atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !broken.Load() {
+					_, _ = io.WriteString(w, `{"data":[{"id":"claude-good"}],"has_more":false}`)
+					return
+				}
+				if r.URL.Query().Get("after_id") == "" {
+					_, _ = io.WriteString(w, tc.page1)
+					return
+				}
+				_, _ = io.WriteString(w, tc.page2)
+			}))
+			t.Cleanup(srv.Close)
+			reg := testRegistry(t, config.ModelConfig{Name: "claude-*", Match: "prefix", Provider: "anthropic", BaseURL: srv.URL, APIKey: "k"})
+			log, logs := quietLogger()
+			r := New(reg, 0, log)
+			reg.SetUpstreamModels(r)
+			r.Refresh(context.Background(), true)
+			broken.Store(true)
+			r.Refresh(context.Background(), true)
+			if got, ok := idsOf(r, reg, "claude-*"); !ok || !reflect.DeepEqual(got, []string{"claude-good"}) {
+				t.Errorf("list = %v, %v; want the last good list", got, ok)
+			}
+			if !strings.Contains(logs.String(), "code=incomplete") {
+				t.Errorf("logs: %s", logs.String())
+			}
+		})
+	}
+}
+
+func TestRefresher_GeminiFiltersByGenerationMethod(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"models":[
+			{"name":"models/gemini-chat","supportedGenerationMethods":["generateContent"]},
+			{"name":"models/gemini-embed","supportedGenerationMethods":["embedContent"]},
+			{"name":"models/gemini-batch","supportedGenerationMethods":["batchEmbedContents"]},
+			{"name":"models/gemini-none"}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	for typ, want := range map[string][]string{
+		"chat":      {"gemini-chat"},
+		"embedding": {"gemini-batch", "gemini-embed"},
+	} {
+		reg := testRegistry(t, config.ModelConfig{Name: "gemini-*", Match: "prefix", Type: typ, Provider: "gemini", BaseURL: srv.URL, APIKey: "k"})
+		log, _ := quietLogger()
+		r := New(reg, 0, log)
+		reg.SetUpstreamModels(r)
+		r.Refresh(context.Background(), true)
+		if got, ok := idsOf(r, reg, "gemini-*"); !ok || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: ids = %v, %v; want %v", typ, got, ok, want)
+		}
 	}
 }
