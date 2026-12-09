@@ -232,11 +232,24 @@ func upstreamCandidates(cat *pricing.Catalog, provider, prefix, kind string, ids
 			continue
 		}
 		var entry pricing.Entry
-		if match, found := cat.Lookup(provider, id, ""); found {
+		_, untyped := untypedListProviders[provider]
+		match, found := cat.Lookup(provider, id, "")
+		if found {
 			entry = match.Entry
+		}
+		switch {
+		case found && entry.Type != "":
 			if entry.Kind() != kind {
 				continue
 			}
+		case untyped:
+			// The catalog stores a type only for non-chat models, so an entry
+			// without one says nothing; classify by name.
+			if !nameMatchesKind(id, kind) {
+				continue
+			}
+		case found && entry.Kind() != kind:
+			continue
 		}
 		out = append(out, pricing.Listing{ModelID: id, Entry: entry})
 	}
@@ -254,7 +267,8 @@ var untypedListProviders = map[string]struct{}{
 // (see untypedListProviders). An id is treated as non-chat when one of its
 // dash, dot or underscore separated tokens equals one of these words, or when
 // it contains "dall-e". Ids with a codex or search token stay chat. The
-// catalog type, when known, always wins over this list.
+// explicit catalog type always wins over this list; a catalog entry without a
+// type (chat is the default) does not.
 var nonChatTokens = map[string]struct{}{
 	"tts": {}, "transcribe": {}, "audio": {}, "realtime": {}, "image": {},
 	"whisper": {}, "embedding": {}, "embeddings": {}, "embed": {},

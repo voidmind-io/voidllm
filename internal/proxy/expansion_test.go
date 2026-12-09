@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sort"
 	"testing"
 	"time"
 
@@ -228,5 +229,49 @@ func TestNameMatchesKind(t *testing.T) {
 	}
 	if !nameMatchesKind("text-embedding-3-small", pricing.KindEmbedding) || !nameMatchesKind("nomic-embed-text", pricing.KindEmbedding) {
 		t.Error("embedding ids dropped from embedding entry")
+	}
+}
+
+func TestUpstreamCandidatesNameHeuristic(t *testing.T) {
+	t.Parallel()
+	out := func(v float64) *float64 { return &v }
+	filler := map[string]pricing.Entry{"x": {Input: 1, Output: out(1)}}
+	// Catalog entries without an explicit type, as the embedded catalog stores
+	// gpt-audio, gpt-audio-mini and gpt-audio-1.5.
+	cat, err := pricing.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), nil, map[string]map[string]pricing.Entry{
+		pricing.ProviderOpenAI: {
+			"gpt-audio":              {Input: 1, Output: out(2)},
+			"gpt-audio-mini":         {Input: 1, Output: out(2)},
+			"gpt-4o-mini-tts":        {Input: 1, Output: out(2)},
+			"gpt-5.4-nano":           {Input: 1, Output: out(2)},
+			"gpt-realtime-mini":      {Input: 1, Output: out(2), Type: "realtime"},
+			"text-embedding-3-small": {Input: 1, Type: "embedding"},
+		},
+		pricing.ProviderAnthropic: filler, pricing.ProviderGemini: filler, pricing.ProviderVertex: filler,
+		pricing.ProviderBedrock: filler, pricing.ProviderAzure: filler, pricing.ProviderMistral: filler,
+		pricing.ProviderDeepSeek: filler, pricing.ProviderXAI: filler, pricing.ProviderGroq: filler,
+	})
+	if err != nil {
+		t.Fatalf("pricing.New: %v", err)
+	}
+	ids := []string{
+		"gpt-4o-mini-tts", "gpt-4o-mini-tts-2025-12-15", "gpt-4o-mini-transcribe", "gpt-live-transcribe",
+		"gpt-transcribe", "gpt-audio", "gpt-audio-mini", "gpt-image-1", "gpt-realtime-mini",
+		"gpt-realtime-whisper", "gpt-realtime-translate", "gpt-5.4-nano", "gpt-5.3-codex",
+		"gpt-5-search-api", "text-embedding-3-small",
+	}
+	got := func(kind string) []string {
+		var r []string
+		for _, l := range upstreamCandidates(cat, pricing.ProviderOpenAI, "", kind, ids) {
+			r = append(r, l.ModelID)
+		}
+		sort.Strings(r)
+		return r
+	}
+	if want := []string{"gpt-5-search-api", "gpt-5.3-codex", "gpt-5.4-nano"}; !reflect.DeepEqual(got(pricing.KindChat), want) {
+		t.Errorf("chat = %v, want %v", got(pricing.KindChat), want)
+	}
+	if want := []string{"text-embedding-3-small"}; !reflect.DeepEqual(got(pricing.KindEmbedding), want) {
+		t.Errorf("embedding = %v, want %v", got(pricing.KindEmbedding), want)
 	}
 }
