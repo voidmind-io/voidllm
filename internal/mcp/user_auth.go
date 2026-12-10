@@ -252,8 +252,8 @@ func (t *HTTPTransport) ProbeReachable(ctx context.Context) error {
 // client. The returned cancel function belongs to the response body. For a
 // per-user server an upstream 401 is answered by one refresh of the user's
 // token and one repeat of the request, as in sendBuffered; every rejected
-// response is closed exactly once and nothing is retried with a cancelled
-// context.
+// response is cancelled and closed exactly once, without reading its body, and
+// nothing is retried with a cancelled context.
 func (t *HTTPTransport) sendStream(ctx context.Context, target string, raw []byte, hdr MapHeader, req *http.Request) (*http.Response, context.CancelFunc, error) {
 	streamCtx, cancel := context.WithCancel(ctx)
 	resp, err := t.streamClient.Do(req.WithContext(streamCtx))
@@ -264,8 +264,11 @@ func (t *HTTPTransport) sendStream(ctx context.Context, target string, raw []byt
 	if t.authType != AuthTypeOAuthUser || resp.StatusCode != http.StatusUnauthorized {
 		return resp, cancel, nil
 	}
-	discardAndClose(resp)
+	// A rejected stream is cancelled and closed at once, never drained: an
+	// upstream that sends the 401 headers and then stalls must not hold the
+	// retry up.
 	cancel()
+	_ = resp.Body.Close()
 	if refreshErr := t.refreshRejectedUserToken(ctx, bearerOf(req)); refreshErr != nil {
 		return nil, nil, fmt.Errorf("transport: %w", refreshErr)
 	}
@@ -280,8 +283,8 @@ func (t *HTTPTransport) sendStream(ctx context.Context, target string, raw []byt
 		return nil, nil, fmt.Errorf("transport: %w", err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		discardAndClose(resp)
 		cancel()
+		_ = resp.Body.Close()
 		return nil, nil, fmt.Errorf("transport: upstream rejected the user credential: %w", ErrUserAuthRequired)
 	}
 	return resp, cancel, nil

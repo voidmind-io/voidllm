@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"strconv"
 	"sync"
 	"time"
 
@@ -115,13 +116,15 @@ func (c *UserToolCache) fresh(serverID, userID string) *userToolEntry {
 func (c *UserToolCache) fetch(ctx context.Context, serverID, userID string) (*userToolEntry, error) {
 	key := userToolKey(serverID, userID)
 
-	v, err, _ := c.flight.Do(key, func() (any, error) {
-		// The generation is captured where the upstream request starts, not
-		// where a caller arrives: a caller that joins a fetch begun before an
-		// invalidation must not publish its result under the newer generation.
-		c.mu.Lock()
-		startGen := c.gen
-		c.mu.Unlock()
+	// The generation is captured on arrival and is part of the flight key: a
+	// caller that arrives after an invalidation starts a fetch of its own and
+	// never joins one that began before it, and a fetch is only published under
+	// the generation it started in.
+	c.mu.Lock()
+	startGen := c.gen
+	c.mu.Unlock()
+
+	v, err, _ := c.flight.Do(key+"\x00"+strconv.FormatUint(startGen, 10), func() (any, error) {
 		listing, fetchErr := c.fetcher(ctx, serverID, userID)
 		if fetchErr != nil {
 			return nil, fetchErr

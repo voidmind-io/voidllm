@@ -794,7 +794,7 @@ func (t *HTTPTransport) rawPost(ctx context.Context, target string, raw []byte, 
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// The limit reader is deliberately given rawPostMaxBodyBytes+1, one byte
 	// more than the ceiling this function actually enforces — see

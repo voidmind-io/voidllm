@@ -591,14 +591,19 @@ func TestUserAuth_TokenIsOnlyReleasedForTheTransportsBinding(t *testing.T) {
 	}
 }
 
-func TestUserToolCache_FetchStartedBeforeInvalidationIsNeverPublished(t *testing.T) {
+func TestUserToolCache_CallersAfterAnInvalidationNeverJoinAnOlderFetch(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
 	started := make(chan struct{}, 4)
+	var calls atomic.Int32
 	fetcher := func(_ context.Context, serverID, userID string) (*mcp.ToolListing, error) {
+		n := calls.Add(1)
 		started <- struct{}{}
-		<-release
-		return &mcp.ToolListing{Tools: []mcp.Tool{{Name: "stale-" + userID}}}, nil
+		if n == 1 {
+			<-release // the first fetch is slow and carries the old state
+			return &mcp.ToolListing{Tools: []mcp.Tool{{Name: "stale"}}}, nil
+		}
+		return &mcp.ToolListing{Tools: []mcp.Tool{{Name: "fresh"}}}, nil
 	}
 	c := mcp.NewUserToolCache(fetcher, time.Hour, 0)
 	ctx := context.Background()
@@ -611,17 +616,20 @@ func TestUserToolCache_FetchStartedBeforeInvalidationIsNeverPublished(t *testing
 	}()
 	<-started
 	c.Invalidate("s1", "a") // the upstream state changed while the fetch is in flight
-	// A caller arriving after the invalidation joins the fetch that began before it.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_, _ = c.GetTools(ctx, "s1", "a")
-	}()
-	time.Sleep(50 * time.Millisecond)
+
+	// A caller arriving after the invalidation starts a fetch of its own.
+	tools, err := c.GetTools(ctx, "s1", "a")
+	if err != nil || len(tools) != 1 || tools[0].Name != "fresh" {
+		t.Fatalf("a caller after the invalidation got %+v, %v; want the fresh listing of its own fetch", tools, err)
+	}
 	close(release)
 	wg.Wait()
-	if _, ok := c.Snapshot("s1", "a"); ok {
-		t.Error("a listing fetched before the invalidation was published after it")
+	if calls.Load() != 2 {
+		t.Errorf("fetches = %d, want 2: the late caller must not join the older one", calls.Load())
+	}
+	snap, ok := c.Snapshot("s1", "a")
+	if !ok || len(snap) != 1 || snap[0].Name != "fresh" {
+		t.Errorf("snapshot = %+v, %v; the older fetch must not overwrite the newer listing", snap, ok)
 	}
 }
 
@@ -639,5 +647,58 @@ func TestUserToolCache_SnapshotHonoursExpiry(t *testing.T) {
 	time.Sleep(80 * time.Millisecond)
 	if _, ok := c.Snapshot("s", "u"); ok || c.ToolCount("s", "u") != 0 {
 		t.Error("an expired entry is still served")
+	}
+}
+
+func TestUserAuth_StreamingRejectionIsClosedWithoutDrainingAStalledBody(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "server/discover") {
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":"probe-discover","result":{"supportedVersions":["2026-07-28"]}}`)
+			return
+		}
+		if hits.Add(1) == 1 {
+			// 401 headers go out, then the body stalls.
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(http.StatusUnauthorized)
+			w.(http.Flusher).Flush()
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"hello a"}]}}`)
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	src := &fakeTokenSource{tokens: map[string]string{"a": "old"}, refreshed: map[string]string{"a": "new"}}
+	tr := mcp.NewHTTPTransport(srv.URL, mcp.AuthTypeOAuthUser, "", "", 5*time.Second, true,
+		"srv-1", nil, nil, mcp.ClientInfo{Name: "t", Version: "t"}, mcp.V20260728, testStreamIdleTimeout)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	type result struct {
+		res *mcp.ForwardResult
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		res, err := tr.Forward(userCtx(src, "a"), []byte(toolCallRaw), mcp.MapHeader{})
+		done <- result{res, err}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatalf("Forward: %v", got.err)
+		}
+		body, _ := io.ReadAll(got.res.Body)
+		_ = got.res.Body.Close()
+		if !strings.Contains(string(body), "hello a") || src.refreshes != 1 {
+			t.Errorf("body = %s, refreshes = %d", body, src.refreshes)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the retry hung behind the stalled body of the rejected stream")
 	}
 }
