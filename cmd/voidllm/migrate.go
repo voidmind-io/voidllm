@@ -49,6 +49,9 @@ var migrationOrder = []string{
 	"mcp_tool_blocklist",
 	"mcp_server_tools",
 	"output_schemas",
+	"mcp_user_tokens",
+	"mcp_oauth_states",
+	"mcp_oauth_clients",
 	"budget_alert_channels",
 	"budget_alert_events",
 	"audit_logs",
@@ -72,6 +75,10 @@ var timestampColumns = map[string][]string{
 	"usage_events":   {"created_at"},
 	"mcp_tool_calls": {"created_at"},
 	"output_schemas": {"inferred_at"},
+
+	"mcp_user_tokens":   {"expires_at", "created_at", "updated_at"},
+	"mcp_oauth_states":  {"created_at", "expires_at", "used_at"},
+	"mcp_oauth_clients": {"created_at"},
 }
 
 // runMigrate is the entry point for the "migrate" subcommand. It validates

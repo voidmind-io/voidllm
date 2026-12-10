@@ -368,11 +368,11 @@ func (h *Handler) HandleMCPProxy(c fiber.Ctx) error {
 
 	var server *db.MCPServer
 	if h.MCPServerCache != nil {
-		server, _ = h.MCPServerCache.Get(alias, ki.OrgID, ki.TeamID)
+		server, _ = h.MCPServerCache.Get(alias, ki.OrgID, ki.TeamID, ki.UserID)
 	}
 	if server == nil {
 		var err error
-		server, err = h.DB.GetMCPServerByAliasScoped(c.Context(), alias, ki.OrgID, ki.TeamID)
+		server, err = h.DB.GetMCPServerByAliasScoped(c.Context(), alias, ki.OrgID, ki.TeamID, ki.UserID)
 		if err != nil {
 			if errors.Is(err, db.ErrNotFound) {
 				return c.Status(fiber.StatusNotFound).JSON(
@@ -384,6 +384,14 @@ func (h *Handler) HandleMCPProxy(c fiber.Ctx) error {
 			return c.Status(fiber.StatusInternalServerError).JSON(
 				mcp.NewErrorResponse(nil, mcp.CodeInternalError, "internal error"))
 		}
+	}
+
+	// A personal server is reachable by its owner only. The lookups above
+	// already resolve per caller; this is the explicit backstop. It answers
+	// like an unknown alias so the server's existence is not disclosed.
+	if !mcpServerUsableByCaller(server, ki) {
+		return c.Status(fiber.StatusNotFound).JSON(
+			mcp.NewErrorResponse(nil, mcp.CodeInvalidRequest, "unknown MCP server"))
 	}
 
 	if !server.IsActive {
@@ -1147,17 +1155,21 @@ func (h *Handler) CallMCPTool(ctx context.Context, ki *auth.KeyInfo, serverAlias
 
 	var server *db.MCPServer
 	if h.MCPServerCache != nil {
-		server, _ = h.MCPServerCache.Get(serverAlias, ki.OrgID, ki.TeamID)
+		server, _ = h.MCPServerCache.Get(serverAlias, ki.OrgID, ki.TeamID, ki.UserID)
 	}
 	if server == nil {
 		var err error
-		server, err = h.DB.GetMCPServerByAliasScoped(ctx, serverAlias, ki.OrgID, ki.TeamID)
+		server, err = h.DB.GetMCPServerByAliasScoped(ctx, serverAlias, ki.OrgID, ki.TeamID, ki.UserID)
 		if err != nil {
 			if errors.Is(err, db.ErrNotFound) {
 				return nil, fmt.Errorf("CallMCPTool %s: unknown MCP server", serverAlias)
 			}
 			return nil, fmt.Errorf("CallMCPTool %s: lookup: %w", serverAlias, err)
 		}
+	}
+
+	if !mcpServerUsableByCaller(server, ki) {
+		return nil, fmt.Errorf("CallMCPTool %s: unknown MCP server", serverAlias)
 	}
 
 	if !server.IsActive {

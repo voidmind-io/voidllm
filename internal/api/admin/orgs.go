@@ -51,6 +51,10 @@ type updateOrgRequest struct {
 	RequestsPerDay    *int    `json:"requests_per_day"`
 	// TokensPerMinute is the maximum tokens (cached prompt-cache reads excluded) per minute. 0 means unlimited.
 	TokensPerMinute *int64 `json:"tokens_per_minute"`
+	// MCPPersonalServersEnabled switches whether members may create personal
+	// MCP servers. Omitted or null leaves it unchanged. Switching it off does
+	// not remove or disable personal servers that already exist.
+	MCPPersonalServersEnabled *bool `json:"mcp_personal_servers_enabled"`
 	// DailyCostLimit is the daily cost budget in major currency units as a
 	// decimal string, for example "25.00". Omitted or null leaves it
 	// unchanged, "0" means unlimited. Requires a license with cost budgets.
@@ -73,6 +77,9 @@ type orgResponse struct {
 	RequestsPerDay    int     `json:"requests_per_day"`
 	// TokensPerMinute is the maximum tokens (cached prompt-cache reads excluded) per minute. 0 means unlimited.
 	TokensPerMinute int64 `json:"tokens_per_minute"`
+	// MCPPersonalServersEnabled reports whether members may create personal
+	// MCP servers in this organization.
+	MCPPersonalServersEnabled bool `json:"mcp_personal_servers_enabled"`
 	// DailyCostLimit is the daily cost budget as a decimal string in major
 	// currency units. "0.00" means unlimited.
 	DailyCostLimit money.Micros `json:"daily_cost_limit" swaggertype:"string" example:"25.00"`
@@ -117,22 +124,23 @@ func orgToResponse(o *db.OrgWithCounts) orgResponse {
 		slug = db.StripTombstone(slug, o.ID)
 	}
 	return orgResponse{
-		ID:                o.ID,
-		Name:              o.Name,
-		Slug:              slug,
-		Timezone:          o.Timezone,
-		DailyTokenLimit:   o.DailyTokenLimit,
-		MonthlyTokenLimit: o.MonthlyTokenLimit,
-		RequestsPerMinute: o.RequestsPerMinute,
-		RequestsPerDay:    o.RequestsPerDay,
-		TokensPerMinute:   o.TokensPerMinute,
-		DailyCostLimit:    o.DailyCostLimit,
-		MonthlyCostLimit:  o.MonthlyCostLimit,
-		MemberCount:       o.MemberCount,
-		TeamCount:         o.TeamCount,
-		CreatedAt:         db.CanonicalTimestamp(o.CreatedAt),
-		UpdatedAt:         db.CanonicalTimestamp(o.UpdatedAt),
-		DeletedAt:         db.CanonicalTimestampPtr(o.DeletedAt),
+		ID:                        o.ID,
+		Name:                      o.Name,
+		Slug:                      slug,
+		Timezone:                  o.Timezone,
+		DailyTokenLimit:           o.DailyTokenLimit,
+		MonthlyTokenLimit:         o.MonthlyTokenLimit,
+		RequestsPerMinute:         o.RequestsPerMinute,
+		RequestsPerDay:            o.RequestsPerDay,
+		TokensPerMinute:           o.TokensPerMinute,
+		DailyCostLimit:            o.DailyCostLimit,
+		MCPPersonalServersEnabled: o.MCPPersonalServersEnabled,
+		MonthlyCostLimit:          o.MonthlyCostLimit,
+		MemberCount:               o.MemberCount,
+		TeamCount:                 o.TeamCount,
+		CreatedAt:                 db.CanonicalTimestamp(o.CreatedAt),
+		UpdatedAt:                 db.CanonicalTimestamp(o.UpdatedAt),
+		DeletedAt:                 db.CanonicalTimestampPtr(o.DeletedAt),
 	}
 }
 
@@ -414,6 +422,8 @@ func (h *Handler) UpdateOrg(c fiber.Ctx) error {
 		TokensPerMinute:   req.TokensPerMinute,
 		DailyCostLimit:    costLimits.Daily,
 		MonthlyCostLimit:  costLimits.Monthly,
+
+		MCPPersonalServersEnabled: req.MCPPersonalServersEnabled,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {

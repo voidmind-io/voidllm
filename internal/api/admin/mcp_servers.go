@@ -81,10 +81,12 @@ type mcpServerResponse struct {
 	IsActive   bool   `json:"is_active"`
 	// Source indicates how this server was registered: "api" for Admin
 	// API-created servers, "yaml" for config-file-sourced servers.
-	Source          string  `json:"source"`
-	Scope           string  `json:"scope"` // "global", "org", or "team"
-	OrgID           *string `json:"org_id,omitempty"`
-	TeamID          *string `json:"team_id,omitempty"`
+	Source string  `json:"source"`
+	Scope  string  `json:"scope"` // "global", "org", "team", or "user"
+	OrgID  *string `json:"org_id,omitempty"`
+	TeamID *string `json:"team_id,omitempty"`
+	// OwnerUserID is the owning user of a personal ("user" scope) server.
+	OwnerUserID     *string `json:"owner_user_id,omitempty"`
 	CodeModeEnabled bool    `json:"code_mode_enabled"`
 	CreatedAt       string  `json:"created_at"`
 	UpdatedAt       string  `json:"updated_at"`
@@ -289,11 +291,13 @@ const mcpTestTimeout = 30 * time.Second
 
 // mcpServerToResponse converts a db.MCPServer to its API wire representation.
 // The scope field is derived from the OrgID and TeamID fields: a server with
-// a non-nil TeamID has scope "team", non-nil OrgID has scope "org", and
-// both nil yields scope "global".
+// a non-nil OwnerUserID has scope "user", a non-nil TeamID has scope "team",
+// non-nil OrgID has scope "org", and all nil yields scope "global".
 func mcpServerToResponse(s *db.MCPServer) mcpServerResponse {
 	scope := "global"
-	if s.TeamID != nil {
+	if s.OwnerUserID != nil {
+		scope = "user"
+	} else if s.TeamID != nil {
 		scope = "team"
 	} else if s.OrgID != nil {
 		scope = "org"
@@ -310,6 +314,7 @@ func mcpServerToResponse(s *db.MCPServer) mcpServerResponse {
 		Scope:           scope,
 		OrgID:           s.OrgID,
 		TeamID:          s.TeamID,
+		OwnerUserID:     s.OwnerUserID,
 		CodeModeEnabled: s.CodeModeEnabled,
 		CreatedAt:       db.CanonicalTimestamp(s.CreatedAt),
 		UpdatedAt:       db.CanonicalTimestamp(s.UpdatedAt),
@@ -466,12 +471,18 @@ func (h *Handler) createMCPServerWithTokenAndOAuth(c fiber.Ctx, params db.Create
 //     where the caller's org matches the server's org.
 //   - Global servers (org_id IS NULL) are restricted to system_admin; direct ID
 //     enumeration of global servers by lower-privileged callers is not permitted.
+//   - Personal servers (owner_user_id set) are readable by their owner only;
+//     everyone else, system_admin included, receives 404. Org admins use
+//     checkMCPServerMetadataPermission for the metadata-only read.
 //
 // It writes the appropriate 401/403 response and returns an error when access
 // is denied.
 func checkMCPServerReadPermission(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
 	if ki == nil {
 		return responseWritten(apierror.Unauthorized(c, "authentication required"))
+	}
+	if server.OwnerUserID != nil {
+		return checkPersonalMCPServerAccess(c, server, ki, false)
 	}
 	if ki.Role == auth.RoleSystemAdmin {
 		return nil
@@ -503,6 +514,12 @@ func checkMCPServerReadPermission(c fiber.Ctx, server *db.MCPServer, ki *auth.Ke
 func checkMCPServerScopePermission(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
 	if ki == nil {
 		return responseWritten(apierror.Forbidden(c, "authentication required"))
+	}
+
+	// Personal: the owner only (org admins may delete, see
+	// checkMCPServerDeletePermission), everyone else gets 404.
+	if server.OwnerUserID != nil {
+		return checkPersonalMCPServerAccess(c, server, ki, false)
 	}
 
 	if server.TeamID != nil {
@@ -842,7 +859,7 @@ func (h *Handler) ListOrgMCPServers(c fiber.Ctx) error {
 		return nil
 	}
 
-	servers, err := h.DB.ListMCPServersByOrg(ctx, orgID)
+	servers, err := h.DB.ListMCPServersByOrg(ctx, orgID, callerUserID(c))
 	if err != nil {
 		h.Log.ErrorContext(ctx, "list org mcp servers", slog.String("org_id", orgID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to list MCP servers")
@@ -881,7 +898,7 @@ func (h *Handler) ListTeamMCPServers(c fiber.Ctx) error {
 	teamID := team.ID
 
 	ctx := c.Context()
-	servers, err := h.DB.ListMCPServersByTeam(ctx, teamID, orgID)
+	servers, err := h.DB.ListMCPServersByTeam(ctx, teamID, orgID, callerUserID(c))
 	if err != nil {
 		h.Log.ErrorContext(ctx, "list team mcp servers",
 			slog.String("org_id", orgID),
@@ -926,7 +943,7 @@ func (h *Handler) GetMCPServer(c fiber.Ctx) error {
 	}
 
 	ki := auth.KeyInfoFromCtx(c)
-	if permErr := checkMCPServerReadPermission(c, s, ki); permErr != nil {
+	if permErr := checkMCPServerMetadataPermission(c, s, ki); permErr != nil {
 		return handled(permErr)
 	}
 
@@ -988,6 +1005,14 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 	}
 	if req.AuthType != nil && !validMCPAuthTypes[*req.AuthType] {
 		return apierror.BadRequest(c, "auth_type must be one of: none, bearer, header, oauth")
+	}
+	if existing.OwnerUserID != nil {
+		if req.AuthType != nil && !personalMCPAuthTypes[*req.AuthType] {
+			return apierror.BadRequest(c, "auth_type must be one of: none, bearer, header")
+		}
+		if req.OAuthTokenURL != nil || req.OAuthClientID != nil || req.OAuthClientSecret != nil || req.OAuthScopes != nil {
+			return apierror.BadRequest(c, "oauth fields are not accepted for personal MCP servers")
+		}
 	}
 	if req.AuthHeader != nil && blockedHeaders[strings.ToLower(*req.AuthHeader)] {
 		return apierror.Send(c, fiber.StatusBadRequest, "invalid_auth_header",
@@ -1210,6 +1235,7 @@ func mcpServerScopeSnapshot(sv *db.MCPServer) mcp.NotifiedServerScope {
 		Alias:           sv.Alias,
 		OrgID:           sv.OrgID,
 		TeamID:          sv.TeamID,
+		OwnerUserID:     sv.OwnerUserID,
 		Source:          sv.Source,
 		CodeModeEnabled: sv.CodeModeEnabled,
 		Active:          sv.IsActive,
@@ -1257,7 +1283,7 @@ func (h *Handler) DeleteMCPServer(c fiber.Ctx) error {
 	}
 
 	ki := auth.KeyInfoFromCtx(c)
-	if permErr := checkMCPServerScopePermission(c, existing, ki); permErr != nil {
+	if permErr := checkMCPServerDeletePermission(c, existing, ki); permErr != nil {
 		return handled(permErr)
 	}
 
@@ -1845,17 +1871,38 @@ func (h *Handler) ListMCPServerHealth(c fiber.Ctx) error {
 	if ki == nil {
 		return apierror.Unauthorized(c, "authentication required")
 	}
+	ctx := c.Context()
 	if ki.Role == auth.RoleSystemAdmin {
-		return c.JSON(results)
+		// A system admin sees every server's health except other users'
+		// personal servers. On lookup failure, fail closed.
+		all, loadErr := h.DB.LoadAllActiveMCPServers(ctx)
+		if loadErr != nil {
+			h.Log.ErrorContext(ctx, "list mcp server health: load servers",
+				slog.String("error", loadErr.Error()))
+			return apierror.InternalError(c, "failed to list MCP server health")
+		}
+		hidden := make(map[string]struct{})
+		for i := range all {
+			if all[i].OwnerUserID != nil && !mcpServerUsableByCaller(&all[i], ki) {
+				hidden[all[i].ID] = struct{}{}
+			}
+		}
+		shown := make([]health.MCPServerHealth, 0, len(results))
+		for _, r := range results {
+			if _, skip := hidden[r.ServerID]; !skip {
+				shown = append(shown, r)
+			}
+		}
+		return c.JSON(shown)
 	}
 
 	// Mirror the visibility rule ListOrgMCPServers applies via
 	// db.ListMCPServersByOrg: org-scoped and global servers visible to the
-	// caller's organization. Team-scoped servers are excluded, matching that
-	// query's "AND team_id IS NULL" clause. On lookup failure, fail closed by
-	// returning no entries rather than the unfiltered set.
-	ctx := c.Context()
-	visibleServers, err := h.DB.ListMCPServersByOrg(ctx, ki.OrgID)
+	// caller's organization, plus the caller's own personal servers. Team-scoped
+	// servers are excluded, matching that query's "AND team_id IS NULL" clause.
+	// On lookup failure, fail closed by returning no entries rather than the
+	// unfiltered set.
+	visibleServers, err := h.DB.ListMCPServersByOrg(ctx, ki.OrgID, ki.UserID)
 	if err != nil {
 		h.Log.ErrorContext(ctx, "list mcp server health: list visible servers",
 			slog.String("error", err.Error()))
@@ -1874,4 +1921,13 @@ func (h *Handler) ListMCPServerHealth(c fiber.Ctx) error {
 		}
 	}
 	return c.JSON(filtered)
+}
+
+// callerUserID returns the user id of the authenticated caller, or "" when the
+// request carries no user key (service account and team keys, or no key).
+func callerUserID(c fiber.Ctx) string {
+	if ki := auth.KeyInfoFromCtx(c); ki != nil {
+		return ki.UserID
+	}
+	return ""
 }

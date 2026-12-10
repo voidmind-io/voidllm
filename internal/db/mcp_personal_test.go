@@ -1,0 +1,284 @@
+package db
+
+import (
+	"context"
+	"errors"
+	"testing"
+)
+
+// personalFixture creates an org with two member users and returns them.
+type personalFixture struct {
+	org          *Org
+	otherOrg     *Org
+	owner, other *User
+}
+
+func newPersonalFixture(t *testing.T, d *DB) personalFixture {
+	t.Helper()
+	ctx := context.Background()
+	f := personalFixture{
+		org:      mustCreateOrg(t, d, CreateOrgParams{Name: "Personal Org", Slug: "personal-org"}),
+		otherOrg: mustCreateOrg(t, d, CreateOrgParams{Name: "Other Org", Slug: "personal-other-org"}),
+		owner:    mustCreateUser(t, d, CreateUserParams{Email: "owner@example.com", DisplayName: "Owner", PasswordHash: testPasswordHash(t), AuthProvider: "local"}),
+		other:    mustCreateUser(t, d, CreateUserParams{Email: "other@example.com", DisplayName: "Other", PasswordHash: testPasswordHash(t), AuthProvider: "local"}),
+	}
+	for _, u := range []*User{f.owner, f.other} {
+		if _, err := d.CreateOrgMembership(ctx, CreateOrgMembershipParams{OrgID: f.org.ID, UserID: u.ID, Role: "member"}); err != nil {
+			t.Fatalf("CreateOrgMembership: %v", err)
+		}
+	}
+	return f
+}
+
+func personalParams(alias, orgID, userID string) CreateMCPServerParams {
+	p := defaultMCPParams(alias)
+	p.OrgID = &orgID
+	p.OwnerUserID = &userID
+	return p
+}
+
+func aliasesOf(servers []MCPServer) map[string]bool {
+	m := make(map[string]bool, len(servers))
+	for _, s := range servers {
+		m[s.Alias] = true
+	}
+	return m
+}
+
+func TestCreateMCPServer_PersonalOwnerValidation(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		f := newPersonalFixture(t, d)
+		ctx := context.Background()
+
+		got := mustCreateMCPServer(t, d, personalParams("mine", f.org.ID, f.owner.ID))
+		if got.OwnerUserID == nil || *got.OwnerUserID != f.owner.ID {
+			t.Fatalf("OwnerUserID = %v, want %q", got.OwnerUserID, f.owner.ID)
+		}
+
+		missing := "00000000-0000-0000-0000-000000000000"
+		cases := map[string]CreateMCPServerParams{
+			"unknown user":      personalParams("a1", f.org.ID, missing),
+			"not an org member": personalParams("a2", f.otherOrg.ID, f.owner.ID),
+		}
+		withTeam := personalParams("a3", f.org.ID, f.owner.ID)
+		team := mustCreateTeamForMCP(t, d, f.org.ID, "personal")
+		withTeam.TeamID = &team.ID
+		cases["with team"] = withTeam
+		noOrg := defaultMCPParams("a4")
+		noOrg.OwnerUserID = &f.owner.ID
+		cases["without org"] = noOrg
+
+		for name, p := range cases {
+			if _, err := d.CreateMCPServer(ctx, p); !errors.Is(err, ErrInvalidOwner) {
+				t.Errorf("%s: err = %v, want ErrInvalidOwner", name, err)
+			}
+		}
+	})
+}
+
+func TestMCPServerAliasUniquePerOwner(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		f := newPersonalFixture(t, d)
+		ctx := context.Background()
+
+		mustCreateMCPServer(t, d, orgScopedMCPParams("shared", f.org.ID))
+		mustCreateMCPServer(t, d, personalParams("shared", f.org.ID, f.owner.ID))
+		mustCreateMCPServer(t, d, personalParams("shared", f.org.ID, f.other.ID))
+
+		if _, err := d.CreateMCPServer(ctx, personalParams("shared", f.org.ID, f.owner.ID)); !errors.Is(err, ErrConflict) {
+			t.Errorf("duplicate personal alias: err = %v, want ErrConflict", err)
+		}
+	})
+}
+
+func TestMCPServerPersonalIsolationInQueries(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		f := newPersonalFixture(t, d)
+		ctx := context.Background()
+		team := mustCreateTeamForMCP(t, d, f.org.ID, "iso")
+
+		mustCreateMCPServer(t, d, orgScopedMCPParams("org-srv", f.org.ID))
+		mustCreateMCPServer(t, d, defaultMCPParams("global-srv"))
+		mustCreateMCPServer(t, d, personalParams("owner-only", f.org.ID, f.owner.ID))
+		inactive := mustCreateMCPServer(t, d, personalParams("owner-off", f.org.ID, f.owner.ID))
+		if _, err := d.UpdateMCPServer(ctx, inactive.ID, UpdateMCPServerParams{IsActive: ptrBool(false)}); err != nil {
+			t.Fatalf("deactivate: %v", err)
+		}
+
+		byOrg := func(user string) map[string]bool {
+			s, err := d.ListMCPServersByOrg(ctx, f.org.ID, user)
+			if err != nil {
+				t.Fatalf("ListMCPServersByOrg: %v", err)
+			}
+			return aliasesOf(s)
+		}
+		byTeam := func(user string) map[string]bool {
+			s, err := d.ListMCPServersByTeam(ctx, team.ID, f.org.ID, user)
+			if err != nil {
+				t.Fatalf("ListMCPServersByTeam: %v", err)
+			}
+			return aliasesOf(s)
+		}
+		for name, list := range map[string]func(string) map[string]bool{"org": byOrg, "team": byTeam} {
+			if got := list(f.owner.ID); !got["owner-only"] || !got["org-srv"] || !got["global-srv"] || got["owner-off"] {
+				t.Errorf("%s list for owner = %v", name, got)
+			}
+			for _, user := range []string{f.other.ID, ""} {
+				if got := list(user); got["owner-only"] || !got["org-srv"] || !got["global-srv"] {
+					t.Errorf("%s list for %q = %v, want no personal server", name, user, got)
+				}
+			}
+		}
+
+		own, err := d.ListMCPServersByOwner(ctx, f.owner.ID, f.org.ID)
+		if err != nil {
+			t.Fatalf("ListMCPServersByOwner: %v", err)
+		}
+		if got := aliasesOf(own); len(got) != 2 || !got["owner-only"] || !got["owner-off"] {
+			t.Errorf("ListMCPServersByOwner = %v, want both personal servers incl. inactive", got)
+		}
+		if other, _ := d.ListMCPServersByOwner(ctx, f.other.ID, f.org.ID); len(other) != 0 {
+			t.Errorf("other user owner list = %d servers, want 0", len(other))
+		}
+		if wrongOrg, _ := d.ListMCPServersByOwner(ctx, f.owner.ID, f.otherOrg.ID); len(wrongOrg) != 0 {
+			t.Errorf("owner list in another org = %d servers, want 0", len(wrongOrg))
+		}
+
+		all, err := d.ListPersonalMCPServersByOrg(ctx, f.org.ID)
+		if err != nil {
+			t.Fatalf("ListPersonalMCPServersByOrg: %v", err)
+		}
+		if got := aliasesOf(all); len(got) != 2 || !got["owner-only"] {
+			t.Errorf("ListPersonalMCPServersByOrg = %v", got)
+		}
+
+		global, err := d.ListMCPServers(ctx)
+		if err != nil {
+			t.Fatalf("ListMCPServers: %v", err)
+		}
+		if got := aliasesOf(global); got["owner-only"] || got["org-srv"] {
+			t.Errorf("global list = %v, want only global servers", got)
+		}
+
+		loaded, err := d.LoadAllActiveMCPServers(ctx)
+		if err != nil {
+			t.Fatalf("LoadAllActiveMCPServers: %v", err)
+		}
+		if got := aliasesOf(loaded); !got["owner-only"] || got["owner-off"] {
+			t.Errorf("LoadAllActive = %v, want every active server incl. personal", got)
+		}
+	})
+}
+
+func TestGetMCPServerByAliasScoped_PersonalShadowing(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		f := newPersonalFixture(t, d)
+		ctx := context.Background()
+		team := mustCreateTeamForMCP(t, d, f.org.ID, "shadow")
+
+		orgSrv := mustCreateMCPServer(t, d, orgScopedMCPParams("dup", f.org.ID))
+		teamSrv := mustCreateMCPServer(t, d, teamScopedMCPParams("team-dup", f.org.ID, team.ID))
+		mine := mustCreateMCPServer(t, d, personalParams("dup", f.org.ID, f.owner.ID))
+		mineTeam := mustCreateMCPServer(t, d, personalParams("team-dup", f.org.ID, f.owner.ID))
+		solo := mustCreateMCPServer(t, d, personalParams("solo", f.org.ID, f.owner.ID))
+
+		check := func(alias, team, user, wantID string) {
+			t.Helper()
+			got, err := d.GetMCPServerByAliasScoped(ctx, alias, f.org.ID, team, user)
+			if wantID == "" {
+				if !errors.Is(err, ErrNotFound) {
+					t.Errorf("%s user=%q: err = %v, want ErrNotFound", alias, user, err)
+				}
+				return
+			}
+			if err != nil || got.ID != wantID {
+				t.Errorf("%s user=%q: got %v err %v, want %s", alias, user, got, err, wantID)
+			}
+		}
+		check("dup", "", f.owner.ID, mine.ID)
+		check("dup", "", f.other.ID, orgSrv.ID)
+		check("dup", "", "", orgSrv.ID)
+		// A personal server beats a team server of the same alias for its owner only.
+		check("team-dup", team.ID, f.owner.ID, mineTeam.ID)
+		check("team-dup", team.ID, f.other.ID, teamSrv.ID)
+		check("solo", "", f.owner.ID, solo.ID)
+		check("solo", "", f.other.ID, "")
+		check("solo", "", "", "")
+	})
+}
+
+func TestOrgMCPPersonalServersFlag(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "Flag Org", Slug: "flag-org"})
+		if !org.MCPPersonalServersEnabled {
+			t.Fatal("new org must default to personal servers enabled")
+		}
+		off := false
+		updated, err := d.UpdateOrg(ctx, org.ID, UpdateOrgParams{MCPPersonalServersEnabled: &off})
+		if err != nil || updated.MCPPersonalServersEnabled {
+			t.Fatalf("UpdateOrg off: %v enabled=%v", err, updated != nil && updated.MCPPersonalServersEnabled)
+		}
+		counts, err := d.GetOrgWithCounts(ctx, org.ID)
+		if err != nil || counts.MCPPersonalServersEnabled {
+			t.Fatalf("GetOrgWithCounts: %v enabled=%v", err, counts != nil && counts.MCPPersonalServersEnabled)
+		}
+		list, err := d.ListOrgs(ctx, "", 10, false)
+		if err != nil || len(list) != 1 || list[0].MCPPersonalServersEnabled {
+			t.Fatalf("ListOrgs: %v %+v", err, list)
+		}
+		on := true
+		if updated, err = d.UpdateOrg(ctx, org.ID, UpdateOrgParams{MCPPersonalServersEnabled: &on}); err != nil || !updated.MCPPersonalServersEnabled {
+			t.Fatalf("UpdateOrg on: %v", err)
+		}
+	})
+}
+
+func TestMigration0028_DownThenUp(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		f := newPersonalFixture(t, d)
+		ctx := context.Background()
+		shared := mustCreateMCPServer(t, d, orgScopedMCPParams("keep", f.org.ID))
+		personal := mustCreateMCPServer(t, d, personalParams("keep", f.org.ID, f.owner.ID))
+		if _, err := d.CreateToolBlocklistEntry(ctx, personal.ID, "tool", "r", ""); err != nil {
+			t.Fatalf("blocklist: %v", err)
+		}
+
+		execInTx(t, d, readMigration0020(t, "0028_mcp_user_oauth.down.sql"))
+		for _, c := range []struct{ table, col string }{
+			{"mcp_servers", "owner_user_id"}, {"mcp_servers", "oauth_client_mode"},
+			{"organizations", "mcp_personal_servers_enabled"},
+			{"mcp_user_tokens", "id"}, {"mcp_oauth_states", "id"}, {"mcp_oauth_clients", "id"},
+		} {
+			if columnExists(t, d, c.table, c.col) {
+				t.Errorf("%s.%s still exists after the down migration", c.table, c.col)
+			}
+		}
+		// The shared server survives and the old alias index is back.
+		var n int
+		if err := d.sql.QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_servers WHERE id = "+d.dialect.Placeholder(1), shared.ID).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("shared server after down: n=%d err=%v", n, err)
+		}
+		if err := d.sql.QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_servers WHERE id = "+d.dialect.Placeholder(1), personal.ID).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("personal server after down: n=%d err=%v", n, err)
+		}
+
+		execInTx(t, d, readMigration0020(t, "0028_mcp_user_oauth.up.sql"))
+		again := mustCreateMCPServer(t, d, personalParams("keep", f.org.ID, f.owner.ID))
+		if again.OwnerUserID == nil {
+			t.Error("owner_user_id lost after down+up")
+		}
+		org, err := d.GetOrg(ctx, f.org.ID)
+		if err != nil || !org.MCPPersonalServersEnabled {
+			t.Errorf("org flag after down+up: %v enabled=%v", err, org != nil && org.MCPPersonalServersEnabled)
+		}
+	})
+}
+
+func ptrBool(b bool) *bool { return &b }

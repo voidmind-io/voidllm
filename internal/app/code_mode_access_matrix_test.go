@@ -189,6 +189,7 @@ func notifiedServerScopeFromRow(sv db.MCPServer) mcp.NotifiedServerScope {
 		Alias:           sv.Alias,
 		OrgID:           sv.OrgID,
 		TeamID:          sv.TeamID,
+		OwnerUserID:     sv.OwnerUserID,
 		Source:          sv.Source,
 		CodeModeEnabled: sv.CodeModeEnabled,
 		Active:          sv.IsActive,

@@ -41,6 +41,12 @@ type ServerConfig struct {
 	// ProxyHeader is the request header that carries the client address when
 	// TrustedProxies is set. Default "X-Forwarded-For".
 	ProxyHeader string `yaml:"proxy_header"`
+	// PublicURL is the externally reachable base URL of this VoidLLM
+	// instance, for example "https://llm.example.com". It is optional. Per-user
+	// OAuth login to MCP servers needs it, because the OAuth redirect URI and
+	// client metadata document are derived from it. When set it must be an
+	// https URL with a host and no path, query, fragment or trailing slash.
+	PublicURL string `yaml:"public_url"`
 }
 
 // DefaultProxyHeader is the default server.proxy_header.

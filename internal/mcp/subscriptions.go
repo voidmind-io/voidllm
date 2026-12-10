@@ -134,6 +134,11 @@ type NotifiedServerScope struct {
 	// TeamID is the server's own TeamID at the moment of capture, or nil for
 	// an org-scoped or global server.
 	TeamID *string
+	// OwnerUserID is the server's own OwnerUserID at the moment of capture, or
+	// nil unless it is a personal server. A personal server is visible to its
+	// owner alone, so an AccessChecker must report false for every identity
+	// whose UserID differs.
+	OwnerUserID *string
 	// Source is the server's own Source field ("builtin", "yaml", "api") at
 	// the moment of capture.
 	Source string
