@@ -337,23 +337,27 @@ func (d *DB) DeleteOrg(ctx context.Context, id string) error {
 		"deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP " +
 		"WHERE id = " + p(1) + " AND deleted_at IS NULL"
 
-	result, err := d.sql.ExecContext(ctx, query, id)
+	err := d.WithTx(ctx, func(q Querier) error {
+		result, err := q.ExecContext(ctx, query, id)
+		if err != nil {
+			return translateError(err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("rows affected: %w", err)
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		// The org's personal MCP servers end with the org.
+		return d.deleteOrgPersonalMCPServers(ctx, q, id)
+	})
 	if err != nil {
-		translated := translateError(err)
-		if errors.Is(translated, ErrConflict) {
+		if errors.Is(err, ErrConflict) {
 			return fmt.Errorf("DeleteOrg %s: legacy row occupies tombstone value: %w", id, ErrConflict)
 		}
-		return fmt.Errorf("DeleteOrg %s: %w", id, translated)
+		return fmt.Errorf("DeleteOrg %s: %w", id, err)
 	}
-
-	n, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("DeleteOrg %s rows affected: %w", id, err)
-	}
-	if n == 0 {
-		return fmt.Errorf("DeleteOrg %s: %w", id, ErrNotFound)
-	}
-
 	return nil
 }
 

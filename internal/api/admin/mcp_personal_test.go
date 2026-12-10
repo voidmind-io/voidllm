@@ -20,6 +20,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/voidmind-io/voidllm/internal/api/admin"
+	"github.com/voidmind-io/voidllm/internal/audit"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/cache"
 	"github.com/voidmind-io/voidllm/internal/config"
@@ -762,6 +763,19 @@ func TestPersonalMCP_NoExistenceOracleAndListShape(t *testing.T) {
 		t.Errorf("owner_user_id = %v", list[0]["owner_user_id"])
 	}
 
+	// Admin detail view of someone else's personal server is the reduced one.
+	resp = mcpServerRequest(t, f.app, http.MethodGet, "/api/v1/mcp-servers/"+id, f.orgAdminKey, nil)
+	detail := decodeMCPServerResponse(t, resp.Body)
+	for k := range detail {
+		if !want[k] {
+			t.Errorf("admin detail exposes field %q", k)
+		}
+	}
+	resp = mcpServerRequest(t, f.app, http.MethodGet, "/api/v1/mcp-servers/"+id, f.ownerKey, nil)
+	if own := decodeMCPServerResponse(t, resp.Body); own["url"] != up.URL || own["auth_type"] != "bearer" {
+		t.Errorf("owner detail = %v, want the full view", own)
+	}
+
 	// oauth_user does not exist yet, on create and on patch.
 	if got := f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"auth_type": "oauth_user"}); got != 400 {
 		t.Errorf("patch auth_type oauth_user = %d, want 400", got)
@@ -842,5 +856,55 @@ func TestPersonalMCP_HealthSystemAdminSeesNoStaleRecords(t *testing.T) {
 	}
 	if !ids[shared.ID] {
 		t.Error("system admin health lost the shared server")
+	}
+}
+
+func TestPersonalMCP_AuditRecordsOnlyIDAndAliasForLifecycle(t *testing.T) {
+	t.Parallel()
+	f := newPersonalFixture(t, "TestPersonalMCP_AuditLifecycle", true)
+	logger := audit.NewLogger(f.database, config.AuditConfig{BufferSize: 100, FlushInterval: time.Hour}, noopLogger(t))
+	logger.Start()
+	app := fiber.New()
+	admin.RegisterRoutes(app, f.handler, f.keyCache, testHMACSecret, logger)
+	var hits atomic.Int32
+	up := upstreamCounting(t, "up", &hits)
+
+	do := func(method, path, key string, body any) {
+		resp := mcpServerRequest(t, app, method, path, key, body)
+		defer func() { _ = resp.Body.Close() }()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		if resp.StatusCode >= 300 {
+			t.Fatalf("%s %s = %d", method, path, resp.StatusCode)
+		}
+	}
+	resp := mcpServerRequest(t, app, http.MethodPost, "/api/v1/me/mcp-servers", f.ownerKey, map[string]any{
+		"name": "n", "alias": "audited", "url": up.URL + "/private-path", "protocol_version": "2026-07-28"})
+	id := decodeMCPServerResponse(t, resp.Body)["id"].(string)
+	do(http.MethodPatch, "/api/v1/mcp-servers/"+id+"/deactivate", f.ownerKey, nil)
+	do(http.MethodPatch, "/api/v1/mcp-servers/"+id+"/activate", f.ownerKey, nil)
+	do(http.MethodDelete, "/api/v1/mcp-servers/"+id, f.ownerKey, nil)
+	logger.Stop()
+
+	rows, err := f.database.SQL().QueryContext(context.Background(), "SELECT action, resource_id, description FROM audit_logs")
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	n := 0
+	for rows.Next() {
+		var action, rid, desc string
+		if err := rows.Scan(&action, &rid, &desc); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		n++
+		if rid != id {
+			t.Errorf("%s: resource id %q, want %q", action, rid, id)
+		}
+		if strings.Contains(desc, "private-path") || strings.Contains(desc, up.URL) {
+			t.Errorf("%s: description %q leaks the url", action, desc)
+		}
+	}
+	if n != 4 {
+		t.Errorf("audit rows = %d, want 4 (create, deactivate, activate, delete)", n)
 	}
 }

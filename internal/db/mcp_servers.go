@@ -276,7 +276,7 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 // verifyMCPServerOwner runs inside the creating transaction. It checks that
 // the org still allows personal servers and that the owner exists, is not
 // soft-deleted, and is a member of the server's org. A personal server carries
-// no team. On PostgreSQL the membership row is locked FOR SHARE until the
+// no team. On PostgreSQL the membership and user rows are locked FOR SHARE until the
 // transaction ends, so a concurrent membership removal or user deletion either
 // completes first (and this create fails) or waits for this create to commit
 // and then deactivates the new server (see deletePersonalMCPServers).
@@ -303,7 +303,7 @@ func (d *DB) verifyMCPServerOwner(ctx context.Context, q Querier, params CreateM
 	query := "SELECT 1 FROM org_memberships m JOIN users u ON u.id = m.user_id" +
 		" WHERE m.user_id = " + p(1) + " AND m.org_id = " + p(2) + " AND u.deleted_at IS NULL"
 	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
-		query += " FOR SHARE OF m"
+		query += " FOR SHARE OF m, u"
 	}
 	var one int
 	err = q.QueryRowContext(ctx, query, *params.OwnerUserID, *params.OrgID).Scan(&one)
@@ -312,6 +312,18 @@ func (d *DB) verifyMCPServerOwner(ctx context.Context, q Querier, params CreateM
 	}
 	if err != nil {
 		return fmt.Errorf("verify owner %s: %w", *params.OwnerUserID, err)
+	}
+	return nil
+}
+
+// deleteOrgPersonalMCPServers soft-deletes every personal server of orgID using
+// q, in the transaction that deletes the org.
+func (d *DB) deleteOrgPersonalMCPServers(ctx context.Context, q Querier, orgID string) error {
+	_, err := q.ExecContext(ctx,
+		"UPDATE mcp_servers SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP, is_active = 0"+
+			" WHERE org_id = "+d.dialect.Placeholder(1)+" AND owner_user_id IS NOT NULL AND deleted_at IS NULL", orgID)
+	if err != nil {
+		return fmt.Errorf("delete personal mcp servers of org %s: %w", orgID, translateError(err))
 	}
 	return nil
 }
@@ -805,7 +817,9 @@ func (d *DB) DeleteMCPServer(ctx context.Context, id string) error {
 // per-caller visibility rules themselves.
 func (d *DB) LoadAllActiveMCPServers(ctx context.Context) ([]MCPServer, error) {
 	query := "SELECT " + mcpServerSelectColumns +
-		" FROM mcp_servers WHERE is_active = 1 AND deleted_at IS NULL ORDER BY alias"
+		" FROM mcp_servers WHERE is_active = 1 AND deleted_at IS NULL" +
+		" AND (org_id IS NULL OR org_id IN (SELECT id FROM organizations WHERE deleted_at IS NULL))" +
+		" ORDER BY alias"
 
 	rows, err := d.sql.QueryContext(ctx, query)
 	if err != nil {

@@ -948,6 +948,13 @@ func (h *Handler) GetMCPServer(c fiber.Ctx) error {
 		return handled(permErr)
 	}
 
+	// An org or system admin reading someone else's personal server gets the
+	// same reduced view as the offboarding list: no URL, auth type, header
+	// name or credential flags.
+	if s.IsPersonal() && !isMCPServerOwner(s, ki) {
+		return c.JSON(personalSummaryOf(s))
+	}
+
 	return c.JSON(mcpServerToResponse(s))
 }
 
@@ -1292,6 +1299,9 @@ func (h *Handler) DeleteMCPServer(c fiber.Ctx) error {
 	if permErr := checkMCPServerDeletePermission(c, existing, ki); permErr != nil {
 		return handled(permErr)
 	}
+	if existing.IsPersonal() {
+		audit.MarkPersonal(c, existing.ID)
+	}
 
 	if err := h.DB.DeleteMCPServer(ctx, id); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
@@ -1387,6 +1397,9 @@ func (h *Handler) setMCPServerActive(c fiber.Ctx, active bool) error {
 	ki := auth.KeyInfoFromCtx(c)
 	if permErr := checkMCPServerScopePermission(c, server, ki); permErr != nil {
 		return handled(permErr)
+	}
+	if server.IsPersonal() {
+		audit.MarkPersonal(c, server.ID)
 	}
 
 	updated, err := h.DB.UpdateMCPServer(ctx, serverID, db.UpdateMCPServerParams{IsActive: &active})

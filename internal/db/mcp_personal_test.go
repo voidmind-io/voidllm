@@ -459,3 +459,54 @@ func TestMigration0029_DownThenUp(t *testing.T) {
 		}
 	})
 }
+
+func TestPersonalServerCreateRacesUserDeletion(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		f := newPersonalFixture(t, d)
+		ctx := context.Background()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for i := 0; i < 30; i++ {
+				_, _ = d.CreateMCPServer(ctx, personalParams(fmt.Sprintf("urace-%d", i), f.org.ID, f.owner.ID))
+			}
+		}()
+		time.Sleep(5 * time.Millisecond)
+		if _, err := d.DeleteUserAndCleanup(ctx, f.owner.ID); err != nil {
+			t.Fatalf("DeleteUserAndCleanup: %v", err)
+		}
+		<-done
+
+		if got := activePersonalAliases(t, d, f.org.ID); len(got) != 0 {
+			t.Errorf("personal servers of a deleted user survived: %v", got)
+		}
+	})
+}
+
+func TestDeleteOrgRemovesPersonalServers(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		f := newPersonalFixture(t, d)
+		ctx := context.Background()
+		mustCreateMCPServer(t, d, personalParams("mine", f.org.ID, f.owner.ID))
+		mustCreateMCPServer(t, d, orgScopedMCPParams("org-srv", f.org.ID))
+		keep := mustCreateMCPServer(t, d, orgScopedMCPParams("keep", f.otherOrg.ID))
+
+		if err := d.DeleteOrg(ctx, f.org.ID); err != nil {
+			t.Fatalf("DeleteOrg: %v", err)
+		}
+		if got := activePersonalAliases(t, d, f.org.ID); len(got) != 0 {
+			t.Errorf("personal servers of a deleted org survived: %v", got)
+		}
+		all, err := d.LoadAllActiveMCPServers(ctx)
+		if err != nil {
+			t.Fatalf("LoadAllActiveMCPServers: %v", err)
+		}
+		got := aliasesOf(all)
+		if got["mine"] || got["org-srv"] || !got[keep.Alias] {
+			t.Errorf("cache load after org deletion = %v, want only the other org's server", got)
+		}
+	})
+}

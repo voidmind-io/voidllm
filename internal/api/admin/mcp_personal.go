@@ -122,6 +122,18 @@ type personalMCPServerSummary struct {
 	CreatedAt   string `json:"created_at"`
 }
 
+// personalSummaryOf reduces a personal server to its offboarding view.
+func personalSummaryOf(s *db.MCPServer) personalMCPServerSummary {
+	return personalMCPServerSummary{
+		ID:          s.ID,
+		Alias:       s.Alias,
+		Name:        s.Name,
+		OwnerUserID: strPtrValue(s.OwnerUserID),
+		IsActive:    s.IsActive,
+		CreatedAt:   db.CanonicalTimestamp(s.CreatedAt),
+	}
+}
+
 // ListMyMCPServers handles GET /api/v1/me/mcp-servers.
 // It returns the caller's own personal MCP servers, including inactive ones.
 //
@@ -300,15 +312,7 @@ func (h *Handler) ListOrgPersonalMCPServers(c fiber.Ctx) error {
 
 	resp := make([]personalMCPServerSummary, 0, len(servers))
 	for i := range servers {
-		s := &servers[i]
-		resp = append(resp, personalMCPServerSummary{
-			ID:          s.ID,
-			Alias:       s.Alias,
-			Name:        s.Name,
-			OwnerUserID: strPtrValue(s.OwnerUserID),
-			IsActive:    s.IsActive,
-			CreatedAt:   db.CanonicalTimestamp(s.CreatedAt),
-		})
+		resp = append(resp, personalSummaryOf(&servers[i]))
 	}
 	return c.JSON(resp)
 }

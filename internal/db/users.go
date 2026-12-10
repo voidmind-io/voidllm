@@ -388,6 +388,10 @@ func (d *DB) DeleteUser(ctx context.Context, id string) error {
 // rules documented on DeleteUser.
 func (d *DB) deleteUser(ctx context.Context, q Querier, id string) error {
 	p := d.dialect.Placeholder
+	// On PostgreSQL the UPDATE below takes the user row lock first, which
+	// waits for any in-flight personal MCP server create (it holds the row
+	// FOR SHARE) and makes later creates fail, so the sweep that follows sees
+	// every personal server this user will ever have.
 	query := "UPDATE users SET email = email || ':deleted:' || id, " +
 		"deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP " +
 		"WHERE id = " + p(1) + " AND deleted_at IS NULL"

@@ -489,6 +489,8 @@ func (h *Handler) DeleteOrg(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to delete organization")
 	}
 
+	// The org's personal MCP servers were removed with it; evict them.
+	h.refreshMCPCaches(c.Context())
 	h.refreshKeyCaches(c.Context(), "delete org", auth.KeyInvalidationOrgPrefix+id)
 
 	return c.SendStatus(fiber.StatusNoContent)
