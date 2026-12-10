@@ -167,10 +167,10 @@ func TestMCPOAuthClient_UpsertAndGet(t *testing.T) {
 			t.Fatalf("Get before upsert: %v", err)
 		}
 		secret := "enc-secret"
-		if err := d.UpsertMCPOAuthClient(ctx, MCPOAuthClient{ServerID: f.server.ID, Issuer: "https://as.example", ClientID: "c1", ClientSecretEnc: &secret}); err != nil {
+		if _, err := d.UpsertMCPOAuthClient(ctx, MCPOAuthClient{ServerID: f.server.ID, Issuer: "https://as.example", ClientID: "c1", ClientSecretEnc: &secret}); err != nil {
 			t.Fatal(err)
 		}
-		if err := d.UpsertMCPOAuthClient(ctx, MCPOAuthClient{ServerID: f.server.ID, Issuer: "https://as.example", ClientID: "c2"}); err != nil {
+		if _, err := d.UpsertMCPOAuthClient(ctx, MCPOAuthClient{ServerID: f.server.ID, Issuer: "https://as.example", ClientID: "c2"}); err != nil {
 			t.Fatal(err)
 		}
 		got, err := d.GetMCPOAuthClient(ctx, f.server.ID, "https://as.example")
@@ -188,7 +188,7 @@ func TestUpdateMCPServer_BindingChangeDeletesOAuthState(t *testing.T) {
 		if err := d.UpsertMCPUserToken(ctx, sampleToken(f, "r1"), f.server.OAuthGeneration); err != nil {
 			t.Fatal(err)
 		}
-		if err := d.UpsertMCPOAuthClient(ctx, MCPOAuthClient{ServerID: f.server.ID, Issuer: "https://as.example", ClientID: "c1"}); err != nil {
+		if _, err := d.UpsertMCPOAuthClient(ctx, MCPOAuthClient{ServerID: f.server.ID, Issuer: "https://as.example", ClientID: "c1"}); err != nil {
 			t.Fatal(err)
 		}
 		name := "renamed"
@@ -447,7 +447,7 @@ func TestUpdateMCPServer_KeepOAuthClientsExemption(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, d *DB) {
 		ctx := context.Background()
 		f := newOAuthFixture(t, d)
-		if err := d.UpsertMCPOAuthClient(ctx, MCPOAuthClient{ServerID: f.server.ID, Issuer: "https://as.example", ClientID: "dcr-1"}); err != nil {
+		if _, err := d.UpsertMCPOAuthClient(ctx, MCPOAuthClient{ServerID: f.server.ID, Issuer: "https://as.example", ClientID: "dcr-1"}); err != nil {
 			t.Fatal(err)
 		}
 		id := "dcr-1"
@@ -467,7 +467,7 @@ func TestRollBackMCPOAuthClient(t *testing.T) {
 		f := newOAuthFixture(t, d)
 		issuer := "https://as.example"
 		previous := MCPOAuthClient{ServerID: f.server.ID, Issuer: issuer, ClientID: "old-client", RedirectURI: "https://v.example/cb"}
-		if err := d.UpsertMCPOAuthClient(ctx, previous); err != nil {
+		if _, err := d.UpsertMCPOAuthClient(ctx, previous); err != nil {
 			t.Fatal(err)
 		}
 		previous, _ = func() (MCPOAuthClient, error) {
@@ -475,10 +475,16 @@ func TestRollBackMCPOAuthClient(t *testing.T) {
 			return *c, err
 		}()
 		// A new registration replaces the row.
-		if err := d.UpsertMCPOAuthClient(ctx, MCPOAuthClient{ServerID: f.server.ID, Issuer: issuer, ClientID: "new-client", RedirectURI: "https://v.example/cb2"}); err != nil {
+		createdID, err := d.UpsertMCPOAuthClient(ctx, MCPOAuthClient{ServerID: f.server.ID, Issuer: issuer, ClientID: "new-client", RedirectURI: "https://v.example/cb2"})
+		if err != nil {
 			t.Fatal(err)
 		}
-		created, _ := d.GetMCPOAuthClient(ctx, f.server.ID, issuer)
+		// The roll back target is the pair the write itself returned, not a
+		// lookup by server and issuer.
+		created := &MCPOAuthClient{ID: createdID, ServerID: f.server.ID, ClientID: "new-client"}
+		if createdID != previous.ID {
+			t.Fatalf("the replacing upsert returned row %s, want the replaced row %s", createdID, previous.ID)
+		}
 
 		// Another row id, or another client id, is not the registration this
 		// request made: nothing is deleted.
@@ -562,6 +568,91 @@ func TestMCPCleanupPaths_ConcurrentMembershipRemovalsDoNotDeadlock(t *testing.T)
 				if n != 0 {
 					t.Fatalf("round %d: %d tokens remain for a removed member", round, n)
 				}
+			}
+		}
+	})
+}
+
+func TestRollBackMCPOAuthClient_ConcurrentWithBindingUpdatesDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		f := newOAuthFixture(t, d)
+		issuer := "https://as.example"
+		for round := 0; round < 25; round++ {
+			clientID := fmt.Sprintf("client-%d", round)
+			rowID, err := d.UpsertMCPOAuthClient(ctx, MCPOAuthClient{ServerID: f.server.ID, Issuer: issuer, ClientID: clientID, RedirectURI: "https://v.example/cb"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			created := MCPOAuthClient{ID: rowID, ServerID: f.server.ID, ClientID: clientID}
+			resource := fmt.Sprintf("https://rs.example/r%d", round)
+			errs := make(chan error, 3)
+			go func() { errs <- d.RollBackMCPOAuthClient(ctx, created, nil) }()
+			go func() {
+				_, err := d.UpdateMCPServer(ctx, f.server.ID, UpdateMCPServerParams{OAuthResource: &resource})
+				errs <- err
+			}()
+			go func() {
+				_, err := d.UpdateMCPServer(ctx, f.server.ID, UpdateMCPServerParams{OAuthClientID: &clientID, KeepOAuthClients: true})
+				errs <- err
+			}()
+			for k := 0; k < 3; k++ {
+				if err := <-errs; err != nil {
+					t.Fatalf("round %d: %v", round, err)
+				}
+			}
+		}
+	})
+}
+
+// TestRollBackMCPOAuthClient_TakesTheServerLockBeforeTheClientRow replays the
+// order of a binding update (server row first, then the clients it purges)
+// against a roll back that starts while the update holds the server: with the
+// documented order the roll back waits for the server and nothing deadlocks.
+func TestRollBackMCPOAuthClient_TakesTheServerLockBeforeTheClientRow(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		f := newOAuthFixture(t, d)
+		rowID, err := d.UpsertMCPOAuthClient(ctx, MCPOAuthClient{ServerID: f.server.ID, Issuer: "https://as.example", ClientID: "c", RedirectURI: "https://v.example/cb"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := d.dialect.Placeholder
+		locked, proceed := make(chan struct{}), make(chan struct{})
+		updateDone := make(chan error, 1)
+		go func() {
+			updateDone <- d.WithTx(ctx, func(q Querier) error {
+				query := "SELECT 1 FROM mcp_servers WHERE id = " + p(1)
+				if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+					query += " FOR UPDATE"
+				}
+				var one int
+				if err := q.QueryRowContext(ctx, query, f.server.ID).Scan(&one); err != nil {
+					return err
+				}
+				close(locked)
+				<-proceed
+				_, err := q.ExecContext(ctx, "DELETE FROM mcp_oauth_clients WHERE server_id = "+p(1), f.server.ID)
+				return err
+			})
+		}()
+		<-locked
+		rollbackDone := make(chan error, 1)
+		go func() {
+			rollbackDone <- d.RollBackMCPOAuthClient(ctx, MCPOAuthClient{ID: rowID, ServerID: f.server.ID, ClientID: "c"}, nil)
+		}()
+		time.Sleep(300 * time.Millisecond) // the roll back has taken whatever it takes first
+		close(proceed)
+		for _, ch := range []chan error{updateDone, rollbackDone} {
+			select {
+			case err := <-ch:
+				if err != nil {
+					t.Fatalf("%v (a deadlock means the roll back took the client row before the server)", err)
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatal("timed out: the transactions are stuck")
 			}
 		}
 	})

@@ -25,3 +25,9 @@ ALTER TABLE mcp_servers
 
 ALTER TABLE mcp_oauth_clients
     ADD COLUMN redirect_uri TEXT NOT NULL DEFAULT '';
+
+-- 4. mcp_servers records the redirect URI a sign-in sends, as of the last
+--    discovery. An administrator who registered a client by hand registered
+--    exactly this URI upstream; a sign-in refuses to send another one.
+ALTER TABLE mcp_servers
+    ADD COLUMN oauth_redirect_uri TEXT NOT NULL DEFAULT '';

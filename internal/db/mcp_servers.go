@@ -35,7 +35,7 @@ func validProtocolVersion(raw string) bool {
 const mcpServerSelectColumns = "id, name, alias, url, auth_type, auth_header, " +
 	"auth_token_enc, org_id, team_id, is_active, created_by, source, code_mode_enabled, created_at, updated_at, deleted_at, " +
 	"COALESCE(oauth_token_url, ''), COALESCE(oauth_client_id, ''), oauth_client_secret_enc, COALESCE(oauth_scopes, ''), protocol_version, owner_user_id, " +
-	"oauth_client_mode, oauth_issuer, oauth_authorization_endpoint, oauth_resource, oauth_revocation_endpoint, oauth_generation"
+	"oauth_client_mode, oauth_issuer, oauth_authorization_endpoint, oauth_resource, oauth_revocation_endpoint, oauth_generation, oauth_redirect_uri"
 
 // MCPServer represents an external MCP server record in the database.
 type MCPServer struct {
@@ -97,6 +97,9 @@ type MCPServer struct {
 	// OAuthRevocationEndpoint is the discovered RFC 7009 revocation endpoint;
 	// empty when the authorization server publishes none.
 	OAuthRevocationEndpoint string
+	// OAuthRedirectURI is the redirect URI sign-ins send, as of the last
+	// discovery. A client registered by hand is registered for this URI.
+	OAuthRedirectURI string
 	// OAuthGeneration counts how often a change of the server's binding purged
 	// its OAuth state. An authorization started under an older generation can
 	// never complete.
@@ -188,6 +191,7 @@ type CreateMCPServerParams struct {
 	OAuthAuthorizationEndpoint string
 	OAuthResource              string
 	OAuthRevocationEndpoint    string
+	OAuthRedirectURI           string
 }
 
 // UpdateMCPServerParams holds optional fields for updating an MCP server.
@@ -224,6 +228,7 @@ type UpdateMCPServerParams struct {
 	OAuthAuthorizationEndpoint *string
 	OAuthResource              *string
 	OAuthRevocationEndpoint    *string
+	OAuthRedirectURI           *string
 
 	// KeepOAuthClients exempts the server's registered OAuth clients from the
 	// purge a binding change performs. It is set when the update installs the
@@ -285,7 +290,7 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 		"(id, name, alias, url, auth_type, auth_header, auth_token_enc, " +
 		"org_id, team_id, is_active, created_by, source, code_mode_enabled, " +
 		"oauth_token_url, oauth_client_id, oauth_client_secret_enc, oauth_scopes, protocol_version, owner_user_id, " +
-		"oauth_client_mode, oauth_issuer, oauth_authorization_endpoint, oauth_resource, oauth_revocation_endpoint, " +
+		"oauth_client_mode, oauth_issuer, oauth_authorization_endpoint, oauth_resource, oauth_revocation_endpoint, oauth_redirect_uri, " +
 		"created_at, updated_at) " +
 		"VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " +
@@ -293,7 +298,7 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 		p(8) + ", " + p(9) + ", " +
 		"1, " + p(10) + ", " + p(11) + ", " + p(12) + ", " +
 		p(13) + ", " + p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " + p(18) + ", " +
-		p(19) + ", " + p(20) + ", " + p(21) + ", " + p(22) + ", " + p(23) + ", " +
+		p(19) + ", " + p(20) + ", " + p(21) + ", " + p(22) + ", " + p(23) + ", " + p(24) + ", " +
 		"CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
 
 	selectQuery := "SELECT " + mcpServerSelectColumns +
@@ -335,6 +340,7 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 			params.OAuthAuthorizationEndpoint,
 			params.OAuthResource,
 			params.OAuthRevocationEndpoint,
+			params.OAuthRedirectURI,
 		)
 		if execErr != nil {
 			return translateError(execErr)
@@ -820,6 +826,7 @@ func (d *DB) UpdateMCPServer(ctx context.Context, id string, params UpdateMCPSer
 		{"oauth_authorization_endpoint", params.OAuthAuthorizationEndpoint},
 		{"oauth_resource", params.OAuthResource},
 		{"oauth_revocation_endpoint", params.OAuthRevocationEndpoint},
+		{"oauth_redirect_uri", params.OAuthRedirectURI},
 	} {
 		if col.value != nil {
 			setClauses = append(setClauses, col.name+" = "+p(argN))
@@ -1096,7 +1103,7 @@ func scanMCPServer(scanner interface{ Scan(...any) error }) (*MCPServer, error) 
 		&s.Source, &codeModeEnabledInt, &s.CreatedAt, &s.UpdatedAt, &s.DeletedAt,
 		&oauthTokenURL, &oauthClientID, &s.OAuthClientSecretEnc, &oauthScopes,
 		&s.ProtocolVersion, &s.OwnerUserID,
-		&s.OAuthClientMode, &s.OAuthIssuer, &s.OAuthAuthorizationEndpoint, &s.OAuthResource, &s.OAuthRevocationEndpoint, &s.OAuthGeneration,
+		&s.OAuthClientMode, &s.OAuthIssuer, &s.OAuthAuthorizationEndpoint, &s.OAuthResource, &s.OAuthRevocationEndpoint, &s.OAuthGeneration, &s.OAuthRedirectURI,
 	)
 	if err != nil {
 		return nil, err

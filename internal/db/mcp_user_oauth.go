@@ -456,12 +456,24 @@ func (d *DB) GetMCPOAuthClient(ctx context.Context, serverID, issuer string) (*M
 
 // RollBackMCPOAuthClient undoes a registration made by a request whose server
 // update then failed. It deletes exactly the row created (by row id and client
-// id) and only while no server has that client installed, so a registration in
+// id, as returned by the write itself) and only while no server has that client installed, so a registration in
 // use is never removed, and restores previous, the row the registration
 // replaced, when there was one.
 func (d *DB) RollBackMCPOAuthClient(ctx context.Context, created MCPOAuthClient, previous *MCPOAuthClient) error {
 	p := d.dialect.Placeholder
 	err := d.WithTx(ctx, func(q Querier) error {
+		// Lock order: the server row first, then the client row (see the lock
+		// order above). The check that no server has the client installed is
+		// made under that lock, so an update installing it cannot slip in
+		// between.
+		lock := "SELECT 1 FROM mcp_servers WHERE id = " + p(1)
+		if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+			lock += " FOR UPDATE"
+		}
+		var one int
+		if lockErr := q.QueryRowContext(ctx, lock, created.ServerID).Scan(&one); lockErr != nil && !errors.Is(lockErr, sql.ErrNoRows) {
+			return translateError(lockErr)
+		}
 		res, execErr := q.ExecContext(ctx,
 			"DELETE FROM mcp_oauth_clients WHERE id = "+p(1)+" AND client_id = "+p(2)+
 				" AND NOT EXISTS (SELECT 1 FROM mcp_servers s WHERE s.id = mcp_oauth_clients.server_id"+
@@ -491,20 +503,23 @@ func (d *DB) RollBackMCPOAuthClient(ctx context.Context, created MCPOAuthClient,
 }
 
 // UpsertMCPOAuthClient stores the registered client of (ServerID, Issuer),
-// replacing an earlier one.
-func (d *DB) UpsertMCPOAuthClient(ctx context.Context, c MCPOAuthClient) error {
+// replacing an earlier one, and returns the id of the row it wrote. The id and
+// c.ClientID together name exactly this write, for RollBackMCPOAuthClient.
+func (d *DB) UpsertMCPOAuthClient(ctx context.Context, c MCPOAuthClient) (string, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
-		return fmt.Errorf("upsert mcp oauth client: generate id: %w", err)
+		return "", fmt.Errorf("upsert mcp oauth client: generate id: %w", err)
 	}
 	p := d.dialect.Placeholder
 	query := "INSERT INTO mcp_oauth_clients (id, server_id, issuer, client_id, client_secret_enc, registration_access_token_enc, redirect_uri, created_at) VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ")" +
 		" ON CONFLICT (server_id, issuer) DO UPDATE SET client_id = excluded.client_id, client_secret_enc = excluded.client_secret_enc," +
-		" registration_access_token_enc = excluded.registration_access_token_enc, redirect_uri = excluded.redirect_uri"
-	if _, err := d.sql.ExecContext(ctx, query, id.String(), c.ServerID, c.Issuer, c.ClientID, c.ClientSecretEnc,
-		c.RegistrationAccessTokenEnc, c.RedirectURI, FormatTimestamp(time.Now())); err != nil {
-		return fmt.Errorf("upsert mcp oauth client: %w", translateError(err))
+		" registration_access_token_enc = excluded.registration_access_token_enc, redirect_uri = excluded.redirect_uri" +
+		" RETURNING id"
+	var rowID string
+	if err := d.sql.QueryRowContext(ctx, query, id.String(), c.ServerID, c.Issuer, c.ClientID, c.ClientSecretEnc,
+		c.RegistrationAccessTokenEnc, c.RedirectURI, FormatTimestamp(time.Now())).Scan(&rowID); err != nil {
+		return "", fmt.Errorf("upsert mcp oauth client: %w", translateError(err))
 	}
-	return nil
+	return rowID, nil
 }
