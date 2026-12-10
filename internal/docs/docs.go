@@ -1858,7 +1858,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the profile of the user associated with the current session key.",
+                "description": "Returns the profile of the user associated with the current session key, including whether the key's organization allows personal MCP servers (mcp_personal_servers_enabled, false when the key has no organization).",
                 "produces": [
                     "application/json"
                 ],
@@ -10111,6 +10111,10 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "is_system_admin": {
+                    "type": "boolean"
+                },
+                "mcp_personal_servers_enabled": {
+                    "description": "MCPPersonalServersEnabled reports whether the caller's current\norganization allows members to create personal MCP servers. Populated\nby GET /me only; false when the key has no organization.",
                     "type": "boolean"
                 },
                 "org_id": {

@@ -423,4 +423,44 @@ func TestMe_ExposesCurrency(t *testing.T) {
 	}
 }
 
+func TestMe_MCPPersonalServersEnabled(t *testing.T) {
+	t.Parallel()
+	f := newCostFixture(t, "MeMCPPersonal", true)
+	ctx := context.Background()
+	token := addTestKeyWithUser(t, f.keyCache, auth.RoleMember, f.org.ID, f.user.ID)
+
+	get := func(t *testing.T, key string) bool {
+		t.Helper()
+		status, body := f.call(t, "GET", "/api/v1/me", key, nil)
+		if status != fiber.StatusOK {
+			t.Fatalf("me status = %d, body %v", status, body)
+		}
+		v, ok := body["mcp_personal_servers_enabled"].(bool)
+		if !ok {
+			t.Fatalf("mcp_personal_servers_enabled missing or not bool: %v", body)
+		}
+		return v
+	}
+	setEnabled := func(t *testing.T, enabled bool) {
+		t.Helper()
+		if _, err := f.database.UpdateOrg(ctx, f.org.ID, db.UpdateOrgParams{MCPPersonalServersEnabled: &enabled}); err != nil {
+			t.Fatalf("update org: %v", err)
+		}
+	}
+
+	setEnabled(t, true)
+	if !get(t, token) {
+		t.Error("enabled org: got false, want true")
+	}
+	setEnabled(t, false)
+	if get(t, token) {
+		t.Error("disabled org: got true, want false")
+	}
+	noOrg := addTestKeyWithUser(t, f.keyCache, auth.RoleMember, "", f.user.ID)
+	setEnabled(t, true)
+	if get(t, noOrg) {
+		t.Error("no org: got true, want false")
+	}
+}
+
 func ptrMicros(v money.Micros) *money.Micros { return &v }

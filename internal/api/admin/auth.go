@@ -65,6 +65,10 @@ type meResponse struct {
 	// Currency is the ISO 4217 code that cost limits and model prices are
 	// denominated in (settings.currency). Read-only.
 	Currency string `json:"currency"`
+	// MCPPersonalServersEnabled reports whether the caller's current
+	// organization allows members to create personal MCP servers. Populated
+	// by GET /me only; false when the key has no organization.
+	MCPPersonalServersEnabled bool `json:"mcp_personal_servers_enabled"`
 }
 
 // loginResponse is the JSON body returned on successful authentication.
@@ -514,7 +518,7 @@ func (h *Handler) ChangeOwnPassword(c fiber.Ctx) error {
 // Me returns the authenticated user's profile.
 //
 // @Summary      Get authenticated user profile
-// @Description  Returns the profile of the user associated with the current session key.
+// @Description  Returns the profile of the user associated with the current session key, including whether the key's organization allows personal MCP servers (mcp_personal_servers_enabled, false when the key has no organization).
 // @Tags         auth
 // @Produce      json
 // @Success      200  {object}  meResponse
@@ -540,13 +544,26 @@ func (h *Handler) Me(c fiber.Ctx) error {
 		h.Log.ErrorContext(c.Context(), "me: get user", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to retrieve user profile")
 	}
+	personalEnabled := false
+	if keyInfo.OrgID != "" {
+		org, err := h.DB.GetOrg(c.Context(), keyInfo.OrgID)
+		switch {
+		case err == nil:
+			personalEnabled = org.MCPPersonalServersEnabled
+		case errors.Is(err, db.ErrNotFound):
+		default:
+			h.Log.ErrorContext(c.Context(), "me: get org", slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to retrieve user profile")
+		}
+	}
 	return c.JSON(meResponse{
-		ID:            user.ID,
-		Email:         user.Email,
-		DisplayName:   user.DisplayName,
-		Role:          keyInfo.Role,
-		OrgID:         keyInfo.OrgID,
-		IsSystemAdmin: user.IsSystemAdmin,
-		Currency:      h.Currency,
+		ID:                        user.ID,
+		Email:                     user.Email,
+		DisplayName:               user.DisplayName,
+		Role:                      keyInfo.Role,
+		OrgID:                     keyInfo.OrgID,
+		IsSystemAdmin:             user.IsSystemAdmin,
+		Currency:                  h.Currency,
+		MCPPersonalServersEnabled: personalEnabled,
 	})
 }
