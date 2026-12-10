@@ -672,6 +672,57 @@ const docTemplate = `{
                 }
             }
         },
+        "/mcp-servers/oauth-check": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Discovers the protected resource and authorization server of an MCP server and reports issuer, scopes and how VoidLLM would identify itself. Nothing is stored. Requires server.public_url.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "mcp-servers"
+                ],
+                "summary": "Check the OAuth configuration of an MCP server URL",
+                "parameters": [
+                    {
+                        "description": "Server URL",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.mcpOAuthCheckRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.mcpOAuthDiscoveryResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/mcp-servers/{server_id}": {
             "get": {
                 "security": [
@@ -1180,6 +1231,260 @@ const docTemplate = `{
                 }
             }
         },
+        "/mcp-servers/{server_id}/oauth/connect": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Starts the OAuth authorization of the calling user for a server with auth type oauth_user and returns the authorization URL. Requires a user key.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "mcp-servers"
+                ],
+                "summary": "Start connecting an account to an MCP server",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "MCP server ID",
+                        "name": "server_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.mcpOAuthConnectResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/mcp-servers/{server_id}/oauth/connection": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns whether the calling user has connected an account for a server with auth type oauth_user.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "mcp-servers"
+                ],
+                "summary": "Get the sign-in state for an MCP server",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "MCP server ID",
+                        "name": "server_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.mcpOAuthConnectionResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Deletes the calling user's tokens for a server with auth type oauth_user and asks the authorization server to revoke them.",
+                "tags": [
+                    "mcp-servers"
+                ],
+                "summary": "Disconnect the account from an MCP server",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "MCP server ID",
+                        "name": "server_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/mcp-servers/{server_id}/oauth/discover": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Re-runs discovery for a server with auth type oauth_user and stores issuer, endpoints, resource, scopes and client mode. Requires permission to modify the server.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "mcp-servers"
+                ],
+                "summary": "Discover the OAuth configuration of an MCP server",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "MCP server ID",
+                        "name": "server_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.mcpOAuthDiscoveryResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/mcp-servers/{server_id}/refresh-tools": {
             "post": {
                 "security": [
@@ -1434,6 +1739,46 @@ const docTemplate = `{
                 }
             }
         },
+        "/mcp/oauth/callback": {
+            "get": {
+                "description": "Receives the authorization response of a per-user MCP server sign-in and redirects to the UI with oauth=connected or oauth=error and a fixed code.",
+                "tags": [
+                    "mcp-servers"
+                ],
+                "summary": "OAuth callback for MCP server sign-in",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque state",
+                        "name": "state",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Authorization code",
+                        "name": "code",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Issuer identifier",
+                        "name": "iss",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Provider error code",
+                        "name": "error",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "302": {
+                        "description": "Found"
+                    }
+                }
+            }
+        },
         "/me": {
             "get": {
                 "security": [
@@ -1514,6 +1859,52 @@ const docTemplate = `{
                 }
             }
         },
+        "/me/mcp-connections": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Lists the MCP servers the calling user has connected an account for.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "mcp-servers"
+                ],
+                "summary": "List my connected MCP accounts",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/internal_api_admin.myMCPConnectionResponse"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/me/mcp-servers": {
             "get": {
                 "security": [
@@ -1565,7 +1956,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Creates an MCP server visible to and usable by the caller only. Allowed auth types are none, bearer and header. Requires a user key and an organization that has personal MCP servers enabled.",
+                "description": "Creates an MCP server visible to and usable by the caller only. Allowed auth types are none, bearer, header and oauth_user. Requires a user key and an organization that has personal MCP servers enabled.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2499,6 +2890,29 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/oauth/client-metadata.json": {
+            "get": {
+                "description": "Public document identifying VoidLLM as an OAuth client to authorization servers.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "mcp-servers"
+                ],
+                "summary": "OAuth client ID metadata document",
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
@@ -8043,6 +8457,10 @@ const docTemplate = `{
                     "description": "LatencyMs is the round-trip duration of the most recent successful probe\nin milliseconds. Zero when no probe has succeeded yet.",
                     "type": "integer"
                 },
+                "requires_sign_in": {
+                    "description": "RequiresSignIn is true for a server whose users sign in with their own\naccount (auth type oauth_user). Such a server is probed without a\ncredential: a Bearer challenge counts as reachable and ToolCount stays\nzero, because the listing depends on the user.",
+                    "type": "boolean"
+                },
                 "server_id": {
                     "description": "ServerID is the database ID of the MCP server.",
                     "type": "string"
@@ -8781,7 +9199,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "auth_type": {
-                    "description": "\"none\", \"bearer\", \"header\", or \"oauth\"",
+                    "description": "\"none\", \"bearer\", \"header\", \"oauth\", or \"oauth_user\"",
                     "type": "string"
                 },
                 "name": {
@@ -8799,7 +9217,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "oauth_token_url": {
-                    "description": "OAuth Client Credentials Flow fields. Required when auth_type is \"oauth\".",
+                    "description": "OAuth fields. oauth_token_url, oauth_client_id and oauth_client_secret\nare required when auth_type is \"oauth\" (client credentials flow). For\n\"oauth_user\" (each user signs in) the endpoints are discovered; an\nadministrator may supply oauth_client_id (and oauth_client_secret) to use\na pre-registered client, and oauth_scopes to override the scopes.",
                     "type": "string"
                 },
                 "protocol_version": {
@@ -9372,6 +9790,78 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_api_admin.mcpOAuthCheckRequest": {
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.mcpOAuthConnectResponse": {
+            "type": "object",
+            "properties": {
+                "authorization_url": {
+                    "description": "AuthorizationURL is where the browser goes to sign in.",
+                    "type": "string"
+                },
+                "expires_at": {
+                    "description": "ExpiresAt is when the started sign-in stops being accepted.",
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.mcpOAuthConnectionResponse": {
+            "type": "object",
+            "properties": {
+                "connected_at": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "scopes": {
+                    "type": "string"
+                },
+                "server_id": {
+                    "type": "string"
+                },
+                "status": {
+                    "description": "Status is connected, not_connected or refresh_failed.",
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.mcpOAuthDiscoveryResponse": {
+            "type": "object",
+            "properties": {
+                "authorization_endpoint": {
+                    "type": "string"
+                },
+                "client_mode": {
+                    "description": "ClientMode is how VoidLLM identifies itself: manual, cimd or dcr.",
+                    "type": "string"
+                },
+                "iss_parameter_supported": {
+                    "type": "boolean"
+                },
+                "issuer": {
+                    "type": "string"
+                },
+                "resource": {
+                    "type": "string"
+                },
+                "revocation_supported": {
+                    "type": "boolean"
+                },
+                "scopes": {
+                    "type": "string"
+                },
+                "token_endpoint": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_api_admin.mcpRefreshToolsResponse": {
             "type": "object",
             "properties": {
@@ -9417,11 +9907,21 @@ const docTemplate = `{
                 "oauth_client_id": {
                     "type": "string"
                 },
+                "oauth_client_mode": {
+                    "description": "OAuthClientMode, OAuthIssuer and OAuthResource are the discovered\nconfiguration of an \"oauth_user\" server: how VoidLLM identifies itself\n(manual, cimd or dcr), the authorization server and the RFC 8707\nresource.",
+                    "type": "string"
+                },
+                "oauth_issuer": {
+                    "type": "string"
+                },
+                "oauth_resource": {
+                    "type": "string"
+                },
                 "oauth_scopes": {
                     "type": "string"
                 },
                 "oauth_token_url": {
-                    "description": "OAuth Client Credentials Flow fields. Only present when auth_type is \"oauth\".\nThe client secret is never returned.",
+                    "description": "OAuth fields. Only present when auth_type is \"oauth\" or \"oauth_user\".\nThe client secret is never returned.",
                     "type": "string"
                 },
                 "org_id": {
@@ -9725,6 +10225,37 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.myMCPConnectionResponse": {
+            "type": "object",
+            "properties": {
+                "alias": {
+                    "type": "string"
+                },
+                "connected_at": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "scope": {
+                    "description": "Scope is the scope of the server: global, org, team or user.",
+                    "type": "string"
+                },
+                "scopes": {
+                    "type": "string"
+                },
+                "server_id": {
+                    "type": "string"
+                },
+                "status": {
+                    "description": "Status is connected, not_connected or refresh_failed.",
                     "type": "string"
                 }
             }
