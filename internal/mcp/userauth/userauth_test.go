@@ -123,6 +123,7 @@ func (e *env) addServer(alias, clientID, clientSecret string) *db.MCPServer {
 		OrgID: &orgID, OAuthClientMode: mode, OAuthIssuer: disc.Issuer, OAuthAuthorizationEndpoint: disc.AuthorizationEndpoint,
 		OAuthTokenURL: disc.TokenEndpoint, OAuthRevocationEndpoint: disc.RevocationEndpoint, OAuthResource: disc.Resource,
 		OAuthScopes: disc.Scopes, OAuthClientID: id,
+		OAuthRedirectURI: e.svc.RedirectURIFor(disc.Issuer, disc.IssParameterSupported),
 	}
 	srv, err := e.db.CreateMCPServer(ctx, params)
 	if err != nil {
@@ -138,11 +139,6 @@ func (e *env) addServer(alias, clientID, clientSecret string) *db.MCPServer {
 		})
 		if err != nil {
 			e.t.Fatalf("store secret: %v", err)
-		}
-	}
-	if mode == userauth.ClientModeManual {
-		if recordErr := e.svc.RecordManualClient(ctx, srv.ID, disc, clientID); recordErr != nil {
-			e.t.Fatalf("record manual client: %v", recordErr)
 		}
 	}
 	return srv
@@ -1892,40 +1888,38 @@ func TestBegin_RefusesARedirectURINoRegistrationNames(t *testing.T) {
 		p.cimd = true
 		e := newEnv(t, p)
 		srv := e.addServer("manual-redirect", "my-client", "")
+		if rows := countClientRows(t, e); rows != 0 {
+			t.Fatalf("a manual client left %d registration rows; there is nothing to register", rows)
+		}
 		if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); err != nil {
-			t.Fatalf("a recorded manual client: %v", err)
+			t.Fatalf("a manual client: %v", err)
 		}
 		// The authorization server stops returning iss: the redirect URI a
-		// sign-in sends changes, and nobody registered the new one.
+		// sign-in sends changes, and the administrator has not registered it.
 		p.mu.Lock()
 		p.issParam = false
 		p.mu.Unlock()
-		if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); !errors.Is(err, userauth.ErrServerNotReady) {
-			t.Fatalf("err = %v, want ErrServerNotReady", err)
+		_, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers")
+		if !errors.Is(err, userauth.ErrServerNotReady) || !strings.Contains(err.Error(), "redirect URI changed") {
+			t.Fatalf("err = %v, want ErrServerNotReady naming the changed redirect URI", err)
 		}
 		// Rediscovery records the new redirect URI for the administrator to register.
 		d, err := e.svc.Discover(ctx, p.url()+"/mcp")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := e.svc.RecordManualClient(ctx, srv.ID, d, "my-client"); err != nil {
+		redirect := e.svc.RedirectURIFor(d.Issuer, d.IssParameterSupported)
+		srv, err = e.db.UpdateMCPServer(ctx, srv.ID, db.UpdateMCPServerParams{OAuthRedirectURI: &redirect})
+		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); err != nil {
 			t.Errorf("after rediscovery: %v", err)
 		}
-		// A record for another client id, or none, is no registration of this one.
-		if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_oauth_clients SET client_id = 'someone-else'"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); !errors.Is(err, userauth.ErrServerNotReady) {
-			t.Errorf("another client id: err = %v, want ErrServerNotReady", err)
-		}
-		if _, err := e.db.SQL().ExecContext(ctx, "DELETE FROM mcp_oauth_clients"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); !errors.Is(err, userauth.ErrServerNotReady) {
-			t.Errorf("no record: err = %v, want ErrServerNotReady", err)
+		// A new public URL changes the redirect URI as well.
+		moved := userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: "https://moved.example"})
+		if _, err := moved.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); !errors.Is(err, userauth.ErrServerNotReady) {
+			t.Errorf("a new public url: err = %v, want ErrServerNotReady", err)
 		}
 	})
 
@@ -1999,4 +1993,13 @@ func TestTokens_RefreshRejectedResultIsNotHandedOutAfterAReconnect(t *testing.T)
 	if got := <-done; got.tok != "" || !errors.Is(got.err, mcp.ErrUserAuthRequired) {
 		t.Errorf("RefreshRejected across a reconnect returned %q, %v; want nothing and ErrUserAuthRequired", got.tok, got.err)
 	}
+}
+
+func countClientRows(t *testing.T, e *env) int {
+	t.Helper()
+	var n int
+	if err := e.db.SQL().QueryRowContext(context.Background(), "SELECT COUNT(*) FROM mcp_oauth_clients").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -706,5 +707,77 @@ func TestUserAuth_StreamingRejectionIsClosedWithoutDrainingAStalledBody(t *testi
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("the retry hung behind the stalled body of the rejected stream")
+	}
+}
+
+func TestUserToolCache_InvalidationIsPerPair(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	started := make(chan struct{}, 8)
+	var calls atomic.Int32
+	fetcher := func(_ context.Context, serverID, userID string) (*mcp.ToolListing, error) {
+		calls.Add(1)
+		started <- struct{}{}
+		if userID == "a" {
+			<-release
+		}
+		return &mcp.ToolListing{Tools: []mcp.Tool{{Name: "tool-" + userID}}}, nil
+	}
+	c := mcp.NewUserToolCache(fetcher, time.Hour, 0)
+	ctx := context.Background()
+
+	// Another user's invalidation does not touch a's fetch.
+	done := make(chan []mcp.Tool, 1)
+	go func() { tools, _ := c.GetTools(ctx, "s1", "a"); done <- tools }()
+	<-started
+	c.Invalidate("s1", "b")
+	c.Invalidate("s2", "a") // nor does the same user on another server
+	close(release)
+	if tools := <-done; len(tools) != 1 || calls.Load() != 1 {
+		t.Fatalf("tools = %+v after %d fetches; an invalidation of another pair must not repeat the fetch", tools, calls.Load())
+	}
+	if _, ok := c.Snapshot("s1", "a"); !ok {
+		t.Error("the listing was not stored")
+	}
+
+	// A server wide invalidation reaches a fetch of a user that has no entry yet.
+	c2 := mcp.NewUserToolCache(func(_ context.Context, _, userID string) (*mcp.ToolListing, error) {
+		n := calls.Add(1)
+		started <- struct{}{}
+		if n == 2 {
+			<-release2
+		}
+		return &mcp.ToolListing{Tools: []mcp.Tool{{Name: fmt.Sprintf("v%d", n)}}}, nil
+	}, time.Hour, 0)
+	calls.Store(1)
+	go func() { tools, _ := c2.GetTools(ctx, "s9", "new-user"); done <- tools }()
+	<-started
+	c2.InvalidateServer("s9")
+	close(release2)
+	if tools := <-done; len(tools) != 1 || tools[0].Name != "v3" {
+		t.Errorf("tools = %+v, want the listing of the repeated fetch (v3)", tools)
+	}
+}
+
+var release2 = make(chan struct{})
+
+func TestUserToolCache_GivesUpWhenInvalidatedAgainAndAgain(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	var c *mcp.UserToolCache
+	c = mcp.NewUserToolCache(func(_ context.Context, serverID, userID string) (*mcp.ToolListing, error) {
+		calls.Add(1)
+		c.Invalidate(serverID, userID) // the pair is invalidated while every fetch runs
+		return &mcp.ToolListing{Tools: []mcp.Tool{{Name: "never-current"}}}, nil
+	}, time.Hour, 0)
+	_, err := c.GetTools(context.Background(), "s1", "a")
+	if !errors.Is(err, mcp.ErrToolListingInvalidated) {
+		t.Fatalf("err = %v, want ErrToolListingInvalidated", err)
+	}
+	if calls.Load() != 3 {
+		t.Errorf("fetches = %d, want exactly 3 attempts", calls.Load())
+	}
+	if _, ok := c.Snapshot("s1", "a"); ok {
+		t.Error("a listing that was never current was stored")
 	}
 }

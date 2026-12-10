@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 	"time"
@@ -46,10 +47,15 @@ type UserToolCache struct {
 	mu      sync.Mutex
 	entries map[string]*list.Element // values are *userToolEntry; front = most recently used
 	order   *list.List
-	// gen counts invalidations. A fetch that started before an invalidation is
-	// handed to its caller but not stored.
-	gen      uint64
-	onChange func(serverID, userID string)
+	// pairGens and serverGens count invalidations per (server, user) pair and
+	// per server; base advances when the tables are reset. A pair's generation
+	// is their combination, so an invalidation of one pair, or of its server,
+	// changes that pair's generation and no other pair's. A fetch that started
+	// under an older generation is not stored and not handed out.
+	pairGens   map[string]uint64
+	serverGens map[string]uint64
+	base       uint64
+	onChange   func(serverID, userID string)
 
 	flight singleflight.Group
 }
@@ -69,6 +75,8 @@ func NewUserToolCache(fetcher UserToolFetcher, maxAge time.Duration, maxEntries 
 		maxAge:     maxAge,
 		maxEntries: maxEntries,
 		entries:    make(map[string]*list.Element),
+		pairGens:   make(map[string]uint64),
+		serverGens: make(map[string]uint64),
 		order:      list.New(),
 	}
 }
@@ -87,7 +95,7 @@ func userToolKey(serverID, userID string) string { return serverID + "\x00" + us
 // entryFor returns the fresh entry of (serverID, userID), fetching it when it
 // is missing or stale.
 func (c *UserToolCache) entryFor(ctx context.Context, serverID, userID string) (*userToolEntry, error) {
-	for attempt := 0; ; attempt++ {
+	for attempt := 0; attempt < maxUserToolFetchAttempts; attempt++ {
 		if e := c.fresh(serverID, userID); e != nil {
 			return e, nil
 		}
@@ -95,13 +103,52 @@ func (c *UserToolCache) entryFor(ctx context.Context, serverID, userID string) (
 		if err != nil {
 			return nil, err
 		}
-		// A listing fetched across an invalidation is stale: its waiters retry
-		// once, under the new generation, instead of receiving it.
-		if current || attempt >= 1 {
+		// A listing fetched across an invalidation of this pair is stale: it is
+		// never handed out, the fetch is made again under the new generation.
+		if current {
 			return e, nil
 		}
 	}
+	return nil, ErrToolListingInvalidated
 }
+
+// maxUserToolFetchAttempts bounds how often a fetch is repeated because the
+// pair was invalidated while it ran.
+const maxUserToolFetchAttempts = 3
+
+// ErrToolListingInvalidated is returned when a user's tool listing was
+// invalidated again and again while it was being fetched, so no listing could
+// be returned that is known to be current.
+var ErrToolListingInvalidated = errors.New("mcp: tool listing was invalidated while it was fetched")
+
+// genOf returns the generation of (serverID, userID). The caller holds c.mu.
+func (c *UserToolCache) genOf(serverID, userID string) uint64 {
+	return c.base<<40 + c.pairGens[userToolKey(serverID, userID)] + c.serverGens[serverID]
+}
+
+// bumpPair and bumpServer advance a generation. The caller holds c.mu. The
+// tables are bounded: when full they are cleared and base advances, which
+// changes every generation, so nothing in flight is mistaken for current.
+func (c *UserToolCache) bumpPair(serverID, userID string) {
+	c.resetGensIfFull()
+	c.pairGens[userToolKey(serverID, userID)]++
+}
+
+func (c *UserToolCache) bumpServer(serverID string) {
+	c.resetGensIfFull()
+	c.serverGens[serverID]++
+}
+
+func (c *UserToolCache) resetGensIfFull() {
+	if len(c.pairGens)+len(c.serverGens) >= maxUserToolGenerations {
+		clear(c.pairGens)
+		clear(c.serverGens)
+		c.base++
+	}
+}
+
+// maxUserToolGenerations bounds the generation tables.
+const maxUserToolGenerations = 16384
 
 func (c *UserToolCache) fresh(serverID, userID string) *userToolEntry {
 	key := userToolKey(serverID, userID)
@@ -135,7 +182,7 @@ func (c *UserToolCache) fetch(ctx context.Context, serverID, userID string) (*us
 	// never joins one that began before it, and a fetch is only published under
 	// the generation it started in.
 	c.mu.Lock()
-	startGen := c.gen
+	startGen := c.genOf(serverID, userID)
 	c.mu.Unlock()
 
 	v, err, _ := c.flight.Do(key+"\x00"+strconv.FormatUint(startGen, 10), func() (any, error) {
@@ -161,7 +208,7 @@ func (c *UserToolCache) fetch(ctx context.Context, serverID, userID string) (*us
 
 	c.mu.Lock()
 	var notify func(serverID, userID string)
-	current := c.gen == entry.gen
+	current := c.genOf(serverID, userID) == entry.gen
 	if current {
 		var previous *userToolEntry
 		if el, ok := c.entries[key]; ok {
@@ -300,7 +347,7 @@ func (c *UserToolCache) Refresh(ctx context.Context, serverID, userID string) er
 // change hook.
 func (c *UserToolCache) Invalidate(serverID, userID string) {
 	c.mu.Lock()
-	c.gen++
+	c.bumpPair(serverID, userID)
 	key := userToolKey(serverID, userID)
 	el, ok := c.entries[key]
 	if ok {
@@ -317,7 +364,7 @@ func (c *UserToolCache) Invalidate(serverID, userID string) {
 // InvalidateServer drops every cached listing of serverID, for every user.
 func (c *UserToolCache) InvalidateServer(serverID string) {
 	c.mu.Lock()
-	c.gen++
+	c.bumpServer(serverID)
 	var users []string
 	for key, el := range c.entries {
 		e := el.Value.(*userToolEntry)

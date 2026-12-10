@@ -99,18 +99,6 @@ func (r *RegisteredClient) RollBack(ctx context.Context, s *Service) error {
 	return s.db.RollBackMCPOAuthClient(ctx, r.row, r.previous)
 }
 
-// RecordManualClient records that the administrator supplied client clientID
-// of the authorization server d describes is to be used with the redirect URI a
-// sign-in will send (see RedirectURIFor). Begin refuses to send a redirect URI
-// no registration record names, so a change of that URI (a new public URL, an
-// authorization server that starts or stops returning iss) is noticed.
-func (s *Service) RecordManualClient(ctx context.Context, serverID string, d *Discovery, clientID string) error {
-	return s.db.UpsertMCPOAuthClient(ctx, db.MCPOAuthClient{
-		ServerID: serverID, Issuer: d.Issuer, ClientID: clientID,
-		RedirectURI: s.RedirectURIFor(d.Issuer, d.IssParameterSupported),
-	})
-}
-
 // registrationRequest is the RFC 7591 client registration request.
 type registrationRequest struct {
 	ClientName              string   `json:"client_name"`
@@ -211,14 +199,12 @@ func (s *Service) RegisterClient(ctx context.Context, serverID string, d *Discov
 		}
 		record.RegistrationAccessTokenEnc = &enc
 	}
-	if err := s.db.UpsertMCPOAuthClient(ctx, record); err != nil {
+	rowID, err := s.db.UpsertMCPOAuthClient(ctx, record)
+	if err != nil {
 		return nil, fmt.Errorf("store registered client: %w", err)
 	}
-	stored, err := s.db.GetMCPOAuthClient(ctx, serverID, d.Issuer)
-	if err != nil {
-		return nil, fmt.Errorf("reload registered client: %w", err)
-	}
-	out := &RegisteredClient{ClientID: reg.ClientID, ClientSecret: reg.ClientSecret, Created: true, row: *stored}
+	record.ID = rowID
+	out := &RegisteredClient{ClientID: reg.ClientID, ClientSecret: reg.ClientSecret, Created: true, row: record}
 	if existingErr == nil {
 		out.previous = existing
 	}

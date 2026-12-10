@@ -132,13 +132,23 @@ func (s *Service) Begin(ctx context.Context, server *db.MCPServer, userID, orgID
 	}
 
 	redirectURI := s.RedirectURIFor(server.OAuthIssuer, meta.IssParameterSupported)
-	// A registered or manually entered client is valid for the redirect URI it
-	// was recorded with; never send one nobody registered. The client metadata
-	// document is one fixed client whose redirect URI the document itself lists.
-	if server.OAuthClientMode == ClientModeDCR || server.OAuthClientMode == ClientModeManual {
+	// Never send a redirect URI nobody registered. A dynamically registered
+	// client is valid for the redirect URI it was registered with. A client
+	// the administrator entered was registered upstream for the redirect URI
+	// shown at the last discovery; when the URI a sign-in would send differs
+	// (a new public URL, an authorization server that started or stopped
+	// returning iss), the administrator has to register the new one first. The
+	// client metadata document is one fixed client whose redirect URI the
+	// document itself lists.
+	switch server.OAuthClientMode {
+	case ClientModeDCR:
 		reg, regErr := s.db.GetMCPOAuthClient(ctx, server.ID, server.OAuthIssuer)
 		if regErr != nil || reg.ClientID != server.OAuthClientID || reg.RedirectURI != redirectURI {
 			return nil, fmt.Errorf("%w: the client is not registered for the redirect URI this sign-in would send, run discovery again", ErrServerNotReady)
+		}
+	case ClientModeManual:
+		if server.OAuthRedirectURI != redirectURI {
+			return nil, fmt.Errorf("%w: the redirect URI changed to %s; register it for the client at the authorization server and run discovery again", ErrServerNotReady, redirectURI)
 		}
 	}
 
