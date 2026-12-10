@@ -8,6 +8,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
+	"github.com/voidmind-io/voidllm/internal/audit"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/db"
 )
@@ -27,13 +28,10 @@ var personalMCPAuthTypes = map[string]bool{
 // server is usable only by its owner: callers without a user (service account
 // and team keys) never match, and neither does any other user.
 func mcpServerUsableByCaller(server *db.MCPServer, ki *auth.KeyInfo) bool {
-	if server.OwnerUserID == nil {
-		return true
+	if ki == nil {
+		return server.OwnerUserID == nil
 	}
-	if ki == nil || ki.UserID == "" || server.OrgID == nil {
-		return false
-	}
-	return *server.OwnerUserID == ki.UserID && *server.OrgID == ki.OrgID
+	return server.UsableByUser(ki.UserID, ki.OrgID)
 }
 
 // isMCPServerOwner reports whether ki is the owner of the personal server.
@@ -112,6 +110,18 @@ func requireMCPUserKey(c fiber.Ctx) (*auth.KeyInfo, bool) {
 	return ki, true
 }
 
+// personalMCPServerSummary is the offboarding view of a personal server: what
+// an org admin needs to identify and remove it, without the URL or any other
+// configuration the owner connected to.
+type personalMCPServerSummary struct {
+	ID          string `json:"id"`
+	Alias       string `json:"alias"`
+	Name        string `json:"name"`
+	OwnerUserID string `json:"owner_user_id"`
+	IsActive    bool   `json:"is_active"`
+	CreatedAt   string `json:"created_at"`
+}
+
 // ListMyMCPServers handles GET /api/v1/me/mcp-servers.
 // It returns the caller's own personal MCP servers, including inactive ones.
 //
@@ -170,6 +180,10 @@ func (h *Handler) CreateMyMCPServer(c fiber.Ctx) error {
 		return nil
 	}
 	ctx := c.Context()
+	if ki.OrgID == "" {
+		return apierror.Send(c, fiber.StatusForbidden, "org_required",
+			"personal MCP servers require a key that belongs to an organization")
+	}
 
 	org, err := h.DB.GetOrg(ctx, ki.OrgID)
 	if err != nil {
@@ -220,9 +234,15 @@ func (h *Handler) CreateMyMCPServer(c fiber.Ctx) error {
 			return apierror.Conflict(c, "you already have an MCP server with this alias")
 		case errors.Is(err, db.ErrInvalidOwner):
 			return apierror.Forbidden(c, "caller is not a member of the organization")
+		case errors.Is(err, db.ErrPersonalServersDisabled):
+			return apierror.Send(c, fiber.StatusForbidden, "feature_disabled",
+				"personal MCP servers are disabled for this organization")
 		}
+		h.Log.ErrorContext(ctx, "create personal mcp server", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to create MCP server")
 	}
+
+	audit.MarkPersonal(c, s.ID)
 
 	h.refreshMCPCaches(ctx)
 
@@ -249,11 +269,11 @@ func (h *Handler) CreateMyMCPServer(c fiber.Ctx) error {
 // user. Only metadata is returned; no credential is ever exposed.
 //
 // @Summary      List personal MCP servers of an organization
-// @Description  Lists all personal MCP servers in the organization, for offboarding. Metadata only. Requires org admin and a user key.
+// @Description  Lists all personal MCP servers in the organization, for offboarding. Returns id, alias, name, owner, active flag and creation time only. Requires org admin and a user key.
 // @Tags         mcp-servers
 // @Produce      json
 // @Param        org_id  path      string  true  "Organization ID"
-// @Success      200     {array}   mcpServerResponse
+// @Success      200     {array}   personalMCPServerSummary
 // @Failure      401     {object}  swaggerErrorResponse
 // @Failure      403     {object}  swaggerErrorResponse
 // @Failure      500     {object}  swaggerErrorResponse
@@ -278,9 +298,17 @@ func (h *Handler) ListOrgPersonalMCPServers(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to list MCP servers")
 	}
 
-	resp := make([]mcpServerResponse, len(servers))
+	resp := make([]personalMCPServerSummary, 0, len(servers))
 	for i := range servers {
-		resp[i] = mcpServerToResponse(&servers[i])
+		s := &servers[i]
+		resp = append(resp, personalMCPServerSummary{
+			ID:          s.ID,
+			Alias:       s.Alias,
+			Name:        s.Name,
+			OwnerUserID: strPtrValue(s.OwnerUserID),
+			IsActive:    s.IsActive,
+			CreatedAt:   db.CanonicalTimestamp(s.CreatedAt),
+		})
 	}
 	return c.JSON(resp)
 }

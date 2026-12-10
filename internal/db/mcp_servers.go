@@ -78,6 +78,24 @@ type MCPServer struct {
 	ProtocolVersion string `json:"protocol_version"`
 }
 
+// IsPersonal reports whether the server is a personal (user-scoped) server.
+func (s *MCPServer) IsPersonal() bool { return s.OwnerUserID != nil }
+
+// UsableByUser is the single rule deciding whether the caller identified by
+// userID and orgID may see or use the server. A shared server is always
+// allowed here (its own access rules apply elsewhere). A personal server is
+// allowed only for its owner, acting from the server's org; a caller without a
+// user never matches.
+func (s *MCPServer) UsableByUser(userID, orgID string) bool {
+	if s.OwnerUserID == nil {
+		return true
+	}
+	if userID == "" || s.OrgID == nil {
+		return false
+	}
+	return *s.OwnerUserID == userID && *s.OrgID == orgID
+}
+
 // CreateMCPServerParams holds the input for creating an MCP server record.
 type CreateMCPServerParams struct {
 	Name         string
@@ -160,6 +178,7 @@ type UpdateMCPServerParams struct {
 // CreateMCPServer inserts a new MCP server record and returns the persisted row.
 // It returns ErrConflict if a server with the same (org_id, team_id, owner_user_id, alias) combination already exists,
 // ErrInvalidOwner if params.OwnerUserID is set but the owner is not an active member of params.OrgID (or TeamID is set),
+// ErrPersonalServersDisabled if the org has switched personal servers off,
 // and ErrInvalidProtocolVersion if params.ProtocolVersion is neither "auto"/empty nor a recognized MCP revision.
 func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) (*MCPServer, error) {
 	if !validProtocolVersion(params.ProtocolVersion) {
@@ -215,7 +234,7 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 	var server *MCPServer
 	err := d.WithTx(ctx, func(q Querier) error {
 		if params.OwnerUserID != nil {
-			if ownerErr := verifyMCPServerOwner(ctx, q, p, params); ownerErr != nil {
+			if ownerErr := d.verifyMCPServerOwner(ctx, q, params); ownerErr != nil {
 				return ownerErr
 			}
 		}
@@ -254,23 +273,65 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 	return server, nil
 }
 
-// verifyMCPServerOwner checks, inside the creating transaction, that the owner
-// of a personal server exists, is not soft-deleted, and is a member of the
-// server's org. A personal server carries no team.
-func verifyMCPServerOwner(ctx context.Context, q Querier, p func(int) string, params CreateMCPServerParams) error {
+// verifyMCPServerOwner runs inside the creating transaction. It checks that
+// the org still allows personal servers and that the owner exists, is not
+// soft-deleted, and is a member of the server's org. A personal server carries
+// no team. On PostgreSQL the membership row is locked FOR SHARE until the
+// transaction ends, so a concurrent membership removal or user deletion either
+// completes first (and this create fails) or waits for this create to commit
+// and then deactivates the new server (see deletePersonalMCPServers).
+func (d *DB) verifyMCPServerOwner(ctx context.Context, q Querier, params CreateMCPServerParams) error {
 	if params.OrgID == nil || params.TeamID != nil {
 		return fmt.Errorf("owner %s: personal server needs an org and no team: %w", *params.OwnerUserID, ErrInvalidOwner)
 	}
-	var one int
+	p := d.dialect.Placeholder
+
+	var enabled int
 	err := q.QueryRowContext(ctx,
-		"SELECT 1 FROM org_memberships m JOIN users u ON u.id = m.user_id"+
-			" WHERE m.user_id = "+p(1)+" AND m.org_id = "+p(2)+" AND u.deleted_at IS NULL",
-		*params.OwnerUserID, *params.OrgID).Scan(&one)
+		"SELECT mcp_personal_servers_enabled FROM organizations WHERE id = "+p(1)+" AND deleted_at IS NULL",
+		*params.OrgID).Scan(&enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("org %s: %w", *params.OrgID, ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("read org flag %s: %w", *params.OrgID, err)
+	}
+	if enabled != 1 {
+		return fmt.Errorf("org %s: %w", *params.OrgID, ErrPersonalServersDisabled)
+	}
+
+	query := "SELECT 1 FROM org_memberships m JOIN users u ON u.id = m.user_id" +
+		" WHERE m.user_id = " + p(1) + " AND m.org_id = " + p(2) + " AND u.deleted_at IS NULL"
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		query += " FOR SHARE OF m"
+	}
+	var one int
+	err = q.QueryRowContext(ctx, query, *params.OwnerUserID, *params.OrgID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("owner %s is not a member of org %s: %w", *params.OwnerUserID, *params.OrgID, ErrInvalidOwner)
 	}
 	if err != nil {
 		return fmt.Errorf("verify owner %s: %w", *params.OwnerUserID, err)
+	}
+	return nil
+}
+
+// deletePersonalMCPServers soft-deletes the personal servers owned by userID,
+// limited to orgID when it is non-empty, using q so callers run it in the same
+// transaction that removes the membership or deletes the user. A personal
+// server never outlives its owner's membership: it is gone before the removal
+// commits, and callers refresh the server caches afterwards.
+func (d *DB) deletePersonalMCPServers(ctx context.Context, q Querier, userID, orgID string) error {
+	p := d.dialect.Placeholder
+	query := "UPDATE mcp_servers SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP, is_active = 0" +
+		" WHERE owner_user_id = " + p(1) + " AND deleted_at IS NULL"
+	args := []any{userID}
+	if orgID != "" {
+		query += " AND org_id = " + p(2)
+		args = append(args, orgID)
+	}
+	if _, err := q.ExecContext(ctx, query, args...); err != nil {
+		return fmt.Errorf("delete personal mcp servers of user %s: %w", userID, translateError(err))
 	}
 	return nil
 }
@@ -299,7 +360,7 @@ func (d *DB) GetMCPServerByAlias(ctx context.Context, alias string) (*MCPServer,
 	query := "SELECT " + mcpServerSelectColumns +
 		" FROM mcp_servers WHERE alias = " + p(1) +
 		" AND is_active = 1 AND deleted_at IS NULL" +
-		" AND org_id IS NULL AND team_id IS NULL"
+		" AND org_id IS NULL AND team_id IS NULL AND owner_user_id IS NULL"
 
 	row := d.sql.QueryRowContext(ctx, query, alias)
 	server, err := scanMCPServer(row)

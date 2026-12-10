@@ -384,6 +384,12 @@ func (h *Handler) validateMCPServerIDs(c fiber.Ctx, serverIDs []string) error {
 			return responseWritten(apierror.InternalError(c, "failed to validate MCP server"))
 		}
 
+		// A personal server answers exactly like a nonexistent ID so the
+		// endpoint is no existence oracle for other users' servers.
+		if s.IsPersonal() {
+			return responseWritten(apierror.BadRequest(c, "unknown MCP server: "+id))
+		}
+
 		if s.OrgID != nil || s.TeamID != nil {
 			return responseWritten(apierror.BadRequest(c, "server is not global: "+id))
 		}

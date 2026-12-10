@@ -3,7 +3,9 @@ package db
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 )
 
 // personalFixture creates an org with two member users and returns them.
@@ -282,3 +284,178 @@ func TestMigration0028_DownThenUp(t *testing.T) {
 }
 
 func ptrBool(b bool) *bool { return &b }
+
+func TestCreateMCPServer_PersonalDisabledOrgInsideTx(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		f := newPersonalFixture(t, d)
+		ctx := context.Background()
+		off := false
+		if _, err := d.UpdateOrg(ctx, f.org.ID, UpdateOrgParams{MCPPersonalServersEnabled: &off}); err != nil {
+			t.Fatalf("UpdateOrg: %v", err)
+		}
+		if _, err := d.CreateMCPServer(ctx, personalParams("late", f.org.ID, f.owner.ID)); !errors.Is(err, ErrPersonalServersDisabled) {
+			t.Errorf("err = %v, want ErrPersonalServersDisabled", err)
+		}
+		// Shared servers are unaffected by the switch.
+		mustCreateMCPServer(t, d, orgScopedMCPParams("shared-ok", f.org.ID))
+	})
+}
+
+func activePersonalAliases(t *testing.T, d *DB, orgID string) map[string]bool {
+	t.Helper()
+	servers, err := d.ListPersonalMCPServersByOrg(context.Background(), orgID)
+	if err != nil {
+		t.Fatalf("ListPersonalMCPServersByOrg: %v", err)
+	}
+	return aliasesOf(servers)
+}
+
+func TestPersonalServersEndWithMembershipAndUser(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		f := newPersonalFixture(t, d)
+		ctx := context.Background()
+		mustCreateMCPServer(t, d, personalParams("owner-srv", f.org.ID, f.owner.ID))
+		mustCreateMCPServer(t, d, personalParams("other-srv", f.org.ID, f.other.ID))
+		mustCreateMCPServer(t, d, orgScopedMCPParams("org-srv", f.org.ID))
+
+		ms, err := d.ListOrgMemberships(ctx, f.org.ID, "", 50)
+		if err != nil {
+			t.Fatalf("ListOrgMemberships: %v", err)
+		}
+		var ownerMembership string
+		for _, m := range ms {
+			if m.UserID == f.owner.ID {
+				ownerMembership = m.ID
+			}
+		}
+		if ownerMembership == "" {
+			t.Fatal("owner membership not found")
+		}
+		if err := d.DeleteOrgMembership(ctx, ownerMembership); err != nil {
+			t.Fatalf("DeleteOrgMembership: %v", err)
+		}
+		got := activePersonalAliases(t, d, f.org.ID)
+		if got["owner-srv"] || !got["other-srv"] {
+			t.Errorf("after membership removal personal = %v, want only other-srv", got)
+		}
+		if own, _ := d.ListMCPServersByOwner(ctx, f.owner.ID, f.org.ID); len(own) != 0 {
+			t.Errorf("owner still lists %d personal servers", len(own))
+		}
+		if all, _ := d.LoadAllActiveMCPServers(ctx); aliasesOf(all)["owner-srv"] || !aliasesOf(all)["org-srv"] {
+			t.Errorf("cache load = %v", aliasesOf(all))
+		}
+		// Without a membership a new personal server is refused.
+		if _, err := d.CreateMCPServer(ctx, personalParams("again", f.org.ID, f.owner.ID)); !errors.Is(err, ErrInvalidOwner) {
+			t.Errorf("create after removal: err = %v, want ErrInvalidOwner", err)
+		}
+
+		if _, err := d.DeleteUserAndCleanup(ctx, f.other.ID); err != nil {
+			t.Fatalf("DeleteUserAndCleanup: %v", err)
+		}
+		if got := activePersonalAliases(t, d, f.org.ID); len(got) != 0 {
+			t.Errorf("after user deletion personal = %v, want none", got)
+		}
+	})
+}
+
+func TestPersonalServerCreateRacesMembershipRemoval(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		f := newPersonalFixture(t, d)
+		ctx := context.Background()
+		ms, err := d.ListOrgMemberships(ctx, f.org.ID, "", 50)
+		if err != nil {
+			t.Fatalf("ListOrgMemberships: %v", err)
+		}
+		var membershipID string
+		for _, m := range ms {
+			if m.UserID == f.owner.ID {
+				membershipID = m.ID
+			}
+		}
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for i := 0; i < 30; i++ {
+				// Failures after the removal are expected; the invariant below is what counts.
+				_, _ = d.CreateMCPServer(ctx, personalParams(fmt.Sprintf("race-%d", i), f.org.ID, f.owner.ID))
+			}
+		}()
+		time.Sleep(5 * time.Millisecond)
+		_ = d.DeleteOrgMembership(ctx, membershipID)
+		<-done
+
+		if got := activePersonalAliases(t, d, f.org.ID); len(got) != 0 {
+			t.Errorf("personal servers of a removed member survived: %v", got)
+		}
+	})
+}
+
+func TestMCPUsageReportsRedactPersonalServers(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "Usage Org", Slug: "usage-org"})
+		ms := func(v int) *int { return &v }
+		calls := []MCPToolCall{
+			{KeyID: "k", KeyType: "user_key", OrgID: org.ID, ServerAlias: "secret-alias", ToolName: "secret-tool", ServerPersonal: true, DurationMS: ms(1), Status: "success"},
+			{KeyID: "k", KeyType: "user_key", OrgID: org.ID, ServerAlias: "secret-alias", ToolName: "secret-tool", ServerPersonal: true, DurationMS: ms(1), Status: "success"},
+			{KeyID: "k", KeyType: "user_key", OrgID: org.ID, ServerAlias: "shared-alias", ToolName: "shared-tool", DurationMS: ms(1), Status: "success"},
+		}
+		if err := d.InsertMCPToolCalls(ctx, calls); err != nil {
+			t.Fatalf("InsertMCPToolCalls: %v", err)
+		}
+		from, to := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+		check := func(name string, groupBy string, wantShared string) {
+			aggs, err := d.GetMCPUsageAggregates(ctx, org.ID, from, to, groupBy)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			counts := map[string]int64{}
+			for _, a := range aggs {
+				counts[a.GroupKey] = a.TotalCalls
+			}
+			if counts[PersonalReportLabel] != 2 || counts[wantShared] != 1 || len(counts) != 2 {
+				t.Errorf("group by %s = %v, want %s=2 and %s=1 only", groupBy, counts, PersonalReportLabel, wantShared)
+			}
+		}
+		check("org server", "server", "shared-alias")
+		check("org tool", "tool", "shared-tool")
+
+		scoped, err := d.GetScopedMCPUsageAggregates(ctx, MCPUsageFilter{OrgID: org.ID}, from, to, "server")
+		if err != nil {
+			t.Fatalf("scoped: %v", err)
+		}
+		for _, a := range scoped {
+			if a.GroupKey == "secret-alias" {
+				t.Errorf("scoped report leaks the personal alias")
+			}
+		}
+		cross, err := d.GetCrossOrgMCPUsageAggregates(ctx, from, to, "tool")
+		if err != nil {
+			t.Fatalf("cross: %v", err)
+		}
+		for _, a := range cross {
+			if a.GroupKey == "secret-tool" {
+				t.Errorf("cross-org report leaks the personal tool name")
+			}
+		}
+	})
+}
+
+func TestMigration0029_DownThenUp(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		execInTx(t, d, readMigration0020(t, "0029_mcp_tool_calls_personal.down.sql"))
+		if columnExists(t, d, "mcp_tool_calls", "server_personal") {
+			t.Fatal("server_personal still exists after the down migration")
+		}
+		execInTx(t, d, readMigration0020(t, "0029_mcp_tool_calls_personal.up.sql"))
+		if !columnExists(t, d, "mcp_tool_calls", "server_personal") {
+			t.Fatal("server_personal missing after the up migration")
+		}
+	})
+}

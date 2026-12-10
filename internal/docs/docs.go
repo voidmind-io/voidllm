@@ -4421,7 +4421,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Lists all personal MCP servers in the organization, for offboarding. Metadata only. Requires org admin and a user key.",
+                "description": "Lists all personal MCP servers in the organization, for offboarding. Returns id, alias, name, owner, active flag and creation time only. Requires org admin and a user key.",
                 "produces": [
                     "application/json"
                 ],
@@ -4444,7 +4444,7 @@ const docTemplate = `{
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/internal_api_admin.mcpServerResponse"
+                                "$ref": "#/definitions/internal_api_admin.personalMCPServerSummary"
                             }
                         }
                     },
@@ -10081,6 +10081,29 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "role": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.personalMCPServerSummary": {
+            "type": "object",
+            "properties": {
+                "alias": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_active": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "owner_user_id": {
                     "type": "string"
                 }
             }

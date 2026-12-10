@@ -379,7 +379,9 @@ func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams)
 // It returns ErrNotFound if the user does not exist or is already deleted.
 // It returns ErrConflict when a legacy row occupies the tombstone value; rename that row to resolve.
 func (d *DB) DeleteUser(ctx context.Context, id string) error {
-	return d.deleteUser(ctx, d.sql, id)
+	return d.WithTx(ctx, func(q Querier) error {
+		return d.deleteUser(ctx, q, id)
+	})
 }
 
 // deleteUser soft-deletes the user row using q and applies the tombstone
@@ -405,6 +407,12 @@ func (d *DB) deleteUser(ctx context.Context, q Querier, id string) error {
 	}
 	if n == 0 {
 		return fmt.Errorf("DeleteUser %s: %w", id, ErrNotFound)
+	}
+
+	// The user's personal MCP servers go with the user, in the same statement
+	// scope as the soft delete.
+	if err := d.deletePersonalMCPServers(ctx, q, id, ""); err != nil {
+		return fmt.Errorf("DeleteUser %s: %w", id, err)
 	}
 
 	return nil

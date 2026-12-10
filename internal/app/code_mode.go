@@ -192,10 +192,7 @@ func (s *codeModeService) accessibleServers(ctx context.Context, codeModeOnly bo
 // DB-backed accessibleServers and its in-memory mirror
 // (visibleMCPServersForCaller, accessDecisionForWinner) apply this one rule.
 func personalServerHidden(sv db.MCPServer, id mcp.KeyIdentity) bool {
-	if sv.OwnerUserID == nil {
-		return false
-	}
-	return id.UserID == "" || *sv.OwnerUserID != id.UserID
+	return !sv.UsableByUser(id.UserID, id.OrgID)
 }
 
 // resolveServersByAlias deduplicates servers by alias, keeping only the
@@ -351,7 +348,13 @@ func (s *codeModeService) ExecuteCode(ctx context.Context, code string, serverAl
 		if bs, ok := blockedByServer[serverAlias]; ok && bs[toolName] {
 			return nil, fmt.Errorf("tool %q is blocked on server %q", toolName, serverAlias)
 		}
-		return s.callMCPTool(callCtx, kiAuth, serverAlias, toolName, args, true, executionID)
+		serverID, ok := aliasToServerID[serverAlias]
+		if !ok {
+			return nil, fmt.Errorf("server %q is not available to this execution", serverAlias)
+		}
+		// Dispatch is pinned to the server chosen at discovery: the call fails
+		// when the alias no longer resolves to it.
+		return s.callMCPTool(mcp.WithPinnedServerID(callCtx, serverID), kiAuth, serverAlias, toolName, args, true, executionID)
 	})
 
 	start := time.Now()

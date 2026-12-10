@@ -1628,6 +1628,21 @@ definitions:
       role:
         type: string
     type: object
+  internal_api_admin.personalMCPServerSummary:
+    properties:
+      alias:
+        type: string
+      created_at:
+        type: string
+      id:
+        type: string
+      is_active:
+        type: boolean
+      name:
+        type: string
+      owner_user_id:
+        type: string
+    type: object
   internal_api_admin.priceSuggestion:
     properties:
       current:
@@ -5525,7 +5540,8 @@ paths:
   /orgs/{org_id}/mcp-servers/personal:
     get:
       description: Lists all personal MCP servers in the organization, for offboarding.
-        Metadata only. Requires org admin and a user key.
+        Returns id, alias, name, owner, active flag and creation time only. Requires
+        org admin and a user key.
       parameters:
       - description: Organization ID
         in: path
@@ -5539,7 +5555,7 @@ paths:
           description: OK
           schema:
             items:
-              $ref: '#/definitions/internal_api_admin.mcpServerResponse'
+              $ref: '#/definitions/internal_api_admin.personalMCPServerSummary'
             type: array
         "401":
           description: Unauthorized

@@ -35,6 +35,10 @@ type MCPServerHealth struct {
 	// ToolCount is the number of tools reported by the server during the most
 	// recent successful tools/list probe. Zero when no probe has succeeded yet.
 	ToolCount int `json:"tool_count"`
+	// Personal is true for a personal (user scoped) server. It is not
+	// serialized, and a personal server never gets Prometheus series because
+	// /metrics is unauthenticated and must not disclose its name or alias.
+	Personal bool `json:"-"`
 }
 
 // MCPServerTarget holds the minimal fields needed to probe a single MCP
@@ -56,6 +60,9 @@ type MCPServerTarget struct {
 	// Source is the origin of the server definition: "api", "yaml", or "builtin".
 	// Built-in servers are skipped during health probes.
 	Source string
+	// Personal is true for a personal (user scoped) server. No Prometheus
+	// series are written for it.
+	Personal bool
 }
 
 // MCPHealthChecker periodically probes registered MCP servers via
@@ -181,10 +188,12 @@ func (c *MCPHealthChecker) runAll() {
 		active[t.ID] = struct{}{}
 		if t.Source == "builtin" {
 			c.results.Store(t.ID, &MCPServerHealth{
-				ServerID: t.ID, ServerName: t.Name, Alias: t.Alias,
+				ServerID: t.ID, ServerName: t.Name, Alias: t.Alias, Personal: t.Personal,
 				Status: "healthy", LastCheck: time.Now().UTC().Truncate(time.Second),
 			})
-			updateMCPMetrics(t.Name, t.Alias, &MCPServerHealth{Status: "healthy"})
+			if !t.Personal {
+				updateMCPMetrics(t.Name, t.Alias, &MCPServerHealth{Status: "healthy"})
+			}
 			continue
 		}
 		wg.Add(1)
@@ -205,8 +214,10 @@ func (c *MCPHealthChecker) runAll() {
 		if _, ok := active[id]; !ok {
 			c.results.Delete(key)
 			h := value.(*MCPServerHealth)
-			metrics.MCPServerHealthStatus.DeleteLabelValues(h.ServerName, h.Alias)
-			metrics.MCPServerHealthLatency.DeleteLabelValues(h.ServerName, h.Alias)
+			if !h.Personal {
+				metrics.MCPServerHealthStatus.DeleteLabelValues(h.ServerName, h.Alias)
+				metrics.MCPServerHealthLatency.DeleteLabelValues(h.ServerName, h.Alias)
+			}
 		}
 		return true
 	})
@@ -251,6 +262,7 @@ func (c *MCPHealthChecker) runOne(t MCPServerTarget) {
 		ServerID:   t.ID,
 		ServerName: t.Name,
 		Alias:      t.Alias,
+		Personal:   t.Personal,
 		Status:     "unknown",
 	})
 	old := existing.(*MCPServerHealth)
@@ -259,6 +271,7 @@ func (c *MCPHealthChecker) runOne(t MCPServerTarget) {
 	updated.ServerID = t.ID
 	updated.ServerName = t.Name
 	updated.Alias = t.Alias
+	updated.Personal = t.Personal
 	updated.LastCheck = time.Now().UTC().Truncate(time.Second)
 
 	if err == nil {
@@ -283,7 +296,9 @@ func (c *MCPHealthChecker) runOne(t MCPServerTarget) {
 	}
 
 	c.results.Store(t.ID, &updated)
-	updateMCPMetrics(t.Name, t.Alias, &updated)
+	if !t.Personal {
+		updateMCPMetrics(t.Name, t.Alias, &updated)
+	}
 }
 
 // updateMCPMetrics refreshes the Prometheus gauges for the given MCP server

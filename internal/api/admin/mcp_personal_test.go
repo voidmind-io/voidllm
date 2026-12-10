@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/cache"
@@ -25,7 +26,9 @@ import (
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/mcp"
+	"github.com/voidmind-io/voidllm/internal/metrics"
 	"github.com/voidmind-io/voidllm/internal/proxy"
+	"github.com/voidmind-io/voidllm/internal/usage"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
@@ -580,5 +583,264 @@ func TestPersonalMCP_HealthIsolation(t *testing.T) {
 		if ids[mine.ID] != c.want {
 			t.Errorf("%s: personal server in health = %v, want %v", name, ids[mine.ID], c.want)
 		}
+	}
+}
+
+type capturingMCPLogger struct {
+	mu     sync.Mutex
+	events []usage.MCPToolCallEvent
+}
+
+func (l *capturingMCPLogger) Log(e usage.MCPToolCallEvent) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.events = append(l.events, e)
+}
+
+func (l *capturingMCPLogger) byAlias(alias string) []usage.MCPToolCallEvent {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []usage.MCPToolCallEvent
+	for _, e := range l.events {
+		if e.ServerAlias == alias {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func TestPersonalMCP_MetricsAndUsageEventsHidePersonalAlias(t *testing.T) {
+	t.Parallel()
+	f := newPersonalFixture(t, "TestPersonalMCP_MetricsAndUsageEvents", true)
+	logger := &capturingMCPLogger{}
+	f.handler.MCPLogger = logger
+	var hits atomic.Int32
+	up := upstreamCounting(t, "up", &hits)
+
+	f.createPersonal(t, f.ownerKey, "metrics-secret-alias", up.URL)
+	if _, err := f.database.CreateMCPServer(context.Background(), db.CreateMCPServerParams{
+		Name: "shared", Alias: "metrics-shared-alias", URL: up.URL, AuthType: "none", OrgID: &f.org1.ID, ProtocolVersion: "2026-07-28",
+	}); err != nil {
+		t.Fatalf("create shared: %v", err)
+	}
+	f.reloadCache(t)
+
+	if got := proxyStatus(t, f, "metrics-secret-alias", f.ownerKey); got != 200 {
+		t.Fatalf("personal proxy status = %d", got)
+	}
+	if got := proxyStatus(t, f, "metrics-shared-alias", f.ownerKey); got != 200 {
+		t.Fatalf("shared proxy status = %d", got)
+	}
+	ki := &auth.KeyInfo{ID: "ki", KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, OrgID: f.org1.ID, UserID: f.owner.ID}
+	if _, err := f.handler.CallMCPTool(context.Background(), ki, "metrics-secret-alias", "t", json.RawMessage(`{}`), true, ""); err != nil {
+		t.Fatalf("CallMCPTool: %v", err)
+	}
+
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	var labels []string
+	for _, fam := range families {
+		if strings.HasPrefix(fam.GetName(), "voidllm_mcp_") {
+			for _, m := range fam.GetMetric() {
+				for _, l := range m.GetLabel() {
+					labels = append(labels, l.GetValue())
+				}
+			}
+		}
+	}
+	joined := strings.Join(labels, "|")
+	if strings.Contains(joined, "metrics-secret-alias") {
+		t.Errorf("personal alias leaked into /metrics labels: %s", joined)
+	}
+	if !strings.Contains(joined, "metrics-shared-alias") || !strings.Contains(joined, metrics.PersonalMCPLabel) {
+		t.Errorf("want shared alias and %q series, got %s", metrics.PersonalMCPLabel, joined)
+	}
+
+	// Usage events keep the real alias for the owner but carry the personal marker.
+	for _, e := range logger.byAlias("metrics-secret-alias") {
+		if !e.ServerPersonal {
+			t.Errorf("usage event for a personal server lacks the personal marker: %+v", e)
+		}
+	}
+	if len(logger.byAlias("metrics-secret-alias")) != 2 {
+		t.Errorf("personal events = %d, want 2 (proxy + CallMCPTool)", len(logger.byAlias("metrics-secret-alias")))
+	}
+	for _, e := range logger.byAlias("metrics-shared-alias") {
+		if e.ServerPersonal {
+			t.Errorf("shared server event flagged personal")
+		}
+	}
+}
+
+func TestPersonalMCP_PinnedDispatchFailsWhenServerChanged(t *testing.T) {
+	t.Parallel()
+	f := newPersonalFixture(t, "TestPersonalMCP_PinnedDispatch", true)
+	var personalHits, orgHits atomic.Int32
+	personalUp := upstreamCounting(t, "personal", &personalHits)
+	orgUp := upstreamCounting(t, "org", &orgHits)
+	orgSrv, err := f.database.CreateMCPServer(context.Background(), db.CreateMCPServerParams{
+		Name: "org", Alias: "dup", URL: orgUp.URL, AuthType: "none", OrgID: &f.org1.ID, ProtocolVersion: "2026-07-28",
+	})
+	if err != nil {
+		t.Fatalf("create org server: %v", err)
+	}
+	f.reloadCache(t)
+	ki := &auth.KeyInfo{ID: "ki", KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, OrgID: f.org1.ID, UserID: f.owner.ID}
+	call := func(pinned string) error {
+		ctx := mcp.WithPinnedServerID(context.Background(), pinned)
+		_, err := f.handler.CallMCPTool(ctx, ki, "dup", "t", json.RawMessage(`{}`), true, "")
+		return err
+	}
+
+	// Discovery picked the org server; a personal "dup" appears afterwards and
+	// now wins alias resolution for its owner: the call must fail, not switch.
+	f.createPersonal(t, f.ownerKey, "dup", personalUp.URL)
+	if err := call(orgSrv.ID); err == nil {
+		t.Error("call pinned to the org server succeeded although the alias now resolves to the personal server")
+	}
+	if personalHits.Load() != 0 || orgHits.Load() != 0 {
+		t.Errorf("a refused call reached an upstream: personal=%d org=%d", personalHits.Load(), orgHits.Load())
+	}
+	personal, err := f.database.ListMCPServersByOwner(context.Background(), f.owner.ID, f.org1.ID)
+	if err != nil || len(personal) != 1 {
+		t.Fatalf("list personal: %v %d", err, len(personal))
+	}
+	if err := call(personal[0].ID); err != nil {
+		t.Errorf("call pinned to the resolved server failed: %v", err)
+	}
+	if personalHits.Load() != 1 {
+		t.Errorf("personal hits = %d, want 1", personalHits.Load())
+	}
+}
+
+func TestPersonalMCP_NoExistenceOracleAndListShape(t *testing.T) {
+	t.Parallel()
+	f := newPersonalFixture(t, "TestPersonalMCP_NoExistenceOracle", true)
+	var hits atomic.Int32
+	up := upstreamCounting(t, "up", &hits)
+	created := f.createPersonal(t, f.ownerKey, "mine", up.URL)
+	id := created["id"].(string)
+
+	// Access allowlist: a personal ID and an unknown ID answer identically.
+	put := func(serverID string) (int, string) {
+		resp := mcpServerRequest(t, f.app, http.MethodPut, "/api/v1/orgs/"+f.org1.ID+"/mcp-access", f.orgAdminKey,
+			map[string]any{"servers": []string{serverID}})
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(raw)
+	}
+	pc, pb := put(id)
+	uc, ub := put("00000000-0000-0000-0000-000000000000")
+	strip := func(s, id string) string { return strings.ReplaceAll(s, id, "ID") }
+	if pc != uc || strip(pb, id) != strip(ub, "00000000-0000-0000-0000-000000000000") {
+		t.Errorf("personal id answers %d %s, unknown id answers %d %s", pc, pb, uc, ub)
+	}
+
+	// Global list excludes personal servers end to end.
+	resp := mcpServerRequest(t, f.app, http.MethodGet, "/api/v1/mcp-servers", f.sysAdminKey, nil)
+	for _, e := range decodeMCPServerList(t, resp.Body) {
+		if e["id"] == id {
+			t.Errorf("GET /mcp-servers returned a personal server")
+		}
+	}
+
+	// Offboarding list: no url, no auth or config fields.
+	resp = mcpServerRequest(t, f.app, http.MethodGet, "/api/v1/orgs/"+f.org1.ID+"/mcp-servers/personal", f.orgAdminKey, nil)
+	list := decodeMCPServerList(t, resp.Body)
+	if len(list) != 1 {
+		t.Fatalf("offboarding list = %v", list)
+	}
+	want := map[string]bool{"id": true, "alias": true, "name": true, "owner_user_id": true, "is_active": true, "created_at": true}
+	for k := range list[0] {
+		if !want[k] {
+			t.Errorf("offboarding list exposes field %q", k)
+		}
+	}
+	if list[0]["owner_user_id"] != f.owner.ID {
+		t.Errorf("owner_user_id = %v", list[0]["owner_user_id"])
+	}
+
+	// oauth_user does not exist yet, on create and on patch.
+	if got := f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"auth_type": "oauth_user"}); got != 400 {
+		t.Errorf("patch auth_type oauth_user = %d, want 400", got)
+	}
+
+	// A key without an org gets a clear 403.
+	noOrg := addTestKeyInfo(t, f.keyCache, auth.KeyInfo{ID: "k-noorg", KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, UserID: f.owner.ID})
+	resp = mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/me/mcp-servers", noOrg, map[string]any{"name": "x", "alias": "x", "url": up.URL})
+	raw := proxyBody(t, resp)
+	if resp.StatusCode != 403 || !strings.Contains(raw, "org_required") {
+		t.Errorf("key without org: %d %s, want 403 org_required", resp.StatusCode, raw)
+	}
+}
+
+func TestPersonalMCP_RemovedMemberLosesServersAndAccess(t *testing.T) {
+	t.Parallel()
+	f := newPersonalFixture(t, "TestPersonalMCP_RemovedMember", true)
+	var hits atomic.Int32
+	up := upstreamCounting(t, "up", &hits)
+	f.createPersonal(t, f.ownerKey, "mine", up.URL)
+	f.reloadCache(t)
+	if got := proxyStatus(t, f, "mine", f.ownerKey); got != 200 {
+		t.Fatalf("before removal = %d", got)
+	}
+
+	ms, err := f.database.ListOrgMemberships(context.Background(), f.org1.ID, "", 50)
+	if err != nil {
+		t.Fatalf("memberships: %v", err)
+	}
+	var mid string
+	for _, m := range ms {
+		if m.UserID == f.owner.ID {
+			mid = m.ID
+		}
+	}
+	if got := f.status(t, http.MethodDelete, "/api/v1/orgs/"+f.org1.ID+"/members/"+mid, f.orgAdminKey, nil); got != 204 {
+		t.Fatalf("delete membership = %d, want 204", got)
+	}
+	f.restoreKeys()
+	// Even with the owner's (still cached) key the server is gone from the cache.
+	if got := proxyStatus(t, f, "mine", f.ownerKey); got != 404 {
+		t.Errorf("after removal = %d, want 404", got)
+	}
+	if _, ok := f.handler.MCPServerCache.Get("mine", f.org1.ID, "", f.owner.ID); ok {
+		t.Error("server cache still holds the removed member's personal server")
+	}
+}
+
+func TestPersonalMCP_HealthSystemAdminSeesNoStaleRecords(t *testing.T) {
+	t.Parallel()
+	database, keyCache := openMCPHealthScopeDB(t, "file:TestPersonalMCP_HealthStale?mode=memory&cache=private")
+	ctx := context.Background()
+	org := mustCreateOrg(t, database, "Stale Org", "stale-org")
+	owner := mustCreateUser(t, database, "stale-owner@example.com", "o")
+	sys := mustCreateUser(t, database, "stale-sys@example.com", "s")
+	for _, u := range []*db.User{owner, sys} {
+		if _, err := database.CreateOrgMembership(ctx, db.CreateOrgMembershipParams{OrgID: org.ID, UserID: u.ID, Role: auth.RoleMember}); err != nil {
+			t.Fatalf("membership: %v", err)
+		}
+	}
+	shared := mustCreateOrgScopedMCPServer(t, database, org.ID, "Shared", "stale-shared")
+	gone, err := database.CreateMCPServer(ctx, db.CreateMCPServerParams{
+		Name: "Gone", Alias: "stale-gone", URL: "https://example.com", AuthType: "none", OrgID: &org.ID, OwnerUserID: &owner.ID,
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := database.DeleteMCPServer(ctx, gone.ID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	// The checker still holds a record for the deleted personal server.
+	app := buildMCPHealthApp(t, database, keyCache, []string{shared.ID, gone.ID})
+	key := addTestKeyInfo(t, keyCache, auth.KeyInfo{ID: "stale-sys", KeyType: keygen.KeyTypeUser, Role: auth.RoleSystemAdmin, OrgID: org.ID, UserID: sys.ID})
+	resp := mcpServerRequest(t, app, http.MethodGet, "/api/v1/mcp-servers/health", key, nil)
+	ids := mcpHealthServerIDs(t, resp.Body)
+	if ids[gone.ID] {
+		t.Error("system admin health returned the stale record of a deleted personal server")
+	}
+	if !ids[shared.ID] {
+		t.Error("system admin health lost the shared server")
 	}
 }

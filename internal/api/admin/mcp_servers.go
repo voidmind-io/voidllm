@@ -15,6 +15,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/voidmind-io/voidllm/internal/apierror"
+	"github.com/voidmind-io/voidllm/internal/audit"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/health"
@@ -988,6 +989,11 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 		return handled(permErr)
 	}
 
+	if existing.IsPersonal() {
+		// Keep the URL and other personal configuration out of the audit log.
+		audit.MarkPersonal(c, existing.ID)
+	}
+
 	var req updateMCPServerRequest
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")
@@ -1873,23 +1879,26 @@ func (h *Handler) ListMCPServerHealth(c fiber.Ctx) error {
 	}
 	ctx := c.Context()
 	if ki.Role == auth.RoleSystemAdmin {
-		// A system admin sees every server's health except other users'
-		// personal servers. On lookup failure, fail closed.
+		// A system admin sees the health of every active shared server plus
+		// the caller's own personal servers. The set is an allowlist built
+		// from the active server rows, so a stale health record of a deleted
+		// or deactivated server (personal or not) is never returned. On lookup
+		// failure, fail closed.
 		all, loadErr := h.DB.LoadAllActiveMCPServers(ctx)
 		if loadErr != nil {
 			h.Log.ErrorContext(ctx, "list mcp server health: load servers",
 				slog.String("error", loadErr.Error()))
 			return apierror.InternalError(c, "failed to list MCP server health")
 		}
-		hidden := make(map[string]struct{})
+		allowed := make(map[string]struct{}, len(all))
 		for i := range all {
-			if all[i].OwnerUserID != nil && !mcpServerUsableByCaller(&all[i], ki) {
-				hidden[all[i].ID] = struct{}{}
+			if mcpServerUsableByCaller(&all[i], ki) {
+				allowed[all[i].ID] = struct{}{}
 			}
 		}
 		shown := make([]health.MCPServerHealth, 0, len(results))
 		for _, r := range results {
-			if _, skip := hidden[r.ServerID]; !skip {
+			if _, ok := allowed[r.ServerID]; ok {
 				shown = append(shown, r)
 			}
 		}

@@ -181,6 +181,22 @@ func RegisterDBCollectors(sqlDB *sql.DB) {
 	))
 }
 
+// PersonalMCPLabel is the label value that stands in for the server name and
+// alias of every personal MCP server in Prometheus series. /metrics is
+// unauthenticated, so a personal server's name and alias must never appear in
+// it. The value contains a character that no server alias can contain, so it
+// can never share a series with a shared server.
+const PersonalMCPLabel = "~personal"
+
+// MCPServerLabel returns the metric label value for an MCP server alias:
+// PersonalMCPLabel for a personal server, alias otherwise.
+func MCPServerLabel(alias string, personal bool) string {
+	if personal {
+		return PersonalMCPLabel
+	}
+	return alias
+}
+
 // MCPServerHealthStatus tracks the current health status of each registered MCP
 // server as a gauge value: 1 = healthy, 0 = unhealthy or unknown.
 // Labels: server (server name), alias (server alias).

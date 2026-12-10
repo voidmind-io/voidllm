@@ -531,6 +531,8 @@ func (h *Handler) DeleteUser(c fiber.Ctx) error {
 	for _, keyHash := range hashes {
 		h.KeyCache.Delete(keyHash)
 	}
+	// The user's personal MCP servers were removed with the user.
+	h.refreshMCPCaches(c.Context())
 	if h.Redis != nil && len(hashes) > 0 {
 		go h.publishKeyInvalidations("delete user", hashes)
 	}

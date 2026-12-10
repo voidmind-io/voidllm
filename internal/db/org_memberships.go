@@ -259,21 +259,31 @@ func (d *DB) UpdateOrgMembership(ctx context.Context, id string, params UpdateOr
 // It returns ErrNotFound if no matching record exists.
 func (d *DB) DeleteOrgMembership(ctx context.Context, id string) error {
 	p := d.dialect.Placeholder
-	query := "DELETE FROM org_memberships WHERE id = " + p(1)
+	err := d.WithTx(ctx, func(q Querier) error {
+		var orgID, userID string
+		if err := q.QueryRowContext(ctx,
+			"SELECT org_id, user_id FROM org_memberships WHERE id = "+p(1), id).Scan(&orgID, &userID); err != nil {
+			return translateError(err)
+		}
 
-	result, err := d.sql.ExecContext(ctx, query, id)
+		result, err := q.ExecContext(ctx, "DELETE FROM org_memberships WHERE id = "+p(1), id)
+		if err != nil {
+			return translateError(err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("rows affected: %w", err)
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+
+		// The member's personal MCP servers in this org end with the membership.
+		return d.deletePersonalMCPServers(ctx, q, userID, orgID)
+	})
 	if err != nil {
-		return fmt.Errorf("DeleteOrgMembership %s: %w", id, translateError(err))
+		return fmt.Errorf("DeleteOrgMembership %s: %w", id, err)
 	}
-
-	n, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("DeleteOrgMembership %s rows affected: %w", id, err)
-	}
-	if n == 0 {
-		return fmt.Errorf("DeleteOrgMembership %s: %w", id, ErrNotFound)
-	}
-
 	return nil
 }
 

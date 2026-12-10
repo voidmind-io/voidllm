@@ -220,3 +220,61 @@ func equalStringMaps(a, b map[string]string) bool {
 	}
 	return true
 }
+
+func TestPersonalServerHidden_OrgCrossCheck(t *testing.T) {
+	t.Parallel()
+	owner, org := "u1", "o1"
+	sv := db.MCPServer{ID: "s", OwnerUserID: &owner, OrgID: &org}
+	cases := []struct {
+		name string
+		id   mcp.KeyIdentity
+		want bool
+	}{
+		{"owner in org", mcp.KeyIdentity{UserID: "u1", OrgID: "o1"}, false},
+		{"owner acting from another org", mcp.KeyIdentity{UserID: "u1", OrgID: "o2"}, true},
+		{"owner without org", mcp.KeyIdentity{UserID: "u1"}, true},
+		{"other user", mcp.KeyIdentity{UserID: "u2", OrgID: "o1"}, true},
+		{"no user", mcp.KeyIdentity{OrgID: "o1"}, true},
+	}
+	for _, c := range cases {
+		if got := personalServerHidden(sv, c.id); got != c.want {
+			t.Errorf("%s: hidden = %v, want %v", c.name, got, c.want)
+		}
+	}
+	if personalServerHidden(db.MCPServer{ID: "shared", OrgID: &org}, mcp.KeyIdentity{}) {
+		t.Error("a shared server is never hidden by the personal rule")
+	}
+}
+
+func TestExecuteCode_DispatchPinnedToDiscoveredServer(t *testing.T) {
+	t.Parallel()
+	org, owner := "org-pin", "user-pin"
+	personal := db.MCPServer{ID: "sv-personal", Alias: "dup", Name: "p", OrgID: &org, OwnerUserID: &owner, CodeModeEnabled: true}
+	shared := db.MCPServer{ID: "sv-shared", Alias: "dup", Name: "s", OrgID: &org, CodeModeEnabled: true}
+	mock := &mockCodeModeDB{orgServers: map[string][]db.MCPServer{org: {shared, personal}}}
+	tc := newPreloadedCache(t, map[string][]mcp.Tool{
+		personal.ID: {{Name: "ptool", Description: "p"}},
+		shared.ID:   {{Name: "stool", Description: "s"}},
+	})
+
+	var pinned string
+	svc := &codeModeService{
+		executor:  newTestExecutor(t),
+		toolCache: tc,
+		db:        mock,
+		log:       newDiscardLogger(),
+		callMCPTool: func(ctx context.Context, _ *auth.KeyInfo, _, _ string, _ jsonx.RawMessage, _ bool, _ string) (jsonx.RawMessage, error) {
+			pinned, _ = mcp.PinnedServerIDFromCtx(ctx)
+			return jsonx.RawMessage(`"ok"`), nil
+		},
+		maxToolCalls: 5,
+	}
+	ctx := ctxWithIdentity(mcp.KeyIdentity{OrgID: org, UserID: owner, KeyID: "k", Role: auth.RoleMember})
+	res, err := svc.ExecuteCode(ctx, `await tools["dup"].ptool({}); "x"`, nil)
+	if err != nil || res.Error != "" {
+		t.Fatalf("ExecuteCode: %v / %q", err, res.Error)
+	}
+	if pinned != personal.ID {
+		t.Errorf("dispatch pinned to %q, want the discovery winner %q", pinned, personal.ID)
+	}
+}

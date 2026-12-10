@@ -56,6 +56,11 @@ var ErrInvalidProtocolVersion = errors.New("invalid protocol_version")
 // integrity of the owner is enforced.
 var ErrInvalidOwner = errors.New("invalid mcp server owner")
 
+// ErrPersonalServersDisabled is returned by CreateMCPServer when a personal
+// server is created in an org that has switched personal MCP servers off. The
+// flag is read inside the creating transaction.
+var ErrPersonalServersDisabled = errors.New("personal mcp servers disabled")
+
 // ErrInvalidTimestamp is returned when a stored expires_at value cannot be
 // parsed as RFC3339. The underlying time.ParseError is deliberately not
 // wrapped: its Error() message embeds the raw input value, which would

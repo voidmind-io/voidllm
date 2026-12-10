@@ -25,6 +25,19 @@ type MCPUsageAggregate struct {
 	CodeModeCalls int64
 }
 
+// mcpServerGroupExpr and mcpToolGroupExpr are the "server" and "tool" grouping
+// expressions of every MCP usage report. Calls to personal servers are
+// reported under PersonalReportLabel instead of the server alias and tool
+// name, so org-level reports never disclose what a member connected to.
+const (
+	mcpServerGroupExpr = "CASE WHEN server_personal = 1 THEN '" + PersonalReportLabel + "' ELSE server_alias END"
+	mcpToolGroupExpr   = "CASE WHEN server_personal = 1 THEN '" + PersonalReportLabel + "' ELSE tool_name END"
+)
+
+// PersonalReportLabel replaces server alias and tool name in usage reports for
+// calls to personal MCP servers. It cannot equal a server alias.
+const PersonalReportLabel = "~personal"
+
 // GetMCPUsageAggregates returns aggregated MCP tool call metrics for an org
 // within [from, to]. groupBy controls the aggregation dimension: "" returns a
 // single totals row, "server" groups by server_alias, "tool" by tool_name,
@@ -39,9 +52,9 @@ func (d *DB) GetMCPUsageAggregates(ctx context.Context, orgID string, from, to t
 	case "":
 		// no-op: totals only
 	case "server":
-		groupCol = "server_alias"
+		groupCol = mcpServerGroupExpr
 	case "tool":
-		groupCol = "tool_name"
+		groupCol = mcpToolGroupExpr
 	case "team":
 		groupCol = "team_id"
 	case "key":
@@ -147,9 +160,9 @@ func (d *DB) GetScopedMCPUsageAggregates(ctx context.Context, filter MCPUsageFil
 	case "":
 		// no-op: totals only
 	case "server":
-		groupCol = "server_alias"
+		groupCol = mcpServerGroupExpr
 	case "tool":
-		groupCol = "tool_name"
+		groupCol = mcpToolGroupExpr
 	case "team":
 		groupCol = "team_id"
 	case "key":
@@ -279,9 +292,9 @@ func (d *DB) GetCrossOrgMCPUsageAggregates(ctx context.Context, from, to time.Ti
 	case "org":
 		groupCol = "org_id"
 	case "server":
-		groupCol = "server_alias"
+		groupCol = mcpServerGroupExpr
 	case "tool":
-		groupCol = "tool_name"
+		groupCol = mcpToolGroupExpr
 	case "team":
 		groupCol = "team_id"
 	case "key":

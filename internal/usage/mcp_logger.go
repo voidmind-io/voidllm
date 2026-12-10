@@ -26,6 +26,9 @@ type MCPToolCallEvent struct {
 	ServiceAccountID string
 	// ServerAlias identifies the external MCP server that handled the call.
 	ServerAlias string
+	// ServerPersonal is true when the server is a personal (user scoped)
+	// server. Usage reports redact its alias and tool names.
+	ServerPersonal bool
 	// ToolName is the MCP tool that was invoked. Empty for non-tool-call methods.
 	ToolName string
 	// DurationMS is the round-trip call duration in milliseconds.
@@ -129,6 +132,7 @@ func (l *MCPLogger) run() {
 				UserID:           event.UserID,
 				ServiceAccountID: event.ServiceAccountID,
 				ServerAlias:      event.ServerAlias,
+				ServerPersonal:   event.ServerPersonal,
 				ToolName:         event.ToolName,
 				DurationMS:       &durationMS,
 				Status:           event.Status,
