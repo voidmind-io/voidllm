@@ -88,25 +88,6 @@ func parseHTTPSURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// originOf returns scheme, lower-cased host and effective port of u.
-func originOf(u *url.URL) string {
-	port := u.Port()
-	if port == "" {
-		port = "443"
-	}
-	return "https://" + strings.ToLower(u.Hostname()) + ":" + port
-}
-
-// sameResource reports whether the resource identifier of the protected
-// resource metadata is the URL of the server, as RFC 9728 section 3.3 requires:
-// same scheme, host, port, path and query. Scheme and host compare without
-// case.
-func sameResource(resource, server *url.URL) bool {
-	return originOf(resource) == originOf(server) &&
-		resource.EscapedPath() == server.EscapedPath() &&
-		resource.RawQuery == server.RawQuery
-}
-
 // fetchJSON GETs rawURL and returns the body of a 200 response. A non-200
 // status yields statusError; the body is never included in errors.
 func (s *Service) fetchJSON(ctx context.Context, rawURL string) ([]byte, error) {
@@ -312,11 +293,12 @@ func (s *Service) Discover(ctx context.Context, serverURL string) (*Discovery, e
 	resource := serverURL
 	var resourceScopes []string
 	if prm != nil {
-		resourceURL, resErr := parseHTTPSURL(prm.Resource)
-		if resErr != nil || !sameResource(resourceURL, server) {
+		// RFC 9728 section 3.3: the resource identifier is the URL the server
+		// is configured with, compared as a string. The configured URL, never
+		// the metadata's own string, is what is sent as the RFC 8707 resource.
+		if prm.Resource != serverURL {
 			return nil, discoveryErr("protected resource metadata does not describe this server")
 		}
-		resource = prm.Resource
 		resourceScopes = prm.ScopesSupported
 		issuers = prm.AuthorizationServers
 		if len(issuers) == 0 {

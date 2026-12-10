@@ -1531,3 +1531,336 @@ func TestRunCleanup_PurgesPeriodically(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestTokens_ReconnectUnderANewBindingDuringARefreshGivesTheOldCallerNothing(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("rebind", "", "")
+	ctx := context.Background()
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_user_tokens SET expires_at = ?", db.FormatTimestamp(time.Now().Add(-time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
+	p.mu.Lock()
+	p.refreshDelay = 500 * time.Millisecond
+	p.mu.Unlock()
+
+	type result struct {
+		tok string
+		err error
+	}
+	done := make(chan result, 1)
+	oldBinding := bindingOf(srv)
+	go func() {
+		tok, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, oldBinding)
+		done <- result{tok, err}
+	}()
+	time.Sleep(150 * time.Millisecond) // the refresh with the old binding is at the provider
+
+	resource := p.url() + "/mcp-v2"
+	if _, err := e.db.UpdateMCPServer(ctx, srv.ID, db.UpdateMCPServerParams{OAuthResource: &resource}); err != nil {
+		t.Fatal(err)
+	}
+	srv2, err := e.db.GetMCPServer(ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustConnect(t, e.signIn(srv2, e.alice, "alice"))
+
+	got := <-done
+	if got.tok != "" || !errors.Is(got.err, mcp.ErrUserAuthRequired) {
+		t.Fatalf("the caller of the old binding got %q, %v; want nothing and ErrUserAuthRequired", got.tok, got.err)
+	}
+	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, oldBinding); !errors.Is(err, mcp.ErrUserAuthRequired) {
+		t.Errorf("the old binding later: err = %v", err)
+	}
+	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv2)); err != nil {
+		t.Errorf("the new binding: %v", err)
+	}
+}
+
+func TestTokens_OvertakenLeaseHolderCannotWrite(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("takeover", "", "")
+	ctx := context.Background()
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	before, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+	if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_user_tokens SET expires_at = ?", db.FormatTimestamp(time.Now().Add(-time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	newInstance := func() *userauth.Service {
+		return userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, RefreshLeaseTTL: 150 * time.Millisecond})
+	}
+	slow, fast := newInstance(), newInstance()
+	p.mu.Lock()
+	p.refreshDelays = []time.Duration{800 * time.Millisecond} // the first holder stalls at the provider
+	p.mu.Unlock()
+
+	slowResult := make(chan string, 1)
+	go func() {
+		tok, err := slow.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
+		if err != nil {
+			t.Errorf("slow holder: %v", err)
+		}
+		slowResult <- tok
+	}()
+	time.Sleep(350 * time.Millisecond) // its lease has expired
+	fastTok, err := fast.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
+	if err != nil {
+		t.Fatalf("taking over: %v", err)
+	}
+	slowTok := <-slowResult
+
+	if slowTok != fastTok {
+		t.Errorf("the overtaken holder returned %q, want the stored token %q", slowTok, fastTok)
+	}
+	row, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+	if row.Version != before.Version+1 {
+		t.Errorf("version = %d, want %d: the overtaken holder's write must lose", row.Version, before.Version+1)
+	}
+	if p.refreshHits != 2 {
+		t.Errorf("refresh requests = %d, want 2 (both holders reached the provider)", p.refreshHits)
+	}
+	if row.Status != db.MCPUserTokenConnected {
+		t.Errorf("status = %q", row.Status)
+	}
+}
+
+func TestTokens_DisconnectAndReconnectDuringARefreshIsNeverOverwrittenOrFailed(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"refresh succeeds", "refresh is refused"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			p := newProvider(t)
+			p.cimd = true
+			e := newEnv(t, p)
+			srv := e.addServer("recreate", "", "")
+			ctx := context.Background()
+			mustConnect(t, e.signIn(srv, e.alice, "alice"))
+			old, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+			if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_user_tokens SET expires_at = ?", db.FormatTimestamp(time.Now().Add(-time.Minute))); err != nil {
+				t.Fatal(err)
+			}
+			e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
+			p.mu.Lock()
+			p.refreshDelay = 500 * time.Millisecond
+			if mode == "refresh is refused" {
+				p.refreshStatus, p.refreshError = http.StatusBadRequest, "invalid_grant"
+			}
+			p.mu.Unlock()
+
+			done := make(chan string, 1)
+			go func() {
+				tok, _ := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
+				done <- tok
+			}()
+			time.Sleep(150 * time.Millisecond)
+			if existed, err := e.svc.Disconnect(ctx, srv, e.alice.ID); err != nil || !existed {
+				t.Fatalf("Disconnect = %v, %v", existed, err)
+			}
+			mustConnect(t, e.signIn(srv, e.alice, "alice"))
+			fresh, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+			if fresh.ID == old.ID {
+				t.Fatal("the reconnect after a disconnect kept the row id")
+			}
+			<-done
+
+			after, err := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.ID != fresh.ID || after.Version != fresh.Version || after.AccessTokenEnc != fresh.AccessTokenEnc {
+				t.Errorf("the new grant was overwritten by the old refresh: %+v", after)
+			}
+			if after.Status != db.MCPUserTokenConnected {
+				t.Errorf("status = %q; the old refresh must not mark the new grant failed", after.Status)
+			}
+		})
+	}
+}
+
+func TestFlow_UpdateDuringTheExchangeLeavesNoGrant(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"resource", "client secret"} {
+		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+			p := newProvider(t)
+			p.cimd = true
+			e := newEnv(t, p)
+			srv := e.addServer("midflight", "my-client", "s3cret")
+			ctx := context.Background()
+			begin, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cb := e.browser(begin.AuthorizationURL, "alice")
+			p.mu.Lock()
+			p.exchangeDelay = 500 * time.Millisecond
+			p.mu.Unlock()
+
+			result := make(chan *userauth.Completion, 1)
+			go func() {
+				result <- e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: begin.BrowserBinding})
+			}()
+			time.Sleep(150 * time.Millisecond) // the code is being exchanged
+
+			var update db.UpdateMCPServerParams
+			if change == "resource" {
+				resource := p.url() + "/other"
+				update.OAuthResource = &resource
+			} else {
+				enc, encErr := crypto.EncryptString("rotated-secret", e.key, []byte("mcp_server:"+srv.ID))
+				if encErr != nil {
+					t.Fatal(encErr)
+				}
+				update = db.UpdateMCPServerParams{OAuthClientSecretEnc: &enc, ExpectedURL: &srv.URL, ExpectedOAuthTokenURL: &srv.OAuthTokenURL, ExpectedAuthType: &srv.AuthType}
+			}
+			if _, err := e.db.UpdateMCPServer(ctx, srv.ID, update); err != nil {
+				t.Fatal(err)
+			}
+			if c := <-result; c.ErrorCode != userauth.CodeServerChanged {
+				t.Errorf("code = %q, want server_changed", c.ErrorCode)
+			}
+			if _, err := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID); !errors.Is(err, db.ErrNotFound) {
+				t.Errorf("a grant was stored although the server changed during the exchange: %v", err)
+			}
+		})
+	}
+}
+
+func TestRegisterClient_ReregistersWhenTheRedirectURIChanges(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = false
+	p.registration = true
+	e := newEnv(t, p)
+	ctx := context.Background()
+	orgID := e.org.ID
+	srv, err := e.db.CreateMCPServer(ctx, db.CreateMCPServerParams{Name: "r", Alias: "r", URL: p.url() + "/mcp", AuthType: mcp.AuthTypeOAuthUser, OrgID: &orgID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	register := func(svc *userauth.Service) *userauth.RegisteredClient {
+		d, err := svc.Discover(ctx, p.url()+"/mcp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg, err := svc.RegisterClient(ctx, srv.ID, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reg
+	}
+	registrations := func() int { p.mu.Lock(); defer p.mu.Unlock(); return len(p.registered) }
+
+	if reg := register(e.svc); !reg.Created || registrations() != 1 {
+		t.Fatalf("first registration: created = %v, registrations = %d", reg.Created, registrations())
+	}
+	if reg := register(e.svc); reg.Created || registrations() != 1 {
+		t.Errorf("same redirect URI: created = %v, registrations = %d, want a reused registration", reg.Created, registrations())
+	}
+
+	other := userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: "https://other-host.example"})
+	if reg := register(other); !reg.Created || registrations() != 2 {
+		t.Errorf("changed public_url: created = %v, registrations = %d, want a new registration", reg.Created, registrations())
+	}
+	stored, err := e.db.GetMCPOAuthClient(ctx, srv.ID, p.url())
+	if err != nil || stored.RedirectURI != "https://other-host.example/api/v1/mcp/oauth/callback" {
+		t.Errorf("stored redirect_uri = %q, %v", stored.RedirectURI, err)
+	}
+
+	// Toggling iss support changes the redirect URI of the issuer.
+	p.mu.Lock()
+	p.issParam = false
+	p.mu.Unlock()
+	if reg := register(e.svc); !reg.Created || registrations() != 3 {
+		t.Errorf("iss no longer returned: created = %v, registrations = %d, want a new registration", reg.Created, registrations())
+	}
+	last := p.registered[2]["redirect_uris"].([]any)
+	if last[0] != e.svc.RedirectURIFor(p.url(), false) {
+		t.Errorf("registered redirect URI = %v", last)
+	}
+	if err := e.svc.ForgetRegistration(ctx, srv.ID, p.url()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.GetMCPOAuthClient(ctx, srv.ID, p.url()); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("ForgetRegistration left the record: %v", err)
+	}
+}
+
+func TestDiscover_ResourceMustEqualTheConfiguredURLExactly(t *testing.T) {
+	t.Parallel()
+	for name, resource := range map[string]func(p *provider) string{
+		"trailing slash": func(p *provider) string { return p.url() + "/mcp/" },
+		"host case":      func(p *provider) string { return strings.Replace(p.url(), "127.0.0.1", "127.0.0.01", 1) + "/mcp" },
+		"query":          func(p *provider) string { return p.url() + "/mcp?x=1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newProvider(t)
+			p.route("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{"resource": resource(p), "authorization_servers": []string{p.url()}})
+			})
+			e := newEnv(t, p)
+			if _, err := e.svc.Discover(context.Background(), p.url()+"/mcp"); !errors.Is(err, userauth.ErrDiscoveryFailed) {
+				t.Fatalf("err = %v, want ErrDiscoveryFailed", err)
+			}
+		})
+	}
+	t.Run("the configured URL is what is sent as the resource", func(t *testing.T) {
+		p := newProvider(t)
+		e := newEnv(t, p)
+		d, err := e.svc.Discover(context.Background(), p.url()+"/mcp")
+		if err != nil || d.Resource != p.url()+"/mcp" {
+			t.Fatalf("Discover = %+v, %v", d, err)
+		}
+	})
+}
+
+func TestTokens_LeaseOwnerFencesAWriteAtTheSameVersion(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("sameversion", "", "")
+	ctx := context.Background()
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	before, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+	if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_user_tokens SET expires_at = ?", db.FormatTimestamp(time.Now().Add(-time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	newInstance := func() *userauth.Service {
+		return userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, RefreshLeaseTTL: 150 * time.Millisecond})
+	}
+	first, second := newInstance(), newInstance()
+	p.mu.Lock()
+	p.refreshDelays = []time.Duration{600 * time.Millisecond, 1200 * time.Millisecond}
+	p.mu.Unlock()
+
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		_, _ = first.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
+	}()
+	time.Sleep(300 * time.Millisecond) // the first lease has expired
+	secondDone := make(chan string, 1)
+	go func() {
+		tok, _ := second.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
+		secondDone <- tok
+	}()
+	<-firstDone // the first holder's response arrived; the second is still at the provider
+	mid, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+	if mid.Version != before.Version || mid.AccessTokenEnc != before.AccessTokenEnc {
+		t.Fatalf("the overtaken holder wrote although another instance holds the lease at the same version: %+v", mid)
+	}
+	tok := <-secondDone
+	after, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+	if tok == "" || after.Version != before.Version+1 {
+		t.Errorf("the lease holder's write did not land: token %q, version %d", tok, after.Version)
+	}
+}

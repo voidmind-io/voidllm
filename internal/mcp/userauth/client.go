@@ -79,6 +79,16 @@ type RegisteredClient struct {
 	ClientID string
 	// ClientSecret is the issued secret, empty for a public client.
 	ClientSecret string
+	// Created is true when this call registered a new client, false when an
+	// existing registration for the same redirect URI was reused.
+	Created bool
+}
+
+// ForgetRegistration removes the registered client of (serverID, issuer), for
+// a caller whose registration was not followed by the update that was to
+// install it.
+func (s *Service) ForgetRegistration(ctx context.Context, serverID, issuer string) error {
+	return s.db.DeleteMCPOAuthClient(ctx, serverID, issuer)
 }
 
 // registrationRequest is the RFC 7591 client registration request.
@@ -100,8 +110,11 @@ type registrationResponse struct {
 
 // RegisterClient registers VoidLLM with the authorization server of d through
 // dynamic client registration (RFC 7591) for serverID and stores the issued
-// client, with its secrets encrypted, in mcp_oauth_clients. An existing
-// registration for the same issuer is reused.
+// client, with its secrets encrypted and the redirect URI it was registered
+// with, in mcp_oauth_clients. An existing registration is reused only when it
+// was made with the very redirect URI a sign-in sends now (it depends on the
+// public URL and on whether the authorization server returns iss); otherwise a
+// new one is made.
 func (s *Service) RegisterClient(ctx context.Context, serverID string, d *Discovery) (*RegisteredClient, error) {
 	if !s.Enabled() {
 		return nil, errors.New("public url is not configured")
@@ -110,7 +123,8 @@ func (s *Service) RegisterClient(ctx context.Context, serverID string, d *Discov
 		return nil, fmt.Errorf("%w: no registration endpoint", ErrNoClientIdentity)
 	}
 
-	if existing, err := s.db.GetMCPOAuthClient(ctx, serverID, d.Issuer); err == nil {
+	redirectURI := s.RedirectURIFor(d.Issuer, d.IssParameterSupported)
+	if existing, err := s.db.GetMCPOAuthClient(ctx, serverID, d.Issuer); err == nil && existing.RedirectURI == redirectURI {
 		out := &RegisteredClient{ClientID: existing.ClientID}
 		if existing.ClientSecretEnc != nil && *existing.ClientSecretEnc != "" {
 			secret, decErr := crypto.DecryptString(*existing.ClientSecretEnc, s.encKey, clientAAD(serverID, d.Issuer))
@@ -120,13 +134,13 @@ func (s *Service) RegisterClient(ctx context.Context, serverID string, d *Discov
 			out.ClientSecret = secret
 		}
 		return out, nil
-	} else if !errors.Is(err, db.ErrNotFound) {
+	} else if err != nil && !errors.Is(err, db.ErrNotFound) {
 		return nil, fmt.Errorf("load registered client: %w", err)
 	}
 
 	payload, err := json.Marshal(registrationRequest{
 		ClientName:              "VoidLLM",
-		RedirectURIs:            []string{s.RedirectURIFor(d.Issuer, d.IssParameterSupported)},
+		RedirectURIs:            []string{redirectURI},
 		GrantTypes:              []string{"authorization_code", "refresh_token"},
 		ResponseTypes:           []string{"code"},
 		TokenEndpointAuthMethod: "none",
@@ -161,7 +175,7 @@ func (s *Service) RegisterClient(ctx context.Context, serverID string, d *Discov
 		return nil, errors.New("registration response has no client id")
 	}
 
-	record := db.MCPOAuthClient{ServerID: serverID, Issuer: d.Issuer, ClientID: reg.ClientID}
+	record := db.MCPOAuthClient{ServerID: serverID, Issuer: d.Issuer, ClientID: reg.ClientID, RedirectURI: redirectURI}
 	if reg.ClientSecret != "" {
 		enc, encErr := crypto.EncryptString(reg.ClientSecret, s.encKey, clientAAD(serverID, d.Issuer))
 		if encErr != nil {
@@ -179,5 +193,5 @@ func (s *Service) RegisterClient(ctx context.Context, serverID string, d *Discov
 	if err := s.db.UpsertMCPOAuthClient(ctx, record); err != nil {
 		return nil, fmt.Errorf("store registered client: %w", err)
 	}
-	return &RegisteredClient{ClientID: reg.ClientID, ClientSecret: reg.ClientSecret}, nil
+	return &RegisteredClient{ClientID: reg.ClientID, ClientSecret: reg.ClientSecret, Created: true}, nil
 }

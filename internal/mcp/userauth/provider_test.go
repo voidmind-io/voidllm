@@ -26,13 +26,16 @@ type provider struct {
 	// routes override the defaults; a handler registered for a path wins.
 	routes map[string]http.HandlerFunc
 	// Behaviour switches.
-	issParam      bool // authorization_response_iss_parameter_supported
-	cimd          bool // client_id_metadata_document_supported
-	registration  bool // advertise a registration endpoint
-	revocation    bool // advertise a revocation endpoint
-	rotate        bool // issue a new refresh token on refresh
-	expiresIn     int  // expires_in of issued access tokens
-	refreshDelay  time.Duration
+	issParam     bool // authorization_response_iss_parameter_supported
+	cimd         bool // client_id_metadata_document_supported
+	registration bool // advertise a registration endpoint
+	revocation   bool // advertise a revocation endpoint
+	rotate       bool // issue a new refresh token on refresh
+	expiresIn    int  // expires_in of issued access tokens
+	refreshDelay time.Duration
+	// refreshDelays delays the next refresh requests one by one, in order.
+	refreshDelays []time.Duration
+	exchangeDelay time.Duration
 	refreshStatus int // when non-zero, the status of refresh grants
 	refreshError  string
 	exchangeFails bool
@@ -191,7 +194,9 @@ func (p *provider) token(w http.ResponseWriter, r *http.Request) {
 		grant, ok := p.codes[form.Get("code")]
 		delete(p.codes, form.Get("code"))
 		fails := p.exchangeFails
+		exchangeDelay := p.exchangeDelay
 		p.mu.Unlock()
+		time.Sleep(exchangeDelay)
 		sum := sha256.Sum256([]byte(form.Get("code_verifier")))
 		if fails || !ok || base64.RawURLEncoding.EncodeToString(sum[:]) != grant.challenge {
 			w.WriteHeader(http.StatusBadRequest)
@@ -204,6 +209,10 @@ func (p *provider) token(w http.ResponseWriter, r *http.Request) {
 		p.refreshHits++
 		status, errCode := p.refreshStatus, p.refreshError
 		delay := p.refreshDelay
+		if len(p.refreshDelays) > 0 {
+			delay = p.refreshDelays[0]
+			p.refreshDelays = p.refreshDelays[1:]
+		}
 		subject, ok := p.refreshes[form.Get("refresh_token")]
 		rotate := p.rotate
 		if rotate && ok {

@@ -59,30 +59,64 @@ func notConnected(reason string) error {
 	return fmt.Errorf("%s: %w", reason, mcp.ErrUserAuthRequired)
 }
 
-func memoryKey(serverID, userID string) string { return serverID + "\x00" + userID }
+func pairKey(serverID, userID string) string { return serverID + "\x00" + userID }
+
+// bindingKey is a hash of a token binding, part of every in-memory and
+// in-flight key so work for one binding is never shared with a caller that has
+// another.
+func bindingKey(b db.OAuthUserBinding) string {
+	return hashState(b.Issuer + "\x00" + b.TokenURL + "\x00" + b.ClientID + "\x00" + b.Resource + "\x00" + b.ServerURL)
+}
 
 // dbBinding converts the binding a transport passes to the stored form.
 func dbBinding(b mcp.UserBinding) db.OAuthUserBinding {
 	return db.OAuthUserBinding{Issuer: b.Issuer, TokenURL: b.TokenURL, ClientID: b.ClientID, Resource: b.Resource, ServerURL: b.ServerURL}
 }
 
-// forget drops the in-memory token of (serverID, userID) on this instance.
-func (s *Service) forget(serverID, userID string) {
-	s.memMu.Lock()
-	delete(s.memory, memoryKey(serverID, userID))
-	s.memMu.Unlock()
-}
-
-func (s *Service) remember(serverID, userID string, m memoryToken) {
+// epochOf returns the current epoch of a (server, user) pair. The epoch is
+// bumped whenever the pair's tokens are invalidated (disconnect, reconnect,
+// failure); a reader or refresh publishes to memory only if it is unchanged
+// since the reader started.
+func (s *Service) epochOf(pair string) uint64 {
 	s.memMu.Lock()
 	defer s.memMu.Unlock()
+	return s.epochBase<<32 | s.epochs[pair]
+}
+
+// forget drops the in-memory tokens of (serverID, userID) on this instance,
+// whatever their binding, and bumps the pair's epoch so results still in
+// flight are not published afterwards.
+func (s *Service) forget(serverID, userID string) {
+	pair := pairKey(serverID, userID)
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	for key := range s.memory {
+		if strings.HasPrefix(key, pair+"\x00") {
+			delete(s.memory, key)
+		}
+	}
+	if len(s.epochs) >= maxEpochs {
+		clear(s.epochs)
+		s.epochBase++
+	}
+	s.epochs[pair]++
+}
+
+// remember keeps a decrypted token in memory for the pair and binding, unless
+// the pair's epoch moved on since epoch was read.
+func (s *Service) remember(pair string, want db.OAuthUserBinding, m memoryToken, epoch uint64) {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	if s.epochBase<<32|s.epochs[pair] != epoch {
+		return
+	}
 	if len(s.memory) >= maxMemoryTokens {
 		for k := range s.memory {
 			delete(s.memory, k)
 			break
 		}
 	}
-	s.memory[memoryKey(serverID, userID)] = m
+	s.memory[pair+"\x00"+bindingKey(want)] = m
 }
 
 // rowExpiry parses the stored expiry; ok is false when the token has none.
@@ -101,14 +135,16 @@ func rowExpiry(row *db.MCPUserToken) (time.Time, bool) {
 // token, refreshing it first when it expires within the skew. The token is
 // released only for the binding of the transport that is about to send it: a
 // token issued for another URL, issuer, token endpoint, client or resource is
-// never returned. Failures that mean the user has to sign in again wrap
-// mcp.ErrUserAuthRequired.
+// never returned, on any path. Failures that mean the user has to sign in
+// again wrap mcp.ErrUserAuthRequired.
 func (s *Service) AccessToken(ctx context.Context, serverID, userID string, binding mcp.UserBinding) (string, error) {
 	want := dbBinding(binding)
+	pair := pairKey(serverID, userID)
 	now := s.now()
 
 	s.memMu.Lock()
-	m, ok := s.memory[memoryKey(serverID, userID)]
+	m, ok := s.memory[pair+"\x00"+bindingKey(want)]
+	epoch := s.epochBase<<32 | s.epochs[pair]
 	s.memMu.Unlock()
 	if ok && m.binding == want && now.Before(m.loaded.Add(memoryTTL)) && (m.expires.IsZero() || now.Before(m.expires.Add(-refreshSkew))) {
 		return m.access, nil
@@ -124,13 +160,13 @@ func (s *Service) AccessToken(ctx context.Context, serverID, userID string, bind
 	if row.Binding != want {
 		return "", notConnected("token was issued for a different server configuration")
 	}
-	return s.usable(ctx, row, "")
+	return s.usable(ctx, row, "", want, epoch)
 }
 
 // usable returns the access token of row when it is usable, and refreshes it
 // when it is close to expiry or equals rejected. row's binding has been
-// checked against the sending transport by the caller.
-func (s *Service) usable(ctx context.Context, row *db.MCPUserToken, rejected string) (string, error) {
+// checked against want, the sending transport's binding, by the caller.
+func (s *Service) usable(ctx context.Context, row *db.MCPUserToken, rejected string, want db.OAuthUserBinding, epoch uint64) (string, error) {
 	if row.Status == db.MCPUserTokenRefreshFailed {
 		return "", notConnected("sign-in expired")
 	}
@@ -142,23 +178,24 @@ func (s *Service) usable(ctx context.Context, row *db.MCPUserToken, rejected str
 	now := s.now()
 	stale := hasExpiry && !now.Before(expires.Add(-refreshSkew))
 	if access != rejected && !stale {
-		s.remember(row.ServerID, row.UserID, memoryToken{access: access, expires: expires, loaded: now, binding: row.Binding})
+		s.remember(pairKey(row.ServerID, row.UserID), want, memoryToken{access: access, expires: expires, loaded: now, binding: row.Binding}, epoch)
 		return access, nil
 	}
 	server, err := s.lookupServer(ctx, row.ServerID)
 	if err != nil {
 		return "", err
 	}
-	if server.AuthType != mcp.AuthTypeOAuthUser || server.OAuthUserBinding() != row.Binding {
+	if server.AuthType != mcp.AuthTypeOAuthUser || server.OAuthUserBinding() != want {
 		return "", notConnected("server configuration changed")
 	}
-	return s.refresh(ctx, server, row.UserID, rejected)
+	return s.refresh(ctx, server, row.UserID, rejected, want, epoch)
 }
 
 // RefreshRejected implements mcp.UserTokenSource: the upstream rejected
 // rejectedToken, so the user's token is refreshed unless another request
 // already replaced it.
 func (s *Service) RefreshRejected(ctx context.Context, serverID, userID, rejectedToken string, binding mcp.UserBinding) (string, error) {
+	want := dbBinding(binding)
 	row, err := s.db.GetMCPUserToken(ctx, serverID, userID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
@@ -166,28 +203,29 @@ func (s *Service) RefreshRejected(ctx context.Context, serverID, userID, rejecte
 		}
 		return "", fmt.Errorf("load user token: %w", err)
 	}
-	if row.Binding != dbBinding(binding) {
+	if row.Binding != want {
 		return "", notConnected("token was issued for a different server configuration")
 	}
 	s.forget(serverID, userID)
+	epoch := s.epochOf(pairKey(serverID, userID))
 	if rejectedToken == "" {
 		return "", notConnected("no token to replace")
 	}
-	return s.usable(ctx, row, rejectedToken)
+	return s.usable(ctx, row, rejectedToken, want, epoch)
 }
 
 // refresh obtains a new access token with the stored refresh token. Concurrent
-// refreshes of one (server, user) on this instance share a single flight, which
-// runs under its own timeout and survives the cancellation of the request that
-// started it; across instances a database lease admits one caller of the token
-// endpoint at a time.
-func (s *Service) refresh(ctx context.Context, server *db.MCPServer, userID, rejected string) (string, error) {
-	key := memoryKey(server.ID, userID)
+// refreshes of one (server, user, binding) on this instance share a single
+// flight, which runs under its own timeout and survives the cancellation of the
+// request that started it; across instances a database lease admits one caller
+// of the token endpoint at a time.
+func (s *Service) refresh(ctx context.Context, server *db.MCPServer, userID, rejected string, want db.OAuthUserBinding, epoch uint64) (string, error) {
+	key := pairKey(server.ID, userID) + "\x00" + bindingKey(want)
 	flightCtx := context.WithoutCancel(ctx)
 	ch := s.refreshFlight.DoChan(key, func() (any, error) {
-		fctx, cancel := context.WithTimeout(flightCtx, refreshWait+refreshTimeout)
+		fctx, cancel := context.WithTimeout(flightCtx, s.leaseTTL+refreshWait)
 		defer cancel()
-		return s.doRefresh(fctx, server, userID, rejected)
+		return s.doRefresh(fctx, server, userID, rejected, want, epoch)
 	})
 	select {
 	case <-ctx.Done():
@@ -202,8 +240,9 @@ func (s *Service) refresh(ctx context.Context, server *db.MCPServer, userID, rej
 
 // doRefresh runs one refresh round: it claims the cross-instance lease and
 // refreshes, or waits for the instance that holds the lease and uses its
-// result.
-func (s *Service) doRefresh(ctx context.Context, server *db.MCPServer, userID, rejected string) (string, error) {
+// result. Every token it returns, from the row or from the endpoint, belongs to
+// the binding want.
+func (s *Service) doRefresh(ctx context.Context, server *db.MCPServer, userID, rejected string, want db.OAuthUserBinding, epoch uint64) (string, error) {
 	deadline := s.now().Add(refreshWait)
 	for {
 		row, err := s.db.GetMCPUserToken(ctx, server.ID, userID)
@@ -213,26 +252,26 @@ func (s *Service) doRefresh(ctx context.Context, server *db.MCPServer, userID, r
 			}
 			return "", fmt.Errorf("load user token: %w", err)
 		}
-		if row.Binding != server.OAuthUserBinding() {
+		if row.Binding != want || server.OAuthUserBinding() != want {
 			return "", notConnected("server configuration changed")
 		}
 		if row.Status == db.MCPUserTokenRefreshFailed {
 			return "", notConnected("sign-in expired")
 		}
-		if current, ok := s.currentIfFresh(row, rejected); ok {
+		if current, ok := s.currentIfFresh(row, rejected, want); ok {
 			return current, nil
 		}
-		if row.RefreshTokenEnc == nil || *row.RefreshTokenEnc == "" {
-			s.failRefresh(ctx, server, userID, row.Version)
-			return "", notConnected("sign-in expired")
+		owner, err := randomToken(12)
+		if err != nil {
+			return "", err
 		}
 		now := s.now()
-		claimed, err := s.db.ClaimMCPUserTokenRefreshLease(ctx, server.ID, userID, s.instance, row.Version, now, now.Add(refreshLeaseTTL))
+		claimed, err := s.db.ClaimMCPUserTokenRefreshLease(ctx, row.ID, row.Version, owner, now, now.Add(s.leaseTTL))
 		if err != nil {
 			return "", fmt.Errorf("claim refresh lease: %w", err)
 		}
 		if claimed {
-			return s.refreshAsLeaseHolder(ctx, server, row, rejected)
+			return s.refreshAsLeaseHolder(ctx, server, row, owner, rejected, want, epoch)
 		}
 		// Another caller holds the lease or the row moved on: wait for its
 		// result and look again.
@@ -247,18 +286,24 @@ func (s *Service) doRefresh(ctx context.Context, server *db.MCPServer, userID, r
 	}
 }
 
-// refreshAsLeaseHolder calls the token endpoint for row, which this instance
-// holds the refresh lease of, and stores the outcome.
-func (s *Service) refreshAsLeaseHolder(ctx context.Context, server *db.MCPServer, row *db.MCPUserToken, rejected string) (string, error) {
+// refreshAsLeaseHolder calls the token endpoint for row, whose refresh lease
+// this call holds as owner, and stores the outcome. Every write is fenced by the
+// row id, the version read and the lease owner, so a holder that was overtaken
+// or whose grant was replaced writes nothing and uses what is stored instead.
+func (s *Service) refreshAsLeaseHolder(ctx context.Context, server *db.MCPServer, row *db.MCPUserToken, owner, rejected string, want db.OAuthUserBinding, epoch uint64) (string, error) {
 	userID := row.UserID
 	// Whatever happens, an unreleased lease must not outlive this attempt.
 	defer func() {
-		if err := s.db.ReleaseMCPUserTokenRefreshLease(context.WithoutCancel(ctx), server.ID, userID, s.instance); err != nil {
+		if err := s.db.ReleaseMCPUserTokenRefreshLease(context.WithoutCancel(ctx), row.ID, owner); err != nil {
 			s.log.LogAttrs(ctx, slog.LevelWarn, "mcp oauth: release refresh lease",
 				slog.String("server_id", server.ID), slog.String("error", err.Error()))
 		}
 	}()
 
+	if row.RefreshTokenEnc == nil || *row.RefreshTokenEnc == "" {
+		s.failRefresh(ctx, server, row, owner)
+		return "", notConnected("sign-in expired")
+	}
 	refreshToken, err := crypto.DecryptString(*row.RefreshTokenEnc, s.encKey, tokenAAD(server.ID, userID))
 	if err != nil {
 		return "", errors.New("decrypt refresh token")
@@ -282,15 +327,12 @@ func (s *Service) refreshAsLeaseHolder(ctx context.Context, server *db.MCPServer
 		// A rotating authorization server may have invalidated this refresh
 		// token because another instance used it first; that result is in the
 		// row.
-		if latest, loadErr := s.db.GetMCPUserToken(ctx, server.ID, userID); loadErr == nil && latest.Version != row.Version {
-			if current, ok := s.currentIfFresh(latest, rejected); ok {
-				return current, nil
-			}
-			return "", notConnected("sign-in changed")
+		if latest, loadErr := s.db.GetMCPUserToken(ctx, server.ID, userID); loadErr == nil && (latest.ID != row.ID || latest.Version != row.Version) {
+			return s.fromLatest(latest, rejected, want)
 		}
 		s.log.LogAttrs(ctx, slog.LevelWarn, "mcp oauth: refresh refused",
 			slog.String("server_id", server.ID), slog.String("reason", describeTokenError(err)))
-		s.failRefresh(ctx, server, userID, row.Version)
+		s.failRefresh(ctx, server, row, owner)
 		return "", notConnected("sign-in expired")
 	}
 
@@ -306,18 +348,15 @@ func (s *Service) refreshAsLeaseHolder(ctx context.Context, server *db.MCPServer
 		}
 		update.RefreshTokenEnc = &enc
 	}
-	if err := s.db.UpdateMCPUserTokenAfterRefresh(ctx, server.ID, userID, row.Version, update); err != nil {
+	if err := s.db.UpdateMCPUserTokenAfterRefresh(ctx, row.ID, row.Version, owner, update); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			// The row changed under the refresh (reconnect or disconnect): the
-			// newer state wins.
+			// Fenced off: the lease was taken over, or the grant was replaced
+			// or deleted under the refresh. What is stored now wins.
 			latest, loadErr := s.db.GetMCPUserToken(ctx, server.ID, userID)
 			if loadErr != nil {
 				return "", notConnected("account is not connected")
 			}
-			if current, ok := s.currentIfFresh(latest, rejected); ok {
-				return current, nil
-			}
-			return "", notConnected("sign-in changed")
+			return s.fromLatest(latest, rejected, want)
 		}
 		return "", fmt.Errorf("store refreshed token: %w", err)
 	}
@@ -325,14 +364,23 @@ func (s *Service) refreshAsLeaseHolder(ctx context.Context, server *db.MCPServer
 	if tok.ExpiresIn > 0 {
 		expires = s.now().Add(time.Duration(tok.ExpiresIn) * time.Second)
 	}
-	s.remember(server.ID, userID, memoryToken{access: tok.AccessToken, expires: expires, loaded: s.now(), binding: server.OAuthUserBinding()})
+	s.remember(pairKey(server.ID, userID), want, memoryToken{access: tok.AccessToken, expires: expires, loaded: s.now(), binding: want}, epoch)
 	return tok.AccessToken, nil
 }
 
-// currentIfFresh returns the access token of row when it is still usable and
-// is not the token the upstream rejected.
-func (s *Service) currentIfFresh(row *db.MCPUserToken, rejected string) (string, bool) {
-	if row.Status != db.MCPUserTokenConnected {
+// fromLatest returns the token of the row another writer left behind when it
+// is usable for the binding want, and the connect error otherwise.
+func (s *Service) fromLatest(latest *db.MCPUserToken, rejected string, want db.OAuthUserBinding) (string, error) {
+	if current, ok := s.currentIfFresh(latest, rejected, want); ok {
+		return current, nil
+	}
+	return "", notConnected("sign-in changed")
+}
+
+// currentIfFresh returns the access token of row when it was issued for the
+// binding want, is still usable and is not the token the upstream rejected.
+func (s *Service) currentIfFresh(row *db.MCPUserToken, rejected string, want db.OAuthUserBinding) (string, bool) {
+	if row.Binding != want || row.Status != db.MCPUserTokenConnected {
 		return "", false
 	}
 	access, err := crypto.DecryptString(row.AccessTokenEnc, s.encKey, tokenAAD(row.ServerID, row.UserID))
@@ -347,11 +395,12 @@ func (s *Service) currentIfFresh(row *db.MCPUserToken, rejected string) (string,
 }
 
 // failRefresh marks the user's tokens as needing a new sign-in and reports it,
-// but only while the row still has expectedVersion: a stale loser can never
-// mark a newer grant or a reconnect as failed.
-func (s *Service) failRefresh(ctx context.Context, server *db.MCPServer, userID string, expectedVersion int64) {
-	s.forget(server.ID, userID)
-	err := s.db.SetMCPUserTokenStatusIfVersion(ctx, server.ID, userID, db.MCPUserTokenRefreshFailed, expectedVersion)
+// but only for the very grant row was read from and while owner holds its
+// lease: a stale or overtaken holder, a reconnect, and a delete followed by a
+// reconnect can never be marked failed by it.
+func (s *Service) failRefresh(ctx context.Context, server *db.MCPServer, row *db.MCPUserToken, owner string) {
+	s.forget(server.ID, row.UserID)
+	err := s.db.SetMCPUserTokenStatusFenced(ctx, row.ID, row.Version, owner, db.MCPUserTokenRefreshFailed)
 	if errors.Is(err, db.ErrNotFound) {
 		return
 	}
@@ -364,7 +413,7 @@ func (s *Service) failRefresh(ctx context.Context, server *db.MCPServer, userID 
 	if server.OrgID != nil {
 		orgID = *server.OrgID
 	}
-	s.emit(Event{Kind: EventRefreshFailed, ServerID: server.ID, UserID: userID, OrgID: orgID})
+	s.emit(Event{Kind: EventRefreshFailed, ServerID: server.ID, UserID: row.UserID, OrgID: orgID})
 }
 
 // Connection reports the sign-in state of userID for server.

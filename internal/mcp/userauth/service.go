@@ -44,6 +44,8 @@ const (
 	stateRetention = time.Hour
 	// maxMemoryTokens bounds the in-memory token cache.
 	maxMemoryTokens = 4096
+	// maxEpochs bounds the table of per-(server, user) epochs.
+	maxEpochs = 16384
 )
 
 // Event kinds reported through Config.OnEvent.
@@ -89,6 +91,9 @@ type Config struct {
 	Servers ServerLookup
 	// Log receives operational messages. It never receives token material.
 	Log *slog.Logger
+	// RefreshLeaseTTL is how long one instance holds the right to call the
+	// token endpoint for a (server, user). Zero means 30 seconds.
+	RefreshLeaseTTL time.Duration
 	// OnEvent, when non-nil, receives lifecycle events for auditing. It must
 	// not block.
 	OnEvent func(Event)
@@ -107,14 +112,17 @@ type Service struct {
 	onEvent   func(Event)
 	now       func() time.Time
 
-	// instance identifies this Service among instances sharing a database; it
-	// owns the refresh leases it claims.
-	instance string
-
 	refreshFlight singleflight.Group
+
+	// leaseTTL is how long a refresh lease is held.
+	leaseTTL time.Duration
 
 	memMu  sync.Mutex
 	memory map[string]memoryToken
+	// epochs counts invalidations per (server, user); epochBase advances when the
+	// table is reset, so a reset never makes an old epoch current again.
+	epochs    map[string]uint64
+	epochBase uint64
 }
 
 // memoryToken is a decrypted access token held briefly in memory so the hot
@@ -142,14 +150,11 @@ func NewService(cfg Config) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	instanceID, err := randomToken(12)
-	if err != nil {
-		// crypto/rand does not fail on supported platforms; a time based
-		// identifier still separates instances well enough for a lease.
-		instanceID = fmt.Sprintf("t%d", time.Now().UnixNano())
+	leaseTTL := cfg.RefreshLeaseTTL
+	if leaseTTL <= 0 {
+		leaseTTL = refreshLeaseTTL
 	}
 	return &Service{
-		instance:  instanceID,
 		db:        cfg.DB,
 		encKey:    cfg.EncryptionKey,
 		client:    &client,
@@ -159,6 +164,8 @@ func NewService(cfg Config) *Service {
 		onEvent:   cfg.OnEvent,
 		now:       time.Now,
 		memory:    make(map[string]memoryToken),
+		epochs:    make(map[string]uint64),
+		leaseTTL:  leaseTTL,
 	}
 }
 
