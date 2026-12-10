@@ -130,14 +130,17 @@ func (h *Handler) installDCR(ctx context.Context, s *db.MCPServer, p *oauthPrepa
 	}
 	if reg.Created {
 		undo = func() {
-			if forgetErr := h.OAuthUser.ForgetRegistration(context.WithoutCancel(ctx), s.ID, p.disc.Issuer); forgetErr != nil {
-				h.Log.ErrorContext(ctx, "mcp oauth: remove unused client registration", slog.String("error", forgetErr.Error()))
+			if rollbackErr := reg.RollBack(context.WithoutCancel(ctx), h.OAuthUser); rollbackErr != nil {
+				h.Log.ErrorContext(ctx, "mcp oauth: remove unused client registration", slog.String("error", rollbackErr.Error()))
 			}
 		}
 	}
 	if !reg.Created && s.OAuthClientID == reg.ClientID {
 		// The server already runs with this registration: nothing to install,
-		// and no new secret to invalidate the sign-ins started meanwhile.
+		// and no new secret to invalidate the sign-ins started meanwhile. If the
+		// update moves the server, the registration in use must survive its
+		// purge.
+		params.KeepOAuthClients = true
 		return undo, nil
 	}
 	secret := ""
@@ -159,6 +162,12 @@ func (h *Handler) installDCR(ctx context.Context, s *db.MCPServer, p *oauthPrepa
 // created: when dynamic registration is the chosen mode it registers VoidLLM
 // and stores the issued client on the row. It returns the current row.
 func (h *Handler) finishOAuthUser(ctx context.Context, s *db.MCPServer, p *oauthPrepared) (*db.MCPServer, error) {
+	if p.mode == userauth.ClientModeManual {
+		if err := h.OAuthUser.RecordManualClient(ctx, s.ID, p.disc, s.OAuthClientID); err != nil {
+			return nil, fmt.Errorf("record manual client: %w", err)
+		}
+		return s, nil
+	}
 	if p.mode != userauth.ClientModeDCR {
 		return s, nil
 	}
@@ -346,10 +355,17 @@ func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
 		h.Log.ErrorContext(ctx, "mcp oauth discover: register client", slog.String("error", regErr.Error()))
 		return apierror.Send(c, fiber.StatusBadGateway, "oauth_registration_failed", "client registration with the authorization server failed")
 	}
-	if _, err := h.DB.UpdateMCPServer(ctx, server.ID, update); err != nil {
+	updated, err := h.DB.UpdateMCPServer(ctx, server.ID, update)
+	if err != nil {
 		undoDCR()
 		h.Log.ErrorContext(ctx, "mcp oauth discover: update server", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to store OAuth configuration")
+	}
+	if prep.mode == userauth.ClientModeManual {
+		if recordErr := h.OAuthUser.RecordManualClient(ctx, updated.ID, prep.disc, updated.OAuthClientID); recordErr != nil {
+			h.Log.ErrorContext(ctx, "mcp oauth discover: record client", slog.String("error", recordErr.Error()))
+			return apierror.InternalError(c, "failed to store OAuth configuration")
+		}
 	}
 	h.refreshMCPCaches(ctx)
 	if h.UserTools != nil {

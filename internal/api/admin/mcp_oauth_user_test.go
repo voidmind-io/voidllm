@@ -114,13 +114,14 @@ func (w *oauthWorld) serveAS(rw http.ResponseWriter, r *http.Request) {
 		if !fail {
 			w.registrations++
 		}
+		clientID := fmt.Sprintf("dcr-client-%d", w.registrations)
 		w.mu.Unlock()
 		if fail {
 			rw.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		rw.WriteHeader(http.StatusCreated)
-		jsonOut(rw, map[string]any{"client_id": "dcr-client-1"})
+		jsonOut(rw, map[string]any{"client_id": clientID})
 	case "/mcp":
 		rw.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+w.as.URL+`/.well-known/oauth-protected-resource"`)
 		rw.WriteHeader(http.StatusUnauthorized)
@@ -1119,5 +1120,103 @@ func TestOAuthUser_UpdateFailureRemovesTheNewRegistration(t *testing.T) {
 	var n int
 	if err := f.database.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_oauth_clients WHERE server_id = ?", id).Scan(&n); err != nil || n != 0 {
 		t.Errorf("registrations left behind by a failed update = %d, %v", n, err)
+	}
+}
+
+func TestOAuthUser_MovingAServerKeepsTheRegistrationInUse(t *testing.T) {
+	t.Parallel()
+	f := newOAuthFixture(t, "TestOAuthUser_MoveKeepsRegistration")
+	w := f.world
+	w.mu.Lock()
+	w.cimd, w.dcr = false, true
+	w.mu.Unlock()
+	ctx := context.Background()
+	post := func(body map[string]any) string {
+		resp := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/me/mcp-servers", f.ownerKey, body)
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		var m map[string]any
+		if resp.StatusCode != fiber.StatusCreated || json.Unmarshal(raw, &m) != nil {
+			t.Fatalf("create = %d %s", resp.StatusCode, raw)
+		}
+		return m["id"].(string)
+	}
+	id := post(map[string]any{"name": "dcr", "alias": "dcr", "url": w.as.URL + "/mcp", "auth_type": "oauth_user"})
+	f.reloadCache(t)
+	f.signIn(t, f.ownerKey, id, "owner-account")
+
+	if status := f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"url": w.as.URL + "/mcp2"}); status != fiber.StatusOK {
+		t.Fatalf("move = %d", status)
+	}
+	srv, err := f.database.GetMCPServer(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.OAuthClientID != "dcr-client-1" {
+		t.Errorf("client id after the move = %q", srv.OAuthClientID)
+	}
+	if _, err := f.database.GetMCPOAuthClient(ctx, id, w.as.URL); err != nil {
+		t.Errorf("the registration in use was deleted by the move: %v", err)
+	}
+	w.mu.Lock()
+	registrations := w.registrations
+	w.mu.Unlock()
+	if registrations != 1 {
+		t.Errorf("registrations = %d, want the installed one reused", registrations)
+	}
+	// Tokens of the old URL are gone, and signing in again works: Begin finds
+	// the registration for the redirect URI it sends.
+	if _, err := f.database.GetMCPUserToken(ctx, id, f.owner.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("tokens survived the move: %v", err)
+	}
+	f.restoreKeys()
+	f.reloadCache(t)
+	if _, _, status := f.connect(t, f.ownerKey, id); status != fiber.StatusOK {
+		t.Errorf("connect after the move = %d, want 200", status)
+	}
+}
+
+func TestOAuthUser_ManualClientIsRecordedForTheRedirectURI(t *testing.T) {
+	t.Parallel()
+	f := newOAuthFixture(t, "TestOAuthUser_ManualRecord")
+	w := f.world
+	ctx := context.Background()
+	resp := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/me/mcp-servers", f.ownerKey, map[string]any{
+		"name": "manual", "alias": "manual", "url": w.as.URL + "/mcp", "auth_type": "oauth_user", "oauth_client_id": "pre-registered",
+	})
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	var created map[string]any
+	if resp.StatusCode != fiber.StatusCreated || json.Unmarshal(raw, &created) != nil {
+		t.Fatalf("create = %d %s", resp.StatusCode, raw)
+	}
+	id := created["id"].(string)
+	rec, err := f.database.GetMCPOAuthClient(ctx, id, w.as.URL)
+	if err != nil || rec.ClientID != "pre-registered" || rec.RedirectURI != oauthPublicURL+"/api/v1/mcp/oauth/callback" {
+		t.Fatalf("record = %+v, %v", rec, err)
+	}
+	f.reloadCache(t)
+	if _, _, status := f.connect(t, f.ownerKey, id); status != fiber.StatusOK {
+		t.Fatalf("connect = %d", status)
+	}
+
+	// A new client id is recorded as part of the update; a record that does not
+	// name the sign-in's redirect URI stops the sign-in with a clear conflict.
+	if status := f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_client_id": "second"}); status != fiber.StatusOK {
+		t.Fatalf("change client id = %d", status)
+	}
+	if rec, err = f.database.GetMCPOAuthClient(ctx, id, w.as.URL); err != nil || rec.ClientID != "second" {
+		t.Errorf("record after the change = %+v, %v", rec, err)
+	}
+	if _, err := f.database.SQL().ExecContext(ctx, "UPDATE mcp_oauth_clients SET redirect_uri = 'https://old.example/cb'"); err != nil {
+		t.Fatal(err)
+	}
+	f.restoreKeys()
+	f.reloadCache(t)
+	resp = mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/mcp-servers/"+id+"/oauth/connect", f.ownerKey, nil)
+	raw, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != fiber.StatusConflict || !strings.Contains(string(raw), "oauth_not_ready") {
+		t.Errorf("connect with an unregistered redirect URI = %d %s, want 409 oauth_not_ready", resp.StatusCode, raw)
 	}
 }

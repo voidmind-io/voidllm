@@ -1196,7 +1196,8 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 	var prepared *oauthPrepared
 	undoDCR := func() {}
 	switch {
-	case effectiveAuthType == mcp.AuthTypeOAuthUser && (req.AuthType != nil && existing.AuthType != mcp.AuthTypeOAuthUser || req.URL != nil && *req.URL != existing.URL):
+	case effectiveAuthType == mcp.AuthTypeOAuthUser && (req.AuthType != nil && existing.AuthType != mcp.AuthTypeOAuthUser || req.URL != nil && *req.URL != existing.URL ||
+		req.OAuthClientID != nil && *req.OAuthClientID != ""):
 		serverURL := existing.URL
 		if req.URL != nil {
 			serverURL = *req.URL
@@ -1226,9 +1227,6 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 			return apierror.Send(c, fiber.StatusBadGateway, "oauth_registration_failed",
 				"client registration with the authorization server failed")
 		}
-	case effectiveAuthType == mcp.AuthTypeOAuthUser && req.OAuthClientID != nil && *req.OAuthClientID != "":
-		manual := userauth.ClientModeManual
-		params.OAuthClientMode = &manual
 	case existing.AuthType == mcp.AuthTypeOAuthUser && effectiveAuthType != mcp.AuthTypeOAuthUser:
 		empty := ""
 		params.OAuthClientMode = &empty
@@ -1271,6 +1269,14 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 		}
 		h.Log.ErrorContext(ctx, "update mcp server", slog.String("id", id), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to update MCP server")
+	}
+	if prepared != nil && prepared.mode == userauth.ClientModeManual {
+		// The manual client is recorded for the redirect URI a sign-in will send,
+		// after the update so a binding purge cannot remove the record.
+		if recordErr := h.OAuthUser.RecordManualClient(ctx, s.ID, prepared.disc, s.OAuthClientID); recordErr != nil {
+			h.Log.ErrorContext(ctx, "update mcp server: record manual client", slog.String("id", id), slog.String("error", recordErr.Error()))
+			return apierror.InternalError(c, "failed to update MCP server")
+		}
 	}
 
 	if h.UserTools != nil && existing.AuthType == mcp.AuthTypeOAuthUser && mcpAuthOrTransportFieldsChanged(existing, s) {
