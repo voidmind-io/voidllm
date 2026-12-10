@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
@@ -42,30 +41,55 @@ const (
 	CodeAccessDenied = "access_denied"
 	// CodeProviderError means the provider reported an error.
 	CodeProviderError = "provider_error"
-	// CodeIssuerMismatch means the iss parameter did not match the issuer.
+	// CodeIssuerMismatch means the iss parameter, or the issuer-specific
+	// callback it arrived on, did not match the authorization server the
+	// sign-in was started with (RFC 9207, RFC 9700 section 4.4).
 	CodeIssuerMismatch = "issuer_mismatch"
 	// CodeExchangeFailed means the authorization code could not be exchanged.
 	CodeExchangeFailed = "exchange_failed"
-	// CodeServerUnavailable means the server is gone, inactive or reconfigured.
+	// CodeServerUnavailable means the server is gone, inactive or not usable
+	// by the user any more.
 	CodeServerUnavailable = "server_unavailable"
+	// CodeServerChanged means the server's OAuth configuration changed after
+	// the sign-in was started.
+	CodeServerChanged = "server_changed"
 	// CodeInternal means VoidLLM failed to store the result.
 	CodeInternal = "internal_error"
 )
 
-// stateSecret is the plaintext of mcp_oauth_states.code_verifier_enc: the PKCE
-// verifier and whether the authorization server promised the iss parameter.
+// stateSecret is the plaintext of mcp_oauth_states.code_verifier_enc. It pins
+// the whole authorization transaction at Begin: the callback exchanges the code
+// only with these values and only while the server still has them.
 type stateSecret struct {
-	Verifier       string `json:"v"`
+	Verifier string `json:"v"`
+	// IssuerRequired is set when the authorization server promised the iss
+	// response parameter.
 	IssuerRequired bool   `json:"i"`
+	Issuer         string `json:"iss"`
+	AuthEndpoint   string `json:"ae"`
+	TokenEndpoint  string `json:"te"`
+	ClientID       string `json:"ci"`
+	ClientMode     string `json:"cm"`
+	Resource       string `json:"rs"`
+	RedirectURI    string `json:"ru"`
+	Scopes         string `json:"sc"`
+	// Generation is the server's OAuth generation at Begin.
+	Generation int64 `json:"g"`
+	// BrowserHash is the SHA-256 hex digest of the random value bound to the
+	// starting browser by a cookie.
+	BrowserHash string `json:"bh"`
 }
 
 // BeginResult is a started authorization.
 type BeginResult struct {
 	// AuthorizationURL is where the user's browser goes next.
 	AuthorizationURL string
-	// State is the opaque state value. The caller binds it to the user's
-	// browser (see CookieName) so a callback from another browser is refused.
+	// State is the opaque state value sent to the authorization server.
 	State string
+	// BrowserBinding is an independent random value the caller sets as a cookie
+	// named CookieName(State) so a callback from another browser is refused. It
+	// is unrelated to State and only its hash is stored.
+	BrowserBinding string
 	// ExpiresAt is when the authorization stops being accepted.
 	ExpiresAt time.Time
 }
@@ -84,9 +108,10 @@ func randomToken(n int) (string, error) {
 }
 
 // Begin starts an authorization of userID for server: it stores a single-use
-// state with an encrypted PKCE verifier and returns the authorization URL. The
-// authorization server's metadata is read again so the iss parameter is
-// enforced when it is promised and a stale configuration is refused.
+// state whose encrypted blob pins the issuer, endpoints, client, resource,
+// redirect URI, scopes and server generation, and returns the authorization
+// URL. The authorization server's metadata is read again so a stale
+// configuration is refused and the iss parameter is enforced when promised.
 func (s *Service) Begin(ctx context.Context, server *db.MCPServer, userID, orgID, redirectPath string) (*BeginResult, error) {
 	if !s.Enabled() {
 		return nil, ErrNotEnabled
@@ -102,6 +127,9 @@ func (s *Service) Begin(ctx context.Context, server *db.MCPServer, userID, orgID
 	if meta.AuthorizationEndpoint != server.OAuthAuthorizationEndpoint || meta.TokenEndpoint != server.OAuthTokenURL {
 		return nil, fmt.Errorf("%w: authorization server endpoints changed, run discovery again", ErrServerNotReady)
 	}
+	if server.OAuthClientMode == ClientModeCIMD && !meta.IssParameterSupported {
+		return nil, fmt.Errorf("%w: the authorization server no longer returns the iss parameter, which the client metadata document requires; run discovery again", ErrServerNotReady)
+	}
 
 	state, err := randomToken(32)
 	if err != nil {
@@ -111,10 +139,28 @@ func (s *Service) Begin(ctx context.Context, server *db.MCPServer, userID, orgID
 	if err != nil {
 		return nil, err
 	}
+	browser, err := randomToken(32)
+	if err != nil {
+		return nil, err
+	}
 	challengeSum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(challengeSum[:])
 
-	secretJSON, err := json.Marshal(stateSecret{Verifier: verifier, IssuerRequired: meta.IssParameterSupported})
+	redirectURI := s.RedirectURIFor(server.OAuthIssuer, meta.IssParameterSupported)
+	secretJSON, err := json.Marshal(stateSecret{
+		Verifier:       verifier,
+		IssuerRequired: meta.IssParameterSupported,
+		Issuer:         server.OAuthIssuer,
+		AuthEndpoint:   server.OAuthAuthorizationEndpoint,
+		TokenEndpoint:  server.OAuthTokenURL,
+		ClientID:       server.OAuthClientID,
+		ClientMode:     server.OAuthClientMode,
+		Resource:       server.OAuthResource,
+		RedirectURI:    redirectURI,
+		Scopes:         server.OAuthScopes,
+		Generation:     server.OAuthGeneration,
+		BrowserHash:    hashState(browser),
+	})
 	if err != nil {
 		return nil, errors.New("encode state secret")
 	}
@@ -130,7 +176,10 @@ func (s *Service) Begin(ctx context.Context, server *db.MCPServer, userID, orgID
 		OrgID:           orgID,
 		CodeVerifierEnc: enc,
 		RedirectPath:    redirectPath,
-	}, expires); err != nil {
+	}, expires, server.OAuthGeneration); err != nil {
+		if errors.Is(err, db.ErrOAuthGenerationChanged) || errors.Is(err, db.ErrNotFound) {
+			return nil, fmt.Errorf("%w: the server changed while the sign-in was starting", ErrServerNotReady)
+		}
 		return nil, fmt.Errorf("store state: %w", err)
 	}
 
@@ -141,7 +190,7 @@ func (s *Service) Begin(ctx context.Context, server *db.MCPServer, userID, orgID
 	q := authURL.Query()
 	q.Set("response_type", "code")
 	q.Set("client_id", server.OAuthClientID)
-	q.Set("redirect_uri", s.RedirectURI())
+	q.Set("redirect_uri", redirectURI)
 	q.Set("state", state)
 	q.Set("code_challenge", challenge)
 	q.Set("code_challenge_method", "S256")
@@ -152,7 +201,7 @@ func (s *Service) Begin(ctx context.Context, server *db.MCPServer, userID, orgID
 		q.Set("scope", server.OAuthScopes)
 	}
 	authURL.RawQuery = q.Encode()
-	return &BeginResult{AuthorizationURL: authURL.String(), State: state, ExpiresAt: expires}, nil
+	return &BeginResult{AuthorizationURL: authURL.String(), State: state, BrowserBinding: browser, ExpiresAt: expires}, nil
 }
 
 // CallbackParams are the values of an authorization response.
@@ -162,6 +211,9 @@ type CallbackParams struct {
 	Code  string
 	Iss   string
 	Error string
+	// IssuerKey is the issuer key of the callback path the response arrived on,
+	// empty for the plain callback path.
+	IssuerKey string
 	// BrowserBinding is the value of the browser binding cookie.
 	BrowserBinding string
 }
@@ -181,14 +233,12 @@ type Completion struct {
 }
 
 // Complete finishes an authorization. The state is consumed first and is
-// accepted once only. Every failure maps to a fixed code; neither provider
-// text nor token material leaves this function.
+// accepted once only. The code is exchanged only with the values pinned at
+// Begin. Every failure maps to a fixed code; neither provider text nor token
+// material leaves this function.
 func (s *Service) Complete(ctx context.Context, p CallbackParams) *Completion {
 	if p.State == "" {
 		return &Completion{ErrorCode: CodeInvalidState}
-	}
-	if subtle.ConstantTimeCompare([]byte(p.BrowserBinding), []byte(p.State)) != 1 {
-		return &Completion{ErrorCode: CodeBrowserMismatch}
 	}
 	stateHash := hashState(p.State)
 	st, err := s.db.ConsumeMCPOAuthState(ctx, stateHash, s.now())
@@ -210,13 +260,21 @@ func (s *Service) Complete(ctx context.Context, p CallbackParams) *Completion {
 		return fail(CodeInternal)
 	}
 	var secret stateSecret
-	if err := json.Unmarshal([]byte(secretJSON), &secret); err != nil || secret.Verifier == "" {
+	if err := json.Unmarshal([]byte(secretJSON), &secret); err != nil || secret.Verifier == "" || secret.Issuer == "" {
 		return fail(CodeInternal)
 	}
 
-	server, err := s.lookupServer(ctx, st.ServerID)
-	if err != nil || !server.IsActive || server.AuthType != mcp.AuthTypeOAuthUser || !server.UsableByUser(st.UserID, st.OrgID) {
-		return fail(CodeServerUnavailable)
+	// Only the browser that started the sign-in may finish it.
+	if p.BrowserBinding == "" || subtle.ConstantTimeCompare([]byte(hashState(p.BrowserBinding)), []byte(secret.BrowserHash)) != 1 {
+		return fail(CodeBrowserMismatch)
+	}
+
+	// Mix-up defence (RFC 9207, RFC 9700 section 4.4), before anything in the
+	// response is interpreted, error responses included: the response must
+	// come from the authorization server this sign-in was started with, by
+	// exact string comparison, and on the callback path of that issuer.
+	if !s.issuerMatches(&secret, p) {
+		return fail(CodeIssuerMismatch)
 	}
 
 	if p.Error != "" {
@@ -225,14 +283,16 @@ func (s *Service) Complete(ctx context.Context, p CallbackParams) *Completion {
 		}
 		return fail(CodeProviderError)
 	}
-	if p.Iss != "" && p.Iss != server.OAuthIssuer {
-		return fail(CodeIssuerMismatch)
-	}
-	if p.Iss == "" && secret.IssuerRequired {
-		return fail(CodeIssuerMismatch)
-	}
 	if p.Code == "" {
 		return fail(CodeProviderError)
+	}
+
+	server, err := s.db.GetMCPServer(ctx, st.ServerID)
+	if err != nil || !server.IsActive || server.AuthType != mcp.AuthTypeOAuthUser || !server.UsableByUser(st.UserID, st.OrgID) {
+		return fail(CodeServerUnavailable)
+	}
+	if !secret.matches(server) {
+		return fail(CodeServerChanged)
 	}
 
 	clientSecret, err := s.serverClientSecret(server)
@@ -242,13 +302,13 @@ func (s *Service) Complete(ctx context.Context, p CallbackParams) *Completion {
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {p.Code},
-		"redirect_uri":  {s.RedirectURI()},
+		"redirect_uri":  {secret.RedirectURI},
 		"code_verifier": {secret.Verifier},
 	}
-	if server.OAuthResource != "" {
-		form.Set("resource", server.OAuthResource)
+	if secret.Resource != "" {
+		form.Set("resource", secret.Resource)
 	}
-	tok, err := s.postToken(ctx, server.OAuthTokenURL, server.OAuthClientID, clientSecret, form)
+	tok, err := s.postToken(ctx, secret.TokenEndpoint, secret.ClientID, clientSecret, form)
 	if err != nil {
 		s.log.LogAttrs(ctx, slog.LevelWarn, "mcp oauth: code exchange failed",
 			slog.String("server_id", server.ID), slog.String("reason", describeTokenError(err)))
@@ -263,6 +323,39 @@ func (s *Service) Complete(ctx context.Context, p CallbackParams) *Completion {
 	s.forget(server.ID, st.UserID)
 	s.emit(Event{Kind: EventConnect, ServerID: server.ID, UserID: st.UserID, OrgID: st.OrgID})
 	return done
+}
+
+// issuerMatches applies the RFC 9207 checks against the pinned issuer. When
+// the authorization server promised the iss parameter it must be present;
+// when it is present at all it must equal the issuer exactly. A server that
+// does not return iss is bound to its own issuer-specific callback path
+// instead, so a response of another authorization server cannot be mistaken
+// for it.
+func (s *Service) issuerMatches(secret *stateSecret, p CallbackParams) bool {
+	if secret.IssuerRequired && p.Iss == "" {
+		return false
+	}
+	if p.Iss != "" && p.Iss != secret.Issuer {
+		return false
+	}
+	wantKey := ""
+	if !secret.IssuerRequired {
+		wantKey = IssuerKey(secret.Issuer)
+	}
+	return p.IssuerKey == wantKey
+}
+
+// matches reports whether server still has the configuration the
+// authorization was started with.
+func (secret *stateSecret) matches(server *db.MCPServer) bool {
+	return server.OAuthGeneration == secret.Generation &&
+		server.OAuthIssuer == secret.Issuer &&
+		server.OAuthAuthorizationEndpoint == secret.AuthEndpoint &&
+		server.OAuthTokenURL == secret.TokenEndpoint &&
+		server.OAuthClientID == secret.ClientID &&
+		server.OAuthClientMode == secret.ClientMode &&
+		server.OAuthResource == secret.Resource &&
+		server.OAuthScopes == secret.Scopes
 }
 
 // storeGrant encrypts and stores the token response of a code exchange.
@@ -330,21 +423,16 @@ type tokenResponse struct {
 	ExpiresIn    int64  `json:"expires_in"`
 }
 
-// tokenError is a failed token endpoint call. It carries the HTTP status and,
-// when it has the shape of an RFC 6749 error code, that code; nothing else of
-// the response.
+// tokenError is a failed token endpoint call. It carries the HTTP status only:
+// nothing the provider sent, including its error codes, is kept or logged.
 type tokenError struct {
 	status int
-	code   string
 }
 
 // Error implements error.
 func (e *tokenError) Error() string {
 	if e.status == 0 {
 		return "token endpoint request failed"
-	}
-	if e.code != "" {
-		return fmt.Sprintf("token endpoint returned HTTP %d (%s)", e.status, e.code)
 	}
 	return fmt.Sprintf("token endpoint returned HTTP %d", e.status)
 }
@@ -355,15 +443,19 @@ func (e *tokenError) definitive() bool {
 	return e.status >= 400 && e.status < 500 && e.status != http.StatusRequestTimeout && e.status != http.StatusTooManyRequests
 }
 
+// describeTokenError reduces a token endpoint failure to a fixed category
+// that is safe to log: never a provider supplied value.
 func describeTokenError(err error) string {
 	var te *tokenError
-	if errors.As(err, &te) {
-		return te.Error()
+	switch {
+	case !errors.As(err, &te) || te.status == 0:
+		return "unreachable"
+	case te.definitive():
+		return "refused"
+	default:
+		return "failed"
 	}
-	return "token request failed"
 }
-
-var errorCodeRe = regexp.MustCompile(`^[a-z_]{1,40}$`)
 
 // postToken sends form to tokenURL, authenticating the client with HTTP basic
 // when it has a secret and with client_id in the body otherwise.
@@ -390,14 +482,7 @@ func (s *Service) postToken(ctx context.Context, tokenURL, clientID, clientSecre
 		return nil, &tokenError{status: resp.StatusCode}
 	}
 	if resp.StatusCode != http.StatusOK {
-		var e struct {
-			Error string `json:"error"`
-		}
-		code := ""
-		if json.Unmarshal(body, &e) == nil && errorCodeRe.MatchString(e.Error) {
-			code = e.Error
-		}
-		return nil, &tokenError{status: resp.StatusCode, code: code}
+		return nil, &tokenError{status: resp.StatusCode}
 	}
 	var tok tokenResponse
 	if err := decodeJSON(body, &tok); err != nil || tok.AccessToken == "" {

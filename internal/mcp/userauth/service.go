@@ -107,6 +107,10 @@ type Service struct {
 	onEvent   func(Event)
 	now       func() time.Time
 
+	// instance identifies this Service among instances sharing a database; it
+	// owns the refresh leases it claims.
+	instance string
+
 	refreshFlight singleflight.Group
 
 	memMu  sync.Mutex
@@ -138,7 +142,14 @@ func NewService(cfg Config) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
+	instanceID, err := randomToken(12)
+	if err != nil {
+		// crypto/rand does not fail on supported platforms; a time based
+		// identifier still separates instances well enough for a lease.
+		instanceID = fmt.Sprintf("t%d", time.Now().UnixNano())
+	}
 	return &Service{
+		instance:  instanceID,
 		db:        cfg.DB,
 		encKey:    cfg.EncryptionKey,
 		client:    &client,
@@ -157,9 +168,27 @@ func (s *Service) Enabled() bool { return s.publicURL != "" }
 // PublicURL returns the configured public origin.
 func (s *Service) PublicURL() string { return s.publicURL }
 
-// RedirectURI returns the OAuth redirect URI VoidLLM registers and sends.
+// RedirectURI returns the plain OAuth redirect URI, the only one the client
+// metadata document lists.
 func (s *Service) RedirectURI() string {
 	return s.publicURL + "/api/v1/mcp/oauth/callback"
+}
+
+// IssuerKey returns the short stable key of an issuer used in its dedicated
+// callback path: the first 16 hex digits of the SHA-256 of the issuer string.
+func IssuerKey(issuer string) string {
+	return hashState(issuer)[:16]
+}
+
+// RedirectURIFor returns the redirect URI used with the authorization server
+// issuer. A server that returns the iss parameter (RFC 9207) shares the plain
+// callback; for one that does not, the redirect URI is specific to its issuer,
+// so a response arriving on it cannot come from another authorization server.
+func (s *Service) RedirectURIFor(issuer string, issSupported bool) string {
+	if issSupported {
+		return s.RedirectURI()
+	}
+	return s.RedirectURI() + "/" + IssuerKey(issuer)
 }
 
 // ClientMetadataURL returns the URL of VoidLLM's client ID metadata document,
@@ -216,6 +245,24 @@ func (s *Service) lookupServer(ctx context.Context, serverID string) (*db.MCPSer
 		return nil, fmt.Errorf("load mcp server: %w", err)
 	}
 	return srv, nil
+}
+
+// RunCleanup runs Cleanup every interval (10 minutes when not positive) until
+// ctx is done.
+func (s *Service) RunCleanup(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 10 * time.Minute
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.Cleanup(ctx)
+		}
+	}
 }
 
 // Cleanup removes authorization states that expired or were used more than an

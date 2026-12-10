@@ -97,6 +97,16 @@ func originOf(u *url.URL) string {
 	return "https://" + strings.ToLower(u.Hostname()) + ":" + port
 }
 
+// sameResource reports whether the resource identifier of the protected
+// resource metadata is the URL of the server, as RFC 9728 section 3.3 requires:
+// same scheme, host, port, path and query. Scheme and host compare without
+// case.
+func sameResource(resource, server *url.URL) bool {
+	return originOf(resource) == originOf(server) &&
+		resource.EscapedPath() == server.EscapedPath() &&
+		resource.RawQuery == server.RawQuery
+}
+
 // fetchJSON GETs rawURL and returns the body of a 200 response. A non-200
 // status yields statusError; the body is never included in errors.
 func (s *Service) fetchJSON(ctx context.Context, rawURL string) ([]byte, error) {
@@ -303,7 +313,7 @@ func (s *Service) Discover(ctx context.Context, serverURL string) (*Discovery, e
 	var resourceScopes []string
 	if prm != nil {
 		resourceURL, resErr := parseHTTPSURL(prm.Resource)
-		if resErr != nil || originOf(resourceURL) != originOf(server) {
+		if resErr != nil || !sameResource(resourceURL, server) {
 			return nil, discoveryErr("protected resource metadata does not describe this server")
 		}
 		resource = prm.Resource

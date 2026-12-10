@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // provider is a TLS test server that plays protected resource, authorization
@@ -31,7 +32,8 @@ type provider struct {
 	revocation    bool // advertise a revocation endpoint
 	rotate        bool // issue a new refresh token on refresh
 	expiresIn     int  // expires_in of issued access tokens
-	refreshStatus int  // when non-zero, the status of refresh grants
+	refreshDelay  time.Duration
+	refreshStatus int // when non-zero, the status of refresh grants
 	refreshError  string
 	exchangeFails bool
 	noS256        bool
@@ -63,6 +65,7 @@ func newProvider(t *testing.T) *provider {
 		tokens:     map[string]string{},
 		refreshes:  map[string]string{},
 		revocation: true,
+		issParam:   true,
 		expiresIn:  3600,
 		offline:    true,
 	}
@@ -200,12 +203,14 @@ func (p *provider) token(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		p.refreshHits++
 		status, errCode := p.refreshStatus, p.refreshError
+		delay := p.refreshDelay
 		subject, ok := p.refreshes[form.Get("refresh_token")]
 		rotate := p.rotate
 		if rotate && ok {
 			delete(p.refreshes, form.Get("refresh_token"))
 		}
 		p.mu.Unlock()
+		time.Sleep(delay)
 		if status != 0 {
 			w.WriteHeader(status)
 			writeJSON(w, map[string]any{"error": errCode})

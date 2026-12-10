@@ -36,10 +36,13 @@ func (s *Service) ChooseClientMode(d *Discovery, manualClientID string) (string,
 	switch {
 	case manualClientID != "":
 		return ClientModeManual, nil
-	case d.CIMDSupported && s.publicURL != "":
+	case d.CIMDSupported && d.IssParameterSupported && s.publicURL != "":
 		return ClientModeCIMD, nil
 	case d.RegistrationEndpoint != "":
 		return ClientModeDCR, nil
+	}
+	if d.CIMDSupported && !d.IssParameterSupported {
+		return "", fmt.Errorf("%w: the server supports client id metadata documents but does not return the iss parameter they require, and offers no dynamic registration; enter a client id and secret", ErrNoClientIdentity)
 	}
 	return "", fmt.Errorf("%w: the server supports neither client id metadata documents nor dynamic registration; enter a client id and secret", ErrNoClientIdentity)
 }
@@ -123,7 +126,7 @@ func (s *Service) RegisterClient(ctx context.Context, serverID string, d *Discov
 
 	payload, err := json.Marshal(registrationRequest{
 		ClientName:              "VoidLLM",
-		RedirectURIs:            []string{s.RedirectURI()},
+		RedirectURIs:            []string{s.RedirectURIFor(d.Issuer, d.IssParameterSupported)},
 		GrantTypes:              []string{"authorization_code", "refresh_token"},
 		ResponseTypes:           []string{"code"},
 		TokenEndpointAuthMethod: "none",

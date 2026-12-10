@@ -177,7 +177,7 @@ func (e *env) signIn(srv *db.MCPServer, user *db.User, loginAs string) *userauth
 	}
 	cb := e.browser(begin.AuthorizationURL, loginAs)
 	return e.svc.Complete(context.Background(), userauth.CallbackParams{
-		State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: begin.State,
+		State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: begin.BrowserBinding,
 	})
 }
 
@@ -249,16 +249,24 @@ func TestDiscover_PathInsertedAndRootFallback(t *testing.T) {
 			t.Errorf("Resource = %q", d.Resource)
 		}
 	})
-	t.Run("root fallback with a resource at another path of the same origin", func(t *testing.T) {
+	t.Run("root fallback for the exact resource", func(t *testing.T) {
 		p := newProvider(t)
 		e := newEnv(t, p)
-		// The default root document names /mcp while the server URL is /entwickler/mcp.
-		d, err := e.svc.Discover(context.Background(), p.url()+"/entwickler/mcp")
+		// The default root document names /mcp, which is the server URL.
+		d, err := e.svc.Discover(context.Background(), p.url()+"/mcp")
 		if err != nil {
 			t.Fatalf("Discover: %v", err)
 		}
 		if d.Resource != p.url()+"/mcp" {
-			t.Errorf("Resource = %q, want the metadata's resource", d.Resource)
+			t.Errorf("Resource = %q", d.Resource)
+		}
+	})
+	t.Run("a resource at another path of the same origin is refused (RFC 9728 section 3.3)", func(t *testing.T) {
+		p := newProvider(t)
+		e := newEnv(t, p)
+		// The root document names /mcp while the server URL is /entwickler/mcp.
+		if _, err := e.svc.Discover(context.Background(), p.url()+"/entwickler/mcp"); !errors.Is(err, userauth.ErrDiscoveryFailed) {
+			t.Fatalf("err = %v, want ErrDiscoveryFailed", err)
 		}
 	})
 }
@@ -504,7 +512,7 @@ func TestFlow_CIMD_PKCEResourceAndEncryptedStorage(t *testing.T) {
 
 	cb := e.browser(begin.AuthorizationURL, "alice")
 	done := e.svc.Complete(context.Background(), userauth.CallbackParams{
-		State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: begin.State,
+		State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: begin.BrowserBinding,
 	})
 	mustConnect(t, done)
 	if done.ServerID != srv.ID || done.UserID != e.alice.ID || done.RedirectPath != "/mcp-servers" {
@@ -520,7 +528,7 @@ func TestFlow_CIMD_PKCEResourceAndEncryptedStorage(t *testing.T) {
 		t.Errorf("a public client sent an Authorization header: %q", got)
 	}
 
-	tok, err := e.svc.AccessToken(context.Background(), srv.ID, e.alice.ID)
+	tok, err := e.svc.AccessToken(context.Background(), srv.ID, e.alice.ID, bindingOf(srv))
 	if err != nil {
 		t.Fatalf("AccessToken: %v", err)
 	}
@@ -586,7 +594,7 @@ func TestCallback_StateRules(t *testing.T) {
 
 	t.Run("replay is refused", func(t *testing.T) {
 		b, cb := start(e.alice)
-		params := userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: b.State}
+		params := userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: b.BrowserBinding}
 		mustConnect(t, e.svc.Complete(ctx, params))
 		if c := e.svc.Complete(ctx, params); c.ErrorCode != userauth.CodeInvalidState {
 			t.Errorf("replay code = %q, want invalid_state", c.ErrorCode)
@@ -597,7 +605,7 @@ func TestCallback_StateRules(t *testing.T) {
 		if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_oauth_states SET expires_at = ?", db.FormatTimestamp(time.Now().Add(-time.Minute))); err != nil {
 			t.Fatal(err)
 		}
-		c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: b.State})
+		c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: b.BrowserBinding})
 		if c.ErrorCode != userauth.CodeInvalidState {
 			t.Errorf("expired code = %q, want invalid_state", c.ErrorCode)
 		}
@@ -610,29 +618,45 @@ func TestCallback_StateRules(t *testing.T) {
 			t.Errorf("missing state code = %q", c.ErrorCode)
 		}
 	})
-	t.Run("another browser is refused and the state survives", func(t *testing.T) {
-		b, cb := start(e.alice)
-		bad := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: "someone-elses"})
-		if bad.ErrorCode != userauth.CodeBrowserMismatch {
-			t.Errorf("code = %q, want browser_mismatch", bad.ErrorCode)
+	t.Run("another browser is refused and the state is burned", func(t *testing.T) {
+		// The cookie value is independent of the state: presenting the state
+		// itself, nothing, or another value never completes the sign-in.
+		for _, which := range []string{"someone-elses", "", "state"} {
+			b, cb := start(e.alice)
+			binding := which
+			if which == "state" {
+				binding = b.State
+			}
+			bad := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: binding})
+			if bad.ErrorCode != userauth.CodeBrowserMismatch {
+				t.Errorf("binding %q: code = %q, want browser_mismatch", which, bad.ErrorCode)
+			}
+			p := userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: b.BrowserBinding}
+			if c := e.svc.Complete(ctx, p); c.ErrorCode != userauth.CodeInvalidState {
+				t.Errorf("binding %q: reuse after a mismatch: code = %q, want invalid_state", which, c.ErrorCode)
+			}
 		}
-		mustConnect(t, e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: b.State}))
+		b, cb := start(e.alice)
+		if b.BrowserBinding == b.State || len(b.BrowserBinding) < 43 {
+			t.Errorf("the browser binding is not an independent 32-byte value: %q", b.BrowserBinding)
+		}
+		mustConnect(t, e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: b.BrowserBinding}))
 	})
 	t.Run("tokens go to the user the state was created for", func(t *testing.T) {
 		b, cb := start(e.bob)
-		mustConnect(t, e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: b.State}))
+		mustConnect(t, e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: b.BrowserBinding}))
 		if _, err := e.db.GetMCPUserToken(ctx, srv.ID, e.bob.ID); err != nil {
 			t.Errorf("bob has no token: %v", err)
 		}
 	})
 	t.Run("provider error and denial map to fixed codes", func(t *testing.T) {
 		b, cb := start(e.alice)
-		c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Error: "access_denied", BrowserBinding: b.State})
+		c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Error: "access_denied", Iss: cb.Get("iss"), BrowserBinding: b.BrowserBinding})
 		if c.ErrorCode != userauth.CodeAccessDenied {
 			t.Errorf("code = %q, want access_denied", c.ErrorCode)
 		}
 		b, cb = start(e.alice)
-		c = e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Error: "server_error<script>", BrowserBinding: b.State})
+		c = e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Error: "server_error<script>", Iss: cb.Get("iss"), BrowserBinding: b.BrowserBinding})
 		if c.ErrorCode != userauth.CodeProviderError {
 			t.Errorf("code = %q, want provider_error", c.ErrorCode)
 		}
@@ -672,17 +696,17 @@ func TestCallback_IssuerChecks(t *testing.T) {
 		return b, e.browser(b.AuthorizationURL, "alice")
 	}
 	b, cb := begin()
-	c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: "https://evil.example", BrowserBinding: b.State})
+	c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: "https://evil.example", BrowserBinding: b.BrowserBinding})
 	if c.ErrorCode != userauth.CodeIssuerMismatch {
 		t.Errorf("wrong iss: code = %q, want issuer_mismatch", c.ErrorCode)
 	}
 	b, cb = begin()
-	c = e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: b.State})
+	c = e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: b.BrowserBinding})
 	if c.ErrorCode != userauth.CodeIssuerMismatch {
 		t.Errorf("missing iss although promised: code = %q, want issuer_mismatch", c.ErrorCode)
 	}
 	b, cb = begin()
-	mustConnect(t, e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: b.State}))
+	mustConnect(t, e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: b.BrowserBinding}))
 }
 
 func TestBegin_Preconditions(t *testing.T) {
@@ -719,7 +743,7 @@ func TestTokens_RefreshRotationAndSingleflight(t *testing.T) {
 	ctx := context.Background()
 	mustConnect(t, e.signIn(srv, e.alice, "alice"))
 	firstRow, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
-	first, _ := e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+	first, _ := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
 
 	// Make the stored token look expired.
 	past := db.FormatTimestamp(time.Now().Add(-time.Minute))
@@ -735,7 +759,7 @@ func TestTokens_RefreshRotationAndSingleflight(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			tok, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+			tok, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
 			if err != nil {
 				t.Errorf("AccessToken: %v", err)
 			}
@@ -778,7 +802,7 @@ func TestTokens_RefreshWithoutRotationKeepsRefreshToken(t *testing.T) {
 	}
 	e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
 	// 10 s left is inside the 30 s skew: the token must be refreshed.
-	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID); err != nil {
+	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv)); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
@@ -813,7 +837,7 @@ func TestTokens_RefreshFailure(t *testing.T) {
 	p.refreshStatus, p.refreshError = http.StatusInternalServerError, "server_error"
 	p.mu.Unlock()
 	expire()
-	_, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+	_, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
 	if err == nil || errors.Is(err, mcp.ErrUserAuthRequired) {
 		t.Fatalf("transient failure: err = %v, want a plain error", err)
 	}
@@ -826,7 +850,7 @@ func TestTokens_RefreshFailure(t *testing.T) {
 	p.mu.Lock()
 	p.refreshStatus, p.refreshError = http.StatusBadRequest, "invalid_grant"
 	p.mu.Unlock()
-	_, err = e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+	_, err = e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
 	if !errors.Is(err, mcp.ErrUserAuthRequired) {
 		t.Fatalf("definitive failure: err = %v, want ErrUserAuthRequired", err)
 	}
@@ -838,7 +862,7 @@ func TestTokens_RefreshFailure(t *testing.T) {
 		t.Errorf("events = %v, want a refresh_failed event last", kinds)
 	}
 	hits := p.refreshHits
-	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID); !errors.Is(err, mcp.ErrUserAuthRequired) {
+	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv)); !errors.Is(err, mcp.ErrUserAuthRequired) {
 		t.Errorf("after failure: err = %v", err)
 	}
 	if p.refreshHits != hits {
@@ -854,7 +878,7 @@ func TestTokens_RefreshFailure(t *testing.T) {
 	p.refreshStatus = 0
 	p.mu.Unlock()
 	mustConnect(t, e.signIn(srv, e.alice, "alice"))
-	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID); err != nil {
+	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv)); err != nil {
 		t.Errorf("after reconnect: %v", err)
 	}
 }
@@ -867,9 +891,9 @@ func TestTokens_RefreshRejectedReplacesToken(t *testing.T) {
 	srv := e.addServer("rejected", "", "")
 	ctx := context.Background()
 	mustConnect(t, e.signIn(srv, e.alice, "alice"))
-	old, _ := e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+	old, _ := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
 
-	fresh, err := e.svc.RefreshRejected(ctx, srv.ID, e.alice.ID, old)
+	fresh, err := e.svc.RefreshRejected(ctx, srv.ID, e.alice.ID, old, bindingOf(srv))
 	if err != nil {
 		t.Fatalf("RefreshRejected: %v", err)
 	}
@@ -878,7 +902,7 @@ func TestTokens_RefreshRejectedReplacesToken(t *testing.T) {
 	}
 	hits := p.refreshHits
 	// A request that was rejected with the old token must not refresh again.
-	again, err := e.svc.RefreshRejected(ctx, srv.ID, e.alice.ID, old)
+	again, err := e.svc.RefreshRejected(ctx, srv.ID, e.alice.ID, old, bindingOf(srv))
 	if err != nil || again != fresh || p.refreshHits != hits {
 		t.Errorf("second RefreshRejected = %q, %v (refreshes %d -> %d)", again, err, hits, p.refreshHits)
 	}
@@ -893,12 +917,12 @@ func TestTokens_PerUserIsolation(t *testing.T) {
 	ctx := context.Background()
 	mustConnect(t, e.signIn(srv, e.alice, "alice"))
 
-	if _, err := e.svc.AccessToken(ctx, srv.ID, e.bob.ID); !errors.Is(err, mcp.ErrUserAuthRequired) {
+	if _, err := e.svc.AccessToken(ctx, srv.ID, e.bob.ID, bindingOf(srv)); !errors.Is(err, mcp.ErrUserAuthRequired) {
 		t.Fatalf("bob without a token: err = %v, want ErrUserAuthRequired", err)
 	}
 	mustConnect(t, e.signIn(srv, e.bob, "bob"))
-	a, _ := e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
-	b, _ := e.svc.AccessToken(ctx, srv.ID, e.bob.ID)
+	a, _ := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
+	b, _ := e.svc.AccessToken(ctx, srv.ID, e.bob.ID, bindingOf(srv))
 	if a == b || p.subjectOf(a) != "alice" || p.subjectOf(b) != "bob" {
 		t.Errorf("tokens mixed up: alice=%q (%s) bob=%q (%s)", a, p.subjectOf(a), b, p.subjectOf(b))
 	}
@@ -906,10 +930,10 @@ func TestTokens_PerUserIsolation(t *testing.T) {
 	if existed, err := e.svc.Disconnect(ctx, srv, e.alice.ID); err != nil || !existed {
 		t.Fatalf("Disconnect = %v, %v", existed, err)
 	}
-	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID); !errors.Is(err, mcp.ErrUserAuthRequired) {
+	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv)); !errors.Is(err, mcp.ErrUserAuthRequired) {
 		t.Errorf("alice after disconnect: %v", err)
 	}
-	if got, err := e.svc.AccessToken(ctx, srv.ID, e.bob.ID); err != nil || got != b {
+	if got, err := e.svc.AccessToken(ctx, srv.ID, e.bob.ID, bindingOf(srv)); err != nil || got != b {
 		t.Errorf("bob after alice disconnected: %q, %v", got, err)
 	}
 }
@@ -981,7 +1005,7 @@ func TestTokens_BindingChangeInvalidates(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
-		if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID); !errors.Is(err, mcp.ErrUserAuthRequired) {
+		if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv)); !errors.Is(err, mcp.ErrUserAuthRequired) {
 			t.Errorf("err = %v, want ErrUserAuthRequired", err)
 		}
 	})
@@ -1091,8 +1115,8 @@ func TestLogsNeverContainSecrets(t *testing.T) {
 	}
 	cb := e.browser(begin.AuthorizationURL, "alice")
 	collect(begin.State, cb.Get("code"))
-	mustConnect(t, e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: begin.State}))
-	access, _ := e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+	mustConnect(t, e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: begin.BrowserBinding}))
+	access, _ := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
 	collect(access)
 	p.mu.Lock()
 	for rt := range p.refreshes {
@@ -1100,7 +1124,7 @@ func TestLogsNeverContainSecrets(t *testing.T) {
 	}
 	p.exchangeFails = true
 	p.mu.Unlock()
-	secrets = append(secrets, "secret-provider-text")
+	secrets = append(secrets, "secret-provider-text", "invalid_grant")
 	if c := e.signIn(srv, e.bob, "bob"); c.ErrorCode != userauth.CodeExchangeFailed {
 		t.Fatalf("code = %q", c.ErrorCode)
 	}
@@ -1115,7 +1139,7 @@ func TestLogsNeverContainSecrets(t *testing.T) {
 		DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL,
 		Log: slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
-	_, _ = e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+	_, _ = e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
 	_, _ = e.svc.Disconnect(ctx, srv, e.alice.ID)
 
 	logged := e.logs.String()
@@ -1143,4 +1167,367 @@ func TestErrorsNeverContainResponseContent(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "secret-body-marker") {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+// bindingOf is the binding a transport for srv passes to the token source.
+func bindingOf(srv *db.MCPServer) mcp.UserBinding {
+	b := srv.OAuthUserBinding()
+	return mcp.UserBinding{Issuer: b.Issuer, TokenURL: b.TokenURL, ClientID: b.ClientID, Resource: b.Resource, ServerURL: b.ServerURL}
+}
+
+func TestCallback_MixUpDefence(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("mixup", "", "")
+	ctx := context.Background()
+	begin := func() (*userauth.BeginResult, url.Values) {
+		b, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b, e.browser(b.AuthorizationURL, "alice")
+	}
+	tokenRequests := func() int { p.mu.Lock(); defer p.mu.Unlock(); return len(p.tokenForms) }
+
+	t.Run("a wrong iss on an error response is a mismatch, not the error", func(t *testing.T) {
+		b, cb := begin()
+		c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Error: "access_denied", Iss: "https://evil.example", BrowserBinding: b.BrowserBinding})
+		if c.ErrorCode != userauth.CodeIssuerMismatch {
+			t.Errorf("code = %q, want issuer_mismatch", c.ErrorCode)
+		}
+	})
+	t.Run("a missing iss on an error response is a mismatch", func(t *testing.T) {
+		b, cb := begin()
+		c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Error: "server_error", BrowserBinding: b.BrowserBinding})
+		if c.ErrorCode != userauth.CodeIssuerMismatch {
+			t.Errorf("code = %q, want issuer_mismatch", c.ErrorCode)
+		}
+	})
+	t.Run("iss is compared exactly, without case folding", func(t *testing.T) {
+		b, cb := begin()
+		before := tokenRequests()
+		c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: strings.ToUpper(p.url()), BrowserBinding: b.BrowserBinding})
+		if c.ErrorCode != userauth.CodeIssuerMismatch || tokenRequests() != before {
+			t.Errorf("code = %q, token requests %d -> %d; the code must not be exchanged", c.ErrorCode, before, tokenRequests())
+		}
+	})
+	t.Run("a response on an issuer-specific callback is refused when iss is promised", func(t *testing.T) {
+		b, cb := begin()
+		c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), IssuerKey: userauth.IssuerKey(p.url()), BrowserBinding: b.BrowserBinding})
+		if c.ErrorCode != userauth.CodeIssuerMismatch {
+			t.Errorf("code = %q, want issuer_mismatch", c.ErrorCode)
+		}
+	})
+}
+
+func TestCallback_PinnedTransactionAndStaleStates(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("pinned", "", "")
+	ctx := context.Background()
+	mutations := map[string]string{
+		"token endpoint": "UPDATE mcp_servers SET oauth_token_url = 'https://evil.example/token' WHERE id = ?",
+		"client id":      "UPDATE mcp_servers SET oauth_client_id = 'someone-else' WHERE id = ?",
+		"resource":       "UPDATE mcp_servers SET oauth_resource = 'https://evil.example/mcp' WHERE id = ?",
+		"issuer":         "UPDATE mcp_servers SET oauth_issuer = 'https://evil.example' WHERE id = ?",
+		"scopes":         "UPDATE mcp_servers SET oauth_scopes = 'admin' WHERE id = ?",
+		"generation":     "UPDATE mcp_servers SET oauth_generation = oauth_generation + 1 WHERE id = ?",
+	}
+	for name, stmt := range mutations {
+		t.Run(name, func(t *testing.T) {
+			b, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cb := e.browser(b.AuthorizationURL, "alice")
+			// Changed behind the service's back, as another instance's update would.
+			if _, err := e.db.SQL().ExecContext(ctx, stmt, srv.ID); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if _, err := e.db.SQL().ExecContext(ctx,
+					"UPDATE mcp_servers SET oauth_token_url = ?, oauth_client_id = ?, oauth_resource = ?, oauth_issuer = ?, oauth_scopes = ?, oauth_generation = ? WHERE id = ?",
+					srv.OAuthTokenURL, srv.OAuthClientID, srv.OAuthResource, srv.OAuthIssuer, srv.OAuthScopes, srv.OAuthGeneration, srv.ID); err != nil {
+					t.Fatal(err)
+				}
+			}()
+			p.mu.Lock()
+			before := len(p.tokenForms)
+			p.mu.Unlock()
+			c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: b.BrowserBinding})
+			if c.ErrorCode != userauth.CodeServerChanged {
+				t.Errorf("code = %q, want server_changed", c.ErrorCode)
+			}
+			p.mu.Lock()
+			after := len(p.tokenForms)
+			p.mu.Unlock()
+			if after != before {
+				t.Errorf("the code was exchanged although the server changed")
+			}
+		})
+	}
+
+	t.Run("begin cannot create a state from a stale snapshot", func(t *testing.T) {
+		stale := *srv
+		resource := p.url() + "/other"
+		updated, err := e.db.UpdateMCPServer(ctx, srv.ID, db.UpdateMCPServerParams{OAuthResource: &resource})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			orig := srv.OAuthResource
+			if _, err := e.db.UpdateMCPServer(ctx, srv.ID, db.UpdateMCPServerParams{OAuthResource: &orig}); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		if updated.OAuthGeneration == stale.OAuthGeneration {
+			t.Fatal("the update did not advance the generation")
+		}
+		if _, err := e.svc.Begin(ctx, &stale, e.alice.ID, e.org.ID, "/mcp-servers"); !errors.Is(err, userauth.ErrServerNotReady) {
+			t.Errorf("err = %v, want ErrServerNotReady", err)
+		}
+	})
+	t.Run("a state started before a binding change cannot complete after it", func(t *testing.T) {
+		cur, err := e.db.GetMCPServer(ctx, srv.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, cb := func() (*userauth.BeginResult, url.Values) {
+			b, err := e.svc.Begin(ctx, cur, e.alice.ID, e.org.ID, "/mcp-servers")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b, e.browser(b.AuthorizationURL, "alice")
+		}()
+		resource := p.url() + "/changed"
+		if _, err := e.db.UpdateMCPServer(ctx, srv.ID, db.UpdateMCPServerParams{OAuthResource: &resource}); err != nil {
+			t.Fatal(err)
+		}
+		c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: b.BrowserBinding})
+		if c.ErrorCode == "" {
+			t.Error("the sign-in completed across a binding change")
+		}
+		orig := srv.OAuthResource
+		if _, err := e.db.UpdateMCPServer(ctx, srv.ID, db.UpdateMCPServerParams{OAuthResource: &orig}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestFlow_WithoutIssUsesIssuerSpecificRedirect(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	p.issParam = false
+	p.registration = true
+	e := newEnv(t, p)
+	ctx := context.Background()
+	d, err := e.svc.Discover(ctx, p.url()+"/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The metadata document is one fixed client and needs iss: without it the
+	// choice falls to registration, or to a manual client.
+	if m, _ := e.svc.ChooseClientMode(d, ""); m != userauth.ClientModeDCR {
+		t.Errorf("cimd without iss, registration offered: mode = %q, want dcr", m)
+	}
+	d.RegistrationEndpoint = ""
+	if _, err := e.svc.ChooseClientMode(d, ""); !errors.Is(err, userauth.ErrNoClientIdentity) || !strings.Contains(err.Error(), "iss") {
+		t.Errorf("cimd without iss and without registration: err = %v, want a clear error naming iss", err)
+	}
+	if m, _ := e.svc.ChooseClientMode(d, "my-client"); m != userauth.ClientModeManual {
+		t.Errorf("manual client: mode = %q", m)
+	}
+
+	wantRedirect := publicURL + "/api/v1/mcp/oauth/callback/" + userauth.IssuerKey(p.url())
+	if got := e.svc.RedirectURIFor(p.url(), false); got != wantRedirect {
+		t.Fatalf("RedirectURIFor = %q, want %q", got, wantRedirect)
+	}
+	if got := e.svc.RedirectURIFor(p.url(), true); got != e.svc.RedirectURI() {
+		t.Errorf("RedirectURIFor with iss = %q", got)
+	}
+
+	srv := e.addServer("noiss", "my-client", "")
+	begin, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(begin.AuthorizationURL)
+	if u.Query().Get("redirect_uri") != wantRedirect {
+		t.Errorf("redirect_uri = %q, want %q", u.Query().Get("redirect_uri"), wantRedirect)
+	}
+	cb := e.browser(begin.AuthorizationURL, "alice")
+	params := userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: begin.BrowserBinding}
+
+	wrongKey := params
+	wrongKey.IssuerKey = userauth.IssuerKey("https://other-as.example")
+	if c := e.svc.Complete(ctx, wrongKey); c.ErrorCode != userauth.CodeIssuerMismatch {
+		t.Errorf("another issuer's callback: code = %q, want issuer_mismatch", c.ErrorCode)
+	}
+	begin, _ = e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers")
+	cb = e.browser(begin.AuthorizationURL, "alice")
+	plain := userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: begin.BrowserBinding}
+	if c := e.svc.Complete(ctx, plain); c.ErrorCode != userauth.CodeIssuerMismatch {
+		t.Errorf("the plain callback without iss: code = %q, want issuer_mismatch", c.ErrorCode)
+	}
+	begin, _ = e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers")
+	cb = e.browser(begin.AuthorizationURL, "alice")
+	good := userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), IssuerKey: userauth.IssuerKey(p.url()), BrowserBinding: begin.BrowserBinding}
+	mustConnect(t, e.svc.Complete(ctx, good))
+	if got := p.lastTokenForm().Get("redirect_uri"); got != wantRedirect {
+		t.Errorf("the code was exchanged with redirect_uri %q, want %q", got, wantRedirect)
+	}
+
+	// Dynamic registration registers the issuer-specific redirect URI.
+	p.mu.Lock()
+	p.registered = nil
+	p.mu.Unlock()
+	orgID := e.org.ID
+	dcr, err := e.db.CreateMCPServer(ctx, db.CreateMCPServerParams{Name: "d", Alias: "d", URL: p.url() + "/mcp", AuthType: mcp.AuthTypeOAuthUser, OrgID: &orgID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d2, _ := e.svc.Discover(ctx, p.url()+"/mcp")
+	if _, err := e.svc.RegisterClient(ctx, dcr.ID, d2); err != nil {
+		t.Fatal(err)
+	}
+	if uris, _ := p.registered[0]["redirect_uris"].([]any); len(uris) != 1 || uris[0] != wantRedirect {
+		t.Errorf("registered redirect_uris = %v, want [%s]", p.registered[0]["redirect_uris"], wantRedirect)
+	}
+}
+
+func TestTokens_TwoInstancesRefreshOnce(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	p.rotate = true
+	e := newEnv(t, p)
+	srv := e.addServer("lease", "", "")
+	ctx := context.Background()
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_user_tokens SET expires_at = ?", db.FormatTimestamp(time.Now().Add(-time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	p.refreshDelay = 300 * time.Millisecond
+	p.mu.Unlock()
+	newInstance := func() *userauth.Service {
+		return userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
+	}
+	a, b := newInstance(), newInstance()
+
+	var wg sync.WaitGroup
+	got := make([]string, 2)
+	errs := make([]error, 2)
+	for i, svc := range []*userauth.Service{a, b} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got[i], errs[i] = svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
+		}()
+	}
+	wg.Wait()
+	for i := range errs {
+		if errs[i] != nil || p.subjectOf(got[i]) != "alice" {
+			t.Fatalf("instance %d: %q, %v", i, got[i], errs[i])
+		}
+	}
+	if got[0] != got[1] {
+		t.Errorf("the instances use different tokens: %q and %q", got[0], got[1])
+	}
+	if p.refreshHits != 1 {
+		t.Errorf("token endpoint refresh requests = %d, want exactly 1 across both instances", p.refreshHits)
+	}
+	row, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+	if row.Status != db.MCPUserTokenConnected {
+		t.Errorf("status = %q; a losing instance must not mark the grant failed", row.Status)
+	}
+}
+
+func TestTokens_ExpiredLeaseOfADeadInstanceIsTakenOver(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("deadlease", "", "")
+	ctx := context.Background()
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	if _, err := e.db.SQL().ExecContext(ctx,
+		"UPDATE mcp_user_tokens SET expires_at = ?, refresh_lease_owner = 'dead', refresh_lease_until = ?",
+		db.FormatTimestamp(time.Now().Add(-time.Minute)), db.FormatTimestamp(time.Now().Add(-time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
+	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv)); err != nil {
+		t.Fatalf("AccessToken: %v", err)
+	}
+}
+
+func TestTokens_ReleasedOnlyForTheTransportsBinding(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("bound", "", "")
+	ctx := context.Background()
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv)); err != nil {
+		t.Fatal(err)
+	}
+	// The token is now in memory; a transport for another destination still
+	// gets nothing, from memory or from the database.
+	for name, mutate := range map[string]func(*mcp.UserBinding){
+		"server url": func(b *mcp.UserBinding) { b.ServerURL = "https://elsewhere.example/mcp" },
+		"issuer":     func(b *mcp.UserBinding) { b.Issuer = "https://elsewhere.example" },
+		"token url":  func(b *mcp.UserBinding) { b.TokenURL = "https://elsewhere.example/token" },
+		"client id":  func(b *mcp.UserBinding) { b.ClientID = "other" },
+		"resource":   func(b *mcp.UserBinding) { b.Resource = "https://elsewhere.example/mcp" },
+		"empty":      func(b *mcp.UserBinding) { *b = mcp.UserBinding{} },
+	} {
+		b := bindingOf(srv)
+		mutate(&b)
+		if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, b); !errors.Is(err, mcp.ErrUserAuthRequired) {
+			t.Errorf("%s: err = %v, want ErrUserAuthRequired", name, err)
+		}
+		if _, err := e.svc.RefreshRejected(ctx, srv.ID, e.alice.ID, "x", b); !errors.Is(err, mcp.ErrUserAuthRequired) {
+			t.Errorf("%s: RefreshRejected err = %v, want ErrUserAuthRequired", name, err)
+		}
+	}
+}
+
+func TestRunCleanup_PurgesPeriodically(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("periodic", "", "")
+	ctx := context.Background()
+	if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_oauth_states SET expires_at = ?", db.FormatTimestamp(time.Now().Add(-3*time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { e.svc.RunCleanup(runCtx, 20*time.Millisecond); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var n int
+		_ = e.db.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_oauth_states").Scan(&n)
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the periodic cleanup did not purge the expired state")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
 }
