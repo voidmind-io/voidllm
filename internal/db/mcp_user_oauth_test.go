@@ -459,3 +459,110 @@ func TestUpdateMCPServer_KeepOAuthClientsExemption(t *testing.T) {
 		}
 	})
 }
+
+func TestRollBackMCPOAuthClient(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		f := newOAuthFixture(t, d)
+		issuer := "https://as.example"
+		previous := MCPOAuthClient{ServerID: f.server.ID, Issuer: issuer, ClientID: "old-client", RedirectURI: "https://v.example/cb"}
+		if err := d.UpsertMCPOAuthClient(ctx, previous); err != nil {
+			t.Fatal(err)
+		}
+		previous, _ = func() (MCPOAuthClient, error) {
+			c, err := d.GetMCPOAuthClient(ctx, f.server.ID, issuer)
+			return *c, err
+		}()
+		// A new registration replaces the row.
+		if err := d.UpsertMCPOAuthClient(ctx, MCPOAuthClient{ServerID: f.server.ID, Issuer: issuer, ClientID: "new-client", RedirectURI: "https://v.example/cb2"}); err != nil {
+			t.Fatal(err)
+		}
+		created, _ := d.GetMCPOAuthClient(ctx, f.server.ID, issuer)
+
+		// Another row id, or another client id, is not the registration this
+		// request made: nothing is deleted.
+		if err := d.RollBackMCPOAuthClient(ctx, MCPOAuthClient{ID: "another-id", ClientID: created.ClientID}, &previous); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.RollBackMCPOAuthClient(ctx, MCPOAuthClient{ID: created.ID, ClientID: "someone-elses"}, &previous); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := d.GetMCPOAuthClient(ctx, f.server.ID, issuer); err != nil || got.ClientID != "new-client" {
+			t.Fatalf("a roll back of something else changed the row: %+v, %v", got, err)
+		}
+
+		// A registration a server has installed is in use and stays.
+		inUse := "new-client"
+		if _, err := d.UpdateMCPServer(ctx, f.server.ID, UpdateMCPServerParams{OAuthClientID: &inUse, KeepOAuthClients: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.RollBackMCPOAuthClient(ctx, *created, &previous); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := d.GetMCPOAuthClient(ctx, f.server.ID, issuer); err != nil || got.ClientID != "new-client" {
+			t.Fatalf("a registration in use was rolled back: %+v, %v", got, err)
+		}
+
+		// Not installed: it goes, and the one it replaced comes back.
+		other := "something-else"
+		if _, err := d.UpdateMCPServer(ctx, f.server.ID, UpdateMCPServerParams{OAuthClientID: &other, KeepOAuthClients: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.RollBackMCPOAuthClient(ctx, *created, &previous); err != nil {
+			t.Fatal(err)
+		}
+		got, err := d.GetMCPOAuthClient(ctx, f.server.ID, issuer)
+		if err != nil || got.ClientID != "old-client" || got.ID != previous.ID {
+			t.Fatalf("after the roll back: %+v, %v; want the replaced registration back", got, err)
+		}
+	})
+}
+
+func TestMCPCleanupPaths_ConcurrentMembershipRemovalsDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		f := newPersonalFixture(t, d)
+		orgID := f.org.ID
+		shared := defaultMCPParams("shared-racing")
+		shared.AuthType = "oauth_user"
+		shared.OrgID = &orgID
+		sharedSrv := mustCreateMCPServer(t, d, shared)
+		for round := 0; round < 12; round++ {
+			var users []*User
+			var memberships []string
+			for i := 0; i < 4; i++ {
+				u := mustCreateUser(t, d, CreateUserParams{Email: fmt.Sprintf("m%d-%d@example.com", round, i), DisplayName: "M", PasswordHash: testPasswordHash(t), AuthProvider: "local"})
+				m, err := d.CreateOrgMembership(ctx, CreateOrgMembershipParams{OrgID: orgID, UserID: u.ID, Role: "member"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				users, memberships = append(users, u), append(memberships, m.ID)
+				mine := defaultMCPParams(fmt.Sprintf("mine-%d-%d", round, i))
+				mine.OrgID = &orgID
+				mine.OwnerUserID = &u.ID
+				mustCreateMCPServer(t, d, mine)
+				if err := d.UpsertMCPUserToken(ctx, MCPUserToken{ServerID: sharedSrv.ID, UserID: u.ID, AccessTokenEnc: "a", Binding: sharedSrv.OAuthUserBinding()}, sharedSrv.OAuthGeneration); err != nil {
+					t.Fatal(err)
+				}
+			}
+			errs := make(chan error, len(memberships))
+			for _, id := range memberships {
+				go func() { errs <- d.DeleteOrgMembership(ctx, id) }()
+			}
+			for range memberships {
+				if err := <-errs; err != nil {
+					t.Fatalf("round %d: %v", round, err)
+				}
+			}
+			for _, u := range users {
+				var n int
+				_ = d.sql.QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_user_tokens WHERE user_id = "+d.dialect.Placeholder(1), u.ID).Scan(&n)
+				if n != 0 {
+					t.Fatalf("round %d: %d tokens remain for a removed member", round, n)
+				}
+			}
+		}
+	})
+}

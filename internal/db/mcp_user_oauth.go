@@ -454,11 +454,38 @@ func (d *DB) GetMCPOAuthClient(ctx context.Context, serverID, issuer string) (*M
 	return &c, nil
 }
 
-// DeleteMCPOAuthClient removes the registered client of (serverID, issuer).
-func (d *DB) DeleteMCPOAuthClient(ctx context.Context, serverID, issuer string) error {
+// RollBackMCPOAuthClient undoes a registration made by a request whose server
+// update then failed. It deletes exactly the row created (by row id and client
+// id) and only while no server has that client installed, so a registration in
+// use is never removed, and restores previous, the row the registration
+// replaced, when there was one.
+func (d *DB) RollBackMCPOAuthClient(ctx context.Context, created MCPOAuthClient, previous *MCPOAuthClient) error {
 	p := d.dialect.Placeholder
-	if _, err := d.sql.ExecContext(ctx, "DELETE FROM mcp_oauth_clients WHERE server_id = "+p(1)+" AND issuer = "+p(2), serverID, issuer); err != nil {
-		return fmt.Errorf("delete mcp oauth client: %w", translateError(err))
+	err := d.WithTx(ctx, func(q Querier) error {
+		res, execErr := q.ExecContext(ctx,
+			"DELETE FROM mcp_oauth_clients WHERE id = "+p(1)+" AND client_id = "+p(2)+
+				" AND NOT EXISTS (SELECT 1 FROM mcp_servers s WHERE s.id = mcp_oauth_clients.server_id"+
+				" AND s.deleted_at IS NULL AND s.oauth_client_id = mcp_oauth_clients.client_id)",
+			created.ID, created.ClientID)
+		if execErr != nil {
+			return translateError(execErr)
+		}
+		n, rowsErr := res.RowsAffected()
+		if rowsErr != nil {
+			return fmt.Errorf("rows affected: %w", rowsErr)
+		}
+		if n == 0 || previous == nil {
+			return nil
+		}
+		_, insertErr := q.ExecContext(ctx,
+			"INSERT INTO mcp_oauth_clients (id, server_id, issuer, client_id, client_secret_enc, registration_access_token_enc, redirect_uri, created_at) VALUES ("+
+				p(1)+", "+p(2)+", "+p(3)+", "+p(4)+", "+p(5)+", "+p(6)+", "+p(7)+", "+p(8)+")",
+			previous.ID, previous.ServerID, previous.Issuer, previous.ClientID, previous.ClientSecretEnc,
+			previous.RegistrationAccessTokenEnc, previous.RedirectURI, FormatTimestamp(time.Now()))
+		return translateError(insertErr)
+	})
+	if err != nil {
+		return fmt.Errorf("roll back mcp oauth client: %w", err)
 	}
 	return nil
 }

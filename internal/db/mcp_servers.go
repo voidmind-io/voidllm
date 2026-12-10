@@ -397,15 +397,15 @@ func (d *DB) verifyMCPServerOwner(ctx context.Context, q Querier, params CreateM
 // deleteOrgPersonalMCPServers soft-deletes every personal server of orgID using
 // q, in the transaction that deletes the org.
 func (d *DB) deleteOrgPersonalMCPServers(ctx context.Context, q Querier, orgID string) error {
+	// Every server this cleanup touches is locked first, in id order.
+	if err := d.lockServersOrdered(ctx, q, "org_id = "+d.dialect.Placeholder(1), orgID); err != nil {
+		return err
+	}
 	_, err := q.ExecContext(ctx,
 		"UPDATE mcp_servers SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP, is_active = 0"+
 			" WHERE org_id = "+d.dialect.Placeholder(1)+" AND owner_user_id IS NOT NULL AND deleted_at IS NULL", orgID)
 	if err != nil {
 		return fmt.Errorf("delete personal mcp servers of org %s: %w", orgID, translateError(err))
-	}
-	// Servers are locked by the update above; only now are tokens deleted.
-	if err := d.lockOrgServers(ctx, q, orgID); err != nil {
-		return err
 	}
 	if _, err := q.ExecContext(ctx,
 		"DELETE FROM mcp_user_tokens WHERE server_id IN (SELECT id FROM mcp_servers WHERE org_id = "+d.dialect.Placeholder(1)+")", orgID); err != nil {
@@ -414,16 +414,18 @@ func (d *DB) deleteOrgPersonalMCPServers(ctx context.Context, q Querier, orgID s
 	return nil
 }
 
-// lockOrgServers locks the server rows of orgID FOR UPDATE on PostgreSQL, so
-// the token deletes that follow respect the lock order (see mcp_user_oauth.go).
-// It is a no-op elsewhere.
-func (d *DB) lockOrgServers(ctx context.Context, q Querier, orgID string) error {
+// lockServersOrdered locks, FOR UPDATE on PostgreSQL, every server row matching
+// where (a condition over mcp_servers with args), in id order. Every cleanup
+// path takes all the server locks it needs in this one statement before it
+// changes anything, so two of them can never wait for each other's servers in
+// opposite orders. It is a no-op elsewhere.
+func (d *DB) lockServersOrdered(ctx context.Context, q Querier, where string, args ...any) error {
 	if _, isPostgres := d.dialect.(PostgresDialect); !isPostgres {
 		return nil
 	}
-	rows, err := q.QueryContext(ctx, "SELECT id FROM mcp_servers WHERE org_id = "+d.dialect.Placeholder(1)+" ORDER BY id FOR UPDATE", orgID)
+	rows, err := q.QueryContext(ctx, "SELECT id FROM mcp_servers WHERE "+where+" ORDER BY id FOR UPDATE", args...)
 	if err != nil {
-		return fmt.Errorf("lock mcp servers of org %s: %w", orgID, translateError(err))
+		return fmt.Errorf("lock mcp servers: %w", translateError(err))
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
@@ -438,6 +440,17 @@ func (d *DB) lockOrgServers(ctx context.Context, q Querier, orgID string) error 
 // commits, and callers refresh the server caches afterwards.
 func (d *DB) deletePersonalMCPServers(ctx context.Context, q Querier, userID, orgID string) error {
 	p := d.dialect.Placeholder
+	// Lock every affected server in id order before anything changes: the
+	// user's personal servers and the servers their tokens belong to (a
+	// membership removal affects every server of the org).
+	if orgID != "" {
+		if err := d.lockServersOrdered(ctx, q, "org_id = "+p(1)+" OR owner_user_id = "+p(2), orgID, userID); err != nil {
+			return err
+		}
+	} else if err := d.lockServersOrdered(ctx, q,
+		"owner_user_id = "+p(1)+" OR id IN (SELECT server_id FROM mcp_user_tokens WHERE user_id = "+p(2)+")", userID, userID); err != nil {
+		return err
+	}
 	query := "UPDATE mcp_servers SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP, is_active = 0" +
 		" WHERE owner_user_id = " + p(1) + " AND deleted_at IS NULL"
 	args := []any{userID}
@@ -450,13 +463,8 @@ func (d *DB) deletePersonalMCPServers(ctx context.Context, q Querier, userID, or
 	}
 
 	// The user's per-user OAuth tokens and pending states end with the
-	// membership (limited to the org's servers) or with the user. Servers are
-	// locked first (see the lock order in mcp_user_oauth.go).
-	if orgID != "" {
-		if err := d.lockOrgServers(ctx, q, orgID); err != nil {
-			return err
-		}
-	}
+	// membership (limited to the org's servers) or with the user. The servers
+	// were locked above (see the lock order in mcp_user_oauth.go).
 	tokenQuery := "DELETE FROM mcp_user_tokens WHERE user_id = " + p(1)
 	stateQuery := "DELETE FROM mcp_oauth_states WHERE user_id = " + p(1)
 	tokenArgs := []any{userID}
