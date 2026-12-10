@@ -3,6 +3,7 @@ import { PageHeader } from '../components/ui/PageHeader'
 import { Input } from '../components/ui/Input'
 import { Button } from '../components/ui/Button'
 import { Badge } from '../components/ui/Badge'
+import { ConnectedAccountsSection } from '../components/features/ConnectedAccountsSection'
 import { useMe } from '../hooks/useMe'
 import { useUpdateProfile, useChangePassword } from '../hooks/useProfile'
 import { useToast } from '../hooks/useToast'
@@ -288,6 +289,10 @@ export default function ProfilePage() {
 
         <EditProfileSection userId={me.id} initialDisplayName={me.display_name} />
         <ChangePasswordSection />
+      </div>
+
+      <div className="max-w-4xl mt-6">
+        <ConnectedAccountsSection />
       </div>
     </>
   )

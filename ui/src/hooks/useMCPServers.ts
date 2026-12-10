@@ -11,6 +11,16 @@ export interface MCPServerResponse {
   oauth_token_url?: string
   oauth_client_id?: string
   oauth_scopes?: string
+  /** How VoidLLM identifies itself to the authorization server of an oauth_user server: manual, cimd or dcr. */
+  oauth_client_mode?: string
+  oauth_issuer?: string
+  oauth_resource?: string
+  /** Redirect URI sign-ins send as of the last discovery; register it for a manually entered client. */
+  oauth_redirect_uri?: string
+  /** True when oauth_scopes came from the provider's metadata and not from an administrator. */
+  oauth_scopes_from_discovery?: boolean
+  /** Owning user of a personal ("user" scope) server. */
+  owner_user_id?: string
   // Note: oauth_client_secret is write-only, never returned. These flags only
   // report whether a credential is stored.
   has_auth_token?: boolean

@@ -6,6 +6,7 @@ import { useOrg, useUpdateOrg } from '../hooks/useOrg'
 import type { OrgResponse, UpdateOrgParams } from '../hooks/useOrg'
 import { useToast } from '../hooks/useToast'
 import { useCostLimitsAvailable } from '../hooks/useCostLimitsAvailable'
+import { PersonalMCPServersToggle } from '../components/features/PersonalMCPServersToggle'
 import { CostLimitFields } from '../components/features/CostLimitFields'
 import { parseLimitInput, effectiveMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
 
@@ -287,7 +288,12 @@ function OrgSettingsCard({ orgId }: OrgSettingsCardProps) {
     )
   }
 
-  return <OrgSettingsForm key={org.id} org={org} />
+  return (
+    <div className="space-y-6">
+      <OrgSettingsForm key={org.id} org={org} />
+      <PersonalMCPServersToggle org={org} />
+    </div>
+  )
 }
 
 // ---------------------------------------------------------------------------

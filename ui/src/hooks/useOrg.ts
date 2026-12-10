@@ -14,6 +14,8 @@ export interface OrgResponse {
   requests_per_minute: number
   tokens_per_minute: number
   requests_per_day: number
+  /** Whether members may create personal MCP servers. */
+  mcp_personal_servers_enabled?: boolean
   created_at: string
   updated_at: string
 }
@@ -29,6 +31,7 @@ export interface UpdateOrgParams {
   requests_per_minute?: number
   tokens_per_minute?: number
   requests_per_day?: number
+  mcp_personal_servers_enabled?: boolean
 }
 
 export function useOrg(orgId: string, opts?: { enabled?: boolean }) {

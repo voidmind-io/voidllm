@@ -1,0 +1,387 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, useLocation } from 'react-router-dom'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { ToastProvider } from '../hooks/useToast'
+import MCPServersPage from './MCPServersPage'
+import { ConnectedAccountsSection } from '../components/features/ConnectedAccountsSection'
+import { PersonalMCPServersToggle } from '../components/features/PersonalMCPServersToggle'
+import { OAUTH_CALLBACK_MESSAGES } from '../lib/mcpOAuth'
+import type { OrgResponse } from '../hooks/useOrg'
+
+interface Route {
+  match: (url: string, method: string) => boolean
+  status?: number
+  body?: unknown
+}
+
+const calls: { url: string; method: string; body?: string }[] = []
+
+function stubFetch(routes: Route[]) {
+  calls.length = 0
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const method = (init?.method ?? 'GET').toUpperCase()
+      calls.push({ url, method, body: init?.body as string | undefined })
+      const route = routes.find((r) => r.match(url, method))
+      const status = route?.status ?? 200
+      return {
+        ok: status < 400,
+        status,
+        statusText: 'status',
+        json: () => Promise.resolve(route?.body ?? {}),
+      }
+    }),
+  )
+}
+
+function me(role: string) {
+  return {
+    id: 'user-1',
+    email: 'u@example.com',
+    display_name: 'U',
+    role,
+    org_id: 'org-1',
+    is_system_admin: false,
+  }
+}
+
+function server(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'srv-1',
+    name: 'Notes MCP',
+    alias: 'notes',
+    url: 'https://notes.example.com/mcp',
+    auth_type: 'oauth_user',
+    source: 'api',
+    scope: 'user',
+    owner_user_id: 'user-1',
+    is_active: true,
+    code_mode_enabled: false,
+    protocol_version: 'auto',
+    oauth_issuer: 'https://auth.example.com',
+    oauth_client_mode: 'cimd',
+    oauth_scopes: 'read',
+    oauth_redirect_uri: 'https://voidllm.example.com/api/v1/mcp/oauth/callback',
+    created_at: '2024-01-01T00:00:00Z',
+    updated_at: '2024-01-01T00:00:00Z',
+    ...overrides,
+  }
+}
+
+function baseRoutes(role: string, servers: unknown[], org: Partial<OrgResponse> = {}): Route[] {
+  return [
+    { match: (u, m) => u.endsWith('/api/v1/me') && m === 'GET', body: me(role) },
+    {
+      match: (u, m) => u.endsWith('/api/v1/orgs/org-1') && m === 'GET',
+      body: { id: 'org-1', mcp_personal_servers_enabled: true, ...org },
+    },
+    { match: (u, m) => u.includes('/orgs/org-1/mcp-servers') && m === 'GET', body: servers },
+    { match: (u) => u.includes('/orgs/org-1/teams'), body: { data: [], has_more: false } },
+    { match: (u) => u.includes('/mcp-servers/health'), body: [] },
+  ]
+}
+
+function LocationProbe() {
+  const loc = useLocation()
+  return <div data-testid="search">{loc.search}</div>
+}
+
+function renderPage(initialEntry = '/mcp-servers') {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <ToastProvider>
+          <MCPServersPage />
+          <LocationProbe />
+        </ToastProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+async function openAddDialog() {
+  await userEvent.click(await screen.findByRole('button', { name: /add server/i }))
+  const heading = await screen.findByRole('heading', { name: /add mcp server/i })
+  return heading.closest('[role="dialog"]') as HTMLElement
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('personal scope option', () => {
+  it('offers "Only me" to org admins when personal servers are enabled', async () => {
+    stubFetch(baseRoutes('org_admin', []))
+    renderPage()
+    const dialog = await openAddDialog()
+    await userEvent.click(within(dialog).getByRole('combobox', { name: /scope/i }))
+    expect(await screen.findByRole('option', { name: 'Only me' })).toBeInTheDocument()
+  })
+
+  it('hides "Only me" when the org disabled personal servers', async () => {
+    stubFetch(baseRoutes('org_admin', [], { mcp_personal_servers_enabled: false }))
+    renderPage()
+    // Wait for the org to load so the flag is known.
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/orgs/org-1'))).toBe(true))
+    const dialog = await openAddDialog()
+    await userEvent.click(within(dialog).getByRole('combobox', { name: /scope/i }))
+    await screen.findByRole('option', { name: 'Organization' })
+    expect(screen.queryByRole('option', { name: 'Only me' })).not.toBeInTheDocument()
+  })
+
+  it('lets a member add a personal server through /me/mcp-servers', async () => {
+    stubFetch([
+      ...baseRoutes('member', []),
+      { match: (u, m) => u.endsWith('/me/mcp-servers') && m === 'POST', status: 201, body: server() },
+    ])
+    renderPage()
+    const dialog = await openAddDialog()
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'Notes')
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /alias/i }), 'notes')
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /^url$/i }), 'https://notes.example.com/mcp')
+    await userEvent.click(within(dialog).getByRole('button', { name: /add server/i }))
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/api/v1/me/mcp-servers'))).toBe(true),
+    )
+  })
+
+  it('shows a Personal badge for personal servers', async () => {
+    stubFetch([...baseRoutes('member', [server()]), { match: (u) => u.includes('/oauth/connection'), body: { server_id: 'srv-1', status: 'not_connected' } }])
+    renderPage()
+    expect(await screen.findByText('Personal')).toBeInTheDocument()
+  })
+})
+
+describe('oauth_user check', () => {
+  async function openCheck() {
+    const dialog = await openAddDialog()
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /^url$/i }), 'https://notes.example.com/mcp')
+    await userEvent.click(within(dialog).getByRole('tab', { name: /sign in with oauth/i }))
+    return dialog
+  }
+
+  it('shows issuer, scopes, client mode and redirect URI', async () => {
+    stubFetch([
+      ...baseRoutes('member', []),
+      {
+        match: (u, m) => u.endsWith('/mcp-servers/oauth-check') && m === 'POST',
+        body: {
+          issuer: 'https://auth.example.com',
+          scopes: 'read write',
+          client_mode: 'dcr',
+          redirect_uri: 'https://voidllm.example.com/api/v1/mcp/oauth/callback',
+        },
+      },
+    ])
+    renderPage()
+    const dialog = await openCheck()
+    await userEvent.click(within(dialog).getByRole('button', { name: /check server/i }))
+    const info = await within(dialog).findByTestId('oauth-discovery')
+    expect(info).toHaveTextContent('https://auth.example.com')
+    expect(info).toHaveTextContent('read write')
+    expect(info).toHaveTextContent('dcr')
+    expect(info).toHaveTextContent('https://voidllm.example.com/api/v1/mcp/oauth/callback')
+  })
+
+  it('shows the cooldown error plainly', async () => {
+    stubFetch([
+      ...baseRoutes('member', []),
+      {
+        match: (u, m) => u.endsWith('/mcp-servers/oauth-check') && m === 'POST',
+        status: 429,
+        body: { error: { code: 'rate_limited', message: 'discovery was requested too recently' } },
+      },
+    ])
+    renderPage()
+    const dialog = await openCheck()
+    await userEvent.click(within(dialog).getByRole('button', { name: /check server/i }))
+    expect(await within(dialog).findByText(/too recently/i)).toBeInTheDocument()
+  })
+
+  it('shows the missing public URL error', async () => {
+    stubFetch([
+      ...baseRoutes('member', []),
+      {
+        match: (u, m) => u.endsWith('/mcp-servers/oauth-check') && m === 'POST',
+        status: 400,
+        body: { error: { code: 'public_url_required', message: 'auth_type oauth_user requires server.public_url' } },
+      },
+    ])
+    renderPage()
+    const dialog = await openCheck()
+    await userEvent.click(within(dialog).getByRole('button', { name: /check server/i }))
+    expect(await within(dialog).findByText(/server\.public_url/)).toBeInTheDocument()
+  })
+
+  it('keeps client id and scopes in a collapsed Advanced section', async () => {
+    stubFetch(baseRoutes('member', []))
+    renderPage()
+    const dialog = await openCheck()
+    expect(within(dialog).queryByRole('textbox', { name: /client id/i })).not.toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: /advanced/i }))
+    expect(within(dialog).getByRole('textbox', { name: /client id/i })).toBeInTheDocument()
+    expect(within(dialog).getByRole('textbox', { name: /scopes/i })).toBeInTheDocument()
+  })
+})
+
+describe('per-row sign-in', () => {
+  const assign = vi.fn()
+  const realLocation = window.location
+
+  beforeEach(() => {
+    assign.mockReset()
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...realLocation, assign },
+    })
+  })
+
+  afterEach(() => {
+    Object.defineProperty(window, 'location', { configurable: true, value: realLocation })
+  })
+
+  it('connects by navigating the browser to the authorization URL', async () => {
+    stubFetch([
+      ...baseRoutes('member', [server()]),
+      { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'not_connected' } },
+      {
+        match: (u, m) => u.endsWith('/oauth/connect') && m === 'POST',
+        body: { authorization_url: 'https://auth.example.com/authorize?x=1', expires_at: '2030-01-01T00:00:00Z' },
+      },
+    ])
+    renderPage()
+    expect(await screen.findByText('Not connected')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('https://auth.example.com/authorize?x=1'))
+  })
+
+  it('does not navigate to a non-http authorization URL', async () => {
+    stubFetch([
+      ...baseRoutes('member', [server()]),
+      { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'not_connected' } },
+      { match: (u, m) => u.endsWith('/oauth/connect') && m === 'POST', body: { authorization_url: 'javascript:alert(1)', expires_at: '' } },
+    ])
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect' }))
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/oauth/connect'))).toBe(true))
+    expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('shows Needs reconnect for a failed refresh', async () => {
+    stubFetch([
+      ...baseRoutes('member', [server()]),
+      { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'refresh_failed' } },
+    ])
+    renderPage()
+    expect(await screen.findByText('Needs reconnect')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument()
+  })
+
+  it('disconnects after confirmation', async () => {
+    stubFetch([
+      ...baseRoutes('member', [server()]),
+      { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'connected' } },
+      { match: (u, m) => u.endsWith('/oauth/connection') && m === 'DELETE', status: 204 },
+    ])
+    renderPage()
+    expect(await screen.findByText('Connected')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    const dialog = (await screen.findByRole('heading', { name: /disconnect account/i })).closest('[role="dialog"]') as HTMLElement
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Disconnect' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'DELETE')).toBe(true))
+  })
+})
+
+describe('callback landing', () => {
+  it('shows a success toast for oauth=connected and strips the parameters', async () => {
+    stubFetch(baseRoutes('member', []))
+    renderPage('/mcp-servers?oauth=connected&server=srv-1')
+    expect(await screen.findByText('Account connected')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent(/^$/))
+  })
+
+  it.each(Object.entries(OAUTH_CALLBACK_MESSAGES))('maps error code %s', async (code, message) => {
+    stubFetch(baseRoutes('member', []))
+    renderPage(`/mcp-servers?oauth=error&code=${code}&server=srv-1`)
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent(/^$/))
+  })
+
+  it('uses a generic message for an unknown code', async () => {
+    stubFetch(baseRoutes('member', []))
+    renderPage('/mcp-servers?oauth=error&code=something_new')
+    expect(await screen.findByText(/could not be completed/i)).toBeInTheDocument()
+  })
+})
+
+describe('ConnectedAccountsSection', () => {
+  function renderSection() {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider>
+          <ConnectedAccountsSection />
+        </ToastProvider>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('lists connected accounts with scopes and status', async () => {
+    stubFetch([
+      {
+        match: (u) => u.endsWith('/me/mcp-connections'),
+        body: [
+          { server_id: 'a', name: 'Notes MCP', alias: 'notes', scope: 'user', status: 'connected', scopes: 'read write', connected_at: '2024-05-01T10:00:00Z' },
+          { server_id: 'b', name: 'Wiki', alias: 'wiki', scope: 'org', status: 'refresh_failed', scopes: '' },
+        ],
+      },
+    ])
+    renderSection()
+    expect(await screen.findByText('Notes MCP')).toBeInTheDocument()
+    expect(screen.getByText('read write')).toBeInTheDocument()
+    expect(screen.getByText('Connected')).toBeInTheDocument()
+    expect(screen.getByText('Needs reconnect')).toBeInTheDocument()
+    expect(screen.getByText('Personal')).toBeInTheDocument()
+  })
+
+  it('shows an empty message', async () => {
+    stubFetch([{ match: (u) => u.endsWith('/me/mcp-connections'), body: [] }])
+    renderSection()
+    expect(await screen.findByText('No connected accounts')).toBeInTheDocument()
+  })
+})
+
+describe('PersonalMCPServersToggle', () => {
+  const org = { id: 'org-1', mcp_personal_servers_enabled: true } as OrgResponse
+
+  function renderToggle(value: OrgResponse) {
+    const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider>
+          <PersonalMCPServersToggle org={value} />
+        </ToastProvider>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('sends the flag when switched off', async () => {
+    stubFetch([{ match: (_u, m) => m === 'PATCH', body: { ...org, mcp_personal_servers_enabled: false } }])
+    renderToggle(org)
+    const toggle = screen.getByRole('switch', { name: /members can add personal mcp servers/i })
+    await userEvent.click(toggle)
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true))
+    const patch = calls.find((c) => c.method === 'PATCH')
+    expect(patch?.url).toContain('/orgs/org-1')
+    expect(JSON.parse(patch?.body ?? '{}')).toEqual({ mcp_personal_servers_enabled: false })
+    expect(await screen.findByText('Personal MCP servers disabled')).toBeInTheDocument()
+  })
+})
+

@@ -2,6 +2,7 @@ import React from 'react'
 import { render, screen, waitFor, within, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { ToastProvider } from '../hooks/useToast'
 import MCPServersPage from './MCPServersPage'
@@ -81,7 +82,9 @@ function makeWrapper() {
   function Wrapper({ children }: { children: React.ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
-        <ToastProvider>{children}</ToastProvider>
+        <MemoryRouter>
+          <ToastProvider>{children}</ToastProvider>
+        </MemoryRouter>
       </QueryClientProvider>
     )
   }
@@ -686,7 +689,7 @@ describe('EditMCPServerDialog - switching tabs keeps the OAuth configuration', (
 
     const dialog = await openEditDialogForServer('GitHub MCP')
     await userEvent.click(within(dialog).getByRole('tab', { name: /bearer token/i }))
-    await userEvent.click(within(dialog).getByRole('tab', { name: /oauth/i }))
+    await userEvent.click(within(dialog).getByRole('tab', { name: /^OAuth \(Client Credentials\)$/i }))
     expect(await within(dialog).findByRole('textbox', { name: /token url/i })).toHaveValue('https://auth.example.com/token')
 
     fireEvent.change(within(dialog).getByRole('textbox', { name: /^name$/i }), { target: { value: 'Renamed' } })
