@@ -117,6 +117,9 @@ type mcpServerResponse struct {
 	// OAuthRedirectURI is the redirect URI sign-ins send as of the last
 	// discovery: the one to register upstream for a client entered by hand.
 	OAuthRedirectURI string `json:"oauth_redirect_uri,omitempty"`
+	// OAuthScopesFromDiscovery is true when oauth_scopes came from the
+	// provider's metadata and not from an administrator.
+	OAuthScopesFromDiscovery bool `json:"oauth_scopes_from_discovery,omitempty"`
 
 	// ProtocolVersion is the effective protocol era pin: "auto" or one of
 	// mcp.SupportedVersions(). See createMCPServerRequest.ProtocolVersion.
@@ -340,10 +343,11 @@ func mcpServerToResponse(s *db.MCPServer) mcpServerResponse {
 		OAuthScopes:     s.OAuthScopes,
 		ProtocolVersion: s.ProtocolVersion,
 
-		OAuthClientMode:  s.OAuthClientMode,
-		OAuthIssuer:      s.OAuthIssuer,
-		OAuthResource:    s.OAuthResource,
-		OAuthRedirectURI: s.OAuthRedirectURI,
+		OAuthClientMode:          s.OAuthClientMode,
+		OAuthIssuer:              s.OAuthIssuer,
+		OAuthResource:            s.OAuthResource,
+		OAuthRedirectURI:         s.OAuthRedirectURI,
+		OAuthScopesFromDiscovery: s.OAuthScopesFromDiscovery,
 
 		HasAuthToken:         s.AuthTokenEnc != nil && *s.AuthTokenEnc != "",
 		HasOAuthClientSecret: s.OAuthClientSecretEnc != nil && *s.OAuthClientSecretEnc != "",
@@ -1196,6 +1200,12 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 		ExpectedAuthType:      &existing.AuthType,
 	}
 
+	if req.OAuthScopes != nil {
+		// Scopes the request sets are configured, not discovered.
+		configured := false
+		params.OAuthScopesFromDiscovery = &configured
+	}
+
 	// Per-user OAuth: switching a server to it, or moving it to another URL,
 	// discovers the authorization server again; an administrator supplied
 	// client id makes the client mode manual. Switching away clears the
@@ -1223,7 +1233,10 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 		}
 		// Scopes the administrator configured are never replaced by the
 		// metadata's; those apply only when none are configured.
-		prepared.applyUpdate(&params, h.OAuthUser, req.OAuthScopes != nil || existing.OAuthScopes != "")
+		// Scopes an administrator configured are never replaced by the
+		// metadata's. Scopes that came from the metadata of the old provider are
+		// replaced by the new provider's, and apply when none are configured.
+		prepared.applyUpdate(&params, h.OAuthUser, req.OAuthScopes != nil || existing.OAuthScopes != "" && !existing.OAuthScopesFromDiscovery)
 		if prepared.mode == userauth.ClientModeManual && req.OAuthClientID == nil {
 			params.OAuthClientID = &manualID
 		}

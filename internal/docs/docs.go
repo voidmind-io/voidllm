@@ -1490,6 +1490,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
                     "429": {
                         "description": "Too Many Requests",
                         "schema": {
@@ -9983,6 +9989,10 @@ const docTemplate = `{
                 },
                 "oauth_scopes": {
                     "type": "string"
+                },
+                "oauth_scopes_from_discovery": {
+                    "description": "OAuthScopesFromDiscovery is true when oauth_scopes came from the\nprovider's metadata and not from an administrator.",
+                    "type": "boolean"
                 },
                 "oauth_token_url": {
                     "description": "OAuth fields. Only present when auth_type is \"oauth\" or \"oauth_user\".\nThe client secret is never returned.",

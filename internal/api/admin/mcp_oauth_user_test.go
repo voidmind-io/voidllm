@@ -57,8 +57,13 @@ type oauthWorld struct {
 	// dcr advertises a registration endpoint; dcrFail makes it refuse;
 	// registrations counts accepted ones; tokenPath is the advertised token
 	// endpoint path ("/token" or "/token2").
-	dcr           bool
-	dcrFail       bool
+	dcr     bool
+	dcrFail bool
+	// metaDelay slows the authorization server metadata down, so a test can
+	// act while discovery is running; scopes are what the provider offers
+	// (default read).
+	metaDelay     time.Duration
+	scopes        []string
 	registrations int
 	tokenPath     string
 }
@@ -68,7 +73,7 @@ type worldCode struct{ challenge, subject string }
 func newOAuthWorld(t *testing.T) *oauthWorld {
 	t.Helper()
 	w := &oauthWorld{
-		t: t, cimd: true, tokenPath: "/token",
+		t: t, cimd: true, tokenPath: "/token", scopes: []string{"read"},
 		codes: map[string]worldCode{}, tokens: map[string]string{}, refreshes: map[string]string{}, rejectOne: map[string]bool{},
 	}
 	w.as = httptest.NewTLSServer(http.HandlerFunc(w.serveAS))
@@ -87,19 +92,26 @@ func (w *oauthWorld) next(prefix string) string {
 
 func (w *oauthWorld) serveAS(rw http.ResponseWriter, r *http.Request) {
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/.well-known/oauth-protected-resource/"); ok {
-		jsonOut(rw, map[string]any{"resource": w.as.URL + "/" + rest, "authorization_servers": []string{w.as.URL}, "scopes_supported": []string{"read"}})
+		w.mu.Lock()
+		scopes := w.scopes
+		w.mu.Unlock()
+		jsonOut(rw, map[string]any{"resource": w.as.URL + "/" + rest, "authorization_servers": []string{w.as.URL}, "scopes_supported": scopes})
 		return
 	}
 	switch r.URL.Path {
 	case "/.well-known/oauth-protected-resource":
-		jsonOut(rw, map[string]any{"resource": w.as.URL + "/mcp", "authorization_servers": []string{w.as.URL}, "scopes_supported": []string{"read"}})
+		w.mu.Lock()
+		scopes := w.scopes
+		w.mu.Unlock()
+		jsonOut(rw, map[string]any{"resource": w.as.URL + "/mcp", "authorization_servers": []string{w.as.URL}, "scopes_supported": scopes})
 	case "/.well-known/oauth-authorization-server":
 		w.mu.Lock()
-		cimd, dcr, tokenPath := w.cimd, w.dcr, w.tokenPath
+		cimd, dcr, tokenPath, delay, scopes := w.cimd, w.dcr, w.tokenPath, w.metaDelay, w.scopes
 		w.mu.Unlock()
+		time.Sleep(delay)
 		meta := map[string]any{
 			"issuer": w.as.URL, "authorization_endpoint": w.as.URL + "/authorize", "token_endpoint": w.as.URL + tokenPath,
-			"revocation_endpoint": w.as.URL + "/revoke", "scopes_supported": []string{"read", "offline_access"},
+			"revocation_endpoint": w.as.URL + "/revoke", "scopes_supported": append(append([]string(nil), scopes...), "offline_access"),
 			"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"},
 			"code_challenge_methods_supported": []string{"S256"}, "authorization_response_iss_parameter_supported": true,
 			"client_id_metadata_document_supported": cimd,
@@ -1295,5 +1307,120 @@ func TestOAuthUser_MetadataScopesApplyOnlyWhenNoneAreConfigured(t *testing.T) {
 	srv, err := f.database.GetMCPServer(ctx, id)
 	if err != nil || srv.OAuthScopes != "read" {
 		t.Errorf("scopes = %q, %v; the configured scopes were overwritten", srv.OAuthScopes, err)
+	}
+}
+
+func TestOAuthUser_DiscoveryDoesNotOverwriteAServerChangedMeanwhile(t *testing.T) {
+	t.Parallel()
+	f := newOAuthFixture(t, "TestOAuthUser_DiscoverRace")
+	f.handler.OAuthProbeCooldown = time.Nanosecond
+	w := f.world
+	ctx := context.Background()
+	resp := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/orgs/"+f.org1.ID+"/mcp-servers", f.orgAdminKey,
+		map[string]any{"name": "shared", "alias": "shared", "url": w.as.URL + "/mcp", "auth_type": "oauth_user", "oauth_client_id": "manual-client", "oauth_client_secret": "manual-secret"})
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	var created map[string]any
+	if resp.StatusCode != fiber.StatusCreated || json.Unmarshal(raw, &created) != nil {
+		t.Fatalf("create = %d %s", resp.StatusCode, raw)
+	}
+	id := created["id"].(string)
+
+	w.mu.Lock()
+	w.metaDelay = 600 * time.Millisecond // discovery is slow
+	w.mu.Unlock()
+	type result struct {
+		status int
+		body   string
+	}
+	done := make(chan result, 1)
+	go func() {
+		r := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/mcp-servers/"+id+"/oauth/discover", f.orgAdminKey, map[string]any{"reset_client": true})
+		b, _ := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		done <- result{r.StatusCode, string(b)}
+	}()
+	time.Sleep(200 * time.Millisecond)
+
+	// While discovery runs, the server is switched to client credentials with a secret of its own.
+	patch := map[string]any{
+		"auth_type": "oauth", "url": w.as.URL + "/mcp", "oauth_token_url": "https://cc.example/token",
+		"oauth_client_id": "cc-client", "oauth_client_secret": "cc-secret",
+	}
+	if status := f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.orgAdminKey, patch); status != fiber.StatusOK {
+		t.Fatalf("switch to client credentials = %d", status)
+	}
+	got := <-done
+	if got.status != fiber.StatusConflict || !strings.Contains(got.body, "server_changed") {
+		t.Fatalf("discovery = %d %s, want 409 server_changed", got.status, got.body)
+	}
+	srv, err := f.database.GetMCPServer(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.AuthType != "oauth" || srv.OAuthClientID != "cc-client" || srv.OAuthTokenURL != "https://cc.example/token" ||
+		srv.OAuthClientSecretEnc == nil || *srv.OAuthClientSecretEnc == "" {
+		t.Errorf("discovery overwrote the concurrent update: %+v", srv)
+	}
+}
+
+func TestOAuthUser_MovingToAnotherProviderReplacesDiscoveredScopesOnly(t *testing.T) {
+	t.Parallel()
+	f := newOAuthFixture(t, "TestOAuthUser_ScopeProvenance")
+	first := f.world
+	second := newOAuthWorld(t)
+	second.mu.Lock()
+	second.scopes = []string{"write"}
+	second.mu.Unlock()
+	ctx := context.Background()
+	create := func(alias string, extra map[string]any) string {
+		body := map[string]any{"name": alias, "alias": alias, "url": first.as.URL + "/mcp", "auth_type": "oauth_user"}
+		for k, v := range extra {
+			body[k] = v
+		}
+		resp := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/me/mcp-servers", f.ownerKey, body)
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		var m map[string]any
+		if resp.StatusCode != fiber.StatusCreated || json.Unmarshal(raw, &m) != nil {
+			t.Fatalf("create %s = %d %s", alias, resp.StatusCode, raw)
+		}
+		return m["id"].(string)
+	}
+	discovered := create("discovered", nil)
+	configured := create("configured", map[string]any{"oauth_scopes": "custom"})
+	f.reloadCache(t)
+
+	for _, id := range []string{discovered, configured} {
+		if status := f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"url": second.as.URL + "/mcp"}); status != fiber.StatusOK {
+			t.Fatalf("move = %d", status)
+		}
+	}
+	f.reloadCache(t)
+	d, err := f.database.GetMCPServer(ctx, discovered)
+	if err != nil || d.OAuthScopes != "write offline_access" || !d.OAuthScopesFromDiscovery {
+		t.Fatalf("discovered scopes after the move = %q (from discovery %v), %v; want the new provider's", d.OAuthScopes, d.OAuthScopesFromDiscovery, err)
+	}
+	c, err := f.database.GetMCPServer(ctx, configured)
+	if err != nil || c.OAuthScopes != "custom" || c.OAuthScopesFromDiscovery {
+		t.Fatalf("configured scopes after the move = %q (from discovery %v), %v; want them kept", c.OAuthScopes, c.OAuthScopesFromDiscovery, err)
+	}
+
+	// The sign-in sends the new provider's scopes.
+	authURL, _, status := f.connect(t, f.ownerKey, discovered)
+	if status != fiber.StatusOK {
+		t.Fatalf("connect = %d", status)
+	}
+	u, _ := url.Parse(authURL)
+	if got := u.Query().Get("scope"); got != "write offline_access" || !strings.HasPrefix(authURL, second.as.URL) {
+		t.Errorf("authorization url %s sends scope %q, want the new provider's", authURL, got)
+	}
+
+	// An explicit scope in a later request makes them configured.
+	if status := f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+discovered, f.ownerKey, map[string]any{"oauth_scopes": "write"}); status != fiber.StatusOK {
+		t.Fatalf("set scopes = %d", status)
+	}
+	if d, _ = f.database.GetMCPServer(ctx, discovered); d.OAuthScopes != "write" || d.OAuthScopesFromDiscovery {
+		t.Errorf("explicit scopes: %q (from discovery %v)", d.OAuthScopes, d.OAuthScopesFromDiscovery)
 	}
 }

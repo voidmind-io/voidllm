@@ -85,6 +85,7 @@ func (p *oauthPrepared) applyCreate(params *db.CreateMCPServerParams, svc *usera
 	params.OAuthClientMode = p.mode
 	if params.OAuthScopes == "" {
 		params.OAuthScopes = p.disc.Scopes
+		params.OAuthScopesFromDiscovery = true
 	}
 	if p.mode == userauth.ClientModeCIMD {
 		params.OAuthClientID = svc.ClientMetadataURL()
@@ -102,7 +103,9 @@ func (p *oauthPrepared) applyUpdate(params *db.UpdateMCPServerParams, svc *usera
 	params.OAuthRedirectURI = &redirectURI
 	params.OAuthClientMode = &p.mode
 	if !scopesGiven {
+		fromDiscovery := true
 		params.OAuthScopes = &p.disc.Scopes
+		params.OAuthScopesFromDiscovery = &fromDiscovery
 	}
 	if p.mode == userauth.ClientModeCIMD {
 		id := svc.ClientMetadataURL()
@@ -323,6 +326,7 @@ func (h *Handler) CheckMCPServerOAuth(c fiber.Ctx) error {
 // @Failure      401        {object}  swaggerErrorResponse
 // @Failure      403        {object}  swaggerErrorResponse
 // @Failure      404        {object}  swaggerErrorResponse
+// @Failure      409        {object}  swaggerErrorResponse
 // @Failure      429        {object}  swaggerErrorResponse
 // @Failure      500        {object}  swaggerErrorResponse
 // @Security     BearerAuth
@@ -365,7 +369,13 @@ func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
 		return handled(prepErr)
 	}
 	update := db.UpdateMCPServerParams{}
-	prep.applyUpdate(&update, h.OAuthUser, server.OAuthScopes != "")
+	// Scopes an administrator configured stay; scopes that came from the
+	// metadata of the provider are replaced by the current ones.
+	prep.applyUpdate(&update, h.OAuthUser, server.OAuthScopes != "" && !server.OAuthScopesFromDiscovery)
+	// The update applies only to the server discovery started from: one that
+	// was reconfigured meanwhile (a switch to another auth type, a move, a
+	// binding change) is left as it is.
+	update.Require = &db.UpdateRequirement{OAuthGeneration: server.OAuthGeneration, AuthType: server.AuthType, URL: server.URL}
 	if req.ResetClient && prep.mode != userauth.ClientModeDCR {
 		// The manual client's secret goes with it.
 		noSecret := ""
@@ -379,6 +389,12 @@ func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
 	}
 	if _, err := h.DB.UpdateMCPServer(ctx, server.ID, update); err != nil {
 		undoDCR()
+		if errors.Is(err, db.ErrServerChanged) {
+			return apierror.Send(c, fiber.StatusConflict, "server_changed", "the server was changed while discovery was running; nothing was stored, run discovery again")
+		}
+		if errors.Is(err, db.ErrNotFound) {
+			return apierror.NotFound(c, "MCP server not found")
+		}
 		h.Log.ErrorContext(ctx, "mcp oauth discover: update server", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to store OAuth configuration")
 	}
