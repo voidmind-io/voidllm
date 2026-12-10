@@ -131,6 +131,17 @@ func (s *Service) Begin(ctx context.Context, server *db.MCPServer, userID, orgID
 		return nil, fmt.Errorf("%w: the authorization server no longer returns the iss parameter, which the client metadata document requires; run discovery again", ErrServerNotReady)
 	}
 
+	redirectURI := s.RedirectURIFor(server.OAuthIssuer, meta.IssParameterSupported)
+	// A registered or manually entered client is valid for the redirect URI it
+	// was recorded with; never send one nobody registered. The client metadata
+	// document is one fixed client whose redirect URI the document itself lists.
+	if server.OAuthClientMode == ClientModeDCR || server.OAuthClientMode == ClientModeManual {
+		reg, regErr := s.db.GetMCPOAuthClient(ctx, server.ID, server.OAuthIssuer)
+		if regErr != nil || reg.ClientID != server.OAuthClientID || reg.RedirectURI != redirectURI {
+			return nil, fmt.Errorf("%w: the client is not registered for the redirect URI this sign-in would send, run discovery again", ErrServerNotReady)
+		}
+	}
+
 	state, err := randomToken(32)
 	if err != nil {
 		return nil, err
@@ -146,7 +157,6 @@ func (s *Service) Begin(ctx context.Context, server *db.MCPServer, userID, orgID
 	challengeSum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(challengeSum[:])
 
-	redirectURI := s.RedirectURIFor(server.OAuthIssuer, meta.IssParameterSupported)
 	secretJSON, err := json.Marshal(stateSecret{
 		Verifier:       verifier,
 		IssuerRequired: meta.IssParameterSupported,

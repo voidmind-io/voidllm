@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,16 +91,28 @@ func (s *Service) forget(serverID, userID string) {
 	pair := pairKey(serverID, userID)
 	s.memMu.Lock()
 	defer s.memMu.Unlock()
-	for key := range s.memory {
-		if strings.HasPrefix(key, pair+"\x00") {
-			delete(s.memory, key)
-		}
-	}
+	s.dropMemoryLocked(pair)
 	if len(s.epochs) >= maxEpochs {
 		clear(s.epochs)
 		s.epochBase++
 	}
 	s.epochs[pair]++
+}
+
+// dropMemory drops the in-memory tokens of (serverID, userID) without bumping
+// the epoch, for a caller that is itself in the middle of replacing them.
+func (s *Service) dropMemory(serverID, userID string) {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	s.dropMemoryLocked(pairKey(serverID, userID))
+}
+
+func (s *Service) dropMemoryLocked(pair string) {
+	for key := range s.memory {
+		if strings.HasPrefix(key, pair+"\x00") {
+			delete(s.memory, key)
+		}
+	}
 }
 
 // remember keeps a decrypted token in memory for the pair and binding, unless
@@ -196,6 +209,9 @@ func (s *Service) usable(ctx context.Context, row *db.MCPUserToken, rejected str
 // already replaced it.
 func (s *Service) RefreshRejected(ctx context.Context, serverID, userID, rejectedToken string, binding mcp.UserBinding) (string, error) {
 	want := dbBinding(binding)
+	// The epoch is read before the row, so an invalidation that lands while the
+	// refresh runs is noticed.
+	epoch := s.epochOf(pairKey(serverID, userID))
 	row, err := s.db.GetMCPUserToken(ctx, serverID, userID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
@@ -206,8 +222,7 @@ func (s *Service) RefreshRejected(ctx context.Context, serverID, userID, rejecte
 	if row.Binding != want {
 		return "", notConnected("token was issued for a different server configuration")
 	}
-	s.forget(serverID, userID)
-	epoch := s.epochOf(pairKey(serverID, userID))
+	s.dropMemory(serverID, userID)
 	if rejectedToken == "" {
 		return "", notConnected("no token to replace")
 	}
@@ -220,7 +235,10 @@ func (s *Service) RefreshRejected(ctx context.Context, serverID, userID, rejecte
 // request that started it; across instances a database lease admits one caller
 // of the token endpoint at a time.
 func (s *Service) refresh(ctx context.Context, server *db.MCPServer, userID, rejected string, want db.OAuthUserBinding, epoch uint64) (string, error) {
-	key := pairKey(server.ID, userID) + "\x00" + bindingKey(want)
+	pair := pairKey(server.ID, userID)
+	// The epoch is part of the key: a caller that arrives after an invalidation
+	// never shares the flight of one that started before it.
+	key := pair + "\x00" + bindingKey(want) + "\x00" + strconv.FormatUint(epoch, 10)
 	flightCtx := context.WithoutCancel(ctx)
 	ch := s.refreshFlight.DoChan(key, func() (any, error) {
 		fctx, cancel := context.WithTimeout(flightCtx, s.leaseTTL+refreshWait)
@@ -233,6 +251,11 @@ func (s *Service) refresh(ctx context.Context, server *db.MCPServer, userID, rej
 	case res := <-ch:
 		if res.Err != nil {
 			return "", res.Err
+		}
+		// A disconnect, reconnect or failure while the refresh ran invalidates
+		// its result: nothing obtained before it is handed out afterwards.
+		if s.epochOf(pair) != epoch {
+			return "", notConnected("sign-in changed")
 		}
 		return res.Val.(string), nil
 	}

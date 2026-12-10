@@ -609,10 +609,11 @@ func TestUserToolCache_CallersAfterAnInvalidationNeverJoinAnOlderFetch(t *testin
 	ctx := context.Background()
 
 	var wg sync.WaitGroup
+	var first []mcp.Tool
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, _ = c.GetTools(ctx, "s1", "a")
+		first, _ = c.GetTools(ctx, "s1", "a")
 	}()
 	<-started
 	c.Invalidate("s1", "a") // the upstream state changed while the fetch is in flight
@@ -624,8 +625,13 @@ func TestUserToolCache_CallersAfterAnInvalidationNeverJoinAnOlderFetch(t *testin
 	}
 	close(release)
 	wg.Wait()
+	// The caller whose own fetch was invalidated in flight retries and gets the
+	// current listing, not the stale one it was waiting for.
+	if len(first) != 1 || first[0].Name != "fresh" {
+		t.Errorf("the waiter of the invalidated fetch got %+v, want the fresh listing", first)
+	}
 	if calls.Load() != 2 {
-		t.Errorf("fetches = %d, want 2: the late caller must not join the older one", calls.Load())
+		t.Errorf("fetches = %d, want 2: the late caller must not join the older one and the retry is served from the cache", calls.Load())
 	}
 	snap, ok := c.Snapshot("s1", "a")
 	if !ok || len(snap) != 1 || snap[0].Name != "fresh" {

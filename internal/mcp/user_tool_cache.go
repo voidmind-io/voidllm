@@ -87,10 +87,20 @@ func userToolKey(serverID, userID string) string { return serverID + "\x00" + us
 // entryFor returns the fresh entry of (serverID, userID), fetching it when it
 // is missing or stale.
 func (c *UserToolCache) entryFor(ctx context.Context, serverID, userID string) (*userToolEntry, error) {
-	if e := c.fresh(serverID, userID); e != nil {
-		return e, nil
+	for attempt := 0; ; attempt++ {
+		if e := c.fresh(serverID, userID); e != nil {
+			return e, nil
+		}
+		e, current, err := c.fetch(ctx, serverID, userID)
+		if err != nil {
+			return nil, err
+		}
+		// A listing fetched across an invalidation is stale: its waiters retry
+		// once, under the new generation, instead of receiving it.
+		if current || attempt >= 1 {
+			return e, nil
+		}
 	}
-	return c.fetch(ctx, serverID, userID)
 }
 
 func (c *UserToolCache) fresh(serverID, userID string) *userToolEntry {
@@ -113,7 +123,11 @@ func (c *UserToolCache) fresh(serverID, userID string) *userToolEntry {
 // fetches of the same (server, user) share one upstream round trip; the
 // shared call runs under the first caller's context, which carries that
 // user's credential and no other user's.
-func (c *UserToolCache) fetch(ctx context.Context, serverID, userID string) (*userToolEntry, error) {
+//
+// The second result reports whether the listing is still current: false when an
+// invalidation happened while it was being fetched, in which case it was not
+// stored.
+func (c *UserToolCache) fetch(ctx context.Context, serverID, userID string) (*userToolEntry, bool, error) {
 	key := userToolKey(serverID, userID)
 
 	// The generation is captured on arrival and is part of the flight key: a
@@ -141,13 +155,14 @@ func (c *UserToolCache) fetch(ctx context.Context, serverID, userID string) (*us
 		return entry, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	entry := v.(*userToolEntry)
 
 	c.mu.Lock()
 	var notify func(serverID, userID string)
-	if c.gen == entry.gen {
+	current := c.gen == entry.gen
+	if current {
 		var previous *userToolEntry
 		if el, ok := c.entries[key]; ok {
 			previous = el.Value.(*userToolEntry)
@@ -170,7 +185,7 @@ func (c *UserToolCache) fetch(ctx context.Context, serverID, userID string) (*us
 	if notify != nil {
 		notify(serverID, userID)
 	}
-	return entry, nil
+	return entry, current, nil
 }
 
 // userToolsChanged reports whether the rendered listing differs. A first
@@ -277,7 +292,7 @@ func (c *UserToolCache) Refresh(ctx context.Context, serverID, userID string) er
 		delete(c.entries, userToolKey(serverID, userID))
 	}
 	c.mu.Unlock()
-	_, err := c.fetch(ctx, serverID, userID)
+	_, _, err := c.fetch(ctx, serverID, userID)
 	return err
 }
 

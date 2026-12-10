@@ -140,6 +140,11 @@ func (e *env) addServer(alias, clientID, clientSecret string) *db.MCPServer {
 			e.t.Fatalf("store secret: %v", err)
 		}
 	}
+	if mode == userauth.ClientModeManual {
+		if recordErr := e.svc.RecordManualClient(ctx, srv.ID, disc, clientID); recordErr != nil {
+			e.t.Fatalf("record manual client: %v", recordErr)
+		}
+	}
 	return srv
 }
 
@@ -1655,10 +1660,14 @@ func TestTokens_DisconnectAndReconnectDuringARefreshIsNeverOverwrittenOrFailed(t
 			}
 			p.mu.Unlock()
 
-			done := make(chan string, 1)
+			type outcome struct {
+				tok string
+				err error
+			}
+			done := make(chan outcome, 1)
 			go func() {
-				tok, _ := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
-				done <- tok
+				tok, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
+				done <- outcome{tok, err}
 			}()
 			time.Sleep(150 * time.Millisecond)
 			if existed, err := e.svc.Disconnect(ctx, srv, e.alice.ID); err != nil || !existed {
@@ -1669,7 +1678,9 @@ func TestTokens_DisconnectAndReconnectDuringARefreshIsNeverOverwrittenOrFailed(t
 			if fresh.ID == old.ID {
 				t.Fatal("the reconnect after a disconnect kept the row id")
 			}
-			<-done
+			if got := <-done; got.tok != "" || !errors.Is(got.err, mcp.ErrUserAuthRequired) {
+				t.Errorf("the refresh that ran across a disconnect and reconnect returned %q, %v; want nothing and ErrUserAuthRequired", got.tok, got.err)
+			}
 
 			after, err := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
 			if err != nil {
@@ -1779,18 +1790,25 @@ func TestRegisterClient_ReregistersWhenTheRedirectURIChanges(t *testing.T) {
 	p.mu.Lock()
 	p.issParam = false
 	p.mu.Unlock()
-	if reg := register(e.svc); !reg.Created || registrations() != 3 {
-		t.Errorf("iss no longer returned: created = %v, registrations = %d, want a new registration", reg.Created, registrations())
+	third := register(e.svc)
+	if !third.Created || registrations() != 3 {
+		t.Errorf("iss no longer returned: created = %v, registrations = %d, want a new registration", third.Created, registrations())
 	}
 	last := p.registered[2]["redirect_uris"].([]any)
 	if last[0] != e.svc.RedirectURIFor(p.url(), false) {
 		t.Errorf("registered redirect URI = %v", last)
 	}
-	if err := e.svc.ForgetRegistration(ctx, srv.ID, p.url()); err != nil {
+	// Rolling the last registration back removes exactly it and restores the
+	// one it replaced; a reused registration is never rolled back.
+	if err := (&userauth.RegisteredClient{}).RollBack(ctx, e.svc); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.db.GetMCPOAuthClient(ctx, srv.ID, p.url()); !errors.Is(err, db.ErrNotFound) {
-		t.Errorf("ForgetRegistration left the record: %v", err)
+	if err := third.RollBack(ctx, e.svc); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := e.db.GetMCPOAuthClient(ctx, srv.ID, p.url())
+	if err != nil || restored.RedirectURI != "https://other-host.example/api/v1/mcp/oauth/callback" {
+		t.Errorf("after the roll back: %+v, %v; want the replaced registration restored", restored, err)
 	}
 }
 
@@ -1862,5 +1880,123 @@ func TestTokens_LeaseOwnerFencesAWriteAtTheSameVersion(t *testing.T) {
 	after, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
 	if tok == "" || after.Version != before.Version+1 {
 		t.Errorf("the lease holder's write did not land: token %q, version %d", tok, after.Version)
+	}
+}
+
+func TestBegin_RefusesARedirectURINoRegistrationNames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("manual client", func(t *testing.T) {
+		p := newProvider(t)
+		p.cimd = true
+		e := newEnv(t, p)
+		srv := e.addServer("manual-redirect", "my-client", "")
+		if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); err != nil {
+			t.Fatalf("a recorded manual client: %v", err)
+		}
+		// The authorization server stops returning iss: the redirect URI a
+		// sign-in sends changes, and nobody registered the new one.
+		p.mu.Lock()
+		p.issParam = false
+		p.mu.Unlock()
+		if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); !errors.Is(err, userauth.ErrServerNotReady) {
+			t.Fatalf("err = %v, want ErrServerNotReady", err)
+		}
+		// Rediscovery records the new redirect URI for the administrator to register.
+		d, err := e.svc.Discover(ctx, p.url()+"/mcp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.svc.RecordManualClient(ctx, srv.ID, d, "my-client"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); err != nil {
+			t.Errorf("after rediscovery: %v", err)
+		}
+		// A record for another client id, or none, is no registration of this one.
+		if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_oauth_clients SET client_id = 'someone-else'"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); !errors.Is(err, userauth.ErrServerNotReady) {
+			t.Errorf("another client id: err = %v, want ErrServerNotReady", err)
+		}
+		if _, err := e.db.SQL().ExecContext(ctx, "DELETE FROM mcp_oauth_clients"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); !errors.Is(err, userauth.ErrServerNotReady) {
+			t.Errorf("no record: err = %v, want ErrServerNotReady", err)
+		}
+	})
+
+	t.Run("dynamically registered client", func(t *testing.T) {
+		p := newProvider(t)
+		p.cimd = false
+		p.registration = true
+		e := newEnv(t, p)
+		d, err := e.svc.Discover(ctx, p.url()+"/mcp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		orgID := e.org.ID
+		srv, err := e.db.CreateMCPServer(ctx, db.CreateMCPServerParams{
+			Name: "dcr", Alias: "dcr", URL: p.url() + "/mcp", AuthType: mcp.AuthTypeOAuthUser, OrgID: &orgID, OAuthClientMode: userauth.ClientModeDCR,
+			OAuthIssuer: d.Issuer, OAuthAuthorizationEndpoint: d.AuthorizationEndpoint, OAuthTokenURL: d.TokenEndpoint, OAuthResource: d.Resource, OAuthScopes: d.Scopes,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg, err := e.svc.RegisterClient(ctx, srv.ID, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err = e.db.UpdateMCPServer(ctx, srv.ID, db.UpdateMCPServerParams{OAuthClientID: &reg.ClientID, KeepOAuthClients: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); err != nil {
+			t.Fatalf("a registered client: %v", err)
+		}
+		p.mu.Lock()
+		p.issParam = false
+		p.mu.Unlock()
+		if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); !errors.Is(err, userauth.ErrServerNotReady) {
+			t.Errorf("a redirect URI the registration does not name: err = %v, want ErrServerNotReady", err)
+		}
+	})
+}
+
+func TestTokens_RefreshRejectedResultIsNotHandedOutAfterAReconnect(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("rejected-epoch", "", "")
+	ctx := context.Background()
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	old, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	p.refreshDelay = 500 * time.Millisecond
+	p.mu.Unlock()
+
+	type outcome struct {
+		tok string
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		tok, err := e.svc.RefreshRejected(ctx, srv.ID, e.alice.ID, old, bindingOf(srv))
+		done <- outcome{tok, err}
+	}()
+	time.Sleep(150 * time.Millisecond)
+	if _, err := e.svc.Disconnect(ctx, srv, e.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	if got := <-done; got.tok != "" || !errors.Is(got.err, mcp.ErrUserAuthRequired) {
+		t.Errorf("RefreshRejected across a reconnect returned %q, %v; want nothing and ErrUserAuthRequired", got.tok, got.err)
 	}
 }
