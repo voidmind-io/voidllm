@@ -27,7 +27,7 @@ import type { MCPServerResponse, CreateMCPServerParams, UpdateMCPServerParams } 
 import { useMCPServerHealth } from '../hooks/useMCPServerHealth'
 import type { MCPServerHealth } from '../hooks/useMCPServerHealth'
 import { useMe } from '../hooks/useMe'
-import { useOrg } from '../hooks/useOrg'
+import { useLicense } from '../hooks/useLicense'
 import {
   useMCPOAuthConnection,
   useDiscoverMCPServerOAuth,
@@ -57,9 +57,26 @@ const AUTH_TYPE_OPTIONS = [
   { value: 'oauth_user', label: 'Sign in with OAuth (each user)' },
 ]
 
-/** Personal servers cannot use the shared client credentials flow. */
-function authTypeOptionsFor(personal: boolean) {
-  return personal ? AUTH_TYPE_OPTIONS.filter((o) => o.value !== 'oauth') : AUTH_TYPE_OPTIONS
+/**
+ * Tabs for the auth type. Personal servers cannot use the shared client
+ * credentials flow; per-user sign-in on shared scopes needs a Pro license.
+ */
+function authTabsFor(personal: boolean, sharedOAuthUserAllowed: boolean) {
+  return (personal ? AUTH_TYPE_OPTIONS.filter((o) => o.value !== 'oauth') : AUTH_TYPE_OPTIONS).map((o) => {
+    const locked = o.value === 'oauth_user' && !personal && !sharedOAuthUserAllowed
+    return {
+      key: o.value,
+      label: locked ? `${o.label} (Requires Pro)` : o.label,
+      disabled: locked,
+      title: locked ? 'Per-user sign-in on shared servers requires a Pro license' : undefined,
+    }
+  })
+}
+
+/** True when the license allows per-user OAuth on shared servers (the cost_reports feature, carried by every Pro license). */
+function useSharedOAuthUserAllowed(): boolean {
+  const { data: license } = useLicense()
+  return license?.features?.includes('cost_reports') === true
 }
 
 const PROTOCOL_VERSION_OPTIONS = [
@@ -344,6 +361,7 @@ function CreateMCPServerDialog({
   const [errors, setErrors] = useState<CreateFormErrors>({})
 
   const { data: teams } = useTeams(orgId)
+  const sharedOAuthUserAllowed = useSharedOAuthUserAllowed()
   const queryClient = useQueryClient()
   const { toast } = useToast()
 
@@ -475,6 +493,7 @@ function CreateMCPServerDialog({
               setScope(val)
               setTeamId('')
               if (val === 'user' && authType === 'oauth') setAuthType('none')
+              if (val !== 'user' && authType === 'oauth_user' && !sharedOAuthUserAllowed) setAuthType('none')
               setErrors((prev) => ({ ...prev, team: undefined }))
             }}
             disabled={isPending}
@@ -527,7 +546,7 @@ function CreateMCPServerDialog({
         <div>
           <label className="block text-xs font-medium tracking-wider uppercase text-text-tertiary mb-2">Auth Type</label>
           <TabSwitcher
-            tabs={authTypeOptionsFor(scope === 'user').map(o => ({ key: o.value, label: o.label }))}
+            tabs={authTabsFor(scope === 'user', sharedOAuthUserAllowed)}
             activeKey={authType}
             onChange={(val) => {
               if (val !== 'oauth') {
@@ -678,6 +697,7 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
   const [errors, setErrors] = useState<EditFormErrors>({})
 
   const updateMCPServer = useUpdateMCPServer()
+  const sharedOAuthUserAllowed = useSharedOAuthUserAllowed()
   const { toast } = useToast()
 
   const isPending = updateMCPServer.isPending
@@ -809,7 +829,7 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
         <div>
           <label className="block text-xs font-medium tracking-wider uppercase text-text-tertiary mb-2">Auth Type</label>
           <TabSwitcher
-            tabs={authTypeOptionsFor(server.scope === 'user').map(o => ({ key: o.value, label: o.label }))}
+            tabs={authTabsFor(server.scope === 'user', sharedOAuthUserAllowed)}
             activeKey={authType}
             onChange={(val) => setAuthType(val)}
             className="mb-0 flex-wrap"
@@ -1392,11 +1412,7 @@ export default function MCPServersPage() {
   const isSystemAdmin = me?.is_system_admin === true
   const isOrgAdmin = hasOrgAdminRole(me)
   const isTeamAdmin = me?.role === 'team_admin' || isOrgAdmin
-  // Only org admins can read the org, so the switch is known to them alone.
-  // For everyone else the option stays visible and the API refuses a create
-  // when the org has turned personal servers off.
-  const { data: org } = useOrg(orgId, { enabled: isOrgAdmin })
-  const personalEnabled = org?.mcp_personal_servers_enabled !== false
+  const personalEnabled = me?.mcp_personal_servers_enabled === true
   const canCreate = isTeamAdmin || (personalEnabled && orgId !== '')
 
   // Whether the caller may manage a server: by role for shared scopes, as the

@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ToastProvider } from '../hooks/useToast'
 import MCPServersPage from './MCPServersPage'
 import { ConnectedAccountsSection } from '../components/features/ConnectedAccountsSection'
+import { PersonalMCPServersAdmin } from '../components/features/PersonalMCPServersAdmin'
 import { PersonalMCPServersToggle } from '../components/features/PersonalMCPServersToggle'
 import { OAUTH_CALLBACK_MESSAGES } from '../lib/mcpOAuth'
 import type { OrgResponse } from '../hooks/useOrg'
@@ -38,8 +39,9 @@ function stubFetch(routes: Route[]) {
   )
 }
 
-function me(role: string) {
+function me(role: string, personalEnabled = true) {
   return {
+    mcp_personal_servers_enabled: personalEnabled,
     id: 'user-1',
     email: 'u@example.com',
     display_name: 'U',
@@ -72,13 +74,10 @@ function server(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function baseRoutes(role: string, servers: unknown[], org: Partial<OrgResponse> = {}): Route[] {
+function baseRoutes(role: string, servers: unknown[], opts: { personal?: boolean; features?: string[] } = {}): Route[] {
   return [
-    { match: (u, m) => u.endsWith('/api/v1/me') && m === 'GET', body: me(role) },
-    {
-      match: (u, m) => u.endsWith('/api/v1/orgs/org-1') && m === 'GET',
-      body: { id: 'org-1', mcp_personal_servers_enabled: true, ...org },
-    },
+    { match: (u, m) => u.endsWith('/api/v1/me') && m === 'GET', body: me(role, opts.personal ?? true) },
+    { match: (u) => u.endsWith('/api/v1/license'), body: { edition: 'community', valid: true, features: opts.features ?? [] } },
     { match: (u, m) => u.includes('/orgs/org-1/mcp-servers') && m === 'GET', body: servers },
     { match: (u) => u.includes('/orgs/org-1/teams'), body: { data: [], has_more: false } },
     { match: (u) => u.includes('/mcp-servers/health'), body: [] },
@@ -126,10 +125,9 @@ describe('personal scope option', () => {
   })
 
   it('hides "Only me" when the org disabled personal servers', async () => {
-    stubFetch(baseRoutes('org_admin', [], { mcp_personal_servers_enabled: false }))
+    stubFetch(baseRoutes('org_admin', [], { personal: false }))
     renderPage()
-    // Wait for the org to load so the flag is known.
-    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/orgs/org-1'))).toBe(true))
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/api/v1/me'))).toBe(true))
     const dialog = await openAddDialog()
     await userEvent.click(within(dialog).getByRole('combobox', { name: /scope/i }))
     await screen.findByRole('option', { name: 'Organization' })
@@ -156,6 +154,46 @@ describe('personal scope option', () => {
     stubFetch([...baseRoutes('member', [server()]), { match: (u) => u.includes('/oauth/connection'), body: { server_id: 'srv-1', status: 'not_connected' } }])
     renderPage()
     expect(await screen.findByText('Personal')).toBeInTheDocument()
+  })
+})
+
+describe('personal scope option for members', () => {
+  it('hides Add Server for a member when the org disabled personal servers', async () => {
+    stubFetch(baseRoutes('member', [], { personal: false }))
+    renderPage()
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/api/v1/me'))).toBe(true))
+    await screen.findByText('No MCP servers configured')
+    expect(screen.queryByRole('button', { name: /add server/i })).not.toBeInTheDocument()
+  })
+})
+
+describe('shared oauth_user license gate', () => {
+  async function openAs(features: string[], role = 'org_admin') {
+    stubFetch(baseRoutes(role, [], { features }))
+    renderPage()
+    const dialog = await openAddDialog()
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/license'))).toBe(true))
+    return dialog
+  }
+
+  it('disables per-user sign-in with a Requires Pro hint on shared scopes without the feature', async () => {
+    const dialog = await openAs([])
+    const tab = await within(dialog).findByRole('tab', { name: /sign in with oauth.*requires pro/i })
+    expect(tab).toBeDisabled()
+  })
+
+  it('enables it on shared scopes with a Pro license', async () => {
+    const dialog = await openAs(['cost_reports'])
+    const tab = await within(dialog).findByRole('tab', { name: /sign in with oauth/i })
+    expect(tab).toBeEnabled()
+    expect(tab).not.toHaveTextContent(/requires pro/i)
+  })
+
+  it('keeps it available for Only me without a license', async () => {
+    const dialog = await openAs([], 'member')
+    const tab = await within(dialog).findByRole('tab', { name: /sign in with oauth/i })
+    expect(tab).toBeEnabled()
+    expect(tab).not.toHaveTextContent(/requires pro/i)
   })
 })
 
@@ -385,3 +423,40 @@ describe('PersonalMCPServersToggle', () => {
   })
 })
 
+
+describe('PersonalMCPServersAdmin', () => {
+  function renderAdmin() {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider>
+          <PersonalMCPServersAdmin orgId="org-1" />
+        </ToastProvider>
+      </QueryClientProvider>,
+    )
+  }
+  const row = { id: 'p-1', alias: 'notes', name: 'Notes MCP', owner_user_id: 'user-9', is_active: true, created_at: '2024-05-01T10:00:00Z' }
+
+  it('lists alias, name, owner and state without a URL or edit action', async () => {
+    stubFetch([{ match: (u) => u.endsWith('/orgs/org-1/mcp-servers/personal'), body: [row] }])
+    renderAdmin()
+    expect(await screen.findByText('Notes MCP')).toBeInTheDocument()
+    expect(screen.getByText('notes')).toBeInTheDocument()
+    expect(screen.getByText('Active')).toBeInTheDocument()
+    expect(screen.getByText('user-9')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /edit/i })).not.toBeInTheDocument()
+  })
+
+  it('deletes after confirmation', async () => {
+    stubFetch([
+      { match: (u, m) => u.endsWith('/orgs/org-1/mcp-servers/personal') && m === 'GET', body: [row] },
+      { match: (u, m) => u.endsWith('/mcp-servers/p-1') && m === 'DELETE', status: 204 },
+    ])
+    renderAdmin()
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete Notes MCP' }))
+    const dialog = (await screen.findByRole('heading', { name: /delete personal mcp server/i })).closest('[role="dialog"]') as HTMLElement
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/api/v1/mcp-servers/p-1'))).toBe(true))
+  })
+})

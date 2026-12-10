@@ -163,3 +163,22 @@ export function describeOAuthApiError(err: unknown, fallback: string): string {
   }
   return err instanceof Error ? err.message : fallback
 }
+
+/** Summary of a personal MCP server as shown to org admins for offboarding. */
+export interface PersonalMCPServerSummary {
+  id: string
+  alias: string
+  name: string
+  owner_user_id: string
+  is_active: boolean
+  created_at: string
+}
+
+export function useOrgPersonalMCPServers(orgId: string) {
+  return useQuery({
+    queryKey: ['mcp-servers', 'org', orgId, 'personal'],
+    queryFn: ({ signal }) =>
+      apiClient<PersonalMCPServerSummary[]>(`/orgs/${orgId}/mcp-servers/personal`, { signal }),
+    enabled: !!orgId,
+  })
+}
