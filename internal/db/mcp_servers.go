@@ -35,7 +35,7 @@ func validProtocolVersion(raw string) bool {
 const mcpServerSelectColumns = "id, name, alias, url, auth_type, auth_header, " +
 	"auth_token_enc, org_id, team_id, is_active, created_by, source, code_mode_enabled, created_at, updated_at, deleted_at, " +
 	"COALESCE(oauth_token_url, ''), COALESCE(oauth_client_id, ''), oauth_client_secret_enc, COALESCE(oauth_scopes, ''), protocol_version, owner_user_id, " +
-	"oauth_client_mode, oauth_issuer, oauth_authorization_endpoint, oauth_resource, oauth_revocation_endpoint, oauth_generation, oauth_redirect_uri"
+	"oauth_client_mode, oauth_issuer, oauth_authorization_endpoint, oauth_resource, oauth_revocation_endpoint, oauth_generation, oauth_redirect_uri, oauth_scopes_from_discovery"
 
 // MCPServer represents an external MCP server record in the database.
 type MCPServer struct {
@@ -100,6 +100,9 @@ type MCPServer struct {
 	// OAuthRedirectURI is the redirect URI sign-ins send, as of the last
 	// discovery. A client registered by hand is registered for this URI.
 	OAuthRedirectURI string
+	// OAuthScopesFromDiscovery is true when OAuthScopes came from the
+	// authorization server's metadata and not from an administrator.
+	OAuthScopesFromDiscovery bool
 	// OAuthGeneration counts how often a change of the server's binding purged
 	// its OAuth state. An authorization started under an older generation can
 	// never complete.
@@ -192,6 +195,15 @@ type CreateMCPServerParams struct {
 	OAuthResource              string
 	OAuthRevocationEndpoint    string
 	OAuthRedirectURI           string
+	OAuthScopesFromDiscovery   bool
+}
+
+// UpdateRequirement is the state of a server a conditional update was prepared
+// against.
+type UpdateRequirement struct {
+	OAuthGeneration int64
+	AuthType        string
+	URL             string
 }
 
 // UpdateMCPServerParams holds optional fields for updating an MCP server.
@@ -229,6 +241,13 @@ type UpdateMCPServerParams struct {
 	OAuthResource              *string
 	OAuthRevocationEndpoint    *string
 	OAuthRedirectURI           *string
+	OAuthScopesFromDiscovery   *bool
+
+	// Require, when non-nil, makes the update conditional: it applies only
+	// while the row still has the generation, auth type and url the caller read.
+	// Otherwise nothing is written and ErrServerChanged is returned. The check
+	// is part of the update statement itself.
+	Require *UpdateRequirement
 
 	// KeepOAuthClients exempts the server's registered OAuth clients from the
 	// purge a binding change performs. It is set when the update installs the
@@ -290,7 +309,7 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 		"(id, name, alias, url, auth_type, auth_header, auth_token_enc, " +
 		"org_id, team_id, is_active, created_by, source, code_mode_enabled, " +
 		"oauth_token_url, oauth_client_id, oauth_client_secret_enc, oauth_scopes, protocol_version, owner_user_id, " +
-		"oauth_client_mode, oauth_issuer, oauth_authorization_endpoint, oauth_resource, oauth_revocation_endpoint, oauth_redirect_uri, " +
+		"oauth_client_mode, oauth_issuer, oauth_authorization_endpoint, oauth_resource, oauth_revocation_endpoint, oauth_redirect_uri, oauth_scopes_from_discovery, " +
 		"created_at, updated_at) " +
 		"VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " +
@@ -298,7 +317,7 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 		p(8) + ", " + p(9) + ", " +
 		"1, " + p(10) + ", " + p(11) + ", " + p(12) + ", " +
 		p(13) + ", " + p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " + p(18) + ", " +
-		p(19) + ", " + p(20) + ", " + p(21) + ", " + p(22) + ", " + p(23) + ", " + p(24) + ", " +
+		p(19) + ", " + p(20) + ", " + p(21) + ", " + p(22) + ", " + p(23) + ", " + p(24) + ", " + p(25) + ", " +
 		"CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
 
 	selectQuery := "SELECT " + mcpServerSelectColumns +
@@ -341,6 +360,7 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 			params.OAuthResource,
 			params.OAuthRevocationEndpoint,
 			params.OAuthRedirectURI,
+			boolToInt(params.OAuthScopesFromDiscovery),
 		)
 		if execErr != nil {
 			return translateError(execErr)
@@ -812,6 +832,11 @@ func (d *DB) UpdateMCPServer(ctx context.Context, id string, params UpdateMCPSer
 		args = append(args, *params.OAuthScopes)
 		argN++
 	}
+	if params.OAuthScopesFromDiscovery != nil {
+		setClauses = append(setClauses, "oauth_scopes_from_discovery = "+p(argN))
+		args = append(args, boolToInt(*params.OAuthScopesFromDiscovery))
+		argN++
+	}
 	if params.ProtocolVersion != nil {
 		setClauses = append(setClauses, "protocol_version = "+p(argN))
 		args = append(args, *params.ProtocolVersion)
@@ -906,6 +931,12 @@ func (d *DB) UpdateMCPServer(ctx context.Context, id string, params UpdateMCPSer
 		guarded = true
 	}
 
+	required := params.Require != nil
+	if required {
+		updateQuery += " AND oauth_generation = " + p(argN) + " AND auth_type = " + p(argN+1) + " AND url = " + p(argN+2)
+		args = append(args, params.Require.OAuthGeneration, params.Require.AuthType, params.Require.URL)
+	}
+
 	selectQuery := "SELECT " + mcpServerSelectColumns +
 		" FROM mcp_servers WHERE id = " + p(1) + " AND deleted_at IS NULL"
 
@@ -941,11 +972,14 @@ func (d *DB) UpdateMCPServer(ctx context.Context, id string, params UpdateMCPSer
 			return fmt.Errorf("rows affected: %w", rowsErr)
 		}
 		if n == 0 {
-			if guarded {
+			if guarded || required {
 				var exists string
 				existsErr := q.QueryRowContext(ctx,
 					"SELECT id FROM mcp_servers WHERE id = "+p(1)+" AND deleted_at IS NULL", id).Scan(&exists)
 				if existsErr == nil {
+					if required {
+						return ErrServerChanged
+					}
 					return ErrDestinationChanged
 				}
 				if !errors.Is(existsErr, sql.ErrNoRows) {
@@ -1097,18 +1131,20 @@ func scanMCPServer(scanner interface{ Scan(...any) error }) (*MCPServer, error) 
 	// oauthTokenURL and oauthClientID may be empty strings (DEFAULT '') when the
 	// server is not OAuth-authenticated; nullable columns use a pointer.
 	var oauthTokenURL, oauthClientID, oauthScopes string
+	var scopesFromDiscoveryInt int
 	err := scanner.Scan(
 		&s.ID, &s.Name, &s.Alias, &s.URL, &s.AuthType, &s.AuthHeader,
 		&s.AuthTokenEnc, &s.OrgID, &s.TeamID, &isActiveInt, &s.CreatedBy,
 		&s.Source, &codeModeEnabledInt, &s.CreatedAt, &s.UpdatedAt, &s.DeletedAt,
 		&oauthTokenURL, &oauthClientID, &s.OAuthClientSecretEnc, &oauthScopes,
 		&s.ProtocolVersion, &s.OwnerUserID,
-		&s.OAuthClientMode, &s.OAuthIssuer, &s.OAuthAuthorizationEndpoint, &s.OAuthResource, &s.OAuthRevocationEndpoint, &s.OAuthGeneration, &s.OAuthRedirectURI,
+		&s.OAuthClientMode, &s.OAuthIssuer, &s.OAuthAuthorizationEndpoint, &s.OAuthResource, &s.OAuthRevocationEndpoint, &s.OAuthGeneration, &s.OAuthRedirectURI, &scopesFromDiscoveryInt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	s.IsActive = isActiveInt == 1
+	s.OAuthScopesFromDiscovery = scopesFromDiscoveryInt == 1
 	s.CodeModeEnabled = codeModeEnabledInt == 1
 	s.OAuthTokenURL = oauthTokenURL
 	s.OAuthClientID = oauthClientID

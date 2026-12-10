@@ -657,3 +657,40 @@ func TestRollBackMCPOAuthClient_TakesTheServerLockBeforeTheClientRow(t *testing.
 		}
 	})
 }
+
+func TestUpdateMCPServer_RequireMakesTheUpdateConditional(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		f := newOAuthFixture(t, d)
+		cur, err := d.GetMCPServer(ctx, f.server.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scopes := "read"
+		fromDiscovery := true
+		update := func(req UpdateRequirement) error {
+			_, err := d.UpdateMCPServer(ctx, cur.ID, UpdateMCPServerParams{OAuthScopes: &scopes, OAuthScopesFromDiscovery: &fromDiscovery, Require: &req})
+			return err
+		}
+		base := UpdateRequirement{OAuthGeneration: cur.OAuthGeneration, AuthType: cur.AuthType, URL: cur.URL}
+		for name, req := range map[string]UpdateRequirement{
+			"generation": {OAuthGeneration: base.OAuthGeneration + 1, AuthType: base.AuthType, URL: base.URL},
+			"auth type":  {OAuthGeneration: base.OAuthGeneration, AuthType: "oauth", URL: base.URL},
+			"url":        {OAuthGeneration: base.OAuthGeneration, AuthType: base.AuthType, URL: "https://elsewhere.example/mcp"},
+		} {
+			if err := update(req); !errors.Is(err, ErrServerChanged) {
+				t.Errorf("a different %s: err = %v, want ErrServerChanged", name, err)
+			}
+		}
+		if got, _ := d.GetMCPServer(ctx, cur.ID); got.OAuthScopes != cur.OAuthScopes || got.OAuthScopesFromDiscovery {
+			t.Fatalf("a refused update wrote: %+v", got)
+		}
+		if err := update(base); err != nil {
+			t.Fatalf("matching requirement: %v", err)
+		}
+		if got, _ := d.GetMCPServer(ctx, cur.ID); got.OAuthScopes != "read" || !got.OAuthScopesFromDiscovery {
+			t.Errorf("the matching update did not apply: %+v", got)
+		}
+	})
+}

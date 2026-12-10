@@ -31,3 +31,10 @@ ALTER TABLE mcp_oauth_clients
 --    exactly this URI upstream; a sign-in refuses to send another one.
 ALTER TABLE mcp_servers
     ADD COLUMN oauth_redirect_uri TEXT NOT NULL DEFAULT '';
+
+-- 5. oauth_scopes_from_discovery records that the scopes of a server came from
+--    the authorization server's metadata (1) and not from an administrator (0):
+--    only discovered scopes are replaced when the server moves to another
+--    provider.
+ALTER TABLE mcp_servers
+    ADD COLUMN oauth_scopes_from_discovery INTEGER NOT NULL DEFAULT 0;
