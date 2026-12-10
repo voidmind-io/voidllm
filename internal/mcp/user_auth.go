@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -26,6 +27,18 @@ var ErrUserAuthRequired = errors.New("mcp: user sign-in required")
 // are never fetched or cached server-wide.
 var ErrToolsPerUser = errors.New("mcp: tool listing of this server is per user")
 
+// UserBinding is the server configuration a user's token was issued for and
+// may be sent to. The transport that sends a request passes its own binding to
+// the token source, which refuses a token issued for a different one: a token
+// is never released for a destination other than the one it was bound to.
+type UserBinding struct {
+	Issuer    string
+	TokenURL  string
+	ClientID  string
+	Resource  string
+	ServerURL string
+}
+
 // UserTokenSource supplies access tokens of individual users for servers with
 // per-user OAuth. Implementations load, refresh and persist tokens; they must
 // be safe for concurrent use and must never log token material.
@@ -33,18 +46,20 @@ type UserTokenSource interface {
 	// AccessToken returns a usable access token of userID for serverID,
 	// refreshing it when it is close to expiry. It returns an error wrapping
 	// ErrUserAuthRequired when the user has no usable token.
-	AccessToken(ctx context.Context, serverID, userID string) (string, error)
+	AccessToken(ctx context.Context, serverID, userID string, binding UserBinding) (string, error)
 	// RefreshRejected is called after the upstream rejected rejectedToken with
 	// HTTP 401. It returns a replacement token obtained by a refresh, or an
 	// error wrapping ErrUserAuthRequired when none can be obtained.
-	RefreshRejected(ctx context.Context, serverID, userID, rejectedToken string) (string, error)
+	RefreshRejected(ctx context.Context, serverID, userID, rejectedToken string, binding UserBinding) (string, error)
 }
 
 // UserAuth identifies the user on whose behalf a request to a per-user OAuth
 // server is made and where that user's token comes from.
 type UserAuth struct {
-	// UserID is the calling user.
+	// UserID is the calling user and OrgID the organization they act from;
+	// together they scope every upstream session of a per-user server.
 	UserID string
+	OrgID  string
 	// Source supplies the user's tokens.
 	Source UserTokenSource
 }
@@ -76,7 +91,7 @@ func (t *HTTPTransport) userToken(ctx context.Context) (string, error) {
 	if !ok {
 		return "", ErrUserAuthRequired
 	}
-	token, err := ua.Source.AccessToken(ctx, t.serverID, ua.UserID)
+	token, err := ua.Source.AccessToken(ctx, t.serverID, ua.UserID, t.userBinding)
 	if err != nil {
 		return "", err
 	}
@@ -87,15 +102,13 @@ func (t *HTTPTransport) userToken(ctx context.Context) (string, error) {
 }
 
 // refreshRejectedUserToken asks the token source for a replacement of the
-// token the upstream rejected, which is read back from the request that was
-// sent.
-func (t *HTTPTransport) refreshRejectedUserToken(ctx context.Context, sent *http.Request) error {
+// token the upstream rejected.
+func (t *HTTPTransport) refreshRejectedUserToken(ctx context.Context, rejected string) error {
 	ua, ok := UserAuthFromCtx(ctx)
 	if !ok {
 		return ErrUserAuthRequired
 	}
-	rejected := bearerOf(sent)
-	if _, err := ua.Source.RefreshRejected(ctx, t.serverID, ua.UserID, rejected); err != nil {
+	if _, err := ua.Source.RefreshRejected(ctx, t.serverID, ua.UserID, rejected, t.userBinding); err != nil {
 		return err
 	}
 	return nil
@@ -105,10 +118,73 @@ func (t *HTTPTransport) refreshRejectedUserToken(ctx context.Context, sent *http
 func bearerOf(req *http.Request) string {
 	const prefix = "Bearer "
 	h := req.Header.Get("Authorization")
-	if len(h) > len(prefix) {
+	if len(h) > len(prefix) && strings.EqualFold(h[:len(prefix)], prefix) {
 		return h[len(prefix):]
 	}
 	return ""
+}
+
+// SetUserBinding records the binding of the server this transport sends to. It
+// must be called before the transport is shared; the token source compares it
+// with the binding of the user's token.
+func (t *HTTPTransport) SetUserBinding(b UserBinding) { t.userBinding = b }
+
+// sessionScopeFor returns the legacy-session scope a call uses. For a server
+// with per-user OAuth it is always the calling user's own scope, whatever the
+// caller passed, so no upstream session established with one user's token is
+// ever reused for another user; a call without a user fails closed.
+func (t *HTTPTransport) sessionScopeFor(ctx context.Context, scope SessionScope) (SessionScope, error) {
+	if t.authType != AuthTypeOAuthUser {
+		return scope, nil
+	}
+	ua, ok := UserAuthFromCtx(ctx)
+	if !ok {
+		return "", ErrUserAuthRequired
+	}
+	return UserSessionScope(ua.OrgID, ua.UserID), nil
+}
+
+// sendBuffered sends one buffered request. For a per-user server an upstream
+// 401 is answered by one refresh of the user's token and one repeat of the
+// request; a second rejection, or a refresh that fails, means the user has to
+// sign in again. The returned response body is the caller's to close; every
+// other response is drained and closed here exactly once.
+func (t *HTTPTransport) sendBuffered(ctx context.Context, target string, raw []byte, hdr MapHeader) (*http.Response, error) {
+	req, err := t.buildAuthedRequest(ctx, target, raw, hdr)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("transport: %w", err)
+	}
+	if t.authType != AuthTypeOAuthUser || resp.StatusCode != http.StatusUnauthorized {
+		return resp, nil
+	}
+	discardAndClose(resp)
+	if refreshErr := t.refreshRejectedUserToken(ctx, bearerOf(req)); refreshErr != nil {
+		return nil, fmt.Errorf("transport: %w", refreshErr)
+	}
+	retry, err := t.buildAuthedRequest(ctx, target, raw, hdr)
+	if err != nil {
+		return nil, err
+	}
+	resp, err = t.client.Do(retry)
+	if err != nil {
+		return nil, fmt.Errorf("transport: %w", err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		discardAndClose(resp)
+		return nil, fmt.Errorf("transport: upstream rejected the user credential: %w", ErrUserAuthRequired)
+	}
+	return resp, nil
+}
+
+// discardAndClose reads a bounded amount of resp's body so the connection can
+// be reused, then closes it.
+func discardAndClose(resp *http.Response) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	_ = resp.Body.Close()
 }
 
 // probeStatusError is the error of a probe step that got an HTTP status it has
@@ -170,4 +246,43 @@ func (t *HTTPTransport) ProbeReachable(ctx context.Context) error {
 		}
 	}
 	return fmt.Errorf("%w: HTTP %d", errProbeUnreachable, resp.StatusCode)
+}
+
+// sendStream sends the streaming request req, built for ctx, on the streaming
+// client. The returned cancel function belongs to the response body. For a
+// per-user server an upstream 401 is answered by one refresh of the user's
+// token and one repeat of the request, as in sendBuffered; every rejected
+// response is closed exactly once and nothing is retried with a cancelled
+// context.
+func (t *HTTPTransport) sendStream(ctx context.Context, target string, raw []byte, hdr MapHeader, req *http.Request) (*http.Response, context.CancelFunc, error) {
+	streamCtx, cancel := context.WithCancel(ctx)
+	resp, err := t.streamClient.Do(req.WithContext(streamCtx))
+	if err != nil {
+		cancel()
+		return nil, nil, fmt.Errorf("transport: %w", err)
+	}
+	if t.authType != AuthTypeOAuthUser || resp.StatusCode != http.StatusUnauthorized {
+		return resp, cancel, nil
+	}
+	discardAndClose(resp)
+	cancel()
+	if refreshErr := t.refreshRejectedUserToken(ctx, bearerOf(req)); refreshErr != nil {
+		return nil, nil, fmt.Errorf("transport: %w", refreshErr)
+	}
+	retry, err := t.buildAuthedRequest(ctx, target, raw, hdr)
+	if err != nil {
+		return nil, nil, err
+	}
+	streamCtx, cancel = context.WithCancel(ctx)
+	resp, err = t.streamClient.Do(retry.WithContext(streamCtx))
+	if err != nil {
+		cancel()
+		return nil, nil, fmt.Errorf("transport: %w", err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		discardAndClose(resp)
+		cancel()
+		return nil, nil, fmt.Errorf("transport: upstream rejected the user credential: %w", ErrUserAuthRequired)
+	}
+	return resp, cancel, nil
 }

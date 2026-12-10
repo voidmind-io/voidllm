@@ -24,11 +24,25 @@ type fakeTokenSource struct {
 	asked     []string          // users AccessToken was called for
 	refreshes int
 	failFor   map[string]bool // users whose refresh fails
+	// wantBinding, when set, is the only binding the source releases tokens for.
+	wantBinding *mcp.UserBinding
+	bindings    []mcp.UserBinding
 }
 
-func (s *fakeTokenSource) AccessToken(_ context.Context, _, userID string) (string, error) {
+func (s *fakeTokenSource) checkBinding(b mcp.UserBinding) error {
+	s.bindings = append(s.bindings, b)
+	if s.wantBinding != nil && *s.wantBinding != b {
+		return errors.Join(mcp.ErrUserAuthRequired, errors.New("binding mismatch"))
+	}
+	return nil
+}
+
+func (s *fakeTokenSource) AccessToken(_ context.Context, _, userID string, b mcp.UserBinding) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkBinding(b); err != nil {
+		return "", err
+	}
 	s.asked = append(s.asked, userID)
 	tok, ok := s.tokens[userID]
 	if !ok {
@@ -37,9 +51,12 @@ func (s *fakeTokenSource) AccessToken(_ context.Context, _, userID string) (stri
 	return tok, nil
 }
 
-func (s *fakeTokenSource) RefreshRejected(_ context.Context, _, userID, rejected string) (string, error) {
+func (s *fakeTokenSource) RefreshRejected(_ context.Context, _, userID, rejected string, b mcp.UserBinding) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkBinding(b); err != nil {
+		return "", err
+	}
 	s.refreshes++
 	if s.failFor[userID] {
 		return "", mcp.ErrUserAuthRequired
@@ -110,7 +127,7 @@ func newUserTransport(endpoint string) *mcp.HTTPTransport {
 const toolCallRaw = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{}}}`
 
 func userCtx(src mcp.UserTokenSource, user string) context.Context {
-	return mcp.WithUserAuth(context.Background(), mcp.UserAuth{UserID: user, Source: src})
+	return mcp.WithUserAuth(context.Background(), mcp.UserAuth{UserID: user, OrgID: "org-1", Source: src})
 }
 
 func TestUserAuth_NoUserFailsClosedAndIsNeverCachedForOthers(t *testing.T) {
@@ -375,5 +392,252 @@ func TestNotifyScope_UserNarrowsServerScope(t *testing.T) {
 	}
 	if !(mcp.NotifyScope{ServerID: "s1"}).MatchesForTest(mcp.KeyIdentity{UserID: "u2"}, checker) {
 		t.Error("a server scope without a user no longer matches everyone with access")
+	}
+}
+
+// hijackClose answers by dropping the connection without a response.
+func hijackClose(w http.ResponseWriter) {
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err == nil {
+		_ = conn.Close()
+	}
+}
+
+func TestUserAuth_RetryNetworkErrorDoesNotPanicAndIsClosedOnce(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"call", "forward"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(body), "server/discover") {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":"probe-discover","result":{"supportedVersions":["2026-07-28"]}}`)
+					return
+				}
+				if hits.Add(1) == 1 {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				hijackClose(w) // the retry dies on the network
+			}))
+			t.Cleanup(srv.Close)
+			src := &fakeTokenSource{tokens: map[string]string{"a": "old"}, refreshed: map[string]string{"a": "new"}}
+			tr := mcp.NewHTTPTransport(srv.URL, mcp.AuthTypeOAuthUser, "", "", 5*time.Second, true,
+				"srv-1", nil, nil, mcp.ClientInfo{Name: "t", Version: "t"}, mcp.V20260728, testStreamIdleTimeout)
+			t.Cleanup(func() { _ = tr.Close() })
+			var err error
+			if mode == "call" {
+				_, err = tr.Call(userCtx(src, "a"), &mcp.CallRequest{Raw: []byte(toolCallRaw)}, "s")
+			} else {
+				var res *mcp.ForwardResult
+				res, err = tr.Forward(userCtx(src, "a"), []byte(toolCallRaw), mcp.MapHeader{})
+				if res != nil {
+					_ = res.Body.Close()
+				}
+			}
+			if err == nil {
+				t.Fatal("a retry that failed on the network reported success")
+			}
+			if src.refreshes != 1 || hits.Load() != 2 {
+				t.Errorf("refreshes = %d, upstream hits = %d, want 1 and 2", src.refreshes, hits.Load())
+			}
+		})
+	}
+}
+
+func TestUserAuth_ForwardRefreshesAndRetriesOnce(t *testing.T) {
+	t.Parallel()
+	up := newUserUpstream(t, map[string]string{"tok-new": "a"})
+	src := &fakeTokenSource{tokens: map[string]string{"a": "tok-old"}, refreshed: map[string]string{"a": "tok-new"}}
+	tr := newUserTransport(up.srv.URL)
+	t.Cleanup(func() { _ = tr.Close() })
+	res, err := tr.Forward(userCtx(src, "a"), []byte(toolCallRaw), mcp.MapHeader{})
+	if err != nil {
+		t.Fatalf("Forward: %v", err)
+	}
+	body, err := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if err != nil || res.Status != http.StatusOK || !strings.Contains(string(body), "hello a") {
+		t.Fatalf("Forward = %d %s (%v)", res.Status, body, err)
+	}
+	if src.refreshes != 1 {
+		t.Errorf("refreshes = %d, want 1", src.refreshes)
+	}
+	// A refresh that keeps failing ends in the connect error, with no more than one retry.
+	src2 := &fakeTokenSource{tokens: map[string]string{"b": "tok-b"}, refreshed: map[string]string{"b": "tok-b2"}}
+	before := up.calls.Load()
+	if _, err := tr.Forward(userCtx(src2, "b"), []byte(toolCallRaw), mcp.MapHeader{}); !errors.Is(err, mcp.ErrUserAuthRequired) {
+		t.Errorf("err = %v, want ErrUserAuthRequired", err)
+	}
+	if got := up.calls.Load() - before; got > 3 {
+		t.Errorf("upstream requests for one rejected Forward = %d", got)
+	}
+}
+
+// sessionUpstream is a legacy-era endpoint whose sessions belong to the token
+// that initialized them: using a session with another token is a 404.
+type sessionUpstream struct {
+	srv  *httptest.Server
+	mu   sync.Mutex
+	made map[string]string // session id -> token
+	next int
+}
+
+func newSessionUpstream(t *testing.T, valid map[string]string) *sessionUpstream {
+	t.Helper()
+	u := &sessionUpstream{made: map[string]string{}}
+	u.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		user, ok := valid[tok]
+		if !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.Unmarshal(body, &req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "server/discover":
+			w.WriteHeader(http.StatusNotFound)
+		case "initialize":
+			u.mu.Lock()
+			u.next++
+			sid := "sess-" + strings.Repeat("x", u.next)
+			u.made[sid] = tok
+			u.mu.Unlock()
+			w.Header().Set("Mcp-Session-Id", sid)
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + string(req.ID) + `,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}`))
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			u.mu.Lock()
+			owner := u.made[r.Header.Get("Mcp-Session-Id")]
+			u.mu.Unlock()
+			if owner != tok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if req.Method == "tools/list" {
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + string(req.ID) + `,"result":{"tools":[{"name":"tool-of-` + user + `","inputSchema":{"type":"object"}}]}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + string(req.ID) + `,"result":{"content":[{"type":"text","text":"hello ` + user + `"}]}}`))
+		}
+	}))
+	t.Cleanup(u.srv.Close)
+	return u
+}
+
+func TestUserAuth_UpstreamSessionsAreNeverSharedAcrossUsers(t *testing.T) {
+	t.Parallel()
+	up := newSessionUpstream(t, map[string]string{"tok-a": "a", "tok-b": "b"})
+	src := &fakeTokenSource{tokens: map[string]string{"a": "tok-a", "b": "tok-b"}}
+	tr := mcp.NewHTTPTransport(up.srv.URL, mcp.AuthTypeOAuthUser, "", "", 5*time.Second, true,
+		"srv-1", nil, nil, mcp.ClientInfo{Name: "t", Version: "t"}, mcp.V20250326, testStreamIdleTimeout)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	// ListTools runs first for A, then for B on the same transport: B must get
+	// a session of its own (the upstream refuses A's session with B's token).
+	for _, user := range []string{"a", "b", "a", "b"} {
+		listing, err := tr.ListTools(userCtx(src, user))
+		if err != nil {
+			t.Fatalf("ListTools(%s): %v", user, err)
+		}
+		if len(listing.Tools) != 1 || listing.Tools[0].Name != "tool-of-"+user {
+			t.Errorf("tools of %s = %+v", user, listing.Tools)
+		}
+		res, err := tr.Call(userCtx(src, user), &mcp.CallRequest{Raw: []byte(toolCallRaw)}, "caller-supplied-scope")
+		if err != nil || !strings.Contains(string(res.Body), "hello "+user) {
+			t.Errorf("Call(%s) = %v, %v", user, res, err)
+		}
+	}
+	up.mu.Lock()
+	defer up.mu.Unlock()
+	if len(up.made) != 2 {
+		t.Errorf("sessions initialized = %d, want one per user", len(up.made))
+	}
+	if _, err := tr.ListTools(context.Background()); !errors.Is(err, mcp.ErrUserAuthRequired) {
+		t.Errorf("ListTools without a user: err = %v, want ErrUserAuthRequired", err)
+	}
+}
+
+func TestUserAuth_TokenIsOnlyReleasedForTheTransportsBinding(t *testing.T) {
+	t.Parallel()
+	up := newUserUpstream(t, map[string]string{"tok-a": "a"})
+	bound := mcp.UserBinding{Issuer: "https://as.example", TokenURL: "https://as.example/token", ClientID: "c", Resource: up.srv.URL, ServerURL: up.srv.URL}
+	src := &fakeTokenSource{tokens: map[string]string{"a": "tok-a"}, wantBinding: &bound}
+
+	tr := newUserTransport(up.srv.URL)
+	t.Cleanup(func() { _ = tr.Close() })
+	tr.SetUserBinding(mcp.UserBinding{Issuer: "https://other.example", ServerURL: up.srv.URL})
+	if _, err := tr.Call(userCtx(src, "a"), &mcp.CallRequest{Raw: []byte(toolCallRaw)}, "s"); !errors.Is(err, mcp.ErrUserAuthRequired) {
+		t.Fatalf("mismatching binding: err = %v, want ErrUserAuthRequired", err)
+	}
+	if up.calls.Load() != 0 {
+		t.Fatalf("a request was sent although the token's binding did not match: %d", up.calls.Load())
+	}
+
+	ok := newUserTransport(up.srv.URL)
+	t.Cleanup(func() { _ = ok.Close() })
+	ok.SetUserBinding(bound)
+	if _, err := ok.Call(userCtx(src, "a"), &mcp.CallRequest{Raw: []byte(toolCallRaw)}, "s"); err != nil {
+		t.Fatalf("matching binding: %v", err)
+	}
+}
+
+func TestUserToolCache_FetchStartedBeforeInvalidationIsNeverPublished(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	started := make(chan struct{}, 4)
+	fetcher := func(_ context.Context, serverID, userID string) (*mcp.ToolListing, error) {
+		started <- struct{}{}
+		<-release
+		return &mcp.ToolListing{Tools: []mcp.Tool{{Name: "stale-" + userID}}}, nil
+	}
+	c := mcp.NewUserToolCache(fetcher, time.Hour, 0)
+	ctx := context.Background()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _ = c.GetTools(ctx, "s1", "a")
+	}()
+	<-started
+	c.Invalidate("s1", "a") // the upstream state changed while the fetch is in flight
+	// A caller arriving after the invalidation joins the fetch that began before it.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _ = c.GetTools(ctx, "s1", "a")
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	if _, ok := c.Snapshot("s1", "a"); ok {
+		t.Error("a listing fetched before the invalidation was published after it")
+	}
+}
+
+func TestUserToolCache_SnapshotHonoursExpiry(t *testing.T) {
+	t.Parallel()
+	c := mcp.NewUserToolCache(func(context.Context, string, string) (*mcp.ToolListing, error) {
+		return &mcp.ToolListing{Tools: []mcp.Tool{{Name: "t"}}}, nil
+	}, 40*time.Millisecond, 0)
+	if _, err := c.GetTools(context.Background(), "s", "u"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.Snapshot("s", "u"); !ok || c.ToolCount("s", "u") != 1 {
+		t.Fatal("a fresh entry is not served")
+	}
+	time.Sleep(80 * time.Millisecond)
+	if _, ok := c.Snapshot("s", "u"); ok || c.ToolCount("s", "u") != 0 {
+		t.Error("an expired entry is still served")
 	}
 }

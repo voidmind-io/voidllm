@@ -547,6 +547,9 @@ type HTTPTransport struct {
 	serverID     string             // stable server ID used as OAuthTokenManager cache key
 	oauthManager *OAuthTokenManager // shared manager; nil for non-OAuth transports
 	oauthConfig  *OAuthConfig       // OAuth Client Credentials Flow configuration
+	// userBinding is the binding of the server this transport sends to, passed
+	// to the user token source for authType "oauth_user". See SetUserBinding.
+	userBinding UserBinding
 
 	// clientInfo self-identifies VoidLLM to the upstream server in both eras:
 	// the legacy initialize handshake's clientInfo field and the modern
@@ -787,36 +790,11 @@ func (t *HTTPTransport) buildAuthedRequest(ctx context.Context, target string, r
 // same JSON payload regardless of which content type the upstream chose to
 // answer with.
 func (t *HTTPTransport) rawPost(ctx context.Context, target string, raw []byte, hdr MapHeader) (*httpResult, error) {
-	req, err := t.buildAuthedRequest(ctx, target, raw, hdr)
+	resp, err := t.sendBuffered(ctx, target, raw, hdr)
 	if err != nil {
 		return nil, err
 	}
-
-	resp, err := t.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("transport: %w", err)
-	}
-	defer func() { resp.Body.Close() }() //nolint:errcheck // resp may be replaced by the 401 retry below
-
-	// A per-user token the upstream rejects is refreshed once and the request
-	// is repeated; a second rejection means the user has to sign in again.
-	if t.authType == AuthTypeOAuthUser && resp.StatusCode == http.StatusUnauthorized {
-		resp.Body.Close() //nolint:errcheck // the 401 body is not used
-		if refreshErr := t.refreshRejectedUserToken(ctx, req); refreshErr != nil {
-			return nil, fmt.Errorf("transport: %w", refreshErr)
-		}
-		retry, buildErr := t.buildAuthedRequest(ctx, target, raw, hdr)
-		if buildErr != nil {
-			return nil, buildErr
-		}
-		resp, err = t.client.Do(retry)
-		if err != nil {
-			return nil, fmt.Errorf("transport: %w", err)
-		}
-		if resp.StatusCode == http.StatusUnauthorized {
-			return nil, fmt.Errorf("transport: upstream rejected the user credential: %w", ErrUserAuthRequired)
-		}
-	}
+	defer resp.Body.Close()
 
 	// The limit reader is deliberately given rawPostMaxBodyBytes+1, one byte
 	// more than the ceiling this function actually enforces — see
@@ -1375,6 +1353,10 @@ type CallResult struct {
 // up. Skipping them avoids scopesMu — an exclusive lock — on every modern
 // hot-path call; only EraLegacy calls ever take it.
 func (t *HTTPTransport) Call(ctx context.Context, req *CallRequest, scope SessionScope) (*CallResult, error) {
+	scope, scopeErr := t.sessionScopeFor(ctx, scope)
+	if scopeErr != nil {
+		return nil, scopeErr
+	}
 	b, err := t.resolveBinding(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("resolve protocol era: %w", err)
@@ -1549,38 +1531,9 @@ func (t *HTTPTransport) Forward(ctx context.Context, raw []byte, hdr MapHeader) 
 	// deadline or cancellation ctx itself carries. Ownership of streamCancel
 	// passes to the idleTimeoutReader constructed below, which is in turn
 	// owned by the caller via ForwardResult.Body — see that type's doc.
-	streamCtx, streamCancel := context.WithCancel(ctx)
-	req = req.WithContext(streamCtx)
-
-	resp, err := t.streamClient.Do(req)
+	resp, streamCancel, err := t.sendStream(ctx, t.postTarget(b), raw, hdr, req)
 	if err != nil {
-		streamCancel()
-		return nil, fmt.Errorf("transport: %w", err)
-	}
-
-	// A per-user token the upstream rejects is refreshed once and the request
-	// is repeated, exactly as in rawPost.
-	if t.authType == AuthTypeOAuthUser && resp.StatusCode == http.StatusUnauthorized {
-		resp.Body.Close() //nolint:errcheck // the 401 body is not used
-		streamCancel()
-		if refreshErr := t.refreshRejectedUserToken(ctx, req); refreshErr != nil {
-			return nil, fmt.Errorf("transport: %w", refreshErr)
-		}
-		retry, buildErr := t.buildAuthedRequest(ctx, t.postTarget(b), raw, hdr)
-		if buildErr != nil {
-			return nil, buildErr
-		}
-		streamCtx, streamCancel = context.WithCancel(ctx)
-		resp, err = t.streamClient.Do(retry.WithContext(streamCtx))
-		if err != nil {
-			streamCancel()
-			return nil, fmt.Errorf("transport: %w", err)
-		}
-		if resp.StatusCode == http.StatusUnauthorized {
-			resp.Body.Close() //nolint:errcheck // the 401 body is not used
-			streamCancel()
-			return nil, fmt.Errorf("transport: upstream rejected the user credential: %w", ErrUserAuthRequired)
-		}
+		return nil, err
 	}
 
 	// See hasUnsolicitedContentEncoding's own doc for the decompression-bomb

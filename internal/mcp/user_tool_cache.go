@@ -26,6 +26,9 @@ type userToolEntry struct {
 	tools        []Tool
 	headerParams map[string][]HeaderParam
 	fetchedAt    time.Time
+	// gen is the cache generation when the fetch that produced the entry
+	// started. An entry whose generation is no longer current is never stored.
+	gen uint64
 }
 
 // UserToolCache caches the tool listings of servers that use per-user OAuth.
@@ -111,11 +114,14 @@ func (c *UserToolCache) fresh(serverID, userID string) *userToolEntry {
 // user's credential and no other user's.
 func (c *UserToolCache) fetch(ctx context.Context, serverID, userID string) (*userToolEntry, error) {
 	key := userToolKey(serverID, userID)
-	c.mu.Lock()
-	startGen := c.gen
-	c.mu.Unlock()
 
 	v, err, _ := c.flight.Do(key, func() (any, error) {
+		// The generation is captured where the upstream request starts, not
+		// where a caller arrives: a caller that joins a fetch begun before an
+		// invalidation must not publish its result under the newer generation.
+		c.mu.Lock()
+		startGen := c.gen
+		c.mu.Unlock()
 		listing, fetchErr := c.fetcher(ctx, serverID, userID)
 		if fetchErr != nil {
 			return nil, fetchErr
@@ -127,6 +133,7 @@ func (c *UserToolCache) fetch(ctx context.Context, serverID, userID string) (*us
 			tools:        copyTools(listing.Tools),
 			headerParams: copyHeaderParamMap(listing.HeaderParams),
 			fetchedAt:    time.Now(),
+			gen:          startGen,
 		}
 		return entry, nil
 	})
@@ -137,7 +144,7 @@ func (c *UserToolCache) fetch(ctx context.Context, serverID, userID string) (*us
 
 	c.mu.Lock()
 	var notify func(serverID, userID string)
-	if c.gen == startGen {
+	if c.gen == entry.gen {
 		var previous *userToolEntry
 		if el, ok := c.entries[key]; ok {
 			previous = el.Value.(*userToolEntry)
@@ -222,7 +229,8 @@ func (c *UserToolCache) HeaderParams(ctx context.Context, serverID, userID, tool
 }
 
 // Snapshot returns the cached tools of (serverID, userID) without any upstream
-// fetch. ok is false when nothing is cached.
+// fetch. ok is false when nothing fresh is cached: an expired entry is not
+// served.
 func (c *UserToolCache) Snapshot(serverID, userID string) (tools []Tool, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -230,18 +238,21 @@ func (c *UserToolCache) Snapshot(serverID, userID string) (tools []Tool, ok bool
 	if !found {
 		return nil, false
 	}
-	return copyTools(el.Value.(*userToolEntry).tools), true
+	e := el.Value.(*userToolEntry)
+	if time.Since(e.fetchedAt) >= c.maxAge {
+		return nil, false
+	}
+	return copyTools(e.tools), true
 }
 
 // ToolCount returns how many tools are cached for (serverID, userID), 0 when
-// nothing is cached.
+// nothing fresh is cached.
 func (c *UserToolCache) ToolCount(serverID, userID string) int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if el, ok := c.entries[userToolKey(serverID, userID)]; ok {
-		return len(el.Value.(*userToolEntry).tools)
+	tools, ok := c.Snapshot(serverID, userID)
+	if !ok {
+		return 0
 	}
-	return 0
+	return len(tools)
 }
 
 // FreshFor returns how long ago the listing of (serverID, userID) was fetched,

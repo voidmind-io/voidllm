@@ -38,6 +38,10 @@ type resolvedMCPServer struct {
 	OAuthTokenURL string
 	OAuthClientID string
 	OAuthScopes   string
+	// OAuthIssuer and OAuthResource complete the binding of a per-user OAuth
+	// server (see mcp.UserBinding); they are change detection only.
+	OAuthIssuer   string
+	OAuthResource string
 	Transport     *mcp.HTTPTransport // persistent, reusable; closed on eviction
 }
 
@@ -181,6 +185,8 @@ func (c *MCPTransportCache) LoadAll(servers []db.MCPServer) {
 			existing.OAuthTokenURL == s.OAuthTokenURL &&
 			existing.OAuthClientID == s.OAuthClientID &&
 			existing.OAuthScopes == s.OAuthScopes &&
+			existing.OAuthIssuer == s.OAuthIssuer &&
+			existing.OAuthResource == s.OAuthResource &&
 			existing.ProtocolVersion == s.ProtocolVersion {
 			next[s.ID] = existing
 			continue
@@ -234,6 +240,9 @@ func (c *MCPTransportCache) LoadAll(servers []db.MCPServer) {
 			}
 		}
 
+		transport := mcp.NewHTTPTransport(s.URL, s.AuthType, s.AuthHeader, plainToken, c.callTimeout, c.allowPrivate,
+			s.ID, c.oauthManager, oauthCfg, mcpClientInfo, mcp.ResolvePinnedVersion(s.ProtocolVersion), c.streamIdleTimeout)
+		transport.SetUserBinding(UserBindingOf(s))
 		next[s.ID] = &resolvedMCPServer{
 			ID:                   s.ID,
 			URL:                  s.URL,
@@ -244,9 +253,10 @@ func (c *MCPTransportCache) LoadAll(servers []db.MCPServer) {
 			OAuthTokenURL:        s.OAuthTokenURL,
 			OAuthClientID:        s.OAuthClientID,
 			OAuthScopes:          s.OAuthScopes,
+			OAuthIssuer:          s.OAuthIssuer,
+			OAuthResource:        s.OAuthResource,
 			ProtocolVersion:      s.ProtocolVersion,
-			Transport: mcp.NewHTTPTransport(s.URL, s.AuthType, s.AuthHeader, plainToken, c.callTimeout, c.allowPrivate,
-				s.ID, c.oauthManager, oauthCfg, mcpClientInfo, mcp.ResolvePinnedVersion(s.ProtocolVersion), c.streamIdleTimeout),
+			Transport:            transport,
 		}
 	}
 
@@ -294,4 +304,12 @@ func (c *MCPTransportCache) Len() int {
 // token grants for the same server.
 func (c *MCPTransportCache) OAuthManager() *mcp.OAuthTokenManager {
 	return c.oauthManager
+}
+
+// UserBindingOf returns the binding a transport for s passes to the per-user
+// token source: the server configuration a user's token must have been issued
+// for.
+func UserBindingOf(s *db.MCPServer) mcp.UserBinding {
+	b := s.OAuthUserBinding()
+	return mcp.UserBinding{Issuer: b.Issuer, TokenURL: b.TokenURL, ClientID: b.ClientID, Resource: b.Resource, ServerURL: b.ServerURL}
 }
