@@ -192,6 +192,11 @@ type NotifyScope struct {
 	// KeyID scopes delivery to subscribers whose own KeyIdentity.KeyID
 	// equals this value.
 	KeyID string
+	// UserID narrows a ServerID scope to the subscribers of one user: it is
+	// set for a change of what that single user sees on a server with
+	// per-user OAuth, whose listing differs from user to user. It has no
+	// effect on any other field.
+	UserID string
 }
 
 // matches reports whether a subscriber with the given identity should
@@ -220,6 +225,9 @@ func (n NotifyScope) matches(id KeyIdentity, checker AccessChecker) bool {
 	case n.TeamID != "":
 		return n.TeamID == id.TeamID
 	case n.ServerID != "":
+		if n.UserID != "" && n.UserID != id.UserID {
+			return false
+		}
 		return checker != nil && checker(id, n.ServerID, nil)
 	case n.OrgID != "":
 		return n.OrgID == id.OrgID

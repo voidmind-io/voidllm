@@ -674,7 +674,7 @@ type httpResult struct {
 // either function's hdr parameter is ever entitled to replace.
 func (t *HTTPTransport) protectedAuthHeaderName() string {
 	switch t.authType {
-	case "bearer", "oauth":
+	case "bearer", "oauth", AuthTypeOAuthUser:
 		return "Authorization"
 	case "header":
 		return t.authHeader
@@ -762,6 +762,12 @@ func (t *HTTPTransport) buildAuthedRequest(ctx context.Context, target string, r
 			return nil, fmt.Errorf("oauth token: %w", oauthErr)
 		}
 		req.Header.Set("Authorization", "Bearer "+oauthToken)
+	case AuthTypeOAuthUser:
+		userToken, userErr := t.userToken(ctx)
+		if userErr != nil {
+			return nil, fmt.Errorf("user token: %w", userErr)
+		}
+		req.Header.Set("Authorization", "Bearer "+userToken)
 	}
 
 	applyExtraHeaders(req, hdr, t.protectedAuthHeaderName())
@@ -790,7 +796,27 @@ func (t *HTTPTransport) rawPost(ctx context.Context, target string, raw []byte, 
 	if err != nil {
 		return nil, fmt.Errorf("transport: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { resp.Body.Close() }() //nolint:errcheck // resp may be replaced by the 401 retry below
+
+	// A per-user token the upstream rejects is refreshed once and the request
+	// is repeated; a second rejection means the user has to sign in again.
+	if t.authType == AuthTypeOAuthUser && resp.StatusCode == http.StatusUnauthorized {
+		resp.Body.Close() //nolint:errcheck // the 401 body is not used
+		if refreshErr := t.refreshRejectedUserToken(ctx, req); refreshErr != nil {
+			return nil, fmt.Errorf("transport: %w", refreshErr)
+		}
+		retry, buildErr := t.buildAuthedRequest(ctx, target, raw, hdr)
+		if buildErr != nil {
+			return nil, buildErr
+		}
+		resp, err = t.client.Do(retry)
+		if err != nil {
+			return nil, fmt.Errorf("transport: %w", err)
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			return nil, fmt.Errorf("transport: upstream rejected the user credential: %w", ErrUserAuthRequired)
+		}
+	}
 
 	// The limit reader is deliberately given rawPostMaxBodyBytes+1, one byte
 	// more than the ceiling this function actually enforces — see
@@ -1231,6 +1257,11 @@ func (t *HTTPTransport) resolveBinding(ctx context.Context) (*eraBinding, error)
 				// from any caller, gets a genuine probe attempt.
 				return nil, err
 			}
+			if t.authType == AuthTypeOAuthUser && isUserScopedFailure(err) {
+				// A missing or rejected credential of this one user says
+				// nothing about the upstream; never cache it for others.
+				return nil, err
+			}
 			t.resolution.Store(&bindingResolution{
 				err:      err,
 				errUntil: time.Now().Add(bindingProbeErrorTTL).UnixNano(),
@@ -1525,6 +1556,31 @@ func (t *HTTPTransport) Forward(ctx context.Context, raw []byte, hdr MapHeader) 
 	if err != nil {
 		streamCancel()
 		return nil, fmt.Errorf("transport: %w", err)
+	}
+
+	// A per-user token the upstream rejects is refreshed once and the request
+	// is repeated, exactly as in rawPost.
+	if t.authType == AuthTypeOAuthUser && resp.StatusCode == http.StatusUnauthorized {
+		resp.Body.Close() //nolint:errcheck // the 401 body is not used
+		streamCancel()
+		if refreshErr := t.refreshRejectedUserToken(ctx, req); refreshErr != nil {
+			return nil, fmt.Errorf("transport: %w", refreshErr)
+		}
+		retry, buildErr := t.buildAuthedRequest(ctx, t.postTarget(b), raw, hdr)
+		if buildErr != nil {
+			return nil, buildErr
+		}
+		streamCtx, streamCancel = context.WithCancel(ctx)
+		resp, err = t.streamClient.Do(retry.WithContext(streamCtx))
+		if err != nil {
+			streamCancel()
+			return nil, fmt.Errorf("transport: %w", err)
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			resp.Body.Close() //nolint:errcheck // the 401 body is not used
+			streamCancel()
+			return nil, fmt.Errorf("transport: upstream rejected the user credential: %w", ErrUserAuthRequired)
+		}
 	}
 
 	// See hasUnsolicitedContentEncoding's own doc for the decompression-bomb

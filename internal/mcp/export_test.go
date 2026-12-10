@@ -620,3 +620,8 @@ func (t *HTTPTransport) ScopedStateCount() int {
 
 // CheckDialAddress exposes checkDialAddress (the dial guard) for black-box tests.
 var CheckDialAddress = checkDialAddress
+
+// MatchesForTest exposes NotifyScope.matches to the mcp_test package.
+func (n NotifyScope) MatchesForTest(id KeyIdentity, checker AccessChecker) bool {
+	return n.matches(id, checker)
+}
