@@ -1194,6 +1194,7 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 	// client id makes the client mode manual. Switching away clears the
 	// discovered configuration; the update removes the users' tokens.
 	var prepared *oauthPrepared
+	undoDCR := func() {}
 	switch {
 	case effectiveAuthType == mcp.AuthTypeOAuthUser && (req.AuthType != nil && existing.AuthType != mcp.AuthTypeOAuthUser || req.URL != nil && *req.URL != existing.URL):
 		serverURL := existing.URL
@@ -1218,7 +1219,9 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 		}
 		// Register before the update: a failed registration must not commit a
 		// half-configured server.
-		if regErr := h.installDCR(ctx, existing, prepared, &params); regErr != nil {
+		var regErr error
+		undoDCR, regErr = h.installDCR(ctx, existing, prepared, &params)
+		if regErr != nil {
 			h.Log.ErrorContext(ctx, "update mcp server: register oauth client", slog.String("id", id), slog.String("error", regErr.Error()))
 			return apierror.Send(c, fiber.StatusBadGateway, "oauth_registration_failed",
 				"client registration with the authorization server failed")
@@ -1256,6 +1259,7 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 
 	s, err := h.DB.UpdateMCPServer(ctx, id, params)
 	if err != nil {
+		undoDCR()
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "MCP server not found")
 		}

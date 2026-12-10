@@ -86,6 +86,10 @@ func (w *oauthWorld) next(prefix string) string {
 }
 
 func (w *oauthWorld) serveAS(rw http.ResponseWriter, r *http.Request) {
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/.well-known/oauth-protected-resource/"); ok {
+		jsonOut(rw, map[string]any{"resource": w.as.URL + "/" + rest, "authorization_servers": []string{w.as.URL}, "scopes_supported": []string{"read"}})
+		return
+	}
 	switch r.URL.Path {
 	case "/.well-known/oauth-protected-resource":
 		jsonOut(rw, map[string]any{"resource": w.as.URL + "/mcp", "authorization_servers": []string{w.as.URL}, "scopes_supported": []string{"read"}})
@@ -1068,5 +1072,52 @@ func TestOAuthUser_IssuerSpecificCallbackRoute(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	if loc := resp.Header.Get("Location"); resp.StatusCode != fiber.StatusFound || !strings.Contains(loc, "oauth=error") {
 		t.Errorf("issuer-specific callback = %d %q, want a redirect with an error code", resp.StatusCode, loc)
+	}
+}
+
+func TestOAuthUser_UpdateFailureRemovesTheNewRegistration(t *testing.T) {
+	t.Parallel()
+	f := newOAuthFixture(t, "TestOAuthUser_UndoRegistration")
+	w := f.world
+	w.mu.Lock()
+	w.cimd, w.dcr = false, true
+	w.mu.Unlock()
+	ctx := context.Background()
+
+	create := func(alias string) string {
+		resp := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/me/mcp-servers", f.ownerKey,
+			map[string]any{"name": alias, "alias": alias, "url": w.as.URL + "/mcp", "auth_type": "oauth_user"})
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		var m map[string]any
+		if resp.StatusCode != fiber.StatusCreated || json.Unmarshal(raw, &m) != nil {
+			t.Fatalf("create %s = %d %s", alias, resp.StatusCode, raw)
+		}
+		return m["id"].(string)
+	}
+	create("taken")
+	id := create("moving")
+	if _, err := f.database.SQL().ExecContext(ctx, "DELETE FROM mcp_oauth_clients WHERE server_id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	before := w.registrations
+	w.mu.Unlock()
+
+	// The move registers anew, then the update collides on the alias: the
+	// registration made for it must not stay behind.
+	status := f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"alias": "taken", "url": w.as.URL + "/mcp2"})
+	if status != fiber.StatusConflict {
+		t.Fatalf("status = %d, want 409", status)
+	}
+	w.mu.Lock()
+	registered := w.registrations - before
+	w.mu.Unlock()
+	if registered != 1 {
+		t.Fatalf("registrations during the update = %d, want 1", registered)
+	}
+	var n int
+	if err := f.database.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_oauth_clients WHERE server_id = ?", id).Scan(&n); err != nil || n != 0 {
+		t.Errorf("registrations left behind by a failed update = %d, %v", n, err)
 	}
 }

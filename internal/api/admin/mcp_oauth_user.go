@@ -113,28 +113,46 @@ func (p *oauthPrepared) applyUpdate(params *db.UpdateMCPServerParams, svc *usera
 // registration leaves the server's configuration untouched. The update
 // installing the client is exempt from the purge of registered clients its own
 // binding change would otherwise trigger.
-func (h *Handler) installDCR(ctx context.Context, s *db.MCPServer, p *oauthPrepared, params *db.UpdateMCPServerParams) error {
+//
+// The returned undo removes a registration this call newly made; the caller
+// runs it when the update that was to install the client fails, so no
+// registration is left behind. It is a no-op for a reused registration.
+func (h *Handler) installDCR(ctx context.Context, s *db.MCPServer, p *oauthPrepared, params *db.UpdateMCPServerParams) (undo func(), err error) {
+	undo = func() {}
 	if p.mode != userauth.ClientModeDCR {
-		return nil
+		return undo, nil
 	}
 	regCtx, cancel := context.WithTimeout(ctx, oauthDiscoveryTimeout)
 	defer cancel()
 	reg, err := h.OAuthUser.RegisterClient(regCtx, s.ID, p.disc)
 	if err != nil {
-		return err
+		return undo, err
+	}
+	if reg.Created {
+		undo = func() {
+			if forgetErr := h.OAuthUser.ForgetRegistration(context.WithoutCancel(ctx), s.ID, p.disc.Issuer); forgetErr != nil {
+				h.Log.ErrorContext(ctx, "mcp oauth: remove unused client registration", slog.String("error", forgetErr.Error()))
+			}
+		}
+	}
+	if !reg.Created && s.OAuthClientID == reg.ClientID {
+		// The server already runs with this registration: nothing to install,
+		// and no new secret to invalidate the sign-ins started meanwhile.
+		return undo, nil
 	}
 	secret := ""
 	if reg.ClientSecret != "" {
 		enc, encErr := crypto.EncryptString(reg.ClientSecret, h.EncryptionKey, mcpServerAAD(s.ID))
 		if encErr != nil {
-			return errors.New("encrypt client secret")
+			undo()
+			return func() {}, errors.New("encrypt client secret")
 		}
 		secret = enc
 	}
 	params.OAuthClientID = &reg.ClientID
 	params.OAuthClientSecretEnc = &secret
 	params.KeepOAuthClients = true
-	return nil
+	return undo, nil
 }
 
 // finishOAuthUser completes the client identity of a server that was just
@@ -149,11 +167,13 @@ func (h *Handler) finishOAuthUser(ctx context.Context, s *db.MCPServer, p *oauth
 		ExpectedOAuthTokenURL: &s.OAuthTokenURL,
 		ExpectedAuthType:      &s.AuthType,
 	}
-	if err := h.installDCR(ctx, s, p, &update); err != nil {
+	undo, err := h.installDCR(ctx, s, p, &update)
+	if err != nil {
 		return nil, err
 	}
 	updated, err := h.DB.UpdateMCPServer(ctx, s.ID, update)
 	if err != nil {
+		undo()
 		return nil, fmt.Errorf("store registered client: %w", err)
 	}
 	return updated, nil
@@ -321,11 +341,13 @@ func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
 	update := db.UpdateMCPServerParams{}
 	prep.applyUpdate(&update, h.OAuthUser, server.OAuthScopes != "")
 	// Register first: a failed registration must not leave a half-updated server.
-	if regErr := h.installDCR(ctx, server, prep, &update); regErr != nil {
+	undoDCR, regErr := h.installDCR(ctx, server, prep, &update)
+	if regErr != nil {
 		h.Log.ErrorContext(ctx, "mcp oauth discover: register client", slog.String("error", regErr.Error()))
 		return apierror.Send(c, fiber.StatusBadGateway, "oauth_registration_failed", "client registration with the authorization server failed")
 	}
 	if _, err := h.DB.UpdateMCPServer(ctx, server.ID, update); err != nil {
+		undoDCR()
 		h.Log.ErrorContext(ctx, "mcp oauth discover: update server", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to store OAuth configuration")
 	}

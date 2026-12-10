@@ -92,12 +92,14 @@ type Application struct {
 	// redisBudget is budgetCounter when budgets are shared through Redis,
 	// kept by its concrete type because it has a worker to stop on shutdown.
 	// Nil when budgets are counted in memory.
-	redisBudget      *ratelimit.RedisBudgetCounter
-	loginThrottle    *auth.LoginThrottle
-	usageLogger      *usage.Logger
-	mcpLogger        *usage.MCPLogger
-	auditLogger      *audit.Logger
-	retentionCleaner *retention.Cleaner
+	redisBudget   *ratelimit.RedisBudgetCounter
+	loginThrottle *auth.LoginThrottle
+	// oauthCallbackThrottle limits the public MCP OAuth callback per address.
+	oauthCallbackThrottle *auth.LoginThrottle
+	usageLogger           *usage.Logger
+	mcpLogger             *usage.MCPLogger
+	auditLogger           *audit.Logger
+	retentionCleaner      *retention.Cleaner
 	// pricingManager serves the suggested list price catalog and refreshes it
 	// when settings.pricing.catalog_refresh is enabled.
 	pricingManager *pricing.Manager
@@ -809,7 +811,8 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		OnEvent:       mcpOAuthAuditSink(auditLogger),
 	})
 	adminHandler.OAuthUser = oauthUserService
-	adminHandler.OAuthCallbackThrottle = auth.NewLoginThrottle()
+	oauthCallbackThrottle := auth.NewLoginThrottle()
+	adminHandler.OAuthCallbackThrottle = oauthCallbackThrottle
 	adminHandler.UserTools = mcp.NewUserToolCache(adminHandler.MakeUserToolFetcher(), cfg.Settings.MCP.EffectiveToolCacheTTL(), 0)
 
 	// Wire the in-process reload callback so SetLicense can re-gate the
@@ -1349,45 +1352,46 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 
 	success = true
 	return &Application{
-		processStart:      processStart,
-		cfg:               cfg,
-		log:               log,
-		devMode:           devMode,
-		licHolder:         licHolder,
-		rawLicenseKey:     licenseKey,
-		bootstrapResult:   bootstrapResult,
-		database:          database,
-		encKey:            encKey,
-		hmacSecret:        hmacSecret,
-		registry:          registry,
-		keyCache:          keyCache,
-		keyReloader:       keyReloader,
-		accessCache:       accessCache,
-		aliasCache:        aliasCache,
-		mcpServerCache:    mcpServerCache,
-		mcpAccessCache:    mcpAccessCache,
-		mcpTransportCache: mcpTransportCache,
-		mcpListenManager:  mcpListenManager,
-		rateLimiter:       rateLimiter,
-		budgetCounter:     budgetCounter,
-		redisBudget:       redisBudget,
-		loginThrottle:     loginThrottle,
-		usageLogger:       usageLogger,
-		mcpLogger:         mcpLogger,
-		auditLogger:       auditLogger,
-		retentionCleaner:  retentionCleaner,
-		pricingManager:    pricingManager,
-		alertService:      alertService,
-		healthChecker:     healthChecker,
-		upstreamModels:    upstreamModels,
-		mcpHealthChecker:  mcpHealthChecker,
-		shutdownState:     shutdownState,
-		proxyHandler:      proxyHandler,
-		adminHandler:      adminHandler,
-		redisClient:       redisClient,
-		redisConn:         redisConn,
-		redisCancel:       redisCancel,
-		otelShutdown:      otelShutdownFn,
+		processStart:          processStart,
+		cfg:                   cfg,
+		log:                   log,
+		devMode:               devMode,
+		licHolder:             licHolder,
+		rawLicenseKey:         licenseKey,
+		bootstrapResult:       bootstrapResult,
+		database:              database,
+		encKey:                encKey,
+		hmacSecret:            hmacSecret,
+		registry:              registry,
+		keyCache:              keyCache,
+		keyReloader:           keyReloader,
+		accessCache:           accessCache,
+		aliasCache:            aliasCache,
+		mcpServerCache:        mcpServerCache,
+		mcpAccessCache:        mcpAccessCache,
+		mcpTransportCache:     mcpTransportCache,
+		mcpListenManager:      mcpListenManager,
+		rateLimiter:           rateLimiter,
+		budgetCounter:         budgetCounter,
+		redisBudget:           redisBudget,
+		loginThrottle:         loginThrottle,
+		oauthCallbackThrottle: oauthCallbackThrottle,
+		usageLogger:           usageLogger,
+		mcpLogger:             mcpLogger,
+		auditLogger:           auditLogger,
+		retentionCleaner:      retentionCleaner,
+		pricingManager:        pricingManager,
+		alertService:          alertService,
+		healthChecker:         healthChecker,
+		upstreamModels:        upstreamModels,
+		mcpHealthChecker:      mcpHealthChecker,
+		shutdownState:         shutdownState,
+		proxyHandler:          proxyHandler,
+		adminHandler:          adminHandler,
+		redisClient:           redisClient,
+		redisConn:             redisConn,
+		redisCancel:           redisCancel,
+		otelShutdown:          otelShutdownFn,
 	}, nil
 }
 
@@ -1448,7 +1452,7 @@ func (a *Application) Start() error {
 		}),
 		startTicker(5*time.Minute, func() {
 			a.budgetCounter.EvictStale()
-			a.loginThrottle.EvictStale()
+			a.evictStaleThrottles()
 		}),
 		startTicker(30*time.Second, func() {
 			metrics.CacheSize.WithLabelValues("keys").Set(float64(a.keyCache.Len()))
@@ -2071,4 +2075,11 @@ func buildPIIEngine(encKey []byte, cfg config.PIIConfig, log *slog.Logger) (*pii
 		slog.Int("custom_patterns", len(cfg.Patterns)),
 	)
 	return pii.NewEngine(piiSecret, detectors), nil
+}
+
+// evictStaleThrottles removes expired entries of the login throttle and of the
+// MCP OAuth callback throttle, bounding their memory.
+func (a *Application) evictStaleThrottles() {
+	a.loginThrottle.EvictStale()
+	a.oauthCallbackThrottle.EvictStale()
 }
