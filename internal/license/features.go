@@ -47,3 +47,12 @@ const CommunityMaxTeams = 3
 func CostBudgetsEnabled(lic License) bool {
 	return lic != nil && lic.HasFeature(FeatureCostReports)
 }
+
+// MCPUserOAuthEnabled reports whether lic allows per-user OAuth sign-in on
+// shared MCP servers (global, organization and team scope). Personal servers
+// need no license. It reuses FeatureCostReports, which every Pro license
+// carries, in the same way CostBudgetsEnabled does. A nil license reports
+// false.
+func MCPUserOAuthEnabled(lic License) bool {
+	return lic != nil && lic.HasFeature(FeatureCostReports)
+}

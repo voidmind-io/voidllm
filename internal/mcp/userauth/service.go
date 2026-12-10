@@ -116,11 +116,10 @@ type Service struct {
 // memoryToken is a decrypted access token held briefly in memory so the hot
 // path does not read and decrypt the stored row on every request.
 type memoryToken struct {
-	access   string
-	expires  time.Time
-	loaded   time.Time
-	binding  db.OAuthUserBinding
-	tokenRow string
+	access  string
+	expires time.Time
+	loaded  time.Time
+	binding db.OAuthUserBinding
 }
 
 var _ mcp.UserTokenSource = (*Service)(nil)

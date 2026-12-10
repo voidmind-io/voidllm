@@ -70,8 +70,13 @@ const toolsListHookDeadline = 3 * time.Second
 // OnToolsListHook. It is constructed once in app.go and its methods are wired
 // directly as function values into mcp.VoidLLMDeps.
 type codeModeService struct {
-	executor     *mcp.Executor
-	toolCache    *mcp.ToolCache
+	executor  *mcp.Executor
+	toolCache *mcp.ToolCache
+	// userTools and userSource serve servers with per-user OAuth: the caller
+	// sees the listing fetched with their own token, never the shared cache.
+	// Both nil leaves such servers without tools.
+	userTools    *mcp.UserToolCache
+	userSource   mcp.UserTokenSource
 	callMCPTool  func(ctx context.Context, ki *auth.KeyInfo, alias, tool string, args jsonx.RawMessage, codeMode bool, execID string) (jsonx.RawMessage, error)
 	db           codeModeDB
 	log          *slog.Logger
@@ -304,7 +309,7 @@ func (s *codeModeService) ExecuteCode(ctx context.Context, code string, serverAl
 
 		aliasToServerID[sv.Alias] = sv.ID
 
-		tools, toolErr := s.toolCache.GetTools(ctx, sv.ID)
+		tools, toolErr := s.serverTools(ctx, sv)
 		if toolErr != nil {
 			// A single server failure does not abort the whole execution.
 			s.log.LogAttrs(ctx, slog.LevelWarn, "code mode: get tools",
@@ -461,7 +466,7 @@ func (s *codeModeService) ListAccessibleMCPServers(ctx context.Context, codeMode
 				slog.String("server_id", sv.ID))
 			continue
 		}
-		toolCount := s.toolCache.ToolCount(sv.ID)
+		toolCount := s.serverToolCount(ctx, sv)
 		toolCount -= len(blocked)
 		if toolCount < 0 {
 			toolCount = 0
@@ -471,6 +476,9 @@ func (s *codeModeService) ListAccessibleMCPServers(ctx context.Context, codeMode
 			"name":              sv.Name,
 			"code_mode_enabled": sv.CodeModeEnabled,
 			"tool_count":        toolCount,
+		}
+		if sv.AuthType == mcp.AuthTypeOAuthUser {
+			entry["requires_sign_in"] = true
 		}
 		result = append(result, entry)
 	}
@@ -509,7 +517,7 @@ func (s *codeModeService) SearchMCPTools(ctx context.Context, query string, serv
 		if len(wantSet) > 0 && !wantSet[sv.Alias] {
 			continue
 		}
-		tools, toolErr := s.toolCache.GetTools(ctx, sv.ID)
+		tools, toolErr := s.serverTools(ctx, sv)
 		if toolErr != nil {
 			s.log.LogAttrs(ctx, slog.LevelWarn, "search mcp tools: get tools",
 				slog.String("server", sv.Alias),
@@ -855,6 +863,9 @@ func (s *codeModeService) toolsListHook() mcp.OnToolsListHook {
 		outputSchemas := make(map[string]map[string]jsonx.RawMessage, len(servers))
 		for _, sv := range servers {
 			cachedTools, ok := allCached[sv.ID]
+			if sv.AuthType == mcp.AuthTypeOAuthUser {
+				cachedTools, ok = s.cachedUserTools(ctx, sv)
+			}
 			if !ok || len(cachedTools) == 0 {
 				continue
 			}
@@ -940,4 +951,48 @@ func (s *codeModeService) finalizeToolsList(ctx, hctx context.Context, tools []m
 		}
 	}
 	return tools
+}
+
+// userAuthCtx returns ctx extended with the calling user's token source, so a
+// fetch of a per-user OAuth server's listing uses that user's own token. The
+// user is the one in ctx's key identity.
+func (s *codeModeService) userAuthCtx(ctx context.Context) (context.Context, string, bool) {
+	ki := mcp.KeyIdentityFromCtx(ctx)
+	if s.userTools == nil || s.userSource == nil || ki.UserID == "" {
+		return ctx, "", false
+	}
+	return mcp.WithUserAuth(ctx, mcp.UserAuth{UserID: ki.UserID, Source: s.userSource}), ki.UserID, true
+}
+
+// serverTools returns the tools of sv as the caller sees them: the shared
+// listing for ordinary servers, the caller's own for per-user OAuth servers.
+func (s *codeModeService) serverTools(ctx context.Context, sv db.MCPServer) ([]mcp.Tool, error) {
+	if sv.AuthType != mcp.AuthTypeOAuthUser {
+		return s.toolCache.GetTools(ctx, sv.ID)
+	}
+	uctx, userID, ok := s.userAuthCtx(ctx)
+	if !ok {
+		return nil, mcp.ErrUserAuthRequired
+	}
+	return s.userTools.GetTools(uctx, sv.ID, userID)
+}
+
+// serverToolCount returns how many tools of sv are cached for the caller.
+func (s *codeModeService) serverToolCount(ctx context.Context, sv db.MCPServer) int {
+	if sv.AuthType != mcp.AuthTypeOAuthUser {
+		return s.toolCache.ToolCount(sv.ID)
+	}
+	if _, userID, ok := s.userAuthCtx(ctx); ok {
+		return s.userTools.ToolCount(sv.ID, userID)
+	}
+	return 0
+}
+
+// cachedUserTools returns the caller's cached tools of a per-user OAuth
+// server without any upstream fetch.
+func (s *codeModeService) cachedUserTools(ctx context.Context, sv db.MCPServer) ([]mcp.Tool, bool) {
+	if _, userID, ok := s.userAuthCtx(ctx); ok {
+		return s.userTools.Snapshot(sv.ID, userID)
+	}
+	return nil, false
 }

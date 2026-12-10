@@ -581,8 +581,12 @@ func (h *Handler) HandleMCPProxy(c fiber.Ctx) error {
 		}
 	}
 
-	result, callErr := transport.Forward(c.Context(), body, hdr)
+	result, callErr := transport.Forward(h.userAuthCtx(c.Context(), ki), body, hdr)
 
+	if callErr != nil && errors.Is(callErr, mcp.ErrUserAuthRequired) {
+		h.recordMCPForwardOutcome(ki, alias, meta, time.Since(start), "auth_required", "call")
+		return c.Status(fiber.StatusUnauthorized).JSON(userAuthRequiredResponse(server, ki, id))
+	}
 	if callErr != nil {
 		h.recordMCPForwardOutcome(ki, alias, meta, time.Since(start), "transport_error", "call")
 		h.Log.ErrorContext(c.Context(), "mcp proxy: transport error",
@@ -1243,7 +1247,20 @@ func (h *Handler) CallMCPTool(ctx context.Context, ki *auth.KeyInfo, serverAlias
 	// time: the same request has typically already called GetTools moments
 	// earlier for this serverID (see ToolCache.HeaderParams' own doc).
 	var headerParams []mcp.HeaderParam
-	if h.ToolCache != nil {
+	ctx = h.userAuthCtx(ctx, ki)
+	perUser := server.AuthType == mcp.AuthTypeOAuthUser
+	sessionScope := mcp.SessionScope(ki.OrgID)
+	if perUser {
+		sessionScope = mcp.UserSessionScope(ki.OrgID, ki.UserID)
+	}
+	if perUser && h.UserTools != nil && ki.UserID != "" {
+		hp, hpErr := h.UserTools.HeaderParams(ctx, server.ID, ki.UserID, toolName)
+		if hpErr == nil {
+			headerParams = hp
+		} else if errors.Is(hpErr, mcp.ErrUserAuthRequired) {
+			return nil, h.userAuthRequiredToolError(serverAlias, server, ki)
+		}
+	} else if h.ToolCache != nil && !perUser {
 		hp, hpErr := h.ToolCache.HeaderParams(ctx, server.ID, toolName)
 		if hpErr != nil {
 			// Mirroring is additive: the JSON-RPC body remains authoritative
@@ -1271,7 +1288,7 @@ func (h *Handler) CallMCPTool(ctx context.Context, ki *auth.KeyInfo, serverAlias
 	// The caller's org ID scopes any legacy session this call establishes so
 	// it is never shared with another org that has access to the same global
 	// server (see mcp.SessionScope).
-	callResult, callErr := transport.Call(ctx, &mcp.CallRequest{Raw: body, HeaderParams: headerParams}, mcp.SessionScope(ki.OrgID))
+	callResult, callErr := transport.Call(ctx, &mcp.CallRequest{Raw: body, HeaderParams: headerParams}, sessionScope)
 	metricLabel := metrics.MCPServerLabel(serverAlias, server.IsPersonal())
 
 	duration := time.Since(start)
@@ -1302,6 +1319,9 @@ func (h *Handler) CallMCPTool(ctx context.Context, ki *auth.KeyInfo, serverAlias
 		})
 	}
 
+	if callErr != nil && errors.Is(callErr, mcp.ErrUserAuthRequired) {
+		return nil, h.userAuthRequiredToolError(serverAlias, server, ki)
+	}
 	if callErr != nil {
 		return nil, fmt.Errorf("CallMCPTool %s/%s: transport: %w", serverAlias, toolName, mcp.SanitizeDialError(callErr))
 	}
@@ -1347,6 +1367,9 @@ func (h *Handler) MakeToolFetcher() mcp.ToolFetcher {
 		if err != nil {
 			return nil, fmt.Errorf("tool fetcher %s: lookup: %w", serverID, err)
 		}
+		if server.AuthType == mcp.AuthTypeOAuthUser {
+			return nil, fmt.Errorf("tool fetcher %s: %w", serverID, mcp.ErrToolsPerUser)
+		}
 
 		var transport *mcp.HTTPTransport
 		var adHocFetch bool
@@ -1374,6 +1397,59 @@ func (h *Handler) MakeToolFetcher() mcp.ToolFetcher {
 		listing, err := transport.ListTools(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("tool fetcher %s: list tools: %w", serverID, mcp.SanitizeDialError(err))
+		}
+		return listing, nil
+	}
+}
+
+// userAuthRequiredToolError builds the error CallMCPTool returns when the
+// caller has no usable sign-in for a per-user OAuth server. The message names
+// the server and the VoidLLM path that starts the connection, nothing secret.
+func (h *Handler) userAuthRequiredToolError(alias string, server *db.MCPServer, ki *auth.KeyInfo) error {
+	if ki == nil || ki.UserID == "" {
+		return fmt.Errorf("CallMCPTool %s: %w: this server needs a personal sign-in and cannot be used with this key type", alias, mcp.ErrUserAuthRequired)
+	}
+	return fmt.Errorf("CallMCPTool %s: %w: connect your account in VoidLLM (POST /api/v1/mcp-servers/%s/oauth/connect)", alias, mcp.ErrUserAuthRequired, server.ID)
+}
+
+// MakeUserToolFetcher returns a UserToolFetcher that lists the tools of a
+// server with per-user OAuth as the given user sees them. The context it is
+// called with must carry the user's mcp.UserAuth (see userAuthCtx); nothing it
+// returns is shared with other users or persisted.
+func (h *Handler) MakeUserToolFetcher() mcp.UserToolFetcher {
+	return func(ctx context.Context, serverID, userID string) (*mcp.ToolListing, error) {
+		server, err := h.DB.GetMCPServer(ctx, serverID)
+		if err != nil {
+			return nil, fmt.Errorf("user tool fetcher %s: lookup: %w", serverID, err)
+		}
+		if server.AuthType != mcp.AuthTypeOAuthUser {
+			return nil, fmt.Errorf("user tool fetcher %s: server does not use per-user oauth", serverID)
+		}
+		var transport *mcp.HTTPTransport
+		var adHoc bool
+		if h.MCPTransportCache != nil {
+			if resolved, ok := h.MCPTransportCache.Get(server.ID); ok {
+				transport = resolved.Transport
+			}
+		}
+		if transport == nil {
+			adHoc = true
+			timeout := h.MCPCallTimeout
+			if timeout == 0 {
+				timeout = 30 * time.Second
+			}
+			var buildErr error
+			transport, buildErr = h.buildAdHocTransport(server, timeout)
+			if buildErr != nil {
+				return nil, fmt.Errorf("user tool fetcher %s: build transport: %w", serverID, buildErr)
+			}
+		}
+		if adHoc {
+			defer transport.Close() //nolint:errcheck
+		}
+		listing, err := transport.ListTools(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("user tool fetcher %s: list tools: %w", serverID, mcp.SanitizeDialError(err))
 		}
 		return listing, nil
 	}

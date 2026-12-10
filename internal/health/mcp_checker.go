@@ -39,6 +39,11 @@ type MCPServerHealth struct {
 	// serialized, and a personal server never gets Prometheus series because
 	// /metrics is unauthenticated and must not disclose its name or alias.
 	Personal bool `json:"-"`
+	// RequiresSignIn is true for a server whose users sign in with their own
+	// account (auth type oauth_user). Such a server is probed without a
+	// credential: a Bearer challenge counts as reachable and ToolCount stays
+	// zero, because the listing depends on the user.
+	RequiresSignIn bool `json:"requires_sign_in,omitempty"`
 }
 
 // MCPServerTarget holds the minimal fields needed to probe a single MCP
@@ -63,6 +68,9 @@ type MCPServerTarget struct {
 	// Personal is true for a personal (user scoped) server. No Prometheus
 	// series are written for it.
 	Personal bool
+	// PerUserAuth is true for a server with per-user OAuth (auth type
+	// oauth_user). It is probed without a credential.
+	PerUserAuth bool
 }
 
 // MCPHealthChecker periodically probes registered MCP servers via
@@ -250,7 +258,14 @@ func (c *MCPHealthChecker) runOne(t MCPServerTarget) {
 	defer cancel()
 
 	start := time.Now()
-	listing, err := transport.ListTools(ctx)
+	var listing *mcp.ToolListing
+	var err error
+	if t.PerUserAuth {
+		err = transport.ProbeReachable(ctx)
+		listing = &mcp.ToolListing{}
+	} else {
+		listing, err = transport.ListTools(ctx)
+	}
 	latencyMs := time.Since(start).Milliseconds()
 	if latencyMs == 0 {
 		latencyMs = 1
@@ -272,6 +287,7 @@ func (c *MCPHealthChecker) runOne(t MCPServerTarget) {
 	updated.ServerName = t.Name
 	updated.Alias = t.Alias
 	updated.Personal = t.Personal
+	updated.RequiresSignIn = t.PerUserAuth
 	updated.LastCheck = time.Now().UTC().Truncate(time.Second)
 
 	if err == nil {

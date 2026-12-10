@@ -39,6 +39,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/health"
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/mcp"
+	"github.com/voidmind-io/voidllm/internal/mcp/userauth"
 	"github.com/voidmind-io/voidllm/internal/metrics"
 	voidotel "github.com/voidmind-io/voidllm/internal/otel"
 	"github.com/voidmind-io/voidllm/internal/pii"
@@ -793,6 +794,23 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		SSOConfig:          cfg.Settings.SSO,
 		LoginThrottle:      loginThrottle,
 	}
+	// Per-user OAuth sign-in for MCP servers with auth type oauth_user. The
+	// service talks to authorization servers through an SSRF-safe client and
+	// reports connect, disconnect and refresh failure to the audit log with
+	// identifiers only. The tool cache of such servers is per user and is
+	// never persisted.
+	oauthUserService := userauth.NewService(userauth.Config{
+		DB:            database,
+		EncryptionKey: encKey,
+		HTTPClient:    &http.Client{Timeout: 30 * time.Second, Transport: mcp.NewSSRFSafeTransport(cfg.Settings.MCP.AllowPrivateURLs)},
+		PublicURL:     cfg.Server.PublicURL,
+		Servers:       mcpServerCache,
+		Log:           log.With(slog.String("component", "mcp_oauth")),
+		OnEvent:       mcpOAuthAuditSink(auditLogger),
+	})
+	adminHandler.OAuthUser = oauthUserService
+	adminHandler.UserTools = mcp.NewUserToolCache(adminHandler.MakeUserToolFetcher(), cfg.Settings.MCP.EffectiveToolCacheTTL(), 0)
+
 	// Wire the in-process reload callback so SetLicense can re-gate the
 	// model registry immediately after storing a new license, even on
 	// deployments that have no Redis (the default single-instance setup).
@@ -913,6 +931,8 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		executor:     adminHandler.CodeExecutor,
 		toolCache:    adminHandler.ToolCache,
 		callMCPTool:  adminHandler.CallMCPTool,
+		userTools:    adminHandler.UserTools,
+		userSource:   oauthUserService,
 		db:           database,
 		log:          log,
 		maxToolCalls: cfg.Settings.MCP.CodeMode.MaxToolCalls,
@@ -1188,6 +1208,13 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			codeModeServer.NotifyToolsListChanged(mcp.NotifyScope{ServerID: serverID})
 		})
 
+		// Trigger 1c: what one user sees on a per-user OAuth server changes
+		// (their first listing, a changed listing, a disconnect). Scoped to
+		// that user's own subscribers, never to the server's other users.
+		adminHandler.UserTools.SetOnChange(func(serverID, userID string) {
+			codeModeServer.NotifyToolsListChanged(mcp.NotifyScope{ServerID: serverID, UserID: userID})
+		})
+
 		// Trigger 1b: cmService writes data toolsListHook renders that
 		// ToolCache itself never tracks — today, only a changed inferred
 		// output schema (item 3, ExecuteCode's own OnToolResult callback in
@@ -1300,7 +1327,8 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 						Alias:  s.Alias,
 						Source: s.Source,
 
-						Personal: s.IsPersonal(),
+						Personal:    s.IsPersonal(),
+						PerUserAuth: s.AuthType == mcp.AuthTypeOAuthUser,
 					})
 				}
 				return targets
@@ -1410,6 +1438,11 @@ func (a *Application) Start() error {
 				return
 			}
 			a.aliasCache.Load(orgAliases, teamAliases)
+		}),
+		startTicker(10*time.Minute, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			a.adminHandler.OAuthUser.Cleanup(ctx)
 		}),
 		startTicker(5*time.Minute, func() {
 			a.budgetCounter.EvictStale()
@@ -1667,6 +1700,11 @@ func (a *Application) reconcileMCPListenTargets() {
 	targets := make([]mcp.ListenTarget, 0, len(servers))
 	for _, s := range servers {
 		if !s.IsActive {
+			continue
+		}
+		if s.AuthType == mcp.AuthTypeOAuthUser {
+			// Each user sees a different listing and holds a different token;
+			// there is no server-wide credential to hold a stream open with.
 			continue
 		}
 		if pinned := mcp.ResolvePinnedVersion(s.ProtocolVersion); pinned != "" && pinned.Era() == mcp.EraLegacy {

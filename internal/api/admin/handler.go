@@ -21,6 +21,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/health"
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/mcp"
+	"github.com/voidmind-io/voidllm/internal/mcp/userauth"
 	"github.com/voidmind-io/voidllm/internal/pricing"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
@@ -188,6 +189,13 @@ type Handler struct {
 	// ToolCache holds cached tool schemas from upstream MCP servers for use by
 	// Code Mode. Nil when Code Mode is disabled.
 	ToolCache *mcp.ToolCache
+	// OAuthUser performs per-user OAuth sign-in for MCP servers with auth type
+	// oauth_user and supplies the callers' tokens to the MCP transport. Nil
+	// disables such servers.
+	OAuthUser *userauth.Service
+	// UserTools caches the tool listings of oauth_user servers per (server,
+	// user). Nil disables listing them.
+	UserTools *mcp.UserToolCache
 	// CodeExecutor runs Code Mode JavaScript in sandboxed QJS runtimes.
 	// Nil when Code Mode is disabled.
 	CodeExecutor *mcp.Executor

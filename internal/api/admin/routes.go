@@ -21,6 +21,13 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	app.Get("/api/v1/invites/peek", handler.PeekInvite)
 	app.Post("/api/v1/invites/redeem", handler.RedeemInvite)
 
+	// MCP per-user OAuth: the authorization response lands here from the
+	// authorization server, and the client metadata document is fetched by it.
+	// Both are public; the callback is bound to the sign-in by its state and a
+	// cookie set when the sign-in started.
+	app.Get("/api/v1/mcp/oauth/callback", handler.OAuthCallback)
+	app.Get("/oauth/client-metadata.json", handler.ClientMetadata)
+
 	// SSO / OIDC routes — public, only registered when an SSO provider is configured.
 	if handler.SSOProvider != nil {
 		app.Get("/api/v1/auth/oidc/login", handler.OIDCLogin)
@@ -44,6 +51,7 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	api.Get("/me/available-models", handler.AvailableModels)
 	api.Get("/me/mcp-servers", handler.ListMyMCPServers)
 	api.Post("/me/mcp-servers", handler.CreateMyMCPServer)
+	api.Get("/me/mcp-connections", handler.ListMyMCPConnections)
 
 	// Own usage — no role restriction; any authenticated key sees its own data.
 	api.Get("/usage/me", handler.MyUsage)
@@ -243,6 +251,13 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	// Team-scoped MCP Servers.
 	api.Post("/orgs/:org_id/teams/:team_id/mcp-servers", auth.RequireRole(auth.RoleTeamAdmin), handler.CreateTeamMCPServer)
 	api.Get("/orgs/:org_id/teams/:team_id/mcp-servers", auth.RequireRole(auth.RoleMember), handler.ListTeamMCPServers)
+
+	// Per-user OAuth sign-in for MCP servers with auth type oauth_user.
+	api.Post("/mcp-servers/oauth-check", auth.RequireRole(auth.RoleMember), handler.CheckMCPServerOAuth)
+	api.Post("/mcp-servers/:server_id/oauth/discover", auth.RequireRole(auth.RoleMember), handler.DiscoverMCPServerOAuth)
+	api.Post("/mcp-servers/:server_id/oauth/connect", auth.RequireRole(auth.RoleMember), handler.ConnectMCPServer)
+	api.Get("/mcp-servers/:server_id/oauth/connection", auth.RequireRole(auth.RoleMember), handler.GetMCPServerConnection)
+	api.Delete("/mcp-servers/:server_id/oauth/connection", auth.RequireRole(auth.RoleMember), handler.DisconnectMCPServer)
 
 	// Shared MCP server operations — handler enforces scope-based ownership.
 	// Static sub-paths (activate, deactivate, test) are registered before

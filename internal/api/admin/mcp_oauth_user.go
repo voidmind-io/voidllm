@@ -1,0 +1,698 @@
+package admin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/voidmind-io/voidllm/internal/apierror"
+	"github.com/voidmind-io/voidllm/internal/auth"
+	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/jsonx"
+	"github.com/voidmind-io/voidllm/internal/license"
+	"github.com/voidmind-io/voidllm/internal/mcp"
+	"github.com/voidmind-io/voidllm/internal/mcp/userauth"
+	"github.com/voidmind-io/voidllm/pkg/crypto"
+)
+
+// oauthDiscoveryTimeout bounds discovery and dynamic registration done while
+// handling one request.
+const oauthDiscoveryTimeout = 30 * time.Second
+
+// oauthCallbackPath is where the authorization server sends the browser back.
+const oauthCallbackPath = "/api/v1/mcp/oauth/callback"
+
+// oauthUIPath is the UI page the callback returns the browser to.
+const oauthUIPath = "/mcp-servers"
+
+// oauthPrepared is the outcome of discovery for a server with auth type
+// oauth_user: what was found and how VoidLLM identifies itself.
+type oauthPrepared struct {
+	disc *userauth.Discovery
+	mode string
+}
+
+// oauthUserGate checks that per-user OAuth is available: a public URL must be
+// configured, and shared (non-personal) servers need a Pro license. It writes
+// the error response and returns errResponseWritten when the gate is closed.
+func (h *Handler) oauthUserGate(c fiber.Ctx, personal bool) error {
+	if h.OAuthUser == nil || !h.OAuthUser.Enabled() {
+		return responseWritten(apierror.Send(c, fiber.StatusBadRequest, "public_url_required",
+			"auth_type oauth_user requires server.public_url to be configured"))
+	}
+	if !personal && (h.License == nil || !license.MCPUserOAuthEnabled(h.License.Load())) {
+		return responseWritten(apierror.Send(c, fiber.StatusForbidden, "feature_unavailable",
+			"per-user sign-in on shared MCP servers requires a Pro license"))
+	}
+	return nil
+}
+
+// prepareOAuthUser discovers the OAuth configuration of serverURL and chooses
+// how VoidLLM identifies itself to the authorization server. manualClientID is
+// an administrator supplied client id, which takes precedence. It writes the
+// error response and returns errResponseWritten on failure.
+func (h *Handler) prepareOAuthUser(c fiber.Ctx, serverURL, manualClientID string, personal bool) (*oauthPrepared, error) {
+	if err := h.oauthUserGate(c, personal); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(c.Context(), oauthDiscoveryTimeout)
+	defer cancel()
+	disc, err := h.OAuthUser.Discover(ctx, serverURL)
+	if err != nil {
+		return nil, responseWritten(apierror.Send(c, fiber.StatusBadRequest, "oauth_discovery_failed", err.Error()))
+	}
+	mode, err := h.OAuthUser.ChooseClientMode(disc, manualClientID)
+	if err != nil {
+		return nil, responseWritten(apierror.Send(c, fiber.StatusBadRequest, "oauth_client_required", err.Error()))
+	}
+	return &oauthPrepared{disc: disc, mode: mode}, nil
+}
+
+// applyCreate copies the discovered configuration into create params.
+func (p *oauthPrepared) applyCreate(params *db.CreateMCPServerParams, svc *userauth.Service) {
+	params.OAuthTokenURL = p.disc.TokenEndpoint
+	params.OAuthIssuer = p.disc.Issuer
+	params.OAuthAuthorizationEndpoint = p.disc.AuthorizationEndpoint
+	params.OAuthRevocationEndpoint = p.disc.RevocationEndpoint
+	params.OAuthResource = p.disc.Resource
+	params.OAuthClientMode = p.mode
+	if params.OAuthScopes == "" {
+		params.OAuthScopes = p.disc.Scopes
+	}
+	if p.mode == userauth.ClientModeCIMD {
+		params.OAuthClientID = svc.ClientMetadataURL()
+	}
+}
+
+// applyUpdate copies the discovered configuration into update params.
+func (p *oauthPrepared) applyUpdate(params *db.UpdateMCPServerParams, svc *userauth.Service, scopesGiven bool) {
+	params.OAuthTokenURL = &p.disc.TokenEndpoint
+	params.OAuthIssuer = &p.disc.Issuer
+	params.OAuthAuthorizationEndpoint = &p.disc.AuthorizationEndpoint
+	params.OAuthRevocationEndpoint = &p.disc.RevocationEndpoint
+	params.OAuthResource = &p.disc.Resource
+	params.OAuthClientMode = &p.mode
+	if !scopesGiven {
+		params.OAuthScopes = &p.disc.Scopes
+	}
+	if p.mode == userauth.ClientModeCIMD {
+		id := svc.ClientMetadataURL()
+		params.OAuthClientID = &id
+	}
+}
+
+// finishOAuthUser completes the client identity of a server whose row exists:
+// it registers VoidLLM through dynamic client registration when that is the
+// chosen mode and stores the issued client on the row. It returns the current
+// row.
+func (h *Handler) finishOAuthUser(ctx context.Context, s *db.MCPServer, p *oauthPrepared) (*db.MCPServer, error) {
+	if p.mode != userauth.ClientModeDCR {
+		return s, nil
+	}
+	regCtx, cancel := context.WithTimeout(ctx, oauthDiscoveryTimeout)
+	defer cancel()
+	reg, err := h.OAuthUser.RegisterClient(regCtx, s.ID, p.disc)
+	if err != nil {
+		return nil, err
+	}
+	update := db.UpdateMCPServerParams{
+		OAuthClientID:         &reg.ClientID,
+		ExpectedURL:           &s.URL,
+		ExpectedOAuthTokenURL: &s.OAuthTokenURL,
+		ExpectedAuthType:      &s.AuthType,
+	}
+	if reg.ClientSecret != "" {
+		enc, encErr := crypto.EncryptString(reg.ClientSecret, h.EncryptionKey, mcpServerAAD(s.ID))
+		if encErr != nil {
+			return nil, errors.New("encrypt client secret")
+		}
+		update.OAuthClientSecretEnc = &enc
+	}
+	updated, err := h.DB.UpdateMCPServer(ctx, s.ID, update)
+	if err != nil {
+		return nil, fmt.Errorf("store registered client: %w", err)
+	}
+	return updated, nil
+}
+
+// userAuthCtx returns ctx extended with the calling user's token source, which
+// HTTPTransport uses for servers with per-user OAuth and ignores otherwise.
+func (h *Handler) userAuthCtx(ctx context.Context, ki *auth.KeyInfo) context.Context {
+	if h.OAuthUser == nil || ki == nil || ki.UserID == "" {
+		return ctx
+	}
+	return mcp.WithUserAuth(ctx, mcp.UserAuth{UserID: ki.UserID, Source: h.OAuthUser})
+}
+
+// userAuthRequiredResponse is the JSON-RPC error answered when the caller has
+// not connected an account for server. It carries the path that starts the
+// connection and nothing secret.
+func userAuthRequiredResponse(server *db.MCPServer, ki *auth.KeyInfo, id jsonx.RawMessage) mcp.Response {
+	message := "Connect your account for this MCP server in VoidLLM, then retry."
+	if ki == nil || ki.UserID == "" {
+		message = "This MCP server needs a personal sign-in; use a user key and connect your account in VoidLLM."
+	}
+	return mcp.Response{JSONRPC: "2.0", ID: id, Error: &mcp.Error{
+		Code:    mcp.CodeUserAuthRequired,
+		Message: message,
+		Data: map[string]string{
+			"server_id":    server.ID,
+			"server_alias": server.Alias,
+			"connect_path": "/api/v1/mcp-servers/" + server.ID + "/oauth/connect",
+		},
+	}}
+}
+
+// mcpOAuthDiscoveryResponse describes what discovery found.
+type mcpOAuthDiscoveryResponse struct {
+	Issuer                string `json:"issuer"`
+	AuthorizationEndpoint string `json:"authorization_endpoint"`
+	TokenEndpoint         string `json:"token_endpoint"`
+	Resource              string `json:"resource"`
+	Scopes                string `json:"scopes"`
+	// ClientMode is how VoidLLM identifies itself: manual, cimd or dcr.
+	ClientMode            string `json:"client_mode"`
+	RevocationSupported   bool   `json:"revocation_supported"`
+	IssParameterSupported bool   `json:"iss_parameter_supported"`
+}
+
+func discoveryResponse(p *oauthPrepared) mcpOAuthDiscoveryResponse {
+	return mcpOAuthDiscoveryResponse{
+		Issuer:                p.disc.Issuer,
+		AuthorizationEndpoint: p.disc.AuthorizationEndpoint,
+		TokenEndpoint:         p.disc.TokenEndpoint,
+		Resource:              p.disc.Resource,
+		Scopes:                p.disc.Scopes,
+		ClientMode:            p.mode,
+		RevocationSupported:   p.disc.RevocationEndpoint != "",
+		IssParameterSupported: p.disc.IssParameterSupported,
+	}
+}
+
+// mcpOAuthCheckRequest is the JSON body of CheckMCPServerOAuth.
+type mcpOAuthCheckRequest struct {
+	URL string `json:"url"`
+}
+
+// CheckMCPServerOAuth handles POST /api/v1/mcp-servers/oauth-check. It
+// discovers the OAuth configuration of an MCP server URL without storing
+// anything, so a UI can show the issuer, scopes and client mode before the
+// server is created.
+//
+// @Summary      Check the OAuth configuration of an MCP server URL
+// @Description  Discovers the protected resource and authorization server of an MCP server and reports issuer, scopes and how VoidLLM would identify itself. Nothing is stored. Requires server.public_url.
+// @Tags         mcp-servers
+// @Accept       json
+// @Produce      json
+// @Param        body  body      mcpOAuthCheckRequest  true  "Server URL"
+// @Success      200   {object}  mcpOAuthDiscoveryResponse
+// @Failure      400   {object}  swaggerErrorResponse
+// @Failure      401   {object}  swaggerErrorResponse
+// @Security     BearerAuth
+// @Router       /mcp-servers/oauth-check [post]
+func (h *Handler) CheckMCPServerOAuth(c fiber.Ctx) error {
+	var req mcpOAuthCheckRequest
+	if err := c.Bind().JSON(&req); err != nil || req.URL == "" {
+		return apierror.BadRequest(c, "url is required")
+	}
+	if err := validateMCPServerURL(c.Context(), h.hostResolver(), req.URL, h.MCPAllowPrivateURLs); err != nil {
+		return apierror.BadRequest(c, err.Error())
+	}
+	if h.OAuthUser == nil || !h.OAuthUser.Enabled() {
+		return apierror.Send(c, fiber.StatusBadRequest, "public_url_required",
+			"auth_type oauth_user requires server.public_url to be configured")
+	}
+	ctx, cancel := context.WithTimeout(c.Context(), oauthDiscoveryTimeout)
+	defer cancel()
+	disc, err := h.OAuthUser.Discover(ctx, req.URL)
+	if err != nil {
+		return apierror.Send(c, fiber.StatusBadRequest, "oauth_discovery_failed", err.Error())
+	}
+	mode, modeErr := h.OAuthUser.ChooseClientMode(disc, "")
+	if modeErr != nil {
+		// No automatic client identity: still report what was found. The
+		// administrator supplies a client id when creating the server.
+		mode = userauth.ClientModeManual
+	}
+	return c.JSON(discoveryResponse(&oauthPrepared{disc: disc, mode: mode}))
+}
+
+// DiscoverMCPServerOAuth handles POST /api/v1/mcp-servers/:server_id/oauth/discover.
+// It runs discovery again for a server with auth type oauth_user and stores
+// the result. A changed issuer, endpoint, resource or client disconnects the
+// users that were connected.
+//
+// @Summary      Discover the OAuth configuration of an MCP server
+// @Description  Re-runs discovery for a server with auth type oauth_user and stores issuer, endpoints, resource, scopes and client mode. Requires permission to modify the server.
+// @Tags         mcp-servers
+// @Produce      json
+// @Param        server_id  path      string  true  "MCP server ID"
+// @Success      200        {object}  mcpOAuthDiscoveryResponse
+// @Failure      400        {object}  swaggerErrorResponse
+// @Failure      401        {object}  swaggerErrorResponse
+// @Failure      403        {object}  swaggerErrorResponse
+// @Failure      404        {object}  swaggerErrorResponse
+// @Failure      500        {object}  swaggerErrorResponse
+// @Security     BearerAuth
+// @Router       /mcp-servers/{server_id}/oauth/discover [post]
+func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
+	ctx := c.Context()
+	server, err := h.DB.GetMCPServer(ctx, c.Params("server_id"))
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return apierror.NotFound(c, "MCP server not found")
+		}
+		h.Log.ErrorContext(ctx, "mcp oauth discover: get server", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to get MCP server")
+	}
+	ki := auth.KeyInfoFromCtx(c)
+	if permErr := checkMCPServerScopePermission(c, server, ki); permErr != nil {
+		return handled(permErr)
+	}
+	if server.AuthType != mcp.AuthTypeOAuthUser {
+		return apierror.BadRequest(c, "server does not use auth_type oauth_user")
+	}
+
+	manualID := ""
+	if server.OAuthClientMode == userauth.ClientModeManual {
+		manualID = server.OAuthClientID
+	}
+	prep, prepErr := h.prepareOAuthUser(c, server.URL, manualID, server.IsPersonal())
+	if prepErr != nil {
+		return handled(prepErr)
+	}
+	update := db.UpdateMCPServerParams{}
+	prep.applyUpdate(&update, h.OAuthUser, server.OAuthScopes != "")
+	updated, err := h.DB.UpdateMCPServer(ctx, server.ID, update)
+	if err != nil {
+		h.Log.ErrorContext(ctx, "mcp oauth discover: update server", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to store OAuth configuration")
+	}
+	if _, finishErr := h.finishOAuthUser(ctx, updated, prep); finishErr != nil {
+		h.Log.ErrorContext(ctx, "mcp oauth discover: register client", slog.String("error", finishErr.Error()))
+		return apierror.Send(c, fiber.StatusBadGateway, "oauth_registration_failed", "client registration with the authorization server failed")
+	}
+	h.refreshMCPCaches(ctx)
+	if h.UserTools != nil {
+		h.UserTools.InvalidateServer(server.ID)
+	}
+	return c.JSON(discoveryResponse(prep))
+}
+
+// mcpServerUsableForSignIn reports whether the caller may connect an account
+// for server: it applies the same visibility rules the MCP proxy does. It
+// writes the error response and returns errResponseWritten otherwise.
+func (h *Handler) mcpServerUsableForSignIn(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
+	if server.OwnerUserID != nil {
+		return checkPersonalMCPServerAccess(c, server, ki, false)
+	}
+	deny := func() error {
+		return responseWritten(apierror.NotFound(c, "MCP server not found"))
+	}
+	if ki == nil {
+		return responseWritten(apierror.Unauthorized(c, "authentication required"))
+	}
+	if auth.HasRole(ki.Role, auth.RoleSystemAdmin) {
+		return nil
+	}
+	switch {
+	case server.OrgID == nil:
+		var allowed bool
+		if h.MCPAccessCache != nil {
+			allowed = h.MCPAccessCache.Check(ki.OrgID, ki.TeamID, ki.ID, server.ID)
+		} else {
+			var accessErr error
+			allowed, accessErr = h.DB.CheckMCPAccess(c.Context(), ki.OrgID, ki.TeamID, ki.ID, server.ID)
+			if accessErr != nil {
+				h.Log.ErrorContext(c.Context(), "mcp oauth: check access", slog.String("error", accessErr.Error()))
+				return responseWritten(apierror.InternalError(c, "failed to check access"))
+			}
+		}
+		if !allowed {
+			return deny()
+		}
+	case *server.OrgID != ki.OrgID:
+		return deny()
+	case server.TeamID != nil && ki.TeamID != *server.TeamID && !auth.HasRole(ki.Role, auth.RoleOrgAdmin):
+		return deny()
+	}
+	return nil
+}
+
+// loadSignInServer loads the server of a sign-in route and checks that the
+// caller may use it and that it uses per-user OAuth. It writes the error
+// response and returns errResponseWritten otherwise.
+func (h *Handler) loadSignInServer(c fiber.Ctx) (*db.MCPServer, *auth.KeyInfo, error) {
+	ki, ok := requireMCPUserKey(c)
+	if !ok {
+		return nil, nil, errResponseWritten
+	}
+	ctx := c.Context()
+	server, err := h.DB.GetMCPServer(ctx, c.Params("server_id"))
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return nil, nil, responseWritten(apierror.NotFound(c, "MCP server not found"))
+		}
+		h.Log.ErrorContext(ctx, "mcp oauth: get server", slog.String("error", err.Error()))
+		return nil, nil, responseWritten(apierror.InternalError(c, "failed to get MCP server"))
+	}
+	if err := h.mcpServerUsableForSignIn(c, server, ki); err != nil {
+		return nil, nil, err
+	}
+	if server.AuthType != mcp.AuthTypeOAuthUser {
+		return nil, nil, responseWritten(apierror.BadRequest(c, "server does not use auth_type oauth_user"))
+	}
+	return server, ki, nil
+}
+
+// mcpOAuthConnectResponse is the JSON body returned by ConnectMCPServer.
+type mcpOAuthConnectResponse struct {
+	// AuthorizationURL is where the browser goes to sign in.
+	AuthorizationURL string `json:"authorization_url"`
+	// ExpiresAt is when the started sign-in stops being accepted.
+	ExpiresAt string `json:"expires_at"`
+}
+
+// ConnectMCPServer handles POST /api/v1/mcp-servers/:server_id/oauth/connect.
+// It starts the sign-in of the caller for a server with auth type oauth_user
+// and returns the authorization URL to open in the browser.
+//
+// @Summary      Start connecting an account to an MCP server
+// @Description  Starts the OAuth authorization of the calling user for a server with auth type oauth_user and returns the authorization URL. Requires a user key.
+// @Tags         mcp-servers
+// @Produce      json
+// @Param        server_id  path      string  true  "MCP server ID"
+// @Success      200        {object}  mcpOAuthConnectResponse
+// @Failure      400        {object}  swaggerErrorResponse
+// @Failure      401        {object}  swaggerErrorResponse
+// @Failure      403        {object}  swaggerErrorResponse
+// @Failure      404        {object}  swaggerErrorResponse
+// @Failure      409        {object}  swaggerErrorResponse
+// @Failure      500        {object}  swaggerErrorResponse
+// @Security     BearerAuth
+// @Router       /mcp-servers/{server_id}/oauth/connect [post]
+func (h *Handler) ConnectMCPServer(c fiber.Ctx) error {
+	server, ki, err := h.loadSignInServer(c)
+	if err != nil {
+		return handled(err)
+	}
+	if gateErr := h.oauthUserGate(c, server.IsPersonal()); gateErr != nil {
+		return handled(gateErr)
+	}
+	if !server.IsActive {
+		return apierror.Send(c, fiber.StatusConflict, "server_inactive", "MCP server is disabled")
+	}
+	ctx, cancel := context.WithTimeout(c.Context(), oauthDiscoveryTimeout)
+	defer cancel()
+	begin, err := h.OAuthUser.Begin(ctx, server, ki.UserID, ki.OrgID, oauthUIPath)
+	if err != nil {
+		switch {
+		case errors.Is(err, userauth.ErrNotEnabled):
+			return apierror.Send(c, fiber.StatusBadRequest, "public_url_required", "per-user sign-in requires server.public_url to be configured")
+		case errors.Is(err, userauth.ErrServerNotReady):
+			return apierror.Send(c, fiber.StatusConflict, "oauth_not_ready",
+				"the OAuth configuration of this server is incomplete or outdated; run discovery again")
+		}
+		h.Log.ErrorContext(c.Context(), "mcp oauth connect", slog.String("server_id", server.ID), slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to start sign-in")
+	}
+	c.Cookie(&fiber.Cookie{
+		Name:     userauth.CookieName(begin.State),
+		Value:    begin.State,
+		Path:     oauthCallbackPath,
+		MaxAge:   int(userauth.StateTTL.Seconds()),
+		Secure:   true,
+		HTTPOnly: true,
+		SameSite: fiber.CookieSameSiteLaxMode,
+	})
+	return c.JSON(mcpOAuthConnectResponse{
+		AuthorizationURL: begin.AuthorizationURL,
+		ExpiresAt:        db.FormatTimestamp(begin.ExpiresAt),
+	})
+}
+
+// OAuthCallback handles GET /api/v1/mcp/oauth/callback. It is public: the
+// browser arrives from the authorization server, bound to the sign-in by the
+// state and a cookie set when the sign-in started. It always answers with a
+// redirect to the UI carrying a fixed result code, never provider text.
+//
+// @Summary      OAuth callback for MCP server sign-in
+// @Description  Receives the authorization response of a per-user MCP server sign-in and redirects to the UI with oauth=connected or oauth=error and a fixed code.
+// @Tags         mcp-servers
+// @Param        state  query  string  false  "Opaque state"
+// @Param        code   query  string  false  "Authorization code"
+// @Param        iss    query  string  false  "Issuer identifier"
+// @Param        error  query  string  false  "Provider error code"
+// @Success      302
+// @Router       /mcp/oauth/callback [get]
+func (h *Handler) OAuthCallback(c fiber.Ctx) error {
+	c.Set("Cache-Control", "no-store")
+	c.Set("Referrer-Policy", "no-referrer")
+	if h.OAuthUser == nil || !h.OAuthUser.Enabled() {
+		return apierror.NotFound(c, "not found")
+	}
+	state := c.Query("state")
+	binding := ""
+	if state != "" {
+		binding = c.Cookies(userauth.CookieName(state))
+		c.Cookie(&fiber.Cookie{
+			Name:     userauth.CookieName(state),
+			Value:    "",
+			Path:     oauthCallbackPath,
+			MaxAge:   -1,
+			Secure:   true,
+			HTTPOnly: true,
+			SameSite: fiber.CookieSameSiteLaxMode,
+		})
+	}
+	done := h.OAuthUser.Complete(c.Context(), userauth.CallbackParams{
+		State:          state,
+		Code:           c.Query("code"),
+		Iss:            c.Query("iss"),
+		Error:          c.Query("error"),
+		BrowserBinding: binding,
+	})
+	target := h.OAuthUser.PublicURL() + oauthUIPath
+	q := url.Values{}
+	if done.ErrorCode == "" {
+		q.Set("oauth", "connected")
+	} else {
+		q.Set("oauth", "error")
+		q.Set("code", done.ErrorCode)
+	}
+	if done.ServerID != "" {
+		q.Set("server", done.ServerID)
+	}
+	return c.Redirect().Status(fiber.StatusFound).To(target + "?" + q.Encode())
+}
+
+// mcpOAuthConnectionResponse is the sign-in state of the caller for a server.
+type mcpOAuthConnectionResponse struct {
+	ServerID string `json:"server_id"`
+	// Status is connected, not_connected or refresh_failed.
+	Status      string `json:"status"`
+	Scopes      string `json:"scopes,omitempty"`
+	ConnectedAt string `json:"connected_at,omitempty"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+}
+
+func connectionResponse(serverID string, conn *userauth.Connection) mcpOAuthConnectionResponse {
+	return mcpOAuthConnectionResponse{
+		ServerID:    serverID,
+		Status:      conn.Status,
+		Scopes:      conn.Scopes,
+		ConnectedAt: conn.ConnectedAt,
+		ExpiresAt:   conn.ExpiresAt,
+	}
+}
+
+// GetMCPServerConnection handles GET /api/v1/mcp-servers/:server_id/oauth/connection.
+//
+// @Summary      Get the sign-in state for an MCP server
+// @Description  Returns whether the calling user has connected an account for a server with auth type oauth_user.
+// @Tags         mcp-servers
+// @Produce      json
+// @Param        server_id  path      string  true  "MCP server ID"
+// @Success      200        {object}  mcpOAuthConnectionResponse
+// @Failure      400        {object}  swaggerErrorResponse
+// @Failure      401        {object}  swaggerErrorResponse
+// @Failure      403        {object}  swaggerErrorResponse
+// @Failure      404        {object}  swaggerErrorResponse
+// @Failure      500        {object}  swaggerErrorResponse
+// @Security     BearerAuth
+// @Router       /mcp-servers/{server_id}/oauth/connection [get]
+func (h *Handler) GetMCPServerConnection(c fiber.Ctx) error {
+	server, ki, err := h.loadSignInServer(c)
+	if err != nil {
+		return handled(err)
+	}
+	if h.OAuthUser == nil {
+		return c.JSON(mcpOAuthConnectionResponse{ServerID: server.ID, Status: userauth.StateNotConnected})
+	}
+	conn, err := h.OAuthUser.Connection(c.Context(), server, ki.UserID)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "mcp oauth connection", slog.String("server_id", server.ID), slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to read connection")
+	}
+	return c.JSON(connectionResponse(server.ID, conn))
+}
+
+// DisconnectMCPServer handles DELETE /api/v1/mcp-servers/:server_id/oauth/connection.
+//
+// @Summary      Disconnect the account from an MCP server
+// @Description  Deletes the calling user's tokens for a server with auth type oauth_user and asks the authorization server to revoke them.
+// @Tags         mcp-servers
+// @Param        server_id  path  string  true  "MCP server ID"
+// @Success      204
+// @Failure      400  {object}  swaggerErrorResponse
+// @Failure      401  {object}  swaggerErrorResponse
+// @Failure      403  {object}  swaggerErrorResponse
+// @Failure      404  {object}  swaggerErrorResponse
+// @Failure      500  {object}  swaggerErrorResponse
+// @Security     BearerAuth
+// @Router       /mcp-servers/{server_id}/oauth/connection [delete]
+func (h *Handler) DisconnectMCPServer(c fiber.Ctx) error {
+	server, ki, err := h.loadSignInServer(c)
+	if err != nil {
+		return handled(err)
+	}
+	if h.OAuthUser == nil {
+		return c.SendStatus(fiber.StatusNoContent)
+	}
+	if _, err := h.OAuthUser.Disconnect(c.Context(), server, ki.UserID); err != nil {
+		h.Log.ErrorContext(c.Context(), "mcp oauth disconnect", slog.String("server_id", server.ID), slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to disconnect")
+	}
+	if h.UserTools != nil {
+		h.UserTools.Invalidate(server.ID, ki.UserID)
+	}
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
+// myMCPConnectionResponse is one connected account of the caller.
+type myMCPConnectionResponse struct {
+	mcpOAuthConnectionResponse
+	Alias string `json:"alias"`
+	Name  string `json:"name"`
+	// Scope is the scope of the server: global, org, team or user.
+	Scope string `json:"scope"`
+}
+
+// ListMyMCPConnections handles GET /api/v1/me/mcp-connections.
+//
+// @Summary      List my connected MCP accounts
+// @Description  Lists the MCP servers the calling user has connected an account for.
+// @Tags         mcp-servers
+// @Produce      json
+// @Success      200  {array}   myMCPConnectionResponse
+// @Failure      401  {object}  swaggerErrorResponse
+// @Failure      403  {object}  swaggerErrorResponse
+// @Failure      500  {object}  swaggerErrorResponse
+// @Security     BearerAuth
+// @Router       /me/mcp-connections [get]
+func (h *Handler) ListMyMCPConnections(c fiber.Ctx) error {
+	ki, ok := requireMCPUserKey(c)
+	if !ok {
+		return nil
+	}
+	ctx := c.Context()
+	rows, err := h.DB.ListMCPUserTokensByUser(ctx, ki.UserID)
+	if err != nil {
+		h.Log.ErrorContext(ctx, "list mcp connections", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to list connections")
+	}
+	out := make([]myMCPConnectionResponse, 0, len(rows))
+	for i := range rows {
+		server, getErr := h.DB.GetMCPServer(ctx, rows[i].ServerID)
+		if getErr != nil || !mcpServerUsableByCaller(server, ki) {
+			continue
+		}
+		out = append(out, myMCPConnectionResponse{
+			mcpOAuthConnectionResponse: connectionResponse(server.ID, userauth.ConnectionOf(server, &rows[i])),
+			Alias:                      server.Alias,
+			Name:                       server.Name,
+			Scope:                      mcpServerToResponse(server).Scope,
+		})
+	}
+	return c.JSON(out)
+}
+
+// ClientMetadata handles GET /oauth/client-metadata.json. It serves VoidLLM's
+// OAuth client ID metadata document, whose URL is the client id used with
+// authorization servers that support such documents.
+//
+// @Summary      OAuth client ID metadata document
+// @Description  Public document identifying VoidLLM as an OAuth client to authorization servers.
+// @Tags         mcp-servers
+// @Produce      json
+// @Success      200
+// @Failure      404  {object}  swaggerErrorResponse
+// @Router       /oauth/client-metadata.json [get]
+func (h *Handler) ClientMetadata(c fiber.Ctx) error {
+	if h.OAuthUser == nil || !h.OAuthUser.Enabled() {
+		return apierror.NotFound(c, "not found")
+	}
+	doc, err := h.OAuthUser.ClientMetadataDocument()
+	if err != nil {
+		return apierror.InternalError(c, "failed to build client metadata")
+	}
+	c.Set("Content-Type", "application/json")
+	c.Set("Cache-Control", "public, max-age=3600")
+	return c.Send(doc)
+}
+
+// userToolsRefreshCooldown is the shortest time between two forced refreshes of
+// one user's tool listing.
+const userToolsRefreshCooldown = 60 * time.Second
+
+// userTools returns the tools the caller sees on a server with per-user OAuth,
+// fetched with the caller's own token. It writes the error response and
+// returns errResponseWritten on failure.
+func (h *Handler) userTools(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) ([]mcp.Tool, error) {
+	if h.UserTools == nil || ki == nil || ki.UserID == "" {
+		return nil, responseWritten(apierror.Send(c, fiber.StatusConflict, "oauth_connection_required",
+			"this server lists tools per user; use a user key and connect your account"))
+	}
+	ctx := h.userAuthCtx(c.Context(), ki)
+	tools, err := h.UserTools.GetTools(ctx, server.ID, ki.UserID)
+	if err != nil {
+		return nil, h.userToolsError(c, server, err)
+	}
+	return tools, nil
+}
+
+// userToolsError answers a failed per-user tool fetch.
+func (h *Handler) userToolsError(c fiber.Ctx, server *db.MCPServer, err error) error {
+	if errors.Is(err, mcp.ErrUserAuthRequired) {
+		return responseWritten(apierror.Send(c, fiber.StatusConflict, "oauth_connection_required",
+			"connect your account for this MCP server first"))
+	}
+	h.Log.ErrorContext(c.Context(), "mcp user tools",
+		slog.String("server_id", server.ID), slog.String("alias", server.Alias), slog.String("error", err.Error()))
+	return responseWritten(apierror.Send(c, fiber.StatusBadGateway, "upstream_error",
+		"failed to retrieve tools from upstream MCP server"))
+}
+
+// refreshUserTools answers POST .../refresh-tools for a server with per-user
+// OAuth: it re-fetches the caller's own listing. Callers return its result
+// through handled.
+func (h *Handler) refreshUserTools(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
+	if h.UserTools == nil || ki == nil || ki.UserID == "" {
+		return responseWritten(apierror.Send(c, fiber.StatusConflict, "oauth_connection_required",
+			"this server lists tools per user; use a user key and connect your account"))
+	}
+	if age := h.UserTools.FreshFor(server.ID, ki.UserID); age >= 0 && age < userToolsRefreshCooldown {
+		return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
+			"error":               "tool cache was refreshed recently, try again later",
+			"retry_after_seconds": int((userToolsRefreshCooldown - age).Seconds()),
+		})
+	}
+	if err := h.UserTools.Refresh(h.userAuthCtx(c.Context(), ki), server.ID, ki.UserID); err != nil {
+		return h.userToolsError(c, server, err)
+	}
+	return c.JSON(mcpRefreshToolsResponse{ToolCount: h.UserTools.ToolCount(server.ID, ki.UserID)})
+}
