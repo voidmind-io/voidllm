@@ -1176,13 +1176,16 @@ func TestOAuthUser_MovingAServerKeepsTheRegistrationInUse(t *testing.T) {
 	}
 }
 
-func TestOAuthUser_ManualClientIsRecordedForTheRedirectURI(t *testing.T) {
+func TestOAuthUser_ManualClientRegistersTheShownRedirectURI(t *testing.T) {
 	t.Parallel()
-	f := newOAuthFixture(t, "TestOAuthUser_ManualRecord")
+	f := newOAuthFixture(t, "TestOAuthUser_ManualRedirect")
+	f.handler.OAuthProbeCooldown = time.Nanosecond
 	w := f.world
 	ctx := context.Background()
+	wantRedirect := oauthPublicURL + "/api/v1/mcp/oauth/callback"
 	resp := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/me/mcp-servers", f.ownerKey, map[string]any{
-		"name": "manual", "alias": "manual", "url": w.as.URL + "/mcp", "auth_type": "oauth_user", "oauth_client_id": "pre-registered",
+		"name": "manual", "alias": "manual", "url": w.as.URL + "/mcp", "auth_type": "oauth_user",
+		"oauth_client_id": "pre-registered", "oauth_client_secret": "s3cret", "oauth_scopes": "custom scope",
 	})
 	raw, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
@@ -1191,24 +1194,41 @@ func TestOAuthUser_ManualClientIsRecordedForTheRedirectURI(t *testing.T) {
 		t.Fatalf("create = %d %s", resp.StatusCode, raw)
 	}
 	id := created["id"].(string)
-	rec, err := f.database.GetMCPOAuthClient(ctx, id, w.as.URL)
-	if err != nil || rec.ClientID != "pre-registered" || rec.RedirectURI != oauthPublicURL+"/api/v1/mcp/oauth/callback" {
-		t.Fatalf("record = %+v, %v", rec, err)
+	if created["oauth_redirect_uri"] != wantRedirect {
+		t.Errorf("oauth_redirect_uri = %v, want %s", created["oauth_redirect_uri"], wantRedirect)
+	}
+	// A manual client leaves no registration row: there is nothing to register.
+	var rows int
+	if err := f.database.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_oauth_clients WHERE server_id = ?", id).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("registration rows of a manual client = %d, %v", rows, err)
 	}
 	f.reloadCache(t)
 	if _, _, status := f.connect(t, f.ownerKey, id); status != fiber.StatusOK {
 		t.Fatalf("connect = %d", status)
 	}
 
-	// A new client id is recorded as part of the update; a record that does not
-	// name the sign-in's redirect URI stops the sign-in with a clear conflict.
+	// A PATCH that only changes the client id keeps the configured scopes.
 	if status := f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_client_id": "second"}); status != fiber.StatusOK {
 		t.Fatalf("change client id = %d", status)
 	}
-	if rec, err = f.database.GetMCPOAuthClient(ctx, id, w.as.URL); err != nil || rec.ClientID != "second" {
-		t.Errorf("record after the change = %+v, %v", rec, err)
+	srv, err := f.database.GetMCPServer(ctx, id)
+	if err != nil || srv.OAuthClientID != "second" || srv.OAuthScopes != "custom scope" || srv.OAuthClientMode != "manual" {
+		t.Fatalf("after the client id change: %+v, %v; want scopes kept", srv, err)
 	}
-	if _, err := f.database.SQL().ExecContext(ctx, "UPDATE mcp_oauth_clients SET redirect_uri = 'https://old.example/cb'"); err != nil {
+
+	// An explicit empty client id is refused, not stored.
+	for _, empty := range []string{""} {
+		if status := f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_client_id": empty}); status != fiber.StatusBadRequest {
+			t.Errorf("empty oauth_client_id = %d, want 400", status)
+		}
+	}
+	if srv, _ = f.database.GetMCPServer(ctx, id); srv.OAuthClientID != "second" {
+		t.Errorf("the client id is %q after a refused update", srv.OAuthClientID)
+	}
+
+	// The URI a sign-in would send changes: the administrator has to register
+	// it first. The sign-in says so, and rediscovery shows the new URI.
+	if _, err := f.database.SQL().ExecContext(ctx, "UPDATE mcp_servers SET oauth_redirect_uri = 'https://old.example/cb' WHERE id = ?", id); err != nil {
 		t.Fatal(err)
 	}
 	f.restoreKeys()
@@ -1218,5 +1238,62 @@ func TestOAuthUser_ManualClientIsRecordedForTheRedirectURI(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != fiber.StatusConflict || !strings.Contains(string(raw), "oauth_not_ready") {
 		t.Errorf("connect with an unregistered redirect URI = %d %s, want 409 oauth_not_ready", resp.StatusCode, raw)
+	}
+	resp = mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/mcp-servers/"+id+"/oauth/discover", f.ownerKey, nil)
+	raw, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	var disc map[string]any
+	if resp.StatusCode != fiber.StatusOK || json.Unmarshal(raw, &disc) != nil || disc["redirect_uri"] != wantRedirect || disc["redirect_uri_changed"] != true || disc["client_mode"] != "manual" {
+		t.Fatalf("rediscovery = %d %s", resp.StatusCode, raw)
+	}
+	f.reloadCache(t)
+	if _, _, status := f.connect(t, f.ownerKey, id); status != fiber.StatusOK {
+		t.Errorf("connect after rediscovery = %d", status)
+	}
+
+	// Going back to automatic client identification is a deliberate switch.
+	resp = mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/mcp-servers/"+id+"/oauth/discover", f.ownerKey, map[string]any{"reset_client": true})
+	raw, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("reset = %d %s", resp.StatusCode, raw)
+	}
+	srv, err = f.database.GetMCPServer(ctx, id)
+	if err != nil || srv.OAuthClientMode != "cimd" || srv.OAuthClientID != oauthPublicURL+"/oauth/client-metadata.json" || srv.OAuthClientSecretEnc != nil && *srv.OAuthClientSecretEnc != "" {
+		t.Errorf("after reset_client: %+v, %v; want cimd with no secret", srv, err)
+	}
+	if srv.OAuthScopes != "custom scope" {
+		t.Errorf("scopes after reset = %q, want the configured ones kept", srv.OAuthScopes)
+	}
+}
+
+func TestOAuthUser_MetadataScopesApplyOnlyWhenNoneAreConfigured(t *testing.T) {
+	t.Parallel()
+	f := newOAuthFixture(t, "TestOAuthUser_ScopesDefault")
+	w := f.world
+	ctx := context.Background()
+	resp := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/me/mcp-servers", f.ownerKey, map[string]any{
+		"name": "auto", "alias": "auto", "url": w.as.URL + "/mcp", "auth_type": "oauth_user",
+	})
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	var created map[string]any
+	if resp.StatusCode != fiber.StatusCreated || json.Unmarshal(raw, &created) != nil {
+		t.Fatalf("create = %d %s", resp.StatusCode, raw)
+	}
+	id := created["id"].(string)
+	if created["oauth_scopes"] != "read offline_access" {
+		t.Fatalf("scopes without configuration = %v, want the metadata's", created["oauth_scopes"])
+	}
+	// The administrator narrows them; a PATCH of only the client id keeps that.
+	if status := f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_scopes": "read"}); status != fiber.StatusOK {
+		t.Fatalf("set scopes = %d", status)
+	}
+	if status := f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_client_id": "pre-registered"}); status != fiber.StatusOK {
+		t.Fatalf("change client id = %d", status)
+	}
+	srv, err := f.database.GetMCPServer(ctx, id)
+	if err != nil || srv.OAuthScopes != "read" {
+		t.Errorf("scopes = %q, %v; the configured scopes were overwritten", srv.OAuthScopes, err)
 	}
 }

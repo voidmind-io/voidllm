@@ -1143,6 +1143,14 @@ definitions:
         description: Status is connected, not_connected or refresh_failed.
         type: string
     type: object
+  internal_api_admin.mcpOAuthDiscoverRequest:
+    properties:
+      reset_client:
+        description: |-
+          ResetClient drops a client entered by hand and its secret and selects the
+          client identity automatically again.
+        type: boolean
+    type: object
   internal_api_admin.mcpOAuthDiscoveryResponse:
     properties:
       authorization_endpoint:
@@ -1161,6 +1169,12 @@ definitions:
           authorization server for a manual client. It is specific to the issuer
           when the server does not return the iss parameter.
         type: string
+      redirect_uri_changed:
+        description: |-
+          RedirectURIChanged is set by rediscovery when the redirect URI differs
+          from the one the server had: a client entered by hand has to be
+          registered for the new one.
+        type: boolean
       resource:
         type: string
       revocation_supported:
@@ -1210,6 +1224,11 @@ definitions:
           resource.
         type: string
       oauth_issuer:
+        type: string
+      oauth_redirect_uri:
+        description: |-
+          OAuthRedirectURI is the redirect URI sign-ins send as of the last
+          discovery: the one to register upstream for a client entered by hand.
         type: string
       oauth_resource:
         type: string
@@ -3596,6 +3615,11 @@ paths:
         name: server_id
         required: true
         type: string
+      - description: Options
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/internal_api_admin.mcpOAuthDiscoverRequest'
       produces:
       - application/json
       responses:

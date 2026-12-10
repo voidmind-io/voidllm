@@ -81,6 +81,7 @@ func (p *oauthPrepared) applyCreate(params *db.CreateMCPServerParams, svc *usera
 	params.OAuthAuthorizationEndpoint = p.disc.AuthorizationEndpoint
 	params.OAuthRevocationEndpoint = p.disc.RevocationEndpoint
 	params.OAuthResource = p.disc.Resource
+	params.OAuthRedirectURI = svc.RedirectURIFor(p.disc.Issuer, p.disc.IssParameterSupported)
 	params.OAuthClientMode = p.mode
 	if params.OAuthScopes == "" {
 		params.OAuthScopes = p.disc.Scopes
@@ -97,6 +98,8 @@ func (p *oauthPrepared) applyUpdate(params *db.UpdateMCPServerParams, svc *usera
 	params.OAuthAuthorizationEndpoint = &p.disc.AuthorizationEndpoint
 	params.OAuthRevocationEndpoint = &p.disc.RevocationEndpoint
 	params.OAuthResource = &p.disc.Resource
+	redirectURI := svc.RedirectURIFor(p.disc.Issuer, p.disc.IssParameterSupported)
+	params.OAuthRedirectURI = &redirectURI
 	params.OAuthClientMode = &p.mode
 	if !scopesGiven {
 		params.OAuthScopes = &p.disc.Scopes
@@ -162,12 +165,6 @@ func (h *Handler) installDCR(ctx context.Context, s *db.MCPServer, p *oauthPrepa
 // created: when dynamic registration is the chosen mode it registers VoidLLM
 // and stores the issued client on the row. It returns the current row.
 func (h *Handler) finishOAuthUser(ctx context.Context, s *db.MCPServer, p *oauthPrepared) (*db.MCPServer, error) {
-	if p.mode == userauth.ClientModeManual {
-		if err := h.OAuthUser.RecordManualClient(ctx, s.ID, p.disc, s.OAuthClientID); err != nil {
-			return nil, fmt.Errorf("record manual client: %w", err)
-		}
-		return s, nil
-	}
 	if p.mode != userauth.ClientModeDCR {
 		return s, nil
 	}
@@ -231,6 +228,17 @@ type mcpOAuthDiscoveryResponse struct {
 	// authorization server for a manual client. It is specific to the issuer
 	// when the server does not return the iss parameter.
 	RedirectURI string `json:"redirect_uri"`
+	// RedirectURIChanged is set by rediscovery when the redirect URI differs
+	// from the one the server had: a client entered by hand has to be
+	// registered for the new one.
+	RedirectURIChanged bool `json:"redirect_uri_changed,omitempty"`
+}
+
+// mcpOAuthDiscoverRequest is the optional JSON body of DiscoverMCPServerOAuth.
+type mcpOAuthDiscoverRequest struct {
+	// ResetClient drops a client entered by hand and its secret and selects the
+	// client identity automatically again.
+	ResetClient bool `json:"reset_client"`
 }
 
 func (h *Handler) discoveryResponse(p *oauthPrepared) mcpOAuthDiscoveryResponse {
@@ -308,7 +316,8 @@ func (h *Handler) CheckMCPServerOAuth(c fiber.Ctx) error {
 // @Description  Re-runs discovery for a server with auth type oauth_user and stores issuer, endpoints, resource, scopes and client mode. Requires permission to modify the server.
 // @Tags         mcp-servers
 // @Produce      json
-// @Param        server_id  path      string  true  "MCP server ID"
+// @Param        server_id  path      string                    true   "MCP server ID"
+// @Param        body       body      mcpOAuthDiscoverRequest   false  "Options"
 // @Success      200        {object}  mcpOAuthDiscoveryResponse
 // @Failure      400        {object}  swaggerErrorResponse
 // @Failure      401        {object}  swaggerErrorResponse
@@ -339,8 +348,16 @@ func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "server does not use auth_type oauth_user")
 	}
 
+	var req mcpOAuthDiscoverRequest
+	if len(c.Body()) > 0 {
+		if err := c.Bind().JSON(&req); err != nil {
+			return apierror.BadRequest(c, "invalid request body")
+		}
+	}
+	// A client entered by hand stays in use until the administrator asks to
+	// drop it with reset_client.
 	manualID := ""
-	if server.OAuthClientMode == userauth.ClientModeManual {
+	if server.OAuthClientMode == userauth.ClientModeManual && !req.ResetClient {
 		manualID = server.OAuthClientID
 	}
 	prep, prepErr := h.prepareOAuthUser(c, server.URL, manualID, server.IsPersonal())
@@ -349,29 +366,29 @@ func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
 	}
 	update := db.UpdateMCPServerParams{}
 	prep.applyUpdate(&update, h.OAuthUser, server.OAuthScopes != "")
+	if req.ResetClient && prep.mode != userauth.ClientModeDCR {
+		// The manual client's secret goes with it.
+		noSecret := ""
+		update.OAuthClientSecretEnc = &noSecret
+	}
 	// Register first: a failed registration must not leave a half-updated server.
 	undoDCR, regErr := h.installDCR(ctx, server, prep, &update)
 	if regErr != nil {
 		h.Log.ErrorContext(ctx, "mcp oauth discover: register client", slog.String("error", regErr.Error()))
 		return apierror.Send(c, fiber.StatusBadGateway, "oauth_registration_failed", "client registration with the authorization server failed")
 	}
-	updated, err := h.DB.UpdateMCPServer(ctx, server.ID, update)
-	if err != nil {
+	if _, err := h.DB.UpdateMCPServer(ctx, server.ID, update); err != nil {
 		undoDCR()
 		h.Log.ErrorContext(ctx, "mcp oauth discover: update server", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to store OAuth configuration")
-	}
-	if prep.mode == userauth.ClientModeManual {
-		if recordErr := h.OAuthUser.RecordManualClient(ctx, updated.ID, prep.disc, updated.OAuthClientID); recordErr != nil {
-			h.Log.ErrorContext(ctx, "mcp oauth discover: record client", slog.String("error", recordErr.Error()))
-			return apierror.InternalError(c, "failed to store OAuth configuration")
-		}
 	}
 	h.refreshMCPCaches(ctx)
 	if h.UserTools != nil {
 		h.UserTools.InvalidateServer(server.ID)
 	}
-	return c.JSON(h.discoveryResponse(prep))
+	resp := h.discoveryResponse(prep)
+	resp.RedirectURIChanged = server.OAuthRedirectURI != "" && server.OAuthRedirectURI != resp.RedirectURI
+	return c.JSON(resp)
 }
 
 // mcpServerUsableForSignIn reports whether the caller may connect an account

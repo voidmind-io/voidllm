@@ -114,6 +114,9 @@ type mcpServerResponse struct {
 	OAuthClientMode string `json:"oauth_client_mode,omitempty"`
 	OAuthIssuer     string `json:"oauth_issuer,omitempty"`
 	OAuthResource   string `json:"oauth_resource,omitempty"`
+	// OAuthRedirectURI is the redirect URI sign-ins send as of the last
+	// discovery: the one to register upstream for a client entered by hand.
+	OAuthRedirectURI string `json:"oauth_redirect_uri,omitempty"`
 
 	// ProtocolVersion is the effective protocol era pin: "auto" or one of
 	// mcp.SupportedVersions(). See createMCPServerRequest.ProtocolVersion.
@@ -337,9 +340,10 @@ func mcpServerToResponse(s *db.MCPServer) mcpServerResponse {
 		OAuthScopes:     s.OAuthScopes,
 		ProtocolVersion: s.ProtocolVersion,
 
-		OAuthClientMode: s.OAuthClientMode,
-		OAuthIssuer:     s.OAuthIssuer,
-		OAuthResource:   s.OAuthResource,
+		OAuthClientMode:  s.OAuthClientMode,
+		OAuthIssuer:      s.OAuthIssuer,
+		OAuthResource:    s.OAuthResource,
+		OAuthRedirectURI: s.OAuthRedirectURI,
 
 		HasAuthToken:         s.AuthTokenEnc != nil && *s.AuthTokenEnc != "",
 		HasOAuthClientSecret: s.OAuthClientSecretEnc != nil && *s.OAuthClientSecretEnc != "",
@@ -1140,6 +1144,9 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 			return apierror.BadRequest(c, "oauth_client_secret is only accepted for auth_type oauth or oauth_user")
 		}
 	}
+	if effectiveAuthType == mcp.AuthTypeOAuthUser && req.OAuthClientID != nil && *req.OAuthClientID == "" {
+		return apierror.BadRequest(c, "oauth_client_id must not be empty; to go back to automatic client identification run discovery with reset_client")
+	}
 	if effectiveAuthType == mcp.AuthTypeOAuthUser && req.OAuthTokenURL != nil {
 		return apierror.BadRequest(c, "oauth_token_url is discovered for auth_type oauth_user and not accepted")
 	}
@@ -1214,7 +1221,9 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 		if prepErr != nil {
 			return handled(prepErr)
 		}
-		prepared.applyUpdate(&params, h.OAuthUser, req.OAuthScopes != nil)
+		// Scopes the administrator configured are never replaced by the
+		// metadata's; those apply only when none are configured.
+		prepared.applyUpdate(&params, h.OAuthUser, req.OAuthScopes != nil || existing.OAuthScopes != "")
 		if prepared.mode == userauth.ClientModeManual && req.OAuthClientID == nil {
 			params.OAuthClientID = &manualID
 		}
@@ -1269,14 +1278,6 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 		}
 		h.Log.ErrorContext(ctx, "update mcp server", slog.String("id", id), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to update MCP server")
-	}
-	if prepared != nil && prepared.mode == userauth.ClientModeManual {
-		// The manual client is recorded for the redirect URI a sign-in will send,
-		// after the update so a binding purge cannot remove the record.
-		if recordErr := h.OAuthUser.RecordManualClient(ctx, s.ID, prepared.disc, s.OAuthClientID); recordErr != nil {
-			h.Log.ErrorContext(ctx, "update mcp server: record manual client", slog.String("id", id), slog.String("error", recordErr.Error()))
-			return apierror.InternalError(c, "failed to update MCP server")
-		}
 	}
 
 	if h.UserTools != nil && existing.AuthType == mcp.AuthTypeOAuthUser && mcpAuthOrTransportFieldsChanged(existing, s) {

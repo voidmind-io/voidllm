@@ -1449,6 +1449,14 @@ const docTemplate = `{
                         "name": "server_id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "description": "Options",
+                        "name": "body",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.mcpOAuthDiscoverRequest"
+                        }
                     }
                 ],
                 "responses": {
@@ -9867,6 +9875,15 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_api_admin.mcpOAuthDiscoverRequest": {
+            "type": "object",
+            "properties": {
+                "reset_client": {
+                    "description": "ResetClient drops a client entered by hand and its secret and selects the\nclient identity automatically again.",
+                    "type": "boolean"
+                }
+            }
+        },
         "internal_api_admin.mcpOAuthDiscoveryResponse": {
             "type": "object",
             "properties": {
@@ -9886,6 +9903,10 @@ const docTemplate = `{
                 "redirect_uri": {
                     "description": "RedirectURI is the redirect URI an administrator registers with the\nauthorization server for a manual client. It is specific to the issuer\nwhen the server does not return the iss parameter.",
                     "type": "string"
+                },
+                "redirect_uri_changed": {
+                    "description": "RedirectURIChanged is set by rediscovery when the redirect URI differs\nfrom the one the server had: a client entered by hand has to be\nregistered for the new one.",
+                    "type": "boolean"
                 },
                 "resource": {
                     "type": "string"
@@ -9951,6 +9972,10 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "oauth_issuer": {
+                    "type": "string"
+                },
+                "oauth_redirect_uri": {
+                    "description": "OAuthRedirectURI is the redirect URI sign-ins send as of the last\ndiscovery: the one to register upstream for a client entered by hand.",
                     "type": "string"
                 },
                 "oauth_resource": {
