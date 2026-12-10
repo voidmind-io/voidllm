@@ -1,0 +1,1146 @@
+package userauth_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/mcp"
+	"github.com/voidmind-io/voidllm/internal/mcp/userauth"
+	"github.com/voidmind-io/voidllm/pkg/crypto"
+)
+
+const publicURL = "https://voidllm.example"
+
+var dsnCounter atomic.Int64
+
+type env struct {
+	t     *testing.T
+	prov  *provider
+	db    *db.DB
+	svc   *userauth.Service
+	org   *db.Org
+	alice *db.User
+	bob   *db.User
+	key   []byte
+	logs  *bytes.Buffer
+
+	mu     sync.Mutex
+	events []userauth.Event
+}
+
+func newEnv(t *testing.T, p *provider) *env {
+	t.Helper()
+	ctx := context.Background()
+	database, err := db.OpenAndMigrate(ctx, config.DatabaseConfig{
+		Driver:          "sqlite",
+		DSN:             fmt.Sprintf("file:userauth%d?mode=memory&cache=private", dsnCounter.Add(1)),
+		MaxOpenConns:    1,
+		MaxIdleConns:    1,
+		ConnMaxLifetime: time.Minute,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	e := &env{t: t, prov: p, db: database, key: bytes.Repeat([]byte{7}, 32), logs: &bytes.Buffer{}}
+	org, err := database.CreateOrg(ctx, db.CreateOrgParams{Name: "Org", Slug: "org"})
+	if err != nil {
+		t.Fatalf("create org: %v", err)
+	}
+	e.org = org
+	mkUser := func(email string) *db.User {
+		u, uErr := database.CreateUser(ctx, db.CreateUserParams{Email: email, DisplayName: email})
+		if uErr != nil {
+			t.Fatalf("create user: %v", uErr)
+		}
+		if _, mErr := database.CreateOrgMembership(ctx, db.CreateOrgMembershipParams{OrgID: org.ID, UserID: u.ID, Role: "member"}); mErr != nil {
+			t.Fatalf("membership: %v", mErr)
+		}
+		return u
+	}
+	e.alice = mkUser("alice@example.test")
+	e.bob = mkUser("bob@example.test")
+
+	e.svc = userauth.NewService(userauth.Config{
+		DB:            database,
+		EncryptionKey: e.key,
+		HTTPClient:    p.srv.Client(),
+		PublicURL:     publicURL,
+		Log:           slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		OnEvent: func(ev userauth.Event) {
+			e.mu.Lock()
+			e.events = append(e.events, ev)
+			e.mu.Unlock()
+		},
+	})
+	return e
+}
+
+func (e *env) eventKinds() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	kinds := make([]string, len(e.events))
+	for i, ev := range e.events {
+		kinds[i] = ev.Kind
+	}
+	return kinds
+}
+
+// addServer discovers the provider and stores a shared (org scoped) server for
+// it; clientID, when non-empty, selects manual mode.
+func (e *env) addServer(alias, clientID, clientSecret string) *db.MCPServer {
+	e.t.Helper()
+	ctx := context.Background()
+	disc, err := e.svc.Discover(ctx, e.prov.url()+"/mcp")
+	if err != nil {
+		e.t.Fatalf("discover: %v", err)
+	}
+	mode, err := e.svc.ChooseClientMode(disc, clientID)
+	if err != nil {
+		e.t.Fatalf("choose mode: %v", err)
+	}
+	id := e.svc.ClientMetadataURL()
+	if mode == userauth.ClientModeManual {
+		id = clientID
+	}
+	orgID := e.org.ID
+	params := db.CreateMCPServerParams{
+		Name: alias, Alias: alias, URL: e.prov.url() + "/mcp", AuthType: mcp.AuthTypeOAuthUser,
+		OrgID: &orgID, OAuthClientMode: mode, OAuthIssuer: disc.Issuer, OAuthAuthorizationEndpoint: disc.AuthorizationEndpoint,
+		OAuthTokenURL: disc.TokenEndpoint, OAuthRevocationEndpoint: disc.RevocationEndpoint, OAuthResource: disc.Resource,
+		OAuthScopes: disc.Scopes, OAuthClientID: id,
+	}
+	srv, err := e.db.CreateMCPServer(ctx, params)
+	if err != nil {
+		e.t.Fatalf("create server: %v", err)
+	}
+	if clientSecret != "" {
+		enc, encErr := crypto.EncryptString(clientSecret, e.key, []byte("mcp_server:"+srv.ID))
+		if encErr != nil {
+			e.t.Fatal(encErr)
+		}
+		srv, err = e.db.UpdateMCPServer(ctx, srv.ID, db.UpdateMCPServerParams{
+			OAuthClientSecretEnc: &enc, ExpectedURL: &srv.URL, ExpectedOAuthTokenURL: &srv.OAuthTokenURL, ExpectedAuthType: &srv.AuthType,
+		})
+		if err != nil {
+			e.t.Fatalf("store secret: %v", err)
+		}
+	}
+	return srv
+}
+
+// browser follows the authorization URL like a browser would and returns the
+// callback parameters the provider redirects to.
+func (e *env) browser(authURL, loginAs string) url.Values {
+	e.t.Helper()
+	u, err := url.Parse(authURL)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("login_as", loginAs)
+	u.RawQuery = q.Encode()
+	client := *e.prov.srv.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Get(u.String())
+	if err != nil {
+		e.t.Fatalf("authorize: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	loc, err := resp.Location()
+	if err != nil {
+		e.t.Fatalf("authorize redirect: %v", err)
+	}
+	return loc.Query()
+}
+
+// signIn runs the whole flow for user and returns the completion.
+func (e *env) signIn(srv *db.MCPServer, user *db.User, loginAs string) *userauth.Completion {
+	e.t.Helper()
+	begin, err := e.svc.Begin(context.Background(), srv, user.ID, e.org.ID, "/mcp-servers")
+	if err != nil {
+		e.t.Fatalf("begin: %v", err)
+	}
+	cb := e.browser(begin.AuthorizationURL, loginAs)
+	return e.svc.Complete(context.Background(), userauth.CallbackParams{
+		State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: begin.State,
+	})
+}
+
+func mustConnect(t *testing.T, c *userauth.Completion) {
+	t.Helper()
+	if c.ErrorCode != "" {
+		t.Fatalf("sign-in failed with code %q", c.ErrorCode)
+	}
+}
+
+func TestDiscover_WellKnownAndChallenge(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	p.issParam = true
+	e := newEnv(t, p)
+
+	d, err := e.svc.Discover(context.Background(), p.url()+"/mcp")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if d.Resource != p.url()+"/mcp" || d.Issuer != p.url() || d.TokenEndpoint != p.url()+"/token" ||
+		d.AuthorizationEndpoint != p.url()+"/authorize" || d.RevocationEndpoint != p.url()+"/revoke" {
+		t.Fatalf("unexpected discovery: %+v", d)
+	}
+	if !d.CIMDSupported || !d.IssParameterSupported {
+		t.Errorf("flags not parsed: %+v", d)
+	}
+	if want := "family:read family:write offline_access"; d.Scopes != want {
+		t.Errorf("Scopes = %q, want %q", d.Scopes, want)
+	}
+}
+
+func TestDiscover_ChallengeMetadataURLAndScope(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.route("/mcp", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="x", resource_metadata="`+p.url()+`/meta/prm.json", scope="only:this"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	p.route("/meta/prm.json", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"resource": p.url() + "/mcp", "authorization_servers": []string{p.url()}, "scopes_supported": []string{"ignored"}})
+	})
+	// The well-known location is absent; only the challenge can lead to it.
+	p.route("/.well-known/oauth-protected-resource", http.NotFound)
+	e := newEnv(t, p)
+	d, err := e.svc.Discover(context.Background(), p.url()+"/mcp")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if d.Scopes != "only:this offline_access" {
+		t.Errorf("Scopes = %q, want challenge scope plus offline_access", d.Scopes)
+	}
+}
+
+func TestDiscover_PathInsertedAndRootFallback(t *testing.T) {
+	t.Parallel()
+	t.Run("path inserted wins", func(t *testing.T) {
+		p := newProvider(t)
+		p.route("/.well-known/oauth-protected-resource/tenant/mcp", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, map[string]any{"resource": p.url() + "/tenant/mcp", "authorization_servers": []string{p.url()}})
+		})
+		e := newEnv(t, p)
+		d, err := e.svc.Discover(context.Background(), p.url()+"/tenant/mcp")
+		if err != nil {
+			t.Fatalf("Discover: %v", err)
+		}
+		if d.Resource != p.url()+"/tenant/mcp" {
+			t.Errorf("Resource = %q", d.Resource)
+		}
+	})
+	t.Run("root fallback with a resource at another path of the same origin", func(t *testing.T) {
+		p := newProvider(t)
+		e := newEnv(t, p)
+		// The default root document names /mcp while the server URL is /entwickler/mcp.
+		d, err := e.svc.Discover(context.Background(), p.url()+"/entwickler/mcp")
+		if err != nil {
+			t.Fatalf("Discover: %v", err)
+		}
+		if d.Resource != p.url()+"/mcp" {
+			t.Errorf("Resource = %q, want the metadata's resource", d.Resource)
+		}
+	})
+}
+
+func TestDiscover_NoResourceMetadataUsesOwnOrigin(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.route("/.well-known/oauth-protected-resource", http.NotFound)
+	e := newEnv(t, p)
+	d, err := e.svc.Discover(context.Background(), p.url()+"/mcp")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if d.Issuer != p.url() || d.Resource != p.url()+"/mcp" {
+		t.Errorf("unexpected discovery: %+v", d)
+	}
+}
+
+func TestDiscover_CrossOriginAuthorizationServerOnlyViaMetadata(t *testing.T) {
+	t.Parallel()
+	as := newProvider(t)
+	rs := newProvider(t)
+	rs.route("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"resource": rs.url() + "/mcp", "authorization_servers": []string{as.url()}})
+	})
+	e := newEnv(t, rs)
+	// The authorization server is on another origin; the client must trust the
+	// certificates of both test servers.
+	e.svc = userauth.NewService(userauth.Config{
+		DB: e.db, EncryptionKey: e.key, HTTPClient: bothTrusting(t, as, rs), PublicURL: publicURL,
+	})
+	d, err := e.svc.Discover(context.Background(), rs.url()+"/mcp")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if d.Issuer != as.url() || d.Resource != rs.url()+"/mcp" {
+		t.Errorf("unexpected discovery: %+v", d)
+	}
+
+	// Without the metadata listing it, the server's own origin is the only
+	// authorization server consulted.
+	rs.route("/.well-known/oauth-protected-resource", http.NotFound)
+	rs.route("/.well-known/oauth-authorization-server", http.NotFound)
+	rs.route("/.well-known/openid-configuration", http.NotFound)
+	if _, err := e.svc.Discover(context.Background(), rs.url()+"/mcp"); err == nil {
+		t.Fatal("discovery succeeded although no metadata of the own origin exists")
+	}
+}
+
+func TestDiscover_Rejections(t *testing.T) {
+	t.Parallel()
+	cases := map[string]func(p *provider){
+		"resource on another origin": func(p *provider) {
+			p.route("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{"resource": "https://other.example/mcp", "authorization_servers": []string{p.url()}})
+			})
+		},
+		"metadata without authorization servers": func(p *provider) {
+			p.route("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{"resource": p.url() + "/mcp"})
+			})
+		},
+		"issuer mismatch": func(p *provider) {
+			p.route("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, p.asMetadata("https://evil.example"))
+			})
+		},
+		"no PKCE S256": func(p *provider) { p.noS256 = true },
+		"plain http authorization server": func(p *provider) {
+			p.route("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{"resource": p.url() + "/mcp", "authorization_servers": []string{"http://" + strings.TrimPrefix(p.url(), "https://")}})
+			})
+		},
+		"oversized metadata": func(p *provider) {
+			p.route("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(bytes.Repeat([]byte(" "), 2<<20))
+			})
+		},
+		"redirecting metadata": func(p *provider) {
+			p.route("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, "/elsewhere", http.StatusFound)
+			})
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := newProvider(t)
+			setup(p)
+			e := newEnv(t, p)
+			_, err := e.svc.Discover(context.Background(), p.url()+"/mcp")
+			if !errors.Is(err, userauth.ErrDiscoveryFailed) {
+				t.Fatalf("err = %v, want ErrDiscoveryFailed", err)
+			}
+		})
+	}
+	t.Run("plain http server url", func(t *testing.T) {
+		p := newProvider(t)
+		e := newEnv(t, p)
+		if _, err := e.svc.Discover(context.Background(), "http://example.test/mcp"); !errors.Is(err, userauth.ErrDiscoveryFailed) {
+			t.Fatalf("err = %v, want ErrDiscoveryFailed", err)
+		}
+	})
+}
+
+func TestDiscover_IssuerWithPathAndOIDCFallback(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	issuer := p.url() + "/tenant1"
+	p.route("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"resource": p.url() + "/mcp", "authorization_servers": []string{issuer}})
+	})
+	// Only the OpenID Connect location with path appended exists.
+	p.route("/tenant1/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, p.asMetadata(issuer))
+	})
+	e := newEnv(t, p)
+	d, err := e.svc.Discover(context.Background(), p.url()+"/mcp")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if d.Issuer != issuer {
+		t.Errorf("Issuer = %q, want %q", d.Issuer, issuer)
+	}
+}
+
+func TestClientIdentity_ModeOrderAndCIMDDocument(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	p.registration = true
+	e := newEnv(t, p)
+	d, err := e.svc.Discover(context.Background(), p.url()+"/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := e.svc.ChooseClientMode(d, "my-client"); m != userauth.ClientModeManual {
+		t.Errorf("with a client id: mode = %q, want manual", m)
+	}
+	if m, _ := e.svc.ChooseClientMode(d, ""); m != userauth.ClientModeCIMD {
+		t.Errorf("cimd and registration: mode = %q, want cimd", m)
+	}
+	d.CIMDSupported = false
+	if m, _ := e.svc.ChooseClientMode(d, ""); m != userauth.ClientModeDCR {
+		t.Errorf("registration only: mode = %q, want dcr", m)
+	}
+	d.RegistrationEndpoint = ""
+	if _, err := e.svc.ChooseClientMode(d, ""); !errors.Is(err, userauth.ErrNoClientIdentity) {
+		t.Errorf("neither: err = %v, want ErrNoClientIdentity", err)
+	}
+
+	doc, err := e.svc.ClientMetadataDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"client_id":"https://voidllm.example/oauth/client-metadata.json"`,
+		`"client_name":"VoidLLM"`,
+		`"redirect_uris":["https://voidllm.example/api/v1/mcp/oauth/callback"]`,
+		`"grant_types":["authorization_code","refresh_token"]`,
+		`"response_types":["code"]`,
+		`"token_endpoint_auth_method":"none"`,
+	} {
+		if !strings.Contains(string(doc), want) {
+			t.Errorf("client metadata document lacks %s: %s", want, doc)
+		}
+	}
+}
+
+func TestRegisterClient_DCR(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.registration = true
+	e := newEnv(t, p)
+	// Create the server row first (registration is stored per server).
+	d, err := e.svc.Discover(context.Background(), p.url()+"/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgID := e.org.ID
+	srv, err := e.db.CreateMCPServer(context.Background(), db.CreateMCPServerParams{
+		Name: "dcr", Alias: "dcr", URL: p.url() + "/mcp", AuthType: mcp.AuthTypeOAuthUser, OrgID: &orgID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := e.svc.RegisterClient(context.Background(), srv.ID, d)
+	if err != nil {
+		t.Fatalf("RegisterClient: %v", err)
+	}
+	if reg.ClientID != "dcr-client-1" {
+		t.Errorf("ClientID = %q", reg.ClientID)
+	}
+	if len(p.registered) != 1 {
+		t.Fatalf("registrations = %d, want 1", len(p.registered))
+	}
+	if uris, _ := p.registered[0]["redirect_uris"].([]any); len(uris) != 1 || uris[0] != e.svc.RedirectURI() {
+		t.Errorf("redirect_uris = %v", p.registered[0]["redirect_uris"])
+	}
+	stored, err := e.db.GetMCPOAuthClient(context.Background(), srv.ID, d.Issuer)
+	if err != nil {
+		t.Fatalf("stored client: %v", err)
+	}
+	if stored.RegistrationAccessTokenEnc == nil || strings.Contains(*stored.RegistrationAccessTokenEnc, "reg-token-secret") {
+		t.Errorf("registration access token is not stored encrypted")
+	}
+	// A second call reuses the registration.
+	if _, err := e.svc.RegisterClient(context.Background(), srv.ID, d); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.registered) != 1 {
+		t.Errorf("registrations = %d after reuse, want 1", len(p.registered))
+	}
+}
+
+func TestFlow_CIMD_PKCEResourceAndEncryptedStorage(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	p.issParam = true
+	e := newEnv(t, p)
+	srv := e.addServer("cimd", "", "")
+	if srv.OAuthClientMode != userauth.ClientModeCIMD || srv.OAuthClientID != e.svc.ClientMetadataURL() {
+		t.Fatalf("server not in cimd mode: %q %q", srv.OAuthClientMode, srv.OAuthClientID)
+	}
+
+	begin, err := e.svc.Begin(context.Background(), srv, e.alice.ID, e.org.ID, "/mcp-servers")
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	u, _ := url.Parse(begin.AuthorizationURL)
+	q := u.Query()
+	for key, want := range map[string]string{
+		"response_type": "code", "client_id": e.svc.ClientMetadataURL(), "redirect_uri": e.svc.RedirectURI(),
+		"code_challenge_method": "S256", "resource": p.url() + "/mcp", "scope": "family:read family:write offline_access",
+	} {
+		if q.Get(key) != want {
+			t.Errorf("authorization parameter %s = %q, want %q", key, q.Get(key), want)
+		}
+	}
+	if q.Get("state") != begin.State || q.Get("code_challenge") == "" {
+		t.Errorf("state or challenge missing")
+	}
+
+	cb := e.browser(begin.AuthorizationURL, "alice")
+	done := e.svc.Complete(context.Background(), userauth.CallbackParams{
+		State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: begin.State,
+	})
+	mustConnect(t, done)
+	if done.ServerID != srv.ID || done.UserID != e.alice.ID || done.RedirectPath != "/mcp-servers" {
+		t.Errorf("completion = %+v", done)
+	}
+
+	form := p.lastTokenForm()
+	if form.Get("code_verifier") == "" || form.Get("resource") != p.url()+"/mcp" || form.Get("redirect_uri") != e.svc.RedirectURI() ||
+		form.Get("client_id") != e.svc.ClientMetadataURL() || form.Get("grant_type") != "authorization_code" {
+		t.Errorf("token request = %v", form)
+	}
+	if got := p.tokenAuths[len(p.tokenAuths)-1]; got != "" {
+		t.Errorf("a public client sent an Authorization header: %q", got)
+	}
+
+	tok, err := e.svc.AccessToken(context.Background(), srv.ID, e.alice.ID)
+	if err != nil {
+		t.Fatalf("AccessToken: %v", err)
+	}
+	if p.subjectOf(tok) != "alice" {
+		t.Errorf("token %q was not issued to alice", tok)
+	}
+
+	// The stored columns hold ciphertext only, bound to server and user.
+	row, err := e.db.GetMCPUserToken(context.Background(), srv.ID, e.alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(row.AccessTokenEnc, tok) || row.RefreshTokenEnc == nil || strings.Contains(*row.RefreshTokenEnc, "rt-") {
+		t.Errorf("tokens are not stored encrypted")
+	}
+	if _, err := crypto.DecryptString(row.AccessTokenEnc, e.key, []byte("mcp_user_token:"+srv.ID+":"+e.bob.ID)); err == nil {
+		t.Errorf("ciphertext decrypts under another user's AAD")
+	}
+	if row.Binding.Issuer != p.url() || row.Binding.Resource != p.url()+"/mcp" || row.Binding.ClientID != e.svc.ClientMetadataURL() ||
+		row.Binding.TokenURL != p.url()+"/token" || row.Binding.ServerURL != srv.URL {
+		t.Errorf("binding = %+v", row.Binding)
+	}
+	if kinds := e.eventKinds(); len(kinds) != 1 || kinds[0] != userauth.EventConnect {
+		t.Errorf("events = %v, want one connect", kinds)
+	}
+}
+
+func TestFlow_ManualClientUsesBasicAuth(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true // manual still wins
+	e := newEnv(t, p)
+	srv := e.addServer("manual", "my-client", "my-secret")
+	if srv.OAuthClientMode != userauth.ClientModeManual {
+		t.Fatalf("mode = %q", srv.OAuthClientMode)
+	}
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	form := p.lastTokenForm()
+	if form.Get("client_id") != "" {
+		t.Errorf("client_id in body with a client secret: %q", form.Get("client_id"))
+	}
+	auth := p.tokenAuths[len(p.tokenAuths)-1]
+	if !strings.HasPrefix(auth, "Basic ") {
+		t.Errorf("Authorization = %q, want Basic", auth)
+	}
+}
+
+func TestCallback_StateRules(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("states", "", "")
+	ctx := context.Background()
+
+	start := func(user *db.User) (*userauth.BeginResult, url.Values) {
+		b, err := e.svc.Begin(ctx, srv, user.ID, e.org.ID, "/mcp-servers")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b, e.browser(b.AuthorizationURL, "alice")
+	}
+
+	t.Run("replay is refused", func(t *testing.T) {
+		b, cb := start(e.alice)
+		params := userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: b.State}
+		mustConnect(t, e.svc.Complete(ctx, params))
+		if c := e.svc.Complete(ctx, params); c.ErrorCode != userauth.CodeInvalidState {
+			t.Errorf("replay code = %q, want invalid_state", c.ErrorCode)
+		}
+	})
+	t.Run("expired is refused", func(t *testing.T) {
+		b, cb := start(e.alice)
+		if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_oauth_states SET expires_at = ?", db.FormatTimestamp(time.Now().Add(-time.Minute))); err != nil {
+			t.Fatal(err)
+		}
+		c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: b.State})
+		if c.ErrorCode != userauth.CodeInvalidState {
+			t.Errorf("expired code = %q, want invalid_state", c.ErrorCode)
+		}
+	})
+	t.Run("unknown state is refused", func(t *testing.T) {
+		if c := e.svc.Complete(ctx, userauth.CallbackParams{State: "nope", Code: "x", BrowserBinding: "nope"}); c.ErrorCode != userauth.CodeInvalidState {
+			t.Errorf("code = %q", c.ErrorCode)
+		}
+		if c := e.svc.Complete(ctx, userauth.CallbackParams{Code: "x"}); c.ErrorCode != userauth.CodeInvalidState {
+			t.Errorf("missing state code = %q", c.ErrorCode)
+		}
+	})
+	t.Run("another browser is refused and the state survives", func(t *testing.T) {
+		b, cb := start(e.alice)
+		bad := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: "someone-elses"})
+		if bad.ErrorCode != userauth.CodeBrowserMismatch {
+			t.Errorf("code = %q, want browser_mismatch", bad.ErrorCode)
+		}
+		mustConnect(t, e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: b.State}))
+	})
+	t.Run("tokens go to the user the state was created for", func(t *testing.T) {
+		b, cb := start(e.bob)
+		mustConnect(t, e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: b.State}))
+		if _, err := e.db.GetMCPUserToken(ctx, srv.ID, e.bob.ID); err != nil {
+			t.Errorf("bob has no token: %v", err)
+		}
+	})
+	t.Run("provider error and denial map to fixed codes", func(t *testing.T) {
+		b, cb := start(e.alice)
+		c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Error: "access_denied", BrowserBinding: b.State})
+		if c.ErrorCode != userauth.CodeAccessDenied {
+			t.Errorf("code = %q, want access_denied", c.ErrorCode)
+		}
+		b, cb = start(e.alice)
+		c = e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Error: "server_error<script>", BrowserBinding: b.State})
+		if c.ErrorCode != userauth.CodeProviderError {
+			t.Errorf("code = %q, want provider_error", c.ErrorCode)
+		}
+	})
+	t.Run("failed exchange stores nothing", func(t *testing.T) {
+		p.mu.Lock()
+		p.exchangeFails = true
+		p.mu.Unlock()
+		defer func() { p.mu.Lock(); p.exchangeFails = false; p.mu.Unlock() }()
+		if _, err := e.db.DeleteMCPUserToken(ctx, srv.ID, e.alice.ID); err != nil {
+			t.Fatal(err)
+		}
+		c := e.signIn(srv, e.alice, "alice")
+		if c.ErrorCode != userauth.CodeExchangeFailed {
+			t.Errorf("code = %q, want exchange_failed", c.ErrorCode)
+		}
+		if _, err := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID); !errors.Is(err, db.ErrNotFound) {
+			t.Errorf("a token exists after a failed exchange: %v", err)
+		}
+	})
+}
+
+func TestCallback_IssuerChecks(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	p.issParam = true
+	e := newEnv(t, p)
+	srv := e.addServer("iss", "", "")
+	ctx := context.Background()
+
+	begin := func() (*userauth.BeginResult, url.Values) {
+		b, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b, e.browser(b.AuthorizationURL, "alice")
+	}
+	b, cb := begin()
+	c := e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: "https://evil.example", BrowserBinding: b.State})
+	if c.ErrorCode != userauth.CodeIssuerMismatch {
+		t.Errorf("wrong iss: code = %q, want issuer_mismatch", c.ErrorCode)
+	}
+	b, cb = begin()
+	c = e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), BrowserBinding: b.State})
+	if c.ErrorCode != userauth.CodeIssuerMismatch {
+		t.Errorf("missing iss although promised: code = %q, want issuer_mismatch", c.ErrorCode)
+	}
+	b, cb = begin()
+	mustConnect(t, e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: b.State}))
+}
+
+func TestBegin_Preconditions(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("pre", "", "")
+	ctx := context.Background()
+
+	stale := *srv
+	stale.OAuthTokenURL = p.url() + "/other-token"
+	if _, err := e.svc.Begin(ctx, &stale, e.alice.ID, e.org.ID, "/x"); !errors.Is(err, userauth.ErrServerNotReady) {
+		t.Errorf("changed endpoints: err = %v, want ErrServerNotReady", err)
+	}
+	bare := *srv
+	bare.OAuthIssuer = ""
+	if _, err := e.svc.Begin(ctx, &bare, e.alice.ID, e.org.ID, "/x"); !errors.Is(err, userauth.ErrServerNotReady) {
+		t.Errorf("undiscovered: err = %v, want ErrServerNotReady", err)
+	}
+	off := userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client()})
+	if _, err := off.Begin(ctx, srv, e.alice.ID, e.org.ID, "/x"); !errors.Is(err, userauth.ErrNotEnabled) {
+		t.Errorf("no public url: err = %v, want ErrNotEnabled", err)
+	}
+}
+
+func TestTokens_RefreshRotationAndSingleflight(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	p.rotate = true
+	e := newEnv(t, p)
+	srv := e.addServer("rotate", "", "")
+	ctx := context.Background()
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	firstRow, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+	first, _ := e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+
+	// Make the stored token look expired.
+	past := db.FormatTimestamp(time.Now().Add(-time.Minute))
+	if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_user_tokens SET expires_at = ?", past); err != nil {
+		t.Fatal(err)
+	}
+	// Drop the in-memory copy by connecting a fresh service over the same store.
+	e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
+
+	var wg sync.WaitGroup
+	results := make([]string, 8)
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tok, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+			if err != nil {
+				t.Errorf("AccessToken: %v", err)
+			}
+			results[i] = tok
+		}()
+	}
+	wg.Wait()
+	for _, tok := range results {
+		if tok == "" || tok == first || p.subjectOf(tok) != "alice" {
+			t.Fatalf("unexpected token %q", tok)
+		}
+	}
+	if p.refreshHits > 2 {
+		t.Errorf("refresh requests = %d for 8 concurrent callers", p.refreshHits)
+	}
+	form := p.lastTokenForm()
+	if form.Get("grant_type") != "refresh_token" || form.Get("resource") != p.url()+"/mcp" || form.Get("client_id") != e.svc.ClientMetadataURL() {
+		t.Errorf("refresh request = %v", form)
+	}
+	row, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+	if row.RefreshTokenEnc == nil || *row.RefreshTokenEnc == *firstRow.RefreshTokenEnc {
+		t.Errorf("the rotated refresh token was not stored")
+	}
+	if row.Status != db.MCPUserTokenConnected {
+		t.Errorf("status = %q", row.Status)
+	}
+}
+
+func TestTokens_RefreshWithoutRotationKeepsRefreshToken(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("norotate", "", "")
+	ctx := context.Background()
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	before, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+	if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_user_tokens SET expires_at = ?", db.FormatTimestamp(time.Now().Add(10*time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
+	// 10 s left is inside the 30 s skew: the token must be refreshed.
+	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+	if *after.RefreshTokenEnc != *before.RefreshTokenEnc {
+		t.Errorf("the refresh token changed although none was issued")
+	}
+	if after.AccessTokenEnc == before.AccessTokenEnc {
+		t.Errorf("the access token was not replaced")
+	}
+}
+
+func TestTokens_RefreshFailure(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("fail", "", "")
+	ctx := context.Background()
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	expire := func() {
+		if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_user_tokens SET expires_at = ?", db.FormatTimestamp(time.Now().Add(-time.Minute))); err != nil {
+			t.Fatal(err)
+		}
+		e.svc = userauth.NewService(userauth.Config{
+			DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL,
+			OnEvent: func(ev userauth.Event) { e.mu.Lock(); e.events = append(e.events, ev); e.mu.Unlock() },
+		})
+	}
+
+	// A server error is transient: the user stays connected.
+	p.mu.Lock()
+	p.refreshStatus, p.refreshError = http.StatusInternalServerError, "server_error"
+	p.mu.Unlock()
+	expire()
+	_, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+	if err == nil || errors.Is(err, mcp.ErrUserAuthRequired) {
+		t.Fatalf("transient failure: err = %v, want a plain error", err)
+	}
+	row, _ := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+	if row.Status != db.MCPUserTokenConnected {
+		t.Errorf("status after transient failure = %q", row.Status)
+	}
+
+	// invalid_grant is final: refresh_failed and the connect error.
+	p.mu.Lock()
+	p.refreshStatus, p.refreshError = http.StatusBadRequest, "invalid_grant"
+	p.mu.Unlock()
+	_, err = e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+	if !errors.Is(err, mcp.ErrUserAuthRequired) {
+		t.Fatalf("definitive failure: err = %v, want ErrUserAuthRequired", err)
+	}
+	row, _ = e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID)
+	if row.Status != db.MCPUserTokenRefreshFailed {
+		t.Errorf("status = %q, want refresh_failed", row.Status)
+	}
+	if kinds := e.eventKinds(); kinds[len(kinds)-1] != userauth.EventRefreshFailed {
+		t.Errorf("events = %v, want a refresh_failed event last", kinds)
+	}
+	hits := p.refreshHits
+	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID); !errors.Is(err, mcp.ErrUserAuthRequired) {
+		t.Errorf("after failure: err = %v", err)
+	}
+	if p.refreshHits != hits {
+		t.Errorf("a refresh was attempted again for a failed connection")
+	}
+	conn, _ := e.svc.Connection(ctx, srv, e.alice.ID)
+	if conn.Status != userauth.StateRefreshFailed {
+		t.Errorf("connection status = %q", conn.Status)
+	}
+
+	// Signing in again repairs it.
+	p.mu.Lock()
+	p.refreshStatus = 0
+	p.mu.Unlock()
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID); err != nil {
+		t.Errorf("after reconnect: %v", err)
+	}
+}
+
+func TestTokens_RefreshRejectedReplacesToken(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("rejected", "", "")
+	ctx := context.Background()
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	old, _ := e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+
+	fresh, err := e.svc.RefreshRejected(ctx, srv.ID, e.alice.ID, old)
+	if err != nil {
+		t.Fatalf("RefreshRejected: %v", err)
+	}
+	if fresh == old || p.subjectOf(fresh) != "alice" {
+		t.Errorf("token was not replaced: %q", fresh)
+	}
+	hits := p.refreshHits
+	// A request that was rejected with the old token must not refresh again.
+	again, err := e.svc.RefreshRejected(ctx, srv.ID, e.alice.ID, old)
+	if err != nil || again != fresh || p.refreshHits != hits {
+		t.Errorf("second RefreshRejected = %q, %v (refreshes %d -> %d)", again, err, hits, p.refreshHits)
+	}
+}
+
+func TestTokens_PerUserIsolation(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("iso", "", "")
+	ctx := context.Background()
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+
+	if _, err := e.svc.AccessToken(ctx, srv.ID, e.bob.ID); !errors.Is(err, mcp.ErrUserAuthRequired) {
+		t.Fatalf("bob without a token: err = %v, want ErrUserAuthRequired", err)
+	}
+	mustConnect(t, e.signIn(srv, e.bob, "bob"))
+	a, _ := e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+	b, _ := e.svc.AccessToken(ctx, srv.ID, e.bob.ID)
+	if a == b || p.subjectOf(a) != "alice" || p.subjectOf(b) != "bob" {
+		t.Errorf("tokens mixed up: alice=%q (%s) bob=%q (%s)", a, p.subjectOf(a), b, p.subjectOf(b))
+	}
+	// Disconnecting one user leaves the other.
+	if existed, err := e.svc.Disconnect(ctx, srv, e.alice.ID); err != nil || !existed {
+		t.Fatalf("Disconnect = %v, %v", existed, err)
+	}
+	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID); !errors.Is(err, mcp.ErrUserAuthRequired) {
+		t.Errorf("alice after disconnect: %v", err)
+	}
+	if got, err := e.svc.AccessToken(ctx, srv.ID, e.bob.ID); err != nil || got != b {
+		t.Errorf("bob after alice disconnected: %q, %v", got, err)
+	}
+}
+
+func TestTokens_BindingChangeInvalidates(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	ctx := context.Background()
+
+	changes := map[string]func(srv *db.MCPServer) db.UpdateMCPServerParams{
+		"url": func(*db.MCPServer) db.UpdateMCPServerParams {
+			u := p.url() + "/mcp2"
+			return db.UpdateMCPServerParams{URL: &u}
+		},
+		"issuer": func(*db.MCPServer) db.UpdateMCPServerParams {
+			v := "https://other.example"
+			return db.UpdateMCPServerParams{OAuthIssuer: &v}
+		},
+		"token url": func(*db.MCPServer) db.UpdateMCPServerParams {
+			v := p.url() + "/token2"
+			return db.UpdateMCPServerParams{OAuthTokenURL: &v}
+		},
+		"client id": func(*db.MCPServer) db.UpdateMCPServerParams {
+			v := "another-client"
+			return db.UpdateMCPServerParams{OAuthClientID: &v}
+		},
+		"resource": func(*db.MCPServer) db.UpdateMCPServerParams {
+			v := p.url() + "/other"
+			return db.UpdateMCPServerParams{OAuthResource: &v}
+		},
+		"auth type": func(*db.MCPServer) db.UpdateMCPServerParams {
+			v := "none"
+			return db.UpdateMCPServerParams{AuthType: &v}
+		},
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, p)
+			srv := e.addServer("bind", "", "")
+			mustConnect(t, e.signIn(srv, e.alice, "alice"))
+			if _, err := e.db.UpdateMCPServer(ctx, srv.ID, change(srv)); err != nil {
+				t.Fatalf("update: %v", err)
+			}
+			if _, err := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID); !errors.Is(err, db.ErrNotFound) {
+				t.Errorf("token survived a change of %s: %v", name, err)
+			}
+		})
+	}
+
+	t.Run("unrelated change keeps tokens", func(t *testing.T) {
+		e := newEnv(t, p)
+		srv := e.addServer("keep", "", "")
+		mustConnect(t, e.signIn(srv, e.alice, "alice"))
+		name := "renamed"
+		if _, err := e.db.UpdateMCPServer(ctx, srv.ID, db.UpdateMCPServerParams{Name: &name}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID); err != nil {
+			t.Errorf("token lost on rename: %v", err)
+		}
+	})
+
+	t.Run("a token with a stale binding is unusable", func(t *testing.T) {
+		e := newEnv(t, p)
+		srv := e.addServer("stale", "", "")
+		mustConnect(t, e.signIn(srv, e.alice, "alice"))
+		if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_user_tokens SET binding_resource = 'https://old.example/mcp'"); err != nil {
+			t.Fatal(err)
+		}
+		e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
+		if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID); !errors.Is(err, mcp.ErrUserAuthRequired) {
+			t.Errorf("err = %v, want ErrUserAuthRequired", err)
+		}
+	})
+}
+
+func TestDisconnect_RevokesAndDeletes(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	srv := e.addServer("revoke", "", "")
+	ctx := context.Background()
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+
+	existed, err := e.svc.Disconnect(ctx, srv, e.alice.ID)
+	if err != nil || !existed {
+		t.Fatalf("Disconnect = %v, %v", existed, err)
+	}
+	if len(p.revoked) != 1 || p.revoked[0].Get("token_type_hint") != "refresh_token" || !strings.HasPrefix(p.revoked[0].Get("token"), "rt-alice") {
+		t.Errorf("revocation request = %v", p.revoked)
+	}
+	if _, err := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("row still present: %v", err)
+	}
+	if kinds := e.eventKinds(); kinds[len(kinds)-1] != userauth.EventDisconnect {
+		t.Errorf("events = %v", kinds)
+	}
+	if existed, _ := e.svc.Disconnect(ctx, srv, e.alice.ID); existed {
+		t.Errorf("second disconnect reported a connection")
+	}
+
+	// Revocation is best effort: a failing endpoint does not keep the tokens.
+	p.route("/revoke", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+	mustConnect(t, e.signIn(srv, e.alice, "alice"))
+	if existed, err := e.svc.Disconnect(ctx, srv, e.alice.ID); err != nil || !existed {
+		t.Errorf("Disconnect with failing revocation = %v, %v", existed, err)
+	}
+}
+
+func TestCascadeAndCleanup(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	e := newEnv(t, p)
+	ctx := context.Background()
+
+	t.Run("deleting the server removes tokens", func(t *testing.T) {
+		srv := e.addServer("gone", "", "")
+		mustConnect(t, e.signIn(srv, e.alice, "alice"))
+		if err := e.db.DeleteMCPServer(ctx, srv.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.db.GetMCPUserToken(ctx, srv.ID, e.alice.ID); !errors.Is(err, db.ErrNotFound) {
+			t.Errorf("token survived server deletion: %v", err)
+		}
+	})
+	t.Run("deleting the user removes tokens", func(t *testing.T) {
+		srv := e.addServer("userdel", "", "")
+		mustConnect(t, e.signIn(srv, e.bob, "bob"))
+		if err := e.db.DeleteUser(ctx, e.bob.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.db.GetMCPUserToken(ctx, srv.ID, e.bob.ID); !errors.Is(err, db.ErrNotFound) {
+			t.Errorf("token survived user deletion: %v", err)
+		}
+	})
+	t.Run("cleanup removes old states and orphaned tokens", func(t *testing.T) {
+		srv := e.addServer("cleanup", "", "")
+		if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); err != nil {
+			t.Fatal(err)
+		}
+		old := db.FormatTimestamp(time.Now().Add(-3 * time.Hour))
+		if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_oauth_states SET expires_at = ?", old); err != nil {
+			t.Fatal(err)
+		}
+		// An orphaned token: the server is soft-deleted behind the service's back.
+		mustConnect(t, e.signIn(srv, e.alice, "alice"))
+		if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_servers SET deleted_at = ? WHERE id = ?", old, srv.ID); err != nil {
+			t.Fatal(err)
+		}
+		e.svc.Cleanup(ctx)
+		var states, tokens int
+		_ = e.db.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_oauth_states WHERE server_id = ? AND expires_at <= ?", srv.ID, old).Scan(&states)
+		_ = e.db.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_user_tokens WHERE server_id = ?", srv.ID).Scan(&tokens)
+		if states != 0 || tokens != 0 {
+			t.Errorf("after cleanup: %d states, %d tokens remain", states, tokens)
+		}
+	})
+}
+
+func TestLogsNeverContainSecrets(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	p.issParam = true
+	e := newEnv(t, p)
+	srv := e.addServer("logs", "", "")
+	ctx := context.Background()
+
+	var secrets []string
+	collect := func(vals ...string) { secrets = append(secrets, vals...) }
+
+	// A successful sign-in, a failed exchange, a refused refresh, a revocation.
+	begin, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb := e.browser(begin.AuthorizationURL, "alice")
+	collect(begin.State, cb.Get("code"))
+	mustConnect(t, e.svc.Complete(ctx, userauth.CallbackParams{State: cb.Get("state"), Code: cb.Get("code"), Iss: cb.Get("iss"), BrowserBinding: begin.State}))
+	access, _ := e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+	collect(access)
+	p.mu.Lock()
+	for rt := range p.refreshes {
+		secrets = append(secrets, rt)
+	}
+	p.exchangeFails = true
+	p.mu.Unlock()
+	secrets = append(secrets, "secret-provider-text")
+	if c := e.signIn(srv, e.bob, "bob"); c.ErrorCode != userauth.CodeExchangeFailed {
+		t.Fatalf("code = %q", c.ErrorCode)
+	}
+	p.mu.Lock()
+	p.exchangeFails = false
+	p.refreshStatus, p.refreshError = http.StatusBadRequest, "invalid_grant"
+	p.mu.Unlock()
+	if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_user_tokens SET expires_at = ?", db.FormatTimestamp(time.Now().Add(-time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	e.svc = userauth.NewService(userauth.Config{
+		DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL,
+		Log: slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	})
+	_, _ = e.svc.AccessToken(ctx, srv.ID, e.alice.ID)
+	_, _ = e.svc.Disconnect(ctx, srv, e.alice.ID)
+
+	logged := e.logs.String()
+	if logged == "" {
+		t.Fatal("no log output captured; the test would prove nothing")
+	}
+	if hit := containsAny(logged, secrets...); hit != "" {
+		t.Errorf("log output contains secret %q:\n%s", hit, logged)
+	}
+	for _, token := range []string{"at-alice", "rt-alice", "code_verifier", "client_secret"} {
+		if strings.Contains(logged, token) {
+			t.Errorf("log output contains %q:\n%s", token, logged)
+		}
+	}
+}
+
+func TestErrorsNeverContainResponseContent(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.route("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "<html>secret-body-marker</html>")
+	})
+	e := newEnv(t, p)
+	_, err := e.svc.Discover(context.Background(), p.url()+"/mcp")
+	if err == nil || strings.Contains(err.Error(), "secret-body-marker") {
+		t.Fatalf("err = %v", err)
+	}
+}

@@ -1,0 +1,180 @@
+package userauth
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/pkg/crypto"
+)
+
+// Client identification modes stored in mcp_servers.oauth_client_mode.
+const (
+	// ClientModeManual uses a client id (and optional secret) an administrator
+	// entered.
+	ClientModeManual = "manual"
+	// ClientModeCIMD uses VoidLLM's client ID metadata document URL as client id.
+	ClientModeCIMD = "cimd"
+	// ClientModeDCR uses a client obtained through dynamic client registration.
+	ClientModeDCR = "dcr"
+)
+
+// ErrNoClientIdentity is returned when no way to identify VoidLLM to an
+// authorization server is available.
+var ErrNoClientIdentity = errors.New("no way to identify voidllm to the authorization server")
+
+// ChooseClientMode picks how VoidLLM identifies itself to the authorization
+// server described by d: an administrator supplied client id wins, then a
+// client ID metadata document when the server supports it and a public URL is
+// configured, then dynamic registration. It returns ErrNoClientIdentity when
+// none applies.
+func (s *Service) ChooseClientMode(d *Discovery, manualClientID string) (string, error) {
+	switch {
+	case manualClientID != "":
+		return ClientModeManual, nil
+	case d.CIMDSupported && s.publicURL != "":
+		return ClientModeCIMD, nil
+	case d.RegistrationEndpoint != "":
+		return ClientModeDCR, nil
+	}
+	return "", fmt.Errorf("%w: the server supports neither client id metadata documents nor dynamic registration; enter a client id and secret", ErrNoClientIdentity)
+}
+
+// clientMetadata is the OAuth client metadata document (draft-ietf-oauth-client-id-metadata-document).
+type clientMetadata struct {
+	ClientID                string   `json:"client_id"`
+	ClientName              string   `json:"client_name"`
+	RedirectURIs            []string `json:"redirect_uris"`
+	GrantTypes              []string `json:"grant_types"`
+	ResponseTypes           []string `json:"response_types"`
+	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+}
+
+// ClientMetadataDocument returns VoidLLM's client ID metadata document, served
+// at ClientMetadataURL. It is nil when sign-in is not enabled.
+func (s *Service) ClientMetadataDocument() ([]byte, error) {
+	if !s.Enabled() {
+		return nil, errors.New("public url is not configured")
+	}
+	return json.Marshal(clientMetadata{
+		ClientID:                s.ClientMetadataURL(),
+		ClientName:              "VoidLLM",
+		RedirectURIs:            []string{s.RedirectURI()},
+		GrantTypes:              []string{"authorization_code", "refresh_token"},
+		ResponseTypes:           []string{"code"},
+		TokenEndpointAuthMethod: "none",
+	})
+}
+
+// RegisteredClient is a client obtained through dynamic registration.
+type RegisteredClient struct {
+	// ClientID is the issued client identifier.
+	ClientID string
+	// ClientSecret is the issued secret, empty for a public client.
+	ClientSecret string
+}
+
+// registrationRequest is the RFC 7591 client registration request.
+type registrationRequest struct {
+	ClientName              string   `json:"client_name"`
+	RedirectURIs            []string `json:"redirect_uris"`
+	GrantTypes              []string `json:"grant_types"`
+	ResponseTypes           []string `json:"response_types"`
+	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+	Scope                   string   `json:"scope,omitempty"`
+}
+
+// registrationResponse is the subset of the RFC 7591 response that is used.
+type registrationResponse struct {
+	ClientID                string `json:"client_id"`
+	ClientSecret            string `json:"client_secret"`
+	RegistrationAccessToken string `json:"registration_access_token"`
+}
+
+// RegisterClient registers VoidLLM with the authorization server of d through
+// dynamic client registration (RFC 7591) for serverID and stores the issued
+// client, with its secrets encrypted, in mcp_oauth_clients. An existing
+// registration for the same issuer is reused.
+func (s *Service) RegisterClient(ctx context.Context, serverID string, d *Discovery) (*RegisteredClient, error) {
+	if !s.Enabled() {
+		return nil, errors.New("public url is not configured")
+	}
+	if d.RegistrationEndpoint == "" {
+		return nil, fmt.Errorf("%w: no registration endpoint", ErrNoClientIdentity)
+	}
+
+	if existing, err := s.db.GetMCPOAuthClient(ctx, serverID, d.Issuer); err == nil {
+		out := &RegisteredClient{ClientID: existing.ClientID}
+		if existing.ClientSecretEnc != nil && *existing.ClientSecretEnc != "" {
+			secret, decErr := crypto.DecryptString(*existing.ClientSecretEnc, s.encKey, clientAAD(serverID, d.Issuer))
+			if decErr != nil {
+				return nil, errors.New("decrypt registered client secret")
+			}
+			out.ClientSecret = secret
+		}
+		return out, nil
+	} else if !errors.Is(err, db.ErrNotFound) {
+		return nil, fmt.Errorf("load registered client: %w", err)
+	}
+
+	payload, err := json.Marshal(registrationRequest{
+		ClientName:              "VoidLLM",
+		RedirectURIs:            []string{s.RedirectURI()},
+		GrantTypes:              []string{"authorization_code", "refresh_token"},
+		ResponseTypes:           []string{"code"},
+		TokenEndpointAuthMethod: "none",
+		Scope:                   d.Scopes,
+	})
+	if err != nil {
+		return nil, errors.New("build registration request")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.RegistrationEndpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, errors.New("build registration request")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, errors.New("registration request failed")
+	}
+	defer resp.Body.Close() //nolint:errcheck // read-only response body
+	body, err := readCapped(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		return nil, &statusError{status: resp.StatusCode}
+	}
+	var reg registrationResponse
+	if err := decodeJSON(body, &reg); err != nil {
+		return nil, err
+	}
+	if reg.ClientID == "" {
+		return nil, errors.New("registration response has no client id")
+	}
+
+	record := db.MCPOAuthClient{ServerID: serverID, Issuer: d.Issuer, ClientID: reg.ClientID}
+	if reg.ClientSecret != "" {
+		enc, encErr := crypto.EncryptString(reg.ClientSecret, s.encKey, clientAAD(serverID, d.Issuer))
+		if encErr != nil {
+			return nil, errors.New("encrypt client secret")
+		}
+		record.ClientSecretEnc = &enc
+	}
+	if reg.RegistrationAccessToken != "" {
+		enc, encErr := crypto.EncryptString(reg.RegistrationAccessToken, s.encKey, clientAAD(serverID, d.Issuer))
+		if encErr != nil {
+			return nil, errors.New("encrypt registration access token")
+		}
+		record.RegistrationAccessTokenEnc = &enc
+	}
+	if err := s.db.UpsertMCPOAuthClient(ctx, record); err != nil {
+		return nil, fmt.Errorf("store registered client: %w", err)
+	}
+	return &RegisteredClient{ClientID: reg.ClientID, ClientSecret: reg.ClientSecret}, nil
+}
