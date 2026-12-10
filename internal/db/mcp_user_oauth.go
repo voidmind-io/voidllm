@@ -38,19 +38,22 @@ type MCPUserToken struct {
 	// Binding is the server configuration the tokens were issued for.
 	Binding OAuthUserBinding
 	Status  string
+	// Version is incremented by every grant, refresh and status change. A
+	// writer that read an older version never overwrites a newer state.
+	Version int64
 	// CreatedAt and UpdatedAt are stored timestamps, see CanonicalTimestamp.
 	CreatedAt string
 	UpdatedAt string
 }
 
 const mcpUserTokenColumns = "id, server_id, user_id, access_token_enc, refresh_token_enc, token_type, scopes, expires_at, " +
-	"binding_issuer, binding_token_url, binding_client_id, binding_resource, binding_server_url, status, created_at, updated_at"
+	"binding_issuer, binding_token_url, binding_client_id, binding_resource, binding_server_url, status, version, created_at, updated_at"
 
 func scanMCPUserToken(scanner interface{ Scan(...any) error }) (*MCPUserToken, error) {
 	var t MCPUserToken
 	err := scanner.Scan(&t.ID, &t.ServerID, &t.UserID, &t.AccessTokenEnc, &t.RefreshTokenEnc, &t.TokenType, &t.Scopes, &t.ExpiresAt,
 		&t.Binding.Issuer, &t.Binding.TokenURL, &t.Binding.ClientID, &t.Binding.Resource, &t.Binding.ServerURL,
-		&t.Status, &t.CreatedAt, &t.UpdatedAt)
+		&t.Status, &t.Version, &t.CreatedAt, &t.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +78,8 @@ func (d *DB) UpsertMCPUserToken(ctx context.Context, t MCPUserToken) error {
 		" expires_at = excluded.expires_at, binding_issuer = excluded.binding_issuer," +
 		" binding_token_url = excluded.binding_token_url, binding_client_id = excluded.binding_client_id," +
 		" binding_resource = excluded.binding_resource, binding_server_url = excluded.binding_server_url," +
-		" status = excluded.status, updated_at = excluded.updated_at"
+		" status = excluded.status, updated_at = excluded.updated_at," +
+		" version = mcp_user_tokens.version + 1, refresh_lease_owner = '', refresh_lease_until = NULL"
 	status := t.Status
 	if status == "" {
 		status = MCPUserTokenConnected
@@ -137,14 +141,15 @@ type RefreshedMCPUserToken struct {
 	Scopes string
 }
 
-// UpdateMCPUserTokenAfterRefresh stores the outcome of a refresh and marks the
-// token set connected. The write applies only while the row still carries
-// expectedRefreshEnc as its refresh token (compared as stored ciphertext), so a
-// refresh that raced with a reconnect never overwrites the newer grant. It
-// returns ErrNotFound when the row is gone or has moved on.
-func (d *DB) UpdateMCPUserTokenAfterRefresh(ctx context.Context, serverID, userID string, expectedRefreshEnc *string, r RefreshedMCPUserToken) error {
+// UpdateMCPUserTokenAfterRefresh stores the outcome of a refresh, marks the
+// token set connected, advances its version and releases the refresh lease. The
+// write applies only while the row still has expectedVersion, so a refresh that
+// raced with a reconnect, another refresh or a failure never overwrites the
+// newer state. It returns ErrNotFound when the row is gone or has moved on.
+func (d *DB) UpdateMCPUserTokenAfterRefresh(ctx context.Context, serverID, userID string, expectedVersion int64, r RefreshedMCPUserToken) error {
 	p := d.dialect.Placeholder
-	query := "UPDATE mcp_user_tokens SET access_token_enc = " + p(1) + ", expires_at = " + p(2) + ", status = " + p(3) + ", updated_at = " + p(4)
+	query := "UPDATE mcp_user_tokens SET access_token_enc = " + p(1) + ", expires_at = " + p(2) + ", status = " + p(3) + ", updated_at = " + p(4) +
+		", version = version + 1, refresh_lease_owner = '', refresh_lease_until = NULL"
 	args := []any{r.AccessTokenEnc, r.ExpiresAt, MCPUserTokenConnected, FormatTimestamp(time.Now())}
 	n := 5
 	if r.RefreshTokenEnc != nil {
@@ -157,24 +162,54 @@ func (d *DB) UpdateMCPUserTokenAfterRefresh(ctx context.Context, serverID, userI
 		args = append(args, r.Scopes)
 		n++
 	}
-	query += " WHERE server_id = " + p(n) + " AND user_id = " + p(n+1)
-	args = append(args, serverID, userID)
-	n += 2
-	if expectedRefreshEnc != nil {
-		query += " AND refresh_token_enc = " + p(n)
-		args = append(args, *expectedRefreshEnc)
-	} else {
-		query += " AND refresh_token_enc IS NULL"
-	}
+	query += " WHERE server_id = " + p(n) + " AND user_id = " + p(n+1) + " AND version = " + p(n+2)
+	args = append(args, serverID, userID, expectedVersion)
 	return d.execMCPUserTokenWrite(ctx, "update mcp user token after refresh", query, args...)
 }
 
-// SetMCPUserTokenStatus sets the status of the token set of (serverID,
-// userID). It returns ErrNotFound when the row does not exist.
-func (d *DB) SetMCPUserTokenStatus(ctx context.Context, serverID, userID, status string) error {
+// SetMCPUserTokenStatusIfVersion sets the status of the token set of
+// (serverID, userID) and releases its refresh lease, only while the row still
+// has expectedVersion. It returns ErrNotFound when the row is gone or has moved
+// on, so a stale writer can never mark a newer grant failed.
+func (d *DB) SetMCPUserTokenStatusIfVersion(ctx context.Context, serverID, userID, status string, expectedVersion int64) error {
 	p := d.dialect.Placeholder
-	query := "UPDATE mcp_user_tokens SET status = " + p(1) + ", updated_at = " + p(2) + " WHERE server_id = " + p(3) + " AND user_id = " + p(4)
-	return d.execMCPUserTokenWrite(ctx, "set mcp user token status", query, status, FormatTimestamp(time.Now()), serverID, userID)
+	query := "UPDATE mcp_user_tokens SET status = " + p(1) + ", updated_at = " + p(2) +
+		", version = version + 1, refresh_lease_owner = '', refresh_lease_until = NULL" +
+		" WHERE server_id = " + p(3) + " AND user_id = " + p(4) + " AND version = " + p(5)
+	return d.execMCPUserTokenWrite(ctx, "set mcp user token status", query, status, FormatTimestamp(time.Now()), serverID, userID, expectedVersion)
+}
+
+// ClaimMCPUserTokenRefreshLease tries to become the only caller of the token
+// endpoint for the token set of (serverID, userID) until until. The claim
+// succeeds only while the row still has expectedVersion and no unexpired lease
+// is held; it reports whether the caller now holds the lease.
+func (d *DB) ClaimMCPUserTokenRefreshLease(ctx context.Context, serverID, userID, owner string, expectedVersion int64, now, until time.Time) (bool, error) {
+	p := d.dialect.Placeholder
+	res, err := d.sql.ExecContext(ctx,
+		"UPDATE mcp_user_tokens SET refresh_lease_owner = "+p(1)+", refresh_lease_until = "+p(2)+
+			" WHERE server_id = "+p(3)+" AND user_id = "+p(4)+" AND version = "+p(5)+
+			" AND (refresh_lease_until IS NULL OR refresh_lease_until <= "+p(6)+")",
+		owner, FormatTimestamp(until), serverID, userID, expectedVersion, FormatTimestamp(now))
+	if err != nil {
+		return false, fmt.Errorf("claim mcp user token refresh lease: %w", translateError(err))
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("claim mcp user token refresh lease rows affected: %w", err)
+	}
+	return n > 0, nil
+}
+
+// ReleaseMCPUserTokenRefreshLease gives up the refresh lease held by owner. It
+// is a no-op when the lease is held by someone else or was cleared already.
+func (d *DB) ReleaseMCPUserTokenRefreshLease(ctx context.Context, serverID, userID, owner string) error {
+	p := d.dialect.Placeholder
+	if _, err := d.sql.ExecContext(ctx,
+		"UPDATE mcp_user_tokens SET refresh_lease_owner = '', refresh_lease_until = NULL WHERE server_id = "+p(1)+
+			" AND user_id = "+p(2)+" AND refresh_lease_owner = "+p(3), serverID, userID, owner); err != nil {
+		return fmt.Errorf("release mcp user token refresh lease: %w", translateError(err))
+	}
+	return nil
 }
 
 func (d *DB) execMCPUserTokenWrite(ctx context.Context, op, query string, args ...any) error {
@@ -237,20 +272,43 @@ type MCPOAuthState struct {
 	ExpiresAt    string
 }
 
+// ErrOAuthGenerationChanged is returned by CreateMCPOAuthState when the
+// server's OAuth state was purged after the caller read its configuration.
+var ErrOAuthGenerationChanged = errors.New("mcp server oauth configuration changed")
+
 // CreateMCPOAuthState stores a pending authorization request. stateHash is the
 // SHA-256 hex digest of the opaque state value; the raw value is never stored.
-// The row id is generated and returned.
-func (d *DB) CreateMCPOAuthState(ctx context.Context, stateHash string, st MCPOAuthState, expiresAt time.Time) (string, error) {
+// The row id is generated and returned. The insert runs in a transaction that
+// re-reads the server's OAuth generation and fails with
+// ErrOAuthGenerationChanged when it is not generation, so a state can never be
+// created after a binding change purged the server's states.
+func (d *DB) CreateMCPOAuthState(ctx context.Context, stateHash string, st MCPOAuthState, expiresAt time.Time, generation int64) (string, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return "", fmt.Errorf("create mcp oauth state: generate id: %w", err)
 	}
 	p := d.dialect.Placeholder
-	query := "INSERT INTO mcp_oauth_states (id, state_hash, server_id, user_id, org_id, code_verifier_enc, redirect_path, created_at, expires_at) VALUES (" +
+	lock := ""
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		lock = " FOR UPDATE"
+	}
+	insert := "INSERT INTO mcp_oauth_states (id, state_hash, server_id, user_id, org_id, code_verifier_enc, redirect_path, created_at, expires_at) VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", " + p(9) + ")"
-	if _, err := d.sql.ExecContext(ctx, query, id.String(), stateHash, st.ServerID, st.UserID, st.OrgID, st.CodeVerifierEnc,
-		st.RedirectPath, FormatTimestamp(time.Now()), FormatTimestamp(expiresAt)); err != nil {
-		return "", fmt.Errorf("create mcp oauth state: %w", translateError(err))
+	err = d.WithTx(ctx, func(q Querier) error {
+		var current int64
+		if scanErr := q.QueryRowContext(ctx,
+			"SELECT oauth_generation FROM mcp_servers WHERE id = "+p(1)+" AND deleted_at IS NULL"+lock, st.ServerID).Scan(&current); scanErr != nil {
+			return translateError(scanErr)
+		}
+		if current != generation {
+			return ErrOAuthGenerationChanged
+		}
+		_, execErr := q.ExecContext(ctx, insert, id.String(), stateHash, st.ServerID, st.UserID, st.OrgID, st.CodeVerifierEnc,
+			st.RedirectPath, FormatTimestamp(time.Now()), FormatTimestamp(expiresAt))
+		return translateError(execErr)
+	})
+	if err != nil {
+		return "", fmt.Errorf("create mcp oauth state: %w", err)
 	}
 	return id.String(), nil
 }

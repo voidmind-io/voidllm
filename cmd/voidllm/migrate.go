@@ -76,7 +76,7 @@ var timestampColumns = map[string][]string{
 	"mcp_tool_calls": {"created_at"},
 	"output_schemas": {"inferred_at"},
 
-	"mcp_user_tokens":   {"expires_at", "created_at", "updated_at"},
+	"mcp_user_tokens":   {"expires_at", "created_at", "updated_at", "refresh_lease_until"},
 	"mcp_oauth_states":  {"created_at", "expires_at", "used_at"},
 	"mcp_oauth_clients": {"created_at"},
 }

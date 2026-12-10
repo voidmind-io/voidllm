@@ -35,7 +35,7 @@ func validProtocolVersion(raw string) bool {
 const mcpServerSelectColumns = "id, name, alias, url, auth_type, auth_header, " +
 	"auth_token_enc, org_id, team_id, is_active, created_by, source, code_mode_enabled, created_at, updated_at, deleted_at, " +
 	"COALESCE(oauth_token_url, ''), COALESCE(oauth_client_id, ''), oauth_client_secret_enc, COALESCE(oauth_scopes, ''), protocol_version, owner_user_id, " +
-	"oauth_client_mode, oauth_issuer, oauth_authorization_endpoint, oauth_resource, oauth_revocation_endpoint"
+	"oauth_client_mode, oauth_issuer, oauth_authorization_endpoint, oauth_resource, oauth_revocation_endpoint, oauth_generation"
 
 // MCPServer represents an external MCP server record in the database.
 type MCPServer struct {
@@ -97,6 +97,10 @@ type MCPServer struct {
 	// OAuthRevocationEndpoint is the discovered RFC 7009 revocation endpoint;
 	// empty when the authorization server publishes none.
 	OAuthRevocationEndpoint string
+	// OAuthGeneration counts how often a change of the server's binding purged
+	// its OAuth state. An authorization started under an older generation can
+	// never complete.
+	OAuthGeneration int64
 }
 
 // OAuthUserBinding is the set of server settings per-user tokens are bound to.
@@ -220,6 +224,12 @@ type UpdateMCPServerParams struct {
 	OAuthAuthorizationEndpoint *string
 	OAuthResource              *string
 	OAuthRevocationEndpoint    *string
+
+	// KeepOAuthClients exempts the server's registered OAuth clients from the
+	// purge a binding change performs. It is set when the update installs the
+	// client id of a registration that was just made, so the registration is
+	// not deleted by the change it caused.
+	KeepOAuthClients bool
 
 	// ExpectedURL and ExpectedOAuthTokenURL carry the destination the caller
 	// validated before writing. A credential written without changing the
@@ -856,7 +866,15 @@ func (d *DB) UpdateMCPServer(ctx context.Context, id string, params UpdateMCPSer
 		// survive it. It is read in the same transaction as the write.
 		var before *MCPServer
 		if params.touchesOAuthBinding() {
-			row := q.QueryRowContext(ctx, selectQuery, id)
+			// The row is locked (PostgreSQL) so a concurrent update or
+			// authorization start cannot interleave with the comparison. SQLite
+			// runs on a single pinned connection, which serializes the
+			// transaction.
+			lockQuery := selectQuery
+			if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+				lockQuery += " FOR UPDATE"
+			}
+			row := q.QueryRowContext(ctx, lockQuery, id)
 			prev, scanErr := scanMCPServer(row)
 			if scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
 				return fmt.Errorf("read mcp server binding: %w", scanErr)
@@ -895,7 +913,11 @@ func (d *DB) UpdateMCPServer(ctx context.Context, id string, params UpdateMCPSer
 			return scanErr
 		}
 		if before != nil && oauthBindingInvalidated(before, server) {
-			return d.deleteMCPServerOAuthState(ctx, q, id)
+			if purgeErr := d.purgeMCPServerOAuthState(ctx, q, id, params.KeepOAuthClients); purgeErr != nil {
+				return purgeErr
+			}
+			server, scanErr = scanMCPServer(q.QueryRowContext(ctx, selectQuery, id))
+			return scanErr
 		}
 		return nil
 	})
@@ -925,11 +947,26 @@ func oauthBindingInvalidated(before, after *MCPServer) bool {
 // deleteMCPServerOAuthState removes every per-user token, pending state and
 // dynamically registered client of serverID using q.
 func (d *DB) deleteMCPServerOAuthState(ctx context.Context, q Querier, serverID string) error {
+	return d.purgeMCPServerOAuthState(ctx, q, serverID, false)
+}
+
+// purgeMCPServerOAuthState removes every per-user token and pending state of
+// serverID, and its registered clients unless keepClients is set, and
+// advances the server's OAuth generation so authorizations started earlier can
+// no longer complete.
+func (d *DB) purgeMCPServerOAuthState(ctx context.Context, q Querier, serverID string, keepClients bool) error {
 	p := d.dialect.Placeholder
-	for _, table := range []string{"mcp_user_tokens", "mcp_oauth_clients", "mcp_oauth_states"} {
+	tables := []string{"mcp_user_tokens", "mcp_oauth_states"}
+	if !keepClients {
+		tables = append(tables, "mcp_oauth_clients")
+	}
+	for _, table := range tables {
 		if _, err := q.ExecContext(ctx, "DELETE FROM "+table+" WHERE server_id = "+p(1), serverID); err != nil {
 			return fmt.Errorf("delete %s of mcp server %s: %w", table, serverID, err)
 		}
+	}
+	if _, err := q.ExecContext(ctx, "UPDATE mcp_servers SET oauth_generation = oauth_generation + 1 WHERE id = "+p(1), serverID); err != nil {
+		return fmt.Errorf("advance oauth generation of mcp server %s: %w", serverID, err)
 	}
 	return nil
 }
@@ -1008,7 +1045,7 @@ func scanMCPServer(scanner interface{ Scan(...any) error }) (*MCPServer, error) 
 		&s.Source, &codeModeEnabledInt, &s.CreatedAt, &s.UpdatedAt, &s.DeletedAt,
 		&oauthTokenURL, &oauthClientID, &s.OAuthClientSecretEnc, &oauthScopes,
 		&s.ProtocolVersion, &s.OwnerUserID,
-		&s.OAuthClientMode, &s.OAuthIssuer, &s.OAuthAuthorizationEndpoint, &s.OAuthResource, &s.OAuthRevocationEndpoint,
+		&s.OAuthClientMode, &s.OAuthIssuer, &s.OAuthAuthorizationEndpoint, &s.OAuthResource, &s.OAuthRevocationEndpoint, &s.OAuthGeneration,
 	)
 	if err != nil {
 		return nil, err

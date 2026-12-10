@@ -62,24 +62,31 @@ func TestMCPUserToken_UpsertGetAndRefreshCompareAndSet(t *testing.T) {
 			t.Fatalf("list = %+v, %v", list, err)
 		}
 
-		// The refresh applies only against the refresh token it was based on.
-		stale := "r1"
+		// The refresh applies only against the version it was based on, and a
+		// grant, a refresh and a status change each advance the version.
+		got, _ = d.GetMCPUserToken(ctx, f.server.ID, f.user.ID)
+		if got.Version != 1 {
+			t.Fatalf("version after two upserts = %d, want 1", got.Version)
+		}
 		newRefresh := "r3"
 		exp := FormatTimestamp(time.Now().Add(time.Hour))
-		err = d.UpdateMCPUserTokenAfterRefresh(ctx, f.server.ID, f.user.ID, &stale, RefreshedMCPUserToken{AccessTokenEnc: "a2", RefreshTokenEnc: &newRefresh, ExpiresAt: &exp})
+		err = d.UpdateMCPUserTokenAfterRefresh(ctx, f.server.ID, f.user.ID, 0, RefreshedMCPUserToken{AccessTokenEnc: "a2", RefreshTokenEnc: &newRefresh, ExpiresAt: &exp})
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("stale refresh: err = %v, want ErrNotFound", err)
 		}
-		current := "r2"
-		if err := d.UpdateMCPUserTokenAfterRefresh(ctx, f.server.ID, f.user.ID, &current, RefreshedMCPUserToken{AccessTokenEnc: "a2", RefreshTokenEnc: &newRefresh, ExpiresAt: &exp}); err != nil {
+		if err := d.UpdateMCPUserTokenAfterRefresh(ctx, f.server.ID, f.user.ID, got.Version, RefreshedMCPUserToken{AccessTokenEnc: "a2", RefreshTokenEnc: &newRefresh, ExpiresAt: &exp}); err != nil {
 			t.Fatalf("refresh: %v", err)
 		}
 		got, _ = d.GetMCPUserToken(ctx, f.server.ID, f.user.ID)
-		if got.AccessTokenEnc != "a2" || *got.RefreshTokenEnc != "r3" || got.ExpiresAt == nil {
+		if got.AccessTokenEnc != "a2" || *got.RefreshTokenEnc != "r3" || got.ExpiresAt == nil || got.Version != 2 {
 			t.Fatalf("after refresh: %+v", got)
 		}
 
-		if err := d.SetMCPUserTokenStatus(ctx, f.server.ID, f.user.ID, MCPUserTokenRefreshFailed); err != nil {
+		// A stale writer cannot mark a newer state failed.
+		if err := d.SetMCPUserTokenStatusIfVersion(ctx, f.server.ID, f.user.ID, MCPUserTokenRefreshFailed, 1); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("stale status write: err = %v, want ErrNotFound", err)
+		}
+		if err := d.SetMCPUserTokenStatusIfVersion(ctx, f.server.ID, f.user.ID, MCPUserTokenRefreshFailed, got.Version); err != nil {
 			t.Fatal(err)
 		}
 		got, _ = d.GetMCPUserToken(ctx, f.server.ID, f.user.ID)
@@ -103,7 +110,7 @@ func TestMCPOAuthState_SingleUseExpiryAndPurge(t *testing.T) {
 		now := time.Now()
 		st := MCPOAuthState{ServerID: f.server.ID, UserID: f.user.ID, OrgID: *f.server.OrgID, CodeVerifierEnc: "v", RedirectPath: "/x"}
 
-		if _, err := d.CreateMCPOAuthState(ctx, "hash-1", st, now.Add(10*time.Minute)); err != nil {
+		if _, err := d.CreateMCPOAuthState(ctx, "hash-1", st, now.Add(10*time.Minute), 0); err != nil {
 			t.Fatal(err)
 		}
 		got, err := d.ConsumeMCPOAuthState(ctx, "hash-1", now)
@@ -117,13 +124,13 @@ func TestMCPOAuthState_SingleUseExpiryAndPurge(t *testing.T) {
 			t.Errorf("unknown state: err = %v, want ErrNotFound", err)
 		}
 
-		if _, err := d.CreateMCPOAuthState(ctx, "hash-2", st, now.Add(time.Minute)); err != nil {
+		if _, err := d.CreateMCPOAuthState(ctx, "hash-2", st, now.Add(time.Minute), 0); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := d.ConsumeMCPOAuthState(ctx, "hash-2", now.Add(2*time.Minute)); !errors.Is(err, ErrNotFound) {
 			t.Errorf("expired state: err = %v, want ErrNotFound", err)
 		}
-		if _, err := d.CreateMCPOAuthState(ctx, "hash-2", st, now); !errors.Is(err, ErrConflict) {
+		if _, err := d.CreateMCPOAuthState(ctx, "hash-2", st, now, 0); !errors.Is(err, ErrConflict) {
 			t.Errorf("duplicate hash: err = %v, want ErrConflict", err)
 		}
 
@@ -225,6 +232,98 @@ func TestMCPUserToken_RemovedWithMembershipUserAndOrg(t *testing.T) {
 		}
 		if _, err := d.GetMCPUserToken(ctx, srv.ID, f.other.ID); !errors.Is(err, ErrNotFound) {
 			t.Errorf("token survived the org: %v", err)
+		}
+	})
+}
+
+func TestMCPUserToken_RefreshLease(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		f := newOAuthFixture(t, d)
+		if err := d.UpsertMCPUserToken(ctx, sampleToken(f, "r1")); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		claim := func(owner string, version int64, at time.Time) bool {
+			ok, err := d.ClaimMCPUserTokenRefreshLease(ctx, f.server.ID, f.user.ID, owner, version, at, at.Add(30*time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ok
+		}
+		if !claim("a", 0, now) {
+			t.Fatal("first claim failed")
+		}
+		if claim("b", 0, now.Add(time.Second)) {
+			t.Error("a second owner claimed a held lease")
+		}
+		if claim("a", 5, now.Add(time.Second)) {
+			t.Error("a claim with a stale version succeeded")
+		}
+		if err := d.ReleaseMCPUserTokenRefreshLease(ctx, f.server.ID, f.user.ID, "b"); err != nil {
+			t.Fatal(err)
+		}
+		if claim("b", 0, now.Add(time.Second)) {
+			t.Error("a release by a non-owner freed the lease")
+		}
+		if !claim("b", 0, now.Add(time.Minute)) {
+			t.Error("an expired lease was not taken over")
+		}
+		if err := d.ReleaseMCPUserTokenRefreshLease(ctx, f.server.ID, f.user.ID, "b"); err != nil {
+			t.Fatal(err)
+		}
+		if !claim("c", 0, now.Add(time.Minute)) {
+			t.Error("a released lease was not claimable")
+		}
+		// A new grant clears the lease.
+		if err := d.UpsertMCPUserToken(ctx, sampleToken(f, "r2")); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := d.GetMCPUserToken(ctx, f.server.ID, f.user.ID)
+		if !claim("d", got.Version, now.Add(time.Minute)) {
+			t.Error("a reconnect did not clear the lease")
+		}
+	})
+}
+
+func TestCreateMCPOAuthState_RefusesStaleGeneration(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		f := newOAuthFixture(t, d)
+		st := MCPOAuthState{ServerID: f.server.ID, UserID: f.user.ID, OrgID: *f.server.OrgID, CodeVerifierEnc: "v"}
+		resource := "https://rs.example/changed"
+		updated, err := d.UpdateMCPServer(ctx, f.server.ID, UpdateMCPServerParams{OAuthResource: &resource})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if updated.OAuthGeneration != f.server.OAuthGeneration+1 {
+			t.Fatalf("generation = %d, want %d", updated.OAuthGeneration, f.server.OAuthGeneration+1)
+		}
+		if _, err := d.CreateMCPOAuthState(ctx, "h-old", st, time.Now().Add(time.Minute), f.server.OAuthGeneration); !errors.Is(err, ErrOAuthGenerationChanged) {
+			t.Errorf("stale generation: err = %v, want ErrOAuthGenerationChanged", err)
+		}
+		if _, err := d.CreateMCPOAuthState(ctx, "h-new", st, time.Now().Add(time.Minute), updated.OAuthGeneration); err != nil {
+			t.Errorf("current generation: %v", err)
+		}
+	})
+}
+
+func TestUpdateMCPServer_KeepOAuthClientsExemption(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		f := newOAuthFixture(t, d)
+		if err := d.UpsertMCPOAuthClient(ctx, MCPOAuthClient{ServerID: f.server.ID, Issuer: "https://as.example", ClientID: "dcr-1"}); err != nil {
+			t.Fatal(err)
+		}
+		id := "dcr-1"
+		if _, err := d.UpdateMCPServer(ctx, f.server.ID, UpdateMCPServerParams{OAuthClientID: &id, KeepOAuthClients: true}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.GetMCPOAuthClient(ctx, f.server.ID, "https://as.example"); err != nil {
+			t.Errorf("the exempted registration was deleted: %v", err)
 		}
 	})
 }
