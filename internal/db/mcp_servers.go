@@ -397,17 +397,38 @@ func (d *DB) verifyMCPServerOwner(ctx context.Context, q Querier, params CreateM
 // deleteOrgPersonalMCPServers soft-deletes every personal server of orgID using
 // q, in the transaction that deletes the org.
 func (d *DB) deleteOrgPersonalMCPServers(ctx context.Context, q Querier, orgID string) error {
-	if _, err := q.ExecContext(ctx,
-		"DELETE FROM mcp_user_tokens WHERE server_id IN (SELECT id FROM mcp_servers WHERE org_id = "+d.dialect.Placeholder(1)+")", orgID); err != nil {
-		return fmt.Errorf("delete mcp user tokens of org %s: %w", orgID, translateError(err))
-	}
 	_, err := q.ExecContext(ctx,
 		"UPDATE mcp_servers SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP, is_active = 0"+
 			" WHERE org_id = "+d.dialect.Placeholder(1)+" AND owner_user_id IS NOT NULL AND deleted_at IS NULL", orgID)
 	if err != nil {
 		return fmt.Errorf("delete personal mcp servers of org %s: %w", orgID, translateError(err))
 	}
+	// Servers are locked by the update above; only now are tokens deleted.
+	if err := d.lockOrgServers(ctx, q, orgID); err != nil {
+		return err
+	}
+	if _, err := q.ExecContext(ctx,
+		"DELETE FROM mcp_user_tokens WHERE server_id IN (SELECT id FROM mcp_servers WHERE org_id = "+d.dialect.Placeholder(1)+")", orgID); err != nil {
+		return fmt.Errorf("delete mcp user tokens of org %s: %w", orgID, translateError(err))
+	}
 	return nil
+}
+
+// lockOrgServers locks the server rows of orgID FOR UPDATE on PostgreSQL, so
+// the token deletes that follow respect the lock order (see mcp_user_oauth.go).
+// It is a no-op elsewhere.
+func (d *DB) lockOrgServers(ctx context.Context, q Querier, orgID string) error {
+	if _, isPostgres := d.dialect.(PostgresDialect); !isPostgres {
+		return nil
+	}
+	rows, err := q.QueryContext(ctx, "SELECT id FROM mcp_servers WHERE org_id = "+d.dialect.Placeholder(1)+" ORDER BY id FOR UPDATE", orgID)
+	if err != nil {
+		return fmt.Errorf("lock mcp servers of org %s: %w", orgID, translateError(err))
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+	}
+	return rows.Err()
 }
 
 // deletePersonalMCPServers soft-deletes the personal servers owned by userID,
@@ -417,17 +438,6 @@ func (d *DB) deleteOrgPersonalMCPServers(ctx context.Context, q Querier, orgID s
 // commits, and callers refresh the server caches afterwards.
 func (d *DB) deletePersonalMCPServers(ctx context.Context, q Querier, userID, orgID string) error {
 	p := d.dialect.Placeholder
-	// The user's per-user OAuth tokens end with the membership (limited to the
-	// org's servers) or with the user.
-	tokenQuery := "DELETE FROM mcp_user_tokens WHERE user_id = " + p(1)
-	tokenArgs := []any{userID}
-	if orgID != "" {
-		tokenQuery += " AND server_id IN (SELECT id FROM mcp_servers WHERE org_id = " + p(2) + ")"
-		tokenArgs = append(tokenArgs, orgID)
-	}
-	if _, err := q.ExecContext(ctx, tokenQuery, tokenArgs...); err != nil {
-		return fmt.Errorf("delete mcp user tokens of user %s: %w", userID, translateError(err))
-	}
 	query := "UPDATE mcp_servers SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP, is_active = 0" +
 		" WHERE owner_user_id = " + p(1) + " AND deleted_at IS NULL"
 	args := []any{userID}
@@ -437,6 +447,30 @@ func (d *DB) deletePersonalMCPServers(ctx context.Context, q Querier, userID, or
 	}
 	if _, err := q.ExecContext(ctx, query, args...); err != nil {
 		return fmt.Errorf("delete personal mcp servers of user %s: %w", userID, translateError(err))
+	}
+
+	// The user's per-user OAuth tokens and pending states end with the
+	// membership (limited to the org's servers) or with the user. Servers are
+	// locked first (see the lock order in mcp_user_oauth.go).
+	if orgID != "" {
+		if err := d.lockOrgServers(ctx, q, orgID); err != nil {
+			return err
+		}
+	}
+	tokenQuery := "DELETE FROM mcp_user_tokens WHERE user_id = " + p(1)
+	stateQuery := "DELETE FROM mcp_oauth_states WHERE user_id = " + p(1)
+	tokenArgs := []any{userID}
+	if orgID != "" {
+		scope := " AND server_id IN (SELECT id FROM mcp_servers WHERE org_id = " + p(2) + ")"
+		tokenQuery += scope
+		stateQuery += scope
+		tokenArgs = append(tokenArgs, orgID)
+	}
+	if _, err := q.ExecContext(ctx, tokenQuery, tokenArgs...); err != nil {
+		return fmt.Errorf("delete mcp user tokens of user %s: %w", userID, translateError(err))
+	}
+	if _, err := q.ExecContext(ctx, stateQuery, tokenArgs...); err != nil {
+		return fmt.Errorf("delete mcp oauth states of user %s: %w", userID, translateError(err))
 	}
 	return nil
 }
@@ -915,6 +949,15 @@ func (d *DB) UpdateMCPServer(ctx context.Context, id string, params UpdateMCPSer
 		if before != nil && oauthBindingInvalidated(before, server) {
 			if purgeErr := d.purgeMCPServerOAuthState(ctx, q, id, params.KeepOAuthClients); purgeErr != nil {
 				return purgeErr
+			}
+			server, scanErr = scanMCPServer(q.QueryRowContext(ctx, selectQuery, id))
+			return scanErr
+		}
+		if params.OAuthClientSecretEnc != nil && server.AuthType == "oauth_user" {
+			// A new client secret is part of what a started sign-in pinned: it
+			// advances the generation without removing anyone's tokens.
+			if _, bumpErr := q.ExecContext(ctx, "UPDATE mcp_servers SET oauth_generation = oauth_generation + 1 WHERE id = "+p(1), id); bumpErr != nil {
+				return fmt.Errorf("advance oauth generation: %w", bumpErr)
 			}
 			server, scanErr = scanMCPServer(q.QueryRowContext(ctx, selectQuery, id))
 			return scanErr

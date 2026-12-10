@@ -8,6 +8,8 @@
 -- 2. mcp_servers gains oauth_generation, incremented whenever a binding change
 --    purges the server's OAuth state, so an authorization started before the
 --    change can never complete after it.
+-- 3. mcp_oauth_clients records the redirect URI a client was registered with,
+--    so a registration is reused only for sign-ins that send that same URI.
 
 ALTER TABLE mcp_user_tokens
     ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
@@ -20,3 +22,6 @@ ALTER TABLE mcp_user_tokens
 
 ALTER TABLE mcp_servers
     ADD COLUMN oauth_generation INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE mcp_oauth_clients
+    ADD COLUMN redirect_uri TEXT NOT NULL DEFAULT '';

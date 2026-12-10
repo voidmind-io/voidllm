@@ -10,6 +10,17 @@ import (
 	"github.com/google/uuid"
 )
 
+// Lock order. Every transaction that takes row locks on PostgreSQL takes them in
+// one global order, so none of them can deadlock with another:
+//
+//	users -> mcp_servers -> mcp_user_tokens / mcp_oauth_states / mcp_oauth_clients
+//
+// Starting a sign-in and storing a grant lock the user FOR SHARE, then the
+// server FOR UPDATE, then write the state or token. A binding update locks the
+// server FOR UPDATE and then purges tokens, states and clients. Deleting a user,
+// a membership or an org updates users first, then soft-deletes servers, and only
+// then deletes tokens and states. Refresh writes touch only the token row.
+
 // MCP user token statuses stored in mcp_user_tokens.status.
 const (
 	// MCPUserTokenConnected marks a token set that is usable.
@@ -60,9 +71,43 @@ func scanMCPUserToken(scanner interface{ Scan(...any) error }) (*MCPUserToken, e
 	return &t, nil
 }
 
+// lockSharedUser locks the user row FOR SHARE on PostgreSQL and reports whether
+// the user exists and is not soft-deleted. See the lock order below.
+func (d *DB) lockSharedUser(ctx context.Context, q Querier, userID string) error {
+	query := "SELECT 1 FROM users WHERE id = " + d.dialect.Placeholder(1) + " AND deleted_at IS NULL"
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		query += " FOR SHARE"
+	}
+	var one int
+	if err := q.QueryRowContext(ctx, query, userID).Scan(&one); err != nil {
+		return translateError(err)
+	}
+	return nil
+}
+
+// lockServerGeneration locks the server row FOR UPDATE on PostgreSQL and
+// returns its OAuth generation. It returns ErrNotFound for a missing or deleted
+// server. See the lock order below.
+func (d *DB) lockServerGeneration(ctx context.Context, q Querier, serverID string) (int64, error) {
+	query := "SELECT oauth_generation FROM mcp_servers WHERE id = " + d.dialect.Placeholder(1) + " AND deleted_at IS NULL"
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		query += " FOR UPDATE"
+	}
+	var generation int64
+	if err := q.QueryRowContext(ctx, query, serverID).Scan(&generation); err != nil {
+		return 0, translateError(err)
+	}
+	return generation, nil
+}
+
 // UpsertMCPUserToken stores the token set of (ServerID, UserID), replacing an
-// earlier one. The row is created connected.
-func (d *DB) UpsertMCPUserToken(ctx context.Context, t MCPUserToken) error {
+// earlier one, but only while the server's OAuth generation is still
+// generation: the check and the write share one transaction that holds the
+// server row, so a binding change that purged the server's OAuth state can
+// never be followed by a grant issued under the old binding. It returns
+// ErrOAuthGenerationChanged otherwise. A replaced row keeps its id and advances
+// its version; a row created after a delete gets a new id.
+func (d *DB) UpsertMCPUserToken(ctx context.Context, t MCPUserToken, generation int64) error {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return fmt.Errorf("upsert mcp user token: generate id: %w", err)
@@ -88,10 +133,24 @@ func (d *DB) UpsertMCPUserToken(ctx context.Context, t MCPUserToken) error {
 	if tokenType == "" {
 		tokenType = "Bearer"
 	}
-	if _, err := d.sql.ExecContext(ctx, query, id.String(), t.ServerID, t.UserID, t.AccessTokenEnc, t.RefreshTokenEnc,
-		tokenType, t.Scopes, t.ExpiresAt, t.Binding.Issuer, t.Binding.TokenURL, t.Binding.ClientID, t.Binding.Resource,
-		t.Binding.ServerURL, status, now, now); err != nil {
-		return fmt.Errorf("upsert mcp user token: %w", translateError(err))
+	err = d.WithTx(ctx, func(q Querier) error {
+		if userErr := d.lockSharedUser(ctx, q, t.UserID); userErr != nil {
+			return userErr
+		}
+		current, lockErr := d.lockServerGeneration(ctx, q, t.ServerID)
+		if lockErr != nil {
+			return lockErr
+		}
+		if current != generation {
+			return ErrOAuthGenerationChanged
+		}
+		_, execErr := q.ExecContext(ctx, query, id.String(), t.ServerID, t.UserID, t.AccessTokenEnc, t.RefreshTokenEnc,
+			tokenType, t.Scopes, t.ExpiresAt, t.Binding.Issuer, t.Binding.TokenURL, t.Binding.ClientID, t.Binding.Resource,
+			t.Binding.ServerURL, status, now, now)
+		return translateError(execErr)
+	})
+	if err != nil {
+		return fmt.Errorf("upsert mcp user token: %w", err)
 	}
 	return nil
 }
@@ -143,10 +202,12 @@ type RefreshedMCPUserToken struct {
 
 // UpdateMCPUserTokenAfterRefresh stores the outcome of a refresh, marks the
 // token set connected, advances its version and releases the refresh lease. The
-// write applies only while the row still has expectedVersion, so a refresh that
-// raced with a reconnect, another refresh or a failure never overwrites the
-// newer state. It returns ErrNotFound when the row is gone or has moved on.
-func (d *DB) UpdateMCPUserTokenAfterRefresh(ctx context.Context, serverID, userID string, expectedVersion int64, r RefreshedMCPUserToken) error {
+// write is fenced: it applies only to the token row tokenID, at expectedVersion
+// and while lease owner still holds the lease. A refresh that was overtaken by a
+// takeover, a reconnect (which advances the version), or a disconnect followed
+// by a reconnect (a new row id) never overwrites the newer state. It returns
+// ErrNotFound when the write was fenced off.
+func (d *DB) UpdateMCPUserTokenAfterRefresh(ctx context.Context, tokenID string, expectedVersion int64, owner string, r RefreshedMCPUserToken) error {
 	p := d.dialect.Placeholder
 	query := "UPDATE mcp_user_tokens SET access_token_enc = " + p(1) + ", expires_at = " + p(2) + ", status = " + p(3) + ", updated_at = " + p(4) +
 		", version = version + 1, refresh_lease_owner = '', refresh_lease_until = NULL"
@@ -162,34 +223,35 @@ func (d *DB) UpdateMCPUserTokenAfterRefresh(ctx context.Context, serverID, userI
 		args = append(args, r.Scopes)
 		n++
 	}
-	query += " WHERE server_id = " + p(n) + " AND user_id = " + p(n+1) + " AND version = " + p(n+2)
-	args = append(args, serverID, userID, expectedVersion)
+	query += " WHERE id = " + p(n) + " AND version = " + p(n+1) + " AND refresh_lease_owner = " + p(n+2)
+	args = append(args, tokenID, expectedVersion, owner)
 	return d.execMCPUserTokenWrite(ctx, "update mcp user token after refresh", query, args...)
 }
 
-// SetMCPUserTokenStatusIfVersion sets the status of the token set of
-// (serverID, userID) and releases its refresh lease, only while the row still
-// has expectedVersion. It returns ErrNotFound when the row is gone or has moved
-// on, so a stale writer can never mark a newer grant failed.
-func (d *DB) SetMCPUserTokenStatusIfVersion(ctx context.Context, serverID, userID, status string, expectedVersion int64) error {
+// SetMCPUserTokenStatusFenced sets the status of the token row tokenID and
+// releases its refresh lease, fenced like UpdateMCPUserTokenAfterRefresh: only
+// at expectedVersion and while owner holds the lease. It returns ErrNotFound
+// when fenced off, so a stale holder can never mark a newer grant failed.
+func (d *DB) SetMCPUserTokenStatusFenced(ctx context.Context, tokenID string, expectedVersion int64, owner, status string) error {
 	p := d.dialect.Placeholder
 	query := "UPDATE mcp_user_tokens SET status = " + p(1) + ", updated_at = " + p(2) +
 		", version = version + 1, refresh_lease_owner = '', refresh_lease_until = NULL" +
-		" WHERE server_id = " + p(3) + " AND user_id = " + p(4) + " AND version = " + p(5)
-	return d.execMCPUserTokenWrite(ctx, "set mcp user token status", query, status, FormatTimestamp(time.Now()), serverID, userID, expectedVersion)
+		" WHERE id = " + p(3) + " AND version = " + p(4) + " AND refresh_lease_owner = " + p(5)
+	return d.execMCPUserTokenWrite(ctx, "set mcp user token status", query, status, FormatTimestamp(time.Now()), tokenID, expectedVersion, owner)
 }
 
 // ClaimMCPUserTokenRefreshLease tries to become the only caller of the token
-// endpoint for the token set of (serverID, userID) until until. The claim
-// succeeds only while the row still has expectedVersion and no unexpired lease
-// is held; it reports whether the caller now holds the lease.
-func (d *DB) ClaimMCPUserTokenRefreshLease(ctx context.Context, serverID, userID, owner string, expectedVersion int64, now, until time.Time) (bool, error) {
+// endpoint for the token row tokenID until until, writing owner (a value random
+// per claim) as the lease owner. The claim succeeds only while the row still
+// has expectedVersion and no unexpired lease is held; it reports whether the
+// caller now holds the lease.
+func (d *DB) ClaimMCPUserTokenRefreshLease(ctx context.Context, tokenID string, expectedVersion int64, owner string, now, until time.Time) (bool, error) {
 	p := d.dialect.Placeholder
 	res, err := d.sql.ExecContext(ctx,
 		"UPDATE mcp_user_tokens SET refresh_lease_owner = "+p(1)+", refresh_lease_until = "+p(2)+
-			" WHERE server_id = "+p(3)+" AND user_id = "+p(4)+" AND version = "+p(5)+
-			" AND (refresh_lease_until IS NULL OR refresh_lease_until <= "+p(6)+")",
-		owner, FormatTimestamp(until), serverID, userID, expectedVersion, FormatTimestamp(now))
+			" WHERE id = "+p(3)+" AND version = "+p(4)+
+			" AND (refresh_lease_until IS NULL OR refresh_lease_until <= "+p(5)+")",
+		owner, FormatTimestamp(until), tokenID, expectedVersion, FormatTimestamp(now))
 	if err != nil {
 		return false, fmt.Errorf("claim mcp user token refresh lease: %w", translateError(err))
 	}
@@ -200,13 +262,14 @@ func (d *DB) ClaimMCPUserTokenRefreshLease(ctx context.Context, serverID, userID
 	return n > 0, nil
 }
 
-// ReleaseMCPUserTokenRefreshLease gives up the refresh lease held by owner. It
-// is a no-op when the lease is held by someone else or was cleared already.
-func (d *DB) ReleaseMCPUserTokenRefreshLease(ctx context.Context, serverID, userID, owner string) error {
+// ReleaseMCPUserTokenRefreshLease gives up the refresh lease owner holds on the
+// token row tokenID. It is a no-op when the lease is held by someone else or
+// was cleared already.
+func (d *DB) ReleaseMCPUserTokenRefreshLease(ctx context.Context, tokenID, owner string) error {
 	p := d.dialect.Placeholder
 	if _, err := d.sql.ExecContext(ctx,
-		"UPDATE mcp_user_tokens SET refresh_lease_owner = '', refresh_lease_until = NULL WHERE server_id = "+p(1)+
-			" AND user_id = "+p(2)+" AND refresh_lease_owner = "+p(3), serverID, userID, owner); err != nil {
+		"UPDATE mcp_user_tokens SET refresh_lease_owner = '', refresh_lease_until = NULL WHERE id = "+p(1)+
+			" AND refresh_lease_owner = "+p(2), tokenID, owner); err != nil {
 		return fmt.Errorf("release mcp user token refresh lease: %w", translateError(err))
 	}
 	return nil
@@ -288,17 +351,15 @@ func (d *DB) CreateMCPOAuthState(ctx context.Context, stateHash string, st MCPOA
 		return "", fmt.Errorf("create mcp oauth state: generate id: %w", err)
 	}
 	p := d.dialect.Placeholder
-	lock := ""
-	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
-		lock = " FOR UPDATE"
-	}
 	insert := "INSERT INTO mcp_oauth_states (id, state_hash, server_id, user_id, org_id, code_verifier_enc, redirect_path, created_at, expires_at) VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", " + p(9) + ")"
 	err = d.WithTx(ctx, func(q Querier) error {
-		var current int64
-		if scanErr := q.QueryRowContext(ctx,
-			"SELECT oauth_generation FROM mcp_servers WHERE id = "+p(1)+" AND deleted_at IS NULL"+lock, st.ServerID).Scan(&current); scanErr != nil {
-			return translateError(scanErr)
+		if userErr := d.lockSharedUser(ctx, q, st.UserID); userErr != nil {
+			return userErr
+		}
+		current, lockErr := d.lockServerGeneration(ctx, q, st.ServerID)
+		if lockErr != nil {
+			return lockErr
 		}
 		if current != generation {
 			return ErrOAuthGenerationChanged
@@ -371,6 +432,9 @@ type MCPOAuthClient struct {
 	// nil for public clients and servers that issue no registration token.
 	ClientSecretEnc            *string
 	RegistrationAccessTokenEnc *string
+	// RedirectURI is the redirect URI the client was registered with. A
+	// registration is reused only for sign-ins that send that very URI.
+	RedirectURI string
 }
 
 // GetMCPOAuthClient returns the registered client of (serverID, issuer). It
@@ -379,8 +443,8 @@ func (d *DB) GetMCPOAuthClient(ctx context.Context, serverID, issuer string) (*M
 	p := d.dialect.Placeholder
 	var c MCPOAuthClient
 	err := d.sql.QueryRowContext(ctx,
-		"SELECT id, server_id, issuer, client_id, client_secret_enc, registration_access_token_enc FROM mcp_oauth_clients WHERE server_id = "+p(1)+" AND issuer = "+p(2),
-		serverID, issuer).Scan(&c.ID, &c.ServerID, &c.Issuer, &c.ClientID, &c.ClientSecretEnc, &c.RegistrationAccessTokenEnc)
+		"SELECT id, server_id, issuer, client_id, client_secret_enc, registration_access_token_enc, redirect_uri FROM mcp_oauth_clients WHERE server_id = "+p(1)+" AND issuer = "+p(2),
+		serverID, issuer).Scan(&c.ID, &c.ServerID, &c.Issuer, &c.ClientID, &c.ClientSecretEnc, &c.RegistrationAccessTokenEnc, &c.RedirectURI)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("get mcp oauth client: %w", ErrNotFound)
@@ -388,6 +452,15 @@ func (d *DB) GetMCPOAuthClient(ctx context.Context, serverID, issuer string) (*M
 		return nil, fmt.Errorf("get mcp oauth client: %w", translateError(err))
 	}
 	return &c, nil
+}
+
+// DeleteMCPOAuthClient removes the registered client of (serverID, issuer).
+func (d *DB) DeleteMCPOAuthClient(ctx context.Context, serverID, issuer string) error {
+	p := d.dialect.Placeholder
+	if _, err := d.sql.ExecContext(ctx, "DELETE FROM mcp_oauth_clients WHERE server_id = "+p(1)+" AND issuer = "+p(2), serverID, issuer); err != nil {
+		return fmt.Errorf("delete mcp oauth client: %w", translateError(err))
+	}
+	return nil
 }
 
 // UpsertMCPOAuthClient stores the registered client of (ServerID, Issuer),
@@ -398,12 +471,12 @@ func (d *DB) UpsertMCPOAuthClient(ctx context.Context, c MCPOAuthClient) error {
 		return fmt.Errorf("upsert mcp oauth client: generate id: %w", err)
 	}
 	p := d.dialect.Placeholder
-	query := "INSERT INTO mcp_oauth_clients (id, server_id, issuer, client_id, client_secret_enc, registration_access_token_enc, created_at) VALUES (" +
-		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + p(7) + ")" +
+	query := "INSERT INTO mcp_oauth_clients (id, server_id, issuer, client_id, client_secret_enc, registration_access_token_enc, redirect_uri, created_at) VALUES (" +
+		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ")" +
 		" ON CONFLICT (server_id, issuer) DO UPDATE SET client_id = excluded.client_id, client_secret_enc = excluded.client_secret_enc," +
-		" registration_access_token_enc = excluded.registration_access_token_enc"
+		" registration_access_token_enc = excluded.registration_access_token_enc, redirect_uri = excluded.redirect_uri"
 	if _, err := d.sql.ExecContext(ctx, query, id.String(), c.ServerID, c.Issuer, c.ClientID, c.ClientSecretEnc,
-		c.RegistrationAccessTokenEnc, FormatTimestamp(time.Now())); err != nil {
+		c.RegistrationAccessTokenEnc, c.RedirectURI, FormatTimestamp(time.Now())); err != nil {
 		return fmt.Errorf("upsert mcp oauth client: %w", translateError(err))
 	}
 	return nil
