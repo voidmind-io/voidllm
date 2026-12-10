@@ -719,6 +719,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
                     }
                 }
             }
@@ -1476,6 +1482,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
                     },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -1770,6 +1782,52 @@ const docTemplate = `{
                         "description": "Provider error code",
                         "name": "error",
                         "in": "query"
+                    }
+                ],
+                "responses": {
+                    "302": {
+                        "description": "Found"
+                    }
+                }
+            }
+        },
+        "/mcp/oauth/callback/{issuer_key}": {
+            "get": {
+                "description": "Receives the authorization response of a per-user MCP server sign-in and redirects to the UI with oauth=connected or oauth=error and a fixed code.",
+                "tags": [
+                    "mcp-servers"
+                ],
+                "summary": "OAuth callback for MCP server sign-in",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Opaque state",
+                        "name": "state",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Authorization code",
+                        "name": "code",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Issuer identifier",
+                        "name": "iss",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Provider error code",
+                        "name": "error",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Issuer key of the callback of an authorization server without iss support",
+                        "name": "issuer_key",
+                        "in": "path"
                     }
                 ],
                 "responses": {
@@ -2890,29 +2948,6 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
-                        }
-                    }
-                }
-            }
-        },
-        "/oauth/client-metadata.json": {
-            "get": {
-                "description": "Public document identifying VoidLLM as an OAuth client to authorization servers.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "mcp-servers"
-                ],
-                "summary": "OAuth client ID metadata document",
-                "responses": {
-                    "200": {
-                        "description": "OK"
-                    },
-                    "404": {
-                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
@@ -9846,6 +9881,10 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "issuer": {
+                    "type": "string"
+                },
+                "redirect_uri": {
+                    "description": "RedirectURI is the redirect URI an administrator registers with the\nauthorization server for a manual client. It is specific to the issuer\nwhen the server does not return the iss parameter.",
                     "type": "string"
                 },
                 "resource": {

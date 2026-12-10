@@ -286,6 +286,10 @@ func (s *codeModeService) ExecuteCode(ctx context.Context, code string, serverAl
 	excludedAliases := make(map[string]bool)
 	serverTools := make(map[string][]mcp.Tool)
 	aliasToServerID := make(map[string]string, len(servers))
+	// perUserAlias marks servers whose output differs per user: what a call
+	// returns for one user must never shape the types shown to another, so no
+	// output schema is inferred, stored or shared for them.
+	perUserAlias := make(map[string]bool)
 	for _, sv := range servers {
 		if len(wantSet) > 0 && !wantSet[sv.Alias] {
 			continue
@@ -308,6 +312,9 @@ func (s *codeModeService) ExecuteCode(ctx context.Context, code string, serverAl
 		}
 
 		aliasToServerID[sv.Alias] = sv.ID
+		if sv.AuthType == mcp.AuthTypeOAuthUser {
+			perUserAlias[sv.Alias] = true
+		}
 
 		tools, toolErr := s.serverTools(ctx, sv)
 		if toolErr != nil {
@@ -371,7 +378,7 @@ func (s *codeModeService) ExecuteCode(ctx context.Context, code string, serverAl
 		ExecutionID:  executionID,
 		OnToolResult: func(alias, toolName string, result jsonx.RawMessage) {
 			serverID, ok := aliasToServerID[alias]
-			if !ok {
+			if !ok || perUserAlias[alias] {
 				return
 			}
 			// Use a 5-second timeout: the hook runs in a goroutine that
@@ -567,6 +574,9 @@ func (s *codeModeService) SearchMCPTools(ctx context.Context, query string, serv
 		}
 		sv, ok := s.serverCache.GetByID(serverID)
 		if !ok {
+			continue
+		}
+		if sv.AuthType == mcp.AuthTypeOAuthUser {
 			continue
 		}
 		schemas, schemaErr := s.db.GetAllOutputSchemas(ctx, serverID, s.schemaTTL)
@@ -898,6 +908,9 @@ func (s *codeModeService) toolsListHook() mcp.OnToolsListHook {
 			}
 			byAlias[sv.Alias] = filtered
 
+			if sv.AuthType == mcp.AuthTypeOAuthUser {
+				continue
+			}
 			schemas, schemaErr := s.db.GetAllOutputSchemas(hctx, sv.ID, s.schemaTTL)
 			if schemaErr == nil && len(schemas) > 0 {
 				outputSchemas[sv.Alias] = schemas
@@ -961,7 +974,7 @@ func (s *codeModeService) userAuthCtx(ctx context.Context) (context.Context, str
 	if s.userTools == nil || s.userSource == nil || ki.UserID == "" {
 		return ctx, "", false
 	}
-	return mcp.WithUserAuth(ctx, mcp.UserAuth{UserID: ki.UserID, Source: s.userSource}), ki.UserID, true
+	return mcp.WithUserAuth(ctx, mcp.UserAuth{UserID: ki.UserID, OrgID: ki.OrgID, Source: s.userSource}), ki.UserID, true
 }
 
 // serverTools returns the tools of sv as the caller sees them: the shared

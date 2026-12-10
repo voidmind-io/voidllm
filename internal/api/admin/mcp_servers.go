@@ -1216,6 +1216,13 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 		if prepared.mode == userauth.ClientModeManual && req.OAuthClientID == nil {
 			params.OAuthClientID = &manualID
 		}
+		// Register before the update: a failed registration must not commit a
+		// half-configured server.
+		if regErr := h.installDCR(ctx, existing, prepared, &params); regErr != nil {
+			h.Log.ErrorContext(ctx, "update mcp server: register oauth client", slog.String("id", id), slog.String("error", regErr.Error()))
+			return apierror.Send(c, fiber.StatusBadGateway, "oauth_registration_failed",
+				"client registration with the authorization server failed")
+		}
 	case effectiveAuthType == mcp.AuthTypeOAuthUser && req.OAuthClientID != nil && *req.OAuthClientID != "":
 		manual := userauth.ClientModeManual
 		params.OAuthClientMode = &manual
@@ -1262,15 +1269,6 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to update MCP server")
 	}
 
-	if prepared != nil {
-		completed, finishErr := h.finishOAuthUser(ctx, s, prepared)
-		if finishErr != nil {
-			h.Log.ErrorContext(ctx, "update mcp server: register oauth client", slog.String("id", id), slog.String("error", finishErr.Error()))
-			return apierror.Send(c, fiber.StatusBadGateway, "oauth_registration_failed",
-				"client registration with the authorization server failed")
-		}
-		s = completed
-	}
 	if h.UserTools != nil && existing.AuthType == mcp.AuthTypeOAuthUser && mcpAuthOrTransportFieldsChanged(existing, s) {
 		h.UserTools.InvalidateServer(s.ID)
 	}

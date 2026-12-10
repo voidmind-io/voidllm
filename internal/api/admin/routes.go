@@ -26,6 +26,7 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	// Both are public; the callback is bound to the sign-in by its state and a
 	// cookie set when the sign-in started.
 	app.Get("/api/v1/mcp/oauth/callback", handler.OAuthCallback)
+	app.Get("/api/v1/mcp/oauth/callback/:issuer_key", handler.OAuthCallback)
 	app.Get("/oauth/client-metadata.json", handler.ClientMetadata)
 
 	// SSO / OIDC routes — public, only registered when an SSO provider is configured.

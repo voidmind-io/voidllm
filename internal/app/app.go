@@ -809,6 +809,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		OnEvent:       mcpOAuthAuditSink(auditLogger),
 	})
 	adminHandler.OAuthUser = oauthUserService
+	adminHandler.OAuthCallbackThrottle = auth.NewLoginThrottle()
 	adminHandler.UserTools = mcp.NewUserToolCache(adminHandler.MakeUserToolFetcher(), cfg.Settings.MCP.EffectiveToolCacheTTL(), 0)
 
 	// Wire the in-process reload callback so SetLicense can re-gate the
@@ -1411,6 +1412,12 @@ func (a *Application) Start() error {
 		a.stopFuncs = append(a.stopFuncs, a.mcpListenManager.Stop)
 	}
 
+	// Per-user MCP sign-in: purge expired authorization states and the tokens
+	// of deleted servers and users.
+	cleanupCtx, stopCleanup := context.WithCancel(context.Background())
+	go a.adminHandler.OAuthUser.RunCleanup(cleanupCtx, 10*time.Minute)
+	a.stopFuncs = append(a.stopFuncs, stopCleanup)
+
 	// Cache refresh tickers. Stop functions are registered in LIFO order so
 	// that the key refresh stops first on shutdown (matching startup order).
 	a.stopFuncs = append(a.stopFuncs,
@@ -1438,11 +1445,6 @@ func (a *Application) Start() error {
 				return
 			}
 			a.aliasCache.Load(orgAliases, teamAliases)
-		}),
-		startTicker(10*time.Minute, func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			a.adminHandler.OAuthUser.Cleanup(ctx)
 		}),
 		startTicker(5*time.Minute, func() {
 			a.budgetCounter.EvictStale()

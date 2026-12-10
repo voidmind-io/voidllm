@@ -196,6 +196,16 @@ type Handler struct {
 	// UserTools caches the tool listings of oauth_user servers per (server,
 	// user). Nil disables listing them.
 	UserTools *mcp.UserToolCache
+	// OAuthCallbackThrottle limits the public OAuth callback per client
+	// address. Nil disables the limit.
+	OAuthCallbackThrottle *auth.LoginThrottle
+	// oauthProbeMu guards oauthProbeLast, the per-key time of the last
+	// discovery request.
+	// OAuthProbeCooldown is the shortest time between two discovery requests of
+	// one key. Zero means five seconds.
+	OAuthProbeCooldown time.Duration
+	oauthProbeMu       sync.Mutex
+	oauthProbeLast     map[string]time.Time
 	// CodeExecutor runs Code Mode JavaScript in sandboxed QJS runtimes.
 	// Nil when Code Mode is disabled.
 	CodeExecutor *mcp.Executor

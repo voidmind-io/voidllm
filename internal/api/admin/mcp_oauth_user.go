@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
+	"github.com/voidmind-io/voidllm/internal/audit"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
@@ -105,32 +107,50 @@ func (p *oauthPrepared) applyUpdate(params *db.UpdateMCPServerParams, svc *usera
 	}
 }
 
-// finishOAuthUser completes the client identity of a server whose row exists:
-// it registers VoidLLM through dynamic client registration when that is the
-// chosen mode and stores the issued client on the row. It returns the current
-// row.
-func (h *Handler) finishOAuthUser(ctx context.Context, s *db.MCPServer, p *oauthPrepared) (*db.MCPServer, error) {
+// installDCR registers VoidLLM with the authorization server of p, or reuses
+// the registration this server already has for that issuer, and sets the issued
+// client on params. It runs before the row is updated, so a failed
+// registration leaves the server's configuration untouched. The update
+// installing the client is exempt from the purge of registered clients its own
+// binding change would otherwise trigger.
+func (h *Handler) installDCR(ctx context.Context, s *db.MCPServer, p *oauthPrepared, params *db.UpdateMCPServerParams) error {
 	if p.mode != userauth.ClientModeDCR {
-		return s, nil
+		return nil
 	}
 	regCtx, cancel := context.WithTimeout(ctx, oauthDiscoveryTimeout)
 	defer cancel()
 	reg, err := h.OAuthUser.RegisterClient(regCtx, s.ID, p.disc)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	secret := ""
+	if reg.ClientSecret != "" {
+		enc, encErr := crypto.EncryptString(reg.ClientSecret, h.EncryptionKey, mcpServerAAD(s.ID))
+		if encErr != nil {
+			return errors.New("encrypt client secret")
+		}
+		secret = enc
+	}
+	params.OAuthClientID = &reg.ClientID
+	params.OAuthClientSecretEnc = &secret
+	params.KeepOAuthClients = true
+	return nil
+}
+
+// finishOAuthUser completes the client identity of a server that was just
+// created: when dynamic registration is the chosen mode it registers VoidLLM
+// and stores the issued client on the row. It returns the current row.
+func (h *Handler) finishOAuthUser(ctx context.Context, s *db.MCPServer, p *oauthPrepared) (*db.MCPServer, error) {
+	if p.mode != userauth.ClientModeDCR {
+		return s, nil
 	}
 	update := db.UpdateMCPServerParams{
-		OAuthClientID:         &reg.ClientID,
 		ExpectedURL:           &s.URL,
 		ExpectedOAuthTokenURL: &s.OAuthTokenURL,
 		ExpectedAuthType:      &s.AuthType,
 	}
-	if reg.ClientSecret != "" {
-		enc, encErr := crypto.EncryptString(reg.ClientSecret, h.EncryptionKey, mcpServerAAD(s.ID))
-		if encErr != nil {
-			return nil, errors.New("encrypt client secret")
-		}
-		update.OAuthClientSecretEnc = &enc
+	if err := h.installDCR(ctx, s, p, &update); err != nil {
+		return nil, err
 	}
 	updated, err := h.DB.UpdateMCPServer(ctx, s.ID, update)
 	if err != nil {
@@ -145,7 +165,7 @@ func (h *Handler) userAuthCtx(ctx context.Context, ki *auth.KeyInfo) context.Con
 	if h.OAuthUser == nil || ki == nil || ki.UserID == "" {
 		return ctx
 	}
-	return mcp.WithUserAuth(ctx, mcp.UserAuth{UserID: ki.UserID, Source: h.OAuthUser})
+	return mcp.WithUserAuth(ctx, mcp.UserAuth{UserID: ki.UserID, OrgID: ki.OrgID, Source: h.OAuthUser})
 }
 
 // userAuthRequiredResponse is the JSON-RPC error answered when the caller has
@@ -178,10 +198,15 @@ type mcpOAuthDiscoveryResponse struct {
 	ClientMode            string `json:"client_mode"`
 	RevocationSupported   bool   `json:"revocation_supported"`
 	IssParameterSupported bool   `json:"iss_parameter_supported"`
+	// RedirectURI is the redirect URI an administrator registers with the
+	// authorization server for a manual client. It is specific to the issuer
+	// when the server does not return the iss parameter.
+	RedirectURI string `json:"redirect_uri"`
 }
 
-func discoveryResponse(p *oauthPrepared) mcpOAuthDiscoveryResponse {
+func (h *Handler) discoveryResponse(p *oauthPrepared) mcpOAuthDiscoveryResponse {
 	return mcpOAuthDiscoveryResponse{
+		RedirectURI:           h.OAuthUser.RedirectURIFor(p.disc.Issuer, p.disc.IssParameterSupported),
 		Issuer:                p.disc.Issuer,
 		AuthorizationEndpoint: p.disc.AuthorizationEndpoint,
 		TokenEndpoint:         p.disc.TokenEndpoint,
@@ -212,9 +237,13 @@ type mcpOAuthCheckRequest struct {
 // @Success      200   {object}  mcpOAuthDiscoveryResponse
 // @Failure      400   {object}  swaggerErrorResponse
 // @Failure      401   {object}  swaggerErrorResponse
+// @Failure      429   {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /mcp-servers/oauth-check [post]
 func (h *Handler) CheckMCPServerOAuth(c fiber.Ctx) error {
+	if limited := h.oauthProbeLimited(c); limited != nil {
+		return handled(limited)
+	}
 	var req mcpOAuthCheckRequest
 	if err := c.Bind().JSON(&req); err != nil || req.URL == "" {
 		return apierror.BadRequest(c, "url is required")
@@ -238,7 +267,7 @@ func (h *Handler) CheckMCPServerOAuth(c fiber.Ctx) error {
 		// administrator supplies a client id when creating the server.
 		mode = userauth.ClientModeManual
 	}
-	return c.JSON(discoveryResponse(&oauthPrepared{disc: disc, mode: mode}))
+	return c.JSON(h.discoveryResponse(&oauthPrepared{disc: disc, mode: mode}))
 }
 
 // DiscoverMCPServerOAuth handles POST /api/v1/mcp-servers/:server_id/oauth/discover.
@@ -256,10 +285,14 @@ func (h *Handler) CheckMCPServerOAuth(c fiber.Ctx) error {
 // @Failure      401        {object}  swaggerErrorResponse
 // @Failure      403        {object}  swaggerErrorResponse
 // @Failure      404        {object}  swaggerErrorResponse
+// @Failure      429        {object}  swaggerErrorResponse
 // @Failure      500        {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /mcp-servers/{server_id}/oauth/discover [post]
 func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
+	if limited := h.oauthProbeLimited(c); limited != nil {
+		return handled(limited)
+	}
 	ctx := c.Context()
 	server, err := h.DB.GetMCPServer(ctx, c.Params("server_id"))
 	if err != nil {
@@ -287,20 +320,20 @@ func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
 	}
 	update := db.UpdateMCPServerParams{}
 	prep.applyUpdate(&update, h.OAuthUser, server.OAuthScopes != "")
-	updated, err := h.DB.UpdateMCPServer(ctx, server.ID, update)
-	if err != nil {
+	// Register first: a failed registration must not leave a half-updated server.
+	if regErr := h.installDCR(ctx, server, prep, &update); regErr != nil {
+		h.Log.ErrorContext(ctx, "mcp oauth discover: register client", slog.String("error", regErr.Error()))
+		return apierror.Send(c, fiber.StatusBadGateway, "oauth_registration_failed", "client registration with the authorization server failed")
+	}
+	if _, err := h.DB.UpdateMCPServer(ctx, server.ID, update); err != nil {
 		h.Log.ErrorContext(ctx, "mcp oauth discover: update server", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to store OAuth configuration")
-	}
-	if _, finishErr := h.finishOAuthUser(ctx, updated, prep); finishErr != nil {
-		h.Log.ErrorContext(ctx, "mcp oauth discover: register client", slog.String("error", finishErr.Error()))
-		return apierror.Send(c, fiber.StatusBadGateway, "oauth_registration_failed", "client registration with the authorization server failed")
 	}
 	h.refreshMCPCaches(ctx)
 	if h.UserTools != nil {
 		h.UserTools.InvalidateServer(server.ID)
 	}
-	return c.JSON(discoveryResponse(prep))
+	return c.JSON(h.discoveryResponse(prep))
 }
 
 // mcpServerUsableForSignIn reports whether the caller may connect an account
@@ -422,7 +455,7 @@ func (h *Handler) ConnectMCPServer(c fiber.Ctx) error {
 	}
 	c.Cookie(&fiber.Cookie{
 		Name:     userauth.CookieName(begin.State),
-		Value:    begin.State,
+		Value:    begin.BrowserBinding,
 		Path:     oauthCallbackPath,
 		MaxAge:   int(userauth.StateTTL.Seconds()),
 		Secure:   true,
@@ -447,13 +480,22 @@ func (h *Handler) ConnectMCPServer(c fiber.Ctx) error {
 // @Param        code   query  string  false  "Authorization code"
 // @Param        iss    query  string  false  "Issuer identifier"
 // @Param        error  query  string  false  "Provider error code"
+// @Param        issuer_key  path  string  false  "Issuer key of the callback of an authorization server without iss support"
 // @Success      302
 // @Router       /mcp/oauth/callback [get]
+// @Router       /mcp/oauth/callback/{issuer_key} [get]
 func (h *Handler) OAuthCallback(c fiber.Ctx) error {
 	c.Set("Cache-Control", "no-store")
 	c.Set("Referrer-Policy", "no-referrer")
 	if h.OAuthUser == nil || !h.OAuthUser.Enabled() {
 		return apierror.NotFound(c, "not found")
+	}
+	// The public callback is limited per client address like the login: a
+	// forged response storm cannot burn states or probe the exchange.
+	if h.OAuthCallbackThrottle != nil {
+		if err := h.OAuthCallbackThrottle.Allow(audit.ClientIP(c), ""); err != nil {
+			return c.Redirect().Status(fiber.StatusFound).To(h.OAuthUser.PublicURL() + oauthUIPath + "?oauth=error&code=rate_limited")
+		}
 	}
 	state := c.Query("state")
 	binding := ""
@@ -474,8 +516,13 @@ func (h *Handler) OAuthCallback(c fiber.Ctx) error {
 		Code:           c.Query("code"),
 		Iss:            c.Query("iss"),
 		Error:          c.Query("error"),
+		IssuerKey:      strings.Clone(c.Params("issuer_key")),
 		BrowserBinding: binding,
 	})
+	if done.ErrorCode == "" && h.UserTools != nil {
+		// A new sign-in may change what the user sees on the server.
+		h.UserTools.Invalidate(done.ServerID, done.UserID)
+	}
 	target := h.OAuthUser.PublicURL() + oauthUIPath
 	q := url.Values{}
 	if done.ErrorCode == "" {
@@ -623,15 +670,9 @@ func (h *Handler) ListMyMCPConnections(c fiber.Ctx) error {
 
 // ClientMetadata handles GET /oauth/client-metadata.json. It serves VoidLLM's
 // OAuth client ID metadata document, whose URL is the client id used with
-// authorization servers that support such documents.
-//
-// @Summary      OAuth client ID metadata document
-// @Description  Public document identifying VoidLLM as an OAuth client to authorization servers.
-// @Tags         mcp-servers
-// @Produce      json
-// @Success      200
-// @Failure      404  {object}  swaggerErrorResponse
-// @Router       /oauth/client-metadata.json [get]
+// authorization servers that support such documents. The route lives at the
+// root of the public URL, outside the /api/v1 base path of the OpenAPI
+// specification, so it is deliberately not annotated for it.
 func (h *Handler) ClientMetadata(c fiber.Ctx) error {
 	if h.OAuthUser == nil || !h.OAuthUser.Enabled() {
 		return apierror.NotFound(c, "not found")
@@ -695,4 +736,42 @@ func (h *Handler) refreshUserTools(c fiber.Ctx, server *db.MCPServer, ki *auth.K
 		return h.userToolsError(c, server, err)
 	}
 	return c.JSON(mcpRefreshToolsResponse{ToolCount: h.UserTools.ToolCount(server.ID, ki.UserID)})
+}
+
+// oauthProbeCooldown is the shortest time between two discovery requests of one
+// key. Discovery makes VoidLLM fetch URLs of the caller's choosing.
+const oauthProbeCooldown = 5 * time.Second
+
+// oauthProbeLimited enforces oauthProbeCooldown per key. It writes the 429
+// response and returns errResponseWritten when the key asked again too soon.
+func (h *Handler) oauthProbeLimited(c fiber.Ctx) error {
+	ki := auth.KeyInfoFromCtx(c)
+	if ki == nil {
+		return nil
+	}
+	now := time.Now()
+	h.oauthProbeMu.Lock()
+	if h.oauthProbeLast == nil {
+		h.oauthProbeLast = make(map[string]time.Time)
+	}
+	cooldown := h.OAuthProbeCooldown
+	if cooldown == 0 {
+		cooldown = oauthProbeCooldown
+	}
+	if last, ok := h.oauthProbeLast[ki.ID]; ok && now.Sub(last) < cooldown {
+		h.oauthProbeMu.Unlock()
+		c.Set("Retry-After", "5")
+		return responseWritten(apierror.Send(c, fiber.StatusTooManyRequests, "rate_limited",
+			"discovery was requested too recently, try again in a few seconds"))
+	}
+	if len(h.oauthProbeLast) > 4096 {
+		for id, at := range h.oauthProbeLast {
+			if now.Sub(at) >= cooldown {
+				delete(h.oauthProbeLast, id)
+			}
+		}
+	}
+	h.oauthProbeLast[ki.ID] = now
+	h.oauthProbeMu.Unlock()
+	return nil
 }

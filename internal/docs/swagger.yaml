@@ -1155,6 +1155,12 @@ definitions:
         type: boolean
       issuer:
         type: string
+      redirect_uri:
+        description: |-
+          RedirectURI is the redirect URI an administrator registers with the
+          authorization server for a manual client. It is specific to the issuer
+          when the server does not return the iss parameter.
+        type: string
       resource:
         type: string
       revocation_supported:
@@ -3613,6 +3619,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "500":
           description: Internal Server Error
           schema:
@@ -3794,6 +3804,10 @@ paths:
           description: Unauthorized
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
       security:
       - BearerAuth: []
       summary: Check the OAuth configuration of an MCP server URL
@@ -3867,6 +3881,38 @@ paths:
       - description: Provider error code
         in: query
         name: error
+        type: string
+      responses:
+        "302":
+          description: Found
+      summary: OAuth callback for MCP server sign-in
+      tags:
+      - mcp-servers
+  /mcp/oauth/callback/{issuer_key}:
+    get:
+      description: Receives the authorization response of a per-user MCP server sign-in
+        and redirects to the UI with oauth=connected or oauth=error and a fixed code.
+      parameters:
+      - description: Opaque state
+        in: query
+        name: state
+        type: string
+      - description: Authorization code
+        in: query
+        name: code
+        type: string
+      - description: Issuer identifier
+        in: query
+        name: iss
+        type: string
+      - description: Provider error code
+        in: query
+        name: error
+        type: string
+      - description: Issuer key of the callback of an authorization server without
+          iss support
+        in: path
+        name: issuer_key
         type: string
       responses:
         "302":
@@ -4613,22 +4659,6 @@ paths:
       summary: Test upstream provider connectivity
       tags:
       - models
-  /oauth/client-metadata.json:
-    get:
-      description: Public document identifying VoidLLM as an OAuth client to authorization
-        servers.
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
-      summary: OAuth client ID metadata document
-      tags:
-      - mcp-servers
   /orgs:
     get:
       description: System admins get a paginated list of all orgs; other roles receive

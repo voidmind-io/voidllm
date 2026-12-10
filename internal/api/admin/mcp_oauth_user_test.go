@@ -30,6 +30,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/mcp"
 	"github.com/voidmind-io/voidllm/internal/mcp/userauth"
+	"github.com/voidmind-io/voidllm/internal/proxy"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
@@ -53,6 +54,13 @@ type oauthWorld struct {
 	refreshN  int
 	revoked   []string
 	cimd      bool
+	// dcr advertises a registration endpoint; dcrFail makes it refuse;
+	// registrations counts accepted ones; tokenPath is the advertised token
+	// endpoint path ("/token" or "/token2").
+	dcr           bool
+	dcrFail       bool
+	registrations int
+	tokenPath     string
 }
 
 type worldCode struct{ challenge, subject string }
@@ -60,7 +68,7 @@ type worldCode struct{ challenge, subject string }
 func newOAuthWorld(t *testing.T) *oauthWorld {
 	t.Helper()
 	w := &oauthWorld{
-		t: t, cimd: true,
+		t: t, cimd: true, tokenPath: "/token",
 		codes: map[string]worldCode{}, tokens: map[string]string{}, refreshes: map[string]string{}, rejectOne: map[string]bool{},
 	}
 	w.as = httptest.NewTLSServer(http.HandlerFunc(w.serveAS))
@@ -83,15 +91,32 @@ func (w *oauthWorld) serveAS(rw http.ResponseWriter, r *http.Request) {
 		jsonOut(rw, map[string]any{"resource": w.as.URL + "/mcp", "authorization_servers": []string{w.as.URL}, "scopes_supported": []string{"read"}})
 	case "/.well-known/oauth-authorization-server":
 		w.mu.Lock()
-		cimd := w.cimd
+		cimd, dcr, tokenPath := w.cimd, w.dcr, w.tokenPath
 		w.mu.Unlock()
-		jsonOut(rw, map[string]any{
-			"issuer": w.as.URL, "authorization_endpoint": w.as.URL + "/authorize", "token_endpoint": w.as.URL + "/token",
+		meta := map[string]any{
+			"issuer": w.as.URL, "authorization_endpoint": w.as.URL + "/authorize", "token_endpoint": w.as.URL + tokenPath,
 			"revocation_endpoint": w.as.URL + "/revoke", "scopes_supported": []string{"read", "offline_access"},
 			"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"},
 			"code_challenge_methods_supported": []string{"S256"}, "authorization_response_iss_parameter_supported": true,
 			"client_id_metadata_document_supported": cimd,
-		})
+		}
+		if dcr {
+			meta["registration_endpoint"] = w.as.URL + "/register"
+		}
+		jsonOut(rw, meta)
+	case "/register":
+		w.mu.Lock()
+		fail := w.dcrFail
+		if !fail {
+			w.registrations++
+		}
+		w.mu.Unlock()
+		if fail {
+			rw.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		rw.WriteHeader(http.StatusCreated)
+		jsonOut(rw, map[string]any{"client_id": "dcr-client-1"})
 	case "/mcp":
 		rw.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+w.as.URL+`/.well-known/oauth-protected-resource"`)
 		rw.WriteHeader(http.StatusUnauthorized)
@@ -108,7 +133,7 @@ func (w *oauthWorld) serveAS(rw http.ResponseWriter, r *http.Request) {
 		bq.Set("iss", w.as.URL)
 		back.RawQuery = bq.Encode()
 		http.Redirect(rw, r, back.String(), http.StatusFound)
-	case "/token":
+	case "/token", "/token2":
 		_ = r.ParseForm()
 		switch r.PostForm.Get("grant_type") {
 		case "authorization_code":
@@ -751,7 +776,7 @@ func TestOAuthUser_UpstreamRejectionRefreshesAndRetries(t *testing.T) {
 
 	// The upstream rejects the current access token once, as it would after a
 	// revocation: VoidLLM refreshes and the request succeeds.
-	tok, err := f.handler.OAuthUser.AccessToken(context.Background(), srv.ID, f.owner.ID)
+	tok, err := f.handler.OAuthUser.AccessToken(context.Background(), srv.ID, f.owner.ID, proxy.UserBindingOf(srv))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -767,7 +792,7 @@ func TestOAuthUser_UpstreamRejectionRefreshesAndRetries(t *testing.T) {
 	if refreshes != 1 {
 		t.Errorf("refresh requests = %d, want 1", refreshes)
 	}
-	if fresh, _ := f.handler.OAuthUser.AccessToken(context.Background(), srv.ID, f.owner.ID); fresh == tok {
+	if fresh, _ := f.handler.OAuthUser.AccessToken(context.Background(), srv.ID, f.owner.ID, proxy.UserBindingOf(srv)); fresh == tok {
 		t.Errorf("the rejected token is still in use")
 	}
 }
@@ -830,7 +855,7 @@ func TestOAuthUser_DiscoverEndpointAndCheck(t *testing.T) {
 		}
 	}
 
-	resp = mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/mcp-servers/oauth-check", f.otherKey, map[string]any{"url": f.world.as.URL + "/mcp"})
+	resp = mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/mcp-servers/oauth-check", f.sysAdminKey, map[string]any{"url": f.world.as.URL + "/mcp"})
 	raw, _ = io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if resp.StatusCode != fiber.StatusOK || !strings.Contains(string(raw), `"client_mode":"cimd"`) {
@@ -879,7 +904,7 @@ func TestOAuthUser_HandlerLogsNeverContainSecrets(t *testing.T) {
 	secrets := []string{q.Get("code"), q.Get("state"), cookies[0].Value}
 	resp := f.callback(t, q, cookies)
 	_ = resp.Body.Close()
-	tok, err := f.handler.OAuthUser.AccessToken(context.Background(), srv.ID, f.owner.ID)
+	tok, err := f.handler.OAuthUser.AccessToken(context.Background(), srv.ID, f.owner.ID, proxy.UserBindingOf(srv))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -910,4 +935,138 @@ func errorCode(m map[string]any) string {
 	inner, _ := m["error"].(map[string]any)
 	code, _ := inner["code"].(string)
 	return code
+}
+
+func TestOAuthUser_DynamicRegistrationEndToEndThroughCreate(t *testing.T) {
+	t.Parallel()
+	f := newOAuthFixture(t, "TestOAuthUser_DCR")
+	w := f.world
+	f.handler.OAuthProbeCooldown = time.Nanosecond
+	w.mu.Lock()
+	w.cimd, w.dcr = false, true
+	w.mu.Unlock()
+	ctx := context.Background()
+	body := map[string]any{"name": "dcr", "alias": "dcr", "url": w.as.URL + "/mcp", "auth_type": "oauth_user"}
+
+	// A failing registration commits nothing.
+	w.mu.Lock()
+	w.dcrFail = true
+	w.mu.Unlock()
+	if status := f.status(t, http.MethodPost, "/api/v1/me/mcp-servers", f.ownerKey, body); status != fiber.StatusBadGateway {
+		t.Fatalf("create with failing registration = %d, want 502", status)
+	}
+	if servers, err := f.database.ListMCPServersByOwner(ctx, f.owner.ID, f.org1.ID); err != nil || len(servers) != 0 {
+		t.Fatalf("a server was left behind by a failed registration: %v, %v", servers, err)
+	}
+	w.mu.Lock()
+	w.dcrFail = false
+	w.mu.Unlock()
+
+	resp := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/me/mcp-servers", f.ownerKey, body)
+	var created map[string]any
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != fiber.StatusCreated || json.Unmarshal(raw, &created) != nil {
+		t.Fatalf("create = %d %s", resp.StatusCode, raw)
+	}
+	id, _ := created["id"].(string)
+	if created["oauth_client_mode"] != "dcr" || created["oauth_client_id"] != "dcr-client-1" {
+		t.Fatalf("created = %v, want a dynamically registered client", created)
+	}
+	// The installation of the client id did not delete its own registration.
+	if _, err := f.database.GetMCPOAuthClient(ctx, id, w.as.URL); err != nil {
+		t.Fatalf("the registration record is gone: %v", err)
+	}
+	f.reloadCache(t)
+
+	f.signIn(t, f.ownerKey, id, "owner-account")
+	srv, err := f.database.GetMCPServer(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.database.GetMCPUserToken(ctx, id, f.owner.ID); err != nil {
+		t.Fatalf("no tokens after sign-in: %v", err)
+	}
+
+	// Rediscovery with unchanged configuration reuses the registration and
+	// keeps the user connected.
+	f.restoreKeys()
+	if status := f.status(t, http.MethodPost, "/api/v1/mcp-servers/"+id+"/oauth/discover", f.ownerKey, nil); status != fiber.StatusOK {
+		t.Fatalf("rediscover = %d", status)
+	}
+	w.mu.Lock()
+	registrations := w.registrations
+	w.mu.Unlock()
+	if registrations != 1 {
+		t.Errorf("registrations = %d, want the first one reused", registrations)
+	}
+	if _, err := f.database.GetMCPUserToken(ctx, id, f.owner.ID); err != nil {
+		t.Errorf("rediscovery with unchanged configuration disconnected the user: %v", err)
+	}
+
+	// A rediscovery that needs a new registration and fails leaves the
+	// configuration and the connection as they were.
+	if _, err := f.database.SQL().ExecContext(ctx, "DELETE FROM mcp_oauth_clients WHERE server_id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.dcrFail, w.tokenPath = true, "/token2"
+	w.mu.Unlock()
+	f.restoreKeys()
+	if status := f.status(t, http.MethodPost, "/api/v1/mcp-servers/"+id+"/oauth/discover", f.ownerKey, nil); status != fiber.StatusBadGateway {
+		t.Fatalf("rediscover with failing registration = %d, want 502", status)
+	}
+	after, err := f.database.GetMCPServer(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.OAuthTokenURL != srv.OAuthTokenURL || after.OAuthClientID != srv.OAuthClientID || after.OAuthGeneration != srv.OAuthGeneration {
+		t.Errorf("a failed registration committed a partial configuration: %+v", after)
+	}
+	if _, err := f.database.GetMCPUserToken(ctx, id, f.owner.ID); err != nil {
+		t.Errorf("a failed rediscovery disconnected the user: %v", err)
+	}
+}
+
+func TestOAuthUser_DiscoveryAndCallbackAreRateLimited(t *testing.T) {
+	t.Parallel()
+	f := newOAuthFixture(t, "TestOAuthUser_RateLimits")
+	check := func(key string) int {
+		return f.status(t, http.MethodPost, "/api/v1/mcp-servers/oauth-check", key, map[string]any{"url": f.world.as.URL + "/mcp"})
+	}
+	if got := check(f.ownerKey); got != fiber.StatusOK {
+		t.Fatalf("first check = %d", got)
+	}
+	if got := check(f.ownerKey); got != fiber.StatusTooManyRequests {
+		t.Errorf("immediate second check by the same key = %d, want 429", got)
+	}
+	if got := check(f.otherKey); got != fiber.StatusOK {
+		t.Errorf("a different key was limited too: %d", got)
+	}
+
+	f.handler.OAuthCallbackThrottle = auth.NewLoginThrottle()
+	var last string
+	for i := 0; i < 12; i++ {
+		resp := f.callback(t, url.Values{"state": {"x"}}, nil)
+		last = resp.Header.Get("Location")
+		_ = resp.Body.Close()
+	}
+	if !strings.Contains(last, "code=rate_limited") {
+		t.Errorf("the 12th callback from one address = %q, want code=rate_limited", last)
+	}
+}
+
+func TestOAuthUser_IssuerSpecificCallbackRoute(t *testing.T) {
+	t.Parallel()
+	f := newOAuthFixture(t, "TestOAuthUser_IssuerRoute")
+	key := userauth.IssuerKey(f.world.as.URL)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/mcp/oauth/callback/"+key+"?state=x", nil)
+	resp, err := f.app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if loc := resp.Header.Get("Location"); resp.StatusCode != fiber.StatusFound || !strings.Contains(loc, "oauth=error") {
+		t.Errorf("issuer-specific callback = %d %q, want a redirect with an error code", resp.StatusCode, loc)
+	}
 }

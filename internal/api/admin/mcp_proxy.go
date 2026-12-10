@@ -19,6 +19,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 	"github.com/voidmind-io/voidllm/internal/mcp"
 	"github.com/voidmind-io/voidllm/internal/metrics"
+	"github.com/voidmind-io/voidllm/internal/proxy"
 	"github.com/voidmind-io/voidllm/internal/usage"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
 )
@@ -330,8 +331,10 @@ func (h *Handler) buildAdHocTransport(server *db.MCPServer, timeout time.Duratio
 	if streamIdleTimeout == 0 {
 		streamIdleTimeout = 120 * time.Second
 	}
-	return mcp.NewHTTPTransport(server.URL, server.AuthType, server.AuthHeader, authToken, timeout, h.MCPAllowPrivateURLs,
-		server.ID, oauthMgr, oauthCfg, mcpClientInfo, mcp.ResolvePinnedVersion(server.ProtocolVersion), streamIdleTimeout), nil
+	transport := mcp.NewHTTPTransport(server.URL, server.AuthType, server.AuthHeader, authToken, timeout, h.MCPAllowPrivateURLs,
+		server.ID, oauthMgr, oauthCfg, mcpClientInfo, mcp.ResolvePinnedVersion(server.ProtocolVersion), streamIdleTimeout)
+	transport.SetUserBinding(proxy.UserBindingOf(server))
+	return transport, nil
 }
 
 // MCPToolCallLogger logs MCP tool call events asynchronously.
