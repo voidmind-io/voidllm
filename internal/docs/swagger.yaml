@@ -1331,7 +1331,7 @@ definitions:
         description: |-
           MCPPersonalServersEnabled reports whether the caller's current
           organization allows members to create personal MCP servers. Populated
-          by GET /me only; false when the key has no organization.
+          by GET /me and the login response; false when the key has no organization.
         type: boolean
       org_id:
         type: string
@@ -1767,6 +1767,13 @@ definitions:
       is_active:
         type: boolean
       name:
+        type: string
+      owner_email:
+        description: |-
+          OwnerEmail and OwnerName identify the owner for offboarding; empty when
+          the owner no longer exists.
+        type: string
+      owner_name:
         type: string
       owner_user_id:
         type: string

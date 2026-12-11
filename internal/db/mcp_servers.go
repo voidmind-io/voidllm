@@ -703,16 +703,59 @@ func (d *DB) ListMCPServersByOwner(ctx context.Context, userID, orgID string) ([
 	return d.queryMCPServers(ctx, "list mcp servers by owner", query, userID, orgID)
 }
 
+// PersonalMCPServer is a personal MCP server together with its owner's
+// contact details, for the org-admin offboarding view.
+type PersonalMCPServer struct {
+	MCPServer
+	// OwnerEmail and OwnerName are empty when the owner row no longer exists.
+	OwnerEmail string
+	OwnerName  string
+}
+
 // ListPersonalMCPServersByOrg returns every personal server in orgID,
-// including inactive ones, for org administrators who offboard a user. The
-// rows never expose credentials to API callers; only metadata is serialized.
-// Results are ordered by alias ascending.
-func (d *DB) ListPersonalMCPServersByOrg(ctx context.Context, orgID string) ([]MCPServer, error) {
-	query := "SELECT " + mcpServerSelectColumns +
+// including inactive ones, for org administrators who offboard a user. Each
+// row carries the owner's email and display name, resolved with a single JOIN.
+// The rows never expose credentials to API callers; only metadata is
+// serialized. Results are ordered by alias ascending.
+func (d *DB) ListPersonalMCPServersByOrg(ctx context.Context, orgID string) ([]PersonalMCPServer, error) {
+	query := "SELECT m.*, COALESCE(u.email, ''), COALESCE(u.display_name, '')" +
+		" FROM (SELECT " + mcpServerSelectColumns +
 		" FROM mcp_servers" +
-		" WHERE deleted_at IS NULL AND owner_user_id IS NOT NULL AND org_id = " + d.dialect.Placeholder(1) +
-		" ORDER BY alias ASC"
-	return d.queryMCPServers(ctx, "list personal mcp servers by org", query, orgID)
+		" WHERE deleted_at IS NULL AND owner_user_id IS NOT NULL AND org_id = " + d.dialect.Placeholder(1) + ") m" +
+		" LEFT JOIN users u ON u.id = m.owner_user_id" +
+		" ORDER BY m.alias ASC"
+	rows, err := d.sql.QueryContext(ctx, query, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("list personal mcp servers by org query: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var servers []PersonalMCPServer
+	for rows.Next() {
+		var ps PersonalMCPServer
+		s, scanErr := scanMCPServer(extraColumnScanner{rows: rows, extra: []any{&ps.OwnerEmail, &ps.OwnerName}})
+		if scanErr != nil {
+			return nil, fmt.Errorf("list personal mcp servers by org scan: %w", scanErr)
+		}
+		ps.MCPServer = *s
+		servers = append(servers, ps)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list personal mcp servers by org rows: %w", err)
+	}
+	return servers, nil
+}
+
+// extraColumnScanner scans the MCP server columns followed by extra trailing
+// destinations, so scanMCPServer can be reused for joined queries.
+type extraColumnScanner struct {
+	rows  interface{ Scan(...any) error }
+	extra []any
+}
+
+// Scan implements the scanner interface expected by scanMCPServer.
+func (e extraColumnScanner) Scan(dest ...any) error {
+	return e.rows.Scan(append(dest, e.extra...)...)
 }
 
 // queryMCPServers runs query and scans every row into an MCPServer. op names

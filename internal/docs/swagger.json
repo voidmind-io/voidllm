@@ -10107,7 +10107,7 @@
                     "type": "boolean"
                 },
                 "mcp_personal_servers_enabled": {
-                    "description": "MCPPersonalServersEnabled reports whether the caller's current\norganization allows members to create personal MCP servers. Populated\nby GET /me only; false when the key has no organization.",
+                    "description": "MCPPersonalServersEnabled reports whether the caller's current\norganization allows members to create personal MCP servers. Populated\nby GET /me and the login response; false when the key has no organization.",
                     "type": "boolean"
                 },
                 "org_id": {
@@ -10703,6 +10703,13 @@
                     "type": "boolean"
                 },
                 "name": {
+                    "type": "string"
+                },
+                "owner_email": {
+                    "description": "OwnerEmail and OwnerName identify the owner for offboarding; empty when\nthe owner no longer exists.",
+                    "type": "string"
+                },
+                "owner_name": {
                     "type": "string"
                 },
                 "owner_user_id": {

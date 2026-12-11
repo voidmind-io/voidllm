@@ -153,7 +153,15 @@ func TestMCPServerPersonalIsolationInQueries(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ListPersonalMCPServersByOrg: %v", err)
 		}
-		if got := aliasesOf(all); len(got) != 2 || !got["owner-only"] {
+		plain := make([]MCPServer, len(all))
+		for i := range all {
+			plain[i] = all[i].MCPServer
+			if all[i].OwnerEmail != f.owner.Email || all[i].OwnerName != f.owner.DisplayName {
+				t.Errorf("owner of %q = %q/%q, want %q/%q", all[i].Alias,
+					all[i].OwnerEmail, all[i].OwnerName, f.owner.Email, f.owner.DisplayName)
+			}
+		}
+		if got := aliasesOf(plain); len(got) != 2 || !got["owner-only"] {
 			t.Errorf("ListPersonalMCPServersByOrg = %v", got)
 		}
 
@@ -308,7 +316,11 @@ func activePersonalAliases(t *testing.T, d *DB, orgID string) map[string]bool {
 	if err != nil {
 		t.Fatalf("ListPersonalMCPServersByOrg: %v", err)
 	}
-	return aliasesOf(servers)
+	m := make(map[string]bool, len(servers))
+	for _, s := range servers {
+		m[s.Alias] = true
+	}
+	return m
 }
 
 func TestPersonalServersEndWithMembershipAndUser(t *testing.T) {

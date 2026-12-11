@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 	"log/slog"
 	"time"
@@ -67,7 +68,7 @@ type meResponse struct {
 	Currency string `json:"currency"`
 	// MCPPersonalServersEnabled reports whether the caller's current
 	// organization allows members to create personal MCP servers. Populated
-	// by GET /me only; false when the key has no organization.
+	// by GET /me and the login response; false when the key has no organization.
 	MCPPersonalServersEnabled bool `json:"mcp_personal_servers_enabled"`
 }
 
@@ -269,6 +270,12 @@ func (h *Handler) Login(c fiber.Ctx) error {
 		})
 	}
 
+	personalEnabled, err := h.orgPersonalMCPEnabled(ctx, orgID)
+	if err != nil {
+		h.Log.ErrorContext(ctx, "login: get org", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "authentication failed")
+	}
+
 	return c.Status(fiber.StatusOK).JSON(loginResponse{
 		Token:     key,
 		ExpiresAt: expiresAtStr,
@@ -280,6 +287,8 @@ func (h *Handler) Login(c fiber.Ctx) error {
 			OrgID:         orgID,
 			IsSystemAdmin: user.IsSystemAdmin,
 			Currency:      h.Currency,
+
+			MCPPersonalServersEnabled: personalEnabled,
 		},
 	})
 }
@@ -515,6 +524,22 @@ func (h *Handler) ChangeOwnPassword(c fiber.Ctx) error {
 	return c.SendStatus(fiber.StatusOK)
 }
 
+// orgPersonalMCPEnabled reports whether orgID allows personal MCP servers. It
+// returns false for an empty or unknown org.
+func (h *Handler) orgPersonalMCPEnabled(ctx context.Context, orgID string) (bool, error) {
+	if orgID == "" {
+		return false, nil
+	}
+	org, err := h.DB.GetOrg(ctx, orgID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("get org %s: %w", orgID, err)
+	}
+	return org.MCPPersonalServersEnabled, nil
+}
+
 // Me returns the authenticated user's profile.
 //
 // @Summary      Get authenticated user profile
@@ -544,17 +569,10 @@ func (h *Handler) Me(c fiber.Ctx) error {
 		h.Log.ErrorContext(c.Context(), "me: get user", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to retrieve user profile")
 	}
-	personalEnabled := false
-	if keyInfo.OrgID != "" {
-		org, err := h.DB.GetOrg(c.Context(), keyInfo.OrgID)
-		switch {
-		case err == nil:
-			personalEnabled = org.MCPPersonalServersEnabled
-		case errors.Is(err, db.ErrNotFound):
-		default:
-			h.Log.ErrorContext(c.Context(), "me: get org", slog.String("error", err.Error()))
-			return apierror.InternalError(c, "failed to retrieve user profile")
-		}
+	personalEnabled, err := h.orgPersonalMCPEnabled(c.Context(), keyInfo.OrgID)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "me: get org", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to retrieve user profile")
 	}
 	return c.JSON(meResponse{
 		ID:                        user.ID,
