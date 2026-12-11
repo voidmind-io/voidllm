@@ -270,10 +270,13 @@ func (h *Handler) Login(c fiber.Ctx) error {
 		})
 	}
 
+	// The flag is a UI hint. The session and audit event already exist, so a
+	// lookup failure must not turn a successful login into an error.
 	personalEnabled, err := h.orgPersonalMCPEnabled(ctx, orgID)
 	if err != nil {
-		h.Log.ErrorContext(ctx, "login: get org", slog.String("error", err.Error()))
-		return apierror.InternalError(c, "authentication failed")
+		h.Log.LogAttrs(ctx, slog.LevelWarn, "login: get org for mcp personal flag, defaulting to false",
+			slog.String("error", err.Error()))
+		personalEnabled = false
 	}
 
 	return c.Status(fiber.StatusOK).JSON(loginResponse{

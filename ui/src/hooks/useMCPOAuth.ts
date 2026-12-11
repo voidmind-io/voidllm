@@ -54,17 +54,22 @@ export function invalidateMCPOAuthQueries(queryClient: ReturnType<typeof useQuer
 /** Sign-in calls may run discovery, which can take longer than the default request timeout. */
 const OAUTH_TIMEOUT_MS = 35_000
 
+/**
+ * Timeout for calls that may run discovery and then client registration, each
+ * within its own 30s budget on the server.
+ */
+export const OAUTH_LONG_TIMEOUT_MS = 65_000
+
 /** Reads the caller's sign-in state fresh, bypassing the cache. */
-export function refetchMCPOAuthConnection(
+export async function refetchMCPOAuthConnection(
   queryClient: ReturnType<typeof useQueryClient>,
   serverId: string,
 ): Promise<MCPOAuthConnection> {
-  return queryClient.fetchQuery({
-    queryKey: ['mcp-oauth-connection', serverId],
-    queryFn: ({ signal }) =>
-      apiClient<MCPOAuthConnection>(`/mcp-servers/${serverId}/oauth/connection`, { signal }),
-    staleTime: 0,
-  })
+  // A direct request: fetchQuery would join a row query that may already be in
+  // flight and could return a status from before the sign-in finished.
+  const conn = await apiClient<MCPOAuthConnection>(`/mcp-servers/${serverId}/oauth/connection`)
+  queryClient.setQueryData(['mcp-oauth-connection', serverId], conn)
+  return conn
 }
 
 export function useMCPOAuthConnection(serverId: string, enabled = true) {
@@ -122,7 +127,7 @@ export function useDiscoverMCPServerOAuth() {
       apiClient<MCPOAuthDiscovery>(`/mcp-servers/${serverId}/oauth/discover`, {
         method: 'POST',
         body: JSON.stringify({ reset_client: resetClient === true }),
-        timeoutMs: OAUTH_TIMEOUT_MS,
+        timeoutMs: OAUTH_LONG_TIMEOUT_MS,
       }),
     onSuccess: () => {
       invalidateMCPServerQueries(queryClient)
@@ -135,10 +140,11 @@ export function useDiscoverMCPServerOAuth() {
 export function useCreatePersonalMCPServer() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (params: object) =>
+    mutationFn: ({ params, timeoutMs }: { params: object; timeoutMs?: number }) =>
       apiClient<MCPServerResponse>('/me/mcp-servers', {
         method: 'POST',
         body: JSON.stringify(params),
+        timeoutMs,
       }),
     onSuccess: () => {
       invalidateMCPServerQueries(queryClient)

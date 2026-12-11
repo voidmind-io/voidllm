@@ -469,3 +469,45 @@ func TestLogin_MCPPersonalServersEnabled(t *testing.T) {
 		}
 	}
 }
+
+// TestLogin_OrgLookupErrorStillSucceeds verifies a failing org lookup for the
+// personal-MCP flag does not fail the login.
+func TestLogin_OrgLookupErrorStillSucceeds(t *testing.T) {
+	t.Parallel()
+
+	app, database, _ := setupTestApp(t, "file:TestLogin_OrgLookupError?mode=memory&cache=private")
+
+	org := mustCreateOrg(t, database, "Login Err Org", "login-err-org")
+	user := mustCreateUserWithPassword(t, database, "loginerr@example.com", "Login Err", "secret123")
+	mustCreateOrgMembership(t, database, org.ID, user.ID, auth.RoleMember)
+
+	if _, err := database.SQL().ExecContext(context.Background(),
+		"UPDATE organizations SET mcp_personal_servers_enabled = 'not-a-number' WHERE id = ?", org.ID); err != nil {
+		t.Fatalf("corrupt org row: %v", err)
+	}
+	if _, err := database.GetOrg(context.Background(), org.ID); err == nil {
+		t.Fatal("expected GetOrg to fail on the corrupted row")
+	}
+
+	req := httptest.NewRequest("POST", "/api/v1/auth/login",
+		bodyJSON(t, map[string]any{"email": "loginerr@example.com", "password": "secret123"}))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body struct {
+		Token string         `json:"token"`
+		User  map[string]any `json:"user"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("login status = %d, decode err = %v, want 200", resp.StatusCode, err)
+	}
+	if body.Token == "" {
+		t.Error("token is empty")
+	}
+	if body.User["mcp_personal_servers_enabled"] != false {
+		t.Errorf("mcp_personal_servers_enabled = %v, want false", body.User["mcp_personal_servers_enabled"])
+	}
+}

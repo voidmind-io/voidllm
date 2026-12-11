@@ -116,13 +116,15 @@ export function useOrgMCPServers(orgId: string) {
 export function useUpdateMCPServer() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ serverId, params }: { serverId: string; params: UpdateMCPServerParams }) =>
+    mutationFn: ({ serverId, params, timeoutMs }: { serverId: string; params: UpdateMCPServerParams; timeoutMs?: number }) =>
       apiClient<MCPServerResponse>(`/mcp-servers/${serverId}`, {
         method: 'PATCH',
         body: JSON.stringify(params),
+        timeoutMs,
       }),
-    onSuccess: () => {
+    onSuccess: (_, vars) => {
       invalidateMCPServerQueries(queryClient)
+      queryClient.invalidateQueries({ queryKey: ['mcp-server-tools', vars.serverId] })
     },
   })
 }

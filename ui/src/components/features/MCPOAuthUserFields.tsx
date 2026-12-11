@@ -24,6 +24,8 @@ interface MCPOAuthUserFieldsProps {
    */
   onResetClient?: () => void
   resetPending?: boolean
+  /** True while the form has unsaved edits that the reset would drop. */
+  resetDisabled?: boolean
 }
 
 /**
@@ -44,6 +46,7 @@ export function MCPOAuthUserFields({
   disabled,
   onResetClient,
   resetPending,
+  resetDisabled,
 }: MCPOAuthUserFieldsProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [result, setResult] = useState<{ url: string; discovery: MCPOAuthDiscovery } | null>(null)
@@ -104,11 +107,13 @@ export function MCPOAuthUserFields({
             />
             {onResetClient && (
               <div>
-                <Button variant="secondary" size="sm" onClick={() => setResetOpen(true)} disabled={disabled || resetPending}>
+                <Button variant="secondary" size="sm" onClick={() => setResetOpen(true)} disabled={disabled || resetPending || resetDisabled}>
                   Use automatic client registration
                 </Button>
                 <p className="text-xs text-text-tertiary mt-1">
-                  Removes the client ID and secret you entered and lets VoidLLM identify itself again.
+                  {resetDisabled
+                    ? 'Save or discard your other changes first.'
+                    : 'Removes the client ID and secret you entered and lets VoidLLM identify itself again.'}
                 </p>
               </div>
             )}

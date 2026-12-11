@@ -482,6 +482,79 @@ describe('edit oauth_user server', () => {
   })
 })
 
+describe('last small round', () => {
+  const manual = server({ oauth_client_mode: 'manual', oauth_client_id: 'cid', oauth_scopes: 'read', has_oauth_client_secret: true })
+  const conn = (status: string): Route => ({
+    match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET',
+    body: { server_id: 'srv-1', status },
+  })
+
+  it('disables the client reset while the form has other unsaved changes', async () => {
+    stubFetch([...baseRoutes('member', [], { mine: [manual] }), conn('not_connected')])
+    renderPage()
+    await userEvent.click(await screen.findByTitle('Edit server'))
+    const dialog = (await screen.findByRole('heading', { name: /edit mcp server/i })).closest('[role="dialog"]') as HTMLElement
+    await userEvent.click(within(dialog).getByRole('button', { name: /advanced/i }))
+    const reset = within(dialog).getByRole('button', { name: /use automatic client registration/i })
+    expect(reset).toBeEnabled()
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), ' 2')
+    expect(reset).toBeDisabled()
+    expect(within(dialog).getByText(/save or discard your other changes first/i)).toBeInTheDocument()
+  })
+
+  it('uses the long timeout for editing an oauth_user server and for Rediscover', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    stubFetch([
+      ...baseRoutes('member', [], { mine: [manual] }),
+      conn('not_connected'),
+      { match: (u, m) => u.endsWith('/srv-1') && m === 'PATCH', body: manual },
+      { match: (u, m) => u.endsWith('/oauth/discover') && m === 'POST', body: { issuer: 'i', scopes: '', client_mode: 'manual', redirect_uri: 'https://x/cb' } },
+    ])
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: /expand row/i }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Rediscover' }))
+    await screen.findByText('Discovery updated')
+    expect(timeout).toHaveBeenCalledWith(65_000)
+    timeout.mockClear()
+    await userEvent.click(screen.getByTitle('Edit server'))
+    const dialog = (await screen.findByRole('heading', { name: /edit mcp server/i })).closest('[role="dialog"]') as HTMLElement
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), ' 2')
+    await userEvent.click(within(dialog).getByRole('button', { name: /save changes/i }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true))
+    expect(timeout).toHaveBeenCalledWith(65_000)
+    timeout.mockRestore()
+  })
+
+  it('refreshes the tool list of a server after it was updated', async () => {
+    const plain = server({ auth_type: 'none' })
+    stubFetch([
+      ...baseRoutes('member', [], { mine: [plain] }),
+      { match: (u, m) => u.endsWith('/srv-1') && m === 'PATCH', body: plain },
+    ])
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: /expand row/i }))
+    const toolCalls = () => calls.filter((c) => c.url.endsWith('/srv-1/tools')).length
+    await waitFor(() => expect(toolCalls()).toBe(1))
+    await userEvent.click(screen.getByRole('switch', { name: 'Toggle Notes MCP Code Mode' }))
+    await waitFor(() => expect(toolCalls()).toBe(2))
+  })
+
+  it('disables Rediscover on an inactive server', async () => {
+    stubFetch([...baseRoutes('member', [], { mine: [server({ is_active: false })] }), conn('not_connected')])
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: /expand row/i }))
+    expect(await screen.findByRole('button', { name: 'Rediscover' })).toBeDisabled()
+  })
+
+  it('looks the status up with its own request on the callback landing', async () => {
+    stubFetch([...baseRoutes('member', [], { mine: [server()] }), conn('connected')])
+    renderPage('/mcp-servers?oauth=connected&server=srv-1')
+    expect(await screen.findByText('Account connected')).toBeInTheDocument()
+    const statusCalls = calls.filter((c) => c.method === 'GET' && c.url.endsWith('/srv-1/oauth/connection'))
+    expect(statusCalls.length).toBeGreaterThanOrEqual(1)
+  })
+})
+
 describe('Rediscover', () => {
   async function openRow(discover: { status?: number; body: unknown }, srv = server()) {
     stubFetch([

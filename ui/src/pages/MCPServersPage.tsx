@@ -33,6 +33,7 @@ import {
   useDiscoverMCPServerOAuth,
   useCreatePersonalMCPServer,
   useMyMCPServers,
+  OAUTH_LONG_TIMEOUT_MS,
   refetchMCPOAuthConnection,
   invalidateMCPOAuthQueries,
   describeOAuthApiError,
@@ -435,7 +436,7 @@ function CreateMCPServerDialog({
     }
 
     if (scope === 'user') {
-      createPersonal.mutate(params, {
+      createPersonal.mutate({ params, timeoutMs: authType === 'oauth_user' ? OAUTH_LONG_TIMEOUT_MS : undefined }, {
         onSuccess: () => {
           toast({ variant: 'success', message: 'MCP server added' })
           handleClose()
@@ -462,6 +463,7 @@ function CreateMCPServerDialog({
     apiClient<MCPServerResponse>(endpoint, {
       method: 'POST',
       body: JSON.stringify(params),
+      timeoutMs: authType === 'oauth_user' ? OAUTH_LONG_TIMEOUT_MS : undefined,
     })
       .then(() => {
         invalidateMCPServerQueries(queryClient)
@@ -714,6 +716,19 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
     (hasStoredToken && (!tokenKept || destinationChanged)) ||
     (hasStoredSecret && (!secretKept || destinationChanged))
 
+  // Any edit of the form; the reset action is its own request and would drop these.
+  const hasUnsavedChanges =
+    name.trim() !== server.name ||
+    alias.trim() !== server.alias ||
+    url.trim() !== server.url ||
+    authType !== server.auth_type ||
+    authToken.trim() !== '' ||
+    authHeader.trim() !== (server.auth_header ?? '') ||
+    oauthClientId.trim() !== manualClientId ||
+    oauthClientSecret.trim() !== '' ||
+    oauthScopes.trim() !== (server.oauth_scopes ?? '') ||
+    protocolVersion !== (server.protocol_version || 'auto')
+
   function validate(): boolean {
     const next: EditFormErrors = {}
     if (!name.trim()) next.name = 'Name is required'
@@ -790,7 +805,7 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
     }
 
     updateMCPServer.mutate(
-      { serverId: server.id, params },
+      { serverId: server.id, params, timeoutMs: authType === 'oauth_user' ? OAUTH_LONG_TIMEOUT_MS : undefined },
       {
         onSuccess: () => {
           toast({ variant: 'success', message: 'MCP server updated' })
@@ -925,6 +940,7 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
                 : undefined
             }
             resetPending={discoverOAuth.isPending}
+            resetDisabled={hasUnsavedChanges}
           />
         )}
         {authType === 'oauth' && (
@@ -1164,8 +1180,8 @@ function OAuthUserDetails({ server, canModify }: { server: MCPServerResponse; ca
               variant="secondary"
               onClick={handleRediscover}
               loading={discover.isPending}
-              disabled={lockedByLicense}
-              title={lockedByLicense ? 'Requires Pro' : undefined}
+              disabled={lockedByLicense || !server.is_active}
+              title={lockedByLicense ? 'Requires Pro' : !server.is_active ? 'Enable the server first' : undefined}
             >
               Rediscover
             </Button>
