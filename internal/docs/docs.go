@@ -10319,6 +10319,10 @@ const docTemplate = `{
                 "expires_at": {
                     "type": "string"
                 },
+                "is_active": {
+                    "description": "IsActive reports whether the server is enabled; an inactive server is\nnot callable even while the account stays connected.",
+                    "type": "boolean"
+                },
                 "name": {
                     "type": "string"
                 },

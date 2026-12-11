@@ -698,6 +698,9 @@ type myMCPConnectionResponse struct {
 	Name  string `json:"name"`
 	// Scope is the scope of the server: global, org, team or user.
 	Scope string `json:"scope"`
+	// IsActive reports whether the server is enabled; an inactive server is
+	// not callable even while the account stays connected.
+	IsActive bool `json:"is_active"`
 }
 
 // ListMyMCPConnections handles GET /api/v1/me/mcp-connections.
@@ -734,6 +737,7 @@ func (h *Handler) ListMyMCPConnections(c fiber.Ctx) error {
 			Alias:                      server.Alias,
 			Name:                       server.Name,
 			Scope:                      mcpServerToResponse(server).Scope,
+			IsActive:                   server.IsActive,
 		})
 	}
 	return c.JSON(out)

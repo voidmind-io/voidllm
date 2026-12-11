@@ -761,6 +761,25 @@ func TestOAuthUser_ConnectionStatusListAndDisconnect(t *testing.T) {
 	if err := json.Unmarshal(raw, &list); err != nil || len(list) != 1 || list[0]["alias"] != "family" || list[0]["status"] != "connected" {
 		t.Fatalf("connections = %s (%v)", raw, err)
 	}
+	if list[0]["is_active"] != true {
+		t.Errorf("active server is_active = %v, want true", list[0]["is_active"])
+	}
+
+	inactive := false
+	if _, err := f.database.UpdateMCPServer(context.Background(), srv.ID, db.UpdateMCPServerParams{IsActive: &inactive}); err != nil {
+		t.Fatalf("deactivate server: %v", err)
+	}
+	resp = mcpServerRequest(t, f.app, http.MethodGet, "/api/v1/me/mcp-connections", f.ownerKey, nil)
+	raw, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	list = nil
+	if err := json.Unmarshal(raw, &list); err != nil || len(list) != 1 || list[0]["is_active"] != false {
+		t.Fatalf("inactive connections = %s (%v), want one entry with is_active false", raw, err)
+	}
+	active := true
+	if _, err := f.database.UpdateMCPServer(context.Background(), srv.ID, db.UpdateMCPServerParams{IsActive: &active}); err != nil {
+		t.Fatalf("reactivate server: %v", err)
+	}
 	resp = mcpServerRequest(t, f.app, http.MethodGet, "/api/v1/me/mcp-connections", f.otherKey, nil)
 	raw, _ = io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
