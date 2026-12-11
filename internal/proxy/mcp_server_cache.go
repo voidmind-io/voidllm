@@ -9,12 +9,12 @@ import (
 // MCPServerCache caches active MCP server records to avoid DB lookups on
 // every proxy request. The cache is refreshed periodically via LoadAll.
 //
-// Keys are formatted as "alias:orgID:teamID" where orgID and teamID are empty
-// strings for absent scopes. Get applies scope priority matching:
-// team-scoped > org-scoped > global.
+// Keys are formatted as "alias:orgID:teamID:ownerUserID" where absent scopes
+// are empty strings. Get applies scope priority matching: personal (only for
+// its owner) > team-scoped > org-scoped > global.
 type MCPServerCache struct {
 	mu      sync.RWMutex
-	servers map[string]*db.MCPServer // keyed by "alias:orgID:teamID"
+	servers map[string]*db.MCPServer // keyed by "alias:orgID:teamID:ownerUserID"
 }
 
 // NewMCPServerCache returns an empty, ready-to-use MCPServerCache.
@@ -25,29 +25,39 @@ func NewMCPServerCache() *MCPServerCache {
 }
 
 // Get resolves an active MCP server by alias using scope priority:
-// team-scoped (highest) → org-scoped → global (lowest). orgID and teamID
-// may each be an empty string to indicate absence of that scope.
-// It returns the server and true if found, or nil and false otherwise.
-func (c *MCPServerCache) Get(alias, orgID, teamID string) (*db.MCPServer, bool) {
+// personal (highest) → team-scoped → org-scoped → global (lowest). orgID,
+// teamID and userID may each be an empty string to indicate absence of that
+// scope; a caller without a user never resolves a personal server, and no
+// caller resolves another user's personal server because the owner is part of
+// the lookup key. It returns the server and true if found, or nil and false
+// otherwise.
+func (c *MCPServerCache) Get(alias, orgID, teamID, userID string) (*db.MCPServer, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
+	// 0. Try the caller's personal server (highest priority).
+	if userID != "" && orgID != "" {
+		if s, ok := c.servers[alias+":"+orgID+"::"+userID]; ok {
+			return s, true
+		}
+	}
+
 	// 1. Try team-scoped first (highest priority).
 	if teamID != "" && orgID != "" {
-		if s, ok := c.servers[alias+":"+orgID+":"+teamID]; ok {
+		if s, ok := c.servers[alias+":"+orgID+":"+teamID+":"]; ok {
 			return s, true
 		}
 	}
 
 	// 2. Try org-scoped.
 	if orgID != "" {
-		if s, ok := c.servers[alias+":"+orgID+":"]; ok {
+		if s, ok := c.servers[alias+":"+orgID+"::"]; ok {
 			return s, true
 		}
 	}
 
 	// 3. Try global (no org, no team).
-	if s, ok := c.servers[alias+"::"]; ok {
+	if s, ok := c.servers[alias+":::"]; ok {
 		return s, true
 	}
 
@@ -108,7 +118,8 @@ func (c *MCPServerCache) List() []db.MCPServer {
 }
 
 // mcpServerCacheKey builds the lookup key for an MCPServer record.
-// Key format is "alias:orgID:teamID" with empty strings for absent scopes.
+// Key format is "alias:orgID:teamID:ownerUserID" with empty strings for absent
+// scopes. IDs are UUIDs and aliases never contain ":", so keys cannot collide.
 func mcpServerCacheKey(s *db.MCPServer) string {
 	orgID := ""
 	if s.OrgID != nil {
@@ -118,5 +129,9 @@ func mcpServerCacheKey(s *db.MCPServer) string {
 	if s.TeamID != nil {
 		teamID = *s.TeamID
 	}
-	return s.Alias + ":" + orgID + ":" + teamID
+	ownerID := ""
+	if s.OwnerUserID != nil {
+		ownerID = *s.OwnerUserID
+	}
+	return s.Alias + ":" + orgID + ":" + teamID + ":" + ownerID
 }

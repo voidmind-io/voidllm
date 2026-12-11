@@ -1514,6 +1514,119 @@ const docTemplate = `{
                 }
             }
         },
+        "/me/mcp-servers": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the personal MCP servers owned by the caller. Requires a user key.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "mcp-servers"
+                ],
+                "summary": "List my personal MCP servers",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/internal_api_admin.mcpServerResponse"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Creates an MCP server visible to and usable by the caller only. Allowed auth types are none, bearer and header. Requires a user key and an organization that has personal MCP servers enabled.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "mcp-servers"
+                ],
+                "summary": "Create a personal MCP server",
+                "parameters": [
+                    {
+                        "description": "MCP server parameters",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.createMCPServerRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.mcpServerResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/me/password": {
             "post": {
                 "security": [
@@ -4288,6 +4401,61 @@ const docTemplate = `{
                     },
                     "409": {
                         "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/orgs/{org_id}/mcp-servers/personal": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Lists all personal MCP servers in the organization, for offboarding. Returns id, alias, name, owner, active flag and creation time only. Requires org admin and a user key.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "mcp-servers"
+                ],
+                "summary": "List personal MCP servers of an organization",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Organization ID",
+                        "name": "org_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/internal_api_admin.personalMCPServerSummary"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
@@ -9259,12 +9427,16 @@ const docTemplate = `{
                 "org_id": {
                     "type": "string"
                 },
+                "owner_user_id": {
+                    "description": "OwnerUserID is the owning user of a personal (\"user\" scope) server.",
+                    "type": "string"
+                },
                 "protocol_version": {
                     "description": "ProtocolVersion is the effective protocol era pin: \"auto\" or one of\nmcp.SupportedVersions(). See createMCPServerRequest.ProtocolVersion.",
                     "type": "string"
                 },
                 "scope": {
-                    "description": "\"global\", \"org\", or \"team\"",
+                    "description": "\"global\", \"org\", \"team\", or \"user\"",
                     "type": "string"
                 },
                 "source": {
@@ -9636,6 +9808,10 @@ const docTemplate = `{
                 "id": {
                     "type": "string"
                 },
+                "mcp_personal_servers_enabled": {
+                    "description": "MCPPersonalServersEnabled reports whether members may create personal\nMCP servers in this organization.",
+                    "type": "boolean"
+                },
                 "member_count": {
                     "type": "integer"
                 },
@@ -9905,6 +10081,29 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "role": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.personalMCPServerSummary": {
+            "type": "object",
+            "properties": {
+                "alias": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_active": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "owner_user_id": {
                     "type": "string"
                 }
             }
@@ -10915,6 +11114,10 @@ const docTemplate = `{
                 },
                 "daily_token_limit": {
                     "type": "integer"
+                },
+                "mcp_personal_servers_enabled": {
+                    "description": "MCPPersonalServersEnabled switches whether members may create personal\nMCP servers. Omitted or null leaves it unchanged. Switching it off does\nnot remove or disable personal servers that already exist.",
+                    "type": "boolean"
                 },
                 "monthly_cost_limit": {
                     "description": "MonthlyCostLimit is the monthly cost budget in major currency units as a\ndecimal string, for example \"500.00\". Omitted or null leaves it\nunchanged, \"0\" means unlimited. Requires a license with cost budgets.",

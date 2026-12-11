@@ -379,13 +379,19 @@ func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams)
 // It returns ErrNotFound if the user does not exist or is already deleted.
 // It returns ErrConflict when a legacy row occupies the tombstone value; rename that row to resolve.
 func (d *DB) DeleteUser(ctx context.Context, id string) error {
-	return d.deleteUser(ctx, d.sql, id)
+	return d.WithTx(ctx, func(q Querier) error {
+		return d.deleteUser(ctx, q, id)
+	})
 }
 
 // deleteUser soft-deletes the user row using q and applies the tombstone
 // rules documented on DeleteUser.
 func (d *DB) deleteUser(ctx context.Context, q Querier, id string) error {
 	p := d.dialect.Placeholder
+	// On PostgreSQL the UPDATE below takes the user row lock first, which
+	// waits for any in-flight personal MCP server create (it holds the row
+	// FOR SHARE) and makes later creates fail, so the sweep that follows sees
+	// every personal server this user will ever have.
 	query := "UPDATE users SET email = email || ':deleted:' || id, " +
 		"deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP " +
 		"WHERE id = " + p(1) + " AND deleted_at IS NULL"
@@ -405,6 +411,12 @@ func (d *DB) deleteUser(ctx context.Context, q Querier, id string) error {
 	}
 	if n == 0 {
 		return fmt.Errorf("DeleteUser %s: %w", id, ErrNotFound)
+	}
+
+	// The user's personal MCP servers go with the user, in the same statement
+	// scope as the soft delete.
+	if err := d.deletePersonalMCPServers(ctx, q, id, ""); err != nil {
+		return fmt.Errorf("DeleteUser %s: %w", id, err)
 	}
 
 	return nil

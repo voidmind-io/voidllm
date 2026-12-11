@@ -368,11 +368,11 @@ func (h *Handler) HandleMCPProxy(c fiber.Ctx) error {
 
 	var server *db.MCPServer
 	if h.MCPServerCache != nil {
-		server, _ = h.MCPServerCache.Get(alias, ki.OrgID, ki.TeamID)
+		server, _ = h.MCPServerCache.Get(alias, ki.OrgID, ki.TeamID, ki.UserID)
 	}
 	if server == nil {
 		var err error
-		server, err = h.DB.GetMCPServerByAliasScoped(c.Context(), alias, ki.OrgID, ki.TeamID)
+		server, err = h.DB.GetMCPServerByAliasScoped(c.Context(), alias, ki.OrgID, ki.TeamID, ki.UserID)
 		if err != nil {
 			if errors.Is(err, db.ErrNotFound) {
 				return c.Status(fiber.StatusNotFound).JSON(
@@ -384,6 +384,14 @@ func (h *Handler) HandleMCPProxy(c fiber.Ctx) error {
 			return c.Status(fiber.StatusInternalServerError).JSON(
 				mcp.NewErrorResponse(nil, mcp.CodeInternalError, "internal error"))
 		}
+	}
+
+	// A personal server is reachable by its owner only. The lookups above
+	// already resolve per caller; this is the explicit backstop. It answers
+	// like an unknown alias so the server's existence is not disclosed.
+	if !mcpServerUsableByCaller(server, ki) {
+		return c.Status(fiber.StatusNotFound).JSON(
+			mcp.NewErrorResponse(nil, mcp.CodeInvalidRequest, "unknown MCP server"))
 	}
 
 	if !server.IsActive {
@@ -488,6 +496,7 @@ func (h *Handler) HandleMCPProxy(c fiber.Ctx) error {
 	}
 
 	meta := parseMCPRequestMeta(body)
+	meta.Personal = server.IsPersonal()
 
 	// downstreamAccept is consumed synchronously below (acceptsOnlySSE), well
 	// before any goroutine that outlives HandleMCPProxy's own return could
@@ -944,13 +953,14 @@ func (h *Handler) sendLegacySSEWrapped(c fiber.Ctx, result *mcp.ForwardResult, a
 // outlives HandleMCPProxy's own return — see that call site's own comments
 // for how each value is made safe to use there.
 func (h *Handler) recordMCPForwardOutcome(ki *auth.KeyInfo, alias string, meta mcpRequestMeta, duration time.Duration, status, errorType string) {
+	label := metrics.MCPServerLabel(alias, meta.Personal)
 	if errorType != "" {
-		metrics.MCPTransportErrorsTotal.WithLabelValues(alias, errorType).Inc()
+		metrics.MCPTransportErrorsTotal.WithLabelValues(label, errorType).Inc()
 	}
 	metricsMethod := meta.MetricsMethod()
-	metrics.MCPToolCallsTotal.WithLabelValues(alias, metricsMethod, status).Inc()
+	metrics.MCPToolCallsTotal.WithLabelValues(label, metricsMethod, status).Inc()
 	if metricsMethod != "subscriptions/listen" {
-		metrics.MCPToolCallDurationSeconds.WithLabelValues(alias, metricsMethod).Observe(duration.Seconds())
+		metrics.MCPToolCallDurationSeconds.WithLabelValues(label, metricsMethod).Observe(duration.Seconds())
 	}
 
 	if h.MCPLogger != nil {
@@ -962,6 +972,7 @@ func (h *Handler) recordMCPForwardOutcome(ki *auth.KeyInfo, alias string, meta m
 			UserID:           ki.UserID,
 			ServiceAccountID: ki.ServiceAccountID,
 			ServerAlias:      alias,
+			ServerPersonal:   meta.Personal,
 			ToolName:         meta.ToolName,
 			DurationMS:       int(duration.Milliseconds()),
 			Status:           status,
@@ -1062,6 +1073,9 @@ type mcpRequestMeta struct {
 	// other known MCP methods, or "unknown" otherwise. May contain
 	// user-controlled data — must NOT be used as a Prometheus label.
 	ToolName string
+	// Personal is set once the target server is resolved: true for a personal
+	// server, whose alias must not appear in metrics or be reported by name.
+	Personal bool
 }
 
 // MetricsMethod returns a Prometheus-safe label value derived from the parsed
@@ -1147,17 +1161,24 @@ func (h *Handler) CallMCPTool(ctx context.Context, ki *auth.KeyInfo, serverAlias
 
 	var server *db.MCPServer
 	if h.MCPServerCache != nil {
-		server, _ = h.MCPServerCache.Get(serverAlias, ki.OrgID, ki.TeamID)
+		server, _ = h.MCPServerCache.Get(serverAlias, ki.OrgID, ki.TeamID, ki.UserID)
 	}
 	if server == nil {
 		var err error
-		server, err = h.DB.GetMCPServerByAliasScoped(ctx, serverAlias, ki.OrgID, ki.TeamID)
+		server, err = h.DB.GetMCPServerByAliasScoped(ctx, serverAlias, ki.OrgID, ki.TeamID, ki.UserID)
 		if err != nil {
 			if errors.Is(err, db.ErrNotFound) {
 				return nil, fmt.Errorf("CallMCPTool %s: unknown MCP server", serverAlias)
 			}
 			return nil, fmt.Errorf("CallMCPTool %s: lookup: %w", serverAlias, err)
 		}
+	}
+
+	if !mcpServerUsableByCaller(server, ki) {
+		return nil, fmt.Errorf("CallMCPTool %s: unknown MCP server", serverAlias)
+	}
+	if pinned, ok := mcp.PinnedServerIDFromCtx(ctx); ok && pinned != server.ID {
+		return nil, fmt.Errorf("CallMCPTool %s: server changed since discovery", serverAlias)
 	}
 
 	if !server.IsActive {
@@ -1251,16 +1272,17 @@ func (h *Handler) CallMCPTool(ctx context.Context, ki *auth.KeyInfo, serverAlias
 	// it is never shared with another org that has access to the same global
 	// server (see mcp.SessionScope).
 	callResult, callErr := transport.Call(ctx, &mcp.CallRequest{Raw: body, HeaderParams: headerParams}, mcp.SessionScope(ki.OrgID))
+	metricLabel := metrics.MCPServerLabel(serverAlias, server.IsPersonal())
 
 	duration := time.Since(start)
 
 	status := "success"
 	if callErr != nil {
 		status = "transport_error"
-		metrics.MCPTransportErrorsTotal.WithLabelValues(serverAlias, "call").Inc()
+		metrics.MCPTransportErrorsTotal.WithLabelValues(metricLabel, "call").Inc()
 	}
-	metrics.MCPToolCallsTotal.WithLabelValues(serverAlias, "tools/call", status).Inc()
-	metrics.MCPToolCallDurationSeconds.WithLabelValues(serverAlias, "tools/call").Observe(duration.Seconds())
+	metrics.MCPToolCallsTotal.WithLabelValues(metricLabel, "tools/call", status).Inc()
+	metrics.MCPToolCallDurationSeconds.WithLabelValues(metricLabel, "tools/call").Observe(duration.Seconds())
 
 	if h.MCPLogger != nil {
 		h.MCPLogger.Log(usage.MCPToolCallEvent{
@@ -1271,6 +1293,7 @@ func (h *Handler) CallMCPTool(ctx context.Context, ki *auth.KeyInfo, serverAlias
 			UserID:              ki.UserID,
 			ServiceAccountID:    ki.ServiceAccountID,
 			ServerAlias:         serverAlias,
+			ServerPersonal:      server.IsPersonal(),
 			ToolName:            toolName,
 			DurationMS:          int(duration.Milliseconds()),
 			Status:              status,

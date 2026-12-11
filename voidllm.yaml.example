@@ -26,6 +26,11 @@ server:
   # trusted_proxies: ["203.0.113.10"]
   # proxy_header: X-Forwarded-For
 
+  # Externally reachable base URL of this instance (https, no trailing slash).
+  # Optional. Required for per-user OAuth login to MCP servers, whose redirect
+  # URI is derived from it.
+  # public_url: "https://llm.example.com"
+
   # Proxy port — OpenAI-compatible API (/v1/*)
   # This is the hot path. LLM clients point here.
   proxy:

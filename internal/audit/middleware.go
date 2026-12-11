@@ -73,6 +73,37 @@ var verbOverrides = map[string]string{
 	"logout":     "logout",
 }
 
+// personalLocalsKey is the fiber Locals key under which a handler records that
+// the request touched a personal resource (see MarkPersonal).
+const personalLocalsKey = "audit_personal_resource"
+
+// MarkPersonal tells the audit middleware that the current request created or
+// changed a personal resource (a user's own MCP server). The audit event then
+// records only the resource id and alias, never the request body: the URL and
+// other configuration of a personal resource are private to its owner. id is
+// the resource id; it is used when the route itself carries none (a create).
+func MarkPersonal(c fiber.Ctx, id string) {
+	c.Locals(personalLocalsKey, id)
+}
+
+// personalDescription builds the audit description of a personal resource
+// request: the alias from the body when present, nothing else.
+func personalDescription(body []byte) string {
+	var raw map[string]any
+	if len(body) == 0 || jsonx.Unmarshal(body, &raw) != nil {
+		return ""
+	}
+	alias, ok := raw["alias"].(string)
+	if !ok || alias == "" {
+		return ""
+	}
+	out, err := jsonx.Marshal(map[string]string{"alias": alias})
+	if err != nil {
+		return ""
+	}
+	return string(out)
+}
+
 // Middleware returns a Fiber handler that records audit events for admin API
 // mutations. It runs AFTER the downstream handler via c.Next() so that the
 // HTTP status code is available. Only successful (2xx) mutation requests
@@ -122,6 +153,12 @@ func Middleware(logger *Logger) fiber.Handler {
 		}
 
 		description := buildDescriptionFor(resourceType, c.Body())
+		if personalID, ok := c.Locals(personalLocalsKey).(string); ok {
+			description = personalDescription(c.Body())
+			if resourceID == "" {
+				resourceID = personalID
+			}
+		}
 
 		logger.Log(Event{
 			Timestamp:    time.Now().UTC(),

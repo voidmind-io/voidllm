@@ -30,6 +30,9 @@ type MCPToolCall struct {
 	ServiceAccountID string
 	// ServerAlias is the stable short name of the MCP server that handled the call.
 	ServerAlias string
+	// ServerPersonal marks a call to a personal (user scoped) server. Usage
+	// reports redact the alias and tool name of such calls.
+	ServerPersonal bool
 	// ToolName is the name of the tool that was invoked.
 	ToolName string
 	// DurationMS is the round-trip duration in milliseconds; nil if not measured.
@@ -61,11 +64,11 @@ func (d *DB) InsertMCPToolCalls(ctx context.Context, calls []MCPToolCall) error 
 	p := d.dialect.Placeholder
 	query := "INSERT INTO mcp_tool_calls " +
 		"(id, request_id, key_id, key_type, org_id, team_id, user_id, service_account_id, " +
-		"server_alias, tool_name, duration_ms, status, code_mode, code_mode_execution_id, created_at) " +
+		"server_alias, tool_name, duration_ms, status, code_mode, code_mode_execution_id, created_at, server_personal) " +
 		"VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " +
 		p(6) + ", " + p(7) + ", " + p(8) + ", " +
-		p(9) + ", " + p(10) + ", " + p(11) + ", " + p(12) + ", " + p(13) + ", " + p(14) + ", " + p(15) + ")"
+		p(9) + ", " + p(10) + ", " + p(11) + ", " + p(12) + ", " + p(13) + ", " + p(14) + ", " + p(15) + ", " + p(16) + ")"
 
 	if err := d.WithTx(ctx, func(q Querier) error {
 		for _, call := range calls {
@@ -99,6 +102,11 @@ func (d *DB) InsertMCPToolCalls(ctx context.Context, calls []MCPToolCall) error 
 				executionID = *call.CodeModeExecutionID
 			}
 
+			serverPersonal := 0
+			if call.ServerPersonal {
+				serverPersonal = 1
+			}
+
 			createdAt := call.CreatedAt
 			if createdAt == "" {
 				createdAt = FormatTimestamp(time.Now())
@@ -122,6 +130,7 @@ func (d *DB) InsertMCPToolCalls(ctx context.Context, calls []MCPToolCall) error 
 				codeMode,
 				executionID,
 				createdAt,
+				serverPersonal,
 			)
 			if err != nil {
 				return fmt.Errorf("insert mcp tool calls: exec: %w", err)

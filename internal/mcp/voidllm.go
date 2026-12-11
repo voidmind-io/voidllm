@@ -17,7 +17,25 @@ const (
 	// keyInfoContextKey is the context key for the authenticated caller's identity,
 	// stored as a KeyIdentity value by the MCP transport handler.
 	keyInfoContextKey mcpContextKey = iota
+	// pinnedServerContextKey carries the database ID of the MCP server a
+	// Code Mode execution selected at discovery time.
+	pinnedServerContextKey
 )
+
+// WithPinnedServerID returns a context that pins an MCP tool call to the
+// server with the given database ID. The call dispatcher resolves the alias as
+// usual and fails the call when the resolved server is not this one, so an
+// execution never reaches a different server than the one it listed.
+func WithPinnedServerID(ctx context.Context, serverID string) context.Context {
+	return context.WithValue(ctx, pinnedServerContextKey, serverID)
+}
+
+// PinnedServerIDFromCtx returns the server ID set by WithPinnedServerID, or
+// false when the context carries none.
+func PinnedServerIDFromCtx(ctx context.Context) (string, bool) {
+	id, ok := ctx.Value(pinnedServerContextKey).(string)
+	return id, ok && id != ""
+}
 
 // codeModeDescription is the static, non-dynamic portion of the execute_code
 // tool description. It contains the STRONG PREFERENCE, WORKFLOW, RULES,

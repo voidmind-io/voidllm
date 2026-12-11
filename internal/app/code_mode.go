@@ -23,8 +23,8 @@ import (
 // Using an interface instead of *db.DB allows unit testing with mocks.
 type codeModeDB interface {
 	ListMCPServers(ctx context.Context) ([]db.MCPServer, error)
-	ListMCPServersByOrg(ctx context.Context, orgID string) ([]db.MCPServer, error)
-	ListMCPServersByTeam(ctx context.Context, teamID, orgID string) ([]db.MCPServer, error)
+	ListMCPServersByOrg(ctx context.Context, orgID, userID string) ([]db.MCPServer, error)
+	ListMCPServersByTeam(ctx context.Context, teamID, orgID, userID string) ([]db.MCPServer, error)
 	CheckMCPAccess(ctx context.Context, orgID, teamID, keyID, serverID string) (bool, error)
 	ListBlockedToolNames(ctx context.Context, serverID string) ([]string, error)
 	SaveOutputSchema(ctx context.Context, serverID, toolName string, schema jsonx.RawMessage) error
@@ -110,9 +110,9 @@ func (s *codeModeService) accessibleServers(ctx context.Context, codeModeOnly bo
 	var servers []db.MCPServer
 	var listErr error
 	if ki.TeamID != "" {
-		servers, listErr = s.db.ListMCPServersByTeam(ctx, ki.TeamID, ki.OrgID)
+		servers, listErr = s.db.ListMCPServersByTeam(ctx, ki.TeamID, ki.OrgID, ki.UserID)
 	} else if ki.OrgID != "" {
-		servers, listErr = s.db.ListMCPServersByOrg(ctx, ki.OrgID)
+		servers, listErr = s.db.ListMCPServersByOrg(ctx, ki.OrgID, ki.UserID)
 	} else {
 		servers, listErr = s.db.ListMCPServers(ctx)
 	}
@@ -146,6 +146,12 @@ func (s *codeModeService) accessibleServers(ctx context.Context, codeModeOnly bo
 	isSystemAdmin := ki.Role == auth.RoleSystemAdmin
 	accessible := make([]db.MCPServer, 0, len(winners))
 	for _, sv := range winners {
+		// A personal server is accessible to its owner only and never through
+		// the access tables. The DB queries already filter by user; this is the
+		// backstop shared with the in-memory mirror (personalServerHidden).
+		if personalServerHidden(sv, ki) {
+			continue
+		}
 		if sv.OrgID != nil || sv.TeamID != nil {
 			if !codeModeOnly || sv.CodeModeEnabled {
 				accessible = append(accessible, sv)
@@ -179,6 +185,16 @@ func (s *codeModeService) accessibleServers(ctx context.Context, codeModeOnly bo
 	return accessible, nil
 }
 
+// personalServerHidden reports whether sv is a personal server the caller
+// identified by id must not see: any personal server whose owner is not the
+// caller, including every personal server for callers without a user (service
+// account and team keys). It is false for every non-personal server. Both the
+// DB-backed accessibleServers and its in-memory mirror
+// (visibleMCPServersForCaller, accessDecisionForWinner) apply this one rule.
+func personalServerHidden(sv db.MCPServer, id mcp.KeyIdentity) bool {
+	return !sv.UsableByUser(id.UserID, id.OrgID)
+}
+
 // resolveServersByAlias deduplicates servers by alias, keeping only the
 // highest-priority server for each alias (see serverScopePriority). The
 // order of first appearance of each alias in servers is preserved in the
@@ -209,13 +225,17 @@ func resolveServersByAlias(servers []db.MCPServer) []db.MCPServer {
 	return resolved
 }
 
-// serverScopePriority returns the alias-resolution priority for sv: 1
-// (highest, team-scoped), 2 (org-scoped), or 3 (global, lowest). Lower values
-// win ties in resolveServersByAlias. This mirrors the CASE ordering in
-// db.GetMCPServerByAliasScoped and the team > org > global priority applied
-// by proxy.MCPServerCache.Get.
+// serverScopePriority returns the alias-resolution priority for sv: 0
+// (highest, personal), 1 (team-scoped), 2 (org-scoped), or 3 (global, lowest).
+// Lower values win ties in resolveServersByAlias. This mirrors the CASE
+// ordering in db.GetMCPServerByAliasScoped and the user > team > org > global
+// priority applied by proxy.MCPServerCache.Get. Only the owner ever has a
+// personal server among the candidates (see personalServerHidden), so a
+// personal server shadows a same-alias shared server for its owner alone.
 func serverScopePriority(sv db.MCPServer) int {
 	switch {
+	case sv.OwnerUserID != nil:
+		return 0
 	case sv.TeamID != nil:
 		return 1
 	case sv.OrgID != nil:
@@ -328,7 +348,13 @@ func (s *codeModeService) ExecuteCode(ctx context.Context, code string, serverAl
 		if bs, ok := blockedByServer[serverAlias]; ok && bs[toolName] {
 			return nil, fmt.Errorf("tool %q is blocked on server %q", toolName, serverAlias)
 		}
-		return s.callMCPTool(callCtx, kiAuth, serverAlias, toolName, args, true, executionID)
+		serverID, ok := aliasToServerID[serverAlias]
+		if !ok {
+			return nil, fmt.Errorf("server %q is not available to this execution", serverAlias)
+		}
+		// Dispatch is pinned to the server chosen at discovery: the call fails
+		// when the alias no longer resolves to it.
+		return s.callMCPTool(mcp.WithPinnedServerID(callCtx, serverID), kiAuth, serverAlias, toolName, args, true, executionID)
 	})
 
 	start := time.Now()
@@ -573,6 +599,10 @@ func (s *codeModeService) SearchMCPTools(ctx context.Context, query string, serv
 //   - neither set: mirrors db.DB.ListMCPServers() — org_id IS NULL AND
 //     team_id IS NULL.
 //
+// Every query additionally excludes other users' personal servers
+// (owner_user_id IS NULL OR owner_user_id = userID); personalServerHidden
+// applies that rule here.
+//
 // This is the visibility half of accessibleServers' own decision — the DB
 // query it issues before ever reaching its own per-server loop — kept here
 // as its own function so aliasWinnerForCaller can apply resolveServersByAlias
@@ -582,6 +612,9 @@ func (s *codeModeService) SearchMCPTools(ctx context.Context, query string, serv
 func visibleMCPServersForCaller(all []db.MCPServer, id mcp.KeyIdentity) []db.MCPServer {
 	visible := make([]db.MCPServer, 0, len(all))
 	for _, sv := range all {
+		if personalServerHidden(sv, id) {
+			continue
+		}
 		switch {
 		case id.TeamID != "":
 			teamMatch := sv.TeamID != nil && *sv.TeamID == id.TeamID && sv.OrgID != nil && *sv.OrgID == id.OrgID
@@ -631,6 +664,8 @@ func aliasWinnerForCaller(all []db.MCPServer, id mcp.KeyIdentity, serverID strin
 //   - CodeModeEnabled must be true (accessibleServers' own codeModeOnly=true
 //     filter, applied identically regardless of which branch below grants
 //     access).
+//   - A personal server is accessible to its owner only (personalServerHidden),
+//     never through the access tables.
 //   - A team- or org-scoped server is accessible unconditionally once it is
 //     the alias winner in id's own visible set — visibleMCPServersForCaller
 //     already established that id's own org/team matches, so no further
@@ -650,6 +685,10 @@ func aliasWinnerForCaller(all []db.MCPServer, id mcp.KeyIdentity, serverID strin
 func accessDecisionForWinner(winner db.MCPServer, id mcp.KeyIdentity, mcpAccessCache *proxy.MCPAccessCache) bool {
 	if !winner.CodeModeEnabled {
 		return false
+	}
+	if winner.OwnerUserID != nil {
+		// Personal: the owner only, implicitly, never via the access tables.
+		return !personalServerHidden(winner, id)
 	}
 	if winner.TeamID != nil || winner.OrgID != nil {
 		return true
@@ -695,6 +734,7 @@ func snapshotCandidate(snapshot mcp.NotifiedServerScope) db.MCPServer {
 		Alias:           snapshot.Alias,
 		OrgID:           snapshot.OrgID,
 		TeamID:          snapshot.TeamID,
+		OwnerUserID:     snapshot.OwnerUserID,
 		Source:          snapshot.Source,
 		CodeModeEnabled: snapshot.CodeModeEnabled,
 	}

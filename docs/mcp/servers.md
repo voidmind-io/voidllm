@@ -63,6 +63,12 @@ Servers can be registered at three levels:
 
 Org-scoped and team-scoped servers are automatically accessible to their scope. Global servers require explicit access grants.
 
+### Personal servers
+
+Every member can also add a server only for themselves (`POST /api/v1/me/mcp-servers`, auth type none, bearer or header). A personal server is private from the other members of the org: it is not listed for them, they cannot call it, and it never appears in access grants. An org admin can switch the creation of new personal servers off with `mcp_personal_servers_enabled` on the org; servers that already exist keep working.
+
+Org admins and system admins can see that a personal server exists (alias, name, owner) and delete it, for example when a member leaves. They cannot read its URL or credentials or call it through the API. A personal server is removed automatically when its owner is removed from the org or deleted, and when the org is deleted. Administrators are trusted parties: because admins can issue keys for users, an admin could act as a user, which is the same trust model as the rest of the admin API.
+
 ## Access Control
 
 Global MCP servers are **closed by default** - organizations must explicitly grant access.

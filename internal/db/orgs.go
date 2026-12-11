@@ -14,7 +14,7 @@ import (
 // orgSelectColumns is the ordered column list used in all org SELECT queries.
 // It must match the scan order in scanOrg.
 const orgSelectColumns = "id, name, slug, timezone, daily_token_limit, monthly_token_limit, " +
-	"requests_per_minute, requests_per_day, daily_cost_limit, monthly_cost_limit, tokens_per_minute, created_at, updated_at, deleted_at"
+	"requests_per_minute, requests_per_day, daily_cost_limit, monthly_cost_limit, tokens_per_minute, mcp_personal_servers_enabled, created_at, updated_at, deleted_at"
 
 // Org represents an organization record in the database.
 type Org struct {
@@ -29,9 +29,13 @@ type Org struct {
 	DailyCostLimit    money.Micros
 	MonthlyCostLimit  money.Micros
 	TokensPerMinute   int64
-	CreatedAt         string
-	UpdatedAt         string
-	DeletedAt         *string
+	// MCPPersonalServersEnabled reports whether members of this organization
+	// may create personal (user-scoped) MCP servers. Existing personal servers
+	// keep working when it is switched off.
+	MCPPersonalServersEnabled bool
+	CreatedAt                 string
+	UpdatedAt                 string
+	DeletedAt                 *string
 }
 
 // CreateOrgParams holds the input for creating an organization.
@@ -61,6 +65,9 @@ type UpdateOrgParams struct {
 	DailyCostLimit    *money.Micros
 	MonthlyCostLimit  *money.Micros
 	TokensPerMinute   *int64
+	// MCPPersonalServersEnabled, when non-nil, sets whether members may create
+	// personal MCP servers.
+	MCPPersonalServersEnabled *bool
 }
 
 // CreateOrg inserts a new organization and returns the persisted record.
@@ -181,16 +188,18 @@ func (d *DB) ListOrgs(ctx context.Context, cursor string, limit int, includeDele
 	var orgs []Org
 	for rows.Next() {
 		var o Org
+		var personalEnabled int
 		if err := rows.Scan(
 			&o.ID, &o.Name, &o.Slug, &o.Timezone,
 			&o.DailyTokenLimit, &o.MonthlyTokenLimit,
 			&o.RequestsPerMinute, &o.RequestsPerDay,
 			&o.DailyCostLimit, &o.MonthlyCostLimit,
-			&o.TokensPerMinute,
+			&o.TokensPerMinute, &personalEnabled,
 			&o.CreatedAt, &o.UpdatedAt, &o.DeletedAt,
 		); err != nil {
 			return nil, fmt.Errorf("ListOrgs scan: %w", err)
 		}
+		o.MCPPersonalServersEnabled = personalEnabled == 1
 		orgs = append(orgs, o)
 	}
 	if err := rows.Err(); err != nil {
@@ -268,6 +277,16 @@ func (d *DB) UpdateOrg(ctx context.Context, id string, params UpdateOrgParams) (
 		argN++
 	}
 
+	if params.MCPPersonalServersEnabled != nil {
+		val := 0
+		if *params.MCPPersonalServersEnabled {
+			val = 1
+		}
+		setClauses = append(setClauses, "mcp_personal_servers_enabled = "+p(argN))
+		args = append(args, val)
+		argN++
+	}
+
 	if len(setClauses) == 0 {
 		return d.GetOrg(ctx, id)
 	}
@@ -318,40 +337,46 @@ func (d *DB) DeleteOrg(ctx context.Context, id string) error {
 		"deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP " +
 		"WHERE id = " + p(1) + " AND deleted_at IS NULL"
 
-	result, err := d.sql.ExecContext(ctx, query, id)
+	err := d.WithTx(ctx, func(q Querier) error {
+		result, err := q.ExecContext(ctx, query, id)
+		if err != nil {
+			return translateError(err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("rows affected: %w", err)
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		// The org's personal MCP servers end with the org.
+		return d.deleteOrgPersonalMCPServers(ctx, q, id)
+	})
 	if err != nil {
-		translated := translateError(err)
-		if errors.Is(translated, ErrConflict) {
+		if errors.Is(err, ErrConflict) {
 			return fmt.Errorf("DeleteOrg %s: legacy row occupies tombstone value: %w", id, ErrConflict)
 		}
-		return fmt.Errorf("DeleteOrg %s: %w", id, translated)
+		return fmt.Errorf("DeleteOrg %s: %w", id, err)
 	}
-
-	n, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("DeleteOrg %s rows affected: %w", id, err)
-	}
-	if n == 0 {
-		return fmt.Errorf("DeleteOrg %s: %w", id, ErrNotFound)
-	}
-
 	return nil
 }
 
 // scanOrg scans a single organization row returned by QueryRowContext.
 func scanOrg(row *sql.Row) (*Org, error) {
 	var o Org
+	var personalEnabled int
 	err := row.Scan(
 		&o.ID, &o.Name, &o.Slug, &o.Timezone,
 		&o.DailyTokenLimit, &o.MonthlyTokenLimit,
 		&o.RequestsPerMinute, &o.RequestsPerDay,
 		&o.DailyCostLimit, &o.MonthlyCostLimit,
-		&o.TokensPerMinute,
+		&o.TokensPerMinute, &personalEnabled,
 		&o.CreatedAt, &o.UpdatedAt, &o.DeletedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
+	o.MCPPersonalServersEnabled = personalEnabled == 1
 	return &o, nil
 }
 
@@ -369,7 +394,7 @@ type OrgWithCounts struct {
 const orgWithCountsBase = "SELECT o.id, o.name, o.slug, o.timezone, " +
 	"o.daily_token_limit, o.monthly_token_limit, " +
 	"o.requests_per_minute, o.requests_per_day, " +
-	"o.daily_cost_limit, o.monthly_cost_limit, o.tokens_per_minute, " +
+	"o.daily_cost_limit, o.monthly_cost_limit, o.tokens_per_minute, o.mcp_personal_servers_enabled, " +
 	"o.created_at, o.updated_at, o.deleted_at, " +
 	"(SELECT COUNT(*) FROM org_memberships WHERE org_id = o.id) AS member_count, " +
 	"(SELECT COUNT(*) FROM teams WHERE org_id = o.id AND deleted_at IS NULL) AS team_count " +
@@ -380,18 +405,20 @@ func scanOrgWithCounts(rows interface {
 	Scan(...any) error
 }) (*OrgWithCounts, error) {
 	var o OrgWithCounts
+	var personalEnabled int
 	err := rows.Scan(
 		&o.ID, &o.Name, &o.Slug, &o.Timezone,
 		&o.DailyTokenLimit, &o.MonthlyTokenLimit,
 		&o.RequestsPerMinute, &o.RequestsPerDay,
 		&o.DailyCostLimit, &o.MonthlyCostLimit,
-		&o.TokensPerMinute,
+		&o.TokensPerMinute, &personalEnabled,
 		&o.CreatedAt, &o.UpdatedAt, &o.DeletedAt,
 		&o.MemberCount, &o.TeamCount,
 	)
 	if err != nil {
 		return nil, err
 	}
+	o.MCPPersonalServersEnabled = personalEnabled == 1
 	return &o, nil
 }
 

@@ -1145,13 +1145,16 @@ definitions:
         type: string
       org_id:
         type: string
+      owner_user_id:
+        description: OwnerUserID is the owning user of a personal ("user" scope) server.
+        type: string
       protocol_version:
         description: |-
           ProtocolVersion is the effective protocol era pin: "auto" or one of
           mcp.SupportedVersions(). See createMCPServerRequest.ProtocolVersion.
         type: string
       scope:
-        description: '"global", "org", or "team"'
+        description: '"global", "org", "team", or "user"'
         type: string
       source:
         description: |-
@@ -1443,6 +1446,11 @@ definitions:
         type: string
       id:
         type: string
+      mcp_personal_servers_enabled:
+        description: |-
+          MCPPersonalServersEnabled reports whether members may create personal
+          MCP servers in this organization.
+        type: boolean
       member_count:
         type: integer
       monthly_cost_limit:
@@ -1618,6 +1626,21 @@ definitions:
       org_name:
         type: string
       role:
+        type: string
+    type: object
+  internal_api_admin.personalMCPServerSummary:
+    properties:
+      alias:
+        type: string
+      created_at:
+        type: string
+      id:
+        type: string
+      is_active:
+        type: boolean
+      name:
+        type: string
+      owner_user_id:
         type: string
     type: object
   internal_api_admin.priceSuggestion:
@@ -2412,6 +2435,12 @@ definitions:
         type: string
       daily_token_limit:
         type: integer
+      mcp_personal_servers_enabled:
+        description: |-
+          MCPPersonalServersEnabled switches whether members may create personal
+          MCP servers. Omitted or null leaves it unchanged. Switching it off does
+          not remove or disable personal servers that already exist.
+        type: boolean
       monthly_cost_limit:
         description: |-
           MonthlyCostLimit is the monthly cost budget in major currency units as a
@@ -3577,6 +3606,81 @@ paths:
       summary: List models available to the authenticated key
       tags:
       - auth
+  /me/mcp-servers:
+    get:
+      description: Returns the personal MCP servers owned by the caller. Requires
+        a user key.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_api_admin.mcpServerResponse'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List my personal MCP servers
+      tags:
+      - mcp-servers
+    post:
+      consumes:
+      - application/json
+      description: Creates an MCP server visible to and usable by the caller only.
+        Allowed auth types are none, bearer and header. Requires a user key and an
+        organization that has personal MCP servers enabled.
+      parameters:
+      - description: MCP server parameters
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api_admin.createMCPServerRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/internal_api_admin.mcpServerResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Create a personal MCP server
+      tags:
+      - mcp-servers
   /me/password:
     post:
       consumes:
@@ -5431,6 +5535,43 @@ paths:
       security:
       - BearerAuth: []
       summary: Create an org-scoped MCP server
+      tags:
+      - mcp-servers
+  /orgs/{org_id}/mcp-servers/personal:
+    get:
+      description: Lists all personal MCP servers in the organization, for offboarding.
+        Returns id, alias, name, owner, active flag and creation time only. Requires
+        org admin and a user key.
+      parameters:
+      - description: Organization ID
+        in: path
+        name: org_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_api_admin.personalMCPServerSummary'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List personal MCP servers of an organization
       tags:
       - mcp-servers
   /orgs/{org_id}/mcp-usage:

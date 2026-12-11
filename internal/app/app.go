@@ -1299,6 +1299,8 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 						Name:   s.Name,
 						Alias:  s.Alias,
 						Source: s.Source,
+
+						Personal: s.IsPersonal(),
 					})
 				}
 				return targets

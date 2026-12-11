@@ -77,14 +77,14 @@ func (m *mockCodeModeDB) ListMCPServers(_ context.Context) ([]db.MCPServer, erro
 	return append([]db.MCPServer(nil), m.servers...), nil
 }
 
-func (m *mockCodeModeDB) ListMCPServersByOrg(_ context.Context, orgID string) ([]db.MCPServer, error) {
+func (m *mockCodeModeDB) ListMCPServersByOrg(_ context.Context, orgID, _ string) ([]db.MCPServer, error) {
 	if m.listErr != nil {
 		return nil, m.listErr
 	}
 	return append([]db.MCPServer(nil), m.orgServers[orgID]...), nil
 }
 
-func (m *mockCodeModeDB) ListMCPServersByTeam(_ context.Context, teamID, _ string) ([]db.MCPServer, error) {
+func (m *mockCodeModeDB) ListMCPServersByTeam(_ context.Context, teamID, _, _ string) ([]db.MCPServer, error) {
 	if m.listErr != nil {
 		return nil, m.listErr
 	}

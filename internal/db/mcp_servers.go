@@ -34,7 +34,7 @@ func validProtocolVersion(raw string) bool {
 // It must match the scan order in scanMCPServer exactly.
 const mcpServerSelectColumns = "id, name, alias, url, auth_type, auth_header, " +
 	"auth_token_enc, org_id, team_id, is_active, created_by, source, code_mode_enabled, created_at, updated_at, deleted_at, " +
-	"COALESCE(oauth_token_url, ''), COALESCE(oauth_client_id, ''), oauth_client_secret_enc, COALESCE(oauth_scopes, ''), protocol_version"
+	"COALESCE(oauth_token_url, ''), COALESCE(oauth_client_id, ''), oauth_client_secret_enc, COALESCE(oauth_scopes, ''), protocol_version, owner_user_id"
 
 // MCPServer represents an external MCP server record in the database.
 type MCPServer struct {
@@ -47,8 +47,13 @@ type MCPServer struct {
 	AuthTokenEnc *string // AES-256-GCM encrypted token; nil when AuthType is "none"
 	OrgID        *string // nil for global servers
 	TeamID       *string // nil for global or org-scoped servers
-	IsActive     bool
-	CreatedBy    *string
+	// OwnerUserID is set for personal (user-scoped) servers: the server is
+	// visible to and manageable by this user only (org admins may list and
+	// delete it). OrgID is the owner's org and TeamID is nil. Nil for
+	// global, org and team servers.
+	OwnerUserID *string
+	IsActive    bool
+	CreatedBy   *string
 	// Source indicates how this server was registered: "api" for Admin API-created
 	// servers, "yaml" for config-file-sourced servers, or "builtin" for the
 	// built-in VoidLLM management server. Defaults to "api".
@@ -73,6 +78,24 @@ type MCPServer struct {
 	ProtocolVersion string `json:"protocol_version"`
 }
 
+// IsPersonal reports whether the server is a personal (user-scoped) server.
+func (s *MCPServer) IsPersonal() bool { return s.OwnerUserID != nil }
+
+// UsableByUser is the single rule deciding whether the caller identified by
+// userID and orgID may see or use the server. A shared server is always
+// allowed here (its own access rules apply elsewhere). A personal server is
+// allowed only for its owner, acting from the server's org; a caller without a
+// user never matches.
+func (s *MCPServer) UsableByUser(userID, orgID string) bool {
+	if s.OwnerUserID == nil {
+		return true
+	}
+	if userID == "" || s.OrgID == nil {
+		return false
+	}
+	return *s.OwnerUserID == userID && *s.OrgID == orgID
+}
+
 // CreateMCPServerParams holds the input for creating an MCP server record.
 type CreateMCPServerParams struct {
 	Name         string
@@ -84,10 +107,15 @@ type CreateMCPServerParams struct {
 	// ID, when non-empty, is used as the row ID instead of a freshly generated
 	// one. Callers that encrypt credentials with the row ID as AAD generate the
 	// ID first so the row is inserted together with its credentials.
-	ID        string
-	OrgID     *string // nil for global servers
-	TeamID    *string // nil for global or org-scoped servers
-	CreatedBy string
+	ID     string
+	OrgID  *string // nil for global servers
+	TeamID *string // nil for global or org-scoped servers
+	// OwnerUserID, when non-nil, creates a personal server owned by that
+	// user. OrgID must then be the owner's org and TeamID must be nil;
+	// CreateMCPServer verifies that the user exists and is a member of OrgID
+	// and returns ErrInvalidOwner otherwise.
+	OwnerUserID *string
+	CreatedBy   string
 	// Source is "yaml" for config-file-sourced servers or "api" for Admin
 	// API-created servers. Defaults to "api" when empty.
 	Source string
@@ -148,7 +176,9 @@ type UpdateMCPServerParams struct {
 }
 
 // CreateMCPServer inserts a new MCP server record and returns the persisted row.
-// It returns ErrConflict if a server with the same (org_id, team_id, alias) combination already exists,
+// It returns ErrConflict if a server with the same (org_id, team_id, owner_user_id, alias) combination already exists,
+// ErrInvalidOwner if params.OwnerUserID is set but the owner is not an active member of params.OrgID (or TeamID is set),
+// ErrPersonalServersDisabled if the org has switched personal servers off,
 // and ErrInvalidProtocolVersion if params.ProtocolVersion is neither "auto"/empty nor a recognized MCP revision.
 func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) (*MCPServer, error) {
 	if !validProtocolVersion(params.ProtocolVersion) {
@@ -183,14 +213,14 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 	insertQuery := "INSERT INTO mcp_servers " +
 		"(id, name, alias, url, auth_type, auth_header, auth_token_enc, " +
 		"org_id, team_id, is_active, created_by, source, code_mode_enabled, " +
-		"oauth_token_url, oauth_client_id, oauth_client_secret_enc, oauth_scopes, protocol_version, " +
+		"oauth_token_url, oauth_client_id, oauth_client_secret_enc, oauth_scopes, protocol_version, owner_user_id, " +
 		"created_at, updated_at) " +
 		"VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " +
 		p(6) + ", " + p(7) + ", " +
 		p(8) + ", " + p(9) + ", " +
 		"1, " + p(10) + ", " + p(11) + ", " + p(12) + ", " +
-		p(13) + ", " + p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " +
+		p(13) + ", " + p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " + p(18) + ", " +
 		"CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
 
 	selectQuery := "SELECT " + mcpServerSelectColumns +
@@ -203,6 +233,11 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 
 	var server *MCPServer
 	err := d.WithTx(ctx, func(q Querier) error {
+		if params.OwnerUserID != nil {
+			if ownerErr := d.verifyMCPServerOwner(ctx, q, params); ownerErr != nil {
+				return ownerErr
+			}
+		}
 		_, execErr := q.ExecContext(ctx, insertQuery,
 			idStr,
 			params.Name,
@@ -221,6 +256,7 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 			params.OAuthClientSecretEnc,
 			params.OAuthScopes,
 			protocolVersion,
+			params.OwnerUserID,
 		)
 		if execErr != nil {
 			return translateError(execErr)
@@ -235,6 +271,81 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 		return nil, fmt.Errorf("create mcp server: %w", err)
 	}
 	return server, nil
+}
+
+// verifyMCPServerOwner runs inside the creating transaction. It checks that
+// the org still allows personal servers and that the owner exists, is not
+// soft-deleted, and is a member of the server's org. A personal server carries
+// no team. On PostgreSQL the membership and user rows are locked FOR SHARE until the
+// transaction ends, so a concurrent membership removal or user deletion either
+// completes first (and this create fails) or waits for this create to commit
+// and then deactivates the new server (see deletePersonalMCPServers).
+func (d *DB) verifyMCPServerOwner(ctx context.Context, q Querier, params CreateMCPServerParams) error {
+	if params.OrgID == nil || params.TeamID != nil {
+		return fmt.Errorf("owner %s: personal server needs an org and no team: %w", *params.OwnerUserID, ErrInvalidOwner)
+	}
+	p := d.dialect.Placeholder
+
+	var enabled int
+	err := q.QueryRowContext(ctx,
+		"SELECT mcp_personal_servers_enabled FROM organizations WHERE id = "+p(1)+" AND deleted_at IS NULL",
+		*params.OrgID).Scan(&enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("org %s: %w", *params.OrgID, ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("read org flag %s: %w", *params.OrgID, err)
+	}
+	if enabled != 1 {
+		return fmt.Errorf("org %s: %w", *params.OrgID, ErrPersonalServersDisabled)
+	}
+
+	query := "SELECT 1 FROM org_memberships m JOIN users u ON u.id = m.user_id" +
+		" WHERE m.user_id = " + p(1) + " AND m.org_id = " + p(2) + " AND u.deleted_at IS NULL"
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		query += " FOR SHARE OF m, u"
+	}
+	var one int
+	err = q.QueryRowContext(ctx, query, *params.OwnerUserID, *params.OrgID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("owner %s is not a member of org %s: %w", *params.OwnerUserID, *params.OrgID, ErrInvalidOwner)
+	}
+	if err != nil {
+		return fmt.Errorf("verify owner %s: %w", *params.OwnerUserID, err)
+	}
+	return nil
+}
+
+// deleteOrgPersonalMCPServers soft-deletes every personal server of orgID using
+// q, in the transaction that deletes the org.
+func (d *DB) deleteOrgPersonalMCPServers(ctx context.Context, q Querier, orgID string) error {
+	_, err := q.ExecContext(ctx,
+		"UPDATE mcp_servers SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP, is_active = 0"+
+			" WHERE org_id = "+d.dialect.Placeholder(1)+" AND owner_user_id IS NOT NULL AND deleted_at IS NULL", orgID)
+	if err != nil {
+		return fmt.Errorf("delete personal mcp servers of org %s: %w", orgID, translateError(err))
+	}
+	return nil
+}
+
+// deletePersonalMCPServers soft-deletes the personal servers owned by userID,
+// limited to orgID when it is non-empty, using q so callers run it in the same
+// transaction that removes the membership or deletes the user. A personal
+// server never outlives its owner's membership: it is gone before the removal
+// commits, and callers refresh the server caches afterwards.
+func (d *DB) deletePersonalMCPServers(ctx context.Context, q Querier, userID, orgID string) error {
+	p := d.dialect.Placeholder
+	query := "UPDATE mcp_servers SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP, is_active = 0" +
+		" WHERE owner_user_id = " + p(1) + " AND deleted_at IS NULL"
+	args := []any{userID}
+	if orgID != "" {
+		query += " AND org_id = " + p(2)
+		args = append(args, orgID)
+	}
+	if _, err := q.ExecContext(ctx, query, args...); err != nil {
+		return fmt.Errorf("delete personal mcp servers of user %s: %w", userID, translateError(err))
+	}
+	return nil
 }
 
 // GetMCPServer retrieves an active MCP server by its ID.
@@ -261,7 +372,7 @@ func (d *DB) GetMCPServerByAlias(ctx context.Context, alias string) (*MCPServer,
 	query := "SELECT " + mcpServerSelectColumns +
 		" FROM mcp_servers WHERE alias = " + p(1) +
 		" AND is_active = 1 AND deleted_at IS NULL" +
-		" AND org_id IS NULL AND team_id IS NULL"
+		" AND org_id IS NULL AND team_id IS NULL AND owner_user_id IS NULL"
 
 	row := d.sql.QueryRowContext(ctx, query, alias)
 	server, err := scanMCPServer(row)
@@ -272,37 +383,42 @@ func (d *DB) GetMCPServerByAlias(ctx context.Context, alias string) (*MCPServer,
 }
 
 // GetMCPServerByAliasScoped resolves an active MCP server by alias using
-// scope priority: team-scoped (highest) → org-scoped → global (lowest).
-// orgID and teamID may each be empty string to indicate absence of that scope.
-// It returns ErrNotFound if no matching server exists.
-func (d *DB) GetMCPServerByAliasScoped(ctx context.Context, alias, orgID, teamID string) (*MCPServer, error) {
+// scope priority: personal (highest, only for userID) → team-scoped →
+// org-scoped → global (lowest). orgID, teamID and userID may each be empty
+// string to indicate absence of that scope. Another user's personal server is
+// never returned. It returns ErrNotFound if no matching server exists.
+func (d *DB) GetMCPServerByAliasScoped(ctx context.Context, alias, orgID, teamID, userID string) (*MCPServer, error) {
 	p := d.dialect.Placeholder
 	query := "SELECT " + mcpServerSelectColumns +
 		" FROM mcp_servers" +
 		" WHERE alias = " + p(1) + " AND deleted_at IS NULL AND is_active = 1" +
 		" AND (" +
 		"(team_id = " + p(2) + " AND org_id = " + p(3) + ")" +
-		" OR (team_id IS NULL AND org_id = " + p(4) + ")" +
+		" OR (team_id IS NULL AND org_id = " + p(4) + " AND (owner_user_id IS NULL OR owner_user_id = " + p(5) + "))" +
 		" OR (team_id IS NULL AND org_id IS NULL)" +
 		")" +
 		" ORDER BY" +
-		" CASE WHEN team_id IS NOT NULL THEN 1" +
+		" CASE WHEN owner_user_id IS NOT NULL THEN 0" +
+		"      WHEN team_id IS NOT NULL THEN 1" +
 		"      WHEN org_id IS NOT NULL THEN 2" +
 		"      ELSE 3" +
 		" END" +
 		" LIMIT 1"
 
-	// Use empty string args for nullable IDs; the SQL comparisons handle IS NULL
-	// separately, so non-empty teamID/orgID only match their respective clauses.
-	var teamArg, orgArg any
+	// Use nil args for absent IDs; the SQL comparisons handle IS NULL
+	// separately, so a NULL argument never matches an equality clause.
+	var teamArg, orgArg, userArg any
 	if teamID != "" {
 		teamArg = teamID
 	}
 	if orgID != "" {
 		orgArg = orgID
 	}
+	if userID != "" {
+		userArg = userID
+	}
 
-	row := d.sql.QueryRowContext(ctx, query, alias, teamArg, orgArg, orgArg)
+	row := d.sql.QueryRowContext(ctx, query, alias, teamArg, orgArg, orgArg, userArg)
 	server, err := scanMCPServer(row)
 	if err != nil {
 		return nil, fmt.Errorf("get mcp server by alias scoped %q: %w", alias, translateError(err))
@@ -317,7 +433,7 @@ func (d *DB) ListMCPServers(ctx context.Context) ([]MCPServer, error) {
 	query := "SELECT " + mcpServerSelectColumns +
 		" FROM mcp_servers" +
 		" WHERE is_active = 1 AND deleted_at IS NULL" +
-		" AND org_id IS NULL AND team_id IS NULL" +
+		" AND org_id IS NULL AND team_id IS NULL AND owner_user_id IS NULL" +
 		" ORDER BY alias ASC"
 
 	rows, err := d.sql.QueryContext(ctx, query)
@@ -342,18 +458,21 @@ func (d *DB) ListMCPServers(ctx context.Context) ([]MCPServer, error) {
 }
 
 // ListMCPServersByOrg returns all active, non-deleted MCP servers visible to
-// the given org: org-scoped servers for that org plus all global servers.
-// Results are ordered by alias ascending.
-func (d *DB) ListMCPServersByOrg(ctx context.Context, orgID string) ([]MCPServer, error) {
+// the given org: org-scoped servers for that org, all global servers, and the
+// personal servers owned by userID (never another user's). userID may be empty
+// for callers without a user (service account and team keys), which then see
+// no personal server. Results are ordered by alias ascending.
+func (d *DB) ListMCPServersByOrg(ctx context.Context, orgID, userID string) ([]MCPServer, error) {
 	p := d.dialect.Placeholder
 	query := "SELECT " + mcpServerSelectColumns +
 		" FROM mcp_servers" +
 		" WHERE deleted_at IS NULL AND is_active = 1" +
 		" AND (org_id = " + p(1) + " OR org_id IS NULL)" +
 		" AND team_id IS NULL" +
+		" AND (owner_user_id IS NULL OR owner_user_id = " + p(2) + ")" +
 		" ORDER BY alias ASC"
 
-	rows, err := d.sql.QueryContext(ctx, query, orgID)
+	rows, err := d.sql.QueryContext(ctx, query, orgID, nullableArg(userID))
 	if err != nil {
 		return nil, fmt.Errorf("list mcp servers by org query: %w", err)
 	}
@@ -375,21 +494,22 @@ func (d *DB) ListMCPServersByOrg(ctx context.Context, orgID string) ([]MCPServer
 }
 
 // ListMCPServersByTeam returns all active, non-deleted MCP servers visible to
-// the given team: team-scoped, org-scoped (for the team's org), and global.
-// Results are ordered by alias ascending.
-func (d *DB) ListMCPServersByTeam(ctx context.Context, teamID, orgID string) ([]MCPServer, error) {
+// the given team: team-scoped, org-scoped (for the team's org), global, and
+// the personal servers owned by userID (never another user's). userID may be
+// empty for callers without a user. Results are ordered by alias ascending.
+func (d *DB) ListMCPServersByTeam(ctx context.Context, teamID, orgID, userID string) ([]MCPServer, error) {
 	p := d.dialect.Placeholder
 	query := "SELECT " + mcpServerSelectColumns +
 		" FROM mcp_servers" +
 		" WHERE deleted_at IS NULL AND is_active = 1" +
 		" AND (" +
 		"(team_id = " + p(1) + " AND org_id = " + p(2) + ")" +
-		" OR (team_id IS NULL AND org_id = " + p(3) + ")" +
+		" OR (team_id IS NULL AND org_id = " + p(3) + " AND (owner_user_id IS NULL OR owner_user_id = " + p(4) + "))" +
 		" OR (team_id IS NULL AND org_id IS NULL)" +
 		")" +
 		" ORDER BY alias ASC"
 
-	rows, err := d.sql.QueryContext(ctx, query, teamID, orgID, orgID)
+	rows, err := d.sql.QueryContext(ctx, query, teamID, orgID, orgID, nullableArg(userID))
 	if err != nil {
 		return nil, fmt.Errorf("list mcp servers by team query: %w", err)
 	}
@@ -408,6 +528,62 @@ func (d *DB) ListMCPServersByTeam(ctx context.Context, teamID, orgID string) ([]
 	}
 
 	return servers, nil
+}
+
+// ListMCPServersByOwner returns the personal servers owned by userID within
+// orgID, including inactive ones so the owner can manage them. Results are
+// ordered by alias ascending.
+func (d *DB) ListMCPServersByOwner(ctx context.Context, userID, orgID string) ([]MCPServer, error) {
+	p := d.dialect.Placeholder
+	query := "SELECT " + mcpServerSelectColumns +
+		" FROM mcp_servers" +
+		" WHERE deleted_at IS NULL AND owner_user_id = " + p(1) + " AND org_id = " + p(2) +
+		" ORDER BY alias ASC"
+	return d.queryMCPServers(ctx, "list mcp servers by owner", query, userID, orgID)
+}
+
+// ListPersonalMCPServersByOrg returns every personal server in orgID,
+// including inactive ones, for org administrators who offboard a user. The
+// rows never expose credentials to API callers; only metadata is serialized.
+// Results are ordered by alias ascending.
+func (d *DB) ListPersonalMCPServersByOrg(ctx context.Context, orgID string) ([]MCPServer, error) {
+	query := "SELECT " + mcpServerSelectColumns +
+		" FROM mcp_servers" +
+		" WHERE deleted_at IS NULL AND owner_user_id IS NOT NULL AND org_id = " + d.dialect.Placeholder(1) +
+		" ORDER BY alias ASC"
+	return d.queryMCPServers(ctx, "list personal mcp servers by org", query, orgID)
+}
+
+// queryMCPServers runs query and scans every row into an MCPServer. op names
+// the calling operation in error messages.
+func (d *DB) queryMCPServers(ctx context.Context, op, query string, args ...any) ([]MCPServer, error) {
+	rows, err := d.sql.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%s query: %w", op, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var servers []MCPServer
+	for rows.Next() {
+		s, scanErr := scanMCPServer(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("%s scan: %w", op, scanErr)
+		}
+		servers = append(servers, *s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%s rows: %w", op, err)
+	}
+	return servers, nil
+}
+
+// nullableArg returns nil for the empty string and v otherwise, so an absent
+// identifier binds as SQL NULL and never matches an equality comparison.
+func nullableArg(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
 }
 
 // UpdateMCPServer applies a partial update to an active MCP server.
@@ -636,11 +812,14 @@ func (d *DB) DeleteMCPServer(ctx context.Context, id string) error {
 }
 
 // LoadAllActiveMCPServers returns all active, non-deleted MCP servers ordered
-// by alias. Used for bulk-loading the in-memory server cache at startup and
-// on periodic refresh.
+// by alias, personal servers included. Used for bulk-loading the in-memory
+// server caches at startup and on periodic refresh; the caches apply the
+// per-caller visibility rules themselves.
 func (d *DB) LoadAllActiveMCPServers(ctx context.Context) ([]MCPServer, error) {
 	query := "SELECT " + mcpServerSelectColumns +
-		" FROM mcp_servers WHERE is_active = 1 AND deleted_at IS NULL ORDER BY alias"
+		" FROM mcp_servers WHERE is_active = 1 AND deleted_at IS NULL" +
+		" AND (org_id IS NULL OR org_id IN (SELECT id FROM organizations WHERE deleted_at IS NULL))" +
+		" ORDER BY alias"
 
 	rows, err := d.sql.QueryContext(ctx, query)
 	if err != nil {
@@ -677,7 +856,7 @@ func scanMCPServer(scanner interface{ Scan(...any) error }) (*MCPServer, error) 
 		&s.AuthTokenEnc, &s.OrgID, &s.TeamID, &isActiveInt, &s.CreatedBy,
 		&s.Source, &codeModeEnabledInt, &s.CreatedAt, &s.UpdatedAt, &s.DeletedAt,
 		&oauthTokenURL, &oauthClientID, &s.OAuthClientSecretEnc, &oauthScopes,
-		&s.ProtocolVersion,
+		&s.ProtocolVersion, &s.OwnerUserID,
 	)
 	if err != nil {
 		return nil, err

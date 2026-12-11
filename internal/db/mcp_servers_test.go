@@ -418,7 +418,7 @@ func TestGetMCPServerByAliasScoped(t *testing.T) {
 		mustCreateMCPServer(t, d, orgScopedMCPParams("tool", org.ID))
 		mustCreateMCPServer(t, d, teamScopedMCPParams("tool", org.ID, team.ID))
 
-		got, err := d.GetMCPServerByAliasScoped(context.Background(), "tool", org.ID, team.ID)
+		got, err := d.GetMCPServerByAliasScoped(context.Background(), "tool", org.ID, team.ID, "")
 		if err != nil {
 			t.Fatalf("GetMCPServerByAliasScoped() error = %v", err)
 		}
@@ -435,7 +435,7 @@ func TestGetMCPServerByAliasScoped(t *testing.T) {
 		mustCreateMCPServer(t, d, defaultMCPParams("tool2"))
 		mustCreateMCPServer(t, d, orgScopedMCPParams("tool2", org.ID))
 
-		got, err := d.GetMCPServerByAliasScoped(context.Background(), "tool2", org.ID, "nonexistent-team")
+		got, err := d.GetMCPServerByAliasScoped(context.Background(), "tool2", org.ID, "nonexistent-team", "")
 		if err != nil {
 			t.Fatalf("GetMCPServerByAliasScoped() error = %v", err)
 		}
@@ -453,7 +453,7 @@ func TestGetMCPServerByAliasScoped(t *testing.T) {
 
 		mustCreateMCPServer(t, d, defaultMCPParams("tool3"))
 
-		got, err := d.GetMCPServerByAliasScoped(context.Background(), "tool3", "org-c", "team-c")
+		got, err := d.GetMCPServerByAliasScoped(context.Background(), "tool3", "org-c", "team-c", "")
 		if err != nil {
 			t.Fatalf("GetMCPServerByAliasScoped() error = %v", err)
 		}
@@ -469,7 +469,7 @@ func TestGetMCPServerByAliasScoped(t *testing.T) {
 		t.Parallel()
 		d := openMigratedDB(t)
 
-		_, err := d.GetMCPServerByAliasScoped(context.Background(), "unknown", "org-z", "team-z")
+		_, err := d.GetMCPServerByAliasScoped(context.Background(), "unknown", "org-z", "team-z", "")
 		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("GetMCPServerByAliasScoped() error = %v, want ErrNotFound", err)
 		}
@@ -481,7 +481,7 @@ func TestGetMCPServerByAliasScoped(t *testing.T) {
 
 		mustCreateMCPServer(t, d, defaultMCPParams("global-only"))
 
-		got, err := d.GetMCPServerByAliasScoped(context.Background(), "global-only", "", "")
+		got, err := d.GetMCPServerByAliasScoped(context.Background(), "global-only", "", "", "")
 		if err != nil {
 			t.Fatalf("GetMCPServerByAliasScoped() error = %v", err)
 		}
@@ -629,7 +629,7 @@ func TestListMCPServersByOrg(t *testing.T) {
 	// Team-scoped for org1 — must not appear (ListMCPServersByOrg excludes team-scoped).
 	mustCreateMCPServer(t, d, teamScopedMCPParams("team-server", org1.ID, team1.ID))
 
-	servers, err := d.ListMCPServersByOrg(context.Background(), org1.ID)
+	servers, err := d.ListMCPServersByOrg(context.Background(), org1.ID, "")
 	if err != nil {
 		t.Fatalf("ListMCPServersByOrg() error = %v", err)
 	}
@@ -677,7 +677,7 @@ func TestListMCPServersByTeam(t *testing.T) {
 	// Team-scoped for (org1, teamB) — must not appear.
 	mustCreateMCPServer(t, d, teamScopedMCPParams("team-b-server", org1.ID, teamB.ID))
 
-	servers, err := d.ListMCPServersByTeam(context.Background(), teamA.ID, org1.ID)
+	servers, err := d.ListMCPServersByTeam(context.Background(), teamA.ID, org1.ID, "")
 	if err != nil {
 		t.Fatalf("ListMCPServersByTeam() error = %v", err)
 	}

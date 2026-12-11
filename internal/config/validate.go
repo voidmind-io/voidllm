@@ -129,6 +129,13 @@ func (c *Config) validate() error {
 		}
 	}
 
+	// --- server.public_url ---
+	if c.Server.PublicURL != "" {
+		if err := validatePublicURL(c.Server.PublicURL); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
 	// --- server.admin.port ---
 	if c.Server.Admin.Port != 0 && (c.Server.Admin.Port < 1 || c.Server.Admin.Port > 65535) {
 		errs = append(errs, fmt.Errorf("server.admin.port: must be 0 or between 1 and 65535, got %d", c.Server.Admin.Port))
@@ -692,4 +699,27 @@ func validateModelPattern(prefix string, m ModelConfig) []error {
 		errs = append(errs, fmt.Errorf("%s.probe_model: must be a model id matching %q", prefix, m.Name))
 	}
 	return errs
+}
+
+// validatePublicURL checks server.public_url: an absolute https URL with a
+// host, no userinfo, no path, no query, no fragment and no trailing slash.
+func validatePublicURL(raw string) error {
+	if strings.HasSuffix(raw, "/") {
+		return fmt.Errorf("server.public_url: must not end with a slash")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("server.public_url: invalid URL")
+	}
+	switch {
+	case u.Scheme != "https":
+		return fmt.Errorf("server.public_url: must use https")
+	case u.Hostname() == "":
+		return fmt.Errorf("server.public_url: must include a host")
+	case u.User != nil:
+		return fmt.Errorf("server.public_url: must not contain credentials")
+	case u.Path != "" || u.RawQuery != "" || u.Fragment != "" || strings.Contains(raw, "?") || strings.Contains(raw, "#"):
+		return fmt.Errorf("server.public_url: must be a bare origin without path, query or fragment")
+	}
+	return nil
 }

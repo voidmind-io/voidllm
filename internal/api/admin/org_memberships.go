@@ -435,6 +435,10 @@ func (h *Handler) DeleteOrgMembership(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to delete org membership")
 	}
 
+	// The member's personal MCP servers were removed with the membership;
+	// evict them from the server and transport caches.
+	h.refreshMCPCaches(c.Context())
+
 	// Evict every cached key the removed user owns in this org so they stop
 	// authenticating immediately instead of waiting for the next periodic
 	// cache reload. Removing the membership row breaks the invariant

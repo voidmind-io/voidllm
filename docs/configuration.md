@@ -24,6 +24,7 @@ server:
   # "Client IP and trusted proxies" in the reverse proxy guide.
   # trusted_proxies: ["203.0.113.10"]  # exact proxy IPs or narrow CIDRs (or private / loopback / linklocal). Default: empty
   # proxy_header: X-Forwarded-For  # Header carrying the client address. Default: X-Forwarded-For
+  # public_url: "https://llm.example.com"  # Externally reachable base URL (https, no trailing slash). Optional; needed for per-user OAuth login to MCP servers. Default: empty
   proxy:
     port: 8080              # Proxy port — LLM clients connect here
     read_timeout: 30s

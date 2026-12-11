@@ -541,9 +541,9 @@ func (d *slowToolsListDB) recordDeadline(ctx context.Context, dst *[]time.Time) 
 	*dst = append(*dst, dl)
 }
 
-func (d *slowToolsListDB) ListMCPServersByOrg(ctx context.Context, orgID string) ([]db.MCPServer, error) {
+func (d *slowToolsListDB) ListMCPServersByOrg(ctx context.Context, orgID, _ string) ([]db.MCPServer, error) {
 	d.recordDeadline(ctx, &d.orgDeadlines)
-	return d.mockCodeModeDB.ListMCPServersByOrg(ctx, orgID)
+	return d.mockCodeModeDB.ListMCPServersByOrg(ctx, orgID, "")
 }
 
 func (d *slowToolsListDB) ListBlockedToolNames(ctx context.Context, serverID string) ([]string, error) {

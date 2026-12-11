@@ -42,6 +42,8 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	api.Get("/me", handler.Me)
 	api.Post("/me/password", handler.ChangeOwnPassword)
 	api.Get("/me/available-models", handler.AvailableModels)
+	api.Get("/me/mcp-servers", handler.ListMyMCPServers)
+	api.Post("/me/mcp-servers", handler.CreateMyMCPServer)
 
 	// Own usage — no role restriction; any authenticated key sees its own data.
 	api.Get("/usage/me", handler.MyUsage)
@@ -236,6 +238,7 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	// Org-scoped MCP Servers.
 	api.Post("/orgs/:org_id/mcp-servers", auth.RequireRole(auth.RoleOrgAdmin), handler.CreateOrgMCPServer)
 	api.Get("/orgs/:org_id/mcp-servers", auth.RequireRole(auth.RoleMember), handler.ListOrgMCPServers)
+	api.Get("/orgs/:org_id/mcp-servers/personal", auth.RequireRole(auth.RoleOrgAdmin), handler.ListOrgPersonalMCPServers)
 
 	// Team-scoped MCP Servers.
 	api.Post("/orgs/:org_id/teams/:team_id/mcp-servers", auth.RequireRole(auth.RoleTeamAdmin), handler.CreateTeamMCPServer)
