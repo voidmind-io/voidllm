@@ -50,6 +50,36 @@ function nextValue(path: string, ts = Date.now()) {
   sessionStorage.setItem('voidllm_next', JSON.stringify({ path, ts }))
 }
 
+describe('LoginPage seeds /me', () => {
+  it('keeps the personal MCP flag from the login response', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/auth/providers')) {
+        return { ok: true, status: 200, json: () => Promise.resolve({ local: true, oidc: false }) }
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve({ token: 'vl_sk_t', expires_at: '2099-01-01T00:00:00Z', user: { id: 'u', mcp_personal_servers_enabled: true } }),
+      }
+    }))
+    const queryClient = new QueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/login']}>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/" element={<div>home page</div>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    await signIn()
+    await screen.findByText('home page')
+    expect(queryClient.getQueryData<{ mcp_personal_servers_enabled: boolean }>(['me'])?.mcp_personal_servers_enabled).toBe(true)
+  })
+})
+
 describe('LoginPage return path', () => {
   it('navigates to a safe next after login', async () => {
     vi.stubGlobal('fetch', mockFetch())

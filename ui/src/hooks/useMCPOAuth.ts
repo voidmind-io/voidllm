@@ -20,6 +20,8 @@ export interface MyMCPConnection extends MCPOAuthConnection {
   name: string
   /** global, org, team or user. */
   scope: string
+  /** Present when the API reports it; a disabled server cannot be connected. */
+  is_active?: boolean
 }
 
 export interface MCPOAuthDiscovery {
@@ -45,6 +47,24 @@ export interface MCPOAuthConnectResponse {
 export function invalidateMCPOAuthQueries(queryClient: ReturnType<typeof useQueryClient>): void {
   queryClient.invalidateQueries({ queryKey: ['mcp-oauth-connection'] })
   queryClient.invalidateQueries({ queryKey: ['mcp-connections'] })
+  // A sign-in change alters what the caller sees on the server.
+  queryClient.invalidateQueries({ queryKey: ['mcp-server-tools'] })
+}
+
+/** Sign-in calls may run discovery, which can take longer than the default request timeout. */
+const OAUTH_TIMEOUT_MS = 35_000
+
+/** Reads the caller's sign-in state fresh, bypassing the cache. */
+export function refetchMCPOAuthConnection(
+  queryClient: ReturnType<typeof useQueryClient>,
+  serverId: string,
+): Promise<MCPOAuthConnection> {
+  return queryClient.fetchQuery({
+    queryKey: ['mcp-oauth-connection', serverId],
+    queryFn: ({ signal }) =>
+      apiClient<MCPOAuthConnection>(`/mcp-servers/${serverId}/oauth/connection`, { signal }),
+    staleTime: 0,
+  })
 }
 
 export function useMCPOAuthConnection(serverId: string, enabled = true) {
@@ -69,6 +89,7 @@ export function useCheckMCPOAuth() {
       apiClient<MCPOAuthDiscovery>('/mcp-servers/oauth-check', {
         method: 'POST',
         body: JSON.stringify({ url }),
+        timeoutMs: OAUTH_TIMEOUT_MS,
       }),
   })
 }
@@ -78,6 +99,7 @@ export function useConnectMCPServer() {
     mutationFn: (serverId: string) =>
       apiClient<MCPOAuthConnectResponse>(`/mcp-servers/${serverId}/oauth/connect`, {
         method: 'POST',
+        timeoutMs: OAUTH_TIMEOUT_MS,
       }),
   })
 }
@@ -100,6 +122,7 @@ export function useDiscoverMCPServerOAuth() {
       apiClient<MCPOAuthDiscovery>(`/mcp-servers/${serverId}/oauth/discover`, {
         method: 'POST',
         body: JSON.stringify({ reset_client: resetClient === true }),
+        timeoutMs: OAUTH_TIMEOUT_MS,
       }),
     onSuccess: () => {
       invalidateMCPServerQueries(queryClient)
@@ -170,8 +193,17 @@ export interface PersonalMCPServerSummary {
   alias: string
   name: string
   owner_user_id: string
+  owner_email?: string
+  owner_name?: string
   is_active: boolean
   created_at: string
+}
+
+export function useMyMCPServers() {
+  return useQuery({
+    queryKey: ['mcp-servers', 'me'],
+    queryFn: ({ signal }) => apiClient<MCPServerResponse[]>('/me/mcp-servers', { signal }),
+  })
 }
 
 export function useOrgPersonalMCPServers(orgId: string) {

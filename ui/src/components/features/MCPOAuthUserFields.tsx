@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Button } from '../ui/Button'
+import { ConfirmDialog } from '../ui/Dialog'
 import { Input } from '../ui/Input'
 import { MCPOAuthDiscoveryInfo } from './MCPOAuthDiscoveryInfo'
 import { useCheckMCPOAuth, describeOAuthApiError } from '../../hooks/useMCPOAuth'
@@ -17,6 +18,12 @@ interface MCPOAuthUserFieldsProps {
   /** True when a client secret is already stored for the server being edited. */
   secretStored?: boolean
   disabled?: boolean
+  /**
+   * When set the client ID of a manually registered client cannot be cleared
+   * with an update; this action goes back to automatic registration instead.
+   */
+  onResetClient?: () => void
+  resetPending?: boolean
 }
 
 /**
@@ -35,22 +42,26 @@ export function MCPOAuthUserFields({
   clientIdError,
   secretStored,
   disabled,
+  onResetClient,
+  resetPending,
 }: MCPOAuthUserFieldsProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false)
-  const [result, setResult] = useState<MCPOAuthDiscovery | null>(null)
-  const [checkError, setCheckError] = useState<string | null>(null)
+  const [result, setResult] = useState<{ url: string; discovery: MCPOAuthDiscovery } | null>(null)
+  const [checkError, setCheckError] = useState<{ url: string; message: string } | null>(null)
+  const [resetOpen, setResetOpen] = useState(false)
   const check = useCheckMCPOAuth()
 
   function handleCheck() {
     setResult(null)
     setCheckError(null)
-    if (!url.trim()) {
-      setCheckError('Enter the server URL first.')
+    const checked = url.trim()
+    if (!checked) {
+      setCheckError({ url: checked, message: 'Enter the server URL first.' })
       return
     }
-    check.mutate(url.trim(), {
-      onSuccess: (res) => setResult(res),
-      onError: (err) => setCheckError(describeOAuthApiError(err, 'Check failed')),
+    check.mutate(checked, {
+      onSuccess: (res) => setResult({ url: checked, discovery: res }),
+      onError: (err) => setCheckError({ url: checked, message: describeOAuthApiError(err, 'Check failed') }),
     })
   }
 
@@ -65,12 +76,12 @@ export function MCPOAuthUserFields({
           Check server
         </Button>
       </div>
-      {checkError && (
+      {checkError && checkError.url === url.trim() && (
         <p role="alert" className="text-xs text-error">
-          {checkError}
+          {checkError.message}
         </p>
       )}
-      {result && <MCPOAuthDiscoveryInfo discovery={result} />}
+      {result && result.url === url.trim() && <MCPOAuthDiscoveryInfo discovery={result.discovery} />}
 
       <div>
         <button
@@ -91,6 +102,16 @@ export function MCPOAuthUserFields({
               error={clientIdError}
               disabled={disabled}
             />
+            {onResetClient && (
+              <div>
+                <Button variant="secondary" size="sm" onClick={() => setResetOpen(true)} disabled={disabled || resetPending}>
+                  Use automatic client registration
+                </Button>
+                <p className="text-xs text-text-tertiary mt-1">
+                  Removes the client ID and secret you entered and lets VoidLLM identify itself again.
+                </p>
+              </div>
+            )}
             <Input
               label="Client Secret"
               type="password"
@@ -110,6 +131,20 @@ export function MCPOAuthUserFields({
           </div>
         )}
       </div>
+      {onResetClient && (
+        <ConfirmDialog
+          open={resetOpen}
+          onClose={() => setResetOpen(false)}
+          onConfirm={() => {
+            setResetOpen(false)
+            onResetClient()
+          }}
+          title="Use automatic client registration"
+          description="The client ID and secret you entered are removed. Users may have to sign in again."
+          confirmLabel="Remove client"
+          loading={resetPending}
+        />
+      )}
     </div>
   )
 }

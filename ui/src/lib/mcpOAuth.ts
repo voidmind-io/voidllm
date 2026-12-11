@@ -39,3 +39,6 @@ export function connectionStatusVariant(status: string): 'success' | 'warning' |
   if (status === 'refresh_failed') return 'warning'
   return 'muted'
 }
+
+export const OAUTH_NOT_CONNECTED_MESSAGE =
+  'The sign-in finished, but the account is not connected yet. Check the status and try again.'

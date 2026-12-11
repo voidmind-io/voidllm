@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { Link, MemoryRouter, useLocation } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ToastProvider } from '../hooks/useToast'
 import MCPServersPage from './MCPServersPage'
@@ -74,13 +74,15 @@ function server(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function baseRoutes(role: string, servers: unknown[], opts: { personal?: boolean; features?: string[] } = {}): Route[] {
+function baseRoutes(role: string, servers: unknown[], opts: { personal?: boolean; features?: string[]; mine?: unknown[] } = {}): Route[] {
   return [
+    { match: (u, m) => u.endsWith('/api/v1/me/mcp-servers') && m === 'GET', body: opts.mine ?? [] },
     { match: (u, m) => u.endsWith('/api/v1/me') && m === 'GET', body: me(role, opts.personal ?? true) },
     { match: (u) => u.endsWith('/api/v1/license'), body: { edition: 'community', valid: true, features: opts.features ?? [] } },
     { match: (u, m) => u.includes('/orgs/org-1/mcp-servers') && m === 'GET', body: servers },
     { match: (u) => u.includes('/orgs/org-1/teams'), body: { data: [], has_more: false } },
     { match: (u) => u.includes('/mcp-servers/health'), body: [] },
+    { match: (u) => u.endsWith('/tools'), body: [] },
   ]
 }
 
@@ -99,6 +101,7 @@ function renderPage(initialEntry = '/mcp-servers') {
         <ToastProvider>
           <MCPServersPage />
           <LocationProbe />
+          <Link to="/mcp-servers?oauth=error&code=access_denied">again</Link>
         </ToastProvider>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -338,8 +341,13 @@ describe('per-row sign-in', () => {
 })
 
 describe('callback landing', () => {
+  const connection = (status: string): Route => ({
+    match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET',
+    body: { server_id: 'srv-1', status },
+  })
+
   it('shows a success toast for oauth=connected and strips the parameters', async () => {
-    stubFetch(baseRoutes('member', []))
+    stubFetch([connection('connected'), ...baseRoutes('member', [])])
     renderPage('/mcp-servers?oauth=connected&server=srv-1')
     expect(await screen.findByText('Account connected')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent(/^$/))
@@ -356,6 +364,218 @@ describe('callback landing', () => {
     stubFetch(baseRoutes('member', []))
     renderPage('/mcp-servers?oauth=error&code=something_new')
     expect(await screen.findByText(/could not be completed/i)).toBeInTheDocument()
+  })
+})
+
+describe('callback landing, more', () => {
+  const connection = (status: string): Route => ({
+    match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET',
+    body: { server_id: 'srv-1', status },
+  })
+
+  it('refetches the status first and shows a neutral message when not connected', async () => {
+    stubFetch([connection('not_connected'), ...baseRoutes('member', [])])
+    renderPage('/mcp-servers?oauth=connected&server=srv-1')
+    expect(await screen.findByText(/not connected yet/i)).toBeInTheDocument()
+    expect(screen.queryByText('Account connected')).not.toBeInTheDocument()
+    expect(calls.some((c) => c.url.endsWith('/srv-1/oauth/connection'))).toBe(true)
+  })
+
+  it('handles every new arrival of the parameters', async () => {
+    stubFetch(baseRoutes('member', []))
+    renderPage('/mcp-servers?oauth=error&code=invalid_state')
+    expect(await screen.findByText(OAUTH_CALLBACK_MESSAGES.invalid_state)).toBeInTheDocument()
+    await userEvent.click(screen.getByText('again'))
+    expect(await screen.findByText(OAUTH_CALLBACK_MESSAGES.access_denied)).toBeInTheDocument()
+  })
+})
+
+describe('inactive personal servers', () => {
+  const inactive = server({ auth_type: 'none', is_active: false })
+
+  it('shows a deactivated personal server from /me/mcp-servers and reactivates it', async () => {
+    stubFetch([
+      ...baseRoutes('member', [], { mine: [inactive] }),
+      { match: (u, m) => u.endsWith('/srv-1/activate') && m === 'PATCH', body: { ...inactive, is_active: true } },
+    ])
+    renderPage()
+    const row = (await screen.findByText('Notes MCP')).closest('tr') as HTMLElement
+    expect(within(row).getByTitle('Edit server')).toBeInTheDocument()
+    expect(within(row).getByTitle('Delete server')).toBeInTheDocument()
+    await userEvent.click(within(row).getByRole('switch', { name: 'Toggle Notes MCP active' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH' && c.url.endsWith('/srv-1/activate'))).toBe(true))
+  })
+
+  it('deactivates an active personal server', async () => {
+    const active = server({ auth_type: 'none' })
+    stubFetch([
+      ...baseRoutes('member', [active], { mine: [active] }),
+      { match: (u, m) => u.endsWith('/srv-1/deactivate') && m === 'PATCH', body: { ...active, is_active: false } },
+    ])
+    renderPage()
+    const row = (await screen.findByText('Notes MCP')).closest('tr') as HTMLElement
+    await userEvent.click(within(row).getByRole('switch', { name: 'Toggle Notes MCP active' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH' && c.url.endsWith('/srv-1/deactivate'))).toBe(true))
+  })
+
+  it('offers no Connect for an inactive oauth_user server', async () => {
+    stubFetch([
+      ...baseRoutes('member', [], { mine: [server({ is_active: false })] }),
+      { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'not_connected' } },
+    ])
+    renderPage()
+    expect(await screen.findByText('Not connected')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument()
+  })
+})
+
+describe('edit oauth_user server', () => {
+  const manual = server({ oauth_client_mode: 'manual', oauth_client_id: 'cid', oauth_scopes: 'read', has_oauth_client_secret: true })
+
+  async function openEdit(srv: Record<string, unknown> = manual) {
+    stubFetch([
+      ...baseRoutes('member', [], { mine: [srv] }),
+      { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'not_connected' } },
+      { match: (u, m) => u.endsWith('/srv-1') && m === 'PATCH', body: srv },
+      { match: (u, m) => u.endsWith('/oauth/discover') && m === 'POST', body: { issuer: 'i', scopes: '', client_mode: 'dcr', redirect_uri: 'https://x/cb' } },
+    ])
+    renderPage()
+    await userEvent.click(await screen.findByTitle('Edit server'))
+    const dialog = (await screen.findByRole('heading', { name: /edit mcp server/i })).closest('[role="dialog"]') as HTMLElement
+    await userEvent.click(within(dialog).getByRole('button', { name: /advanced/i }))
+    return dialog
+  }
+
+  const patchBody = () => JSON.parse(calls.find((c) => c.method === 'PATCH')?.body ?? '{}')
+
+  it('sends the url with a new client secret', async () => {
+    const dialog = await openEdit()
+    await userEvent.type(within(dialog).getByLabelText(/client secret/i), 's3cret')
+    await userEvent.click(within(dialog).getByRole('button', { name: /save changes/i }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true))
+    expect(patchBody()).toEqual({ oauth_client_secret: 's3cret', url: 'https://notes.example.com/mcp' })
+  })
+
+  it('sends an explicit empty string to clear the scopes', async () => {
+    const dialog = await openEdit()
+    await userEvent.clear(within(dialog).getByRole('textbox', { name: /scopes/i }))
+    await userEvent.click(within(dialog).getByRole('button', { name: /save changes/i }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true))
+    expect(patchBody()).toEqual({ oauth_scopes: '' })
+  })
+
+  it('does not send a cleared client id', async () => {
+    const dialog = await openEdit()
+    await userEvent.clear(within(dialog).getByRole('textbox', { name: /client id/i }))
+    await userEvent.click(within(dialog).getByRole('button', { name: /save changes/i }))
+    expect(await within(dialog).findByText(/cannot be cleared here/i)).toBeInTheDocument()
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false)
+  })
+
+  it('resets to automatic registration through discovery', async () => {
+    const dialog = await openEdit()
+    await userEvent.click(within(dialog).getByRole('button', { name: /use automatic client registration/i }))
+    const confirm = (await screen.findAllByRole('heading', { name: /use automatic client registration/i }))[0].closest('[role="dialog"]') as HTMLElement
+    await userEvent.click(within(confirm).getByRole('button', { name: /remove client/i }))
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/oauth/discover'))).toBe(true))
+    expect(JSON.parse(calls.find((c) => c.url.endsWith('/oauth/discover'))?.body ?? '{}')).toEqual({ reset_client: true })
+  })
+})
+
+describe('Rediscover', () => {
+  async function openRow(discover: { status?: number; body: unknown }, srv = server()) {
+    stubFetch([
+      ...baseRoutes('member', [], { mine: [srv] }),
+      { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'not_connected' } },
+      { match: (u, m) => u.endsWith('/oauth/discover') && m === 'POST', ...discover },
+    ])
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: /expand row/i }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Rediscover' }))
+  }
+
+  it('confirms success', async () => {
+    await openRow({ body: { issuer: 'i', scopes: 'read', client_mode: 'cimd', redirect_uri: 'https://x/cb' } })
+    expect(await screen.findByText('Discovery updated')).toBeInTheDocument()
+  })
+
+  it('tells the admin to register a changed redirect URI', async () => {
+    await openRow({ body: { issuer: 'i', scopes: '', client_mode: 'manual', redirect_uri: 'https://new/cb', redirect_uri_changed: true } })
+    expect(await screen.findByText(/redirect uri changed: register https:\/\/new\/cb/i)).toBeInTheDocument()
+  })
+
+  it('shows the 409 server_changed message', async () => {
+    await openRow({ status: 409, body: { error: { code: 'server_changed', message: 'x' } } })
+    expect(await screen.findByText(/changed while discovery was running/i)).toBeInTheDocument()
+  })
+
+  it('shows the 409 oauth_not_ready message', async () => {
+    await openRow({ status: 409, body: { error: { code: 'oauth_not_ready', message: 'x' } } })
+    expect(await screen.findByText(/incomplete or outdated/i)).toBeInTheDocument()
+  })
+})
+
+describe('shared oauth_user server without Pro', () => {
+  it('disables Connect and Rediscover with a Requires Pro hint', async () => {
+    const shared = server({ scope: 'org', owner_user_id: undefined })
+    stubFetch([
+      ...baseRoutes('org_admin', [shared]),
+      { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'not_connected' } },
+    ])
+    renderPage()
+    const connect = await screen.findByRole('button', { name: 'Connect' })
+    expect(connect).toBeDisabled()
+    expect(screen.getAllByText('Requires Pro').length).toBeGreaterThan(0)
+    await userEvent.click(screen.getByRole('button', { name: /expand row/i }))
+    expect(await screen.findByRole('button', { name: 'Rediscover' })).toBeDisabled()
+  })
+})
+
+describe('create dialog behaviour', () => {
+  async function pick(dialog: HTMLElement, label: RegExp, option: string) {
+    await userEvent.click(within(dialog).getByRole('combobox', { name: label }))
+    await userEvent.click(await screen.findByRole('option', { name: option }))
+  }
+
+  it('resets the auth type when switching to a shared scope without Pro', async () => {
+    stubFetch(baseRoutes('org_admin', []))
+    renderPage()
+    const dialog = await openAddDialog()
+    await pick(dialog, /scope/i, 'Only me')
+    await userEvent.click(within(dialog).getByRole('tab', { name: /sign in with oauth/i }))
+    expect(within(dialog).getByRole('tab', { name: /sign in with oauth/i })).toHaveAttribute('aria-selected', 'true')
+    await pick(dialog, /scope/i, 'Organization')
+    expect(within(dialog).getByRole('tab', { name: 'None' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('does not offer Only me to a system admin without an org', async () => {
+    stubFetch([
+      { match: (u, m) => u.endsWith('/api/v1/me') && m === 'GET', body: { id: 'u', email: 'a@b', display_name: 'A', role: 'system_admin', is_system_admin: true, mcp_personal_servers_enabled: false } },
+      { match: (u, m) => u.endsWith('/api/v1/mcp-servers') && m === 'GET', body: [] },
+      { match: (u) => u.includes('/mcp-servers/health'), body: [] },
+      { match: (u) => u.endsWith('/license'), body: { edition: 'community', valid: true, features: [] } },
+    ])
+    renderPage()
+    const dialog = await openAddDialog()
+    await userEvent.click(within(dialog).getByRole('combobox', { name: /scope/i }))
+    await screen.findByRole('option', { name: 'Global' })
+    expect(screen.queryByRole('option', { name: 'Only me' })).not.toBeInTheDocument()
+  })
+
+  it('hides a stale check result once the URL changes', async () => {
+    stubFetch([
+      ...baseRoutes('member', []),
+      { match: (u, m) => u.endsWith('/mcp-servers/oauth-check') && m === 'POST', body: { issuer: 'https://auth.example.com', scopes: 'r', client_mode: 'dcr', redirect_uri: 'https://x/cb' } },
+    ])
+    renderPage()
+    const dialog = await openAddDialog()
+    const url = within(dialog).getByRole('textbox', { name: /^url$/i })
+    await userEvent.type(url, 'https://a.example.com/mcp')
+    await userEvent.click(within(dialog).getByRole('tab', { name: /sign in with oauth/i }))
+    await userEvent.click(within(dialog).getByRole('button', { name: /check server/i }))
+    expect(await within(dialog).findByTestId('oauth-discovery')).toBeInTheDocument()
+    await userEvent.type(url, 'x')
+    expect(within(dialog).queryByTestId('oauth-discovery')).not.toBeInTheDocument()
   })
 })
 
@@ -387,6 +607,37 @@ describe('ConnectedAccountsSection', () => {
     expect(screen.getByText('Connected')).toBeInTheDocument()
     expect(screen.getByText('Needs reconnect')).toBeInTheDocument()
     expect(screen.getByText('Personal')).toBeInTheDocument()
+  })
+
+  it('reconnects through the authorization URL and disconnects after confirmation', async () => {
+    const assign = vi.fn()
+    const realLocation = window.location
+    Object.defineProperty(window, 'location', { configurable: true, value: { ...realLocation, assign } })
+    try {
+      stubFetch([
+        {
+          match: (u, m) => u.endsWith('/me/mcp-connections') && m === 'GET',
+          body: [
+            { server_id: 'a', name: 'Notes MCP', alias: 'notes', scope: 'user', status: 'connected' },
+            { server_id: 'b', name: 'Wiki', alias: 'wiki', scope: 'user', status: 'refresh_failed' },
+            { server_id: 'c', name: 'Old', alias: 'old', scope: 'user', status: 'refresh_failed', is_active: false },
+          ],
+        },
+        { match: (u, m) => u.endsWith('/b/oauth/connect') && m === 'POST', body: { authorization_url: 'https://auth.example.com/a', expires_at: '' } },
+        { match: (u, m) => u.endsWith('/a/oauth/connection') && m === 'DELETE', status: 204 },
+      ])
+      renderSection()
+      await screen.findByText('Notes MCP')
+      expect(screen.getAllByRole('button', { name: 'Reconnect' })).toHaveLength(1)
+      await userEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
+      await waitFor(() => expect(assign).toHaveBeenCalledWith('https://auth.example.com/a'))
+      await userEvent.click(screen.getAllByRole('button', { name: 'Disconnect' })[0])
+      const dialog = (await screen.findByRole('heading', { name: /disconnect account/i })).closest('[role="dialog"]') as HTMLElement
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Disconnect' }))
+      await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/a/oauth/connection'))).toBe(true))
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: realLocation })
+    }
   })
 
   it('shows an empty message', async () => {
@@ -421,6 +672,21 @@ describe('PersonalMCPServersToggle', () => {
     expect(JSON.parse(patch?.body ?? '{}')).toEqual({ mcp_personal_servers_enabled: false })
     expect(await screen.findByText('Personal MCP servers disabled')).toBeInTheDocument()
   })
+
+  it('refreshes /me after the flag changes', async () => {
+    stubFetch([{ match: (_u, m) => m === 'PATCH', body: { ...org, mcp_personal_servers_enabled: false } }])
+    const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+    const spy = vi.spyOn(queryClient, 'invalidateQueries')
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider>
+          <PersonalMCPServersToggle org={org} />
+        </ToastProvider>
+      </QueryClientProvider>,
+    )
+    await userEvent.click(screen.getByRole('switch', { name: /members can add personal mcp servers/i }))
+    await waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: ['me'] }))
+  })
 })
 
 
@@ -435,7 +701,7 @@ describe('PersonalMCPServersAdmin', () => {
       </QueryClientProvider>,
     )
   }
-  const row = { id: 'p-1', alias: 'notes', name: 'Notes MCP', owner_user_id: 'user-9', is_active: true, created_at: '2024-05-01T10:00:00Z' }
+  const row = { id: 'p-1', alias: 'notes', name: 'Notes MCP', owner_user_id: 'user-9', owner_name: 'Olive Owner', owner_email: 'olive@example.com', is_active: true, created_at: '2024-05-01T10:00:00Z' }
 
   it('lists alias, name, owner and state without a URL or edit action', async () => {
     stubFetch([{ match: (u) => u.endsWith('/orgs/org-1/mcp-servers/personal'), body: [row] }])
@@ -443,7 +709,8 @@ describe('PersonalMCPServersAdmin', () => {
     expect(await screen.findByText('Notes MCP')).toBeInTheDocument()
     expect(screen.getByText('notes')).toBeInTheDocument()
     expect(screen.getByText('Active')).toBeInTheDocument()
-    expect(screen.getByText('user-9')).toBeInTheDocument()
+    expect(screen.getByText('Olive Owner')).toBeInTheDocument()
+    expect(screen.getByText('olive@example.com')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /edit/i })).not.toBeInTheDocument()
   })
 

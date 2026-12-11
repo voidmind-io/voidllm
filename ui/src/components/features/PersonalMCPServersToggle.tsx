@@ -11,7 +11,7 @@ interface PersonalMCPServersToggleProps {
 export function PersonalMCPServersToggle({ org }: PersonalMCPServersToggleProps) {
   const updateOrg = useUpdateOrg(org.id)
   const { toast } = useToast()
-  const enabled = org.mcp_personal_servers_enabled !== false
+  const enabled = org.mcp_personal_servers_enabled === true
 
   function handleChange(next: boolean) {
     updateOrg.mutate(

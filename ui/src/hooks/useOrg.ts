@@ -15,7 +15,7 @@ export interface OrgResponse {
   tokens_per_minute: number
   requests_per_day: number
   /** Whether members may create personal MCP servers. */
-  mcp_personal_servers_enabled?: boolean
+  mcp_personal_servers_enabled: boolean
   created_at: string
   updated_at: string
 }
@@ -54,6 +54,7 @@ export function useUpdateOrg(orgId: string) {
     onSuccess: (data) => {
       queryClient.setQueryData(['org', orgId], data)
       queryClient.invalidateQueries({ queryKey: ['budget-status'] })
+      queryClient.invalidateQueries({ queryKey: ['me'] })
     },
   })
 }

@@ -93,7 +93,7 @@ export interface TestMCPServerResponse {
 }
 
 export function invalidateMCPServerQueries(queryClient: QueryClient): void {
-  for (const key of ['mcp-servers', 'available-mcp-servers', 'mcp-access', 'mcp-server-health']) {
+  for (const key of ['mcp-servers', 'available-mcp-servers', 'mcp-access', 'mcp-server-health', 'mcp-oauth-connection', 'mcp-connections']) {
     queryClient.invalidateQueries({ queryKey: [key] })
   }
 }

@@ -37,11 +37,17 @@ export function PersonalMCPServersAdmin({ orgId }: { orgId: string }) {
     {
       key: 'owner',
       header: 'Owner',
-      render: (r) => (
-        <span className="font-mono text-xs text-text-secondary" title={r.owner_user_id}>
-          {shortenId(r.owner_user_id)}
-        </span>
-      ),
+      render: (r) =>
+        r.owner_name || r.owner_email ? (
+          <div className="text-sm" title={r.owner_user_id}>
+            <p className="text-text-primary">{r.owner_name || r.owner_email}</p>
+            {r.owner_name && r.owner_email && <p className="text-xs text-text-tertiary">{r.owner_email}</p>}
+          </div>
+        ) : (
+          <span className="font-mono text-xs text-text-secondary" title={r.owner_user_id}>
+            {shortenId(r.owner_user_id)}
+          </span>
+        ),
     },
     {
       key: 'active',

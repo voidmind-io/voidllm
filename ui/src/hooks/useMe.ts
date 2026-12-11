@@ -11,7 +11,7 @@ export interface MeResponse {
   /** ISO 4217 code used for cost limits and budgets, e.g. "USD". */
   currency?: string
   /** Whether the caller's org lets members add personal MCP servers. Always read from /me, never from the login response. */
-  mcp_personal_servers_enabled?: boolean
+  mcp_personal_servers_enabled: boolean
 }
 
 export function useMe() {

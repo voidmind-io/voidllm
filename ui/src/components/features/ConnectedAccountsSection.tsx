@@ -52,6 +52,8 @@ export function ConnectedAccountsSection() {
           serverId={row.server_id}
           serverName={row.name}
           status={row.status}
+          scope={row.scope}
+          isActive={row.is_active !== false}
         />
       ),
     },

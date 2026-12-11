@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { ConfirmDialog } from '../ui/Dialog'
+import { useSharedOAuthUserAllowed } from '../../hooks/useLicense'
 import { useToast } from '../../hooks/useToast'
 import {
   useConnectMCPServer,
@@ -16,11 +17,16 @@ interface MCPConnectionActionsProps {
   serverName: string
   /** connected, not_connected or refresh_failed. */
   status: string
-  disabled?: boolean
+  /** Scope of the server (global, org, team, user). */
+  scope: string
+  /** Defaults to true; Connect and Reconnect are not offered for a disabled server. */
+  isActive?: boolean
 }
 
 /** Connect / Reconnect / Disconnect buttons for the caller's account on one server. */
-export function MCPConnectionActions({ serverId, serverName, status, disabled }: MCPConnectionActionsProps) {
+export function MCPConnectionActions({ serverId, serverName, status, scope, isActive = true }: MCPConnectionActionsProps) {
+  const sharedAllowed = useSharedOAuthUserAllowed()
+  const lockedByLicense = scope !== 'user' && !sharedAllowed
   const [confirmOpen, setConfirmOpen] = useState(false)
   const connect = useConnectMCPServer()
   const disconnect = useDisconnectMCPServer()
@@ -55,16 +61,20 @@ export function MCPConnectionActions({ serverId, serverName, status, disabled }:
   return (
     <>
       <div className="flex items-center gap-2">
-        {status !== 'connected' && (
+        {status !== 'connected' && isActive && (
           <Button
             size="sm"
             variant="secondary"
             onClick={handleConnect}
             loading={connect.isPending}
-            disabled={disabled}
+            disabled={lockedByLicense}
+            title={lockedByLicense ? 'Requires Pro' : undefined}
           >
             {status === 'refresh_failed' ? 'Reconnect' : 'Connect'}
           </Button>
+        )}
+        {status !== 'connected' && isActive && lockedByLicense && (
+          <span className="text-xs text-text-tertiary">Requires Pro</span>
         )}
         {status !== 'not_connected' && (
           <Button
