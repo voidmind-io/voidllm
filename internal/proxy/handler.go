@@ -663,7 +663,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			p.Log.LogAttrs(c.Context(), slog.LevelWarn, "fallback: cannot rewrite request body; stopping chain",
 				slog.String("from", currentModel.Name),
 				slog.String("to", next.Name),
-				slog.String("error", berr.Error()),
+				slog.String("error", "body_rewrite_failed"),
 			)
 			// Preserve the primary's error; do not leak the body-rewrite error.
 			break
@@ -675,7 +675,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 				p.Log.LogAttrs(c.Context(), slog.LevelWarn, "fallback: cannot rewrite anonymized request body; stopping chain",
 					slog.String("from", currentModel.Name),
 					slog.String("to", next.Name),
-					slog.String("error", anonBerr.Error()),
+					slog.String("error", "body_rewrite_failed"),
 				)
 				break
 			}
@@ -1521,7 +1521,9 @@ func (p *ProxyHandler) buildUpstreamRequest(c fiber.Ctx, model Model, body []byt
 		modifiedBody, transformErr = adapter.TransformRequest(modifiedBody, model)
 		if transformErr != nil {
 			p.Log.LogAttrs(c.Context(), slog.LevelWarn, "adapter transform request failed",
-				slog.String("error", transformErr.Error()),
+				slog.String("provider", model.Provider),
+				slog.String("model", model.Name),
+				slog.String("error", transformErrCategory(transformErr)),
 			)
 			// A clientRequestError carries a fixed, caller-content-free message
 			// describing what the client sent wrong; surface it directly so the
@@ -1983,7 +1985,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			if scanErr != nil {
 				p.Log.LogAttrs(context.Background(), slog.LevelWarn,
 					"pii: stream scan error; stream aborted to prevent pseudonym leak",
-					slog.String("error", scanErr.Error()),
+					slog.String("error", ioErrCategory(scanErr)),
 				)
 				streamAborted = true
 			}
@@ -2260,7 +2262,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			if scanErr != nil {
 				p.Log.LogAttrs(context.Background(), slog.LevelWarn,
 					"streaming scan error",
-					slog.String("error", scanErr.Error()),
+					slog.String("error", ioErrCategory(scanErr)),
 				)
 			}
 
@@ -2440,7 +2442,7 @@ func (p *ProxyHandler) handleBufferedResponse(c fiber.Ctx, resp *http.Response, 
 	_ = resp.Body.Close() // body fully consumed; close error is irrelevant
 	if err != nil {
 		p.Log.LogAttrs(c.Context(), slog.LevelWarn, "failed to read upstream response",
-			slog.String("error", err.Error()),
+			slog.String("error", ioErrCategory(err)),
 		)
 		return apierror.SendProxy(c, fiber.StatusBadGateway,
 			"upstream_unavailable", "failed to read upstream response")
@@ -2492,7 +2494,9 @@ func (p *ProxyHandler) handleBufferedResponse(c fiber.Ctx, resp *http.Response, 
 		finalBody, transformErr = adapter.TransformResponse(responseBody)
 		if transformErr != nil {
 			p.Log.LogAttrs(c.Context(), slog.LevelWarn, "adapter transform response failed",
-				slog.String("error", transformErr.Error()),
+				slog.String("provider", model.Provider),
+				slog.String("model", model.Name),
+				slog.String("error", transformErrCategory(transformErr)),
 			)
 			return apierror.SendProxy(c, fiber.StatusBadGateway, "upstream_error", "failed to transform response from provider")
 		}
@@ -2939,7 +2943,7 @@ func isFallbackEligible(statusCode int, err error) bool {
 func rewriteModelInBody(body []byte, newModel string) ([]byte, error) {
 	var doc map[string]jsonx.RawMessage
 	if err := jsonx.Unmarshal(body, &doc); err != nil {
-		return nil, fmt.Errorf("fallback body rewrite: body is not JSON: %w", err)
+		return nil, errors.New("fallback body rewrite: body is not JSON")
 	}
 	nameJSON, err := jsonx.Marshal(newModel)
 	if err != nil {

@@ -157,10 +157,10 @@ func scanBudgetAlertChannel(sc interface{ Scan(dest ...any) error }) (*BudgetAle
 		return nil, err
 	}
 	if err := jsonx.Unmarshal([]byte(thresholds), &ch.Thresholds); err != nil {
-		return nil, fmt.Errorf("decode thresholds: %w", err)
+		return nil, errors.New("decode thresholds: malformed JSON")
 	}
 	if err := jsonx.Unmarshal([]byte(scopes), &ch.Scopes); err != nil {
-		return nil, fmt.Errorf("decode scopes: %w", err)
+		return nil, errors.New("decode scopes: malformed JSON")
 	}
 	ch.Enabled = enabled != 0
 	return &ch, nil

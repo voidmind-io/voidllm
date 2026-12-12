@@ -32,6 +32,9 @@ func TestTransformRequest_UnparsableBodyIsClientError(t *testing.T) {
 				if !errors.As(err, &ce) {
 					t.Fatalf("error %v does not unwrap to a clientRequestError", err)
 				}
+				if err.Error() != "request body is not valid JSON" {
+					t.Errorf("error = %q, want the fixed message", err.Error())
+				}
 				if strings.Contains(err.Error(), secret) {
 					t.Errorf("error leaks body content: %q", err.Error())
 				}

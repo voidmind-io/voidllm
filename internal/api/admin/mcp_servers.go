@@ -2022,7 +2022,7 @@ func (h *Handler) TestMCPServerConnection(c fiber.Ctx) error {
 		}
 		return c.JSON(testMCPServerResponse{
 			Success: false,
-			Error:   mcp.SanitizeDialError(probeErr).Error(),
+			Error:   mcp.SanitizeTransportError(probeErr).Error(),
 		})
 	}
 	return c.JSON(testMCPServerResponse{

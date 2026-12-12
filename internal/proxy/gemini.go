@@ -297,7 +297,7 @@ func (a *GeminiAdapter) TransformRequest(body []byte, _ Model) ([]byte, error) {
 	if raw, ok := doc["messages"]; ok {
 		var msgs []oaiMessage
 		if err := jsonx.Unmarshal(raw, &msgs); err != nil {
-			return nil, fmt.Errorf("gemini transform request: unmarshal messages: %w", err)
+			return nil, newClientRequestError("messages must be an array of message objects")
 		}
 
 		for _, m := range msgs {
@@ -623,7 +623,7 @@ func (a *GeminiAdapter) SetHeaders(req *http.Request, model Model) {
 func (a *GeminiAdapter) TransformResponse(body []byte) ([]byte, error) {
 	var gr geminiResponse
 	if err := jsonx.Unmarshal(body, &gr); err != nil {
-		return nil, fmt.Errorf("gemini transform response: unmarshal: %w", err)
+		return nil, errors.New("gemini transform response: malformed body")
 	}
 
 	var textParts []string
@@ -1223,7 +1223,7 @@ func geminiTranslateToolChoice(raw jsonx.RawMessage, declaredNames []string) (*g
 		} `json:"function"`
 	}
 	if err := jsonx.Unmarshal(raw, &obj); err != nil {
-		return nil, fmt.Errorf("unrecognised tool_choice shape: %w", err)
+		return nil, newClientRequestError("tool_choice is not a recognised shape")
 	}
 	if obj.Type != "function" {
 		return nil, errors.New("unknown tool_choice object type")

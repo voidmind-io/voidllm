@@ -471,7 +471,7 @@ func (a *AnthropicAdapter) TransformRequest(body []byte, _ Model) ([]byte, error
 	if raw, ok := doc["tools"]; ok {
 		var oaiTools []openAITool
 		if err := jsonx.Unmarshal(raw, &oaiTools); err != nil {
-			return nil, fmt.Errorf("anthropic transform request: unmarshal tools: %w", err)
+			return nil, newClientRequestError("tools must be an array of function tools")
 		}
 		antTools := make([]anthropicToolDefinition, 0, len(oaiTools))
 		for _, t := range oaiTools {
@@ -554,7 +554,7 @@ func (a *AnthropicAdapter) TransformRequest(body []byte, _ Model) ([]byte, error
 				if existing, ok := doc["tool_choice"]; ok {
 					var tc anthropicToolChoice
 					if err := jsonx.Unmarshal(existing, &tc); err != nil {
-						return nil, fmt.Errorf("anthropic transform request: parallel_tool_calls: unmarshal tool_choice: %w", err)
+						return nil, newClientRequestError("tool_choice is not a recognised shape")
 					}
 					tc.DisableParallelToolUse = &disable
 					tcJSON, err := jsonx.Marshal(tc)
@@ -725,7 +725,7 @@ func (a *AnthropicAdapter) TransformRequest(body []byte, _ Model) ([]byte, error
 	if raw, ok := doc["messages"]; ok {
 		var msgs []anthropicIncomingMessage
 		if err := jsonx.Unmarshal(raw, &msgs); err != nil {
-			return nil, fmt.Errorf("anthropic transform request: unmarshal messages: %w", err)
+			return nil, newClientRequestError("messages must be an array of message objects")
 		}
 
 		// systemBlocks accumulates text blocks from every system/developer
@@ -913,7 +913,7 @@ func (a *AnthropicAdapter) TransformRequest(body []byte, _ Model) ([]byte, error
 						}
 						input, err := parseArgumentsToObject(tc.Function.Arguments)
 						if err != nil {
-							return nil, fmt.Errorf("anthropic transform request: invalid tool_call arguments: %w", err)
+							return nil, newClientRequestError("tool_call arguments must be a JSON object")
 						}
 						blocks = append(blocks, anthropicContentBlock{
 							Type:  "tool_use",
@@ -1083,7 +1083,7 @@ func (a *AnthropicAdapter) SetHeaders(req *http.Request, model Model) {
 func (a *AnthropicAdapter) TransformResponse(body []byte) ([]byte, error) {
 	var ar anthropicResponse
 	if err := jsonx.Unmarshal(body, &ar); err != nil {
-		return nil, fmt.Errorf("anthropic transform response: unmarshal: %w", err)
+		return nil, errors.New("anthropic transform response: malformed body")
 	}
 
 	var textParts []string
@@ -1117,7 +1117,7 @@ func (a *AnthropicAdapter) TransformResponse(body []byte) ([]byte, error) {
 			// FIX 7: if input is present, it must be a JSON object.
 			argsStr, err := serializeInputToArguments(block.Input)
 			if err != nil {
-				return nil, fmt.Errorf("anthropic transform response: invalid tool_use input: %w", err)
+				return nil, errors.New("anthropic transform response: invalid tool_use input")
 			}
 			toolCalls = append(toolCalls, openAIToolCall{
 				ID:   block.ID,
@@ -1608,7 +1608,7 @@ func translateToolChoice(raw jsonx.RawMessage, declaredNames []string) (*anthrop
 		} `json:"function"`
 	}
 	if err := jsonx.Unmarshal(raw, &obj); err != nil {
-		return nil, fmt.Errorf("unrecognised tool_choice shape: %w", err)
+		return nil, newClientRequestError("tool_choice is not a recognised shape")
 	}
 	if obj.Type != "function" {
 		return nil, errors.New("unknown tool_choice object type")
