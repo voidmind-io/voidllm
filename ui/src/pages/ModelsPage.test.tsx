@@ -2896,3 +2896,172 @@ describe('Drop parameters', () => {
     expect(body).not.toHaveProperty('drop_params')
   })
 })
+
+// ---------------------------------------------------------------------------
+// Tests: functional health probe tri-state
+// ---------------------------------------------------------------------------
+
+describe('Functional health probe', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const PROBE_LABEL = 'functional health probe'
+
+  async function pickProbe(container: HTMLElement, optionName: string) {
+    await userEvent.click(getComboboxByLabel(container, PROBE_LABEL))
+    await userEvent.click(await screen.findByRole('option', { name: new RegExp(optionName, 'i') }))
+  }
+
+  async function openEdit(modelName: string) {
+    await openEditDialogForModel(modelName)
+    await waitFor(() => expect(screen.getByRole('heading', { name: /edit model/i })).toBeInTheDocument())
+    return getDialog(/edit model/i)
+  }
+
+  function editSetup(model: MockModelResponse, captured: Map<string, string>) {
+    setupFetchMock(
+      [
+        ...defaultEntries(MOCK_LICENSE_NO_FALLBACK, {
+          data: [model, ...MOCK_MODELS_LIST.slice(1)],
+          has_more: false,
+        }),
+        { matcher: (u) => u.includes('/api/v1/models/model-1'), method: 'PATCH', response: model },
+      ],
+      captured,
+    )
+  }
+
+  async function createWithProbe(optionName: string | null) {
+    const captured = new Map<string, string>()
+    setupFetchMock(
+      [
+        {
+          matcher: (u) => u.includes('/api/v1/models') && !u.includes('/health'),
+          method: 'POST',
+          response: makeChatModel({ id: 'new-model', name: 'probe-model' }),
+        },
+        ...defaultEntries(),
+      ],
+      captured,
+    )
+    renderModelsPage()
+    await screen.findByText('gpt-4o')
+    await openCreateDialog()
+    const dialog = getDialog(/add model/i)
+    const nameInput = within(dialog).getByRole('textbox', { name: /^name$/i })
+    await userEvent.type(nameInput, 'probe-model')
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://api.openai.com/v1')
+    if (optionName) await pickProbe(dialog, optionName)
+    await submitDialog(dialog, /add model/i)
+    await waitFor(() => expect(captured.has('POST:/api/v1/models')).toBe(true), { timeout: 3000 })
+    return JSON.parse(captured.get('POST:/api/v1/models')!) as Record<string, unknown>
+  }
+
+  it('create omits functional_probe by default', async () => {
+    expect(await createWithProbe(null)).not.toHaveProperty('functional_probe')
+  })
+
+  it('create sends false for Off', async () => {
+    expect((await createWithProbe('^off')).functional_probe).toBe(false)
+  })
+
+  it('create sends true for On', async () => {
+    expect((await createWithProbe('^on')).functional_probe).toBe(true)
+  })
+
+  it('edit preloads the stored value and sends null when reset to default', async () => {
+    const captured = new Map<string, string>()
+    editSetup(makeChatModel({ functional_probe: false } as Partial<MockModelResponse>), captured)
+    renderModelsPage()
+    const dialog = await openEdit('gpt-4o')
+    expect(getComboboxByLabel(dialog, PROBE_LABEL)).toHaveTextContent('Off')
+    await pickProbe(dialog, '^default')
+    await submitDialog(dialog, /save changes/i)
+    await waitFor(() => expect(captured.has('PATCH:/api/v1/models/model-1')).toBe(true))
+    const body = JSON.parse(captured.get('PATCH:/api/v1/models/model-1')!)
+    expect(body.functional_probe).toBeNull()
+  })
+
+  it('edit sends the boolean when changed', async () => {
+    const captured = new Map<string, string>()
+    editSetup(makeChatModel(), captured)
+    renderModelsPage()
+    const dialog = await openEdit('gpt-4o')
+    await pickProbe(dialog, '^off')
+    await submitDialog(dialog, /save changes/i)
+    await waitFor(() => expect(captured.has('PATCH:/api/v1/models/model-1')).toBe(true))
+    expect(JSON.parse(captured.get('PATCH:/api/v1/models/model-1')!).functional_probe).toBe(false)
+  })
+
+  it('edit omits functional_probe when untouched', async () => {
+    const captured = new Map<string, string>()
+    editSetup(makeChatModel({ functional_probe: true } as Partial<MockModelResponse>), captured)
+    renderModelsPage()
+    const dialog = await openEdit('gpt-4o')
+    const timeoutInput = within(dialog).getByRole('textbox', { name: /timeout/i })
+    await userEvent.type(timeoutInput, '60s')
+    await submitDialog(dialog, /save changes/i)
+    await waitFor(() => expect(captured.has('PATCH:/api/v1/models/model-1')).toBe(true))
+    expect(JSON.parse(captured.get('PATCH:/api/v1/models/model-1')!)).not.toHaveProperty('functional_probe')
+  })
+
+  const probeDep = {
+    id: 'dep-1',
+    name: 'd1',
+    provider: 'openai',
+    base_url: 'https://api.openai.com/v1',
+    weight: 1,
+    priority: 0,
+    is_active: true,
+    functional_probe: true,
+  }
+
+  function lbSetup(deployments: unknown[], captured: Map<string, string>) {
+    const model = makeChatModel({ id: 'model-lb', name: 'lb-model', strategy: 'round-robin', deployments } as Partial<MockModelResponse>)
+    setupFetchMock(
+      [
+        { matcher: (u) => u.includes('/api/v1/models/model-lb/deployments/dep-1'), method: 'PATCH', response: probeDep },
+        { matcher: (u) => u.includes('/api/v1/models/model-lb/deployments'), method: 'POST', response: probeDep },
+        ...defaultEntries(MOCK_LICENSE_NO_FALLBACK, { data: [model], has_more: false }),
+      ],
+      captured,
+    )
+  }
+
+  it('deployment dialog sends the choice on add', async () => {
+    const captured = new Map<string, string>()
+    lbSetup([], captured)
+    await renderSettled('lb-model')
+
+    await userEvent.click(await screen.findByTitle('Add deployment'))
+    const dialog = getDialog(/add deployment/i)
+    await dialogFocused()
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'd2')
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://api.openai.com/v1')
+    await pickProbe(dialog, '^off')
+    await submitDialog(dialog, /add deployment/i)
+    const key = 'POST:/api/v1/models/model-lb/deployments'
+    await waitFor(() => expect(captured.has(key)).toBe(true))
+    expect(JSON.parse(captured.get(key)!).functional_probe).toBe(false)
+  })
+
+  it('deployment dialog preloads the value and sends null to clear on edit', async () => {
+    const captured = new Map<string, string>()
+    lbSetup([probeDep], captured)
+    await renderSettled('lb-model')
+
+    const row = screen.getByText('lb-model').closest('tr')
+    if (!row) throw new Error('row not found')
+    await userEvent.click(within(row).getByRole('button', { name: 'Expand row' }))
+    await userEvent.click(await screen.findByTitle('Edit deployment'))
+    const dialog = getDialog(/edit deployment/i)
+    await dialogFocused()
+    expect(getComboboxByLabel(dialog, PROBE_LABEL)).toHaveTextContent('On')
+    await pickProbe(dialog, '^default')
+    await submitDialog(dialog, /save changes/i)
+    const key = 'PATCH:/api/v1/models/model-lb/deployments/dep-1'
+    await waitFor(() => expect(captured.has(key)).toBe(true))
+    expect(JSON.parse(captured.get(key)!).functional_probe).toBeNull()
+  })
+})

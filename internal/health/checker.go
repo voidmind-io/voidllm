@@ -67,6 +67,24 @@ type probeTarget struct {
 	// functionalModel is the concrete model id functional probes of a pattern
 	// entry send. Empty means the functional probe is skipped.
 	functionalModel string
+	// functionalDisabled is true when the effective functional_probe flag of
+	// this target is false. The functional probe is then skipped with
+	// ErrProbeNotApplicable so no billable request is sent.
+	functionalDisabled bool
+}
+
+// functionalProbeDisabled reports whether the effective functional_probe flag
+// is false. A deployment value overrides the model value; nil at both levels
+// follows the global setting, which is the master switch and is applied by the
+// scheduler (the functional level only runs when it is enabled).
+func functionalProbeDisabled(model, deployment *bool) bool {
+	if deployment != nil {
+		return !*deployment
+	}
+	if model != nil {
+		return !*model
+	}
+	return false
 }
 
 // asProbeTarget converts t to the exported ProbeTarget shape that
@@ -290,6 +308,8 @@ func (c *Checker) runAll(level probeLevel) {
 				bedrockRoleARN:  m.BedrockRoleARN,
 				pattern:         m.IsPattern(),
 				functionalModel: m.ProbeModel,
+
+				functionalDisabled: functionalProbeDisabled(m.FunctionalProbe, nil),
 			}
 			c.runOne(t, level)
 			continue
@@ -313,6 +333,8 @@ func (c *Checker) runAll(level probeLevel) {
 				bedrockRoleARN:  d.BedrockRoleARN,
 				pattern:         m.IsPattern(),
 				functionalModel: m.ProbeModel,
+
+				functionalDisabled: functionalProbeDisabled(m.FunctionalProbe, d.FunctionalProbe),
 			}
 			c.runOne(t, level)
 		}
@@ -549,10 +571,14 @@ func probeModels(ctx context.Context, client *http.Client, signer proxy.BedrockS
 }
 
 // probeFunctional dispatches to the appropriate functional probe based on the
-// target's model type. Image, audio_transcription, and tts models are skipped
+// target's model type. A target with functional_probe disabled is skipped
+// first. Image, audio_transcription, and tts models are skipped
 // (ErrProbeNotApplicable) because they are too expensive or require special
 // binary input to probe meaningfully.
 func probeFunctional(ctx context.Context, client *http.Client, signer proxy.BedrockSigner, t probeTarget) (int64, error) {
+	if t.functionalDisabled {
+		return 0, ErrProbeNotApplicable
+	}
 	if t.pattern {
 		// A pattern entry has no concrete model to call. Without a probe
 		// model the functional probe is skipped, never sent with the pattern

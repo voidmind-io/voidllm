@@ -213,6 +213,59 @@ function piiFilterFromResponse(value: boolean | undefined | null): string {
   return 'default'
 }
 
+const FUNCTIONAL_PROBE_OPTIONS = [
+  {
+    value: 'default',
+    label: 'Default (follow global setting)',
+    description: 'Probed only when functional health probes are enabled globally.',
+  },
+  {
+    value: 'true',
+    label: 'On',
+    description: 'Probed with a real request whenever functional probes run globally.',
+  },
+  {
+    value: 'false',
+    label: 'Off',
+    description: 'Never sent a functional probe; the functional status shows as not checked.',
+  },
+]
+
+const FUNCTIONAL_PROBE_HELP =
+  'Functional probes send real requests to the upstream, which are billed by paid providers. Turn them off for paid models. The global health check setting stays the master switch.'
+
+/** Computes the functional_probe patch value for an update: undefined when unchanged, null to clear. */
+function functionalProbePatch(
+  selected: string,
+  current: boolean | null | undefined,
+): boolean | null | undefined {
+  const next = piiFilterToParam(selected)
+  if (next === (current ?? undefined)) return undefined
+  return next ?? null
+}
+
+interface FunctionalProbeFieldProps {
+  value: string
+  onChange: (value: string) => void
+  disabled?: boolean
+}
+
+/** Select for the tri-state functional health probe setting of a model or deployment. */
+function FunctionalProbeField({ value, onChange, disabled }: FunctionalProbeFieldProps) {
+  return (
+    <div>
+      <Select
+        label="Functional health probe"
+        options={FUNCTIONAL_PROBE_OPTIONS}
+        value={value}
+        onChange={onChange}
+        disabled={disabled}
+      />
+      <p className="text-xs text-text-tertiary mt-1">{FUNCTIONAL_PROBE_HELP}</p>
+    </div>
+  )
+}
+
 const typeLabels: Record<string, string> = {
   chat: 'Chat',
   embedding: 'Embedding',
@@ -542,6 +595,7 @@ function DeploymentDialog({ modelId, deployment, onClose }: DeploymentDialogProp
   const [bedrockRoleArn, setBedrockRoleArn] = useState(deployment?.bedrock_role_arn ?? '')
   const [weight, setWeight] = useState(String(deployment?.weight ?? 1))
   const [priority, setPriority] = useState(String(deployment?.priority ?? 0))
+  const [functionalProbe, setFunctionalProbe] = useState(() => piiFilterFromResponse(deployment?.functional_probe))
   const [errors, setErrors] = useState<DeploymentFormErrors>({})
 
   const createDeployment = useCreateDeployment()
@@ -566,6 +620,7 @@ function DeploymentDialog({ modelId, deployment, onClose }: DeploymentDialogProp
     setBedrockRoleArn('')
     setWeight('1')
     setPriority('0')
+    setFunctionalProbe('default')
     setErrors({})
     onClose()
   }
@@ -630,6 +685,8 @@ function DeploymentDialog({ modelId, deployment, onClose }: DeploymentDialogProp
       }
       if (!isNaN(parsedWeight) && parsedWeight !== deployment.weight) params.weight = parsedWeight
       if (!isNaN(parsedPriority) && parsedPriority !== deployment.priority) params.priority = parsedPriority
+      const functionalProbePatchValue = functionalProbePatch(functionalProbe, deployment.functional_probe)
+      if (functionalProbePatchValue !== undefined) params.functional_probe = functionalProbePatchValue
 
       updateDeployment.mutate(
         { modelId, deploymentId: deployment.id, params },
@@ -660,6 +717,7 @@ function DeploymentDialog({ modelId, deployment, onClose }: DeploymentDialogProp
             bedrock_role_arn: isIam && bedrockRoleArn.trim() ? bedrockRoleArn.trim() : undefined,
             weight: !isNaN(parsedWeight) ? parsedWeight : 1,
             priority: !isNaN(parsedPriority) ? parsedPriority : 0,
+            functional_probe: piiFilterToParam(functionalProbe),
           },
         },
         {
@@ -773,6 +831,7 @@ function DeploymentDialog({ modelId, deployment, onClose }: DeploymentDialogProp
             disabled={isPending}
           />
         </div>
+        <FunctionalProbeField value={functionalProbe} onChange={setFunctionalProbe} disabled={isPending} />
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={handleClose} disabled={isPending}>
             Cancel
@@ -932,6 +991,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
   const [timeout, setTimeout] = useState('')
   const [dropParams, setDropParams] = useState<string[]>([])
   const [piiFilter, setPiiFilter] = useState('default')
+  const [functionalProbe, setFunctionalProbe] = useState('default')
 
   // Load-balanced fields
   const [strategy, setStrategy] = useState('round-robin')
@@ -992,6 +1052,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
     setMaxRetries('')
     setFallbackModelName('')
     setPiiFilter('default')
+    setFunctionalProbe('default')
     setDeployments([])
     setShowDeploymentForm(false)
     setEditingDeployment(null)
@@ -1225,6 +1286,8 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
       if (isPattern && probeModel.trim()) params.probe_model = probeModel.trim()
       const piiFilterValue = piiFilterToParam(piiFilter)
       if (piiFilterValue !== undefined) params.pii_filter = piiFilterValue
+      const functionalProbeValue = piiFilterToParam(functionalProbe)
+      if (functionalProbeValue !== undefined) params.functional_probe = functionalProbeValue
 
       createModel.mutate(params, {
         onSuccess: () => {
@@ -1277,6 +1340,8 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
       if (isPattern && probeModel.trim()) params.probe_model = probeModel.trim()
       const piiFilterValueLB = piiFilterToParam(piiFilter)
       if (piiFilterValueLB !== undefined) params.pii_filter = piiFilterValueLB
+      const functionalProbeValueLB = piiFilterToParam(functionalProbe)
+      if (functionalProbeValueLB !== undefined) params.functional_probe = functionalProbeValueLB
 
       submittingRef.current = true
       setSaving(true)
@@ -1923,6 +1988,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
                 Controls PII anonymization for requests to this model. Default applies network-based rules.
               </p>
             </div>
+            <FunctionalProbeField value={functionalProbe} onChange={setFunctionalProbe} disabled={isPending} />
           </div>
         </details>
 
@@ -1986,6 +2052,7 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
   const [dropParams, setDropParams] = useState<string[]>(model.drop_params ?? [])
   const [fallbackModelName, setFallbackModelName] = useState(model.fallback_model_name ?? '')
   const [piiFilter, setPiiFilter] = useState(() => piiFilterFromResponse(model.pii_filter))
+  const [functionalProbe, setFunctionalProbe] = useState(() => piiFilterFromResponse(model.functional_probe))
 
   const updateModel = useUpdateModel()
   const { toast } = useToast()
@@ -2170,6 +2237,9 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
       // Send null to clear (reset to default), boolean to set explicitly.
       params.pii_filter = newPiiFilter ?? null
     }
+
+    const functionalProbePatchValue = functionalProbePatch(functionalProbe, model.functional_probe)
+    if (functionalProbePatchValue !== undefined) params.functional_probe = functionalProbePatchValue
 
     if (Object.keys(params).length === 0) {
       onClose()
@@ -2409,6 +2479,7 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
             Controls PII anonymization for requests to this model. Default applies network-based rules.
           </p>
         </div>
+        <FunctionalProbeField value={functionalProbe} onChange={setFunctionalProbe} disabled={updateModel.isPending} />
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={onClose} disabled={updateModel.isPending}>
             Cancel

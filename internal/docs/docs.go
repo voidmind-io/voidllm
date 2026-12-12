@@ -9163,6 +9163,10 @@ const docTemplate = `{
                     "description": "BedrockRoleARN is an optional IAM role to assume. Only valid with bedrock_auth \"iam\".",
                     "type": "string"
                 },
+                "functional_probe": {
+                    "description": "FunctionalProbe overrides the model-level functional health probe flag.\nOmit to inherit from the model; true probes (real, billable requests),\nfalse never probes.",
+                    "type": "boolean"
+                },
                 "gcp_location": {
                     "description": "GCPLocation is the Google Cloud region (e.g. \"us-central1\"). Required when provider is \"vertex\".",
                     "type": "string"
@@ -9341,6 +9345,10 @@ const docTemplate = `{
                 "fallback_model_name": {
                     "description": "FallbackModelName is the name of the model to try if all deployments of\nthis model are unavailable. Requires an Enterprise license with the\nfallback_chains feature. Leave empty to disable fallback.",
                     "type": "string"
+                },
+                "functional_probe": {
+                    "description": "FunctionalProbe controls functional health probes (real, billable\nrequests) for this model. Omit to follow the global health check\nsetting; true probes, false never probes.",
+                    "type": "boolean"
                 },
                 "gcp_location": {
                     "description": "GCPLocation is the Google Cloud region (e.g. \"us-central1\"). Required when provider is \"vertex\".",
@@ -9637,6 +9645,10 @@ const docTemplate = `{
                 },
                 "created_at": {
                     "type": "string"
+                },
+                "functional_probe": {
+                    "description": "FunctionalProbe is the per-deployment functional health probe override.\nNil inherits from the model; true probes; false never probes.",
+                    "type": "boolean"
                 },
                 "gcp_location": {
                     "description": "GCPLocation is the Google Cloud region. Non-empty only for provider \"vertex\".",
@@ -10234,6 +10246,10 @@ const docTemplate = `{
                 "fallback_model_name": {
                     "description": "FallbackModelName is the name of the fallback model, or empty when none\nis configured.",
                     "type": "string"
+                },
+                "functional_probe": {
+                    "description": "FunctionalProbe is the per-model functional health probe override. Nil\nfollows the global setting; true probes; false never probes.",
+                    "type": "boolean"
                 },
                 "gcp_location": {
                     "description": "GCPLocation is the Google Cloud region. Non-empty only for provider \"vertex\".",
@@ -11506,6 +11522,10 @@ const docTemplate = `{
                     "description": "BedrockRoleARN, when non-nil, replaces the Bedrock role ARN. An empty\nstring unsets it.",
                     "type": "string"
                 },
+                "functional_probe": {
+                    "description": "FunctionalProbe, when non-nil, replaces the functional health probe\noverride. Omit the field to leave it unchanged; send null to clear it and\ninherit from the model.",
+                    "type": "boolean"
+                },
                 "gcp_location": {
                     "description": "GCPLocation, when non-nil, replaces the stored Google Cloud region.",
                     "type": "string"
@@ -11633,6 +11653,10 @@ const docTemplate = `{
                 "fallback_model_name": {
                     "description": "FallbackModelName, when non-nil, replaces the fallback model. Pass a\npointer to an empty string to clear the fallback. Requires Enterprise\nlicense with the fallback_chains feature when setting a non-empty value.",
                     "type": "string"
+                },
+                "functional_probe": {
+                    "description": "FunctionalProbe, when non-nil, replaces the functional health probe\noverride. true probes, false never probes. Omit the field to leave it\nunchanged; send null to clear it and follow the global setting.",
+                    "type": "boolean"
                 },
                 "gcp_location": {
                     "description": "GCPLocation, when non-nil, replaces the Google Cloud region.",

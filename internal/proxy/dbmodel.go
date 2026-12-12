@@ -84,6 +84,7 @@ func ModelFromDB(ctx context.Context, store *db.DB, encKey []byte, m *db.Model, 
 			Weight:          dep.Weight,
 			Priority:        dep.Priority,
 			PIIFilter:       dep.PIIFilter,
+			FunctionalProbe: dep.FunctionalProbe,
 		})
 	}
 
@@ -116,6 +117,7 @@ func ModelFromDB(ctx context.Context, store *db.DB, encKey []byte, m *db.Model, 
 		Deployments:       deployments,
 		FallbackModelName: fallbackName,
 		PIIFilter:         m.PIIFilter,
+		FunctionalProbe:   m.FunctionalProbe,
 		ProbeModel:        m.ProbeModel,
 		MatchPrefix:       m.MatchPrefix,
 	}, nil

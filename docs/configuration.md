@@ -170,6 +170,30 @@ rejected at startup (YAML) or with a 400 (Admin API: `drop_params` on create and
 an empty list clears it). The option is per model and not available on individual
 deployments.
 
+**Functional health probes.** `settings.health_check.functional.enabled` turns the
+functional probe on for the whole instance. The probe sends a real request to the
+upstream, so on paid providers every interval costs tokens. `functional_probe` on a model
+or deployment decides per target: `true` probes it, `false` never probes it (its status
+shows "not checked" for the functional level), and leaving it out follows the global
+setting. A deployment value overrides the model value. The global switch stays the master
+switch: when `health_check.functional.enabled` is `false`, no functional probe runs, even
+for targets with `functional_probe: true`. In the Admin API the field is `functional_probe`
+on models and deployments (send `null` on update to clear it); the UI offers it as
+"Functional health probe: Default / On / Off".
+
+```yaml
+models:
+  - name: local-llama          # self-hosted: probing is free
+    provider: vllm
+    base_url: http://vllm:8000/v1
+    functional_probe: true
+  - name: gpt-4o               # paid provider: reachability probes only
+    provider: openai
+    base_url: https://api.openai.com/v1
+    api_key: ${OPENAI_API_KEY}
+    functional_probe: false
+```
+
 ### Pattern entries
 
 A model with `match: prefix` and a name that ends with a single `*` is a pattern entry. It
