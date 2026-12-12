@@ -758,3 +758,86 @@ describe('EditMCPServerDialog - switching tabs keeps the OAuth configuration', (
     expect(await within(dialog).findByText(/stored credentials are removed/i)).toBeInTheDocument()
   })
 })
+
+// ---------------------------------------------------------------------------
+// Tests: instance Code Mode state
+// ---------------------------------------------------------------------------
+
+const OFF_TEXT = 'Code Mode is off on this instance. Enable it with settings.mcp.code_mode.enabled.'
+
+function codeModeEntries(enabled: boolean, servers: MockMCPServerResponse[]): FetchMockEntry[] {
+  return [
+    {
+      matcher: (u) => u.includes('/api/v1/mcp-servers/protocol-versions'),
+      method: 'GET',
+      response: { supported_protocol_versions: ['2025-11-25'], code_mode_enabled: enabled },
+    },
+    { matcher: (u) => u.includes('/tools'), method: 'GET', response: [] },
+    {
+      matcher: (u) => u.includes('/test'),
+      method: 'POST',
+      response: { success: true, tools: 7 },
+    },
+    ...defaultEntries(servers),
+  ]
+}
+
+async function expandRow(name: string) {
+  const nameEl = await screen.findByText(name)
+  const row = nameEl.closest('tr')
+  if (!row) throw new Error('row not found')
+  await userEvent.click(within(row).getByRole('button', { name: /expand row/i }))
+  return row
+}
+
+describe('MCPServersPage - instance Code Mode state', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows the info line, disables toggles and hides Refresh when Code Mode is off', async () => {
+    setupFetchMock(codeModeEntries(false, [makeServer()]))
+    renderMCPServersPage()
+    expect(await screen.findByText(OFF_TEXT)).toBeInTheDocument()
+    expect(await screen.findByRole('switch', { name: /code mode/i })).toBeDisabled()
+    await expandRow('GitHub MCP')
+    expect(await screen.findByText('Tool list needs Code Mode')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /refresh tools/i })).not.toBeInTheDocument()
+  })
+
+  it('changes nothing when Code Mode is on', async () => {
+    setupFetchMock(codeModeEntries(true, [makeServer()]))
+    renderMCPServersPage()
+    await screen.findByText('GitHub MCP')
+    await waitFor(() => expect(screen.getByRole('switch', { name: /code mode/i })).toBeEnabled())
+    expect(screen.queryByText(OFF_TEXT)).not.toBeInTheDocument()
+    await expandRow('GitHub MCP')
+    expect(await screen.findByRole('button', { name: /refresh tools/i })).toBeInTheDocument()
+    expect(screen.queryByText('Tool list needs Code Mode')).not.toBeInTheDocument()
+  })
+
+  it('keeps Refresh for oauth_user servers when Code Mode is off', async () => {
+    setupFetchMock(codeModeEntries(false, [makeServer({ auth_type: 'oauth_user' })]))
+    renderMCPServersPage()
+    await screen.findByText(OFF_TEXT)
+    await expandRow('GitHub MCP')
+    expect(await screen.findByRole('button', { name: /refresh tools/i })).toBeInTheDocument()
+  })
+
+  it('keeps Refresh for the built-in server when Code Mode is off', async () => {
+    setupFetchMock(codeModeEntries(false, [makeServer({ source: 'builtin', alias: 'voidllm', name: 'VoidLLM' })]))
+    renderMCPServersPage()
+    await screen.findByText(OFF_TEXT)
+    await expandRow('VoidLLM')
+    expect(await screen.findByRole('button', { name: /refresh tools/i })).toBeInTheDocument()
+  })
+
+  it('shows the tool count when testing the built-in server', async () => {
+    setupFetchMock(codeModeEntries(false, [makeServer({ source: 'builtin', alias: 'voidllm', name: 'VoidLLM' })]))
+    renderMCPServersPage()
+    const row = (await screen.findByText('VoidLLM')).closest('tr')
+    if (!row) throw new Error('row not found')
+    await userEvent.click(within(row).getByRole('button', { name: /test connection/i }))
+    expect(await screen.findByText('Connection successful (7 tools)')).toBeInTheDocument()
+  })
+})

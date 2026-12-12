@@ -99,6 +99,8 @@ export interface TestMCPServerResponse {
 export interface MCPProtocolVersionsResponse {
   /** MCP specification revisions VoidLLM understands, newest first. */
   supported_protocol_versions: string[]
+  /** Whether Code Mode is enabled on this instance. */
+  code_mode_enabled: boolean
 }
 
 export interface ProtocolVersionOption {
@@ -129,6 +131,18 @@ export function useMCPProtocolVersions() {
     queryFn: ({ signal }) => apiClient<MCPProtocolVersionsResponse>('/mcp-servers/protocol-versions', { signal }),
     staleTime: Infinity,
   })
+}
+
+export const CODE_MODE_OFF_MESSAGE =
+  'Code Mode is off on this instance. Enable it with settings.mcp.code_mode.enabled.'
+
+/**
+ * Whether Code Mode is known to be off on this instance. Unknown (still
+ * loading or failed) counts as not off, so nothing flashes or gets hidden.
+ */
+export function useCodeModeOff(): boolean {
+  const { data } = useMCPProtocolVersions()
+  return data?.code_mode_enabled === false
 }
 
 export function invalidateMCPServerQueries(queryClient: QueryClient): void {
@@ -254,10 +268,10 @@ export interface MCPToolResponse {
   blocked: boolean
 }
 
-export function useMCPServerTools(serverId: string) {
+export function useMCPServerTools(serverId: string, enabled = true) {
   return useQuery<MCPToolResponse[]>({
     queryKey: ['mcp-server-tools', serverId],
     queryFn: ({ signal }) => apiClient<MCPToolResponse[]>(`/mcp-servers/${serverId}/tools`, { signal }),
-    enabled: !!serverId,
+    enabled: !!serverId && enabled,
   })
 }

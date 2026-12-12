@@ -23,6 +23,8 @@ import {
   useMCPServerTools,
   invalidateMCPServerQueries,
   useMCPProtocolVersions,
+  useCodeModeOff,
+  CODE_MODE_OFF_MESSAGE,
   protocolVersionOptions,
 } from '../hooks/useMCPServers'
 import type { MCPServerResponse, CreateMCPServerParams, UpdateMCPServerParams } from '../hooks/useMCPServers'
@@ -1273,7 +1275,10 @@ function IconChevronDown() {
 function ServerExpandedRow({ server, canModify, health }: ServerExpandedRowProps) {
   const [configOpen, setConfigOpen] = useState(false)
   const [configFormat, setConfigFormat] = useState<MCPConfigFormat>('claude-code')
-  const { data: tools, isLoading: toolsLoading } = useMCPServerTools(server.id)
+  const codeModeOff = useCodeModeOff()
+  // With Code Mode off, only built-in and per-user OAuth servers can list or refresh tools.
+  const toolsNeedCodeMode = codeModeOff && server.source !== 'builtin' && server.auth_type !== 'oauth_user'
+  const { data: tools, isLoading: toolsLoading } = useMCPServerTools(server.id, !toolsNeedCodeMode)
   const addEntry = useAddBlocklistEntry()
   const removeEntry = useRemoveBlocklistEntry()
   const refreshTools = useRefreshMCPServerTools()
@@ -1390,7 +1395,7 @@ function ServerExpandedRow({ server, canModify, health }: ServerExpandedRowProps
                 </button>
               ))}
             </div>
-            {server.alias === 'voidllm' && (
+            {server.alias === 'voidllm' && !codeModeOff && (
               <button
                 type="button"
                 onClick={() => handleCopyConfig(true)}
@@ -1419,12 +1424,15 @@ function ServerExpandedRow({ server, canModify, health }: ServerExpandedRowProps
               config={generateMCPConfig(server.alias, false, configFormat)}
               onCopy={() => toast({ variant: 'success', message: 'Copied to clipboard' })}
             />
-            {server.alias === 'voidllm' && (
+            {server.alias === 'voidllm' && !codeModeOff && (
               <ClientConfigSnippet
                 label="Code Mode (all tools)"
                 config={generateMCPConfig(server.alias, true, configFormat)}
                 onCopy={() => toast({ variant: 'success', message: 'Copied to clipboard' })}
               />
+            )}
+            {server.alias === 'voidllm' && codeModeOff && (
+              <p className="text-xs text-text-tertiary">Code Mode config unavailable. {CODE_MODE_OFF_MESSAGE}</p>
             )}
           </div>
         )}
@@ -1435,19 +1443,23 @@ function ServerExpandedRow({ server, canModify, health }: ServerExpandedRowProps
         <span className="text-xs font-medium uppercase tracking-wider text-text-tertiary">
           Tools
         </span>
-        <button
-          type="button"
-          onClick={handleRefresh}
-          disabled={refreshTools.isPending}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs text-text-secondary hover:text-text-primary hover:bg-bg-tertiary transition-colors disabled:opacity-40"
-        >
-          <IconRefresh />
-          {refreshTools.isPending ? 'Refreshing…' : 'Refresh Tools'}
-        </button>
+        {!toolsNeedCodeMode && (
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={refreshTools.isPending}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs text-text-secondary hover:text-text-primary hover:bg-bg-tertiary transition-colors disabled:opacity-40"
+          >
+            <IconRefresh />
+            {refreshTools.isPending ? 'Refreshing…' : 'Refresh Tools'}
+          </button>
+        )}
       </div>
 
       {/* Tools list */}
-      {toolsLoading ? (
+      {toolsNeedCodeMode ? (
+        <p className="text-xs text-text-tertiary py-1">Tool list needs Code Mode</p>
+      ) : toolsLoading ? (
         <div className="space-y-1.5">
           {[1, 2, 3].map((i) => (
             <div key={i} className="h-10 bg-bg-tertiary rounded animate-pulse" />
@@ -1557,6 +1569,7 @@ export default function MCPServersPage() {
 
   const deleteServer = useDeleteMCPServer()
   const toggleServer = useToggleMCPServer()
+  const codeModeOff = useCodeModeOff()
   const updateServer = useUpdateMCPServer()
   const testServer = useTestMCPServer()
   const { toast, update } = useToast()
@@ -1680,6 +1693,7 @@ export default function MCPServersPage() {
       render: (row) => {
         const canToggle = manages(row)
         return (
+          <span title={codeModeOff ? CODE_MODE_OFF_MESSAGE : undefined}>
           <Toggle
             aria-label={`Toggle ${row.name} Code Mode`}
             checked={row.code_mode_enabled}
@@ -1698,10 +1712,12 @@ export default function MCPServersPage() {
             }
             disabled={
               !canToggle ||
+              codeModeOff ||
               (updateServer.isPending && updateServer.variables?.serverId === row.id)
             }
             size="sm"
           />
+          </span>
         )
       },
     },
@@ -1808,6 +1824,10 @@ export default function MCPServersPage() {
           ) : undefined
         }
       />
+
+      {codeModeOff && (
+        <p className="mb-4 text-sm text-text-secondary">{CODE_MODE_OFF_MESSAGE}</p>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <StatCard
