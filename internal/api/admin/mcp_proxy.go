@@ -594,7 +594,7 @@ func (h *Handler) HandleMCPProxy(c fiber.Ctx) error {
 		h.recordMCPForwardOutcome(ki, alias, meta, time.Since(start), "transport_error", "call")
 		h.Log.ErrorContext(c.Context(), "mcp proxy: transport error",
 			slog.String("server", alias),
-			slog.String("error", callErr.Error()))
+			slog.String("error", mcp.TransportErrCategory(callErr)))
 		return c.Status(fiber.StatusBadGateway).JSON(
 			mcp.NewErrorResponse(nil, mcp.CodeInternalError, "upstream MCP server unavailable"))
 	}
@@ -758,12 +758,12 @@ func (h *Handler) HandleMCPProxy(c fiber.Ctx) error {
 			if errors.Is(copyErr, errStreamMaxBytesExceeded) {
 				logger.LogAttrs(context.Background(), slog.LevelDebug, "mcp proxy: stream ended before completion",
 					slog.String("server", alias),
-					slog.String("error", copyErr.Error()),
+					slog.String("error", "size_limit"),
 					slog.Int64("max_bytes", maxBytes))
 			} else {
 				logger.LogAttrs(context.Background(), slog.LevelDebug, "mcp proxy: stream ended before completion",
 					slog.String("server", alias),
-					slog.String("error", copyErr.Error()))
+					slog.String("error", mcp.TransportErrCategory(copyErr)))
 			}
 			h.recordMCPForwardOutcome(ki, alias, meta, duration, "transport_error", "stream")
 			return
@@ -1326,7 +1326,7 @@ func (h *Handler) CallMCPTool(ctx context.Context, ki *auth.KeyInfo, serverAlias
 		return nil, h.userAuthRequiredToolError(serverAlias, server, ki)
 	}
 	if callErr != nil {
-		return nil, fmt.Errorf("CallMCPTool %s/%s: transport: %w", serverAlias, toolName, mcp.SanitizeDialError(callErr))
+		return nil, fmt.Errorf("CallMCPTool %s/%s: transport: %w", serverAlias, toolName, mcp.SanitizeTransportError(callErr))
 	}
 
 	return callResult.Body, nil
@@ -1399,7 +1399,7 @@ func (h *Handler) MakeToolFetcher() mcp.ToolFetcher {
 
 		listing, err := transport.ListTools(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("tool fetcher %s: list tools: %w", serverID, mcp.SanitizeDialError(err))
+			return nil, fmt.Errorf("tool fetcher %s: list tools: %w", serverID, mcp.SanitizeTransportError(err))
 		}
 		return listing, nil
 	}
@@ -1452,7 +1452,7 @@ func (h *Handler) MakeUserToolFetcher() mcp.UserToolFetcher {
 		}
 		listing, err := transport.ListTools(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("user tool fetcher %s: list tools: %w", serverID, mcp.SanitizeDialError(err))
+			return nil, fmt.Errorf("user tool fetcher %s: list tools: %w", serverID, mcp.SanitizeTransportError(err))
 		}
 		return listing, nil
 	}

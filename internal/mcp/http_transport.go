@@ -266,7 +266,7 @@ func isBlockedV4(addr netip.Addr) bool {
 // Dial guard errors. Their messages are fixed strings that never include the
 // address, because callers may return them to API users. net/http wraps them
 // in errors whose text does add the remote address, so API-facing code must
-// pass dial errors through SanitizeDialError before returning them.
+// pass dial errors through SanitizeTransportError before returning them.
 var (
 	// ErrDialInternalBlocked is returned by the dial guard for loopback,
 	// private, link-local, and other internal destinations.
@@ -275,19 +275,6 @@ var (
 	// metadata service address.
 	ErrDialMetadataBlocked = errors.New("connection to cloud metadata service blocked")
 )
-
-// SanitizeDialError returns ErrDialMetadataBlocked or ErrDialInternalBlocked
-// when err wraps one of them, discarding the wrapping text that carries the
-// remote address. Any other error is returned unchanged.
-func SanitizeDialError(err error) error {
-	switch {
-	case errors.Is(err, ErrDialMetadataBlocked):
-		return ErrDialMetadataBlocked
-	case errors.Is(err, ErrDialInternalBlocked):
-		return ErrDialInternalBlocked
-	}
-	return err
-}
 
 // checkDialAddress is the dial-time guard: it returns an error unless address
 // ("host:port" or a bare host) is a parseable IP that IsBlockedAddr accepts.

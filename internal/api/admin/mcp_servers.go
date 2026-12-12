@@ -1998,7 +1998,7 @@ func (h *Handler) TestMCPServerConnection(c fiber.Ctx) error {
 		}
 		return c.JSON(testMCPServerResponse{
 			Success: false,
-			Error:   mcp.SanitizeDialError(probeErr).Error(),
+			Error:   testConnectionErrorMessage(probeErr),
 		})
 	}
 	return c.JSON(testMCPServerResponse{
@@ -2123,4 +2123,36 @@ func callerUserID(c fiber.Ctx) string {
 		return ki.UserID
 	}
 	return ""
+}
+
+// testConnectionErrorMessage maps a failed connection-test probe to an admin
+// readable message built only from fixed text. The probe error itself is never
+// echoed, because it can quote upstream response bytes or remote addresses.
+func testConnectionErrorMessage(err error) string {
+	sanitized := mcp.SanitizeTransportError(err)
+	var te *mcp.TransportError
+	if !errors.As(sanitized, &te) {
+		return sanitized.Error()
+	}
+	switch te.Category() {
+	case "connection_refused":
+		return "connection refused by the server"
+	case "connection_reset":
+		return "connection reset by the server"
+	case "timeout":
+		return "timed out"
+	case "canceled":
+		return "request canceled"
+	case "dns_failed":
+		return "DNS lookup failed"
+	case "tls_failed":
+		return "TLS handshake failed"
+	case "read_failed":
+		return "failed to read the server response"
+	case "duplicate_tool":
+		return "server listed the same tool name more than once"
+	case "tools_list_limit":
+		return "server tool listing exceeded the allowed limits"
+	}
+	return "connection to the server failed"
 }

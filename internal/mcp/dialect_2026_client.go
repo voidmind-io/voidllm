@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -68,20 +69,20 @@ func (d *dialect2026Client) Prepare(req *CallRequest, _ *UpstreamState) ([]byte,
 
 	var top map[string]jsonx.RawMessage
 	if err := jsonx.Unmarshal(raw, &top); err != nil {
-		return nil, nil, fmt.Errorf("dialect2026 client: parse outbound request: %w", err)
+		return nil, nil, errors.New("dialect2026 client: parse outbound request: malformed JSON")
 	}
 
 	var method string
 	if m, ok := top["method"]; ok {
 		if err := jsonx.Unmarshal(m, &method); err != nil {
-			return nil, nil, fmt.Errorf("dialect2026 client: parse outbound method: %w", err)
+			return nil, nil, errors.New("dialect2026 client: parse outbound method: malformed JSON")
 		}
 	}
 
 	var params map[string]jsonx.RawMessage
 	if p, ok := top["params"]; ok && len(p) > 0 {
 		if err := jsonx.Unmarshal(p, &params); err != nil {
-			return nil, nil, fmt.Errorf("dialect2026 client: parse outbound params: %w", err)
+			return nil, nil, errors.New("dialect2026 client: parse outbound params: malformed JSON")
 		}
 	}
 	if params == nil {
@@ -93,7 +94,7 @@ func (d *dialect2026Client) Prepare(req *CallRequest, _ *UpstreamState) ([]byte,
 	var meta map[string]jsonx.RawMessage
 	if existingMeta, ok := params["_meta"]; ok && len(existingMeta) > 0 {
 		if err := jsonx.Unmarshal(existingMeta, &meta); err != nil {
-			return nil, nil, fmt.Errorf("dialect2026 client: parse outbound _meta: %w", err)
+			return nil, nil, errors.New("dialect2026 client: parse outbound _meta: malformed JSON")
 		}
 	}
 	if meta == nil {
