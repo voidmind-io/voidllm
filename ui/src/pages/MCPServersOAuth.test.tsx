@@ -949,6 +949,23 @@ describe('client registration choice', () => {
     expect(within(dialog).queryByTestId('oauth-discovery')).not.toBeInTheDocument()
   })
 
+  it('shows the redirect URI and issuer to register when a client is required', async () => {
+    const dialog = await openCreate([
+      checkRoute(400, {
+        error: {
+          code: 'oauth_client_required',
+          message: 'Enter a client ID.',
+          details: { issuer: 'https://auth.example.com', redirect_uri: 'https://voidllm.example.com/cb' },
+        },
+      }),
+    ])
+    await userEvent.click(within(dialog).getByRole('button', { name: /check server/i }))
+    const hint = await within(dialog).findByTestId('oauth-register-hint')
+    expect(hint).toHaveTextContent(/register this redirect uri with the provider, then enter the client id under advanced/i)
+    expect(hint).toHaveTextContent('https://voidllm.example.com/cb')
+    expect(hint).toHaveTextContent('https://auth.example.com')
+  })
+
   it('hides the check result when the registration or the client id changes', async () => {
     const dialog = await openCreate([
       checkRoute(200, { issuer: 'i', scopes: '', client_mode: 'dcr', redirect_uri: 'https://x/cb' }),

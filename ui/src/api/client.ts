@@ -9,12 +9,15 @@ const DEFAULT_TIMEOUT_MS = 15_000
 export class ApiError extends Error {
   status: number
   code?: string
+  /** Extra string fields the server attached to the error, when any. */
+  details?: Record<string, string>
 
-  constructor(status: number, message: string, code?: string) {
+  constructor(status: number, message: string, code?: string, details?: Record<string, string>) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.details = details
   }
 }
 
@@ -68,8 +71,8 @@ const apiClient = async <T>(endpoint: string, options?: ApiClientOptions): Promi
       if (wrapAbort(err) !== err) throw wrapAbort(err)
       error = { error: { message: res.statusText } }
     }
-    const body = error as { error?: { message?: string; code?: string } }
-    throw new ApiError(res.status, body?.error?.message ?? 'Unknown error', body?.error?.code)
+    const body = error as { error?: { message?: string; code?: string; details?: Record<string, string> } }
+    throw new ApiError(res.status, body?.error?.message ?? 'Unknown error', body?.error?.code, body?.error?.details)
   }
 
   if (res.status === 204) {

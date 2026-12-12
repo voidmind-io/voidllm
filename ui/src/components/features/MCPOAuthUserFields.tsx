@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '../ui/Button'
 import { ConfirmDialog } from '../ui/Dialog'
+import { CopyButton } from '../ui/CopyButton'
 import { Input } from '../ui/Input'
 import { Select } from '../ui/Select'
 import { MCPOAuthDiscoveryInfo } from './MCPOAuthDiscoveryInfo'
+import { ApiError } from '../../api/client'
 import { useCheckMCPOAuth, describeOAuthApiError } from '../../hooks/useMCPOAuth'
 import type { MCPOAuthDiscovery } from '../../hooks/useMCPOAuth'
 
@@ -62,7 +64,7 @@ export function MCPOAuthUserFields({
 }: MCPOAuthUserFieldsProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [result, setResult] = useState<{ key: string; discovery: MCPOAuthDiscovery } | null>(null)
-  const [checkError, setCheckError] = useState<{ key: string; message: string } | null>(null)
+  const [checkError, setCheckError] = useState<{ key: string; message: string; issuer?: string; redirectUri?: string } | null>(null)
   // A check result only holds for the exact inputs it was run with.
   const currentKey = JSON.stringify([url.trim(), registration, clientId.trim()])
   const keyRef = useRef(currentKey)
@@ -86,7 +88,14 @@ export function MCPOAuthUserFields({
         if (keyRef.current === key) setResult({ key, discovery: res })
       },
       onError: (err) => {
-        if (keyRef.current === key) setCheckError({ key, message: describeOAuthApiError(err, 'Check failed') })
+        if (keyRef.current !== key) return
+        const details = err instanceof ApiError && err.code === 'oauth_client_required' ? err.details : undefined
+        setCheckError({
+          key,
+          message: describeOAuthApiError(err, 'Check failed'),
+          issuer: details?.issuer,
+          redirectUri: details?.redirect_uri,
+        })
       },
     })
   }
@@ -103,9 +112,25 @@ export function MCPOAuthUserFields({
         </Button>
       </div>
       {checkError && checkError.key === currentKey && (
-        <p role="alert" className="text-xs text-error">
-          {checkError.message}
-        </p>
+        <div className="space-y-2">
+          <p role="alert" className="text-xs text-error">
+            {checkError.message}
+          </p>
+          {checkError.redirectUri && (
+            <div className="rounded-lg border border-border bg-bg-tertiary p-3 space-y-2" data-testid="oauth-register-hint">
+              <p className="text-xs text-text-secondary">
+                Register this redirect URI with the provider, then enter the client ID under Advanced.
+              </p>
+              {checkError.issuer && (
+                <p className="text-xs text-text-tertiary break-all">Issuer: {checkError.issuer}</p>
+              )}
+              <span className="inline-flex items-center gap-2">
+                <span className="font-mono text-xs text-text-primary break-all">{checkError.redirectUri}</span>
+                <CopyButton text={checkError.redirectUri} />
+              </span>
+            </div>
+          )}
+        </div>
       )}
       {result && result.key === currentKey && <MCPOAuthDiscoveryInfo discovery={result.discovery} requestedRegistration={registration} />}
 
