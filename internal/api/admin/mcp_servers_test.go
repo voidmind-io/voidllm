@@ -1778,3 +1778,39 @@ func TestHandleListMCPServerTools_CodeModeDisabled(t *testing.T) {
 		t.Errorf("status = %d, want 503; body: %s", resp.StatusCode, raw)
 	}
 }
+
+// TestListMCPProtocolVersions verifies the endpoint is open to members, needs
+// authentication, and returns exactly mcp.SupportedVersions() newest first.
+func TestListMCPProtocolVersions(t *testing.T) {
+	t.Parallel()
+
+	app, _, keyCache := setupMCPServersTestApp(t, "file:TestListMCPProtocolVersions?mode=memory&cache=private")
+	memberKey := addTestKey(t, keyCache, auth.RoleMember, "org-versions")
+
+	resp := mcpServerRequest(t, app, http.MethodGet, "/api/v1/mcp-servers/protocol-versions", memberKey, nil)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	if resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var body struct {
+		Versions []string `json:"supported_protocol_versions"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	supported := mcp.SupportedVersions()
+	if len(body.Versions) != len(supported) {
+		t.Fatalf("versions = %v, want %d entries", body.Versions, len(supported))
+	}
+	for i, v := range supported {
+		if body.Versions[i] != string(v) {
+			t.Errorf("versions[%d] = %q, want %q", i, body.Versions[i], v)
+		}
+	}
+
+	anon := mcpServerRequest(t, app, http.MethodGet, "/api/v1/mcp-servers/protocol-versions", "", nil)
+	t.Cleanup(func() { _ = anon.Body.Close() })
+	if anon.StatusCode != fiber.StatusUnauthorized {
+		t.Errorf("unauthenticated status = %d, want 401", anon.StatusCode)
+	}
+}

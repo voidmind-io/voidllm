@@ -223,7 +223,7 @@ var errProbeUnreachable = errors.New("mcp: upstream did not answer the reachabil
 // challenge. Any other status, or a failure to connect, is an error. No user
 // token is read or sent.
 func (t *HTTPTransport) ProbeReachable(ctx context.Context) error {
-	const probe = `{"jsonrpc":"2.0","id":"probe","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"voidllm","version":"health"}}}`
+	const probe = `{"jsonrpc":"2.0","id":"probe","method":"initialize","params":{"protocolVersion":"` + string(ProbeInitializeVersion) + `","capabilities":{},"clientInfo":{"name":"voidllm","version":"health"}}}`
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.endpoint, strings.NewReader(probe))
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)

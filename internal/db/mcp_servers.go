@@ -14,22 +14,6 @@ import (
 	"github.com/voidmind-io/voidllm/pkg/crypto"
 )
 
-// validProtocolVersion reports whether raw is an accepted mcp_servers.
-// protocol_version value: the empty string or "auto" (both mean "auto-detect
-// via probeEra" — see MCPServer.ProtocolVersion), or one of
-// mcp.SupportedVersions() (a pin that skips auto-detection entirely — see
-// mcp.ResolvePinnedVersion). Mirrors internal/api/admin's own
-// validMCPProtocolVersion, which this package cannot import directly (db is
-// a lower layer than admin) without inverting that dependency; internal/mcp
-// is safe to depend on from here since it in turn depends on neither db nor
-// config.
-func validProtocolVersion(raw string) bool {
-	if raw == "" || raw == "auto" {
-		return true
-	}
-	return mcp.Version(raw).Valid()
-}
-
 // mcpServerSelectColumns is the ordered column list used in all mcp_servers SELECT queries.
 // It must match the scan order in scanMCPServer exactly.
 const mcpServerSelectColumns = "id, name, alias, url, auth_type, auth_header, " +
@@ -276,7 +260,7 @@ type UpdateMCPServerParams struct {
 // ErrPersonalServersDisabled if the org has switched personal servers off,
 // and ErrInvalidProtocolVersion if params.ProtocolVersion is neither "auto"/empty nor a recognized MCP revision.
 func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) (*MCPServer, error) {
-	if !validProtocolVersion(params.ProtocolVersion) {
+	if !mcp.ValidOrAuto(params.ProtocolVersion) {
 		return nil, fmt.Errorf("create mcp server: protocol_version %q: %w", params.ProtocolVersion, ErrInvalidProtocolVersion)
 	}
 
@@ -301,7 +285,7 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 
 	protocolVersion := params.ProtocolVersion
 	if protocolVersion == "" {
-		protocolVersion = "auto"
+		protocolVersion = mcp.VersionAuto
 	}
 
 	p := d.dialect.Placeholder
@@ -798,7 +782,7 @@ func nullableArg(v string) any {
 // and ErrInvalidProtocolVersion if params.ProtocolVersion is non-nil and neither
 // "auto"/empty nor a recognized MCP revision.
 func (d *DB) UpdateMCPServer(ctx context.Context, id string, params UpdateMCPServerParams) (*MCPServer, error) {
-	if params.ProtocolVersion != nil && !validProtocolVersion(*params.ProtocolVersion) {
+	if params.ProtocolVersion != nil && !mcp.ValidOrAuto(*params.ProtocolVersion) {
 		return nil, fmt.Errorf("update mcp server %s: protocol_version %q: %w", id, *params.ProtocolVersion, ErrInvalidProtocolVersion)
 	}
 
@@ -1327,7 +1311,7 @@ func (d *DB) SyncYAMLMCPServers(ctx context.Context, servers []config.MCPServerC
 		oauthScopes := s.OAuthScopes
 		protocolVersion := s.ProtocolVersion
 		if protocolVersion == "" {
-			protocolVersion = "auto"
+			protocolVersion = mcp.VersionAuto
 		}
 
 		updateParams := UpdateMCPServerParams{

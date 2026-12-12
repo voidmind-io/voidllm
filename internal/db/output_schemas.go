@@ -78,13 +78,13 @@ func (d *DB) GetAllOutputSchemasBatch(ctx context.Context, serverIDs []string, m
 		for rows.Next() {
 			var serverID, toolName, schemaJSON, inferredAtRaw string
 			if scanErr := rows.Scan(&serverID, &toolName, &schemaJSON, &inferredAtRaw); scanErr != nil {
-				rows.Close()
+				rows.Close() //nolint:errcheck // already returning an earlier error
 				return nil, fmt.Errorf("get all output schemas batch scan: %w", scanErr)
 			}
 			if maxAge > 0 {
 				inferredAt, parseErr := parseTimestamp(inferredAtRaw)
 				if parseErr != nil {
-					rows.Close()
+					rows.Close() //nolint:errcheck // already returning an earlier error
 					return nil, fmt.Errorf("get all output schemas batch: parse inferred_at %q: %w", inferredAtRaw, parseErr)
 				}
 				if time.Since(inferredAt) > maxAge {
@@ -99,7 +99,7 @@ func (d *DB) GetAllOutputSchemasBatch(ctx context.Context, serverIDs []string, m
 			byTool[toolName] = jsonx.RawMessage(schemaJSON)
 		}
 		if err := rows.Err(); err != nil {
-			rows.Close()
+			rows.Close() //nolint:errcheck // already returning an earlier error
 			return nil, fmt.Errorf("get all output schemas batch rows: %w", err)
 		}
 		if err := rows.Close(); err != nil {

@@ -165,13 +165,13 @@ func (d *DB) ListBlockedToolNamesBatch(ctx context.Context, serverIDs []string) 
 		for rows.Next() {
 			var serverID, name string
 			if scanErr := rows.Scan(&serverID, &name); scanErr != nil {
-				rows.Close()
+				rows.Close() //nolint:errcheck // already returning the scan error
 				return nil, fmt.Errorf("list blocked tool names batch scan: %w", scanErr)
 			}
 			result[serverID] = append(result[serverID], name)
 		}
 		if err := rows.Err(); err != nil {
-			rows.Close()
+			rows.Close() //nolint:errcheck // already returning the rows error
 			return nil, fmt.Errorf("list blocked tool names batch rows: %w", err)
 		}
 		if err := rows.Close(); err != nil {

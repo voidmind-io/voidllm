@@ -81,3 +81,38 @@ func (v Version) Compare(other Version) int {
 func SupportedVersions() []Version {
 	return []Version{V20260728, V20251125, V20250618, V20250326}
 }
+
+// VersionAuto is the protocol_version value that selects auto-detection of the
+// revision an upstream speaks instead of pinning one. An empty string is
+// treated the same way wherever a protocol_version is accepted.
+const VersionAuto = "auto"
+
+// ProbeInitializeVersion is the protocol revision named in the unauthenticated
+// initialize requests VoidLLM sends to probe an upstream (reachability and
+// sign-in challenge discovery). It is the oldest revision, which every
+// Streamable HTTP upstream accepts.
+const ProbeInitializeVersion = V20250326
+
+// ValidOrAuto reports whether raw is an acceptable protocol_version setting:
+// the empty string or VersionAuto (both mean auto-detect), or one of
+// SupportedVersions. It is the single validation rule for the Admin API, the
+// database layer and the YAML configuration.
+func ValidOrAuto(raw string) bool {
+	if raw == "" || raw == VersionAuto {
+		return true
+	}
+	return Version(raw).Valid()
+}
+
+// VersionChoices returns every accepted protocol_version setting as strings:
+// VersionAuto followed by SupportedVersions, newest first. It is used in
+// validation messages.
+func VersionChoices() []string {
+	supported := SupportedVersions()
+	choices := make([]string, 0, len(supported)+1)
+	choices = append(choices, VersionAuto)
+	for _, v := range supported {
+		choices = append(choices, string(v))
+	}
+	return choices
+}

@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/voidmind-io/voidllm/internal/mcp"
 )
 
 // ErrDiscoveryFailed is returned (wrapped) when the OAuth configuration of an
@@ -209,7 +211,7 @@ func parseAuthParams(s string) map[string]string {
 // returns the resource_metadata and scope of a Bearer challenge when the
 // server answers 401.
 func (s *Service) probeChallenge(ctx context.Context, serverURL string) (metadataURL, scope string) {
-	const body = `{"jsonrpc":"2.0","id":"probe","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"voidllm","version":"probe"}}}`
+	const body = `{"jsonrpc":"2.0","id":"probe","method":"initialize","params":{"protocolVersion":"` + string(mcp.ProbeInitializeVersion) + `","capabilities":{},"clientInfo":{"name":"voidllm","version":"probe"}}}`
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL, strings.NewReader(body))
 	if err != nil {
 		return "", ""

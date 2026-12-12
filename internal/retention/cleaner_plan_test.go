@@ -36,7 +36,7 @@ func TestDeleteStatement_UsesTimestampIndex(t *testing.T) {
 			if err != nil {
 				t.Fatalf("explain: %v", err)
 			}
-			defer rows.Close()
+			t.Cleanup(func() { _ = rows.Close() })
 
 			var plan []string
 			for rows.Next() {
