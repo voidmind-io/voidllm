@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -23,6 +24,14 @@ func TestSanitizeTransportError_DropsPayloadText(t *testing.T) {
 		{"canceled", fmt.Errorf("%s: %w", marker, context.Canceled), context.Canceled, "mcp transport error: canceled"},
 		{"blocked", fmt.Errorf("dial %s: %w", marker, ErrDialInternalBlocked), ErrDialInternalBlocked, ErrDialInternalBlocked.Error()},
 		{"auth", fmt.Errorf("%s: %w", marker, ErrUserAuthRequired), ErrUserAuthRequired, ErrUserAuthRequired.Error()},
+		{"tools list duplicate", fmt.Errorf("%w", errToolsListDuplicateTool), nil, "mcp transport error: duplicate_tool"},
+		{"refused", fmt.Errorf("dial %s: %w", marker, syscall.ECONNREFUSED), syscall.ECONNREFUSED, "mcp transport error: connection_refused"},
+		{"reset", fmt.Errorf("%s: %w", marker, syscall.ECONNRESET), syscall.ECONNRESET, "mcp transport error: connection_reset"},
+		{"dial metadata", fmt.Errorf("dial %s: %w", marker, ErrDialMetadataBlocked), ErrDialMetadataBlocked, ErrDialMetadataBlocked.Error()},
+		{"tools per user", fmt.Errorf("%s: %w", marker, ErrToolsPerUser), ErrToolsPerUser, ErrToolsPerUser.Error()},
+		{"sse unsupported", fmt.Errorf("%s: %w", marker, ErrSSENotSupported), ErrSSENotSupported, ErrSSENotSupported.Error()},
+		{"protocol version", fmt.Errorf("%s: %w", marker, ErrUnsupportedProtocolVersion), ErrUnsupportedProtocolVersion, ErrUnsupportedProtocolVersion.Error()},
+		{"listing invalidated", fmt.Errorf("%s: %w", marker, ErrToolListingInvalidated), ErrToolListingInvalidated, ErrToolListingInvalidated.Error()},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

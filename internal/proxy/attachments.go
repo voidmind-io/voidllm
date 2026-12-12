@@ -4,6 +4,7 @@ import (
 	"bytes"
 	stdjson "encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -280,6 +281,9 @@ func scanObject(raw []byte, watch ...string) (fields map[string]stdjson.RawMessa
 	dec := stdjson.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, false, io.EOF
+		}
 		return nil, false, errMalformedObject
 	}
 	if d, ok := tok.(stdjson.Delim); !ok || d != '{' {

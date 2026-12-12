@@ -38,6 +38,7 @@ func (s *dbToolStore) LoadAll(ctx context.Context) (map[string][]mcp.Tool, error
 				slog.Default().LogAttrs(ctx, slog.LevelError, "tool_store: skipping tool with corrupt cached schema",
 					slog.String("server_id", serverID),
 					slog.String("tool", t.Name),
+					slog.String("reason", "unmarshal_failed"),
 				)
 				continue
 			}

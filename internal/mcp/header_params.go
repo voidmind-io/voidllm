@@ -379,14 +379,10 @@ func FilterHeaderParamTools(ctx context.Context, serverID string, tools []Tool) 
 	for _, tool := range tools {
 		hp, err := ToolHeaderParams(tool.InputSchema)
 		if err != nil {
-			// tool.Name is upstream-controlled, exactly like the x-mcp-header
-			// annotation names truncateForError already bounds inside
-			// ToolHeaderParams' own error text (see that function's doc) — an
-			// attacker-controlled server must not be able to inflate this Warn
-			// line without limit merely by choosing a long tool name
-			// (docs/mcp-v2.md review round, Fund 4). Reusing truncateForError
-			// here, rather than a second length constant and helper, keeps the
-			// two call sites bounded identically.
+			// tool.Name is upstream-controlled, so truncateForError bounds it to
+			// keep an attacker-controlled server from inflating this Warn line
+			// without limit. err names only the violated constraint, never the
+			// annotation name or any schema value.
 			slog.Default().LogAttrs(ctx, slog.LevelWarn, "mcp: tool excluded from tools/list: x-mcp-header constraint violation",
 				slog.String("server_id", serverID),
 				slog.String("tool_name", truncateForError(tool.Name)),

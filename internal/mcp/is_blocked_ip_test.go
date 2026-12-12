@@ -241,7 +241,7 @@ func TestSSRFSafeTransport_DialErrorDoesNotLeakAddress(t *testing.T) {
 		t.Fatalf("error %v does not wrap ErrDialInternalBlocked", err)
 	}
 
-	got := mcp.SanitizeDialError(fmt.Errorf("transport: %w", err)).Error()
+	got := mcp.SanitizeTransportError(fmt.Errorf("transport: %w", err)).Error()
 	if got != "connection to internal address blocked" {
 		t.Errorf("sanitized error = %q, want fixed message", got)
 	}
@@ -252,7 +252,7 @@ func TestSSRFSafeTransport_DialErrorDoesNotLeakAddress(t *testing.T) {
 	}
 
 	other := errors.New("some other failure")
-	if mcp.SanitizeDialError(other) != other {
-		t.Error("non-dial errors must pass through unchanged")
+	if got := mcp.SanitizeTransportError(other); got == other || strings.Contains(got.Error(), "some other failure") {
+		t.Errorf("non-dial errors must be reduced to a fixed category, got %q", got)
 	}
 }

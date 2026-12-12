@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
@@ -27,8 +29,9 @@ func (e *TransportError) Category() string {
 	return e.category
 }
 
-// Is reports whether target is the context sentinel behind the category, so
-// callers that test for cancellation or deadline expiry keep working.
+// Is reports whether target is the context or syscall sentinel behind the
+// category, so callers that test for cancellation, deadline expiry or a
+// refused or reset connection keep working.
 func (e *TransportError) Is(target error) bool {
 	return e.cause != nil && target == e.cause
 }
@@ -56,6 +59,12 @@ func TransportErrCategory(err error) string {
 func classifyTransportErr(err error) (string, error) {
 	var dnsErr *net.DNSError
 	var netErr net.Error
+	var certVerifyErr *tls.CertificateVerificationError
+	var unknownAuthErr x509.UnknownAuthorityError
+	var hostnameErr x509.HostnameError
+	var certInvalidErr x509.CertificateInvalidError
+	var recordHeaderErr tls.RecordHeaderError
+	var alertErr tls.AlertError
 	switch {
 	case err == nil:
 		return "", nil
@@ -69,12 +78,21 @@ func classifyTransportErr(err error) (string, error) {
 		return "canceled", context.Canceled
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout", context.DeadlineExceeded
+	case errors.Is(err, errToolsListDuplicateTool):
+		return "duplicate_tool", nil
+	case errors.Is(err, errToolsListTooManyPages), errors.Is(err, errToolsListTooManyTools),
+		errors.Is(err, errToolsListCursorTooLong), errors.Is(err, errToolsListTooManyBytes),
+		errors.Is(err, errToolsListRepeatedCursor):
+		return "tools_list_limit", nil
 	case errors.Is(err, syscall.ECONNREFUSED):
-		return "connection_refused", nil
+		return "connection_refused", syscall.ECONNREFUSED
 	case errors.Is(err, syscall.ECONNRESET):
-		return "connection_reset", nil
+		return "connection_reset", syscall.ECONNRESET
 	case errors.As(err, &dnsErr):
 		return "dns_failed", nil
+	case errors.As(err, &certVerifyErr), errors.As(err, &unknownAuthErr), errors.As(err, &hostnameErr),
+		errors.As(err, &certInvalidErr), errors.As(err, &recordHeaderErr), errors.As(err, &alertErr):
+		return "tls_failed", nil
 	case errors.As(err, &netErr) && netErr.Timeout():
 		return "timeout", nil
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
