@@ -289,3 +289,31 @@ func getOutputSchemasOf(d *DB, serverID string, maxAge time.Duration) (map[strin
 	}
 	return all[serverID], nil
 }
+
+// TestParseTimestamp_PostgresTextForm covers the text form PostgreSQL stores
+// when CURRENT_TIMESTAMP lands in a TEXT column.
+func TestParseTimestamp_PostgresTextForm(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		raw  string
+		want time.Time
+	}{
+		{"2026-12-12 02:01:02.662488+00", time.Date(2026, 12, 12, 2, 1, 2, 662488000, time.UTC)},
+		{"2026-12-12 02:01:02+00", time.Date(2026, 12, 12, 2, 1, 2, 0, time.UTC)},
+		{"2026-12-12 04:01:02.5+02", time.Date(2026, 12, 12, 2, 1, 2, 500000000, time.UTC)},
+		{"2026-12-12 07:31:02+05:30", time.Date(2026, 12, 12, 2, 1, 2, 0, time.UTC)},
+		{"2026-12-12 02:01:02", time.Date(2026, 12, 12, 2, 1, 2, 0, time.UTC)},
+		{"2026-12-12T02:01:02Z", time.Date(2026, 12, 12, 2, 1, 2, 0, time.UTC)},
+	}
+	for _, tc := range tests {
+		got, err := parseTimestamp(tc.raw)
+		if err != nil {
+			t.Errorf("parseTimestamp(%q) error = %v", tc.raw, err)
+			continue
+		}
+		if !got.Equal(tc.want) {
+			t.Errorf("parseTimestamp(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}

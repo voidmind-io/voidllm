@@ -138,9 +138,18 @@ func (d *DB) IsOutputSchemaStale(ctx context.Context, serverID, toolName string,
 	return time.Since(inferredAt) > maxAge, nil
 }
 
+// postgresTimestampLayouts are the shapes PostgreSQL renders a timestamptz as
+// when CURRENT_TIMESTAMP is stored into a TEXT column ("2026-12-12 02:01:02.662488+00",
+// with a whole-hour or hour:minute zone offset). A fractional second is
+// accepted when present and optional otherwise.
+var postgresTimestampLayouts = []string{
+	"2006-01-02 15:04:05.999999999-07",
+	"2006-01-02 15:04:05.999999999-07:00",
+}
+
 // parseTimestamp parses a TEXT timestamp as written by CURRENT_TIMESTAMP from
-// either SQLite ("2006-01-02 15:04:05") or PostgreSQL (RFC3339 / RFC3339Nano).
-// All values are interpreted as UTC.
+// either SQLite ("2006-01-02 15:04:05") or PostgreSQL (its timestamptz text
+// form, or RFC3339 / RFC3339Nano). All values are returned in UTC.
 func parseTimestamp(s string) (time.Time, error) {
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return t, nil
@@ -150,6 +159,11 @@ func parseTimestamp(s string) (time.Time, error) {
 	}
 	if t, err := time.Parse(sqliteTimestampLayout, s); err == nil {
 		return t.UTC(), nil
+	}
+	for _, layout := range postgresTimestampLayouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), nil
+		}
 	}
 	return time.Time{}, fmt.Errorf("unrecognised timestamp format %q", s)
 }
