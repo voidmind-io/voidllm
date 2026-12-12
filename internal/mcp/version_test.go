@@ -155,3 +155,41 @@ func TestSupportedVersions_MutationDoesNotAffectSubsequentCalls(t *testing.T) {
 		t.Errorf("SupportedVersions()[0] after mutating a previous call's slice = %q, want %q (each call must return an independent slice)", second[0], mcp.V20260728)
 	}
 }
+
+// ---- ValidOrAuto / VersionChoices -------------------------------------------
+
+func TestValidOrAuto(t *testing.T) {
+	t.Parallel()
+
+	for _, raw := range []string{"", "auto", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"} {
+		if !mcp.ValidOrAuto(raw) {
+			t.Errorf("ValidOrAuto(%q) = false, want true", raw)
+		}
+	}
+	for _, raw := range []string{"AUTO", " auto", "2024-11-05", "2099-01-01", "latest", "2025-03-26 "} {
+		if mcp.ValidOrAuto(raw) {
+			t.Errorf("ValidOrAuto(%q) = true, want false", raw)
+		}
+	}
+}
+
+// TestVersionChoices_CoverSupportedVersions proves every accepted setting is
+// derived from SupportedVersions, so adding a revision updates validation and
+// the advertised list together.
+func TestVersionChoices_CoverSupportedVersions(t *testing.T) {
+	t.Parallel()
+
+	choices := mcp.VersionChoices()
+	supported := mcp.SupportedVersions()
+	if len(choices) != len(supported)+1 || choices[0] != mcp.VersionAuto {
+		t.Fatalf("VersionChoices() = %v, want %q followed by %d supported versions", choices, mcp.VersionAuto, len(supported))
+	}
+	for i, v := range supported {
+		if choices[i+1] != string(v) {
+			t.Errorf("choices[%d] = %q, want %q", i+1, choices[i+1], v)
+		}
+		if !mcp.ValidOrAuto(choices[i+1]) {
+			t.Errorf("ValidOrAuto(%q) = false for an advertised choice", choices[i+1])
+		}
+	}
+}

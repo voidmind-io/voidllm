@@ -22,6 +22,8 @@ import {
   useRefreshMCPServerTools,
   useMCPServerTools,
   invalidateMCPServerQueries,
+  useMCPProtocolVersions,
+  protocolVersionOptions,
 } from '../hooks/useMCPServers'
 import type { MCPServerResponse, CreateMCPServerParams, UpdateMCPServerParams } from '../hooks/useMCPServers'
 import { useMCPServerHealth } from '../hooks/useMCPServerHealth'
@@ -77,14 +79,6 @@ function authTabsFor(personal: boolean, sharedOAuthUserAllowed: boolean) {
 }
 
 
-
-const PROTOCOL_VERSION_OPTIONS = [
-  { value: 'auto', label: 'Auto-detect (recommended)' },
-  { value: '2026-07-28', label: '2026-07-28' },
-  { value: '2025-11-25', label: '2025-11-25' },
-  { value: '2025-06-18', label: '2025-06-18' },
-  { value: '2025-03-26', label: '2025-03-26' },
-]
 
 // ---------------------------------------------------------------------------
 // Icons
@@ -357,6 +351,11 @@ function CreateMCPServerDialog({
   const [oauthClientSecret, setOauthClientSecret] = useState('')
   const [oauthScopes, setOauthScopes] = useState('')
   const [protocolVersion, setProtocolVersion] = useState('auto')
+  const { data: protocolVersions } = useMCPProtocolVersions()
+  const protocolOptions = useMemo(
+    () => protocolVersionOptions(protocolVersions?.supported_protocol_versions, protocolVersion),
+    [protocolVersions, protocolVersion],
+  )
   const [errors, setErrors] = useState<CreateFormErrors>({})
 
   const { data: teams } = useTeams(orgId)
@@ -643,7 +642,7 @@ function CreateMCPServerDialog({
         )}
         <Select
           label="Protocol Version"
-          options={PROTOCOL_VERSION_OPTIONS}
+          options={protocolOptions}
           value={protocolVersion}
           onChange={setProtocolVersion}
           disabled={isPending}
@@ -696,6 +695,11 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
   const [oauthClientSecret, setOauthClientSecret] = useState('')
   const [oauthScopes, setOauthScopes] = useState(server.oauth_scopes ?? '')
   const [protocolVersion, setProtocolVersion] = useState(server.protocol_version || 'auto')
+  const { data: protocolVersions } = useMCPProtocolVersions()
+  const protocolOptions = useMemo(
+    () => protocolVersionOptions(protocolVersions?.supported_protocol_versions, protocolVersion),
+    [protocolVersions, protocolVersion],
+  )
   const [errors, setErrors] = useState<EditFormErrors>({})
 
   const updateMCPServer = useUpdateMCPServer()
@@ -991,7 +995,7 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
         )}
         <Select
           label="Protocol Version"
-          options={PROTOCOL_VERSION_OPTIONS}
+          options={protocolOptions}
           value={protocolVersion}
           onChange={setProtocolVersion}
           disabled={isPending}

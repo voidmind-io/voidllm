@@ -548,6 +548,12 @@ definitions:
         description: BedrockRoleARN is an optional IAM role to assume. Only valid
           with bedrock_auth "iam".
         type: string
+      functional_probe:
+        description: |-
+          FunctionalProbe overrides the model-level functional health probe flag.
+          Omit to inherit from the model; true probes (real, billable requests),
+          false never probes.
+        type: boolean
       gcp_location:
         description: GCPLocation is the Google Cloud region (e.g. "us-central1").
           Required when provider is "vertex".
@@ -704,6 +710,12 @@ definitions:
           this model are unavailable. Requires an Enterprise license with the
           fallback_chains feature. Leave empty to disable fallback.
         type: string
+      functional_probe:
+        description: |-
+          FunctionalProbe controls functional health probes (real, billable
+          requests) for this model. Omit to follow the global health check
+          setting; true probes, false never probes.
+        type: boolean
       gcp_location:
         description: GCPLocation is the Google Cloud region (e.g. "us-central1").
           Required when provider is "vertex".
@@ -953,6 +965,11 @@ definitions:
         type: string
       created_at:
         type: string
+      functional_probe:
+        description: |-
+          FunctionalProbe is the per-deployment functional health probe override.
+          Nil inherits from the model; true probes; false never probes.
+        type: boolean
       gcp_location:
         description: GCPLocation is the Google Cloud region. Non-empty only for provider
           "vertex".
@@ -1183,6 +1200,17 @@ definitions:
         type: string
       token_endpoint:
         type: string
+    type: object
+  internal_api_admin.mcpProtocolVersionsResponse:
+    properties:
+      supported_protocol_versions:
+        description: |-
+          SupportedProtocolVersions lists every MCP specification revision VoidLLM
+          understands, newest first. A server's protocol_version is either
+          "auto" or one of these values.
+        items:
+          type: string
+        type: array
     type: object
   internal_api_admin.mcpRefreshToolsResponse:
     properties:
@@ -1424,6 +1452,11 @@ definitions:
           FallbackModelName is the name of the fallback model, or empty when none
           is configured.
         type: string
+      functional_probe:
+        description: |-
+          FunctionalProbe is the per-model functional health probe override. Nil
+          follows the global setting; true probes; false never probes.
+        type: boolean
       gcp_location:
         description: GCPLocation is the Google Cloud region. Non-empty only for provider
           "vertex".
@@ -2368,6 +2401,13 @@ definitions:
           BedrockRoleARN, when non-nil, replaces the Bedrock role ARN. An empty
           string unsets it.
         type: string
+      functional_probe:
+        description: |-
+          FunctionalProbe, when non-nil, replaces the functional health probe
+          override. Omit the field to leave it unchanged; send null to clear it and
+          inherit from the model.
+        type: boolean
+        x-nullable: true
       gcp_location:
         description: GCPLocation, when non-nil, replaces the stored Google Cloud region.
         type: string
@@ -2479,6 +2519,13 @@ definitions:
           pointer to an empty string to clear the fallback. Requires Enterprise
           license with the fallback_chains feature when setting a non-empty value.
         type: string
+      functional_probe:
+        description: |-
+          FunctionalProbe, when non-nil, replaces the functional health probe
+          override. true probes, false never probes. Omit the field to leave it
+          unchanged; send null to clear it and follow the global setting.
+        type: boolean
+        x-nullable: true
       gcp_location:
         description: GCPLocation, when non-nil, replaces the Google Cloud region.
         type: string
@@ -3862,6 +3909,27 @@ paths:
       security:
       - BearerAuth: []
       summary: Check the OAuth configuration of an MCP server URL
+      tags:
+      - mcp-servers
+  /mcp-servers/protocol-versions:
+    get:
+      description: Returns the MCP specification revisions VoidLLM understands, newest
+        first. A server's protocol_version is "auto" (the default, auto-detect) or
+        one of these values.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.mcpProtocolVersionsResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List supported MCP protocol versions
       tags:
       - mcp-servers
   /mcp-usage:

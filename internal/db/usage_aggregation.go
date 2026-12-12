@@ -97,6 +97,13 @@ func (d *DB) GetHourlyUsageTotals(ctx context.Context, filter UsageFilter, since
 // If a row already exists for the (key_id, model_name, bucket_hour) primary key,
 // all numeric columns are atomically incremented by the values in r.
 func (d *DB) UpsertUsageHourly(ctx context.Context, r HourlyRollup) error {
+	return d.UpsertUsageHourlyQ(ctx, d.sql, r)
+}
+
+// UpsertUsageHourlyQ is UpsertUsageHourly executed on q, so a caller holding a
+// transaction (see WithTx) can write the rollup atomically with other
+// statements. q is a Querier obtained from WithTx or the database itself.
+func (d *DB) UpsertUsageHourlyQ(ctx context.Context, q Querier, r HourlyRollup) error {
 	p := d.dialect.Placeholder
 	query := "INSERT INTO usage_hourly (" +
 		"org_id, team_id, user_id, key_id, model_name, bucket_hour, " +
@@ -120,7 +127,7 @@ func (d *DB) UpsertUsageHourly(ctx context.Context, r HourlyRollup) error {
 		"ttft_sum_ms = usage_hourly.ttft_sum_ms + excluded.ttft_sum_ms, " +
 		"ttft_count = usage_hourly.ttft_count + excluded.ttft_count"
 
-	_, err := d.sql.ExecContext(ctx, query,
+	_, err := q.ExecContext(ctx, query,
 		r.OrgID, r.TeamID, r.UserID, r.KeyID, r.ModelName, r.BucketHour,
 		r.RequestCount, r.PromptTokens, r.CompletionTokens, r.TotalTokens,
 		r.CachedReadTokens, r.CacheWriteTokens,

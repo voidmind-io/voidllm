@@ -241,6 +241,7 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	// Static sub-paths (health, :server_id/test) are registered before /:server_id
 	// so Fiber does not treat "health" or "test" as server_id parameter values.
 	api.Get("/mcp-servers/health", auth.RequireRole(auth.RoleMember), handler.ListMCPServerHealth)
+	api.Get("/mcp-servers/protocol-versions", auth.RequireRole(auth.RoleMember), handler.ListMCPProtocolVersions)
 	api.Post("/mcp-servers", auth.RequireRole(auth.RoleSystemAdmin), handler.CreateMCPServer)
 	api.Get("/mcp-servers", auth.RequireRole(auth.RoleSystemAdmin), handler.ListMCPServers)
 
