@@ -8,6 +8,8 @@ import type { OrgResponse, UpdateOrgParams } from '../hooks/useOrg'
 import { useToast } from '../hooks/useToast'
 import { isOrgAdmin } from '../lib/roles'
 import { useCostLimitsAvailable } from '../hooks/useCostLimitsAvailable'
+import { PersonalMCPServersAdmin } from '../components/features/PersonalMCPServersAdmin'
+import { PersonalMCPServersToggle } from '../components/features/PersonalMCPServersToggle'
 import { CostLimitFields } from '../components/features/CostLimitFields'
 import { parseLimitInput, effectiveMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
 
@@ -317,6 +319,12 @@ function OrgSettingsCard({ orgId, isAdmin }: OrgSettingsCardProps) {
   )
 }
 
+function PersonalMCPServersSetting({ orgId }: { orgId: string }) {
+  const { data: org } = useOrg(orgId)
+  if (!org) return null
+  return <PersonalMCPServersToggle org={org} />
+}
+
 // ---------------------------------------------------------------------------
 // SettingsPage
 // ---------------------------------------------------------------------------
@@ -329,6 +337,8 @@ export default function SettingsPage() {
   return (
     <div className="max-w-2xl space-y-6">
       {orgId && <OrgSettingsCard orgId={orgId} isAdmin={isAdmin} />}
+      {orgId && isAdmin && <PersonalMCPServersSetting orgId={orgId} />}
+      {orgId && isAdmin && <PersonalMCPServersAdmin orgId={orgId} />}
     </div>
   )
 }

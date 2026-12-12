@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useEffect, useRef } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Table } from '../components/ui/Table'
 import type { Column } from '../components/ui/Table'
@@ -26,6 +27,21 @@ import type { MCPServerResponse, CreateMCPServerParams, UpdateMCPServerParams } 
 import { useMCPServerHealth } from '../hooks/useMCPServerHealth'
 import type { MCPServerHealth } from '../hooks/useMCPServerHealth'
 import { useMe } from '../hooks/useMe'
+import { useSharedOAuthUserAllowed } from '../hooks/useLicense'
+import {
+  useMCPOAuthConnection,
+  useDiscoverMCPServerOAuth,
+  useCreatePersonalMCPServer,
+  useMyMCPServers,
+  OAUTH_LONG_TIMEOUT_MS,
+  refetchMCPOAuthConnection,
+  invalidateMCPOAuthQueries,
+  describeOAuthApiError,
+} from '../hooks/useMCPOAuth'
+import { MCPConnectionActions, MCPConnectionBadge } from '../components/features/MCPConnectionControls'
+import { MCPOAuthUserFields } from '../components/features/MCPOAuthUserFields'
+import { MCPOAuthDiscoveryInfo } from '../components/features/MCPOAuthDiscoveryInfo'
+import { OAUTH_CONNECTED_MESSAGE, OAUTH_NOT_CONNECTED_MESSAGE, oauthCallbackMessage } from '../lib/mcpOAuth'
 import { useTeams } from '../hooks/useTeams'
 import { useToast } from '../hooks/useToast'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -41,7 +57,26 @@ const AUTH_TYPE_OPTIONS = [
   { value: 'bearer', label: 'Bearer Token' },
   { value: 'header', label: 'Custom Header' },
   { value: 'oauth', label: 'OAuth (Client Credentials)' },
+  { value: 'oauth_user', label: 'Sign in with OAuth (each user)' },
 ]
+
+/**
+ * Tabs for the auth type. Personal servers cannot use the shared client
+ * credentials flow; per-user sign-in on shared scopes needs a Pro license.
+ */
+function authTabsFor(personal: boolean, sharedOAuthUserAllowed: boolean) {
+  return (personal ? AUTH_TYPE_OPTIONS.filter((o) => o.value !== 'oauth') : AUTH_TYPE_OPTIONS).map((o) => {
+    const locked = o.value === 'oauth_user' && !personal && !sharedOAuthUserAllowed
+    return {
+      key: o.value,
+      label: locked ? `${o.label} (Requires Pro)` : o.label,
+      disabled: locked,
+      title: locked ? 'Per-user sign-in on shared servers requires a Pro license' : undefined,
+    }
+  })
+}
+
+
 
 const PROTOCOL_VERSION_OPTIONS = [
   { value: 'auto', label: 'Auto-detect (recommended)' },
@@ -159,12 +194,14 @@ function authLabel(authType: string): string {
   if (authType === 'bearer') return 'Bearer'
   if (authType === 'header') return 'Header'
   if (authType === 'oauth') return 'OAuth'
+  if (authType === 'oauth_user') return 'OAuth (each user)'
   return authType
 }
 
-function scopeBadgeVariant(scope: string): 'default' | 'info' | 'success' {
+function scopeBadgeVariant(scope: string): 'default' | 'info' | 'success' | 'warning' {
   if (scope === 'global') return 'default'
   if (scope === 'org') return 'info'
+  if (scope === 'user') return 'warning'
   return 'success'
 }
 
@@ -172,6 +209,7 @@ function scopeLabel(scope: string): string {
   if (scope === 'global') return 'Global'
   if (scope === 'org') return 'Org'
   if (scope === 'team') return 'Team'
+  if (scope === 'user') return 'Personal'
   return scope
 }
 
@@ -273,6 +311,9 @@ interface CreateMCPServerDialogProps {
   orgId: string
   isSystemAdmin: boolean
   isOrgAdmin: boolean
+  isTeamAdmin: boolean
+  /** Whether the "Only me" scope is offered. */
+  personalEnabled: boolean
 }
 
 interface CreateFormErrors {
@@ -281,6 +322,7 @@ interface CreateFormErrors {
   url?: string
   auth_header?: string
   team?: string
+  oauth_client_id?: string
 }
 
 function CreateMCPServerDialog({
@@ -289,22 +331,18 @@ function CreateMCPServerDialog({
   orgId,
   isSystemAdmin,
   isOrgAdmin,
+  isTeamAdmin,
+  personalEnabled,
 }: CreateMCPServerDialogProps) {
   // Determine which scope options this user can choose
-  const scopeOptions = isSystemAdmin
-    ? [
-        { value: 'global', label: 'Global' },
-        { value: 'org', label: 'Organization' },
-        { value: 'team', label: 'Team' },
-      ]
-    : isOrgAdmin
-    ? [
-        { value: 'org', label: 'Organization' },
-        { value: 'team', label: 'Team' },
-      ]
-    : [{ value: 'team', label: 'Team' }]
+  const scopeOptions = [
+    ...(isSystemAdmin ? [{ value: 'global', label: 'Global' }] : []),
+    ...(isOrgAdmin ? [{ value: 'org', label: 'Organization' }] : []),
+    ...(isTeamAdmin ? [{ value: 'team', label: 'Team' }] : []),
+    ...(personalEnabled && orgId ? [{ value: 'user', label: 'Only me' }] : []),
+  ]
 
-  const defaultScope = scopeOptions[0].value
+  const defaultScope = scopeOptions[0]?.value ?? 'user'
 
   const [scope, setScope] = useState(defaultScope)
   const [teamId, setTeamId] = useState('')
@@ -322,12 +360,15 @@ function CreateMCPServerDialog({
   const [errors, setErrors] = useState<CreateFormErrors>({})
 
   const { data: teams } = useTeams(orgId)
+  const sharedOAuthUserAllowed = useSharedOAuthUserAllowed()
   const queryClient = useQueryClient()
   const { toast } = useToast()
 
   const teamOptions = teams?.data?.map((t) => ({ value: t.id, label: t.name })) ?? []
 
-  const [isPending, setIsPending] = useState(false)
+  const [isPendingShared, setIsPending] = useState(false)
+  const createPersonal = useCreatePersonalMCPServer()
+  const isPending = isPendingShared || createPersonal.isPending
 
   function handleClose() {
     setScope(defaultScope)
@@ -358,6 +399,9 @@ function CreateMCPServerDialog({
     if (scope === 'team' && !teamId) {
       next.team = 'Team is required'
     }
+    if (authType === 'oauth_user' && oauthClientSecret.trim() && !oauthClientId.trim()) {
+      next.oauth_client_id = 'Client ID is required when a client secret is set'
+    }
     setErrors(next)
     return Object.keys(next).length === 0
   }
@@ -385,6 +429,24 @@ function CreateMCPServerDialog({
       if (oauthClientSecret.trim()) params.oauth_client_secret = oauthClientSecret.trim()
       if (oauthScopes.trim()) params.oauth_scopes = oauthScopes.trim()
     }
+    if (authType === 'oauth_user') {
+      if (oauthClientId.trim()) params.oauth_client_id = oauthClientId.trim()
+      if (oauthClientSecret.trim()) params.oauth_client_secret = oauthClientSecret.trim()
+      if (oauthScopes.trim()) params.oauth_scopes = oauthScopes.trim()
+    }
+
+    if (scope === 'user') {
+      createPersonal.mutate({ params, timeoutMs: authType === 'oauth_user' ? OAUTH_LONG_TIMEOUT_MS : undefined }, {
+        onSuccess: () => {
+          toast({ variant: 'success', message: 'MCP server added' })
+          handleClose()
+        },
+        onError: (err) => {
+          toast({ variant: 'error', message: describeOAuthApiError(err, 'Failed to add MCP server') })
+        },
+      })
+      return
+    }
 
     let endpoint: string
     if (scope === 'global') {
@@ -401,6 +463,7 @@ function CreateMCPServerDialog({
     apiClient<MCPServerResponse>(endpoint, {
       method: 'POST',
       body: JSON.stringify(params),
+      timeoutMs: authType === 'oauth_user' ? OAUTH_LONG_TIMEOUT_MS : undefined,
     })
       .then(() => {
         invalidateMCPServerQueries(queryClient)
@@ -410,7 +473,7 @@ function CreateMCPServerDialog({
       .catch((err: unknown) => {
         toast({
           variant: 'error',
-          message: err instanceof Error ? err.message : 'Failed to add MCP server',
+          message: describeOAuthApiError(err, 'Failed to add MCP server'),
         })
       })
       .finally(() => {
@@ -429,6 +492,8 @@ function CreateMCPServerDialog({
             onChange={(val) => {
               setScope(val)
               setTeamId('')
+              if (val === 'user' && authType === 'oauth') setAuthType('none')
+              if (val !== 'user' && authType === 'oauth_user' && !sharedOAuthUserAllowed) setAuthType('none')
               setErrors((prev) => ({ ...prev, team: undefined }))
             }}
             disabled={isPending}
@@ -481,21 +546,23 @@ function CreateMCPServerDialog({
         <div>
           <label className="block text-xs font-medium tracking-wider uppercase text-text-tertiary mb-2">Auth Type</label>
           <TabSwitcher
-            tabs={AUTH_TYPE_OPTIONS.map(o => ({ key: o.value, label: o.label }))}
+            tabs={authTabsFor(scope === 'user', sharedOAuthUserAllowed)}
             activeKey={authType}
             onChange={(val) => {
               if (val !== 'oauth') {
                 setOauthTokenUrl('')
+              }
+              if (val !== 'oauth' && val !== 'oauth_user') {
                 setOauthClientId('')
                 setOauthClientSecret('')
                 setOauthScopes('')
               }
               setAuthType(val)
             }}
-            className="mb-0"
+            className="mb-0 flex-wrap"
           />
         </div>
-        {authType !== 'none' && (
+        {authType !== 'none' && authType !== 'oauth_user' && scope !== 'user' && (
           <div className="flex items-start gap-3 p-3 rounded-lg bg-warning/10 border border-warning/20">
             <svg className="w-4 h-4 text-warning shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M12 3l9.5 16.5H2.5L12 3z" />
@@ -522,6 +589,22 @@ function CreateMCPServerDialog({
             onChange={(e) => setAuthHeader(e.target.value)}
             placeholder="X-API-Key"
             error={errors.auth_header}
+            disabled={isPending}
+          />
+        )}
+        {authType === 'oauth_user' && (
+          <MCPOAuthUserFields
+            url={url}
+            clientId={oauthClientId}
+            clientSecret={oauthClientSecret}
+            scopes={oauthScopes}
+            onClientIdChange={(v) => {
+              setOauthClientId(v)
+              if (v.trim()) setErrors((prev) => ({ ...prev, oauth_client_id: undefined }))
+            }}
+            onClientSecretChange={setOauthClientSecret}
+            onScopesChange={setOauthScopes}
+            clientIdError={errors.oauth_client_id}
             disabled={isPending}
           />
         )}
@@ -596,6 +679,7 @@ interface EditFormErrors {
   alias?: string
   url?: string
   auth_header?: string
+  oauth_client_id?: string
 }
 
 function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
@@ -606,13 +690,17 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
   const [authToken, setAuthToken] = useState('')
   const [authHeader, setAuthHeader] = useState(server.auth_header ?? '')
   const [oauthTokenUrl, setOauthTokenUrl] = useState(server.oauth_token_url ?? '')
-  const [oauthClientId, setOauthClientId] = useState(server.oauth_client_id ?? '')
+  // The client id of an automatic mode is VoidLLM's own, not something to edit.
+  const manualClientId = server.oauth_client_mode === 'manual' ? (server.oauth_client_id ?? '') : ''
+  const [oauthClientId, setOauthClientId] = useState(server.auth_type === 'oauth_user' ? manualClientId : (server.oauth_client_id ?? ''))
   const [oauthClientSecret, setOauthClientSecret] = useState('')
   const [oauthScopes, setOauthScopes] = useState(server.oauth_scopes ?? '')
   const [protocolVersion, setProtocolVersion] = useState(server.protocol_version || 'auto')
   const [errors, setErrors] = useState<EditFormErrors>({})
 
   const updateMCPServer = useUpdateMCPServer()
+  const discoverOAuth = useDiscoverMCPServerOAuth()
+  const sharedOAuthUserAllowed = useSharedOAuthUserAllowed()
   const { toast } = useToast()
 
   const isPending = updateMCPServer.isPending
@@ -623,10 +711,23 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
     url.trim() !== server.url ||
     (authType === 'oauth' && oauthTokenUrl.trim() !== (server.oauth_token_url ?? ''))
   const tokenKept = hasStoredToken && (authType === 'bearer' || authType === 'header')
-  const secretKept = hasStoredSecret && authType === 'oauth'
+  const secretKept = hasStoredSecret && (authType === 'oauth' || authType === 'oauth_user')
   const credentialsRemoved =
     (hasStoredToken && (!tokenKept || destinationChanged)) ||
     (hasStoredSecret && (!secretKept || destinationChanged))
+
+  // Any edit of the form; the reset action is its own request and would drop these.
+  const hasUnsavedChanges =
+    name.trim() !== server.name ||
+    alias.trim() !== server.alias ||
+    url.trim() !== server.url ||
+    authType !== server.auth_type ||
+    authToken.trim() !== '' ||
+    authHeader.trim() !== (server.auth_header ?? '') ||
+    oauthClientId.trim() !== manualClientId ||
+    oauthClientSecret.trim() !== '' ||
+    oauthScopes.trim() !== (server.oauth_scopes ?? '') ||
+    protocolVersion !== (server.protocol_version || 'auto')
 
   function validate(): boolean {
     const next: EditFormErrors = {}
@@ -635,6 +736,12 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
     if (!url.trim()) next.url = 'URL is required'
     if (authType === 'header' && !authHeader.trim()) {
       next.auth_header = 'Header name is required for custom header auth'
+    }
+    if (authType === 'oauth_user' && oauthClientSecret.trim() && !oauthClientId.trim() && !manualClientId) {
+      next.oauth_client_id = 'Client ID is required when a client secret is set'
+    }
+    if (authType === 'oauth_user' && manualClientId && !oauthClientId.trim()) {
+      next.oauth_client_id = 'The client ID cannot be cleared here. Use "Use automatic client registration" under Advanced.'
     }
     setErrors(next)
     return Object.keys(next).length === 0
@@ -674,6 +781,20 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
         params.oauth_scopes = oauthScopes.trim() || undefined
       }
     }
+    if (authType === 'oauth_user') {
+      if (oauthClientId.trim() !== manualClientId) {
+        params.oauth_client_id = oauthClientId.trim()
+      }
+      if (oauthClientSecret.trim()) {
+        params.oauth_client_secret = oauthClientSecret.trim()
+        // New credentials are always written together with the destination they are for.
+        params.url = url.trim()
+      }
+      if (oauthScopes.trim() !== (server.oauth_scopes ?? '')) {
+        // An empty string is sent on purpose: it clears the scopes.
+        params.oauth_scopes = oauthScopes.trim()
+      }
+    }
     if (protocolVersion !== (server.protocol_version || 'auto')) {
       params.protocol_version = protocolVersion
     }
@@ -684,7 +805,7 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
     }
 
     updateMCPServer.mutate(
-      { serverId: server.id, params },
+      { serverId: server.id, params, timeoutMs: authType === 'oauth_user' ? OAUTH_LONG_TIMEOUT_MS : undefined },
       {
         onSuccess: () => {
           toast({ variant: 'success', message: 'MCP server updated' })
@@ -730,13 +851,13 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
         <div>
           <label className="block text-xs font-medium tracking-wider uppercase text-text-tertiary mb-2">Auth Type</label>
           <TabSwitcher
-            tabs={AUTH_TYPE_OPTIONS.map(o => ({ key: o.value, label: o.label }))}
+            tabs={authTabsFor(server.scope === 'user', sharedOAuthUserAllowed)}
             activeKey={authType}
             onChange={(val) => setAuthType(val)}
-            className="mb-0"
+            className="mb-0 flex-wrap"
           />
         </div>
-        {authType !== 'none' && (
+        {authType !== 'none' && authType !== 'oauth_user' && server.scope !== 'user' && (
           <div className="flex items-start gap-3 p-3 rounded-lg bg-warning/10 border border-warning/20">
             <svg className="w-4 h-4 text-warning shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M12 3l9.5 16.5H2.5L12 3z" />
@@ -784,6 +905,42 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
             placeholder="X-API-Key"
             error={errors.auth_header}
             disabled={isPending}
+          />
+        )}
+        {authType === 'oauth_user' && (
+          <MCPOAuthUserFields
+            url={url}
+            clientId={oauthClientId}
+            clientSecret={oauthClientSecret}
+            scopes={oauthScopes}
+            onClientIdChange={(v) => {
+              setOauthClientId(v)
+              if (v.trim()) setErrors((prev) => ({ ...prev, oauth_client_id: undefined }))
+            }}
+            onClientSecretChange={setOauthClientSecret}
+            onScopesChange={setOauthScopes}
+            clientIdError={errors.oauth_client_id}
+            secretStored={server.has_oauth_client_secret === true}
+            disabled={isPending}
+            onResetClient={
+              server.auth_type === 'oauth_user' && server.oauth_client_mode === 'manual'
+                ? () =>
+                    discoverOAuth.mutate(
+                      { serverId: server.id, resetClient: true },
+                      {
+                        onSuccess: () => {
+                          toast({ variant: 'success', message: 'Automatic client registration enabled' })
+                          onClose()
+                        },
+                        onError: (err) => {
+                          toast({ variant: 'error', message: describeOAuthApiError(err, 'Failed to reset the client') })
+                        },
+                      },
+                    )
+                : undefined
+            }
+            resetPending={discoverOAuth.isPending}
+            resetDisabled={hasUnsavedChanges}
           />
         )}
         {authType === 'oauth' && (
@@ -891,6 +1048,160 @@ function ClientConfigSnippet({ label, config, onCopy }: ClientConfigSnippetProps
           <IconCopy />
         </button>
       </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// OAuth sign-in helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Handles the landing of the OAuth callback redirect
+ * (/mcp-servers?oauth=connected|error&code=...&server=...): shows a toast and
+ * strips the parameters so a reload does not repeat it.
+ */
+function useOAuthCallbackNotice() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const queryClient = useQueryClient()
+  const { toast } = useToast()
+  // The parameter set last handled, so a re-render or a strict-mode effect
+  // rerun does not repeat it while every new arrival is handled.
+  const lastHandled = useRef('')
+  const result = searchParams.get('oauth')
+  const code = searchParams.get('code')
+  const serverId = searchParams.get('server')
+
+  useEffect(() => {
+    if (result === null) {
+      lastHandled.current = ''
+      return
+    }
+    const key = `${result}|${code ?? ''}|${serverId ?? ''}`
+    if (lastHandled.current === key) return
+    lastHandled.current = key
+
+    // Strip right away so a reload does not repeat the notice.
+    const next = new URLSearchParams(searchParams)
+    next.delete('oauth')
+    next.delete('code')
+    next.delete('server')
+    setSearchParams(next, { replace: true })
+
+    if (result !== 'connected') {
+      toast({ variant: 'error', message: oauthCallbackMessage(code) })
+      invalidateMCPOAuthQueries(queryClient)
+      return
+    }
+    if (!serverId) {
+      toast({ variant: 'info', message: OAUTH_NOT_CONNECTED_MESSAGE })
+      invalidateMCPOAuthQueries(queryClient)
+      return
+    }
+    // Confirm with the server before claiming success.
+    refetchMCPOAuthConnection(queryClient, serverId)
+      .then((conn) => {
+        if (conn.status === 'connected') {
+          toast({ variant: 'success', message: OAUTH_CONNECTED_MESSAGE })
+        } else {
+          toast({ variant: 'info', message: OAUTH_NOT_CONNECTED_MESSAGE })
+        }
+      })
+      .catch(() => {
+        toast({ variant: 'info', message: OAUTH_NOT_CONNECTED_MESSAGE })
+      })
+      .finally(() => {
+        invalidateMCPOAuthQueries(queryClient)
+      })
+  }, [result, code, serverId, searchParams, setSearchParams, toast, queryClient])
+}
+
+/** Status of the caller's account on an oauth_user server, with Connect / Disconnect. */
+function OAuthUserRowStatus({ server }: { server: MCPServerResponse }) {
+  const { data, isLoading, isError } = useMCPOAuthConnection(server.id)
+  if (isLoading) {
+    return <div className="h-5 w-24 rounded bg-bg-tertiary animate-pulse" />
+  }
+  if (isError || !data) {
+    return <span className="text-xs text-text-tertiary">Status unavailable</span>
+  }
+  return (
+    <>
+      <MCPConnectionBadge status={data.status} />
+      <MCPConnectionActions
+        serverId={server.id}
+        serverName={server.name}
+        status={data.status}
+        scope={server.scope}
+        isActive={server.is_active}
+      />
+    </>
+  )
+}
+
+/** Discovery details of an oauth_user server and the Rediscover action. */
+function OAuthUserDetails({ server, canModify }: { server: MCPServerResponse; canModify: boolean }) {
+  const discover = useDiscoverMCPServerOAuth()
+  const sharedAllowed = useSharedOAuthUserAllowed()
+  const lockedByLicense = server.scope !== 'user' && !sharedAllowed
+  const { toast } = useToast()
+
+  function handleRediscover() {
+    discover.mutate(
+      { serverId: server.id },
+      {
+        onSuccess: (res) => {
+          if (res.redirect_uri_changed) {
+            toast({
+              variant: 'info',
+              message: `Discovery updated. The redirect URI changed: register ${res.redirect_uri} with the authorization server for a manually entered client.`,
+              duration: 15000,
+            })
+          } else {
+            toast({ variant: 'success', message: 'Discovery updated' })
+          }
+        },
+        onError: (err) => {
+          toast({ variant: 'error', message: describeOAuthApiError(err, 'Discovery failed') })
+        },
+      },
+    )
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h4 className="text-xs font-semibold text-text-secondary uppercase tracking-wider">Sign-in</h4>
+        {canModify && (
+          <div className="flex items-center gap-2">
+            {lockedByLicense && <span className="text-xs text-text-tertiary">Requires Pro</span>}
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={handleRediscover}
+              loading={discover.isPending}
+              disabled={lockedByLicense || !server.is_active}
+              title={lockedByLicense ? 'Requires Pro' : !server.is_active ? 'Enable the server first' : undefined}
+            >
+              Rediscover
+            </Button>
+          </div>
+        )}
+      </div>
+      {server.oauth_issuer ? (
+        <MCPOAuthDiscoveryInfo
+          discovery={{
+            issuer: server.oauth_issuer,
+            scopes: server.oauth_scopes ?? '',
+            client_mode: server.oauth_client_mode ?? '',
+            redirect_uri: server.oauth_redirect_uri ?? '',
+          }}
+        />
+      ) : (
+        <p className="text-xs text-text-tertiary">
+          Sign-in has not been discovered yet.{canModify ? ' Run Rediscover.' : ''}
+        </p>
+      )}
     </div>
   )
 }
@@ -1025,6 +1336,8 @@ function ServerExpandedRow({ server, canModify, health }: ServerExpandedRowProps
           </div>
         </div>
       )}
+
+      {server.auth_type === 'oauth_user' && <OAuthUserDetails server={server} canModify={canModify} />}
 
       {/* Client Config — collapsible, above tools */}
       <div>
@@ -1184,7 +1497,21 @@ export default function MCPServersPage() {
   const isSystemAdmin = me?.is_system_admin === true
   const isOrgAdmin = hasOrgAdminRole(me)
   const isTeamAdmin = me?.role === 'team_admin' || isOrgAdmin
-  const canCreate = isTeamAdmin
+  const personalEnabled = me?.mcp_personal_servers_enabled === true
+  const canCreate = isTeamAdmin || (personalEnabled && orgId !== '')
+
+  // Whether the caller may manage a server: by role for shared scopes, as the
+  // owner for a personal server.
+  function manages(row: MCPServerResponse): boolean {
+    return (
+      (row.scope === 'global' && isSystemAdmin) ||
+      (row.scope === 'org' && isOrgAdmin) ||
+      (row.scope === 'team' && isTeamAdmin) ||
+      (row.scope === 'user' && row.owner_user_id !== undefined && row.owner_user_id === me?.id)
+    )
+  }
+
+  useOAuthCallbackNotice()
 
   // System admins without an org use the global list; everyone else uses the org-scoped
   // list which returns global + org + team servers visible to the caller.
@@ -1196,7 +1523,18 @@ export default function MCPServersPage() {
   })
   const { data: orgServers, isLoading: orgLoading } = useOrgMCPServers(orgId)
 
-  const servers = isSystemAdmin && !orgId ? globalServers : orgServers
+  // The org list leaves out the caller's deactivated personal servers; the
+  // personal list has them, so merge by id and let it win.
+  const { data: myServers } = useMyMCPServers()
+  const baseServers = isSystemAdmin && !orgId ? globalServers : orgServers
+  const servers = useMemo(() => {
+    if (baseServers === undefined) return undefined
+    const mine = Array.isArray(myServers) ? myServers : []
+    if (mine.length === 0) return baseServers
+    const byId = new Map(baseServers.map((x) => [x.id, x]))
+    for (const x of mine) byId.set(x.id, x)
+    return Array.from(byId.values())
+  }, [baseServers, myServers])
   const isLoading = isSystemAdmin && !orgId ? globalLoading : orgLoading
 
   const deleteServer = useDeleteMCPServer()
@@ -1259,9 +1597,12 @@ export default function MCPServersPage() {
       key: 'auth_type',
       header: 'Auth',
       render: (row) => (
-        <Badge variant={authBadgeVariant(row.auth_type)}>
-          {authLabel(row.auth_type)}
-        </Badge>
+        <div className="flex flex-col items-start gap-1.5">
+          <Badge variant={authBadgeVariant(row.auth_type)}>
+            {authLabel(row.auth_type)}
+          </Badge>
+          {row.auth_type === 'oauth_user' && <OAuthUserRowStatus server={row} />}
+        </div>
       ),
     },
     {
@@ -1288,11 +1629,7 @@ export default function MCPServersPage() {
       render: (row) => {
         // Only allow toggling if the user has permission for that server's scope.
         // yaml-sourced servers cannot be toggled through the Admin API.
-        const canToggle =
-          row.source !== 'yaml' && row.source !== 'builtin' &&
-          ((row.scope === 'global' && isSystemAdmin) ||
-          (row.scope === 'org' && isOrgAdmin) ||
-          (row.scope === 'team' && isTeamAdmin))
+        const canToggle = row.source !== 'yaml' && row.source !== 'builtin' && manages(row)
         return (
           <Toggle
             aria-label={`Toggle ${row.name} active`}
@@ -1323,10 +1660,7 @@ export default function MCPServersPage() {
       key: 'code_mode_enabled',
       header: 'Code Mode',
       render: (row) => {
-        const canToggle =
-          ((row.scope === 'global' && isSystemAdmin) ||
-          (row.scope === 'org' && isOrgAdmin) ||
-          (row.scope === 'team' && isTeamAdmin))
+        const canToggle = manages(row)
         return (
           <Toggle
             aria-label={`Toggle ${row.name} Code Mode`}
@@ -1365,11 +1699,7 @@ export default function MCPServersPage() {
       render: (row) => {
         // yaml-sourced servers are managed via config file and cannot be
         // edited or deleted through the Admin API.
-        const canModify =
-          row.source !== 'yaml' && row.source !== 'builtin' &&
-          ((row.scope === 'global' && isSystemAdmin) ||
-          (row.scope === 'org' && isOrgAdmin) ||
-          (row.scope === 'team' && isTeamAdmin))
+        const canModify = row.source !== 'yaml' && row.source !== 'builtin' && manages(row)
         return (
           <div className="flex items-center justify-end gap-1">
             <button
@@ -1500,10 +1830,7 @@ export default function MCPServersPage() {
           // Blocklist management is allowed regardless of source (YAML or API)
           // — only the RBAC role matters. Server config editing (name, URL, etc.)
           // is still restricted for YAML-sourced servers.
-          const canBlockTools =
-            (row.scope === 'global' && isSystemAdmin) ||
-            (row.scope === 'org' && isOrgAdmin) ||
-            (row.scope === 'team' && isTeamAdmin)
+          const canBlockTools = manages(row)
           return (
             <ServerExpandedRow
               server={row}
@@ -1521,6 +1848,8 @@ export default function MCPServersPage() {
           orgId={orgId}
           isSystemAdmin={isSystemAdmin}
           isOrgAdmin={isOrgAdmin}
+          isTeamAdmin={isTeamAdmin}
+          personalEnabled={personalEnabled}
         />
       )}
 

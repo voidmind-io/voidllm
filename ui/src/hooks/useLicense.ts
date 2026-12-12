@@ -57,3 +57,9 @@ export function useRequestTrial() {
       }),
   })
 }
+
+/** True when the license allows per-user OAuth on shared servers (the cost_reports feature, carried by every Pro license). */
+export function useSharedOAuthUserAllowed(): boolean {
+  const { data: license } = useLicense()
+  return license?.features?.includes('cost_reports') === true
+}

@@ -1858,7 +1858,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the profile of the user associated with the current session key.",
+                "description": "Returns the profile of the user associated with the current session key, including whether the key's organization allows personal MCP servers (mcp_personal_servers_enabled, false when the key has no organization).",
                 "produces": [
                     "application/json"
                 ],
@@ -10113,6 +10113,10 @@ const docTemplate = `{
                 "is_system_admin": {
                     "type": "boolean"
                 },
+                "mcp_personal_servers_enabled": {
+                    "description": "MCPPersonalServersEnabled reports whether the caller's current\norganization allows members to create personal MCP servers. Populated\nby GET /me and the login response; false when the key has no organization.",
+                    "type": "boolean"
+                },
                 "org_id": {
                     "type": "string"
                 },
@@ -10314,6 +10318,10 @@ const docTemplate = `{
                 },
                 "expires_at": {
                     "type": "string"
+                },
+                "is_active": {
+                    "description": "IsActive reports whether the server is enabled; an inactive server is\nnot callable even while the account stays connected.",
+                    "type": "boolean"
                 },
                 "name": {
                     "type": "string"
@@ -10706,6 +10714,13 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "name": {
+                    "type": "string"
+                },
+                "owner_email": {
+                    "description": "OwnerEmail and OwnerName identify the owner for offboarding; empty when\nthe owner no longer exists.",
+                    "type": "string"
+                },
+                "owner_name": {
                     "type": "string"
                 },
                 "owner_user_id": {

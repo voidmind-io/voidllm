@@ -121,8 +121,12 @@ type personalMCPServerSummary struct {
 	Alias       string `json:"alias"`
 	Name        string `json:"name"`
 	OwnerUserID string `json:"owner_user_id"`
-	IsActive    bool   `json:"is_active"`
-	CreatedAt   string `json:"created_at"`
+	// OwnerEmail and OwnerName identify the owner for offboarding; empty when
+	// the owner no longer exists.
+	OwnerEmail string `json:"owner_email"`
+	OwnerName  string `json:"owner_name"`
+	IsActive   bool   `json:"is_active"`
+	CreatedAt  string `json:"created_at"`
 }
 
 // personalSummaryOf reduces a personal server to its offboarding view.
@@ -319,7 +323,10 @@ func (h *Handler) ListOrgPersonalMCPServers(c fiber.Ctx) error {
 
 	resp := make([]personalMCPServerSummary, 0, len(servers))
 	for i := range servers {
-		resp = append(resp, personalSummaryOf(&servers[i]))
+		sum := personalSummaryOf(&servers[i].MCPServer)
+		sum.OwnerEmail = servers[i].OwnerEmail
+		sum.OwnerName = servers[i].OwnerName
+		resp = append(resp, sum)
 	}
 	return c.JSON(resp)
 }

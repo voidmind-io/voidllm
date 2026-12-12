@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 	"log/slog"
 	"time"
@@ -65,6 +66,10 @@ type meResponse struct {
 	// Currency is the ISO 4217 code that cost limits and model prices are
 	// denominated in (settings.currency). Read-only.
 	Currency string `json:"currency"`
+	// MCPPersonalServersEnabled reports whether the caller's current
+	// organization allows members to create personal MCP servers. Populated
+	// by GET /me and the login response; false when the key has no organization.
+	MCPPersonalServersEnabled bool `json:"mcp_personal_servers_enabled"`
 }
 
 // loginResponse is the JSON body returned on successful authentication.
@@ -265,6 +270,15 @@ func (h *Handler) Login(c fiber.Ctx) error {
 		})
 	}
 
+	// The flag is a UI hint. The session and audit event already exist, so a
+	// lookup failure must not turn a successful login into an error.
+	personalEnabled, err := h.orgPersonalMCPEnabled(ctx, orgID)
+	if err != nil {
+		h.Log.LogAttrs(ctx, slog.LevelWarn, "login: get org for mcp personal flag, defaulting to false",
+			slog.String("error", err.Error()))
+		personalEnabled = false
+	}
+
 	return c.Status(fiber.StatusOK).JSON(loginResponse{
 		Token:     key,
 		ExpiresAt: expiresAtStr,
@@ -276,6 +290,8 @@ func (h *Handler) Login(c fiber.Ctx) error {
 			OrgID:         orgID,
 			IsSystemAdmin: user.IsSystemAdmin,
 			Currency:      h.Currency,
+
+			MCPPersonalServersEnabled: personalEnabled,
 		},
 	})
 }
@@ -511,10 +527,26 @@ func (h *Handler) ChangeOwnPassword(c fiber.Ctx) error {
 	return c.SendStatus(fiber.StatusOK)
 }
 
+// orgPersonalMCPEnabled reports whether orgID allows personal MCP servers. It
+// returns false for an empty or unknown org.
+func (h *Handler) orgPersonalMCPEnabled(ctx context.Context, orgID string) (bool, error) {
+	if orgID == "" {
+		return false, nil
+	}
+	org, err := h.DB.GetOrg(ctx, orgID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("get org %s: %w", orgID, err)
+	}
+	return org.MCPPersonalServersEnabled, nil
+}
+
 // Me returns the authenticated user's profile.
 //
 // @Summary      Get authenticated user profile
-// @Description  Returns the profile of the user associated with the current session key.
+// @Description  Returns the profile of the user associated with the current session key, including whether the key's organization allows personal MCP servers (mcp_personal_servers_enabled, false when the key has no organization).
 // @Tags         auth
 // @Produce      json
 // @Success      200  {object}  meResponse
@@ -540,13 +572,19 @@ func (h *Handler) Me(c fiber.Ctx) error {
 		h.Log.ErrorContext(c.Context(), "me: get user", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to retrieve user profile")
 	}
+	personalEnabled, err := h.orgPersonalMCPEnabled(c.Context(), keyInfo.OrgID)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "me: get org", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to retrieve user profile")
+	}
 	return c.JSON(meResponse{
-		ID:            user.ID,
-		Email:         user.Email,
-		DisplayName:   user.DisplayName,
-		Role:          keyInfo.Role,
-		OrgID:         keyInfo.OrgID,
-		IsSystemAdmin: user.IsSystemAdmin,
-		Currency:      h.Currency,
+		ID:                        user.ID,
+		Email:                     user.Email,
+		DisplayName:               user.DisplayName,
+		Role:                      keyInfo.Role,
+		OrgID:                     keyInfo.OrgID,
+		IsSystemAdmin:             user.IsSystemAdmin,
+		Currency:                  h.Currency,
+		MCPPersonalServersEnabled: personalEnabled,
 	})
 }

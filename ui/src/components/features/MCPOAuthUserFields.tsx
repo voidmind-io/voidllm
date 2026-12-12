@@ -1,0 +1,155 @@
+import { useState } from 'react'
+import { Button } from '../ui/Button'
+import { ConfirmDialog } from '../ui/Dialog'
+import { Input } from '../ui/Input'
+import { MCPOAuthDiscoveryInfo } from './MCPOAuthDiscoveryInfo'
+import { useCheckMCPOAuth, describeOAuthApiError } from '../../hooks/useMCPOAuth'
+import type { MCPOAuthDiscovery } from '../../hooks/useMCPOAuth'
+
+interface MCPOAuthUserFieldsProps {
+  url: string
+  clientId: string
+  clientSecret: string
+  scopes: string
+  onClientIdChange: (value: string) => void
+  onClientSecretChange: (value: string) => void
+  onScopesChange: (value: string) => void
+  clientIdError?: string
+  /** True when a client secret is already stored for the server being edited. */
+  secretStored?: boolean
+  disabled?: boolean
+  /**
+   * When set the client ID of a manually registered client cannot be cleared
+   * with an update; this action goes back to automatic registration instead.
+   */
+  onResetClient?: () => void
+  resetPending?: boolean
+  /** True while the form has unsaved edits that the reset would drop. */
+  resetDisabled?: boolean
+}
+
+/**
+ * Form section for auth type "oauth_user": a "Check server" action that runs
+ * discovery against the URL, and the manual client and scopes inside a
+ * collapsed Advanced section.
+ */
+export function MCPOAuthUserFields({
+  url,
+  clientId,
+  clientSecret,
+  scopes,
+  onClientIdChange,
+  onClientSecretChange,
+  onScopesChange,
+  clientIdError,
+  secretStored,
+  disabled,
+  onResetClient,
+  resetPending,
+  resetDisabled,
+}: MCPOAuthUserFieldsProps) {
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [result, setResult] = useState<{ url: string; discovery: MCPOAuthDiscovery } | null>(null)
+  const [checkError, setCheckError] = useState<{ url: string; message: string } | null>(null)
+  const [resetOpen, setResetOpen] = useState(false)
+  const check = useCheckMCPOAuth()
+
+  function handleCheck() {
+    setResult(null)
+    setCheckError(null)
+    const checked = url.trim()
+    if (!checked) {
+      setCheckError({ url: checked, message: 'Enter the server URL first.' })
+      return
+    }
+    check.mutate(checked, {
+      onSuccess: (res) => setResult({ url: checked, discovery: res }),
+      onError: (err) => setCheckError({ url: checked, message: describeOAuthApiError(err, 'Check failed') }),
+    })
+  }
+
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-text-tertiary leading-relaxed">
+        Each user signs in with their own account on the upstream server. No shared credential is
+        stored. VoidLLM discovers the sign-in endpoints from the server URL.
+      </p>
+      <div>
+        <Button variant="secondary" size="sm" onClick={handleCheck} loading={check.isPending} disabled={disabled}>
+          Check server
+        </Button>
+      </div>
+      {checkError && checkError.url === url.trim() && (
+        <p role="alert" className="text-xs text-error">
+          {checkError.message}
+        </p>
+      )}
+      {result && result.url === url.trim() && <MCPOAuthDiscoveryInfo discovery={result.discovery} />}
+
+      <div>
+        <button
+          type="button"
+          onClick={() => setAdvancedOpen((v) => !v)}
+          aria-expanded={advancedOpen}
+          className="text-xs font-medium text-text-secondary hover:text-text-primary transition-colors"
+        >
+          {advancedOpen ? 'Hide advanced' : 'Advanced'}
+        </button>
+        {advancedOpen && (
+          <div className="mt-3 space-y-4">
+            <Input
+              label="Client ID"
+              value={clientId}
+              onChange={(e) => onClientIdChange(e.target.value)}
+              description="Only for a client you registered with the authorization server yourself. Leave empty to let VoidLLM register automatically."
+              error={clientIdError}
+              disabled={disabled}
+            />
+            {onResetClient && (
+              <div>
+                <Button variant="secondary" size="sm" onClick={() => setResetOpen(true)} disabled={disabled || resetPending || resetDisabled}>
+                  Use automatic client registration
+                </Button>
+                <p className="text-xs text-text-tertiary mt-1">
+                  {resetDisabled
+                    ? 'Save or discard your other changes first.'
+                    : 'Removes the client ID and secret you entered and lets VoidLLM identify itself again.'}
+                </p>
+              </div>
+            )}
+            <Input
+              label="Client Secret"
+              type="password"
+              value={clientSecret}
+              onChange={(e) => onClientSecretChange(e.target.value)}
+              placeholder={secretStored ? 'Leave empty to keep current' : 'Encrypted at rest, never shown again'}
+              disabled={disabled}
+            />
+            <Input
+              label="Scopes"
+              value={scopes}
+              onChange={(e) => onScopesChange(e.target.value)}
+              placeholder="read write"
+              description="Space-separated. Leave empty to use the scopes the server advertises."
+              disabled={disabled}
+            />
+          </div>
+        )}
+      </div>
+      {onResetClient && (
+        <ConfirmDialog
+          open={resetOpen}
+          onClose={() => setResetOpen(false)}
+          onConfirm={() => {
+            setResetOpen(false)
+            onResetClient()
+          }}
+          title="Use automatic client registration"
+          description="The client ID and secret you entered are removed. Users may have to sign in again."
+          confirmLabel="Remove client"
+          loading={resetPending}
+        />
+      )}
+    </div>
+  )
+}

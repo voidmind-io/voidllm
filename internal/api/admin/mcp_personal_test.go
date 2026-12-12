@@ -753,7 +753,7 @@ func TestPersonalMCP_NoExistenceOracleAndListShape(t *testing.T) {
 	if len(list) != 1 {
 		t.Fatalf("offboarding list = %v", list)
 	}
-	want := map[string]bool{"id": true, "alias": true, "name": true, "owner_user_id": true, "is_active": true, "created_at": true}
+	want := map[string]bool{"id": true, "alias": true, "name": true, "owner_user_id": true, "owner_email": true, "owner_name": true, "is_active": true, "created_at": true}
 	for k := range list[0] {
 		if !want[k] {
 			t.Errorf("offboarding list exposes field %q", k)
@@ -761,6 +761,9 @@ func TestPersonalMCP_NoExistenceOracleAndListShape(t *testing.T) {
 	}
 	if list[0]["owner_user_id"] != f.owner.ID {
 		t.Errorf("owner_user_id = %v", list[0]["owner_user_id"])
+	}
+	if list[0]["owner_email"] != f.owner.Email || list[0]["owner_name"] != f.owner.DisplayName {
+		t.Errorf("owner = %v / %v, want %s / %s", list[0]["owner_email"], list[0]["owner_name"], f.owner.Email, f.owner.DisplayName)
 	}
 
 	// Admin detail view of someone else's personal server is the reduced one.

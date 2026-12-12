@@ -3,6 +3,8 @@ import { cn } from '../../lib/utils'
 export interface Tab {
   key: string
   label: string
+  disabled?: boolean
+  title?: string
 }
 
 export interface TabSwitcherProps {
@@ -23,7 +25,8 @@ export default function TabSwitcher({ tabs, activeKey, onChange, className, disa
           role="tab"
           aria-selected={tab.key === activeKey}
           onClick={() => onChange(tab.key)}
-          disabled={disabled}
+          disabled={disabled || tab.disabled}
+          title={tab.title}
           className={cn(
             'px-4 py-2 text-sm font-medium rounded-md transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed',
             tab.key === activeKey
