@@ -156,6 +156,28 @@ func (c *Cleaner) runTable(ctx context.Context, table, tsColumn string, maxAge t
 	c.log.LogAttrs(ctx, level, "retention cleanup complete", attrs...)
 }
 
+// deleteStatement returns the batched DELETE statement cleanupTable runs for
+// table, with one placeholder for the cutoff bound.
+func (c *Cleaner) deleteStatement(table, tsColumn string) string {
+	ph := c.db.Dialect().Placeholder(1)
+	// The bare column is compared against a bound value in the canonical
+	// storage format (db.TimestampLayout), so the column's own index serves
+	// the range. Every retention column is written by the application in that
+	// same fixed-width UTC layout (usage_events.created_at is normalized to it
+	// by migration 0018), which makes text order equal chronological order on
+	// both dialects. Wrapping the column in datetime() or a timestamptz cast
+	// would force a full scan per batch.
+	predicate := tsColumn + " < " + ph
+	// Alerts that are still waiting for delivery are never purged, however old.
+	if table == "budget_alert_events" {
+		predicate += " AND status <> 'pending'"
+	}
+	return fmt.Sprintf(
+		"DELETE FROM %s WHERE id IN (SELECT id FROM %s WHERE %s LIMIT %d)",
+		table, table, predicate, c.batchSize,
+	)
+}
+
 // cleanupTable deletes rows from table where tsColumn is older than cutoff,
 // in batches of c.batchSize. Returns the total number of rows deleted, plus
 // any error that aborted the loop. A successful partial deletion is reported
@@ -165,18 +187,9 @@ func (c *Cleaner) runTable(ctx context.Context, table, tsColumn string, maxAge t
 // is used because a bare DELETE ... LIMIT requires a SQLite build flag that is
 // not guaranteed to be present.
 func (c *Cleaner) cleanupTable(ctx context.Context, table, tsColumn string, cutoff time.Time) (int64, error) {
-	ph := c.db.Dialect().Placeholder(1)
-	predicate := c.db.Dialect().TimestampLessThan(tsColumn, ph)
-	// Alerts that are still waiting for delivery are never purged, however old.
-	if table == "budget_alert_events" {
-		predicate += " AND status <> 'pending'"
-	}
-	query := fmt.Sprintf(
-		"DELETE FROM %s WHERE id IN (SELECT id FROM %s WHERE %s LIMIT %d)",
-		table, table, predicate, c.batchSize,
-	)
+	query := c.deleteStatement(table, tsColumn)
 
-	cutoffStr := cutoff.UTC().Format(time.RFC3339Nano)
+	cutoffStr := db.FormatTimestamp(cutoff)
 
 	var total int64
 	for {
