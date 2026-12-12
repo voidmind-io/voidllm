@@ -23,7 +23,7 @@ import (
 // built-in tools and, when codeMode is true, a ToolCache that fails every
 // fetch (the built-in server must never go through it). It returns the app, a
 // system_admin key, a member key, and the built-in server ID.
-func setupBuiltinMCPTestApp(t *testing.T, dsn string, codeMode bool) (*fiber.App, string, string, string) {
+func setupBuiltinMCPTestApp(t *testing.T, dsn string, codeMode bool) (*fiber.App, string, string, string, *db.DB, *mcp.ToolCache) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -59,10 +59,12 @@ func setupBuiltinMCPTestApp(t *testing.T, dsn string, codeMode bool) (*fiber.App
 			return []mcp.Tool{{Name: "list_models"}, {Name: "get_usage"}, {Name: "list_keys"}}
 		},
 	}
+	var toolCache *mcp.ToolCache
 	if codeMode {
-		handler.ToolCache = mcp.NewToolCache(func(context.Context, string) (*mcp.ToolListing, error) {
+		toolCache = mcp.NewToolCache(func(context.Context, string) (*mcp.ToolListing, error) {
 			return nil, io.ErrUnexpectedEOF
 		}, time.Hour)
+		handler.ToolCache = toolCache
 	}
 
 	app := fiber.New()
@@ -70,7 +72,7 @@ func setupBuiltinMCPTestApp(t *testing.T, dsn string, codeMode bool) (*fiber.App
 
 	adminKey := addTestKey(t, keyCache, auth.RoleSystemAdmin, "org-builtin")
 	memberKey := addTestKey(t, keyCache, auth.RoleMember, "org-builtin")
-	return app, adminKey, memberKey, builtin.ID
+	return app, adminKey, memberKey, builtin.ID, database, toolCache
 }
 
 func TestBuiltinMCPServer_InProcess(t *testing.T) {
@@ -83,7 +85,7 @@ func TestBuiltinMCPServer_InProcess(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			app, adminKey, _, id := setupBuiltinMCPTestApp(t, "file:TestBuiltinMCPServer_InProcess_"+name+"?mode=memory&cache=private", codeMode)
+			app, adminKey, _, id, _, _ := setupBuiltinMCPTestApp(t, "file:TestBuiltinMCPServer_InProcess_"+name+"?mode=memory&cache=private", codeMode)
 
 			resp := mcpServerRequest(t, app, http.MethodPost, "/api/v1/mcp-servers/"+id+"/test", adminKey, nil)
 			t.Cleanup(func() { _ = resp.Body.Close() })
@@ -137,7 +139,7 @@ func TestListMCPProtocolVersions_CodeModeEnabled(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			app, _, memberKey, _ := setupBuiltinMCPTestApp(t, "file:TestListMCPProtocolVersions_CodeMode_"+name+"?mode=memory&cache=private", codeMode)
+			app, _, memberKey, _, _, _ := setupBuiltinMCPTestApp(t, "file:TestListMCPProtocolVersions_CodeMode_"+name+"?mode=memory&cache=private", codeMode)
 
 			resp := mcpServerRequest(t, app, http.MethodGet, "/api/v1/mcp-servers/protocol-versions", memberKey, nil)
 			t.Cleanup(func() { _ = resp.Body.Close() })
@@ -164,5 +166,74 @@ func TestListMCPProtocolVersions_CodeModeEnabled(t *testing.T) {
 				t.Errorf("anonymous status = %d, want 401", anon.StatusCode)
 			}
 		})
+	}
+}
+
+func TestBuiltinMCPServer_RefreshRepublishesToolCache(t *testing.T) {
+	t.Parallel()
+
+	app, adminKey, _, id, _, toolCache := setupBuiltinMCPTestApp(t, "file:TestBuiltinMCPServer_Republish?mode=memory&cache=private", true)
+
+	if _, err := toolCache.GetTools(context.Background(), id); err == nil {
+		t.Fatal("expected the cache entry to be missing before refresh")
+	}
+
+	resp := mcpServerRequest(t, app, http.MethodPost, "/api/v1/mcp-servers/"+id+"/refresh-tools", adminKey, nil)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	if resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("refresh status = %d, want 200", resp.StatusCode)
+	}
+
+	tools, err := toolCache.GetTools(context.Background(), id)
+	if err != nil || len(tools) != 3 {
+		t.Fatalf("GetTools after refresh = %d tools, err %v; want 3, nil", len(tools), err)
+	}
+	if all := toolCache.GetAllTools(); len(all[id]) != 3 {
+		t.Errorf("GetAllTools[%s] = %d tools, want 3", id, len(all[id]))
+	}
+}
+
+func TestBuiltinMCPServer_MemberForbidden(t *testing.T) {
+	t.Parallel()
+
+	app, _, memberKey, id, _, _ := setupBuiltinMCPTestApp(t, "file:TestBuiltinMCPServer_Member?mode=memory&cache=private", false)
+
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/test"},
+		{http.MethodPost, "/refresh-tools"},
+		{http.MethodGet, "/tools"},
+	} {
+		resp := mcpServerRequest(t, app, tc.method, "/api/v1/mcp-servers/"+id+tc.path, memberKey, nil)
+		_ = resp.Body.Close()
+		if resp.StatusCode != fiber.StatusForbidden {
+			t.Errorf("%s %s status = %d, want 403", tc.method, tc.path, resp.StatusCode)
+		}
+	}
+}
+
+func TestBuiltinMCPServer_BlockedToolFlag(t *testing.T) {
+	t.Parallel()
+
+	app, adminKey, _, id, database, _ := setupBuiltinMCPTestApp(t, "file:TestBuiltinMCPServer_Blocked?mode=memory&cache=private", false)
+	if _, err := database.CreateToolBlocklistEntry(context.Background(), id, "get_usage", "test", ""); err != nil {
+		t.Fatalf("create blocklist entry: %v", err)
+	}
+
+	resp := mcpServerRequest(t, app, http.MethodGet, "/api/v1/mcp-servers/"+id+"/tools", adminKey, nil)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	var tools []struct {
+		Name    string `json:"name"`
+		Blocked bool   `json:"blocked"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&tools); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	for _, tl := range tools {
+		if want := tl.Name == "get_usage"; tl.Blocked != want {
+			t.Errorf("tool %s blocked = %v, want %v", tl.Name, tl.Blocked, want)
+		}
+	}
+	if len(tools) != 3 {
+		t.Errorf("got %d tools, want 3", len(tools))
 	}
 }

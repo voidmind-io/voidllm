@@ -160,7 +160,7 @@ function defaultEntries(servers: MockMCPServerResponse[] = [makeServer()]): Fetc
     {
       matcher: (u) => u.includes('/api/v1/mcp-servers/protocol-versions'),
       method: 'GET',
-      response: { supported_protocol_versions: ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'] },
+      response: { supported_protocol_versions: ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'], code_mode_enabled: true },
     },
   ]
 }
@@ -460,7 +460,7 @@ describe('ServerExpandedRow - client config format', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
     setupFetchMock([
-      { matcher: (u) => u.includes('/tools'), method: 'GET', response: [] },
+      { matcher: (u) => u.endsWith('/tools'), method: 'GET', response: [] },
       ...defaultEntries(),
     ])
   })
@@ -772,9 +772,9 @@ function codeModeEntries(enabled: boolean, servers: MockMCPServerResponse[]): Fe
       method: 'GET',
       response: { supported_protocol_versions: ['2025-11-25'], code_mode_enabled: enabled },
     },
-    { matcher: (u) => u.includes('/tools'), method: 'GET', response: [] },
+    { matcher: (u) => u.endsWith('/tools'), method: 'GET', response: [] },
     {
-      matcher: (u) => u.includes('/test'),
+      matcher: (u) => u.endsWith('/test'),
       method: 'POST',
       response: { success: true, tools: 7 },
     },
@@ -839,5 +839,54 @@ describe('MCPServersPage - instance Code Mode state', () => {
     if (!row) throw new Error('row not found')
     await userEvent.click(within(row).getByRole('button', { name: /test connection/i }))
     expect(await screen.findByText('Connection successful (7 tools)')).toBeInTheDocument()
+  })
+
+  function toolCalls(): string[] {
+    const mock = fetch as unknown as ReturnType<typeof vi.fn>
+    return mock.mock.calls.map((c) => String(c[0])).filter((u) => u.endsWith('/tools'))
+  }
+
+  it('does not fetch tools or offer Refresh while the flag request is pending', async () => {
+    const entries = codeModeEntries(true, [makeServer()]).filter((e) => !e.matcher('/api/v1/mcp-servers/protocol-versions'))
+    entries.unshift({
+      matcher: (u) => u.includes('/api/v1/mcp-servers/protocol-versions'),
+      method: 'GET',
+      response: new Promise(() => {}),
+    })
+    setupFetchMock(entries)
+    renderMCPServersPage()
+    await expandRow('GitHub MCP')
+    expect(screen.queryByRole('button', { name: /refresh tools/i })).not.toBeInTheDocument()
+    expect(screen.queryByText(OFF_TEXT)).not.toBeInTheDocument()
+    expect(await screen.findByRole('switch', { name: /code mode/i })).toBeDisabled()
+    expect(toolCalls()).toHaveLength(0)
+  })
+
+  it('does not fetch tools or show the info line when the flag request fails', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/protocol-versions')) {
+        return { ok: false, status: 500, statusText: 'err', json: () => Promise.resolve({ error: { code: 'x', message: 'boom' } }) }
+      }
+      const entry = codeModeEntries(true, [makeServer()]).find((e) => e.matcher(url) && (e.method ?? 'GET') === 'GET')
+      return { ok: true, status: 200, json: () => Promise.resolve(entry?.response ?? {}) }
+    }))
+    renderMCPServersPage()
+    await expandRow('GitHub MCP')
+    expect(screen.queryByRole('button', { name: /refresh tools/i })).not.toBeInTheDocument()
+    expect(screen.queryByText(OFF_TEXT)).not.toBeInTheDocument()
+    expect(await screen.findByRole('switch', { name: /code mode/i })).toBeDisabled()
+    expect(toolCalls()).toHaveLength(0)
+  })
+
+  it('hides the Code Mode client config when off', async () => {
+    setupFetchMock(codeModeEntries(false, [makeServer({ alias: 'voidllm', name: 'VoidLLM', source: 'builtin' })]))
+    renderMCPServersPage()
+    await screen.findByText(OFF_TEXT)
+    await expandRow('VoidLLM')
+    await userEvent.click(await screen.findByRole('button', { name: /client config/i }))
+    expect(screen.queryByText('Code Mode (all tools)')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Copy Code Mode config')).not.toBeInTheDocument()
+    expect(screen.getByText(/Code Mode config unavailable/)).toBeInTheDocument()
   })
 })

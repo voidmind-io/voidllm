@@ -729,7 +729,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the MCP specification revisions VoidLLM understands, newest first (a server's protocol_version is \"auto\", the default, or one of these values), and whether Code Mode is enabled on this instance.",
+                "description": "Returns the MCP specification revisions VoidLLM understands, newest first (a server's protocol_version is \"auto\", the default, or one of these values), and whether Code Mode is enabled on this instance (code_mode_enabled=false means the shared tool cache and Code Mode are off; built-in and per-user OAuth tool lists and refresh still work).",
                 "produces": [
                     "application/json"
                 ],
@@ -9996,7 +9996,7 @@
             "type": "object",
             "properties": {
                 "code_mode_enabled": {
-                    "description": "CodeModeEnabled is true when Code Mode is enabled on this instance\n(settings.mcp.code_mode.enabled). When false, tool caching, tool\nrefresh and Code Mode execution are unavailable.",
+                    "description": "CodeModeEnabled is true when Code Mode is enabled on this instance\n(settings.mcp.code_mode.enabled). When false, the shared tool cache and\nCode Mode are off: tool list and refresh for external servers return\n503. Built-in and per-user OAuth tool lists and refresh still work.",
                     "type": "boolean"
                 },
                 "supported_protocol_versions": {

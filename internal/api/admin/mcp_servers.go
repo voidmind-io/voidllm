@@ -1864,7 +1864,12 @@ func (h *Handler) HandleRefreshMCPServerTools(c fiber.Ctx) error {
 	}
 
 	if h.isInProcessBuiltin(server) {
-		return c.JSON(mcpRefreshToolsResponse{ToolCount: len(h.BuiltinTools())})
+		tools := h.BuiltinTools()
+		if h.ToolCache != nil {
+			// Keep Code Mode discovery in sync with the in-process tools.
+			h.ToolCache.SetTools(server.ID, tools)
+		}
+		return c.JSON(mcpRefreshToolsResponse{ToolCount: len(tools)})
 	}
 
 	if server.AuthType == mcp.AuthTypeOAuthUser {
@@ -2080,8 +2085,9 @@ type mcpProtocolVersionsResponse struct {
 	// "auto" or one of these values.
 	SupportedProtocolVersions []string `json:"supported_protocol_versions"`
 	// CodeModeEnabled is true when Code Mode is enabled on this instance
-	// (settings.mcp.code_mode.enabled). When false, tool caching, tool
-	// refresh and Code Mode execution are unavailable.
+	// (settings.mcp.code_mode.enabled). When false, the shared tool cache and
+	// Code Mode are off: tool list and refresh for external servers return
+	// 503. Built-in and per-user OAuth tool lists and refresh still work.
 	CodeModeEnabled bool `json:"code_mode_enabled"`
 }
 
@@ -2091,7 +2097,7 @@ type mcpProtocolVersionsResponse struct {
 // and whether Code Mode is enabled on this instance.
 //
 // @Summary      List supported MCP protocol versions and instance Code Mode state
-// @Description  Returns the MCP specification revisions VoidLLM understands, newest first (a server's protocol_version is "auto", the default, or one of these values), and whether Code Mode is enabled on this instance.
+// @Description  Returns the MCP specification revisions VoidLLM understands, newest first (a server's protocol_version is "auto", the default, or one of these values), and whether Code Mode is enabled on this instance (code_mode_enabled=false means the shared tool cache and Code Mode are off; built-in and per-user OAuth tool lists and refresh still work).
 // @Tags         mcp-servers
 // @Produce      json
 // @Success      200  {object}  mcpProtocolVersionsResponse

@@ -81,8 +81,9 @@ function baseRoutes(role: string, servers: unknown[], opts: { personal?: boolean
     { match: (u) => u.endsWith('/api/v1/license'), body: { edition: 'community', valid: true, features: opts.features ?? [] } },
     { match: (u, m) => u.includes('/orgs/org-1/mcp-servers') && m === 'GET', body: servers },
     { match: (u) => u.includes('/orgs/org-1/teams'), body: { data: [], has_more: false } },
-    { match: (u) => u.includes('/mcp-servers/health'), body: [] },
     { match: (u) => u.endsWith('/tools'), body: [] },
+    { match: (u) => u.includes('/mcp-servers/health'), body: [] },
+    { match: (u) => u.includes('/mcp-servers/protocol-versions'), body: { supported_protocol_versions: ['2025-11-25'], code_mode_enabled: true } },
   ]
 }
 

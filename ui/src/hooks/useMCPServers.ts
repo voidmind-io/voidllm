@@ -129,20 +129,24 @@ export function useMCPProtocolVersions() {
   return useQuery({
     queryKey: ['mcp-protocol-versions'],
     queryFn: ({ signal }) => apiClient<MCPProtocolVersionsResponse>('/mcp-servers/protocol-versions', { signal }),
-    staleTime: Infinity,
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
   })
 }
 
 export const CODE_MODE_OFF_MESSAGE =
   'Code Mode is off on this instance. Enable it with settings.mcp.code_mode.enabled.'
 
+export type CodeModeState = 'on' | 'off' | 'unknown'
+
 /**
- * Whether Code Mode is known to be off on this instance. Unknown (still
- * loading or failed) counts as not off, so nothing flashes or gets hidden.
+ * Instance Code Mode state. Unknown while the flag is loading or when the
+ * request failed; only an explicit boolean from the server counts as on/off.
  */
-export function useCodeModeOff(): boolean {
+export function useCodeModeState(): CodeModeState {
   const { data } = useMCPProtocolVersions()
-  return data?.code_mode_enabled === false
+  if (typeof data?.code_mode_enabled !== 'boolean') return 'unknown'
+  return data.code_mode_enabled ? 'on' : 'off'
 }
 
 export function invalidateMCPServerQueries(queryClient: QueryClient): void {

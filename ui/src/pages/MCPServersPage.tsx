@@ -23,7 +23,7 @@ import {
   useMCPServerTools,
   invalidateMCPServerQueries,
   useMCPProtocolVersions,
-  useCodeModeOff,
+  useCodeModeState,
   CODE_MODE_OFF_MESSAGE,
   protocolVersionOptions,
 } from '../hooks/useMCPServers'
@@ -1275,9 +1275,10 @@ function IconChevronDown() {
 function ServerExpandedRow({ server, canModify, health }: ServerExpandedRowProps) {
   const [configOpen, setConfigOpen] = useState(false)
   const [configFormat, setConfigFormat] = useState<MCPConfigFormat>('claude-code')
-  const codeModeOff = useCodeModeOff()
-  // With Code Mode off, only built-in and per-user OAuth servers can list or refresh tools.
-  const toolsNeedCodeMode = codeModeOff && server.source !== 'builtin' && server.auth_type !== 'oauth_user'
+  const codeModeState = useCodeModeState()
+  const codeModeOff = codeModeState === 'off'
+  // Unless Code Mode is known to be on, only built-in and per-user OAuth servers can list or refresh tools.
+  const toolsNeedCodeMode = codeModeState !== 'on' && server.source !== 'builtin' && server.auth_type !== 'oauth_user'
   const { data: tools, isLoading: toolsLoading } = useMCPServerTools(server.id, !toolsNeedCodeMode)
   const addEntry = useAddBlocklistEntry()
   const removeEntry = useRemoveBlocklistEntry()
@@ -1395,7 +1396,7 @@ function ServerExpandedRow({ server, canModify, health }: ServerExpandedRowProps
                 </button>
               ))}
             </div>
-            {server.alias === 'voidllm' && !codeModeOff && (
+            {server.alias === 'voidllm' && codeModeState === 'on' && (
               <button
                 type="button"
                 onClick={() => handleCopyConfig(true)}
@@ -1424,7 +1425,7 @@ function ServerExpandedRow({ server, canModify, health }: ServerExpandedRowProps
               config={generateMCPConfig(server.alias, false, configFormat)}
               onCopy={() => toast({ variant: 'success', message: 'Copied to clipboard' })}
             />
-            {server.alias === 'voidllm' && !codeModeOff && (
+            {server.alias === 'voidllm' && codeModeState === 'on' && (
               <ClientConfigSnippet
                 label="Code Mode (all tools)"
                 config={generateMCPConfig(server.alias, true, configFormat)}
@@ -1569,7 +1570,8 @@ export default function MCPServersPage() {
 
   const deleteServer = useDeleteMCPServer()
   const toggleServer = useToggleMCPServer()
-  const codeModeOff = useCodeModeOff()
+  const codeModeState = useCodeModeState()
+  const codeModeOff = codeModeState === 'off'
   const updateServer = useUpdateMCPServer()
   const testServer = useTestMCPServer()
   const { toast, update } = useToast()
@@ -1712,7 +1714,7 @@ export default function MCPServersPage() {
             }
             disabled={
               !canToggle ||
-              codeModeOff ||
+              codeModeState !== 'on' ||
               (updateServer.isPending && updateServer.variables?.serverId === row.id)
             }
             size="sm"
