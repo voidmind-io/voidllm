@@ -1,6 +1,10 @@
 package mcp
 
-import "github.com/voidmind-io/voidllm/internal/jsonx"
+import (
+	"bytes"
+
+	"github.com/voidmind-io/voidllm/internal/jsonx"
+)
 
 // unwrapToolResult strips the MCP ToolResult wrapper when the response matches
 // the expected shape. Returns raw unchanged when the response does not match
@@ -24,7 +28,7 @@ func unwrapToolResult(raw jsonx.RawMessage) jsonx.RawMessage {
 	knownKeys := 0
 	for k := range topLevel {
 		switch k {
-		case "content", "isError", "structuredContent", "_meta":
+		case "content", "isError", "structuredContent", "_meta", "resultType":
 			knownKeys++
 		}
 	}
@@ -34,13 +38,21 @@ func unwrapToolResult(raw jsonx.RawMessage) jsonx.RawMessage {
 
 	// Phase 2: parse the content array.
 	var tr struct {
-		Content []struct {
+		StructuredContent jsonx.RawMessage `json:"structuredContent"`
+		Content           []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
 	}
 	if err := jsonx.Unmarshal(raw, &tr); err != nil || len(tr.Content) == 0 {
 		return raw
+	}
+
+	// The typed structuredContent is the tool's result per the MCP spec; the
+	// text blocks are its serialized fallback. Prefer it when it is a valid,
+	// non-null JSON value.
+	if sc := bytes.TrimSpace(tr.StructuredContent); len(sc) > 0 && !bytes.Equal(sc, []byte("null")) && jsonx.Valid(sc) {
+		return jsonx.RawMessage(sc)
 	}
 
 	// Phase 3: extract the payload.

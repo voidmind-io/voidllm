@@ -257,6 +257,16 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 	}()
 
 	evalResult, evalErr := rt.Eval("code_mode.js", qjs.Code(fullCode), qjs.FlagAsync())
+	if evalErr != nil && strings.Contains(evalErr.Error(), "return not in a function") {
+		// The script uses a top-level return, which a plain script body
+		// rejects at parse time, so nothing of it has run yet. Evaluate it as
+		// the body of an async function instead: top-level await keeps working
+		// and the returned value becomes the result. The opening line shares
+		// the first line of the user's code, so reported line numbers match
+		// those of the plain evaluation.
+		wrapped := sandboxPreamble + preamble + "\nawait (async () => {" + params.Code + "\n})()"
+		evalResult, evalErr = rt.Eval("code_mode.js", qjs.Code(wrapped), qjs.FlagAsync())
+	}
 
 	result.DurationMS = time.Since(start).Milliseconds()
 	result.ToolCalls = snapshotToolLogs(&logMu, toolLogs)

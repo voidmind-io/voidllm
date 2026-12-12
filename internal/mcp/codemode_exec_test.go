@@ -1085,3 +1085,69 @@ func BenchmarkExecute_WithToolCall(b *testing.B) {
 		})
 	}
 }
+
+// ---- Top-level return --------------------------------------------------------
+
+func TestExecute_TopLevelReturn(t *testing.T) {
+	t.Parallel()
+
+	caller := mockToolCaller(map[string]json.RawMessage{
+		"svc/list_items": json.RawMessage(`{"content":[{"type":"text","text":"[1,2,3]"}]}`),
+	})
+	tools := map[string][]mcp.Tool{"svc": {{Name: "list_items"}}}
+
+	tests := []struct {
+		name     string
+		code     string
+		want     string
+		wantLogs int
+	}{
+		{
+			name: "AwaitThenReturn",
+			code: "const r = await tools.svc.list_items({})\nreturn { count: r.length }",
+			want: `{"count":3}`,
+		},
+		{
+			name: "ReturnWithTrailingLineComment",
+			code: "const r = await tools.svc.list_items({})\nreturn r // done",
+			want: `[1,2,3]`,
+		},
+		{
+			name: "LegacyMainStyle",
+			code: "async function main() { const r = await tools.svc.list_items({}); return JSON.stringify(r); }\nawait main();",
+			want: `[1,2,3]`,
+		},
+		{
+			name:     "ConsoleLogOnly",
+			code:     `console.log("hi")`,
+			want:     ``,
+			wantLogs: 1,
+		},
+		{
+			name:     "ConsoleLogWithReturn",
+			code:     "console.log('a'); return 7",
+			want:     `7`,
+			wantLogs: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			res, err := newTestExecutor(t).Execute(context.Background(), mcp.ExecuteParams{
+				Code: tt.code, ServerTools: tools, CallTool: caller,
+			})
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			if res.Error != "" {
+				t.Fatalf("result.Error = %q", res.Error)
+			}
+			if tt.want != "" && string(res.Result) != tt.want {
+				t.Errorf("Result = %s, want %s", res.Result, tt.want)
+			}
+			if len(res.Logs) != tt.wantLogs {
+				t.Errorf("Logs len = %d, want %d", len(res.Logs), tt.wantLogs)
+			}
+		})
+	}
+}

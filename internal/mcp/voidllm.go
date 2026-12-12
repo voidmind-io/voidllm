@@ -62,10 +62,10 @@ const codeModeDescription = "Execute JavaScript that chains multiple MCP tool ca
 	"```\n\n" +
 	"RULES:\n" +
 	"- All calls return Promises (use await)\n" +
-	"- Results are unwrapped values (objects, arrays, strings) - not MCP protocol wrappers\n" +
+	"- Results are unwrapped values (objects, arrays, strings) - not MCP protocol wrappers; a tool's structuredContent is used when present, otherwise its text content\n" +
 	"- Use tools.serverAlias.toolName(args) syntax\n" +
 	"- Use console.log() for debugging\n" +
-	"- Assign to return for output: return { key: value }\n\n" +
+	"- Top-level await and return are supported: return { key: value }\n\n" +
 	"PATTERNS:\n" +
 	"- Parallel fan-out (N calls, one turn):\n" +
 	"  ```js\n" +

@@ -54,6 +54,8 @@ return { docs: docs.slice(0, 3), related: related.slice(0, 5) }
 
 Tools are available as `tools.<server_alias>.<tool_name>(args)`. They're async functions - use `await`.
 
+Top-level `await` and `return` both work. Tool results are unwrapped for you: you get the tool's `structuredContent` when it returns one, otherwise its parsed text content, never the MCP or JSON-RPC wrapper.
+
 `console.log/warn/error` output is captured and returned alongside the result.
 
 ## TypeScript Types

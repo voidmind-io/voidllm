@@ -1329,7 +1329,7 @@ func (h *Handler) CallMCPTool(ctx context.Context, ki *auth.KeyInfo, serverAlias
 		return nil, fmt.Errorf("CallMCPTool %s/%s: transport: %w", serverAlias, toolName, mcp.SanitizeTransportError(callErr))
 	}
 
-	return callResult.Body, nil
+	return extractToolCallResult(callResult.Body)
 }
 
 // callBuiltinTool dispatches a tool call to the built-in VoidLLM management
@@ -1352,7 +1352,32 @@ func (h *Handler) callBuiltinTool(ctx context.Context, ki *auth.KeyInfo, toolNam
 	if result.Body == nil {
 		return nil, fmt.Errorf("builtin tool %s: no response", toolName)
 	}
-	return result.Body, nil
+	return extractToolCallResult(result.Body)
+}
+
+// extractToolCallResult returns the "result" member of a tools/call JSON-RPC
+// response, so CallMCPTool's callers see the MCP tool result itself rather
+// than the transport envelope around it. A JSON-RPC error member becomes a Go
+// error carrying only its numeric code (upstream error text is never
+// propagated). A body that is not a JSON-RPC envelope is returned unchanged.
+func extractToolCallResult(body []byte) (jsonx.RawMessage, error) {
+	var env struct {
+		JSONRPC string           `json:"jsonrpc"`
+		Result  jsonx.RawMessage `json:"result"`
+		Error   *struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if err := jsonx.Unmarshal(body, &env); err != nil || env.JSONRPC == "" {
+		return body, nil
+	}
+	if env.Error != nil {
+		return nil, fmt.Errorf("upstream returned JSON-RPC error %d", env.Error.Code)
+	}
+	if len(env.Result) == 0 {
+		return body, nil
+	}
+	return env.Result, nil
 }
 
 // MakeToolFetcher returns a ToolFetcher that retrieves the tool listing from

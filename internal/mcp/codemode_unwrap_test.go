@@ -25,6 +25,26 @@ func TestUnwrapToolResult(t *testing.T) {
 			wantPayload: jsonx.RawMessage(`{"key":"value"}`),
 		},
 		{
+			name:        "ModernResultWithResultType",
+			input:       jsonx.RawMessage(`{"resultType":"complete","content":[{"type":"text","text":"{\"a\":1}"}]}`),
+			wantPayload: jsonx.RawMessage(`{"a":1}`),
+		},
+		{
+			name:        "StructuredContentPreferred",
+			input:       jsonx.RawMessage(`{"resultType":"complete","content":[{"type":"text","text":"ignored"}],"structuredContent":{"kids":[1,2]},"_meta":{}}`),
+			wantPayload: jsonx.RawMessage(`{"kids":[1,2]}`),
+		},
+		{
+			name:        "NullStructuredContentFallsBackToText",
+			input:       jsonx.RawMessage(`{"content":[{"type":"text","text":"plain"}],"structuredContent":null}`),
+			wantPayload: jsonx.RawMessage(`"plain"`),
+		},
+		{
+			name:    "EnvelopeIsNotUnwrapped",
+			input:   jsonx.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"x"}]}}`),
+			wantRaw: true,
+		},
+		{
 			name:        "SingleTextBlockWithPlainText",
 			input:       jsonx.RawMessage(`{"content":[{"type":"text","text":"hello world"}]}`),
 			wantRaw:     false,
