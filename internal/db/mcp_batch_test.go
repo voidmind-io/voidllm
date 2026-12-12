@@ -225,3 +225,21 @@ func TestCheckMCPAccessBatch_ManyServers(t *testing.T) {
 		}
 	})
 }
+
+// TestIsOutputSchemaStale_UnparseableTimestampIsStale verifies an unreadable
+// inferred_at yields "stale" rather than an error, so inference refreshes it.
+func TestIsOutputSchemaStale_UnparseableTimestampIsStale(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		sv := mustCreateMCPServer(t, d, defaultMCPParams("stale-bad"))
+		mustSaveOutputSchema(t, d, sv.ID, "tool", jsonx.RawMessage(`{"type":"object"}`))
+		if _, err := d.sql.ExecContext(ctx, "UPDATE output_schemas SET inferred_at = 'garbage' WHERE server_id = "+
+			d.dialect.Placeholder(1), sv.ID); err != nil {
+			t.Fatalf("corrupt inferred_at: %v", err)
+		}
+		stale, err := d.IsOutputSchemaStale(ctx, sv.ID, "tool", time.Hour)
+		if err != nil || !stale {
+			t.Errorf("IsOutputSchemaStale() = %v, %v, want true, nil", stale, err)
+		}
+	})
+}

@@ -134,7 +134,13 @@ func (d *DB) IsOutputSchemaStale(ctx context.Context, serverID, toolName string,
 
 	inferredAt, parseErr := ParseStoredTimestamp(inferredAtRaw)
 	if parseErr != nil {
-		return false, fmt.Errorf("is output schema stale: parse inferred_at %q: %w", inferredAtRaw, parseErr)
+		// An unreadable timestamp counts as stale so the schema is re-inferred
+		// and the row overwritten.
+		slog.Default().LogAttrs(ctx, slog.LevelWarn, "output schema has an unparseable inferred_at, treating it as stale",
+			slog.String("server_id", serverID),
+			slog.String("tool", toolName),
+		)
+		return true, nil
 	}
 
 	return time.Since(inferredAt) > maxAge, nil

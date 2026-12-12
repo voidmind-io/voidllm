@@ -38,9 +38,6 @@ type Logger struct {
 	stopped    chan struct{}               // closed by run() when it exits
 	budget     ratelimit.BudgetCounter     // nil disables budget counting
 	tokenRate  ratelimit.TokenRateRecorder // nil disables tokens-per-minute counting
-	// pendingHours holds the bucket hours whose rollup failed and must be
-	// recomputed from usage_events. Touched only by the flush goroutine.
-	pendingHours map[string]struct{}
 }
 
 // NewLogger constructs a Logger wired to the given database connection.
@@ -61,16 +58,15 @@ func NewLogger(database *db.DB, cfg config.UsageConfig, log *slog.Logger, budget
 	}
 
 	return &Logger{
-		events:       make(chan Event, bufferSize),
-		database:     database,
-		log:          log,
-		batchSize:    bufferSize,
-		interval:     interval,
-		dropOnFull:   cfg.ShouldDropOnFull(),
-		done:         make(chan struct{}),
-		stopped:      make(chan struct{}),
-		budget:       budget,
-		pendingHours: make(map[string]struct{}),
+		events:     make(chan Event, bufferSize),
+		database:   database,
+		log:        log,
+		batchSize:  bufferSize,
+		interval:   interval,
+		dropOnFull: cfg.ShouldDropOnFull(),
+		done:       make(chan struct{}),
+		stopped:    make(chan struct{}),
+		budget:     budget,
 	}
 }
 
@@ -243,12 +239,23 @@ func truncateForStorage(s string) string {
 //
 // Usage events are never sacrificed for a rollup: when the combined
 // transaction fails, the events are retried alone in their own transaction.
-// If that succeeds, the failed rollup is logged at error level and its hours
-// are remembered; the next successful flush recomputes them from usage_events
-// (see repairPendingHours). Only when the events cannot be stored either is
+// Event IDs are generated once per batch and inserted with ON CONFLICT DO
+// NOTHING, so a retry after an ambiguous commit cannot duplicate events. A
+// rollup that could not be written is logged at error level and counted in
+// UsageRollupFailuresTotal; usage_hourly then lacks that batch while
+// usage_events is complete. Only when the events cannot be stored either is
 // the batch dropped and counted in UsageEventsDroppedTotal.
 func (l *Logger) flush(events []Event) error {
 	ctx := context.Background()
+
+	ids := make([]string, len(events))
+	for i := range events {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return fmt.Errorf("usage flush: generate id: %w", err)
+		}
+		ids[i] = id.String()
+	}
 
 	// Aggregate the events into hourly rollup buckets. The bucket hour is
 	// derived from each event's own CreatedAt (stamped when the event was
@@ -303,7 +310,7 @@ func (l *Logger) flush(events []Event) error {
 	})
 
 	err := l.database.WithTx(ctx, func(q db.Querier) error {
-		if err := l.insertEvents(ctx, q, events); err != nil {
+		if err := l.insertEvents(ctx, q, events, ids); err != nil {
 			return err
 		}
 		for _, k := range keys {
@@ -315,12 +322,11 @@ func (l *Logger) flush(events []Event) error {
 		return nil
 	})
 	if err == nil {
-		l.repairPendingHours(ctx)
 		return nil
 	}
 
 	eventsErr := l.database.WithTx(ctx, func(q db.Querier) error {
-		return l.insertEvents(ctx, q, events)
+		return l.insertEvents(ctx, q, events, ids)
 	})
 	if eventsErr != nil {
 		metrics.UsageEventsDroppedTotal.Add(float64(len(events)))
@@ -328,39 +334,17 @@ func (l *Logger) flush(events []Event) error {
 	}
 
 	metrics.UsageRollupFailuresTotal.Inc()
-	for _, k := range keys {
-		l.pendingHours[k.BucketHour] = struct{}{}
-	}
 	l.log.LogAttrs(ctx, slog.LevelError,
-		"usage rollup failed, events stored and hours queued for recomputation",
+		"usage rollup failed, events stored without their hourly rollup",
 		slog.Int("count", len(events)),
-		slog.Int("pending_hours", len(l.pendingHours)),
 		slog.String("error", err.Error()),
 	)
 	return nil
 }
 
-// repairPendingHours recomputes the usage_hourly buckets of every hour whose
-// rollup failed earlier, from the stored usage_events. An hour that cannot be
-// recomputed stays queued for the next flush. It runs on the flush goroutine
-// only.
-func (l *Logger) repairPendingHours(ctx context.Context) {
-	for hour := range l.pendingHours {
-		if err := l.database.RecomputeUsageHour(ctx, hour); err != nil {
-			l.log.LogAttrs(ctx, slog.LevelError, "usage rollup recomputation failed, will retry",
-				slog.String("bucket_hour", hour),
-				slog.String("error", err.Error()),
-			)
-			continue
-		}
-		delete(l.pendingHours, hour)
-		l.log.LogAttrs(ctx, slog.LevelInfo, "usage rollup recomputed",
-			slog.String("bucket_hour", hour))
-	}
-}
-
-// insertEvents inserts events into usage_events through q.
-func (l *Logger) insertEvents(ctx context.Context, q db.Querier, events []Event) error {
+// insertEvents inserts events into usage_events through q under the given IDs.
+// An event whose ID already exists is skipped, which makes a retry idempotent.
+func (l *Logger) insertEvents(ctx context.Context, q db.Querier, events []Event, ids []string) error {
 	p := l.database.Dialect().Placeholder
 
 	query := "INSERT INTO usage_events " +
@@ -375,20 +359,15 @@ func (l *Logger) insertEvents(ctx context.Context, q db.Querier, events []Event)
 		p(9) + ", " + p(10) + ", " + p(11) + ", " +
 		p(12) + ", " + p(13) + ", " +
 		p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " + p(18) + ", " + p(19) + ", " +
-		p(20) + ", " + p(21) + ")"
+		p(20) + ", " + p(21) + ") ON CONFLICT (id) DO NOTHING"
 
-	for _, ev := range events {
-		id, err := uuid.NewV7()
-		if err != nil {
-			return fmt.Errorf("usage flush: generate id: %w", err)
-		}
-
+	for i, ev := range events {
 		teamID := nullableString(ev.TeamID)
 		userID := nullableString(ev.UserID)
 		saID := nullableString(ev.ServiceAccountID)
 
-		_, err = q.ExecContext(ctx, query,
-			id.String(),
+		_, err := q.ExecContext(ctx, query,
+			ids[i],
 			ev.KeyID,
 			ev.KeyType,
 			ev.OrgID,

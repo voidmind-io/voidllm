@@ -387,6 +387,9 @@ func copyAllTables(t *testing.T, src, dst *db.DB) {
 	if err := db.NormalizeEventTimestamps(ctx, dst.SQL(), dst.Dialect(), slog.Default()); err != nil {
 		t.Fatalf("normalize: %v", err)
 	}
+	if err := db.NormalizeRetentionTimestamps(ctx, dst.SQL(), dst.Dialect(), slog.Default()); err != nil {
+		t.Fatalf("normalize retention: %v", err)
+	}
 }
 
 func TestMigrateTable_MultiBatchTimestampReformat(t *testing.T) {
@@ -645,5 +648,51 @@ func TestMigrateTable_ModelFallbackChainAcrossBatches(t *testing.T) {
 	}
 	if got := scalar(t, dst.SQL(), "SELECT fallback_model_id FROM models WHERE id = 'm-000'"); got != "m-001" {
 		t.Errorf("m-000 fallback = %q, want m-001", got)
+	}
+}
+
+// TestMigrate_CanonicalizesRetentionColumns verifies the copy leaves
+// audit_logs.timestamp and budget_alert_events.window_start canonical on the
+// target, and resolves two spellings of the same alert window instead of
+// failing on the UNIQUE key.
+func TestMigrate_CanonicalizesRetentionColumns(t *testing.T) {
+	ctx := context.Background()
+	src := openSQLiteFile(t, "ret-src.db")
+	dst := openSQLiteFile(t, "ret-dst.db")
+
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := src.SQL().ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("seed %q: %v", query, err)
+		}
+	}
+	exec(`INSERT INTO audit_logs (id, timestamp, action, resource_type) VALUES ('a1', '2026-01-02 03:04:05', 'x', 'r')`)
+	alert := `INSERT INTO budget_alert_events (id, org_id, channel_id, scope, scope_id, metric, budget_window, window_start, threshold)
+		VALUES (?, 'o', 'c', 's', 'sid', 'm', 'w', ?, 80)`
+	exec(alert, "b-canonical", "2026-01-02T00:00:00Z")
+	exec(alert, "b-legacy-dup", "2026-01-02 00:00:00")
+	exec(`INSERT INTO budget_alert_events (id, org_id, channel_id, scope, scope_id, metric, budget_window, window_start, threshold)
+		VALUES ('b-legacy', 'o', 'c', 's', 'sid', 'm', 'w', '2026-01-03 00:00:00', 80)`)
+
+	for _, table := range []string{"audit_logs", "budget_alert_events"} {
+		if _, err := migrateTable(ctx, src, dst, table, false); err != nil {
+			t.Fatalf("migrateTable %s: %v", table, err)
+		}
+	}
+	if err := db.NormalizeRetentionTimestamps(ctx, dst.SQL(), dst.Dialect(), slog.Default()); err != nil {
+		t.Fatalf("NormalizeRetentionTimestamps: %v", err)
+	}
+
+	if got := scalar(t, dst.SQL(), "SELECT timestamp FROM audit_logs WHERE id = 'a1'"); got != "2026-01-02T03:04:05Z" {
+		t.Errorf("audit timestamp = %q, want canonical", got)
+	}
+	if got := scalar(t, dst.SQL(), "SELECT COUNT(*) FROM budget_alert_events"); got != "2" {
+		t.Errorf("budget alert rows = %s, want 2 (duplicate spelling removed)", got)
+	}
+	if got := scalar(t, dst.SQL(), "SELECT window_start FROM budget_alert_events WHERE id = 'b-legacy'"); got != "2026-01-03T00:00:00Z" {
+		t.Errorf("legacy window_start = %q, want canonical", got)
+	}
+	if got := scalar(t, dst.SQL(), "SELECT COUNT(*) FROM budget_alert_events WHERE id = 'b-legacy-dup'"); got != "0" {
+		t.Errorf("non-canonical duplicate still present")
 	}
 }

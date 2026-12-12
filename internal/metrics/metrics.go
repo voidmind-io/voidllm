@@ -272,11 +272,12 @@ var UsageEventsDroppedTotal = promauto.NewCounter(prometheus.CounterOpts{
 })
 
 // UsageRollupFailuresTotal counts usage flushes whose hourly rollup could not
-// be written. The events themselves were stored and the affected hours are
-// recomputed from them on a later flush.
+// be written. The events themselves were stored, so usage_events is complete
+// while usage_hourly lacks those batches; a non-zero value means the hourly
+// aggregates (dashboards) undercount until they are rebuilt from usage_events.
 var UsageRollupFailuresTotal = promauto.NewCounter(prometheus.CounterOpts{
 	Name: "voidllm_usage_rollup_failures_total",
-	Help: "Usage flushes whose hourly rollup failed and awaits recomputation.",
+	Help: "Usage flushes stored without their hourly rollup (usage_hourly undercounts).",
 })
 
 // Code Mode metrics
