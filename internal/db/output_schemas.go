@@ -55,6 +55,21 @@ func (d *DB) GetOutputSchema(ctx context.Context, serverID, toolName string) (js
 	return jsonx.RawMessage(schemaJSON), nil
 }
 
+// isEnvelopeSchema reports whether schemaJSON describes a JSON-RPC envelope
+// (a top-level "jsonrpc" property) rather than a tool's own result. Schemas
+// inferred before tool results were unwrapped look like this; they are treated
+// as absent so the next call infers the real shape.
+func isEnvelopeSchema(schemaJSON string) bool {
+	var s struct {
+		Properties map[string]jsonx.RawMessage `json:"properties"`
+	}
+	if err := jsonx.Unmarshal([]byte(schemaJSON), &s); err != nil {
+		return false
+	}
+	_, ok := s.Properties["jsonrpc"]
+	return ok
+}
+
 // GetAllOutputSchemasBatch returns the stored output schemas for every server in
 // serverIDs as serverID -> tool name -> raw JSON schema. When maxAge is greater
 // than zero, rows whose inferred_at timestamp is older than maxAge are excluded.
@@ -77,6 +92,9 @@ func (d *DB) GetAllOutputSchemasBatch(ctx context.Context, serverIDs []string, m
 			if scanErr := rows.Scan(&serverID, &toolName, &schemaJSON, &inferredAtRaw); scanErr != nil {
 				rows.Close() //nolint:errcheck // already returning an earlier error
 				return nil, fmt.Errorf("get all output schemas batch scan: %w", scanErr)
+			}
+			if isEnvelopeSchema(schemaJSON) {
+				continue
 			}
 			if maxAge > 0 {
 				inferredAt, parseErr := ParseStoredTimestamp(inferredAtRaw)
@@ -117,15 +135,19 @@ func (d *DB) GetAllOutputSchemasBatch(ctx context.Context, serverIDs []string, m
 // negative the schema is never considered stale provided a row exists.
 func (d *DB) IsOutputSchemaStale(ctx context.Context, serverID, toolName string, maxAge time.Duration) (bool, error) {
 	p := d.dialect.Placeholder
-	query := "SELECT inferred_at FROM output_schemas WHERE server_id = " + p(1) + " AND tool_name = " + p(2)
+	query := "SELECT inferred_at, schema_json FROM output_schemas WHERE server_id = " + p(1) + " AND tool_name = " + p(2)
 
-	var inferredAtRaw string
-	err := d.sql.QueryRowContext(ctx, query, serverID, toolName).Scan(&inferredAtRaw)
+	var inferredAtRaw, schemaJSON string
+	err := d.sql.QueryRowContext(ctx, query, serverID, toolName).Scan(&inferredAtRaw, &schemaJSON)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return true, nil
 		}
 		return false, fmt.Errorf("is output schema stale (%s, %s): %w", serverID, toolName, err)
+	}
+
+	if isEnvelopeSchema(schemaJSON) {
+		return true, nil
 	}
 
 	if maxAge <= 0 {

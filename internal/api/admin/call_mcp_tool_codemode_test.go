@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/api/admin"
@@ -104,5 +105,155 @@ func TestCodeMode_OAuthUserServerModernDialect_ScriptSeesUnwrappedValue(t *testi
 	}
 	if got, want := string(res.Result), `{"keys":["who"],"who":"owner-account"}`; got != want {
 		t.Errorf("Result = %s, want %s", got, want)
+	}
+}
+
+func TestExtractToolCallResult(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		body    string
+		want    string
+		wantErr string
+	}{
+		{"Result", `{"jsonrpc":"2.0","id":1,"result":{"content":[]}}`, `{"content":[]}`, ""},
+		{"ErrorWithIntegerCode", `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad args"}}`, "", "src returned JSON-RPC error -32602: bad args"},
+		{"ErrorNullIsAbsent", `{"jsonrpc":"2.0","id":1,"error":null,"result":{"a":1}}`, `{"a":1}`, ""},
+		{"ErrorWithFractionalCode", `{"jsonrpc":"2.0","id":1,"error":{"code":1.5,"message":"x"}}`, "", "src returned a malformed error"},
+		{"ErrorWithStringCode", `{"jsonrpc":"2.0","id":1,"error":{"code":"x","message":"x"}}`, "", "src returned a malformed error"},
+		{"ErrorNotAnObject", `{"jsonrpc":"2.0","id":1,"error":"boom"}`, "", "src returned a malformed error"},
+		{"ResultNull", `{"jsonrpc":"2.0","id":1,"result":null}`, "", "src returned neither a result nor an error"},
+		{"NeitherResultNorError", `{"jsonrpc":"2.0","id":1}`, "", "src returned neither a result nor an error"},
+		{"EmptyBody", ``, "", "src returned an empty response"},
+		{"NotJSON", `<html>`, "", "src returned a response that is not a JSON-RPC message"},
+		{"NotAnEnvelope", `{"content":[]}`, "", "src returned a response that is not a JSON-RPC message"},
+		{"LongMessageIsBounded", `{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"` + strings.Repeat("a", 5000) + `"}}`, "", "src returned JSON-RPC error 1: " + strings.Repeat("a", 1024) + "..."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := admin.ExtractToolCallResult([]byte(tt.body), "src")
+			if tt.wantErr != "" {
+				if err == nil || err.Error() != tt.wantErr {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || string(got) != tt.want {
+				t.Errorf("got %s, %v, want %s", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// TestCodeMode_ToolFailuresReachScriptAndStatus checks, through CallMCPTool and
+// a real script, that a JSON-RPC error and an isError result both reject the
+// call with their text and are recorded with status "error", while a normal
+// result is recorded as "success".
+func TestCodeMode_ToolFailuresReachScriptAndStatus(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		body       string
+		wantResult string
+		wantStatus string
+	}{
+		{"Success", `{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[{"type":"text","text":"fine"}]}}`, `"resolved:fine"`, "success"},
+		{"JSONRPCError", `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"no such kid"}}`, `"rejected:CallMCPTool failing/tool: upstream server returned JSON-RPC error -32602: no such kid"`, "error"},
+		{"IsErrorResult", `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"not allowed"}],"isError":true}}`, `"rejected:not allowed"`, "error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			upstream := upstreamToolCallServer(t, tt.body)
+			logger := &mockCodeModeMCPLogger{}
+			handler, database := newCallMCPToolHandler(t, "file:TestCodeMode_ToolFailures_"+tt.name+"?mode=memory&cache=private", logger)
+			s, err := database.CreateMCPServer(context.Background(), db.CreateMCPServerParams{
+				Name: "Failing", Alias: "failing", URL: upstream.URL, AuthType: "none", ProtocolVersion: "2026-07-28",
+			})
+			if err != nil {
+				t.Fatalf("CreateMCPServer: %v", err)
+			}
+			org := mustCreateTestOrg(t, database, "codemode-fail-"+tt.name)
+			if err := database.SetOrgMCPAccess(context.Background(), org.ID, []string{s.ID}); err != nil {
+				t.Fatalf("SetOrgMCPAccess: %v", err)
+			}
+
+			res := executeScript(t, handler, newTestKeyInfo(org.ID, ""), "failing", "tool",
+				"try { return 'resolved:' + await tools.failing.tool({}) } catch (e) { return 'rejected:' + e.message }")
+			if res.Error != "" {
+				t.Fatalf("script error: %s", res.Error)
+			}
+			if string(res.Result) != tt.wantResult {
+				t.Errorf("Result = %s, want %s", res.Result, tt.wantResult)
+			}
+			if len(logger.events) != 1 || logger.events[0].Status != tt.wantStatus {
+				t.Errorf("logged events = %+v, want one with status %q", logger.events, tt.wantStatus)
+			}
+		})
+	}
+}
+
+// TestCodeMode_LegacyDialectServer_ScriptSeesUnwrappedValue runs a script
+// against an upstream that speaks the legacy (session based) dialect.
+func TestCodeMode_LegacyDialectServer_ScriptSeesUnwrappedValue(t *testing.T) {
+	t.Parallel()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"legacy","version":"1"}}}`, req.ID)
+		case "tools/call":
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"{\"items\":[1,2]}"}]}}`, req.ID)
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	handler, database := newCallMCPToolHandler(t, "file:TestCodeMode_LegacyDialect?mode=memory&cache=private", nil)
+	s, err := database.CreateMCPServer(context.Background(), db.CreateMCPServerParams{
+		Name: "Legacy", Alias: "legacy", URL: upstream.URL, AuthType: "none", ProtocolVersion: "2025-03-26",
+	})
+	if err != nil {
+		t.Fatalf("CreateMCPServer: %v", err)
+	}
+	org := mustCreateTestOrg(t, database, "codemode-legacy")
+	if err := database.SetOrgMCPAccess(context.Background(), org.ID, []string{s.ID}); err != nil {
+		t.Fatalf("SetOrgMCPAccess: %v", err)
+	}
+
+	res := executeScript(t, handler, newTestKeyInfo(org.ID, ""), "legacy", "list_items",
+		"const r = await tools.legacy.list_items({})\nreturn r.items.length")
+	if res.Error != "" {
+		t.Fatalf("script error: %s", res.Error)
+	}
+	if string(res.Result) != "2" {
+		t.Errorf("Result = %s, want 2", res.Result)
+	}
+}
+
+// TestCodeMode_BuiltinServer_ScriptSeesUnwrappedValue runs a script against the
+// built-in VoidLLM management server.
+func TestCodeMode_BuiltinServer_ScriptSeesUnwrappedValue(t *testing.T) {
+	t.Parallel()
+
+	handler, _ := newCallMCPToolHandler(t, "file:TestCodeMode_Builtin?mode=memory&cache=private", nil)
+	ki := newTestKeyInfo("org-builtin-script", "key-builtin-script")
+
+	res := executeScript(t, handler, ki, "voidllm", "list_models",
+		"const r = await tools.voidllm.list_models({})\nreturn Array.isArray(r) ? r.length : typeof r")
+	if res.Error != "" {
+		t.Fatalf("script error: %s", res.Error)
+	}
+	if string(res.Result) != "2" {
+		t.Errorf("Result = %s, want 2 models as an array", res.Result)
 	}
 }

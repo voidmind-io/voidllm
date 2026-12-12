@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fastschema/qjs"
 
@@ -29,11 +33,11 @@ const sandboxPreamble = "delete globalThis.std;" +
 	"delete globalThis.print;" +
 	"globalThis.__logs = [];" +
 	"globalThis.console = {" +
-	"log: (...a) => __logs.push({level:'log',msg:a.map(String).join(' ')})," +
-	"warn: (...a) => __logs.push({level:'warn',msg:a.map(String).join(' ')})," +
-	"error: (...a) => __logs.push({level:'error',msg:a.map(String).join(' ')})," +
-	"info: (...a) => __logs.push({level:'info',msg:a.map(String).join(' ')})," +
-	"debug: (...a) => __logs.push({level:'debug',msg:a.map(String).join(' ')})" +
+	"log: (...a) => { __logs.push({level:'log',msg:a.map(String).join(' ')}); }," +
+	"warn: (...a) => { __logs.push({level:'warn',msg:a.map(String).join(' ')}); }," +
+	"error: (...a) => { __logs.push({level:'error',msg:a.map(String).join(' ')}); }," +
+	"info: (...a) => { __logs.push({level:'info',msg:a.map(String).join(' ')}); }," +
+	"debug: (...a) => { __logs.push({level:'debug',msg:a.map(String).join(' ')}); }" +
 	"};\n"
 
 // ToolCaller executes a single MCP tool call through the VoidLLM gateway,
@@ -176,9 +180,35 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 
 	// Register a single async dispatch function. The JS Proxy preamble calls
 	// __callTool(alias, toolName, argsJSON) for every tool invocation.
+	// resolve settles a __callTool promise with a {ok, value} or {ok, error}
+	// record. The JS preamble turns a failed record into a thrown Error, so
+	// scripts always see a real Error object: a host-side rejection would
+	// reach them as an exception sentinel that cannot be read.
+	settle := func(this *qjs.This, payload string) {
+		if err := this.Promise().Resolve(qctx.ParseJSON(payload)); err == nil {
+			return
+		}
+		// Resolving failed: reject instead so the script is not left waiting.
+		// If that fails too the promise stays pending until the run's time
+		// limit ends the execution.
+		this.Promise().Reject(qctx.NewString("tool call failed")) //nolint:errcheck // last resort, nothing further to do on failure
+	}
+	resolve := func(this *qjs.This, rec map[string]any) {
+		b, mErr := jsonx.Marshal(rec)
+		if mErr != nil {
+			b = []byte(`{"ok":false,"error":"tool call failed"}`)
+		}
+		settle(this, string(b))
+	}
+	fail := func(this *qjs.This, msg string) {
+		resolve(this, map[string]any{"ok": false, "error": boundErrorText(msg)})
+	}
+
+	// Register a single async dispatch function. The JS Proxy preamble calls
+	// __callTool(alias, toolName, argsJSON) for every tool invocation.
 	qctx.SetAsyncFunc("__callTool", func(this *qjs.This) {
 		if params.MaxToolCalls > 0 && toolCallCount.Add(1) > int64(params.MaxToolCalls) {
-			this.Promise().Reject(qctx.ThrowError(fmt.Errorf("tool call limit exceeded (max %d)", params.MaxToolCalls)))
+			fail(this, fmt.Sprintf("tool call limit exceeded (max %d)", params.MaxToolCalls))
 			return
 		}
 
@@ -187,7 +217,7 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 			for _, a := range args {
 				a.Free()
 			}
-			this.Promise().Reject(qctx.ThrowError(fmt.Errorf("__callTool requires 3 arguments")))
+			fail(this, "__callTool requires 3 arguments")
 			return
 		}
 		alias := args[0].String()
@@ -206,7 +236,7 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 			logMu.Lock()
 			toolLogs = append(toolLogs, ToolCallLog{Server: alias, Tool: toolName, Status: "error"})
 			logMu.Unlock()
-			this.Promise().Reject(qctx.ThrowError(fmt.Errorf("unknown tool: %s/%s", alias, toolName)))
+			fail(this, fmt.Sprintf("unknown tool: %s/%s", alias, toolName))
 			return
 		}
 
@@ -214,8 +244,11 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 		callResult, callErr := entry.call(rawArgs)
 		durationMS := time.Since(callStart).Milliseconds()
 
+		// A tool that reports isError rejects the call, with its text as the
+		// error message.
+		toolErrText, toolIsErr := toolResultError(callResult)
 		status := "success"
-		if callErr != nil {
+		if callErr != nil || toolIsErr {
 			status = "error"
 		}
 
@@ -226,23 +259,40 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 		logMu.Unlock()
 
 		if callErr != nil {
-			this.Promise().Reject(qctx.ThrowError(callErr))
+			fail(this, callErr.Error())
+			return
+		}
+		if toolIsErr {
+			fail(this, toolErrText)
 			return
 		}
 		unwrapped := unwrapToolResult(callResult)
+		if !jsonx.Valid(unwrapped) {
+			fail(this, "tool returned an unreadable response")
+			return
+		}
 		const maxCaptureSize = 1 << 20 // 1 MB — skip inference for huge responses to bound memory.
 		if params.OnToolResult != nil && len(unwrapped) <= maxCaptureSize {
 			captured := make(jsonx.RawMessage, len(unwrapped))
 			copy(captured, unwrapped)
 			go params.OnToolResult(entry.alias, entry.tool, captured)
 		}
-		this.Promise().Resolve(qctx.ParseJSON(string(unwrapped)))
+		rec := make([]byte, 0, len(unwrapped)+24)
+		rec = append(rec, `{"ok":true,"value":`...)
+		rec = append(rec, unwrapped...)
+		rec = append(rec, '}')
+		settle(this, string(rec))
 	})
 
 	preamble := buildProxyPreamble(params.ServerTools)
 	// sandboxPreamble runs first to delete dangerous globals (std, os, console,
 	// timers) before the tools preamble or user code can reference them.
-	fullCode := sandboxPreamble + preamble + "\n" + params.Code
+	//
+	// The trailing "undefined;" statement makes undefined, not the last
+	// statement of the preambles, the completion value of a script that
+	// produces none of its own (for example a lone declaration).
+	prefix := sandboxPreamble + preamble + "undefined;\n"
+	lineOffset := strings.Count(prefix, "\n")
 
 	// Recover from any panic inside Eval (e.g. WASM OOM) and mark the
 	// runtime as unhealthy so the pool replaces it.
@@ -256,16 +306,28 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 		}
 	}()
 
-	evalResult, evalErr := rt.Eval("code_mode.js", qjs.Code(fullCode), qjs.FlagAsync())
-	if evalErr != nil && strings.Contains(evalErr.Error(), "return not in a function") {
-		// The script uses a top-level return, which a plain script body
-		// rejects at parse time, so nothing of it has run yet. Evaluate it as
-		// the body of an async function instead: top-level await keeps working
-		// and the returned value becomes the result. The opening line shares
-		// the first line of the user's code, so reported line numbers match
-		// those of the plain evaluation.
-		wrapped := sandboxPreamble + preamble + "\nawait (async () => {" + params.Code + "\n})()"
-		evalResult, evalErr = rt.Eval("code_mode.js", qjs.Code(wrapped), qjs.FlagAsync())
+	// The execution mode is decided before anything runs: compiling the plain
+	// form executes nothing. A script that compiles runs as is (its completion
+	// value is the result). A top-level return is only legal inside a
+	// function, so such a script runs as the body of an async function, where
+	// top-level await keeps working. The decision relies on QuickJS reporting
+	// that case as "return not in a function"; any other compile error is
+	// reported as is. Exactly one eval ever executes.
+	fullCode := prefix + params.Code
+	_, compileErr := rt.Compile("code_mode.js", qjs.Code(fullCode), qjs.FlagAsync())
+	if compileErr != nil && strings.Contains(compileErr.Error(), "return not in a function") {
+		// The opening of the wrapper shares the first line of the user's
+		// code, so line numbers are those of the plain form.
+		fullCode = prefix + "await (async () => {" + params.Code + "\n})()"
+		_, compileErr = rt.Compile("code_mode.js", qjs.Code(fullCode), qjs.FlagAsync())
+	}
+
+	var (
+		evalResult *qjs.Value
+		evalErr    = compileErr
+	)
+	if compileErr == nil {
+		evalResult, evalErr = rt.Eval("code_mode.js", qjs.Code(fullCode), qjs.FlagAsync())
 	}
 
 	result.DurationMS = time.Since(start).Milliseconds()
@@ -273,7 +335,7 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 	result.Logs = extractConsoleLogs(rt)
 
 	if evalErr != nil {
-		result.Error = evalErr.Error()
+		result.Error = relocateScriptLines(evalErr.Error(), lineOffset)
 		return result, nil
 	}
 
@@ -318,12 +380,16 @@ func buildProxyPreamble(serverTools map[string][]Tool) string {
 		sb.Write(b)
 	}
 	sb.WriteString("]);\n")
+	sb.WriteString("const __call = (alias, toolName, argsJSON) => __callTool(alias, toolName, argsJSON).then(r => {\n")
+	sb.WriteString("  if (r && r.ok) return r.value;\n")
+	sb.WriteString("  throw new Error(r && typeof r.error === 'string' ? r.error : 'tool call failed');\n")
+	sb.WriteString("});\n")
 	sb.WriteString("const tools = new Proxy({}, {\n")
 	sb.WriteString("  get(_, alias) {\n")
 	sb.WriteString("    if (!__servers.has(alias)) return undefined;\n")
 	sb.WriteString("    return new Proxy({}, {\n")
 	sb.WriteString("      get(_, toolName) {\n")
-	sb.WriteString("        return (args) => __callTool(alias, toolName, JSON.stringify(args || {}));\n")
+	sb.WriteString("        return (args) => __call(alias, toolName, JSON.stringify(args || {}));\n")
 	sb.WriteString("      }\n")
 	sb.WriteString("    });\n")
 	sb.WriteString("  }\n")
@@ -331,22 +397,41 @@ func buildProxyPreamble(serverTools map[string][]Tool) string {
 	return sb.String()
 }
 
-// valueToJSON converts a QJS *Value to a JSON-encoded byte slice. When the
-// value is a JS string that is itself valid JSON (as produced by
-// JSON.stringify inside the script), it is returned directly. Otherwise
-// JSONStringify is called on the value to produce its JSON representation.
+// valueToJSON converts a QJS *Value to a JSON-encoded byte slice.
+// undefined, null, functions and symbols (a script that returns nothing) are
+// a successful null result. A string is returned as a JSON string, except
+// that one holding a JSON object or array is passed through as that object or
+// array, which keeps the JSON.stringify(result) idiom working. Everything else
+// is encoded with JSONStringify.
 func valueToJSON(v *qjs.Value) (jsonx.RawMessage, error) {
+	if v.IsUndefined() || v.IsNull() || v.IsFunction() || v.IsSymbol() {
+		return jsonx.RawMessage("null"), nil
+	}
 	if v.IsString() {
 		s := v.String()
-		if jsonx.Valid([]byte(s)) {
-			return jsonx.RawMessage(s), nil
+		if t := strings.TrimSpace(s); (strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")) && jsonx.Valid([]byte(t)) {
+			return jsonx.RawMessage(t), nil
 		}
-		// The string is not valid JSON on its own — encode it as a JSON string.
 		b, err := jsonx.Marshal(s)
 		if err != nil {
 			return nil, fmt.Errorf("marshal string result: %w", err)
 		}
 		return jsonx.RawMessage(b), nil
+	}
+
+	if v.IsNumber() {
+		f := v.Float64()
+		switch {
+		case math.IsNaN(f) || math.IsInf(f, 0):
+			return jsonx.RawMessage("null"), nil
+		case math.Abs(f) < 1e21:
+			return jsonx.RawMessage(strconv.FormatFloat(f, 'f', -1, 64)), nil
+		default:
+			return jsonx.RawMessage(strconv.FormatFloat(f, 'g', -1, 64)), nil
+		}
+	}
+	if v.IsBool() {
+		return jsonx.RawMessage(strconv.FormatBool(v.Bool())), nil
 	}
 
 	s, err := v.JSONStringify()
@@ -357,6 +442,36 @@ func valueToJSON(v *qjs.Value) (jsonx.RawMessage, error) {
 		return nil, fmt.Errorf("JSONStringify returned invalid JSON: %s", s)
 	}
 	return jsonx.RawMessage(s), nil
+}
+
+// maxErrorTextBytes bounds every error text handed to a script.
+const maxErrorTextBytes = 1024
+
+// boundErrorText truncates msg to maxErrorTextBytes on a rune boundary.
+func boundErrorText(msg string) string {
+	if len(msg) <= maxErrorTextBytes {
+		return msg
+	}
+	cut := maxErrorTextBytes
+	for cut > 0 && !utf8.RuneStart(msg[cut]) {
+		cut--
+	}
+	return msg[:cut] + "..."
+}
+
+var scriptPositionRe = regexp.MustCompile(`code_mode\.js:(\d+)`)
+
+// relocateScriptLines rewrites "code_mode.js:LINE" positions in an error so
+// that line 1 is the first line of the user's script rather than of the
+// internal preamble placed in front of it.
+func relocateScriptLines(msg string, offset int) string {
+	return scriptPositionRe.ReplaceAllStringFunc(msg, func(m string) string {
+		n, err := strconv.Atoi(scriptPositionRe.FindStringSubmatch(m)[1])
+		if err != nil || n <= offset {
+			return m
+		}
+		return "code_mode.js:" + strconv.Itoa(n-offset)
+	})
 }
 
 // snapshotToolLogs returns a copy of the accumulated tool call logs under the

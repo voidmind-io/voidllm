@@ -45,6 +45,41 @@ func TestUnwrapToolResult(t *testing.T) {
 			wantRaw: true,
 		},
 		{
+			name:        "TTLAndCacheScopeAreKnownKeys",
+			input:       jsonx.RawMessage(`{"resultType":"complete","ttlMs":1000,"cacheScope":"user","content":[{"type":"text","text":"{\"a\":1}"}]}`),
+			wantPayload: jsonx.RawMessage(`{"a":1}`),
+		},
+		{
+			name:        "EmptyContentWithStructuredContent",
+			input:       jsonx.RawMessage(`{"content":[],"structuredContent":{"a":1}}`),
+			wantPayload: jsonx.RawMessage(`{"a":1}`),
+		},
+		{
+			name:        "NullContentWithStructuredContent",
+			input:       jsonx.RawMessage(`{"content":null,"structuredContent":{"a":1}}`),
+			wantPayload: jsonx.RawMessage(`{"a":1}`),
+		},
+		{
+			name:        "AbsentContentWithStructuredContent",
+			input:       jsonx.RawMessage(`{"structuredContent":{"a":1}}`),
+			wantPayload: jsonx.RawMessage(`{"a":1}`),
+		},
+		{
+			name:        "NonObjectStructuredContentFallsBackToText",
+			input:       jsonx.RawMessage(`{"content":[{"type":"text","text":"txt"}],"structuredContent":[1,2]}`),
+			wantPayload: jsonx.RawMessage(`"txt"`),
+		},
+		{
+			name:    "ImageOnlyContentIsRaw",
+			input:   jsonx.RawMessage(`{"content":[{"type":"image","data":"AAAA"}]}`),
+			wantRaw: true,
+		},
+		{
+			name:    "EmptyContentWithoutStructuredContentIsRaw",
+			input:   jsonx.RawMessage(`{"content":[]}`),
+			wantRaw: true,
+		},
+		{
 			name:        "SingleTextBlockWithPlainText",
 			input:       jsonx.RawMessage(`{"content":[{"type":"text","text":"hello world"}]}`),
 			wantRaw:     false,
@@ -121,11 +156,11 @@ func TestUnwrapToolResult(t *testing.T) {
 			wantRaw: true,
 		},
 		{
-			// inner content is valid JSON — returns unquoted; contrast with SingleTextBlockWithPlainText
-			name:        "SingleTextBlockWithJSONNumber",
+			// only JSON objects and arrays are parsed; a scalar text stays a string
+			name:        "SingleTextBlockWithJSONNumberStaysString",
 			input:       jsonx.RawMessage(`{"content":[{"type":"text","text":"42"}]}`),
 			wantRaw:     false,
-			wantPayload: jsonx.RawMessage(`42`),
+			wantPayload: jsonx.RawMessage(`"42"`),
 		},
 	}
 
