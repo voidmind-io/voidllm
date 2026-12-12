@@ -63,6 +63,10 @@ type Deployment struct {
 	// PIIFilter and the network-based default (destPrivate). The pointer is
 	// treated as immutable after registry load.
 	PIIFilter *bool
+	// FunctionalProbe overrides the model-level FunctionalProbe for this
+	// deployment's functional health probe. Nil inherits the model value. The
+	// pointer is treated as immutable after registry load.
+	FunctionalProbe *bool
 }
 
 // LogValue implements slog.LogValuer to prevent the upstream API key from
@@ -158,6 +162,11 @@ type Model struct {
 	// A per-deployment PIIFilter takes precedence over this field.
 	// The pointer is treated as immutable after registry load.
 	PIIFilter *bool
+	// FunctionalProbe controls functional health probes for this model. Nil
+	// follows the global health_check.functional setting, true probes, false
+	// never probes. A per-deployment value takes precedence. The pointer is
+	// treated as immutable after registry load.
+	FunctionalProbe *bool
 }
 
 // IsPattern reports whether the model is a pattern entry: it is marked
@@ -337,6 +346,7 @@ func NewRegistry(models []config.ModelConfig) (*Registry, error) {
 				Priority:        d.Priority,
 				destPrivate:     classifyDestPrivate(depBaseURL),
 				PIIFilter:       d.PIIFilter,
+				FunctionalProbe: d.FunctionalProbe,
 			}
 		}
 
@@ -366,6 +376,7 @@ func NewRegistry(models []config.ModelConfig) (*Registry, error) {
 			FallbackModelName: mc.Fallback,
 			destPrivate:       classifyDestPrivate(baseURL),
 			PIIFilter:         mc.PIIFilter,
+			FunctionalProbe:   mc.FunctionalProbe,
 			ProbeModel:        mc.ProbeModel,
 			MatchPrefix:       mc.IsPattern(),
 		}
@@ -618,6 +629,7 @@ func (r *Registry) addModelLocked(m Model) {
 		FallbackModelName: m.FallbackModelName,
 		destPrivate:       classifyDestPrivate(baseURL),
 		PIIFilter:         m.PIIFilter,
+		FunctionalProbe:   m.FunctionalProbe,
 		ProbeModel:        m.ProbeModel,
 		MatchPrefix:       m.MatchPrefix,
 	}
@@ -716,7 +728,7 @@ func (r *Registry) FallbackFor(currentName string, visited map[string]bool) (Mod
 
 // copyModel returns a deep copy of m so callers cannot mutate the registry's
 // internal state. Slices (Aliases, DropParams, Deployments) are copied into new backing
-// arrays. PIIFilter and Deployment.PIIFilter are pointer fields treated as
+// arrays. PIIFilter, FunctionalProbe and their Deployment counterparts are pointer fields treated as
 // immutable after registry load, so shallow pointer copies are safe — callers
 // must not write through these pointers.
 func copyModel(m *Model) Model {

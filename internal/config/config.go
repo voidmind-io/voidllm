@@ -224,9 +224,12 @@ type DeploymentConfig struct {
 	// routed to this deployment. When set it overrides both the model-level
 	// pii_filter and the network-based default (see ModelConfig.PIIFilter).
 	// nil means "not set — defer to model-level flag or network default".
-	//
-	// UI/DB persistence of this flag is a follow-up; for now it is YAML-only.
 	PIIFilter *bool `yaml:"pii_filter"`
+	// FunctionalProbe overrides the model-level functional_probe for this
+	// deployment. true probes this deployment with a real (billable) request,
+	// false never does. nil means "not set - inherit the model-level value".
+	// The global settings.health_check.functional.enabled stays the master switch.
+	FunctionalProbe *bool `yaml:"functional_probe"`
 }
 
 // LogValue implements slog.LogValuer to prevent API keys from appearing in logs.
@@ -291,9 +294,13 @@ type ModelConfig struct {
 	// (public destination = anonymize, private destination = pass through).
 	// A per-deployment pii_filter takes precedence over this model-level flag.
 	// nil means "not set — use the network-based default".
-	//
-	// UI/DB persistence of this flag is a follow-up; for now it is YAML-only.
 	PIIFilter *bool `yaml:"pii_filter"`
+	// FunctionalProbe controls whether functional health probes (real,
+	// billable requests) are sent for this model. true probes, false never
+	// probes, nil follows the global settings.health_check.functional.enabled.
+	// The global switch stays the master switch: when it is off no functional
+	// probes run regardless of this flag. A per-deployment value overrides it.
+	FunctionalProbe *bool `yaml:"functional_probe"`
 	// Match selects how the name is matched against requested model ids:
 	// empty for an exact name (the default), "prefix" for a pattern entry whose
 	// name ends with a single "*" and serves every id with that prefix.

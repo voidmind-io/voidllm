@@ -84,6 +84,10 @@ type createModelRequest struct {
 	// routed to this model. When omitted the network-level default is used.
 	// Pass true to force anonymization on, false to force it off.
 	PIIFilter *bool `json:"pii_filter,omitempty"`
+	// FunctionalProbe controls functional health probes (real, billable
+	// requests) for this model. Omit to follow the global health check
+	// setting; true probes, false never probes.
+	FunctionalProbe *bool `json:"functional_probe,omitempty"`
 	// ProbeModel is the concrete model id used for functional health probes of
 	// a pattern entry (a name ending with "*"). It must match the pattern.
 	// Only valid for pattern entries.
@@ -151,6 +155,10 @@ type updateModelRequest struct {
 	// Send the JSON key with a null value to clear the override and revert to
 	// the network-level default (NULL in the DB).
 	PIIFilter *bool `json:"pii_filter"`
+	// FunctionalProbe, when non-nil, replaces the functional health probe
+	// override. true probes, false never probes. Omit the field to leave it
+	// unchanged; send null to clear it and follow the global setting.
+	FunctionalProbe *bool `json:"functional_probe" extensions:"x-nullable"`
 	// ProbeModel, when non-nil, replaces the probe model of a pattern entry.
 	// Pass a pointer to an empty string to clear it.
 	ProbeModel *string `json:"probe_model"`
@@ -168,11 +176,17 @@ type updateModelRequest struct {
 // that bool value. Standard JSON null bytes.Equal is used; no need for
 // constant-time comparison on a non-secret value.
 func parsePIIFilterField(body []byte) (present bool, isNull bool) {
+	return parseTriStateField(body, "pii_filter")
+}
+
+// parseTriStateField reports how the named nullable-bool key was supplied in
+// the raw JSON body, with the same semantics as parsePIIFilterField.
+func parseTriStateField(body []byte, key string) (present bool, isNull bool) {
 	var raw map[string]jsonx.RawMessage
 	if err := jsonx.Unmarshal(body, &raw); err != nil {
 		return false, false
 	}
-	v, ok := raw["pii_filter"]
+	v, ok := raw[key]
 	if !ok {
 		return false, false
 	}
@@ -233,6 +247,9 @@ type modelResponse struct {
 	// PIIFilter is the per-model PII anonymization override. Nil means the
 	// network-level default is used; true forces anonymization on; false off.
 	PIIFilter *bool `json:"pii_filter,omitempty"`
+	// FunctionalProbe is the per-model functional health probe override. Nil
+	// follows the global setting; true probes; false never probes.
+	FunctionalProbe *bool `json:"functional_probe,omitempty"`
 	// IsPattern is true for a pattern entry (match_prefix with a name ending in
 	// "*") that serves every model id starting with the text before the "*".
 	IsPattern bool `json:"is_pattern"`
@@ -319,6 +336,7 @@ func modelToResponse(m *db.Model, fallbackName string) modelResponse {
 		MaxRetries:            m.MaxRetries,
 		FallbackModelName:     fallbackName,
 		PIIFilter:             m.PIIFilter,
+		FunctionalProbe:       m.FunctionalProbe,
 		IsPattern:             m.MatchPrefix && modelpattern.IsValidPattern(m.Name),
 		MatchPrefix:           m.MatchPrefix,
 		ProbeModel:            m.ProbeModel,
@@ -822,6 +840,7 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 		MaxRetries:            &req.MaxRetries,
 		FallbackModelID:       fallbackModelID,
 		PIIFilter:             req.PIIFilter,
+		FunctionalProbe:       req.FunctionalProbe,
 		ProbeModel:            req.ProbeModel,
 		MatchPrefix:           req.MatchPrefix,
 	})
@@ -1037,6 +1056,7 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 	// context throughout the handler lifetime.
 	rawBody := append([]byte(nil), c.Body()...)
 	piiPresent, piiIsNull := parsePIIFilterField(rawBody)
+	fpPresent, fpIsNull := parseTriStateField(rawBody, "functional_probe")
 
 	// Determine the effective strategy after this update so we know whether
 	// provider/base_url are required. If strategy is being cleared (pointer to
@@ -1186,6 +1206,17 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 		}
 	}
 
+	// Resolve the tri-state functional_probe semantics exactly like pii_filter.
+	var functionalProbe *bool
+	var clearFunctionalProbe bool
+	if fpPresent {
+		if fpIsNull {
+			clearFunctionalProbe = true
+		} else {
+			functionalProbe = req.FunctionalProbe
+		}
+	}
+
 	params := db.UpdateModelParams{
 		Name:                  req.Name,
 		Provider:              req.Provider,
@@ -1210,6 +1241,8 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 		MaxRetries:            req.MaxRetries,
 		PIIFilter:             piiFilter,
 		ClearPIIFilter:        clearPIIFilter,
+		FunctionalProbe:       functionalProbe,
+		ClearFunctionalProbe:  clearFunctionalProbe,
 		ProbeModel:            req.ProbeModel,
 		MatchPrefix:           req.MatchPrefix,
 	}
