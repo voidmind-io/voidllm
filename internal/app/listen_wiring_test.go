@@ -39,14 +39,20 @@ const listenWiringListChangedEvent = "event: message\n" +
 func listenWiringServer(t *testing.T, connected chan<- struct{}, body string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		connected <- struct{}{}
+		select {
+		case connected <- struct{}{}:
+		default:
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(body))
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	}))
-	t.Cleanup(srv.Close)
+	t.Cleanup(func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	})
 	return srv
 }
 
@@ -72,6 +78,34 @@ func TestReconcileMCPListenTargets_NilManager_NoOp(t *testing.T) {
 
 	a := &Application{}
 	a.reconcileMCPListenTargets() // must not panic
+	if a.mcpListenManager != nil {
+		t.Error("reconcileMCPListenTargets created a ListenManager, want it left nil")
+	}
+
+	// Even with populated caches, a nil manager means no upstream connection.
+	connected := make(chan struct{}, 4)
+	srv := listenWiringServer(t, connected, listenWiringAckEvent)
+	servers := []db.MCPServer{
+		{ID: "s-1", Alias: "s-1", URL: srv.URL, AuthType: "none", IsActive: true, ProtocolVersion: "2026-07-28"},
+	}
+	serverCache := proxy.NewMCPServerCache()
+	serverCache.LoadAll(servers)
+	transportCache := newWiringTransportCache()
+	t.Cleanup(transportCache.Close)
+	transportCache.LoadAll(servers)
+
+	b := &Application{mcpServerCache: serverCache, mcpTransportCache: transportCache}
+	b.reconcileMCPListenTargets()
+	if b.mcpListenManager != nil {
+		b.mcpListenManager.Stop()
+		t.Error("reconcileMCPListenTargets created a ListenManager on a populated Application, want it left nil")
+	}
+
+	select {
+	case <-connected:
+		t.Fatal("upstream received a subscriptions/listen connection with a nil manager, want none")
+	case <-time.After(200 * time.Millisecond):
+	}
 }
 
 // ---- reconcileMCPListenTargets: filters inactive servers -------------------

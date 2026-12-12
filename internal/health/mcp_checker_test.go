@@ -505,7 +505,22 @@ func TestMCPHealthChecker_StartStop(t *testing.T) {
 	}, staticTransportFor(transports))
 
 	stop := c.Start()
-	stop() // must not panic, race, or deadlock
+
+	// Start runs the initial probe cycle synchronously.
+	if got := c.GetHealth("start-stop"); got.Status != "healthy" {
+		t.Errorf("GetHealth status after Start = %q, want %q", got.Status, "healthy")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop function did not return within 5s")
+	}
 }
 
 // TestMCPHealthChecker_LegacyWarmup_RunsOnceAcrossMultipleProbeCycles verifies

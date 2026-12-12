@@ -423,7 +423,27 @@ func TestStartStop(t *testing.T) {
 	c := health.NewChecker(reg, allEnabled, newLogger())
 
 	stop := c.Start()
-	stop() // must not panic, race, or deadlock
+
+	// Start runs the initial probe cycle synchronously, so a result exists.
+	if _, ok := c.GetHealth("test-model"); !ok {
+		t.Error("GetHealth returned false after Start; expected the initial probe result")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop function did not return within 5s")
+	}
+
+	// Results remain readable after stop.
+	if _, ok := c.GetHealth("test-model"); !ok {
+		t.Error("GetHealth returned false after stop; expected retained result")
+	}
 }
 
 // TestGetAllHealth verifies that GetAllHealth returns results for every

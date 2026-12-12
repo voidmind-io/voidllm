@@ -1,6 +1,7 @@
 package cache_test
 
 import (
+	"reflect"
 	"sync"
 	"testing"
 
@@ -100,8 +101,17 @@ func TestDelete_NonExistentKey(t *testing.T) {
 	t.Parallel()
 
 	c := newIntCache()
-	// Must not panic or return an error.
+	c.Set("keep", 1)
+
+	// Must not panic and must leave existing entries untouched.
 	c.Delete("does-not-exist")
+
+	if got := c.Len(); got != 1 {
+		t.Errorf("Len after deleting absent key = %d, want 1", got)
+	}
+	if v, ok := c.Get("keep"); !ok || v != 1 {
+		t.Errorf("Get(keep) = (%d, %v), want (1, true)", v, ok)
+	}
 }
 
 // ---- LoadAll -----------------------------------------------------------
@@ -310,8 +320,8 @@ func TestRange_EmptyCache_FnNeverCalled(t *testing.T) {
 // ---- Concurrency -------------------------------------------------------
 
 // TestConcurrency spawns 100 goroutines that interleave Get, Set, and Delete
-// operations on the same cache. The test itself makes no value assertions —
-// its purpose is to expose data races when run with -race.
+// operations on the same cache. Every goroutine ends with a Delete of its key,
+// so the cache must be empty afterwards. Run with -race to expose data races.
 func TestConcurrency(t *testing.T) {
 	t.Parallel()
 
@@ -337,6 +347,10 @@ func TestConcurrency(t *testing.T) {
 	}
 
 	wg.Wait()
+
+	if got := c.Len(); got != 0 {
+		t.Errorf("Len after all goroutines deleted their keys = %d, want 0", got)
+	}
 }
 
 // TestConcurrencyLoadAll verifies that concurrent LoadAll calls interleaved
@@ -352,26 +366,51 @@ func TestConcurrencyLoadAll(t *testing.T) {
 
 	wg.Add(writers + readers)
 
+	writerMap := func(id int) map[string]string {
+		return map[string]string{
+			"k1":                      "v1",
+			"k2":                      "v2",
+			string(rune('a' + id%26)): "x",
+		}
+	}
+
 	for i := range writers {
 		go func(id int) {
 			defer wg.Done()
-			m := map[string]string{
-				"k1":                      "v1",
-				"k2":                      "v2",
-				string(rune('a' + id%26)): "x",
-			}
-			c.LoadAll(m)
+			c.LoadAll(writerMap(id))
 		}(i)
 	}
 
 	for range readers {
 		go func() {
 			defer wg.Done()
-			c.Get("k1")
+			if v, ok := c.Get("k1"); ok && v != "v1" {
+				t.Errorf("Get(k1) = %q, want v1", v)
+			}
 			c.Len()
 			c.Range(func(_ string, _ string) bool { return true })
 		}()
 	}
 
 	wg.Wait()
+
+	// The surviving contents must equal exactly one writer's map.
+	got := map[string]string{}
+	c.Range(func(k, v string) bool {
+		got[k] = v
+		return true
+	})
+	matched := false
+	for i := range writers {
+		if reflect.DeepEqual(got, writerMap(i)) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		t.Errorf("final contents %v match no writer's map", got)
+	}
+	if c.Len() != len(writerMap(0)) {
+		t.Errorf("Len = %d, want %d", c.Len(), len(writerMap(0)))
+	}
 }

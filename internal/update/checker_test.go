@@ -279,8 +279,24 @@ func TestCheck_ServerUnavailableDoesNotPanic(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	srv.Close()
 
+	ctx := context.Background()
 	store := newMapSettings()
+	const seededVer, seededAt = "9.9.9", "2020-01-01T00:00:00Z"
+	if err := store.SetSetting(ctx, "update_available_version", seededVer); err != nil {
+		t.Fatalf("seed version: %v", err)
+	}
+	if err := store.SetSetting(ctx, "update_checked_at", seededAt); err != nil {
+		t.Fatalf("seed checked_at: %v", err)
+	}
+
 	c := checkerWithURL("0.1.0", store, discardLogger(), srv.URL)
 	// Must not panic or block.
 	c.check()
+
+	if ver, _ := store.GetSetting(ctx, "update_available_version"); ver != seededVer {
+		t.Errorf("update_available_version = %q after network error, want unchanged %q", ver, seededVer)
+	}
+	if checkedAt, _ := store.GetSetting(ctx, "update_checked_at"); checkedAt != seededAt {
+		t.Errorf("update_checked_at = %q after network error, want unchanged %q", checkedAt, seededAt)
+	}
 }

@@ -617,6 +617,12 @@ func TestStop_SafeToCallMultipleTimes(t *testing.T) {
 	c.Stop()
 	// Second Stop should be a no-op (stopOnce ensures the channel is only closed once).
 	c.Stop()
+
+	select {
+	case <-c.done:
+	default:
+		t.Error("done channel is not closed after Stop")
+	}
 }
 
 // TestStart_DisabledIsNoop verifies that Start() with a disabled config does
