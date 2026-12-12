@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -337,6 +338,7 @@ func TestMCPAccessCache_ConcurrentAccess(t *testing.T) {
 
 	const goroutines = 20
 	var wg sync.WaitGroup
+	var denied atomic.Int64
 	wg.Add(goroutines)
 
 	for i := range goroutines {
@@ -351,10 +353,19 @@ func TestMCPAccessCache_ConcurrentAccess(t *testing.T) {
 				)
 			} else {
 				// Readers check access.
-				_ = c.Check("org-1", "", "key-1", "sv-target")
+				if !c.Check("org-1", "", "key-1", "sv-target") {
+					denied.Add(1)
+				}
 			}
 		}(i)
 	}
 
 	wg.Wait()
+
+	if n := denied.Load(); n != 0 {
+		t.Errorf("%d concurrent Check calls denied access, want 0 (every Load keeps org-1 -> sv-target)", n)
+	}
+	if !c.Check("org-1", "", "key-1", "sv-target") {
+		t.Error("Check() = false after concurrent loads, want true")
+	}
 }

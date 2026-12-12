@@ -100,8 +100,17 @@ func TestDelete_NonExistentKey(t *testing.T) {
 	t.Parallel()
 
 	c := newIntCache()
-	// Must not panic or return an error.
+	c.Set("keep", 1)
+
+	// Must not panic and must leave existing entries untouched.
 	c.Delete("does-not-exist")
+
+	if got := c.Len(); got != 1 {
+		t.Errorf("Len after deleting absent key = %d, want 1", got)
+	}
+	if v, ok := c.Get("keep"); !ok || v != 1 {
+		t.Errorf("Get(keep) = (%d, %v), want (1, true)", v, ok)
+	}
 }
 
 // ---- LoadAll -----------------------------------------------------------
@@ -310,8 +319,8 @@ func TestRange_EmptyCache_FnNeverCalled(t *testing.T) {
 // ---- Concurrency -------------------------------------------------------
 
 // TestConcurrency spawns 100 goroutines that interleave Get, Set, and Delete
-// operations on the same cache. The test itself makes no value assertions —
-// its purpose is to expose data races when run with -race.
+// operations on the same cache. Every goroutine ends with a Delete of its key,
+// so the cache must be empty afterwards. Run with -race to expose data races.
 func TestConcurrency(t *testing.T) {
 	t.Parallel()
 
@@ -337,6 +346,10 @@ func TestConcurrency(t *testing.T) {
 	}
 
 	wg.Wait()
+
+	if got := c.Len(); got != 0 {
+		t.Errorf("Len after all goroutines deleted their keys = %d, want 0", got)
+	}
 }
 
 // TestConcurrencyLoadAll verifies that concurrent LoadAll calls interleaved
@@ -367,11 +380,24 @@ func TestConcurrencyLoadAll(t *testing.T) {
 	for range readers {
 		go func() {
 			defer wg.Done()
-			c.Get("k1")
+			if v, ok := c.Get("k1"); ok && v != "v1" {
+				t.Errorf("Get(k1) = %q, want v1", v)
+			}
 			c.Len()
 			c.Range(func(_ string, _ string) bool { return true })
 		}()
 	}
 
 	wg.Wait()
+
+	// The surviving contents are those of the last LoadAll: k1, k2 and one
+	// writer-specific key.
+	if got := c.Len(); got != 3 {
+		t.Errorf("Len after concurrent LoadAll = %d, want 3", got)
+	}
+	for k, want := range map[string]string{"k1": "v1", "k2": "v2"} {
+		if v, ok := c.Get(k); !ok || v != want {
+			t.Errorf("Get(%s) = (%q, %v), want (%q, true)", k, v, ok, want)
+		}
+	}
 }

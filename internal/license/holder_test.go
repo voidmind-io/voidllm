@@ -2,6 +2,7 @@ package license_test
 
 import (
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/license"
@@ -104,25 +105,27 @@ func TestHolderConcurrency(t *testing.T) {
 	const opsPerGoroutine = 100
 
 	var wg sync.WaitGroup
+	var bad atomic.Int64
 	wg.Add(goroutines)
 
 	for i := 0; i < goroutines; i++ {
 		go func(idx int) {
 			defer wg.Done()
 			for j := 0; j < opsPerGoroutine; j++ {
-				if (idx+j)%3 == 0 {
+				switch (idx + j) % 3 {
+				case 0:
 					h.Store(community)
-				} else if (idx+j)%3 == 1 {
+				case 1:
 					h.Store(dev)
-				} else {
+				default:
 					got := h.Load()
 					if got == nil {
-						// Panic here is caught as a test failure by the race detector.
-						panic("Load() returned nil during concurrent access")
+						bad.Add(1)
+						continue
 					}
 					ed := got.Edition()
 					if ed != license.EditionCommunity && ed != license.EditionDev {
-						panic("Load() returned unexpected edition: " + string(ed))
+						bad.Add(1)
 					}
 				}
 			}
@@ -130,5 +133,15 @@ func TestHolderConcurrency(t *testing.T) {
 	}
 
 	wg.Wait()
-	// If we get here without the race detector firing, the test passes.
+
+	if n := bad.Load(); n != 0 {
+		t.Errorf("%d Load() calls returned nil or an unexpected edition", n)
+	}
+	final := h.Load()
+	if final == nil {
+		t.Fatal("final Load() = nil")
+	}
+	if ed := final.Edition(); ed != license.EditionCommunity && ed != license.EditionDev {
+		t.Errorf("final edition = %q, want community or dev", ed)
+	}
 }

@@ -636,6 +636,16 @@ func TestServer_SetOnToolsList_ConcurrentAccess(t *testing.T) {
 	}
 
 	wg.Wait()
+
+	// The last write per goroutine is a nil hook (i=9 is odd), so the server
+	// must serve the registered tool unmodified.
+	s.SetOnToolsList(nil)
+	resp := callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	assertNoError(t, resp)
+	toolsRaw, _ := resultMap(t, resp)["tools"].([]any)
+	if len(toolsRaw) != 1 {
+		t.Errorf("tools count after concurrent hook swaps = %d, want 1", len(toolsRaw))
+	}
 }
 
 // TestServer_SetOnToolsList_HookInvocationCount verifies the hook is called

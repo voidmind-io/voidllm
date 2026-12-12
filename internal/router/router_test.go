@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1312,23 +1314,30 @@ func TestPick_ConcurrentRoundRobin(t *testing.T) {
 
 	const goroutines = 20
 	const callsEach = 50
-	done := make(chan struct{})
+	var wg sync.WaitGroup
+	var empty, total atomic.Int64
 
 	for range goroutines {
+		wg.Add(1)
 		go func() {
-			defer func() { done <- struct{}{} }()
+			defer wg.Done()
 			for range callsEach {
 				got := r.Pick(m)
-				if len(got) == 0 {
-					// Can't call t.Error from goroutine without synchronisation; just return.
-					return
+				total.Add(1)
+				if len(got) != len(m.Deployments) {
+					empty.Add(1)
 				}
 			}
 		}()
 	}
 
-	for range goroutines {
-		<-done
+	wg.Wait()
+
+	if n := empty.Load(); n != 0 {
+		t.Errorf("%d Pick calls returned a slice with len != %d", n, len(m.Deployments))
+	}
+	if got, want := total.Load(), int64(goroutines*callsEach); got != want {
+		t.Errorf("Pick calls = %d, want %d", got, want)
 	}
 }
 

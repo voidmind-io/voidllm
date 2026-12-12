@@ -377,9 +377,21 @@ func TestToolCache_Invalidate(t *testing.T) {
 func TestToolCache_Invalidate_Unknown(t *testing.T) {
 	t.Parallel()
 
-	cache := mcp.NewToolCache(makeStaticFetcher(nil), time.Hour)
-	// Invalidating an alias that was never fetched must not panic.
+	cache := mcp.NewToolCache(makeStaticFetcher([]mcp.Tool{{Name: "t1"}}), time.Hour)
+	if _, err := cache.GetTools(context.Background(), "srv"); err != nil {
+		t.Fatalf("GetTools: %v", err)
+	}
+
+	// Invalidating an alias that was never fetched must not panic and must
+	// leave other entries alone.
 	cache.Invalidate("nonexistent")
+
+	if n := cache.ToolCount("srv"); n != 1 {
+		t.Errorf("ToolCount(srv) after invalidating unknown alias = %d, want 1", n)
+	}
+	if n := cache.ToolCount("nonexistent"); n != 0 {
+		t.Errorf("ToolCount(nonexistent) = %d, want 0", n)
+	}
 }
 
 // ---- ToolCount ---------------------------------------------------------------

@@ -43,28 +43,36 @@ func TestAhoCorasickBasic(t *testing.T) {
 func TestAhoCorasickMaxStates(t *testing.T) {
 	t.Parallel()
 
-	// Build a large number of long unique terms to saturate the state cap.
-	// Each unique rune path adds one state per rune; unique prefixes compound.
+	// Build unique 20-rune terms whose distinguishing runes come first, so
+	// the terms share no prefix beyond the first few levels and every term
+	// owns roughly 17 trie states of its own: 50000 terms need ~850k states,
+	// well above the cap.
 	const alphabet = "abcdefghijklmnopqrstuvwxyz"
+	const termLen = 20
 	terms := make([]acTerm, 0, maxGazetteerStates/10)
 	for i := 0; i < maxGazetteerStates/10; i++ {
-		// Generate a unique 10-rune term from the index.
-		b := make([]byte, 10)
+		b := make([]byte, termLen)
+		for j := range b {
+			b[j] = 'a'
+		}
 		n := i
-		for j := 9; j >= 0; j-- {
+		for j := 0; j < 4; j++ {
 			b[j] = alphabet[n%len(alphabet)]
 			n /= len(alphabet)
 		}
 		terms = append(terms, acTerm{norm: string(b), typ: "TEST"})
 	}
 
-	// This may or may not exceed the cap depending on term overlap. We only
-	// care that the constructor never panics and returns either success or a
-	// meaningful error.
-	_, err := newACMatcher(terms)
-	// err may be nil (terms are short enough to stay under cap) or non-nil
-	// (exceeded cap); either outcome is acceptable. We just verify no panic.
-	_ = err
+	m, err := newACMatcher(terms)
+	if err == nil {
+		t.Fatal("newACMatcher() error = nil, want an error for exceeding the state cap")
+	}
+	if m != nil {
+		t.Errorf("newACMatcher() matcher = %v, want nil on error", m)
+	}
+	if !strings.Contains(err.Error(), "exceeds") {
+		t.Errorf("newACMatcher() error = %q, want it to mention the state cap", err)
+	}
 }
 
 // TestGazetteerDetectorCaseInsensitive verifies that whole-token matching and

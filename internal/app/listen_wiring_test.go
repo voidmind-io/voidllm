@@ -72,6 +72,30 @@ func TestReconcileMCPListenTargets_NilManager_NoOp(t *testing.T) {
 
 	a := &Application{}
 	a.reconcileMCPListenTargets() // must not panic
+	if a.mcpListenManager != nil {
+		t.Error("reconcileMCPListenTargets created a ListenManager, want it left nil")
+	}
+
+	// Even with populated caches, a nil manager means no upstream connection.
+	connected := make(chan struct{}, 4)
+	srv := listenWiringServer(t, connected, listenWiringAckEvent)
+	servers := []db.MCPServer{
+		{ID: "s-1", Alias: "s-1", URL: srv.URL, AuthType: "none", IsActive: true, ProtocolVersion: "2026-07-28"},
+	}
+	serverCache := proxy.NewMCPServerCache()
+	serverCache.LoadAll(servers)
+	transportCache := newWiringTransportCache()
+	t.Cleanup(transportCache.Close)
+	transportCache.LoadAll(servers)
+
+	b := &Application{mcpServerCache: serverCache, mcpTransportCache: transportCache}
+	b.reconcileMCPListenTargets()
+
+	select {
+	case <-connected:
+		t.Fatal("upstream received a subscriptions/listen connection with a nil manager, want none")
+	case <-time.After(200 * time.Millisecond):
+	}
 }
 
 // ---- reconcileMCPListenTargets: filters inactive servers -------------------

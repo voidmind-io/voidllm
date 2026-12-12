@@ -572,9 +572,20 @@ func TestStartHeartbeatStops(t *testing.T) {
 
 	// Stop immediately — the goroutine is still in the initialDelay select,
 	// so the done channel fires before the first runHeartbeat call.
-	stop()
+	stopped := make(chan struct{})
+	go func() {
+		stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop function did not return within 5s")
+	}
 
-	// If we reach here the goroutine exited cleanly (wg.Wait() returned).
+	if got := holder.Load().Edition(); got != EditionCommunity {
+		t.Errorf("edition after immediate stop = %q, want %q (no heartbeat should have fired)", got, EditionCommunity)
+	}
 }
 
 // recordingVerifyServer records the key of every verify request and answers

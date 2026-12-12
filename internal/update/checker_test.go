@@ -283,4 +283,12 @@ func TestCheck_ServerUnavailableDoesNotPanic(t *testing.T) {
 	c := checkerWithURL("0.1.0", store, discardLogger(), srv.URL)
 	// Must not panic or block.
 	c.check()
+
+	ctx := context.Background()
+	if ver, _ := store.GetSetting(ctx, "update_available_version"); ver != "" {
+		t.Errorf("update_available_version = %q after network error, want empty", ver)
+	}
+	if checkedAt, _ := store.GetSetting(ctx, "update_checked_at"); checkedAt != "" {
+		t.Errorf("update_checked_at = %q after network error, want empty", checkedAt)
+	}
 }
