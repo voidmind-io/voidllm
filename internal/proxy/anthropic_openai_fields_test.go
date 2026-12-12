@@ -1596,6 +1596,28 @@ func wantClientRequestError(t *testing.T, err error, wantMsg string, mustNotLeak
 	}
 }
 
+// wantOutOfRangeClientError asserts a clientRequestError for a malformed
+// numeric literal. For 1e400 the JSON library decides which 400 message
+// surfaces (field-specific on amd64, whole-body parse failure on arm64), so
+// either is accepted there; every other literal must match wantMsg exactly.
+func wantOutOfRangeClientError(t *testing.T, err error, raw, wantMsg string) {
+	t.Helper()
+	if raw != "1e400" {
+		wantClientRequestError(t, err, wantMsg)
+		return
+	}
+	var clientErr *clientRequestError
+	if !errors.As(err, &clientErr) {
+		t.Fatalf("error does not unwrap to a clientRequestError: %v", err)
+	}
+	if msg := clientErr.Error(); msg != wantMsg && msg != "request body is not valid JSON" {
+		t.Errorf("client-safe message = %q, want %q or the invalid-JSON message", msg, wantMsg)
+	}
+	if strings.Contains(err.Error(), raw) {
+		t.Errorf("SECURITY: error leaks caller-supplied value %q: %v", raw, err)
+	}
+}
+
 // runFieldValidationCase builds a minimal Anthropic request carrying field:rawValue
 // alongside a single user message, runs it through a fresh AnthropicAdapter, and
 // returns the transformed document (or the TransformRequest error, unparsed).
@@ -2395,7 +2417,7 @@ func TestAnthropicTransformRequest_IntegralNumberFormsCanonicalized(t *testing.T
 			t.Run(raw, func(t *testing.T) {
 				t.Parallel()
 				_, err := runFieldValidationCase(t, "max_tokens", raw)
-				wantClientRequestError(t, err, "max_tokens must be a positive integer")
+				wantOutOfRangeClientError(t, err, raw, "max_tokens must be a positive integer")
 			})
 		}
 	})
@@ -2424,7 +2446,7 @@ func TestAnthropicTransformRequest_IntegralNumberFormsCanonicalized(t *testing.T
 			t.Run(raw, func(t *testing.T) {
 				t.Parallel()
 				_, err := runFieldValidationCase(t, "max_completion_tokens", raw)
-				wantClientRequestError(t, err, "max_tokens must be a positive integer")
+				wantOutOfRangeClientError(t, err, raw, "max_tokens must be a positive integer")
 			})
 		}
 	})
@@ -2458,7 +2480,7 @@ func TestAnthropicTransformRequest_IntegralNumberFormsCanonicalized(t *testing.T
 			t.Run(raw, func(t *testing.T) {
 				t.Parallel()
 				_, err := runFieldValidationCase(t, "top_k", raw)
-				wantClientRequestError(t, err, "top_k must be a non-negative integer")
+				wantOutOfRangeClientError(t, err, raw, "top_k must be a non-negative integer")
 			})
 		}
 	})
@@ -2490,7 +2512,7 @@ func TestAnthropicTransformRequest_IntegralNumberFormsCanonicalized(t *testing.T
 				t.Parallel()
 				thinking := fmt.Sprintf(`{"type":"enabled","budget_tokens":%s}`, raw)
 				_, err := runFieldValidationCase(t, "thinking", thinking)
-				wantClientRequestError(t, err, wantMsg)
+				wantOutOfRangeClientError(t, err, raw, wantMsg)
 			})
 		}
 	})
