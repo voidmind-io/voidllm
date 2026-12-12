@@ -164,6 +164,9 @@ func (s *codeModeService) accessibleServers(ctx context.Context, codeModeOnly bo
 		var accessErr error
 		granted, accessErr = s.db.CheckMCPAccessBatch(ctx, ki.OrgID, ki.TeamID, ki.KeyID, needGrant)
 		if accessErr != nil {
+			s.log.LogAttrs(ctx, slog.LevelWarn,
+				"code mode: access check failed, excluding servers that need a grant",
+				slog.Int("servers", len(needGrant)))
 			granted = nil
 		}
 	}

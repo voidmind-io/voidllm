@@ -143,7 +143,7 @@ func TestGetAllOutputSchemasBatch_GroupsAndFilters(t *testing.T) {
 		old := time.Now().Add(-2 * time.Hour)
 		if _, err := d.sql.ExecContext(ctx, "UPDATE output_schemas SET inferred_at = "+d.dialect.Placeholder(1)+
 			" WHERE server_id = "+d.dialect.Placeholder(2)+" AND tool_name = "+d.dialect.Placeholder(3),
-			old.UTC().Format(sqliteTimestampLayout), a.ID, "t1"); err != nil {
+			FormatTimestamp(old), a.ID, "t1"); err != nil {
 			t.Fatalf("age schema: %v", err)
 		}
 		fresh, err := d.GetAllOutputSchemasBatch(ctx, []string{a.ID, b.ID}, time.Hour)
@@ -155,6 +155,73 @@ func TestGetAllOutputSchemasBatch_GroupsAndFilters(t *testing.T) {
 		}
 		if _, ok := fresh[a.ID]["t2"]; !ok {
 			t.Error("fresh schema of the same server must be kept")
+		}
+	})
+}
+
+// TestGetAllOutputSchemasBatch_UnparseableTimestampIsStale verifies one row
+// with an unreadable inferred_at is skipped instead of failing the batch.
+func TestGetAllOutputSchemasBatch_UnparseableTimestampIsStale(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		sv := mustCreateMCPServer(t, d, defaultMCPParams("sch-bad"))
+		mustSaveOutputSchema(t, d, sv.ID, "good", jsonx.RawMessage(`{"type":"object"}`))
+		mustSaveOutputSchema(t, d, sv.ID, "bad", jsonx.RawMessage(`{"type":"string"}`))
+		p := d.dialect.Placeholder
+		if _, err := d.sql.ExecContext(ctx, "UPDATE output_schemas SET inferred_at = 'garbage' WHERE server_id = "+
+			p(1)+" AND tool_name = 'bad'", sv.ID); err != nil {
+			t.Fatalf("corrupt inferred_at: %v", err)
+		}
+
+		got, err := d.GetAllOutputSchemasBatch(ctx, []string{sv.ID}, time.Hour)
+		if err != nil {
+			t.Fatalf("GetAllOutputSchemasBatch() error = %v, want nil", err)
+		}
+		if _, ok := got[sv.ID]["good"]; !ok {
+			t.Error("readable schema must still be returned")
+		}
+		if _, ok := got[sv.ID]["bad"]; ok {
+			t.Error("schema with an unparseable timestamp must be treated as stale")
+		}
+	})
+}
+
+// TestCheckMCPAccessBatch_ManyServers covers an ID list larger than one IN
+// chunk against the per-server check.
+func TestCheckMCPAccessBatch_ManyServers(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "Many Org", Slug: "many-org"})
+		user := mustCreateUser(t, d, CreateUserParams{Email: "many@example.com", DisplayName: "Many"})
+		team := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "Many Team", Slug: "many-team"})
+		key := mustCreateAPIKey(t, d, testKeyParams(org.ID, user.ID, team.ID, user.ID))
+
+		ids := make([]string, 0, inListChunkSize+80)
+		for i := range inListChunkSize + 80 {
+			ids = append(ids, mustCreateMCPServer(t, d, defaultMCPParams(fmt.Sprintf("many-%04d", i))).ID)
+		}
+		// The org grants every second server.
+		var granted []string
+		for i := 0; i < len(ids); i += 2 {
+			granted = append(granted, ids[i])
+		}
+		mustSetOrgMCPAccess(t, d, org.ID, granted)
+
+		got, err := d.CheckMCPAccessBatch(ctx, org.ID, "", key.ID, ids)
+		if err != nil {
+			t.Fatalf("CheckMCPAccessBatch() error = %v", err)
+		}
+		if len(got) != len(ids) {
+			t.Fatalf("result has %d entries, want %d", len(got), len(ids))
+		}
+		for i, id := range ids {
+			want, err := d.CheckMCPAccess(ctx, org.ID, "", key.ID, id)
+			if err != nil {
+				t.Fatalf("CheckMCPAccess(%s): %v", id, err)
+			}
+			if got[id] != want || want != (i%2 == 0) {
+				t.Fatalf("server %s: batch = %v, per-server = %v, want %v", id, got[id], want, i%2 == 0)
+			}
 		}
 	})
 }

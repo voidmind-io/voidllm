@@ -165,7 +165,9 @@ func (c *Cleaner) deleteStatement(table, tsColumn string) string {
 	// the range. Every retention column is written by the application in that
 	// same fixed-width UTC layout (usage_events.created_at is normalized to it
 	// by migration 0018), which makes text order equal chronological order on
-	// both dialects. Wrapping the column in datetime() or a timestamptz cast
+	// both dialects. The bound has whole-second precision, so on PostgreSQL a
+	// row is purged at most one second later than a sub-second comparison
+	// would. Wrapping the column in datetime() or a timestamptz cast
 	// would force a full scan per batch.
 	predicate := tsColumn + " < " + ph
 	// Alerts that are still waiting for delivery are never purged, however old.

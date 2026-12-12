@@ -3,6 +3,7 @@ package usage
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/metrics"
 	"github.com/voidmind-io/voidllm/internal/money"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
 )
@@ -36,6 +38,9 @@ type Logger struct {
 	stopped    chan struct{}               // closed by run() when it exits
 	budget     ratelimit.BudgetCounter     // nil disables budget counting
 	tokenRate  ratelimit.TokenRateRecorder // nil disables tokens-per-minute counting
+	// pendingHours holds the bucket hours whose rollup failed and must be
+	// recomputed from usage_events. Touched only by the flush goroutine.
+	pendingHours map[string]struct{}
 }
 
 // NewLogger constructs a Logger wired to the given database connection.
@@ -56,15 +61,16 @@ func NewLogger(database *db.DB, cfg config.UsageConfig, log *slog.Logger, budget
 	}
 
 	return &Logger{
-		events:     make(chan Event, bufferSize),
-		database:   database,
-		log:        log,
-		batchSize:  bufferSize,
-		interval:   interval,
-		dropOnFull: cfg.ShouldDropOnFull(),
-		done:       make(chan struct{}),
-		stopped:    make(chan struct{}),
-		budget:     budget,
+		events:       make(chan Event, bufferSize),
+		database:     database,
+		log:          log,
+		batchSize:    bufferSize,
+		interval:     interval,
+		dropOnFull:   cfg.ShouldDropOnFull(),
+		done:         make(chan struct{}),
+		stopped:      make(chan struct{}),
+		budget:       budget,
+		pendingHours: make(map[string]struct{}),
 	}
 }
 
@@ -230,27 +236,18 @@ func truncateForStorage(s string) string {
 }
 
 // flush writes a batch of events and their hourly rollup increments to the
-// database inside a single transaction.
-// Each event receives a new UUIDv7 ID. Nullable fields (TeamID, UserID,
-// ServiceAccountID, CostEstimate, TTFT_MS, TokensPerSecond) are stored as SQL
-// NULL when empty or nil.
+// database inside a single transaction, so usage_hourly never disagrees with
+// usage_events. Each event receives a new UUIDv7 ID. Nullable fields (TeamID,
+// UserID, ServiceAccountID, CostEstimate, TTFT_MS, TokensPerSecond) are stored
+// as SQL NULL when empty or nil.
+//
+// Usage events are never sacrificed for a rollup: when the combined
+// transaction fails, the events are retried alone in their own transaction.
+// If that succeeds, the failed rollup is logged at error level and its hours
+// are remembered; the next successful flush recomputes them from usage_events
+// (see repairPendingHours). Only when the events cannot be stored either is
+// the batch dropped and counted in UsageEventsDroppedTotal.
 func (l *Logger) flush(events []Event) error {
-	p := l.database.Dialect().Placeholder
-
-	query := "INSERT INTO usage_events " +
-		"(id, key_id, key_type, org_id, team_id, user_id, service_account_id, " +
-		"model_name, prompt_tokens, completion_tokens, total_tokens, " +
-		"cached_read_tokens, cache_write_tokens, " +
-		"cost_estimate, request_duration_ms, ttft_ms, tokens_per_second, status_code, request_id, " +
-		"requested_model_name, created_at) " +
-		"VALUES (" +
-		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " +
-		p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", " +
-		p(9) + ", " + p(10) + ", " + p(11) + ", " +
-		p(12) + ", " + p(13) + ", " +
-		p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " + p(18) + ", " + p(19) + ", " +
-		p(20) + ", " + p(21) + ")"
-
 	ctx := context.Background()
 
 	// Aggregate the events into hourly rollup buckets. The bucket hour is
@@ -291,9 +288,6 @@ func (l *Logger) flush(events []Event) error {
 		}
 	}
 
-	// The events and their rollup increments commit or roll back together, so
-	// a failure can never leave usage_hourly behind usage_events (or ahead of
-	// it). A failed flush drops the whole batch and is logged by the caller.
 	// Buckets are written in a stable order so concurrent flushers cannot
 	// deadlock on each other's row locks.
 	keys := make([]rollupKey, 0, len(rollups))
@@ -308,45 +302,10 @@ func (l *Logger) flush(events []Event) error {
 		)
 	})
 
-	return l.database.WithTx(ctx, func(q db.Querier) error {
-		for _, ev := range events {
-			id, err := uuid.NewV7()
-			if err != nil {
-				return fmt.Errorf("usage flush: generate id: %w", err)
-			}
-
-			teamID := nullableString(ev.TeamID)
-			userID := nullableString(ev.UserID)
-			saID := nullableString(ev.ServiceAccountID)
-
-			_, err = q.ExecContext(ctx, query,
-				id.String(),
-				ev.KeyID,
-				ev.KeyType,
-				ev.OrgID,
-				teamID,
-				userID,
-				saID,
-				ev.ModelName,
-				ev.PromptTokens,
-				ev.CompletionTokens,
-				ev.TotalTokens,
-				ev.CachedReadTokens,
-				ev.CacheWriteTokens,
-				ev.CostEstimate,
-				ev.DurationMS,
-				ev.TTFT_MS,
-				ev.TokensPerSecond,
-				ev.StatusCode,
-				ev.RequestID,
-				ev.RequestedModelName,
-				db.FormatTimestamp(ev.CreatedAt),
-			)
-			if err != nil {
-				return fmt.Errorf("usage flush: insert event: %w", err)
-			}
+	err := l.database.WithTx(ctx, func(q db.Querier) error {
+		if err := l.insertEvents(ctx, q, events); err != nil {
+			return err
 		}
-
 		for _, k := range keys {
 			if err := l.database.UpsertUsageHourlyQ(ctx, q, *rollups[k]); err != nil {
 				return fmt.Errorf("usage flush: upsert hourly rollup (key %s, model %s, hour %s): %w",
@@ -355,6 +314,107 @@ func (l *Logger) flush(events []Event) error {
 		}
 		return nil
 	})
+	if err == nil {
+		l.repairPendingHours(ctx)
+		return nil
+	}
+
+	eventsErr := l.database.WithTx(ctx, func(q db.Querier) error {
+		return l.insertEvents(ctx, q, events)
+	})
+	if eventsErr != nil {
+		metrics.UsageEventsDroppedTotal.Add(float64(len(events)))
+		return errors.Join(err, eventsErr)
+	}
+
+	metrics.UsageRollupFailuresTotal.Inc()
+	for _, k := range keys {
+		l.pendingHours[k.BucketHour] = struct{}{}
+	}
+	l.log.LogAttrs(ctx, slog.LevelError,
+		"usage rollup failed, events stored and hours queued for recomputation",
+		slog.Int("count", len(events)),
+		slog.Int("pending_hours", len(l.pendingHours)),
+		slog.String("error", err.Error()),
+	)
+	return nil
+}
+
+// repairPendingHours recomputes the usage_hourly buckets of every hour whose
+// rollup failed earlier, from the stored usage_events. An hour that cannot be
+// recomputed stays queued for the next flush. It runs on the flush goroutine
+// only.
+func (l *Logger) repairPendingHours(ctx context.Context) {
+	for hour := range l.pendingHours {
+		if err := l.database.RecomputeUsageHour(ctx, hour); err != nil {
+			l.log.LogAttrs(ctx, slog.LevelError, "usage rollup recomputation failed, will retry",
+				slog.String("bucket_hour", hour),
+				slog.String("error", err.Error()),
+			)
+			continue
+		}
+		delete(l.pendingHours, hour)
+		l.log.LogAttrs(ctx, slog.LevelInfo, "usage rollup recomputed",
+			slog.String("bucket_hour", hour))
+	}
+}
+
+// insertEvents inserts events into usage_events through q.
+func (l *Logger) insertEvents(ctx context.Context, q db.Querier, events []Event) error {
+	p := l.database.Dialect().Placeholder
+
+	query := "INSERT INTO usage_events " +
+		"(id, key_id, key_type, org_id, team_id, user_id, service_account_id, " +
+		"model_name, prompt_tokens, completion_tokens, total_tokens, " +
+		"cached_read_tokens, cache_write_tokens, " +
+		"cost_estimate, request_duration_ms, ttft_ms, tokens_per_second, status_code, request_id, " +
+		"requested_model_name, created_at) " +
+		"VALUES (" +
+		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " +
+		p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", " +
+		p(9) + ", " + p(10) + ", " + p(11) + ", " +
+		p(12) + ", " + p(13) + ", " +
+		p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " + p(18) + ", " + p(19) + ", " +
+		p(20) + ", " + p(21) + ")"
+
+	for _, ev := range events {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return fmt.Errorf("usage flush: generate id: %w", err)
+		}
+
+		teamID := nullableString(ev.TeamID)
+		userID := nullableString(ev.UserID)
+		saID := nullableString(ev.ServiceAccountID)
+
+		_, err = q.ExecContext(ctx, query,
+			id.String(),
+			ev.KeyID,
+			ev.KeyType,
+			ev.OrgID,
+			teamID,
+			userID,
+			saID,
+			ev.ModelName,
+			ev.PromptTokens,
+			ev.CompletionTokens,
+			ev.TotalTokens,
+			ev.CachedReadTokens,
+			ev.CacheWriteTokens,
+			ev.CostEstimate,
+			ev.DurationMS,
+			ev.TTFT_MS,
+			ev.TokensPerSecond,
+			ev.StatusCode,
+			ev.RequestID,
+			ev.RequestedModelName,
+			db.FormatTimestamp(ev.CreatedAt),
+		)
+		if err != nil {
+			return fmt.Errorf("usage flush: insert event: %w", err)
+		}
+	}
+	return nil
 }
 
 // nullableString converts an empty string to nil so it is stored as SQL NULL.

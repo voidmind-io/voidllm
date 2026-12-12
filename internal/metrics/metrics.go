@@ -263,6 +263,22 @@ var MCPTransportErrorsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help:      "Total MCP transport errors when proxying to external servers.",
 }, []string{"server", "error_type"})
 
+// UsageEventsDroppedTotal counts usage events discarded because the database
+// rejected the batch even without its hourly rollup. A non-zero rate means
+// usage data is being lost.
+var UsageEventsDroppedTotal = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "voidllm_usage_events_dropped_total",
+	Help: "Usage events dropped after a failed database write.",
+})
+
+// UsageRollupFailuresTotal counts usage flushes whose hourly rollup could not
+// be written. The events themselves were stored and the affected hours are
+// recomputed from them on a later flush.
+var UsageRollupFailuresTotal = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "voidllm_usage_rollup_failures_total",
+	Help: "Usage flushes whose hourly rollup failed and awaits recomputation.",
+})
+
 // Code Mode metrics
 
 // CodeModeExecutionsTotal counts Code Mode script executions by outcome.

@@ -5,16 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 )
-
-// sqliteTimestampLayout is the format produced by SQLite's CURRENT_TIMESTAMP
-// function when the column type is TEXT. PostgreSQL uses RFC3339.
-const sqliteTimestampLayout = "2006-01-02 15:04:05"
 
 // SaveOutputSchema upserts the inferred JSON Schema for a single tool on the
 // given MCP server. If a row already exists for the (server_id, tool_name) pair
@@ -82,10 +79,15 @@ func (d *DB) GetAllOutputSchemasBatch(ctx context.Context, serverIDs []string, m
 				return nil, fmt.Errorf("get all output schemas batch scan: %w", scanErr)
 			}
 			if maxAge > 0 {
-				inferredAt, parseErr := parseTimestamp(inferredAtRaw)
+				inferredAt, parseErr := ParseStoredTimestamp(inferredAtRaw)
 				if parseErr != nil {
-					rows.Close() //nolint:errcheck // already returning an earlier error
-					return nil, fmt.Errorf("get all output schemas batch: parse inferred_at %q: %w", inferredAtRaw, parseErr)
+					// One unreadable timestamp must not hide every other
+					// schema: treat the row as stale so it is re-inferred.
+					slog.Default().LogAttrs(ctx, slog.LevelWarn, "output schema has an unparseable inferred_at, treating it as stale",
+						slog.String("server_id", serverID),
+						slog.String("tool", toolName),
+					)
+					continue
 				}
 				if time.Since(inferredAt) > maxAge {
 					continue
@@ -130,40 +132,10 @@ func (d *DB) IsOutputSchemaStale(ctx context.Context, serverID, toolName string,
 		return false, nil
 	}
 
-	inferredAt, parseErr := parseTimestamp(inferredAtRaw)
+	inferredAt, parseErr := ParseStoredTimestamp(inferredAtRaw)
 	if parseErr != nil {
 		return false, fmt.Errorf("is output schema stale: parse inferred_at %q: %w", inferredAtRaw, parseErr)
 	}
 
 	return time.Since(inferredAt) > maxAge, nil
-}
-
-// postgresTimestampLayouts are the shapes PostgreSQL renders a timestamptz as
-// when CURRENT_TIMESTAMP is stored into a TEXT column ("2026-12-12 02:01:02.662488+00",
-// with a whole-hour or hour:minute zone offset). A fractional second is
-// accepted when present and optional otherwise.
-var postgresTimestampLayouts = []string{
-	"2006-01-02 15:04:05.999999999-07",
-	"2006-01-02 15:04:05.999999999-07:00",
-}
-
-// parseTimestamp parses a TEXT timestamp as written by CURRENT_TIMESTAMP from
-// either SQLite ("2006-01-02 15:04:05") or PostgreSQL (its timestamptz text
-// form, or RFC3339 / RFC3339Nano). All values are returned in UTC.
-func parseTimestamp(s string) (time.Time, error) {
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t, nil
-	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t, nil
-	}
-	if t, err := time.Parse(sqliteTimestampLayout, s); err == nil {
-		return t.UTC(), nil
-	}
-	for _, layout := range postgresTimestampLayouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t.UTC(), nil
-		}
-	}
-	return time.Time{}, fmt.Errorf("unrecognised timestamp format %q", s)
 }

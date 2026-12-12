@@ -1,6 +1,9 @@
 package mcp
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Version identifies an MCP specification revision. Every Version is a
 // YYYY-MM-DD date string, matching how the Model Context Protocol Working
@@ -58,12 +61,7 @@ func (v Version) Era() Era {
 // is not valid — callers must not assume forward compatibility with
 // specification revisions VoidLLM was not built against.
 func (v Version) Valid() bool {
-	switch v {
-	case V20250326, V20250618, V20251125, V20260728:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(supportedVersions, v)
 }
 
 // Compare orders two versions chronologically. Because every Version is a
@@ -79,8 +77,13 @@ func (v Version) Compare(other Version) int {
 // first. This is the "supported" list surfaced in server/discover results and
 // in UnsupportedProtocolVersion error data.
 func SupportedVersions() []Version {
-	return []Version{V20260728, V20251125, V20250618, V20250326}
+	return slices.Clone(supportedVersions)
 }
+
+// supportedVersions is the single list of revisions VoidLLM understands,
+// newest first. Valid, SupportedVersions, ValidOrAuto and VersionChoices all
+// derive from it.
+var supportedVersions = []Version{V20260728, V20251125, V20250618, V20250326}
 
 // VersionAuto is the protocol_version value that selects auto-detection of the
 // revision an upstream speaks instead of pinning one. An empty string is
