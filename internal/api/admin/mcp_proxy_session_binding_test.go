@@ -1039,6 +1039,13 @@ func TestMCPProxy_ForeignVsFabricatedVsNoSession_AllThreeIndistinguishable(t *te
 // only from the main test goroutine, via errCh — because *testing.T.FailNow
 // (which Fatalf calls) is documented as unsafe to call from any goroutine
 // other than the one running the test function itself.
+// manyScopesRequestTimeout bounds each of the 150 concurrent requests of
+// TestMCPProxy_ManyParallelScopes_ConcurrentRequests_NoMixing. The test asserts
+// that sessions never mix, not latency; under -race on a machine that is also
+// running the other packages' tests, 150 simultaneous streams can take longer
+// than the 5 second testTimeout, which turned CPU starvation into a failure.
+const manyScopesRequestTimeout = 30 * time.Second
+
 func TestMCPProxy_ManyParallelScopes_ConcurrentRequests_NoMixing(t *testing.T) {
 	t.Parallel()
 
@@ -1122,7 +1129,7 @@ func TestMCPProxy_ManyParallelScopes_ConcurrentRequests_NoMixing(t *testing.T) {
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("Authorization", "Bearer "+keys[i])
 				req.Header.Set("Mcp-Session-Id", sid)
-				resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+				resp, err := app.Test(req, fiber.TestConfig{Timeout: manyScopesRequestTimeout})
 				if err != nil {
 					errCh <- fmt.Sprintf("scope %d round %d: app.Test error = %v", i, r, err)
 					return

@@ -547,6 +547,9 @@ type HTTPTransport struct {
 	serverID     string             // stable server ID used as OAuthTokenManager cache key
 	oauthManager *OAuthTokenManager // shared manager; nil for non-OAuth transports
 	oauthConfig  *OAuthConfig       // OAuth Client Credentials Flow configuration
+	// userBinding is the binding of the server this transport sends to, passed
+	// to the user token source for authType "oauth_user". See SetUserBinding.
+	userBinding UserBinding
 
 	// clientInfo self-identifies VoidLLM to the upstream server in both eras:
 	// the legacy initialize handshake's clientInfo field and the modern
@@ -674,7 +677,7 @@ type httpResult struct {
 // either function's hdr parameter is ever entitled to replace.
 func (t *HTTPTransport) protectedAuthHeaderName() string {
 	switch t.authType {
-	case "bearer", "oauth":
+	case "bearer", "oauth", AuthTypeOAuthUser:
 		return "Authorization"
 	case "header":
 		return t.authHeader
@@ -762,6 +765,12 @@ func (t *HTTPTransport) buildAuthedRequest(ctx context.Context, target string, r
 			return nil, fmt.Errorf("oauth token: %w", oauthErr)
 		}
 		req.Header.Set("Authorization", "Bearer "+oauthToken)
+	case AuthTypeOAuthUser:
+		userToken, userErr := t.userToken(ctx)
+		if userErr != nil {
+			return nil, fmt.Errorf("user token: %w", userErr)
+		}
+		req.Header.Set("Authorization", "Bearer "+userToken)
 	}
 
 	applyExtraHeaders(req, hdr, t.protectedAuthHeaderName())
@@ -781,16 +790,11 @@ func (t *HTTPTransport) buildAuthedRequest(ctx context.Context, target string, r
 // same JSON payload regardless of which content type the upstream chose to
 // answer with.
 func (t *HTTPTransport) rawPost(ctx context.Context, target string, raw []byte, hdr MapHeader) (*httpResult, error) {
-	req, err := t.buildAuthedRequest(ctx, target, raw, hdr)
+	resp, err := t.sendBuffered(ctx, target, raw, hdr)
 	if err != nil {
 		return nil, err
 	}
-
-	resp, err := t.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("transport: %w", err)
-	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// The limit reader is deliberately given rawPostMaxBodyBytes+1, one byte
 	// more than the ceiling this function actually enforces — see
@@ -1231,6 +1235,11 @@ func (t *HTTPTransport) resolveBinding(ctx context.Context) (*eraBinding, error)
 				// from any caller, gets a genuine probe attempt.
 				return nil, err
 			}
+			if t.authType == AuthTypeOAuthUser && isUserScopedFailure(err) {
+				// A missing or rejected credential of this one user says
+				// nothing about the upstream; never cache it for others.
+				return nil, err
+			}
 			t.resolution.Store(&bindingResolution{
 				err:      err,
 				errUntil: time.Now().Add(bindingProbeErrorTTL).UnixNano(),
@@ -1344,6 +1353,10 @@ type CallResult struct {
 // up. Skipping them avoids scopesMu — an exclusive lock — on every modern
 // hot-path call; only EraLegacy calls ever take it.
 func (t *HTTPTransport) Call(ctx context.Context, req *CallRequest, scope SessionScope) (*CallResult, error) {
+	scope, scopeErr := t.sessionScopeFor(ctx, scope)
+	if scopeErr != nil {
+		return nil, scopeErr
+	}
 	b, err := t.resolveBinding(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("resolve protocol era: %w", err)
@@ -1518,13 +1531,9 @@ func (t *HTTPTransport) Forward(ctx context.Context, raw []byte, hdr MapHeader) 
 	// deadline or cancellation ctx itself carries. Ownership of streamCancel
 	// passes to the idleTimeoutReader constructed below, which is in turn
 	// owned by the caller via ForwardResult.Body — see that type's doc.
-	streamCtx, streamCancel := context.WithCancel(ctx)
-	req = req.WithContext(streamCtx)
-
-	resp, err := t.streamClient.Do(req)
+	resp, streamCancel, err := t.sendStream(ctx, t.postTarget(b), raw, hdr, req)
 	if err != nil {
-		streamCancel()
-		return nil, fmt.Errorf("transport: %w", err)
+		return nil, err
 	}
 
 	// See hasUnsolicitedContentEncoding's own doc for the decompression-bomb

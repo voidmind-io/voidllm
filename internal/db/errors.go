@@ -20,6 +20,11 @@ var ErrConflict = errors.New("conflict")
 // longer has. Nothing is written; the caller should reload and retry.
 var ErrDestinationChanged = errors.New("server destination changed")
 
+// ErrServerChanged is returned by UpdateMCPServer when the update was
+// conditional on the server's generation, auth type and url and the row no
+// longer has them. Nothing is written.
+var ErrServerChanged = errors.New("server changed")
+
 // ErrNoPassword is returned when a user has no password hash (SSO-only account).
 var ErrNoPassword = errors.New("no password")
 

@@ -65,7 +65,7 @@ Org-scoped and team-scoped servers are automatically accessible to their scope. 
 
 ### Personal servers
 
-Every member can also add a server only for themselves (`POST /api/v1/me/mcp-servers`, auth type none, bearer or header). A personal server is private from the other members of the org: it is not listed for them, they cannot call it, and it never appears in access grants. An org admin can switch the creation of new personal servers off with `mcp_personal_servers_enabled` on the org; servers that already exist keep working.
+Every member can also add a server only for themselves (`POST /api/v1/me/mcp-servers`, auth type none, bearer, header or `oauth_user`). A personal server is private from the other members of the org: it is not listed for them, they cannot call it, and it never appears in access grants. An org admin can switch the creation of new personal servers off with `mcp_personal_servers_enabled` on the org; servers that already exist keep working.
 
 Org admins and system admins can see that a personal server exists (alias, name, owner) and delete it, for example when a member leaves. They cannot read its URL or credentials or call it through the API. A personal server is removed automatically when its owner is removed from the org or deleted, and when the org is deleted. Administrators are trusted parties: because admins can issue keys for users, an admin could act as a user, which is the same trust model as the rest of the admin API.
 
@@ -99,6 +99,7 @@ System admins bypass access checks entirely.
 | `none` | No auth header | `auth_type: none` |
 | `bearer` | `Authorization: Bearer <token>` | `auth_type: bearer`, `auth_token: <token>` |
 | `header` | Custom header + value | `auth_type: header`, `auth_header: X-API-Key`, `auth_token: <key>` |
+| `oauth_user` | `Authorization: Bearer <the caller's own token>` | `auth_type: oauth_user` (each user signs in, see below) |
 
 Auth tokens are encrypted at rest with AES-256-GCM.
 
@@ -107,6 +108,24 @@ Stored credentials are bound to their destination. The auth token is bound to th
 The server response reports `has_auth_token` and `has_oauth_client_secret` (never the values), so you can see whether a credential is stored.
 
 OAuth requests to the authorization server never follow redirects. When `oauth_token_url` is empty, the token endpoint is discovered from the server's `/.well-known/oauth-authorization-server` document, and discovery is only attempted for an https server URL, and the discovered endpoint is only accepted when it has the same origin (scheme, host and port) as the server URL. Redirects are not followed, so an authorization server that answers with a redirect must be configured with its final endpoint. If your authorization server is on another host, set `oauth_token_url` explicitly.
+
+### Per-user sign-in (`oauth_user`)
+
+Servers that publish OAuth metadata (for example a hosted MCP server that signs users in with their own account) can be added with `auth_type: oauth_user`. VoidLLM stores no shared credential for such a server: every user connects their own account, VoidLLM keeps that user's tokens encrypted, and each request to the server carries the token of the user who made it. A user who has not connected gets a clear error (HTTP 401 with JSON-RPC error `-32005`, naming the path `POST /api/v1/mcp-servers/{id}/oauth/connect`) and never falls back to another user's token.
+
+Requirements and rules:
+
+- `server.public_url` must be set (https). The redirect URI is `<public_url>/api/v1/mcp/oauth/callback`; for an authorization server that does not return the `iss` parameter it is `<public_url>/api/v1/mcp/oauth/callback/<issuer-key>` (a short hash of the issuer), so a response of another authorization server cannot arrive on it. `oauth-check` and `discover` report the `redirect_uri` to register for a manual client. Without it, creating or switching to `oauth_user` is refused with 400 `public_url_required`.
+- Personal servers can use `oauth_user` on every license. On org, team and global servers it needs a Pro license (403 `feature_unavailable` otherwise).
+- When the server is created, VoidLLM discovers its authorization server: the protected resource metadata (RFC 9728, from the `WWW-Authenticate` challenge or `/.well-known/oauth-protected-resource`), then the authorization server metadata (RFC 8414, with an OpenID Connect fallback). The `resource` of the metadata must equal the server URL exactly (RFC 9728 section 3.3). A separate authorization server is accepted only when the resource metadata lists it. Only https is used, redirects are not followed and responses are size capped. `POST /api/v1/mcp-servers/{id}/oauth/discover` runs discovery again; `POST /api/v1/mcp-servers/oauth-check` shows what would be found for a URL without storing anything.
+- How VoidLLM identifies itself, in this order: a client id (and optional secret) an administrator entered as `oauth_client_id` / `oauth_client_secret` (`manual`), the client ID metadata document served at `<public_url>/oauth/client-metadata.json` when the authorization server supports it and returns the `iss` parameter, since the document is one fixed client and only `iss` protects it against mix-up (`cimd`), dynamic client registration when it offers a registration endpoint (`dcr`). Without any of them the server cannot be created.
+- The sign-in uses the authorization code flow with PKCE (S256) and the RFC 8707 `resource` parameter. When a sign-in starts, the whole transaction (issuer, endpoints, client, resource, redirect URI, scopes) is pinned; the code is exchanged only with those values and only while the server still has them (`server_changed` otherwise). The `iss` parameter is checked by exact comparison before anything else in the response, error responses included. The authorization state is single use, valid for 10 minutes, and the callback only works in the browser that started the sign-in (an independent random cookie value).
+- `POST /api/v1/mcp-servers/{id}/oauth/connect` returns the `authorization_url` to open; the callback redirects to `<public_url>/mcp-servers?oauth=connected` or `?oauth=error&code=<code>` and never carries tokens or provider messages. `GET` and `DELETE /api/v1/mcp-servers/{id}/oauth/connection` report and remove the caller's connection (the tokens are revoked at the authorization server where it offers a revocation endpoint). `GET /api/v1/me/mcp-connections` lists the caller's connections.
+- Tokens are refreshed 30 seconds before they expire, and once when the server rejects one. With several VoidLLM instances on one database, a lease in the database lets one instance at a time call the token endpoint; the others wait for its result. A refresh the authorization server refuses marks the connection `refresh_failed`; the user connects again.
+- Tokens are bound to the server's URL, issuer, token endpoint, client id and resource. Changing any of them removes the stored tokens. Deleting a server, a user, or ending an org membership removes them too.
+- Tool lists of such servers differ per user. They are fetched with the user's own token, cached per user in memory, and never written to the shared tool cache or the database. Health checks probe the server without a credential; a `401` with a Bearer challenge counts as reachable. Output schemas that Code Mode infers from tool results are never recorded for these servers.
+- Disconnecting drops the access token from memory on the instance that handled it at once; other instances may keep using their cached copy for up to a minute. The public callback is limited per client address, and `oauth-check` and `discover` once every 5 seconds per key.
+- With `settings.mcp.allow_private_urls` enabled (an operator opt-in), discovery and the token requests may reach private addresses.
 
 ## Protocol Version
 

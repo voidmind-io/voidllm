@@ -136,7 +136,7 @@ func (t *HTTPTransport) probeEra(ctx context.Context) (Version, error) {
 	case http.StatusNotFound, http.StatusMethodNotAllowed:
 		// Fall through to the legacy probe below.
 	default:
-		return "", fmt.Errorf("probe: unexpected server/discover status %d", res.status)
+		return "", &probeStatusError{step: "server/discover", status: res.status}
 	}
 
 	return t.probeLegacy(ctx)
@@ -170,7 +170,7 @@ func (t *HTTPTransport) probeLegacy(ctx context.Context) (Version, error) {
 	case http.StatusNotFound, http.StatusMethodNotAllowed:
 		return "", ErrSSENotSupported
 	default:
-		return "", fmt.Errorf("probe: unexpected initialize status %d", res.status)
+		return "", &probeStatusError{step: "initialize", status: res.status}
 	}
 }
 

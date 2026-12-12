@@ -11,15 +11,18 @@ import (
 	"github.com/voidmind-io/voidllm/internal/audit"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/mcp"
 )
 
 // personalMCPAuthTypes is the set of auth types a personal MCP server may use.
 // The OAuth client credentials flow ("oauth") is a shared-credential flow for
-// organization-wide servers and is not offered for personal servers.
+// organization-wide servers and is not offered for personal servers; "oauth_user"
+// (the owner signs in with their own account) is.
 var personalMCPAuthTypes = map[string]bool{
-	"none":   true,
-	"bearer": true,
-	"header": true,
+	"none":                true,
+	"bearer":              true,
+	"header":              true,
+	mcp.AuthTypeOAuthUser: true,
 }
 
 // mcpServerUsableByCaller reports whether the caller identified by ki may use
@@ -173,7 +176,7 @@ func (h *Handler) ListMyMCPServers(c fiber.Ctx) error {
 // personal servers off; servers created earlier keep working.
 //
 // @Summary      Create a personal MCP server
-// @Description  Creates an MCP server visible to and usable by the caller only. Allowed auth types are none, bearer and header. Requires a user key and an organization that has personal MCP servers enabled.
+// @Description  Creates an MCP server visible to and usable by the caller only. Allowed auth types are none, bearer, header and oauth_user. Requires a user key and an organization that has personal MCP servers enabled.
 // @Tags         mcp-servers
 // @Accept       json
 // @Produce      json
@@ -220,10 +223,10 @@ func (h *Handler) CreateMyMCPServer(c fiber.Ctx) error {
 		return nil
 	}
 	if !personalMCPAuthTypes[authType] {
-		return apierror.BadRequest(c, "auth_type must be one of: none, bearer, header")
+		return apierror.BadRequest(c, "auth_type must be one of: none, bearer, header, oauth_user")
 	}
-	if req.OAuthTokenURL != "" || req.OAuthClientID != "" || req.OAuthClientSecret != "" || req.OAuthScopes != "" {
-		return apierror.BadRequest(c, "oauth fields are not accepted for personal MCP servers")
+	if authType != mcp.AuthTypeOAuthUser && (req.OAuthTokenURL != "" || req.OAuthClientID != "" || req.OAuthClientSecret != "" || req.OAuthScopes != "") {
+		return apierror.BadRequest(c, "oauth fields are only accepted for auth_type oauth_user on personal MCP servers")
 	}
 
 	orgID := ki.OrgID
@@ -239,9 +242,13 @@ func (h *Handler) CreateMyMCPServer(c fiber.Ctx) error {
 		CreatedBy:       userID,
 		Source:          "api",
 		ProtocolVersion: req.ProtocolVersion,
-	}, req.AuthToken, "")
+		OAuthClientID:   req.OAuthClientID,
+		OAuthScopes:     req.OAuthScopes,
+	}, req.AuthToken, req.OAuthClientSecret)
 	if err != nil {
 		switch {
+		case errors.Is(err, errResponseWritten):
+			return nil
 		case errors.Is(err, db.ErrConflict):
 			return apierror.Conflict(c, "you already have an MCP server with this alias")
 		case errors.Is(err, db.ErrInvalidOwner):

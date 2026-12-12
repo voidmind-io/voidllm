@@ -42,6 +42,13 @@ definitions:
           LatencyMs is the round-trip duration of the most recent successful probe
           in milliseconds. Zero when no probe has succeeded yet.
         type: integer
+      requires_sign_in:
+        description: |-
+          RequiresSignIn is true for a server whose users sign in with their own
+          account (auth type oauth_user). Such a server is probed without a
+          credential: a Bearer challenge counts as reachable and ToolCount stays
+          zero, because the listing depends on the user.
+        type: boolean
       server_id:
         description: ServerID is the database ID of the MCP server.
         type: string
@@ -604,7 +611,7 @@ definitions:
         description: plaintext; encrypted before storage, never returned
         type: string
       auth_type:
-        description: '"none", "bearer", "header", or "oauth"'
+        description: '"none", "bearer", "header", "oauth", or "oauth_user"'
         type: string
       name:
         type: string
@@ -617,8 +624,12 @@ definitions:
         description: optional space-separated scopes
         type: string
       oauth_token_url:
-        description: OAuth Client Credentials Flow fields. Required when auth_type
-          is "oauth".
+        description: |-
+          OAuth fields. oauth_token_url, oauth_client_id and oauth_client_secret
+          are required when auth_type is "oauth" (client credentials flow). For
+          "oauth_user" (each user signs in) the endpoints are discovered; an
+          administrator may supply oauth_client_id (and oauth_client_secret) to use
+          a pre-registered client, and oauth_scopes to override the scopes.
         type: string
       protocol_version:
         description: |-
@@ -1104,6 +1115,75 @@ definitions:
           type: string
         type: array
     type: object
+  internal_api_admin.mcpOAuthCheckRequest:
+    properties:
+      url:
+        type: string
+    type: object
+  internal_api_admin.mcpOAuthConnectResponse:
+    properties:
+      authorization_url:
+        description: AuthorizationURL is where the browser goes to sign in.
+        type: string
+      expires_at:
+        description: ExpiresAt is when the started sign-in stops being accepted.
+        type: string
+    type: object
+  internal_api_admin.mcpOAuthConnectionResponse:
+    properties:
+      connected_at:
+        type: string
+      expires_at:
+        type: string
+      scopes:
+        type: string
+      server_id:
+        type: string
+      status:
+        description: Status is connected, not_connected or refresh_failed.
+        type: string
+    type: object
+  internal_api_admin.mcpOAuthDiscoverRequest:
+    properties:
+      reset_client:
+        description: |-
+          ResetClient drops a client entered by hand and its secret and selects the
+          client identity automatically again.
+        type: boolean
+    type: object
+  internal_api_admin.mcpOAuthDiscoveryResponse:
+    properties:
+      authorization_endpoint:
+        type: string
+      client_mode:
+        description: 'ClientMode is how VoidLLM identifies itself: manual, cimd or
+          dcr.'
+        type: string
+      iss_parameter_supported:
+        type: boolean
+      issuer:
+        type: string
+      redirect_uri:
+        description: |-
+          RedirectURI is the redirect URI an administrator registers with the
+          authorization server for a manual client. It is specific to the issuer
+          when the server does not return the iss parameter.
+        type: string
+      redirect_uri_changed:
+        description: |-
+          RedirectURIChanged is set by rediscovery when the redirect URI differs
+          from the one the server had: a client entered by hand has to be
+          registered for the new one.
+        type: boolean
+      resource:
+        type: string
+      revocation_supported:
+        type: boolean
+      scopes:
+        type: string
+      token_endpoint:
+        type: string
+    type: object
   internal_api_admin.mcpRefreshToolsResponse:
     properties:
       tool_count:
@@ -1136,11 +1216,32 @@ definitions:
         type: string
       oauth_client_id:
         type: string
+      oauth_client_mode:
+        description: |-
+          OAuthClientMode, OAuthIssuer and OAuthResource are the discovered
+          configuration of an "oauth_user" server: how VoidLLM identifies itself
+          (manual, cimd or dcr), the authorization server and the RFC 8707
+          resource.
+        type: string
+      oauth_issuer:
+        type: string
+      oauth_redirect_uri:
+        description: |-
+          OAuthRedirectURI is the redirect URI sign-ins send as of the last
+          discovery: the one to register upstream for a client entered by hand.
+        type: string
+      oauth_resource:
+        type: string
       oauth_scopes:
         type: string
+      oauth_scopes_from_discovery:
+        description: |-
+          OAuthScopesFromDiscovery is true when oauth_scopes came from the
+          provider's metadata and not from an administrator.
+        type: boolean
       oauth_token_url:
         description: |-
-          OAuth Client Credentials Flow fields. Only present when auth_type is "oauth".
+          OAuth fields. Only present when auth_type is "oauth" or "oauth_user".
           The client secret is never returned.
         type: string
       org_id:
@@ -1381,6 +1482,27 @@ definitions:
       type:
         type: string
       updated_at:
+        type: string
+    type: object
+  internal_api_admin.myMCPConnectionResponse:
+    properties:
+      alias:
+        type: string
+      connected_at:
+        type: string
+      expires_at:
+        type: string
+      name:
+        type: string
+      scope:
+        description: 'Scope is the scope of the server: global, org, team or user.'
+        type: string
+      scopes:
+        type: string
+      server_id:
+        type: string
+      status:
+        description: Status is connected, not_connected or refresh_failed.
         type: string
     type: object
   internal_api_admin.orgMembershipResponse:
@@ -3361,6 +3483,188 @@ paths:
       summary: Deactivate an MCP server
       tags:
       - mcp-servers
+  /mcp-servers/{server_id}/oauth/connect:
+    post:
+      description: Starts the OAuth authorization of the calling user for a server
+        with auth type oauth_user and returns the authorization URL. Requires a user
+        key.
+      parameters:
+      - description: MCP server ID
+        in: path
+        name: server_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.mcpOAuthConnectResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Start connecting an account to an MCP server
+      tags:
+      - mcp-servers
+  /mcp-servers/{server_id}/oauth/connection:
+    delete:
+      description: Deletes the calling user's tokens for a server with auth type oauth_user
+        and asks the authorization server to revoke them.
+      parameters:
+      - description: MCP server ID
+        in: path
+        name: server_id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Disconnect the account from an MCP server
+      tags:
+      - mcp-servers
+    get:
+      description: Returns whether the calling user has connected an account for a
+        server with auth type oauth_user.
+      parameters:
+      - description: MCP server ID
+        in: path
+        name: server_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.mcpOAuthConnectionResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Get the sign-in state for an MCP server
+      tags:
+      - mcp-servers
+  /mcp-servers/{server_id}/oauth/discover:
+    post:
+      description: Re-runs discovery for a server with auth type oauth_user and stores
+        issuer, endpoints, resource, scopes and client mode. Requires permission to
+        modify the server.
+      parameters:
+      - description: MCP server ID
+        in: path
+        name: server_id
+        required: true
+        type: string
+      - description: Options
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/internal_api_admin.mcpOAuthDiscoverRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.mcpOAuthDiscoveryResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Discover the OAuth configuration of an MCP server
+      tags:
+      - mcp-servers
   /mcp-servers/{server_id}/refresh-tools:
     post:
       description: Forces a re-fetch of the tool list from the upstream MCP server
@@ -3504,6 +3808,44 @@ paths:
       summary: List MCP server health
       tags:
       - mcp-servers
+  /mcp-servers/oauth-check:
+    post:
+      consumes:
+      - application/json
+      description: Discovers the protected resource and authorization server of an
+        MCP server and reports issuer, scopes and how VoidLLM would identify itself.
+        Nothing is stored. Requires server.public_url.
+      parameters:
+      - description: Server URL
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api_admin.mcpOAuthCheckRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.mcpOAuthDiscoveryResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Check the OAuth configuration of an MCP server URL
+      tags:
+      - mcp-servers
   /mcp-usage:
     get:
       description: Returns aggregated MCP tool call metrics across all organizations
@@ -3552,6 +3894,65 @@ paths:
       summary: Get system-wide MCP usage
       tags:
       - usage
+  /mcp/oauth/callback:
+    get:
+      description: Receives the authorization response of a per-user MCP server sign-in
+        and redirects to the UI with oauth=connected or oauth=error and a fixed code.
+      parameters:
+      - description: Opaque state
+        in: query
+        name: state
+        type: string
+      - description: Authorization code
+        in: query
+        name: code
+        type: string
+      - description: Issuer identifier
+        in: query
+        name: iss
+        type: string
+      - description: Provider error code
+        in: query
+        name: error
+        type: string
+      responses:
+        "302":
+          description: Found
+      summary: OAuth callback for MCP server sign-in
+      tags:
+      - mcp-servers
+  /mcp/oauth/callback/{issuer_key}:
+    get:
+      description: Receives the authorization response of a per-user MCP server sign-in
+        and redirects to the UI with oauth=connected or oauth=error and a fixed code.
+      parameters:
+      - description: Opaque state
+        in: query
+        name: state
+        type: string
+      - description: Authorization code
+        in: query
+        name: code
+        type: string
+      - description: Issuer identifier
+        in: query
+        name: iss
+        type: string
+      - description: Provider error code
+        in: query
+        name: error
+        type: string
+      - description: Issuer key of the callback of an authorization server without
+          iss support
+        in: path
+        name: issuer_key
+        type: string
+      responses:
+        "302":
+          description: Found
+      summary: OAuth callback for MCP server sign-in
+      tags:
+      - mcp-servers
   /me:
     get:
       description: Returns the profile of the user associated with the current session
@@ -3606,6 +4007,36 @@ paths:
       summary: List models available to the authenticated key
       tags:
       - auth
+  /me/mcp-connections:
+    get:
+      description: Lists the MCP servers the calling user has connected an account
+        for.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_api_admin.myMCPConnectionResponse'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List my connected MCP accounts
+      tags:
+      - mcp-servers
   /me/mcp-servers:
     get:
       description: Returns the personal MCP servers owned by the caller. Requires
@@ -3640,8 +4071,8 @@ paths:
       consumes:
       - application/json
       description: Creates an MCP server visible to and usable by the caller only.
-        Allowed auth types are none, bearer and header. Requires a user key and an
-        organization that has personal MCP servers enabled.
+        Allowed auth types are none, bearer, header and oauth_user. Requires a user
+        key and an organization that has personal MCP servers enabled.
       parameters:
       - description: MCP server parameters
         in: body

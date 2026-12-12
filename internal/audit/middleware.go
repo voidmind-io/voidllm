@@ -200,6 +200,14 @@ func parseRoute(c fiber.Ctx) (action, resourceType, resourceID string) {
 		return "", "", ""
 	}
 
+	// Per-user MCP OAuth sign-in routes (connect, disconnect, discovery, check)
+	// are not audited by route: the service reports connect, disconnect and
+	// refresh failure itself, with identifiers only, so nothing about a
+	// sign-in is derived from a request path or body here.
+	if strings.Contains(routePath, "/oauth/") || strings.HasSuffix(routePath, "/oauth-check") {
+		return "", "", ""
+	}
+
 	// The playground tunnel forwards LLM requests whose bodies may carry
 	// prompts and attached files. Nothing about them is ever audited: the
 	// prefix is skipped explicitly so that a future route or resource-name

@@ -162,6 +162,16 @@ func (t *LoginThrottle) RecordSuccess(email string) {
 	accE.lockedUntil = time.Time{}
 }
 
+// TrackedIPs returns how many client addresses currently have a window entry.
+func (t *LoginThrottle) TrackedIPs() int {
+	n := 0
+	t.ipCounters.Range(func(any, any) bool {
+		n++
+		return true
+	})
+	return n
+}
+
 // EvictStale removes IP window entries whose minute window has expired and
 // account entries that are neither locked nor have any recorded failures. It
 // should be called periodically (e.g. every 5 minutes via the application

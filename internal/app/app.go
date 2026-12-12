@@ -39,6 +39,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/health"
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/mcp"
+	"github.com/voidmind-io/voidllm/internal/mcp/userauth"
 	"github.com/voidmind-io/voidllm/internal/metrics"
 	voidotel "github.com/voidmind-io/voidllm/internal/otel"
 	"github.com/voidmind-io/voidllm/internal/pii"
@@ -91,12 +92,14 @@ type Application struct {
 	// redisBudget is budgetCounter when budgets are shared through Redis,
 	// kept by its concrete type because it has a worker to stop on shutdown.
 	// Nil when budgets are counted in memory.
-	redisBudget      *ratelimit.RedisBudgetCounter
-	loginThrottle    *auth.LoginThrottle
-	usageLogger      *usage.Logger
-	mcpLogger        *usage.MCPLogger
-	auditLogger      *audit.Logger
-	retentionCleaner *retention.Cleaner
+	redisBudget   *ratelimit.RedisBudgetCounter
+	loginThrottle *auth.LoginThrottle
+	// oauthCallbackThrottle limits the public MCP OAuth callback per address.
+	oauthCallbackThrottle *auth.LoginThrottle
+	usageLogger           *usage.Logger
+	mcpLogger             *usage.MCPLogger
+	auditLogger           *audit.Logger
+	retentionCleaner      *retention.Cleaner
 	// pricingManager serves the suggested list price catalog and refreshes it
 	// when settings.pricing.catalog_refresh is enabled.
 	pricingManager *pricing.Manager
@@ -793,6 +796,25 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		SSOConfig:          cfg.Settings.SSO,
 		LoginThrottle:      loginThrottle,
 	}
+	// Per-user OAuth sign-in for MCP servers with auth type oauth_user. The
+	// service talks to authorization servers through an SSRF-safe client and
+	// reports connect, disconnect and refresh failure to the audit log with
+	// identifiers only. The tool cache of such servers is per user and is
+	// never persisted.
+	oauthUserService := userauth.NewService(userauth.Config{
+		DB:            database,
+		EncryptionKey: encKey,
+		HTTPClient:    &http.Client{Timeout: 30 * time.Second, Transport: mcp.NewSSRFSafeTransport(cfg.Settings.MCP.AllowPrivateURLs)},
+		PublicURL:     cfg.Server.PublicURL,
+		Servers:       mcpServerCache,
+		Log:           log.With(slog.String("component", "mcp_oauth")),
+		OnEvent:       mcpOAuthAuditSink(auditLogger),
+	})
+	adminHandler.OAuthUser = oauthUserService
+	oauthCallbackThrottle := auth.NewLoginThrottle()
+	adminHandler.OAuthCallbackThrottle = oauthCallbackThrottle
+	adminHandler.UserTools = mcp.NewUserToolCache(adminHandler.MakeUserToolFetcher(), cfg.Settings.MCP.EffectiveToolCacheTTL(), 0)
+
 	// Wire the in-process reload callback so SetLicense can re-gate the
 	// model registry immediately after storing a new license, even on
 	// deployments that have no Redis (the default single-instance setup).
@@ -913,6 +935,8 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		executor:     adminHandler.CodeExecutor,
 		toolCache:    adminHandler.ToolCache,
 		callMCPTool:  adminHandler.CallMCPTool,
+		userTools:    adminHandler.UserTools,
+		userSource:   oauthUserService,
 		db:           database,
 		log:          log,
 		maxToolCalls: cfg.Settings.MCP.CodeMode.MaxToolCalls,
@@ -1188,6 +1212,13 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			codeModeServer.NotifyToolsListChanged(mcp.NotifyScope{ServerID: serverID})
 		})
 
+		// Trigger 1c: what one user sees on a per-user OAuth server changes
+		// (their first listing, a changed listing, a disconnect). Scoped to
+		// that user's own subscribers, never to the server's other users.
+		adminHandler.UserTools.SetOnChange(func(serverID, userID string) {
+			codeModeServer.NotifyToolsListChanged(mcp.NotifyScope{ServerID: serverID, UserID: userID})
+		})
+
 		// Trigger 1b: cmService writes data toolsListHook renders that
 		// ToolCache itself never tracks — today, only a changed inferred
 		// output schema (item 3, ExecuteCode's own OnToolResult callback in
@@ -1300,7 +1331,8 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 						Alias:  s.Alias,
 						Source: s.Source,
 
-						Personal: s.IsPersonal(),
+						Personal:    s.IsPersonal(),
+						PerUserAuth: s.AuthType == mcp.AuthTypeOAuthUser,
 					})
 				}
 				return targets
@@ -1320,45 +1352,46 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 
 	success = true
 	return &Application{
-		processStart:      processStart,
-		cfg:               cfg,
-		log:               log,
-		devMode:           devMode,
-		licHolder:         licHolder,
-		rawLicenseKey:     licenseKey,
-		bootstrapResult:   bootstrapResult,
-		database:          database,
-		encKey:            encKey,
-		hmacSecret:        hmacSecret,
-		registry:          registry,
-		keyCache:          keyCache,
-		keyReloader:       keyReloader,
-		accessCache:       accessCache,
-		aliasCache:        aliasCache,
-		mcpServerCache:    mcpServerCache,
-		mcpAccessCache:    mcpAccessCache,
-		mcpTransportCache: mcpTransportCache,
-		mcpListenManager:  mcpListenManager,
-		rateLimiter:       rateLimiter,
-		budgetCounter:     budgetCounter,
-		redisBudget:       redisBudget,
-		loginThrottle:     loginThrottle,
-		usageLogger:       usageLogger,
-		mcpLogger:         mcpLogger,
-		auditLogger:       auditLogger,
-		retentionCleaner:  retentionCleaner,
-		pricingManager:    pricingManager,
-		alertService:      alertService,
-		healthChecker:     healthChecker,
-		upstreamModels:    upstreamModels,
-		mcpHealthChecker:  mcpHealthChecker,
-		shutdownState:     shutdownState,
-		proxyHandler:      proxyHandler,
-		adminHandler:      adminHandler,
-		redisClient:       redisClient,
-		redisConn:         redisConn,
-		redisCancel:       redisCancel,
-		otelShutdown:      otelShutdownFn,
+		processStart:          processStart,
+		cfg:                   cfg,
+		log:                   log,
+		devMode:               devMode,
+		licHolder:             licHolder,
+		rawLicenseKey:         licenseKey,
+		bootstrapResult:       bootstrapResult,
+		database:              database,
+		encKey:                encKey,
+		hmacSecret:            hmacSecret,
+		registry:              registry,
+		keyCache:              keyCache,
+		keyReloader:           keyReloader,
+		accessCache:           accessCache,
+		aliasCache:            aliasCache,
+		mcpServerCache:        mcpServerCache,
+		mcpAccessCache:        mcpAccessCache,
+		mcpTransportCache:     mcpTransportCache,
+		mcpListenManager:      mcpListenManager,
+		rateLimiter:           rateLimiter,
+		budgetCounter:         budgetCounter,
+		redisBudget:           redisBudget,
+		loginThrottle:         loginThrottle,
+		oauthCallbackThrottle: oauthCallbackThrottle,
+		usageLogger:           usageLogger,
+		mcpLogger:             mcpLogger,
+		auditLogger:           auditLogger,
+		retentionCleaner:      retentionCleaner,
+		pricingManager:        pricingManager,
+		alertService:          alertService,
+		healthChecker:         healthChecker,
+		upstreamModels:        upstreamModels,
+		mcpHealthChecker:      mcpHealthChecker,
+		shutdownState:         shutdownState,
+		proxyHandler:          proxyHandler,
+		adminHandler:          adminHandler,
+		redisClient:           redisClient,
+		redisConn:             redisConn,
+		redisCancel:           redisCancel,
+		otelShutdown:          otelShutdownFn,
 	}, nil
 }
 
@@ -1382,6 +1415,12 @@ func (a *Application) Start() error {
 		a.reconcileMCPListenTargets()
 		a.stopFuncs = append(a.stopFuncs, a.mcpListenManager.Stop)
 	}
+
+	// Per-user MCP sign-in: purge expired authorization states and the tokens
+	// of deleted servers and users.
+	cleanupCtx, stopCleanup := context.WithCancel(context.Background())
+	go a.adminHandler.OAuthUser.RunCleanup(cleanupCtx, 10*time.Minute)
+	a.stopFuncs = append(a.stopFuncs, stopCleanup)
 
 	// Cache refresh tickers. Stop functions are registered in LIFO order so
 	// that the key refresh stops first on shutdown (matching startup order).
@@ -1413,7 +1452,7 @@ func (a *Application) Start() error {
 		}),
 		startTicker(5*time.Minute, func() {
 			a.budgetCounter.EvictStale()
-			a.loginThrottle.EvictStale()
+			a.evictStaleThrottles()
 		}),
 		startTicker(30*time.Second, func() {
 			metrics.CacheSize.WithLabelValues("keys").Set(float64(a.keyCache.Len()))
@@ -1667,6 +1706,11 @@ func (a *Application) reconcileMCPListenTargets() {
 	targets := make([]mcp.ListenTarget, 0, len(servers))
 	for _, s := range servers {
 		if !s.IsActive {
+			continue
+		}
+		if s.AuthType == mcp.AuthTypeOAuthUser {
+			// Each user sees a different listing and holds a different token;
+			// there is no server-wide credential to hold a stream open with.
 			continue
 		}
 		if pinned := mcp.ResolvePinnedVersion(s.ProtocolVersion); pinned != "" && pinned.Era() == mcp.EraLegacy {
@@ -2031,4 +2075,11 @@ func buildPIIEngine(encKey []byte, cfg config.PIIConfig, log *slog.Logger) (*pii
 		slog.Int("custom_patterns", len(cfg.Patterns)),
 	)
 	return pii.NewEngine(piiSecret, detectors), nil
+}
+
+// evictStaleThrottles removes expired entries of the login throttle and of the
+// MCP OAuth callback throttle, bounding their memory.
+func (a *Application) evictStaleThrottles() {
+	a.loginThrottle.EvictStale()
+	a.oauthCallbackThrottle.EvictStale()
 }

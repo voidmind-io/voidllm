@@ -98,6 +98,12 @@ const (
 	// Allocated from the -32000..-32019 implementation-defined range, for the
 	// same reason as CodeTooManyListenStreams above.
 	CodeSubscriptionsClosed = -32004
+
+	// CodeUserAuthRequired indicates the request targets an MCP server with
+	// per-user sign-in and the caller has not connected an account (or the
+	// connection expired). Error.Data names the server and the VoidLLM path
+	// that starts the connection; it never carries credentials.
+	CodeUserAuthRequired = -32005
 )
 
 // Request is a JSON-RPC 2.0 request.
