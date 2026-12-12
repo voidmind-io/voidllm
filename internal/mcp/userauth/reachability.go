@@ -26,7 +26,9 @@ type HostResolver interface {
 // nonPublicPrefixes are ranges that are never reachable from the public
 // internet and that the general blocked-address classification does not cover:
 // "this network", IETF protocol assignments, the documentation ranges,
-// benchmarking, and the reserved class E block (which includes broadcast).
+// benchmarking (IPv4 and 2001:2::/48), the reserved class E block (which
+// includes broadcast), and the IPv6 documentation ranges 2001:db8::/32 and
+// 3fff::/20.
 var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("192.0.0.0/24"),
@@ -36,6 +38,8 @@ var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("198.18.0.0/15"),
 	netip.MustParsePrefix("240.0.0.0/4"),
 	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("3fff::/20"),
 }
 
 // isPublicAddr reports whether addr is a globally routable unicast address.

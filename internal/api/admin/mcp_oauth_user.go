@@ -99,7 +99,7 @@ func (h *Handler) prepareOAuthUser(c fiber.Ctx, serverURL, manualClientID, regis
 	registration = effectiveRegistration(registration)
 	choice, err := h.OAuthUser.ChooseClientMode(ctx, disc, manualClientID, registration)
 	if err != nil {
-		return nil, responseWritten(apierror.Send(c, fiber.StatusBadRequest, "oauth_client_required", err.Error()))
+		return nil, h.clientRequiredResponse(c, disc, err)
 	}
 	return &oauthPrepared{disc: disc, mode: choice.Mode, registration: registration, metadataPublic: choice.MetadataPublic, reason: choice.Reason}, nil
 }
@@ -143,6 +143,17 @@ func (p *oauthPrepared) applyUpdate(params *db.UpdateMCPServerParams, svc *usera
 		id := svc.ClientMetadataURL()
 		params.OAuthClientID = &id
 	}
+}
+
+// clientRequiredResponse answers 400 oauth_client_required: no way to identify
+// VoidLLM applies. The details carry the issuer and the redirect URI an
+// administrator registers with the authorization server for a client entered
+// by hand. Callers return its result through handled.
+func (h *Handler) clientRequiredResponse(c fiber.Ctx, disc *userauth.Discovery, err error) error {
+	return responseWritten(apierror.SendWithDetails(c, fiber.StatusBadRequest, "oauth_client_required", err.Error(), map[string]string{
+		"issuer":       disc.Issuer,
+		"redirect_uri": h.OAuthUser.RedirectURIFor(disc.Issuer, disc.IssParameterSupported),
+	}))
 }
 
 // dropStaleSecret clears the client secret a server keeps from its previous
@@ -376,7 +387,7 @@ func (h *Handler) CheckMCPServerOAuth(c fiber.Ctx) error {
 	registration := effectiveRegistration(req.OAuthClientRegistration)
 	choice, modeErr := h.OAuthUser.ChooseClientMode(ctx, disc, req.OAuthClientID, registration)
 	if modeErr != nil {
-		return apierror.Send(c, fiber.StatusBadRequest, "oauth_client_required", modeErr.Error())
+		return handled(h.clientRequiredResponse(c, disc, modeErr))
 	}
 	return c.JSON(h.discoveryResponse(&oauthPrepared{
 		disc: disc, mode: choice.Mode, registration: registration,

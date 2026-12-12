@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/mcp"
 	"github.com/voidmind-io/voidllm/internal/mcp/userauth"
 )
 
@@ -52,6 +53,8 @@ func TestClientMetadataPublic(t *testing.T) {
 		{"documentation 198.51.100", []string{"198.51.100.10"}, nil, false},
 		{"documentation 203.0.113", []string{"203.0.113.10"}, nil, false},
 		{"documentation ipv6", []string{"2001:db8::1"}, nil, false},
+		{"documentation ipv6 3fff", []string{"3fff::1"}, nil, false},
+		{"benchmarking ipv6", []string{"2001:2::1"}, nil, false},
 		{"benchmarking", []string{"198.18.0.1"}, nil, false},
 		{"benchmarking upper half", []string{"198.19.255.1"}, nil, false},
 		{"multicast", []string{"224.0.0.1"}, nil, false},
@@ -243,13 +246,59 @@ func TestBegin_FlagsAutomaticDecisionsThatChanged(t *testing.T) {
 		t.Errorf("Begin with a moved document: err = %v, want ErrClientRegistrationChanged", err)
 	}
 
-	// An explicit preference is never second-guessed.
+	// A pinned preference does not depend on reachability, but a changed
+	// document URL makes the stored client id stale all the same.
 	cimd := db.OAuthClientRegistrationCIMD
 	pinned, err := e.db.UpdateMCPServer(ctx, srv.ID, db.UpdateMCPServerParams{OAuthClientRegistration: &cimd})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = private.Begin(ctx, pinned, e.alice.ID, e.org.ID, "/mcp-servers"); err != nil {
-		t.Errorf("Begin on a server with a pinned preference: %v", err)
+		t.Errorf("Begin on a pinned cimd server with a private document: %v", err)
+	}
+	if _, err = moved.Begin(ctx, pinned, e.alice.ID, e.org.ID, "/mcp-servers"); !errors.Is(err, userauth.ErrClientRegistrationChanged) {
+		t.Errorf("Begin on a pinned cimd server with a moved document: err = %v, want ErrClientRegistrationChanged", err)
+	}
+}
+
+func TestBegin_KeepsAWorkingRegisteredClient(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.registration = true
+	e := newEnv(t, p)
+	ctx := context.Background()
+	d, err := e.svc.Discover(ctx, p.url()+"/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgID := e.org.ID
+	srv, err := e.db.CreateMCPServer(ctx, db.CreateMCPServerParams{
+		Name: "dcr", Alias: "dcr", URL: p.url() + "/mcp", AuthType: mcp.AuthTypeOAuthUser, OrgID: &orgID,
+		OAuthClientMode: userauth.ClientModeDCR, OAuthIssuer: d.Issuer, OAuthAuthorizationEndpoint: d.AuthorizationEndpoint,
+		OAuthTokenURL: d.TokenEndpoint, OAuthResource: d.Resource, OAuthScopes: d.Scopes,
+		OAuthRedirectURI: e.svc.RedirectURIFor(d.Issuer, d.IssParameterSupported),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := e.svc.RegisterClient(ctx, srv.ID, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientID := reg.ClientID
+	srv, err = e.db.UpdateMCPServer(ctx, srv.ID, db.UpdateMCPServerParams{OAuthClientID: &clientID, KeepOAuthClients: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The provider stops advertising registration and the document is
+	// private: the registered client keeps working.
+	p.registrationWithdrawn.Store(true)
+	private := userauth.NewService(userauth.Config{
+		DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL,
+		Resolver: &countingResolver{addrs: []string{"192.168.178.10"}},
+	})
+	if _, err = private.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); err != nil {
+		t.Errorf("Begin on a working registered client: %v", err)
 	}
 }

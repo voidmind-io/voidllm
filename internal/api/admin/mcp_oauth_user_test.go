@@ -1815,6 +1815,10 @@ func TestOAuthUser_CheckContract(t *testing.T) {
 	if status != fiber.StatusBadRequest || errorCode(m) != "oauth_client_required" {
 		t.Errorf("no mode: %d %v, want 400 oauth_client_required", status, m)
 	}
+	details, _ := m["error"].(map[string]any)["details"].(map[string]any)
+	if details["issuer"] != w.as.URL || details["redirect_uri"] != oauthPublicURL+"/api/v1/mcp/oauth/callback" {
+		t.Errorf("no mode: details = %v, want the issuer and the redirect uri to register", details)
+	}
 	// A manual client id wins, as it does on save.
 	status, m = check(map[string]any{"oauth_client_id": "my-client", "oauth_client_registration": "dcr"})
 	if status != fiber.StatusOK || m["client_mode"] != "manual" {
@@ -1829,7 +1833,8 @@ func TestOAuthUser_CheckContract(t *testing.T) {
 	f.metaResolver.addrs = []string{"192.168.178.10"}
 	f.enableOAuth(oauthPublicURL)
 	status, m = check(nil)
-	text := fmt.Sprint(m["error"])
+	errBody, _ := m["error"].(map[string]any)
+	text := fmt.Sprint(errBody["message"])
 	if status != fiber.StatusBadRequest || !strings.Contains(text, "oauth_client_metadata_url") {
 		t.Fatalf("private cimd-only: %d %v", status, m)
 	}

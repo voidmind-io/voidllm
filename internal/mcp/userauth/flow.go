@@ -136,19 +136,17 @@ func (s *Service) Begin(ctx context.Context, server *db.MCPServer, userID, orgID
 		return nil, fmt.Errorf("%w: the authorization server no longer returns the iss parameter, which the client metadata document requires; run discovery again", ErrServerNotReady)
 	}
 
-	if server.OAuthClientMode != ClientModeManual && effectiveAuto(server.OAuthClientRegistration) {
-		// An automatic decision is only as good as the facts it was made on.
-		// A server whose decision would come out differently now is not used
-		// silently: the administrator runs discovery, which applies it.
-		current, chooseErr := s.ChooseClientMode(ctx, &Discovery{
-			CIMDSupported:         meta.CIMDSupported,
-			IssParameterSupported: meta.IssParameterSupported,
-			RegistrationEndpoint:  meta.RegistrationEndpoint,
-		}, "", db.OAuthClientRegistrationAuto)
-		if chooseErr != nil || current.Mode != server.OAuthClientMode ||
-			current.Mode == ClientModeCIMD && server.OAuthClientID != s.ClientMetadataURL() {
-			return nil, ErrClientRegistrationChanged
-		}
+	// A client metadata document client is only as good as the document URL it
+	// names: when that URL changed, the stored client id is stale whatever the
+	// preference is. With an automatic preference it also goes stale when the
+	// document stopped being public. Neither is used silently; the
+	// administrator runs discovery, which applies the current choice. A
+	// dynamically registered client is never rejected here: its registration
+	// is verified below and keeps working whatever the provider advertises now.
+	if server.OAuthClientMode == ClientModeCIMD &&
+		(server.OAuthClientID != s.ClientMetadataURL() ||
+			effectiveAuto(server.OAuthClientRegistration) && !s.ClientMetadataPublic(ctx)) {
+		return nil, ErrClientRegistrationChanged
 	}
 
 	redirectURI := s.RedirectURIFor(server.OAuthIssuer, meta.IssParameterSupported)
