@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/health"
 	"github.com/voidmind-io/voidllm/internal/proxy"
@@ -226,5 +228,95 @@ func TestChecker_FunctionalProbe_OffClearsFunctionalLatency(t *testing.T) {
 	}
 	if mh.FunctionalOK != nil {
 		t.Errorf("FunctionalOK = %v, want nil", mh.FunctionalOK)
+	}
+}
+
+// latencyGaugeExists reports whether the latency gauge has a series for key.
+func latencyGaugeExists(t *testing.T, key string) bool {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatalf("gather metrics: %v", err)
+	}
+	for _, f := range families {
+		if f.GetName() != "voidllm_model_health_latency_seconds" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "model" && l.GetValue() == key {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// slowServer answers after a short delay so measured latencies are positive.
+func slowServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(5 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestChecker_FunctionalProbe_OffKeepsHealthLatency verifies that switching
+// the functional probe off drops only the functional sample: the health
+// sample stays usable for routing and the gauge series stays exposed.
+func TestChecker_FunctionalProbe_OffKeepsHealthLatency(t *testing.T) {
+	t.Parallel()
+
+	srv := slowServer(t)
+	reg := newRegistryWithConfig(t, config.ModelConfig{Name: "lat-keep-model", Provider: "openai", BaseURL: srv.URL})
+	c := health.NewChecker(reg, cfg(true, false, true), newLogger())
+
+	c.RunHealthPassForTest()
+	c.RunFunctionalPassForTest()
+
+	m, _ := reg.Entry("lat-keep-model")
+	m.FunctionalProbe = boolPtr(false)
+	reg.ReplaceModel("lat-keep-model", m)
+	c.RunFunctionalPassForTest()
+
+	mh, ok := c.GetHealth("lat-keep-model")
+	if !ok {
+		t.Fatal("no health result")
+	}
+	if mh.LatencyMs <= 0 {
+		t.Errorf("LatencyMs = %d, want the health sample to remain", mh.LatencyMs)
+	}
+	if !latencyGaugeExists(t, "lat-keep-model") {
+		t.Error("latency gauge series missing, want it kept")
+	}
+}
+
+// TestChecker_FunctionalProbe_OffDeletesLatencyGauge verifies that a target
+// left without any latency sample loses its gauge series.
+func TestChecker_FunctionalProbe_OffDeletesLatencyGauge(t *testing.T) {
+	t.Parallel()
+
+	srv := slowServer(t)
+	reg := newRegistryWithConfig(t, config.ModelConfig{Name: "lat-gauge-model", Provider: "openai", BaseURL: srv.URL})
+	c := health.NewChecker(reg, cfg(false, false, true), newLogger())
+
+	c.RunFunctionalPassForTest()
+	if !latencyGaugeExists(t, "lat-gauge-model") {
+		t.Fatal("latency gauge series missing after a functional probe")
+	}
+
+	m, _ := reg.Entry("lat-gauge-model")
+	m.FunctionalProbe = boolPtr(false)
+	reg.ReplaceModel("lat-gauge-model", m)
+	c.RunFunctionalPassForTest()
+
+	if mh, _ := c.GetHealth("lat-gauge-model"); mh.LatencyMs != 0 {
+		t.Errorf("LatencyMs = %d, want 0", mh.LatencyMs)
+	}
+	if latencyGaugeExists(t, "lat-gauge-model") {
+		t.Error("latency gauge series still exposed after the sample was dropped")
 	}
 }

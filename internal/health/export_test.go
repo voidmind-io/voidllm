@@ -13,3 +13,9 @@ func (c *Checker) SetHTTPClientForTest(client *http.Client) {
 func (c *Checker) RunFunctionalPassForTest() {
 	c.runAll(levelFunctional)
 }
+
+// RunHealthPassForTest runs one synchronous health probe pass over every
+// registry target.
+func (c *Checker) RunHealthPassForTest() {
+	c.runAll(levelHealth)
+}

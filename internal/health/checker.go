@@ -131,9 +131,10 @@ type ModelHealth struct {
 	// LatencyMs is the round-trip time of the most recent successful probe
 	// in milliseconds. Zero when no probe has succeeded yet.
 	LatencyMs int64 `json:"latency_ms"`
-	// latencyFromFunctional records that LatencyMs was measured by a
-	// functional probe, so it can be dropped when that probe stops applying.
-	latencyFromFunctional bool
+	// samples holds the last successful latency per probe level, indexed by
+	// probeLevel. LatencyMs is derived from it, so retiring one level drops
+	// only that level's sample.
+	samples [3]latencySample
 	// HealthOK is nil when the health probe is disabled; otherwise it reflects
 	// whether the last GET / probe could reach the server.
 	HealthOK *bool `json:"health_ok"`
@@ -369,6 +370,24 @@ func (c *Checker) functionalDisabledNow(t probeTarget) bool {
 	return false
 }
 
+// latencySample is one successful probe latency and when it was taken.
+type latencySample struct {
+	ms int64
+	at time.Time
+}
+
+// routingLatency returns the most recent positive latency sample over all
+// levels, or 0 when none is left, which latency-based routing treats as no data.
+func routingLatency(mh *ModelHealth) int64 {
+	var best latencySample
+	for _, s := range mh.samples {
+		if s.ms > 0 && (best.ms == 0 || s.at.After(best.at)) {
+			best = s
+		}
+	}
+	return best.ms
+}
+
 // runOne executes a single probe for the given target at the given level and
 // atomically replaces the stored ModelHealth using copy-on-write.
 func (c *Checker) runOne(t probeTarget, level probeLevel) {
@@ -423,14 +442,11 @@ func (c *Checker) runOne(t probeTarget, level probeLevel) {
 		case levelFunctional:
 			updated.FunctionalOK = nil
 			updated.FunctionalError = ""
-			if updated.latencyFromFunctional {
-				// The latency sample came from a functional probe that no
-				// longer runs; drop it so latency-based routing does not
-				// keep using a frozen value.
-				updated.LatencyMs = 0
-				updated.latencyFromFunctional = false
-			}
 		}
+		// A level that stopped applying must not leave a frozen latency
+		// behind for latency-based routing; the other levels keep theirs.
+		updated.samples[level] = latencySample{}
+		updated.LatencyMs = routingLatency(&updated)
 		updated.LastError = deriveLastError(&updated)
 		updated.Status = deriveStatus(&updated)
 		c.results.Store(t.key, &updated)
@@ -441,8 +457,8 @@ func (c *Checker) runOne(t probeTarget, level probeLevel) {
 	ok := err == nil
 	var sanitized string
 	if ok {
-		updated.LatencyMs = latencyMs
-		updated.latencyFromFunctional = level == levelFunctional
+		updated.samples[level] = latencySample{ms: latencyMs, at: time.Now()}
+		updated.LatencyMs = routingLatency(&updated)
 	} else {
 		sanitized = sanitizeError(err)
 		c.log.LogAttrs(ctx, slog.LevelDebug, "health probe failed",
@@ -750,7 +766,9 @@ func updateMetrics(key string, mh *ModelHealth) {
 	}
 	metrics.ModelHealthStatus.WithLabelValues(key, mh.Status).Set(val)
 
-	if mh.LatencyMs > 0 {
+	if mh.LatencyMs <= 0 {
+		metrics.ModelHealthLatencySeconds.DeleteLabelValues(key)
+	} else {
 		metrics.ModelHealthLatencySeconds.WithLabelValues(key).Set(float64(mh.LatencyMs) / 1000)
 	}
 }
