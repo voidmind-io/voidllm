@@ -27,10 +27,12 @@ interface MCPOAuthDiscoveryInfoProps {
     Partial<Pick<MCPOAuthDiscovery, 'client_mode_reason' | 'client_metadata_public'>>
   /** Stored registration choice, shown as its own row when set. */
   registration?: string
+  /** The registration choice the shown result was computed for (check results). */
+  requestedRegistration?: string
 }
 
 /** Shows what discovery found: issuer, scopes, client mode and the redirect URI to register. */
-export function MCPOAuthDiscoveryInfo({ discovery, registration }: MCPOAuthDiscoveryInfoProps) {
+export function MCPOAuthDiscoveryInfo({ discovery, registration, requestedRegistration }: MCPOAuthDiscoveryInfoProps) {
   return (
     <div className="rounded-lg border border-border bg-bg-tertiary p-3 space-y-3" data-testid="oauth-discovery">
       <InfoRow label="Issuer">{discovery.issuer}</InfoRow>
@@ -49,7 +51,9 @@ export function MCPOAuthDiscoveryInfo({ discovery, registration }: MCPOAuthDisco
       )}
       {discovery.client_metadata_public === false && (
         <p className="text-xs text-text-tertiary" data-testid="oauth-metadata-note">
-          This VoidLLM is not publicly reachable, so the client metadata document cannot be used.
+          {(requestedRegistration ?? registration) === 'cimd'
+            ? 'The client metadata document may not be reachable by the authorization server.'
+            : 'The client metadata document is not publicly reachable.'}
         </p>
       )}
       <InfoRow label="Redirect URI">

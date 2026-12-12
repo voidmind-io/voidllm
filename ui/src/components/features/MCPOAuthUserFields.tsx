@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '../ui/Button'
 import { ConfirmDialog } from '../ui/Dialog'
 import { Input } from '../ui/Input'
@@ -61,8 +61,14 @@ export function MCPOAuthUserFields({
   resetDisabled,
 }: MCPOAuthUserFieldsProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false)
-  const [result, setResult] = useState<{ url: string; discovery: MCPOAuthDiscovery } | null>(null)
-  const [checkError, setCheckError] = useState<{ url: string; message: string } | null>(null)
+  const [result, setResult] = useState<{ key: string; discovery: MCPOAuthDiscovery } | null>(null)
+  const [checkError, setCheckError] = useState<{ key: string; message: string } | null>(null)
+  // A check result only holds for the exact inputs it was run with.
+  const currentKey = JSON.stringify([url.trim(), registration, clientId.trim()])
+  const keyRef = useRef(currentKey)
+  useEffect(() => {
+    keyRef.current = currentKey
+  }, [currentKey])
   const [resetOpen, setResetOpen] = useState(false)
   const check = useCheckMCPOAuth()
 
@@ -70,13 +76,18 @@ export function MCPOAuthUserFields({
     setResult(null)
     setCheckError(null)
     const checked = url.trim()
+    const key = currentKey
     if (!checked) {
-      setCheckError({ url: checked, message: 'Enter the server URL first.' })
+      setCheckError({ key, message: 'Enter the server URL first.' })
       return
     }
-    check.mutate({ url: checked, registration }, {
-      onSuccess: (res) => setResult({ url: checked, discovery: res }),
-      onError: (err) => setCheckError({ url: checked, message: describeOAuthApiError(err, 'Check failed') }),
+    check.mutate({ url: checked, registration, clientId: clientId.trim() || undefined }, {
+      onSuccess: (res) => {
+        if (keyRef.current === key) setResult({ key, discovery: res })
+      },
+      onError: (err) => {
+        if (keyRef.current === key) setCheckError({ key, message: describeOAuthApiError(err, 'Check failed') })
+      },
     })
   }
 
@@ -91,12 +102,12 @@ export function MCPOAuthUserFields({
           Check server
         </Button>
       </div>
-      {checkError && checkError.url === url.trim() && (
+      {checkError && checkError.key === currentKey && (
         <p role="alert" className="text-xs text-error">
           {checkError.message}
         </p>
       )}
-      {result && result.url === url.trim() && <MCPOAuthDiscoveryInfo discovery={result.discovery} />}
+      {result && result.key === currentKey && <MCPOAuthDiscoveryInfo discovery={result.discovery} requestedRegistration={registration} />}
 
       <div>
         <button
