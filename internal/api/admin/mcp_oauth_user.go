@@ -145,6 +145,21 @@ func (p *oauthPrepared) applyUpdate(params *db.UpdateMCPServerParams, svc *usera
 	}
 }
 
+// dropStaleSecret clears the client secret a server keeps from its previous
+// client when the client metadata document becomes its client: that client has
+// no secret, and a leftover one would be sent to the token endpoint. It does
+// nothing when the update installs a secret itself or no secret is stored.
+func (p *oauthPrepared) dropStaleSecret(params *db.UpdateMCPServerParams, existing *db.MCPServer) {
+	if p.mode != userauth.ClientModeCIMD || params.OAuthClientSecretEnc != nil {
+		return
+	}
+	if existing.OAuthClientSecretEnc == nil || *existing.OAuthClientSecretEnc == "" {
+		return
+	}
+	none := ""
+	params.OAuthClientSecretEnc = &none
+}
+
 // installDCR registers VoidLLM with the authorization server of p, or reuses
 // the registration this server already has for that issuer, and sets the issued
 // client on params. It runs before the row is updated, so a failed
@@ -312,6 +327,9 @@ type mcpOAuthCheckRequest struct {
 	// OAuthClientRegistration is the preference to evaluate: auto (default),
 	// cimd or dcr.
 	OAuthClientRegistration string `json:"oauth_client_registration"`
+	// OAuthClientID, when set, is a client entered by hand; it wins over the
+	// preference, as it does when the server is saved.
+	OAuthClientID string `json:"oauth_client_id"`
 }
 
 // CheckMCPServerOAuth handles POST /api/v1/mcp-servers/oauth-check. It
@@ -356,11 +374,9 @@ func (h *Handler) CheckMCPServerOAuth(c fiber.Ctx) error {
 		return apierror.Send(c, fiber.StatusBadRequest, "oauth_discovery_failed", err.Error())
 	}
 	registration := effectiveRegistration(req.OAuthClientRegistration)
-	choice, modeErr := h.OAuthUser.ChooseClientMode(ctx, disc, "", registration)
+	choice, modeErr := h.OAuthUser.ChooseClientMode(ctx, disc, req.OAuthClientID, registration)
 	if modeErr != nil {
-		// No automatic client identity: still report what was found. The
-		// administrator supplies a client id when creating the server.
-		choice.Mode = userauth.ClientModeManual
+		return apierror.Send(c, fiber.StatusBadRequest, "oauth_client_required", modeErr.Error())
 	}
 	return c.JSON(h.discoveryResponse(&oauthPrepared{
 		disc: disc, mode: choice.Mode, registration: registration,
@@ -452,6 +468,7 @@ func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
 		h.Log.ErrorContext(ctx, "mcp oauth discover: register client", slog.String("error", regErr.Error()))
 		return apierror.Send(c, fiber.StatusBadGateway, "oauth_registration_failed", "client registration with the authorization server failed")
 	}
+	prep.dropStaleSecret(&update, server)
 	if _, err := h.DB.UpdateMCPServer(ctx, server.ID, update); err != nil {
 		undoDCR()
 		if errors.Is(err, db.ErrServerChanged) {
@@ -580,6 +597,8 @@ func (h *Handler) ConnectMCPServer(c fiber.Ctx) error {
 	begin, err := h.OAuthUser.Begin(ctx, server, ki.UserID, ki.OrgID, oauthUIPath)
 	if err != nil {
 		switch {
+		case errors.Is(err, userauth.ErrClientRegistrationChanged):
+			return apierror.Send(c, fiber.StatusConflict, "oauth_not_ready", "client registration changed, run discovery again")
 		case errors.Is(err, userauth.ErrNotEnabled):
 			return apierror.Send(c, fiber.StatusBadRequest, "public_url_required", "per-user sign-in requires server.public_url to be configured")
 		case errors.Is(err, userauth.ErrServerNotReady):

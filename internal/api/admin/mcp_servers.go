@@ -1260,6 +1260,11 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 			return apierror.Send(c, fiber.StatusBadGateway, "oauth_registration_failed",
 				"client registration with the authorization server failed")
 		}
+		prepared.dropStaleSecret(&params, existing)
+		// The rediscovery applies only to the server it started from: one that
+		// a concurrent discovery or update reconfigured meanwhile is left as it
+		// is and the caller retries.
+		params.Require = &db.UpdateRequirement{OAuthGeneration: existing.OAuthGeneration, AuthType: existing.AuthType, URL: existing.URL}
 	case existing.AuthType == mcp.AuthTypeOAuthUser && effectiveAuthType != mcp.AuthTypeOAuthUser:
 		empty := ""
 		params.OAuthClientMode = &empty
@@ -1296,6 +1301,9 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 		}
 		if errors.Is(err, db.ErrDestinationChanged) {
 			return apierror.Conflict(c, "server destination changed, retry")
+		}
+		if errors.Is(err, db.ErrServerChanged) {
+			return apierror.Send(c, fiber.StatusConflict, "server_changed", "the server was changed while discovery was running; nothing was stored, run discovery again")
 		}
 		if errors.Is(err, db.ErrConflict) {
 			return apierror.Conflict(c, "an MCP server with this alias already exists")

@@ -2,7 +2,6 @@ package userauth
 
 import (
 	"context"
-	"net"
 	"net/netip"
 	"net/url"
 	"time"
@@ -24,36 +23,79 @@ type HostResolver interface {
 	LookupHost(ctx context.Context, host string) ([]string, error)
 }
 
+// nonPublicPrefixes are ranges that are never reachable from the public
+// internet and that the general blocked-address classification does not cover:
+// "this network", IETF protocol assignments, the documentation ranges,
+// benchmarking, and the reserved class E block (which includes broadcast).
+var nonPublicPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("2001:db8::/32"),
+}
+
+// isPublicAddr reports whether addr is a globally routable unicast address.
+// IPv4-mapped IPv6 forms are judged as the IPv4 address they carry. Loopback,
+// private (RFC 1918 and ULA), link-local, shared address space (100.64.0.0/10),
+// multicast, unspecified, reserved, documentation and benchmarking addresses
+// are not public.
+func isPublicAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.WithZone("").Unmap()
+	if mcp.IsBlockedAddr(addr) || !addr.IsGlobalUnicast() || addr.IsMulticast() {
+		return false
+	}
+	for _, p := range nonPublicPrefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
 // ClientMetadataPublic reports whether the client metadata document is
 // reachable from the public internet, judged by where the host of
-// ClientMetadataURL resolves: a host that does not resolve, or that resolves to
-// any loopback, private, link-local, shared (CGNAT) or otherwise non-public
-// address, is not public. The result is cached for a short time and computed
-// lazily, so an unresolvable name never blocks startup and is checked again
-// later.
+// ClientMetadataURL resolves. The rule is deliberately conservative: when any
+// resolved address is not a globally routable unicast address the document
+// counts as not public, and so does a host that does not resolve. The result
+// is cached for a short time and computed lazily, so an unresolvable name
+// never blocks startup and is checked again later. Concurrent refreshes share
+// one lookup.
 func (s *Service) ClientMetadataPublic(ctx context.Context) bool {
 	if !s.Enabled() {
 		return false
 	}
-	now := s.now()
 	s.metaMu.Lock()
-	if now.Before(s.metaUntil) {
+	if s.now().Before(s.metaUntil) {
 		public := s.metaPublic
 		s.metaMu.Unlock()
 		return public
 	}
 	s.metaMu.Unlock()
 
-	public := hostIsPublic(ctx, s.resolver, s.ClientMetadataURL())
-	s.metaMu.Lock()
-	s.metaPublic = public
-	s.metaUntil = now.Add(metadataCheckTTL)
-	s.metaMu.Unlock()
+	result, _, _ := s.metaFlight.Do("client-metadata", func() (any, error) {
+		// The lookup is shared by every caller waiting on it and its result is
+		// cached for all of them, so it must not end with the request of the
+		// caller that happened to start it. The timeout still bounds it.
+		public := hostIsPublic(context.WithoutCancel(ctx), s.resolver, s.ClientMetadataURL())
+		s.metaMu.Lock()
+		s.metaPublic = public
+		s.metaUntil = s.now().Add(metadataCheckTTL)
+		s.metaMu.Unlock()
+		return public, nil
+	})
+	public, _ := result.(bool)
 	return public
 }
 
-// hostIsPublic reports whether the host of rawURL resolves only to addresses
-// that outbound requests from the public internet could reach.
+// hostIsPublic reports whether the host of rawURL resolves only to public
+// addresses.
 func hostIsPublic(ctx context.Context, resolver HostResolver, rawURL string) bool {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Hostname() == "" {
@@ -61,17 +103,17 @@ func hostIsPublic(ctx context.Context, resolver HostResolver, rawURL string) boo
 	}
 	host := u.Hostname()
 	if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
-		return !mcp.IsBlockedAddr(addr)
+		return isPublicAddr(addr)
 	}
-	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), metadataLookupTimeout)
+	lookupCtx, cancel := context.WithTimeout(ctx, metadataLookupTimeout)
 	defer cancel()
 	addrs, err := resolver.LookupHost(lookupCtx, host)
 	if err != nil || len(addrs) == 0 {
 		return false
 	}
 	for _, a := range addrs {
-		ip := net.ParseIP(a)
-		if ip == nil || mcp.IsBlockedIP(ip) {
+		addr, parseErr := netip.ParseAddr(a)
+		if parseErr != nil || !isPublicAddr(addr) {
 			return false
 		}
 	}

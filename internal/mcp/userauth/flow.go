@@ -27,6 +27,11 @@ var (
 	// ErrServerNotReady is returned when the server's OAuth configuration has
 	// not been discovered or has changed since.
 	ErrServerNotReady = errors.New("mcp server oauth configuration is not ready")
+	// ErrClientRegistrationChanged is returned by Begin when a server that
+	// chooses its client automatically would choose another one now (the
+	// client metadata document became public or stopped being public, or its
+	// URL changed). It wraps ErrServerNotReady.
+	ErrClientRegistrationChanged = fmt.Errorf("%w: client registration changed, run discovery again", ErrServerNotReady)
 )
 
 // Failure codes of the callback. They are fixed strings, safe to put in a
@@ -129,6 +134,21 @@ func (s *Service) Begin(ctx context.Context, server *db.MCPServer, userID, orgID
 	}
 	if server.OAuthClientMode == ClientModeCIMD && !meta.IssParameterSupported {
 		return nil, fmt.Errorf("%w: the authorization server no longer returns the iss parameter, which the client metadata document requires; run discovery again", ErrServerNotReady)
+	}
+
+	if server.OAuthClientMode != ClientModeManual && effectiveAuto(server.OAuthClientRegistration) {
+		// An automatic decision is only as good as the facts it was made on.
+		// A server whose decision would come out differently now is not used
+		// silently: the administrator runs discovery, which applies it.
+		current, chooseErr := s.ChooseClientMode(ctx, &Discovery{
+			CIMDSupported:         meta.CIMDSupported,
+			IssParameterSupported: meta.IssParameterSupported,
+			RegistrationEndpoint:  meta.RegistrationEndpoint,
+		}, "", db.OAuthClientRegistrationAuto)
+		if chooseErr != nil || current.Mode != server.OAuthClientMode ||
+			current.Mode == ClientModeCIMD && server.OAuthClientID != s.ClientMetadataURL() {
+			return nil, ErrClientRegistrationChanged
+		}
 	}
 
 	redirectURI := s.RedirectURIFor(server.OAuthIssuer, meta.IssParameterSupported)
@@ -522,4 +542,10 @@ func (s *Service) postToken(ctx context.Context, tokenURL, clientID, clientSecre
 		return nil, &tokenError{status: resp.StatusCode}
 	}
 	return &tok, nil
+}
+
+// effectiveAuto reports whether the stored client registration preference is
+// automatic; an empty value counts as automatic.
+func effectiveAuto(preference string) bool {
+	return preference == "" || preference == db.OAuthClientRegistrationAuto
 }

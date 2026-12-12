@@ -47,8 +47,10 @@ type ClientChoice struct {
 // dynamic registration, and "auto" uses a metadata document when the server
 // supports it and the document is publicly reachable, else dynamic
 // registration. The returned choice carries the reachability result and a
-// reason even when err is non-nil. err wraps ErrNoClientIdentity when no mode
-// applies.
+// reason even when err is non-nil: choice.Mode is then empty, while
+// MetadataPublic and Reason (the error text) are filled in. err wraps
+// ErrNoClientIdentity when no mode applies. Neither Reason nor err names the
+// URL or host of the client metadata document.
 func (s *Service) ChooseClientMode(ctx context.Context, d *Discovery, manualClientID, preference string) (ClientChoice, error) {
 	cimdUsable := d.CIMDSupported && d.IssParameterSupported && s.Enabled()
 	choice := ClientChoice{MetadataPublic: s.ClientMetadataPublic(ctx)}
@@ -91,8 +93,7 @@ func (s *Service) ChooseClientMode(ctx context.Context, d *Discovery, manualClie
 		}
 		return choice, nil
 	case cimdUsable:
-		return fail("the server supports only client id metadata documents, but the document at " + s.ClientMetadataURL() +
-			" is not publicly reachable; publish it on a public host and set server.oauth_client_metadata_url, or enter a client id and secret")
+		return fail("the server supports only client id metadata documents, but the client metadata document of this VoidLLM is not publicly reachable; publish it on a public host and set server.oauth_client_metadata_url, or enter a client id and secret")
 	case d.CIMDSupported && !d.IssParameterSupported:
 		return fail("the server supports client id metadata documents but does not return the iss parameter they require, and offers no dynamic registration; enter a client id and secret")
 	}

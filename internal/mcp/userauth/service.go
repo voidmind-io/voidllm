@@ -125,6 +125,7 @@ type Service struct {
 
 	refreshFlight singleflight.Group
 
+	metaFlight singleflight.Group
 	metaMu     sync.Mutex
 	metaPublic bool
 	metaUntil  time.Time

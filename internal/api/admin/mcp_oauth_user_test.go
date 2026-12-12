@@ -66,6 +66,10 @@ type oauthWorld struct {
 	scopes        []string
 	registrations int
 	tokenPath     string
+	// dcrSecret makes registrations issue a client secret; tokenAuth records,
+	// per token request, whether it carried client authentication.
+	dcrSecret bool
+	tokenAuth []string
 }
 
 type worldCode struct{ challenge, subject string }
@@ -132,8 +136,15 @@ func (w *oauthWorld) serveAS(rw http.ResponseWriter, r *http.Request) {
 			rw.WriteHeader(http.StatusInternalServerError)
 			return
 		}
+		w.mu.Lock()
+		withSecret := w.dcrSecret
+		w.mu.Unlock()
+		reg := map[string]any{"client_id": clientID}
+		if withSecret {
+			reg["client_secret"] = "dcr-issued-secret"
+		}
 		rw.WriteHeader(http.StatusCreated)
-		jsonOut(rw, map[string]any{"client_id": clientID})
+		jsonOut(rw, reg)
 	case "/mcp":
 		rw.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+w.as.URL+`/.well-known/oauth-protected-resource"`)
 		rw.WriteHeader(http.StatusUnauthorized)
@@ -152,6 +163,9 @@ func (w *oauthWorld) serveAS(rw http.ResponseWriter, r *http.Request) {
 		http.Redirect(rw, r, back.String(), http.StatusFound)
 	case "/token", "/token2":
 		_ = r.ParseForm()
+		w.mu.Lock()
+		w.tokenAuth = append(w.tokenAuth, r.Header.Get("Authorization")+"|"+r.PostForm.Get("client_secret"))
+		w.mu.Unlock()
 		switch r.PostForm.Get("grant_type") {
 		case "authorization_code":
 			w.mu.Lock()
@@ -1659,4 +1673,169 @@ func TestOAuthUser_ClientRegistrationPreference(t *testing.T) {
 			t.Errorf("rediscover: %d %v", status, m)
 		}
 	})
+}
+
+func TestOAuthUser_SwitchingToMetadataDocumentDropsTheRegisteredSecret(t *testing.T) {
+	t.Parallel()
+	f := newOAuthFixture(t, "TestOAuthUser_DropSecret")
+	w := f.world
+	w.mu.Lock()
+	w.cimd, w.dcr, w.dcrSecret = true, true, true
+	w.mu.Unlock()
+	ctx := context.Background()
+
+	resp := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/me/mcp-servers", f.ownerKey,
+		map[string]any{"name": "sec", "alias": "sec", "url": w.as.URL + "/mcp", "auth_type": "oauth_user", "oauth_client_registration": "dcr"})
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	var created map[string]any
+	if resp.StatusCode != fiber.StatusCreated || json.Unmarshal(raw, &created) != nil || created["has_oauth_client_secret"] != true {
+		t.Fatalf("create = %d %s, want a dcr server with a secret", resp.StatusCode, raw)
+	}
+	id := created["id"].(string)
+
+	resp = mcpServerRequest(t, f.app, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_client_registration": "cimd"})
+	raw, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	var patched map[string]any
+	if resp.StatusCode != fiber.StatusOK || json.Unmarshal(raw, &patched) != nil || patched["oauth_client_mode"] != "cimd" || patched["has_oauth_client_secret"] != false {
+		t.Fatalf("switch to cimd = %d %s, want cimd without a secret", resp.StatusCode, raw)
+	}
+	srv, err := f.database.GetMCPServer(ctx, id)
+	if err != nil || (srv.OAuthClientSecretEnc != nil && *srv.OAuthClientSecretEnc != "") {
+		t.Fatalf("stored secret after the switch: %v, %v", srv, err)
+	}
+
+	f.reloadCache(t)
+	w.mu.Lock()
+	w.tokenAuth = nil
+	w.mu.Unlock()
+	f.signIn(t, f.ownerKey, id, "owner-account")
+	w.mu.Lock()
+	seen := append([]string(nil), w.tokenAuth...)
+	w.mu.Unlock()
+	if len(seen) == 0 {
+		t.Fatal("no token request was made")
+	}
+	for _, a := range seen {
+		if a != "|" {
+			t.Errorf("token request carried client authentication: %q", a)
+		}
+	}
+
+	// Discovery on a metadata-document server with a leftover secret also drops it.
+	if _, err := f.database.SQL().ExecContext(ctx, "UPDATE mcp_servers SET oauth_client_secret_enc = 'stale' WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	f.handler.OAuthProbeCooldown = time.Nanosecond
+	if status := f.status(t, http.MethodPost, "/api/v1/mcp-servers/"+id+"/oauth/discover", f.ownerKey, nil); status != fiber.StatusOK {
+		t.Fatalf("discover = %d", status)
+	}
+	if srv, err = f.database.GetMCPServer(ctx, id); err != nil || (srv.OAuthClientSecretEnc != nil && *srv.OAuthClientSecretEnc != "") {
+		t.Errorf("discover kept the stale secret: %v, %v", srv, err)
+	}
+}
+
+func TestOAuthUser_PatchRediscoveryDoesNotOverwriteAServerChangedMeanwhile(t *testing.T) {
+	t.Parallel()
+	f := newOAuthFixture(t, "TestOAuthUser_PatchRace")
+	w := f.world
+	w.mu.Lock()
+	w.cimd, w.dcr = true, true
+	w.mu.Unlock()
+	ctx := context.Background()
+	resp := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/me/mcp-servers", f.ownerKey,
+		map[string]any{"name": "race", "alias": "race", "url": w.as.URL + "/mcp", "auth_type": "oauth_user"})
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	var created map[string]any
+	if resp.StatusCode != fiber.StatusCreated || json.Unmarshal(raw, &created) != nil {
+		t.Fatalf("create = %d %s", resp.StatusCode, raw)
+	}
+	id := created["id"].(string)
+
+	w.mu.Lock()
+	w.metaDelay = 600 * time.Millisecond
+	before := w.registrations
+	w.mu.Unlock()
+	done := make(chan int, 1)
+	go func() {
+		done <- f.status(t, http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_client_registration": "dcr"})
+	}()
+	time.Sleep(200 * time.Millisecond)
+	// A concurrent change advances the generation while the rediscovery runs.
+	if _, err := f.database.SQL().ExecContext(ctx, "UPDATE mcp_servers SET oauth_generation = oauth_generation + 1 WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	if status := <-done; status != fiber.StatusConflict {
+		t.Fatalf("patch = %d, want 409", status)
+	}
+	srv, err := f.database.GetMCPServer(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.OAuthClientRegistration != "auto" || srv.OAuthClientMode != "cimd" {
+		t.Errorf("the rediscovery was applied to a changed server: %+v", srv)
+	}
+	if _, err := f.database.GetMCPOAuthClient(ctx, id, w.as.URL); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("the registration this request made was not rolled back: %v", err)
+	}
+	w.mu.Lock()
+	w.metaDelay = 0
+	registrations := w.registrations
+	w.mu.Unlock()
+	if registrations != before+1 {
+		t.Errorf("registrations %d -> %d, want exactly one made by the request", before, registrations)
+	}
+}
+
+func TestOAuthUser_CheckContract(t *testing.T) {
+	t.Parallel()
+	f := newOAuthFixture(t, "TestOAuthUser_CheckContract")
+	f.handler.OAuthProbeCooldown = time.Nanosecond
+	w := f.world
+	check := func(extra map[string]any) (int, map[string]any) {
+		body := map[string]any{"url": w.as.URL + "/mcp"}
+		for k, v := range extra {
+			body[k] = v
+		}
+		resp := mcpServerRequest(t, f.app, http.MethodPost, "/api/v1/mcp-servers/oauth-check", f.sysAdminKey, body)
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		return resp.StatusCode, m
+	}
+
+	// Neither registration nor metadata documents: no mode applies.
+	w.mu.Lock()
+	w.cimd, w.dcr = false, false
+	w.mu.Unlock()
+	status, m := check(nil)
+	if status != fiber.StatusBadRequest || errorCode(m) != "oauth_client_required" {
+		t.Errorf("no mode: %d %v, want 400 oauth_client_required", status, m)
+	}
+	// A manual client id wins, as it does on save.
+	status, m = check(map[string]any{"oauth_client_id": "my-client", "oauth_client_registration": "dcr"})
+	if status != fiber.StatusOK || m["client_mode"] != "manual" {
+		t.Errorf("manual: %d %v", status, m)
+	}
+
+	// Metadata documents only, with a private document: the error names the fixes
+	// and neither it nor the reason reveals the document URL or host.
+	w.mu.Lock()
+	w.cimd = true
+	w.mu.Unlock()
+	f.metaResolver.addrs = []string{"192.168.178.10"}
+	f.enableOAuth(oauthPublicURL)
+	status, m = check(nil)
+	text := fmt.Sprint(m["error"])
+	if status != fiber.StatusBadRequest || !strings.Contains(text, "oauth_client_metadata_url") {
+		t.Fatalf("private cimd-only: %d %v", status, m)
+	}
+	if strings.Contains(text, "example") || strings.Contains(text, "client-metadata.json") || strings.Contains(text, "http") {
+		t.Errorf("the error leaks the document URL or host: %s", text)
+	}
+	f.metaResolver.addrs = []string{"93.184.216.34"}
+	f.enableOAuth(oauthPublicURL)
 }

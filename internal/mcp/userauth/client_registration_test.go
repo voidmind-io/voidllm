@@ -40,12 +40,32 @@ func TestClientMetadataPublic(t *testing.T) {
 	}{
 		{"public", []string{"93.184.216.34"}, nil, true},
 		{"public ipv6", []string{"2606:2800:220:1::1"}, nil, true},
+		{"public ipv4-mapped", []string{"::ffff:93.184.216.34"}, nil, true},
 		{"private rfc1918", []string{"192.168.178.10"}, nil, false},
 		{"private ula", []string{"fd12:3456::1"}, nil, false},
 		{"loopback", []string{"127.0.0.1"}, nil, false},
+		{"loopback ipv6", []string{"::1"}, nil, false},
 		{"link local", []string{"169.254.1.1"}, nil, false},
+		{"link local ipv6", []string{"fe80::1"}, nil, false},
 		{"cgnat", []string{"100.64.0.5"}, nil, false},
+		{"documentation 192.0.2", []string{"192.0.2.10"}, nil, false},
+		{"documentation 198.51.100", []string{"198.51.100.10"}, nil, false},
+		{"documentation 203.0.113", []string{"203.0.113.10"}, nil, false},
+		{"documentation ipv6", []string{"2001:db8::1"}, nil, false},
+		{"benchmarking", []string{"198.18.0.1"}, nil, false},
+		{"benchmarking upper half", []string{"198.19.255.1"}, nil, false},
+		{"multicast", []string{"224.0.0.1"}, nil, false},
+		{"multicast ipv6", []string{"ff02::1"}, nil, false},
+		{"unspecified", []string{"0.0.0.0"}, nil, false},
+		{"unspecified ipv6", []string{"::"}, nil, false},
+		{"reserved", []string{"240.0.0.1"}, nil, false},
+		{"broadcast", []string{"255.255.255.255"}, nil, false},
+		{"mapped private", []string{"::ffff:10.0.0.1"}, nil, false},
+		{"mapped loopback", []string{"::ffff:127.0.0.1"}, nil, false},
+		{"mapped documentation", []string{"::ffff:192.0.2.1"}, nil, false},
+		{"mapped cgnat", []string{"::ffff:100.64.0.1"}, nil, false},
 		{"one private among public", []string{"93.184.216.34", "10.0.0.1"}, nil, false},
+		{"unparseable answer", []string{"not-an-ip"}, nil, false},
 		{"unresolvable", nil, errors.New("no such host"), false},
 		{"empty answer", nil, nil, false},
 	}
@@ -184,5 +204,52 @@ func TestChooseClientMode_NoPublicURL(t *testing.T) {
 	d := userauth.Discovery{CIMDSupported: true, IssParameterSupported: true}
 	if _, err := svc.ChooseClientMode(context.Background(), &d, "", db.OAuthClientRegistrationCIMD); !errors.Is(err, userauth.ErrNoClientIdentity) {
 		t.Errorf("cimd without public url: err = %v", err)
+	}
+}
+
+func TestBegin_FlagsAutomaticDecisionsThatChanged(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t)
+	p.cimd = true
+	p.registration = true
+	e := newEnv(t, p)
+	ctx := context.Background()
+	srv := e.addServer("auto-cimd", "", "")
+	if srv.OAuthClientMode != userauth.ClientModeCIMD || srv.OAuthClientRegistration != db.OAuthClientRegistrationAuto {
+		t.Fatalf("setup: mode %q registration %q", srv.OAuthClientMode, srv.OAuthClientRegistration)
+	}
+	if _, err := e.svc.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); err != nil {
+		t.Fatalf("Begin with an unchanged decision: %v", err)
+	}
+
+	service := func(cfg userauth.Config) *userauth.Service {
+		cfg.DB, cfg.EncryptionKey, cfg.HTTPClient, cfg.PublicURL = e.db, e.key, p.srv.Client(), publicURL
+		return userauth.NewService(cfg)
+	}
+
+	// The document is not public any more: auto would now register dynamically.
+	private := service(userauth.Config{Resolver: &countingResolver{addrs: []string{"192.168.178.10"}}})
+	_, err := private.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers")
+	if !errors.Is(err, userauth.ErrClientRegistrationChanged) || !errors.Is(err, userauth.ErrServerNotReady) {
+		t.Errorf("Begin with a document that went private: err = %v, want ErrClientRegistrationChanged", err)
+	}
+
+	// The URL of the document changed: the stored client id is stale.
+	moved := service(userauth.Config{
+		Resolver:          publicResolver{},
+		ClientMetadataURL: "https://docs.example.org/voidllm.json",
+	})
+	if _, err = moved.Begin(ctx, srv, e.alice.ID, e.org.ID, "/mcp-servers"); !errors.Is(err, userauth.ErrClientRegistrationChanged) {
+		t.Errorf("Begin with a moved document: err = %v, want ErrClientRegistrationChanged", err)
+	}
+
+	// An explicit preference is never second-guessed.
+	cimd := db.OAuthClientRegistrationCIMD
+	pinned, err := e.db.UpdateMCPServer(ctx, srv.ID, db.UpdateMCPServerParams{OAuthClientRegistration: &cimd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = private.Begin(ctx, pinned, e.alice.ID, e.org.ID, "/mcp-servers"); err != nil {
+		t.Errorf("Begin on a server with a pinned preference: %v", err)
 	}
 }

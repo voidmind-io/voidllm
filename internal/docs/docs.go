@@ -9889,6 +9889,10 @@ const docTemplate = `{
         "internal_api_admin.mcpOAuthCheckRequest": {
             "type": "object",
             "properties": {
+                "oauth_client_id": {
+                    "description": "OAuthClientID, when set, is a client entered by hand; it wins over the\npreference, as it does when the server is saved.",
+                    "type": "string"
+                },
                 "oauth_client_registration": {
                     "description": "OAuthClientRegistration is the preference to evaluate: auto (default),\ncimd or dcr.",
                     "type": "string"
