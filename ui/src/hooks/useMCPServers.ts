@@ -99,6 +99,8 @@ export interface TestMCPServerResponse {
 export interface MCPProtocolVersionsResponse {
   /** MCP specification revisions VoidLLM understands, newest first. */
   supported_protocol_versions: string[]
+  /** Whether Code Mode is enabled on this instance. */
+  code_mode_enabled: boolean
 }
 
 export interface ProtocolVersionOption {
@@ -127,8 +129,24 @@ export function useMCPProtocolVersions() {
   return useQuery({
     queryKey: ['mcp-protocol-versions'],
     queryFn: ({ signal }) => apiClient<MCPProtocolVersionsResponse>('/mcp-servers/protocol-versions', { signal }),
-    staleTime: Infinity,
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
   })
+}
+
+export const CODE_MODE_OFF_MESSAGE =
+  'Code Mode is off on this instance. Enable it with settings.mcp.code_mode.enabled.'
+
+export type CodeModeState = 'on' | 'off' | 'unknown'
+
+/**
+ * Instance Code Mode state. Unknown while the flag is loading or when the
+ * request failed; only an explicit boolean from the server counts as on/off.
+ */
+export function useCodeModeState(): CodeModeState {
+  const { data } = useMCPProtocolVersions()
+  if (typeof data?.code_mode_enabled !== 'boolean') return 'unknown'
+  return data.code_mode_enabled ? 'on' : 'off'
 }
 
 export function invalidateMCPServerQueries(queryClient: QueryClient): void {
@@ -254,10 +272,10 @@ export interface MCPToolResponse {
   blocked: boolean
 }
 
-export function useMCPServerTools(serverId: string) {
+export function useMCPServerTools(serverId: string, enabled = true) {
   return useQuery<MCPToolResponse[]>({
     queryKey: ['mcp-server-tools', serverId],
     queryFn: ({ signal }) => apiClient<MCPToolResponse[]>(`/mcp-servers/${serverId}/tools`, { signal }),
-    enabled: !!serverId,
+    enabled: !!serverId && enabled,
   })
 }

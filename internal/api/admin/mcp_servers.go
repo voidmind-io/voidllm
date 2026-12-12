@@ -1863,6 +1863,15 @@ func (h *Handler) HandleRefreshMCPServerTools(c fiber.Ctx) error {
 		return handled(permErr)
 	}
 
+	if h.isInProcessBuiltin(server) {
+		tools := h.BuiltinTools()
+		if h.ToolCache != nil {
+			// Keep Code Mode discovery in sync with the in-process tools.
+			h.ToolCache.SetTools(server.ID, tools)
+		}
+		return c.JSON(mcpRefreshToolsResponse{ToolCount: len(tools)})
+	}
+
 	if server.AuthType == mcp.AuthTypeOAuthUser {
 		return handled(h.refreshUserTools(c, server, ki))
 	}
@@ -1941,7 +1950,9 @@ func (h *Handler) HandleListMCPServerTools(c fiber.Ctx) error {
 	}
 
 	var tools []mcp.Tool
-	if server.AuthType == mcp.AuthTypeOAuthUser {
+	if h.isInProcessBuiltin(server) {
+		tools = h.BuiltinTools()
+	} else if server.AuthType == mcp.AuthTypeOAuthUser {
 		var userErr error
 		tools, userErr = h.userTools(c, server, ki)
 		if userErr != nil {
@@ -2023,6 +2034,15 @@ func (h *Handler) TestMCPServerConnection(c fiber.Ctx) error {
 		return handled(permErr)
 	}
 
+	// The built-in server runs in-process and has no URL, so there is no
+	// transport to probe: report its registered tool count directly.
+	if h.isInProcessBuiltin(s) {
+		return c.JSON(testMCPServerResponse{
+			Success: true,
+			Tools:   len(h.BuiltinTools()),
+		})
+	}
+
 	// Build a transport using the same helper as the proxy path — handles both
 	// bearer/header auth and OAuth Client Credentials Flow.
 	transport, buildErr := h.buildAdHocTransport(s, mcpTestTimeout)
@@ -2050,20 +2070,34 @@ func (h *Handler) TestMCPServerConnection(c fiber.Ctx) error {
 	})
 }
 
+// isInProcessBuiltin reports whether s is the built-in VoidLLM management
+// server and its tools are available in-process via h.BuiltinTools.
+func (h *Handler) isInProcessBuiltin(s *db.MCPServer) bool {
+	return s.Source == "builtin" && h.BuiltinTools != nil
+}
+
 // mcpProtocolVersionsResponse is the response body of ListMCPProtocolVersions.
+// Besides the supported protocol versions it reports the instance-wide Code
+// Mode state so the UI can hide controls that need it.
 type mcpProtocolVersionsResponse struct {
 	// SupportedProtocolVersions lists every MCP specification revision VoidLLM
 	// understands, newest first. A server's protocol_version is either
 	// "auto" or one of these values.
 	SupportedProtocolVersions []string `json:"supported_protocol_versions"`
+	// CodeModeEnabled is true when Code Mode is enabled on this instance
+	// (settings.mcp.code_mode.enabled). When false, the shared tool cache and
+	// Code Mode are off: tool list and refresh for external servers return
+	// 503. Built-in and per-user OAuth tool lists and refresh still work.
+	CodeModeEnabled bool `json:"code_mode_enabled"`
 }
 
 // ListMCPProtocolVersions handles GET /api/v1/mcp-servers/protocol-versions.
 // It returns the MCP specification revisions a server's protocol_version may
-// be pinned to, so clients render the same list the API validates against.
+// be pinned to, so clients render the same list the API validates against,
+// and whether Code Mode is enabled on this instance.
 //
-// @Summary      List supported MCP protocol versions
-// @Description  Returns the MCP specification revisions VoidLLM understands, newest first. A server's protocol_version is "auto" (the default, auto-detect) or one of these values.
+// @Summary      List supported MCP protocol versions and instance Code Mode state
+// @Description  Returns the MCP specification revisions VoidLLM understands, newest first (a server's protocol_version is "auto", the default, or one of these values), and whether Code Mode is enabled on this instance (code_mode_enabled=false means the shared tool cache and Code Mode are off; built-in and per-user OAuth tool lists and refresh still work).
 // @Tags         mcp-servers
 // @Produce      json
 // @Success      200  {object}  mcpProtocolVersionsResponse
@@ -2076,7 +2110,10 @@ func (h *Handler) ListMCPProtocolVersions(c fiber.Ctx) error {
 	for i, v := range supported {
 		versions[i] = string(v)
 	}
-	return c.JSON(mcpProtocolVersionsResponse{SupportedProtocolVersions: versions})
+	return c.JSON(mcpProtocolVersionsResponse{
+		SupportedProtocolVersions: versions,
+		CodeModeEnabled:           h.ToolCache != nil,
+	})
 }
 
 // ListMCPServerHealth handles GET /api/v1/mcp-servers/health.

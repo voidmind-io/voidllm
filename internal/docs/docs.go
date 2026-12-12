@@ -736,14 +736,14 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the MCP specification revisions VoidLLM understands, newest first. A server's protocol_version is \"auto\" (the default, auto-detect) or one of these values.",
+                "description": "Returns the MCP specification revisions VoidLLM understands, newest first (a server's protocol_version is \"auto\", the default, or one of these values), and whether Code Mode is enabled on this instance (code_mode_enabled=false means the shared tool cache and Code Mode are off; built-in and per-user OAuth tool lists and refresh still work).",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "mcp-servers"
                 ],
-                "summary": "List supported MCP protocol versions",
+                "summary": "List supported MCP protocol versions and instance Code Mode state",
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -10002,6 +10002,10 @@ const docTemplate = `{
         "internal_api_admin.mcpProtocolVersionsResponse": {
             "type": "object",
             "properties": {
+                "code_mode_enabled": {
+                    "description": "CodeModeEnabled is true when Code Mode is enabled on this instance\n(settings.mcp.code_mode.enabled). When false, the shared tool cache and\nCode Mode are off: tool list and refresh for external servers return\n503. Built-in and per-user OAuth tool lists and refresh still work.",
+                    "type": "boolean"
+                },
                 "supported_protocol_versions": {
                     "description": "SupportedProtocolVersions lists every MCP specification revision VoidLLM\nunderstands, newest first. A server's protocol_version is either\n\"auto\" or one of these values.",
                     "type": "array",

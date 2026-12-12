@@ -189,6 +189,11 @@ type Handler struct {
 	// ToolCache holds cached tool schemas from upstream MCP servers for use by
 	// Code Mode. Nil when Code Mode is disabled.
 	ToolCache *mcp.ToolCache
+	// BuiltinTools returns the tools of the in-process built-in VoidLLM MCP
+	// server. It is set regardless of Code Mode and lets the admin API test and
+	// list the built-in server, which has no URL to probe. Nil means the
+	// built-in server is not wired (tests).
+	BuiltinTools func() []mcp.Tool
 	// OAuthUser performs per-user OAuth sign-in for MCP servers with auth type
 	// oauth_user and supplies the callers' tokens to the MCP transport. Nil
 	// disables such servers.

@@ -1144,6 +1144,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// Expose the built-in server's tools through the ToolCache so Code Mode
 	// callers can discover and invoke them without an HTTP round-trip.
 	builtinMCPServer = mcpServer
+	adminHandler.BuiltinTools = mcpServer.Tools
 	if adminHandler.ToolCache != nil {
 		builtinTools := mcpServer.Tools()
 		adminHandler.ToolCache.SetTools(builtinServer.ID, builtinTools)
