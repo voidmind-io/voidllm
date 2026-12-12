@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,7 +40,7 @@ type mockCodeModeDB struct {
 	// accessAllowed maps serverID → bool for CheckMCPAccess. Used when
 	// accessAllowedByOrg is nil — i.e. access does not vary by caller org.
 	accessAllowed map[string]bool
-	// accessAllowedByOrg maps orgID → serverID → bool for CheckMCPAccess. When
+	// accessAllowedByOrg maps orgID → serverID → bool for CheckMCPAccessBatch. When
 	// non-nil it takes precedence over accessAllowed, letting a single global
 	// server be open for one org and closed for another within the same test
 	// (accessibleServers passes the caller's own OrgID as CheckMCPAccess's
@@ -68,6 +69,13 @@ type mockCodeModeDB struct {
 	// key means db.ErrNotFound (nothing stored yet), the real *db.DB's own
 	// behavior for a (serverID, toolName) pair with no row.
 	prevOutputSchema map[string]jsonx.RawMessage
+
+	// accessCalls, blockedCalls and schemaCalls count the batched lookups so
+	// tests can assert the number of DB round trips does not grow with the
+	// number of servers.
+	accessCalls  atomic.Int64
+	blockedCalls atomic.Int64
+	schemaCalls  atomic.Int64
 }
 
 func (m *mockCodeModeDB) ListMCPServers(_ context.Context) ([]db.MCPServer, error) {
@@ -91,26 +99,34 @@ func (m *mockCodeModeDB) ListMCPServersByTeam(_ context.Context, teamID, _, _ st
 	return append([]db.MCPServer(nil), m.teamServers[teamID]...), nil
 }
 
-func (m *mockCodeModeDB) CheckMCPAccess(_ context.Context, orgID, _, _, serverID string) (bool, error) {
-	if m.accessAllowedByOrg != nil {
-		return m.accessAllowedByOrg[orgID][serverID], nil
-	}
-	if m.accessAllowed == nil {
-		return false, nil
-	}
-	return m.accessAllowed[serverID], nil
-}
-
-func (m *mockCodeModeDB) ListBlockedToolNames(_ context.Context, serverID string) ([]string, error) {
-	if m.blockedToolsErr != nil {
-		if err, ok := m.blockedToolsErr[serverID]; ok {
-			return nil, err
+func (m *mockCodeModeDB) CheckMCPAccessBatch(_ context.Context, orgID, _, _ string, serverIDs []string) (map[string]bool, error) {
+	m.accessCalls.Add(1)
+	out := make(map[string]bool, len(serverIDs))
+	for _, id := range serverIDs {
+		switch {
+		case m.accessAllowedByOrg != nil:
+			out[id] = m.accessAllowedByOrg[orgID][id]
+		case m.accessAllowed != nil:
+			out[id] = m.accessAllowed[id]
+		default:
+			out[id] = false
 		}
 	}
-	if m.blockedTools == nil {
-		return nil, nil
+	return out, nil
+}
+
+func (m *mockCodeModeDB) ListBlockedToolNamesBatch(_ context.Context, serverIDs []string) (map[string][]string, error) {
+	m.blockedCalls.Add(1)
+	out := make(map[string][]string)
+	for _, id := range serverIDs {
+		if err, ok := m.blockedToolsErr[id]; ok {
+			return nil, err
+		}
+		if names := m.blockedTools[id]; len(names) > 0 {
+			out[id] = append([]string(nil), names...)
+		}
 	}
-	return append([]string(nil), m.blockedTools[serverID]...), nil
+	return out, nil
 }
 
 func (m *mockCodeModeDB) SaveOutputSchema(_ context.Context, _, _ string, _ jsonx.RawMessage) error {
@@ -125,11 +141,15 @@ func (m *mockCodeModeDB) GetOutputSchema(_ context.Context, serverID, toolName s
 	return schema, nil
 }
 
-func (m *mockCodeModeDB) GetAllOutputSchemas(_ context.Context, serverID string, _ time.Duration) (map[string]jsonx.RawMessage, error) {
-	if m.outputSchemasByServerID == nil {
-		return nil, nil
+func (m *mockCodeModeDB) GetAllOutputSchemasBatch(_ context.Context, serverIDs []string, _ time.Duration) (map[string]map[string]jsonx.RawMessage, error) {
+	m.schemaCalls.Add(1)
+	out := make(map[string]map[string]jsonx.RawMessage)
+	for _, id := range serverIDs {
+		if schemas := m.outputSchemasByServerID[id]; len(schemas) > 0 {
+			out[id] = schemas
+		}
 	}
-	return m.outputSchemasByServerID[serverID], nil
+	return out, nil
 }
 
 func (m *mockCodeModeDB) IsOutputSchemaStale(_ context.Context, _, _ string, _ time.Duration) (bool, error) {

@@ -25,11 +25,11 @@ type codeModeDB interface {
 	ListMCPServers(ctx context.Context) ([]db.MCPServer, error)
 	ListMCPServersByOrg(ctx context.Context, orgID, userID string) ([]db.MCPServer, error)
 	ListMCPServersByTeam(ctx context.Context, teamID, orgID, userID string) ([]db.MCPServer, error)
-	CheckMCPAccess(ctx context.Context, orgID, teamID, keyID, serverID string) (bool, error)
-	ListBlockedToolNames(ctx context.Context, serverID string) ([]string, error)
+	CheckMCPAccessBatch(ctx context.Context, orgID, teamID, keyID string, serverIDs []string) (map[string]bool, error)
+	ListBlockedToolNamesBatch(ctx context.Context, serverIDs []string) (map[string][]string, error)
 	SaveOutputSchema(ctx context.Context, serverID, toolName string, schema jsonx.RawMessage) error
 	GetOutputSchema(ctx context.Context, serverID, toolName string) (jsonx.RawMessage, error)
-	GetAllOutputSchemas(ctx context.Context, serverID string, maxAge time.Duration) (map[string]jsonx.RawMessage, error)
+	GetAllOutputSchemasBatch(ctx context.Context, serverIDs []string, maxAge time.Duration) (map[string]map[string]jsonx.RawMessage, error)
 	IsOutputSchemaStale(ctx context.Context, serverID, toolName string, maxAge time.Duration) (bool, error)
 }
 
@@ -106,7 +106,7 @@ type codeModeService struct {
 
 // accessibleServers returns the MCP servers visible to the caller identified by
 // the KeyIdentity stored in ctx. Global servers (OrgID == nil, TeamID == nil)
-// are included only when CheckMCPAccess grants the caller explicit access. When
+// are included only when CheckMCPAccessBatch grants the caller explicit access. When
 // codeModeOnly is true, servers with CodeModeEnabled == false are excluded from
 // the returned slice.
 func (s *codeModeService) accessibleServers(ctx context.Context, codeModeOnly bool) ([]db.MCPServer, error) {
@@ -148,7 +148,29 @@ func (s *codeModeService) accessibleServers(ctx context.Context, codeModeOnly bo
 	// explicitly allowed via org/team/key access tables. Org- and team-scoped
 	// servers are implicitly accessible to members of that org/team.
 	// System admins bypass the access check — they have unrestricted access.
+	//
+	// The servers that need an explicit grant are checked with one batched
+	// lookup, so the number of queries does not grow with the server count. A
+	// failed lookup grants nothing: every server needing a grant is dropped.
 	isSystemAdmin := ki.Role == auth.RoleSystemAdmin
+	var needGrant []string
+	for _, sv := range winners {
+		if !personalServerHidden(sv, ki) && needsAccessGrant(sv, isSystemAdmin) {
+			needGrant = append(needGrant, sv.ID)
+		}
+	}
+	var granted map[string]bool
+	if len(needGrant) > 0 {
+		var accessErr error
+		granted, accessErr = s.db.CheckMCPAccessBatch(ctx, ki.OrgID, ki.TeamID, ki.KeyID, needGrant)
+		if accessErr != nil {
+			s.log.LogAttrs(ctx, slog.LevelWarn,
+				"code mode: access check failed, excluding servers that need a grant",
+				slog.Int("servers", len(needGrant)))
+			granted = nil
+		}
+	}
+
 	accessible := make([]db.MCPServer, 0, len(winners))
 	for _, sv := range winners {
 		// A personal server is accessible to its owner only and never through
@@ -157,37 +179,30 @@ func (s *codeModeService) accessibleServers(ctx context.Context, codeModeOnly bo
 		if personalServerHidden(sv, ki) {
 			continue
 		}
-		if sv.OrgID != nil || sv.TeamID != nil {
-			if !codeModeOnly || sv.CodeModeEnabled {
-				accessible = append(accessible, sv)
-			}
+		if needsAccessGrant(sv, isSystemAdmin) && !granted[sv.ID] {
 			continue
 		}
-		// Built-in server is always accessible — no explicit MCP access entry needed.
-		if sv.Source == "builtin" {
-			if !codeModeOnly || sv.CodeModeEnabled {
-				accessible = append(accessible, sv)
-			}
-			continue
-		}
-		if isSystemAdmin {
-			if !codeModeOnly || sv.CodeModeEnabled {
-				accessible = append(accessible, sv)
-			}
-			continue
-		}
-		allowed, accessErr := s.db.CheckMCPAccess(ctx, ki.OrgID, ki.TeamID, ki.KeyID, sv.ID)
-		if accessErr != nil {
-			continue
-		}
-		if allowed {
-			if !codeModeOnly || sv.CodeModeEnabled {
-				accessible = append(accessible, sv)
-			}
+		if !codeModeOnly || sv.CodeModeEnabled {
+			accessible = append(accessible, sv)
 		}
 	}
 
 	return accessible, nil
+}
+
+// needsAccessGrant reports whether sv is only visible to the caller through an
+// explicit org/team/key access grant: a global, non-built-in server for a
+// caller who is not a system administrator. Org- and team-scoped servers are
+// implicitly accessible to their members and the built-in server is always
+// accessible.
+func needsAccessGrant(sv db.MCPServer, isSystemAdmin bool) bool {
+	if sv.OrgID != nil || sv.TeamID != nil {
+		return false
+	}
+	if sv.Source == "builtin" {
+		return false
+	}
+	return !isSystemAdmin
 }
 
 // personalServerHidden reports whether sv is a personal server the caller
@@ -290,20 +305,27 @@ func (s *codeModeService) ExecuteCode(ctx context.Context, code string, serverAl
 	// returns for one user must never shape the types shown to another, so no
 	// output schema is inferred, stored or shared for them.
 	perUserAlias := make(map[string]bool)
-	for _, sv := range servers {
-		if len(wantSet) > 0 && !wantSet[sv.Alias] {
-			continue
-		}
 
-		blocked, blockErr := s.db.ListBlockedToolNames(ctx, sv.ID)
+	// One batched blocklist read covers every selected server. If it fails,
+	// every selected server is excluded (fail closed).
+	selected := make([]db.MCPServer, 0, len(servers))
+	for _, sv := range servers {
+		if len(wantSet) == 0 || wantSet[sv.Alias] {
+			selected = append(selected, sv)
+		}
+	}
+	blockedByID, blockErr := s.db.ListBlockedToolNamesBatch(ctx, serverIDsOf(selected))
+	if blockErr != nil {
+		s.log.LogAttrs(ctx, slog.LevelWarn,
+			"code mode: list blocked tools failed, excluding servers",
+			slog.Int("servers", len(selected)))
+	}
+	for _, sv := range selected {
 		if blockErr != nil {
-			s.log.LogAttrs(ctx, slog.LevelWarn,
-				"code mode: list blocked tools failed, excluding server",
-				slog.String("server_id", sv.ID))
 			excludedAliases[sv.Alias] = true
 			continue
 		}
-		if len(blocked) > 0 {
+		if blocked := blockedByID[sv.ID]; len(blocked) > 0 {
 			set := make(map[string]bool, len(blocked))
 			for _, name := range blocked {
 				set[name] = true
@@ -462,19 +484,18 @@ func (s *codeModeService) ListAccessibleMCPServers(ctx context.Context, codeMode
 	}
 
 	result := make([]map[string]any, 0, len(servers))
+	blockedByID, blockErr := s.db.ListBlockedToolNamesBatch(ctx, serverIDsOf(servers))
+	if blockErr != nil {
+		// Fail closed: when the blocklists cannot be read, no server is
+		// reported rather than reporting unadjusted (too-high) tool counts.
+		s.log.LogAttrs(ctx, slog.LevelWarn,
+			"list servers: list blocked tools failed, excluding servers",
+			slog.Int("servers", len(servers)))
+		return result, nil
+	}
 	for _, sv := range servers {
-		blocked, blockErr := s.db.ListBlockedToolNames(ctx, sv.ID)
-		if blockErr != nil {
-			// Fail closed: a server whose blocklist cannot be read is
-			// excluded from the result entirely rather than reported with an
-			// unadjusted (too-high) tool_count.
-			s.log.LogAttrs(ctx, slog.LevelWarn,
-				"list servers: list blocked tools failed, excluding server",
-				slog.String("server_id", sv.ID))
-			continue
-		}
 		toolCount := s.serverToolCount(ctx, sv)
-		toolCount -= len(blocked)
+		toolCount -= len(blockedByID[sv.ID])
 		if toolCount < 0 {
 			toolCount = 0
 		}
@@ -520,10 +541,23 @@ func (s *codeModeService) SearchMCPTools(ctx context.Context, query string, serv
 	matchCount := 0
 	totalAvailable := 0
 
+	selected := make([]db.MCPServer, 0, len(servers))
 	for _, sv := range servers {
-		if len(wantSet) > 0 && !wantSet[sv.Alias] {
-			continue
+		if len(wantSet) == 0 || wantSet[sv.Alias] {
+			selected = append(selected, sv)
 		}
+	}
+	blockedByID, blockErr := s.db.ListBlockedToolNamesBatch(ctx, serverIDsOf(selected))
+	if blockErr != nil {
+		// Fail closed: when the blocklists cannot be read, no server is
+		// searched rather than searching with assumed-empty blocklists.
+		s.log.LogAttrs(ctx, slog.LevelWarn,
+			"search mcp tools: list blocked tools failed, excluding servers",
+			slog.Int("servers", len(selected)))
+		selected = nil
+	}
+
+	for _, sv := range selected {
 		tools, toolErr := s.serverTools(ctx, sv)
 		if toolErr != nil {
 			s.log.LogAttrs(ctx, slog.LevelWarn, "search mcp tools: get tools",
@@ -532,16 +566,7 @@ func (s *codeModeService) SearchMCPTools(ctx context.Context, query string, serv
 			)
 			continue
 		}
-		blocked, blockErr := s.db.ListBlockedToolNames(ctx, sv.ID)
-		if blockErr != nil {
-			// Fail closed: a server whose blocklist cannot be read is
-			// excluded from search results entirely rather than searched with
-			// an assumed-empty blocklist.
-			s.log.LogAttrs(ctx, slog.LevelWarn,
-				"search mcp tools: list blocked tools failed, excluding server",
-				slog.String("server_id", sv.ID))
-			continue
-		}
+		blocked := blockedByID[sv.ID]
 		blockedSet := make(map[string]bool, len(blocked))
 		for _, name := range blocked {
 			blockedSet[name] = true
@@ -568,26 +593,28 @@ func (s *codeModeService) SearchMCPTools(ctx context.Context, query string, serv
 	}
 
 	outputSchemas := make(map[string]map[string]jsonx.RawMessage, len(matchedServerIDs))
-	for serverID := range matchedServerIDs {
-		if s.serverCache == nil {
-			continue
+	if s.serverCache != nil {
+		aliasByID := make(map[string]string, len(matchedServerIDs))
+		ids := make([]string, 0, len(matchedServerIDs))
+		for serverID := range matchedServerIDs {
+			sv, ok := s.serverCache.GetByID(serverID)
+			if !ok || sv.AuthType == mcp.AuthTypeOAuthUser {
+				continue
+			}
+			aliasByID[serverID] = sv.Alias
+			ids = append(ids, serverID)
 		}
-		sv, ok := s.serverCache.GetByID(serverID)
-		if !ok {
-			continue
-		}
-		if sv.AuthType == mcp.AuthTypeOAuthUser {
-			continue
-		}
-		schemas, schemaErr := s.db.GetAllOutputSchemas(ctx, serverID, s.schemaTTL)
+		schemasByID, schemaErr := s.db.GetAllOutputSchemasBatch(ctx, ids, s.schemaTTL)
 		if schemaErr != nil {
 			s.log.LogAttrs(ctx, slog.LevelWarn, "search mcp tools: get output schemas",
-				slog.String("server", sv.Alias),
+				slog.Int("servers", len(ids)),
 				slog.String("error", schemaErr.Error()))
-			continue
-		}
-		if len(schemas) > 0 {
-			outputSchemas[sv.Alias] = schemas
+		} else {
+			for serverID, schemas := range schemasByID {
+				if len(schemas) > 0 {
+					outputSchemas[aliasByID[serverID]] = schemas
+				}
+			}
 		}
 	}
 
@@ -841,7 +868,7 @@ func codeModeAccessChecker(serverCache mcpServerCacheReader, mcpAccessCache *pro
 // If ctx carries no caller identity, or accessibleServers fails, the hook
 // fails closed: it returns tools unchanged (static description only, no
 // upstream tool types are rendered). A server whose blocklist cannot be read
-// is excluded from the rendered list entirely — see the ListBlockedToolNames
+// is excluded from the rendered list entirely — see the ListBlockedToolNamesBatch
 // error branch below — rather than rendered with an assumed-empty blocklist.
 func (s *codeModeService) toolsListHook() mcp.OnToolsListHook {
 	return func(ctx context.Context, tools []mcp.Tool) []mcp.Tool {
@@ -869,8 +896,12 @@ func (s *codeModeService) toolsListHook() mcp.OnToolsListHook {
 		// Snapshot only — no upstream fetch is triggered for tools/list.
 		allCached := s.toolCache.GetAllTools() // map[serverID][]Tool
 
-		byAlias := make(map[string][]mcp.Tool, len(servers))
-		outputSchemas := make(map[string]map[string]jsonx.RawMessage, len(servers))
+		// Pass 1: pick the servers with a cached tool list for the caller.
+		type cachedServer struct {
+			server db.MCPServer
+			tools  []mcp.Tool
+		}
+		cached := make([]cachedServer, 0, len(servers))
 		for _, sv := range servers {
 			cachedTools, ok := allCached[sv.ID]
 			if sv.AuthType == mcp.AuthTypeOAuthUser {
@@ -879,41 +910,65 @@ func (s *codeModeService) toolsListHook() mcp.OnToolsListHook {
 			if !ok || len(cachedTools) == 0 {
 				continue
 			}
+			cached = append(cached, cachedServer{server: sv, tools: cachedTools})
+		}
 
-			blocked, blockErr := s.db.ListBlockedToolNames(hctx, sv.ID)
+		byAlias := make(map[string][]mcp.Tool, len(cached))
+		outputSchemas := make(map[string]map[string]jsonx.RawMessage, len(cached))
+		if len(cached) > 0 {
+			ids := make([]string, len(cached))
+			for i, cs := range cached {
+				ids[i] = cs.server.ID
+			}
+			blockedByID, blockErr := s.db.ListBlockedToolNamesBatch(hctx, ids)
 			if blockErr != nil {
-				// Fail closed: exclude this server entirely rather than
-				// render it with an assumed-empty blocklist.
+				// Fail closed: exclude every server rather than render any
+				// of them with an assumed-empty blocklist.
 				s.log.LogAttrs(ctx, slog.LevelWarn,
-					"tools/list: list blocked tools failed, excluding server",
-					slog.String("server_id", sv.ID))
-				continue
+					"tools/list: list blocked tools failed, excluding servers",
+					slog.Int("servers", len(ids)))
+				cached = nil
 			}
 
-			filtered := cachedTools
-			if len(blocked) > 0 {
-				blockedSet := make(map[string]bool, len(blocked))
-				for _, name := range blocked {
-					blockedSet[name] = true
-				}
-				filtered = make([]mcp.Tool, 0, len(cachedTools))
-				for _, t := range cachedTools {
-					if !blockedSet[t.Name] {
-						filtered = append(filtered, t)
+			// Pass 2: apply blocklists; collect servers whose output schemas
+			// are rendered (everything except per-user OAuth servers).
+			schemaIDs := make([]string, 0, len(cached))
+			schemaAlias := make(map[string]string, len(cached))
+			for _, cs := range cached {
+				sv := cs.server
+				filtered := cs.tools
+				if blocked := blockedByID[sv.ID]; len(blocked) > 0 {
+					blockedSet := make(map[string]bool, len(blocked))
+					for _, name := range blocked {
+						blockedSet[name] = true
+					}
+					filtered = make([]mcp.Tool, 0, len(cs.tools))
+					for _, t := range cs.tools {
+						if !blockedSet[t.Name] {
+							filtered = append(filtered, t)
+						}
 					}
 				}
-			}
-			if len(filtered) == 0 {
-				continue
-			}
-			byAlias[sv.Alias] = filtered
+				if len(filtered) == 0 {
+					continue
+				}
+				byAlias[sv.Alias] = filtered
 
-			if sv.AuthType == mcp.AuthTypeOAuthUser {
-				continue
+				if sv.AuthType == mcp.AuthTypeOAuthUser {
+					continue
+				}
+				schemaIDs = append(schemaIDs, sv.ID)
+				schemaAlias[sv.ID] = sv.Alias
 			}
-			schemas, schemaErr := s.db.GetAllOutputSchemas(hctx, sv.ID, s.schemaTTL)
-			if schemaErr == nil && len(schemas) > 0 {
-				outputSchemas[sv.Alias] = schemas
+			if len(schemaIDs) > 0 {
+				schemasByID, schemaErr := s.db.GetAllOutputSchemasBatch(hctx, schemaIDs, s.schemaTTL)
+				if schemaErr == nil {
+					for serverID, schemas := range schemasByID {
+						if len(schemas) > 0 {
+							outputSchemas[schemaAlias[serverID]] = schemas
+						}
+					}
+				}
 			}
 		}
 
@@ -1008,4 +1063,13 @@ func (s *codeModeService) cachedUserTools(ctx context.Context, sv db.MCPServer) 
 		return s.userTools.Snapshot(sv.ID, userID)
 	}
 	return nil, false
+}
+
+// serverIDsOf returns the IDs of servers in order.
+func serverIDsOf(servers []db.MCPServer) []string {
+	ids := make([]string, len(servers))
+	for i, sv := range servers {
+		ids[i] = sv.ID
+	}
+	return ids
 }

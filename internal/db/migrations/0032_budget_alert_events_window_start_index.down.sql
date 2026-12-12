@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS idx_budget_alert_events_window_start;

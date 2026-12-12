@@ -722,6 +722,37 @@
                 }
             }
         },
+        "/mcp-servers/protocol-versions": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the MCP specification revisions VoidLLM understands, newest first. A server's protocol_version is \"auto\" (the default, auto-detect) or one of these values.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "mcp-servers"
+                ],
+                "summary": "List supported MCP protocol versions",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.mcpProtocolVersionsResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/mcp-servers/{server_id}": {
             "get": {
                 "security": [
@@ -9930,6 +9961,18 @@
                 },
                 "token_endpoint": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.mcpProtocolVersionsResponse": {
+            "type": "object",
+            "properties": {
+                "supported_protocol_versions": {
+                    "description": "SupportedProtocolVersions lists every MCP specification revision VoidLLM\nunderstands, newest first. A server's protocol_version is either\n\"auto\" or one of these values.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

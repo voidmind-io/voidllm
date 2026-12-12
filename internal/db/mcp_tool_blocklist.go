@@ -146,6 +146,41 @@ func (d *DB) ListBlockedToolNames(ctx context.Context, serverID string) ([]strin
 	return names, nil
 }
 
+// ListBlockedToolNamesBatch returns the blocked tool names for every server in
+// serverIDs, grouped by server ID, each list ordered by tool_name ascending.
+// Servers without blocklist entries are absent from the map. The lookup issues
+// one query per chunk of serverIDs (a single query for any realistic server
+// count), so the query count does not grow with the number of servers.
+func (d *DB) ListBlockedToolNamesBatch(ctx context.Context, serverIDs []string) (map[string][]string, error) {
+	result := make(map[string][]string)
+	for _, chunk := range chunkStrings(serverIDs, inListChunkSize) {
+		in, args := d.inList(chunk, 1)
+		query := "SELECT server_id, tool_name FROM mcp_tool_blocklist WHERE server_id IN (" + in + ") " +
+			"ORDER BY server_id ASC, tool_name ASC"
+
+		rows, err := d.sql.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("list blocked tool names batch query: %w", err)
+		}
+		for rows.Next() {
+			var serverID, name string
+			if scanErr := rows.Scan(&serverID, &name); scanErr != nil {
+				rows.Close() //nolint:errcheck // already returning the scan error
+				return nil, fmt.Errorf("list blocked tool names batch scan: %w", scanErr)
+			}
+			result[serverID] = append(result[serverID], name)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close() //nolint:errcheck // already returning the rows error
+			return nil, fmt.Errorf("list blocked tool names batch rows: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, fmt.Errorf("list blocked tool names batch close: %w", err)
+		}
+	}
+	return result, nil
+}
+
 // scanToolBlocklistEntry scans a single blocklist row. The scanner may be a
 // *sql.Row (from QueryRowContext) or *sql.Rows (from QueryContext); both satisfy
 // the interface.

@@ -35,7 +35,7 @@ export interface MCPServerResponse {
   /**
    * Effective MCP protocol era pin: "auto" (the default — VoidLLM probes the
    * upstream and detects it automatically) or one of the explicit revisions
-   * ("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26").
+   * the server reports through GET /mcp-servers/protocol-versions.
    */
   protocol_version: string
   created_at: string
@@ -90,6 +90,41 @@ export interface TestMCPServerResponse {
   success: boolean
   tools?: number
   error?: string
+}
+
+export interface MCPProtocolVersionsResponse {
+  /** MCP specification revisions VoidLLM understands, newest first. */
+  supported_protocol_versions: string[]
+}
+
+export interface ProtocolVersionOption {
+  value: string
+  label: string
+}
+
+/**
+ * Builds the Protocol Version select options: auto-detect first, then every
+ * revision the server supports. While the list has not loaded, only
+ * auto-detect and the currently selected pin are offered, so the select never
+ * shows a value it has no option for.
+ */
+export function protocolVersionOptions(supported: string[] | undefined, current: string): ProtocolVersionOption[] {
+  const versions = supported && supported.length > 0 ? [...supported] : []
+  if (current !== 'auto' && current !== '' && !versions.includes(current)) {
+    versions.push(current)
+  }
+  return [
+    { value: 'auto', label: 'Auto-detect (recommended)' },
+    ...versions.map((v) => ({ value: v, label: v })),
+  ]
+}
+
+export function useMCPProtocolVersions() {
+  return useQuery({
+    queryKey: ['mcp-protocol-versions'],
+    queryFn: ({ signal }) => apiClient<MCPProtocolVersionsResponse>('/mcp-servers/protocol-versions', { signal }),
+    staleTime: Infinity,
+  })
 }
 
 export function invalidateMCPServerQueries(queryClient: QueryClient): void {

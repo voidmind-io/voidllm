@@ -349,8 +349,8 @@ func (c *Config) validate() error {
 			}
 		}
 
-		if s.ProtocolVersion != "" && s.ProtocolVersion != "auto" && !mcp.Version(s.ProtocolVersion).Valid() {
-			errs = append(errs, fmt.Errorf(`%s.protocol_version: must be "auto" or one of %v, got %q`, prefix, mcp.SupportedVersions(), s.ProtocolVersion))
+		if !mcp.ValidOrAuto(s.ProtocolVersion) {
+			errs = append(errs, fmt.Errorf(`%s.protocol_version: must be one of %v, got %q`, prefix, mcp.VersionChoices(), s.ProtocolVersion))
 		}
 	}
 

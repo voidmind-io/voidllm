@@ -157,6 +157,11 @@ function defaultEntries(servers: MockMCPServerResponse[] = [makeServer()]): Fetc
       method: 'GET',
       response: [],
     },
+    {
+      matcher: (u) => u.includes('/api/v1/mcp-servers/protocol-versions'),
+      method: 'GET',
+      response: { supported_protocol_versions: ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'] },
+    },
   ]
 }
 
@@ -226,7 +231,7 @@ describe('CreateMCPServerDialog — Protocol Version field', () => {
     expect(select).toHaveTextContent(/auto-detect/i)
   })
 
-  it('offers all five protocol version options', async () => {
+  it('offers auto-detect plus every version the server reports', async () => {
     setupFetchMock(defaultEntries())
     renderMCPServersPage()
 
@@ -239,6 +244,48 @@ describe('CreateMCPServerDialog — Protocol Version field', () => {
     expect(screen.getByRole('option', { name: '2025-11-25' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: '2025-06-18' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: '2025-03-26' })).toBeInTheDocument()
+  })
+
+  it('takes the protocol version options from the server, not a hardcoded list', async () => {
+    setupFetchMock([
+      {
+        matcher: (u) => u.includes('/api/v1/mcp-servers/protocol-versions'),
+        method: 'GET',
+        response: { supported_protocol_versions: ['2027-01-01', '2026-07-28'] },
+      },
+      ...defaultEntries(),
+    ])
+    renderMCPServersPage()
+
+    const dialog = await openCreateDialog()
+    const select = getProtocolVersionSelect(dialog)
+    await userEvent.click(select)
+
+    expect(await screen.findByRole('option', { name: '2027-01-01' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: '2026-07-28' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: '2025-03-26' })).not.toBeInTheDocument()
+  })
+
+  it('offers auto-detect and the pinned version while the version list is unavailable', async () => {
+    const server = makeServer({ id: 'server-1', name: 'GitHub MCP', protocol_version: '2025-11-25' })
+    setupFetchMock([
+      {
+        matcher: (u) => u.includes('/api/v1/mcp-servers/protocol-versions'),
+        method: 'GET',
+        response: {},
+      },
+      ...defaultEntries([server]),
+    ])
+    renderMCPServersPage()
+
+    const dialog = await openEditDialogForServer('GitHub MCP')
+    const select = getProtocolVersionSelect(dialog)
+    expect(select).toHaveTextContent('2025-11-25')
+    await userEvent.click(select)
+
+    expect(screen.getByRole('option', { name: /auto-detect \(recommended\)/i })).toBeInTheDocument()
+    expect(screen.getAllByRole('option', { name: '2025-11-25' }).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('option', { name: '2025-03-26' })).not.toBeInTheDocument()
   })
 
   it('sends protocol_version "auto" when left untouched', async () => {

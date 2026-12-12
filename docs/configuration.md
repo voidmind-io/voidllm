@@ -444,7 +444,7 @@ GET  /api/v1/orgs/:id/teams/:id/mcp-servers  — List team + org + global server
 
 ### Protocol
 
-JSON-RPC 2.0 over Streamable HTTP (MCP spec version `2025-03-26`). Supports both `application/json` and `text/event-stream` response formats. Authentication via standard VoidLLM Bearer token.
+JSON-RPC 2.0 over Streamable HTTP (see the [supported MCP revisions](mcp/servers.md#supported-protocol-versions)). Supports both `application/json` and `text/event-stream` response formats. Authentication via standard VoidLLM Bearer token.
 
 ### IDE Setup (Claude Code)
 
@@ -507,7 +507,7 @@ mcp_servers:
 
 MCP servers declared here are synced to the database at startup with `source: yaml`. Servers created via the Admin API (`source: api`) are never overwritten by YAML entries.
 
-`protocol_version` (per server, also settable via the Admin API and the Admin UI) controls which MCP specification revision VoidLLM speaks to that upstream. `auto` (the default, and what an empty value normalizes to) probes the server automatically and needs no attention in the normal case. Set it explicitly, to one of `2025-03-26`, `2025-06-18`, `2025-11-25`, or `2026-07-28`, only when auto-detection misidentifies a specific upstream. See [MCP Server Setup](mcp/servers.md#protocol-version) for details.
+`protocol_version` (per server, also settable via the Admin API and the Admin UI) controls which MCP specification revision VoidLLM speaks to that upstream. `auto` (the default, and what an empty value normalizes to) probes the server automatically and needs no attention in the normal case. Set it explicitly, to one of the revisions in the [supported versions table](mcp/servers.md#supported-protocol-versions), only when auto-detection misidentifies a specific upstream. See [MCP Server Setup](mcp/servers.md#protocol-version) for details.
 
 ### Streaming
 
