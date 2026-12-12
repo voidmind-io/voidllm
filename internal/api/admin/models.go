@@ -158,7 +158,7 @@ type updateModelRequest struct {
 	// FunctionalProbe, when non-nil, replaces the functional health probe
 	// override. true probes, false never probes. Omit the field to leave it
 	// unchanged; send null to clear it and follow the global setting.
-	FunctionalProbe *bool `json:"functional_probe"`
+	FunctionalProbe *bool `json:"functional_probe" extensions:"x-nullable"`
 	// ProbeModel, when non-nil, replaces the probe model of a pattern entry.
 	// Pass a pointer to an empty string to clear it.
 	ProbeModel *string `json:"probe_model"`

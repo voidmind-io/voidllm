@@ -7,3 +7,9 @@ import "net/http"
 func (c *Checker) SetHTTPClientForTest(client *http.Client) {
 	c.client = client
 }
+
+// RunFunctionalPassForTest runs one synchronous functional probe pass over
+// every registry target.
+func (c *Checker) RunFunctionalPassForTest() {
+	c.runAll(levelFunctional)
+}

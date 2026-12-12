@@ -11524,7 +11524,8 @@ const docTemplate = `{
                 },
                 "functional_probe": {
                     "description": "FunctionalProbe, when non-nil, replaces the functional health probe\noverride. Omit the field to leave it unchanged; send null to clear it and\ninherit from the model.",
-                    "type": "boolean"
+                    "type": "boolean",
+                    "x-nullable": true
                 },
                 "gcp_location": {
                     "description": "GCPLocation, when non-nil, replaces the stored Google Cloud region.",
@@ -11656,7 +11657,8 @@ const docTemplate = `{
                 },
                 "functional_probe": {
                     "description": "FunctionalProbe, when non-nil, replaces the functional health probe\noverride. true probes, false never probes. Omit the field to leave it\nunchanged; send null to clear it and follow the global setting.",
-                    "type": "boolean"
+                    "type": "boolean",
+                    "x-nullable": true
                 },
                 "gcp_location": {
                     "description": "GCPLocation, when non-nil, replaces the Google Cloud region.",

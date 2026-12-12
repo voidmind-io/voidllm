@@ -213,12 +213,7 @@ function piiFilterFromResponse(value: boolean | undefined | null): string {
   return 'default'
 }
 
-const FUNCTIONAL_PROBE_OPTIONS = [
-  {
-    value: 'default',
-    label: 'Default (follow global setting)',
-    description: 'Probed only when functional health probes are enabled globally.',
-  },
+const FUNCTIONAL_PROBE_ON_OFF = [
   {
     value: 'true',
     label: 'On',
@@ -229,6 +224,24 @@ const FUNCTIONAL_PROBE_OPTIONS = [
     label: 'Off',
     description: 'Never sent a functional probe; the functional status shows as not checked.',
   },
+]
+
+const FUNCTIONAL_PROBE_OPTIONS = [
+  {
+    value: 'default',
+    label: 'Default (follow global setting)',
+    description: 'Probed only when functional health probes are enabled globally.',
+  },
+  ...FUNCTIONAL_PROBE_ON_OFF,
+]
+
+const FUNCTIONAL_PROBE_DEPLOYMENT_OPTIONS = [
+  {
+    value: 'default',
+    label: 'Default (follow model setting)',
+    description: "Follows the model's setting, or the global setting if the model has none.",
+  },
+  ...FUNCTIONAL_PROBE_ON_OFF,
 ]
 
 const FUNCTIONAL_PROBE_HELP =
@@ -248,15 +261,17 @@ interface FunctionalProbeFieldProps {
   value: string
   onChange: (value: string) => void
   disabled?: boolean
+  /** Deployment rows inherit from the model, so their Default label differs. */
+  deployment?: boolean
 }
 
 /** Select for the tri-state functional health probe setting of a model or deployment. */
-function FunctionalProbeField({ value, onChange, disabled }: FunctionalProbeFieldProps) {
+function FunctionalProbeField({ value, onChange, disabled, deployment }: FunctionalProbeFieldProps) {
   return (
     <div>
       <Select
         label="Functional health probe"
-        options={FUNCTIONAL_PROBE_OPTIONS}
+        options={deployment ? FUNCTIONAL_PROBE_DEPLOYMENT_OPTIONS : FUNCTIONAL_PROBE_OPTIONS}
         value={value}
         onChange={onChange}
         disabled={disabled}
@@ -831,7 +846,7 @@ function DeploymentDialog({ modelId, deployment, onClose }: DeploymentDialogProp
             disabled={isPending}
           />
         </div>
-        <FunctionalProbeField value={functionalProbe} onChange={setFunctionalProbe} disabled={isPending} />
+        <FunctionalProbeField value={functionalProbe} onChange={setFunctionalProbe} disabled={isPending} deployment />
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={handleClose} disabled={isPending}>
             Cancel
@@ -879,6 +894,7 @@ interface DeploymentFormEntry {
   bedrockRoleArn: string
   weight: number
   priority: number
+  functionalProbe: string
 }
 
 const emptyDeploymentEntry = (): DeploymentFormEntry => ({
@@ -894,6 +910,7 @@ const emptyDeploymentEntry = (): DeploymentFormEntry => ({
   bedrockRoleArn: '',
   weight: 1,
   priority: 0,
+  functionalProbe: 'default',
 })
 
 interface InlineDeploymentFormErrors {
@@ -1369,6 +1386,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
                   : undefined,
               weight: dep.weight,
               priority: dep.priority,
+              functional_probe: piiFilterToParam(dep.functionalProbe),
             },
           })
           createdDeploymentIds.push(created.id)
@@ -1712,6 +1730,12 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
                               disabled={isPending}
                             />
                           </div>
+                          <FunctionalProbeField
+                            value={depFormEntry.functionalProbe}
+                            onChange={(v) => setDepFormEntry((prev) => ({ ...prev, functionalProbe: v }))}
+                            disabled={isPending}
+                            deployment
+                          />
                           <div className="flex gap-2">
                             <Button size="sm" onClick={handleDepFormSave} disabled={isPending}>
                               Save
@@ -1853,6 +1877,12 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
                       disabled={isPending}
                     />
                   </div>
+                  <FunctionalProbeField
+                    value={depFormEntry.functionalProbe}
+                    onChange={(v) => setDepFormEntry((prev) => ({ ...prev, functionalProbe: v }))}
+                    disabled={isPending}
+                    deployment
+                  />
                   <div className="flex gap-2">
                     <Button size="sm" onClick={handleDepFormSave} disabled={isPending}>
                       Add

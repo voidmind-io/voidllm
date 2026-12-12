@@ -2396,6 +2396,7 @@ definitions:
           override. Omit the field to leave it unchanged; send null to clear it and
           inherit from the model.
         type: boolean
+        x-nullable: true
       gcp_location:
         description: GCPLocation, when non-nil, replaces the stored Google Cloud region.
         type: string
@@ -2513,6 +2514,7 @@ definitions:
           override. true probes, false never probes. Omit the field to leave it
           unchanged; send null to clear it and follow the global setting.
         type: boolean
+        x-nullable: true
       gcp_location:
         description: GCPLocation, when non-nil, replaces the Google Cloud region.
         type: string

@@ -79,7 +79,7 @@ type updateDeploymentRequest struct {
 	// FunctionalProbe, when non-nil, replaces the functional health probe
 	// override. Omit the field to leave it unchanged; send null to clear it and
 	// inherit from the model.
-	FunctionalProbe *bool `json:"functional_probe"`
+	FunctionalProbe *bool `json:"functional_probe" extensions:"x-nullable"`
 }
 
 // deploymentResponse is the JSON representation of a deployment returned by the API.
@@ -294,7 +294,8 @@ func (h *Handler) createDeployment(c fiber.Ctx) error {
 	}
 
 	// Reload the local registry immediately so deployment changes (including
-	// pii_filter) take effect on this instance without waiting for a restart.
+	// pii_filter, functional_probe) take effect on this instance without waiting
+	// for a restart.
 	// Redis publish below covers other instances in a multi-node setup.
 	if h.ReloadModels != nil {
 		if reloadErr := h.ReloadModels(ctx); reloadErr != nil {
@@ -552,7 +553,8 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 	}
 
 	// Reload the local registry immediately so deployment changes (including
-	// pii_filter) take effect on this instance without waiting for a restart.
+	// pii_filter, functional_probe) take effect on this instance without waiting
+	// for a restart.
 	// Redis publish below covers other instances in a multi-node setup.
 	if h.ReloadModels != nil {
 		if reloadErr := h.ReloadModels(ctx); reloadErr != nil {

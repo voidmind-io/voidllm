@@ -71,6 +71,10 @@ type probeTarget struct {
 	// this target is false. The functional probe is then skipped with
 	// ErrProbeNotApplicable so no billable request is sent.
 	functionalDisabled bool
+	// deploymentName is the deployment within a multi-deployment model, empty
+	// for a single-deployment model. It lets runOne re-resolve the live
+	// functional_probe flag right before a functional probe is sent.
+	deploymentName string
 }
 
 // functionalProbeDisabled reports whether the effective functional_probe flag
@@ -127,6 +131,9 @@ type ModelHealth struct {
 	// LatencyMs is the round-trip time of the most recent successful probe
 	// in milliseconds. Zero when no probe has succeeded yet.
 	LatencyMs int64 `json:"latency_ms"`
+	// latencyFromFunctional records that LatencyMs was measured by a
+	// functional probe, so it can be dropped when that probe stops applying.
+	latencyFromFunctional bool
 	// HealthOK is nil when the health probe is disabled; otherwise it reflects
 	// whether the last GET / probe could reach the server.
 	HealthOK *bool `json:"health_ok"`
@@ -318,6 +325,7 @@ func (c *Checker) runAll(level probeLevel) {
 		for _, d := range m.Deployments {
 			t := probeTarget{
 				key:             deploymentKey(m.Name, d.Name),
+				deploymentName:  d.Name,
 				modelName:       m.Name,
 				provider:        d.Provider,
 				baseURL:         d.BaseURL,
@@ -341,11 +349,35 @@ func (c *Checker) runAll(level probeLevel) {
 	}
 }
 
+// functionalDisabledNow re-resolves the effective functional_probe flag of t
+// from the live registry. It returns true when the flag is now false, so an
+// admin change made during a probe pass stops the remaining billable requests.
+// A target that is no longer in the registry keeps the flag it was built with.
+func (c *Checker) functionalDisabledNow(t probeTarget) bool {
+	m, ok := c.registry.Entry(t.modelName)
+	if !ok {
+		return false
+	}
+	if t.deploymentName == "" {
+		return functionalProbeDisabled(m.FunctionalProbe, nil)
+	}
+	for _, d := range m.Deployments {
+		if d.Name == t.deploymentName {
+			return functionalProbeDisabled(m.FunctionalProbe, d.FunctionalProbe)
+		}
+	}
+	return false
+}
+
 // runOne executes a single probe for the given target at the given level and
 // atomically replaces the stored ModelHealth using copy-on-write.
 func (c *Checker) runOne(t probeTarget, level probeLevel) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
+
+	if level == levelFunctional && !t.functionalDisabled && c.functionalDisabledNow(t) {
+		t.functionalDisabled = true
+	}
 
 	latencyMs, err := execProbe(ctx, c.client, c.signer, t, level)
 
@@ -391,6 +423,13 @@ func (c *Checker) runOne(t probeTarget, level probeLevel) {
 		case levelFunctional:
 			updated.FunctionalOK = nil
 			updated.FunctionalError = ""
+			if updated.latencyFromFunctional {
+				// The latency sample came from a functional probe that no
+				// longer runs; drop it so latency-based routing does not
+				// keep using a frozen value.
+				updated.LatencyMs = 0
+				updated.latencyFromFunctional = false
+			}
 		}
 		updated.LastError = deriveLastError(&updated)
 		updated.Status = deriveStatus(&updated)
@@ -403,6 +442,7 @@ func (c *Checker) runOne(t probeTarget, level probeLevel) {
 	var sanitized string
 	if ok {
 		updated.LatencyMs = latencyMs
+		updated.latencyFromFunctional = level == levelFunctional
 	} else {
 		sanitized = sanitizeError(err)
 		c.log.LogAttrs(ctx, slog.LevelDebug, "health probe failed",

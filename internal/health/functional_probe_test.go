@@ -5,18 +5,23 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/health"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 )
 
-// countingServer returns a test server that counts every request it receives.
+// countingServer returns a test server that counts the POST requests it
+// receives. Functional probes are POSTs; health probes are GETs and are not
+// counted, so the counter reflects billable requests only.
 func countingServer(t *testing.T) (*httptest.Server, *int32) {
 	t.Helper()
 	var hits int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		atomic.AddInt32(&hits, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			atomic.AddInt32(&hits, 1)
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(srv.Close)
@@ -45,7 +50,7 @@ func TestChecker_FunctionalProbeFlag_SingleDeployment(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			srv, _ := countingServer(t)
+			srv, hits := countingServer(t)
 			reg := newRegistryWithConfig(t, config.ModelConfig{
 				Provider:        "openai",
 				BaseURL:         srv.URL,
@@ -63,10 +68,16 @@ func TestChecker_FunctionalProbeFlag_SingleDeployment(t *testing.T) {
 				if mh.FunctionalOK == nil || !*mh.FunctionalOK {
 					t.Errorf("FunctionalOK = %v, want true", mh.FunctionalOK)
 				}
+				if got := atomic.LoadInt32(hits); got == 0 {
+					t.Error("upstream received no functional request, want one")
+				}
 				return
 			}
 			if mh.FunctionalOK != nil {
 				t.Errorf("FunctionalOK = %v, want nil (not checked)", mh.FunctionalOK)
+			}
+			if got := atomic.LoadInt32(hits); got != 0 {
+				t.Errorf("upstream received %d functional requests, want 0", got)
 			}
 		})
 	}
@@ -127,5 +138,93 @@ func TestChecker_FunctionalProbeFlag_DeploymentOverridesModel(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestChecker_FunctionalProbe_FlippedDuringPass verifies that a flag turned
+// off while a pass is running stops the remaining billable request: target a
+// switches target b to false from inside its handler, and b must receive none.
+func TestChecker_FunctionalProbe_FlippedDuringPass(t *testing.T) {
+	t.Parallel()
+
+	var reg *proxy.Registry
+	var hitsB int32
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			m, ok := reg.Entry("multi")
+			if ok {
+				m.Deployments[1].FunctionalProbe = boolPtr(false)
+				reg.ReplaceModel("multi", m)
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srvA.Close)
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			atomic.AddInt32(&hitsB, 1)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srvB.Close)
+
+	var err error
+	reg, err = proxy.NewRegistry([]config.ModelConfig{{
+		Name:     "multi",
+		Strategy: "round-robin",
+		Deployments: []config.DeploymentConfig{
+			{Name: "a", Provider: "openai", BaseURL: srvA.URL},
+			{Name: "b", Provider: "openai", BaseURL: srvB.URL},
+		},
+	}})
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	c := health.NewChecker(reg, cfg(false, false, true), newLogger())
+	c.RunFunctionalPassForTest()
+
+	if got := atomic.LoadInt32(&hitsB); got != 0 {
+		t.Errorf("target b received %d requests after being switched off, want 0", got)
+	}
+	if mh, ok := c.GetHealth("multi/b"); ok && mh.FunctionalOK != nil {
+		t.Errorf("multi/b FunctionalOK = %v, want nil", mh.FunctionalOK)
+	}
+}
+
+// TestChecker_FunctionalProbe_OffClearsFunctionalLatency verifies that the
+// latency sample taken by a functional probe is dropped once the target is
+// switched off, so latency-based routing does not keep a frozen value.
+func TestChecker_FunctionalProbe_OffClearsFunctionalLatency(t *testing.T) {
+	t.Parallel()
+
+	// The handler sleeps so the measured latency is never rounded down to 0.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(5 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	reg := newRegistryWithConfig(t, config.ModelConfig{Provider: "openai", BaseURL: srv.URL})
+	c := health.NewChecker(reg, cfg(false, false, true), newLogger())
+
+	c.RunFunctionalPassForTest()
+	mh, ok := c.GetHealth("test-model")
+	if !ok || mh.LatencyMs <= 0 {
+		t.Fatalf("after functional probe: ok=%v latency=%d, want a latency sample", ok, mh.LatencyMs)
+	}
+
+	m, found := reg.Entry("test-model")
+	if !found {
+		t.Fatal("entry missing")
+	}
+	m.FunctionalProbe = boolPtr(false)
+	reg.ReplaceModel("test-model", m)
+
+	c.RunFunctionalPassForTest()
+	mh, _ = c.GetHealth("test-model")
+	if mh.LatencyMs != 0 {
+		t.Errorf("LatencyMs = %d after switching off, want 0", mh.LatencyMs)
+	}
+	if mh.FunctionalOK != nil {
+		t.Errorf("FunctionalOK = %v, want nil", mh.FunctionalOK)
 	}
 }

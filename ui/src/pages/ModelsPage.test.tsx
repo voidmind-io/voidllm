@@ -3029,6 +3029,50 @@ describe('Functional health probe', () => {
     )
   }
 
+  it('inline deployment rows send functional_probe per deployment and label Default as following the model', async () => {
+    const captured = new Map<string, string>()
+    setupFetchMock(
+      [
+        {
+          matcher: (u) => u.includes('/api/v1/models/new-br/deployments'),
+          method: 'POST',
+          response: { id: 'dep-1', name: 'br-1', provider: 'bedrock' },
+        },
+        ...postModelEntries(),
+      ],
+      captured,
+    )
+    await renderSettled()
+
+    await openCreateDialog()
+    const dialog = getDialog(/add model/i)
+    await dialogFocused()
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'lb-br')
+    await switchToLoadBalancedTab()
+    await userEvent.click(within(dialog).getByRole('button', { name: /\+ add deployment/i }))
+    await pickBedrockProvider(dialog)
+    const names = within(dialog).getAllByRole('textbox', { name: /^name$/i })
+    await userEvent.type(names[names.length - 1], 'br-1')
+    await fillBedrockBasics(dialog)
+    await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'k')
+    const probeBoxes = within(dialog)
+      .getAllByRole('combobox')
+      .filter((el) =>
+        document.getElementById(el.getAttribute('aria-labelledby') ?? '')?.textContent?.toLowerCase().includes(PROBE_LABEL),
+      )
+    expect(probeBoxes).toHaveLength(2)
+    const inlineBox = probeBoxes.find((el) => el.textContent?.includes('follow model setting'))
+    if (!inlineBox) throw new Error('inline deployment probe select not found')
+    await userEvent.click(inlineBox)
+    await userEvent.click(await screen.findByRole('option', { name: /^off/i }))
+    await userEvent.click(within(dialog).getByRole('button', { name: /^add$/i }))
+    await submitDialog(dialog, /add model/i)
+
+    const key = 'POST:/api/v1/models/new-br/deployments'
+    await waitFor(() => expect(captured.has(key)).toBe(true))
+    expect(JSON.parse(captured.get(key)!).functional_probe).toBe(false)
+  })
+
   it('deployment dialog sends the choice on add', async () => {
     const captured = new Map<string, string>()
     lbSetup([], captured)
