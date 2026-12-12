@@ -19,7 +19,7 @@
     "react-dom": "^19.2.8",
     "react-markdown": "^10.1.0",
     "react-router-dom": "^7.18.7",
-    "recharts": "^3.11.1",
+    "recharts": "^3.11.3",
     "remark-gfm": "^4.0.1",
     "swagger-ui-dist": "5.34.1",
     "tailwind-merge": "^3.7.0"
