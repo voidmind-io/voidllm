@@ -64,8 +64,8 @@ func sanitizeName(s string) string {
 }
 
 // seedUsageEvents inserts one row per entry in ages, each with
-// created_at = now - age. Timestamps are formatted as RFC3339Nano to match
-// the format the cleaner uses for the cutoff parameter.
+// created_at = now - age. Timestamps use the canonical storage format, as the
+// application writes them and the cleaner compares them.
 func seedUsageEvents(t *testing.T, database *db.DB, ages []time.Duration) {
 	t.Helper()
 
@@ -77,7 +77,7 @@ func seedUsageEvents(t *testing.T, database *db.DB, ages []time.Duration) {
 		if err != nil {
 			t.Fatalf("seedUsageEvents: generate id: %v", err)
 		}
-		ts := now.Add(-age).Format(time.RFC3339Nano)
+		ts := db.FormatTimestamp(now.Add(-age))
 
 		_, err = database.SQL().ExecContext(ctx,
 			`INSERT INTO usage_events

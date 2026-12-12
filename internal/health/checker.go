@@ -67,6 +67,28 @@ type probeTarget struct {
 	// functionalModel is the concrete model id functional probes of a pattern
 	// entry send. Empty means the functional probe is skipped.
 	functionalModel string
+	// functionalDisabled is true when the effective functional_probe flag of
+	// this target is false. The functional probe is then skipped with
+	// ErrProbeNotApplicable so no billable request is sent.
+	functionalDisabled bool
+	// deploymentName is the deployment within a multi-deployment model, empty
+	// for a single-deployment model. It lets runOne re-resolve the live
+	// functional_probe flag right before a functional probe is sent.
+	deploymentName string
+}
+
+// functionalProbeDisabled reports whether the effective functional_probe flag
+// is false. A deployment value overrides the model value; nil at both levels
+// follows the global setting, which is the master switch and is applied by the
+// scheduler (the functional level only runs when it is enabled).
+func functionalProbeDisabled(model, deployment *bool) bool {
+	if deployment != nil {
+		return !*deployment
+	}
+	if model != nil {
+		return !*model
+	}
+	return false
 }
 
 // asProbeTarget converts t to the exported ProbeTarget shape that
@@ -109,6 +131,10 @@ type ModelHealth struct {
 	// LatencyMs is the round-trip time of the most recent successful probe
 	// in milliseconds. Zero when no probe has succeeded yet.
 	LatencyMs int64 `json:"latency_ms"`
+	// samples holds the last successful latency per probe level, indexed by
+	// probeLevel. LatencyMs is derived from it, so retiring one level drops
+	// only that level's sample.
+	samples [3]latencySample
 	// HealthOK is nil when the health probe is disabled; otherwise it reflects
 	// whether the last GET / probe could reach the server.
 	HealthOK *bool `json:"health_ok"`
@@ -290,6 +316,8 @@ func (c *Checker) runAll(level probeLevel) {
 				bedrockRoleARN:  m.BedrockRoleARN,
 				pattern:         m.IsPattern(),
 				functionalModel: m.ProbeModel,
+
+				functionalDisabled: functionalProbeDisabled(m.FunctionalProbe, nil),
 			}
 			c.runOne(t, level)
 			continue
@@ -298,6 +326,7 @@ func (c *Checker) runAll(level probeLevel) {
 		for _, d := range m.Deployments {
 			t := probeTarget{
 				key:             deploymentKey(m.Name, d.Name),
+				deploymentName:  d.Name,
 				modelName:       m.Name,
 				provider:        d.Provider,
 				baseURL:         d.BaseURL,
@@ -313,10 +342,50 @@ func (c *Checker) runAll(level probeLevel) {
 				bedrockRoleARN:  d.BedrockRoleARN,
 				pattern:         m.IsPattern(),
 				functionalModel: m.ProbeModel,
+
+				functionalDisabled: functionalProbeDisabled(m.FunctionalProbe, d.FunctionalProbe),
 			}
 			c.runOne(t, level)
 		}
 	}
+}
+
+// functionalDisabledNow re-resolves the effective functional_probe flag of t
+// from the live registry. It returns true when the flag is now false, so an
+// admin change made during a probe pass stops the remaining billable requests.
+// A target that is no longer in the registry keeps the flag it was built with.
+func (c *Checker) functionalDisabledNow(t probeTarget) bool {
+	m, ok := c.registry.Entry(t.modelName)
+	if !ok {
+		return false
+	}
+	if t.deploymentName == "" {
+		return functionalProbeDisabled(m.FunctionalProbe, nil)
+	}
+	for _, d := range m.Deployments {
+		if d.Name == t.deploymentName {
+			return functionalProbeDisabled(m.FunctionalProbe, d.FunctionalProbe)
+		}
+	}
+	return false
+}
+
+// latencySample is one successful probe latency and when it was taken.
+type latencySample struct {
+	ms int64
+	at time.Time
+}
+
+// routingLatency returns the most recent positive latency sample over all
+// levels, or 0 when none is left, which latency-based routing treats as no data.
+func routingLatency(mh *ModelHealth) int64 {
+	var best latencySample
+	for _, s := range mh.samples {
+		if s.ms > 0 && (best.ms == 0 || s.at.After(best.at)) {
+			best = s
+		}
+	}
+	return best.ms
 }
 
 // runOne executes a single probe for the given target at the given level and
@@ -324,6 +393,10 @@ func (c *Checker) runAll(level probeLevel) {
 func (c *Checker) runOne(t probeTarget, level probeLevel) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
+
+	if level == levelFunctional && !t.functionalDisabled && c.functionalDisabledNow(t) {
+		t.functionalDisabled = true
+	}
 
 	latencyMs, err := execProbe(ctx, c.client, c.signer, t, level)
 
@@ -370,6 +443,10 @@ func (c *Checker) runOne(t probeTarget, level probeLevel) {
 			updated.FunctionalOK = nil
 			updated.FunctionalError = ""
 		}
+		// A level that stopped applying must not leave a frozen latency
+		// behind for latency-based routing; the other levels keep theirs.
+		updated.samples[level] = latencySample{}
+		updated.LatencyMs = routingLatency(&updated)
 		updated.LastError = deriveLastError(&updated)
 		updated.Status = deriveStatus(&updated)
 		c.results.Store(t.key, &updated)
@@ -380,7 +457,8 @@ func (c *Checker) runOne(t probeTarget, level probeLevel) {
 	ok := err == nil
 	var sanitized string
 	if ok {
-		updated.LatencyMs = latencyMs
+		updated.samples[level] = latencySample{ms: latencyMs, at: time.Now()}
+		updated.LatencyMs = routingLatency(&updated)
 	} else {
 		sanitized = sanitizeError(err)
 		c.log.LogAttrs(ctx, slog.LevelDebug, "health probe failed",
@@ -549,10 +627,14 @@ func probeModels(ctx context.Context, client *http.Client, signer proxy.BedrockS
 }
 
 // probeFunctional dispatches to the appropriate functional probe based on the
-// target's model type. Image, audio_transcription, and tts models are skipped
+// target's model type. A target with functional_probe disabled is skipped
+// first. Image, audio_transcription, and tts models are skipped
 // (ErrProbeNotApplicable) because they are too expensive or require special
 // binary input to probe meaningfully.
 func probeFunctional(ctx context.Context, client *http.Client, signer proxy.BedrockSigner, t probeTarget) (int64, error) {
+	if t.functionalDisabled {
+		return 0, ErrProbeNotApplicable
+	}
 	if t.pattern {
 		// A pattern entry has no concrete model to call. Without a probe
 		// model the functional probe is skipped, never sent with the pattern
@@ -684,7 +766,9 @@ func updateMetrics(key string, mh *ModelHealth) {
 	}
 	metrics.ModelHealthStatus.WithLabelValues(key, mh.Status).Set(val)
 
-	if mh.LatencyMs > 0 {
+	if mh.LatencyMs <= 0 {
+		metrics.ModelHealthLatencySeconds.DeleteLabelValues(key)
+	} else {
 		metrics.ModelHealthLatencySeconds.WithLabelValues(key).Set(float64(mh.LatencyMs) / 1000)
 	}
 }

@@ -324,7 +324,7 @@ func TestToolsListHook_AccessibleServersError_StaticDescriptionOnly(t *testing.T
 // Context cancellation propagation
 // ---------------------------------------------------------------------------
 
-// ctxAwareSchemaDB wraps mockCodeModeDB and records whether GetAllOutputSchemas
+// ctxAwareSchemaDB wraps mockCodeModeDB and records whether GetAllOutputSchemasBatch
 // observed a context whose Err() was already non-nil, so the test can assert
 // that the 2-second bound in toolsListHook is derived from the request ctx
 // (context.WithTimeout(ctx, ...)) rather than context.Background().
@@ -333,12 +333,12 @@ type ctxAwareSchemaDB struct {
 	sawCancelledCtx bool
 }
 
-func (d *ctxAwareSchemaDB) GetAllOutputSchemas(ctx context.Context, serverID string, maxAge time.Duration) (map[string]jsonx.RawMessage, error) {
+func (d *ctxAwareSchemaDB) GetAllOutputSchemasBatch(ctx context.Context, serverIDs []string, maxAge time.Duration) (map[string]map[string]jsonx.RawMessage, error) {
 	if ctx.Err() != nil {
 		d.sawCancelledCtx = true
 		return nil, ctx.Err()
 	}
-	return d.mockCodeModeDB.GetAllOutputSchemas(ctx, serverID, maxAge)
+	return d.mockCodeModeDB.GetAllOutputSchemasBatch(ctx, serverIDs, maxAge)
 }
 
 // TestToolsListHook_RequestCancellation_StaticDescriptionOnly verifies that
@@ -363,7 +363,7 @@ func TestToolsListHook_RequestCancellation_StaticDescriptionOnly(t *testing.T) {
 	desc := f.runHook(cancelCtx)
 
 	if !wrapped.sawCancelledCtx {
-		t.Error("GetAllOutputSchemas was not invoked with a context derived from the (already-cancelled) request ctx")
+		t.Error("GetAllOutputSchemasBatch was not invoked with a context derived from the (already-cancelled) request ctx")
 	}
 	if desc != "original description" {
 		t.Errorf("description changed despite a cancelled request ctx, want unchanged (fail closed, no partial list);\ngot: %s", desc)
@@ -379,12 +379,13 @@ func TestToolsListHook_RequestCancellation_StaticDescriptionOnly(t *testing.T) {
 // Blocklist read failures fail closed (exclude the whole server)
 // ---------------------------------------------------------------------------
 
-// TestBlocklistReadFailure_ExcludesServerEverywhere verifies that when
-// ListBlockedToolNames errors for one server, that server is excluded
+// TestBlocklistReadFailure_ExcludesServerEverywhere verifies that when the
+// batched blocklist read fails, every server that read covered is excluded
 // entirely from every Code Mode surface — tools/list, search,
 // ListAccessibleMCPServers, and execute_code's tool dispatch — rather than
-// treated as having an empty blocklist. An unrelated, healthy server remains
-// fully visible and callable throughout.
+// treated as having an empty blocklist. The read is one query for all
+// servers, so a failure cannot be attributed to a single server: nothing is
+// rendered or callable until the read succeeds again.
 func TestBlocklistReadFailure_ExcludesServerEverywhere(t *testing.T) {
 	t.Parallel()
 
@@ -435,11 +436,10 @@ func TestBlocklistReadFailure_ExcludesServerEverywhere(t *testing.T) {
 				desc = tool.Description
 			}
 		}
-		if strings.Contains(desc, "broken_tool") {
-			t.Errorf("description must not contain broken_tool (blocklist read failed);\ngot: %s", desc)
-		}
-		if !strings.Contains(desc, "healthy_tool") {
-			t.Errorf("description missing healthy_tool (unrelated server must be unaffected);\ngot: %s", desc)
+		for _, name := range []string{"broken_tool", "healthy_tool"} {
+			if strings.Contains(desc, name) {
+				t.Errorf("description must not contain %s (blocklist read failed);\ngot: %s", name, desc)
+			}
 		}
 	})
 
@@ -448,11 +448,10 @@ func TestBlocklistReadFailure_ExcludesServerEverywhere(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SearchMCPTools() error = %v", err)
 		}
-		if strings.Contains(result, "broken_tool") {
-			t.Errorf("search result must not contain broken_tool;\ngot: %s", result)
-		}
-		if !strings.Contains(result, "healthy_tool") {
-			t.Errorf("search result missing healthy_tool;\ngot: %s", result)
+		for _, name := range []string{"broken_tool", "healthy_tool"} {
+			if strings.Contains(result, name) {
+				t.Errorf("search result must not contain %s;\ngot: %s", name, result)
+			}
 		}
 	})
 
@@ -461,50 +460,26 @@ func TestBlocklistReadFailure_ExcludesServerEverywhere(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ListAccessibleMCPServers() error = %v", err)
 		}
-		var sawBroken, sawHealthy bool
-		for _, entry := range result {
-			switch entry["alias"] {
-			case "broken-srv":
-				sawBroken = true
-			case "healthy-srv":
-				sawHealthy = true
-			}
-		}
-		if sawBroken {
-			t.Error("ListAccessibleMCPServers must not include the server whose blocklist read failed")
-		}
-		if !sawHealthy {
-			t.Error("ListAccessibleMCPServers must still include the unaffected healthy server")
+		if len(result) != 0 {
+			t.Errorf("ListAccessibleMCPServers must report no server when the blocklist read failed, got %v", result)
 		}
 	})
 
 	t.Run("ExecuteCode", func(t *testing.T) {
-		result, err := svc.ExecuteCode(ctx, `
-			async function run() {
-				const r = await tools["broken-srv"].broken_tool({});
-				return JSON.stringify(r);
+		for _, alias := range []string{"broken-srv", "healthy-srv"} {
+			result, err := svc.ExecuteCode(ctx, `
+				async function run() {
+					const r = await tools["`+alias+`"].any_tool({});
+					return JSON.stringify(r);
+				}
+				await run();
+			`, nil)
+			if err != nil {
+				t.Fatalf("ExecuteCode() error = %v", err)
 			}
-			await run();
-		`, nil)
-		if err != nil {
-			t.Fatalf("ExecuteCode() error = %v", err)
-		}
-		if result.Error == "" {
-			t.Error("expected an error calling a tool on the server whose blocklist read failed, got none")
-		}
-
-		result2, err2 := svc.ExecuteCode(ctx, `
-			async function run() {
-				const r = await tools["healthy-srv"].healthy_tool({});
-				return JSON.stringify(r);
+			if result.Error == "" {
+				t.Errorf("expected an error calling a tool on %s while the blocklist read fails, got none", alias)
 			}
-			await run();
-		`, nil)
-		if err2 != nil {
-			t.Fatalf("ExecuteCode() error = %v", err2)
-		}
-		if result2.Error != "" {
-			t.Errorf("ExecuteCode() result.Error = %q, want empty (healthy server must remain callable)", result2.Error)
 		}
 	})
 }
@@ -546,7 +521,7 @@ func (d *slowToolsListDB) ListMCPServersByOrg(ctx context.Context, orgID, _ stri
 	return d.mockCodeModeDB.ListMCPServersByOrg(ctx, orgID, "")
 }
 
-func (d *slowToolsListDB) ListBlockedToolNames(ctx context.Context, serverID string) ([]string, error) {
+func (d *slowToolsListDB) ListBlockedToolNamesBatch(ctx context.Context, serverIDs []string) (map[string][]string, error) {
 	d.recordDeadline(ctx, &d.blockedDeadlines)
 	if d.sleepOnBlockedTools {
 		if dl, ok := ctx.Deadline(); ok {
@@ -555,12 +530,12 @@ func (d *slowToolsListDB) ListBlockedToolNames(ctx context.Context, serverID str
 			}
 		}
 	}
-	return d.mockCodeModeDB.ListBlockedToolNames(ctx, serverID)
+	return d.mockCodeModeDB.ListBlockedToolNamesBatch(ctx, serverIDs)
 }
 
-func (d *slowToolsListDB) GetAllOutputSchemas(ctx context.Context, serverID string, maxAge time.Duration) (map[string]jsonx.RawMessage, error) {
+func (d *slowToolsListDB) GetAllOutputSchemasBatch(ctx context.Context, serverIDs []string, maxAge time.Duration) (map[string]map[string]jsonx.RawMessage, error) {
 	d.recordDeadline(ctx, &d.schemaDeadlines)
-	return d.mockCodeModeDB.GetAllOutputSchemas(ctx, serverID, maxAge)
+	return d.mockCodeModeDB.GetAllOutputSchemasBatch(ctx, serverIDs, maxAge)
 }
 
 // TestToolsListHook_SingleDeadlineCoversAllPhases verifies that
@@ -587,21 +562,21 @@ func TestToolsListHook_SingleDeadlineCoversAllPhases(t *testing.T) {
 		t.Fatal("accessibleServers did not observe a bounded context")
 	}
 	if len(wrapped.blockedDeadlines) == 0 {
-		t.Fatal("ListBlockedToolNames did not observe a bounded context")
+		t.Fatal("ListBlockedToolNamesBatch did not observe a bounded context")
 	}
 	if len(wrapped.schemaDeadlines) == 0 {
-		t.Fatal("GetAllOutputSchemas did not observe a bounded context")
+		t.Fatal("GetAllOutputSchemasBatch did not observe a bounded context")
 	}
 
 	want := wrapped.orgDeadlines[0]
 	for _, dl := range wrapped.blockedDeadlines {
 		if !dl.Equal(want) {
-			t.Errorf("ListBlockedToolNames deadline %v != accessibleServers deadline %v; hook is not sharing one context", dl, want)
+			t.Errorf("ListBlockedToolNamesBatch deadline %v != accessibleServers deadline %v; hook is not sharing one context", dl, want)
 		}
 	}
 	for _, dl := range wrapped.schemaDeadlines {
 		if !dl.Equal(want) {
-			t.Errorf("GetAllOutputSchemas deadline %v != accessibleServers deadline %v; hook is not sharing one context", dl, want)
+			t.Errorf("GetAllOutputSchemasBatch deadline %v != accessibleServers deadline %v; hook is not sharing one context", dl, want)
 		}
 	}
 

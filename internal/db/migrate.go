@@ -56,6 +56,7 @@ type goMigration struct {
 // *.up.sql files are ordered among themselves.
 var goMigrations = []goMigration{
 	{name: "0018_canonical_event_timestamps.go", fn: normalizeEventTimestamps},
+	{name: "0033_canonical_retention_timestamps.go", fn: normalizeRetentionTimestamps},
 }
 
 // migrationLockKey is the PostgreSQL advisory lock key used to serialize

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	stdjson "encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -268,6 +269,10 @@ func chatBodyHasAttachments(body []byte) bool {
 	return false
 }
 
+// errMalformedObject is the fixed error scanObject returns for malformed JSON;
+// decoder errors can quote input bytes and are never propagated.
+var errMalformedObject = errors.New("malformed JSON object")
+
 // scanObject reads the members of the JSON object raw with exact key matching.
 // suspicious is true when a key listed in watch occurs more than once, or when
 // any key equals a watched key case-insensitively without being identical to
@@ -276,7 +281,10 @@ func scanObject(raw []byte, watch ...string) (fields map[string]stdjson.RawMessa
 	dec := stdjson.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
 	if err != nil {
-		return nil, false, err
+		if errors.Is(err, io.EOF) {
+			return nil, false, io.EOF
+		}
+		return nil, false, errMalformedObject
 	}
 	if d, ok := tok.(stdjson.Delim); !ok || d != '{' {
 		return nil, false, errors.New("not an object")
@@ -285,7 +293,7 @@ func scanObject(raw []byte, watch ...string) (fields map[string]stdjson.RawMessa
 	for dec.More() {
 		keyTok, err := dec.Token()
 		if err != nil {
-			return nil, false, err
+			return nil, false, errMalformedObject
 		}
 		key, ok := keyTok.(string)
 		if !ok {
@@ -293,7 +301,7 @@ func scanObject(raw []byte, watch ...string) (fields map[string]stdjson.RawMessa
 		}
 		var val stdjson.RawMessage
 		if err := dec.Decode(&val); err != nil {
-			return nil, false, err
+			return nil, false, errMalformedObject
 		}
 		for _, w := range watch {
 			if strings.EqualFold(key, w) && key != w {
@@ -310,7 +318,7 @@ func scanObject(raw []byte, watch ...string) (fields map[string]stdjson.RawMessa
 		fields[key] = val
 	}
 	if _, err := dec.Token(); err != nil {
-		return nil, false, err
+		return nil, false, errMalformedObject
 	}
 	return fields, suspicious, nil
 }

@@ -100,6 +100,8 @@ settings:
 
 The functional probe sends a minimal request to each deployment (e.g., a 1-token completion) to verify end-to-end connectivity. The health probe checks basic reachability.
 
+Functional probes send real, billable requests. Set `functional_probe: false` on a model or deployment to skip them for that target (for example a paid provider), or `true` to opt in; a deployment value overrides the model value, and leaving it out follows the global `functional.enabled` setting, which stays the master switch.
+
 ## Important: Same Model Across Deployments
 
 All deployments within a model should serve the same (or equivalent) LLM. VoidLLM sends the model name from the request to every upstream, so each deployment must recognize it.

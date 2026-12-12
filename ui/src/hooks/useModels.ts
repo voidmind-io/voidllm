@@ -17,6 +17,7 @@ export interface DeploymentResponse {
   priority: number
   is_active: boolean
   pii_filter?: boolean
+  functional_probe?: boolean
   created_at: string
   updated_at: string
 }
@@ -49,6 +50,7 @@ export interface ModelResponse {
   max_retries?: number
   fallback_model_name?: string
   pii_filter?: boolean
+  functional_probe?: boolean
   deployments?: DeploymentResponse[]
   is_pattern?: boolean
   match_prefix?: boolean
@@ -85,6 +87,7 @@ export interface CreateModelParams {
   max_retries?: number
   fallback_model_name?: string
   pii_filter?: boolean
+  functional_probe?: boolean
   probe_model?: string
   match_prefix?: boolean
 }
@@ -102,6 +105,7 @@ export interface CreateDeploymentParams {
   bedrock_role_arn?: string
   weight?: number
   priority?: number
+  functional_probe?: boolean
 }
 
 export interface UpdateDeploymentParams {
@@ -117,6 +121,7 @@ export interface UpdateDeploymentParams {
   bedrock_role_arn?: string
   weight?: number
   priority?: number
+  functional_probe?: boolean | null
 }
 
 export interface UpdateModelParams {
@@ -141,6 +146,7 @@ export interface UpdateModelParams {
   aliases?: string[]
   fallback_model_name?: string | null
   pii_filter?: boolean | null
+  functional_probe?: boolean | null
   probe_model?: string
   match_prefix?: boolean
 }

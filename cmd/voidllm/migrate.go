@@ -287,6 +287,12 @@ func copyTables(ctx context.Context, srcDB, dstDB *db.DB, dryRun bool) error {
 	if err := db.NormalizeEventTimestamps(ctx, dstDB.SQL(), dstDB.Dialect(), slog.Default()); err != nil {
 		return fmt.Errorf("failed: %w", err)
 	}
+	// The retention columns (audit_logs.timestamp, budget_alert_events.
+	// window_start) are copied as-is and canonicalized here, where a collision
+	// of two spellings of the same alert window can be resolved.
+	if err := db.NormalizeRetentionTimestamps(ctx, dstDB.SQL(), dstDB.Dialect(), slog.Default()); err != nil {
+		return fmt.Errorf("failed: %w", err)
+	}
 	fmt.Println("done")
 
 	fmt.Printf("\nMigration %s. %s total rows %s in %v.\n",

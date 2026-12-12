@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -230,10 +231,10 @@ func scanOrgSSOConfig(scanner interface{ Scan(...any) error }) (*OrgSSOConfig, e
 	cfg.GroupSync = groupSyncInt == 1
 
 	if err := jsonx.Unmarshal([]byte(scopesJSON), &cfg.Scopes); err != nil {
-		return nil, fmt.Errorf("unmarshal scopes: %w", err)
+		return nil, errors.New("unmarshal scopes: malformed JSON")
 	}
 	if err := jsonx.Unmarshal([]byte(allowedDomainsJSON), &cfg.AllowedDomains); err != nil {
-		return nil, fmt.Errorf("unmarshal allowed_domains: %w", err)
+		return nil, errors.New("unmarshal allowed_domains: malformed JSON")
 	}
 
 	return &cfg, nil

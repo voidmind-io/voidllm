@@ -1,14 +1,18 @@
 package usage
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/metrics"
 	"github.com/voidmind-io/voidllm/internal/money"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
 )
@@ -227,79 +231,37 @@ func truncateForStorage(s string) string {
 	return s
 }
 
-// flush writes a batch of events to the database inside a single transaction.
-// Each event receives a new UUIDv7 ID. Nullable fields (TeamID, UserID,
-// ServiceAccountID, CostEstimate, TTFT_MS, TokensPerSecond) are stored as SQL
-// NULL when empty or nil.
+// flush writes a batch of events and their hourly rollup increments to the
+// database inside a single transaction, so usage_hourly never disagrees with
+// usage_events. Each event receives a new UUIDv7 ID. Nullable fields (TeamID,
+// UserID, ServiceAccountID, CostEstimate, TTFT_MS, TokensPerSecond) are stored
+// as SQL NULL when empty or nil.
+//
+// Usage events are never sacrificed for a rollup: when the combined
+// transaction fails, the events are retried alone in their own transaction.
+// Event IDs are generated once per batch and inserted with ON CONFLICT DO
+// NOTHING, so a retry after an ambiguous commit cannot duplicate events. A
+// rollup that could not be written is logged at error level and counted in
+// UsageRollupFailuresTotal; usage_hourly then lacks that batch while
+// usage_events is complete. Only when the events cannot be stored either is
+// the batch dropped and counted in UsageEventsDroppedTotal.
 func (l *Logger) flush(events []Event) error {
-	p := l.database.Dialect().Placeholder
-
-	query := "INSERT INTO usage_events " +
-		"(id, key_id, key_type, org_id, team_id, user_id, service_account_id, " +
-		"model_name, prompt_tokens, completion_tokens, total_tokens, " +
-		"cached_read_tokens, cache_write_tokens, " +
-		"cost_estimate, request_duration_ms, ttft_ms, tokens_per_second, status_code, request_id, " +
-		"requested_model_name, created_at) " +
-		"VALUES (" +
-		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " +
-		p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", " +
-		p(9) + ", " + p(10) + ", " + p(11) + ", " +
-		p(12) + ", " + p(13) + ", " +
-		p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " + p(18) + ", " + p(19) + ", " +
-		p(20) + ", " + p(21) + ")"
-
 	ctx := context.Background()
 
-	if err := l.database.WithTx(ctx, func(q db.Querier) error {
-		for _, ev := range events {
-			id, err := uuid.NewV7()
-			if err != nil {
-				return fmt.Errorf("usage flush: generate id: %w", err)
-			}
-
-			teamID := nullableString(ev.TeamID)
-			userID := nullableString(ev.UserID)
-			saID := nullableString(ev.ServiceAccountID)
-
-			_, err = q.ExecContext(ctx, query,
-				id.String(),
-				ev.KeyID,
-				ev.KeyType,
-				ev.OrgID,
-				teamID,
-				userID,
-				saID,
-				ev.ModelName,
-				ev.PromptTokens,
-				ev.CompletionTokens,
-				ev.TotalTokens,
-				ev.CachedReadTokens,
-				ev.CacheWriteTokens,
-				ev.CostEstimate,
-				ev.DurationMS,
-				ev.TTFT_MS,
-				ev.TokensPerSecond,
-				ev.StatusCode,
-				ev.RequestID,
-				ev.RequestedModelName,
-				db.FormatTimestamp(ev.CreatedAt),
-			)
-			if err != nil {
-				return fmt.Errorf("usage flush: insert event: %w", err)
-			}
+	ids := make([]string, len(events))
+	for i := range events {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return fmt.Errorf("usage flush: generate id: %w", err)
 		}
-		return nil
-	}); err != nil {
-		return err
+		ids[i] = id.String()
 	}
 
-	// Aggregate the flushed events into hourly rollup buckets. The bucket hour
-	// is derived from each event's own CreatedAt (stamped when the event was
+	// Aggregate the events into hourly rollup buckets. The bucket hour is
+	// derived from each event's own CreatedAt (stamped when the event was
 	// logged, not when the batch happened to flush), so a request made near an
 	// hour boundary is bucketed by when it actually happened rather than by
-	// how long it sat in the flush buffer. Rollup failures are logged but do
-	// not fail the flush; raw usage_events remain the source of truth and
-	// rollups can be recomputed from them.
+	// how long it sat in the flush buffer.
 	rollups := make(map[rollupKey]*db.HourlyRollup)
 
 	for _, ev := range events {
@@ -333,17 +295,104 @@ func (l *Logger) flush(events []Event) error {
 		}
 	}
 
-	for _, r := range rollups {
-		if err := l.database.UpsertUsageHourly(ctx, *r); err != nil {
-			l.log.LogAttrs(ctx, slog.LevelError, "upsert hourly rollup failed",
-				slog.String("key_id", r.KeyID),
-				slog.String("model", r.ModelName),
-				slog.String("bucket_hour", r.BucketHour),
-				slog.String("error", err.Error()),
-			)
+	// Buckets are written in a stable order so concurrent flushers cannot
+	// deadlock on each other's row locks.
+	keys := make([]rollupKey, 0, len(rollups))
+	for k := range rollups {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b rollupKey) int {
+		return cmp.Or(
+			cmp.Compare(a.BucketHour, b.BucketHour),
+			cmp.Compare(a.KeyID, b.KeyID),
+			cmp.Compare(a.ModelName, b.ModelName),
+		)
+	})
+
+	err := l.database.WithTx(ctx, func(q db.Querier) error {
+		if err := l.insertEvents(ctx, q, events, ids); err != nil {
+			return err
 		}
+		for _, k := range keys {
+			if err := l.database.UpsertUsageHourlyQ(ctx, q, *rollups[k]); err != nil {
+				return fmt.Errorf("usage flush: upsert hourly rollup (key %s, model %s, hour %s): %w",
+					k.KeyID, k.ModelName, k.BucketHour, err)
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		return nil
 	}
 
+	eventsErr := l.database.WithTx(ctx, func(q db.Querier) error {
+		return l.insertEvents(ctx, q, events, ids)
+	})
+	if eventsErr != nil {
+		metrics.UsageEventsDroppedTotal.Add(float64(len(events)))
+		return errors.Join(err, eventsErr)
+	}
+
+	metrics.UsageRollupFailuresTotal.Inc()
+	l.log.LogAttrs(ctx, slog.LevelError,
+		"usage rollup failed, events stored without their hourly rollup",
+		slog.Int("count", len(events)),
+		slog.String("error", err.Error()),
+	)
+	return nil
+}
+
+// insertEvents inserts events into usage_events through q under the given IDs.
+// An event whose ID already exists is skipped, which makes a retry idempotent.
+func (l *Logger) insertEvents(ctx context.Context, q db.Querier, events []Event, ids []string) error {
+	p := l.database.Dialect().Placeholder
+
+	query := "INSERT INTO usage_events " +
+		"(id, key_id, key_type, org_id, team_id, user_id, service_account_id, " +
+		"model_name, prompt_tokens, completion_tokens, total_tokens, " +
+		"cached_read_tokens, cache_write_tokens, " +
+		"cost_estimate, request_duration_ms, ttft_ms, tokens_per_second, status_code, request_id, " +
+		"requested_model_name, created_at) " +
+		"VALUES (" +
+		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " +
+		p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", " +
+		p(9) + ", " + p(10) + ", " + p(11) + ", " +
+		p(12) + ", " + p(13) + ", " +
+		p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " + p(18) + ", " + p(19) + ", " +
+		p(20) + ", " + p(21) + ") ON CONFLICT (id) DO NOTHING"
+
+	for i, ev := range events {
+		teamID := nullableString(ev.TeamID)
+		userID := nullableString(ev.UserID)
+		saID := nullableString(ev.ServiceAccountID)
+
+		_, err := q.ExecContext(ctx, query,
+			ids[i],
+			ev.KeyID,
+			ev.KeyType,
+			ev.OrgID,
+			teamID,
+			userID,
+			saID,
+			ev.ModelName,
+			ev.PromptTokens,
+			ev.CompletionTokens,
+			ev.TotalTokens,
+			ev.CachedReadTokens,
+			ev.CacheWriteTokens,
+			ev.CostEstimate,
+			ev.DurationMS,
+			ev.TTFT_MS,
+			ev.TokensPerSecond,
+			ev.StatusCode,
+			ev.RequestID,
+			ev.RequestedModelName,
+			db.FormatTimestamp(ev.CreatedAt),
+		)
+		if err != nil {
+			return fmt.Errorf("usage flush: insert event: %w", err)
+		}
+	}
 	return nil
 }
 

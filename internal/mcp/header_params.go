@@ -275,22 +275,9 @@ func (w *headerParamWalker) walk(node any, path []string, reachable bool, depth 
 	return nil
 }
 
-// maxHeaderParamNameInError bounds how much of an x-mcp-header annotation
-// name — upstream-controlled schema content — is embedded, via %q, into a
-// diagnostic error message recordAnnotation produces. Those strings flow
-// into a Warn log line (FilterHeaderParamTools), so an attacker-controlled
-// schema property must never be able to inflate a log line without limit
-// merely by choosing a long "x-mcp-header" value. The bound is applied
-// unconditionally, at the top of recordAnnotation, rather than relying on
-// MaxParamHeaderNameLength (the length constraint this package enforces on
-// a VALID annotation) to do that job indirectly: a name can fail an earlier
-// check — "not statically reachable", a duplicate, a bad "type" — without
-// the MaxParamHeaderNameLength check ever running at all, so that check
-// alone cannot bound every error text this function can produce; the
-// assertion must not depend on which check happens to run, or in which
-// order. Set well above MaxParamHeaderNameLength (64) so a valid name is
-// always shown in full, and small enough that even a multi-megabyte schema
-// property cannot turn one Warn line into an unbounded write.
+// maxHeaderParamNameInError bounds how much of an upstream-controlled tool
+// name is embedded into the Warn log line FilterHeaderParamTools emits, so an
+// attacker-controlled schema cannot inflate a log line without limit.
 const maxHeaderParamNameInError = 128
 
 // truncateForError bounds s to at most maxHeaderParamNameInError bytes for
@@ -310,33 +297,31 @@ func truncateForError(s string) string {
 // (the schema object it sits on, so "type" can be read alongside it),
 // appends it to w.params on success, and returns an error wrapping
 // ErrHeaderParamConstraint on any violation — see ToolHeaderParams' own doc
-// for the full constraint list this enforces. Every error text below embeds
-// safeName, never name itself — see maxHeaderParamNameInError's doc for why
-// that bound is applied before any of these checks run, not only to the
-// ones the length constraint would otherwise happen to gate.
+// for the full constraint list this enforces. Error texts name only the
+// violated constraint, never the annotation name or any schema value, because
+// they flow into a Warn log line (FilterHeaderParamTools).
 func (w *headerParamWalker) recordAnnotation(node map[string]any, rawName any, path []string, reachable bool) error {
 	name, ok := rawName.(string)
 	if !ok || name == "" {
 		return fmt.Errorf("%w: x-mcp-header value must be a non-empty JSON string", ErrHeaderParamConstraint)
 	}
-	safeName := truncateForError(name)
 	if !reachable || len(path) == 0 {
 		// len(path) == 0 means this annotation sits directly on the
 		// schema's own root: no "properties" key ever led the walk here, so
 		// there is no annotated PROPERTY for it to describe (see
 		// ToolHeaderParams' own doc) — rejected the same way as any other
 		// unreachable annotation.
-		return fmt.Errorf("%w: x-mcp-header on %q is not statically reachable", ErrHeaderParamConstraint, safeName)
+		return fmt.Errorf("%w: x-mcp-header annotation is not statically reachable", ErrHeaderParamConstraint)
 	}
 	if len(name) > MaxParamHeaderNameLength || !IsHTTPToken(name) {
-		return fmt.Errorf("%w: x-mcp-header value %q is not a valid HTTP token of at most %d bytes",
-			ErrHeaderParamConstraint, safeName, MaxParamHeaderNameLength)
+		return fmt.Errorf("%w: x-mcp-header value is not a valid HTTP token of at most %d bytes",
+			ErrHeaderParamConstraint, MaxParamHeaderNameLength)
 	}
 
 	lower := strings.ToLower(name)
 	if _, dup := w.seen[lower]; dup {
-		return fmt.Errorf("%w: x-mcp-header name %q collides case-insensitively with another annotation in this schema",
-			ErrHeaderParamConstraint, safeName)
+		return fmt.Errorf("%w: x-mcp-header name collides case-insensitively with another annotation in this schema",
+			ErrHeaderParamConstraint)
 	}
 
 	var kind HeaderParamKind
@@ -352,8 +337,8 @@ func (w *headerParamWalker) recordAnnotation(node map[string]any, rawName any, p
 		// HeaderParamKind's doc), any other primitive or composite type, and
 		// the JSON-Schema array form ["string","null"] — a type assertion to
 		// string fails for a non-string JSON value, landing here too.
-		return fmt.Errorf("%w: x-mcp-header property %q must declare type exactly one of string/integer/boolean",
-			ErrHeaderParamConstraint, safeName)
+		return fmt.Errorf("%w: x-mcp-header property must declare type exactly one of string/integer/boolean",
+			ErrHeaderParamConstraint)
 	}
 
 	w.seen[lower] = struct{}{}
@@ -394,14 +379,10 @@ func FilterHeaderParamTools(ctx context.Context, serverID string, tools []Tool) 
 	for _, tool := range tools {
 		hp, err := ToolHeaderParams(tool.InputSchema)
 		if err != nil {
-			// tool.Name is upstream-controlled, exactly like the x-mcp-header
-			// annotation names truncateForError already bounds inside
-			// ToolHeaderParams' own error text (see that function's doc) — an
-			// attacker-controlled server must not be able to inflate this Warn
-			// line without limit merely by choosing a long tool name
-			// (docs/mcp-v2.md review round, Fund 4). Reusing truncateForError
-			// here, rather than a second length constant and helper, keeps the
-			// two call sites bounded identically.
+			// tool.Name is upstream-controlled, so truncateForError bounds it to
+			// keep an attacker-controlled server from inflating this Warn line
+			// without limit. err names only the violated constraint, never the
+			// annotation name or any schema value.
 			slog.Default().LogAttrs(ctx, slog.LevelWarn, "mcp: tool excluded from tools/list: x-mcp-header constraint violation",
 				slog.String("server_id", serverID),
 				slog.String("tool_name", truncateForError(tool.Name)),

@@ -65,11 +65,11 @@ func TestCodeMode_NoOutputSchemaIsInferredForPerUserServers(t *testing.T) {
 	// The inference hook runs in a goroutine that outlives the call.
 	time.Sleep(300 * time.Millisecond)
 
-	schemas, err := database.GetAllOutputSchemas(ctx, sv.ID, time.Hour)
+	schemasByID, err := database.GetAllOutputSchemasBatch(ctx, []string{sv.ID}, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(schemas) != 0 {
+	if schemas := schemasByID[sv.ID]; len(schemas) != 0 {
 		t.Errorf("an output schema of a per-user server was stored: %v", schemas)
 	}
 

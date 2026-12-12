@@ -1,8 +1,11 @@
 package proxy
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -217,4 +220,33 @@ func GetAdapter(provider string) Adapter {
 	default:
 		return nil
 	}
+}
+
+// transformErrCategory maps a TransformRequest or TransformResponse error to a
+// fixed, content-free category that is safe to log. Adapter errors may wrap
+// JSON-library or upstream errors whose text can contain payload bytes, so
+// err.Error() is never logged directly.
+func transformErrCategory(err error) string {
+	var clientErr *clientRequestError
+	if errors.As(err, &clientErr) {
+		return clientErr.Error()
+	}
+	return "transform_failed"
+}
+
+// ioErrCategory maps a body read or stream scan error to a fixed, content-free
+// category that is safe to log. The error text itself is never used.
+func ioErrCategory(err error) string {
+	var netErr net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, bufio.ErrTooLong):
+		return "size_limit"
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return "timeout"
+	}
+	return "read_failed"
 }

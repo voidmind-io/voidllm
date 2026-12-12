@@ -197,34 +197,10 @@ func isReservedMCPHeader(name string) bool {
 	return reservedMCPProtocolHeaders[lower] || strings.HasPrefix(lower, reservedMCPParamHeaderPrefix)
 }
 
-// validMCPProtocolVersion reports whether raw is an accepted protocol_version
-// value: the empty string or "auto" (both mean "auto-detect via probeEra"),
-// or one of mcp.SupportedVersions() (a pin that skips auto-detection
-// entirely — see mcp.ResolvePinnedVersion).
-func validMCPProtocolVersion(raw string) bool {
-	if raw == "" || raw == "auto" {
-		return true
-	}
-	return mcp.Version(raw).Valid()
-}
-
-// mcpProtocolVersionChoices lists every accepted protocol_version value —
-// "auto" followed by mcp.SupportedVersions(), newest first — for use in
-// validation error messages.
-func mcpProtocolVersionChoices() []string {
-	supported := mcp.SupportedVersions()
-	choices := make([]string, 0, len(supported)+1)
-	choices = append(choices, "auto")
-	for _, v := range supported {
-		choices = append(choices, string(v))
-	}
-	return choices
-}
-
 // invalidMCPProtocolVersionMsg builds the validation error message for an
 // unrecognized protocol_version value, naming every accepted choice.
 func invalidMCPProtocolVersionMsg() string {
-	return "protocol_version must be one of: " + strings.Join(mcpProtocolVersionChoices(), ", ")
+	return "protocol_version must be one of: " + strings.Join(mcp.VersionChoices(), ", ")
 }
 
 // hostLookupTimeout bounds the DNS lookup done while validating a URL.
@@ -394,11 +370,11 @@ func validateAndNormalizeMCPServerRequest(c fiber.Ctx, req *createMCPServerReque
 	if msg := validateMCPAlias(req.Alias); msg != "" {
 		return fail(msg)
 	}
-	if !validMCPProtocolVersion(req.ProtocolVersion) {
+	if !mcp.ValidOrAuto(req.ProtocolVersion) {
 		return fail(invalidMCPProtocolVersionMsg())
 	}
 	if req.ProtocolVersion == "" {
-		req.ProtocolVersion = "auto"
+		req.ProtocolVersion = mcp.VersionAuto
 	}
 
 	at := req.AuthType
@@ -1109,7 +1085,7 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 			"auth_header cannot override MCP protocol headers")
 	}
 	if req.ProtocolVersion != nil {
-		if !validMCPProtocolVersion(*req.ProtocolVersion) {
+		if !mcp.ValidOrAuto(*req.ProtocolVersion) {
 			return apierror.BadRequest(c, invalidMCPProtocolVersionMsg())
 		}
 		if *req.ProtocolVersion == "" {
@@ -2022,13 +1998,42 @@ func (h *Handler) TestMCPServerConnection(c fiber.Ctx) error {
 		}
 		return c.JSON(testMCPServerResponse{
 			Success: false,
-			Error:   mcp.SanitizeDialError(probeErr).Error(),
+			Error:   testConnectionErrorMessage(probeErr),
 		})
 	}
 	return c.JSON(testMCPServerResponse{
 		Success: true,
 		Tools:   len(listing.Tools),
 	})
+}
+
+// mcpProtocolVersionsResponse is the response body of ListMCPProtocolVersions.
+type mcpProtocolVersionsResponse struct {
+	// SupportedProtocolVersions lists every MCP specification revision VoidLLM
+	// understands, newest first. A server's protocol_version is either
+	// "auto" or one of these values.
+	SupportedProtocolVersions []string `json:"supported_protocol_versions"`
+}
+
+// ListMCPProtocolVersions handles GET /api/v1/mcp-servers/protocol-versions.
+// It returns the MCP specification revisions a server's protocol_version may
+// be pinned to, so clients render the same list the API validates against.
+//
+// @Summary      List supported MCP protocol versions
+// @Description  Returns the MCP specification revisions VoidLLM understands, newest first. A server's protocol_version is "auto" (the default, auto-detect) or one of these values.
+// @Tags         mcp-servers
+// @Produce      json
+// @Success      200  {object}  mcpProtocolVersionsResponse
+// @Failure      401  {object}  swaggerErrorResponse
+// @Security     BearerAuth
+// @Router       /mcp-servers/protocol-versions [get]
+func (h *Handler) ListMCPProtocolVersions(c fiber.Ctx) error {
+	supported := mcp.SupportedVersions()
+	versions := make([]string, len(supported))
+	for i, v := range supported {
+		versions[i] = string(v)
+	}
+	return c.JSON(mcpProtocolVersionsResponse{SupportedProtocolVersions: versions})
 }
 
 // ListMCPServerHealth handles GET /api/v1/mcp-servers/health.
@@ -2118,4 +2123,36 @@ func callerUserID(c fiber.Ctx) string {
 		return ki.UserID
 	}
 	return ""
+}
+
+// testConnectionErrorMessage maps a failed connection-test probe to an admin
+// readable message built only from fixed text. The probe error itself is never
+// echoed, because it can quote upstream response bytes or remote addresses.
+func testConnectionErrorMessage(err error) string {
+	sanitized := mcp.SanitizeTransportError(err)
+	var te *mcp.TransportError
+	if !errors.As(sanitized, &te) {
+		return sanitized.Error()
+	}
+	switch te.Category() {
+	case "connection_refused":
+		return "connection refused by the server"
+	case "connection_reset":
+		return "connection reset by the server"
+	case "timeout":
+		return "timed out"
+	case "canceled":
+		return "request canceled"
+	case "dns_failed":
+		return "DNS lookup failed"
+	case "tls_failed":
+		return "TLS handshake failed"
+	case "read_failed":
+		return "failed to read the server response"
+	case "duplicate_tool":
+		return "server listed the same tool name more than once"
+	case "tools_list_limit":
+		return "server tool listing exceeded the allowed limits"
+	}
+	return "connection to the server failed"
 }

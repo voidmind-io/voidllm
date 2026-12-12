@@ -241,7 +241,7 @@ type bedrockResponseBlock struct {
 func (a *BedrockAdapter) TransformRequest(body []byte, _ Model) ([]byte, error) {
 	var doc map[string]jsonx.RawMessage
 	if err := jsonx.Unmarshal(body, &doc); err != nil {
-		return nil, errors.New("bedrock transform request: malformed body")
+		return nil, newClientRequestError("request body is not valid JSON")
 	}
 
 	if raw, ok := doc["model"]; ok {

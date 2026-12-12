@@ -152,7 +152,18 @@ curl -X PATCH https://voidllm.example.com/api/v1/mcp-servers/{id} \
   -d '{"protocol_version": "2025-11-25"}'
 ```
 
-Leave it unset, or set it to `auto` (the default either way), for every normal setup. Valid values are `auto` or one of the specification revisions VoidLLM understands: `2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28`.
+Leave it unset, or set it to `auto` (the default either way), for every normal setup. Valid values are `auto` or one of the specification revisions in the table below. The list comes from one place in the code, so the YAML configuration, the Admin API, and the Admin UI always accept the same values.
+
+<a id="supported-protocol-versions"></a>
+
+| Revision | Notes |
+|---|---|
+| `2026-07-28` | Stateless core: no initialize handshake, per-request metadata |
+| `2025-11-25` | Initialize handshake, tasks and URL-mode elicitation |
+| `2025-06-18` | Initialize handshake, `MCP-Protocol-Version` header, OAuth resource server model |
+| `2025-03-26` | Streamable HTTP, the oldest revision VoidLLM understands |
+
+`GET /api/v1/mcp-servers/protocol-versions` (any authenticated user) returns the same list as `supported_protocol_versions`, newest first.
 
 ## Tool Blocklist
 
