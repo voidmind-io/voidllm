@@ -382,15 +382,22 @@ func TestToolCache_Invalidate_Unknown(t *testing.T) {
 		t.Fatalf("GetTools: %v", err)
 	}
 
+	// An entry that is present but empty must be told apart from an absent one.
+	cache.SetTools("empty", nil)
+
 	// Invalidating an alias that was never fetched must not panic and must
 	// leave other entries alone.
 	cache.Invalidate("nonexistent")
 
-	if n := cache.ToolCount("srv"); n != 1 {
-		t.Errorf("ToolCount(srv) after invalidating unknown alias = %d, want 1", n)
+	all := cache.GetAllTools()
+	if _, ok := all["nonexistent"]; ok {
+		t.Error("nonexistent present in GetAllTools after Invalidate, want absent")
 	}
-	if n := cache.ToolCount("nonexistent"); n != 0 {
-		t.Errorf("ToolCount(nonexistent) = %d, want 0", n)
+	if got := all["srv"]; len(got) != 1 {
+		t.Errorf("srv tools after invalidating unknown alias = %d, want 1", len(got))
+	}
+	if _, ok := all["empty"]; !ok {
+		t.Error("empty entry vanished after invalidating an unrelated alias")
 	}
 }
 

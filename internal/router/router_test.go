@@ -1316,6 +1316,8 @@ func TestPick_ConcurrentRoundRobin(t *testing.T) {
 	const callsEach = 50
 	var wg sync.WaitGroup
 	var empty, total atomic.Int64
+	var firstMu sync.Mutex
+	firsts := map[string]int{}
 
 	for range goroutines {
 		wg.Add(1)
@@ -1326,7 +1328,11 @@ func TestPick_ConcurrentRoundRobin(t *testing.T) {
 				total.Add(1)
 				if len(got) != len(m.Deployments) {
 					empty.Add(1)
+					continue
 				}
+				firstMu.Lock()
+				firsts[got[0].Name]++
+				firstMu.Unlock()
 			}
 		}()
 	}
@@ -1338,6 +1344,12 @@ func TestPick_ConcurrentRoundRobin(t *testing.T) {
 	}
 	if got, want := total.Load(), int64(goroutines*callsEach); got != want {
 		t.Errorf("Pick calls = %d, want %d", got, want)
+	}
+	// A shared counter rotates the head of the list: every deployment leads.
+	for _, d := range m.Deployments {
+		if firsts[d.Name] == 0 {
+			t.Errorf("deployment %q never led a Pick; round-robin did not rotate (leaders: %v)", d.Name, firsts)
+		}
 	}
 }
 

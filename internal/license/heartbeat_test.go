@@ -556,16 +556,32 @@ func TestHeartbeatHTTPErrorStatus(t *testing.T) {
 // that shuts down the background goroutine cleanly and without panicking.
 // The initial 1-minute delay means the heartbeat never actually fires in this test.
 func TestStartHeartbeatStops(t *testing.T) {
-	t.Parallel()
+	// Not parallel: shortens the package-level activationDelay.
+	origActivation := activationDelay
+	activationDelay = time.Millisecond
+	t.Cleanup(func() { activationDelay = origActivation })
+	origInitial := initialDelay
+	initialDelay = 200 * time.Millisecond
+	t.Cleanup(func() { initialDelay = origInitial })
 
-	srv := mockVerifyServer(t, verifyResponse{Status: "active", Plan: "enterprise"})
+	var requests atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(verifyResponse{Status: "active", Plan: "enterprise"}); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
 
 	holder := newCommunityHolder()
+	trigger := make(chan struct{}, 1)
 
 	cfg := HeartbeatConfig{
 		ServerURL: srv.URL,
 		Interval:  24 * time.Hour,
 		Log:       discardLogger(),
+		Trigger:   trigger,
 	}
 
 	stop := StartHeartbeat(holder, "test-key", cfg)
@@ -583,8 +599,16 @@ func TestStartHeartbeatStops(t *testing.T) {
 		t.Fatal("stop function did not return within 5s")
 	}
 
+	// A trigger after stop must not wake anything up, and the initial delay
+	// elapses with no heartbeat sent.
+	trigger <- struct{}{}
+	time.Sleep(500 * time.Millisecond)
+
+	if n := requests.Load(); n != 0 {
+		t.Errorf("verify server received %d requests, want 0 (no heartbeat may fire after an immediate stop)", n)
+	}
 	if got := holder.Load().Edition(); got != EditionCommunity {
-		t.Errorf("edition after immediate stop = %q, want %q (no heartbeat should have fired)", got, EditionCommunity)
+		t.Errorf("edition after immediate stop = %q, want %q", got, EditionCommunity)
 	}
 }
 

@@ -1,6 +1,7 @@
 package cache_test
 
 import (
+	"reflect"
 	"sync"
 	"testing"
 
@@ -365,15 +366,18 @@ func TestConcurrencyLoadAll(t *testing.T) {
 
 	wg.Add(writers + readers)
 
+	writerMap := func(id int) map[string]string {
+		return map[string]string{
+			"k1":                      "v1",
+			"k2":                      "v2",
+			string(rune('a' + id%26)): "x",
+		}
+	}
+
 	for i := range writers {
 		go func(id int) {
 			defer wg.Done()
-			m := map[string]string{
-				"k1":                      "v1",
-				"k2":                      "v2",
-				string(rune('a' + id%26)): "x",
-			}
-			c.LoadAll(m)
+			c.LoadAll(writerMap(id))
 		}(i)
 	}
 
@@ -390,14 +394,23 @@ func TestConcurrencyLoadAll(t *testing.T) {
 
 	wg.Wait()
 
-	// The surviving contents are those of the last LoadAll: k1, k2 and one
-	// writer-specific key.
-	if got := c.Len(); got != 3 {
-		t.Errorf("Len after concurrent LoadAll = %d, want 3", got)
-	}
-	for k, want := range map[string]string{"k1": "v1", "k2": "v2"} {
-		if v, ok := c.Get(k); !ok || v != want {
-			t.Errorf("Get(%s) = (%q, %v), want (%q, true)", k, v, ok, want)
+	// The surviving contents must equal exactly one writer's map.
+	got := map[string]string{}
+	c.Range(func(k, v string) bool {
+		got[k] = v
+		return true
+	})
+	matched := false
+	for i := range writers {
+		if reflect.DeepEqual(got, writerMap(i)) {
+			matched = true
+			break
 		}
+	}
+	if !matched {
+		t.Errorf("final contents %v match no writer's map", got)
+	}
+	if c.Len() != len(writerMap(0)) {
+		t.Errorf("Len = %d, want %d", c.Len(), len(writerMap(0)))
 	}
 }

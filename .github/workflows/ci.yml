@@ -12,6 +12,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
     services:
@@ -76,6 +77,7 @@ jobs:
 
   test-arm64:
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
     permissions:
       contents: read
     services:

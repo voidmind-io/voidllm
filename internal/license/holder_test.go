@@ -134,14 +134,18 @@ func TestHolderConcurrency(t *testing.T) {
 
 	wg.Wait()
 
+	// Sequential stores after the concurrent phase: each must be what the
+	// next Load observes.
+	h.Store(dev)
+	if got := h.Load().Edition(); got != license.EditionDev {
+		t.Errorf("Load() after Store(dev) = %q, want %q", got, license.EditionDev)
+	}
+	h.Store(community)
+	if got := h.Load().Edition(); got != license.EditionCommunity {
+		t.Errorf("Load() after Store(community) = %q, want %q", got, license.EditionCommunity)
+	}
+
 	if n := bad.Load(); n != 0 {
 		t.Errorf("%d Load() calls returned nil or an unexpected edition", n)
-	}
-	final := h.Load()
-	if final == nil {
-		t.Fatal("final Load() = nil")
-	}
-	if ed := final.Edition(); ed != license.EditionCommunity && ed != license.EditionDev {
-		t.Errorf("final edition = %q, want community or dev", ed)
 	}
 }

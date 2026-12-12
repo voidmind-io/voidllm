@@ -741,6 +741,7 @@ func TestUserToolCache_InvalidationIsPerPair(t *testing.T) {
 	}
 
 	// A server wide invalidation reaches a fetch of a user that has no entry yet.
+	release2 := make(chan struct{})
 	c2 := mcp.NewUserToolCache(func(_ context.Context, _, userID string) (*mcp.ToolListing, error) {
 		n := calls.Add(1)
 		started <- struct{}{}
@@ -758,8 +759,6 @@ func TestUserToolCache_InvalidationIsPerPair(t *testing.T) {
 		t.Errorf("tools = %+v, want the listing of the repeated fetch (v3)", tools)
 	}
 }
-
-var release2 = make(chan struct{})
 
 func TestUserToolCache_GivesUpWhenInvalidatedAgainAndAgain(t *testing.T) {
 	t.Parallel()

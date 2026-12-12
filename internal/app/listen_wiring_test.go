@@ -39,14 +39,20 @@ const listenWiringListChangedEvent = "event: message\n" +
 func listenWiringServer(t *testing.T, connected chan<- struct{}, body string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		connected <- struct{}{}
+		select {
+		case connected <- struct{}{}:
+		default:
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(body))
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	}))
-	t.Cleanup(srv.Close)
+	t.Cleanup(func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	})
 	return srv
 }
 
@@ -90,6 +96,10 @@ func TestReconcileMCPListenTargets_NilManager_NoOp(t *testing.T) {
 
 	b := &Application{mcpServerCache: serverCache, mcpTransportCache: transportCache}
 	b.reconcileMCPListenTargets()
+	if b.mcpListenManager != nil {
+		b.mcpListenManager.Stop()
+		t.Error("reconcileMCPListenTargets created a ListenManager on a populated Application, want it left nil")
+	}
 
 	select {
 	case <-connected:

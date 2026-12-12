@@ -637,14 +637,47 @@ func TestServer_SetOnToolsList_ConcurrentAccess(t *testing.T) {
 
 	wg.Wait()
 
-	// The last write per goroutine is a nil hook (i=9 is odd), so the server
-	// must serve the registered tool unmodified.
+	toolNames := func() []string {
+		t.Helper()
+		resp := callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+		assertNoError(t, resp)
+		raw, _ := resultMap(t, resp)["tools"].([]any)
+		names := make([]string, 0, len(raw))
+		for _, e := range raw {
+			if m, ok := e.(map[string]any); ok {
+				if n, ok := m["name"].(string); ok {
+					names = append(names, n)
+				}
+			}
+		}
+		return names
+	}
+	contains := func(names []string, want string) bool {
+		for _, n := range names {
+			if n == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	// State left by the concurrent phase (hook is nil or identity): the
+	// registered tool is served unmodified.
+	if got := toolNames(); len(got) != 1 || got[0] != "concurrent_tool" {
+		t.Errorf("tools after concurrent hook swaps = %v, want [concurrent_tool]", got)
+	}
+
+	// A hook installed afterwards must visibly take effect.
+	s.SetOnToolsList(func(_ context.Context, tools []mcp.Tool) []mcp.Tool {
+		return append(tools, mcp.Tool{Name: "marker_tool", InputSchema: mcp.ObjectSchema(nil)})
+	})
+	if got := toolNames(); !contains(got, "marker_tool") || !contains(got, "concurrent_tool") {
+		t.Errorf("tools with marker hook = %v, want concurrent_tool and marker_tool", got)
+	}
+
 	s.SetOnToolsList(nil)
-	resp := callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
-	assertNoError(t, resp)
-	toolsRaw, _ := resultMap(t, resp)["tools"].([]any)
-	if len(toolsRaw) != 1 {
-		t.Errorf("tools count after concurrent hook swaps = %d, want 1", len(toolsRaw))
+	if got := toolNames(); contains(got, "marker_tool") {
+		t.Errorf("tools after removing hook = %v, want no marker_tool", got)
 	}
 }
 
