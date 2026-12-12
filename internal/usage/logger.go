@@ -1,9 +1,11 @@
 package usage
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -227,7 +229,8 @@ func truncateForStorage(s string) string {
 	return s
 }
 
-// flush writes a batch of events to the database inside a single transaction.
+// flush writes a batch of events and their hourly rollup increments to the
+// database inside a single transaction.
 // Each event receives a new UUIDv7 ID. Nullable fields (TeamID, UserID,
 // ServiceAccountID, CostEstimate, TTFT_MS, TokensPerSecond) are stored as SQL
 // NULL when empty or nil.
@@ -250,7 +253,62 @@ func (l *Logger) flush(events []Event) error {
 
 	ctx := context.Background()
 
-	if err := l.database.WithTx(ctx, func(q db.Querier) error {
+	// Aggregate the events into hourly rollup buckets. The bucket hour is
+	// derived from each event's own CreatedAt (stamped when the event was
+	// logged, not when the batch happened to flush), so a request made near an
+	// hour boundary is bucketed by when it actually happened rather than by
+	// how long it sat in the flush buffer.
+	rollups := make(map[rollupKey]*db.HourlyRollup)
+
+	for _, ev := range events {
+		bucketHour := db.FormatTimestamp(ev.CreatedAt.Truncate(time.Hour))
+		key := rollupKey{KeyID: ev.KeyID, ModelName: ev.ModelName, BucketHour: bucketHour}
+		r, exists := rollups[key]
+		if !exists {
+			r = &db.HourlyRollup{
+				OrgID:      ev.OrgID,
+				TeamID:     ev.TeamID,
+				UserID:     ev.UserID,
+				KeyID:      ev.KeyID,
+				ModelName:  ev.ModelName,
+				BucketHour: bucketHour,
+			}
+			rollups[key] = r
+		}
+		r.RequestCount++
+		r.PromptTokens += ev.PromptTokens
+		r.CompletionTokens += ev.CompletionTokens
+		r.TotalTokens += ev.TotalTokens
+		r.CachedReadTokens += ev.CachedReadTokens
+		r.CacheWriteTokens += ev.CacheWriteTokens
+		if ev.CostEstimate != nil {
+			r.CostSum += *ev.CostEstimate
+		}
+		r.DurationSumMS += float64(ev.DurationMS)
+		if ev.TTFT_MS != nil {
+			r.TTFTSumMS += float64(*ev.TTFT_MS)
+			r.TTFTCount++
+		}
+	}
+
+	// The events and their rollup increments commit or roll back together, so
+	// a failure can never leave usage_hourly behind usage_events (or ahead of
+	// it). A failed flush drops the whole batch and is logged by the caller.
+	// Buckets are written in a stable order so concurrent flushers cannot
+	// deadlock on each other's row locks.
+	keys := make([]rollupKey, 0, len(rollups))
+	for k := range rollups {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b rollupKey) int {
+		return cmp.Or(
+			cmp.Compare(a.BucketHour, b.BucketHour),
+			cmp.Compare(a.KeyID, b.KeyID),
+			cmp.Compare(a.ModelName, b.ModelName),
+		)
+	})
+
+	return l.database.WithTx(ctx, func(q db.Querier) error {
 		for _, ev := range events {
 			id, err := uuid.NewV7()
 			if err != nil {
@@ -288,63 +346,15 @@ func (l *Logger) flush(events []Event) error {
 				return fmt.Errorf("usage flush: insert event: %w", err)
 			}
 		}
-		return nil
-	}); err != nil {
-		return err
-	}
 
-	// Aggregate the flushed events into hourly rollup buckets. The bucket hour
-	// is derived from each event's own CreatedAt (stamped when the event was
-	// logged, not when the batch happened to flush), so a request made near an
-	// hour boundary is bucketed by when it actually happened rather than by
-	// how long it sat in the flush buffer. Rollup failures are logged but do
-	// not fail the flush; raw usage_events remain the source of truth and
-	// rollups can be recomputed from them.
-	rollups := make(map[rollupKey]*db.HourlyRollup)
-
-	for _, ev := range events {
-		bucketHour := db.FormatTimestamp(ev.CreatedAt.Truncate(time.Hour))
-		key := rollupKey{KeyID: ev.KeyID, ModelName: ev.ModelName, BucketHour: bucketHour}
-		r, exists := rollups[key]
-		if !exists {
-			r = &db.HourlyRollup{
-				OrgID:      ev.OrgID,
-				TeamID:     ev.TeamID,
-				UserID:     ev.UserID,
-				KeyID:      ev.KeyID,
-				ModelName:  ev.ModelName,
-				BucketHour: bucketHour,
+		for _, k := range keys {
+			if err := l.database.UpsertUsageHourlyQ(ctx, q, *rollups[k]); err != nil {
+				return fmt.Errorf("usage flush: upsert hourly rollup (key %s, model %s, hour %s): %w",
+					k.KeyID, k.ModelName, k.BucketHour, err)
 			}
-			rollups[key] = r
 		}
-		r.RequestCount++
-		r.PromptTokens += ev.PromptTokens
-		r.CompletionTokens += ev.CompletionTokens
-		r.TotalTokens += ev.TotalTokens
-		r.CachedReadTokens += ev.CachedReadTokens
-		r.CacheWriteTokens += ev.CacheWriteTokens
-		if ev.CostEstimate != nil {
-			r.CostSum += *ev.CostEstimate
-		}
-		r.DurationSumMS += float64(ev.DurationMS)
-		if ev.TTFT_MS != nil {
-			r.TTFTSumMS += float64(*ev.TTFT_MS)
-			r.TTFTCount++
-		}
-	}
-
-	for _, r := range rollups {
-		if err := l.database.UpsertUsageHourly(ctx, *r); err != nil {
-			l.log.LogAttrs(ctx, slog.LevelError, "upsert hourly rollup failed",
-				slog.String("key_id", r.KeyID),
-				slog.String("model", r.ModelName),
-				slog.String("bucket_hour", r.BucketHour),
-				slog.String("error", err.Error()),
-			)
-		}
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // nullableString converts an empty string to nil so it is stored as SQL NULL.
