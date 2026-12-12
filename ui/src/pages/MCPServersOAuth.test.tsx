@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Link, MemoryRouter, useLocation } from 'react-router-dom'
@@ -798,5 +798,131 @@ describe('PersonalMCPServersAdmin', () => {
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
     await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/api/v1/mcp-servers/p-1'))).toBe(true))
+  })
+})
+
+describe('client registration choice', () => {
+  async function pickRegistration(dialog: HTMLElement, label: RegExp) {
+    await userEvent.click(within(dialog).getByRole('combobox', { name: /client registration/i }))
+    await userEvent.click(await screen.findByRole('option', { name: label }))
+  }
+
+  async function openCreate(extra: Route[] = []) {
+    stubFetch([...baseRoutes('member', []), ...extra])
+    renderPage()
+    // The page settles once the org's servers were requested; the dialog form resets before that.
+    await waitFor(() => expect(calls.some((c) => c.url.includes('/orgs/org-1/mcp-servers'))).toBe(true))
+    await screen.findByText(/no mcp servers configured/i)
+    const dialog = await openAddDialog()
+    // Set directly: the dialog moves focus on re-renders, which can swallow typed keystrokes.
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /^name$/i }), { target: { value: 'Notes' } })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /^alias$/i }), { target: { value: 'notes' } })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /^url$/i }), { target: { value: 'https://notes.example.com/mcp' } })
+    await userEvent.click(within(dialog).getByRole('tab', { name: /sign in with oauth/i }))
+    await userEvent.click(within(dialog).getByRole('button', { name: /advanced/i }))
+    return dialog
+  }
+
+  it('sends the chosen registration on create', async () => {
+    const dialog = await openCreate([
+      { match: (u, m) => u.endsWith('/me/mcp-servers') && m === 'POST', body: server() },
+    ])
+    await pickRegistration(dialog, /dynamic registration/i)
+    await userEvent.click(within(dialog).getByRole('button', { name: /add server/i }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    expect(JSON.parse(calls.find((c) => c.method === 'POST')?.body ?? '{}').oauth_client_registration).toBe('dcr')
+  })
+
+  it('passes the selection to the check and shows mode, reason and the non-public note', async () => {
+    const dialog = await openCreate([
+      {
+        match: (u, m) => u.endsWith('/mcp-servers/oauth-check') && m === 'POST',
+        body: {
+          issuer: 'https://auth.example.com',
+          scopes: '',
+          client_mode: 'dcr',
+          redirect_uri: 'https://x/cb',
+          oauth_client_registration: 'auto',
+          client_metadata_public: false,
+          client_mode_reason: 'Dynamic registration is used because no public URL is set.',
+        },
+      },
+    ])
+    await userEvent.click(within(dialog).getByRole('button', { name: /check server/i }))
+    const info = await within(dialog).findByTestId('oauth-discovery')
+    expect(info).toHaveTextContent('dcr')
+    expect(within(info).getByTestId('oauth-mode-reason')).toHaveTextContent(/no public url/i)
+    expect(within(info).getByTestId('oauth-metadata-note')).toBeInTheDocument()
+    expect(JSON.parse(calls.find((c) => c.url.endsWith('/oauth-check'))?.body ?? '{}')).toEqual({
+      url: 'https://notes.example.com/mcp',
+      oauth_client_registration: 'auto',
+    })
+  })
+
+  it('shows no note when the metadata document is usable', async () => {
+    const dialog = await openCreate([
+      {
+        match: (u, m) => u.endsWith('/mcp-servers/oauth-check') && m === 'POST',
+        body: { issuer: 'i', scopes: '', client_mode: 'cimd', redirect_uri: 'https://x/cb', client_metadata_public: true },
+      },
+    ])
+    await userEvent.click(within(dialog).getByRole('button', { name: /check server/i }))
+    await within(dialog).findByTestId('oauth-discovery')
+    expect(within(dialog).queryByTestId('oauth-metadata-note')).not.toBeInTheDocument()
+    expect(within(dialog).queryByTestId('oauth-mode-reason')).not.toBeInTheDocument()
+  })
+
+  it('surfaces oauth_client_required plainly on create', async () => {
+    const dialog = await openCreate([
+      {
+        match: (u, m) => u.endsWith('/me/mcp-servers') && m === 'POST',
+        status: 400,
+        body: { error: { code: 'oauth_client_required', message: 'Enter a client ID: dynamic registration is not offered by this server.' } },
+      },
+    ])
+    await userEvent.click(within(dialog).getByRole('button', { name: /add server/i }))
+    expect(await screen.findByText(/enter a client id: dynamic registration/i)).toBeInTheDocument()
+  })
+
+  async function openEditWith(srv: Record<string, unknown>) {
+    stubFetch([
+      ...baseRoutes('member', [], { mine: [srv] }),
+      { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'not_connected' } },
+      { match: (u, m) => u.endsWith('/srv-1') && m === 'PATCH', body: srv },
+    ])
+    renderPage()
+    await userEvent.click(await screen.findByTitle('Edit server'))
+    const dialog = (await screen.findByRole('heading', { name: /edit mcp server/i })).closest('[role="dialog"]') as HTMLElement
+    await userEvent.click(within(dialog).getByRole('button', { name: /advanced/i }))
+    return dialog
+  }
+
+  it('sends the registration on edit only when changed', async () => {
+    const dialog = await openEditWith(server({ oauth_client_registration: 'cimd' }))
+    expect(within(dialog).getByRole('combobox', { name: /client registration/i })).toHaveTextContent(/client metadata document/i)
+    await pickRegistration(dialog, /dynamic registration/i)
+    await userEvent.click(within(dialog).getByRole('button', { name: /save changes/i }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true))
+    expect(JSON.parse(calls.find((c) => c.method === 'PATCH')?.body ?? '{}')).toEqual({ oauth_client_registration: 'dcr' })
+  })
+
+  it('does not send the registration on edit when unchanged', async () => {
+    const dialog = await openEditWith(server({ oauth_client_registration: 'cimd' }))
+    await userEvent.clear(within(dialog).getByRole('textbox', { name: /scopes/i }))
+    await userEvent.click(within(dialog).getByRole('button', { name: /save changes/i }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true))
+    expect(JSON.parse(calls.find((c) => c.method === 'PATCH')?.body ?? '{}')).toEqual({ oauth_scopes: '' })
+  })
+
+  it('shows the stored registration in the expanded row', async () => {
+    stubFetch([
+      ...baseRoutes('member', [], { mine: [server({ oauth_client_registration: 'dcr' })] }),
+      { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'not_connected' } },
+    ])
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: /expand row/i }))
+    const info = await screen.findByTestId('oauth-discovery')
+    expect(info).toHaveTextContent(/client registration/i)
+    expect(info).toHaveTextContent('Dynamic registration')
   })
 })

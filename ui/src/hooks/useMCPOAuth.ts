@@ -37,6 +37,12 @@ export interface MCPOAuthDiscovery {
   /** The redirect URI to register with the authorization server for a manual client. */
   redirect_uri: string
   redirect_uri_changed?: boolean
+  /** The registration choice the result was computed for: auto, cimd or dcr. */
+  oauth_client_registration?: string
+  /** False when this VoidLLM is not publicly reachable, so a metadata document cannot be used. */
+  client_metadata_public?: boolean
+  /** Why a mode was chosen, or the error text when no mode applies. */
+  client_mode_reason?: string
 }
 
 export interface MCPOAuthConnectResponse {
@@ -90,10 +96,12 @@ export function useMyMCPConnections() {
 
 export function useCheckMCPOAuth() {
   return useMutation({
-    mutationFn: (url: string) =>
+    mutationFn: ({ url, registration }: { url: string; registration?: string }) =>
       apiClient<MCPOAuthDiscovery>('/mcp-servers/oauth-check', {
         method: 'POST',
-        body: JSON.stringify({ url }),
+        body: JSON.stringify(
+          registration ? { url, oauth_client_registration: registration } : { url },
+        ),
         timeoutMs: OAUTH_TIMEOUT_MS,
       }),
   })

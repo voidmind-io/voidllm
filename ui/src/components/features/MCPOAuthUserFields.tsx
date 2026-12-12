@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Button } from '../ui/Button'
 import { ConfirmDialog } from '../ui/Dialog'
 import { Input } from '../ui/Input'
+import { Select } from '../ui/Select'
 import { MCPOAuthDiscoveryInfo } from './MCPOAuthDiscoveryInfo'
 import { useCheckMCPOAuth, describeOAuthApiError } from '../../hooks/useMCPOAuth'
 import type { MCPOAuthDiscovery } from '../../hooks/useMCPOAuth'
@@ -11,6 +12,9 @@ interface MCPOAuthUserFieldsProps {
   clientId: string
   clientSecret: string
   scopes: string
+  /** auto, cimd or dcr. */
+  registration: string
+  onRegistrationChange: (value: string) => void
   onClientIdChange: (value: string) => void
   onClientSecretChange: (value: string) => void
   onScopesChange: (value: string) => void
@@ -33,11 +37,19 @@ interface MCPOAuthUserFieldsProps {
  * discovery against the URL, and the manual client and scopes inside a
  * collapsed Advanced section.
  */
+const REGISTRATION_OPTIONS = [
+  { value: 'auto', label: 'Automatic (recommended)' },
+  { value: 'cimd', label: 'Client metadata document' },
+  { value: 'dcr', label: 'Dynamic registration' },
+]
+
 export function MCPOAuthUserFields({
   url,
   clientId,
   clientSecret,
   scopes,
+  registration,
+  onRegistrationChange,
   onClientIdChange,
   onClientSecretChange,
   onScopesChange,
@@ -62,7 +74,7 @@ export function MCPOAuthUserFields({
       setCheckError({ url: checked, message: 'Enter the server URL first.' })
       return
     }
-    check.mutate(checked, {
+    check.mutate({ url: checked, registration }, {
       onSuccess: (res) => setResult({ url: checked, discovery: res }),
       onError: (err) => setCheckError({ url: checked, message: describeOAuthApiError(err, 'Check failed') }),
     })
@@ -97,6 +109,18 @@ export function MCPOAuthUserFields({
         </button>
         {advancedOpen && (
           <div className="mt-3 space-y-4">
+            <div>
+              <Select
+                label="Client registration"
+                options={REGISTRATION_OPTIONS}
+                value={registration}
+                onChange={onRegistrationChange}
+                disabled={disabled}
+              />
+              <p className="text-xs text-text-tertiary mt-1">
+                Automatic uses the metadata document when this VoidLLM is publicly reachable, otherwise dynamic registration.
+              </p>
+            </div>
             <Input
               label="Client ID"
               value={clientId}
