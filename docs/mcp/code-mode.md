@@ -10,6 +10,8 @@ Code Mode lets AI agents write JavaScript to orchestrate multiple MCP tool calls
 
 ## Enable
 
+Code Mode is **off by default**. Set `settings.mcp.code_mode.enabled: true` in `voidllm.yaml` and restart VoidLLM to turn it on. While it is off, the MCP page in the UI shows that state, the per-server Code Mode toggles are disabled, and the tool cache (including "Refresh tools" for external servers) is unavailable. The built-in VoidLLM server can still be tested and its tools listed.
+
 ```yaml
 settings:
   mcp:
