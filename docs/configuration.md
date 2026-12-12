@@ -24,7 +24,8 @@ server:
   # "Client IP and trusted proxies" in the reverse proxy guide.
   # trusted_proxies: ["203.0.113.10"]  # exact proxy IPs or narrow CIDRs (or private / loopback / linklocal). Default: empty
   # proxy_header: X-Forwarded-For  # Header carrying the client address. Default: X-Forwarded-For
-  # public_url: "https://llm.example.com"  # Externally reachable base URL (https, no trailing slash). Optional; needed for per-user OAuth login to MCP servers. Default: empty
+  # public_url: "https://llm.example.com"  # Externally reachable base URL (https, no trailing slash). Optional; needed for per-user OAuth login to MCP servers. Default: empty. Env fallback: VOIDLLM_SERVER_PUBLIC_URL
+  # oauth_client_metadata_url: "https://docs.example.org/voidllm-client.json"  # Optional. https URL where the OAuth client metadata document is hosted when it cannot be fetched from public_url (internal instances). Used as the OAuth client id; requires public_url. Default: empty. Env fallback: VOIDLLM_SERVER_OAUTH_CLIENT_METADATA_URL
   proxy:
     port: 8080              # Proxy port — LLM clients connect here
     read_timeout: 30s
@@ -122,7 +123,7 @@ For config-less startup (no YAML file), these environment variables set the data
 
 When a YAML file is used, these two variables are not applied automatically. Set `database.dsn` and `database.driver` in the YAML, or reference them with `${VOIDLLM_DATABASE_DSN}` interpolation.
 
-`VOIDLLM_ADMIN_KEY`, `VOIDLLM_ENCRYPTION_KEY` and `VOIDLLM_LICENSE` are used as a fallback with a YAML file too: a value set in the YAML wins, otherwise the environment variable is used. `VOIDLLM_LICENSE` is ignored when `settings.license_file` is set. See [Settings](#settings).
+`VOIDLLM_SERVER_PUBLIC_URL` (`server.public_url`), `VOIDLLM_SERVER_OAUTH_CLIENT_METADATA_URL` (`server.oauth_client_metadata_url`), `VOIDLLM_ADMIN_KEY`, `VOIDLLM_ENCRYPTION_KEY` and `VOIDLLM_LICENSE` are used as a fallback with a YAML file too, and without one: a value set in the YAML wins, otherwise the environment variable is used. The two URL values are validated like their YAML counterparts. `VOIDLLM_LICENSE` is ignored when `settings.license_file` is set. See [Settings](#settings).
 
 ## Models
 

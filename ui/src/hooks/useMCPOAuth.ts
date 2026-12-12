@@ -37,6 +37,12 @@ export interface MCPOAuthDiscovery {
   /** The redirect URI to register with the authorization server for a manual client. */
   redirect_uri: string
   redirect_uri_changed?: boolean
+  /** The registration choice the result was computed for: auto, cimd or dcr. */
+  oauth_client_registration?: string
+  /** False when the client metadata document is not publicly reachable. */
+  client_metadata_public?: boolean
+  /** Why a mode was chosen, or the error text when no mode applies. */
+  client_mode_reason?: string
 }
 
 export interface MCPOAuthConnectResponse {
@@ -90,10 +96,14 @@ export function useMyMCPConnections() {
 
 export function useCheckMCPOAuth() {
   return useMutation({
-    mutationFn: (url: string) =>
+    mutationFn: ({ url, registration, clientId }: { url: string; registration?: string; clientId?: string }) =>
       apiClient<MCPOAuthDiscovery>('/mcp-servers/oauth-check', {
         method: 'POST',
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({
+          url,
+          ...(registration ? { oauth_client_registration: registration } : {}),
+          ...(clientId ? { oauth_client_id: clientId } : {}),
+        }),
         timeoutMs: OAUTH_TIMEOUT_MS,
       }),
   })
@@ -186,6 +196,8 @@ const API_ERROR_MESSAGES: Record<string, string> = {
 /** Turns an API error of a sign-in call into a plain message. */
 export function describeOAuthApiError(err: unknown, fallback: string): string {
   if (err instanceof ApiError) {
+    // These carry a specific explanation from the server; show it as sent.
+    if ((err.code === 'oauth_not_ready' || err.code === 'oauth_client_required') && err.message) return err.message
     if (err.code && API_ERROR_MESSAGES[err.code]) return API_ERROR_MESSAGES[err.code]
     if (err.status === 429) return API_ERROR_MESSAGES.rate_limited
     return err.message

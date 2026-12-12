@@ -350,6 +350,7 @@ function CreateMCPServerDialog({
   const [oauthClientId, setOauthClientId] = useState('')
   const [oauthClientSecret, setOauthClientSecret] = useState('')
   const [oauthScopes, setOauthScopes] = useState('')
+  const [oauthRegistration, setOauthRegistration] = useState('auto')
   const [protocolVersion, setProtocolVersion] = useState('auto')
   const { data: protocolVersions } = useMCPProtocolVersions()
   const protocolOptions = useMemo(
@@ -382,6 +383,7 @@ function CreateMCPServerDialog({
     setOauthClientId('')
     setOauthClientSecret('')
     setOauthScopes('')
+    setOauthRegistration('auto')
     setProtocolVersion('auto')
     setErrors({})
     onClose()
@@ -429,6 +431,7 @@ function CreateMCPServerDialog({
       if (oauthScopes.trim()) params.oauth_scopes = oauthScopes.trim()
     }
     if (authType === 'oauth_user') {
+      params.oauth_client_registration = oauthRegistration
       if (oauthClientId.trim()) params.oauth_client_id = oauthClientId.trim()
       if (oauthClientSecret.trim()) params.oauth_client_secret = oauthClientSecret.trim()
       if (oauthScopes.trim()) params.oauth_scopes = oauthScopes.trim()
@@ -597,6 +600,8 @@ function CreateMCPServerDialog({
             clientId={oauthClientId}
             clientSecret={oauthClientSecret}
             scopes={oauthScopes}
+            registration={oauthRegistration}
+            onRegistrationChange={setOauthRegistration}
             onClientIdChange={(v) => {
               setOauthClientId(v)
               if (v.trim()) setErrors((prev) => ({ ...prev, oauth_client_id: undefined }))
@@ -694,6 +699,8 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
   const [oauthClientId, setOauthClientId] = useState(server.auth_type === 'oauth_user' ? manualClientId : (server.oauth_client_id ?? ''))
   const [oauthClientSecret, setOauthClientSecret] = useState('')
   const [oauthScopes, setOauthScopes] = useState(server.oauth_scopes ?? '')
+  const storedRegistration = server.oauth_client_registration || 'auto'
+  const [oauthRegistration, setOauthRegistration] = useState(storedRegistration)
   const [protocolVersion, setProtocolVersion] = useState(server.protocol_version || 'auto')
   const { data: protocolVersions } = useMCPProtocolVersions()
   const protocolOptions = useMemo(
@@ -731,6 +738,7 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
     oauthClientId.trim() !== manualClientId ||
     oauthClientSecret.trim() !== '' ||
     oauthScopes.trim() !== (server.oauth_scopes ?? '') ||
+    (authType === 'oauth_user' && oauthRegistration !== storedRegistration) ||
     protocolVersion !== (server.protocol_version || 'auto')
 
   function validate(): boolean {
@@ -797,6 +805,9 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
       if (oauthScopes.trim() !== (server.oauth_scopes ?? '')) {
         // An empty string is sent on purpose: it clears the scopes.
         params.oauth_scopes = oauthScopes.trim()
+      }
+      if (oauthRegistration !== storedRegistration) {
+        params.oauth_client_registration = oauthRegistration
       }
     }
     if (protocolVersion !== (server.protocol_version || 'auto')) {
@@ -917,6 +928,8 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
             clientId={oauthClientId}
             clientSecret={oauthClientSecret}
             scopes={oauthScopes}
+            registration={oauthRegistration}
+            onRegistrationChange={setOauthRegistration}
             onClientIdChange={(v) => {
               setOauthClientId(v)
               if (v.trim()) setErrors((prev) => ({ ...prev, oauth_client_id: undefined }))
@@ -1200,6 +1213,7 @@ function OAuthUserDetails({ server, canModify }: { server: MCPServerResponse; ca
             client_mode: server.oauth_client_mode ?? '',
             redirect_uri: server.oauth_redirect_uri ?? '',
           }}
+          registration={server.oauth_client_registration}
         />
       ) : (
         <p className="text-xs text-text-tertiary">

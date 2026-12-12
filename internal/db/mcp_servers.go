@@ -19,7 +19,19 @@ import (
 const mcpServerSelectColumns = "id, name, alias, url, auth_type, auth_header, " +
 	"auth_token_enc, org_id, team_id, is_active, created_by, source, code_mode_enabled, created_at, updated_at, deleted_at, " +
 	"COALESCE(oauth_token_url, ''), COALESCE(oauth_client_id, ''), oauth_client_secret_enc, COALESCE(oauth_scopes, ''), protocol_version, owner_user_id, " +
-	"oauth_client_mode, oauth_issuer, oauth_authorization_endpoint, oauth_resource, oauth_revocation_endpoint, oauth_generation, oauth_redirect_uri, oauth_scopes_from_discovery"
+	"oauth_client_mode, oauth_issuer, oauth_authorization_endpoint, oauth_resource, oauth_revocation_endpoint, oauth_generation, oauth_redirect_uri, oauth_scopes_from_discovery, oauth_client_registration"
+
+// Client registration preferences stored in mcp_servers.oauth_client_registration.
+const (
+	// OAuthClientRegistrationAuto lets VoidLLM pick: a client ID metadata
+	// document when the authorization server supports it and the document is
+	// publicly reachable, otherwise dynamic registration.
+	OAuthClientRegistrationAuto = "auto"
+	// OAuthClientRegistrationCIMD requires a client ID metadata document.
+	OAuthClientRegistrationCIMD = "cimd"
+	// OAuthClientRegistrationDCR requires dynamic client registration.
+	OAuthClientRegistrationDCR = "dcr"
+)
 
 // MCPServer represents an external MCP server record in the database.
 type MCPServer struct {
@@ -91,6 +103,10 @@ type MCPServer struct {
 	// its OAuth state. An authorization started under an older generation can
 	// never complete.
 	OAuthGeneration int64
+	// OAuthClientRegistration is the administrator's preference for how VoidLLM
+	// identifies itself when the client is chosen automatically: "auto",
+	// "cimd" or "dcr". See the OAuthClientRegistration constants.
+	OAuthClientRegistration string
 }
 
 // OAuthUserBinding is the set of server settings per-user tokens are bound to.
@@ -180,6 +196,9 @@ type CreateMCPServerParams struct {
 	OAuthRevocationEndpoint    string
 	OAuthRedirectURI           string
 	OAuthScopesFromDiscovery   bool
+	// OAuthClientRegistration is the client registration preference; empty is
+	// stored as "auto".
+	OAuthClientRegistration string
 }
 
 // UpdateRequirement is the state of a server a conditional update was prepared
@@ -226,6 +245,7 @@ type UpdateMCPServerParams struct {
 	OAuthRevocationEndpoint    *string
 	OAuthRedirectURI           *string
 	OAuthScopesFromDiscovery   *bool
+	OAuthClientRegistration    *string
 
 	// Require, when non-nil, makes the update conditional: it applies only
 	// while the row still has the generation, auth type and url the caller read.
@@ -288,12 +308,17 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 		protocolVersion = mcp.VersionAuto
 	}
 
+	clientRegistration := params.OAuthClientRegistration
+	if clientRegistration == "" {
+		clientRegistration = OAuthClientRegistrationAuto
+	}
+
 	p := d.dialect.Placeholder
 	insertQuery := "INSERT INTO mcp_servers " +
 		"(id, name, alias, url, auth_type, auth_header, auth_token_enc, " +
 		"org_id, team_id, is_active, created_by, source, code_mode_enabled, " +
 		"oauth_token_url, oauth_client_id, oauth_client_secret_enc, oauth_scopes, protocol_version, owner_user_id, " +
-		"oauth_client_mode, oauth_issuer, oauth_authorization_endpoint, oauth_resource, oauth_revocation_endpoint, oauth_redirect_uri, oauth_scopes_from_discovery, " +
+		"oauth_client_mode, oauth_issuer, oauth_authorization_endpoint, oauth_resource, oauth_revocation_endpoint, oauth_redirect_uri, oauth_scopes_from_discovery, oauth_client_registration, " +
 		"created_at, updated_at) " +
 		"VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " +
@@ -301,7 +326,7 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 		p(8) + ", " + p(9) + ", " +
 		"1, " + p(10) + ", " + p(11) + ", " + p(12) + ", " +
 		p(13) + ", " + p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " + p(18) + ", " +
-		p(19) + ", " + p(20) + ", " + p(21) + ", " + p(22) + ", " + p(23) + ", " + p(24) + ", " + p(25) + ", " +
+		p(19) + ", " + p(20) + ", " + p(21) + ", " + p(22) + ", " + p(23) + ", " + p(24) + ", " + p(25) + ", " + p(26) + ", " +
 		"CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
 
 	selectQuery := "SELECT " + mcpServerSelectColumns +
@@ -345,6 +370,7 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 			params.OAuthRevocationEndpoint,
 			params.OAuthRedirectURI,
 			boolToInt(params.OAuthScopesFromDiscovery),
+			clientRegistration,
 		)
 		if execErr != nil {
 			return translateError(execErr)
@@ -879,6 +905,7 @@ func (d *DB) UpdateMCPServer(ctx context.Context, id string, params UpdateMCPSer
 		{"oauth_resource", params.OAuthResource},
 		{"oauth_revocation_endpoint", params.OAuthRevocationEndpoint},
 		{"oauth_redirect_uri", params.OAuthRedirectURI},
+		{"oauth_client_registration", params.OAuthClientRegistration},
 	} {
 		if col.value != nil {
 			setClauses = append(setClauses, col.name+" = "+p(argN))
@@ -1165,7 +1192,7 @@ func scanMCPServer(scanner interface{ Scan(...any) error }) (*MCPServer, error) 
 		&s.Source, &codeModeEnabledInt, &s.CreatedAt, &s.UpdatedAt, &s.DeletedAt,
 		&oauthTokenURL, &oauthClientID, &s.OAuthClientSecretEnc, &oauthScopes,
 		&s.ProtocolVersion, &s.OwnerUserID,
-		&s.OAuthClientMode, &s.OAuthIssuer, &s.OAuthAuthorizationEndpoint, &s.OAuthResource, &s.OAuthRevocationEndpoint, &s.OAuthGeneration, &s.OAuthRedirectURI, &scopesFromDiscoveryInt,
+		&s.OAuthClientMode, &s.OAuthIssuer, &s.OAuthAuthorizationEndpoint, &s.OAuthResource, &s.OAuthRevocationEndpoint, &s.OAuthGeneration, &s.OAuthRedirectURI, &scopesFromDiscoveryInt, &s.OAuthClientRegistration,
 	)
 	if err != nil {
 		return nil, err

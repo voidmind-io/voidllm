@@ -13,6 +13,8 @@ export interface MCPServerResponse {
   oauth_scopes?: string
   /** How VoidLLM identifies itself to the authorization server of an oauth_user server: manual, cimd or dcr. */
   oauth_client_mode?: string
+  /** Stored client registration choice of an oauth_user server: auto, cimd or dcr. */
+  oauth_client_registration?: string
   oauth_issuer?: string
   oauth_resource?: string
   /** Redirect URI sign-ins send as of the last discovery; register it for a manually entered client. */
@@ -53,6 +55,7 @@ export interface CreateMCPServerParams {
   oauth_client_id?: string
   oauth_client_secret?: string
   oauth_scopes?: string
+  oauth_client_registration?: string
   /** MCP protocol era override. Omit or send "auto" to keep auto-detection. */
   protocol_version?: string
 }
@@ -69,6 +72,7 @@ export interface UpdateMCPServerParams {
   oauth_client_secret?: string
   oauth_scopes?: string
   code_mode_enabled?: boolean
+  oauth_client_registration?: string
   /** MCP protocol era override. Send "auto" to revert to auto-detection. */
   protocol_version?: string
 }

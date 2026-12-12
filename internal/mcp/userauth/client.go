@@ -27,24 +27,77 @@ const (
 // authorization server is available.
 var ErrNoClientIdentity = errors.New("no way to identify voidllm to the authorization server")
 
+// ClientChoice is the outcome of ChooseClientMode.
+type ClientChoice struct {
+	// Mode is one of the ClientMode constants; empty when none applies.
+	Mode string
+	// MetadataPublic reports whether VoidLLM's client metadata document is
+	// reachable from the public internet, judged by where its host resolves.
+	MetadataPublic bool
+	// Reason explains the choice in a sentence when it is not self-evident:
+	// why dynamic registration was picked in automatic mode, or why no mode
+	// applies.
+	Reason string
+}
+
 // ChooseClientMode picks how VoidLLM identifies itself to the authorization
-// server described by d: an administrator supplied client id wins, then a
-// client ID metadata document when the server supports it and a public URL is
-// configured, then dynamic registration. It returns ErrNoClientIdentity when
-// none applies.
-func (s *Service) ChooseClientMode(d *Discovery, manualClientID string) (string, error) {
+// server described by d. An administrator supplied client id always wins.
+// Otherwise preference (a db.OAuthClientRegistration value; empty means auto)
+// decides: "cimd" requires a client ID metadata document, "dcr" requires
+// dynamic registration, and "auto" uses a metadata document when the server
+// supports it and the document is publicly reachable, else dynamic
+// registration. The returned choice carries the reachability result and a
+// reason even when err is non-nil: choice.Mode is then empty, while
+// MetadataPublic and Reason (the error text) are filled in. err wraps
+// ErrNoClientIdentity when no mode applies. Neither Reason nor err names the
+// URL or host of the client metadata document.
+func (s *Service) ChooseClientMode(ctx context.Context, d *Discovery, manualClientID, preference string) (ClientChoice, error) {
+	cimdUsable := d.CIMDSupported && d.IssParameterSupported && s.Enabled()
+	choice := ClientChoice{MetadataPublic: s.ClientMetadataPublic(ctx)}
+	fail := func(format string) (ClientChoice, error) {
+		err := fmt.Errorf("%w: %s", ErrNoClientIdentity, format)
+		choice.Reason = err.Error()
+		return choice, err
+	}
+
+	if manualClientID != "" {
+		choice.Mode = ClientModeManual
+		return choice, nil
+	}
+	switch preference {
+	case db.OAuthClientRegistrationCIMD:
+		if cimdUsable {
+			choice.Mode = ClientModeCIMD
+			return choice, nil
+		}
+		if d.CIMDSupported && !d.IssParameterSupported {
+			return fail("the server supports client id metadata documents but does not return the iss parameter they require; choose another client registration or enter a client id and secret")
+		}
+		return fail("the server does not support client id metadata documents; choose another client registration or enter a client id and secret")
+	case db.OAuthClientRegistrationDCR:
+		if d.RegistrationEndpoint != "" {
+			choice.Mode = ClientModeDCR
+			return choice, nil
+		}
+		return fail("the server offers no dynamic registration; choose another client registration or enter a client id and secret")
+	}
+
 	switch {
-	case manualClientID != "":
-		return ClientModeManual, nil
-	case d.CIMDSupported && d.IssParameterSupported && s.publicURL != "":
-		return ClientModeCIMD, nil
+	case cimdUsable && choice.MetadataPublic:
+		choice.Mode = ClientModeCIMD
+		return choice, nil
 	case d.RegistrationEndpoint != "":
-		return ClientModeDCR, nil
+		choice.Mode = ClientModeDCR
+		if cimdUsable {
+			choice.Reason = "the client metadata document of this VoidLLM is not publicly reachable, so dynamic registration is used"
+		}
+		return choice, nil
+	case cimdUsable:
+		return fail("the server supports only client id metadata documents, but the client metadata document of this VoidLLM is not publicly reachable; publish it on a public host and set server.oauth_client_metadata_url, or enter a client id and secret")
+	case d.CIMDSupported && !d.IssParameterSupported:
+		return fail("the server supports client id metadata documents but does not return the iss parameter they require, and offers no dynamic registration; enter a client id and secret")
 	}
-	if d.CIMDSupported && !d.IssParameterSupported {
-		return "", fmt.Errorf("%w: the server supports client id metadata documents but does not return the iss parameter they require, and offers no dynamic registration; enter a client id and secret", ErrNoClientIdentity)
-	}
-	return "", fmt.Errorf("%w: the server supports neither client id metadata documents nor dynamic registration; enter a client id and secret", ErrNoClientIdentity)
+	return fail("the server supports neither client id metadata documents nor dynamic registration; enter a client id and secret")
 }
 
 // clientMetadata is the OAuth client metadata document (draft-ietf-oauth-client-id-metadata-document).

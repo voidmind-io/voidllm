@@ -42,6 +42,10 @@ type createMCPServerRequest struct {
 	OAuthClientID     string `json:"oauth_client_id"`
 	OAuthClientSecret string `json:"oauth_client_secret"` // plaintext; encrypted before storage, never returned
 	OAuthScopes       string `json:"oauth_scopes"`        // optional space-separated scopes
+	// OAuthClientRegistration is how VoidLLM identifies itself for
+	// "oauth_user": "auto" (default), "cimd" (client metadata document) or
+	// "dcr" (dynamic registration). Ignored when oauth_client_id is set.
+	OAuthClientRegistration string `json:"oauth_client_registration"`
 
 	// ProtocolVersion pins the MCP protocol era for this server: "auto" (the
 	// default, also what an empty value normalizes to) probes the upstream via
@@ -69,6 +73,9 @@ type updateMCPServerRequest struct {
 	OAuthClientID     *string `json:"oauth_client_id"`
 	OAuthClientSecret *string `json:"oauth_client_secret"` // plaintext; encrypted before storage, never returned
 	OAuthScopes       *string `json:"oauth_scopes"`
+	// OAuthClientRegistration, when non-nil, changes the client registration
+	// preference of an "oauth_user" server and runs discovery again.
+	OAuthClientRegistration *string `json:"oauth_client_registration"`
 
 	// ProtocolVersion, when non-nil, updates the protocol era pin. See
 	// createMCPServerRequest.ProtocolVersion.
@@ -120,6 +127,9 @@ type mcpServerResponse struct {
 	// OAuthScopesFromDiscovery is true when oauth_scopes came from the
 	// provider's metadata and not from an administrator.
 	OAuthScopesFromDiscovery bool `json:"oauth_scopes_from_discovery,omitempty"`
+	// OAuthClientRegistration is the client registration preference of an
+	// "oauth_user" server: auto, cimd or dcr.
+	OAuthClientRegistration string `json:"oauth_client_registration,omitempty"`
 
 	// ProtocolVersion is the effective protocol era pin: "auto" or one of
 	// mcp.SupportedVersions(). See createMCPServerRequest.ProtocolVersion.
@@ -324,6 +334,7 @@ func mcpServerToResponse(s *db.MCPServer) mcpServerResponse {
 		OAuthResource:            s.OAuthResource,
 		OAuthRedirectURI:         s.OAuthRedirectURI,
 		OAuthScopesFromDiscovery: s.OAuthScopesFromDiscovery,
+		OAuthClientRegistration:  oauthClientRegistrationOf(s),
 
 		HasAuthToken:         s.AuthTokenEnc != nil && *s.AuthTokenEnc != "",
 		HasOAuthClientSecret: s.OAuthClientSecretEnc != nil && *s.OAuthClientSecretEnc != "",
@@ -419,6 +430,14 @@ func validateAndNormalizeMCPServerRequest(c fiber.Ctx, req *createMCPServerReque
 			}
 		}
 	}
+	if req.OAuthClientRegistration != "" {
+		if !validClientRegistration(req.OAuthClientRegistration) {
+			return fail(clientRegistrationError)
+		}
+		if at != mcp.AuthTypeOAuthUser {
+			return fail("oauth_client_registration is only accepted for auth_type oauth_user")
+		}
+	}
 	if at == mcp.AuthTypeOAuthUser {
 		if req.OAuthTokenURL != "" {
 			return fail("oauth_token_url is discovered for auth_type oauth_user and not accepted")
@@ -445,7 +464,7 @@ func (h *Handler) createMCPServerWithTokenAndOAuth(c fiber.Ctx, params db.Create
 	var prepared *oauthPrepared
 	if params.AuthType == mcp.AuthTypeOAuthUser {
 		var prepErr error
-		prepared, prepErr = h.prepareOAuthUser(c, params.URL, params.OAuthClientID, params.OwnerUserID != nil)
+		prepared, prepErr = h.prepareOAuthUser(c, params.URL, params.OAuthClientID, params.OAuthClientRegistration, params.OwnerUserID != nil)
 		if prepErr != nil {
 			return nil, prepErr
 		}
@@ -631,20 +650,21 @@ func (h *Handler) CreateMCPServer(c fiber.Ctx) error {
 	}
 
 	s, err := h.createMCPServerWithTokenAndOAuth(c, db.CreateMCPServerParams{
-		Name:            req.Name,
-		Alias:           req.Alias,
-		URL:             req.URL,
-		AuthType:        authType,
-		AuthHeader:      req.AuthHeader,
-		AuthTokenEnc:    nil,
-		OrgID:           nil,
-		TeamID:          nil,
-		CreatedBy:       createdBy,
-		Source:          "api",
-		OAuthTokenURL:   req.OAuthTokenURL,
-		OAuthClientID:   req.OAuthClientID,
-		OAuthScopes:     req.OAuthScopes,
-		ProtocolVersion: req.ProtocolVersion,
+		Name:                    req.Name,
+		Alias:                   req.Alias,
+		URL:                     req.URL,
+		AuthType:                authType,
+		AuthHeader:              req.AuthHeader,
+		AuthTokenEnc:            nil,
+		OrgID:                   nil,
+		TeamID:                  nil,
+		CreatedBy:               createdBy,
+		Source:                  "api",
+		OAuthTokenURL:           req.OAuthTokenURL,
+		OAuthClientID:           req.OAuthClientID,
+		OAuthScopes:             req.OAuthScopes,
+		OAuthClientRegistration: req.OAuthClientRegistration,
+		ProtocolVersion:         req.ProtocolVersion,
 	}, req.AuthToken, req.OAuthClientSecret)
 	if err != nil {
 		if errors.Is(err, errResponseWritten) {
@@ -718,20 +738,21 @@ func (h *Handler) CreateOrgMCPServer(c fiber.Ctx) error {
 	createdBy := keyInfo.UserID
 
 	s, err := h.createMCPServerWithTokenAndOAuth(c, db.CreateMCPServerParams{
-		Name:            req.Name,
-		Alias:           req.Alias,
-		URL:             req.URL,
-		AuthType:        authType,
-		AuthHeader:      req.AuthHeader,
-		AuthTokenEnc:    nil,
-		OrgID:           &orgID,
-		TeamID:          nil,
-		CreatedBy:       createdBy,
-		Source:          "api",
-		OAuthTokenURL:   req.OAuthTokenURL,
-		OAuthClientID:   req.OAuthClientID,
-		OAuthScopes:     req.OAuthScopes,
-		ProtocolVersion: req.ProtocolVersion,
+		Name:                    req.Name,
+		Alias:                   req.Alias,
+		URL:                     req.URL,
+		AuthType:                authType,
+		AuthHeader:              req.AuthHeader,
+		AuthTokenEnc:            nil,
+		OrgID:                   &orgID,
+		TeamID:                  nil,
+		CreatedBy:               createdBy,
+		Source:                  "api",
+		OAuthTokenURL:           req.OAuthTokenURL,
+		OAuthClientID:           req.OAuthClientID,
+		OAuthScopes:             req.OAuthScopes,
+		OAuthClientRegistration: req.OAuthClientRegistration,
+		ProtocolVersion:         req.ProtocolVersion,
 	}, req.AuthToken, req.OAuthClientSecret)
 	if err != nil {
 		if errors.Is(err, errResponseWritten) {
@@ -805,20 +826,21 @@ func (h *Handler) CreateTeamMCPServer(c fiber.Ctx) error {
 	}
 
 	s, createErr := h.createMCPServerWithTokenAndOAuth(c, db.CreateMCPServerParams{
-		Name:            req.Name,
-		Alias:           req.Alias,
-		URL:             req.URL,
-		AuthType:        authType,
-		AuthHeader:      req.AuthHeader,
-		AuthTokenEnc:    nil,
-		OrgID:           &orgID,
-		TeamID:          &teamID,
-		CreatedBy:       keyInfo.UserID,
-		Source:          "api",
-		OAuthTokenURL:   req.OAuthTokenURL,
-		OAuthClientID:   req.OAuthClientID,
-		OAuthScopes:     req.OAuthScopes,
-		ProtocolVersion: req.ProtocolVersion,
+		Name:                    req.Name,
+		Alias:                   req.Alias,
+		URL:                     req.URL,
+		AuthType:                authType,
+		AuthHeader:              req.AuthHeader,
+		AuthTokenEnc:            nil,
+		OrgID:                   &orgID,
+		TeamID:                  &teamID,
+		CreatedBy:               keyInfo.UserID,
+		Source:                  "api",
+		OAuthTokenURL:           req.OAuthTokenURL,
+		OAuthClientID:           req.OAuthClientID,
+		OAuthScopes:             req.OAuthScopes,
+		OAuthClientRegistration: req.OAuthClientRegistration,
+		ProtocolVersion:         req.ProtocolVersion,
 	}, req.AuthToken, req.OAuthClientSecret)
 	if createErr != nil {
 		if errors.Is(createErr, errResponseWritten) {
@@ -1127,6 +1149,14 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 	if effectiveAuthType == mcp.AuthTypeOAuthUser && req.OAuthClientID != nil && *req.OAuthClientID == "" {
 		return apierror.BadRequest(c, "oauth_client_id must not be empty; to go back to automatic client identification run discovery with reset_client")
 	}
+	if req.OAuthClientRegistration != nil {
+		if !validClientRegistration(*req.OAuthClientRegistration) {
+			return apierror.BadRequest(c, clientRegistrationError)
+		}
+		if effectiveAuthType != mcp.AuthTypeOAuthUser {
+			return apierror.BadRequest(c, "oauth_client_registration is only accepted for auth_type oauth_user")
+		}
+	}
 	if effectiveAuthType == mcp.AuthTypeOAuthUser && req.OAuthTokenURL != nil {
 		return apierror.BadRequest(c, "oauth_token_url is discovered for auth_type oauth_user and not accepted")
 	}
@@ -1190,7 +1220,8 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 	undoDCR := func() {}
 	switch {
 	case effectiveAuthType == mcp.AuthTypeOAuthUser && (req.AuthType != nil && existing.AuthType != mcp.AuthTypeOAuthUser || req.URL != nil && *req.URL != existing.URL ||
-		req.OAuthClientID != nil && *req.OAuthClientID != ""):
+		req.OAuthClientID != nil && *req.OAuthClientID != "" ||
+		req.OAuthClientRegistration != nil && effectiveRegistration(*req.OAuthClientRegistration) != effectiveRegistration(existing.OAuthClientRegistration)):
 		serverURL := existing.URL
 		if req.URL != nil {
 			serverURL = *req.URL
@@ -1203,7 +1234,11 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 			manualID = existing.OAuthClientID
 		}
 		var prepErr error
-		prepared, prepErr = h.prepareOAuthUser(c, serverURL, manualID, existing.IsPersonal())
+		registration := existing.OAuthClientRegistration
+		if req.OAuthClientRegistration != nil {
+			registration = *req.OAuthClientRegistration
+		}
+		prepared, prepErr = h.prepareOAuthUser(c, serverURL, manualID, registration, existing.IsPersonal())
 		if prepErr != nil {
 			return handled(prepErr)
 		}
@@ -1225,6 +1260,11 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 			return apierror.Send(c, fiber.StatusBadGateway, "oauth_registration_failed",
 				"client registration with the authorization server failed")
 		}
+		prepared.dropStaleSecret(&params, existing)
+		// The rediscovery applies only to the server it started from: one that
+		// a concurrent discovery or update reconfigured meanwhile is left as it
+		// is and the caller retries.
+		params.Require = &db.UpdateRequirement{OAuthGeneration: existing.OAuthGeneration, AuthType: existing.AuthType, URL: existing.URL}
 	case existing.AuthType == mcp.AuthTypeOAuthUser && effectiveAuthType != mcp.AuthTypeOAuthUser:
 		empty := ""
 		params.OAuthClientMode = &empty
@@ -1261,6 +1301,9 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 		}
 		if errors.Is(err, db.ErrDestinationChanged) {
 			return apierror.Conflict(c, "server destination changed, retry")
+		}
+		if errors.Is(err, db.ErrServerChanged) {
+			return apierror.Send(c, fiber.StatusConflict, "server_changed", "the server was changed while discovery was running; nothing was stored, run discovery again")
 		}
 		if errors.Is(err, db.ErrConflict) {
 			return apierror.Conflict(c, "an MCP server with this alias already exists")
@@ -2155,4 +2198,13 @@ func testConnectionErrorMessage(err error) string {
 		return "server tool listing exceeded the allowed limits"
 	}
 	return "connection to the server failed"
+}
+
+// oauthClientRegistrationOf returns the client registration preference to
+// report for s: only servers with per-user OAuth have one.
+func oauthClientRegistrationOf(s *db.MCPServer) string {
+	if s.AuthType != mcp.AuthTypeOAuthUser {
+		return ""
+	}
+	return effectiveRegistration(s.OAuthClientRegistration)
 }

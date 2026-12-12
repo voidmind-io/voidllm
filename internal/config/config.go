@@ -47,6 +47,12 @@ type ServerConfig struct {
 	// client metadata document are derived from it. When set it must be an
 	// https URL with a host and no path, query, fragment or trailing slash.
 	PublicURL string `yaml:"public_url"`
+	// OAuthClientMetadataURL is the https URL where the OAuth client metadata
+	// document of this instance is hosted when it cannot be fetched from
+	// public_url, for example because the instance is internal. The hosted
+	// document must equal what VoidLLM serves at /oauth/client-metadata.json
+	// (with this URL as its client_id). Optional; requires public_url.
+	OAuthClientMetadataURL string `yaml:"oauth_client_metadata_url"`
 }
 
 // DefaultProxyHeader is the default server.proxy_header.
@@ -1040,8 +1046,10 @@ func findConfigFile() (string, error) {
 	return "", fmt.Errorf("no config file found; set VOIDLLM_CONFIG or place voidllm.yaml in the current directory")
 }
 
-// applyEnvFallbacks fills the admin key, encryption key and license from
-// VOIDLLM_ADMIN_KEY, VOIDLLM_ENCRYPTION_KEY and VOIDLLM_LICENSE, but only for
+// applyEnvFallbacks fills the public URL, the client metadata URL, the admin
+// key, encryption key and license from VOIDLLM_SERVER_PUBLIC_URL,
+// VOIDLLM_SERVER_OAUTH_CLIENT_METADATA_URL, VOIDLLM_ADMIN_KEY,
+// VOIDLLM_ENCRYPTION_KEY and VOIDLLM_LICENSE, but only for
 // fields that are still empty, so values set in the YAML file always win. The
 // license variable is ignored when settings.license_file is set. Every field
 // that is filled from the environment is logged by setting name (never by
@@ -1060,6 +1068,8 @@ func applyEnvFallbacks(cfg *Config) {
 			)
 		}
 	}
+	fill(&cfg.Server.PublicURL, "VOIDLLM_SERVER_PUBLIC_URL", "server.public_url")
+	fill(&cfg.Server.OAuthClientMetadataURL, "VOIDLLM_SERVER_OAUTH_CLIENT_METADATA_URL", "server.oauth_client_metadata_url")
 	fill(&cfg.Settings.AdminKey, "VOIDLLM_ADMIN_KEY", "settings.admin_key")
 	fill(&cfg.Settings.EncryptionKey, "VOIDLLM_ENCRYPTION_KEY", "settings.encryption_key")
 	if cfg.Settings.LicenseFile == "" {

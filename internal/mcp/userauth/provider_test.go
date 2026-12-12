@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -29,10 +30,13 @@ type provider struct {
 	issParam     bool // authorization_response_iss_parameter_supported
 	cimd         bool // client_id_metadata_document_supported
 	registration bool // advertise a registration endpoint
-	revocation   bool // advertise a revocation endpoint
-	rotate       bool // issue a new refresh token on refresh
-	expiresIn    int  // expires_in of issued access tokens
-	refreshDelay time.Duration
+	// registrationWithdrawn stops advertising the registration endpoint while
+	// the provider runs, as a provider that dropped the feature would.
+	registrationWithdrawn atomic.Bool
+	revocation            bool // advertise a revocation endpoint
+	rotate                bool // issue a new refresh token on refresh
+	expiresIn             int  // expires_in of issued access tokens
+	refreshDelay          time.Duration
 	// refreshDelays delays the next refresh requests one by one, in order.
 	refreshDelays []time.Duration
 	exchangeDelay time.Duration
@@ -143,7 +147,7 @@ func (p *provider) asMetadata(issuer string) map[string]any {
 	if p.revocation {
 		m["revocation_endpoint"] = p.url() + "/revoke"
 	}
-	if p.registration {
+	if p.registration && !p.registrationWithdrawn.Load() {
 		m["registration_endpoint"] = p.url() + "/register"
 	}
 	return m

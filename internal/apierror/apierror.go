@@ -19,6 +19,9 @@ type Detail struct {
 	Code      string `json:"code"`
 	Message   string `json:"message"`
 	RequestID string `json:"request_id,omitempty"`
+	// Details carries optional structured facts that go with the error, for
+	// example values a client needs to act on it. It is omitted when empty.
+	Details map[string]string `json:"details,omitempty"`
 }
 
 // Send writes a JSON error response with the given HTTP status code.
@@ -29,6 +32,19 @@ func Send(c fiber.Ctx, status int, code, message string) error {
 			Code:      code,
 			Message:   message,
 			RequestID: RequestIDFromCtx(c),
+		},
+	})
+}
+
+// SendWithDetails writes a JSON error response like Send, with structured
+// details in error.details.
+func SendWithDetails(c fiber.Ctx, status int, code, message string, details map[string]string) error {
+	return c.Status(status).JSON(Response{
+		Error: Detail{
+			Code:      code,
+			Message:   message,
+			RequestID: RequestIDFromCtx(c),
+			Details:   details,
 		},
 	})
 }
