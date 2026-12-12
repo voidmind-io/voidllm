@@ -21,7 +21,7 @@ const modelSelectColumns = "id, name, provider, model_type, base_url, api_key_en
 	"cached_input_price_per_1m, cache_write_price_per_1m, " +
 	"azure_deployment, azure_api_version, gcp_project, gcp_location, region, bedrock_model_id, bedrock_auth, bedrock_role_arn, " +
 	"is_active, source, created_by, created_at, updated_at, deleted_at, aliases, timeout, " +
-	"strategy, max_retries, fallback_model_id, pii_filter, drop_params, probe_model, match_prefix"
+	"strategy, max_retries, fallback_model_id, pii_filter, drop_params, probe_model, match_prefix, functional_probe"
 
 // Model represents a model record in the database.
 // This is the storage layer representation; see proxy.Model for the in-memory registry type.
@@ -86,6 +86,10 @@ type Model struct {
 	// routed to this model. Nil means not set — inherit the network-level default.
 	// true enables anonymization; false disables it.
 	PIIFilter *bool
+	// FunctionalProbe controls functional health probes (real, billable
+	// requests) for this model. Nil means follow the global setting; true
+	// probes; false never probes.
+	FunctionalProbe *bool
 	// DropParams lists the request parameters removed from the request body
 	// before it is forwarded upstream. Stored comma-joined; nil or empty means none.
 	DropParams []string
@@ -150,6 +154,9 @@ type CreateModelParams struct {
 	// model. true enables anonymization; false disables it. Nil stores NULL
 	// (inherit network-level default).
 	PIIFilter *bool
+	// FunctionalProbe, when non-nil, stores the functional health probe
+	// override for this model. Nil stores NULL (follow the global setting).
+	FunctionalProbe *bool
 	// DropParams is the list of request parameters to strip before forwarding.
 	// Pass an empty or nil slice to store none. Names must already be normalized
 	// (see dropparams.Normalize).
@@ -221,6 +228,12 @@ type UpdateModelParams struct {
 	// of the PIIFilter pointer value. Allows callers to explicitly revert to the
 	// inherit-from-network-default state.
 	ClearPIIFilter bool
+	// FunctionalProbe, when non-nil, replaces the stored functional probe
+	// override with 0 or 1.
+	FunctionalProbe *bool
+	// ClearFunctionalProbe, when true, sets functional_probe to NULL regardless
+	// of FunctionalProbe, reverting to the global setting.
+	ClearFunctionalProbe bool
 	// DropParams, when non-nil, replaces the stored drop_params list. Set to a
 	// pointer to an empty slice to clear it.
 	DropParams *[]string
@@ -268,7 +281,7 @@ func (d *DB) CreateModel(ctx context.Context, params CreateModelParams) (*Model,
 		"cached_input_price_per_1m, cache_write_price_per_1m, " +
 		"azure_deployment, azure_api_version, gcp_project, gcp_location, region, bedrock_model_id, bedrock_auth, bedrock_role_arn, " +
 		"is_active, source, created_by, aliases, timeout, strategy, max_retries, " +
-		"fallback_model_id, pii_filter, drop_params, probe_model, match_prefix, created_at, updated_at) " +
+		"fallback_model_id, pii_filter, drop_params, probe_model, match_prefix, functional_probe, created_at, updated_at) " +
 		"VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " +
 		p(7) + ", " + p(8) + ", " + p(9) + ", " +
@@ -276,7 +289,7 @@ func (d *DB) CreateModel(ctx context.Context, params CreateModelParams) (*Model,
 		p(12) + ", " + p(13) + ", " + p(14) + ", " + p(15) + ", " + p(16) + ", " + p(17) + ", " +
 		p(18) + ", " + p(19) + ", " +
 		"1, " + p(20) + ", " + p(21) + ", " + p(22) + ", " + p(23) + ", " + p(24) + ", " + p(25) + ", " +
-		p(26) + ", " + p(27) + ", " + p(28) + ", " + p(29) + ", " + p(30) + ", " +
+		p(26) + ", " + p(27) + ", " + p(28) + ", " + p(29) + ", " + p(30) + ", " + p(31) + ", " +
 		"CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
 
 	selectQuery := "SELECT " + modelSelectColumns +
@@ -315,6 +328,7 @@ func (d *DB) CreateModel(ctx context.Context, params CreateModelParams) (*Model,
 			dropparams.Join(params.DropParams),
 			params.ProbeModel,
 			boolToInt(params.MatchPrefix),
+			boolPtrToNullableInt(params.FunctionalProbe),
 		)
 		if execErr != nil {
 			return translateError(execErr)
@@ -552,6 +566,13 @@ func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParam
 		args = append(args, boolPtrToNullableInt(params.PIIFilter))
 		argN++
 	}
+	if params.ClearFunctionalProbe {
+		setClauses = append(setClauses, "functional_probe = NULL")
+	} else if params.FunctionalProbe != nil {
+		setClauses = append(setClauses, "functional_probe = "+p(argN))
+		args = append(args, boolPtrToNullableInt(params.FunctionalProbe))
+		argN++
+	}
 
 	if params.DropParams != nil {
 		setClauses = append(setClauses, "drop_params = "+p(argN))
@@ -765,6 +786,7 @@ func scanModel(scanner interface{ Scan(...any) error }) (*Model, error) {
 	var m Model
 	var isActiveInt int
 	var piiFilterInt *int64
+	var functionalProbeInt *int64
 	var dropParams string
 	var matchPrefixInt int
 	err := scanner.Scan(
@@ -776,7 +798,7 @@ func scanModel(scanner interface{ Scan(...any) error }) (*Model, error) {
 		&isActiveInt, &m.Source, &m.CreatedBy,
 		&m.CreatedAt, &m.UpdatedAt, &m.DeletedAt, &m.Aliases, &m.Timeout,
 		&m.Strategy, &m.MaxRetries, &m.FallbackModelID,
-		&piiFilterInt, &dropParams, &m.ProbeModel, &matchPrefixInt,
+		&piiFilterInt, &dropParams, &m.ProbeModel, &matchPrefixInt, &functionalProbeInt,
 	)
 	if err != nil {
 		return nil, err
@@ -784,6 +806,7 @@ func scanModel(scanner interface{ Scan(...any) error }) (*Model, error) {
 	m.IsActive = isActiveInt == 1
 	m.MatchPrefix = matchPrefixInt == 1
 	m.PIIFilter = nullableIntToBoolPtr(piiFilterInt)
+	m.FunctionalProbe = nullableIntToBoolPtr(functionalProbeInt)
 	m.DropParams = dropparams.Split(dropParams)
 	return &m, nil
 }
@@ -873,6 +896,7 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 				Strategy:              &strategy,
 				MaxRetries:            &maxRetries,
 				PIIFilter:             m.PIIFilter,
+				FunctionalProbe:       m.FunctionalProbe,
 			})
 			if createErr != nil {
 				return fmt.Errorf("sync yaml models: create %s: %w", m.Name, createErr)
@@ -966,6 +990,9 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 			// value does not persist after the YAML flag is removed.
 			PIIFilter:      m.PIIFilter,
 			ClearPIIFilter: m.PIIFilter == nil,
+			// Same clear-on-removal semantics for functional_probe.
+			FunctionalProbe:      m.FunctionalProbe,
+			ClearFunctionalProbe: m.FunctionalProbe == nil,
 		}
 
 		if m.APIKey != "" {
@@ -1041,6 +1068,7 @@ func (d *DB) syncYAMLDeployments(ctx context.Context, modelID string, cfgDeps []
 				Weight:          weight,
 				Priority:        cd.Priority,
 				PIIFilter:       cd.PIIFilter,
+				FunctionalProbe: cd.FunctionalProbe,
 			})
 			if createErr != nil {
 				return fmt.Errorf("create deployment %s: %w", cd.Name, createErr)
@@ -1093,6 +1121,9 @@ func (d *DB) syncYAMLDeployments(ctx context.Context, modelID string, cfgDeps []
 			// so that removing the flag from YAML also clears the DB column.
 			PIIFilter:      cd.PIIFilter,
 			ClearPIIFilter: cd.PIIFilter == nil,
+			// Same clear-on-removal semantics for functional_probe.
+			FunctionalProbe:      cd.FunctionalProbe,
+			ClearFunctionalProbe: cd.FunctionalProbe == nil,
 		}
 
 		if cd.APIKey != "" {

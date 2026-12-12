@@ -42,6 +42,10 @@ type createDeploymentRequest struct {
 	// PIIFilter explicitly enables or disables PII anonymization for requests
 	// routed to this deployment. Omit to inherit from the model or network default.
 	PIIFilter *bool `json:"pii_filter,omitempty"`
+	// FunctionalProbe overrides the model-level functional health probe flag.
+	// Omit to inherit from the model; true probes (real, billable requests),
+	// false never probes.
+	FunctionalProbe *bool `json:"functional_probe,omitempty"`
 }
 
 // updateDeploymentRequest is the JSON body accepted by updateDeployment.
@@ -72,6 +76,10 @@ type updateDeploymentRequest struct {
 	// this deployment. Pass true to force anonymization on, false to force it off.
 	// Omit the field entirely to leave the existing setting unchanged.
 	PIIFilter *bool `json:"pii_filter"`
+	// FunctionalProbe, when non-nil, replaces the functional health probe
+	// override. Omit the field to leave it unchanged; send null to clear it and
+	// inherit from the model.
+	FunctionalProbe *bool `json:"functional_probe" extensions:"x-nullable"`
 }
 
 // deploymentResponse is the JSON representation of a deployment returned by the API.
@@ -102,9 +110,12 @@ type deploymentResponse struct {
 	// PIIFilter is the per-deployment PII anonymization override. Nil means
 	// inherit from the model-level or network-level default; true forces
 	// anonymization on; false forces it off.
-	PIIFilter *bool  `json:"pii_filter,omitempty"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	PIIFilter *bool `json:"pii_filter,omitempty"`
+	// FunctionalProbe is the per-deployment functional health probe override.
+	// Nil inherits from the model; true probes; false never probes.
+	FunctionalProbe *bool  `json:"functional_probe,omitempty"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
 }
 
 // deploymentAAD returns the additional authenticated data used when encrypting
@@ -134,6 +145,7 @@ func deploymentToResponse(d *db.Deployment) deploymentResponse {
 		Priority:        d.Priority,
 		IsActive:        d.IsActive,
 		PIIFilter:       d.PIIFilter,
+		FunctionalProbe: d.FunctionalProbe,
 		CreatedAt:       db.CanonicalTimestamp(d.CreatedAt),
 		UpdatedAt:       db.CanonicalTimestamp(d.UpdatedAt),
 	}
@@ -254,6 +266,7 @@ func (h *Handler) createDeployment(c fiber.Ctx) error {
 		Weight:          req.Weight,
 		Priority:        req.Priority,
 		PIIFilter:       req.PIIFilter,
+		FunctionalProbe: req.FunctionalProbe,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrConflict) {
@@ -281,7 +294,8 @@ func (h *Handler) createDeployment(c fiber.Ctx) error {
 	}
 
 	// Reload the local registry immediately so deployment changes (including
-	// pii_filter) take effect on this instance without waiting for a restart.
+	// pii_filter, functional_probe) take effect on this instance without waiting
+	// for a restart.
 	// Redis publish below covers other instances in a multi-node setup.
 	if h.ReloadModels != nil {
 		if reloadErr := h.ReloadModels(ctx); reloadErr != nil {
@@ -380,6 +394,7 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 	// processing. c.Body() is safe to call after Bind().JSON() in Fiber v3.
 	rawBody := append([]byte(nil), c.Body()...)
 	piiPresent, piiIsNull := parsePIIFilterField(rawBody)
+	fpPresent, fpIsNull := parseTriStateField(rawBody, "functional_probe")
 
 	if req.Name != nil && db.ContainsTombstoneMarker(*req.Name) {
 		return apierror.BadRequest(c, `name must not contain ":deleted:"`)
@@ -468,22 +483,35 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 		}
 	}
 
+	// Resolve the tri-state functional_probe semantics exactly like pii_filter.
+	var functionalProbe *bool
+	var clearFunctionalProbe bool
+	if fpPresent {
+		if fpIsNull {
+			clearFunctionalProbe = true
+		} else {
+			functionalProbe = req.FunctionalProbe
+		}
+	}
+
 	params := db.UpdateDeploymentParams{
-		Name:            req.Name,
-		Provider:        req.Provider,
-		BaseURL:         req.BaseURL,
-		AzureDeployment: req.AzureDeployment,
-		AzureAPIVersion: req.AzureAPIVersion,
-		GCPProject:      req.GCPProject,
-		GCPLocation:     req.GCPLocation,
-		Region:          req.Region,
-		BedrockModelID:  req.BedrockModelID,
-		BedrockAuth:     req.BedrockAuth,
-		BedrockRoleARN:  req.BedrockRoleARN,
-		Weight:          req.Weight,
-		Priority:        req.Priority,
-		PIIFilter:       piiFilter,
-		ClearPIIFilter:  clearPIIFilter,
+		Name:                 req.Name,
+		Provider:             req.Provider,
+		BaseURL:              req.BaseURL,
+		AzureDeployment:      req.AzureDeployment,
+		AzureAPIVersion:      req.AzureAPIVersion,
+		GCPProject:           req.GCPProject,
+		GCPLocation:          req.GCPLocation,
+		Region:               req.Region,
+		BedrockModelID:       req.BedrockModelID,
+		BedrockAuth:          req.BedrockAuth,
+		BedrockRoleARN:       req.BedrockRoleARN,
+		Weight:               req.Weight,
+		Priority:             req.Priority,
+		PIIFilter:            piiFilter,
+		ClearPIIFilter:       clearPIIFilter,
+		FunctionalProbe:      functionalProbe,
+		ClearFunctionalProbe: clearFunctionalProbe,
 	}
 
 	if params.BedrockAuth != nil && *params.BedrockAuth == "" {
@@ -525,7 +553,8 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 	}
 
 	// Reload the local registry immediately so deployment changes (including
-	// pii_filter) take effect on this instance without waiting for a restart.
+	// pii_filter, functional_probe) take effect on this instance without waiting
+	// for a restart.
 	// Redis publish below covers other instances in a multi-node setup.
 	if h.ReloadModels != nil {
 		if reloadErr := h.ReloadModels(ctx); reloadErr != nil {

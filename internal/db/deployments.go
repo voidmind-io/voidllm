@@ -14,7 +14,7 @@ import (
 const deploymentSelectColumns = "id, model_id, name, provider, base_url, api_key_encrypted, " +
 	"azure_deployment, azure_api_version, gcp_project, gcp_location, region, bedrock_model_id, bedrock_auth, bedrock_role_arn, " +
 	"weight, priority, is_active, " +
-	"created_at, updated_at, deleted_at, pii_filter"
+	"created_at, updated_at, deleted_at, pii_filter, functional_probe"
 
 // Deployment represents a row in the model_deployments table.
 // Each deployment is a concrete upstream endpoint associated with a model.
@@ -51,6 +51,9 @@ type Deployment struct {
 	// routed to this deployment. Nil means not set — inherit the model-level or
 	// network-level default. true enables anonymization; false disables it.
 	PIIFilter *bool
+	// FunctionalProbe overrides the model-level functional health probe flag
+	// for this deployment. Nil means inherit the model-level value.
+	FunctionalProbe *bool
 }
 
 // CreateDeploymentParams holds the input for creating a deployment.
@@ -84,6 +87,9 @@ type CreateDeploymentParams struct {
 	// deployment. true enables anonymization; false disables it. Nil stores NULL
 	// (inherit model-level or network-level default).
 	PIIFilter *bool
+	// FunctionalProbe, when non-nil, stores the functional health probe
+	// override for this deployment. Nil stores NULL (inherit model-level value).
+	FunctionalProbe *bool
 }
 
 // UpdateDeploymentParams holds optional fields for a partial deployment update.
@@ -120,6 +126,12 @@ type UpdateDeploymentParams struct {
 	// ClearPIIFilter, when true, sets the pii_filter column to NULL regardless
 	// of the PIIFilter pointer value. Allows callers to revert to inherit-from-model.
 	ClearPIIFilter bool
+	// FunctionalProbe, when non-nil, sets the functional health probe override
+	// for this deployment to 0 or 1.
+	FunctionalProbe *bool
+	// ClearFunctionalProbe, when true, sets functional_probe to NULL regardless
+	// of FunctionalProbe. Reverts to inherit-from-model.
+	ClearFunctionalProbe bool
 }
 
 // CreateDeployment inserts a new deployment and returns the persisted record.
@@ -145,13 +157,13 @@ func (d *DB) CreateDeployment(ctx context.Context, params CreateDeploymentParams
 	insertQuery := "INSERT INTO model_deployments " +
 		"(id, model_id, name, provider, base_url, api_key_encrypted, " +
 		"azure_deployment, azure_api_version, gcp_project, gcp_location, region, bedrock_model_id, bedrock_auth, bedrock_role_arn, " +
-		"weight, priority, is_active, pii_filter, " +
+		"weight, priority, is_active, pii_filter, functional_probe, " +
 		"created_at, updated_at) " +
 		"VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " +
 		p(7) + ", " + p(8) + ", " + p(9) + ", " + p(10) + ", " + p(11) + ", " + p(12) + ", " +
 		p(13) + ", " + p(14) + ", " + p(15) + ", " + p(16) + ", " +
-		"1, " + p(17) + ", CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+		"1, " + p(17) + ", " + p(18) + ", CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
 
 	selectQuery := "SELECT " + deploymentSelectColumns +
 		" FROM model_deployments WHERE id = " + p(1) + " AND deleted_at IS NULL"
@@ -176,6 +188,7 @@ func (d *DB) CreateDeployment(ctx context.Context, params CreateDeploymentParams
 			weight,
 			params.Priority,
 			boolPtrToNullableInt(params.PIIFilter),
+			boolPtrToNullableInt(params.FunctionalProbe),
 		)
 		if execErr != nil {
 			return translateError(execErr)
@@ -363,6 +376,13 @@ func (d *DB) UpdateDeployment(ctx context.Context, id string, params UpdateDeplo
 		args = append(args, boolPtrToNullableInt(params.PIIFilter))
 		argN++
 	}
+	if params.ClearFunctionalProbe {
+		setClauses = append(setClauses, "functional_probe = NULL")
+	} else if params.FunctionalProbe != nil {
+		setClauses = append(setClauses, "functional_probe = "+p(argN))
+		args = append(args, boolPtrToNullableInt(params.FunctionalProbe))
+		argN++
+	}
 
 	if len(setClauses) == 0 {
 		return d.GetDeployment(ctx, id)
@@ -479,18 +499,20 @@ func scanDeployment(scanner interface{ Scan(...any) error }) (*Deployment, error
 	var dep Deployment
 	var isActiveInt int
 	var piiFilterInt *int64
+	var functionalProbeInt *int64
 	err := scanner.Scan(
 		&dep.ID, &dep.ModelID, &dep.Name, &dep.Provider, &dep.BaseURL, &dep.APIKeyEncrypted,
 		&dep.AzureDeployment, &dep.AzureAPIVersion, &dep.GCPProject, &dep.GCPLocation,
 		&dep.Region, &dep.BedrockModelID, &dep.BedrockAuth, &dep.BedrockRoleARN,
 		&dep.Weight, &dep.Priority,
 		&isActiveInt, &dep.CreatedAt, &dep.UpdatedAt, &dep.DeletedAt,
-		&piiFilterInt,
+		&piiFilterInt, &functionalProbeInt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	dep.IsActive = isActiveInt == 1
 	dep.PIIFilter = nullableIntToBoolPtr(piiFilterInt)
+	dep.FunctionalProbe = nullableIntToBoolPtr(functionalProbeInt)
 	return &dep, nil
 }
