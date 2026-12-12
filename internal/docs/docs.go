@@ -9292,6 +9292,10 @@ const docTemplate = `{
                 "oauth_client_id": {
                     "type": "string"
                 },
+                "oauth_client_registration": {
+                    "description": "OAuthClientRegistration is how VoidLLM identifies itself for\n\"oauth_user\": \"auto\" (default), \"cimd\" (client metadata document) or\n\"dcr\" (dynamic registration). Ignored when oauth_client_id is set.",
+                    "type": "string"
+                },
                 "oauth_client_secret": {
                     "description": "plaintext; encrypted before storage, never returned",
                     "type": "string"
@@ -9885,6 +9889,10 @@ const docTemplate = `{
         "internal_api_admin.mcpOAuthCheckRequest": {
             "type": "object",
             "properties": {
+                "oauth_client_registration": {
+                    "description": "OAuthClientRegistration is the preference to evaluate: auto (default),\ncimd or dcr.",
+                    "type": "string"
+                },
                 "url": {
                     "type": "string"
                 }
@@ -9927,6 +9935,10 @@ const docTemplate = `{
         "internal_api_admin.mcpOAuthDiscoverRequest": {
             "type": "object",
             "properties": {
+                "oauth_client_registration": {
+                    "description": "OAuthClientRegistration, when set, changes the stored client\nregistration preference (auto, cimd or dcr) before choosing the client.",
+                    "type": "string"
+                },
                 "reset_client": {
                     "description": "ResetClient drops a client entered by hand and its secret and selects the\nclient identity automatically again.",
                     "type": "boolean"
@@ -9939,14 +9951,26 @@ const docTemplate = `{
                 "authorization_endpoint": {
                     "type": "string"
                 },
+                "client_metadata_public": {
+                    "description": "ClientMetadataPublic reports whether the client metadata document of\nthis VoidLLM is reachable from the public internet.",
+                    "type": "boolean"
+                },
                 "client_mode": {
                     "description": "ClientMode is how VoidLLM identifies itself: manual, cimd or dcr.",
+                    "type": "string"
+                },
+                "client_mode_reason": {
+                    "description": "ClientModeReason explains the choice when it is not self-evident, for\nexample why dynamic registration is used in automatic mode or why no\nmode applies.",
                     "type": "string"
                 },
                 "iss_parameter_supported": {
                     "type": "boolean"
                 },
                 "issuer": {
+                    "type": "string"
+                },
+                "oauth_client_registration": {
+                    "description": "OAuthClientRegistration is the preference the mode was chosen under:\nauto, cimd or dcr.",
                     "type": "string"
                 },
                 "redirect_uri": {
@@ -10030,6 +10054,10 @@ const docTemplate = `{
                 },
                 "oauth_client_mode": {
                     "description": "OAuthClientMode, OAuthIssuer and OAuthResource are the discovered\nconfiguration of an \"oauth_user\" server: how VoidLLM identifies itself\n(manual, cimd or dcr), the authorization server and the RFC 8707\nresource.",
+                    "type": "string"
+                },
+                "oauth_client_registration": {
+                    "description": "OAuthClientRegistration is the client registration preference of an\n\"oauth_user\" server: auto, cimd or dcr.",
                     "type": "string"
                 },
                 "oauth_issuer": {
@@ -11623,6 +11651,10 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "oauth_client_id": {
+                    "type": "string"
+                },
+                "oauth_client_registration": {
+                    "description": "OAuthClientRegistration, when non-nil, changes the client registration\npreference of an \"oauth_user\" server and runs discovery again.",
                     "type": "string"
                 },
                 "oauth_client_secret": {

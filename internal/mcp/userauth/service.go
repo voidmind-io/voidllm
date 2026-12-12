@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -87,6 +88,13 @@ type Config struct {
 	// PublicURL is server.public_url: the externally reachable https origin of
 	// VoidLLM. Empty disables sign-in.
 	PublicURL string
+	// ClientMetadataURL is server.oauth_client_metadata_url: where the client
+	// metadata document is hosted when that is not VoidLLM itself. Empty means
+	// PublicURL + "/oauth/client-metadata.json".
+	ClientMetadataURL string
+	// Resolver resolves the host of the client metadata URL for the public
+	// reachability check. Nil means net.DefaultResolver.
+	Resolver HostResolver
 	// Servers resolves servers without a database read; nil falls back to DB.
 	Servers ServerLookup
 	// Log receives operational messages. It never receives token material.
@@ -107,12 +115,19 @@ type Service struct {
 	encKey    []byte
 	client    *http.Client
 	publicURL string
-	servers   ServerLookup
-	log       *slog.Logger
-	onEvent   func(Event)
-	now       func() time.Time
+	// metadataURL is the configured override of the client metadata URL.
+	metadataURL string
+	resolver    HostResolver
+	servers     ServerLookup
+	log         *slog.Logger
+	onEvent     func(Event)
+	now         func() time.Time
 
 	refreshFlight singleflight.Group
+
+	metaMu     sync.Mutex
+	metaPublic bool
+	metaUntil  time.Time
 
 	// leaseTTL is how long a refresh lease is held.
 	leaseTTL time.Duration
@@ -154,18 +169,24 @@ func NewService(cfg Config) *Service {
 	if leaseTTL <= 0 {
 		leaseTTL = refreshLeaseTTL
 	}
+	resolver := cfg.Resolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
 	return &Service{
-		db:        cfg.DB,
-		encKey:    cfg.EncryptionKey,
-		client:    &client,
-		publicURL: cfg.PublicURL,
-		servers:   cfg.Servers,
-		log:       log,
-		onEvent:   cfg.OnEvent,
-		now:       time.Now,
-		memory:    make(map[string]memoryToken),
-		epochs:    make(map[string]uint64),
-		leaseTTL:  leaseTTL,
+		db:          cfg.DB,
+		encKey:      cfg.EncryptionKey,
+		client:      &client,
+		publicURL:   cfg.PublicURL,
+		metadataURL: cfg.ClientMetadataURL,
+		resolver:    resolver,
+		servers:     cfg.Servers,
+		log:         log,
+		onEvent:     cfg.OnEvent,
+		now:         time.Now,
+		memory:      make(map[string]memoryToken),
+		epochs:      make(map[string]uint64),
+		leaseTTL:    leaseTTL,
 	}
 }
 
@@ -201,6 +222,9 @@ func (s *Service) RedirectURIFor(issuer string, issSupported bool) string {
 // ClientMetadataURL returns the URL of VoidLLM's client ID metadata document,
 // which is also the client_id used with servers that support such documents.
 func (s *Service) ClientMetadataURL() string {
+	if s.metadataURL != "" {
+		return s.metadataURL
+	}
 	return s.publicURL + "/oauth/client-metadata.json"
 }
 

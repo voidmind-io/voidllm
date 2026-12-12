@@ -623,6 +623,12 @@ definitions:
         type: string
       oauth_client_id:
         type: string
+      oauth_client_registration:
+        description: |-
+          OAuthClientRegistration is how VoidLLM identifies itself for
+          "oauth_user": "auto" (default), "cimd" (client metadata document) or
+          "dcr" (dynamic registration). Ignored when oauth_client_id is set.
+        type: string
       oauth_client_secret:
         description: plaintext; encrypted before storage, never returned
         type: string
@@ -1134,6 +1140,11 @@ definitions:
     type: object
   internal_api_admin.mcpOAuthCheckRequest:
     properties:
+      oauth_client_registration:
+        description: |-
+          OAuthClientRegistration is the preference to evaluate: auto (default),
+          cimd or dcr.
+        type: string
       url:
         type: string
     type: object
@@ -1162,6 +1173,11 @@ definitions:
     type: object
   internal_api_admin.mcpOAuthDiscoverRequest:
     properties:
+      oauth_client_registration:
+        description: |-
+          OAuthClientRegistration, when set, changes the stored client
+          registration preference (auto, cimd or dcr) before choosing the client.
+        type: string
       reset_client:
         description: |-
           ResetClient drops a client entered by hand and its secret and selects the
@@ -1172,13 +1188,29 @@ definitions:
     properties:
       authorization_endpoint:
         type: string
+      client_metadata_public:
+        description: |-
+          ClientMetadataPublic reports whether the client metadata document of
+          this VoidLLM is reachable from the public internet.
+        type: boolean
       client_mode:
         description: 'ClientMode is how VoidLLM identifies itself: manual, cimd or
           dcr.'
         type: string
+      client_mode_reason:
+        description: |-
+          ClientModeReason explains the choice when it is not self-evident, for
+          example why dynamic registration is used in automatic mode or why no
+          mode applies.
+        type: string
       iss_parameter_supported:
         type: boolean
       issuer:
+        type: string
+      oauth_client_registration:
+        description: |-
+          OAuthClientRegistration is the preference the mode was chosen under:
+          auto, cimd or dcr.
         type: string
       redirect_uri:
         description: |-
@@ -1250,6 +1282,11 @@ definitions:
           configuration of an "oauth_user" server: how VoidLLM identifies itself
           (manual, cimd or dcr), the authorization server and the RFC 8707
           resource.
+        type: string
+      oauth_client_registration:
+        description: |-
+          OAuthClientRegistration is the client registration preference of an
+          "oauth_user" server: auto, cimd or dcr.
         type: string
       oauth_issuer:
         type: string
@@ -2449,6 +2486,11 @@ definitions:
       name:
         type: string
       oauth_client_id:
+        type: string
+      oauth_client_registration:
+        description: |-
+          OAuthClientRegistration, when non-nil, changes the client registration
+          preference of an "oauth_user" server and runs discovery again.
         type: string
       oauth_client_secret:
         description: plaintext; encrypted before storage, never returned

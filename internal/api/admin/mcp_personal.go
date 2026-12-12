@@ -236,18 +236,19 @@ func (h *Handler) CreateMyMCPServer(c fiber.Ctx) error {
 	orgID := ki.OrgID
 	userID := ki.UserID
 	s, err := h.createMCPServerWithTokenAndOAuth(c, db.CreateMCPServerParams{
-		Name:            req.Name,
-		Alias:           req.Alias,
-		URL:             req.URL,
-		AuthType:        authType,
-		AuthHeader:      req.AuthHeader,
-		OrgID:           &orgID,
-		OwnerUserID:     &userID,
-		CreatedBy:       userID,
-		Source:          "api",
-		ProtocolVersion: req.ProtocolVersion,
-		OAuthClientID:   req.OAuthClientID,
-		OAuthScopes:     req.OAuthScopes,
+		Name:                    req.Name,
+		Alias:                   req.Alias,
+		URL:                     req.URL,
+		AuthType:                authType,
+		AuthHeader:              req.AuthHeader,
+		OrgID:                   &orgID,
+		OwnerUserID:             &userID,
+		CreatedBy:               userID,
+		Source:                  "api",
+		ProtocolVersion:         req.ProtocolVersion,
+		OAuthClientID:           req.OAuthClientID,
+		OAuthScopes:             req.OAuthScopes,
+		OAuthClientRegistration: req.OAuthClientRegistration,
 	}, req.AuthToken, req.OAuthClientSecret)
 	if err != nil {
 		switch {

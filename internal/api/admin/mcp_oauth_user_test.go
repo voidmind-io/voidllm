@@ -243,11 +243,25 @@ type oauthFixture struct {
 	*personalFixture
 	world *oauthWorld
 	logs  *bytes.Buffer
+	// metaResolver answers the host lookup of the client metadata URL; it
+	// resolves to a public address until a test changes it and calls
+	// enableOAuth again.
+	metaResolver *metadataResolver
+}
+
+// metadataResolver resolves every host to addrs, or fails with err.
+type metadataResolver struct {
+	addrs []string
+	err   error
+}
+
+func (r *metadataResolver) LookupHost(context.Context, string) ([]string, error) {
+	return r.addrs, r.err
 }
 
 func newOAuthFixture(t *testing.T, name string) *oauthFixture {
 	t.Helper()
-	f := &oauthFixture{personalFixture: newPersonalFixture(t, name, true), world: newOAuthWorld(t), logs: &bytes.Buffer{}}
+	f := &oauthFixture{personalFixture: newPersonalFixture(t, name, true), world: newOAuthWorld(t), logs: &bytes.Buffer{}, metaResolver: &metadataResolver{addrs: []string{"93.184.216.34"}}}
 	logger := slog.New(slog.NewJSONHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	f.handler.Log = logger
 	f.handler.MCPAllowPrivateURLs = true
@@ -263,6 +277,7 @@ func (f *oauthFixture) enableOAuth(publicURL string) {
 		EncryptionKey: testEncryptionKey,
 		HTTPClient:    f.world.as.Client(),
 		PublicURL:     publicURL,
+		Resolver:      f.metaResolver,
 		Servers:       f.handler.MCPServerCache,
 		Log:           f.handler.Log,
 	})
@@ -390,7 +405,7 @@ func TestOAuthUser_CreateRules(t *testing.T) {
 	}
 
 	t.Run("discovery stores the configuration and uses a metadata document client", func(t *testing.T) {
-		status, m := create(f.ownerKey, base("voidquest"))
+		status, m := create(f.ownerKey, base("remote-oauth"))
 		if status != fiber.StatusCreated {
 			t.Fatalf("status = %d: %v", status, m)
 		}
@@ -1442,4 +1457,206 @@ func TestOAuthUser_MovingToAnotherProviderReplacesDiscoveredScopesOnly(t *testin
 	if d, _ = f.database.GetMCPServer(ctx, discovered); d.OAuthScopes != "write" || d.OAuthScopesFromDiscovery {
 		t.Errorf("explicit scopes: %q (from discovery %v)", d.OAuthScopes, d.OAuthScopesFromDiscovery)
 	}
+}
+
+func TestOAuthUser_ClientRegistrationPreference(t *testing.T) {
+	t.Parallel()
+	f := newOAuthFixture(t, "TestOAuthUser_ClientRegistration")
+	w := f.world
+	f.handler.OAuthProbeCooldown = time.Nanosecond
+	w.mu.Lock()
+	w.cimd, w.dcr = true, true
+	w.mu.Unlock()
+	ctx := context.Background()
+	metaURL := oauthPublicURL + "/oauth/client-metadata.json"
+
+	call := func(method, path, key string, body map[string]any) (int, map[string]any) {
+		resp := mcpServerRequest(t, f.app, method, path, key, body)
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		return resp.StatusCode, m
+	}
+	create := func(alias string, extra map[string]any) (int, map[string]any) {
+		body := map[string]any{"name": alias, "alias": alias, "url": w.as.URL + "/mcp", "auth_type": "oauth_user"}
+		for k, v := range extra {
+			body[k] = v
+		}
+		return call(http.MethodPost, "/api/v1/me/mcp-servers", f.ownerKey, body)
+	}
+	check := func(extra map[string]any) (int, map[string]any) {
+		body := map[string]any{"url": w.as.URL + "/mcp"}
+		for k, v := range extra {
+			body[k] = v
+		}
+		return call(http.MethodPost, "/api/v1/mcp-servers/oauth-check", f.sysAdminKey, body)
+	}
+	setPrivate := func() {
+		f.metaResolver.addrs = []string{"192.168.178.10"}
+		f.enableOAuth(oauthPublicURL)
+	}
+	setPublic := func() {
+		f.metaResolver.addrs = []string{"93.184.216.34"}
+		f.enableOAuth(oauthPublicURL)
+	}
+
+	t.Run("oauth-check reports mode, reachability and reason", func(t *testing.T) {
+		status, m := check(nil)
+		if status != fiber.StatusOK || m["client_mode"] != "cimd" || m["client_metadata_public"] != true || m["oauth_client_registration"] != "auto" {
+			t.Fatalf("public auto: %d %v", status, m)
+		}
+		status, m = check(map[string]any{"oauth_client_registration": "dcr"})
+		if status != fiber.StatusOK || m["client_mode"] != "dcr" || m["oauth_client_registration"] != "dcr" {
+			t.Fatalf("dcr: %d %v", status, m)
+		}
+		setPrivate()
+		defer setPublic()
+		status, m = check(nil)
+		if status != fiber.StatusOK || m["client_mode"] != "dcr" || m["client_metadata_public"] != false || !strings.Contains(fmt.Sprint(m["client_mode_reason"]), "not publicly reachable") {
+			t.Fatalf("private auto: %d %v", status, m)
+		}
+		status, m = check(map[string]any{"oauth_client_registration": "cimd"})
+		if status != fiber.StatusOK || m["client_mode"] != "cimd" {
+			t.Fatalf("private cimd: %d %v", status, m)
+		}
+		if status, _ = check(map[string]any{"oauth_client_registration": "bogus"}); status != fiber.StatusBadRequest {
+			t.Errorf("unknown preference = %d, want 400", status)
+		}
+	})
+
+	t.Run("create validates and returns the preference", func(t *testing.T) {
+		if status, _ := create("bad", map[string]any{"oauth_client_registration": "bogus"}); status != fiber.StatusBadRequest {
+			t.Errorf("unknown preference = %d, want 400", status)
+		}
+		status, m := create("none-type", map[string]any{"auth_type": "none", "oauth_client_registration": "dcr"})
+		if status != fiber.StatusBadRequest {
+			t.Errorf("preference on a non oauth_user server = %d, want 400: %v", status, m)
+		}
+		status, m = create("dflt", nil)
+		if status != fiber.StatusCreated || m["oauth_client_registration"] != "auto" || m["oauth_client_mode"] != "cimd" {
+			t.Fatalf("default: %d %v", status, m)
+		}
+		status, m = create("viadcr", map[string]any{"oauth_client_registration": "dcr"})
+		if status != fiber.StatusCreated || m["oauth_client_registration"] != "dcr" || m["oauth_client_mode"] != "dcr" || m["oauth_client_id"] != "dcr-client-1" {
+			t.Fatalf("dcr: %d %v", status, m)
+		}
+	})
+
+	t.Run("auto with a private document registers dynamically", func(t *testing.T) {
+		setPrivate()
+		defer setPublic()
+		status, m := create("autoprivate", nil)
+		if status != fiber.StatusCreated || m["oauth_client_mode"] != "dcr" || m["oauth_client_registration"] != "auto" {
+			t.Fatalf("auto private: %d %v", status, m)
+		}
+	})
+
+	t.Run("a metadata-only server with a private document is refused with the fixes", func(t *testing.T) {
+		w.mu.Lock()
+		w.dcr = false
+		w.mu.Unlock()
+		setPrivate()
+		defer func() {
+			w.mu.Lock()
+			w.dcr = true
+			w.mu.Unlock()
+			setPublic()
+		}()
+		status, m := create("cimdonly", nil)
+		if status != fiber.StatusBadRequest || errorCode(m) != "oauth_client_required" ||
+			!strings.Contains(fmt.Sprint(m["error"]), "oauth_client_metadata_url") {
+			t.Fatalf("status = %d, body = %v", status, m)
+		}
+		if status, m = create("cimdforced", map[string]any{"oauth_client_registration": "cimd"}); status != fiber.StatusCreated || m["oauth_client_mode"] != "cimd" {
+			t.Fatalf("explicit cimd: %d %v", status, m)
+		}
+	})
+
+	t.Run("changing the preference rediscovers and drops tokens when the client changes", func(t *testing.T) {
+		status, m := create("switch", nil)
+		if status != fiber.StatusCreated || m["oauth_client_mode"] != "cimd" {
+			t.Fatalf("create: %d %v", status, m)
+		}
+		id := m["id"].(string)
+		f.reloadCache(t)
+		f.signIn(t, f.ownerKey, id, "owner-account")
+		if _, err := f.database.GetMCPUserToken(ctx, id, f.owner.ID); err != nil {
+			t.Fatalf("no tokens after sign-in: %v", err)
+		}
+		f.restoreKeys()
+
+		if status, _ = call(http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_client_registration": "bogus"}); status != fiber.StatusBadRequest {
+			t.Errorf("unknown preference = %d, want 400", status)
+		}
+		// An unchanged preference does nothing.
+		if status, _ = call(http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_client_registration": "auto"}); status != fiber.StatusOK {
+			t.Fatalf("same preference = %d", status)
+		}
+		if _, err := f.database.GetMCPUserToken(ctx, id, f.owner.ID); err != nil {
+			t.Errorf("an unchanged preference disconnected the user: %v", err)
+		}
+
+		status, m = call(http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_client_registration": "dcr"})
+		if status != fiber.StatusOK || m["oauth_client_registration"] != "dcr" || m["oauth_client_mode"] != "dcr" || m["oauth_client_id"] == metaURL || m["oauth_client_id"] == "" {
+			t.Fatalf("to dcr: %d %v", status, m)
+		}
+		if _, err := f.database.GetMCPUserToken(ctx, id, f.owner.ID); !errors.Is(err, db.ErrNotFound) {
+			t.Errorf("tokens survived a change of client: %v", err)
+		}
+
+		// Leaving dynamic registration for the metadata document replaces the
+		// client; switching the preference to auto with a private document
+		// lands on the registered client again without registering anew.
+		status, m = call(http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_client_registration": "cimd"})
+		if status != fiber.StatusOK || m["oauth_client_mode"] != "cimd" || m["oauth_client_id"] != metaURL {
+			t.Fatalf("to cimd: %d %v", status, m)
+		}
+		status, m = call(http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_client_registration": "dcr"})
+		if status != fiber.StatusOK || m["oauth_client_mode"] != "dcr" {
+			t.Fatalf("to dcr again: %d %v", status, m)
+		}
+		f.reloadCache(t)
+		f.signIn(t, f.ownerKey, id, "owner-account")
+		f.restoreKeys()
+		w.mu.Lock()
+		before := w.registrations
+		w.mu.Unlock()
+		setPrivate()
+		defer setPublic()
+		status, m = call(http.MethodPatch, "/api/v1/mcp-servers/"+id, f.ownerKey, map[string]any{"oauth_client_registration": "auto"})
+		w.mu.Lock()
+		after := w.registrations
+		w.mu.Unlock()
+		if status != fiber.StatusOK || m["oauth_client_mode"] != "dcr" || after != before {
+			t.Errorf("to auto: %d %v, registrations %d -> %d", status, m, before, after)
+		}
+		if _, err := f.database.GetMCPUserToken(ctx, id, f.owner.ID); err != nil {
+			t.Errorf("keeping the same client disconnected the user: %v", err)
+		}
+	})
+
+	t.Run("discover applies a given preference and reports the outcome", func(t *testing.T) {
+		status, m := create("disc", nil)
+		if status != fiber.StatusCreated {
+			t.Fatalf("create: %d %v", status, m)
+		}
+		id := m["id"].(string)
+		status, m = call(http.MethodPost, "/api/v1/mcp-servers/"+id+"/oauth/discover", f.ownerKey, map[string]any{"oauth_client_registration": "dcr"})
+		if status != fiber.StatusOK || m["client_mode"] != "dcr" || m["oauth_client_registration"] != "dcr" || m["client_metadata_public"] != true {
+			t.Fatalf("discover: %d %v", status, m)
+		}
+		got, err := f.database.GetMCPServer(ctx, id)
+		if err != nil || got.OAuthClientRegistration != "dcr" || got.OAuthClientMode != "dcr" {
+			t.Errorf("stored = %+v, %v", got, err)
+		}
+		if status, _ = call(http.MethodPost, "/api/v1/mcp-servers/"+id+"/oauth/discover", f.ownerKey, map[string]any{"oauth_client_registration": "bogus"}); status != fiber.StatusBadRequest {
+			t.Errorf("unknown preference = %d, want 400", status)
+		}
+		// Without a body the stored preference stays.
+		status, m = call(http.MethodPost, "/api/v1/mcp-servers/"+id+"/oauth/discover", f.ownerKey, nil)
+		if status != fiber.StatusOK || m["oauth_client_registration"] != "dcr" || m["client_mode"] != "dcr" {
+			t.Errorf("rediscover: %d %v", status, m)
+		}
+	})
 }

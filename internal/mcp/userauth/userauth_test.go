@@ -79,8 +79,8 @@ func newEnv(t *testing.T, p *provider) *env {
 		DB:            database,
 		EncryptionKey: e.key,
 		HTTPClient:    p.srv.Client(),
-		PublicURL:     publicURL,
-		Log:           slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		PublicURL:     publicURL, Resolver: publicResolver{},
+		Log: slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		OnEvent: func(ev userauth.Event) {
 			e.mu.Lock()
 			e.events = append(e.events, ev)
@@ -109,7 +109,8 @@ func (e *env) addServer(alias, clientID, clientSecret string) *db.MCPServer {
 	if err != nil {
 		e.t.Fatalf("discover: %v", err)
 	}
-	mode, err := e.svc.ChooseClientMode(disc, clientID)
+	choice, err := e.svc.ChooseClientMode(ctx, disc, clientID, "")
+	mode := choice.Mode
 	if err != nil {
 		e.t.Fatalf("choose mode: %v", err)
 	}
@@ -297,7 +298,7 @@ func TestDiscover_CrossOriginAuthorizationServerOnlyViaMetadata(t *testing.T) {
 	// The authorization server is on another origin; the client must trust the
 	// certificates of both test servers.
 	e.svc = userauth.NewService(userauth.Config{
-		DB: e.db, EncryptionKey: e.key, HTTPClient: bothTrusting(t, as, rs), PublicURL: publicURL,
+		DB: e.db, EncryptionKey: e.key, HTTPClient: bothTrusting(t, as, rs), PublicURL: publicURL, Resolver: publicResolver{},
 	})
 	d, err := e.svc.Discover(context.Background(), rs.url()+"/mcp")
 	if err != nil {
@@ -403,18 +404,18 @@ func TestClientIdentity_ModeOrderAndCIMDDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m, _ := e.svc.ChooseClientMode(d, "my-client"); m != userauth.ClientModeManual {
-		t.Errorf("with a client id: mode = %q, want manual", m)
+	if c, _ := e.svc.ChooseClientMode(context.Background(), d, "my-client", ""); c.Mode != userauth.ClientModeManual {
+		t.Errorf("with a client id: mode = %q, want manual", c.Mode)
 	}
-	if m, _ := e.svc.ChooseClientMode(d, ""); m != userauth.ClientModeCIMD {
-		t.Errorf("cimd and registration: mode = %q, want cimd", m)
+	if c, _ := e.svc.ChooseClientMode(context.Background(), d, "", ""); c.Mode != userauth.ClientModeCIMD {
+		t.Errorf("cimd and registration: mode = %q, want cimd", c.Mode)
 	}
 	d.CIMDSupported = false
-	if m, _ := e.svc.ChooseClientMode(d, ""); m != userauth.ClientModeDCR {
-		t.Errorf("registration only: mode = %q, want dcr", m)
+	if c, _ := e.svc.ChooseClientMode(context.Background(), d, "", ""); c.Mode != userauth.ClientModeDCR {
+		t.Errorf("registration only: mode = %q, want dcr", c.Mode)
 	}
 	d.RegistrationEndpoint = ""
-	if _, err := e.svc.ChooseClientMode(d, ""); !errors.Is(err, userauth.ErrNoClientIdentity) {
+	if _, err := e.svc.ChooseClientMode(context.Background(), d, "", ""); !errors.Is(err, userauth.ErrNoClientIdentity) {
 		t.Errorf("neither: err = %v, want ErrNoClientIdentity", err)
 	}
 
@@ -752,7 +753,7 @@ func TestTokens_RefreshRotationAndSingleflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Drop the in-memory copy by connecting a fresh service over the same store.
-	e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
+	e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, Resolver: publicResolver{}})
 
 	var wg sync.WaitGroup
 	results := make([]string, 8)
@@ -801,7 +802,7 @@ func TestTokens_RefreshWithoutRotationKeepsRefreshToken(t *testing.T) {
 	if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_user_tokens SET expires_at = ?", db.FormatTimestamp(time.Now().Add(10*time.Second))); err != nil {
 		t.Fatal(err)
 	}
-	e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
+	e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, Resolver: publicResolver{}})
 	// 10 s left is inside the 30 s skew: the token must be refreshed.
 	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv)); err != nil {
 		t.Fatal(err)
@@ -828,7 +829,7 @@ func TestTokens_RefreshFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.svc = userauth.NewService(userauth.Config{
-			DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL,
+			DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, Resolver: publicResolver{},
 			OnEvent: func(ev userauth.Event) { e.mu.Lock(); e.events = append(e.events, ev); e.mu.Unlock() },
 		})
 	}
@@ -1005,7 +1006,7 @@ func TestTokens_BindingChangeInvalidates(t *testing.T) {
 		if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_user_tokens SET binding_resource = 'https://old.example/mcp'"); err != nil {
 			t.Fatal(err)
 		}
-		e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
+		e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, Resolver: publicResolver{}})
 		if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv)); !errors.Is(err, mcp.ErrUserAuthRequired) {
 			t.Errorf("err = %v, want ErrUserAuthRequired", err)
 		}
@@ -1137,7 +1138,7 @@ func TestLogsNeverContainSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.svc = userauth.NewService(userauth.Config{
-		DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL,
+		DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, Resolver: publicResolver{},
 		Log: slog.New(slog.NewJSONHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
 	_, _ = e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv))
@@ -1334,15 +1335,15 @@ func TestFlow_WithoutIssUsesIssuerSpecificRedirect(t *testing.T) {
 
 	// The metadata document is one fixed client and needs iss: without it the
 	// choice falls to registration, or to a manual client.
-	if m, _ := e.svc.ChooseClientMode(d, ""); m != userauth.ClientModeDCR {
-		t.Errorf("cimd without iss, registration offered: mode = %q, want dcr", m)
+	if c, _ := e.svc.ChooseClientMode(context.Background(), d, "", ""); c.Mode != userauth.ClientModeDCR {
+		t.Errorf("cimd without iss, registration offered: mode = %q, want dcr", c.Mode)
 	}
 	d.RegistrationEndpoint = ""
-	if _, err := e.svc.ChooseClientMode(d, ""); !errors.Is(err, userauth.ErrNoClientIdentity) || !strings.Contains(err.Error(), "iss") {
+	if _, err := e.svc.ChooseClientMode(context.Background(), d, "", ""); !errors.Is(err, userauth.ErrNoClientIdentity) || !strings.Contains(err.Error(), "iss") {
 		t.Errorf("cimd without iss and without registration: err = %v, want a clear error naming iss", err)
 	}
-	if m, _ := e.svc.ChooseClientMode(d, "my-client"); m != userauth.ClientModeManual {
-		t.Errorf("manual client: mode = %q", m)
+	if c, _ := e.svc.ChooseClientMode(context.Background(), d, "my-client", ""); c.Mode != userauth.ClientModeManual {
+		t.Errorf("manual client: mode = %q", c.Mode)
 	}
 
 	wantRedirect := publicURL + "/api/v1/mcp/oauth/callback/" + userauth.IssuerKey(p.url())
@@ -1418,7 +1419,7 @@ func TestTokens_TwoInstancesRefreshOnce(t *testing.T) {
 	p.refreshDelay = 300 * time.Millisecond
 	p.mu.Unlock()
 	newInstance := func() *userauth.Service {
-		return userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
+		return userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, Resolver: publicResolver{}})
 	}
 	a, b := newInstance(), newInstance()
 
@@ -1463,7 +1464,7 @@ func TestTokens_ExpiredLeaseOfADeadInstanceIsTakenOver(t *testing.T) {
 		db.FormatTimestamp(time.Now().Add(-time.Minute)), db.FormatTimestamp(time.Now().Add(-time.Second))); err != nil {
 		t.Fatal(err)
 	}
-	e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
+	e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, Resolver: publicResolver{}})
 	if _, err := e.svc.AccessToken(ctx, srv.ID, e.alice.ID, bindingOf(srv)); err != nil {
 		t.Fatalf("AccessToken: %v", err)
 	}
@@ -1544,7 +1545,7 @@ func TestTokens_ReconnectUnderANewBindingDuringARefreshGivesTheOldCallerNothing(
 	if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_user_tokens SET expires_at = ?", db.FormatTimestamp(time.Now().Add(-time.Minute))); err != nil {
 		t.Fatal(err)
 	}
-	e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
+	e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, Resolver: publicResolver{}})
 	p.mu.Lock()
 	p.refreshDelay = 500 * time.Millisecond
 	p.mu.Unlock()
@@ -1596,7 +1597,7 @@ func TestTokens_OvertakenLeaseHolderCannotWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	newInstance := func() *userauth.Service {
-		return userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, RefreshLeaseTTL: 150 * time.Millisecond})
+		return userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, Resolver: publicResolver{}, RefreshLeaseTTL: 150 * time.Millisecond})
 	}
 	slow, fast := newInstance(), newInstance()
 	p.mu.Lock()
@@ -1648,7 +1649,7 @@ func TestTokens_DisconnectAndReconnectDuringARefreshIsNeverOverwrittenOrFailed(t
 			if _, err := e.db.SQL().ExecContext(ctx, "UPDATE mcp_user_tokens SET expires_at = ?", db.FormatTimestamp(time.Now().Add(-time.Minute))); err != nil {
 				t.Fatal(err)
 			}
-			e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL})
+			e.svc = userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, Resolver: publicResolver{}})
 			p.mu.Lock()
 			p.refreshDelay = 500 * time.Millisecond
 			if mode == "refresh is refused" {
@@ -1849,7 +1850,7 @@ func TestTokens_LeaseOwnerFencesAWriteAtTheSameVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	newInstance := func() *userauth.Service {
-		return userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, RefreshLeaseTTL: 150 * time.Millisecond})
+		return userauth.NewService(userauth.Config{DB: e.db, EncryptionKey: e.key, HTTPClient: p.srv.Client(), PublicURL: publicURL, Resolver: publicResolver{}, RefreshLeaseTTL: 150 * time.Millisecond})
 	}
 	first, second := newInstance(), newInstance()
 	p.mu.Lock()
@@ -2002,4 +2003,12 @@ func countClientRows(t *testing.T, e *env) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// publicResolver resolves every host to a public documentation address, so
+// the client metadata document counts as publicly reachable.
+type publicResolver struct{}
+
+func (publicResolver) LookupHost(context.Context, string) ([]string, error) {
+	return []string{"93.184.216.34"}, nil
 }

@@ -2235,3 +2235,101 @@ func TestLoad_BudgetAlertsSettings(t *testing.T) {
 		t.Errorf("allow_private_destinations = false, want true")
 	}
 }
+
+func TestLoad_ServerURLEnvFallbacks(t *testing.T) {
+	clearEnv := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("VOIDLLM_CONFIG", "")
+		t.Setenv("VOIDLLM_ADMIN_KEY", "env-admin-key-0123456789abcdef0123456789")
+		t.Setenv("VOIDLLM_ENCRYPTION_KEY", "aaaaaaaaaaaaaaaa")
+		t.Setenv("VOIDLLM_DATABASE_DSN", "")
+		t.Setenv("VOIDLLM_DATABASE_DRIVER", "")
+	}
+	const fileURLs = "server:\n  public_url: https://file.example.com\n  oauth_client_metadata_url: https://docs.example.org/file.json\n"
+
+	t.Run("file mode fills empty settings", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("VOIDLLM_SERVER_PUBLIC_URL", "https://env.example.com")
+		t.Setenv("VOIDLLM_SERVER_OAUTH_CLIENT_METADATA_URL", "https://docs.example.org/env.json")
+		cfg, _, err := config.Load(writeTemp(t, "voidllm.yaml", "settings:\n  usage:\n    buffer_size: 100\n"))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.Server.PublicURL != "https://env.example.com" || cfg.Server.OAuthClientMetadataURL != "https://docs.example.org/env.json" {
+			t.Errorf("env not applied: %q %q", cfg.Server.PublicURL, cfg.Server.OAuthClientMetadataURL)
+		}
+	})
+
+	t.Run("yaml wins in file mode", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("VOIDLLM_SERVER_PUBLIC_URL", "https://env.example.com")
+		t.Setenv("VOIDLLM_SERVER_OAUTH_CLIENT_METADATA_URL", "https://docs.example.org/env.json")
+		cfg, _, err := config.Load(writeTemp(t, "voidllm.yaml", fileURLs))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.Server.PublicURL != "https://file.example.com" || cfg.Server.OAuthClientMetadataURL != "https://docs.example.org/file.json" {
+			t.Errorf("yaml did not win: %q %q", cfg.Server.PublicURL, cfg.Server.OAuthClientMetadataURL)
+		}
+	})
+
+	t.Run("no file mode", func(t *testing.T) {
+		if _, err := os.Stat("/etc/voidllm/voidllm.yaml"); err == nil {
+			t.Skip("config file exists on this host at /etc/voidllm/voidllm.yaml")
+		}
+		t.Chdir(t.TempDir())
+		clearEnv(t)
+		t.Setenv("VOIDLLM_SERVER_PUBLIC_URL", "https://env.example.com")
+		t.Setenv("VOIDLLM_SERVER_OAUTH_CLIENT_METADATA_URL", "https://docs.example.org/env.json")
+		cfg, usedDefaults, err := config.Load("")
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if !usedDefaults {
+			t.Fatal("usedDefaults = false, want true")
+		}
+		if cfg.Server.PublicURL != "https://env.example.com" || cfg.Server.OAuthClientMetadataURL != "https://docs.example.org/env.json" {
+			t.Errorf("env not applied: %q %q", cfg.Server.PublicURL, cfg.Server.OAuthClientMetadataURL)
+		}
+	})
+
+	t.Run("validation applies to env values", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("VOIDLLM_SERVER_PUBLIC_URL", "http://env.example.com")
+		_, _, err := config.Load(writeTemp(t, "voidllm.yaml", "settings:\n  usage:\n    buffer_size: 100\n"))
+		if err == nil || !strings.Contains(err.Error(), "server.public_url") {
+			t.Errorf("err = %v, want a server.public_url validation error", err)
+		}
+	})
+}
+
+func TestLoad_OAuthClientMetadataURLValidation(t *testing.T) {
+	t.Setenv("VOIDLLM_ADMIN_KEY", "env-admin-key-0123456789abcdef0123456789")
+	t.Setenv("VOIDLLM_ENCRYPTION_KEY", "aaaaaaaaaaaaaaaa")
+	tests := []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{"valid", "server:\n  public_url: https://llm.example.com\n  oauth_client_metadata_url: https://docs.example.org/c/voidllm.json\n", ""},
+		{"requires public url", "server:\n  oauth_client_metadata_url: https://docs.example.org/c.json\n", "requires server.public_url"},
+		{"http", "server:\n  public_url: https://llm.example.com\n  oauth_client_metadata_url: http://docs.example.org/c.json\n", "must use https"},
+		{"no path", "server:\n  public_url: https://llm.example.com\n  oauth_client_metadata_url: https://docs.example.org\n", "must include a path"},
+		{"query", "server:\n  public_url: https://llm.example.com\n  oauth_client_metadata_url: https://docs.example.org/c.json?x=1\n", "query or fragment"},
+		{"credentials", "server:\n  public_url: https://llm.example.com\n  oauth_client_metadata_url: https://u:p@docs.example.org/c.json\n", "credentials"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := config.Load(writeTemp(t, "voidllm.yaml", tc.yaml))
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Load: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("err = %v, want it to contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}

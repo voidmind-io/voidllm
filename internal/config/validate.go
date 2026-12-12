@@ -136,6 +136,16 @@ func (c *Config) validate() error {
 		}
 	}
 
+	// --- server.oauth_client_metadata_url ---
+	if c.Server.OAuthClientMetadataURL != "" {
+		if c.Server.PublicURL == "" {
+			errs = append(errs, fmt.Errorf("server.oauth_client_metadata_url: requires server.public_url"))
+		}
+		if err := validateClientMetadataURL(c.Server.OAuthClientMetadataURL); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
 	// --- server.admin.port ---
 	if c.Server.Admin.Port != 0 && (c.Server.Admin.Port < 1 || c.Server.Admin.Port > 65535) {
 		errs = append(errs, fmt.Errorf("server.admin.port: must be 0 or between 1 and 65535, got %d", c.Server.Admin.Port))
@@ -720,6 +730,29 @@ func validatePublicURL(raw string) error {
 		return fmt.Errorf("server.public_url: must not contain credentials")
 	case u.Path != "" || u.RawQuery != "" || u.Fragment != "" || strings.Contains(raw, "?") || strings.Contains(raw, "#"):
 		return fmt.Errorf("server.public_url: must be a bare origin without path, query or fragment")
+	}
+	return nil
+}
+
+// validateClientMetadataURL checks server.oauth_client_metadata_url: an
+// absolute https URL with a host and a path, no userinfo, no query and no
+// fragment. It is used verbatim as the OAuth client id.
+func validateClientMetadataURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("server.oauth_client_metadata_url: invalid URL")
+	}
+	switch {
+	case u.Scheme != "https":
+		return fmt.Errorf("server.oauth_client_metadata_url: must use https")
+	case u.Hostname() == "":
+		return fmt.Errorf("server.oauth_client_metadata_url: must include a host")
+	case u.User != nil:
+		return fmt.Errorf("server.oauth_client_metadata_url: must not contain credentials")
+	case u.Path == "" || u.Path == "/":
+		return fmt.Errorf("server.oauth_client_metadata_url: must include a path")
+	case u.RawQuery != "" || u.Fragment != "" || strings.Contains(raw, "?") || strings.Contains(raw, "#"):
+		return fmt.Errorf("server.oauth_client_metadata_url: must not contain a query or fragment")
 	}
 	return nil
 }

@@ -36,6 +36,34 @@ const oauthUIPath = "/mcp-servers"
 type oauthPrepared struct {
 	disc *userauth.Discovery
 	mode string
+	// registration is the client registration preference the mode was chosen
+	// under.
+	registration string
+	// metadataPublic and reason are the reachability of the client metadata
+	// document and the explanation of the choice; see userauth.ClientChoice.
+	metadataPublic bool
+	reason         string
+}
+
+// validClientRegistration reports whether v is a client registration
+// preference: auto, cimd or dcr.
+func validClientRegistration(v string) bool {
+	switch v {
+	case db.OAuthClientRegistrationAuto, db.OAuthClientRegistrationCIMD, db.OAuthClientRegistrationDCR:
+		return true
+	}
+	return false
+}
+
+// clientRegistrationError is the message of a 400 for an unknown preference.
+const clientRegistrationError = "oauth_client_registration must be one of auto, cimd or dcr"
+
+// effectiveRegistration returns v, or auto when v is empty.
+func effectiveRegistration(v string) string {
+	if v == "" {
+		return db.OAuthClientRegistrationAuto
+	}
+	return v
 }
 
 // oauthUserGate checks that per-user OAuth is available: a public URL must be
@@ -55,9 +83,10 @@ func (h *Handler) oauthUserGate(c fiber.Ctx, personal bool) error {
 
 // prepareOAuthUser discovers the OAuth configuration of serverURL and chooses
 // how VoidLLM identifies itself to the authorization server. manualClientID is
-// an administrator supplied client id, which takes precedence. It writes the
+// an administrator supplied client id, which takes precedence; registration is
+// the client registration preference (auto, cimd or dcr). It writes the
 // error response and returns errResponseWritten on failure.
-func (h *Handler) prepareOAuthUser(c fiber.Ctx, serverURL, manualClientID string, personal bool) (*oauthPrepared, error) {
+func (h *Handler) prepareOAuthUser(c fiber.Ctx, serverURL, manualClientID, registration string, personal bool) (*oauthPrepared, error) {
 	if err := h.oauthUserGate(c, personal); err != nil {
 		return nil, err
 	}
@@ -67,11 +96,12 @@ func (h *Handler) prepareOAuthUser(c fiber.Ctx, serverURL, manualClientID string
 	if err != nil {
 		return nil, responseWritten(apierror.Send(c, fiber.StatusBadRequest, "oauth_discovery_failed", err.Error()))
 	}
-	mode, err := h.OAuthUser.ChooseClientMode(disc, manualClientID)
+	registration = effectiveRegistration(registration)
+	choice, err := h.OAuthUser.ChooseClientMode(ctx, disc, manualClientID, registration)
 	if err != nil {
 		return nil, responseWritten(apierror.Send(c, fiber.StatusBadRequest, "oauth_client_required", err.Error()))
 	}
-	return &oauthPrepared{disc: disc, mode: mode}, nil
+	return &oauthPrepared{disc: disc, mode: choice.Mode, registration: registration, metadataPublic: choice.MetadataPublic, reason: choice.Reason}, nil
 }
 
 // applyCreate copies the discovered configuration into create params.
@@ -83,6 +113,7 @@ func (p *oauthPrepared) applyCreate(params *db.CreateMCPServerParams, svc *usera
 	params.OAuthResource = p.disc.Resource
 	params.OAuthRedirectURI = svc.RedirectURIFor(p.disc.Issuer, p.disc.IssParameterSupported)
 	params.OAuthClientMode = p.mode
+	params.OAuthClientRegistration = p.registration
 	if params.OAuthScopes == "" {
 		params.OAuthScopes = p.disc.Scopes
 		params.OAuthScopesFromDiscovery = true
@@ -102,6 +133,7 @@ func (p *oauthPrepared) applyUpdate(params *db.UpdateMCPServerParams, svc *usera
 	redirectURI := svc.RedirectURIFor(p.disc.Issuer, p.disc.IssParameterSupported)
 	params.OAuthRedirectURI = &redirectURI
 	params.OAuthClientMode = &p.mode
+	params.OAuthClientRegistration = &p.registration
 	if !scopesGiven {
 		fromDiscovery := true
 		params.OAuthScopes = &p.disc.Scopes
@@ -224,7 +256,17 @@ type mcpOAuthDiscoveryResponse struct {
 	Resource              string `json:"resource"`
 	Scopes                string `json:"scopes"`
 	// ClientMode is how VoidLLM identifies itself: manual, cimd or dcr.
-	ClientMode            string `json:"client_mode"`
+	ClientMode string `json:"client_mode"`
+	// OAuthClientRegistration is the preference the mode was chosen under:
+	// auto, cimd or dcr.
+	OAuthClientRegistration string `json:"oauth_client_registration"`
+	// ClientMetadataPublic reports whether the client metadata document of
+	// this VoidLLM is reachable from the public internet.
+	ClientMetadataPublic bool `json:"client_metadata_public"`
+	// ClientModeReason explains the choice when it is not self-evident, for
+	// example why dynamic registration is used in automatic mode or why no
+	// mode applies.
+	ClientModeReason      string `json:"client_mode_reason,omitempty"`
 	RevocationSupported   bool   `json:"revocation_supported"`
 	IssParameterSupported bool   `json:"iss_parameter_supported"`
 	// RedirectURI is the redirect URI an administrator registers with the
@@ -242,25 +284,34 @@ type mcpOAuthDiscoverRequest struct {
 	// ResetClient drops a client entered by hand and its secret and selects the
 	// client identity automatically again.
 	ResetClient bool `json:"reset_client"`
+	// OAuthClientRegistration, when set, changes the stored client
+	// registration preference (auto, cimd or dcr) before choosing the client.
+	OAuthClientRegistration *string `json:"oauth_client_registration"`
 }
 
 func (h *Handler) discoveryResponse(p *oauthPrepared) mcpOAuthDiscoveryResponse {
 	return mcpOAuthDiscoveryResponse{
-		RedirectURI:           h.OAuthUser.RedirectURIFor(p.disc.Issuer, p.disc.IssParameterSupported),
-		Issuer:                p.disc.Issuer,
-		AuthorizationEndpoint: p.disc.AuthorizationEndpoint,
-		TokenEndpoint:         p.disc.TokenEndpoint,
-		Resource:              p.disc.Resource,
-		Scopes:                p.disc.Scopes,
-		ClientMode:            p.mode,
-		RevocationSupported:   p.disc.RevocationEndpoint != "",
-		IssParameterSupported: p.disc.IssParameterSupported,
+		RedirectURI:             h.OAuthUser.RedirectURIFor(p.disc.Issuer, p.disc.IssParameterSupported),
+		Issuer:                  p.disc.Issuer,
+		AuthorizationEndpoint:   p.disc.AuthorizationEndpoint,
+		TokenEndpoint:           p.disc.TokenEndpoint,
+		Resource:                p.disc.Resource,
+		Scopes:                  p.disc.Scopes,
+		ClientMode:              p.mode,
+		OAuthClientRegistration: p.registration,
+		ClientMetadataPublic:    p.metadataPublic,
+		ClientModeReason:        p.reason,
+		RevocationSupported:     p.disc.RevocationEndpoint != "",
+		IssParameterSupported:   p.disc.IssParameterSupported,
 	}
 }
 
 // mcpOAuthCheckRequest is the JSON body of CheckMCPServerOAuth.
 type mcpOAuthCheckRequest struct {
 	URL string `json:"url"`
+	// OAuthClientRegistration is the preference to evaluate: auto (default),
+	// cimd or dcr.
+	OAuthClientRegistration string `json:"oauth_client_registration"`
 }
 
 // CheckMCPServerOAuth handles POST /api/v1/mcp-servers/oauth-check. It
@@ -288,6 +339,9 @@ func (h *Handler) CheckMCPServerOAuth(c fiber.Ctx) error {
 	if err := c.Bind().JSON(&req); err != nil || req.URL == "" {
 		return apierror.BadRequest(c, "url is required")
 	}
+	if req.OAuthClientRegistration != "" && !validClientRegistration(req.OAuthClientRegistration) {
+		return apierror.BadRequest(c, clientRegistrationError)
+	}
 	if err := validateMCPServerURL(c.Context(), h.hostResolver(), req.URL, h.MCPAllowPrivateURLs); err != nil {
 		return apierror.BadRequest(c, err.Error())
 	}
@@ -301,13 +355,17 @@ func (h *Handler) CheckMCPServerOAuth(c fiber.Ctx) error {
 	if err != nil {
 		return apierror.Send(c, fiber.StatusBadRequest, "oauth_discovery_failed", err.Error())
 	}
-	mode, modeErr := h.OAuthUser.ChooseClientMode(disc, "")
+	registration := effectiveRegistration(req.OAuthClientRegistration)
+	choice, modeErr := h.OAuthUser.ChooseClientMode(ctx, disc, "", registration)
 	if modeErr != nil {
 		// No automatic client identity: still report what was found. The
 		// administrator supplies a client id when creating the server.
-		mode = userauth.ClientModeManual
+		choice.Mode = userauth.ClientModeManual
 	}
-	return c.JSON(h.discoveryResponse(&oauthPrepared{disc: disc, mode: mode}))
+	return c.JSON(h.discoveryResponse(&oauthPrepared{
+		disc: disc, mode: choice.Mode, registration: registration,
+		metadataPublic: choice.MetadataPublic, reason: choice.Reason,
+	}))
 }
 
 // DiscoverMCPServerOAuth handles POST /api/v1/mcp-servers/:server_id/oauth/discover.
@@ -364,7 +422,14 @@ func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
 	if server.OAuthClientMode == userauth.ClientModeManual && !req.ResetClient {
 		manualID = server.OAuthClientID
 	}
-	prep, prepErr := h.prepareOAuthUser(c, server.URL, manualID, server.IsPersonal())
+	registration := server.OAuthClientRegistration
+	if req.OAuthClientRegistration != nil {
+		if !validClientRegistration(*req.OAuthClientRegistration) {
+			return apierror.BadRequest(c, clientRegistrationError)
+		}
+		registration = *req.OAuthClientRegistration
+	}
+	prep, prepErr := h.prepareOAuthUser(c, server.URL, manualID, registration, server.IsPersonal())
 	if prepErr != nil {
 		return handled(prepErr)
 	}

@@ -802,13 +802,14 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// identifiers only. The tool cache of such servers is per user and is
 	// never persisted.
 	oauthUserService := userauth.NewService(userauth.Config{
-		DB:            database,
-		EncryptionKey: encKey,
-		HTTPClient:    &http.Client{Timeout: 30 * time.Second, Transport: mcp.NewSSRFSafeTransport(cfg.Settings.MCP.AllowPrivateURLs)},
-		PublicURL:     cfg.Server.PublicURL,
-		Servers:       mcpServerCache,
-		Log:           log.With(slog.String("component", "mcp_oauth")),
-		OnEvent:       mcpOAuthAuditSink(auditLogger),
+		DB:                database,
+		EncryptionKey:     encKey,
+		HTTPClient:        &http.Client{Timeout: 30 * time.Second, Transport: mcp.NewSSRFSafeTransport(cfg.Settings.MCP.AllowPrivateURLs)},
+		PublicURL:         cfg.Server.PublicURL,
+		ClientMetadataURL: cfg.Server.OAuthClientMetadataURL,
+		Servers:           mcpServerCache,
+		Log:               log.With(slog.String("component", "mcp_oauth")),
+		OnEvent:           mcpOAuthAuditSink(auditLogger),
 	})
 	adminHandler.OAuthUser = oauthUserService
 	oauthCallbackThrottle := auth.NewLoginThrottle()
