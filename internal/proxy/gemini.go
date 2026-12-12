@@ -195,7 +195,7 @@ func geminiSynthesiseToolCallID(idx int) string {
 func (a *GeminiAdapter) TransformRequest(body []byte, _ Model) ([]byte, error) {
 	var doc map[string]jsonx.RawMessage
 	if err := jsonx.Unmarshal(body, &doc); err != nil {
-		return nil, fmt.Errorf("gemini transform request: unmarshal body: %w", err)
+		return nil, newClientRequestError("request body is not valid JSON")
 	}
 
 	a.meta.mint()
