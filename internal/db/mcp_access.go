@@ -225,6 +225,62 @@ func (d *DB) CheckMCPAccess(ctx context.Context, orgID, teamID, keyID, serverID 
 	return true, nil
 }
 
+// CheckMCPAccessBatch evaluates the same policy as CheckMCPAccess for every ID
+// in serverIDs using one query per scope level (org, team, key) instead of one
+// per server, so the query count is independent of len(serverIDs). The returned
+// map has an entry for every requested ID. The team and key levels are read
+// only when the org level grants at least one of the requested servers, exactly
+// as CheckMCPAccess short-circuits. An error means no decision was made for any
+// server and callers must treat every server as denied.
+func (d *DB) CheckMCPAccessBatch(ctx context.Context, orgID, teamID, keyID string, serverIDs []string) (map[string]bool, error) {
+	result := make(map[string]bool, len(serverIDs))
+	if len(serverIDs) == 0 {
+		return result, nil
+	}
+
+	orgAccess, err := d.GetOrgMCPAccess(ctx, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("check mcp access batch: %w", err)
+	}
+
+	// Org level: CLOSED-by-default — empty allowlist denies access.
+	candidates := make([]string, 0, len(serverIDs))
+	for _, id := range serverIDs {
+		result[id] = false
+		if slices.Contains(orgAccess, id) {
+			candidates = append(candidates, id)
+		}
+	}
+	if len(candidates) == 0 {
+		return result, nil
+	}
+
+	var teamAccess []string
+	if teamID != "" {
+		teamAccess, err = d.GetTeamMCPAccess(ctx, teamID)
+		if err != nil {
+			return nil, fmt.Errorf("check mcp access batch: %w", err)
+		}
+	}
+
+	keyAccess, err := d.GetKeyMCPAccess(ctx, keyID)
+	if err != nil {
+		return nil, fmt.Errorf("check mcp access batch: %w", err)
+	}
+
+	for _, id := range candidates {
+		// Team and key levels: OPEN-by-default — only restrict when configured.
+		if len(teamAccess) > 0 && !slices.Contains(teamAccess, id) {
+			continue
+		}
+		if len(keyAccess) > 0 && !slices.Contains(keyAccess, id) {
+			continue
+		}
+		result[id] = true
+	}
+	return result, nil
+}
+
 // LoadAllMCPAccess returns all MCP access entries grouped by scope.
 // It issues three queries (one per scope table) and returns maps from entity ID
 // to the list of allowed server IDs. Entries with no rows are absent from the

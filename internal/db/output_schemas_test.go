@@ -44,7 +44,7 @@ func TestSaveOutputSchema_Inserts(t *testing.T) {
 	schema := jsonx.RawMessage(`{"type":"object","properties":{"id":{"type":"number"}}}`)
 	mustSaveOutputSchema(t, d, server.ID, "list_repos", schema)
 
-	schemas, err := d.GetAllOutputSchemas(context.Background(), server.ID, 0)
+	schemas, err := getOutputSchemasOf(d, server.ID, 0)
 	if err != nil {
 		t.Fatalf("GetAllOutputSchemas() error = %v, want nil", err)
 	}
@@ -81,7 +81,7 @@ func TestSaveOutputSchema_Upserts(t *testing.T) {
 	mustSaveOutputSchema(t, d, server.ID, "my_tool", schemaA)
 	mustSaveOutputSchema(t, d, server.ID, "my_tool", schemaB)
 
-	schemas, err := d.GetAllOutputSchemas(context.Background(), server.ID, 0)
+	schemas, err := getOutputSchemasOf(d, server.ID, 0)
 	if err != nil {
 		t.Fatalf("GetAllOutputSchemas() error = %v, want nil", err)
 	}
@@ -126,7 +126,7 @@ func TestGetAllOutputSchemas_FiltersStale(t *testing.T) {
 	ageOutputSchema(t, d, server.ID, "old_tool", time.Now().Add(-10*time.Minute))
 
 	// maxAge = 5 minutes → row is 10 min old → filtered out.
-	schemas, err := d.GetAllOutputSchemas(context.Background(), server.ID, 5*time.Minute)
+	schemas, err := getOutputSchemasOf(d, server.ID, 5*time.Minute)
 	if err != nil {
 		t.Fatalf("GetAllOutputSchemas(maxAge=5m) error = %v, want nil", err)
 	}
@@ -135,7 +135,7 @@ func TestGetAllOutputSchemas_FiltersStale(t *testing.T) {
 	}
 
 	// maxAge = 0 → all rows returned regardless of age.
-	schemas, err = d.GetAllOutputSchemas(context.Background(), server.ID, 0)
+	schemas, err = getOutputSchemasOf(d, server.ID, 0)
 	if err != nil {
 		t.Fatalf("GetAllOutputSchemas(maxAge=0) error = %v, want nil", err)
 	}
@@ -156,7 +156,7 @@ func TestGetAllOutputSchemas_ZeroMaxAgeReturnsAll(t *testing.T) {
 	ageOutputSchema(t, d, server.ID, "tool_a", time.Now().Add(-24*time.Hour))
 	ageOutputSchema(t, d, server.ID, "tool_b", time.Now().Add(-48*time.Hour))
 
-	schemas, err := d.GetAllOutputSchemas(context.Background(), server.ID, 0)
+	schemas, err := getOutputSchemasOf(d, server.ID, 0)
 	if err != nil {
 		t.Fatalf("GetAllOutputSchemas(maxAge=0) error = %v, want nil", err)
 	}
@@ -278,4 +278,14 @@ func TestOutputSchemas_CascadeOnServerDelete(t *testing.T) {
 	if after != 0 {
 		t.Errorf("post-delete output_schemas count = %d, want 0 (ON DELETE CASCADE)", after)
 	}
+}
+
+// getOutputSchemasOf returns the schemas GetAllOutputSchemasBatch reports for
+// the single server serverID.
+func getOutputSchemasOf(d *DB, serverID string, maxAge time.Duration) (map[string]jsonx.RawMessage, error) {
+	all, err := d.GetAllOutputSchemasBatch(context.Background(), []string{serverID}, maxAge)
+	if err != nil {
+		return nil, err
+	}
+	return all[serverID], nil
 }

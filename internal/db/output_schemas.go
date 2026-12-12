@@ -58,41 +58,54 @@ func (d *DB) GetOutputSchema(ctx context.Context, serverID, toolName string) (js
 	return jsonx.RawMessage(schemaJSON), nil
 }
 
-// GetAllOutputSchemas returns all stored output schemas for the given MCP server
-// as a map of tool name to raw JSON schema. When maxAge is greater than zero,
-// rows whose inferred_at timestamp is older than maxAge are excluded from the
-// result. When maxAge is zero or negative all rows are returned regardless of age.
-func (d *DB) GetAllOutputSchemas(ctx context.Context, serverID string, maxAge time.Duration) (map[string]jsonx.RawMessage, error) {
-	p := d.dialect.Placeholder
-	query := "SELECT tool_name, schema_json, inferred_at FROM output_schemas WHERE server_id = " + p(1)
+// GetAllOutputSchemasBatch returns the stored output schemas for every server in
+// serverIDs as serverID -> tool name -> raw JSON schema. When maxAge is greater
+// than zero, rows whose inferred_at timestamp is older than maxAge are excluded.
+// When maxAge is zero or negative all rows are returned regardless of age.
+// Servers without any (fresh) schema are absent from the map. The lookup issues
+// one query per chunk of serverIDs (a single query for any realistic server
+// count), so the query count does not grow with the number of servers.
+func (d *DB) GetAllOutputSchemasBatch(ctx context.Context, serverIDs []string, maxAge time.Duration) (map[string]map[string]jsonx.RawMessage, error) {
+	result := make(map[string]map[string]jsonx.RawMessage)
+	for _, chunk := range chunkStrings(serverIDs, inListChunkSize) {
+		in, args := d.inList(chunk, 1)
+		query := "SELECT server_id, tool_name, schema_json, inferred_at FROM output_schemas WHERE server_id IN (" + in + ")"
 
-	rows, err := d.sql.QueryContext(ctx, query, serverID)
-	if err != nil {
-		return nil, fmt.Errorf("get all output schemas query: %w", err)
-	}
-	defer rows.Close()
-
-	result := make(map[string]jsonx.RawMessage)
-	for rows.Next() {
-		var toolName, schemaJSON, inferredAtRaw string
-		if scanErr := rows.Scan(&toolName, &schemaJSON, &inferredAtRaw); scanErr != nil {
-			return nil, fmt.Errorf("get all output schemas scan: %w", scanErr)
+		rows, err := d.sql.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("get all output schemas batch query: %w", err)
 		}
-		if maxAge > 0 {
-			inferredAt, parseErr := parseTimestamp(inferredAtRaw)
-			if parseErr != nil {
-				return nil, fmt.Errorf("get all output schemas: parse inferred_at %q: %w", inferredAtRaw, parseErr)
+		for rows.Next() {
+			var serverID, toolName, schemaJSON, inferredAtRaw string
+			if scanErr := rows.Scan(&serverID, &toolName, &schemaJSON, &inferredAtRaw); scanErr != nil {
+				rows.Close()
+				return nil, fmt.Errorf("get all output schemas batch scan: %w", scanErr)
 			}
-			if time.Since(inferredAt) > maxAge {
-				continue
+			if maxAge > 0 {
+				inferredAt, parseErr := parseTimestamp(inferredAtRaw)
+				if parseErr != nil {
+					rows.Close()
+					return nil, fmt.Errorf("get all output schemas batch: parse inferred_at %q: %w", inferredAtRaw, parseErr)
+				}
+				if time.Since(inferredAt) > maxAge {
+					continue
+				}
 			}
+			byTool, ok := result[serverID]
+			if !ok {
+				byTool = make(map[string]jsonx.RawMessage)
+				result[serverID] = byTool
+			}
+			byTool[toolName] = jsonx.RawMessage(schemaJSON)
 		}
-		result[toolName] = jsonx.RawMessage(schemaJSON)
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("get all output schemas batch rows: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, fmt.Errorf("get all output schemas batch close: %w", err)
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("get all output schemas rows: %w", err)
-	}
-
 	return result, nil
 }
 
