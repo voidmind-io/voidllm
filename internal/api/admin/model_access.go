@@ -392,10 +392,23 @@ func (h *Handler) requireSubsetOfKeyEffectiveModels(c fiber.Ctx, orgID, keyID st
 		return responseWritten(apierror.InternalError(c, "failed to validate key model access"))
 	}
 
-	if key.TeamID != nil && *key.TeamID != "" {
-		teamModels, err := h.DB.GetTeamModelAccess(c.Context(), *key.TeamID)
+	teamID := key.TeamID
+	if (teamID == nil || *teamID == "") && key.ServiceAccountID != nil && *key.ServiceAccountID != "" {
+		// A service-account key takes its team from the service account.
+		sa, err := h.DB.GetServiceAccount(c.Context(), *key.ServiceAccountID)
+		if err != nil && !errors.Is(err, db.ErrNotFound) {
+			h.Log.ErrorContext(c.Context(), "set key model access: get service account", slog.String("key_id", keyID), slog.String("error", err.Error()))
+			return responseWritten(apierror.InternalError(c, "failed to validate key model access"))
+		}
+		if err == nil {
+			teamID = sa.TeamID
+		}
+	}
+
+	if teamID != nil && *teamID != "" {
+		teamModels, err := h.DB.GetTeamModelAccess(c.Context(), *teamID)
 		if err != nil {
-			h.Log.ErrorContext(c.Context(), "set key model access: get team allowlist", slog.String("team_id", *key.TeamID), slog.String("error", err.Error()))
+			h.Log.ErrorContext(c.Context(), "set key model access: get team allowlist", slog.String("team_id", *teamID), slog.String("error", err.Error()))
 			return responseWritten(apierror.InternalError(c, "failed to validate team model access"))
 		}
 		if len(teamModels) > 0 {

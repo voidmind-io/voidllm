@@ -2,6 +2,7 @@ package admin_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -698,9 +699,8 @@ func TestUserScopeAuthz_CreateKeyUniformUnknownUser(t *testing.T) {
 	}
 }
 
-// TestUserScopeAuthz_SSOUserPasswordPatch documents current behavior: a user
-// without a password hash (OIDC) can have a password set by an org_admin when
-// the usual rules pass, since the handler does not inspect auth_provider.
+// TestUserScopeAuthz_SSOUserPasswordPatch checks that a password cannot be set
+// for a user whose auth provider is not local, even by an org_admin.
 func TestUserScopeAuthz_SSOUserPasswordPatch(t *testing.T) {
 	t.Parallel()
 	w, token, _ := uscOrgAdminWorld(t, "file:TestUserScopeAuthz_SSOPassword?mode=memory&cache=private")
@@ -714,8 +714,12 @@ func TestUserScopeAuthz_SSOUserPasswordPatch(t *testing.T) {
 	uscMember(t, w.database, w.orgID, sso.ID, auth.RoleMember)
 
 	status, body := uscReq(t, w.app, "PATCH", "/api/v1/users/"+sso.ID, token, map[string]any{"password": "Sso-pass-123456"})
-	if status != 200 {
-		t.Errorf("status = %d, want 200 (current behavior); body: %s", status, body)
+	if status != 400 {
+		t.Errorf("status = %d, want 400; body: %s", status, body)
+	}
+	_, hash, err := w.database.GetUserPasswordHashByID(context.Background(), sso.ID)
+	if !errors.Is(err, db.ErrNoPassword) || hash != "" {
+		t.Errorf("password hash stored for SSO user: hash=%q err=%v", hash, err)
 	}
 }
 

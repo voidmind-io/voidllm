@@ -485,6 +485,9 @@ func makeCreateKey(deps VoidLLMDeps) ToolHandler {
 		}
 
 		id := keyIdentityFromCtx(ctx)
+		if id.UserID == "" || id.OrgID == "" {
+			return ErrorResult("keys can only be created by user keys"), nil
+		}
 		result, err := deps.CreateKey(ctx, id.OrgID, id.UserID, input.Name, expiry)
 		if err != nil {
 			return nil, fmt.Errorf("create key: %w", err)

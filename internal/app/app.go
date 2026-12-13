@@ -1026,6 +1026,9 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			return listKeysForCaller(ctx, database, orgID, role, mcp.KeyIdentityFromCtx(ctx))
 		},
 		CreateKey: func(ctx context.Context, orgID, userID, name string, expiresIn time.Duration) (map[string]any, error) {
+			if orgID == "" || userID == "" {
+				return nil, errors.New("keys can only be created by user keys")
+			}
 			plaintextKey, err := keygen.Generate(keygen.KeyTypeUser)
 			if err != nil {
 				return nil, fmt.Errorf("generate key: %w", err)

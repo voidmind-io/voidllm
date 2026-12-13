@@ -120,13 +120,12 @@ func TestCreateServiceAccount(t *testing.T) {
 			wantStatus: fiber.StatusForbidden,
 		},
 		{
-			name:       "member of same org creates SA",
+			name:       "member of same org cannot create org-scoped SA",
 			role:       auth.RoleMember,
 			sameOrg:    true,
 			withUserID: true,
 			body:       map[string]any{"name": "Member Bot"},
-			wantStatus: fiber.StatusCreated,
-			wantField:  "id",
+			wantStatus: fiber.StatusForbidden,
 		},
 		{
 			name:       "member of different org returns 403",

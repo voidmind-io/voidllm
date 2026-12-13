@@ -429,6 +429,9 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 		if req.UserID == nil || *req.UserID == "" {
 			return apierror.BadRequest(c, "user_id is required for user_key")
 		}
+		if req.ServiceAccountID != nil && *req.ServiceAccountID != "" {
+			return apierror.BadRequest(c, "service_account_id must not be set for user_key")
+		}
 	case keygen.KeyTypeTeam:
 		if req.TeamID == nil || *req.TeamID == "" {
 			return apierror.BadRequest(c, "team_id is required for team_key")

@@ -72,7 +72,9 @@ func serviceAccountToResponse(sa *db.ServiceAccountWithCounts) serviceAccountRes
 }
 
 // CreateServiceAccount handles POST /api/v1/orgs/:org_id/service-accounts.
-// System admins and org admins of the target org may create service accounts.
+// System admins and org admins of the target org may create service accounts
+// for any team of the org or for the org itself. Members and team admins must
+// name a team_id of a team they belong to.
 // If team_id is provided, the team must belong to the same org.
 // The caller must be authenticated with a user key; service account keys may not create service accounts.
 //
@@ -123,6 +125,23 @@ func (h *Handler) CreateServiceAccount(c fiber.Ctx) error {
 		}
 		if team.OrgID != orgID {
 			return apierror.NotFound(c, "team not found")
+		}
+	}
+
+	// Below org_admin the service account must be bound to a team the caller
+	// belongs to: an org-scoped service account carries org-level privileges
+	// and a foreign team's service account would act inside that team.
+	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
+		if req.TeamID == nil || *req.TeamID == "" {
+			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "team_id is required to create a service account")
+		}
+		isMember, err := h.DB.IsTeamMember(c.Context(), keyInfo.UserID, *req.TeamID)
+		if err != nil {
+			h.Log.ErrorContext(c.Context(), "create service account: check team membership", slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to verify team membership")
+		}
+		if !isMember {
+			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "you are not a member of the specified team")
 		}
 	}
 
