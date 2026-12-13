@@ -2,14 +2,22 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/fastschema/qjs"
+	"github.com/tetratelabs/wazero"
 )
 
 // engineConfigOnce makes the first pool of the process rebuild the engine's
@@ -42,9 +50,9 @@ type RuntimePool struct {
 // configured with the given memory limit (in megabytes) and eval timeout.
 // Returns an error if the working directory or any runtime fails to initialize.
 func NewRuntimePool(size int, memLimitMB int, timeout time.Duration) (*RuntimePool, error) {
-	rootDir, err := os.MkdirTemp("", "voidllm-runtime-*")
+	rootDir, err := createRootDir()
 	if err != nil {
-		return nil, fmt.Errorf("create runtime directory: %w", err)
+		return nil, err
 	}
 
 	p := &RuntimePool{
@@ -117,14 +125,23 @@ func (p *RuntimePool) discard(rt *qjs.Runtime) {
 	if rt == nil {
 		return
 	}
+	// A runtime whose context has already ended (time limit, caller
+	// cancellation) cannot be shut down cleanly by the binding; that is
+	// expected and closeEngine below frees it. Any other failure is not.
+	ended := rt.Context() != nil && rt.Context().Err() != nil
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				slog.LogAttrs(context.Background(), slog.LevelWarn, "code mode runtime shutdown failed")
+				level := slog.LevelWarn
+				if ended {
+					level = slog.LevelDebug
+				}
+				slog.LogAttrs(context.Background(), level, "code mode runtime shutdown failed")
 			}
 		}()
 		rt.Close()
 	}()
+	closeEngine(rt)
 	p.mu.Lock()
 	dir, ok := p.dirs[rt]
 	delete(p.dirs, rt)
@@ -178,13 +195,13 @@ type runContext struct {
 }
 
 // newRunContext derives the execution context from parent, with a deadline
-// when limit is positive.
+// when limit is positive; otherwise the run uses parent itself.
 func newRunContext(parent context.Context, limit time.Duration) *runContext {
 	rc := &runContext{}
-	if limit > 0 {
-		rc.ctx, rc.cancel = context.WithTimeout(parent, limit)
+	if limit <= 0 {
+		rc.ctx, rc.cancel = parent, func() {}
 	} else {
-		rc.ctx, rc.cancel = context.WithCancel(parent)
+		rc.ctx, rc.cancel = context.WithTimeout(parent, limit)
 	}
 	return rc
 }
@@ -217,6 +234,7 @@ func (p *RuntimePool) Close() {
 	for rt := range p.pool {
 		p.discard(rt)
 	}
+	liveRoots.Delete(p.rootDir)
 	removeRuntimeDir(p.rootDir)
 }
 
@@ -232,5 +250,79 @@ func removeRuntimeDir(dir string) {
 	if err := os.RemoveAll(dir); err != nil {
 		slog.LogAttrs(context.Background(), slog.LevelWarn, "code mode runtime directory removal failed",
 			slog.String("error", err.Error()))
+	}
+}
+
+// closeEngine closes the WASM runtime that backs rt. The binding's own Close
+// cannot free a runtime whose module was already stopped (by the time limit)
+// or damaged by the script, and the engine's memory would stay allocated.
+// The binding does not expose the underlying runtime, so it is read from
+// the struct field; if the field is missing in a future version of the
+// binding the lookup fails and nothing is closed, which is caught by the
+// memory tests.
+func closeEngine(rt *qjs.Runtime) {
+	defer func() { _ = recover() }()
+	f := reflect.ValueOf(rt).Elem().FieldByName("wrt")
+	if !f.IsValid() {
+		return
+	}
+	wrt, ok := reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Interface().(wazero.Runtime)
+	if !ok || wrt == nil {
+		return
+	}
+	_ = wrt.Close(context.Background())
+}
+
+// runtimeDirPrefix starts the name of every pool's runtime directory; the
+// process id follows it.
+const runtimeDirPrefix = "voidllm-runtime-"
+
+// rootsMu serialises the cleanup of stale directories with the creation of a
+// new pool's directory, so a directory is never removed before it is
+// registered.
+var rootsMu sync.Mutex
+
+// createRootDir removes stale runtime directories and creates and registers
+// the runtime directory of a new pool.
+func createRootDir() (string, error) {
+	rootsMu.Lock()
+	defer rootsMu.Unlock()
+	removeStaleRuntimeDirs()
+	dir, err := os.MkdirTemp("", runtimeDirPrefix+strconv.Itoa(os.Getpid())+"-*")
+	if err != nil {
+		return "", fmt.Errorf("create runtime directory: %w", err)
+	}
+	liveRoots.Store(dir, struct{}{})
+	return dir, nil
+}
+
+// liveRoots holds the runtime directories of the pools of this process.
+var liveRoots sync.Map
+
+// removeStaleRuntimeDirs deletes runtime directories left behind by a process
+// that ended without closing its pool. A directory belongs to a live pool when
+// it is registered here or when the process named in it is still running.
+func removeStaleRuntimeDirs() {
+	matches, err := filepath.Glob(filepath.Join(os.TempDir(), runtimeDirPrefix+"*"))
+	if err != nil {
+		return
+	}
+	for _, dir := range matches {
+		if _, live := liveRoots.Load(dir); live {
+			continue
+		}
+		rest := strings.TrimPrefix(filepath.Base(dir), runtimeDirPrefix)
+		pidText, _, _ := strings.Cut(rest, "-")
+		pid, err := strconv.Atoi(pidText)
+		if err != nil {
+			continue
+		}
+		if pid != os.Getpid() {
+			proc, err := os.FindProcess(pid)
+			if err != nil || !errors.Is(proc.Signal(syscall.Signal(0)), os.ErrProcessDone) {
+				continue
+			}
+		}
+		removeRuntimeDir(dir)
 	}
 }

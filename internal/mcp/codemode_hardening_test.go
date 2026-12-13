@@ -1,12 +1,19 @@
 package mcp_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -394,4 +401,330 @@ func TestExecute_MemoryLimitCoversSingleBinaryBuffers(t *testing.T) {
 		}
 	}
 	assertHealthy(t, exec)
+}
+
+func TestExecute_DynamicImportFilterBypasses(t *testing.T) {
+	t.Parallel()
+	exec, _ := newLimitedExecutor(t, 2, 10*time.Second)
+	refused := map[string]string{
+		"no-break space":       "const m = await import\u00a0('qjs:std'); return 1",
+		"vertical tab":         "const m = await import\u000b('qjs:std'); return 1",
+		"form feed":            "const m = await import\u000c('qjs:std'); return 1",
+		"byte order mark":      "const m = await import\ufeff('qjs:std'); return 1",
+		"line separator":       "const m = await import\u2028('qjs:std'); return 1",
+		"em space":             "const m = await import\u2003('qjs:std'); return 1",
+		"comment ends on CR":   "const m = await import // c\r('qjs:std'); return 1",
+		"comment ends on LS":   "const m = await import // c\u2028('qjs:std'); return 1",
+		"comment ends on PS":   "const m = await import // c\u2029('qjs:std'); return 1",
+		"html-like comment":    "const m = await import <!-- c\n('qjs:std'); return 1",
+		"html-like close":      "const m = await import\n--> c\n('qjs:std'); return 1",
+		"number dot then line": "const a = 1.\nimport('qjs:std').then(() => {}); return 1",
+		"after comma":          "const m = await (1.\n,import('qjs:std')); return 1",
+		"spread":               "const f = (...a) => a[0]; await f(...import('qjs:std')); return 1",
+		"nested comments":      "const m = await import/*\n*/ // x\n/* y */('qjs:std'); return 1",
+		"template":             "const s = `${await import('qjs:std')}`; return 1",
+	}
+	for name, code := range refused {
+		res := runCode(t, exec, code)
+		if !strings.Contains(res.Error, "dynamic import is not available") {
+			t.Errorf("%s: error = %q (result %s), want the import refusal", name, res.Error, res.Result)
+		}
+	}
+	allowed := map[string]string{
+		"method call":        "const o = {import: (x) => x}; return o.import(1)",
+		"optional call":      "const o = {import: (x) => x}; return o?.import(1)",
+		"word in identifier": "const reimport = (x) => x; const importer = 2; return reimport(importer)",
+		"word without call":  "const important = 3; return important",
+	}
+	for name, code := range allowed {
+		res := runCode(t, exec, code)
+		if res.Error != "" {
+			t.Errorf("%s: error = %q", name, res.Error)
+		}
+	}
+}
+
+func TestExecute_ConstructorsKeepInstanceChecks(t *testing.T) {
+	t.Parallel()
+	exec, _ := newLimitedExecutor(t, 2, 10*time.Second)
+	res := runCode(t, exec, "return [(() => 1) instanceof Function, typeof Function.prototype.call, Function.prototype.call.call((a) => a + 1, null, 1), typeof Function]")
+	if res.Error != "" || string(res.Result) != `[true,"function",2,"function"]` {
+		t.Errorf("result=%s error=%q", res.Result, res.Error)
+	}
+	res = runCode(t, exec, "try { new Function('return 1') } catch (e) { return e instanceof TypeError }")
+	if string(res.Result) != "true" {
+		t.Errorf("Function constructor not refused: result=%s error=%q", res.Result, res.Error)
+	}
+	res = runCode(t, exec, "try { (() => 1).constructor('return 1')(); return 'ran' } catch (e) { return 'refused' }")
+	if string(res.Result) != `"refused"` {
+		t.Errorf("result=%s", res.Result)
+	}
+}
+
+func TestExecute_StackTraceHooksAreFrozen(t *testing.T) {
+	t.Parallel()
+	exec, _ := newLimitedExecutor(t, 2, 10*time.Second)
+	res := runCode(t, exec, `
+		let hooked = false;
+		try { Error.prepareStackTrace = () => { hooked = true; return ''; }; } catch (e) {}
+		try { new Error('x').stack; } catch (e) {}
+		return [hooked, typeof Error.prepareStackTrace, typeof Error.captureStackTrace]`)
+	if res.Error != "" || string(res.Result) != `[false,"undefined","function"]` {
+		t.Errorf("result=%s error=%q", res.Result, res.Error)
+	}
+}
+
+func TestExecute_ToolArgumentsMustBeValidJSON(t *testing.T) {
+	t.Parallel()
+	exec, _ := newLimitedExecutor(t, 2, 10*time.Second)
+	var calls atomic.Int64
+	res, err := exec.Execute(context.Background(), mcp.ExecuteParams{
+		Code:        "try { await tools.s.t({toString() { return '' }, a: 1}); return 'ok' } catch (e) { return e.message }",
+		ServerTools: map[string][]mcp.Tool{"s": {{Name: "t"}}},
+		CallTool: func(_ context.Context, _, _ string, args json.RawMessage) (json.RawMessage, error) {
+			calls.Add(1)
+			if !json.Valid(args) {
+				t.Errorf("tool received invalid arguments %q", args)
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"1"}]}`), nil
+		},
+	})
+	if err != nil || res.Error != "" {
+		t.Fatalf("err=%v error=%q", err, res.Error)
+	}
+	if calls.Load() != 1 {
+		t.Errorf("calls = %d, want 1", calls.Load())
+	}
+}
+
+func TestExecute_LogLimitsCountBytes(t *testing.T) {
+	t.Parallel()
+	exec, _ := newLimitedExecutor(t, 2, 20*time.Second)
+	// 10 entries of 21845 three-byte characters are 655 KB: far over the
+	// total bound once counted in bytes, though only 218k UTF-16 units.
+	res := runCode(t, exec, "for (let i = 0; i < 10; i++) console.log('€'.repeat(21845)); return 1")
+	if res.Error != "" {
+		t.Fatalf("error = %q", res.Error)
+	}
+	total := 0
+	for _, l := range res.Logs {
+		total += len(l.Msg)
+	}
+	if total > 300<<10 {
+		t.Errorf("kept %d bytes, want at most about 256 KB", total)
+	}
+	if last := res.Logs[len(res.Logs)-1]; last.Msg != "[logs truncated]" {
+		t.Errorf("last entry = %+v, want the truncation notice", last)
+	}
+	for _, l := range res.Logs {
+		if !utf8.ValidString(l.Msg) {
+			t.Errorf("log entry is not valid UTF-8")
+		}
+	}
+}
+
+func TestExecute_TimedOutRunKeepsItsLogs(t *testing.T) {
+	t.Parallel()
+	exec, _ := newLimitedExecutor(t, 2, 1*time.Second)
+	res := runCode(t, exec, "console.log('before'); while (true) {}")
+	if res.ErrorKind != mcp.ErrorKindTimeout {
+		t.Fatalf("ErrorKind = %q", res.ErrorKind)
+	}
+	if len(res.Logs) != 1 || res.Logs[0].Msg != "before" {
+		t.Errorf("logs = %+v, want the entry written before the limit", res.Logs)
+	}
+}
+
+func TestExecute_CallerCancelIsReportedAsCanceled(t *testing.T) {
+	t.Parallel()
+	exec, pool := newLimitedExecutor(t, 2, 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	// Make the context a plain cancellation rather than a deadline.
+	cctx, ccancel := context.WithCancel(ctx)
+	defer ccancel()
+	time.AfterFunc(300*time.Millisecond, ccancel)
+	res, err := exec.Execute(cctx, mcp.ExecuteParams{Code: "console.log('a'); await new Promise(() => {})"})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.Error != "execution canceled" || res.ErrorKind != mcp.ErrorKindNone || res.Result != nil {
+		t.Errorf("error=%q kind=%q result=%s", res.Error, res.ErrorKind, res.Result)
+	}
+	if len(res.Logs) != 1 {
+		t.Errorf("logs = %+v", res.Logs)
+	}
+	assertHealthy(t, exec)
+	if pool.Available() != 2 {
+		t.Errorf("Available = %d, want 2", pool.Available())
+	}
+}
+
+func TestExecute_LimitEndingDuringSetupIsContained(t *testing.T) {
+	t.Parallel()
+	exec, pool := newLimitedExecutor(t, 2, 1*time.Second)
+	for _, d := range []time.Duration{0, time.Millisecond, 2 * time.Millisecond, 3 * time.Millisecond, 5 * time.Millisecond, 8 * time.Millisecond} {
+		ctx, cancel := context.WithTimeout(context.Background(), d)
+		_, err := exec.Execute(ctx, mcp.ExecuteParams{Code: "return 1"})
+		cancel()
+		_ = err
+	}
+	for _, d := range []time.Duration{time.Millisecond, 2 * time.Millisecond, 4 * time.Millisecond, 6 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond} {
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(d, cancel)
+		_, err := exec.Execute(ctx, mcp.ExecuteParams{Code: "let n = 0; for (let i = 0; i < 1e9; i++) n++; return n"})
+		cancel()
+		_ = err
+	}
+	assertHealthy(t, exec)
+	deadline := time.Now().Add(5 * time.Second)
+	for pool.Available() != 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if pool.Available() != 2 {
+		t.Errorf("Available = %d, want 2", pool.Available())
+	}
+}
+
+func TestExecute_DamagedRuntimeEndsPromptly(t *testing.T) {
+	t.Parallel()
+	const limit = 4 * time.Second
+	cases := map[string]string{
+		"recursion":     "function f() { return f() + 1 } f()",
+		"deep proxy":    "let p = {}; for (let i = 0; i < 100000; i++) p = new Proxy(p, {}); return p",
+		"console churn": "function f() { console.log('x'); return f() + 1 } f()",
+	}
+	for name, code := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			exec, pool := newLimitedExecutor(t, 2, limit)
+			start := time.Now()
+			res := runCode(t, exec, code)
+			if elapsed := time.Since(start); elapsed > limit+2*time.Second {
+				t.Errorf("took %v with a limit of %v (error %q)", elapsed, limit, res.Error)
+			}
+			if res.ErrorKind != mcp.ErrorKindNone && res.ErrorKind != mcp.ErrorKindTimeout {
+				t.Errorf("ErrorKind = %q", res.ErrorKind)
+			}
+			if pool.Available() != 2 {
+				t.Errorf("Available = %d, want 2", pool.Available())
+			}
+			assertHealthy(t, exec)
+		})
+	}
+}
+
+func rssBytes(t *testing.T) uint64 {
+	t.Helper()
+	b, err := os.ReadFile("/proc/self/statm")
+	if err != nil {
+		t.Skip("resident memory is not readable on this platform")
+	}
+	f := strings.Fields(string(b))
+	n, err := strconv.ParseUint(f[1], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n * uint64(os.Getpagesize())
+}
+
+func settledRSS(t *testing.T) uint64 {
+	runtime.GC()
+	debug.FreeOSMemory()
+	runtime.GC()
+	return rssBytes(t)
+}
+
+// TestRuntimePool_MemoryIsReturnedAfterRuns runs scripts that touch real
+// memory and checks that the resident size does not keep growing, whether the
+// runs end cleanly, by the time limit or by a runtime failure. Retaining every
+// runtime would add tens of megabytes per run.
+func TestRuntimePool_MemoryIsReturnedAfterRuns(t *testing.T) {
+	const touch = "const a = []; for (let i = 0; i < 150000; i++) a.push({i: i, s: 'x' + i}); "
+	exec, _ := newLimitedExecutor(t, 2, 300*time.Millisecond)
+	for i := 0; i < 5; i++ {
+		runCode(t, exec, touch+"return 1")
+	}
+	cases := []struct {
+		name string
+		code string
+		runs int
+	}{
+		{"clean", touch + "return 1", 30},
+		{"time limit", touch + "while (true) {}", 10},
+		{"runtime failure", touch + "function f() { return f() + 1 } f()", 10},
+	}
+	for _, c := range cases {
+		before := settledRSS(t)
+		for i := 0; i < c.runs; i++ {
+			runCode(t, exec, c.code)
+		}
+		grown := int64(settledRSS(t)) - int64(before)
+		t.Logf("%s: %d runs grew resident memory by %d MB", c.name, c.runs, grown>>20)
+		if grown > 120<<20 {
+			t.Errorf("%s: resident memory grew by %d MB over %d runs", c.name, grown>>20, c.runs)
+		}
+	}
+}
+
+func TestRuntimePool_CleanRunsShutDownWithoutWarnings(t *testing.T) {
+	var buf lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(prev)
+
+	exec, _ := newLimitedExecutor(t, 2, 5*time.Second)
+	for i := 0; i < 6; i++ {
+		runCode(t, exec, "return 1")
+	}
+	if got := buf.String(); strings.Contains(got, "shutdown failed") {
+		t.Errorf("clean runs logged a shutdown failure: %s", got)
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func TestNewRuntimePool_RemovesLeftoverDirectories(t *testing.T) {
+	// A directory named for this process but owned by no pool was left by an
+	// earlier run (a restarted container reuses the process id).
+	leftover, err := os.MkdirTemp("", fmt.Sprintf("voidllm-runtime-%d-*", os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(leftover, "rt-1"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.MkdirTemp("", "voidllm-runtime-notapid-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(other) })
+
+	pool, err := mcp.NewRuntimePool(1, 32, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+		_ = os.RemoveAll(leftover)
+		t.Errorf("leftover directory still present: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("a directory that is not a runtime directory was removed: %v", err)
+	}
 }

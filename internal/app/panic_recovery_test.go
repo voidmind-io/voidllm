@@ -34,6 +34,9 @@ func TestPanicRecovery_ReturnsServerErrorWithoutPayload(t *testing.T) {
 	if strings.Contains(logs.String(), "payload-marker-123") {
 		t.Error("panic value was logged")
 	}
+	if !strings.Contains(logs.String(), "panic_type=string") || !strings.Contains(logs.String(), "stack=") {
+		t.Errorf("panic type and stack missing from log: %q", logs.String())
+	}
 	if !strings.Contains(logs.String(), "request handler failed") {
 		t.Errorf("fixed message not logged: %q", logs.String())
 	}

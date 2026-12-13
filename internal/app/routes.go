@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -569,14 +570,16 @@ func bodyLimitErrorHandler(c fiber.Ctx, err error) error {
 }
 
 // panicRecovery returns middleware that turns a panic in any handler into a
-// 500 response instead of ending the connection or the process. The panic
-// value is never logged or returned, because it can carry request data; only
-// a fixed message and the request id are recorded.
+// 500 response instead of ending the connection or the process. The log entry
+// carries the request id, the type of the panic value and the stack trace; the
+// value itself is never logged or returned, because it can carry request data.
 func (a *Application) panicRecovery() fiber.Handler {
 	return fiberrecover.New(fiberrecover.Config{
-		PanicHandler: func(c fiber.Ctx, _ any) error {
+		PanicHandler: func(c fiber.Ctx, r any) error {
 			a.log.LogAttrs(c.Context(), slog.LevelError, "request handler failed",
-				slog.String("request_id", apierror.RequestIDFromCtx(c)))
+				slog.String("request_id", apierror.RequestIDFromCtx(c)),
+				slog.String("panic_type", fmt.Sprintf("%T", r)),
+				slog.String("stack", string(debug.Stack())))
 			return apierror.InternalError(c, "internal error")
 		},
 	})
