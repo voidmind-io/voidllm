@@ -2,6 +2,49 @@
 
 All notable changes to VoidLLM are documented in this file.
 
+## [0.0.38] - 2026-12-13
+
+### Features
+- Personal MCP servers: every member can add MCP servers only they can see and use; org admins can switch this off per organization and remove personal servers when offboarding a user (#380, #382)
+- Per-user OAuth sign-in for MCP servers: new auth type "Sign in with OAuth (each user)" with OAuth 2.1 + PKCE, protected resource and authorization server discovery, client ID metadata documents, dynamic client registration or a manually registered client; requires `server.public_url`. Personal servers: Community; shared servers with per-user sign-in: Pro (#381, #382)
+- Per-server client registration setting (Automatic, Client metadata document, Dynamic registration); Automatic falls back to dynamic registration when the metadata document is not publicly reachable, so internal-only instances can sign in to public MCP servers. Optional `server.oauth_client_metadata_url` for an externally hosted metadata document (#389)
+- `VOIDLLM_SERVER_PUBLIC_URL` and `VOIDLLM_SERVER_OAUTH_CLIENT_METADATA_URL` environment variables (#389)
+- Functional health probe per model and deployment: `functional_probe` (default / on / off), so self-hosted models can be probed while paid providers are skipped (#385)
+- Code Mode: scripts can `return` at the top level, tool results arrive as plain values (structured content preferred), tool errors reject with a real `Error`, results are encoded reliably at any size, and `tools.call(alias, name, args)` reaches tools whose names collide with JavaScript built-ins (#391)
+- The UI shows when Code Mode is off on the instance and disables the related switches; the built-in VoidLLM MCP server supports Test, tool list and Refresh tools (#390)
+- The License page shows the Redis state (`redis_status`, `entitled_features` in `GET /api/v1/license`) (#395)
+- MCP protocol versions are served by the API, so the UI offers exactly what the server accepts (#387)
+
+### Fixes
+- Code Mode executions are bounded by an enforced time limit, runtimes are released reliably, the runtime has no filesystem access, and console output is capped (#392)
+- Code Mode reports a deep recursion as a stack overflow error (#396)
+- Failed Code Mode runs return the tool calls that already ran together with the error (#391)
+- Usage events and hourly rollups are written in one transaction; a rollup failure no longer loses usage events (#387)
+- Code Mode loads access rules, blocklists and output schemas in one query per kind; retention deletes use indexes (#387)
+- Request bodies that cannot be parsed return the same client error on every platform; admin connection tests show specific error messages (#386, #388)
+- The org SSO connection test shows the actual result (#393)
+- Outdated documentation updated: per-user MCP OAuth, audit log retention, Helm migration hook, retention examples (#393)
+
+### Security
+- Security hardening (#388, #392, #394)
+
+### Dependencies
+- Go 1.26.12, golang.org/x/net 0.64.0, golang.org/x/crypto 0.60.0 (GO-2026-7052, GO-2026-7051, GO-2026-7049, GO-2026-7039) (#383)
+- UI lockfile: cross-spawn 7.1.2, minimatch 11.0.12 (dev only) (#384)
+
+### CI
+- arm64 test job; smoke tests with real assertions (#386)
+
+### Upgrade notes
+- **Back up your database before upgrading.** Migrations up to 0035 are added; older versions do not understand the new schema.
+- **Redis (multi-instance) now requires an Enterprise or trial license.** Without one, a configured Redis is not used: VoidLLM logs a warning and runs single-instance, so rate limits and budgets apply per instance. Existing Enterprise licenses keep Redis. An invalid Redis URL is reported as `config_error` (#395).
+- MCP tool calls that return an error (JSON-RPC error or `isError` result) are now counted as errors in usage and metrics, so MCP success rates may drop after upgrading (#391).
+- Stored MCP output schemas are cleared once by migration 0035 and refetched on the next tool refresh (#391).
+- Users who sign in through SSO can no longer sign in with a local password. Below org_admin, a key's expiry can be shortened but no longer extended or removed (#394).
+- Code Mode limits are documented in docs: the memory limit applies per allocation, and a client disconnect does not stop a running execution. Enable Code Mode only for trusted keys (#392).
+
+---
+
 ## [0.0.37] - 2026-12-09
 
 ### Features
