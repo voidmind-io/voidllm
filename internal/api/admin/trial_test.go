@@ -735,3 +735,23 @@ func entitledRedisLicense(t *testing.T, priv ed25519.PrivateKey) license.License
 	}
 	return lic
 }
+
+// TestGetLicense_RedisActiveLicenseLost verifies that an active Redis whose
+// license is no longer entitled (for example revoked early) asks for a restart.
+func TestGetLicense_RedisActiveLicenseLost(t *testing.T) {
+	pub, priv := licensetest.NewTestKeypair(t)
+	licensetest.WithTestPublicKey(t, pub)
+
+	app, h, keyCache, _ := setupTrialApp(t, "file:TestGetLicense_RedisActiveLost?mode=memory&cache=private")
+	token := addTestKey(t, keyCache, auth.RoleMember, "org-x")
+	h.RedisStatus = admin.RedisStatusActive
+
+	h.License.Store(entitledRedisLicense(t, priv))
+	if got := getLicenseJSON(t, app, token)["redis_restart_required"]; got != false {
+		t.Errorf("entitled: redis_restart_required = %v, want false", got)
+	}
+	h.License.Store(license.Verify("", false))
+	if got := getLicenseJSON(t, app, token)["redis_restart_required"]; got != true {
+		t.Errorf("license lost: redis_restart_required = %v, want true", got)
+	}
+}

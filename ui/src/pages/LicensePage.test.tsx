@@ -121,6 +121,12 @@ describe('LicensePage trial request', () => {
     expect(await screen.findByText('Multi-instance (Redis)')).toBeInTheDocument()
   })
 
+  it('asks for a restart when the license no longer entitles active Redis', async () => {
+    setupFetch({ ...COMMUNITY, redis_configured: true, redis_active: true, redis_status: 'active', redis_restart_required: true })
+    renderPage()
+    expect(await screen.findByText(/Restart required: Redis is no longer licensed/)).toBeInTheDocument()
+  })
+
   it('shows no Redis hint when Redis is active', async () => {
     setupFetch({ ...COMMUNITY, redis_configured: true, redis_active: true, redis_status: 'active' })
     renderPage()

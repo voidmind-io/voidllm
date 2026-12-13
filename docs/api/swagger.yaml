@@ -1113,7 +1113,9 @@ definitions:
         type: boolean
       redis_restart_required:
         description: |-
-          RedisRestartRequired is true when Redis is configured but unused because
+          RedisRestartRequired is true when a restart is needed to match Redis to
+          the license: Redis is active but the license no longer entitles it, or
+          Redis is configured but unused because
           of the license at startup, and the current license now includes
           multi-instance support, so a restart activates Redis.
         type: boolean

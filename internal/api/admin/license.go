@@ -89,7 +89,9 @@ type licenseResponse struct {
 	// multi-instance support at startup; unreachable means Redis did not
 	// answer at startup; config_error means the Redis configuration is invalid.
 	RedisStatus string `json:"redis_status"`
-	// RedisRestartRequired is true when Redis is configured but unused because
+	// RedisRestartRequired is true when a restart is needed to match Redis to
+	// the license: Redis is active but the license no longer entitles it, or
+	// Redis is configured but unused because
 	// of the license at startup, and the current license now includes
 	// multi-instance support, so a restart activates Redis.
 	RedisRestartRequired bool `json:"redis_restart_required"`
@@ -248,7 +250,9 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 	}
 	resp.RedisConfigured = resp.RedisStatus != RedisStatusDisabled
 	resp.RedisActive = resp.RedisStatus == RedisStatusActive
-	resp.RedisRestartRequired = resp.RedisStatus == RedisStatusUnlicensed && license.MultiInstanceEnabled(lic)
+	entitled := license.MultiInstanceEnabled(lic)
+	resp.RedisRestartRequired = (resp.RedisStatus == RedisStatusUnlicensed && entitled) ||
+		(resp.RedisStatus == RedisStatusActive && !entitled)
 	if lic.Edition() == license.EditionCommunity && h.LicenseExpiry.Expired() {
 		resp.Expired = true
 		resp.RestartRequired = h.LicenseExpiry.RestartRequired()

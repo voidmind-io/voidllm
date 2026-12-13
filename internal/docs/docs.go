@@ -9841,7 +9841,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "redis_restart_required": {
-                    "description": "RedisRestartRequired is true when Redis is configured but unused because\nof the license at startup, and the current license now includes\nmulti-instance support, so a restart activates Redis.",
+                    "description": "RedisRestartRequired is true when a restart is needed to match Redis to\nthe license: Redis is active but the license no longer entitles it, or\nRedis is configured but unused because\nof the license at startup, and the current license now includes\nmulti-instance support, so a restart activates Redis.",
                     "type": "boolean"
                 },
                 "redis_status": {

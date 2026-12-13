@@ -311,7 +311,19 @@ function LicenseStatusBanners({ license }: { license: LicenseInfo }) {
 
 function RedisBanner({ license }: { license: LicenseInfo }) {
   const status = license.redis_status
-  if (license.redis_configured !== true || status === 'active') return null
+  if (license.redis_configured !== true) return null
+  if (status === 'active') {
+    if (license.redis_restart_required !== true) return null
+    return (
+      <div className="mb-6">
+        <Banner
+          variant="warning"
+          title="Restart required: Redis is no longer licensed."
+          description="The license no longer includes multi-instance support. Redis stays in use until VoidLLM is restarted, then it runs single-instance."
+        />
+      </div>
+    )
+  }
   let title = 'Redis is configured but inactive. Running single-instance.'
   let description =
     'Multi-instance operation with Redis requires an Enterprise license. Rate limits, budgets and caches are per instance until then.'
