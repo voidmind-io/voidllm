@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/fastschema/qjs"
@@ -35,7 +36,8 @@ import (
 //     value could not be represented and was reduced.
 //   - track(v) / settled(t) await a Promise or thenable completion value
 //     without blocking: pending jobs are drained by the caller in between.
-//   - logs() returns the captured console output as JSON text.
+//   - console output goes to a host function captured here and removed from
+//     the global scope; the host keeps and bounds it.
 const sandboxScript = `(() => {
 const stringify = JSON.stringify, parse = JSON.parse, toStr = String;
 const isFinite_ = Number.isFinite, ErrorCtor = Error, PromiseCtor = Promise;
@@ -47,12 +49,28 @@ delete globalThis.setInterval;
 delete globalThis.clearTimeout;
 delete globalThis.clearInterval;
 delete globalThis.print;
-const logs = [];
+delete globalThis.eval;
+const sink = globalThis.__log;
+delete globalThis.__log;
+const refuse = () => { throw new TypeError('code generation from strings is not available'); };
+const RefusedFunction = function Function() { return refuse(); };
+RefusedFunction.prototype = Function.prototype;
+Object.defineProperty(globalThis, 'Function', {value: RefusedFunction, writable: true, configurable: true});
+Object.defineProperty(Function.prototype, 'constructor', {value: RefusedFunction, writable: false, configurable: false});
+for (const f of [async function () {}, function* () {}, async function* () {}]) {
+  Object.defineProperty(Object.getPrototypeOf(f), 'constructor', {value: refuse, writable: false, configurable: false});
+}
+Object.defineProperty(Error, 'prepareStackTrace', {value: undefined, writable: false, configurable: false});
+Object.defineProperty(Error, 'captureStackTrace', {value: () => {}, writable: false, configurable: false});
+const MAX_LOG_CALLS = 1100;
+let logCalls = 0;
 const show = (v) => { try { return toStr(v); } catch (e) { return '[unprintable]'; } };
 const logger = (level) => (...a) => {
   let msg = '';
   for (let i = 0; i < a.length; i++) { if (i > 0) msg += ' '; msg += show(a[i]); }
-  logs.push({level: level, msg: msg});
+  if (logCalls >= MAX_LOG_CALLS) return;
+  logCalls++;
+  sink(level, msg);
 };
 globalThis.console = {log: logger('log'), warn: logger('warn'), error: logger('error'), info: logger('info'), debug: logger('debug')};
 const NOTE_NULL = 'the result could not be encoded as JSON and was returned as null';
@@ -102,7 +120,7 @@ const settled = (t) => {
   } catch (x) { /* keep the generic text */ }
   return 'R' + stringify(text);
 };
-return {enc: enc, track: track, settled: settled, logs: () => stringify(logs)};
+return {enc: enc, track: track, settled: settled};
 })()`
 
 // ToolCaller executes a single MCP tool call through the VoidLLM gateway,
@@ -201,27 +219,51 @@ func NewExecutor(pool *RuntimePool) *Executor {
 // tool call logs. The runtime is acquired from the pool and always discarded
 // after execution to prevent cross-user JS global state leakage.
 func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *ExecuteResult, retErr error) {
-	rt, err := e.pool.Acquire(ctx)
+	rt, rc, err := e.pool.acquire(ctx, e.pool.Timeout())
 	if err != nil {
 		return nil, fmt.Errorf("acquire runtime: %w", err)
 	}
-
-	// Always release with healthy=false. Runtimes are never reused across
-	// executions — this prevents cross-user JS global state leakage.
-	defer func() {
-		e.pool.Release(rt, false)
-	}()
+	// From here on the run is bound to rc, which ends at the configured time
+	// limit: the engine is stopped when it expires, and tool calls in flight
+	// see it as their context.
+	ctx = rc.ctx
 
 	start := time.Now()
-
 	result := &ExecuteResult{
 		ExecutionID: params.ExecutionID,
 	}
-
 	var (
 		logMu    sync.Mutex
 		toolLogs []ToolCallLog
+		logs     consoleSink
+		panicked bool
 	)
+
+	// The runtime is released first and the context ended afterwards: ending
+	// it first would make shutting the runtime down fail. Runtimes are never
+	// reused across executions, which prevents JS state leaking between users.
+	defer func() {
+		e.pool.Release(rt, !panicked)
+		rc.cancel()
+	}()
+
+	// Recover from any panic inside the engine (a damaged instance, a stop
+	// by the time limit or by the caller) so that nothing escapes. The text
+	// of the panic is never returned; the run is classified from the context.
+	// This is registered before anything touches the engine, so a limit that
+	// ends during setup is covered as well.
+	defer func() {
+		if r := recover(); r != nil {
+			panicked = true
+			result.DurationMS = time.Since(start).Milliseconds()
+			result.ToolCalls = snapshotToolLogs(&logMu, toolLogs)
+			result.Logs = logs.snapshot()
+			result.ErrorKind = kindFromContext(ctx)
+			result.Error = interruptedText(ctx, "runtime panic")
+			res = result
+			retErr = nil
+		}
+	}()
 
 	qctx := rt.Context()
 
@@ -307,6 +349,10 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 		if len(rawArgs) == 0 {
 			rawArgs = jsonx.RawMessage("{}")
 		}
+		if !jsonx.Valid(rawArgs) {
+			fail(this, "tool arguments are not valid JSON")
+			return
+		}
 
 		key := alias + "/" + toolName
 		entry, ok := dispatchMap[key]
@@ -369,13 +415,26 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 		settle(this, string(rec))
 	})
 
+	// Console output goes to a host function that keeps it on the Go side, so
+	// it stays readable however the run ends. The sandbox script captures the
+	// function and removes it from the global scope.
+	qctx.SetFunc("__log", func(this *qjs.This) (*qjs.Value, error) {
+		args := this.Args()
+		if len(args) >= 2 {
+			logs.add(args[0].String(), args[1].String())
+		}
+		for _, a := range args {
+			a.Free()
+		}
+		return this.Context().NewUndefined(), nil
+	})
+
 	// Everything that reads values back out of the engine goes through helper
 	// functions captured before the script runs.
 	helpers, helpersErr := loadSandboxHelpers(rt)
 	if helpersErr != nil {
 		return nil, fmt.Errorf("prepare sandbox: %w", helpersErr)
 	}
-	defer helpers.free()
 
 	preamble := buildProxyPreamble(params.ServerTools)
 	// The trailing "undefined;" statement makes undefined, not the last
@@ -383,24 +442,6 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 	// produces none of its own (for example a lone declaration).
 	prefix := preamble + "undefined;\n"
 	lineOffset := strings.Count(prefix, "\n")
-
-	// Recover from any panic inside the engine (e.g. WASM OOM) and mark the
-	// runtime as unhealthy so the pool replaces it. The text of the panic
-	// (which can carry a Go stack trace) is never returned; the run is
-	// classified from the context and from the engine's own report.
-	defer func() {
-		if r := recover(); r != nil {
-			result.DurationMS = time.Since(start).Milliseconds()
-			result.ToolCalls = snapshotToolLogs(&logMu, toolLogs)
-			result.ErrorKind = kindFromContext(ctx)
-			result.Error = "runtime panic"
-			if result.ErrorKind != ErrorKindNone {
-				result.Error += ": " + string(result.ErrorKind)
-			}
-			res = result
-			retErr = nil
-		}
-	}()
 
 	// The execution mode is decided before anything runs: compiling the plain
 	// form executes nothing. A script that compiles runs as is (its completion
@@ -414,6 +455,14 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 	// engine itself produced carry it; text a script throws cannot be
 	// mistaken for a frame when locations are rebased.
 	fileName := newScriptFileName()
+	if usesDynamicImport(params.Code) {
+		result.DurationMS = time.Since(start).Milliseconds()
+		result.ToolCalls = snapshotToolLogs(&logMu, toolLogs)
+		result.Logs = logs.snapshot()
+		result.Error = "dynamic import is not available in Code Mode"
+		return result, nil
+	}
+
 	fullCode := prefix + params.Code
 	scriptLines := 0
 	_, compileErr := rt.Compile(fileName, qjs.Code(fullCode), qjs.FlagAsync())
@@ -442,15 +491,24 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 	)
 	if evalErr == nil && evalResult != nil {
 		encoded, note, evalErr = helpers.finish(rt, evalResult)
-		evalResult.Free()
+	}
+
+	// Reading the result runs script code (toJSON, then, promise jobs); if
+	// the time limit ended the engine meanwhile, the reader reports a
+	// failure that is really the limit.
+	if ctx.Err() != nil {
+		evalErr = errors.New(interruptedText(ctx, ""))
 	}
 
 	result.DurationMS = time.Since(start).Milliseconds()
 	result.ToolCalls = snapshotToolLogs(&logMu, toolLogs)
-	result.Logs = helpers.consoleLogs()
+	result.Logs = logs.snapshot()
 
 	if evalErr != nil {
 		result.Error = relocateScriptLines(evalErr.Error(), fileName, lineOffset, scriptLines)
+		if ctx.Err() != nil {
+			result.Error = interruptedText(ctx, "")
+		}
 		result.ErrorKind = kindFromContext(ctx)
 		return result, nil
 	}
@@ -468,8 +526,8 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 // sandboxHelpers holds the helper functions sandboxScript returned, captured
 // before any script code ran.
 type sandboxHelpers struct {
-	ctx                           *qjs.Context
-	enc, track, settled, logsFunc *qjs.Value
+	ctx                 *qjs.Context
+	enc, track, settled *qjs.Value
 }
 
 // loadSandboxHelpers runs sandboxScript and captures its helper functions.
@@ -480,21 +538,12 @@ func loadSandboxHelpers(rt *qjs.Runtime) (*sandboxHelpers, error) {
 	}
 	defer obj.Free()
 	h := &sandboxHelpers{
-		ctx:      rt.Context(),
-		enc:      obj.GetPropertyStr("enc"),
-		track:    obj.GetPropertyStr("track"),
-		settled:  obj.GetPropertyStr("settled"),
-		logsFunc: obj.GetPropertyStr("logs"),
+		ctx:     rt.Context(),
+		enc:     obj.GetPropertyStr("enc"),
+		track:   obj.GetPropertyStr("track"),
+		settled: obj.GetPropertyStr("settled"),
 	}
 	return h, nil
-}
-
-// free releases the captured functions.
-func (h *sandboxHelpers) free() {
-	h.enc.Free()
-	h.track.Free()
-	h.settled.Free()
-	h.logsFunc.Free()
 }
 
 // call invokes fn with args and returns the string it produced.
@@ -507,26 +556,6 @@ func (h *sandboxHelpers) call(fn *qjs.Value, args ...*qjs.Value) (string, error)
 	}
 	defer out.Free()
 	return out.String(), nil
-}
-
-// consoleLogs returns the captured console output, or an empty non-nil slice
-// when there is none or it cannot be read.
-func (h *sandboxHelpers) consoleLogs() (logs []ConsoleLog) {
-	logs = []ConsoleLog{}
-	defer func() {
-		if r := recover(); r != nil {
-			logs = []ConsoleLog{}
-		}
-	}()
-	text, err := h.call(h.logsFunc)
-	if err != nil {
-		return logs
-	}
-	var parsed []ConsoleLog
-	if jsonx.Unmarshal([]byte(text), &parsed) == nil && parsed != nil {
-		logs = parsed
-	}
-	return logs
 }
 
 // finish turns the script's completion value into its JSON result. A Promise
@@ -558,16 +587,32 @@ func (h *sandboxHelpers) finish(rt *qjs.Runtime, v *qjs.Value) (raw jsonx.RawMes
 		return nil, "", errors.New(text)
 	case strings.HasPrefix(out, "J"):
 		text := out[1:]
+		if !utf8.ValidString(text) {
+			return quoteInvalidUTF8(text), "the result held text that is not valid UTF-8 and was returned as an escaped string", nil
+		}
 		if jsonx.Valid([]byte(text)) {
 			return jsonx.RawMessage(text), "", nil
 		}
 	case strings.HasPrefix(out, "W"):
 		n, text, _ := strings.Cut(out[1:], "\n")
+		if !utf8.ValidString(text) {
+			return quoteInvalidUTF8(text), n, nil
+		}
 		if jsonx.Valid([]byte(text)) {
 			return jsonx.RawMessage(text), n, nil
 		}
 	}
 	return jsonx.RawMessage("null"), nullNote, nil
+}
+
+// quoteInvalidUTF8 returns text as a JSON string, with every invalid byte
+// sequence replaced by U+FFFD.
+func quoteInvalidUTF8(text string) jsonx.RawMessage {
+	b, err := jsonx.Marshal(strings.ToValidUTF8(text, "\uFFFD"))
+	if err != nil {
+		return jsonx.RawMessage("null")
+	}
+	return jsonx.RawMessage(b)
 }
 
 // encode runs the encoder (or, for a Promise or thenable, the tracker and
@@ -603,6 +648,160 @@ func isThenable(v *qjs.Value) bool {
 	return then.IsFunction()
 }
 
+// usesDynamicImport reports whether code contains something shaped like a
+// dynamic import call: the word import followed, past any whitespace and
+// comments, by an opening parenthesis. The engine resolves its built-in
+// modules without consulting any loader, so they cannot be withheld there;
+// this source filter is an additional hurdle, not a boundary (see the Code
+// Mode documentation), backed by the removal of eval and of the Function
+// constructors in sandboxScript.
+//
+// Whitespace and line terminators follow the ECMAScript sets, comments are
+// block comments, line comments and the HTML-like <!-- and --> forms, and a
+// line comment ends at any line terminator. Only a single dot directly in
+// front of the word (a property access, not a spread) exempts it. The scan is conservative: the
+// text of a string or comment that looks like such a call, and a method named
+// import in an object or class, are refused too.
+func usesDynamicImport(code string) bool {
+	const word = "import"
+	for i := 0; i < len(code); {
+		j := strings.Index(code[i:], word)
+		if j < 0 {
+			return false
+		}
+		start := i + j
+		i = start + len(word)
+		if r, _ := utf8.DecodeLastRuneInString(code[:start]); start > 0 && isIdentPart(r) {
+			continue
+		}
+		if r, _ := utf8.DecodeRuneInString(code[i:]); i < len(code) && isIdentPart(r) {
+			continue
+		}
+		if start > 0 && code[start-1] == '.' && (start < 2 || code[start-2] != '.') {
+			continue
+		}
+		if nextTokenIsParen(code[i:]) {
+			return true
+		}
+	}
+	return false
+}
+
+// nextTokenIsParen skips whitespace, line terminators and comments at the
+// start of s and reports whether the next character is an opening
+// parenthesis.
+func nextTokenIsParen(s string) bool {
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		switch {
+		case isScriptSpace(r) || isLineTerminator(r):
+			s = s[size:]
+		case strings.HasPrefix(s, "/*"):
+			end := strings.Index(s[2:], "*/")
+			if end < 0 {
+				return false
+			}
+			s = s[2+end+2:]
+		case strings.HasPrefix(s, "//"), strings.HasPrefix(s, "<!--"), strings.HasPrefix(s, "-->"):
+			s = skipLine(s)
+		default:
+			return r == '('
+		}
+	}
+	return false
+}
+
+// skipLine returns s after the end of its first line.
+func skipLine(s string) string {
+	for i, r := range s {
+		if isLineTerminator(r) {
+			return s[i+utf8.RuneLen(r):]
+		}
+	}
+	return ""
+}
+
+// isLineTerminator reports whether r is an ECMAScript line terminator.
+func isLineTerminator(r rune) bool {
+	return r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029'
+}
+
+// isScriptSpace reports whether r is an ECMAScript WhiteSpace character.
+func isScriptSpace(r rune) bool {
+	return r == '\t' || r == '\v' || r == '\f' || r == '\ufeff' || unicode.Is(unicode.Zs, r)
+}
+
+// isIdentPart reports whether r can continue an identifier.
+func isIdentPart(r rune) bool {
+	return r == '$' || r == '_' || r == '\u200c' || r == '\u200d' ||
+		unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.Mn, r) ||
+		unicode.Is(unicode.Mc, r) || unicode.Is(unicode.Pc, r) || unicode.Is(unicode.Nl, r)
+}
+
+// interruptedText describes a run the context ended: the time limit or the
+// caller's cancellation. For any other state it returns fallback.
+func interruptedText(ctx context.Context, fallback string) string {
+	switch err := ctx.Err(); {
+	case err == nil:
+		return fallback
+	case errors.Is(err, context.DeadlineExceeded):
+		return "execution time limit exceeded"
+	default:
+		return "execution canceled"
+	}
+}
+
+// Bounds on the console output kept for one run.
+const (
+	maxLogEntries  = 1000
+	maxLogBytes    = 256 << 10
+	maxLogMsgBytes = 64 << 10
+	logTruncated   = "[logs truncated]"
+)
+
+// consoleSink keeps the console output of a run, bounded by entry count, by
+// total size and by the size of one entry, all counted in UTF-8 bytes. The
+// first output past a bound adds a final notice entry and the rest is
+// dropped. It is safe for concurrent use.
+type consoleSink struct {
+	mu      sync.Mutex
+	entries []ConsoleLog
+	bytes   int
+	full    bool
+}
+
+// add records one console message.
+func (c *consoleSink) add(level, msg string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.full {
+		return
+	}
+	if len(msg) > maxLogMsgBytes {
+		cut := maxLogMsgBytes
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		msg = msg[:cut] + "..."
+	}
+	if len(c.entries) >= maxLogEntries || c.bytes+len(msg) > maxLogBytes {
+		c.full = true
+		c.entries = append(c.entries, ConsoleLog{Level: "warn", Msg: logTruncated})
+		return
+	}
+	c.bytes += len(msg)
+	c.entries = append(c.entries, ConsoleLog{Level: level, Msg: strings.ToValidUTF8(msg, "\uFFFD")})
+}
+
+// snapshot returns a copy of the recorded output, never nil.
+func (c *consoleSink) snapshot() []ConsoleLog {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]ConsoleLog, len(c.entries))
+	copy(out, c.entries)
+	return out
+}
+
 // kindFromContext classifies a failed run. The only typed signal available is
 // the context: an expired deadline is a timeout. Nothing else is classified,
 // deliberately: engine errors and panic texts can be forged by a script
@@ -634,7 +833,7 @@ func kindFromContext(ctx context.Context) ErrorKind {
 // name. A server alias named "call" shadows tools.call.
 func buildProxyPreamble(serverTools map[string][]Tool) string {
 	if len(serverTools) == 0 {
-		return "const tools = {};\n"
+		return "delete globalThis.__callTool;\nconst tools = {};\n"
 	}
 
 	var aliases []string
@@ -646,6 +845,8 @@ func buildProxyPreamble(serverTools map[string][]Tool) string {
 	var sb strings.Builder
 	sb.WriteString("const tools = (() => {\n")
 	sb.WriteString("const __stringify = JSON.stringify;\n")
+	sb.WriteString("const __callTool = globalThis.__callTool;\n")
+	sb.WriteString("delete globalThis.__callTool;\n")
 	sb.WriteString("const __servers = new Map([")
 	for i, alias := range aliases {
 		if i > 0 {
