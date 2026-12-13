@@ -61,4 +61,17 @@ This is consistent with VoidLLM's [zero-knowledge architecture](../security/priv
 
 ## Retention
 
-Audit logs are stored in the database indefinitely. A configurable retention job is planned for a future release. For now, you can export and archive logs via the API.
+By default audit logs are kept indefinitely. To delete old rows automatically, set `settings.retention.audit_logs` to the maximum age to keep. A background job runs once immediately at startup and then every `settings.retention.interval` (default `24h`, minimum `1m`), so rows that are already older than the limit are deleted as soon as retention is enabled.
+
+```yaml
+settings:
+  retention:
+    audit_logs: 8760h   # keep one year; omit the key (or use 0s) to keep everything
+    interval: 24h
+```
+
+Durations use Go syntax such as `720h` (the `d` unit is not supported, and a bare `0` is rejected: write `0s`). The maximum is 10 years. Deleted rows cannot be recovered, so export anything you need to archive via the API first.
+
+The same `settings.retention` block also controls usage events and budget alert history, which has its own default; see [Budget alerts](../guides/budget-alerts.md).
+
+The stock Helm chart does not pass `settings.retention` to the generated configuration. Helm users who want retention need to supply a custom config file.
