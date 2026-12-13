@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
@@ -13,6 +14,10 @@ import (
 // key issuing it.
 var ErrScopeExceeded = errors.New("scope exceeds issuing key")
 
+// ErrIssuerExpired is returned when the key issuing a self-issued key has
+// already expired.
+var ErrIssuerExpired = errors.New("issuing key expired")
+
 // CreateSelfIssuedKey creates a user key for the owner of the issuing key
 // parentID. Unless the issuing key is a session key (a login token that stands
 // for the whole user), the new key may be at most as capable as the issuing
@@ -21,7 +26,8 @@ var ErrScopeExceeded = errors.New("scope exceeds issuing key")
 // is never later than the issuing key's. A params.TeamID that differs from the
 // issuing key's team yields ErrScopeExceeded. The issuing key must be active,
 // in params.OrgID and owned by params.UserID, otherwise ErrNotFound is
-// returned. params.KeyType must be the user key type.
+// returned; an issuing key whose expiry has passed yields ErrIssuerExpired.
+// Callers that are exempt from inheritance (system admins) use CreateAPIKey. params.KeyType must be the user key type.
 func (d *DB) CreateSelfIssuedKey(ctx context.Context, parentID string, params CreateAPIKeyParams) (*APIKey, error) {
 	if params.KeyType != keygen.KeyTypeUser || params.UserID == nil {
 		return nil, fmt.Errorf("create self-issued key: %w", ErrScopeExceeded)
@@ -32,6 +38,15 @@ func (d *DB) CreateSelfIssuedKey(ctx context.Context, parentID string, params Cr
 	}
 	if parent.DeletedAt != nil || parent.OrgID != params.OrgID || parent.UserID == nil || *parent.UserID != *params.UserID {
 		return nil, fmt.Errorf("create self-issued key: %w", ErrNotFound)
+	}
+	if parent.ExpiresAt != nil {
+		exp, parseErr := ParseStoredTimestamp(*parent.ExpiresAt)
+		if parseErr != nil {
+			return nil, fmt.Errorf("create self-issued key: %w", parseErr)
+		}
+		if !exp.After(time.Now()) {
+			return nil, fmt.Errorf("create self-issued key: %w", ErrIssuerExpired)
+		}
 	}
 	if parent.KeyType == keygen.KeyTypeSession {
 		return d.CreateAPIKey(ctx, params)

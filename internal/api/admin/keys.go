@@ -582,10 +582,10 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 	// be at most as capable as the issuing key: it inherits the team binding,
 	// limits, budget and both allowlists and does not outlive it. A session key
 	// stands for the whole user, so a key created from a login session is
-	// unrestricted as before. Admins issuing keys for other users are not
+	// unrestricted as before, and system admins are exempt like sessions. Admins issuing keys for other users are not
 	// affected.
 	selfIssued := req.KeyType == keygen.KeyTypeUser && req.UserID != nil && *req.UserID == keyInfo.UserID &&
-		keyInfo.KeyType != keygen.KeyTypeSession && keyInfo.ID != ""
+		keyInfo.KeyType != keygen.KeyTypeSession && !auth.HasRole(keyInfo.Role, auth.RoleSystemAdmin) && keyInfo.ID != ""
 	createKey := h.DB.CreateAPIKey
 	if selfIssued {
 		createKey = func(ctx context.Context, p db.CreateAPIKeyParams) (*db.APIKey, error) {
@@ -614,6 +614,9 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) && selfIssued {
 			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "the issuing key is no longer valid")
+		}
+		if errors.Is(err, db.ErrIssuerExpired) {
+			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "the issuing key has expired")
 		}
 		if errors.Is(err, db.ErrScopeExceeded) {
 			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "a key can only be issued for the team of the issuing key")
@@ -667,11 +670,10 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 	// A key created here has no key-level model or MCP allowlists (those are
 	// set through separate endpoints afterwards), so peers may admit it as soon
 	// as they load it without breaking the fail-closed rule. A self-issued key
-	// carries copied allowlists, so it is left to the peers' periodic reload
-	// (see RotateAPIKey).
-	if !selfIssued {
-		h.publishKeyReload("create api key")
-	}
+	// carries copied allowlists; a peer's key reload refreshes its allowlist
+	// caches before it installs the key (see auth.Reloader.SetBeforeCommit), so
+	// it cannot admit the key ahead of them.
+	h.publishKeyReload("create api key")
 
 	resp := createAPIKeyResponse{
 		ID:                apiKey.ID,
@@ -937,6 +939,20 @@ func (h *Handler) UpdateAPIKey(c fiber.Ctx) error {
 		return apierror.BadRequest(c, err.Error())
 	}
 	req.ExpiresAt = normalizedExpiresAt
+
+	// Below org_admin an expiry may only be shortened or kept: a key issued
+	// with an expiry, such as one capped by the key that issued it, must not
+	// be extended by its holder. (The field cannot be cleared, only replaced.)
+	if req.ExpiresAt != nil && existing.ExpiresAt != nil && !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
+		current, curErr := db.ParseStoredTimestamp(*existing.ExpiresAt)
+		requested, reqErr := db.ParseStoredTimestamp(*req.ExpiresAt)
+		if curErr != nil || reqErr != nil {
+			return apierror.BadRequest(c, "invalid expires_at")
+		}
+		if requested.After(current) {
+			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "only administrators can extend a key's expiry")
+		}
+	}
 
 	// Only admins (see canSetKeyLimits) may change a limit field's stored
 	// value. Submitting the unchanged value back is always allowed so
@@ -1354,10 +1370,10 @@ func (h *Handler) RotateAPIKey(c fiber.Ctx) error {
 		}
 	}
 
-	// No reload is published for the rotated key: it carries copied key-level
-	// allowlists that peers load separately, and a peer must never authenticate
-	// the new key before those lists are loaded (fail closed). Peers pick it up
-	// on their periodic reload.
+	// The rotated key carries copied key-level allowlists. A peer's key reload
+	// refreshes its allowlist caches before it installs the key (see
+	// auth.Reloader.SetBeforeCommit), so publishing the reload is safe.
+	h.publishKeyReload("rotate api key")
 
 	resp := rotateKeyResponse{
 		NewKey: rotatedKeyInfo{

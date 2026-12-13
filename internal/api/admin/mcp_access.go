@@ -318,6 +318,17 @@ func (h *Handler) SetKeyMCPAccess(c fiber.Ctx) error {
 		}
 	}
 
+	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
+		current, err := h.DB.GetKeyMCPAccess(c.Context(), keyID)
+		if err != nil {
+			h.Log.ErrorContext(c.Context(), "set key mcp access: get current allowlist", slog.String("key_id", keyID), slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to validate key mcp access")
+		}
+		if !narrowsAllowlist(current, req.Servers, slices.Contains[[]string]) {
+			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "only administrators can widen a key's allowlist")
+		}
+	}
+
 	if err := h.DB.SetKeyMCPAccess(c.Context(), keyID, req.Servers); err != nil {
 		h.Log.ErrorContext(c.Context(), "set key mcp access", slog.String("key_id", keyID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to set key mcp access")

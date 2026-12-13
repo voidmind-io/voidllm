@@ -547,6 +547,25 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		log.Error("load mcp access cache", slog.String("error", mcpAccessErr.Error()))
 	}
 
+	// Every key reload first refreshes both allowlist caches, after the key
+	// snapshot is read and before it is installed. A key and its allowlist rows
+	// are written in one transaction, so no key can enter the key cache ahead
+	// of its allowlists, on a peer or after a periodic reload (a missing
+	// key-level allowlist means unrestricted).
+	keyReloader.SetBeforeCommit(func(ctx context.Context) error {
+		mOrg, mTeam, mKey, err := database.LoadAllModelAccess(ctx)
+		if err != nil {
+			return fmt.Errorf("reload model access: %w", err)
+		}
+		sOrg, sTeam, sKey, err := database.LoadAllMCPAccess(ctx)
+		if err != nil {
+			return fmt.Errorf("reload mcp access: %w", err)
+		}
+		accessCache.Load(mOrg, mTeam, mKey)
+		mcpAccessCache.Load(sOrg, sTeam, sKey)
+		return nil
+	})
+
 	mcpTransportCache := proxy.NewMCPTransportCache(encKey, cfg.Settings.MCP.AllowPrivateURLs, cfg.Settings.MCP.CallTimeout, cfg.Settings.MCP.StreamIdleTimeout, log)
 	if mcpServersForTransport, mcpTransportErr := database.LoadAllActiveMCPServers(ctx); mcpTransportErr == nil {
 		mcpTransportCache.LoadAll(mcpServersForTransport)
@@ -1049,7 +1068,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			if issuerID == "" {
 				return nil, errors.New("keys can only be created by an authenticated key")
 			}
-			apiKey, err := database.CreateSelfIssuedKey(ctx, issuerID, db.CreateAPIKeyParams{
+			keyParams := db.CreateAPIKeyParams{
 				KeyHash:   keyHash,
 				KeyHint:   keyHint,
 				KeyType:   keygen.KeyTypeUser,
@@ -1058,7 +1077,14 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				UserID:    &userID,
 				ExpiresAt: expiresAt,
 				CreatedBy: userID,
-			})
+			}
+			// System admins are exempt from issuer inheritance, like sessions.
+			var apiKey *db.APIKey
+			if mcp.KeyIdentityFromCtx(ctx).Role == auth.RoleSystemAdmin {
+				apiKey, err = database.CreateAPIKey(ctx, keyParams)
+			} else {
+				apiKey, err = database.CreateSelfIssuedKey(ctx, issuerID, keyParams)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("create api key: %w", err)
 			}
@@ -1110,6 +1136,20 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				}
 				keyCache.Set(rec.KeyHash, ki)
 			}
+			// Peers refresh their allowlist caches before installing the key
+			// (auth.Reloader.SetBeforeCommit), so announcing it is safe.
+			if redisClient != nil {
+				go func() {
+					pubCtx, pubCancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer pubCancel()
+					if pubErr := redisClient.PublishInvalidation(pubCtx, voidredis.ChannelKeys, auth.KeyInvalidationReload); pubErr != nil {
+						log.LogAttrs(pubCtx, slog.LevelError, "mcp create key: publish key cache invalidation",
+							slog.String("error", pubErr.Error()),
+						)
+					}
+				}()
+			}
+
 			return map[string]any{
 				"id":         apiKey.ID,
 				"key":        plaintextKey,

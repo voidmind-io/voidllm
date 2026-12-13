@@ -42,6 +42,10 @@ type Reloader struct {
 	load func(ctx context.Context) error
 	log  *slog.Logger
 
+	// beforeCommit, when set, runs after each key snapshot is read and before
+	// it is installed (see SetBeforeCommit). Guarded by mu.
+	beforeCommit func(ctx context.Context) error
+
 	// ctx is the parent of every load context; cancel ends it. Both are set
 	// once at construction. ctx is a lifecycle scope rather than a request
 	// context, which is why it lives in the struct.
@@ -65,15 +69,41 @@ var ErrReloaderStopped = errors.New("key cache reloader stopped")
 // NewReloader returns a Reloader that loads all active keys from database into
 // keyCache. Call Stop before closing database.
 func NewReloader(database *db.DB, keyCache *cache.Cache[string, KeyInfo], log *slog.Logger) *Reloader {
-	return newReloader(func(ctx context.Context) error {
-		return LoadKeysIntoCache(ctx, database, keyCache, log)
+	return newDBReloader(database.LoadAllActiveKeys, keyCache, log)
+}
+
+// newDBReloader returns a Reloader that loads keys from loadRecords into
+// keyCache, running the SetBeforeCommit hook before each install.
+func newDBReloader(
+	loadRecords func(ctx context.Context) ([]db.KeyRecord, []error, error),
+	keyCache *cache.Cache[string, KeyInfo],
+	log *slog.Logger,
+) *Reloader {
+	var r *Reloader
+	r = newReloader(func(ctx context.Context) error {
+		r.mu.Lock()
+		hook := r.beforeCommit
+		r.mu.Unlock()
+		return loadKeysIntoCacheWith(ctx, loadRecords, keyCache, log, hook)
 	}, log)
+	return r
 }
 
 // newReloader returns a Reloader that runs load for every reload.
 func newReloader(load func(ctx context.Context) error, log *slog.Logger) *Reloader {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Reloader{load: load, log: log, ctx: ctx, cancel: cancel}
+}
+
+// SetBeforeCommit installs a hook that every load runs after it has read the
+// key snapshot and before it installs it. The application uses it to reload
+// the model and MCP allowlist caches, so a key never becomes visible in the
+// key cache ahead of its allowlists. A failing hook aborts that load and
+// leaves the cache unchanged. Loads already in flight keep the previous hook.
+func (r *Reloader) SetBeforeCommit(fn func(ctx context.Context) error) {
+	r.mu.Lock()
+	r.beforeCommit = fn
+	r.mu.Unlock()
 }
 
 // Trigger schedules a reload and returns immediately. Failures are logged.

@@ -33,6 +33,23 @@ func loadKeysIntoCache(
 	keyCache *cache.Cache[string, KeyInfo],
 	log *slog.Logger,
 ) error {
+	return loadKeysIntoCacheWith(ctx, loadRecords, keyCache, log, nil)
+}
+
+// loadKeysIntoCacheWith is loadKeysIntoCache with an optional beforeCommit
+// hook. The hook runs after the key snapshot has been read and before it is
+// installed, so everything it loads is at least as recent as every key in the
+// snapshot. A key's allowlist rows are written in the same transaction as the
+// key, so a hook that loads the allowlists guarantees that no key enters the
+// cache ahead of its allowlists (a missing key-level allowlist means
+// unrestricted). When the hook fails the snapshot is not installed.
+func loadKeysIntoCacheWith(
+	ctx context.Context,
+	loadRecords func(ctx context.Context) ([]db.KeyRecord, []error, error),
+	keyCache *cache.Cache[string, KeyInfo],
+	log *slog.Logger,
+	beforeCommit func(ctx context.Context) error,
+) error {
 	// The token must be taken before the read so every eviction that the
 	// snapshot might miss is recorded. AbortLoad is a no-op after CommitLoad.
 	token := keyCache.BeginLoad()
@@ -67,6 +84,12 @@ func loadKeysIntoCache(
 			)
 		}
 		entries[r.KeyHash] = ki
+	}
+
+	if beforeCommit != nil {
+		if err := beforeCommit(ctx); err != nil {
+			return fmt.Errorf("load keys into cache: before commit: %w", err)
+		}
 	}
 
 	loaded := len(entries)
