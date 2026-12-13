@@ -141,24 +141,19 @@ func TestExecute_IsErrorAndUnreadableResults(t *testing.T) {
 	}
 }
 
-// Item 7 (N4): runtime limits are classified from typed facts only.
-func TestClassifyPanic(t *testing.T) {
+// Only an expired context deadline classifies a run.
+func TestKindFromContext(t *testing.T) {
 	t.Parallel()
 	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-	tests := []struct {
-		name string
-		ctx  context.Context
-		r    any
-		want mcp.ErrorKind
-	}{
-		{"DeadlineExceeded", expired, "anything", mcp.ErrorKindTimeout},
-		{"EngineOutOfMemory", context.Background(), "wasm error: out of memory", mcp.ErrorKindOOM},
-		{"OtherPanic", context.Background(), "index out of range", mcp.ErrorKindNone},
+	canceled, cancel2 := context.WithCancel(context.Background())
+	cancel2()
+	if got := mcp.KindFromContext(expired); got != mcp.ErrorKindTimeout {
+		t.Errorf("expired deadline: kind = %q, want timeout", got)
 	}
-	for _, tt := range tests {
-		if got := mcp.ClassifyPanic(tt.ctx, tt.r); got != tt.want {
-			t.Errorf("%s: kind = %q, want %q", tt.name, got, tt.want)
+	for name, ctx := range map[string]context.Context{"background": context.Background(), "canceled": canceled} {
+		if got := mcp.KindFromContext(ctx); got != mcp.ErrorKindNone {
+			t.Errorf("%s: kind = %q, want none", name, got)
 		}
 	}
 }
@@ -171,6 +166,7 @@ func TestExecute_ScriptThrownEngineLookalikesAreNotClassified(t *testing.T) {
 		"class InternalError extends Error {}; throw new InternalError('out of memory')",
 		"throw new RangeError('Maximum call stack size exceeded')",
 		"throw new Error('timeout')",
+		"throw new Error('runtime panic: oom')",
 	} {
 		res := runScript(t, code, nil)
 		if res.Error == "" || res.ErrorKind != mcp.ErrorKindNone {
@@ -195,11 +191,11 @@ func TestExecute_ErrorLocations(t *testing.T) {
 		}
 	})
 
-	t.Run("OnlyTrailingFramesAreRebased", func(t *testing.T) {
+	t.Run("OnlyFramesOfTheRunsOwnFileAreRebased", func(t *testing.T) {
 		t.Parallel()
-		msg := "Error: first\n    at fake (code_mode.js:50:1)\nmore message\n    at <eval> (code_mode.js:30:5)\n"
-		got := mcp.RelocateScriptLines(msg, 20, 0)
-		want := "Error: first\n    at fake (code_mode.js:50:1)\nmore message\n    at <eval> (code_mode.js:10)\n"
+		msg := "Error: first\n    at fake (code_mode.js:50:1)\n    at fake2 (code_mode_abc.js:50:1)\n    at real (code_mode_tok.js:30:5)\n    at <eval> (code_mode_tok.js:3:1)\n"
+		got := mcp.RelocateScriptLines(msg, "code_mode_tok.js", 20, 0)
+		want := "Error: first\n    at fake (code_mode.js:50:1)\n    at fake2 (code_mode_abc.js:50:1)\n    at real (code_mode.js:10)\n    at <eval> (code_mode.js:internal)\n"
 		if got != want {
 			t.Errorf("relocated = %q, want %q", got, want)
 		}
@@ -414,24 +410,92 @@ func TestExecute_EncodingFallbackIsClean(t *testing.T) {
 	}
 }
 
-// N6: registered names always win; only unregistered then/toJSON/symbols are undefined.
-func TestExecute_RegisteredToolNamedThen(t *testing.T) {
+// Tools whose names collide with JS protocol or prototype members are reached
+// with tools.call; property access never dispatches them.
+func TestExecute_CollidingToolNamesUseToolsCall(t *testing.T) {
 	t.Parallel()
-	var n atomic.Int64
-	res, err := newTestExecutor(t).Execute(context.Background(), mcp.ExecuteParams{
-		Code:        "return [typeof tools.svc.then, typeof tools.svc.other, typeof tools.svc.toJSON, typeof tools.svc.undeclared]",
-		ServerTools: map[string][]mcp.Tool{"svc": {{Name: "then"}, {Name: "other"}}},
-		CallTool:    countingCaller(&n),
-	})
-	if err != nil || res.Error != "" {
-		t.Fatalf("Execute: %v / %q", err, res.Error)
+	names := []mcp.Tool{{Name: "then"}, {Name: "toString"}, {Name: "valueOf"}, {Name: "toJSON"}, {Name: "constructor"}, {Name: "__proto__"}, {Name: "hasOwnProperty"}, {Name: "plain"}}
+	run := func(code string) (*mcp.ExecuteResult, int64) {
+		var n atomic.Int64
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		done := make(chan *mcp.ExecuteResult, 1)
+		go func() {
+			res, err := newTestExecutor(t).Execute(ctx, mcp.ExecuteParams{Code: code, ServerTools: map[string][]mcp.Tool{"svc": names}, CallTool: countingCaller(&n)})
+			if err != nil {
+				res = &mcp.ExecuteResult{Error: err.Error()}
+			}
+			done <- res
+		}()
+		select {
+		case res := <-done:
+			return res, n.Load()
+		case <-ctx.Done():
+			t.Fatalf("%q: hung", code)
+			return nil, 0
+		}
 	}
-	if string(res.Result) != `["function","function","undefined","function"]` {
-		t.Errorf("Result = %s", res.Result)
+
+	for _, code := range []string{
+		"await tools.svc; return 1",
+		"await tools; return 1",
+		"String(tools.svc); String(tools); return 1",
+		"`${tools.svc}`; return 1",
+		"console.log(tools.svc, tools); return 1",
+		"JSON.stringify(tools.svc); JSON.stringify(tools); return 1",
+		"tools.svc.toString(); tools.svc.valueOf(); tools.svc.hasOwnProperty('x'); tools.svc.constructor; tools.svc.__proto__; return 1",
+		"return [typeof tools.svc.then, typeof tools.svc.toJSON]",
+	} {
+		res, calls := run(code)
+		if res.Error != "" || calls != 0 {
+			t.Errorf("%q: Error = %q, tool calls = %d, want a clean run with none", code, res.Error, calls)
+		}
 	}
-	res = runScript(t, "return [typeof tools.svc.then, typeof tools.svc.toJSON, typeof tools.svc[Symbol.toPrimitive]]", nil)
-	if string(res.Result) != `["undefined","undefined","undefined"]` {
-		t.Errorf("unregistered then: Result = %s, Error = %q", res.Result, res.Error)
+
+	for _, name := range []string{"then", "toString", "valueOf", "toJSON", "constructor", "__proto__", "hasOwnProperty", "plain"} {
+		res, calls := run(fmt.Sprintf("return await tools.call('svc', %q, {a: 1})", name))
+		if res.Error != "" || string(res.Result) != `"done"` || calls != 1 {
+			t.Errorf("tools.call(%s): Result = %s, Error = %q, calls = %d", name, res.Result, res.Error, calls)
+		}
+	}
+	for _, code := range []string{
+		"return await tools.call('nope', 'plain', {})",
+		"return await tools.call('svc', 'missing', {})",
+	} {
+		res, calls := run("try { " + code + " } catch (e) { return 'err:' + e.message }")
+		if res.Error != "" || !strings.HasPrefix(string(res.Result), `"err:unknown tool`) || calls != 0 {
+			t.Errorf("%q: Result = %s, Error = %q, calls = %d, want an unknown-tool rejection", code, res.Result, res.Error, calls)
+		}
+	}
+}
+
+// Rejection text: no "undefined" when there is no stack, NUL-safe, and a
+// throwing stack getter still reports the rejection.
+func TestExecute_RejectionText(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, code, want, notWant string
+	}{
+		{"NoStack", "const e = new Error('plain'); delete e.stack; Object.defineProperty(e, 'stack', {value: undefined}); Promise.reject(e)", "Error: plain", "undefined"},
+		{"ThrowingStackGetter", "const e = new Error('getter'); Object.defineProperty(e, 'stack', {get() { throw new Error('boom') }}); Promise.reject(e)", "Error: getter", ""},
+		{"NULInMessage", `Promise.reject(new Error('a\u0000b'))`, "a\x00b", ""},
+		{"StringRejection", "Promise.reject('just text')", "just text", ""},
+		{"OpaqueRejection", "Promise.reject({})", "rejected promise", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			res := runScript(t, tt.code, nil)
+			if res.Error == "" {
+				t.Fatalf("the rejection was reported as a success: Result = %s", res.Result)
+			}
+			if !strings.Contains(res.Error, tt.want) {
+				t.Errorf("Error = %q, want it to contain %q", res.Error, tt.want)
+			}
+			if tt.notWant != "" && strings.Contains(res.Error, tt.notWant) {
+				t.Errorf("Error = %q must not contain %q", res.Error, tt.notWant)
+			}
+		})
 	}
 }
 

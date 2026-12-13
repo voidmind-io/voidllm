@@ -626,9 +626,9 @@ func (n NotifyScope) MatchesForTest(id KeyIdentity, checker AccessChecker) bool 
 	return n.matches(id, checker)
 }
 
-// ClassifyPanic exposes the internal classifyPanic function for white-box
-// testing from the mcp_test package.
-var ClassifyPanic = classifyPanic
+// KindFromContext exposes the internal kindFromContext function for
+// white-box testing from the mcp_test package.
+var KindFromContext = kindFromContext
 
 // RelocateScriptLines exposes the internal relocateScriptLines function for
 // white-box testing from the mcp_test package.

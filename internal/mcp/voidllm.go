@@ -64,6 +64,7 @@ const codeModeDescription = "Execute JavaScript that chains multiple MCP tool ca
 	"- All calls return Promises (use await)\n" +
 	"- Results are unwrapped values (objects, arrays, strings) - not MCP protocol wrappers; a tool's structuredContent is used when present, otherwise its text content\n" +
 	"- Use tools.serverAlias.toolName(args) syntax\n" +
+	"- Tools whose names collide with JS members (then, toJSON, toString, valueOf, constructor, ...) are not reachable by property access; use tools.call(alias, toolName, args)\n" +
 	"- Use console.log() for debugging\n" +
 	"- Top-level await and return are supported: return { key: value }. A script that returns nothing yields null. A trailing expression is ignored once the script has a top-level return. An Error that is returned, resolved from a Promise or nested in the result becomes {name, message}. Map, Set and typed arrays are not JSON: convert them first. A Promise that never settles ends the run with an error. A returned string is a string, except one holding a JSON object or array, which is returned as that object or array\n" +
 	"- A failed tool call (a JSON-RPC error, or a result flagged isError) rejects with a real Error: use try/catch and e.message. Error texts are cut at 1 KiB. A failed run returns {error, logs, tool_calls}, so you can see which calls already ran before you retry\n" +

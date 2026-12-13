@@ -462,11 +462,8 @@ func (s *codeModeService) ExecuteCode(ctx context.Context, code string, serverAl
 	execStatus := "success"
 	if result.Error != "" {
 		execStatus = "error"
-		switch result.ErrorKind {
-		case mcp.ErrorKindTimeout:
+		if result.ErrorKind == mcp.ErrorKindTimeout {
 			execStatus = "timeout"
-		case mcp.ErrorKindOOM:
-			execStatus = "oom"
 		}
 	}
 	metrics.CodeModeExecutionsTotal.WithLabelValues(execStatus).Inc()

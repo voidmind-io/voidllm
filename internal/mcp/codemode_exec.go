@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -86,8 +88,19 @@ const settled = (t) => {
   if (t.s === 0) return 'P';
   if (t.s === 1) return enc(t.v);
   const e = t.v;
-  if (e instanceof ErrorCtor) return 'R' + show(e) + '\n' + show(e.stack);
-  return 'R' + (typeof e === 'string' ? e : 'the script ended with a rejected promise');
+  let text = 'the script ended with a rejected promise';
+  try {
+    if (e instanceof ErrorCtor) {
+      text = show(e);
+      try {
+        const st = e.stack;
+        if (typeof st === 'string' && st !== '') text += '\n' + st;
+      } catch (x) { /* a stack that cannot be read is left out */ }
+    } else if (typeof e === 'string') {
+      text = e;
+    }
+  } catch (x) { /* keep the generic text */ }
+  return 'R' + stringify(text);
 };
 return {enc: enc, track: track, settled: settled, logs: () => stringify(logs)};
 })()`
@@ -138,12 +151,12 @@ type ExecuteResult struct {
 	// Error is non-empty when the script failed (syntax error, timeout, OOM,
 	// or unhandled exception).
 	Error string `json:"error,omitempty"`
-	// ErrorKind classifies a failure the engine itself caused (time limit,
-	// memory limit); it is empty for every other failure and for success.
+	// ErrorKind is ErrorKindTimeout when the run's context deadline expired;
+	// it is empty for every other failure and for success.
 	ErrorKind ErrorKind `json:"-"`
 }
 
-// ErrorKind classifies why a Code Mode run was stopped by the runtime.
+// ErrorKind classifies why a Code Mode run was stopped.
 type ErrorKind string
 
 const (
@@ -151,8 +164,6 @@ const (
 	ErrorKindNone ErrorKind = ""
 	// ErrorKindTimeout means the run exceeded its time limit.
 	ErrorKindTimeout ErrorKind = "timeout"
-	// ErrorKindOOM means the run exceeded its memory or stack limit.
-	ErrorKindOOM ErrorKind = "oom"
 )
 
 // ConsoleLog is a single console output captured from a Code Mode script.
@@ -381,7 +392,7 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 		if r := recover(); r != nil {
 			result.DurationMS = time.Since(start).Milliseconds()
 			result.ToolCalls = snapshotToolLogs(&logMu, toolLogs)
-			result.ErrorKind = classifyPanic(ctx, r)
+			result.ErrorKind = kindFromContext(ctx)
 			result.Error = "runtime panic"
 			if result.ErrorKind != ErrorKindNone {
 				result.Error += ": " + string(result.ErrorKind)
@@ -399,9 +410,13 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 	// and a trailing expression is ignored. The decision relies on QuickJS
 	// reporting that case as "return not in a function"; any other compile
 	// error is reported as is. Exactly one eval ever executes.
+	// The script is named with a random token, so only stack frames the
+	// engine itself produced carry it; text a script throws cannot be
+	// mistaken for a frame when locations are rebased.
+	fileName := newScriptFileName()
 	fullCode := prefix + params.Code
 	scriptLines := 0
-	_, compileErr := rt.Compile("code_mode.js", qjs.Code(fullCode), qjs.FlagAsync())
+	_, compileErr := rt.Compile(fileName, qjs.Code(fullCode), qjs.FlagAsync())
 	if compileErr != nil && strings.Contains(compileErr.Error(), "return not in a function") {
 		// The opening of the wrapper shares the first line of the user's
 		// code, so line numbers are those of the plain form. A returned
@@ -410,7 +425,7 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 		const wrapOpen = "await (v => v instanceof Error ? {name: v.name, message: v.message} : v)(await (async () => {"
 		scriptLines = strings.Count(params.Code, "\n") + 1
 		fullCode = prefix + wrapOpen + params.Code + "\n})())"
-		_, compileErr = rt.Compile("code_mode.js", qjs.Code(fullCode), qjs.FlagAsync())
+		_, compileErr = rt.Compile(fileName, qjs.Code(fullCode), qjs.FlagAsync())
 	}
 
 	var (
@@ -418,7 +433,7 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 		evalErr    = compileErr
 	)
 	if compileErr == nil {
-		evalResult, evalErr = rt.Eval("code_mode.js", qjs.Code(fullCode), qjs.FlagAsync())
+		evalResult, evalErr = rt.Eval(fileName, qjs.Code(fullCode), qjs.FlagAsync())
 	}
 
 	var (
@@ -435,10 +450,8 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 	result.Logs = helpers.consoleLogs()
 
 	if evalErr != nil {
-		result.Error = relocateScriptLines(evalErr.Error(), lineOffset, scriptLines)
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			result.ErrorKind = ErrorKindTimeout
-		}
+		result.Error = relocateScriptLines(evalErr.Error(), fileName, lineOffset, scriptLines)
+		result.ErrorKind = kindFromContext(ctx)
 		return result, nil
 	}
 
@@ -538,7 +551,11 @@ func (h *sandboxHelpers) finish(rt *qjs.Runtime, v *qjs.Value) (raw jsonx.RawMes
 	case out == "P":
 		return nil, "", errors.New("the script ended with a Promise that never settles")
 	case strings.HasPrefix(out, "R"):
-		return nil, "", errors.New(strings.TrimPrefix(out, "R"))
+		var text string
+		if jsonx.Unmarshal([]byte(strings.TrimPrefix(out, "R")), &text) != nil || text == "" {
+			text = "the script ended with a rejected promise"
+		}
+		return nil, "", errors.New(text)
 	case strings.HasPrefix(out, "J"):
 		text := out[1:]
 		if jsonx.Valid([]byte(text)) {
@@ -586,16 +603,15 @@ func isThenable(v *qjs.Value) bool {
 	return then.IsFunction()
 }
 
-// classifyPanic reports why a panic stopped a run: an expired context
-// deadline, or the memory-exhaustion report of the engine itself. The panic
-// text is the engine's, never script-controlled. Anything else is not
-// classified.
-func classifyPanic(ctx context.Context, r any) ErrorKind {
+// kindFromContext classifies a failed run. The only typed signal available is
+// the context: an expired deadline is a timeout. Nothing else is classified,
+// deliberately: engine errors and panic texts can be forged by a script
+// (a thrown error can carry any text), and memory exhaustion is no longer
+// detected reliably, so those runs are plain errors. The "oom" metric label
+// stays defined but is not emitted.
+func kindFromContext(ctx context.Context) ErrorKind {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return ErrorKindTimeout
-	}
-	if strings.Contains(strings.ToLower(fmt.Sprint(r)), "out of memory") {
-		return ErrorKindOOM
 	}
 	return ErrorKindNone
 }
@@ -608,13 +624,14 @@ func classifyPanic(ctx context.Context, r any) ErrorKind {
 // All helpers live inside the closure that builds `tools`, so the only global
 // binding the preamble adds is `tools` itself and user scripts are free to
 // declare their own helpers of any name; JSON.stringify is captured there
-// too. On both proxy levels a registered name (a server alias, or a tool of
-// that server) always returns its proxy or function. Only unregistered keys
-// get special treatment: `then`, `toJSON` and non-string keys read as
-// undefined, so a proxy is never mistaken for a thenable (`await tools.alias`)
-// and Symbol lookups (String(), console.log) work; the other Object.prototype
-// members resolve normally for the same reason. As a consequence `await
-// tools.alias` calls the tool if that server has a tool named "then".
+// too. Property access never dispatches names that collide with JS protocol
+// or prototype members: `then`, `toJSON` and non-string keys read as
+// undefined, and the Object.prototype members (toString, valueOf,
+// constructor, hasOwnProperty, __proto__, ...) resolve normally, so
+// `await tools.alias`, String(), console.log and JSON.stringify of a proxy
+// never make a tool call. A tool with such a name is reached with
+// tools.call(alias, toolName, args), which dispatches any registered tool by
+// name. A server alias named "call" shadows tools.call.
 func buildProxyPreamble(serverTools map[string][]Tool) string {
 	if len(serverTools) == 0 {
 		return "const tools = {};\n"
@@ -651,16 +668,17 @@ func buildProxyPreamble(serverTools map[string][]Tool) string {
 	sb.WriteString("  if (r && r.ok) return r.value;\n")
 	sb.WriteString("  throw new Error(r && typeof r.error === 'string' ? r.error : 'tool call failed');\n")
 	sb.WriteString("});\n")
+	sb.WriteString("const __direct = (alias, toolName, args) => {\n")
+	sb.WriteString("  const names = typeof alias === 'string' ? __servers.get(alias) : undefined;\n")
+	sb.WriteString("  if (names === undefined || typeof toolName !== 'string' || !names.has(toolName)) return Promise.reject(new Error('unknown tool: ' + String(alias) + '/' + String(toolName)));\n")
+	sb.WriteString("  return __call(alias, toolName, __stringify(args || {}));\n")
+	sb.WriteString("};\n")
 	sb.WriteString("const __plain = (target, key) => (typeof key === 'string' && key !== 'then' && key !== 'toJSON') ? Reflect.get(target, key) : undefined;\n")
 	sb.WriteString("return new Proxy({}, {\n")
 	sb.WriteString("  get(target, alias) {\n")
-	sb.WriteString("    const names = typeof alias === 'string' ? __servers.get(alias) : undefined;\n")
-	sb.WriteString("    if (names === undefined) return __plain(target, alias);\n")
+	sb.WriteString("    if (typeof alias !== 'string' || !__servers.has(alias)) return alias === 'call' ? __direct : __plain(target, alias);\n")
 	sb.WriteString("    return new Proxy({}, {\n")
 	sb.WriteString("      get(inner, toolName) {\n")
-	sb.WriteString("        if (typeof toolName === 'string' && names.has(toolName)) {\n")
-	sb.WriteString("          return (args) => __call(alias, toolName, __stringify(args || {}));\n")
-	sb.WriteString("        }\n")
 	sb.WriteString("        if (typeof toolName !== 'string' || toolName === 'then' || toolName === 'toJSON' || Reflect.has(Object.prototype, toolName)) return __plain(inner, toolName);\n")
 	sb.WriteString("        return (args) => __call(alias, toolName, __stringify(args || {}));\n")
 	sb.WriteString("      }\n")
@@ -686,29 +704,30 @@ func boundErrorText(msg string) string {
 	return msg[:cut] + "..."
 }
 
-// scriptFrameRe matches a stack frame line of a QuickJS error that points into
-// the script: "    at name (code_mode.js:LINE:COL)" or "    at code_mode.js:LINE:COL".
-var scriptFrameRe = regexp.MustCompile(`^([ \t]+at .*?code_mode\.js):(\d+)(?::\d+)?(\)?)$`)
+// newScriptFileName returns a file name for one run's script: "code_mode_"
+// plus a random token. The token never leaves the executor; relocateScriptLines
+// replaces it with "code_mode.js".
+func newScriptFileName() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "code_mode_0.js"
+	}
+	return "code_mode_" + hex.EncodeToString(b[:]) + ".js"
+}
 
 // relocateScriptLines rewrites the source locations in the stack frames of an
 // error so that line 1 is the first line of the user's script rather than of
-// the internal preamble placed in front of it. A frame inside the preamble,
-// or past the end of the script (scriptLines > 0, where the executor's own
-// closing wrapper sits), becomes "code_mode.js:internal". Columns are dropped:
-// the engine reports them relative to code the executor added. Only the
-// trailing run of frame lines is touched, never the message in front of it.
-func relocateScriptLines(msg string, lineOffset, scriptLines int) string {
+// the internal preamble placed in front of it, and names the file
+// "code_mode.js". Only lines that are frames of fileName (the run's own token
+// name) are touched, never message text. A frame inside the preamble, or past
+// the end of the script (scriptLines > 0, where the executor's own closing
+// wrapper sits), becomes "code_mode.js:internal". Columns are dropped: the
+// engine reports them relative to code the executor added.
+func relocateScriptLines(msg, fileName string, lineOffset, scriptLines int) string {
+	frame := regexp.MustCompile(`^([ \t]+at .*?)` + regexp.QuoteMeta(fileName) + `:(\d+)(?::\d+)?(\)?)$`)
 	lines := strings.Split(msg, "\n")
-	end := len(lines)
-	for end > 0 && lines[end-1] == "" {
-		end--
-	}
-	start := end
-	for start > 0 && strings.HasPrefix(strings.TrimLeft(lines[start-1], " \t"), "at ") && lines[start-1][0] != 'a' {
-		start--
-	}
-	for i := start; i < end; i++ {
-		m := scriptFrameRe.FindStringSubmatch(lines[i])
+	for i, l := range lines {
+		m := frame.FindStringSubmatch(l)
 		if m == nil {
 			continue
 		}
@@ -717,10 +736,10 @@ func relocateScriptLines(msg string, lineOffset, scriptLines int) string {
 			continue
 		}
 		if line <= lineOffset || (scriptLines > 0 && line > lineOffset+scriptLines) {
-			lines[i] = m[1] + ":internal" + m[3]
+			lines[i] = m[1] + "code_mode.js:internal" + m[3]
 			continue
 		}
-		lines[i] = m[1] + ":" + strconv.Itoa(line-lineOffset) + m[3]
+		lines[i] = m[1] + "code_mode.js:" + strconv.Itoa(line-lineOffset) + m[3]
 	}
 	return strings.Join(lines, "\n")
 }
