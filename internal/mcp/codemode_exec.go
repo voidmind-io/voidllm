@@ -259,7 +259,7 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 			result.ToolCalls = snapshotToolLogs(&logMu, toolLogs)
 			result.Logs = logs.snapshot()
 			result.ErrorKind = kindFromContext(ctx)
-			result.Error = interruptedText(ctx, "runtime panic")
+			result.Error = interruptedText(ctx, panicText(r))
 			res = result
 			retErr = nil
 		}
@@ -506,6 +506,9 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 
 	if evalErr != nil {
 		result.Error = relocateScriptLines(evalErr.Error(), fileName, lineOffset, scriptLines)
+		if isBrokenSandboxError(result.Error) {
+			result.Error = stackOverflowText
+		}
 		if ctx.Err() != nil {
 			result.Error = interruptedText(ctx, "")
 		}
@@ -943,6 +946,48 @@ func relocateScriptLines(msg, fileName string, lineOffset, scriptLines int) stri
 		lines[i] = m[1] + "code_mode.js:" + strconv.Itoa(line-lineOffset) + m[3]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// stackOverflowText is the error reported when a script exhausts the call
+// stack of the sandbox engine.
+const stackOverflowText = "RangeError: Maximum call stack size exceeded"
+
+// panicText returns the error text for a run that ended in a recovered panic.
+// The engine's call stack is fixed and its own overflow check cannot be
+// enabled in the WebAssembly build, so unbounded recursion ends in a trap of
+// the engine (an out of bounds access or an unreachable instruction). That
+// trap is reported as a stack overflow; any other panic keeps a generic text
+// and its content is never returned.
+func panicText(r any) string {
+	err, ok := r.(error)
+	if !ok {
+		return "runtime panic"
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "wasm error: out of bounds memory access") || strings.Contains(msg, "wasm error: unreachable") {
+		return stackOverflowText
+	}
+	return "runtime panic"
+}
+
+// isBrokenSandboxError reports whether msg, a relocated engine error, is the
+// "not an object" TypeError raised by the executor's own code. A script that
+// overflows the call stack damages the engine state without trapping, and the
+// failure then surfaces in the preamble or in the executor's closing wrapper.
+// Such an error has frames only inside that internal code; an error thrown by
+// the script always carries a frame at one of its own lines, because frames are
+// named with a per-run random token.
+func isBrokenSandboxError(msg string) bool {
+	lines := strings.Split(strings.TrimRight(msg, "\n"), "\n")
+	if len(lines) < 2 || lines[0] != "TypeError: not an object" {
+		return false
+	}
+	for _, l := range lines[1:] {
+		if !strings.HasPrefix(strings.TrimSpace(l), "at ") || !strings.HasSuffix(l, "code_mode.js:internal)") {
+			return false
+		}
+	}
+	return true
 }
 
 // snapshotToolLogs returns a copy of the accumulated tool call logs under the
