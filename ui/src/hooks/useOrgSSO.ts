@@ -29,11 +29,26 @@ export interface SaveSSOConfigParams {
   group_claim: string
 }
 
+/**
+ * Response of POST /orgs/:id/sso/test (HTTP 200). status is "error" only when
+ * OIDC discovery for the issuer failed. Invalid input and authorization
+ * failures use the API error envelope instead, which the client throws as an ApiError.
+ */
 export interface SSOTestResult {
-  success: boolean
-  message: string
-  issuer?: string
-  authorization_endpoint?: string
+  status: 'ok' | 'error'
+  message?: string
+}
+
+/** Maps a test response to the badge state and message shown in the UI. */
+export function interpretSSOTestResult(result: SSOTestResult): {
+  ok: boolean
+  message: string | undefined
+} {
+  const ok = result.status === 'ok'
+  return {
+    ok,
+    message: ok ? undefined : (result.message ?? 'Connection test failed'),
+  }
 }
 
 /** Fetch per-org SSO config. Returns undefined (404) when no org-level config is set. */

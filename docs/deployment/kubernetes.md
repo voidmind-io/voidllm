@@ -64,7 +64,18 @@ helm install voidllm voidllm/voidllm \
 
 Multi-instance requires both PostgreSQL (shared state) and Redis (distributed rate limiting, shared budgets, cache invalidation). Use a single Redis endpoint (the subchart's default `standalone` architecture); Redis Cluster is not supported. If Redis becomes unreachable, each pod keeps enforcing budgets with its local counters and a database view refreshed every 60 seconds, and switches back to Redis on its own. See [Redis](../configuration.md#redis-enterprise).
 
-**Note:** Schema migrations currently run on every pod startup. With multiple replicas, pods may briefly race during rolling updates. PostgreSQL's transaction isolation prevents corruption, but you may see transient errors in logs. A dedicated migration hook is planned ([#48](https://github.com/voidmind-io/voidllm/issues/48)).
+**Schema migrations:** every pod runs pending migrations at startup. On PostgreSQL they are serialized by an advisory lock, so replicas starting together take turns and do not conflict. To run the schema change once, before any new pod starts, enable the Helm pre-upgrade hook:
+
+```bash
+--set migrations.hook.enabled=true
+```
+
+The chart then runs a Job (`voidllm migrate-schema`) before the Deployment is updated. Things to know:
+
+- The hook runs on `helm upgrade` only. On the first `helm install`, pods migrate at startup as usual.
+- The Job uses the release's existing ConfigMap and Secret, not the values of the upgrade in progress. If the same upgrade changes the database DSN or credentials, the Job migrates the old database or fails. Change credentials in a separate upgrade.
+- The Job can be retried or interrupted, and an interrupted migration may run again, so it is not guaranteed to run only once.
+- The hook is disabled by default and is most useful when `replicaCount` is greater than 1 and the database is PostgreSQL.
 
 The currency used for costs and budgets defaults to USD; set an ISO 4217 code with `--set config.settings.currency=EUR`.
 

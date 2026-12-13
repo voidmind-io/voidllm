@@ -16,6 +16,7 @@ import {
   useSaveOrgSSO,
   useDeleteOrgSSO,
   useTestSSOConnection,
+  interpretSSOTestResult,
   type SSOConfigResponse,
   type SaveSSOConfigParams,
 } from '../hooks/useOrgSSO'
@@ -299,12 +300,9 @@ function SSOForm({ orgId, initial, hasExistingConfig, onDelete }: SSOFormProps) 
     setTestMessage(undefined)
     testSSO.mutate(form.issuer, {
       onSuccess: (result) => {
-        if (result.success) {
-          setTestStatus('success')
-        } else {
-          setTestStatus('error')
-          setTestMessage(result.message)
-        }
+        const { ok, message } = interpretSSOTestResult(result)
+        setTestStatus(ok ? 'success' : 'error')
+        setTestMessage(message)
       },
       onError: (err) => {
         setTestStatus('error')

@@ -81,18 +81,12 @@ func KeyInfoFromRecord(r db.KeyRecord) (KeyInfo, bool) {
 	if ki.BudgetKeyID == "" {
 		ki.BudgetKeyID = r.ID
 	}
-	if r.TeamID != nil {
-		ki.TeamID = *r.TeamID
-	}
+	ki.TeamID = EffectiveTeamID(r.KeyType, r.TeamID, r.ServiceAccountTeamID, r.ServiceAccountActive)
 	if r.UserID != nil {
 		ki.UserID = *r.UserID
 	}
 	if r.ServiceAccountID != nil {
 		ki.ServiceAccountID = *r.ServiceAccountID
-	}
-	if r.KeyType == keygen.KeyTypeSA && r.ServiceAccountActive &&
-		r.ServiceAccountTeamID != nil && *r.ServiceAccountTeamID != "" {
-		ki.TeamID = *r.ServiceAccountTeamID
 	}
 
 	ok := true
@@ -208,4 +202,21 @@ func derefStr(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// EffectiveTeamID returns the team a key acts for, exactly as authentication
+// resolves it: the key row's own team_id, except that an sa_key whose active
+// service account is team-bound takes the service account's team. An empty
+// result means the key is not team-scoped. Everything that needs to know a
+// key's team, such as allowlist validation, must use this function so it can
+// never disagree with what the key authenticates as.
+func EffectiveTeamID(keyType string, keyTeamID, serviceAccountTeamID *string, serviceAccountActive bool) string {
+	if keyType == keygen.KeyTypeSA && serviceAccountActive &&
+		serviceAccountTeamID != nil && *serviceAccountTeamID != "" {
+		return *serviceAccountTeamID
+	}
+	if keyTeamID != nil {
+		return *keyTeamID
+	}
+	return ""
 }

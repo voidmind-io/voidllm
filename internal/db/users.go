@@ -493,18 +493,19 @@ func (d *DB) DeleteUserAndCleanup(ctx context.Context, id string) ([]string, err
 
 // GetUserPasswordHash retrieves the user ID and bcrypt password hash for login
 // verification. Returns ErrNotFound if the user does not exist or is deleted.
-// Returns ErrNoPassword if password_hash is NULL, indicating an SSO-only account.
+// Returns ErrNoPassword if password_hash is NULL or the account does not use
+// the local auth provider, so a hash left on an SSO account never authenticates.
 func (d *DB) GetUserPasswordHash(ctx context.Context, email string) (string, string, error) {
-	query := "SELECT id, password_hash FROM users WHERE email = " +
+	query := "SELECT id, password_hash, auth_provider FROM users WHERE email = " +
 		d.dialect.Placeholder(1) + " AND deleted_at IS NULL"
 
-	var id string
+	var id, authProvider string
 	var passwordHash *string
-	err := d.sql.QueryRowContext(ctx, query, email).Scan(&id, &passwordHash)
+	err := d.sql.QueryRowContext(ctx, query, email).Scan(&id, &passwordHash, &authProvider)
 	if err != nil {
 		return "", "", fmt.Errorf("GetUserPasswordHash: %w", translateError(err))
 	}
-	if passwordHash == nil {
+	if passwordHash == nil || authProvider != "local" {
 		return "", "", ErrNoPassword
 	}
 	return id, *passwordHash, nil

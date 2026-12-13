@@ -126,6 +126,9 @@ func (h *Handler) CreateUser(c fiber.Ctx) error {
 	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
 		return apierror.Send(c, fiber.StatusForbidden, "forbidden", "insufficient permissions")
 	}
+	if isMachineKey(keyInfo) {
+		return apierror.Send(c, fiber.StatusForbidden, "forbidden", "creating a user requires a user key")
+	}
 
 	var req createUserRequest
 	if err := c.Bind().JSON(&req); err != nil {
@@ -447,6 +450,17 @@ func (h *Handler) UpdateUser(c fiber.Ctx) error {
 	}
 
 	if req.Password != nil {
+		target, err := h.DB.GetUser(c.Context(), id)
+		if err != nil {
+			if errors.Is(err, db.ErrNotFound) {
+				return apierror.NotFound(c, "user not found")
+			}
+			h.Log.ErrorContext(c.Context(), "update user: get target", slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to get user")
+		}
+		if target.AuthProvider != "local" {
+			return apierror.BadRequest(c, "password cannot be set for accounts that sign in through SSO")
+		}
 		if len(*req.Password) < 8 {
 			return apierror.BadRequest(c, "password must be at least 8 characters")
 		}

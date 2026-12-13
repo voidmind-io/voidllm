@@ -6,8 +6,8 @@ Thank you for your interest in contributing to VoidLLM! This guide will help you
 
 ### Prerequisites
 
-- Go 1.23+
-- Node.js 20+ (for UI development)
+- Go 1.26.12+
+- Node.js 20.19+ or 22.12+ (for UI development)
 - Docker (optional, for Postgres/Redis)
 
 ### Setup
@@ -104,24 +104,23 @@ test: add concurrent CAS correctness test for rate limiter
 ## Project Structure
 
 ```
-cmd/voidllm/          — Binary entrypoint (wiring only, no business logic)
+cmd/voidllm/          - Binary entrypoint (wiring only, no business logic)
 internal/
-  config/             — YAML config loading, validation
-  logger/             — Structured logging setup
-  db/                 — Database layer (SQLite, migrations, CRUD)
-  cache/              — Generic in-memory cache (sync.Map)
-  auth/               — Auth middleware, RBAC, bootstrap, key cache loader
-  proxy/              — LLM proxy handler, model registry, provider adapters
-  usage/              — Async usage event logger
-  ratelimit/          — Rate limiting + token budget enforcement
+  config/             - YAML config loading, validation
+  logger/             - Structured logging setup
+  db/                 - Database layer (SQLite, migrations, CRUD)
+  cache/              - Generic in-memory cache (sync.Map)
+  auth/               - Auth middleware, RBAC, bootstrap, key cache loader
+  proxy/              - LLM proxy handler, model registry, provider adapters
+  usage/              - Async usage event logger
+  ratelimit/          - Rate limiting + token budget enforcement
   api/
-    admin/            — Admin API handlers (CRUD for all entities)
-    health/           — Health, readiness, and metrics endpoints
+    admin/            - Admin API handlers (CRUD for all entities)
+    health/           - Health, readiness, and metrics endpoints
 pkg/
-  crypto/             — AES-256-GCM encryption utilities
-  keygen/             — API key generation + HMAC hashing
-enterprise/           — Proprietary (see enterprise/LICENSE.md)
-ui/                   — Frontend SPA (coming in v0.2)
+  crypto/             - AES-256-GCM encryption utilities
+  keygen/             - API key generation + HMAC hashing
+ui/                   - Frontend SPA (React, TypeScript, Vite)
 ```
 
 ## What NOT to Contribute

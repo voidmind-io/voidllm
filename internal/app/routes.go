@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	fiberrecover "github.com/gofiber/fiber/v3/middleware/recover"
 
 	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/api/health"
@@ -341,6 +343,7 @@ func (a *Application) setupRoutes() {
 	// RequestID middleware must be FIRST so that all downstream handlers
 	// (including error responses) can include the trace ID.
 	a.proxyApp.Use(apierror.RequestIDMiddleware())
+	a.proxyApp.Use(a.panicRecovery())
 
 	// Dev mode: permissive CORS for the Vite dev server. Never used in production.
 	if a.devMode {
@@ -447,6 +450,7 @@ func (a *Application) setupRoutes() {
 
 	// Request ID middleware on the admin app in dual-port mode.
 	a.adminApp.Use(apierror.RequestIDMiddleware())
+	a.adminApp.Use(a.panicRecovery())
 
 	// Dev mode: permissive CORS for the Vite dev server on the admin app too.
 	if a.devMode {
@@ -563,4 +567,20 @@ func bodyLimitErrorHandler(c fiber.Ctx, err error) error {
 			"request_too_large", "request body exceeds size limit")
 	}
 	return fiber.DefaultErrorHandler(c, err)
+}
+
+// panicRecovery returns middleware that turns a panic in any handler into a
+// 500 response instead of ending the connection or the process. The log entry
+// carries the request id, the type of the panic value and the stack trace; the
+// value itself is never logged or returned, because it can carry request data.
+func (a *Application) panicRecovery() fiber.Handler {
+	return fiberrecover.New(fiberrecover.Config{
+		PanicHandler: func(c fiber.Ctx, r any) error {
+			a.log.LogAttrs(c.Context(), slog.LevelError, "request handler failed",
+				slog.String("request_id", apierror.RequestIDFromCtx(c)),
+				slog.String("panic_type", fmt.Sprintf("%T", r)),
+				slog.String("stack", string(debug.Stack())))
+			return apierror.InternalError(c, "internal error")
+		},
+	})
 }

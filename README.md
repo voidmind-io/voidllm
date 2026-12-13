@@ -64,7 +64,6 @@ Your apps speak the OpenAI API to VoidLLM. It authenticates the key, applies RBA
 **Not the right fit if you:**
 - Want a hosted SaaS gateway - VoidLLM is self-hosted by design
 - Need full prompt/response logging or content-level observability - it's zero-knowledge by architecture
-- Need upstream MCP servers with per-user OAuth today - not yet supported
 
 ## Quick Start
 
@@ -239,8 +238,6 @@ This is the Claude Code format (it needs `"type": "http"`). Cursor uses the same
 ### Known Limitations
 
 - **SSE transport not supported** - MCP servers using the deprecated SSE protocol (pre 2025-03-26 spec) are auto-detected and deactivated. Use servers that support Streamable HTTP.
-- **No OAuth for upstream MCP servers** - servers requiring per-user OAuth (Jira, Slack, Google) are not yet supported. API key and header auth work.
-- **Single instance only** - Code Mode's WASM runtime pool is in-memory. Multi-pod deployments require Redis support (coming soon).
 
 ---
 
@@ -346,7 +343,7 @@ PostgreSQL and Redis are available as optional subcharts for production deployme
 ### From Source
 
 ```bash
-# Prerequisites: Go 1.23+, Node 20+
+# Prerequisites: Go 1.26.12+, Node 20.19+ (or 22.12+)
 cd ui && npm ci && npm run build && cd ..
 go run ./cmd/voidllm --config voidllm.yaml
 ```

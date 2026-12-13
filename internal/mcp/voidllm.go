@@ -62,10 +62,13 @@ const codeModeDescription = "Execute JavaScript that chains multiple MCP tool ca
 	"```\n\n" +
 	"RULES:\n" +
 	"- All calls return Promises (use await)\n" +
-	"- Results are unwrapped values (objects, arrays, strings) - not MCP protocol wrappers\n" +
+	"- Results are unwrapped values (objects, arrays, strings) - not MCP protocol wrappers; a tool's structuredContent is used when present, otherwise its text content\n" +
 	"- Use tools.serverAlias.toolName(args) syntax\n" +
+	"- Tools whose names collide with JS members (then, toJSON, toString, valueOf, constructor, ...) are not reachable by property access; use tools.call(alias, toolName, args)\n" +
 	"- Use console.log() for debugging\n" +
-	"- Assign to return for output: return { key: value }\n\n" +
+	"- Top-level await and return are supported: return { key: value }. A script that returns nothing yields null. A trailing expression is ignored once the script has a top-level return. An Error that is returned, resolved from a Promise or nested in the result becomes {name, message}. Map, Set and typed arrays are not JSON: convert them first. A Promise that never settles ends the run with an error. A returned string is a string, except one holding a JSON object or array, which is returned as that object or array\n" +
+	"- A failed tool call (a JSON-RPC error, or a result flagged isError) rejects with a real Error: use try/catch and e.message. Error texts are cut at 1 KiB. A failed run returns {error, logs, tool_calls}, so you can see which calls already ran before you retry\n" +
+	"- Error locations are code_mode.js:LINE and count from the first line of your script (in a script with a top-level return the engine may report the start of the script instead of the exact line)\n\n" +
 	"PATTERNS:\n" +
 	"- Parallel fan-out (N calls, one turn):\n" +
 	"  ```js\n" +
@@ -485,6 +488,9 @@ func makeCreateKey(deps VoidLLMDeps) ToolHandler {
 		}
 
 		id := keyIdentityFromCtx(ctx)
+		if id.UserID == "" || id.OrgID == "" {
+			return ErrorResult("keys can only be created by user keys"), nil
+		}
 		result, err := deps.CreateKey(ctx, id.OrgID, id.UserID, input.Name, expiry)
 		if err != nil {
 			return nil, fmt.Errorf("create key: %w", err)
@@ -586,11 +592,15 @@ func makeExecuteCode(deps VoidLLMDeps) ToolHandler {
 			return nil, fmt.Errorf("execute code: %w", err)
 		}
 
-		if result.Error != "" {
-			return ErrorResult(result.Error), nil
+		out, mErr := jsonx.MarshalIndent(result, "", "  ")
+		if mErr != nil {
+			return ErrorResult("execute code: encode result"), nil
 		}
-
-		out, _ := jsonx.MarshalIndent(result, "", "  ")
+		// A failed run still reports its logs and the tool calls that already
+		// ran, so the caller can see what happened before it retries.
+		if result.Error != "" {
+			return ErrorResult(string(out)), nil
+		}
 		return TextResult(string(out)), nil
 	}
 }

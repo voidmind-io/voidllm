@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1142,7 +1144,7 @@ func mcpServerAAD(serverID string) []byte {
 func buildToolCallRequest(toolName string, args jsonx.RawMessage) []byte {
 	req := map[string]any{
 		"jsonrpc": "2.0",
-		"id":      1,
+		"id":      toolCallRequestID,
 		"method":  "tools/call",
 		"params": map[string]any{
 			"name":      toolName,
@@ -1296,10 +1298,22 @@ func (h *Handler) CallMCPTool(ctx context.Context, ki *auth.KeyInfo, serverAlias
 
 	duration := time.Since(start)
 
+	// The status reflects what the call returned: a transport failure, a
+	// JSON-RPC error answer, or a tool result flagged isError all count as
+	// failures, not successes.
+	var (
+		toolResult jsonx.RawMessage
+		resultErr  error
+	)
 	status := "success"
 	if callErr != nil {
 		status = "transport_error"
 		metrics.MCPTransportErrorsTotal.WithLabelValues(metricLabel, "call").Inc()
+	} else {
+		toolResult, resultErr = extractToolCallResult(callResult.Body, "upstream server")
+		if resultErr != nil || mcp.ToolResultIsError(toolResult) {
+			status = "error"
+		}
 	}
 	metrics.MCPToolCallsTotal.WithLabelValues(metricLabel, "tools/call", status).Inc()
 	metrics.MCPToolCallDurationSeconds.WithLabelValues(metricLabel, "tools/call").Observe(duration.Seconds())
@@ -1329,7 +1343,10 @@ func (h *Handler) CallMCPTool(ctx context.Context, ki *auth.KeyInfo, serverAlias
 		return nil, fmt.Errorf("CallMCPTool %s/%s: transport: %w", serverAlias, toolName, mcp.SanitizeTransportError(callErr))
 	}
 
-	return callResult.Body, nil
+	if resultErr != nil {
+		return nil, resultErr
+	}
+	return toolResult, nil
 }
 
 // callBuiltinTool dispatches a tool call to the built-in VoidLLM management
@@ -1352,7 +1369,76 @@ func (h *Handler) callBuiltinTool(ctx context.Context, ki *auth.KeyInfo, toolNam
 	if result.Body == nil {
 		return nil, fmt.Errorf("builtin tool %s: no response", toolName)
 	}
-	return result.Body, nil
+	return extractToolCallResult(result.Body, "VoidLLM")
+}
+
+// toolCallRequestID is the JSON-RPC id of every tools/call request
+// buildToolCallRequest builds; a response must carry the same id.
+const toolCallRequestID = 1
+
+// isToolCallRequestID reports whether id is the number toolCallRequestID, in
+// any JSON number form (1, 1.0, 1e0). A string id never matches: requests are
+// sent with a numeric id.
+func isToolCallRequestID(id jsonx.RawMessage) bool {
+	t := string(bytes.TrimSpace(id))
+	if t == "" || t[0] == '"' {
+		return false
+	}
+	f, err := strconv.ParseFloat(t, 64)
+	return err == nil && f == float64(toolCallRequestID)
+}
+
+// extractToolCallResult returns the "result" member of a tools/call JSON-RPC
+// response, so CallMCPTool's callers see the MCP tool result itself rather
+// than the transport envelope around it. source names who produced the
+// response in error texts ("upstream server" or "VoidLLM"). A JSON-RPC error
+// member becomes a Go error carrying its integer code and message. A response
+// that is empty, is not a JSON-RPC 2.0 message answering this request, has an
+// error with a non-integer code, or has neither a result nor an error,
+// becomes an error with a fixed text. The returned texts are for the caller's
+// own script, which bounds them; they are never logged.
+func extractToolCallResult(body []byte, source string) (jsonx.RawMessage, error) {
+	if len(body) == 0 {
+		return nil, fmt.Errorf("%s returned an empty response", source)
+	}
+	var env struct {
+		JSONRPC string           `json:"jsonrpc"`
+		ID      jsonx.RawMessage `json:"id"`
+		Result  jsonx.RawMessage `json:"result"`
+		Error   jsonx.RawMessage `json:"error"`
+	}
+	if err := jsonx.Unmarshal(body, &env); err != nil || env.JSONRPC != "2.0" {
+		return nil, fmt.Errorf("%s returned a response that is not a JSON-RPC message", source)
+	}
+	// An error response may carry a null or missing id (the server could not
+	// tell which request failed); a result must answer this request.
+	hasError := len(bytes.TrimSpace(env.Error)) > 0 && !bytes.Equal(bytes.TrimSpace(env.Error), []byte("null"))
+	if !hasError && !isToolCallRequestID(env.ID) {
+		return nil, fmt.Errorf("%s returned a response to a different request", source)
+	}
+	if hasError {
+		if id := bytes.TrimSpace(env.ID); len(id) > 0 && !bytes.Equal(id, []byte("null")) && !isToolCallRequestID(env.ID) {
+			return nil, fmt.Errorf("%s returned a response to a different request", source)
+		}
+	}
+	if e := bytes.TrimSpace(env.Error); len(e) > 0 && !bytes.Equal(e, []byte("null")) {
+		var rpcErr struct {
+			Code    jsonx.RawMessage `json:"code"`
+			Message string           `json:"message"`
+		}
+		if err := jsonx.Unmarshal(e, &rpcErr); err != nil {
+			return nil, fmt.Errorf("%s returned a malformed error", source)
+		}
+		code, err := strconv.ParseInt(string(bytes.TrimSpace(rpcErr.Code)), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%s returned a malformed error", source)
+		}
+		return nil, fmt.Errorf("%s returned JSON-RPC error %d: %s", source, code, rpcErr.Message)
+	}
+	if r := bytes.TrimSpace(env.Result); len(r) == 0 || bytes.Equal(r, []byte("null")) {
+		return nil, fmt.Errorf("%s returned neither a result nor an error", source)
+	}
+	return env.Result, nil
 }
 
 // MakeToolFetcher returns a ToolFetcher that retrieves the tool listing from
