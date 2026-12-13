@@ -25,6 +25,61 @@ func TestUnwrapToolResult(t *testing.T) {
 			wantPayload: jsonx.RawMessage(`{"key":"value"}`),
 		},
 		{
+			name:        "ModernResultWithResultType",
+			input:       jsonx.RawMessage(`{"resultType":"complete","content":[{"type":"text","text":"{\"a\":1}"}]}`),
+			wantPayload: jsonx.RawMessage(`{"a":1}`),
+		},
+		{
+			name:        "StructuredContentPreferred",
+			input:       jsonx.RawMessage(`{"resultType":"complete","content":[{"type":"text","text":"ignored"}],"structuredContent":{"kids":[1,2]},"_meta":{}}`),
+			wantPayload: jsonx.RawMessage(`{"kids":[1,2]}`),
+		},
+		{
+			name:        "NullStructuredContentFallsBackToText",
+			input:       jsonx.RawMessage(`{"content":[{"type":"text","text":"plain"}],"structuredContent":null}`),
+			wantPayload: jsonx.RawMessage(`"plain"`),
+		},
+		{
+			name:    "EnvelopeIsNotUnwrapped",
+			input:   jsonx.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"x"}]}}`),
+			wantRaw: true,
+		},
+		{
+			name:        "TTLAndCacheScopeAreKnownKeys",
+			input:       jsonx.RawMessage(`{"resultType":"complete","ttlMs":1000,"cacheScope":"user","content":[{"type":"text","text":"{\"a\":1}"}]}`),
+			wantPayload: jsonx.RawMessage(`{"a":1}`),
+		},
+		{
+			name:        "EmptyContentWithStructuredContent",
+			input:       jsonx.RawMessage(`{"content":[],"structuredContent":{"a":1}}`),
+			wantPayload: jsonx.RawMessage(`{"a":1}`),
+		},
+		{
+			name:        "NullContentWithStructuredContent",
+			input:       jsonx.RawMessage(`{"content":null,"structuredContent":{"a":1}}`),
+			wantPayload: jsonx.RawMessage(`{"a":1}`),
+		},
+		{
+			name:        "AbsentContentWithStructuredContent",
+			input:       jsonx.RawMessage(`{"structuredContent":{"a":1}}`),
+			wantPayload: jsonx.RawMessage(`{"a":1}`),
+		},
+		{
+			name:        "NonObjectStructuredContentFallsBackToText",
+			input:       jsonx.RawMessage(`{"content":[{"type":"text","text":"txt"}],"structuredContent":[1,2]}`),
+			wantPayload: jsonx.RawMessage(`"txt"`),
+		},
+		{
+			name:        "ImageOnlyContentResolvesToContentArray",
+			input:       jsonx.RawMessage(`{"content":[{"type":"image","data":"AAAA"}]}`),
+			wantPayload: jsonx.RawMessage(`[{"type":"image","data":"AAAA"}]`),
+		},
+		{
+			name:    "EmptyContentWithoutStructuredContentIsRaw",
+			input:   jsonx.RawMessage(`{"content":[]}`),
+			wantRaw: true,
+		},
+		{
 			name:        "SingleTextBlockWithPlainText",
 			input:       jsonx.RawMessage(`{"content":[{"type":"text","text":"hello world"}]}`),
 			wantRaw:     false,
@@ -49,14 +104,14 @@ func TestUnwrapToolResult(t *testing.T) {
 			wantPayload: jsonx.RawMessage(`["a","b"]`),
 		},
 		{
-			name:    "MultipleNonTextBlocks_PassThrough",
-			input:   jsonx.RawMessage(`{"content":[{"type":"image","text":""},{"type":"image","text":""}]}`),
-			wantRaw: true,
+			name:        "MultipleNonTextBlocks_ContentArray",
+			input:       jsonx.RawMessage(`{"content":[{"type":"image","text":""},{"type":"image","text":""}]}`),
+			wantPayload: jsonx.RawMessage(`[{"type":"image","text":""},{"type":"image","text":""}]`),
 		},
 		{
-			name:    "SingleNonTextBlock_PassThrough",
-			input:   jsonx.RawMessage(`{"content":[{"type":"image","text":""}]}`),
-			wantRaw: true,
+			name:        "SingleNonTextBlock_ContentArray",
+			input:       jsonx.RawMessage(`{"content":[{"type":"image","text":""}]}`),
+			wantPayload: jsonx.RawMessage(`[{"type":"image","text":""}]`),
 		},
 		{
 			name:    "NotAToolResult_NoContentKey",
@@ -101,11 +156,11 @@ func TestUnwrapToolResult(t *testing.T) {
 			wantRaw: true,
 		},
 		{
-			// inner content is valid JSON — returns unquoted; contrast with SingleTextBlockWithPlainText
-			name:        "SingleTextBlockWithJSONNumber",
+			// only JSON objects and arrays are parsed; a scalar text stays a string
+			name:        "SingleTextBlockWithJSONNumberStaysString",
 			input:       jsonx.RawMessage(`{"content":[{"type":"text","text":"42"}]}`),
 			wantRaw:     false,
-			wantPayload: jsonx.RawMessage(`42`),
+			wantPayload: jsonx.RawMessage(`"42"`),
 		},
 	}
 

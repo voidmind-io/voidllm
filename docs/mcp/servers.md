@@ -225,4 +225,4 @@ The MCP Servers page includes a copy button that generates the exact JSON config
 ## Known Limitations
 
 - **SSE transport not supported** - MCP servers using the deprecated SSE protocol (pre 2025-03-26 spec) are auto-detected and deactivated. Use Streamable HTTP instead.
-- **No per-user OAuth** - upstream auth is service-level (one token per server), not per-user. Per-user OAuth via the MCP spec's Third-Party Authorization Flow is on the [roadmap](https://github.com/voidmind-io/voidllm/blob/main/docs/milestones.md).
+- **Per-user OAuth needs a public URL** - servers with `auth_type: oauth_user` need `server.public_url` (https) to be set, and on org, team and global servers a Pro license. See [Per-user sign-in](#per-user-sign-in-oauth_user).

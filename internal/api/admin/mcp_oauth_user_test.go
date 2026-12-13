@@ -70,6 +70,9 @@ type oauthWorld struct {
 	// per token request, whether it carried client authentication.
 	dcrSecret bool
 	tokenAuth []string
+	// structured makes tools/call answer in the 2026-07-28 shape, with a
+	// resultType and a typed structuredContent next to the text block.
+	structured bool
 }
 
 type worldCode struct{ challenge, subject string }
@@ -236,6 +239,10 @@ func (w *oauthWorld) serveMCP(rw http.ResponseWriter, r *http.Request) {
 	rw.Header().Set("Content-Type", "application/json")
 	if req.Method == "tools/list" {
 		_, _ = fmt.Fprintf(rw, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"tool-of-%s","description":"d","inputSchema":{"type":"object"}}]}}`, req.ID, subject)
+		return
+	}
+	if w.structured {
+		_, _ = fmt.Fprintf(rw, `{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","content":[{"type":"text","text":"hello %s"}],"structuredContent":{"who":"%s"}}}`, req.ID, subject, subject)
 		return
 	}
 	_, _ = fmt.Fprintf(rw, `{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"hello %s"}]}}`, req.ID, subject)
