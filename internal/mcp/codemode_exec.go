@@ -564,20 +564,18 @@ func (h *sandboxHelpers) call(fn *qjs.Value, args ...*qjs.Value) (string, error)
 // finish turns the script's completion value into its JSON result. A Promise
 // or other thenable is followed to its settled value without blocking: the
 // engine has already drained its jobs once the script ended, so a promise that
-// is still pending now can never settle and is reported as such. Encoding
-// never fails a run that got this far: a value that cannot be encoded is
-// reduced (note says how) and a failure inside the encoder itself yields null.
+// is still pending now can never settle and is reported as such. A value that
+// cannot be encoded is reduced (note says how); a fault of the engine itself
+// while reading the result fails the run.
 func (h *sandboxHelpers) finish(rt *qjs.Runtime, v *qjs.Value) (raw jsonx.RawMessage, note string, err error) {
 	nullNote := "the result could not be encoded as JSON and was returned as null"
-	defer func() {
-		if r := recover(); r != nil {
-			raw, note, err = jsonx.RawMessage("null"), nullNote, nil
-		}
-	}()
 
+	// A fault of the engine while reading the result (a trap panics, a failed
+	// call returns an error) is a failed run, never a null result; a panic
+	// reaches the recovery in Execute.
 	out, callErr := h.encode(rt, v)
 	if callErr != nil {
-		return jsonx.RawMessage("null"), nullNote, nil
+		return nil, "", callErr
 	}
 	switch {
 	case out == "P":
@@ -957,7 +955,10 @@ const stackOverflowText = "RangeError: Maximum call stack size exceeded"
 // enabled in the WebAssembly build, so unbounded recursion ends in a trap of
 // the engine (an out of bounds access or an unreachable instruction). That
 // trap is reported as a stack overflow; any other panic keeps a generic text
-// and its content is never returned.
+// and its content is never returned. A script can raise such a trap on
+// purpose, so it can make its own run report this message; that only affects
+// that script's own output. The panic text is deliberately not logged, as
+// script errors can carry user data.
 func panicText(r any) string {
 	err, ok := r.(error)
 	if !ok {
@@ -976,7 +977,9 @@ func panicText(r any) string {
 // failure then surfaces in the preamble or in the executor's closing wrapper.
 // Such an error has frames only inside that internal code; an error thrown by
 // the script always carries a frame at one of its own lines, because frames are
-// named with a per-run random token.
+// named with a per-run random token. A script can still deliberately arrange
+// for its own run to report the stack overflow message, which is acceptable as
+// it only affects that script's own output.
 func isBrokenSandboxError(msg string) bool {
 	lines := strings.Split(strings.TrimRight(msg, "\n"), "\n")
 	if len(lines) < 2 || lines[0] != "TypeError: not an object" {
