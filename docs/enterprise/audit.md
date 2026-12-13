@@ -61,4 +61,13 @@ This is consistent with VoidLLM's [zero-knowledge architecture](../security/priv
 
 ## Retention
 
-Audit logs are stored in the database indefinitely. A configurable retention job is planned for a future release. For now, you can export and archive logs via the API.
+By default audit logs are kept indefinitely. To delete old rows automatically, set `settings.retention.audit_logs` to the maximum age to keep. A background job removes older rows every `settings.retention.interval` (default `24h`, minimum `1m`).
+
+```yaml
+settings:
+  retention:
+    audit_logs: 8760h   # keep one year; 0 (default) keeps everything
+    interval: 24h
+```
+
+Durations use Go syntax such as `720h` (the `d` unit is not supported). The maximum is 10 years. Deleted rows cannot be recovered, so export anything you need to archive via the API first.

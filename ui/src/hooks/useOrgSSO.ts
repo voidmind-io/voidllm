@@ -29,11 +29,22 @@ export interface SaveSSOConfigParams {
   group_claim: string
 }
 
+/** Response of POST /orgs/:id/sso/test. status is "ok" on success, "error" otherwise. */
 export interface SSOTestResult {
-  success: boolean
-  message: string
-  issuer?: string
-  authorization_endpoint?: string
+  status: 'ok' | 'error'
+  message?: string
+}
+
+/** Maps a test response to the badge state and message shown in the UI. */
+export function interpretSSOTestResult(result: SSOTestResult): {
+  ok: boolean
+  message: string | undefined
+} {
+  const ok = result.status === 'ok'
+  return {
+    ok,
+    message: ok ? undefined : (result.message ?? 'Connection test failed'),
+  }
 }
 
 /** Fetch per-org SSO config. Returns undefined (404) when no org-level config is set. */

@@ -6,7 +6,7 @@ Thank you for your interest in contributing to VoidLLM! This guide will help you
 
 ### Prerequisites
 
-- Go 1.23+
+- Go 1.26+
 - Node.js 20+ (for UI development)
 - Docker (optional, for Postgres/Redis)
 
@@ -120,8 +120,7 @@ internal/
 pkg/
   crypto/             — AES-256-GCM encryption utilities
   keygen/             — API key generation + HMAC hashing
-enterprise/           — Proprietary (see enterprise/LICENSE.md)
-ui/                   — Frontend SPA (coming in v0.2)
+ui/                   — Frontend SPA (React, TypeScript, Vite)
 ```
 
 ## What NOT to Contribute
