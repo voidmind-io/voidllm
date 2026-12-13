@@ -126,6 +126,9 @@ func (h *Handler) CreateUser(c fiber.Ctx) error {
 	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
 		return apierror.Send(c, fiber.StatusForbidden, "forbidden", "insufficient permissions")
 	}
+	if isMachineKey(keyInfo) {
+		return apierror.Send(c, fiber.StatusForbidden, "forbidden", "creating a user requires a user key")
+	}
 
 	var req createUserRequest
 	if err := c.Bind().JSON(&req); err != nil {

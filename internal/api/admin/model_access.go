@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/gofiber/fiber/v3"
@@ -297,11 +298,15 @@ func (h *Handler) SetKeyModelAccess(c fiber.Ctx) error {
 	orgID := c.Params("org_id")
 	keyID := c.Params("key_id")
 
-	if _, ok := requireOrgAccess(c, orgID); !ok {
+	keyInfo, ok := requireOrgAccess(c, orgID)
+	if !ok {
 		return nil
 	}
 
 	if err := h.requireKeyBelongsToOrg(c, keyID, orgID); err != nil {
+		return handled(err)
+	}
+	if err := h.requireKeyOwnerAuthority(c, keyInfo, keyID); err != nil {
 		return handled(err)
 	}
 
@@ -392,23 +397,15 @@ func (h *Handler) requireSubsetOfKeyEffectiveModels(c fiber.Ctx, orgID, keyID st
 		return responseWritten(apierror.InternalError(c, "failed to validate key model access"))
 	}
 
-	teamID := key.TeamID
-	if (teamID == nil || *teamID == "") && key.ServiceAccountID != nil && *key.ServiceAccountID != "" {
-		// A service-account key takes its team from the service account.
-		sa, err := h.DB.GetServiceAccount(c.Context(), *key.ServiceAccountID)
-		if err != nil && !errors.Is(err, db.ErrNotFound) {
-			h.Log.ErrorContext(c.Context(), "set key model access: get service account", slog.String("key_id", keyID), slog.String("error", err.Error()))
-			return responseWritten(apierror.InternalError(c, "failed to validate key model access"))
-		}
-		if err == nil {
-			teamID = sa.TeamID
-		}
+	effectiveTeam, err := h.effectiveKeyTeamID(c.Context(), key)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "set key model access: resolve key team", slog.String("key_id", keyID), slog.String("error", err.Error()))
+		return responseWritten(apierror.InternalError(c, "failed to validate key model access"))
 	}
-
-	if teamID != nil && *teamID != "" {
-		teamModels, err := h.DB.GetTeamModelAccess(c.Context(), *teamID)
+	if effectiveTeam != "" {
+		teamModels, err := h.DB.GetTeamModelAccess(c.Context(), effectiveTeam)
 		if err != nil {
-			h.Log.ErrorContext(c.Context(), "set key model access: get team allowlist", slog.String("team_id", *teamID), slog.String("error", err.Error()))
+			h.Log.ErrorContext(c.Context(), "set key model access: get team allowlist", slog.String("team_id", effectiveTeam), slog.String("error", err.Error()))
 			return responseWritten(apierror.InternalError(c, "failed to validate team model access"))
 		}
 		if len(teamModels) > 0 {
@@ -486,4 +483,47 @@ func (h *Handler) canonicalModelNames(models []string) []string {
 		}
 	}
 	return out
+}
+
+// requireKeyOwnerAuthority applies the owner-standing rule that key updates
+// use (see authorizeKeyOwner) to an allowlist change on keyID. It writes a
+// 403 or 500 response and returns a non-nil error when the caller may not act
+// on the key's owner.
+func (h *Handler) requireKeyOwnerAuthority(c fiber.Ctx, caller *auth.KeyInfo, keyID string) error {
+	key, err := h.DB.GetAPIKey(c.Context(), keyID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return responseWritten(apierror.NotFound(c, "api key not found"))
+		}
+		h.Log.ErrorContext(c.Context(), "validate api key owner", slog.String("key_id", keyID), slog.String("error", err.Error()))
+		return responseWritten(apierror.InternalError(c, "failed to validate api key"))
+	}
+	status, msg, err := h.authorizeKeyOwner(c.Context(), caller, key)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "authorize key owner", slog.String("key_id", keyID), slog.String("error", err.Error()))
+		return responseWritten(apierror.InternalError(c, "failed to verify key owner"))
+	}
+	if status != 0 {
+		return responseWritten(apierror.Send(c, status, "forbidden", msg))
+	}
+	return nil
+}
+
+// effectiveKeyTeamID returns the team key authenticates for, resolved with
+// auth.EffectiveTeamID from the key row and, for a service-account key, its
+// owning service account, so allowlist validation sees the same team as
+// authentication. An empty result means the key is not team-scoped.
+func (h *Handler) effectiveKeyTeamID(ctx context.Context, key *db.APIKey) (string, error) {
+	var saTeamID *string
+	saActive := false
+	if key.ServiceAccountID != nil && *key.ServiceAccountID != "" {
+		sa, err := h.DB.GetServiceAccount(ctx, *key.ServiceAccountID)
+		if err != nil && !errors.Is(err, db.ErrNotFound) {
+			return "", fmt.Errorf("get service account: %w", err)
+		}
+		if err == nil {
+			saTeamID, saActive = sa.TeamID, true
+		}
+	}
+	return auth.EffectiveTeamID(key.KeyType, key.TeamID, saTeamID, saActive), nil
 }

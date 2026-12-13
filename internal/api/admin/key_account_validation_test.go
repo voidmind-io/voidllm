@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/auth"
+	"github.com/voidmind-io/voidllm/internal/cache"
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
@@ -20,6 +21,7 @@ type kavWorld struct {
 	memberKey string
 	tAdminKey string
 	outsider  string
+	keyCache  *cache.Cache[string, auth.KeyInfo]
 }
 
 func newKAVWorld(t *testing.T, name string) *kavWorld {
@@ -41,7 +43,7 @@ func newKAVWorld(t *testing.T, name string) *kavWorld {
 	mustCreateTeamMembership(t, database, team.ID, tadmin.ID, auth.RoleTeamAdmin)
 
 	userKey := func(role, userID string) string {
-		return addTestKeyInfo(t, keyCache, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: role, OrgID: org.ID, UserID: userID})
+		return addTestKeyInfo(t, keyCache, auth.KeyInfo{KeyType: keygen.KeyTypeSession, Role: role, OrgID: org.ID, UserID: userID})
 	}
 	return &kavWorld{
 		keyScopeWorld: &keyScopeWorld{app: app, database: database, org: org, team: team},
@@ -51,6 +53,7 @@ func newKAVWorld(t *testing.T, name string) *kavWorld {
 		memberKey:     userKey(auth.RoleMember, member.ID),
 		tAdminKey:     userKey(auth.RoleTeamAdmin, tadmin.ID),
 		outsider:      userKey(auth.RoleMember, outsider.ID),
+		keyCache:      keyCache,
 	}
 }
 

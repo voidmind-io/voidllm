@@ -561,6 +561,12 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 		if sa.OrgID != orgID {
 			return apierror.BadRequest(c, "service account not found")
 		}
+		if status, msg, err := h.checkServiceAccountTeam(ctx, sa); err != nil {
+			h.Log.ErrorContext(ctx, "create api key: get service account team", slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to validate service account")
+		} else if status != 0 {
+			return apierror.Send(c, status, "bad_request", msg)
+		}
 	}
 
 	plaintextKey, err := keygen.Generate(req.KeyType)
@@ -572,7 +578,21 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 	keyHash := keygen.Hash(plaintextKey, h.HMACSecret)
 	keyHint := keygen.Hint(plaintextKey)
 
-	apiKey, err := h.DB.CreateAPIKey(ctx, db.CreateAPIKeyParams{
+	// A user key that a user issues for themselves with a non-session key may
+	// be at most as capable as the issuing key: it inherits the team binding,
+	// limits, budget and both allowlists and does not outlive it. A session key
+	// stands for the whole user, so a key created from a login session is
+	// unrestricted as before. Admins issuing keys for other users are not
+	// affected.
+	selfIssued := req.KeyType == keygen.KeyTypeUser && req.UserID != nil && *req.UserID == keyInfo.UserID &&
+		keyInfo.KeyType != keygen.KeyTypeSession && keyInfo.ID != ""
+	createKey := h.DB.CreateAPIKey
+	if selfIssued {
+		createKey = func(ctx context.Context, p db.CreateAPIKeyParams) (*db.APIKey, error) {
+			return h.DB.CreateSelfIssuedKey(ctx, keyInfo.ID, p)
+		}
+	}
+	apiKey, err := createKey(ctx, db.CreateAPIKeyParams{
 		KeyHash:           keyHash,
 		KeyHint:           keyHint,
 		KeyType:           req.KeyType,
@@ -592,8 +612,29 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 		CreatedBy:         keyInfo.UserID,
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrNotFound) && selfIssued {
+			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "the issuing key is no longer valid")
+		}
+		if errors.Is(err, db.ErrScopeExceeded) {
+			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "a key can only be issued for the team of the issuing key")
+		}
 		h.Log.ErrorContext(ctx, "create api key: db insert", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to create api key")
+	}
+	skipKeyCache := false
+	if selfIssued {
+		// The new key carries copied allowlists: load them before the key can
+		// authenticate, and skip the cache write if that fails (fail closed;
+		// the next periodic reload caches the key).
+		if accessErr := errors.Join(
+			h.reloadAccessCache(ctx),
+			h.reloadMCPAccessCache(ctx, MCPAccessRefreshScope{KeyID: apiKey.ID}),
+		); accessErr != nil {
+			h.Log.LogAttrs(ctx, slog.LevelWarn, "create api key: access cache reload failed, not caching new key",
+				slog.String("key_id", apiKey.ID), slog.String("error", accessErr.Error()))
+			skipKeyCache = true
+		}
+		h.publishAccessInvalidation(ctx)
 	}
 
 	// Populate the cache from a fresh read of the key with its full org, team,
@@ -604,7 +645,9 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 	// request — the key was already created, and the next reload (at most
 	// 30s later) will pick it up.
 	rec, err := h.DB.LoadActiveKey(ctx, apiKey.ID)
-	if err != nil {
+	if skipKeyCache {
+		rec = nil
+	} else if err != nil {
 		h.Log.ErrorContext(ctx, "create api key: load for cache", slog.String("error", err.Error()))
 	} else if !auth.Cacheable(*rec) {
 		h.Log.LogAttrs(ctx, slog.LevelWarn, "create api key: skipping non-cacheable key",
@@ -623,8 +666,12 @@ func (h *Handler) CreateAPIKey(c fiber.Ctx) error {
 	}
 	// A key created here has no key-level model or MCP allowlists (those are
 	// set through separate endpoints afterwards), so peers may admit it as soon
-	// as they load it without breaking the fail-closed rule.
-	h.publishKeyReload("create api key")
+	// as they load it without breaking the fail-closed rule. A self-issued key
+	// carries copied allowlists, so it is left to the peers' periodic reload
+	// (see RotateAPIKey).
+	if !selfIssued {
+		h.publishKeyReload("create api key")
+	}
 
 	resp := createAPIKeyResponse{
 		ID:                apiKey.ID,
@@ -1124,12 +1171,19 @@ func (h *Handler) RotateAPIKey(c fiber.Ctx) error {
 			h.Log.ErrorContext(ctx, "rotate api key: sa_key has no service_account_id", slog.String("key_id", existing.ID))
 			return apierror.InternalError(c, "failed to rotate key")
 		}
-		if _, err := h.DB.GetServiceAccount(ctx, *existing.ServiceAccountID); err != nil {
+		sa, err := h.DB.GetServiceAccount(ctx, *existing.ServiceAccountID)
+		if err != nil {
 			if errors.Is(err, db.ErrNotFound) {
 				return apierror.BadRequest(c, "service account not found")
 			}
 			h.Log.ErrorContext(ctx, "rotate api key: get service account", slog.String("error", err.Error()))
 			return apierror.InternalError(c, "failed to validate service account")
+		}
+		if status, msg, err := h.checkServiceAccountTeam(ctx, sa); err != nil {
+			h.Log.ErrorContext(ctx, "rotate api key: get service account team", slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to validate service account")
+		} else if status != 0 {
+			return apierror.Send(c, status, "bad_request", msg)
 		}
 	}
 
@@ -1204,6 +1258,8 @@ func (h *Handler) RotateAPIKey(c fiber.Ctx) error {
 		rotatedCreatedBy = existing.CreatedBy
 	}
 
+	owners := ownersForKeyType(existing)
+
 	// INSERT the new key and UPDATE the old key's expiry atomically so that a
 	// crash between the two writes cannot leave both keys permanently valid.
 	rotated, err := h.DB.RotateKeyTx(ctx, existing.ID, oldExpiresAt, db.CreateAPIKeyParams{
@@ -1212,9 +1268,9 @@ func (h *Handler) RotateAPIKey(c fiber.Ctx) error {
 		KeyType:           existing.KeyType,
 		Name:              rotatedName,
 		OrgID:             existing.OrgID,
-		TeamID:            existing.TeamID,
-		UserID:            existing.UserID,
-		ServiceAccountID:  existing.ServiceAccountID,
+		TeamID:            owners.teamID,
+		UserID:            owners.userID,
+		ServiceAccountID:  owners.serviceAccountID,
 		DailyTokenLimit:   existing.DailyTokenLimit,
 		MonthlyTokenLimit: existing.MonthlyTokenLimit,
 		RequestsPerMinute: existing.RequestsPerMinute,
@@ -1399,4 +1455,44 @@ func (h *Handler) DeleteAPIKey(c fiber.Ctx) error {
 	}
 
 	return c.SendStatus(fiber.StatusNoContent)
+}
+
+// keyOwners holds the owner columns a key row may carry.
+type keyOwners struct {
+	teamID           *string
+	userID           *string
+	serviceAccountID *string
+}
+
+// ownersForKeyType returns the owner columns of key normalized to its key
+// type, so a legacy row that carries owners of more than one kind does not
+// pass them on to its replacement: a user or session key keeps team and user,
+// a team key keeps only its team and a service-account key only its service
+// account.
+func ownersForKeyType(key *db.APIKey) keyOwners {
+	switch key.KeyType {
+	case keygen.KeyTypeTeam:
+		return keyOwners{teamID: key.TeamID}
+	case keygen.KeyTypeSA:
+		return keyOwners{serviceAccountID: key.ServiceAccountID}
+	default:
+		return keyOwners{teamID: key.TeamID, userID: key.UserID}
+	}
+}
+
+// checkServiceAccountTeam refuses a team-bound service account whose team is
+// soft-deleted or gone. It returns a non-zero HTTP status and message when the
+// service account may not receive a credential, and a non-nil err on a
+// storage failure.
+func (h *Handler) checkServiceAccountTeam(ctx context.Context, sa *db.ServiceAccount) (int, string, error) {
+	if sa.TeamID == nil || *sa.TeamID == "" {
+		return 0, "", nil
+	}
+	if _, err := h.DB.GetTeam(ctx, *sa.TeamID); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return fiber.StatusBadRequest, "the service account's team no longer exists", nil
+		}
+		return 0, "", err
+	}
+	return 0, "", nil
 }

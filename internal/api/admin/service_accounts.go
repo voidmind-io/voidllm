@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 
@@ -332,7 +333,10 @@ func (h *Handler) UpdateServiceAccount(c fiber.Ctx) error {
 		return apierror.NotFound(c, "service account not found")
 	}
 
-	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) && existing.CreatedBy != keyInfo.UserID {
+	if ok, err := h.canManageServiceAccount(c.Context(), keyInfo, existing); err != nil {
+		h.Log.ErrorContext(c.Context(), "update service account: check team membership", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to verify team membership")
+	} else if !ok {
 		return apierror.NotFound(c, "service account not found")
 	}
 
@@ -394,7 +398,10 @@ func (h *Handler) DeleteServiceAccount(c fiber.Ctx) error {
 		return apierror.NotFound(c, "service account not found")
 	}
 
-	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) && sa.CreatedBy != keyInfo.UserID {
+	if ok, err := h.canManageServiceAccount(c.Context(), keyInfo, sa); err != nil {
+		h.Log.ErrorContext(c.Context(), "delete service account: check team membership", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to verify team membership")
+	} else if !ok {
 		return apierror.NotFound(c, "service account not found")
 	}
 
@@ -442,4 +449,18 @@ func (h *Handler) DeleteServiceAccount(c fiber.Ctx) error {
 	}
 
 	return c.SendStatus(fiber.StatusNoContent)
+}
+
+// canManageServiceAccount reports whether the caller may rename or delete sa.
+// org_admin and above always may. Below that only the creator may, and only
+// while the creator is still a member of the service account's team; an
+// org-scoped service account has no team and so is left to org admins.
+func (h *Handler) canManageServiceAccount(ctx context.Context, caller *auth.KeyInfo, sa *db.ServiceAccount) (bool, error) {
+	if auth.HasRole(caller.Role, auth.RoleOrgAdmin) {
+		return true, nil
+	}
+	if caller.UserID == "" || sa.CreatedBy != caller.UserID || sa.TeamID == nil || *sa.TeamID == "" {
+		return false, nil
+	}
+	return h.DB.IsTeamMember(ctx, caller.UserID, *sa.TeamID)
 }

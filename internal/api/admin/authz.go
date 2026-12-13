@@ -11,6 +11,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
 // errResponseWritten is returned by helpers that have already written a
@@ -170,6 +171,13 @@ func (h *Handler) canActOnUser(ctx context.Context, caller *auth.KeyInfo, orgID,
 		return fiber.StatusForbidden, "insufficient permissions", nil
 	}
 
+	// Machine callers (service-account and team keys) never act on a person's
+	// credentials: a password, an email or a key of a person is handled by that
+	// person or by a human admin.
+	if crossOrgSensitive && isMachineKey(caller) {
+		return fiber.StatusForbidden, "insufficient permissions", nil
+	}
+
 	if crossOrgSensitive {
 		n, err := h.DB.CountOtherOrgMemberships(ctx, targetUserID, orgID)
 		if err != nil {
@@ -180,4 +188,10 @@ func (h *Handler) canActOnUser(ctx context.Context, caller *auth.KeyInfo, orgID,
 		}
 	}
 	return 0, "", nil
+}
+
+// isMachineKey reports whether ki is a service-account or team key, i.e. a
+// credential that belongs to no person.
+func isMachineKey(ki *auth.KeyInfo) bool {
+	return ki.KeyType == keygen.KeyTypeSA || ki.KeyType == keygen.KeyTypeTeam
 }

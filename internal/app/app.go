@@ -1042,7 +1042,14 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				expiresAt = &t
 			}
 
-			apiKey, err := database.CreateAPIKey(ctx, db.CreateAPIKeyParams{
+			// The new key is issued by the calling key and may be at most as
+			// capable as it: it inherits the caller's team binding, limits and
+			// allowlists and does not outlive it (a login session is exempt).
+			issuerID := mcp.KeyIdentityFromCtx(ctx).KeyID
+			if issuerID == "" {
+				return nil, errors.New("keys can only be created by an authenticated key")
+			}
+			apiKey, err := database.CreateSelfIssuedKey(ctx, issuerID, db.CreateAPIKeyParams{
 				KeyHash:   keyHash,
 				KeyHint:   keyHint,
 				KeyType:   keygen.KeyTypeUser,
@@ -1056,6 +1063,23 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				return nil, fmt.Errorf("create api key: %w", err)
 			}
 
+			// The key carries copied allowlists: load them before the key can
+			// authenticate. On failure the key is not cached (fail closed) and
+			// the next periodic reload picks it up.
+			accessReloaded := true
+			if mOrg, mTeam, mKey, loadErr := database.LoadAllModelAccess(ctx); loadErr != nil {
+				accessReloaded = false
+				log.LogAttrs(ctx, slog.LevelError, "mcp create key: reload model access", slog.String("error", loadErr.Error()))
+			} else {
+				accessCache.Load(mOrg, mTeam, mKey)
+			}
+			if sOrg, sTeam, sKey, loadErr := database.LoadAllMCPAccess(ctx); loadErr != nil {
+				accessReloaded = false
+				log.LogAttrs(ctx, slog.LevelError, "mcp create key: reload mcp access", slog.String("error", loadErr.Error()))
+			} else {
+				mcpAccessCache.Load(sOrg, sTeam, sKey)
+			}
+
 			// Populate the cache from a fresh read of the key with its full
 			// org, team, and per-user membership limits resolved via JOIN, so
 			// the key is subject to its complete limit hierarchy immediately
@@ -1064,6 +1088,9 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			// rather than failing the request — the key was already created,
 			// and the next reload (at most 30s later) will pick it up.
 			rec, loadErr := database.LoadActiveKey(ctx, apiKey.ID)
+			if !accessReloaded {
+				loadErr = errors.New("access caches not reloaded")
+			}
 			if loadErr != nil {
 				log.LogAttrs(ctx, slog.LevelError, "mcp create key: load for cache",
 					slog.String("error", loadErr.Error()),
@@ -1083,20 +1110,6 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				}
 				keyCache.Set(rec.KeyHash, ki)
 			}
-			// The new key has no key-level allowlists, so peers may load it
-			// right away without breaking the fail-closed rule.
-			if redisClient != nil {
-				go func() {
-					pubCtx, pubCancel := context.WithTimeout(context.Background(), 2*time.Second)
-					defer pubCancel()
-					if pubErr := redisClient.PublishInvalidation(pubCtx, voidredis.ChannelKeys, auth.KeyInvalidationReload); pubErr != nil {
-						log.LogAttrs(pubCtx, slog.LevelError, "mcp create key: publish key cache invalidation",
-							slog.String("error", pubErr.Error()),
-						)
-					}
-				}()
-			}
-
 			return map[string]any{
 				"id":         apiKey.ID,
 				"key":        plaintextKey,
