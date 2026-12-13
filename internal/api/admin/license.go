@@ -72,18 +72,22 @@ type licenseResponse struct {
 	// and the instance reverted to community.
 	Expired bool `json:"expired"`
 	// RestartRequired is true when startup-gated features (audit logs, SSO,
-	// OTel) were enabled at startup and a restart is needed to disable them
+	// OTel, Redis) were enabled at startup and a restart is needed to disable them
 	// after the license expired.
 	RestartRequired bool `json:"restart_required"`
 	// RedisConfigured is true when Redis is enabled in the configuration.
 	RedisConfigured bool `json:"redis_configured"`
-	// RedisActive is true when this instance uses Redis. It is decided at
-	// startup; Redis is inactive when configured without a license that
-	// includes multi-instance support.
+	// RedisActive is true when this instance is connected to Redis. It is
+	// decided at startup.
 	RedisActive bool `json:"redis_active"`
-	// RedisRestartRequired is true when Redis is configured but inactive and
-	// the current license now includes multi-instance support, so a restart
-	// activates Redis.
+	// RedisStatus is one of disabled, active, unlicensed, unreachable or
+	// config_error. unlicensed means the license did not include
+	// multi-instance support at startup; unreachable means Redis did not
+	// answer at startup; config_error means the Redis configuration is invalid.
+	RedisStatus string `json:"redis_status"`
+	// RedisRestartRequired is true when Redis is configured but unused because
+	// of the license at startup, and the current license now includes
+	// multi-instance support, so a restart activates Redis.
 	RedisRestartRequired bool `json:"redis_restart_required"`
 }
 
@@ -232,10 +236,14 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 		MaxTeams:         lic.MaxTeams(),
 		FallbackMaxDepth: h.FallbackMaxDepth,
 		Trial:            license.IsTrial(lic),
-		RedisConfigured:  h.RedisConfigured,
-		RedisActive:      h.RedisActive,
 	}
-	resp.RedisRestartRequired = h.RedisConfigured && !h.RedisActive && license.MultiInstanceEnabled(lic)
+	resp.RedisStatus = h.RedisStatus
+	if resp.RedisStatus == "" {
+		resp.RedisStatus = RedisStatusDisabled
+	}
+	resp.RedisConfigured = resp.RedisStatus != RedisStatusDisabled
+	resp.RedisActive = resp.RedisStatus == RedisStatusActive
+	resp.RedisRestartRequired = resp.RedisStatus == RedisStatusUnlicensed && license.MultiInstanceEnabled(lic)
 	if lic.Edition() == license.EditionCommunity && h.LicenseExpiry.Expired() {
 		resp.Expired = true
 		resp.RestartRequired = h.LicenseExpiry.RestartRequired()

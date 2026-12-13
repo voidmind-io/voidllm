@@ -161,19 +161,21 @@ func (s *dbUsageSeeder) QueryUsageTotals(ctx context.Context, from, until, daySt
 	return (*db.DB)(s).QueryUsageTotals(ctx, from, until, dayStart)
 }
 
-// connectRedis connects to Redis when it is configured and lic includes
-// license.FeatureMultiInstance. It returns conn, the client whenever the
-// configuration is usable, and client, the same client only when Redis
-// answered a ping. Without the feature it logs one warning and returns nils
-// without creating a client or dialing, so the instance runs exactly as if
-// Redis were not configured. The decision is made once at startup.
-func connectRedis(ctx context.Context, rc config.RedisConfig, lic license.License, log *slog.Logger) (conn, client *voidredis.Client) {
+// connectRedis connects to Redis when it is configured and lic allows
+// multi-instance operation (see license.MultiInstanceEnabled). It returns
+// conn, the client whenever the configuration is usable and licensed; client,
+// the same client only when Redis answered a ping; and status, the state
+// reported by the admin API. Without the license it logs one warning and
+// returns no client without creating one or dialing, so the instance runs
+// exactly as if Redis were not configured. The decision is made once at
+// startup.
+func connectRedis(ctx context.Context, rc config.RedisConfig, lic license.License, log *slog.Logger) (conn, client *voidredis.Client, status string) {
 	if !rc.Enabled {
-		return nil, nil
+		return nil, nil, admin.RedisStatusDisabled
 	}
 	if !license.MultiInstanceEnabled(lic) {
 		log.LogAttrs(ctx, slog.LevelWarn, "Redis requires an Enterprise license; running single-instance: rate limits, budgets and caches are per instance")
-		return nil, nil
+		return nil, nil, admin.RedisStatusUnlicensed
 	}
 	voidredis.SetLogger(log)
 	conn, err := voidredis.NewUnverified(rc.URL, rc.KeyPrefix)
@@ -181,7 +183,7 @@ func connectRedis(ctx context.Context, rc config.RedisConfig, lic license.Licens
 		log.LogAttrs(ctx, slog.LevelError, "redis configuration invalid, continuing without redis",
 			slog.String("error", voidredis.Redact(err.Error())),
 		)
-		return nil, nil
+		return nil, nil, admin.RedisStatusConfigError
 	}
 	pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
 	pingErr := conn.Ping(pingCtx)
@@ -190,10 +192,10 @@ func connectRedis(ctx context.Context, rc config.RedisConfig, lic license.Licens
 		log.LogAttrs(ctx, slog.LevelError, "redis connection failed, continuing without redis; budgets are shared once redis is reachable",
 			slog.String("error", pingErr.Error()),
 		)
-		return conn, nil
+		return conn, nil, admin.RedisStatusUnreachable
 	}
 	log.LogAttrs(ctx, slog.LevelInfo, "redis connected")
-	return conn, conn
+	return conn, conn, admin.RedisStatusActive
 }
 
 // redisBudgetDrainTimeout bounds how long shutdown waits for the final budget
@@ -487,7 +489,8 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	redisCancel = cancelRedis
 	var redisClient *voidredis.Client
 
-	redisConn, redisClient = connectRedis(ctx, cfg.Redis, lic, log)
+	var redisStatus string
+	redisConn, redisClient, redisStatus = connectRedis(ctx, cfg.Redis, lic, log)
 
 	// Budget counter, seeded from recent usage events: shared through Redis
 	// when Redis is configured, otherwise in the memory of this instance.
@@ -518,7 +521,9 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	metrics.RegisterDBCollectors(database.SQL())
 	metrics.RegisterUsageCollector(usageLogger)
 
-	startupGated := false
+	// Redis, like audit logs, SSO and OTel, is only wired at startup: a
+	// license that ends needs a restart to take Redis away.
+	startupGated := redisConn != nil
 	if cfg.Settings.Audit.Enabled && lic.HasFeature(license.FeatureAuditLogs) {
 		startupGated = true
 		auditLogger = audit.NewLogger(database, cfg.Settings.Audit, log)
@@ -805,8 +810,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		AuditLogger:        auditLogger,
 		License:            licHolder,
 		LicenseExpiry:      license.NewExpiryState(startupGated),
-		RedisConfigured:    cfg.Redis.Enabled,
-		RedisActive:        redisConn != nil,
+		RedisStatus:        redisStatus,
 		Log:                log,
 		SSOProvider:        ssoProvider,
 		SSOConfig:          cfg.Settings.SSO,

@@ -10,6 +10,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 
+	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/license"
 )
@@ -37,17 +38,21 @@ func TestConnectRedis_LicenseGate(t *testing.T) {
 	trial := featureLicense{edition: license.EditionEnterprise, features: multi}
 	proWithoutRedis := featureLicense{edition: license.EditionEnterprise, features: map[string]bool{license.FeatureCostReports: true}}
 
+	legacyEnterprise := featureLicense{edition: license.EditionEnterprise, features: map[string]bool{license.FeatureSSOOIDC: true}}
+
 	tests := []struct {
 		name       string
 		lic        license.License
 		wantActive bool
 		wantWarn   bool
+		wantStatus string
 	}{
-		{"community", community, false, true},
-		{"nil license", nil, false, true},
-		{"license without the feature", proWithoutRedis, false, true},
-		{"enterprise", enterprise, true, false},
-		{"trial", trial, true, false},
+		{"community", community, false, true, admin.RedisStatusUnlicensed},
+		{"nil license", nil, false, true, admin.RedisStatusUnlicensed},
+		{"license without the feature", proWithoutRedis, false, true, admin.RedisStatusUnlicensed},
+		{"enterprise", enterprise, true, false, admin.RedisStatusActive},
+		{"trial", trial, true, false, admin.RedisStatusActive},
+		{"enterprise license from before multi_instance", legacyEnterprise, true, false, admin.RedisStatusActive},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -56,13 +61,16 @@ func TestConnectRedis_LicenseGate(t *testing.T) {
 			log := slog.New(slog.NewTextHandler(&buf, nil))
 			rc := config.RedisConfig{Enabled: true, URL: "redis://:s3cretpw@" + mr.Addr() + "/0", KeyPrefix: "t:"}
 
-			conn, client := connectRedis(context.Background(), rc, tt.lic, log)
+			conn, client, status := connectRedis(context.Background(), rc, tt.lic, log)
 			if conn != nil {
 				t.Cleanup(func() { conn.Close() }) //nolint:errcheck // test cleanup
 			}
 
 			if (conn != nil) != tt.wantActive || (client != nil) != tt.wantActive {
 				t.Fatalf("conn nil=%v client nil=%v, want active=%v", conn == nil, client == nil, tt.wantActive)
+			}
+			if status != tt.wantStatus {
+				t.Errorf("status = %q, want %q", status, tt.wantStatus)
 			}
 			if !tt.wantActive && mr.TotalConnectionCount() != 0 {
 				t.Errorf("redis was dialed %d times, want 0", mr.TotalConnectionCount())
@@ -84,11 +92,35 @@ func TestConnectRedis_LicenseGate(t *testing.T) {
 func TestConnectRedis_NotConfigured(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, nil))
-	conn, client := connectRedis(context.Background(), config.RedisConfig{}, featureLicense{edition: license.EditionCommunity}, log)
+	conn, client, status := connectRedis(context.Background(), config.RedisConfig{}, featureLicense{edition: license.EditionCommunity}, log)
 	if conn != nil || client != nil {
 		t.Fatalf("got a client without redis configured")
 	}
+	if status != admin.RedisStatusDisabled {
+		t.Errorf("status = %q, want disabled", status)
+	}
 	if buf.Len() != 0 {
 		t.Errorf("unexpected log output: %s", buf.String())
+	}
+}
+
+func TestConnectRedis_LicensedButUnusable(t *testing.T) {
+	ent := featureLicense{edition: license.EditionEnterprise, features: map[string]bool{license.FeatureMultiInstance: true}}
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+
+	mr := miniredis.RunT(t)
+	addr := mr.Addr()
+	mr.Close()
+	conn, client, status := connectRedis(context.Background(), config.RedisConfig{Enabled: true, URL: "redis://" + addr + "/0"}, ent, log)
+	if c := conn; c != nil {
+		t.Cleanup(func() { c.Close() }) //nolint:errcheck // test cleanup
+	}
+	if status != admin.RedisStatusUnreachable || conn == nil || client != nil {
+		t.Errorf("unreachable: status=%q conn nil=%v client nil=%v", status, conn == nil, client == nil)
+	}
+
+	conn, client, status = connectRedis(context.Background(), config.RedisConfig{Enabled: true, URL: "not a url"}, ent, log)
+	if status != admin.RedisStatusConfigError || conn != nil || client != nil {
+		t.Errorf("invalid url: status=%q conn nil=%v client nil=%v", status, conn == nil, client == nil)
 	}
 }

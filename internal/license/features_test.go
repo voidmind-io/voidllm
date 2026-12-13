@@ -1,0 +1,85 @@
+package license
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"strings"
+	"testing"
+)
+
+// TestMultiInstanceEnabled_LegacyEnterprise verifies that licenses issued
+// before multi_instance existed keep Redis when they carry an Enterprise-only
+// feature, and that Pro-style licenses do not.
+func TestMultiInstanceEnabled_LegacyEnterprise(t *testing.T) {
+	tests := []struct {
+		name     string
+		features []string
+		want     bool
+	}{
+		{"multi_instance", []string{FeatureMultiInstance}, true},
+		{"sso_oidc", []string{FeatureSSOOIDC}, true},
+		{"audit_logs", []string{FeatureAuditLogs}, true},
+		{"pro", []string{FeatureCostReports, FeatureMultiOrg}, false},
+		{"none", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lic := &enterpriseLicense{features: map[string]struct{}{}}
+			for _, f := range tt.features {
+				lic.features[f] = struct{}{}
+			}
+			if got := MultiInstanceEnabled(lic); got != tt.want {
+				t.Errorf("MultiInstanceEnabled = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestAllFeatures_MatchesConstants keeps AllFeatures, and with it the default
+// of "license generate" and the dev license, in sync with the Feature*
+// constants declared in features.go.
+func TestAllFeatures_MatchesConstants(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "features.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse features.go: %v", err)
+	}
+	want := map[string]bool{}
+	for _, decl := range f.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs := spec.(*ast.ValueSpec)
+			for i, name := range vs.Names {
+				if !strings.HasPrefix(name.Name, "Feature") {
+					continue
+				}
+				lit, ok := vs.Values[i].(*ast.BasicLit)
+				if !ok {
+					t.Fatalf("%s is not a string literal", name.Name)
+				}
+				want[strings.Trim(lit.Value, `"`)] = true
+			}
+		}
+	}
+	got := map[string]bool{}
+	for _, name := range AllFeatures() {
+		got[name] = true
+	}
+	if len(want) == 0 || len(got) != len(AllFeatures()) {
+		t.Fatalf("want %d constants, AllFeatures has duplicates or none", len(want))
+	}
+	for name := range want {
+		if !got[name] {
+			t.Errorf("AllFeatures is missing %q", name)
+		}
+	}
+	for name := range got {
+		if !want[name] {
+			t.Errorf("AllFeatures contains %q, which is not a Feature constant", name)
+		}
+	}
+}

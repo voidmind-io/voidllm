@@ -63,7 +63,32 @@ func MCPUserOAuthEnabled(lic License) bool {
 }
 
 // MultiInstanceEnabled reports whether lic allows connecting to Redis for
-// multi-instance operation. A nil license reports false.
+// multi-instance operation. It is true when the license carries
+// FeatureMultiInstance. Licenses issued before that feature existed do not
+// carry it, so a license with FeatureSSOOIDC or FeatureAuditLogs also
+// qualifies: both are Enterprise-only (Pro has neither), so existing
+// Enterprise and trial licenses keep Redis without being reissued. The
+// edition is not used because Pro shares EditionEnterprise. A nil license
+// reports false.
 func MultiInstanceEnabled(lic License) bool {
-	return lic != nil && lic.HasFeature(FeatureMultiInstance)
+	if lic == nil {
+		return false
+	}
+	return lic.HasFeature(FeatureMultiInstance) ||
+		lic.HasFeature(FeatureSSOOIDC) ||
+		lic.HasFeature(FeatureAuditLogs)
+}
+
+// AllFeatures returns every feature name defined in this package.
+func AllFeatures() []string {
+	return []string{
+		FeatureAuditLogs,
+		FeatureOTelTracing,
+		FeatureSSOOIDC,
+		FeatureCustomRoles,
+		FeatureMultiOrg,
+		FeatureCostReports,
+		FeatureFallbackChains,
+		FeatureMultiInstance,
+	}
 }

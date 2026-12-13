@@ -1097,23 +1097,29 @@ definitions:
         type: integer
       redis_active:
         description: |-
-          RedisActive is true when this instance uses Redis. It is decided at
-          startup; Redis is inactive when configured without a license that
-          includes multi-instance support.
+          RedisActive is true when this instance is connected to Redis. It is
+          decided at startup.
         type: boolean
       redis_configured:
         description: RedisConfigured is true when Redis is enabled in the configuration.
         type: boolean
       redis_restart_required:
         description: |-
-          RedisRestartRequired is true when Redis is configured but inactive and
-          the current license now includes multi-instance support, so a restart
-          activates Redis.
+          RedisRestartRequired is true when Redis is configured but unused because
+          of the license at startup, and the current license now includes
+          multi-instance support, so a restart activates Redis.
         type: boolean
+      redis_status:
+        description: |-
+          RedisStatus is one of disabled, active, unlicensed, unreachable or
+          config_error. unlicensed means the license did not include
+          multi-instance support at startup; unreachable means Redis did not
+          answer at startup; config_error means the Redis configuration is invalid.
+        type: string
       restart_required:
         description: |-
           RestartRequired is true when startup-gated features (audit logs, SSO,
-          OTel) were enabled at startup and a restart is needed to disable them
+          OTel, Redis) were enabled at startup and a restart is needed to disable them
           after the license expired.
         type: boolean
       trial:

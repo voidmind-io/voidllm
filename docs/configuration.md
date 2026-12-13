@@ -707,7 +707,14 @@ are enforced per instance, so with N replicas they are N times looser. The
 license is evaluated at startup only. After activating or renewing a license
 that adds multi-instance support, restart VoidLLM to start using Redis; the
 License page and `GET /api/v1/license` (`redis_configured`, `redis_active`,
-`redis_restart_required`) show the state.
+`redis_status`, `redis_restart_required`) show the state. `redis_status` is
+`disabled`, `active`, `unlicensed`, `unreachable` (licensed, but Redis did not
+answer at startup) or `config_error` (invalid URL). If the license that enabled
+Redis ends while the process runs, a restart is needed to stop using it.
+
+Licenses issued before the `multi_instance` feature existed keep Redis: a
+license that carries `multi_instance`, `sso_oidc` or `audit_logs` allows it.
+Pro licenses have none of these.
 
 ```yaml
 redis:

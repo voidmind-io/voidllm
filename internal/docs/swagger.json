@@ -9819,7 +9819,7 @@
                     "type": "integer"
                 },
                 "redis_active": {
-                    "description": "RedisActive is true when this instance uses Redis. It is decided at\nstartup; Redis is inactive when configured without a license that\nincludes multi-instance support.",
+                    "description": "RedisActive is true when this instance is connected to Redis. It is\ndecided at startup.",
                     "type": "boolean"
                 },
                 "redis_configured": {
@@ -9827,11 +9827,15 @@
                     "type": "boolean"
                 },
                 "redis_restart_required": {
-                    "description": "RedisRestartRequired is true when Redis is configured but inactive and\nthe current license now includes multi-instance support, so a restart\nactivates Redis.",
+                    "description": "RedisRestartRequired is true when Redis is configured but unused because\nof the license at startup, and the current license now includes\nmulti-instance support, so a restart activates Redis.",
                     "type": "boolean"
                 },
+                "redis_status": {
+                    "description": "RedisStatus is one of disabled, active, unlicensed, unreachable or\nconfig_error. unlicensed means the license did not include\nmulti-instance support at startup; unreachable means Redis did not\nanswer at startup; config_error means the Redis configuration is invalid.",
+                    "type": "string"
+                },
                 "restart_required": {
-                    "description": "RestartRequired is true when startup-gated features (audit logs, SSO,\nOTel) were enabled at startup and a restart is needed to disable them\nafter the license expired.",
+                    "description": "RestartRequired is true when startup-gated features (audit logs, SSO,\nOTel, Redis) were enabled at startup and a restart is needed to disable them\nafter the license expired.",
                     "type": "boolean"
                 },
                 "trial": {

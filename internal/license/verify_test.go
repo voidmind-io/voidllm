@@ -345,8 +345,8 @@ func TestValidateKey_TrialWithMultiInstance(t *testing.T) {
 		features []string
 		want     bool
 	}{
-		{"with claim", []string{FeatureAuditLogs, FeatureMultiInstance}, true},
-		{"without claim", []string{FeatureAuditLogs}, false},
+		{"with claim", []string{FeatureCostReports, FeatureMultiInstance}, true},
+		{"without claim", []string{FeatureCostReports}, false},
 	} {
 		key := signTestJWT(t, priv, LicenseClaims{
 			Plan:       "trial",

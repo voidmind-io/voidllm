@@ -23,6 +23,7 @@ const FEATURE_LABELS: Record<string, string> = {
   custom_roles:     'Custom roles',
   otel_tracing:     'OpenTelemetry tracing',
   fallback_chains:  'Model fallback chains',
+  multi_instance:   'Multi-instance (Redis)',
 }
 
 const proFeatures = [
@@ -309,18 +310,24 @@ function LicenseStatusBanners({ license }: { license: LicenseInfo }) {
 }
 
 function RedisBanner({ license }: { license: LicenseInfo }) {
-  if (license.redis_configured !== true || license.redis_active === true) return null
+  const status = license.redis_status
+  if (license.redis_configured !== true || status === 'active') return null
+  let title = 'Redis is configured but inactive. Running single-instance.'
+  let description =
+    'Multi-instance operation with Redis requires an Enterprise license. Rate limits, budgets and caches are per instance until then.'
+  if (status === 'unlicensed' && license.redis_restart_required === true) {
+    description = 'Your license now includes multi-instance support. Restart VoidLLM to start using Redis.'
+  } else if (status === 'unreachable') {
+    title = 'Redis did not answer at startup.'
+    description =
+      'Rate limits and cache invalidation run per instance until VoidLLM is restarted with Redis reachable. Check the Redis URL and network.'
+  } else if (status === 'config_error') {
+    title = 'The Redis configuration is invalid.'
+    description = 'Redis is not used. Check redis.url in the server configuration and restart VoidLLM.'
+  }
   return (
     <div className="mb-6">
-      <Banner
-        variant="warning"
-        title="Redis is configured but inactive. Running single-instance."
-        description={
-          license.redis_restart_required === true
-            ? 'Your license now includes multi-instance support. Restart VoidLLM to start using Redis.'
-            : 'Multi-instance operation with Redis requires an Enterprise license. Rate limits, budgets and caches are per instance until then.'
-        }
-      />
+      <Banner variant="warning" title={title} description={description} />
     </div>
   )
 }
@@ -338,7 +345,7 @@ function LicenseLifecycleBanner({ license }: { license: LicenseInfo }) {
           }
           description={
             license.restart_required === true
-              ? 'Restart VoidLLM to finish switching off SSO, audit logs and tracing.'
+              ? 'Restart VoidLLM to finish switching off SSO, audit logs, tracing and Redis.'
               : undefined
           }
         />
