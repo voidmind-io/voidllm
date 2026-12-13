@@ -625,3 +625,7 @@ var CheckDialAddress = checkDialAddress
 func (n NotifyScope) MatchesForTest(id KeyIdentity, checker AccessChecker) bool {
 	return n.matches(id, checker)
 }
+
+// ClassifyRuntimeError exposes the internal classifyRuntimeError function for
+// white-box testing from the mcp_test package.
+var ClassifyRuntimeError = classifyRuntimeError

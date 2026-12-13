@@ -31,33 +31,45 @@ func TestMigration0035_PurgesOutputSchemas(t *testing.T) {
 	})
 }
 
-func TestOutputSchemas_EnvelopeSchemaIsIgnored(t *testing.T) {
+func TestOutputSchemas_UnversionedSchemaIsIgnored(t *testing.T) {
 	t.Parallel()
-	d := openMigratedDB(t)
-	ctx := context.Background()
-	s := mustCreateMCPServer(t, d, defaultMCPParams("envelope-schema"))
-	envelope := jsonx.RawMessage(`{"type":"object","properties":{"jsonrpc":{"type":"string"},"id":{"type":"number"},"result":{"type":"object"}}}`)
-	if err := d.SaveOutputSchema(ctx, s.ID, "env", envelope); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.SaveOutputSchema(ctx, s.ID, "ok", jsonx.RawMessage(`{"type":"object","properties":{"a":{"type":"string"}}}`)); err != nil {
-		t.Fatal(err)
-	}
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		s := mustCreateMCPServer(t, d, defaultMCPParams("versioned-schema"))
+		// A row written before schemas carried a version marker.
+		legacy := `{"type":"object","properties":{"a":{"type":"string"}}}`
+		if _, err := d.sql.ExecContext(ctx,
+			"INSERT INTO output_schemas (id, server_id, tool_name, schema_json) VALUES ("+d.dialect.Placeholder(1)+", "+d.dialect.Placeholder(2)+", 'old', "+d.dialect.Placeholder(3)+")",
+			"legacy-row", s.ID, legacy); err != nil {
+			t.Fatal(err)
+		}
+		// A legitimate payload that has a "jsonrpc" property, saved normally.
+		payload := jsonx.RawMessage(`{"properties":{"id":{"type":"number"},"jsonrpc":{"type":"string"}},"type":"object"}`)
+		if err := d.SaveOutputSchema(ctx, s.ID, "rpc", payload); err != nil {
+			t.Fatal(err)
+		}
 
-	all, err := d.GetAllOutputSchemasBatch(ctx, []string{s.ID}, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, present := all[s.ID]["env"]; present {
-		t.Error("envelope schema was returned")
-	}
-	if _, present := all[s.ID]["ok"]; !present {
-		t.Error("regular schema was dropped")
-	}
-	if stale, err := d.IsOutputSchemaStale(ctx, s.ID, "env", 0); err != nil || !stale {
-		t.Errorf("IsOutputSchemaStale(envelope) = %v, %v, want true", stale, err)
-	}
-	if stale, err := d.IsOutputSchemaStale(ctx, s.ID, "ok", 0); err != nil || stale {
-		t.Errorf("IsOutputSchemaStale(regular) = %v, %v, want false", stale, err)
-	}
+		all, err := d.GetAllOutputSchemasBatch(ctx, []string{s.ID}, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, present := all[s.ID]["old"]; present {
+			t.Error("unversioned schema was returned")
+		}
+		if got := string(all[s.ID]["rpc"]); got != string(payload) {
+			t.Errorf("versioned schema = %s, want %s (marker stripped)", got, payload)
+		}
+		if _, err := d.GetOutputSchema(ctx, s.ID, "old"); err != ErrNotFound {
+			t.Errorf("GetOutputSchema(unversioned) = %v, want ErrNotFound", err)
+		}
+		if got, err := d.GetOutputSchema(ctx, s.ID, "rpc"); err != nil || string(got) != string(payload) {
+			t.Errorf("GetOutputSchema(versioned) = %s, %v", got, err)
+		}
+		if stale, err := d.IsOutputSchemaStale(ctx, s.ID, "old", 0); err != nil || !stale {
+			t.Errorf("IsOutputSchemaStale(unversioned) = %v, %v, want true", stale, err)
+		}
+		if stale, err := d.IsOutputSchemaStale(ctx, s.ID, "rpc", 0); err != nil || stale {
+			t.Errorf("IsOutputSchemaStale(versioned) = %v, %v, want false", stale, err)
+		}
+	})
 }

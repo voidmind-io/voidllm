@@ -49,23 +49,33 @@ func parseToolResult(raw jsonx.RawMessage) (toolResultShape, bool) {
 }
 
 // toolResultError reports whether raw is a tool result flagged isError and, if
-// so, the text of its text blocks (joined by newlines, bounded) to use as the
-// error message. The flag outranks structuredContent.
+// so, the text to use as the error message: its text blocks joined by
+// newlines, else its structuredContent as JSON text, else a fixed message.
+// The text is bounded. The flag is read before any shape check, so a result
+// carrying only the flag, or other fields besides it, is still an error, and
+// it outranks structuredContent.
 func toolResultError(raw jsonx.RawMessage) (string, bool) {
-	tr, ok := parseToolResult(raw)
-	if !ok || !tr.IsError {
+	var top struct {
+		IsError           bool               `json:"isError"`
+		Content           []toolContentBlock `json:"content"`
+		StructuredContent jsonx.RawMessage   `json:"structuredContent"`
+	}
+	if err := jsonx.Unmarshal(raw, &top); err != nil || !top.IsError {
 		return "", false
 	}
-	texts := make([]string, 0, len(tr.Content))
-	for _, c := range tr.Content {
+	texts := make([]string, 0, len(top.Content))
+	for _, c := range top.Content {
 		if c.Type == "text" && c.Text != "" {
 			texts = append(texts, c.Text)
 		}
 	}
-	if len(texts) == 0 {
-		return "tool returned an error", true
+	if len(texts) > 0 {
+		return boundErrorText(strings.Join(texts, "\n")), true
 	}
-	return boundErrorText(strings.Join(texts, "\n")), true
+	if sc := bytes.TrimSpace(top.StructuredContent); len(sc) > 0 && !bytes.Equal(sc, []byte("null")) {
+		return boundErrorText(string(sc)), true
+	}
+	return "tool returned an error", true
 }
 
 // ToolResultIsError reports whether raw is an MCP tool result flagged isError.
@@ -86,7 +96,8 @@ func jsonContainer(s string) bool {
 // single text block holding a JSON object or array is parsed; any other text
 // stays a string, so "123" is never turned into a number. Multiple text blocks
 // become an array of strings. raw is returned unchanged when it is not a tool
-// result or carries no usable payload (for example image-only content). The
+// result or carries no payload. Content without any text block (for example
+// images) resolves to the content array itself. The
 // isError flag is handled by toolResultError before this is called.
 func unwrapToolResult(raw jsonx.RawMessage) jsonx.RawMessage {
 	tr, ok := parseToolResult(raw)
@@ -105,6 +116,16 @@ func unwrapToolResult(raw jsonx.RawMessage) jsonx.RawMessage {
 		}
 	}
 	if len(texts) == 0 {
+		// No text to unwrap (image or other blocks only): the content blocks
+		// themselves are the result.
+		if len(tr.Content) > 0 {
+			var blocks struct {
+				Content jsonx.RawMessage `json:"content"`
+			}
+			if err := jsonx.Unmarshal(raw, &blocks); err == nil && jsonx.Valid(blocks.Content) {
+				return blocks.Content
+			}
+		}
 		return raw
 	}
 	if len(tr.Content) == 1 {

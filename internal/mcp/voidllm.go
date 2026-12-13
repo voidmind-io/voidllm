@@ -65,9 +65,9 @@ const codeModeDescription = "Execute JavaScript that chains multiple MCP tool ca
 	"- Results are unwrapped values (objects, arrays, strings) - not MCP protocol wrappers; a tool's structuredContent is used when present, otherwise its text content\n" +
 	"- Use tools.serverAlias.toolName(args) syntax\n" +
 	"- Use console.log() for debugging\n" +
-	"- Top-level await and return are supported: return { key: value }. A script that returns nothing yields null. A returned string is a string, except one holding a JSON object or array, which is returned as that object or array\n" +
-	"- A failed tool call (a JSON-RPC error, or a result flagged isError) rejects with a real Error: use try/catch and e.message. Error texts are cut at 1 KiB\n" +
-	"- Line numbers in script errors count from the first line of your script\n\n" +
+	"- Top-level await and return are supported: return { key: value }. A script that returns nothing yields null. A trailing expression is ignored once the script has a top-level return. A returned Error becomes {name, message}. A returned string is a string, except one holding a JSON object or array, which is returned as that object or array\n" +
+	"- A failed tool call (a JSON-RPC error, or a result flagged isError) rejects with a real Error: use try/catch and e.message. Error texts are cut at 1 KiB. A failed run returns {error, logs, tool_calls}, so you can see which calls already ran before you retry\n" +
+	"- Line numbers in script errors count from the first line of your script (in a script with a top-level return the engine may report the start of the script instead of the exact line)\n\n" +
 	"PATTERNS:\n" +
 	"- Parallel fan-out (N calls, one turn):\n" +
 	"  ```js\n" +
@@ -588,11 +588,15 @@ func makeExecuteCode(deps VoidLLMDeps) ToolHandler {
 			return nil, fmt.Errorf("execute code: %w", err)
 		}
 
-		if result.Error != "" {
-			return ErrorResult(result.Error), nil
+		out, mErr := jsonx.MarshalIndent(result, "", "  ")
+		if mErr != nil {
+			return ErrorResult("execute code: encode result"), nil
 		}
-
-		out, _ := jsonx.MarshalIndent(result, "", "  ")
+		// A failed run still reports its logs and the tool calls that already
+		// ran, so the caller can see what happened before it retries.
+		if result.Error != "" {
+			return ErrorResult(string(out)), nil
+		}
 		return TextResult(string(out)), nil
 	}
 }

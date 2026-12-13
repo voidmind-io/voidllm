@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v3"
 	apihealth "github.com/voidmind-io/voidllm/internal/api/health"
@@ -1145,7 +1144,7 @@ func mcpServerAAD(serverID string) []byte {
 func buildToolCallRequest(toolName string, args jsonx.RawMessage) []byte {
 	req := map[string]any{
 		"jsonrpc": "2.0",
-		"id":      1,
+		"id":      toolCallRequestID,
 		"method":  "tools/call",
 		"params": map[string]any{
 			"name":      toolName,
@@ -1345,7 +1344,7 @@ func (h *Handler) CallMCPTool(ctx context.Context, ki *auth.KeyInfo, serverAlias
 	}
 
 	if resultErr != nil {
-		return nil, fmt.Errorf("CallMCPTool %s/%s: %w", serverAlias, toolName, resultErr)
+		return nil, resultErr
 	}
 	return toolResult, nil
 }
@@ -1373,30 +1372,34 @@ func (h *Handler) callBuiltinTool(ctx context.Context, ki *auth.KeyInfo, toolNam
 	return extractToolCallResult(result.Body, "VoidLLM")
 }
 
-// maxToolErrorTextBytes bounds the upstream error text carried in an error
-// returned to a Code Mode script.
-const maxToolErrorTextBytes = 1024
+// toolCallRequestID is the JSON-RPC id of every tools/call request
+// buildToolCallRequest builds; a response must carry the same id.
+const toolCallRequestID = 1
 
 // extractToolCallResult returns the "result" member of a tools/call JSON-RPC
 // response, so CallMCPTool's callers see the MCP tool result itself rather
 // than the transport envelope around it. source names who produced the
 // response in error texts ("upstream server" or "VoidLLM"). A JSON-RPC error
-// member becomes a Go error carrying its integer code and a bounded message.
-// A response that is empty, not a JSON-RPC envelope, has an error with a
-// non-integer code, or has neither a result nor an error, becomes an error
-// with a fixed text. The returned errors are for the caller's own script and
-// are never logged.
+// member becomes a Go error carrying its integer code and message. A response
+// that is empty, is not a JSON-RPC 2.0 message answering this request, has an
+// error with a non-integer code, or has neither a result nor an error,
+// becomes an error with a fixed text. The returned texts are for the caller's
+// own script, which bounds them; they are never logged.
 func extractToolCallResult(body []byte, source string) (jsonx.RawMessage, error) {
 	if len(body) == 0 {
 		return nil, fmt.Errorf("%s returned an empty response", source)
 	}
 	var env struct {
 		JSONRPC string           `json:"jsonrpc"`
+		ID      jsonx.RawMessage `json:"id"`
 		Result  jsonx.RawMessage `json:"result"`
 		Error   jsonx.RawMessage `json:"error"`
 	}
-	if err := jsonx.Unmarshal(body, &env); err != nil || env.JSONRPC == "" {
+	if err := jsonx.Unmarshal(body, &env); err != nil || env.JSONRPC != "2.0" {
 		return nil, fmt.Errorf("%s returned a response that is not a JSON-RPC message", source)
+	}
+	if string(bytes.TrimSpace(env.ID)) != strconv.Itoa(toolCallRequestID) {
+		return nil, fmt.Errorf("%s returned a response to a different request", source)
 	}
 	if e := bytes.TrimSpace(env.Error); len(e) > 0 && !bytes.Equal(e, []byte("null")) {
 		var rpcErr struct {
@@ -1410,15 +1413,7 @@ func extractToolCallResult(body []byte, source string) (jsonx.RawMessage, error)
 		if err != nil {
 			return nil, fmt.Errorf("%s returned a malformed error", source)
 		}
-		msg := rpcErr.Message
-		if len(msg) > maxToolErrorTextBytes {
-			cut := maxToolErrorTextBytes
-			for cut > 0 && !utf8.RuneStart(msg[cut]) {
-				cut--
-			}
-			msg = msg[:cut] + "..."
-		}
-		return nil, fmt.Errorf("%s returned JSON-RPC error %d: %s", source, code, msg)
+		return nil, fmt.Errorf("%s returned JSON-RPC error %d: %s", source, code, rpcErr.Message)
 	}
 	if r := bytes.TrimSpace(env.Result); len(r) == 0 || bytes.Equal(r, []byte("null")) {
 		return nil, fmt.Errorf("%s returned neither a result nor an error", source)

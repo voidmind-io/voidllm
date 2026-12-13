@@ -54,11 +54,11 @@ return { docs: docs.slice(0, 3), related: related.slice(0, 5) }
 
 Tools are available as `tools.<server_alias>.<tool_name>(args)`. They're async functions - use `await`.
 
-Top-level `await` and `return` both work, and so does a script that ends in an expression or defines and calls its own `main()`. A script that returns nothing yields `null`. A returned string stays a string, except one that holds a JSON object or array, which is returned as that object or array (so `return JSON.stringify(obj)` still works).
+Top-level `await` and `return` both work, and so does a script that ends in an expression or defines and calls its own `main()`. A script that returns nothing yields `null`. Once a script has a top-level `return`, a trailing expression is ignored; without one, the last expression (awaited if it is a Promise) is the result. A returned `Error` is returned as `{name, message}`. A value JSON cannot represent (BigInt, a cyclic object) is returned as its text and a warning is added to the logs; a finished run is never reported as failed because of how its result is encoded. A returned string stays a string, except one that holds a JSON object or array, which is returned as that object or array (so `return JSON.stringify(obj)` still works).
 
 Tool results are unwrapped for you, never the MCP or JSON-RPC wrapper. You get the tool's `structuredContent` object when it returns one. Otherwise you get its text content: a single text block holding a JSON object or array is parsed, any other text stays a string, and several text blocks become an array of strings.
 
-A failed tool call rejects with a real `Error`, so `try { ... } catch (e) { e.message }`, `String(e)` and `Promise.allSettled` reasons all work. This covers a JSON-RPC error and a result flagged `isError` (the error text is the result's text; the flag outranks `structuredContent`). Error texts are cut at 1 KiB. Line numbers in script errors count from the first line of your script.
+A failed tool call rejects with a real `Error`, so `try { ... } catch (e) { e.message }`, `String(e)` and `Promise.allSettled` reasons all work. This covers a JSON-RPC error and a result flagged `isError` (the error text is the result's text; the flag outranks `structuredContent`). Error texts are cut at 1 KiB. A failed run returns its error together with the console logs and the tool calls that already ran, so you can see what happened before you retry. Line numbers in script errors count from the first line of your script; in a script with a top-level `return`, the engine may report the start of the script instead of the exact line.
 
 `console.log/warn/error` output is captured and returned alongside the result.
 

@@ -70,9 +70,9 @@ func TestUnwrapToolResult(t *testing.T) {
 			wantPayload: jsonx.RawMessage(`"txt"`),
 		},
 		{
-			name:    "ImageOnlyContentIsRaw",
-			input:   jsonx.RawMessage(`{"content":[{"type":"image","data":"AAAA"}]}`),
-			wantRaw: true,
+			name:        "ImageOnlyContentResolvesToContentArray",
+			input:       jsonx.RawMessage(`{"content":[{"type":"image","data":"AAAA"}]}`),
+			wantPayload: jsonx.RawMessage(`[{"type":"image","data":"AAAA"}]`),
 		},
 		{
 			name:    "EmptyContentWithoutStructuredContentIsRaw",
@@ -104,14 +104,14 @@ func TestUnwrapToolResult(t *testing.T) {
 			wantPayload: jsonx.RawMessage(`["a","b"]`),
 		},
 		{
-			name:    "MultipleNonTextBlocks_PassThrough",
-			input:   jsonx.RawMessage(`{"content":[{"type":"image","text":""},{"type":"image","text":""}]}`),
-			wantRaw: true,
+			name:        "MultipleNonTextBlocks_ContentArray",
+			input:       jsonx.RawMessage(`{"content":[{"type":"image","text":""},{"type":"image","text":""}]}`),
+			wantPayload: jsonx.RawMessage(`[{"type":"image","text":""},{"type":"image","text":""}]`),
 		},
 		{
-			name:    "SingleNonTextBlock_PassThrough",
-			input:   jsonx.RawMessage(`{"content":[{"type":"image","text":""}]}`),
-			wantRaw: true,
+			name:        "SingleNonTextBlock_ContentArray",
+			input:       jsonx.RawMessage(`{"content":[{"type":"image","text":""}]}`),
+			wantPayload: jsonx.RawMessage(`[{"type":"image","text":""}]`),
 		},
 		{
 			name:    "NotAToolResult_NoContentKey",

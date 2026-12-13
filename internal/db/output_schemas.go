@@ -28,7 +28,7 @@ func (d *DB) SaveOutputSchema(ctx context.Context, serverID, toolName string, sc
 		"ON CONFLICT(server_id, tool_name) DO UPDATE SET " +
 		"schema_json = excluded.schema_json, inferred_at = CURRENT_TIMESTAMP"
 
-	if _, err := d.sql.ExecContext(ctx, query, id.String(), serverID, toolName, string(schema)); err != nil {
+	if _, err := d.sql.ExecContext(ctx, query, id.String(), serverID, toolName, stampOutputSchema(schema)); err != nil {
 		return fmt.Errorf("save output schema (%s, %s): %w", serverID, toolName, translateError(err))
 	}
 	return nil
@@ -52,22 +52,56 @@ func (d *DB) GetOutputSchema(ctx context.Context, serverID, toolName string) (js
 		}
 		return nil, fmt.Errorf("get output schema (%s, %s): %w", serverID, toolName, err)
 	}
-	return jsonx.RawMessage(schemaJSON), nil
+	current, ok := readOutputSchema(schemaJSON)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return current, nil
 }
 
-// isEnvelopeSchema reports whether schemaJSON describes a JSON-RPC envelope
-// (a top-level "jsonrpc" property) rather than a tool's own result. Schemas
-// inferred before tool results were unwrapped look like this; they are treated
-// as absent so the next call infers the real shape.
-func isEnvelopeSchema(schemaJSON string) bool {
-	var s struct {
-		Properties map[string]jsonx.RawMessage `json:"properties"`
+const (
+	// outputSchemaVersionKey is the top-level member that marks a stored
+	// output schema with the version of the inference that produced it.
+	outputSchemaVersionKey = "x-voidllm-schema-version"
+	// outputSchemaVersion is the current inference version. Version 2 infers
+	// from the tool's own result; earlier schemas (no marker) were inferred
+	// from the JSON-RPC envelope around it and are ignored.
+	outputSchemaVersion = 2
+)
+
+// stampOutputSchema adds the current version marker to a schema object. A
+// value that is not a JSON object is stored as is and never reads back as
+// current.
+func stampOutputSchema(schema jsonx.RawMessage) string {
+	var m map[string]jsonx.RawMessage
+	if err := jsonx.Unmarshal(schema, &m); err != nil || m == nil {
+		return string(schema)
 	}
-	if err := jsonx.Unmarshal([]byte(schemaJSON), &s); err != nil {
-		return false
+	m[outputSchemaVersionKey] = jsonx.RawMessage(fmt.Sprintf("%d", outputSchemaVersion))
+	out, err := jsonx.Marshal(m)
+	if err != nil {
+		return string(schema)
 	}
-	_, ok := s.Properties["jsonrpc"]
-	return ok
+	return string(out)
+}
+
+// readOutputSchema returns the stored schema without its version marker and
+// whether it was inferred by the current version.
+func readOutputSchema(stored string) (jsonx.RawMessage, bool) {
+	var m map[string]jsonx.RawMessage
+	if err := jsonx.Unmarshal([]byte(stored), &m); err != nil || m == nil {
+		return nil, false
+	}
+	var v int
+	if err := jsonx.Unmarshal(m[outputSchemaVersionKey], &v); err != nil || v < outputSchemaVersion {
+		return nil, false
+	}
+	delete(m, outputSchemaVersionKey)
+	out, err := jsonx.Marshal(m)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
 }
 
 // GetAllOutputSchemasBatch returns the stored output schemas for every server in
@@ -93,7 +127,8 @@ func (d *DB) GetAllOutputSchemasBatch(ctx context.Context, serverIDs []string, m
 				rows.Close() //nolint:errcheck // already returning an earlier error
 				return nil, fmt.Errorf("get all output schemas batch scan: %w", scanErr)
 			}
-			if isEnvelopeSchema(schemaJSON) {
+			current, ok := readOutputSchema(schemaJSON)
+			if !ok {
 				continue
 			}
 			if maxAge > 0 {
@@ -116,7 +151,7 @@ func (d *DB) GetAllOutputSchemasBatch(ctx context.Context, serverIDs []string, m
 				byTool = make(map[string]jsonx.RawMessage)
 				result[serverID] = byTool
 			}
-			byTool[toolName] = jsonx.RawMessage(schemaJSON)
+			byTool[toolName] = current
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close() //nolint:errcheck // already returning an earlier error
@@ -146,7 +181,7 @@ func (d *DB) IsOutputSchemaStale(ctx context.Context, serverID, toolName string,
 		return false, fmt.Errorf("is output schema stale (%s, %s): %w", serverID, toolName, err)
 	}
 
-	if isEnvelopeSchema(schemaJSON) {
+	if _, ok := readOutputSchema(schemaJSON); !ok {
 		return true, nil
 	}
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/api/admin"
@@ -127,7 +126,11 @@ func TestExtractToolCallResult(t *testing.T) {
 		{"EmptyBody", ``, "", "src returned an empty response"},
 		{"NotJSON", `<html>`, "", "src returned a response that is not a JSON-RPC message"},
 		{"NotAnEnvelope", `{"content":[]}`, "", "src returned a response that is not a JSON-RPC message"},
-		{"LongMessageIsBounded", `{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"` + strings.Repeat("a", 5000) + `"}}`, "", "src returned JSON-RPC error 1: " + strings.Repeat("a", 1024) + "..."},
+		{"WrongVersion", `{"jsonrpc":"1.0","id":1,"result":{"a":1}}`, "", "src returned a response that is not a JSON-RPC message"},
+		{"MissingVersion", `{"id":1,"result":{"a":1}}`, "", "src returned a response that is not a JSON-RPC message"},
+		{"WrongID", `{"jsonrpc":"2.0","id":2,"result":{"a":1}}`, "", "src returned a response to a different request"},
+		{"MissingID", `{"jsonrpc":"2.0","result":{"a":1}}`, "", "src returned a response to a different request"},
+		{"StringID", `{"jsonrpc":"2.0","id":"1","result":{"a":1}}`, "", "src returned a response to a different request"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -159,7 +162,7 @@ func TestCodeMode_ToolFailuresReachScriptAndStatus(t *testing.T) {
 		wantStatus string
 	}{
 		{"Success", `{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[{"type":"text","text":"fine"}]}}`, `"resolved:fine"`, "success"},
-		{"JSONRPCError", `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"no such kid"}}`, `"rejected:CallMCPTool failing/tool: upstream server returned JSON-RPC error -32602: no such kid"`, "error"},
+		{"JSONRPCError", `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"no such kid"}}`, `"rejected:upstream server returned JSON-RPC error -32602: no such kid"`, "error"},
 		{"IsErrorResult", `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"not allowed"}],"isError":true}}`, `"rejected:not allowed"`, "error"},
 	}
 	for _, tt := range tests {
