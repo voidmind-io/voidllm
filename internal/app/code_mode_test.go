@@ -1016,8 +1016,8 @@ func TestExecuteCode_SimpleScript(t *testing.T) {
 			wantResult: `42`,
 		},
 		{
-			name:       "return string via JSON.stringify",
-			code:       `JSON.stringify("hello")`,
+			name:       "return string",
+			code:       `"hello"`,
 			wantResult: `"hello"`,
 		},
 		{

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -103,6 +104,10 @@ type codeModeService struct {
 	// every call site nil-checks before invoking.
 	notifyServerChanged func(serverID string)
 }
+
+// callErrorPrefix matches the "CallMCPTool alias/tool: " the dispatcher puts
+// in front of its errors; that is internal wording a script has no use for.
+var callErrorPrefix = regexp.MustCompile(`^CallMCPTool [^ :]+: `)
 
 // accessibleServers returns the MCP servers visible to the caller identified by
 // the KeyIdentity stored in ctx. Global servers (OrgID == nil, TeamID == nil)
@@ -388,7 +393,11 @@ func (s *codeModeService) ExecuteCode(ctx context.Context, code string, serverAl
 		}
 		// Dispatch is pinned to the server chosen at discovery: the call fails
 		// when the alias no longer resolves to it.
-		return s.callMCPTool(mcp.WithPinnedServerID(callCtx, serverID), kiAuth, serverAlias, toolName, args, true, executionID)
+		out, callErr := s.callMCPTool(mcp.WithPinnedServerID(callCtx, serverID), kiAuth, serverAlias, toolName, args, true, executionID)
+		if callErr != nil {
+			return nil, errors.New(callErrorPrefix.ReplaceAllString(callErr.Error(), ""))
+		}
+		return out, nil
 	})
 
 	start := time.Now()
@@ -453,10 +462,8 @@ func (s *codeModeService) ExecuteCode(ctx context.Context, code string, serverAl
 	execStatus := "success"
 	if result.Error != "" {
 		execStatus = "error"
-		if isCodeModeTimeout(result.Error) {
+		if result.ErrorKind == mcp.ErrorKindTimeout {
 			execStatus = "timeout"
-		} else if isCodeModeOOM(result.Error) {
-			execStatus = "oom"
 		}
 	}
 	metrics.CodeModeExecutionsTotal.WithLabelValues(execStatus).Inc()

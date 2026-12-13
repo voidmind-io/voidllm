@@ -95,3 +95,7 @@ func SetTrialEndpoint(h *Handler, baseURL string, client *http.Client) {
 	h.trialBaseURL = baseURL
 	h.trialClient = client
 }
+
+// ExtractToolCallResult exposes the internal extractToolCallResult function
+// for white-box testing from the admin_test package.
+var ExtractToolCallResult = extractToolCallResult
