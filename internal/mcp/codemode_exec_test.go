@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -530,7 +531,7 @@ func TestBuildToolsPreamble_Empty(t *testing.T) {
 	// object and not break script execution. Use JSON.stringify to produce a
 	// stable JSON output (bare boolean/string values are unreliable in this WASM build).
 	res, err := exec.Execute(context.Background(), mcp.ExecuteParams{
-		Code:        `JSON.stringify(typeof tools === "object")`,
+		Code:        `typeof tools === "object"`,
 		ServerTools: map[string][]mcp.Tool{},
 	})
 	if err != nil {
@@ -732,7 +733,7 @@ func TestNeedsQuoting(t *testing.T) {
 			code := fmt.Sprintf(`
 				async function main() {
 					const fn = %s;
-					return JSON.stringify(typeof fn === "function");
+					return typeof fn === "function";
 				}
 				await main();
 			`, tc.accessKey)
@@ -1010,7 +1011,7 @@ func TestExecute_ToolResultUnwrapped(t *testing.T) {
 		Code: `
 			async function main() {
 				const r = await tools.srv.tool({});
-				return JSON.stringify(r.key);
+				return r.key;
 			}
 			await main();
 		`,
@@ -1083,5 +1084,285 @@ func BenchmarkExecute_WithToolCall(b *testing.B) {
 			},
 			CallTool: caller,
 		})
+	}
+}
+
+// ---- Top-level return --------------------------------------------------------
+
+func TestExecute_TopLevelReturn(t *testing.T) {
+	t.Parallel()
+
+	caller := mockToolCaller(map[string]json.RawMessage{
+		"svc/list_items": json.RawMessage(`{"content":[{"type":"text","text":"[1,2,3]"}]}`),
+	})
+	tools := map[string][]mcp.Tool{"svc": {{Name: "list_items"}}}
+
+	tests := []struct {
+		name     string
+		code     string
+		want     string
+		wantLogs int
+	}{
+		{
+			name: "AwaitThenReturn",
+			code: "const r = await tools.svc.list_items({})\nreturn { count: r.length }",
+			want: `{"count":3}`,
+		},
+		{
+			name: "ReturnWithTrailingLineComment",
+			code: "const r = await tools.svc.list_items({})\nreturn r // done",
+			want: `[1,2,3]`,
+		},
+		{
+			name: "LegacyMainStyle",
+			code: "async function main() { const r = await tools.svc.list_items({}); return JSON.stringify(r); }\nawait main();",
+			want: `[1,2,3]`,
+		},
+		{
+			name:     "ConsoleLogOnly",
+			code:     `console.log("hi")`,
+			want:     `null`,
+			wantLogs: 1,
+		},
+		{
+			name:     "ConsoleLogWithReturn",
+			code:     "console.log('a'); return 7",
+			want:     `7`,
+			wantLogs: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			res, err := newTestExecutor(t).Execute(context.Background(), mcp.ExecuteParams{
+				Code: tt.code, ServerTools: tools, CallTool: caller,
+			})
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			if res.Error != "" {
+				t.Fatalf("result.Error = %q", res.Error)
+			}
+			if string(res.Result) != tt.want {
+				t.Errorf("Result = %s, want %s", res.Result, tt.want)
+			}
+			if len(res.Logs) != tt.wantLogs {
+				t.Errorf("Logs len = %d, want %d", len(res.Logs), tt.wantLogs)
+			}
+		})
+	}
+}
+
+// runScript executes code against a "svc" server whose tools are served by
+// caller and returns the result.
+func runScript(t *testing.T, code string, caller mcp.ToolCaller) *mcp.ExecuteResult {
+	t.Helper()
+	res, err := newTestExecutor(t).Execute(context.Background(), mcp.ExecuteParams{
+		Code:        code,
+		ServerTools: map[string][]mcp.Tool{"svc": {{Name: "read"}, {Name: "write"}}},
+		CallTool:    caller,
+	})
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	return res
+}
+
+// countingCaller counts calls and answers every one with a plain text result.
+func countingCaller(n *atomic.Int64) mcp.ToolCaller {
+	return func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
+		n.Add(1)
+		return json.RawMessage(`{"content":[{"type":"text","text":"done"}]}`), nil
+	}
+}
+
+func TestExecute_ResultEncoding(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		code string
+		want string
+	}{
+		{"BareReturn", "return", "null"},
+		{"ReturnUndefined", "return undefined", "null"},
+		{"ReturnNull", "return null", "null"},
+		{"FallThroughAfterConditionalReturn", "if (false) return 1;\n42", "null"},
+		{"ReturnFunction", "return () => 1", "null"},
+		{"PlainNull", "null", "null"},
+		{"PlainDeclarationOnly", "var x = 1;", "null"},
+		{"PlainConsoleLogOnly", "console.log('hi')", "null"},
+		{"ReturnNumericStringStaysString", "return '123'", `"123"`},
+		{"ReturnBoolStringStaysString", "return 'true'", `"true"`},
+		{"ReturnJSONArrayString", "return '[1,2]'", "[1,2]"},
+		{"ReturnJSONObjectString", "return JSON.stringify({a: 1})", `{"a":1}`},
+		{"ReturnBool", "return false", "false"},
+		{"PlainCompletionValue", "40 + 2", "42"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			res := runScript(t, tt.code, nil)
+			if res.Error != "" {
+				t.Fatalf("result.Error = %q", res.Error)
+			}
+			if string(res.Result) != tt.want {
+				t.Errorf("Result = %s, want %s", res.Result, tt.want)
+			}
+		})
+	}
+}
+
+func TestExecute_ExecutionModeDecidedBeforeRunning(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		code      string
+		wantCalls int64
+		wantErr   string
+	}{
+		{"PlainScriptRunsOnce", "await tools.svc.write({}); 5", 1, ""},
+		{"WrappedScriptRunsOnce", "await tools.svc.write({}); return 5", 1, ""},
+		{"RuntimeEvalReturnIsNotRetried", "await tools.svc.write({}); eval('return 1')", 1, "return not in a function"},
+		{"ThrownLookalikeIsNotRetried", "await tools.svc.write({}); throw new Error('return not in a function')", 1, "return not in a function"},
+		{"WrappedThrowIsNotRetried", "await tools.svc.write({}); if (true) throw new Error('boom'); return 1", 1, "boom"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var n atomic.Int64
+			res := runScript(t, tt.code, countingCaller(&n))
+			if got := n.Load(); got != tt.wantCalls {
+				t.Errorf("tool calls = %d, want %d", got, tt.wantCalls)
+			}
+			if tt.wantErr == "" && res.Error != "" {
+				t.Errorf("result.Error = %q", res.Error)
+			}
+			if tt.wantErr != "" && !strings.Contains(res.Error, tt.wantErr) {
+				t.Errorf("result.Error = %q, want it to contain %q", res.Error, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestExecute_CompileErrorsReportScriptLines(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{
+		"const a = 1;\nconst b = ;",
+		"const a = 1;\nreturn a +;",
+	} {
+		var n atomic.Int64
+		res := runScript(t, code, countingCaller(&n))
+		if !strings.Contains(res.Error, "SyntaxError") || !strings.Contains(res.Error, "code_mode.js:2") {
+			t.Errorf("code %q: result.Error = %q, want a SyntaxError at script line 2", code, res.Error)
+		}
+		if n.Load() != 0 {
+			t.Errorf("code %q: a script that does not compile made %d tool calls", code, n.Load())
+		}
+	}
+}
+
+func TestExecute_ToolErrorsAreRealErrors(t *testing.T) {
+	t.Parallel()
+	caller := mockToolCallerWithError("svc/write", "disk full", map[string]json.RawMessage{
+		"svc/read": json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`),
+	})
+	tests := []struct {
+		name string
+		code string
+		want string
+	}{
+		{"Message", "try { await tools.svc.write({}) } catch (e) { return e.message }", `"disk full"`},
+		{"String", "try { await tools.svc.write({}) } catch (e) { return String(e) }", `"Error: disk full"`},
+		{"InstanceOfError", "try { await tools.svc.write({}) } catch (e) { return e instanceof Error }", `true`},
+		{"ConsoleLogOfError", "try { await tools.svc.write({}) } catch (e) { console.log('x', e); return 1 }", `1`},
+		{"AllSettledReason", "const r = await Promise.allSettled([tools.svc.write({}), tools.svc.read({})]);\nreturn r.map(x => x.status === 'rejected' ? String(x.reason) : x.value)", `["Error: disk full","ok"]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			res := runScript(t, tt.code, caller)
+			if res.Error != "" {
+				t.Fatalf("result.Error = %q", res.Error)
+			}
+			if string(res.Result) != tt.want {
+				t.Errorf("Result = %s, want %s", res.Result, tt.want)
+			}
+		})
+	}
+
+	t.Run("UncaughtRejectionMessage", func(t *testing.T) {
+		t.Parallel()
+		res := runScript(t, "await tools.svc.write({})", caller)
+		if !strings.Contains(res.Error, "disk full") {
+			t.Errorf("result.Error = %q, want it to contain the tool error", res.Error)
+		}
+		if len(res.ToolCalls) != 1 || res.ToolCalls[0].Status != "error" {
+			t.Errorf("ToolCalls = %+v, want one call with status error", res.ToolCalls)
+		}
+	})
+
+	t.Run("ErrorTextIsBounded", func(t *testing.T) {
+		t.Parallel()
+		long := mockToolCallerWithError("svc/write", strings.Repeat("x", 5000), nil)
+		res := runScript(t, "try { await tools.svc.write({}) } catch (e) { return e.message.length }", long)
+		if res.Error != "" {
+			t.Fatalf("result.Error = %q", res.Error)
+		}
+		var n int
+		if err := json.Unmarshal(res.Result, &n); err != nil || n > 1100 {
+			t.Errorf("error message length = %s, want it bounded to about 1 KiB", res.Result)
+		}
+	})
+}
+
+func TestExecute_IsErrorResultRejects(t *testing.T) {
+	t.Parallel()
+	var captured atomic.Int64
+	tests := []struct {
+		name   string
+		result string
+	}{
+		{"TextOnly", `{"content":[{"type":"text","text":"no such kid"}],"isError":true}`},
+		{"WithStructuredContent", `{"content":[{"type":"text","text":"no such kid"}],"structuredContent":{"ok":true},"isError":true}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			caller := func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
+				return json.RawMessage(tt.result), nil
+			}
+			res, err := newTestExecutor(t).Execute(context.Background(), mcp.ExecuteParams{
+				Code:        "try { await tools.svc.read({}); return 'resolved' } catch (e) { return e.message }",
+				ServerTools: map[string][]mcp.Tool{"svc": {{Name: "read"}}},
+				CallTool:    caller,
+				OnToolResult: func(string, string, json.RawMessage) {
+					captured.Add(1)
+				},
+			})
+			if err != nil || res.Error != "" {
+				t.Fatalf("Execute() = %v / %q", err, res.Error)
+			}
+			if string(res.Result) != `"no such kid"` {
+				t.Errorf("Result = %s, want the tool's error text", res.Result)
+			}
+			if len(res.ToolCalls) != 1 || res.ToolCalls[0].Status != "error" {
+				t.Errorf("ToolCalls = %+v, want status error", res.ToolCalls)
+			}
+		})
+	}
+	time.Sleep(100 * time.Millisecond)
+	if captured.Load() != 0 {
+		t.Errorf("OnToolResult ran %d times for error results, want 0", captured.Load())
+	}
+}
+
+func TestExecute_StructuredContentResolvesAsValue(t *testing.T) {
+	t.Parallel()
+	caller := func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{"resultType":"complete","content":[],"structuredContent":{"n":3}}`), nil
+	}
+	res := runScript(t, "const r = await tools.svc.read({}); return r.n", caller)
+	if res.Error != "" || string(res.Result) != "3" {
+		t.Errorf("Result = %s, Error = %q, want 3", res.Result, res.Error)
 	}
 }

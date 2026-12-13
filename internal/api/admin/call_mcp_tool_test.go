@@ -157,8 +157,8 @@ func TestCallMCPTool_Success(t *testing.T) {
 	if result == nil {
 		t.Fatal("CallMCPTool() result = nil, want non-nil")
 	}
-	if !strings.Contains(string(result), "42") {
-		t.Errorf("result = %q, want it to contain %q", result, "42")
+	if want := `{"content":[{"type":"text","text":"42"}]}`; string(result) != want {
+		t.Errorf("result = %q, want %q", result, want)
 	}
 }
 
@@ -381,12 +381,12 @@ func TestCallMCPTool_BuiltinServer(t *testing.T) {
 	if err := json.Unmarshal(result, &parsed); err != nil {
 		t.Fatalf("result is not valid JSON: %v — raw: %s", err, result)
 	}
-	// A successful JSON-RPC response must carry a "result" key, not "error".
-	if _, hasErr := parsed["error"]; hasErr {
-		t.Errorf("response contains \"error\" key, want successful result: %s", result)
+	// CallMCPTool returns the tool result itself, not the JSON-RPC envelope.
+	if _, hasEnvelope := parsed["jsonrpc"]; hasEnvelope {
+		t.Errorf("response is still a JSON-RPC envelope: %s", result)
 	}
-	if _, hasResult := parsed["result"]; !hasResult {
-		t.Errorf("response missing \"result\" key: %s", result)
+	if _, hasContent := parsed["content"]; !hasContent {
+		t.Errorf("response missing \"content\" key: %s", result)
 	}
 }
 

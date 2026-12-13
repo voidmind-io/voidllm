@@ -33,7 +33,9 @@ type MCPToolCallEvent struct {
 	ToolName string
 	// DurationMS is the round-trip call duration in milliseconds.
 	DurationMS int
-	// Status is "success" or "transport_error".
+	// Status is "success", "transport_error" (the call failed in
+	// transit) or "error" (the server answered with a JSON-RPC error, an
+	// unreadable response, or a tool result flagged isError).
 	Status string
 	// RequestID is the per-gateway-request trace identifier.
 	RequestID string

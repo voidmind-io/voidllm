@@ -13,7 +13,6 @@ import (
 	"net/http/pprof"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -1926,20 +1925,6 @@ func listKeysForCaller(ctx context.Context, database *db.DB, orgID, role string,
 		}
 	}
 	return result, nil
-}
-
-// isCodeModeTimeout reports whether a Code Mode execution error message
-// indicates the script exceeded its wall-clock time limit.
-func isCodeModeTimeout(msg string) bool {
-	lower := strings.ToLower(msg)
-	return strings.Contains(lower, "interrupted") || strings.Contains(lower, "timeout")
-}
-
-// isCodeModeOOM reports whether a Code Mode execution error message indicates
-// the script exceeded its memory limit inside the WASM sandbox.
-func isCodeModeOOM(msg string) bool {
-	lower := strings.ToLower(msg)
-	return strings.Contains(lower, "out of memory") || strings.Contains(lower, "stack overflow")
 }
 
 // cleanup tears down resources in reverse startup order: Redis pub/sub,
