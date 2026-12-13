@@ -71,11 +71,15 @@ VoidLLM auto-generates TypeScript declarations from tool schemas and injects the
 ## Sandbox Restrictions
 
 The WASM sandbox enforces:
-- No filesystem access
+- No filesystem access: each execution sees only its own empty, read-only directory, which is removed when the execution ends, so nothing carries over between executions
+- No host modules: dynamic `import()` is rejected, and the built-in `qjs:*` modules cannot be loaded
 - No network access (tool calls go through the Go host function, not HTTP)
 - No `eval()` or `new Function()`
-- Configurable memory limit (default 16MB)
-- Configurable execution timeout (default 30s)
+- Configurable memory limit (default 16MB). The limit applies to each single allocation; it does not cap the total memory an execution holds across many allocations. The time limit and the pool size bound that total
+- Console output is capped (1000 entries, 256 KB in total, 64 KB per entry); once the cap is reached a final `[logs truncated]` entry is added and further output is dropped
+- The tool bridge is not reachable from scripts as a global; tools are called through `tools`
+- Enforced time limit (default 30s): an execution that is still running when the limit passes, including a tool call in progress, is stopped and reported as a timeout
+- Failures inside the runtime (for example unbounded recursion) end that execution with an error and never affect other executions
 - Configurable max tool calls (default 50)
 
 ## Per-Tool Blocklist

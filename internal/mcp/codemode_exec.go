@@ -47,11 +47,27 @@ delete globalThis.setInterval;
 delete globalThis.clearTimeout;
 delete globalThis.clearInterval;
 delete globalThis.print;
+delete globalThis.eval;
+delete globalThis.Function;
+const refuse = () => { throw new TypeError('code generation from strings is not available'); };
+for (const f of [function () {}, async function () {}, function* () {}, async function* () {}]) {
+  Object.defineProperty(Object.getPrototypeOf(f), 'constructor', {value: refuse, writable: false, configurable: false});
+}
 const logs = [];
+const MAX_LOG_ENTRIES = 1000, MAX_LOG_BYTES = 262144, MAX_LOG_MSG = 65536;
+let logBytes = 0, logsFull = false;
 const show = (v) => { try { return toStr(v); } catch (e) { return '[unprintable]'; } };
 const logger = (level) => (...a) => {
   let msg = '';
   for (let i = 0; i < a.length; i++) { if (i > 0) msg += ' '; msg += show(a[i]); }
+  if (logsFull) return;
+  if (msg.length > MAX_LOG_MSG) msg = msg.slice(0, MAX_LOG_MSG) + '...';
+  if (logs.length >= MAX_LOG_ENTRIES || logBytes + msg.length > MAX_LOG_BYTES) {
+    logsFull = true;
+    logs.push({level: 'warn', msg: '[logs truncated]'});
+    return;
+  }
+  logBytes += msg.length;
   logs.push({level: level, msg: msg});
 };
 globalThis.console = {log: logger('log'), warn: logger('warn'), error: logger('error'), info: logger('info'), debug: logger('debug')};
@@ -201,14 +217,20 @@ func NewExecutor(pool *RuntimePool) *Executor {
 // tool call logs. The runtime is acquired from the pool and always discarded
 // after execution to prevent cross-user JS global state leakage.
 func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *ExecuteResult, retErr error) {
-	rt, err := e.pool.Acquire(ctx)
+	rt, rc, err := e.pool.acquire(ctx, e.pool.Timeout())
 	if err != nil {
 		return nil, fmt.Errorf("acquire runtime: %w", err)
 	}
+	// From here on the run is bound to rc, which ends at the configured time
+	// limit: the engine is stopped when it expires, and tool calls in flight
+	// see it as their context.
+	ctx = rc.ctx
+	defer rc.cancel()
 
 	// Always release with healthy=false. Runtimes are never reused across
 	// executions — this prevents cross-user JS global state leakage.
 	defer func() {
+		rc.cancel()
 		e.pool.Release(rt, false)
 	}()
 
@@ -375,7 +397,7 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 	if helpersErr != nil {
 		return nil, fmt.Errorf("prepare sandbox: %w", helpersErr)
 	}
-	defer helpers.free()
+	defer guard(helpers.free)
 
 	preamble := buildProxyPreamble(params.ServerTools)
 	// The trailing "undefined;" statement makes undefined, not the last
@@ -414,6 +436,14 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 	// engine itself produced carry it; text a script throws cannot be
 	// mistaken for a frame when locations are rebased.
 	fileName := newScriptFileName()
+	if usesDynamicImport(params.Code) {
+		result.DurationMS = time.Since(start).Milliseconds()
+		result.ToolCalls = snapshotToolLogs(&logMu, toolLogs)
+		result.Logs = helpers.consoleLogs()
+		result.Error = "dynamic import is not available in Code Mode"
+		return result, nil
+	}
+
 	fullCode := prefix + params.Code
 	scriptLines := 0
 	_, compileErr := rt.Compile(fileName, qjs.Code(fullCode), qjs.FlagAsync())
@@ -442,7 +472,14 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 	)
 	if evalErr == nil && evalResult != nil {
 		encoded, note, evalErr = helpers.finish(rt, evalResult)
-		evalResult.Free()
+		guard(evalResult.Free)
+	}
+
+	// Reading the result runs script code (toJSON, then, promise jobs); if
+	// the time limit ended the engine meanwhile, the reader reports a
+	// failure that is really the limit.
+	if evalErr == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		evalErr = errors.New("execution time limit exceeded")
 	}
 
 	result.DurationMS = time.Since(start).Milliseconds()
@@ -495,6 +532,14 @@ func (h *sandboxHelpers) free() {
 	h.track.Free()
 	h.settled.Free()
 	h.logsFunc.Free()
+}
+
+// guard runs fn and contains a panic from it. Releasing engine values after
+// the engine was stopped (time limit, shutdown) fails; that is expected and
+// must not surface.
+func guard(fn func()) {
+	defer func() { _ = recover() }()
+	fn()
 }
 
 // call invokes fn with args and returns the string it produced.
@@ -558,16 +603,32 @@ func (h *sandboxHelpers) finish(rt *qjs.Runtime, v *qjs.Value) (raw jsonx.RawMes
 		return nil, "", errors.New(text)
 	case strings.HasPrefix(out, "J"):
 		text := out[1:]
+		if !utf8.ValidString(text) {
+			return quoteInvalidUTF8(text), "the result held text that is not valid UTF-8 and was returned as an escaped string", nil
+		}
 		if jsonx.Valid([]byte(text)) {
 			return jsonx.RawMessage(text), "", nil
 		}
 	case strings.HasPrefix(out, "W"):
 		n, text, _ := strings.Cut(out[1:], "\n")
+		if !utf8.ValidString(text) {
+			return quoteInvalidUTF8(text), n, nil
+		}
 		if jsonx.Valid([]byte(text)) {
 			return jsonx.RawMessage(text), n, nil
 		}
 	}
 	return jsonx.RawMessage("null"), nullNote, nil
+}
+
+// quoteInvalidUTF8 returns text as a JSON string, with every invalid byte
+// sequence replaced by U+FFFD.
+func quoteInvalidUTF8(text string) jsonx.RawMessage {
+	b, err := jsonx.Marshal(strings.ToValidUTF8(text, "\uFFFD"))
+	if err != nil {
+		return jsonx.RawMessage("null")
+	}
+	return jsonx.RawMessage(b)
 }
 
 // encode runs the encoder (or, for a Promise or thenable, the tracker and
@@ -603,6 +664,32 @@ func isThenable(v *qjs.Value) bool {
 	return then.IsFunction()
 }
 
+// dynamicImportRe matches the import keyword followed (past whitespace and
+// comments) by an opening parenthesis, the form of a dynamic import call.
+var dynamicImportRe = regexp.MustCompile(`\bimport(?:\s|/\*[\s\S]*?\*/|//[^\n]*\n)*\(`)
+
+// usesDynamicImport reports whether code contains a dynamic import call. The
+// engine resolves its built-in modules without consulting any loader, so
+// they cannot be withheld at that level; instead the call itself is refused
+// before anything runs, and eval and the Function constructors that could
+// build such a call from a string are removed by sandboxScript. A property
+// access such as x.import(...) is an ordinary method call and is allowed.
+// The scan is deliberately conservative: the text of a string or comment that
+// looks like a call is refused as well.
+func usesDynamicImport(code string) bool {
+	for _, loc := range dynamicImportRe.FindAllStringIndex(code, -1) {
+		i := loc[0] - 1
+		for i >= 0 && (code[i] == ' ' || code[i] == '\t' || code[i] == '\n' || code[i] == '\r') {
+			i--
+		}
+		if i >= 0 && code[i] == '.' {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // kindFromContext classifies a failed run. The only typed signal available is
 // the context: an expired deadline is a timeout. Nothing else is classified,
 // deliberately: engine errors and panic texts can be forged by a script
@@ -634,7 +721,7 @@ func kindFromContext(ctx context.Context) ErrorKind {
 // name. A server alias named "call" shadows tools.call.
 func buildProxyPreamble(serverTools map[string][]Tool) string {
 	if len(serverTools) == 0 {
-		return "const tools = {};\n"
+		return "delete globalThis.__callTool;\nconst tools = {};\n"
 	}
 
 	var aliases []string
@@ -646,6 +733,8 @@ func buildProxyPreamble(serverTools map[string][]Tool) string {
 	var sb strings.Builder
 	sb.WriteString("const tools = (() => {\n")
 	sb.WriteString("const __stringify = JSON.stringify;\n")
+	sb.WriteString("const __callTool = globalThis.__callTool;\n")
+	sb.WriteString("delete globalThis.__callTool;\n")
 	sb.WriteString("const __servers = new Map([")
 	for i, alias := range aliases {
 		if i > 0 {

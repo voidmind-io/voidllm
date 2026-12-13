@@ -1222,7 +1222,7 @@ func TestExecute_ExecutionModeDecidedBeforeRunning(t *testing.T) {
 	}{
 		{"PlainScriptRunsOnce", "await tools.svc.write({}); 5", 1, ""},
 		{"WrappedScriptRunsOnce", "await tools.svc.write({}); return 5", 1, ""},
-		{"RuntimeEvalReturnIsNotRetried", "await tools.svc.write({}); eval('return 1')", 1, "return not in a function"},
+		{"RuntimeEvalIsUnavailableAndNotRetried", "await tools.svc.write({}); eval('return 1')", 1, "eval is not defined"},
 		{"ThrownLookalikeIsNotRetried", "await tools.svc.write({}); throw new Error('return not in a function')", 1, "return not in a function"},
 		{"WrappedThrowIsNotRetried", "await tools.svc.write({}); if (true) throw new Error('boom'); return 1", 1, "boom"},
 	}
