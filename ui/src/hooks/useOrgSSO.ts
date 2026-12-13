@@ -29,7 +29,11 @@ export interface SaveSSOConfigParams {
   group_claim: string
 }
 
-/** Response of POST /orgs/:id/sso/test. status is "ok" on success, "error" otherwise. */
+/**
+ * Response of POST /orgs/:id/sso/test (HTTP 200). status is "error" only when
+ * OIDC discovery for the issuer failed. Invalid input and authorization
+ * failures use the API error envelope instead, which the client throws as an ApiError.
+ */
 export interface SSOTestResult {
   status: 'ok' | 'error'
   message?: string

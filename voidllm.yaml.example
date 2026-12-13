@@ -350,7 +350,7 @@ settings:
   # Disabled by default (zero duration = keep forever).
   # retention:
   #   usage_events: 2160h # delete usage_events rows older than 90 days
-  #   audit_logs: 8760h # delete audit_logs rows older than 1 year
+  #   audit_logs: 8760h   # delete audit_logs rows older than 1 year
   #   interval: 24h       # how often the cleanup job runs (default: 24h)
 
   # SSO/OIDC authentication
