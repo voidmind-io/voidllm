@@ -9787,6 +9787,13 @@
                     "description": "Edition is the product tier: \"community\", \"enterprise\", or \"dev\".",
                     "type": "string"
                 },
+                "entitled_features": {
+                    "description": "EntitledFeatures lists the features this license grants, including those\nimplied by the plan rather than carried as a claim (multi_instance).\nClients should use it instead of Features to decide what is available.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "expired": {
                     "description": "Expired is true when the license expired while the process was running\nand the instance reverted to community.",
                     "type": "boolean"
@@ -9818,8 +9825,24 @@
                     "description": "MaxTeams is the maximum permitted team count across all organizations.\n-1 means unlimited.",
                     "type": "integer"
                 },
+                "redis_active": {
+                    "description": "RedisActive is true when this instance is connected to Redis. It is\ndecided at startup.",
+                    "type": "boolean"
+                },
+                "redis_configured": {
+                    "description": "RedisConfigured is true when Redis is enabled in the configuration.",
+                    "type": "boolean"
+                },
+                "redis_restart_required": {
+                    "description": "RedisRestartRequired is true when a restart is needed to match Redis to\nthe license: Redis is active but the license no longer entitles it, or\nRedis is configured but unused because\nof the license at startup, and the current license now includes\nmulti-instance support, so a restart activates Redis.",
+                    "type": "boolean"
+                },
+                "redis_status": {
+                    "description": "RedisStatus is one of disabled, active, unlicensed, unreachable or\nconfig_error. unlicensed means the license did not include\nmulti-instance support at startup; unreachable means Redis did not\nanswer at startup; config_error means the Redis configuration is invalid.",
+                    "type": "string"
+                },
                 "restart_required": {
-                    "description": "RestartRequired is true when startup-gated features (audit logs, SSO,\nOTel) were enabled at startup and a restart is needed to disable them\nafter the license expired.",
+                    "description": "RestartRequired is true when startup-gated features (audit logs, SSO,\nOTel, Redis) were enabled at startup and a restart is needed to disable them\nafter the license expired.",
                     "type": "boolean"
                 },
                 "trial": {

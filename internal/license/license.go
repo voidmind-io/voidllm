@@ -152,17 +152,7 @@ func (devLicense) ExpiresAt() time.Time { return time.Time{} }
 
 func (devLicense) HasFeature(string) bool { return true }
 
-func (devLicense) Features() []string {
-	return []string{
-		FeatureAuditLogs,
-		FeatureOTelTracing,
-		FeatureSSOOIDC,
-		FeatureCustomRoles,
-		FeatureMultiOrg,
-		FeatureCostReports,
-		FeatureFallbackChains,
-	}
-}
+func (devLicense) Features() []string { return AllFeatures() }
 
 func (devLicense) MaxOrgs() int       { return -1 }
 func (devLicense) MaxTeams() int      { return -1 }

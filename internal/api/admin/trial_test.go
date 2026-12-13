@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -666,5 +667,91 @@ func TestSetLicense_EndedTrialRejected(t *testing.T) {
 	}
 	if status, body := putLicense(t, app, token, paidKey); status != 200 {
 		t.Errorf("paid key status = %d, want 200: %v", status, body)
+	}
+}
+
+// TestGetLicense_RedisState verifies the redis_* fields for each startup state
+// and the restart hint once the license gains multi-instance support.
+func TestGetLicense_RedisState(t *testing.T) {
+	pub, priv := licensetest.NewTestKeypair(t)
+	licensetest.WithTestPublicKey(t, pub)
+
+	type fields struct {
+		configured, active, restart bool
+		status                      string
+	}
+	read := func(body map[string]any) fields {
+		return fields{
+			configured: body["redis_configured"] == true,
+			active:     body["redis_active"] == true,
+			restart:    body["redis_restart_required"] == true,
+			status:     body["redis_status"].(string),
+		}
+	}
+
+	for i, tt := range []struct {
+		status string
+		want   fields
+	}{
+		{"", fields{false, false, false, admin.RedisStatusDisabled}},
+		{admin.RedisStatusActive, fields{true, true, false, admin.RedisStatusActive}},
+		{admin.RedisStatusUnreachable, fields{true, false, false, admin.RedisStatusUnreachable}},
+		{admin.RedisStatusConfigError, fields{true, false, false, admin.RedisStatusConfigError}},
+	} {
+		app, h, keyCache, _ := setupTrialApp(t, "file:TestGetLicense_RedisState"+string(rune('a'+i))+"?mode=memory&cache=private")
+		token := addTestKey(t, keyCache, auth.RoleMember, "org-x")
+		h.RedisStatus = tt.status
+		h.License.Store(entitledRedisLicense(t, priv))
+		if got := read(getLicenseJSON(t, app, token)); got != tt.want {
+			t.Errorf("status %q with entitled license: got %+v, want %+v", tt.status, got, tt.want)
+		}
+	}
+
+	app, h, keyCache, _ := setupTrialApp(t, "file:TestGetLicense_RedisStateU?mode=memory&cache=private")
+	token := addTestKey(t, keyCache, auth.RoleMember, "org-x")
+	h.RedisStatus = admin.RedisStatusUnlicensed
+	want := fields{true, false, false, admin.RedisStatusUnlicensed}
+	if got := read(getLicenseJSON(t, app, token)); got != want {
+		t.Errorf("unlicensed, community: got %+v, want %+v", got, want)
+	}
+	h.License.Store(entitledRedisLicense(t, priv))
+	if got := getLicenseJSON(t, app, token)["entitled_features"]; !strings.Contains(fmt.Sprint(got), license.FeatureMultiInstance) {
+		t.Errorf("entitled_features = %v, want multi_instance", got)
+	}
+	want = fields{true, false, true, admin.RedisStatusUnlicensed}
+	if got := read(getLicenseJSON(t, app, token)); got != want {
+		t.Errorf("unlicensed, after license swap: got %+v, want %+v", got, want)
+	}
+}
+
+// entitledRedisLicense returns a verified license that includes multi-instance
+// support.
+func entitledRedisLicense(t *testing.T, priv ed25519.PrivateKey) license.License {
+	t.Helper()
+	claims := licensetest.NewEnterpriseClaims([]string{license.FeatureMultiInstance})
+	lic, err := license.ValidateKey(licensetest.SignTestJWT(t, priv, claims))
+	if err != nil {
+		t.Fatalf("ValidateKey: %v", err)
+	}
+	return lic
+}
+
+// TestGetLicense_RedisActiveLicenseLost verifies that an active Redis whose
+// license is no longer entitled (for example revoked early) asks for a restart.
+func TestGetLicense_RedisActiveLicenseLost(t *testing.T) {
+	pub, priv := licensetest.NewTestKeypair(t)
+	licensetest.WithTestPublicKey(t, pub)
+
+	app, h, keyCache, _ := setupTrialApp(t, "file:TestGetLicense_RedisActiveLost?mode=memory&cache=private")
+	token := addTestKey(t, keyCache, auth.RoleMember, "org-x")
+	h.RedisStatus = admin.RedisStatusActive
+
+	h.License.Store(entitledRedisLicense(t, priv))
+	if got := getLicenseJSON(t, app, token)["redis_restart_required"]; got != false {
+		t.Errorf("entitled: redis_restart_required = %v, want false", got)
+	}
+	h.License.Store(license.Verify("", false))
+	if got := getLicenseJSON(t, app, token)["redis_restart_required"]; got != true {
+		t.Errorf("license lost: redis_restart_required = %v, want true", got)
 	}
 }

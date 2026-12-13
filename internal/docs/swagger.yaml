@@ -1062,6 +1062,14 @@ definitions:
       edition:
         description: 'Edition is the product tier: "community", "enterprise", or "dev".'
         type: string
+      entitled_features:
+        description: |-
+          EntitledFeatures lists the features this license grants, including those
+          implied by the plan rather than carried as a claim (multi_instance).
+          Clients should use it instead of Features to decide what is available.
+        items:
+          type: string
+        type: array
       expired:
         description: |-
           Expired is true when the license expired while the process was running
@@ -1095,10 +1103,33 @@ definitions:
           MaxTeams is the maximum permitted team count across all organizations.
           -1 means unlimited.
         type: integer
+      redis_active:
+        description: |-
+          RedisActive is true when this instance is connected to Redis. It is
+          decided at startup.
+        type: boolean
+      redis_configured:
+        description: RedisConfigured is true when Redis is enabled in the configuration.
+        type: boolean
+      redis_restart_required:
+        description: |-
+          RedisRestartRequired is true when a restart is needed to match Redis to
+          the license: Redis is active but the license no longer entitles it, or
+          Redis is configured but unused because
+          of the license at startup, and the current license now includes
+          multi-instance support, so a restart activates Redis.
+        type: boolean
+      redis_status:
+        description: |-
+          RedisStatus is one of disabled, active, unlicensed, unreachable or
+          config_error. unlicensed means the license did not include
+          multi-instance support at startup; unreachable means Redis did not
+          answer at startup; config_error means the Redis configuration is invalid.
+        type: string
       restart_required:
         description: |-
           RestartRequired is true when startup-gated features (audit logs, SSO,
-          OTel) were enabled at startup and a restart is needed to disable them
+          OTel, Redis) were enabled at startup and a restart is needed to disable them
           after the license expired.
         type: boolean
       trial:

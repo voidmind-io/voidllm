@@ -332,3 +332,41 @@ func TestEnterpriseLicense_FallbackChainsNotGranted(t *testing.T) {
 		t.Errorf("HasFeature(%q) = true on enterprise license without this feature, want false", FeatureFallbackChains)
 	}
 }
+
+// TestValidateKey_TrialWithMultiInstance verifies that a trial license that
+// carries the multi_instance claim enables multi-instance operation, and one
+// without it does not.
+func TestValidateKey_TrialWithMultiInstance(t *testing.T) {
+	pub, priv := newTestKeypair(t)
+	withTestPublicKey(t, pub)
+
+	for _, tt := range []struct {
+		name     string
+		features []string
+		want     bool
+	}{
+		{"with claim", []string{FeatureCostReports, FeatureMultiInstance}, true},
+		{"without claim", []string{FeatureCostReports}, false},
+	} {
+		key := signTestJWT(t, priv, LicenseClaims{
+			Plan:       "trial",
+			Features:   tt.features,
+			MaxOrgs:    -1,
+			MaxTeams:   -1,
+			Trial:      true,
+			CustomerID: "c",
+			RegisteredClaims: jwt.RegisteredClaims{
+				ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+				Issuer:    "voidllm.ai",
+				IssuedAt:  jwt.NewNumericDate(time.Now()),
+			},
+		})
+		lic, err := ValidateKey(key)
+		if err != nil {
+			t.Fatalf("%s: ValidateKey: %v", tt.name, err)
+		}
+		if !IsTrial(lic) || MultiInstanceEnabled(lic) != tt.want {
+			t.Errorf("%s: trial=%v multi=%v, want multi=%v", tt.name, IsTrial(lic), MultiInstanceEnabled(lic), tt.want)
+		}
+	}
+}

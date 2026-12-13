@@ -93,13 +93,7 @@ func runLicenseGenerate(args []string) {
 	privPath := fs.String("key", "license_priv.pem", "Path to PEM-encoded Ed25519 private key")
 	customerID := fs.String("customer", "", "Customer identifier (required)")
 	plan := fs.String("plan", "enterprise", "License plan name")
-	featuresRaw := fs.String("features", strings.Join([]string{
-		license.FeatureAuditLogs,
-		license.FeatureOTelTracing,
-		license.FeatureSSOOIDC,
-		license.FeatureCustomRoles,
-		license.FeatureMultiOrg,
-	}, ","), "Comma-separated list of feature names to enable")
+	featuresRaw := fs.String("features", strings.Join(license.AllFeatures(), ","), "Comma-separated list of feature names to enable")
 	maxOrgs := fs.Int("max-orgs", -1, "Maximum organizations (-1 for unlimited)")
 	maxTeams := fs.Int("max-teams", -1, "Maximum teams (-1 for unlimited)")
 	expiryDays := fs.Int("expires-days", 365, "License validity in days from now")

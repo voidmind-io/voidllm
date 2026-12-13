@@ -26,3 +26,11 @@ VoidLLM has been deployed!
 {{- else if eq .Values.config.database.driver "sqlite" }}
    SQLite with persistent volume at /data.
 {{- end }}
+
+{{- if or .Values.redis.enabled (gt (int .Values.replicaCount) 1) .Values.autoscaling.enabled }}
+
+5. Multi-instance: Redis requires an Enterprise license (or trial). Without it,
+   VoidLLM ignores Redis and runs single-instance, so rate limits and budgets
+   are per pod and N replicas are N times looser. Restart the pods after a
+   license change.
+{{- end }}

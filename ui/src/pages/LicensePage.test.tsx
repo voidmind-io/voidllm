@@ -88,6 +88,52 @@ describe('LicensePage trial request', () => {
     expect(await screen.findByText('Try Enterprise free for 30 days')).toBeInTheDocument()
   })
 
+  it('hints that Redis is configured but inactive without the license', async () => {
+    setupFetch({ ...COMMUNITY, redis_configured: true, redis_active: false, redis_status: 'unlicensed', redis_restart_required: false })
+    renderPage()
+    expect(await screen.findByText(/Redis is configured but inactive/)).toBeInTheDocument()
+    expect(screen.getByText(/requires an Enterprise license/)).toBeInTheDocument()
+  })
+
+  it('asks for a restart once the license includes multi-instance support', async () => {
+    setupFetch({ ...COMMUNITY, redis_configured: true, redis_active: false, redis_status: 'unlicensed', redis_restart_required: true })
+    renderPage()
+    expect(await screen.findByText(/Restart VoidLLM to start using Redis/)).toBeInTheDocument()
+  })
+
+  it('says when Redis did not answer at startup', async () => {
+    setupFetch({ ...COMMUNITY, redis_configured: true, redis_active: false, redis_status: 'unreachable' })
+    renderPage()
+    expect(await screen.findByText(/Redis did not answer at startup/)).toBeInTheDocument()
+    expect(screen.queryByText(/Restart VoidLLM to start using Redis/)).not.toBeInTheDocument()
+  })
+
+  it('reports an invalid Redis configuration without a restart hint', async () => {
+    setupFetch({ ...COMMUNITY, redis_configured: true, redis_active: false, redis_status: 'config_error', redis_restart_required: false })
+    renderPage()
+    expect(await screen.findByText(/Redis configuration is invalid/)).toBeInTheDocument()
+    expect(screen.queryByText(/Restart VoidLLM to start using Redis/)).not.toBeInTheDocument()
+  })
+
+  it('lists multi-instance as enabled from entitled_features', async () => {
+    setupFetch({ ...COMMUNITY, edition: 'enterprise', features: ['sso_oidc'], entitled_features: ['sso_oidc', 'multi_instance'] })
+    renderPage()
+    expect(await screen.findByText('Multi-instance (Redis)')).toBeInTheDocument()
+  })
+
+  it('asks for a restart when the license no longer entitles active Redis', async () => {
+    setupFetch({ ...COMMUNITY, redis_configured: true, redis_active: true, redis_status: 'active', redis_restart_required: true })
+    renderPage()
+    expect(await screen.findByText(/Restart required: Redis is no longer licensed/)).toBeInTheDocument()
+  })
+
+  it('shows no Redis hint when Redis is active', async () => {
+    setupFetch({ ...COMMUNITY, redis_configured: true, redis_active: true, redis_status: 'active' })
+    renderPage()
+    await screen.findByText('Try Enterprise free for 30 days')
+    expect(screen.queryByText(/Redis is configured but inactive/)).not.toBeInTheDocument()
+  })
+
   it('checkboxes are unchecked by default and submit is disabled', async () => {
     setupFetch(COMMUNITY)
     renderPage()
@@ -239,7 +285,7 @@ describe('LicensePage banners and pricing', () => {
     setupFetch({ ...COMMUNITY, trial: false, expired: true, expired_trial: true, restart_required: true })
     renderPage()
     expect(await screen.findByText('Your trial has ended. Enterprise features are off.')).toBeInTheDocument()
-    expect(screen.getByText('Restart VoidLLM to finish switching off SSO, audit logs and tracing.')).toBeInTheDocument()
+    expect(screen.getByText('Restart VoidLLM to finish switching off SSO, audit logs, tracing and Redis.')).toBeInTheDocument()
   })
 
   it('shows the license-expired banner for a paid expiry', async () => {
@@ -247,7 +293,7 @@ describe('LicensePage banners and pricing', () => {
     renderPage()
     expect(await screen.findByText('Your license has expired. Enterprise features are off.')).toBeInTheDocument()
     expect(screen.queryByText('Your trial has ended. Enterprise features are off.')).not.toBeInTheDocument()
-    expect(screen.getByText('Restart VoidLLM to finish switching off SSO, audit logs and tracing.')).toBeInTheDocument()
+    expect(screen.getByText('Restart VoidLLM to finish switching off SSO, audit logs, tracing and Redis.')).toBeInTheDocument()
   })
 
   it('omits the restart hint when no restart is required', async () => {

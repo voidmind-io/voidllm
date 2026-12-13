@@ -224,7 +224,8 @@ resources:
     memory: 512Mi
 
 autoscaling:
-  # -- Requires PostgreSQL + Redis for correct multi-instance operation.
+  # -- Requires PostgreSQL + Redis (Enterprise license) for correct multi-instance operation.
+  # Without an Enterprise license, Redis is ignored and limits are per pod.
   enabled: false
   minReplicas: 1
   maxReplicas: 5
@@ -293,7 +294,8 @@ postgresql:
     persistence:
       size: 10Gi
 
-# -- Bitnami Redis subchart (Enterprise feature)
+# -- Bitnami Redis subchart (Enterprise feature). Without an Enterprise license
+# VoidLLM ignores Redis and runs single-instance (limits and budgets per pod).
 redis:
   enabled: false
   auth:

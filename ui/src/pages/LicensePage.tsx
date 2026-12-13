@@ -23,6 +23,7 @@ const FEATURE_LABELS: Record<string, string> = {
   custom_roles:     'Custom roles',
   otel_tracing:     'OpenTelemetry tracing',
   fallback_chains:  'Model fallback chains',
+  multi_instance:   'Multi-instance (Redis)',
 }
 
 const proFeatures = [
@@ -218,7 +219,7 @@ function CurrentPlanPanel({
             <FeatureRow
               key={key}
               label={label}
-              enabled={license.features.includes(key)}
+              enabled={(license.entitled_features ?? license.features).includes(key)}
             />
           ))}
         </div>
@@ -300,6 +301,50 @@ function LinkButton({ href, variant, children }: LinkButtonProps) {
 // ---------------------------------------------------------------------------
 
 function LicenseStatusBanners({ license }: { license: LicenseInfo }) {
+  return (
+    <>
+      <LicenseLifecycleBanner license={license} />
+      <RedisBanner license={license} />
+    </>
+  )
+}
+
+function RedisBanner({ license }: { license: LicenseInfo }) {
+  const status = license.redis_status
+  if (license.redis_configured !== true) return null
+  if (status === 'active') {
+    if (license.redis_restart_required !== true) return null
+    return (
+      <div className="mb-6">
+        <Banner
+          variant="warning"
+          title="Restart required: Redis is no longer licensed."
+          description="The license no longer includes multi-instance support. Redis stays in use until VoidLLM is restarted, then it runs single-instance."
+        />
+      </div>
+    )
+  }
+  let title = 'Redis is configured but inactive. Running single-instance.'
+  let description =
+    'Multi-instance operation with Redis requires an Enterprise license. Rate limits, budgets and caches are per instance until then.'
+  if (status === 'unlicensed' && license.redis_restart_required === true) {
+    description = 'Your license now includes multi-instance support. Restart VoidLLM to start using Redis.'
+  } else if (status === 'unreachable') {
+    title = 'Redis did not answer at startup.'
+    description =
+      'Rate limits and cache invalidation run per instance until VoidLLM is restarted with Redis reachable. Check the Redis URL and network.'
+  } else if (status === 'config_error') {
+    title = 'The Redis configuration is invalid.'
+    description = 'Redis is not used. Check redis.url in the server configuration and restart VoidLLM.'
+  }
+  return (
+    <div className="mb-6">
+      <Banner variant="warning" title={title} description={description} />
+    </div>
+  )
+}
+
+function LicenseLifecycleBanner({ license }: { license: LicenseInfo }) {
   if (license.expired === true) {
     return (
       <div className="mb-6">
@@ -312,7 +357,7 @@ function LicenseStatusBanners({ license }: { license: LicenseInfo }) {
           }
           description={
             license.restart_required === true
-              ? 'Restart VoidLLM to finish switching off SSO, audit logs and tracing.'
+              ? 'Restart VoidLLM to finish switching off SSO, audit logs, tracing and Redis.'
               : undefined
           }
         />

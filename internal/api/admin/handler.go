@@ -37,6 +37,25 @@ type ModelHealthProvider interface {
 	GetAllHealth() []health.ModelHealth
 }
 
+// Redis states reported on GET /license. They are decided at startup.
+const (
+	// RedisStatusDisabled means Redis is not configured.
+	RedisStatusDisabled = "disabled"
+	// RedisStatusActive means Redis is configured, licensed and was reachable
+	// at startup.
+	RedisStatusActive = "active"
+	// RedisStatusUnlicensed means Redis is configured but the license did not
+	// include multi-instance support at startup; Redis is not used.
+	RedisStatusUnlicensed = "unlicensed"
+	// RedisStatusUnreachable means Redis is configured and licensed but did
+	// not answer at startup; rate limiting and cache invalidation run without
+	// it.
+	RedisStatusUnreachable = "unreachable"
+	// RedisStatusConfigError means Redis is enabled with a configuration that
+	// cannot be used, such as an invalid URL.
+	RedisStatusConfigError = "config_error"
+)
+
 // Handler holds shared dependencies for all admin API handlers.
 type Handler struct {
 	// fallbackMu serializes fallback mutations (cycle-check + DB write) to make
@@ -67,6 +86,9 @@ type Handler struct {
 	// LicenseExpiry reports whether the running process saw its license expire.
 	// Nil is treated as "not expired".
 	LicenseExpiry *license.ExpiryState
+	// RedisStatus is the state of Redis for this process, decided once at
+	// startup. See the RedisStatus constants.
+	RedisStatus string
 	// LicenseHeartbeat starts the license heartbeat when a key is activated at
 	// runtime. Nil disables that behavior (for example in dev mode).
 	LicenseHeartbeat *license.HeartbeatManager
