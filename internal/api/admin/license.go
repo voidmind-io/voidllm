@@ -75,6 +75,10 @@ type licenseResponse struct {
 	// OTel, Redis) were enabled at startup and a restart is needed to disable them
 	// after the license expired.
 	RestartRequired bool `json:"restart_required"`
+	// EntitledFeatures lists the features this license grants, including those
+	// implied by the plan rather than carried as a claim (multi_instance).
+	// Clients should use it instead of Features to decide what is available.
+	EntitledFeatures []string `json:"entitled_features"`
 	// RedisConfigured is true when Redis is enabled in the configuration.
 	RedisConfigured bool `json:"redis_configured"`
 	// RedisActive is true when this instance is connected to Redis. It is
@@ -237,6 +241,7 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 		FallbackMaxDepth: h.FallbackMaxDepth,
 		Trial:            license.IsTrial(lic),
 	}
+	resp.EntitledFeatures = license.EntitledFeatures(lic)
 	resp.RedisStatus = h.RedisStatus
 	if resp.RedisStatus == "" {
 		resp.RedisStatus = RedisStatusDisabled

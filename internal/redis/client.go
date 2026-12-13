@@ -36,6 +36,15 @@ func New(url, keyPrefix string) (*Client, error) {
 	return c, nil
 }
 
+// ValidateURL reports whether url is a usable Redis URL. It parses the URL
+// only and never contacts a server.
+func ValidateURL(url string) error {
+	if _, err := goredis.ParseURL(url); err != nil {
+		return fmt.Errorf("parse redis url: %w", err)
+	}
+	return nil
+}
+
 // NewUnverified creates a Redis client from url without contacting the
 // server; it only fails when url cannot be parsed. The client connects on
 // first use and reconnects on its own, so it is usable for callers that can

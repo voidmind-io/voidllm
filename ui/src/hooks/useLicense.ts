@@ -5,6 +5,7 @@ export interface LicenseInfo {
   edition: string        // "community", "pro", "enterprise"
   valid: boolean         // true if license is currently active
   features: string[]     // ["audit_logs", "otel_tracing", ...]
+  entitled_features?: string[] // features the license grants, including plan-implied ones; prefer over features
   expires_at?: string    // RFC3339, omitted for community
   max_orgs: number       // -1 = unlimited
   max_teams: number      // -1 = unlimited

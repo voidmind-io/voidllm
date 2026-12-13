@@ -83,3 +83,35 @@ func TestAllFeatures_MatchesConstants(t *testing.T) {
 		}
 	}
 }
+
+// TestEntitledFeatures verifies that the plan-implied multi_instance feature is
+// reported, and only for entitled licenses.
+func TestEntitledFeatures(t *testing.T) {
+	mk := func(features ...string) *enterpriseLicense {
+		l := &enterpriseLicense{features: map[string]struct{}{}, featureList: features}
+		for _, f := range features {
+			l.features[f] = struct{}{}
+		}
+		return l
+	}
+	has := func(list []string, name string) bool {
+		for _, f := range list {
+			if f == name {
+				return true
+			}
+		}
+		return false
+	}
+	if got := EntitledFeatures(mk(FeatureSSOOIDC)); !has(got, FeatureMultiInstance) || !has(got, FeatureSSOOIDC) {
+		t.Errorf("sso-only entitled features = %v", got)
+	}
+	if got := EntitledFeatures(mk(FeatureMultiInstance)); len(got) != 1 {
+		t.Errorf("explicit claim duplicated: %v", got)
+	}
+	if got := EntitledFeatures(mk(FeatureCostReports, FeatureMultiOrg)); has(got, FeatureMultiInstance) {
+		t.Errorf("pro-style license entitled: %v", got)
+	}
+	if got := EntitledFeatures(nil); len(got) != 0 {
+		t.Errorf("nil license entitled: %v", got)
+	}
+}

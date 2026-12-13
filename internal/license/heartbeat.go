@@ -196,52 +196,6 @@ func StartHeartbeat(holder *Holder, rawKey string, cfg HeartbeatConfig) func() {
 	}
 }
 
-// isFeatureRollout reports whether next is the same license as cur, re-signed
-// by the license server with a different feature set. It requires the same
-// customer, the same trial status, the same token ID when both carry one, and
-// an expiry that is not earlier (a perpetual license stays perpetual). Both
-// licenses have already been signature-verified; a foreign or older key never
-// matches.
-func isFeatureRollout(cur, next License) bool {
-	if next.CustomerID() != cur.CustomerID() || IsTrial(next) != IsTrial(cur) {
-		return false
-	}
-	curID, nextID := licenseID(cur), licenseID(next)
-	if curID != "" && nextID != "" && curID != nextID {
-		return false
-	}
-	curExp, nextExp := cur.ExpiresAt(), next.ExpiresAt()
-	if curExp.IsZero() != nextExp.IsZero() || nextExp.Before(curExp) {
-		return false
-	}
-	return !sameFeatures(cur.Features(), next.Features())
-}
-
-// licenseID returns the token ID of lic, or an empty string when it has none.
-func licenseID(lic License) string {
-	i, ok := lic.(interface{ ID() string })
-	if !ok {
-		return ""
-	}
-	return i.ID()
-}
-
-// sameFeatures reports whether a and b contain the same feature names.
-func sameFeatures(a, b []string) bool {
-	as := make(map[string]struct{}, len(a))
-	for _, f := range a {
-		as[f] = struct{}{}
-	}
-	bs := make(map[string]struct{}, len(b))
-	for _, f := range b {
-		if _, ok := as[f]; !ok {
-			return false
-		}
-		bs[f] = struct{}{}
-	}
-	return len(as) == len(bs)
-}
-
 // runHeartbeat performs a single heartbeat check against the license server.
 // It returns the (possibly updated) raw license key for use in the next heartbeat.
 func runHeartbeat(ctx context.Context, holder *Holder, rawKey, serverURL, instanceID string, log *slog.Logger, db SettingsReadWriter) string {
@@ -292,22 +246,21 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey, serverURL, instan
 		if resp.Key != "" {
 			lic := holder.Load()
 			expiresAt := lic.ExpiresAt()
-			recovering := lic.Edition() != EditionEnterprise
-			nearExpiry := !recovering && !expiresAt.IsZero() && time.Until(expiresAt) < refreshThreshold
+			needsRefresh := lic.Edition() != EditionEnterprise ||
+				(!expiresAt.IsZero() && time.Until(expiresAt) < refreshThreshold)
 
-			newLic, valErr := ValidateKeyForInstance(resp.Key, instanceID)
-			if valErr != nil {
-				log.Warn("received invalid refresh key from server",
-					slog.String("error", valErr.Error()),
-				)
-				return rawKey
-			}
-			rollout := !recovering && !nearExpiry && isFeatureRollout(lic, newLic)
+			if needsRefresh {
+				newLic, valErr := ValidateKeyForInstance(resp.Key, instanceID)
+				if valErr != nil {
+					log.Warn("received invalid refresh key from server",
+						slog.String("error", valErr.Error()),
+					)
+					return rawKey
+				}
 
-			if recovering || nearExpiry || rollout {
 				// Verify the refreshed JWT belongs to the same customer
 				// (skip check when recovering from community fallback).
-				if !recovering && newLic.CustomerID() != lic.CustomerID() {
+				if lic.Edition() == EditionEnterprise && newLic.CustomerID() != lic.CustomerID() {
 					log.Warn("refreshed license has different customer ID, rejecting",
 						slog.String("expected", lic.CustomerID()),
 						slog.String("received", newLic.CustomerID()),
@@ -317,9 +270,7 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey, serverURL, instan
 
 				// Reject refresh JWTs that do not extend the expiry
 				// (skip check when recovering from community fallback).
-				// A feature rollout re-signs the same license and may keep
-				// the expiry; isFeatureRollout already ruled out an earlier one.
-				if !recovering && !rollout && !newLic.ExpiresAt().After(expiresAt) {
+				if lic.Edition() == EditionEnterprise && !newLic.ExpiresAt().After(expiresAt) {
 					log.Warn("refresh JWT does not extend expiry, rejecting",
 						slog.Time("current_expires", expiresAt),
 						slog.Time("refresh_expires", newLic.ExpiresAt()),

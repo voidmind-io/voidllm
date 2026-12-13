@@ -712,9 +712,17 @@ License page and `GET /api/v1/license` (`redis_configured`, `redis_active`,
 answer at startup) or `config_error` (invalid URL). If the license that enabled
 Redis ends while the process runs, a restart is needed to stop using it.
 
-Licenses issued before the `multi_instance` feature existed keep Redis: a
-license that carries `multi_instance`, `sso_oidc` or `audit_logs` allows it.
-Pro licenses have none of these.
+Multi-instance is part of the Enterprise plan. A license is entitled to Redis
+when it carries `multi_instance`, `sso_oidc` or `audit_logs`; the latter two
+exist only in Enterprise, so any SSO or audit-log key is an Enterprise key
+(including keys issued before `multi_instance` existed). Pro licenses have none
+of these. `GET /api/v1/license` lists the result in `entitled_features`.
+
+A license receives new features from the platform when it is renewed.
+VoidLLM does not swap a running license early to add them.
+
+An invalid `redis.url` is reported as `config_error` with or without a license,
+and never as "restart to activate".
 
 ```yaml
 redis:

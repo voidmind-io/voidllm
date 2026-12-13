@@ -115,6 +115,12 @@ describe('LicensePage trial request', () => {
     expect(screen.queryByText(/Restart VoidLLM to start using Redis/)).not.toBeInTheDocument()
   })
 
+  it('lists multi-instance as enabled from entitled_features', async () => {
+    setupFetch({ ...COMMUNITY, edition: 'enterprise', features: ['sso_oidc'], entitled_features: ['sso_oidc', 'multi_instance'] })
+    renderPage()
+    expect(await screen.findByText('Multi-instance (Redis)')).toBeInTheDocument()
+  })
+
   it('shows no Redis hint when Redis is active', async () => {
     setupFetch({ ...COMMUNITY, redis_configured: true, redis_active: true, redis_status: 'active' })
     renderPage()

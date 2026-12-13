@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -714,6 +715,9 @@ func TestGetLicense_RedisState(t *testing.T) {
 		t.Errorf("unlicensed, community: got %+v, want %+v", got, want)
 	}
 	h.License.Store(entitledRedisLicense(t, priv))
+	if got := getLicenseJSON(t, app, token)["entitled_features"]; !strings.Contains(fmt.Sprint(got), license.FeatureMultiInstance) {
+		t.Errorf("entitled_features = %v, want multi_instance", got)
+	}
 	want = fields{true, false, true, admin.RedisStatusUnlicensed}
 	if got := read(getLicenseJSON(t, app, token)); got != want {
 		t.Errorf("unlicensed, after license swap: got %+v, want %+v", got, want)

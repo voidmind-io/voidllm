@@ -124,3 +124,15 @@ func TestConnectRedis_LicensedButUnusable(t *testing.T) {
 		t.Errorf("invalid url: status=%q conn nil=%v client nil=%v", status, conn == nil, client == nil)
 	}
 }
+
+func TestConnectRedis_InvalidURLWithoutLicense(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	conn, client, status := connectRedis(context.Background(), config.RedisConfig{Enabled: true, URL: "redis://:s3cretpw@bad host:x/0"}, featureLicense{edition: license.EditionCommunity}, log)
+	if status != admin.RedisStatusConfigError || conn != nil || client != nil {
+		t.Errorf("status=%q conn nil=%v client nil=%v, want config_error", status, conn == nil, client == nil)
+	}
+	if strings.Contains(buf.String(), "s3cretpw") {
+		t.Errorf("log leaks the redis password: %s", buf.String())
+	}
+}

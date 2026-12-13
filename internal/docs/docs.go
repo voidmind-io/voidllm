@@ -9794,6 +9794,13 @@ const docTemplate = `{
                     "description": "Edition is the product tier: \"community\", \"enterprise\", or \"dev\".",
                     "type": "string"
                 },
+                "entitled_features": {
+                    "description": "EntitledFeatures lists the features this license grants, including those\nimplied by the plan rather than carried as a claim (multi_instance).\nClients should use it instead of Features to decide what is available.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "expired": {
                     "description": "Expired is true when the license expired while the process was running\nand the instance reverted to community.",
                     "type": "boolean"

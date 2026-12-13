@@ -219,7 +219,7 @@ function CurrentPlanPanel({
             <FeatureRow
               key={key}
               label={label}
-              enabled={license.features.includes(key)}
+              enabled={(license.entitled_features ?? license.features).includes(key)}
             />
           ))}
         </div>

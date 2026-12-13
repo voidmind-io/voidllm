@@ -173,6 +173,12 @@ func connectRedis(ctx context.Context, rc config.RedisConfig, lic license.Licens
 	if !rc.Enabled {
 		return nil, nil, admin.RedisStatusDisabled
 	}
+	if err := voidredis.ValidateURL(rc.URL); err != nil {
+		log.LogAttrs(ctx, slog.LevelError, "redis configuration invalid, continuing without redis",
+			slog.String("error", voidredis.Redact(err.Error())),
+		)
+		return nil, nil, admin.RedisStatusConfigError
+	}
 	if !license.MultiInstanceEnabled(lic) {
 		log.LogAttrs(ctx, slog.LevelWarn, "Redis requires an Enterprise license; running single-instance: rate limits, budgets and caches are per instance")
 		return nil, nil, admin.RedisStatusUnlicensed

@@ -13,12 +13,14 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/license"
+	"github.com/voidmind-io/voidllm/internal/licensetest"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
 )
 
 // newWiringApp runs the real startup path against a temporary SQLite database
 // and the given Redis URL.
-func newWiringApp(t *testing.T, redisURL string, devMode bool) *Application {
+func newWiringApp(t *testing.T, redisURL, licenseKey string) *Application {
 	t.Helper()
 	dir := t.TempDir()
 	yaml := `
@@ -26,6 +28,7 @@ server:
   proxy:
     port: 0
 settings:
+  license: "` + licenseKey + `"
   admin_key: ` + strings.Repeat("a", 32) + `
   encryption_key: ` + "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=" + `
 database:
@@ -43,7 +46,7 @@ redis:
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	a, err := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), devMode)
+	a, err := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), false)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -57,7 +60,9 @@ redis:
 const wiringScenarioEnv = "VOIDLLM_TEST_REDIS_WIRING"
 
 func TestNew_RedisWiring(t *testing.T) {
-	for _, scenario := range []string{"unlicensed", "unreachable", "licensed"} {
+	for _, scenario := range []string{
+		"community", "pro", "invalid_url", "legacy_sso", "legacy_audit", "multi_instance", "unreachable",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestNewRedisWiringChild$", "-test.v")
 			cmd.Env = append(os.Environ(), wiringScenarioEnv+"="+scenario)
@@ -70,59 +75,75 @@ func TestNew_RedisWiring(t *testing.T) {
 }
 
 // TestNewRedisWiringChild runs one scenario of TestNew_RedisWiring through the
-// real startup path. It does nothing unless started by the parent test.
+// real startup path with a signed test license. It does nothing unless started
+// by the parent test.
 func TestNewRedisWiringChild(t *testing.T) {
 	scenario := os.Getenv(wiringScenarioEnv)
 	if scenario == "" {
 		t.Skip("runs only as a child of TestNew_RedisWiring")
 	}
-	mr := miniredis.RunT(t)
-	addr := mr.Addr()
+	pub, priv := licensetest.NewTestKeypair(t)
+	licensetest.WithTestPublicKey(t, pub)
+	sign := func(features ...string) string {
+		return licensetest.SignTestJWT(t, priv, licensetest.NewEnterpriseClaims(features))
+	}
 
+	mr := miniredis.RunT(t)
+	url := "redis://" + mr.Addr() + "/0"
+
+	var (
+		key        string
+		wantStatus string
+		wantRedis  bool
+	)
 	switch scenario {
-	case "unlicensed":
-		a := newWiringApp(t, "redis://"+addr+"/0", false)
-		if a.redisConn != nil || a.redisClient != nil || a.redisBudget != nil {
-			t.Errorf("redis wired without a license")
-		}
-		if _, ok := a.budgetCounter.(*ratelimit.MemoryBudgetCounter); !ok {
-			t.Errorf("budget counter = %T, want in-memory", a.budgetCounter)
-		}
-		if _, ok := a.rateLimiter.(*ratelimit.RedisChecker); ok {
-			t.Errorf("rate limiter is Redis-backed without a license")
-		}
-		if a.adminHandler.RedisStatus != admin.RedisStatusUnlicensed {
-			t.Errorf("status = %q, want unlicensed", a.adminHandler.RedisStatus)
-		}
-		if n := mr.TotalConnectionCount(); n != 0 {
-			t.Errorf("redis dialed %d times, want 0", n)
-		}
+	case "community":
+		wantStatus = admin.RedisStatusUnlicensed
+	case "pro":
+		key = sign(license.FeatureCostReports, license.FeatureMultiOrg)
+		wantStatus = admin.RedisStatusUnlicensed
+	case "invalid_url":
+		url = "not a url"
+		wantStatus = admin.RedisStatusConfigError
+	case "legacy_sso":
+		key, wantStatus, wantRedis = sign(license.FeatureSSOOIDC), admin.RedisStatusActive, true
+	case "legacy_audit":
+		key, wantStatus, wantRedis = sign(license.FeatureAuditLogs), admin.RedisStatusActive, true
+	case "multi_instance":
+		key, wantStatus, wantRedis = sign(license.FeatureMultiInstance), admin.RedisStatusActive, true
 	case "unreachable":
-		t.Setenv("VOIDLLM_ENTERPRISE_DEV", "1")
+		key, wantStatus = sign(license.FeatureMultiInstance), admin.RedisStatusUnreachable
 		mr.Close()
-		a := newWiringApp(t, "redis://"+addr+"/0", true)
-		if a.redisClient != nil {
-			t.Errorf("redisClient set although Redis did not answer")
-		}
-		if _, ok := a.rateLimiter.(*ratelimit.RedisChecker); ok {
-			t.Errorf("rate limiter is Redis-backed although Redis did not answer")
-		}
-		if a.adminHandler.RedisStatus != admin.RedisStatusUnreachable {
-			t.Errorf("status = %q, want unreachable", a.adminHandler.RedisStatus)
-		}
-	case "licensed":
-		t.Setenv("VOIDLLM_ENTERPRISE_DEV", "1")
-		a := newWiringApp(t, "redis://"+addr+"/0", true)
-		if a.redisClient == nil || a.redisBudget == nil {
-			t.Errorf("redis not wired with an entitled license")
-		}
-		if _, ok := a.rateLimiter.(*ratelimit.RedisChecker); !ok {
-			t.Errorf("rate limiter = %T, want Redis-backed", a.rateLimiter)
-		}
-		if a.adminHandler.RedisStatus != admin.RedisStatusActive {
-			t.Errorf("status = %q, want active", a.adminHandler.RedisStatus)
-		}
 	default:
 		t.Fatalf("unknown scenario %q", scenario)
+	}
+
+	a := newWiringApp(t, url, key)
+
+	if got := a.adminHandler.RedisStatus; got != wantStatus {
+		t.Errorf("status = %q, want %q", got, wantStatus)
+	}
+	if (a.redisClient != nil) != wantRedis {
+		t.Errorf("redisClient set = %v, want %v", a.redisClient != nil, wantRedis)
+	}
+	if _, ok := a.rateLimiter.(*ratelimit.RedisChecker); ok != wantRedis {
+		t.Errorf("rate limiter is Redis-backed = %v, want %v", ok, wantRedis)
+	}
+	_, memBudget := a.budgetCounter.(*ratelimit.MemoryBudgetCounter)
+	switch scenario {
+	case "unreachable":
+		if a.redisBudget == nil {
+			t.Errorf("budgets should use Redis once it is reachable")
+		}
+	default:
+		if memBudget == wantRedis {
+			t.Errorf("budget counter = %T, in-memory = %v, want %v", a.budgetCounter, memBudget, !wantRedis)
+		}
+	}
+	if !wantRedis && scenario != "unreachable" && a.redisConn != nil {
+		t.Errorf("redis connection created although Redis is not used")
+	}
+	if !wantRedis && scenario != "unreachable" && mr.TotalConnectionCount() != 0 {
+		t.Errorf("redis dialed %d times, want 0", mr.TotalConnectionCount())
 	}
 }

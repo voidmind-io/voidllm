@@ -1062,6 +1062,14 @@ definitions:
       edition:
         description: 'Edition is the product tier: "community", "enterprise", or "dev".'
         type: string
+      entitled_features:
+        description: |-
+          EntitledFeatures lists the features this license grants, including those
+          implied by the plan rather than carried as a claim (multi_instance).
+          Clients should use it instead of Features to decide what is available.
+        items:
+          type: string
+        type: array
       expired:
         description: |-
           Expired is true when the license expired while the process was running
