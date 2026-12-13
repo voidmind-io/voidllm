@@ -93,7 +93,7 @@ func readOutputSchema(stored string) (jsonx.RawMessage, bool) {
 		return nil, false
 	}
 	var v int
-	if err := jsonx.Unmarshal(m[outputSchemaVersionKey], &v); err != nil || v < outputSchemaVersion {
+	if err := jsonx.Unmarshal(m[outputSchemaVersionKey], &v); err != nil || v != outputSchemaVersion {
 		return nil, false
 	}
 	delete(m, outputSchemaVersionKey)

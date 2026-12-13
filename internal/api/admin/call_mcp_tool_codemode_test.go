@@ -130,6 +130,12 @@ func TestExtractToolCallResult(t *testing.T) {
 		{"MissingVersion", `{"id":1,"result":{"a":1}}`, "", "src returned a response that is not a JSON-RPC message"},
 		{"WrongID", `{"jsonrpc":"2.0","id":2,"result":{"a":1}}`, "", "src returned a response to a different request"},
 		{"MissingID", `{"jsonrpc":"2.0","result":{"a":1}}`, "", "src returned a response to a different request"},
+		{"NumericIDOtherForm", `{"jsonrpc":"2.0","id":1.0,"result":{"a":1}}`, `{"a":1}`, ""},
+		{"NumericIDExponentForm", `{"jsonrpc":"2.0","id":1e0,"result":{"a":1}}`, `{"a":1}`, ""},
+		{"ErrorWithNullID", `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}`, "", "src returned JSON-RPC error -32700: Parse error"},
+		{"ErrorWithMissingID", `{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request"}}`, "", "src returned JSON-RPC error -32600: Invalid Request"},
+		{"ErrorWithWrongID", `{"jsonrpc":"2.0","id":7,"error":{"code":-32600,"message":"x"}}`, "", "src returned a response to a different request"},
+		{"ResultWithNullID", `{"jsonrpc":"2.0","id":null,"result":{"a":1}}`, "", "src returned a response to a different request"},
 		{"StringID", `{"jsonrpc":"2.0","id":"1","result":{"a":1}}`, "", "src returned a response to a different request"},
 	}
 	for _, tt := range tests {

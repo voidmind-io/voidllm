@@ -1376,6 +1376,18 @@ func (h *Handler) callBuiltinTool(ctx context.Context, ki *auth.KeyInfo, toolNam
 // buildToolCallRequest builds; a response must carry the same id.
 const toolCallRequestID = 1
 
+// isToolCallRequestID reports whether id is the number toolCallRequestID, in
+// any JSON number form (1, 1.0, 1e0). A string id never matches: requests are
+// sent with a numeric id.
+func isToolCallRequestID(id jsonx.RawMessage) bool {
+	t := string(bytes.TrimSpace(id))
+	if t == "" || t[0] == '"' {
+		return false
+	}
+	f, err := strconv.ParseFloat(t, 64)
+	return err == nil && f == float64(toolCallRequestID)
+}
+
 // extractToolCallResult returns the "result" member of a tools/call JSON-RPC
 // response, so CallMCPTool's callers see the MCP tool result itself rather
 // than the transport envelope around it. source names who produced the
@@ -1398,8 +1410,16 @@ func extractToolCallResult(body []byte, source string) (jsonx.RawMessage, error)
 	if err := jsonx.Unmarshal(body, &env); err != nil || env.JSONRPC != "2.0" {
 		return nil, fmt.Errorf("%s returned a response that is not a JSON-RPC message", source)
 	}
-	if string(bytes.TrimSpace(env.ID)) != strconv.Itoa(toolCallRequestID) {
+	// An error response may carry a null or missing id (the server could not
+	// tell which request failed); a result must answer this request.
+	hasError := len(bytes.TrimSpace(env.Error)) > 0 && !bytes.Equal(bytes.TrimSpace(env.Error), []byte("null"))
+	if !hasError && !isToolCallRequestID(env.ID) {
 		return nil, fmt.Errorf("%s returned a response to a different request", source)
+	}
+	if hasError {
+		if id := bytes.TrimSpace(env.ID); len(id) > 0 && !bytes.Equal(id, []byte("null")) && !isToolCallRequestID(env.ID) {
+			return nil, fmt.Errorf("%s returned a response to a different request", source)
+		}
 	}
 	if e := bytes.TrimSpace(env.Error); len(e) > 0 && !bytes.Equal(e, []byte("null")) {
 		var rpcErr struct {

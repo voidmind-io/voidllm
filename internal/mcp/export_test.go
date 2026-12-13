@@ -626,6 +626,10 @@ func (n NotifyScope) MatchesForTest(id KeyIdentity, checker AccessChecker) bool 
 	return n.matches(id, checker)
 }
 
-// ClassifyRuntimeError exposes the internal classifyRuntimeError function for
+// ClassifyPanic exposes the internal classifyPanic function for white-box
+// testing from the mcp_test package.
+var ClassifyPanic = classifyPanic
+
+// RelocateScriptLines exposes the internal relocateScriptLines function for
 // white-box testing from the mcp_test package.
-var ClassifyRuntimeError = classifyRuntimeError
+var RelocateScriptLines = relocateScriptLines

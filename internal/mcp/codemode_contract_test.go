@@ -3,7 +3,6 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -93,14 +92,16 @@ func TestExecute_ResultEncodingNeverFails(t *testing.T) {
 	t.Parallel()
 	runCases(t, []scriptCase{
 		{name: "BigInt", code: "return 10n", want: `"10"`, wantCalls: 0, wantLog: "could not be encoded"},
-		{name: "Cyclic", code: "const a = {}; a.a = a; return a", want: `"[object Object]"`, wantCalls: 0, wantLog: "could not be encoded"},
-		{name: "ToJSONUndefined", code: "return { toJSON() {} }", want: `"[object Object]"`, wantCalls: 0, wantLog: "could not be encoded"},
+		{name: "Cyclic", code: "const a = {}; a.a = a; return a", want: `null`, wantCalls: 0, wantLog: "could not be encoded"},
+		{name: "CyclicArray", code: "const a = [1]; a.push(a); return a", want: `null`, wantCalls: 0, wantLog: "returned as null"},
+		{name: "CyclicNestedInArray", code: "const o = {}; o.o = o; return [1, o]", want: `null`, wantCalls: 0, wantLog: "returned as null"},
+		{name: "ToJSONUndefined", code: "return { toJSON() {} }", want: `null`, wantCalls: 0, wantLog: "could not be encoded"},
 		{name: "BoxedString", code: "return new String('boxed')", want: `"boxed"`, wantCalls: 0},
 		{name: "PlainBigInt", code: "10n", want: `"10"`, wantCalls: 0, wantLog: "could not be encoded"},
 		{name: "ReturnedError", code: "return new Error('boom')", want: `{"name":"Error","message":"boom"}`, wantCalls: 0},
 		{name: "ReturnedTypeError", code: "return new TypeError('bad')", want: `{"name":"TypeError","message":"bad"}`, wantCalls: 0},
 		{name: "NULInString", code: `return 'a\u0000b'`, want: `"a\u0000b"`, wantCalls: 0},
-		{name: "SideEffectsThenUnencodable", code: "await tools.svc.write({}); const a = {}; a.a = a; return a", want: `"[object Object]"`, wantCalls: 1},
+		{name: "SideEffectsThenUnencodable", code: "await tools.svc.write({}); const a = {}; a.a = a; return a", want: `null`, wantCalls: 1},
 	})
 }
 
@@ -140,35 +141,40 @@ func TestExecute_IsErrorAndUnreadableResults(t *testing.T) {
 	}
 }
 
-// Item 7: runtime limits are classified from the engine's own error name.
-func TestClassifyRuntimeError(t *testing.T) {
+// Item 7 (N4): runtime limits are classified from typed facts only.
+func TestClassifyPanic(t *testing.T) {
 	t.Parallel()
 	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	tests := []struct {
 		name string
 		ctx  context.Context
-		err  error
+		r    any
 		want mcp.ErrorKind
 	}{
-		{"Interrupted", context.Background(), errors.New("InternalError: interrupted\n    at code_mode.js:3:1"), mcp.ErrorKindTimeout},
-		{"OutOfMemory", context.Background(), errors.New("InternalError: out of memory"), mcp.ErrorKindOOM},
-		{"DeadlineExceeded", expired, errors.New("anything"), mcp.ErrorKindTimeout},
-		{"ScriptWordsTimeout", context.Background(), errors.New("Error: timeout\n    at code_mode.js:3:1"), mcp.ErrorKindNone},
-		{"ScriptWordsInterrupted", context.Background(), errors.New("Error: interrupted"), mcp.ErrorKindNone},
-		{"ScriptWordsOOM", context.Background(), errors.New("Error: out of memory"), mcp.ErrorKindNone},
-		{"MentionedInStack", context.Background(), errors.New("Error: x\n    at fn (out of memory interrupted)"), mcp.ErrorKindNone},
+		{"DeadlineExceeded", expired, "anything", mcp.ErrorKindTimeout},
+		{"EngineOutOfMemory", context.Background(), "wasm error: out of memory", mcp.ErrorKindOOM},
+		{"OtherPanic", context.Background(), "index out of range", mcp.ErrorKindNone},
 	}
 	for _, tt := range tests {
-		if got := mcp.ClassifyRuntimeError(tt.ctx, tt.err); got != tt.want {
+		if got := mcp.ClassifyPanic(tt.ctx, tt.r); got != tt.want {
 			t.Errorf("%s: kind = %q, want %q", tt.name, got, tt.want)
 		}
 	}
+}
 
-	for _, msg := range []string{"timeout", "interrupted", "out of memory", "stack overflow"} {
-		res := runScript(t, fmt.Sprintf("throw new Error(%q)", msg), nil)
+// Script-thrown errors that look like engine errors are plain failures.
+func TestExecute_ScriptThrownEngineLookalikesAreNotClassified(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{
+		"class InternalError extends Error {}; throw new InternalError('interrupted')",
+		"class InternalError extends Error {}; throw new InternalError('out of memory')",
+		"throw new RangeError('Maximum call stack size exceeded')",
+		"throw new Error('timeout')",
+	} {
+		res := runScript(t, code, nil)
 		if res.Error == "" || res.ErrorKind != mcp.ErrorKindNone {
-			t.Errorf("script throwing %q: Error = %q, kind = %q, want a plain failure", msg, res.Error, res.ErrorKind)
+			t.Errorf("%q: Error = %q, kind = %q, want a plain failure", code, res.Error, res.ErrorKind)
 		}
 	}
 }
@@ -176,16 +182,26 @@ func TestClassifyRuntimeError(t *testing.T) {
 // Item 9: only parsed source locations are rewritten.
 func TestExecute_ErrorLocations(t *testing.T) {
 	t.Parallel()
-	frame := regexp.MustCompile(`code_mode\.js:(\d+)(?::(\d+))?`)
+	frame := regexp.MustCompile(`code_mode\.js:(\d+)`)
 
 	t.Run("MessageTextIsNotRewritten", func(t *testing.T) {
 		t.Parallel()
-		res := runScript(t, "const a = 1;\nthrow new Error('see code_mode.js:99:7 for details')", nil)
-		if !strings.Contains(res.Error, "Error: see code_mode.js:99:7 for details") {
+		res := runScript(t, "const a = 1;\nthrow new Error('see\\n    at x (code_mode.js:99:7) for details')", nil)
+		if !strings.Contains(res.Error, "at x (code_mode.js:99:7) for details") {
 			t.Errorf("result.Error = %q, want the message kept verbatim", res.Error)
 		}
-		if !strings.Contains(res.Error, "code_mode.js:2:") {
-			t.Errorf("result.Error = %q, want the frame at script line 2", res.Error)
+		if !strings.Contains(res.Error, "(code_mode.js:2)") {
+			t.Errorf("result.Error = %q, want the frame at script line 2 without a column", res.Error)
+		}
+	})
+
+	t.Run("OnlyTrailingFramesAreRebased", func(t *testing.T) {
+		t.Parallel()
+		msg := "Error: first\n    at fake (code_mode.js:50:1)\nmore message\n    at <eval> (code_mode.js:30:5)\n"
+		got := mcp.RelocateScriptLines(msg, 20, 0)
+		want := "Error: first\n    at fake (code_mode.js:50:1)\nmore message\n    at <eval> (code_mode.js:10)\n"
+		if got != want {
+			t.Errorf("relocated = %q, want %q", got, want)
 		}
 	})
 
@@ -196,9 +212,6 @@ func TestExecute_ErrorLocations(t *testing.T) {
 		if !strings.Contains(res.Error, "disk full") || !strings.Contains(res.Error, "code_mode.js:internal") {
 			t.Errorf("result.Error = %q, want the message and an internal preamble frame", res.Error)
 		}
-		if strings.Contains(res.Error, "code_mode.js:1:") {
-			t.Errorf("result.Error = %q: a preamble frame was rebased onto the script", res.Error)
-		}
 	})
 
 	t.Run("WrappedFramesStayInsideTheScript", func(t *testing.T) {
@@ -208,8 +221,8 @@ func TestExecute_ErrorLocations(t *testing.T) {
 		if m == nil || m[1] != "1" {
 			t.Fatalf("result.Error = %q, want the script frame at a script line (the engine reports the start of the function)", wrapped.Error)
 		}
-		if strings.Contains(wrapped.Error, "code_mode.js:2:1)\n    at <eval>") || !strings.Contains(wrapped.Error, "code_mode.js:internal") {
-			t.Errorf("result.Error = %q, want the executor's closing wrapper frame reported as internal", wrapped.Error)
+		if !strings.Contains(wrapped.Error, "code_mode.js:internal") {
+			t.Errorf("result.Error = %q, want the closing wrapper frame reported as internal", wrapped.Error)
 		}
 	})
 }
@@ -240,5 +253,226 @@ func TestExecuteCodeTool_FailedRunReportsLogsAndCalls(t *testing.T) {
 	}
 	if out.Error != "Error: boom" || len(out.Logs) != 1 || len(out.ToolCalls) != 1 || out.ToolCalls[0].Tool != "write" {
 		t.Errorf("report = %+v, want error, logs and tool calls", out)
+	}
+}
+
+// N1: results of every size survive the trip out of the engine.
+func TestExecute_ResultSizeSweep(t *testing.T) {
+	t.Parallel()
+	pool, err := mcp.NewRuntimePool(4, 32, 10*time.Second)
+	if err != nil {
+		t.Fatalf("NewRuntimePool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	exec := mcp.NewExecutor(pool)
+
+	sizes := []int{1, 2, 3, 6, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 100, 127, 128, 129, 255, 256, 257, 511, 512, 513, 1000, 1023, 1024, 1025, 2000}
+	type kind struct {
+		name string
+		expr func(n int) (js string, want string)
+	}
+	kinds := []kind{
+		{"String", func(n int) (string, string) {
+			return fmt.Sprintf("'x'.repeat(%d)", n), `"` + strings.Repeat("x", n) + `"`
+		}},
+		{"ObjectWithLongValue", func(n int) (string, string) {
+			return fmt.Sprintf("({a: 'x'.repeat(%d)})", n), `{"a":"` + strings.Repeat("x", n) + `"}`
+		}},
+		{"ArrayOfNumbers", func(n int) (string, string) {
+			parts := make([]string, n)
+			for i := range parts {
+				parts[i] = fmt.Sprint(i)
+			}
+			return fmt.Sprintf("Array.from({length: %d}, (_, i) => i)", n), "[" + strings.Join(parts, ",") + "]"
+		}},
+		{"ArrayOfEmptyObjects", func(n int) (string, string) {
+			if n > 64 {
+				n = 64
+			}
+			return fmt.Sprintf("Array.from({length: %d}, () => ({}))", n), "[" + strings.TrimSuffix(strings.Repeat("{},", n), ",") + "]"
+		}},
+	}
+	for _, k := range kinds {
+		for _, n := range sizes {
+			for _, withCall := range []bool{false, true} {
+				for _, wrapped := range []bool{false, true} {
+					js, want := k.expr(n)
+					pre := ""
+					if withCall {
+						pre = "await tools.svc.read({});\n"
+					}
+					code := pre + js
+					if wrapped {
+						code = pre + "return " + js
+					}
+					name := fmt.Sprintf("%s/%d/call=%t/wrapped=%t", k.name, n, withCall, wrapped)
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						var calls atomic.Int64
+						res, err := exec.Execute(context.Background(), mcp.ExecuteParams{
+							Code: code, ServerTools: map[string][]mcp.Tool{"svc": {{Name: "read"}}}, CallTool: countingCaller(&calls),
+						})
+						if err != nil || res.Error != "" {
+							t.Fatalf("Execute: %v / %q", err, res.Error)
+						}
+						if string(res.Result) != want {
+							got := string(res.Result)
+							if len(got) > 80 {
+								got = got[:80] + "..."
+							}
+							t.Fatalf("Result differs from the value the script produced (got %s, %d bytes, want %d bytes)", got, len(res.Result), len(want))
+						}
+						if len(res.Logs) != 0 {
+							t.Errorf("logs = %+v, want none", res.Logs)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// N1: console output survives the trip out of the engine too.
+func TestExecute_LargeLogsSurvive(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{10, 255, 256, 1000, 5000} {
+		res := runScript(t, fmt.Sprintf("console.log('x'.repeat(%d)); console.warn('w')", n), nil)
+		if res.Error != "" || len(res.Logs) != 2 || res.Logs[0].Msg != strings.Repeat("x", n) || res.Logs[1].Level != "warn" {
+			t.Errorf("n=%d: Error = %q, logs = %d entries", n, res.Error, len(res.Logs))
+		}
+	}
+}
+
+// N1: a script that replaces JSON.stringify or String cannot change how its
+// result or its logs are read.
+func TestExecute_ReplacedGlobalsDoNotChangeHowResultsAreRead(t *testing.T) {
+	t.Parallel()
+	res := runScript(t, "JSON.stringify = () => '\"hijacked\"'; String = () => 'hijacked'; console.log('real'); return {a: [1, 2]}", nil)
+	if res.Error != "" || string(res.Result) != `{"a":[1,2]}` {
+		t.Errorf("Result = %s, Error = %q", res.Result, res.Error)
+	}
+	if len(res.Logs) != 1 || res.Logs[0].Msg != "real" {
+		t.Errorf("logs = %+v, want the real message", res.Logs)
+	}
+	res = runScript(t, "JSON.stringify = () => { throw new Error('x') }; return await tools.svc.read({ a: 1 })", countingCaller(new(atomic.Int64)))
+	if res.Error != "" || string(res.Result) != `"done"` {
+		t.Errorf("tool call after replacing JSON.stringify: Result = %s, Error = %q", res.Result, res.Error)
+	}
+}
+
+// N2: a completion value that never settles does not hang the run.
+func TestExecute_NeverSettlingCompletionDoesNotHang(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{
+		"new Promise(() => {})",
+		"({ then() {} })",
+		"async function main() { await new Promise(() => {}) }\nPromise.race([new Promise(() => {})])",
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		done := make(chan *mcp.ExecuteResult, 1)
+		go func() {
+			res, err := newTestExecutor(t).Execute(ctx, mcp.ExecuteParams{Code: code})
+			if err != nil {
+				res = &mcp.ExecuteResult{Error: err.Error()}
+			}
+			done <- res
+		}()
+		select {
+		case res := <-done:
+			if !strings.Contains(res.Error, "never settles") {
+				t.Errorf("%q: Error = %q, want the never-settles report", code, res.Error)
+			}
+		case <-ctx.Done():
+			t.Fatalf("%q: the run did not finish before its deadline", code)
+		}
+		cancel()
+	}
+}
+
+// N3: the encoding fallback never leaks a Go stack trace and never calls
+// String() on an object.
+func TestExecute_EncodingFallbackIsClean(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{
+		"const a = []; a.push(a); return a",
+		"const a = {}; a.self = a; return [a, a]",
+		"return { get boom() { throw new Error('getter') } }",
+		"return new Proxy({}, { ownKeys() { throw new Error('proxy') } })",
+		"return Object.create(null)",
+		"return [10n]",
+	} {
+		res := runScript(t, code, nil)
+		if strings.Contains(res.Error, "goroutine") || strings.Contains(res.Error, ".go:") || strings.Contains(res.Error, "runtime panic") {
+			t.Errorf("%q: Error = %q leaks Go internals", code, res.Error)
+		}
+		if res.Error != "" {
+			t.Errorf("%q: the run failed after its work was done: %q", code, res.Error)
+		}
+		if !json.Valid(res.Result) {
+			t.Errorf("%q: Result = %s is not JSON", code, res.Result)
+		}
+	}
+}
+
+// N6: registered names always win; only unregistered then/toJSON/symbols are undefined.
+func TestExecute_RegisteredToolNamedThen(t *testing.T) {
+	t.Parallel()
+	var n atomic.Int64
+	res, err := newTestExecutor(t).Execute(context.Background(), mcp.ExecuteParams{
+		Code:        "return [typeof tools.svc.then, typeof tools.svc.other, typeof tools.svc.toJSON, typeof tools.svc.undeclared]",
+		ServerTools: map[string][]mcp.Tool{"svc": {{Name: "then"}, {Name: "other"}}},
+		CallTool:    countingCaller(&n),
+	})
+	if err != nil || res.Error != "" {
+		t.Fatalf("Execute: %v / %q", err, res.Error)
+	}
+	if string(res.Result) != `["function","function","undefined","function"]` {
+		t.Errorf("Result = %s", res.Result)
+	}
+	res = runScript(t, "return [typeof tools.svc.then, typeof tools.svc.toJSON, typeof tools.svc[Symbol.toPrimitive]]", nil)
+	if string(res.Result) != `["undefined","undefined","undefined"]` {
+		t.Errorf("unregistered then: Result = %s, Error = %q", res.Result, res.Error)
+	}
+}
+
+// N9: Errors resolved from a promise or nested in a result are reduced to {name, message}.
+func TestExecute_ErrorsInResultsAreReduced(t *testing.T) {
+	t.Parallel()
+	runCases(t, []scriptCase{
+		{name: "ResolvedPromiseOfError", code: "Promise.resolve(new TypeError('x'))", want: `{"name":"TypeError","message":"x"}`, wantCalls: 0},
+		{name: "ErrorInArray", code: "return [new Error('a'), 1]", want: `[{"name":"Error","message":"a"},1]`, wantCalls: 0},
+		{name: "ErrorInObject", code: "return { err: new RangeError('b') }", want: `{"err":{"name":"RangeError","message":"b"}}`, wantCalls: 0},
+		{name: "AsyncMainReturningError", code: "async function main() { return new Error('c') }\nmain()", want: `{"name":"Error","message":"c"}`, wantCalls: 0},
+	})
+}
+
+// N10: the container pass-through check sees the whole string, NUL included.
+func TestExecute_ContainerStringWithNULIsAString(t *testing.T) {
+	t.Parallel()
+	runCases(t, []scriptCase{
+		{name: "ObjectThenNUL", code: `return '{"a":1}\u0000junk'`, want: `"{\"a\":1}\u0000junk"`, wantCalls: 0},
+		{name: "ArrayThenNUL", code: `return '[1]\u0000'`, want: `"[1]\u0000"`, wantCalls: 0},
+		{name: "PlainContainerString", code: `return '[1, 2]'`, want: `[1, 2]`, wantCalls: 0},
+	})
+}
+
+// N7: isError is decoded on its own, whatever else is malformed.
+func TestExecute_IsErrorSurvivesMalformedContent(t *testing.T) {
+	t.Parallel()
+	for _, result := range []string{
+		`{"isError":true,"content":"oops"}`,
+		`{"isError":true,"content":[{"type":"text","text":5}]}`,
+		`{"isError":true,"content":{"a":1},"structuredContent":3}`,
+	} {
+		caller := func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
+			return json.RawMessage(result), nil
+		}
+		res := runScript(t, "try { await tools.svc.read({}); return 'resolved' } catch (e) { return 'err:' + e.message }", caller)
+		if res.Error != "" || !strings.HasPrefix(string(res.Result), `"err:`) {
+			t.Errorf("%s: Result = %s, Error = %q, want a rejection", result, res.Result, res.Error)
+		}
+		if len(res.ToolCalls) != 1 || res.ToolCalls[0].Status != "error" {
+			t.Errorf("%s: ToolCalls = %+v, want status error", result, res.ToolCalls)
+		}
 	}
 }

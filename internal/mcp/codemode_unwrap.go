@@ -55,16 +55,36 @@ func parseToolResult(raw jsonx.RawMessage) (toolResultShape, bool) {
 // carrying only the flag, or other fields besides it, is still an error, and
 // it outranks structuredContent.
 func toolResultError(raw jsonx.RawMessage) (string, bool) {
-	var top struct {
-		IsError           bool               `json:"isError"`
+	// The flag is decoded on its own, so a malformed content or
+	// structuredContent member cannot hide it.
+	var flag struct {
+		IsError bool `json:"isError"`
+	}
+	if err := jsonx.Unmarshal(raw, &flag); err != nil || !flag.IsError {
+		return "", false
+	}
+	var body struct {
 		Content           []toolContentBlock `json:"content"`
 		StructuredContent jsonx.RawMessage   `json:"structuredContent"`
 	}
-	if err := jsonx.Unmarshal(raw, &top); err != nil || !top.IsError {
-		return "", false
+	if err := jsonx.Unmarshal(raw, &body); err != nil {
+		// Content that is not the expected shape: fall back to the pieces
+		// that do decode on their own.
+		var content struct {
+			Content []toolContentBlock `json:"content"`
+		}
+		if jsonx.Unmarshal(raw, &content) == nil {
+			body.Content = content.Content
+		}
+		var structured struct {
+			StructuredContent jsonx.RawMessage `json:"structuredContent"`
+		}
+		if jsonx.Unmarshal(raw, &structured) == nil {
+			body.StructuredContent = structured.StructuredContent
+		}
 	}
-	texts := make([]string, 0, len(top.Content))
-	for _, c := range top.Content {
+	texts := make([]string, 0, len(body.Content))
+	for _, c := range body.Content {
 		if c.Type == "text" && c.Text != "" {
 			texts = append(texts, c.Text)
 		}
@@ -72,7 +92,7 @@ func toolResultError(raw jsonx.RawMessage) (string, bool) {
 	if len(texts) > 0 {
 		return boundErrorText(strings.Join(texts, "\n")), true
 	}
-	if sc := bytes.TrimSpace(top.StructuredContent); len(sc) > 0 && !bytes.Equal(sc, []byte("null")) {
+	if sc := bytes.TrimSpace(body.StructuredContent); len(sc) > 0 && !bytes.Equal(sc, []byte("null")) {
 		return boundErrorText(string(sc)), true
 	}
 	return "tool returned an error", true

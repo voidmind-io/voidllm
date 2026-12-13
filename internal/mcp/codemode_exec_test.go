@@ -1252,7 +1252,7 @@ func TestExecute_CompileErrorsReportScriptLines(t *testing.T) {
 	} {
 		var n atomic.Int64
 		res := runScript(t, code, countingCaller(&n))
-		if !strings.Contains(res.Error, "SyntaxError") || !strings.Contains(res.Error, "code_mode.js:2:") {
+		if !strings.Contains(res.Error, "SyntaxError") || !strings.Contains(res.Error, "code_mode.js:2") {
 			t.Errorf("code %q: result.Error = %q, want a SyntaxError at script line 2", code, res.Error)
 		}
 		if n.Load() != 0 {
