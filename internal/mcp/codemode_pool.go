@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -87,6 +89,9 @@ func (p *RuntimePool) Timeout() time.Duration {
 // runtime's filesystem root is a fresh empty directory without write
 // permission, removed again by discard.
 func (p *RuntimePool) newRuntime(ctx context.Context, rebuild bool) (*qjs.Runtime, error) {
+	if err := os.MkdirAll(p.rootDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create runtime directory: %w", err)
+	}
 	dir, err := os.MkdirTemp(p.rootDir, "rt-*")
 	if err != nil {
 		return nil, fmt.Errorf("create runtime filesystem: %w", err)
@@ -121,27 +126,24 @@ func (p *RuntimePool) newRuntime(ctx context.Context, rebuild bool) (*qjs.Runtim
 // discard closes rt and removes its filesystem root. A runtime damaged by the
 // script can fail to shut down cleanly; that failure is contained here and
 // never reaches the caller.
-func (p *RuntimePool) discard(rt *qjs.Runtime) {
+func (p *RuntimePool) discard(rt *qjs.Runtime, expectFailure bool) {
 	if rt == nil {
 		return
 	}
 	// A runtime whose context has already ended (time limit, caller
-	// cancellation) cannot be shut down cleanly by the binding; that is
-	// expected and closeEngine below frees it. Any other failure is not.
-	ended := rt.Context() != nil && rt.Context().Err() != nil
+	// cancellation) or whose run failed cannot be shut down cleanly by the
+	// binding; that is expected, a script can cause it at will, and
+	// closeEngine below frees the runtime. Any other failure is not expected.
+	expectFailure = expectFailure || (rt.Context() != nil && rt.Context().Err() != nil)
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				level := slog.LevelWarn
-				if ended {
-					level = slog.LevelDebug
-				}
-				slog.LogAttrs(context.Background(), level, "code mode runtime shutdown failed")
+				slog.LogAttrs(context.Background(), shutdownLevel(expectFailure), "code mode runtime shutdown failed")
 			}
 		}()
 		rt.Close()
 	}()
-	closeEngine(rt)
+	closeEngine(rt, expectFailure)
 	p.mu.Lock()
 	dir, ok := p.dirs[rt]
 	delete(p.dirs, rt)
@@ -170,7 +172,7 @@ func (p *RuntimePool) acquire(ctx context.Context, limit time.Duration) (*qjs.Ru
 	case slot := <-p.pool:
 		// Discard the slot runtime: create a fresh runtime bound to the
 		// caller's context so that cancellation terminates the WASM instance.
-		p.discard(slot)
+		p.discard(slot, false)
 		rc := newRunContext(ctx, limit)
 		rt, err := p.newRuntime(rc.ctx, false)
 		if err != nil {
@@ -207,12 +209,13 @@ func newRunContext(parent context.Context, limit time.Duration) *runContext {
 }
 
 // Release returns a pool slot after execution completes. The used runtime is
-// always discarded (regardless of the healthy flag) because Code Mode never
-// reuses a runtime, and a fresh replacement is placed back into the pool to
-// maintain the concurrency limit. A failure while shutting the used runtime
+// always discarded because Code Mode never reuses a runtime, and a fresh
+// replacement is placed back into the pool to maintain the concurrency limit.
+// healthy only tells whether a shutdown failure is to be expected: a run that
+// failed inside the engine reports it at debug level instead of as a warning. A failure while shutting the used runtime
 // down is contained and does not affect the replacement.
-func (p *RuntimePool) Release(rt *qjs.Runtime, _ bool) {
-	p.discard(rt)
+func (p *RuntimePool) Release(rt *qjs.Runtime, healthy bool) {
+	p.discard(rt, !healthy)
 	fresh, err := p.newRuntime(context.Background(), false)
 	if err != nil {
 		slog.LogAttrs(context.Background(), slog.LevelWarn, "code mode runtime replacement failed")
@@ -222,7 +225,7 @@ func (p *RuntimePool) Release(rt *qjs.Runtime, _ bool) {
 	case p.pool <- fresh:
 	default:
 		// Pool is full (should not occur with correct Acquire/Release pairing).
-		p.discard(fresh)
+		p.discard(fresh, false)
 	}
 }
 
@@ -232,9 +235,8 @@ func (p *RuntimePool) Release(rt *qjs.Runtime, _ bool) {
 func (p *RuntimePool) Close() {
 	close(p.pool)
 	for rt := range p.pool {
-		p.discard(rt)
+		p.discard(rt, false)
 	}
-	liveRoots.Delete(p.rootDir)
 	removeRuntimeDir(p.rootDir)
 }
 
@@ -253,76 +255,118 @@ func removeRuntimeDir(dir string) {
 	}
 }
 
+// shutdownLevel is the log level for a failed runtime shutdown.
+func shutdownLevel(expected bool) slog.Level {
+	if expected {
+		return slog.LevelDebug
+	}
+	return slog.LevelWarn
+}
+
+// engineFieldMissing makes the warning about an unreadable engine field appear
+// once per process.
+var engineFieldMissing sync.Once
+
 // closeEngine closes the WASM runtime that backs rt. The binding's own Close
 // cannot free a runtime whose module was already stopped (by the time limit)
 // or damaged by the script, and the engine's memory would stay allocated.
 // The binding does not expose the underlying runtime, so it is read from
-// the struct field; if the field is missing in a future version of the
-// binding the lookup fails and nothing is closed, which is caught by the
-// memory tests.
-func closeEngine(rt *qjs.Runtime) {
-	defer func() { _ = recover() }()
+// the struct field. If the field is missing or of another type in a future
+// version of the binding, nothing can be closed and a warning is logged once.
+func closeEngine(rt *qjs.Runtime, expectFailure bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.LogAttrs(context.Background(), shutdownLevel(expectFailure), "code mode engine close failed")
+		}
+	}()
 	f := reflect.ValueOf(rt).Elem().FieldByName("wrt")
-	if !f.IsValid() {
+	var wrt wazero.Runtime
+	if f.IsValid() && f.CanAddr() {
+		wrt, _ = reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Interface().(wazero.Runtime)
+	}
+	if wrt == nil {
+		engineFieldMissing.Do(func() {
+			slog.LogAttrs(context.Background(), slog.LevelWarn, "code mode engine field not found; runtimes are not freed")
+		})
 		return
 	}
-	wrt, ok := reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Interface().(wazero.Runtime)
-	if !ok || wrt == nil {
-		return
+	if err := wrt.Close(context.Background()); err != nil {
+		slog.LogAttrs(context.Background(), shutdownLevel(expectFailure), "code mode engine close failed",
+			slog.String("error", err.Error()))
 	}
-	_ = wrt.Close(context.Background())
 }
 
-// runtimeDirPrefix starts the name of every pool's runtime directory; the
-// process id follows it.
+// runtimeDirPrefix starts the name of every pool's runtime directory. The
+// process id and a random token of the process follow it.
 const runtimeDirPrefix = "voidllm-runtime-"
 
-// rootsMu serialises the cleanup of stale directories with the creation of a
-// new pool's directory, so a directory is never removed before it is
-// registered.
-var rootsMu sync.Mutex
+// staleDirAge is how long a runtime directory of another process must have
+// gone unused before it is removed although its process id may be alive.
+const staleDirAge = 24 * time.Hour
 
-// createRootDir removes stale runtime directories and creates and registers
-// the runtime directory of a new pool.
+// processToken identifies this process among others that may share a
+// temporary directory and a process id (separate process namespaces, or a
+// restarted container).
+var processToken = newProcessToken()
+
+// newProcessToken returns a random token for this process. If no randomness
+// is available the time is used; the token only has to differ between
+// processes.
+func newProcessToken() string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// createRootDir removes stale runtime directories and creates the runtime
+// directory of a new pool.
 func createRootDir() (string, error) {
-	rootsMu.Lock()
-	defer rootsMu.Unlock()
 	removeStaleRuntimeDirs()
-	dir, err := os.MkdirTemp("", runtimeDirPrefix+strconv.Itoa(os.Getpid())+"-*")
+	dir, err := os.MkdirTemp("", runtimeDirPrefix+strconv.Itoa(os.Getpid())+"-"+processToken+"-*")
 	if err != nil {
 		return "", fmt.Errorf("create runtime directory: %w", err)
 	}
-	liveRoots.Store(dir, struct{}{})
 	return dir, nil
 }
 
-// liveRoots holds the runtime directories of the pools of this process.
-var liveRoots sync.Map
-
-// removeStaleRuntimeDirs deletes runtime directories left behind by a process
-// that ended without closing its pool. A directory belongs to a live pool when
-// it is registered here or when the process named in it is still running.
+// removeStaleRuntimeDirs deletes runtime directories that were left behind by
+// another process. A directory carrying this process's token is never touched.
+// Another process's directory is removed when the process named in it is gone,
+// or when it has not been modified for staleDirAge (the process id may belong
+// to an unrelated process or another namespace). A pool whose directory is
+// removed anyway recreates it on its next use.
 func removeStaleRuntimeDirs() {
 	matches, err := filepath.Glob(filepath.Join(os.TempDir(), runtimeDirPrefix+"*"))
 	if err != nil {
 		return
 	}
 	for _, dir := range matches {
-		if _, live := liveRoots.Load(dir); live {
+		parts := strings.SplitN(strings.TrimPrefix(filepath.Base(dir), runtimeDirPrefix), "-", 3)
+		if len(parts) < 3 || parts[1] == processToken {
 			continue
 		}
-		rest := strings.TrimPrefix(filepath.Base(dir), runtimeDirPrefix)
-		pidText, _, _ := strings.Cut(rest, "-")
-		pid, err := strconv.Atoi(pidText)
+		pid, err := strconv.Atoi(parts[0])
 		if err != nil {
 			continue
 		}
-		if pid != os.Getpid() {
-			proc, err := os.FindProcess(pid)
-			if err != nil || !errors.Is(proc.Signal(syscall.Signal(0)), os.ErrProcessDone) {
+		if processAlive(pid) {
+			info, err := os.Stat(dir)
+			if err != nil || time.Since(info.ModTime()) < staleDirAge {
 				continue
 			}
 		}
 		removeRuntimeDir(dir)
 	}
+}
+
+// processAlive reports whether a process with the given id may be running. It
+// is conservative: where liveness cannot be determined it answers true.
+func processAlive(pid int) bool {
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return true
+	}
+	return !errors.Is(proc.Signal(syscall.Signal(0)), os.ErrProcessDone)
 }

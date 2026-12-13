@@ -236,13 +236,14 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 		logMu    sync.Mutex
 		toolLogs []ToolCallLog
 		logs     consoleSink
+		panicked bool
 	)
 
 	// The runtime is released first and the context ended afterwards: ending
 	// it first would make shutting the runtime down fail. Runtimes are never
 	// reused across executions, which prevents JS state leaking between users.
 	defer func() {
-		e.pool.Release(rt, false)
+		e.pool.Release(rt, !panicked)
 		rc.cancel()
 	}()
 
@@ -253,14 +254,12 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 	// ends during setup is covered as well.
 	defer func() {
 		if r := recover(); r != nil {
+			panicked = true
 			result.DurationMS = time.Since(start).Milliseconds()
 			result.ToolCalls = snapshotToolLogs(&logMu, toolLogs)
 			result.Logs = logs.snapshot()
 			result.ErrorKind = kindFromContext(ctx)
 			result.Error = interruptedText(ctx, "runtime panic")
-			if result.ErrorKind != ErrorKindNone {
-				result.Error += ": " + string(result.ErrorKind)
-			}
 			res = result
 			retErr = nil
 		}

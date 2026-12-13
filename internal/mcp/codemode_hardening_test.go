@@ -455,6 +455,10 @@ func TestExecute_ConstructorsKeepInstanceChecks(t *testing.T) {
 	if string(res.Result) != "true" {
 		t.Errorf("Function constructor not refused: result=%s error=%q", res.Result, res.Error)
 	}
+	res = runCode(t, exec, "try { const f = () => 1; f.constructor = 1; return 'assigned' } catch (e) { return 'refused' }")
+	if string(res.Result) != `"refused"` {
+		t.Errorf("assigning constructor: result=%s", res.Result)
+	}
 	res = runCode(t, exec, "try { (() => 1).constructor('return 1')(); return 'ran' } catch (e) { return 'refused' }")
 	if string(res.Result) != `"refused"` {
 		t.Errorf("result=%s", res.Result)
@@ -699,32 +703,66 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-func TestNewRuntimePool_RemovesLeftoverDirectories(t *testing.T) {
-	// A directory named for this process but owned by no pool was left by an
-	// earlier run (a restarted container reuses the process id).
-	leftover, err := os.MkdirTemp("", fmt.Sprintf("voidllm-runtime-%d-*", os.Getpid()))
-	if err != nil {
-		t.Fatal(err)
+func TestNewRuntimePool_RemovesOnlyDirectoriesOfOtherDeadOrIdleProcesses(t *testing.T) {
+	mk := func(name string, age time.Duration) string {
+		dir, err := os.MkdirTemp("", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		if age > 0 {
+			old := time.Now().Add(-age)
+			if err := os.Chtimes(dir, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
 	}
-	if err := os.Mkdir(filepath.Join(leftover, "rt-1"), 0o500); err != nil {
-		t.Fatal(err)
-	}
-	other, err := os.MkdirTemp("", "voidllm-runtime-notapid-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(other) })
+	pid := os.Getpid()
+	deadProcess := mk("voidllm-runtime-2147483646-aaaaaaaa-*", 0)
+	otherNamespaceFresh := mk(fmt.Sprintf("voidllm-runtime-%d-bbbbbbbb-*", pid), 0)
+	otherNamespaceIdle := mk(fmt.Sprintf("voidllm-runtime-%d-cccccccc-*", pid), 48*time.Hour)
+	notARuntimeDir := mk("voidllm-runtime-notapid-*", 48*time.Hour)
 
 	pool, err := mcp.NewRuntimePool(1, 32, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
-		_ = os.RemoveAll(leftover)
-		t.Errorf("leftover directory still present: %v", err)
+
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	if exists(deadProcess) {
+		t.Error("directory of a process that is gone was kept")
 	}
-	if _, err := os.Stat(other); err != nil {
-		t.Errorf("a directory that is not a runtime directory was removed: %v", err)
+	if !exists(otherNamespaceFresh) {
+		t.Error("recent directory carrying another token and a live pid was removed")
+	}
+	if exists(otherNamespaceIdle) {
+		t.Error("long unused directory of another token was kept")
+	}
+	if !exists(notARuntimeDir) {
+		t.Error("a directory that is not a runtime directory was removed")
+	}
+	// A second pool in the same process must not remove the first one's directory.
+	second, err := mcp.NewRuntimePool(1, 32, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(second.Close)
+	assertHealthy(t, mcp.NewExecutor(pool))
+}
+
+func TestExecute_TimeoutTextIsTheSameOnEveryPath(t *testing.T) {
+	t.Parallel()
+	exec, _ := newLimitedExecutor(t, 2, 1*time.Second)
+	for name, code := range map[string]string{
+		"busy loop":     "while (true) {}",
+		"never settles": "await new Promise(() => {})",
+		"in toJSON":     "return {toJSON() { while (true) {} }}",
+	} {
+		res := runCode(t, exec, code)
+		if res.Error != "execution time limit exceeded" || res.ErrorKind != mcp.ErrorKindTimeout {
+			t.Errorf("%s: error=%q kind=%q", name, res.Error, res.ErrorKind)
+		}
 	}
 }

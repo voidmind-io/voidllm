@@ -75,17 +75,17 @@ Code Mode runs code written by the caller inside a sandbox that has known limits
 What it enforces:
 - Filesystem: each execution gets its own empty, read-only directory as its filesystem root, removed when the execution ends, so nothing carries over between executions. A process running as root is not bound by directory permissions; there, files written during one execution are still deleted when it ends
 - Network: no network access (tool calls go through the Go host function, not HTTP)
-- Time: an enforced limit (default 30s) per execution. An execution still running at the limit is stopped and reported as a timeout, and the caller cancelling the request stops it too. A tool call in progress is stopped at the limit only if the upstream call honours the execution context, which calls to HTTP MCP servers do; a tool served in-process by VoidLLM itself is stopped only if its handler honours the context
+- Time: an enforced limit (default 30s) per execution. An execution still running at the limit is stopped and reported as a timeout. A client that disconnects does not stop a running execution; it ends at the time limit (the server does not signal a disconnect to the handler). Shutting the server down does stop it. A tool call in progress is stopped at the limit only if the upstream call honours the execution context, which calls to HTTP MCP servers do; a tool served in-process by VoidLLM itself is stopped only if its handler honours the context
 - Console output is capped (1000 entries, 256 KB in total, 64 KB per entry, counted in bytes); once the cap is reached a final `[logs truncated]` entry is added and further output is dropped. A run that times out keeps the output written before the limit
 - The tool bridge is not reachable from scripts as a global; tools are called through `tools`
 - Configurable max tool calls (default 50)
 - Failures inside the runtime (for example unbounded recursion) end that execution with an error and never affect other executions
 
 What it does not guarantee:
-- **Memory.** The memory limit (default 16MB) is applied by the engine to each single allocation. It does not cap the total an execution holds across many allocations, so a script can use far more than the limit until the time limit ends it. Size the pool and the time limit with that in mind
+- **Memory.** The memory limit (default 16MB) is applied by the engine to each single allocation. It does not cap the total an execution holds across many allocations, so a script can use far more than the limit until the time limit ends it: a single execution has been measured at up to about 1.7 GB within 200 ms. Size the host and the pool accordingly, and enable Code Mode only for trusted keys
 - **Host modules.** The engine's built-in host modules (`qjs:std`, `qjs:os`, `qjs:bjson`) cannot be switched off in the engine. VoidLLM blocks them with a source filter that refuses code containing a dynamic `import(` call (whitespace and comments between the word and the parenthesis do not hide it), and removes `eval` and the `Function` constructors, which could otherwise build such a call from a string. This is an additional hurdle, not a boundary
 - The filter is deliberately conservative. It also refuses the text `import(` inside strings and comments and a method named `import` declared in an object or class, with the error "dynamic import is not available in Code Mode". Calling such a method with a dot (`obj.import(x)`) is fine; to use the word otherwise, build it dynamically, for example `obj['imp' + 'ort'](x)`
-- `new Function(...)` and `eval(...)` are refused: `Function` still exists, so `instanceof Function` and `Function.prototype` keep working, but calling it throws
+- `new Function(...)` and `eval(...)` are refused: `Function` still exists, so `instanceof Function` and `Function.prototype` keep working, but calling it throws, as does assigning to `fn.constructor`. `Error.captureStackTrace` is a no-op and `Error.prepareStackTrace` cannot be set
 
 ## Per-Tool Blocklist
 
