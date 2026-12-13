@@ -259,7 +259,7 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 			result.ToolCalls = snapshotToolLogs(&logMu, toolLogs)
 			result.Logs = logs.snapshot()
 			result.ErrorKind = kindFromContext(ctx)
-			result.Error = interruptedText(ctx, "runtime panic")
+			result.Error = interruptedText(ctx, panicText(r))
 			res = result
 			retErr = nil
 		}
@@ -506,6 +506,9 @@ func (e *Executor) Execute(ctx context.Context, params ExecuteParams) (res *Exec
 
 	if evalErr != nil {
 		result.Error = relocateScriptLines(evalErr.Error(), fileName, lineOffset, scriptLines)
+		if isBrokenSandboxError(result.Error) {
+			result.Error = stackOverflowText
+		}
 		if ctx.Err() != nil {
 			result.Error = interruptedText(ctx, "")
 		}
@@ -561,20 +564,18 @@ func (h *sandboxHelpers) call(fn *qjs.Value, args ...*qjs.Value) (string, error)
 // finish turns the script's completion value into its JSON result. A Promise
 // or other thenable is followed to its settled value without blocking: the
 // engine has already drained its jobs once the script ended, so a promise that
-// is still pending now can never settle and is reported as such. Encoding
-// never fails a run that got this far: a value that cannot be encoded is
-// reduced (note says how) and a failure inside the encoder itself yields null.
+// is still pending now can never settle and is reported as such. A value that
+// cannot be encoded is reduced (note says how); a fault of the engine itself
+// while reading the result fails the run.
 func (h *sandboxHelpers) finish(rt *qjs.Runtime, v *qjs.Value) (raw jsonx.RawMessage, note string, err error) {
 	nullNote := "the result could not be encoded as JSON and was returned as null"
-	defer func() {
-		if r := recover(); r != nil {
-			raw, note, err = jsonx.RawMessage("null"), nullNote, nil
-		}
-	}()
 
+	// A fault of the engine while reading the result (a trap panics, a failed
+	// call returns an error) is a failed run, never a null result; a panic
+	// reaches the recovery in Execute.
 	out, callErr := h.encode(rt, v)
 	if callErr != nil {
-		return jsonx.RawMessage("null"), nullNote, nil
+		return nil, "", callErr
 	}
 	switch {
 	case out == "P":
@@ -943,6 +944,53 @@ func relocateScriptLines(msg, fileName string, lineOffset, scriptLines int) stri
 		lines[i] = m[1] + "code_mode.js:" + strconv.Itoa(line-lineOffset) + m[3]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// stackOverflowText is the error reported when a script exhausts the call
+// stack of the sandbox engine.
+const stackOverflowText = "RangeError: Maximum call stack size exceeded"
+
+// panicText returns the error text for a run that ended in a recovered panic.
+// The engine's call stack is fixed and its own overflow check cannot be
+// enabled in the WebAssembly build, so unbounded recursion ends in a trap of
+// the engine (an out of bounds access or an unreachable instruction). That
+// trap is reported as a stack overflow; any other panic keeps a generic text
+// and its content is never returned. A script can raise such a trap on
+// purpose, so it can make its own run report this message; that only affects
+// that script's own output. The panic text is deliberately not logged, as
+// script errors can carry user data.
+func panicText(r any) string {
+	err, ok := r.(error)
+	if !ok {
+		return "runtime panic"
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "wasm error: out of bounds memory access") || strings.Contains(msg, "wasm error: unreachable") {
+		return stackOverflowText
+	}
+	return "runtime panic"
+}
+
+// isBrokenSandboxError reports whether msg, a relocated engine error, is the
+// "not an object" TypeError raised by the executor's own code. A script that
+// overflows the call stack damages the engine state without trapping, and the
+// failure then surfaces in the preamble or in the executor's closing wrapper.
+// Such an error has frames only inside that internal code; an error thrown by
+// the script always carries a frame at one of its own lines, because frames are
+// named with a per-run random token. A script can still deliberately arrange
+// for its own run to report the stack overflow message, which is acceptable as
+// it only affects that script's own output.
+func isBrokenSandboxError(msg string) bool {
+	lines := strings.Split(strings.TrimRight(msg, "\n"), "\n")
+	if len(lines) < 2 || lines[0] != "TypeError: not an object" {
+		return false
+	}
+	for _, l := range lines[1:] {
+		if !strings.HasPrefix(strings.TrimSpace(l), "at ") || !strings.HasSuffix(l, "code_mode.js:internal)") {
+			return false
+		}
+	}
+	return true
 }
 
 // snapshotToolLogs returns a copy of the accumulated tool call logs under the
