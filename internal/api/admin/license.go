@@ -75,6 +75,16 @@ type licenseResponse struct {
 	// OTel) were enabled at startup and a restart is needed to disable them
 	// after the license expired.
 	RestartRequired bool `json:"restart_required"`
+	// RedisConfigured is true when Redis is enabled in the configuration.
+	RedisConfigured bool `json:"redis_configured"`
+	// RedisActive is true when this instance uses Redis. It is decided at
+	// startup; Redis is inactive when configured without a license that
+	// includes multi-instance support.
+	RedisActive bool `json:"redis_active"`
+	// RedisRestartRequired is true when Redis is configured but inactive and
+	// the current license now includes multi-instance support, so a restart
+	// activates Redis.
+	RedisRestartRequired bool `json:"redis_restart_required"`
 }
 
 // SetLicense handles PUT /api/v1/settings/license.
@@ -222,7 +232,10 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 		MaxTeams:         lic.MaxTeams(),
 		FallbackMaxDepth: h.FallbackMaxDepth,
 		Trial:            license.IsTrial(lic),
+		RedisConfigured:  h.RedisConfigured,
+		RedisActive:      h.RedisActive,
 	}
+	resp.RedisRestartRequired = h.RedisConfigured && !h.RedisActive && license.MultiInstanceEnabled(lic)
 	if lic.Edition() == license.EditionCommunity && h.LicenseExpiry.Expired() {
 		resp.Expired = true
 		resp.RestartRequired = h.LicenseExpiry.RestartRequired()

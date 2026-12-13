@@ -67,6 +67,8 @@ postgresql:
 
 ### With Redis (multi-instance)
 
+Redis requires an Enterprise license (or trial). Without it VoidLLM ignores Redis and runs single-instance: rate limits and budgets are per pod, so N replicas are N times looser. Restart the pods after a license change.
+
 ```yaml
 redis:
   enabled: true

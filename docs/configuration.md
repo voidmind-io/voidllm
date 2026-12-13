@@ -700,6 +700,15 @@ Required for multi-instance deployments. Enables distributed rate limiting,
 shared token and cost budgets, and instant cache invalidation across
 instances. Single-instance deployments don't need Redis.
 
+Redis requires an Enterprise license or an active trial. Without one, VoidLLM
+still starts, logs one warning and runs exactly as if Redis were not
+configured: no Redis connection is made, and rate limits, budgets and caches
+are enforced per instance, so with N replicas they are N times looser. The
+license is evaluated at startup only. After activating or renewing a license
+that adds multi-instance support, restart VoidLLM to start using Redis; the
+License page and `GET /api/v1/license` (`redis_configured`, `redis_active`,
+`redis_restart_required`) show the state.
+
 ```yaml
 redis:
   enabled: false

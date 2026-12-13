@@ -149,6 +149,7 @@ func TestDevLicense_FeaturesContainsAllConstants(t *testing.T) {
 		license.FeatureMultiOrg,
 		license.FeatureCostReports,
 		license.FeatureFallbackChains,
+		license.FeatureMultiInstance,
 	}
 
 	lic := license.Verify("", true) // devMode=true returns devLicense
@@ -193,5 +194,19 @@ func TestCostBudgetsEnabled(t *testing.T) {
 	}
 	if !license.CostBudgetsEnabled(license.Verify("", true)) {
 		t.Error("license.CostBudgetsEnabled(dev) = false, want true")
+	}
+}
+
+// TestMultiInstanceEnabled verifies the gate helper for each edition.
+func TestMultiInstanceEnabled(t *testing.T) {
+	t.Parallel()
+	if license.MultiInstanceEnabled(nil) {
+		t.Error("nil license must not enable multi-instance")
+	}
+	if license.MultiInstanceEnabled(license.Verify("", false)) {
+		t.Error("community license must not enable multi-instance")
+	}
+	if !license.MultiInstanceEnabled(license.Verify("", true)) {
+		t.Error("dev license must enable multi-instance")
 	}
 }

@@ -161,6 +161,41 @@ func (s *dbUsageSeeder) QueryUsageTotals(ctx context.Context, from, until, daySt
 	return (*db.DB)(s).QueryUsageTotals(ctx, from, until, dayStart)
 }
 
+// connectRedis connects to Redis when it is configured and lic includes
+// license.FeatureMultiInstance. It returns conn, the client whenever the
+// configuration is usable, and client, the same client only when Redis
+// answered a ping. Without the feature it logs one warning and returns nils
+// without creating a client or dialing, so the instance runs exactly as if
+// Redis were not configured. The decision is made once at startup.
+func connectRedis(ctx context.Context, rc config.RedisConfig, lic license.License, log *slog.Logger) (conn, client *voidredis.Client) {
+	if !rc.Enabled {
+		return nil, nil
+	}
+	if !license.MultiInstanceEnabled(lic) {
+		log.LogAttrs(ctx, slog.LevelWarn, "Redis requires an Enterprise license; running single-instance: rate limits, budgets and caches are per instance")
+		return nil, nil
+	}
+	voidredis.SetLogger(log)
+	conn, err := voidredis.NewUnverified(rc.URL, rc.KeyPrefix)
+	if err != nil {
+		log.LogAttrs(ctx, slog.LevelError, "redis configuration invalid, continuing without redis",
+			slog.String("error", voidredis.Redact(err.Error())),
+		)
+		return nil, nil
+	}
+	pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
+	pingErr := conn.Ping(pingCtx)
+	pingCancel()
+	if pingErr != nil {
+		log.LogAttrs(ctx, slog.LevelError, "redis connection failed, continuing without redis; budgets are shared once redis is reachable",
+			slog.String("error", pingErr.Error()),
+		)
+		return conn, nil
+	}
+	log.LogAttrs(ctx, slog.LevelInfo, "redis connected")
+	return conn, conn
+}
+
 // redisBudgetDrainTimeout bounds how long shutdown waits for the final budget
 // totals to be written to Redis.
 const redisBudgetDrainTimeout = 5 * time.Second
@@ -452,28 +487,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	redisCancel = cancelRedis
 	var redisClient *voidredis.Client
 
-	if cfg.Redis.Enabled {
-		voidredis.SetLogger(log)
-		conn, redisErr := voidredis.NewUnverified(cfg.Redis.URL, cfg.Redis.KeyPrefix)
-		if redisErr != nil {
-			log.LogAttrs(ctx, slog.LevelError, "redis configuration invalid, continuing without redis",
-				slog.String("error", voidredis.Redact(redisErr.Error())),
-			)
-		} else {
-			redisConn = conn
-			pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
-			pingErr := conn.Ping(pingCtx)
-			pingCancel()
-			if pingErr != nil {
-				log.LogAttrs(ctx, slog.LevelError, "redis connection failed, continuing without redis; budgets are shared once redis is reachable",
-					slog.String("error", pingErr.Error()),
-				)
-			} else {
-				redisClient = conn
-				log.LogAttrs(ctx, slog.LevelInfo, "redis connected")
-			}
-		}
-	}
+	redisConn, redisClient = connectRedis(ctx, cfg.Redis, lic, log)
 
 	// Budget counter, seeded from recent usage events: shared through Redis
 	// when Redis is configured, otherwise in the memory of this instance.
@@ -791,6 +805,8 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		AuditLogger:        auditLogger,
 		License:            licHolder,
 		LicenseExpiry:      license.NewExpiryState(startupGated),
+		RedisConfigured:    cfg.Redis.Enabled,
+		RedisActive:        redisConn != nil,
 		Log:                log,
 		SSOProvider:        ssoProvider,
 		SSOConfig:          cfg.Settings.SSO,

@@ -161,6 +161,7 @@ func (devLicense) Features() []string {
 		FeatureMultiOrg,
 		FeatureCostReports,
 		FeatureFallbackChains,
+		FeatureMultiInstance,
 	}
 }
 

@@ -300,6 +300,32 @@ function LinkButton({ href, variant, children }: LinkButtonProps) {
 // ---------------------------------------------------------------------------
 
 function LicenseStatusBanners({ license }: { license: LicenseInfo }) {
+  return (
+    <>
+      <LicenseLifecycleBanner license={license} />
+      <RedisBanner license={license} />
+    </>
+  )
+}
+
+function RedisBanner({ license }: { license: LicenseInfo }) {
+  if (license.redis_configured !== true || license.redis_active === true) return null
+  return (
+    <div className="mb-6">
+      <Banner
+        variant="warning"
+        title="Redis is configured but inactive. Running single-instance."
+        description={
+          license.redis_restart_required === true
+            ? 'Your license now includes multi-instance support. Restart VoidLLM to start using Redis.'
+            : 'Multi-instance operation with Redis requires an Enterprise license. Rate limits, budgets and caches are per instance until then.'
+        }
+      />
+    </div>
+  )
+}
+
+function LicenseLifecycleBanner({ license }: { license: LicenseInfo }) {
   if (license.expired === true) {
     return (
       <div className="mb-6">

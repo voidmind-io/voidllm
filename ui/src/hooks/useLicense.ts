@@ -15,6 +15,9 @@ export interface LicenseInfo {
   expired?: boolean          // true if a license has expired
   expired_trial?: boolean    // true if the expired license was a trial
   restart_required?: boolean // true if a restart is needed to finish a license change
+  redis_configured?: boolean // true if Redis is enabled in the server config
+  redis_active?: boolean // false if Redis is configured but the license does not allow it
+  redis_restart_required?: boolean // true if a restart will activate Redis under the current license
 }
 
 export interface RequestTrialInput {

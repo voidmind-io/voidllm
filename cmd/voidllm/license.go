@@ -99,6 +99,7 @@ func runLicenseGenerate(args []string) {
 		license.FeatureSSOOIDC,
 		license.FeatureCustomRoles,
 		license.FeatureMultiOrg,
+		license.FeatureMultiInstance,
 	}, ","), "Comma-separated list of feature names to enable")
 	maxOrgs := fs.Int("max-orgs", -1, "Maximum organizations (-1 for unlimited)")
 	maxTeams := fs.Int("max-teams", -1, "Maximum teams (-1 for unlimited)")

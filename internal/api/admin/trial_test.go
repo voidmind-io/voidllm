@@ -668,3 +668,31 @@ func TestSetLicense_EndedTrialRejected(t *testing.T) {
 		t.Errorf("paid key status = %d, want 200: %v", status, body)
 	}
 }
+
+// TestGetLicense_RedisState verifies the redis_* fields: configured but
+// inactive without the feature, and a restart hint once the license gains it.
+func TestGetLicense_RedisState(t *testing.T) {
+	pub, priv := licensetest.NewTestKeypair(t)
+	licensetest.WithTestPublicKey(t, pub)
+
+	app, h, keyCache, _ := setupTrialApp(t, "file:TestGetLicense_RedisState?mode=memory&cache=private")
+	token := addTestKey(t, keyCache, auth.RoleMember, "org-x")
+	h.RedisConfigured = true
+	h.RedisActive = false
+
+	body := getLicenseJSON(t, app, token)
+	if body["redis_configured"] != true || body["redis_active"] != false || body["redis_restart_required"] != false {
+		t.Errorf("community: got %v/%v/%v, want true/false/false", body["redis_configured"], body["redis_active"], body["redis_restart_required"])
+	}
+
+	claims := licensetest.NewEnterpriseClaims([]string{license.FeatureMultiInstance})
+	lic, err := license.ValidateKey(licensetest.SignTestJWT(t, priv, claims))
+	if err != nil {
+		t.Fatalf("ValidateKey: %v", err)
+	}
+	h.License.Store(lic)
+	body = getLicenseJSON(t, app, token)
+	if body["redis_restart_required"] != true {
+		t.Errorf("after license change: redis_restart_required = %v, want true", body["redis_restart_required"])
+	}
+}

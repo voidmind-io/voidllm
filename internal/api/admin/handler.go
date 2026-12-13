@@ -67,6 +67,12 @@ type Handler struct {
 	// LicenseExpiry reports whether the running process saw its license expire.
 	// Nil is treated as "not expired".
 	LicenseExpiry *license.ExpiryState
+	// RedisConfigured is true when Redis is enabled in the configuration.
+	RedisConfigured bool
+	// RedisActive is true when this process uses Redis. It is decided once at
+	// startup and is false when Redis is configured without a license that
+	// includes multi-instance support.
+	RedisActive bool
 	// LicenseHeartbeat starts the license heartbeat when a key is activated at
 	// runtime. Nil disables that behavior (for example in dev mode).
 	LicenseHeartbeat *license.HeartbeatManager

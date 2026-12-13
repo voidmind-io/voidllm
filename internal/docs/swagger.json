@@ -9818,6 +9818,18 @@
                     "description": "MaxTeams is the maximum permitted team count across all organizations.\n-1 means unlimited.",
                     "type": "integer"
                 },
+                "redis_active": {
+                    "description": "RedisActive is true when this instance uses Redis. It is decided at\nstartup; Redis is inactive when configured without a license that\nincludes multi-instance support.",
+                    "type": "boolean"
+                },
+                "redis_configured": {
+                    "description": "RedisConfigured is true when Redis is enabled in the configuration.",
+                    "type": "boolean"
+                },
+                "redis_restart_required": {
+                    "description": "RedisRestartRequired is true when Redis is configured but inactive and\nthe current license now includes multi-instance support, so a restart\nactivates Redis.",
+                    "type": "boolean"
+                },
                 "restart_required": {
                     "description": "RestartRequired is true when startup-gated features (audit logs, SSO,\nOTel) were enabled at startup and a restart is needed to disable them\nafter the license expired.",
                     "type": "boolean"

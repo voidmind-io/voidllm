@@ -31,6 +31,11 @@ const (
 	// model is unavailable, the proxy automatically retries on the configured
 	// fallback model.
 	FeatureFallbackChains = "fallback_chains"
+
+	// FeatureMultiInstance enables running several instances against shared
+	// Redis state (distributed rate limits, shared budgets, cache
+	// invalidation).
+	FeatureMultiInstance = "multi_instance"
 )
 
 // CommunityMaxOrgs is the maximum number of organizations permitted on the
@@ -55,4 +60,10 @@ func CostBudgetsEnabled(lic License) bool {
 // false.
 func MCPUserOAuthEnabled(lic License) bool {
 	return lic != nil && lic.HasFeature(FeatureCostReports)
+}
+
+// MultiInstanceEnabled reports whether lic allows connecting to Redis for
+// multi-instance operation. A nil license reports false.
+func MultiInstanceEnabled(lic License) bool {
+	return lic != nil && lic.HasFeature(FeatureMultiInstance)
 }

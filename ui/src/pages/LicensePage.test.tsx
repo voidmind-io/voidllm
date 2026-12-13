@@ -88,6 +88,26 @@ describe('LicensePage trial request', () => {
     expect(await screen.findByText('Try Enterprise free for 30 days')).toBeInTheDocument()
   })
 
+  it('hints that Redis is configured but inactive without the license', async () => {
+    setupFetch({ ...COMMUNITY, redis_configured: true, redis_active: false, redis_restart_required: false })
+    renderPage()
+    expect(await screen.findByText(/Redis is configured but inactive/)).toBeInTheDocument()
+    expect(screen.getByText(/requires an Enterprise license/)).toBeInTheDocument()
+  })
+
+  it('asks for a restart once the license includes multi-instance support', async () => {
+    setupFetch({ ...COMMUNITY, redis_configured: true, redis_active: false, redis_restart_required: true })
+    renderPage()
+    expect(await screen.findByText(/Restart VoidLLM to start using Redis/)).toBeInTheDocument()
+  })
+
+  it('shows no Redis hint when Redis is active', async () => {
+    setupFetch({ ...COMMUNITY, redis_configured: true, redis_active: true })
+    renderPage()
+    await screen.findByText('Try Enterprise free for 30 days')
+    expect(screen.queryByText(/Redis is configured but inactive/)).not.toBeInTheDocument()
+  })
+
   it('checkboxes are unchecked by default and submit is disabled', async () => {
     setupFetch(COMMUNITY)
     renderPage()

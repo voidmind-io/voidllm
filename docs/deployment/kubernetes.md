@@ -47,7 +47,9 @@ helm install voidllm voidllm/voidllm \
 
 ## With Redis (Multi-Instance)
 
-Redis enables distributed rate limiting, shared token and cost budgets, and instant cache invalidation. Requires an Enterprise license. Without Redis, rate limits and budgets are counted per pod, so each replica would allow the full budget: run only one replica.
+Redis enables distributed rate limiting, shared token and cost budgets, and instant cache invalidation. Requires an Enterprise license (or an active trial). Without Redis, rate limits and budgets are counted per pod, so with N replicas they are N times looser: run only one replica.
+
+If Redis is configured but the license does not include multi-instance support, VoidLLM still starts, logs one warning and runs as if Redis were not configured: no Redis connection is made, and rate limits, budgets and caches are per pod. The license is checked at startup, so restart the pods after activating or renewing a license that adds multi-instance support. The License page in the UI shows when Redis is configured but inactive.
 
 ```bash
 helm install voidllm voidllm/voidllm \

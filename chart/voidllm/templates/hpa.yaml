@@ -1,6 +1,7 @@
 {{- if .Values.autoscaling.enabled }}
 {{/* WARNING: Multi-instance VoidLLM requires PostgreSQL + Redis (Enterprise).
-     Without Redis, rate limits and caches are per-process only. */}}
+     Without Redis (or without an Enterprise license, which makes VoidLLM ignore
+     Redis), rate limits, budgets and caches are per-process only. */}}
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
