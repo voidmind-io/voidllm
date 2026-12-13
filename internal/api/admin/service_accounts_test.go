@@ -20,7 +20,9 @@ import (
 func addTestKeyWithUser(t *testing.T, keyCache *cache.Cache[string, auth.KeyInfo], role, orgID, userID string) string {
 	t.Helper()
 
-	plaintext, err := keygen.Generate(keygen.KeyTypeUser)
+	// A session key stands for the whole user, so keys it issues for that user
+	// are not capped by it; the fixture ID is not a stored key.
+	plaintext, err := keygen.Generate(keygen.KeyTypeSession)
 	if err != nil {
 		t.Fatalf("generate test key: %v", err)
 	}
@@ -28,7 +30,7 @@ func addTestKeyWithUser(t *testing.T, keyCache *cache.Cache[string, auth.KeyInfo
 	hash := keygen.Hash(plaintext, testHMACSecret)
 	keyCache.Set(hash, auth.KeyInfo{
 		ID:      "test-key-id-" + role + "-user",
-		KeyType: keygen.KeyTypeUser,
+		KeyType: keygen.KeyTypeSession,
 		Role:    role,
 		OrgID:   orgID,
 		UserID:  userID,
@@ -120,13 +122,12 @@ func TestCreateServiceAccount(t *testing.T) {
 			wantStatus: fiber.StatusForbidden,
 		},
 		{
-			name:       "member of same org creates SA",
+			name:       "member of same org cannot create org-scoped SA",
 			role:       auth.RoleMember,
 			sameOrg:    true,
 			withUserID: true,
 			body:       map[string]any{"name": "Member Bot"},
-			wantStatus: fiber.StatusCreated,
-			wantField:  "id",
+			wantStatus: fiber.StatusForbidden,
 		},
 		{
 			name:       "member of different org returns 403",

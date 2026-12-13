@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 
@@ -72,7 +73,9 @@ func serviceAccountToResponse(sa *db.ServiceAccountWithCounts) serviceAccountRes
 }
 
 // CreateServiceAccount handles POST /api/v1/orgs/:org_id/service-accounts.
-// System admins and org admins of the target org may create service accounts.
+// System admins and org admins of the target org may create service accounts
+// for any team of the org or for the org itself. Members and team admins must
+// name a team_id of a team they belong to.
 // If team_id is provided, the team must belong to the same org.
 // The caller must be authenticated with a user key; service account keys may not create service accounts.
 //
@@ -123,6 +126,23 @@ func (h *Handler) CreateServiceAccount(c fiber.Ctx) error {
 		}
 		if team.OrgID != orgID {
 			return apierror.NotFound(c, "team not found")
+		}
+	}
+
+	// Below org_admin the service account must be bound to a team the caller
+	// belongs to: an org-scoped service account carries org-level privileges
+	// and a foreign team's service account would act inside that team.
+	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
+		if req.TeamID == nil || *req.TeamID == "" {
+			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "team_id is required to create a service account")
+		}
+		isMember, err := h.DB.IsTeamMember(c.Context(), keyInfo.UserID, *req.TeamID)
+		if err != nil {
+			h.Log.ErrorContext(c.Context(), "create service account: check team membership", slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to verify team membership")
+		}
+		if !isMember {
+			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "you are not a member of the specified team")
 		}
 	}
 
@@ -313,7 +333,10 @@ func (h *Handler) UpdateServiceAccount(c fiber.Ctx) error {
 		return apierror.NotFound(c, "service account not found")
 	}
 
-	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) && existing.CreatedBy != keyInfo.UserID {
+	if ok, err := h.canManageServiceAccount(c.Context(), keyInfo, existing); err != nil {
+		h.Log.ErrorContext(c.Context(), "update service account: check team membership", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to verify team membership")
+	} else if !ok {
 		return apierror.NotFound(c, "service account not found")
 	}
 
@@ -375,7 +398,10 @@ func (h *Handler) DeleteServiceAccount(c fiber.Ctx) error {
 		return apierror.NotFound(c, "service account not found")
 	}
 
-	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) && sa.CreatedBy != keyInfo.UserID {
+	if ok, err := h.canManageServiceAccount(c.Context(), keyInfo, sa); err != nil {
+		h.Log.ErrorContext(c.Context(), "delete service account: check team membership", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to verify team membership")
+	} else if !ok {
 		return apierror.NotFound(c, "service account not found")
 	}
 
@@ -423,4 +449,18 @@ func (h *Handler) DeleteServiceAccount(c fiber.Ctx) error {
 	}
 
 	return c.SendStatus(fiber.StatusNoContent)
+}
+
+// canManageServiceAccount reports whether the caller may rename or delete sa.
+// org_admin and above always may. Below that only the creator may, and only
+// while the creator is still a member of the service account's team; an
+// org-scoped service account has no team and so is left to org admins.
+func (h *Handler) canManageServiceAccount(ctx context.Context, caller *auth.KeyInfo, sa *db.ServiceAccount) (bool, error) {
+	if auth.HasRole(caller.Role, auth.RoleOrgAdmin) {
+		return true, nil
+	}
+	if caller.UserID == "" || sa.CreatedBy != caller.UserID || sa.TeamID == nil || *sa.TeamID == "" {
+		return false, nil
+	}
+	return h.DB.IsTeamMember(ctx, caller.UserID, *sa.TeamID)
 }

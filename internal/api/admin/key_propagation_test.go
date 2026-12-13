@@ -17,6 +17,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/license"
+	"github.com/voidmind-io/voidllm/internal/proxy"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
@@ -92,6 +93,17 @@ func TestKeyChangesReachPeerInstance(t *testing.T) {
 	peerCache := cache.New[string, auth.KeyInfo]()
 	reloader := auth.NewReloader(database, peerCache, log)
 	t.Cleanup(reloader.Stop)
+	// The peer refreshes its allowlist cache before it installs any key, as the
+	// application does.
+	peerAccess := proxy.NewModelAccessCache()
+	reloader.SetBeforeCommit(func(ctx context.Context) error {
+		orgA, teamA, keyA, err := database.LoadAllModelAccess(ctx)
+		if err != nil {
+			return err
+		}
+		peerAccess.Load(orgA, teamA, keyA)
+		return nil
+	})
 	go sub.SubscribeInvalidations(ctx, log, func(channel, payload string) {
 		if channel == voidredis.ChannelKeys {
 			auth.HandleKeyInvalidation(payload, reloader, peerCache)
@@ -153,16 +165,23 @@ func TestKeyChangesReachPeerInstance(t *testing.T) {
 	do("PATCH", keyItemURL(org.ID, created["id"].(string)), map[string]any{"daily_token_limit": float64(4242)})
 	waitPeer(hash, func(ki auth.KeyInfo) bool { return ki.DailyTokenLimit == 4242 })
 
+	if err := database.SetKeyModelAccess(ctx, created["id"].(string), []string{testModelName}); err != nil {
+		t.Fatalf("SetKeyModelAccess: %v", err)
+	}
+	before := reloadCount()
 	rotated := do("POST", keyItemURL(org.ID, created["id"].(string))+"/rotate", map[string]any{})
 	newKey := rotated["new_key"].(map[string]any)["key"].(string)
-	// Rotation must not publish a reload: a peer must not admit the new key
-	// before its copied allowlists are loaded.
-	before := reloadCount()
-	time.Sleep(300 * time.Millisecond)
-	if got := reloadCount(); got != before {
-		t.Errorf("reload published after rotate: %d -> %d", before, got)
+	newID := rotated["new_key"].(map[string]any)["id"].(string)
+	// Rotation publishes a reload. By the time the peer has the new key in its
+	// cache, its allowlist cache already holds the copied allowlist.
+	waitPeer(keygen.Hash(newKey, testHMACSecret), func(auth.KeyInfo) bool { return true })
+	if got := reloadCount(); got <= before {
+		t.Errorf("no reload published after rotate: %d -> %d", before, got)
 	}
-	if _, hit := peerCache.Get(keygen.Hash(newKey, testHMACSecret)); hit {
-		t.Error("peer cached the rotated key without a reload")
+	if !peerAccess.Check(org.ID, team.ID, newID, testModelName, testModelName) {
+		t.Errorf("peer denies the model on the rotated key's own allowlist")
+	}
+	if peerAccess.Check(org.ID, team.ID, newID, testConflictModelName, testConflictModelName) {
+		t.Errorf("peer admitted the rotated key without its copied allowlist")
 	}
 }

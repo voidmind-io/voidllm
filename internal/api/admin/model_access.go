@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/gofiber/fiber/v3"
@@ -297,11 +298,15 @@ func (h *Handler) SetKeyModelAccess(c fiber.Ctx) error {
 	orgID := c.Params("org_id")
 	keyID := c.Params("key_id")
 
-	if _, ok := requireOrgAccess(c, orgID); !ok {
+	keyInfo, ok := requireOrgAccess(c, orgID)
+	if !ok {
 		return nil
 	}
 
 	if err := h.requireKeyBelongsToOrg(c, keyID, orgID); err != nil {
+		return handled(err)
+	}
+	if err := h.requireKeyOwnerAuthority(c, keyInfo, keyID); err != nil {
 		return handled(err)
 	}
 
@@ -318,6 +323,19 @@ func (h *Handler) SetKeyModelAccess(c fiber.Ctx) error {
 	if len(req.Models) > 0 {
 		if err := h.requireSubsetOfKeyEffectiveModels(c, orgID, keyID, req.Models); err != nil {
 			return handled(err)
+		}
+	}
+
+	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
+		current, err := h.DB.GetKeyModelAccess(c.Context(), keyID)
+		if err != nil {
+			h.Log.ErrorContext(c.Context(), "set key model access: get current allowlist", slog.String("key_id", keyID), slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to validate key model access")
+		}
+		if !narrowsAllowlist(current, req.Models, func(list []string, name string) bool {
+			return modelpattern.Covered(list, name, h.Registry.IsPatternEntry)
+		}) {
+			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "only administrators can widen a key's allowlist")
 		}
 	}
 
@@ -392,10 +410,15 @@ func (h *Handler) requireSubsetOfKeyEffectiveModels(c fiber.Ctx, orgID, keyID st
 		return responseWritten(apierror.InternalError(c, "failed to validate key model access"))
 	}
 
-	if key.TeamID != nil && *key.TeamID != "" {
-		teamModels, err := h.DB.GetTeamModelAccess(c.Context(), *key.TeamID)
+	effectiveTeam, err := h.effectiveKeyTeamID(c.Context(), key)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "set key model access: resolve key team", slog.String("key_id", keyID), slog.String("error", err.Error()))
+		return responseWritten(apierror.InternalError(c, "failed to validate key model access"))
+	}
+	if effectiveTeam != "" {
+		teamModels, err := h.DB.GetTeamModelAccess(c.Context(), effectiveTeam)
 		if err != nil {
-			h.Log.ErrorContext(c.Context(), "set key model access: get team allowlist", slog.String("team_id", *key.TeamID), slog.String("error", err.Error()))
+			h.Log.ErrorContext(c.Context(), "set key model access: get team allowlist", slog.String("team_id", effectiveTeam), slog.String("error", err.Error()))
 			return responseWritten(apierror.InternalError(c, "failed to validate team model access"))
 		}
 		if len(teamModels) > 0 {
@@ -473,4 +496,76 @@ func (h *Handler) canonicalModelNames(models []string) []string {
 		}
 	}
 	return out
+}
+
+// requireKeyOwnerAuthority applies to an allowlist change on keyID the rules
+// that key updates use: the key must be visible to a caller below org_admin,
+// machine callers may not change the allowlists of a person's key, and the
+// owner-standing rule of authorizeKeyOwner applies. It writes a
+// 403 or 500 response and returns a non-nil error when the caller may not act
+// on the key's owner.
+func (h *Handler) requireKeyOwnerAuthority(c fiber.Ctx, caller *auth.KeyInfo, keyID string) error {
+	key, err := h.DB.GetAPIKey(c.Context(), keyID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return responseWritten(apierror.NotFound(c, "api key not found"))
+		}
+		h.Log.ErrorContext(c.Context(), "validate api key owner", slog.String("key_id", keyID), slog.String("error", err.Error()))
+		return responseWritten(apierror.InternalError(c, "failed to validate api key"))
+	}
+	// Below org_admin the key must be in the caller's visible scope.
+	if !auth.HasRole(caller.Role, auth.RoleOrgAdmin) && !apiKeyVisibleToCallerKey(key, caller) {
+		return responseWritten(apierror.NotFound(c, "api key not found"))
+	}
+	// A machine caller never changes what a person's key may reach.
+	if isMachineKey(caller) && key.UserID != nil {
+		return responseWritten(apierror.Send(c, fiber.StatusForbidden, "forbidden", "insufficient permissions"))
+	}
+	status, msg, err := h.authorizeKeyOwner(c.Context(), caller, key)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "authorize key owner", slog.String("key_id", keyID), slog.String("error", err.Error()))
+		return responseWritten(apierror.InternalError(c, "failed to verify key owner"))
+	}
+	if status != 0 {
+		return responseWritten(apierror.Send(c, status, "forbidden", msg))
+	}
+	return nil
+}
+
+// effectiveKeyTeamID returns the team key authenticates for, resolved with
+// auth.EffectiveTeamID from the key row and, for a service-account key, its
+// owning service account, so allowlist validation sees the same team as
+// authentication. An empty result means the key is not team-scoped.
+func (h *Handler) effectiveKeyTeamID(ctx context.Context, key *db.APIKey) (string, error) {
+	var saTeamID *string
+	saActive := false
+	if key.ServiceAccountID != nil && *key.ServiceAccountID != "" {
+		sa, err := h.DB.GetServiceAccount(ctx, *key.ServiceAccountID)
+		if err != nil && !errors.Is(err, db.ErrNotFound) {
+			return "", fmt.Errorf("get service account: %w", err)
+		}
+		if err == nil {
+			saTeamID, saActive = sa.TeamID, true
+		}
+	}
+	return auth.EffectiveTeamID(key.KeyType, key.TeamID, saTeamID, saActive), nil
+}
+
+// narrowsAllowlist reports whether requested is no wider than the key-level
+// allowlist current. An empty allowlist means unrestricted, so any request is
+// a narrowing of an empty current list, while clearing a non-empty list is a
+// widening.
+func narrowsAllowlist(current, requested []string, covered func(list []string, name string) bool) bool {
+	if len(current) == 0 {
+		return true
+	}
+	if len(requested) == 0 {
+		return false
+	}
+	for _, name := range requested {
+		if !covered(current, name) {
+			return false
+		}
+	}
+	return true
 }

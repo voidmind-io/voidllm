@@ -291,11 +291,15 @@ func (h *Handler) SetKeyMCPAccess(c fiber.Ctx) error {
 	orgID := c.Params("org_id")
 	keyID := c.Params("key_id")
 
-	if _, ok := requireOrgAccess(c, orgID); !ok {
+	keyInfo, ok := requireOrgAccess(c, orgID)
+	if !ok {
 		return nil
 	}
 
 	if err := h.requireKeyBelongsToOrg(c, keyID, orgID); err != nil {
+		return handled(err)
+	}
+	if err := h.requireKeyOwnerAuthority(c, keyInfo, keyID); err != nil {
 		return handled(err)
 	}
 
@@ -311,6 +315,17 @@ func (h *Handler) SetKeyMCPAccess(c fiber.Ctx) error {
 	if len(req.Servers) > 0 {
 		if err := h.requireSubsetOfKeyEffectiveMCPServers(c, orgID, keyID, req.Servers); err != nil {
 			return handled(err)
+		}
+	}
+
+	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
+		current, err := h.DB.GetKeyMCPAccess(c.Context(), keyID)
+		if err != nil {
+			h.Log.ErrorContext(c.Context(), "set key mcp access: get current allowlist", slog.String("key_id", keyID), slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to validate key mcp access")
+		}
+		if !narrowsAllowlist(current, req.Servers, slices.Contains[[]string]) {
+			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "only administrators can widen a key's allowlist")
 		}
 	}
 
@@ -439,10 +454,15 @@ func (h *Handler) requireSubsetOfKeyEffectiveMCPServers(c fiber.Ctx, orgID, keyI
 		return responseWritten(apierror.InternalError(c, "failed to validate key mcp access"))
 	}
 
-	if key.TeamID != nil && *key.TeamID != "" {
-		teamServers, err := h.DB.GetTeamMCPAccess(c.Context(), *key.TeamID)
+	teamID, err := h.effectiveKeyTeamID(c.Context(), key)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "set key mcp access: resolve key team", slog.String("key_id", keyID), slog.String("error", err.Error()))
+		return responseWritten(apierror.InternalError(c, "failed to validate key mcp access"))
+	}
+	if teamID != "" {
+		teamServers, err := h.DB.GetTeamMCPAccess(c.Context(), teamID)
 		if err != nil {
-			h.Log.ErrorContext(c.Context(), "set key mcp access: get team allowlist", slog.String("team_id", *key.TeamID), slog.String("error", err.Error()))
+			h.Log.ErrorContext(c.Context(), "set key mcp access: get team allowlist", slog.String("team_id", teamID), slog.String("error", err.Error()))
 			return responseWritten(apierror.InternalError(c, "failed to validate team mcp access"))
 		}
 		if len(teamServers) > 0 {

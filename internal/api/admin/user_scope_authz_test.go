@@ -2,6 +2,7 @@ package admin_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -327,9 +328,20 @@ func TestUserScopeAuthzMatrix(t *testing.T) {
 		"other_org_only":    {404, 404, 404, 404, 400, 404},
 	}
 	// A service-account key has no user, so key creation is rejected up front.
+	// It is a machine caller and never changes or rotates the credentials of a
+	// person, not even those of a lower-ranked member.
 	saRows := uscExpect{}
 	for label, row := range orgAdminRows {
 		row[uscActCreateKey] = 400
+		if row[uscActPassword] == 200 {
+			row[uscActPassword] = 403
+		}
+		if row[uscActEmail] == 200 {
+			row[uscActEmail] = 403
+		}
+		if row[uscActRotateKey] == 200 {
+			row[uscActRotateKey] = 403
+		}
 		saRows[label] = row
 	}
 	// Rotating a key outside the caller's visible scope answers 404, as for any
@@ -389,7 +401,7 @@ func TestUserScopeAuthzMatrix(t *testing.T) {
 			if cc.selfRole != "" {
 				selfID = addSelf(cc.selfRole)
 			}
-			token := addTestKeyInfo(t, w.keyCache, cc.info(t, w, selfID))
+			token := addTestKeyInfo(t, w.keyCache, storedIssuer(t, w.database, cc.info(t, w, selfID)))
 
 			for _, label := range uscLabels {
 				targetID, ok := w.userIDs[label]
@@ -480,9 +492,9 @@ func TestUserScopeAuthz_SystemAdminKeyWithoutMembership(t *testing.T) {
 	app, database, keyCache := setupTestApp(t, "file:TestUserScopeAuthz_SysAdminSelfKey?mode=memory&cache=private")
 	org := mustCreateOrg(t, database, "Elsewhere", "elsewhere")
 	sys := uscUser(t, database, "sys-self@example.com", "Sys-pass-12345", true)
-	token := addTestKeyInfo(t, keyCache, auth.KeyInfo{
+	token := addTestKeyInfo(t, keyCache, storedIssuer(t, database, auth.KeyInfo{
 		KeyType: keygen.KeyTypeUser, Role: auth.RoleSystemAdmin, OrgID: org.ID, UserID: sys.ID,
-	})
+	}))
 
 	status, body := uscReq(t, app, "POST", keysURL(org.ID), token, map[string]any{
 		"name": "own", "key_type": keygen.KeyTypeUser, "user_id": sys.ID,
@@ -698,9 +710,8 @@ func TestUserScopeAuthz_CreateKeyUniformUnknownUser(t *testing.T) {
 	}
 }
 
-// TestUserScopeAuthz_SSOUserPasswordPatch documents current behavior: a user
-// without a password hash (OIDC) can have a password set by an org_admin when
-// the usual rules pass, since the handler does not inspect auth_provider.
+// TestUserScopeAuthz_SSOUserPasswordPatch checks that a password cannot be set
+// for a user whose auth provider is not local, even by an org_admin.
 func TestUserScopeAuthz_SSOUserPasswordPatch(t *testing.T) {
 	t.Parallel()
 	w, token, _ := uscOrgAdminWorld(t, "file:TestUserScopeAuthz_SSOPassword?mode=memory&cache=private")
@@ -714,8 +725,12 @@ func TestUserScopeAuthz_SSOUserPasswordPatch(t *testing.T) {
 	uscMember(t, w.database, w.orgID, sso.ID, auth.RoleMember)
 
 	status, body := uscReq(t, w.app, "PATCH", "/api/v1/users/"+sso.ID, token, map[string]any{"password": "Sso-pass-123456"})
-	if status != 200 {
-		t.Errorf("status = %d, want 200 (current behavior); body: %s", status, body)
+	if status != 400 {
+		t.Errorf("status = %d, want 400; body: %s", status, body)
+	}
+	_, hash, err := w.database.GetUserPasswordHashByID(context.Background(), sso.ID)
+	if !errors.Is(err, db.ErrNoPassword) || hash != "" {
+		t.Errorf("password hash stored for SSO user: hash=%q err=%v", hash, err)
 	}
 }
 
@@ -746,7 +761,7 @@ func TestUserScopeAuthz_CrossOrgKeyIssuance(t *testing.T) {
 	// The member itself may create keys in either org.
 	for _, orgID := range []string{w.orgID, w.org2ID} {
 		memberToken := addTestKeyInfo(t, w.keyCache, auth.KeyInfo{
-			KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, OrgID: orgID, UserID: multi,
+			KeyType: keygen.KeyTypeSession, Role: auth.RoleMember, OrgID: orgID, UserID: multi,
 		})
 		status, body = uscReq(t, w.app, "POST", keysURL(orgID), memberToken, map[string]any{
 			"name": "own", "key_type": keygen.KeyTypeUser, "user_id": multi,
@@ -781,4 +796,16 @@ func TestUserScopeAuthz_AddUnknownUserAsMember(t *testing.T) {
 	if status != 400 {
 		t.Errorf("status = %d, want 400; body: %s", status, body)
 	}
+}
+
+// storedIssuer gives a user-key fixture the ID of a stored key row, so a key it
+// issues for its own user can resolve the issuing key. Other key types are
+// returned unchanged.
+func storedIssuer(t *testing.T, database *db.DB, ki auth.KeyInfo) auth.KeyInfo {
+	t.Helper()
+	if ki.KeyType != keygen.KeyTypeUser || ki.UserID == "" {
+		return ki
+	}
+	ki.ID = mustCreateAPIKeyDirect(t, database, ki.OrgID, nil, &ki.UserID, ki.UserID, 0).ID
+	return ki
 }

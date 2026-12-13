@@ -582,6 +582,42 @@ func TestVoidLLM_CreateKey_Success(t *testing.T) {
 	}
 }
 
+func TestVoidLLM_CreateKey_RequiresUserCaller(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		id   *mcp.KeyIdentity
+	}{
+		{"no identity", nil},
+		{"machine caller without user", &mcp.KeyIdentity{OrgID: "org-1", Role: "org_admin"}},
+		{"team scoped machine caller", &mcp.KeyIdentity{OrgID: "org-1", TeamID: "team-1", Role: "team_admin"}},
+		{"user without org", &mcp.KeyIdentity{UserID: "user-1", Role: "member"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			called := false
+			deps := defaultDeps()
+			deps.CreateKey = func(_ context.Context, _, _, _ string, _ time.Duration) (map[string]any, error) {
+				called = true
+				return map[string]any{"key": "vl_uk_x"}, nil
+			}
+			ctx := context.Background()
+			if tc.id != nil {
+				ctx = mcp.WithKeyIdentity(ctx, *tc.id)
+			}
+			tr := callTool(t, buildVoidLLMServer(deps), ctx, "create_key", map[string]any{"name": "k"})
+			if !tr.IsError {
+				t.Errorf("expected IsError=true; got: %s", tr.Content[0].Text)
+			}
+			if called {
+				t.Errorf("CreateKey dependency must not be called")
+			}
+		})
+	}
+}
+
 func TestVoidLLM_CreateKey_MissingName(t *testing.T) {
 	t.Parallel()
 
@@ -607,7 +643,8 @@ func TestVoidLLM_CreateKey_WithExpiresIn(t *testing.T) {
 	}
 
 	s := buildVoidLLMServer(deps)
-	tr := callTool(t, s, context.Background(), "create_key", map[string]any{
+	ctx := mcp.WithKeyIdentity(context.Background(), mcp.KeyIdentity{OrgID: "org-1", UserID: "user-1"})
+	tr := callTool(t, s, ctx, "create_key", map[string]any{
 		"name":       "temp-key",
 		"expires_in": "24h",
 	})
