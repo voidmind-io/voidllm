@@ -190,10 +190,20 @@ function getDialog(titleText: string | RegExp): HTMLElement {
   return dialog as HTMLElement
 }
 
+// Dialog moves focus to its first focusable element (the Close button) on the
+// next animation frame after opening. Typing before that lands would see focus
+// jump to Close mid-input, and a space typed there activates it and closes the
+// dialog.
+async function waitForDialogFocus(dialog: HTMLElement) {
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: /close/i })).toHaveFocus())
+}
+
 async function openCreateDialog(): Promise<HTMLElement> {
   await userEvent.click(screen.getByRole('button', { name: 'Create Key' }))
   await waitFor(() => expect(screen.getByRole('heading', { name: /create api key/i })).toBeInTheDocument())
-  return getDialog(/create api key/i)
+  const dialog = getDialog(/create api key/i)
+  await waitForDialogFocus(dialog)
+  return dialog
 }
 
 async function openEditDialogForKey(keyName: string): Promise<HTMLElement> {
@@ -202,7 +212,9 @@ async function openEditDialogForKey(keyName: string): Promise<HTMLElement> {
   if (!row) throw new Error(`Could not find table row for key "${keyName}"`)
   await userEvent.click(within(row as HTMLElement).getByTitle('Edit key'))
   await waitFor(() => expect(screen.getByRole('heading', { name: /edit api key/i })).toBeInTheDocument())
-  return getDialog(/edit api key/i)
+  const dialog = getDialog(/edit api key/i)
+  await waitForDialogFocus(dialog)
+  return dialog
 }
 
 /** Reads a ReadOnlyLimit's displayed value by its label text. */
@@ -293,7 +305,7 @@ describe('KeysPage — CreateKeyDialog payload', () => {
 
     // Expand the collapsible limits section and set only the daily token limit.
     await userEvent.click(within(dialog).getByText(/rate & token limits/i))
-    await userEvent.type(within(dialog).getByLabelText(/daily token limit/i), '2000')
+    await userEvent.type(await within(dialog).findByLabelText(/daily token limit/i), '2000')
 
     await userEvent.click(within(dialog).getByRole('button', { name: /create key/i }))
 
@@ -324,7 +336,7 @@ describe('KeysPage — CreateKeyDialog payload', () => {
     await userEvent.type(within(dialog).getByLabelText(/^name$/i), 'Invalid Limit Key')
 
     await userEvent.click(within(dialog).getByText(/rate & token limits/i))
-    await userEvent.type(within(dialog).getByLabelText(/daily token limit/i), '-1')
+    await userEvent.type(await within(dialog).findByLabelText(/daily token limit/i), '-1')
 
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(/whole number of 0 or greater/i)
     expect(within(dialog).getByRole('button', { name: /create key/i })).toBeDisabled()
@@ -361,7 +373,7 @@ describe('KeysPage — cost limit payloads', () => {
     const dialog = await openCreateDialog()
     await userEvent.type(within(dialog).getByLabelText(/^name$/i), 'Cost Key')
     await userEvent.click(within(dialog).getByText(/rate & token limits/i))
-    const daily = within(dialog).getByLabelText(/daily cost limit/i)
+    const daily = await within(dialog).findByLabelText(/daily cost limit/i)
     await waitFor(() => expect(daily).toBeEnabled())
     await userEvent.type(daily, '7.5')
     await userEvent.click(within(dialog).getByRole('button', { name: /create key/i }))

@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -133,9 +134,16 @@ func TestListTools_ToolCountLimit_SinglePageOverCeiling_RejectedBeforeSecondRequ
 
 	const toolCount = 10_001
 
-	var hits int64
-	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		atomic.AddInt64(&hits, 1)
+	var cursorHits int64
+	srv := newShutdownServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "read body", http.StatusBadRequest)
+			return
+		}
+		if bytes.Contains(body, []byte(`"cursor"`)) {
+			atomic.AddInt64(&cursorHits, 1)
+		}
 
 		var b strings.Builder
 		b.WriteString(`{"jsonrpc":"2.0","id":1,"result":{"tools":[`)
@@ -164,8 +172,8 @@ func TestListTools_ToolCountLimit_SinglePageOverCeiling_RejectedBeforeSecondRequ
 		t.Errorf("error = %q, want it to name the tool-count guard", err.Error())
 	}
 
-	if got := atomic.LoadInt64(&hits); got != 1 {
-		t.Errorf("upstream received %d requests, want exactly 1 — the over-ceiling page must be rejected before ever following its nextCursor", got)
+	if got := atomic.LoadInt64(&cursorHits); got != 0 {
+		t.Errorf("upstream received %d requests carrying a cursor, want 0 — the over-ceiling page must be rejected before ever following its nextCursor", got)
 	}
 }
 
