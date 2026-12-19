@@ -97,6 +97,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      packages: write
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,10 +139,43 @@ jobs:
             echo "No chart release voidllm-${VERSION} was produced; nothing to mark."
           fi
 
+      # The chart is additionally published as a signed OCI artifact. The
+      # GitHub release above stays the classic Helm repository channel.
+      - name: Log in to ghcr.io
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Push chart to OCI registry and sign it
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          OUT="${RUNNER_TEMP}/chart-oci"
+          mkdir -p "$OUT"
+          helm package chart/voidllm --destination "$OUT"
+          PACKAGE=$(ls "$OUT"/voidllm-*.tgz)
+          echo "$GH_TOKEN" | helm registry login ghcr.io \
+            --username "$GITHUB_ACTOR" --password-stdin
+          helm push "$PACKAGE" oci://ghcr.io/voidmind-io/charts 2>&1 | tee "$OUT/push.log"
+          DIGEST=$(sed -n 's/^Digest: \(sha256:[0-9a-f]\{64\}\)$/\1/p' "$OUT/push.log" | tail -n 1)
+          if [ -z "$DIGEST" ]; then
+            echo "Could not determine the pushed chart digest" >&2
+            exit 1
+          fi
+          cosign sign --yes "ghcr.io/voidmind-io/charts/voidllm@${DIGEST}"
+
   binaries:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -188,6 +223,44 @@ jobs:
             fi
           done
 
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Generate SBOMs
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p sbom
+          # Describes the modules compiled into the shipped linux/amd64 binary.
+          go run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0 bin \
+            -json -version "$VERSION" \
+            -output "sbom/voidllm-${VERSION}.go.cdx.json" \
+            dist/build-linux-amd64/voidllm
+          (cd ui && npx --yes @cyclonedx/cyclonedx-npm@7.0.1 \
+            --package-lock-only --output-format JSON \
+            --output-file "../sbom/voidllm-${VERSION}.ui.cdx.json")
+
+      - name: Create checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -- *.tar.gz *.zip > SHA256SUMS
+
+      - name: Sign checksums and SBOMs
+        run: |
+          set -euo pipefail
+          cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+          for SBOM in sbom/*.cdx.json; do
+            cosign sign-blob --yes --bundle "${SBOM}.sigstore.json" "$SBOM"
+          done
+
+      - name: Attest build provenance of the archives
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -198,7 +271,9 @@ jobs:
           PRERELEASE=""
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then PRERELEASE="--prerelease"; fi
           gh release create "$GITHUB_REF_NAME" --generate-notes $PRERELEASE 2>/dev/null || true
-          gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip --clobber
+          gh release upload "$GITHUB_REF_NAME" \
+            dist/*.tar.gz dist/*.zip dist/SHA256SUMS dist/SHA256SUMS.sigstore.json \
+            sbom/*.cdx.json sbom/*.cdx.json.sigstore.json --clobber
 
   provenance:
     needs: docker
