@@ -3,11 +3,18 @@ package admin
 import (
 	"context"
 	"net/http"
+
+	"github.com/voidmind-io/voidllm/internal/mcp"
 )
 
 // ValidateMCPServerURL exposes validateMCPServerURL for black-box tests.
 func ValidateMCPServerURL(rawURL string, allowPrivate bool) error {
-	return validateMCPServerURL(context.Background(), noDNSResolver{}, rawURL, allowPrivate)
+	return validateMCPServerURL(context.Background(), noDNSResolver{}, rawURL, mcp.SSRFPolicy{AllowAll: allowPrivate})
+}
+
+// ValidateMCPServerURLWithPolicy exposes validateMCPServerURL with a full policy.
+func ValidateMCPServerURLWithPolicy(rawURL string, policy mcp.SSRFPolicy) error {
+	return validateMCPServerURL(context.Background(), noDNSResolver{}, rawURL, policy)
 }
 
 // noDNSResolver fails every lookup, so validation never reaches real DNS.
@@ -24,7 +31,7 @@ var IsPrivateHost = isPrivateHost
 // NewSSODiscoveryClientAllowPrivate exposes the SSO discovery client builder
 // with the dial guard disabled so tests can reach local servers.
 func NewSSODiscoveryClientAllowPrivate() *http.Client {
-	return newSSODiscoveryClientWithGuard(true)
+	return newSSODiscoveryClientWithGuard(mcp.SSRFPolicy{AllowAll: true})
 }
 
 // NewSSODiscoveryClient exposes the production SSO discovery client builder.

@@ -59,7 +59,7 @@ type MCPTransportCache struct {
 	encKey            []byte
 	callTimeout       time.Duration
 	streamIdleTimeout time.Duration
-	allowPrivate      bool
+	policy            mcp.SSRFPolicy
 	log               *slog.Logger
 	oauthManager      *mcp.OAuthTokenManager // shared OAuth token manager; always non-nil
 }
@@ -71,8 +71,8 @@ type MCPTransportCache struct {
 // Warmup); a zero value falls back to 30 seconds. streamIdleTimeout is
 // passed as the idle timeout for the streaming path (Forward); a zero value
 // falls back to 120 seconds — see config.MCPConfig.StreamIdleTimeout.
-// allowPrivate disables SSRF protection.
-func NewMCPTransportCache(encKey []byte, allowPrivate bool, callTimeout, streamIdleTimeout time.Duration, log *slog.Logger) *MCPTransportCache {
+// policy selects which internal destinations may be reached.
+func NewMCPTransportCache(encKey []byte, policy mcp.SSRFPolicy, callTimeout, streamIdleTimeout time.Duration, log *slog.Logger) *MCPTransportCache {
 	if callTimeout == 0 {
 		callTimeout = 30 * time.Second
 	}
@@ -84,11 +84,11 @@ func NewMCPTransportCache(encKey []byte, allowPrivate bool, callTimeout, streamI
 		encKey:            encKey,
 		callTimeout:       callTimeout,
 		streamIdleTimeout: streamIdleTimeout,
-		allowPrivate:      allowPrivate,
+		policy:            policy,
 		log:               log,
 		oauthManager: mcp.NewOAuthTokenManager(&http.Client{
 			Timeout:   30 * time.Second,
-			Transport: mcp.NewSSRFSafeTransport(allowPrivate),
+			Transport: mcp.NewSSRFSafeTransport(policy),
 		}),
 	}
 }
@@ -240,7 +240,7 @@ func (c *MCPTransportCache) LoadAll(servers []db.MCPServer) {
 			}
 		}
 
-		transport := mcp.NewHTTPTransport(s.URL, s.AuthType, s.AuthHeader, plainToken, c.callTimeout, c.allowPrivate,
+		transport := mcp.NewHTTPTransport(s.URL, s.AuthType, s.AuthHeader, plainToken, c.callTimeout, c.policy,
 			s.ID, c.oauthManager, oauthCfg, mcpClientInfo, mcp.ResolvePinnedVersion(s.ProtocolVersion), c.streamIdleTimeout)
 		transport.SetUserBinding(UserBindingOf(s))
 		next[s.ID] = &resolvedMCPServer{

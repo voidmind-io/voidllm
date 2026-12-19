@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/voidmind-io/voidllm/internal/mcp"
 	"io"
 	"log/slog"
 	"net/http"
@@ -167,7 +168,7 @@ func newUnstartedFixture(t *testing.T, orgParams db.CreateOrgParams, licensed bo
 		t.Fatalf("create org: %v", err)
 	}
 	f.org = org
-	f.svc = f.buildService(licensed, alerts.NewSender(true))
+	f.svc = f.buildService(licensed, alerts.NewSender(mcp.SSRFPolicy{AllowAll: true}))
 	t.Cleanup(f.svc.Stop)
 	return f
 }
@@ -430,7 +431,7 @@ func TestEvaluateDisabledChannelIgnored(t *testing.T) {
 func TestTwoInstancesDeliverOnce(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
-	other := f.newService(true, alerts.NewSender(true))
+	other := f.newService(true, alerts.NewSender(mcp.SSRFPolicy{AllowAll: true}))
 	t.Cleanup(other.Stop)
 	rcv := newReceiver(t)
 	f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{80}, nil)
@@ -546,7 +547,7 @@ func TestDeliveryRetries(t *testing.T) {
 func TestDeliveryBlockedDestination(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, db.CreateOrgParams{DailyTokenLimit: 100}, true)
-	guarded := f.newService(true, alerts.NewSender(false))
+	guarded := f.newService(true, alerts.NewSender(mcp.SSRFPolicy{}))
 	t.Cleanup(guarded.Stop)
 	rcv := newReceiver(t)
 	f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{50}, nil)
@@ -566,7 +567,7 @@ func TestDeliveryBlockedDestination(t *testing.T) {
 
 func TestSenderTimeoutAndNetworkCodes(t *testing.T) {
 	t.Parallel()
-	s := alerts.NewSender(true)
+	s := alerts.NewSender(mcp.SSRFPolicy{AllowAll: true})
 	res := s.Send(context.Background(), alerts.Request{Kind: alerts.KindSlack, URL: "http://127.0.0.1:1/x", Body: []byte("{}")})
 	if res.OK || res.ErrorCode != alerts.CodeNetwork || !res.Retryable {
 		t.Errorf("refused connection result = %+v", res)
@@ -656,7 +657,7 @@ func TestStopReleasesInFlightAlertWithoutCountingAttempt(t *testing.T) {
 			}
 		}
 	}
-	other := f.newService(true, alerts.NewSender(true))
+	other := f.newService(true, alerts.NewSender(mcp.SSRFPolicy{AllowAll: true}))
 	t.Cleanup(other.Stop)
 	rcv.waitCount(t, 1)
 	f.waitSettled(1)
@@ -934,7 +935,7 @@ func TestEvaluationResumesWhereTheLastPassStopped(t *testing.T) {
 	store := &orderStore{DB: f.db}
 	svc := alerts.New(alerts.Config{
 		Store: store, Counter: f.counter, License: license.NewHolder(license.Verify("", true)), EncryptionKey: testKey,
-		Sender: alerts.NewSender(true), Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Clock: f.clock,
+		Sender: alerts.NewSender(mcp.SSRFPolicy{AllowAll: true}), Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Clock: f.clock,
 	})
 	t.Cleanup(svc.Stop)
 
@@ -1175,7 +1176,7 @@ func (h *hookStore) GetBudgetAlertChannelForDelivery(ctx context.Context, id str
 func (f *fixture) serviceWith(store alerts.Store, allowPrivate bool) *alerts.Service {
 	return alerts.New(alerts.Config{
 		Store: store, Counter: f.counter, License: license.NewHolder(license.Verify("", true)),
-		EncryptionKey: testKey, Sender: alerts.NewSender(true), Currency: "EUR",
+		EncryptionKey: testKey, Sender: alerts.NewSender(mcp.SSRFPolicy{AllowAll: true}), Currency: "EUR",
 		Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Clock: f.clock, Backoff: []time.Duration{time.Millisecond, time.Millisecond},
 		PollInterval: 10 * time.Millisecond, ShutdownGrace: 200 * time.Millisecond,
@@ -1287,7 +1288,7 @@ func TestHugeRetryAfterIsClamped(t *testing.T) {
 			w.Header().Set("Retry-After", v)
 			w.WriteHeader(http.StatusTooManyRequests)
 		}))
-		res := alerts.NewSender(true).Send(context.Background(), alerts.Request{Kind: alerts.KindSlack, URL: srv.URL, Body: []byte("{}")})
+		res := alerts.NewSender(mcp.SSRFPolicy{AllowAll: true}).Send(context.Background(), alerts.Request{Kind: alerts.KindSlack, URL: srv.URL, Body: []byte("{}")})
 		srv.Close()
 		want := time.Minute
 		if v == "-5" || v == "garbage" {

@@ -65,6 +65,11 @@ var validStrategies = map[string]bool{
 func (c *Config) validate() error {
 	var errs []error
 
+	// --- settings.network.allowed_private_hosts ---
+	if _, _, err := ParseAllowedPrivateHosts(c.Settings.Network.AllowedPrivateHosts); err != nil {
+		errs = append(errs, err)
+	}
+
 	// --- server.proxy.port ---
 	if c.Server.Proxy.Port < 1 || c.Server.Proxy.Port > 65535 {
 		errs = append(errs, fmt.Errorf("server.proxy.port: must be between 1 and 65535, got %d", c.Server.Proxy.Port))

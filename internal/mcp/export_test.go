@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -186,8 +187,9 @@ func (t *HTTPTransport) InvalidateBindingIfMatches(expected any) {
 // threading a configurable ResponseHeaderTimeout through NewHTTPTransport
 // itself, this helper should be removed in favor of the real constructor.
 func NewHTTPTransportWithResponseHeaderTimeout(endpoint string, responseHeaderTimeout, streamIdleTimeout time.Duration) *HTTPTransport {
-	transport := NewSSRFSafeTransport(true)
-	transport.ResponseHeaderTimeout = responseHeaderTimeout
+	transport := NewSSRFSafeTransport(SSRFPolicy{AllowAll: true}, func(t *http.Transport) {
+		t.ResponseHeaderTimeout = responseHeaderTimeout
+	})
 	noRedirect := func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
@@ -634,7 +636,15 @@ var KindFromContext = kindFromContext
 // white-box testing from the mcp_test package.
 var RelocateScriptLines = relocateScriptLines
 
-// NewSSRFSafeTransportWithProxy exposes newSSRFSafeTransport so tests can
-// inject a proxy selection function instead of relying on the process
-// environment, which http.ProxyFromEnvironment reads only once.
-var NewSSRFSafeTransportWithProxy = newSSRFSafeTransport
+// NewSSRFSafeTransportWithProxy builds an SSRFTransport with an injected proxy
+// selection function and resolver, so tests need neither the process
+// environment (which http.ProxyFromEnvironment reads only once) nor real DNS.
+func NewSSRFSafeTransportWithProxy(policy SSRFPolicy, proxyFn func(*http.Request) (*url.URL, error), resolver HostResolverForTest) *SSRFTransport {
+	return newSSRFTransport(policy, proxyFn, resolver)
+}
+
+// HostResolverForTest is the resolver interface SSRFTransport accepts.
+type HostResolverForTest = hostResolver
+
+// ProxyDialAddr exposes proxyDialAddr for white-box testing.
+var ProxyDialAddr = proxyDialAddr

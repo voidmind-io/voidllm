@@ -99,11 +99,10 @@ type Sender struct {
 }
 
 // NewSender returns a Sender. Destinations resolving to internal addresses are
-// refused at dial time unless allowPrivate is set; redirects are not followed
+// refused at dial time unless policy allows them; redirects are not followed
 // and connections are not reused.
-func NewSender(allowPrivate bool) *Sender {
-	transport := mcp.NewSSRFSafeTransport(allowPrivate)
-	transport.DisableKeepAlives = true
+func NewSender(policy mcp.SSRFPolicy) *Sender {
+	transport := mcp.NewSSRFSafeTransport(policy, mcp.WithDisableKeepAlives())
 	return NewSenderWithClient(&http.Client{
 		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {

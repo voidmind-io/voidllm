@@ -60,7 +60,7 @@ func listenWiringServer(t *testing.T, connected chan<- struct{}, body string) *h
 // SSRF protection disabled (loopback httptest servers) and short call/stream
 // timeouts, ready for LoadAll.
 func newWiringTransportCache() *proxy.MCPTransportCache {
-	return proxy.NewMCPTransportCache(make([]byte, 32), true, 5*time.Second, 5*time.Second, slog.Default())
+	return proxy.NewMCPTransportCache(make([]byte, 32), mcp.SSRFPolicy{AllowAll: true}, 5*time.Second, 5*time.Second, slog.Default())
 }
 
 // ---- reconcileMCPListenTargets: Code Mode disabled -------------------------

@@ -37,7 +37,7 @@ const oauthMisconfiguredServerID = "server-id-must-never-leak-into-error-9f3c1b2
 // never warms up on any era, so in both cases the very first HTTP attempt
 // this transport would ever make is the one the oauth check must block.
 func newUnconfiguredOAuthTransport(endpoint string) *mcp.HTTPTransport {
-	return mcp.NewHTTPTransport(endpoint, "oauth", "", "", 5*time.Second, true,
+	return mcp.NewHTTPTransport(endpoint, "oauth", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		oauthMisconfiguredServerID, nil, nil,
 		mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20260728, testStreamIdleTimeout)
 }
@@ -166,7 +166,7 @@ func TestHTTPTransport_OAuthNotConfigured_OnlyGatesOAuthAuthType(t *testing.T) {
 			// authType "bearer" with a real, non-empty token — the ordinary,
 			// correctly configured case, built with the same nil
 			// oauthMgr/oauthCfg every non-oauth transport carries.
-			tr := mcp.NewHTTPTransport(srv.URL, "bearer", "", "a-real-bearer-token", 5*time.Second, true,
+			tr := mcp.NewHTTPTransport(srv.URL, "bearer", "", "a-real-bearer-token", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 				"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20260728, testStreamIdleTimeout)
 
 			if err := tc.call(t, tr); err != nil {

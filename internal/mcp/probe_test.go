@@ -19,7 +19,7 @@ import (
 // version pin, suitable for exercising ProbeEra (mcp.HTTPTransport.ProbeEra,
 // export_test.go) or the full auto-probe path through Call/ListTools.
 func newProbeTransport(endpoint string) *mcp.HTTPTransport {
-	return mcp.NewHTTPTransport(endpoint, "none", "", "", 5*time.Second, true,
+	return mcp.NewHTTPTransport(endpoint, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, "", testStreamIdleTimeout)
 }
 
@@ -396,7 +396,7 @@ func TestHTTPTransport_InvalidPinnedVersion_StillProbes(t *testing.T) {
 	))
 	t.Cleanup(srv.Close)
 
-	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.Version("not-a-real-version"), testStreamIdleTimeout)
 
 	if _, err := tr.Call(context.Background(), &mcp.CallRequest{Raw: []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)}, ""); err != nil {
@@ -519,7 +519,7 @@ func TestHTTPTransport_ProtocolVersionAuto_Probes(t *testing.T) {
 	))
 	t.Cleanup(srv.Close)
 
-	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.ResolvePinnedVersion("auto"), testStreamIdleTimeout)
 
 	if _, err := tr.Call(context.Background(), &mcp.CallRequest{Raw: []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)}, ""); err != nil {
@@ -558,7 +558,7 @@ func TestHTTPTransport_ProtocolVersionPinned_SkipsProbe(t *testing.T) {
 		t.Fatalf("ResolvePinnedVersion setup: got %q, want %q", pinned, mcp.V20250326)
 	}
 
-	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, pinned, testStreamIdleTimeout)
 
 	if _, err := tr.Call(context.Background(), &mcp.CallRequest{Raw: []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)}, ""); err != nil {
@@ -651,7 +651,7 @@ func TestHTTPTransport_ProbeFailureCache_HealsAfterTTL(t *testing.T) {
 	// failure caching only ever applies to the auto-detect branch — a pinned
 	// transport never calls probeEra at all and so can never populate
 	// bindingErr in the first place.
-	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, "", testStreamIdleTimeout)
 
 	// First Call: the upstream is unhealthy, so probeEra's server/discover
@@ -745,7 +745,7 @@ func TestHTTPTransport_ResolveBinding_ContextCanceled_DoesNotPoisonCache(t *test
 	))
 	t.Cleanup(srv.Close)
 
-	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, "", testStreamIdleTimeout)
 
 	canceledCtx, cancel := context.WithCancel(context.Background())
@@ -794,7 +794,7 @@ func TestHTTPTransport_ResolveBinding_ContextDeadlineExceeded_DoesNotPoisonCache
 	))
 	t.Cleanup(srv.Close)
 
-	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, "", testStreamIdleTimeout)
 
 	expiredCtx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Hour))
@@ -849,7 +849,7 @@ func TestHTTPTransport_ResolveBinding_GenuineFailureStillCached(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, "", testStreamIdleTimeout)
 
 	_, err := tr.Call(context.Background(), &mcp.CallRequest{Raw: []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)}, "")

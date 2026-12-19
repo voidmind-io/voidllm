@@ -30,7 +30,7 @@ import (
 // caller-supplied idle timeout, for the idle-timeout tests below that need to
 // control it precisely instead of testStreamIdleTimeout's generous default.
 func listenNewIdleTransport(endpoint string, idle time.Duration) *mcp.HTTPTransport {
-	return mcp.NewHTTPTransport(endpoint, "none", "", "", 5*time.Second, true,
+	return mcp.NewHTTPTransport(endpoint, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20260728, idle)
 }
 

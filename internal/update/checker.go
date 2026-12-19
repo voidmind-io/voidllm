@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/mcp"
 )
 
 const (
@@ -135,8 +136,10 @@ func (c *Checker) check() {
 
 	resp, err := c.client.Do(req)
 	if err != nil {
+		// The raw error can name the configured proxy (host:port), so only a
+		// fixed category is logged.
 		c.log.LogAttrs(ctx, slog.LevelDebug, "update check request failed",
-			slog.String("error", err.Error()))
+			slog.String("category", mcp.TransportErrCategory(err)))
 		return
 	}
 	defer resp.Body.Close()

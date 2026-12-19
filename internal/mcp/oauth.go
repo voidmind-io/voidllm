@@ -81,7 +81,7 @@ type OAuthTokenManager struct {
 // NewOAuthTokenManager creates a token manager with the given HTTP client.
 // When client is nil a default client with a 30-second timeout is used whose
 // transport refuses connections to internal addresses (NewSSRFSafeTransport
-// with allowPrivate false).
+// with the zero SSRFPolicy).
 //
 // The manager works on its own copy of the client with redirects disabled: a
 // 3xx response from an authorization server is treated as a failure and never
@@ -89,7 +89,7 @@ type OAuthTokenManager struct {
 // ever sent to the configured endpoint.
 func NewOAuthTokenManager(client *http.Client) *OAuthTokenManager {
 	if client == nil {
-		client = &http.Client{Transport: NewSSRFSafeTransport(false), Timeout: 30 * time.Second}
+		client = &http.Client{Transport: NewSSRFSafeTransport(SSRFPolicy{}), Timeout: 30 * time.Second}
 	}
 	noRedirect := *client
 	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

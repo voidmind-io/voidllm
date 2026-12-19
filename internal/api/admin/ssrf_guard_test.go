@@ -2,6 +2,7 @@ package admin_test
 
 import (
 	"context"
+	"github.com/voidmind-io/voidllm/internal/mcp"
 	"io"
 	"log/slog"
 	"net"
@@ -322,7 +323,7 @@ func TestSSODiscoveryClient_ProductionGuardRefusesLoopback(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := admin.NewSSODiscoveryClient()
+	client := admin.NewSSODiscoveryClient(mcp.SSRFPolicy{})
 	t.Cleanup(client.CloseIdleConnections)
 	resp, err := client.Get(srv.URL)
 	if resp != nil {

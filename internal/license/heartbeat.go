@@ -13,6 +13,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/api/health"
 	dbtimestamp "github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
+	"github.com/voidmind-io/voidllm/internal/mcp"
 )
 
 const (
@@ -220,7 +221,9 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey, serverURL, instan
 
 	resp, err := sendVerifyRequest(ctx, serverURL, rawKey, instanceID)
 	if err != nil {
-		log.Warn("network error, continuing offline", slog.String("error", err.Error()))
+		// The raw error can name the configured proxy (host:port), so only a
+		// fixed category is logged.
+		log.Warn("network error, continuing offline", slog.String("category", mcp.TransportErrCategory(err)))
 		return rawKey
 	}
 

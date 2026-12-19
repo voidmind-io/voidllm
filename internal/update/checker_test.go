@@ -1,11 +1,15 @@
 package update
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -298,5 +302,31 @@ func TestCheck_ServerUnavailableDoesNotPanic(t *testing.T) {
 	}
 	if checkedAt, _ := store.GetSetting(ctx, "update_checked_at"); checkedAt != seededAt {
 		t.Errorf("update_checked_at = %q after network error, want unchanged %q", checkedAt, seededAt)
+	}
+}
+
+// failingTransport fails every request with an error that names a proxy
+// address, like net/http does for an unreachable proxy.
+type failingTransport struct{}
+
+func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, &net.OpError{Op: "proxyconnect", Net: "tcp", Err: syscall.ECONNREFUSED,
+		Addr: &net.TCPAddr{IP: net.ParseIP("10.20.30.40"), Port: 3128}}
+}
+
+// TestCheckLogsNoProxyAddress verifies that a failed request is logged with a
+// fixed category and never with the error text, which can carry the proxy
+// host and port.
+func TestCheckLogsNoProxyAddress(t *testing.T) {
+	var buf bytes.Buffer
+	c := NewChecker("1.0.0", newMapSettings(), slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	c.client = &http.Client{Transport: failingTransport{}}
+	c.check()
+	out := buf.String()
+	if strings.Contains(out, "10.20.30.40") || strings.Contains(out, "3128") {
+		t.Errorf("log leaks the proxy address: %s", out)
+	}
+	if !strings.Contains(out, "category=connection_refused") {
+		t.Errorf("log lacks the error category: %s", out)
 	}
 }

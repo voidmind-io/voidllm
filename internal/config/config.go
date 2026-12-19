@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -928,6 +929,78 @@ type SettingsConfig struct {
 	// unset it falls back to VOIDLLM_SETTINGS_UPDATE_CHECK and then to true.
 	// Use UpdateCheckEnabled to read the value.
 	UpdateCheck *bool `yaml:"update_check"`
+	// Network holds settings for outbound connections.
+	Network NetworkConfig `yaml:"network"`
+}
+
+// NetworkConfig holds settings for outbound connections.
+type NetworkConfig struct {
+	// AllowedPrivateHosts lists internal destinations that MCP servers, OAuth
+	// discovery, budget alert destinations and per-organization SSO may reach
+	// although they are loopback, private or link-local. An entry is an IP
+	// address, a CIDR range, a host name, or ".domain" for every subdomain of
+	// domain. The cloud metadata address 169.254.169.254 can never be allowed.
+	// Prefer this over settings.mcp.allow_private_urls, which disables the
+	// protection entirely.
+	AllowedPrivateHosts []string `yaml:"allowed_private_hosts"`
+}
+
+// ParseAllowedPrivateHosts splits entries into address prefixes (IPs and
+// CIDRs) and lower-case host names, rejecting malformed entries and any entry
+// that would allow the cloud metadata address.
+func ParseAllowedPrivateHosts(entries []string) ([]netip.Prefix, []string, error) {
+	metadata := netip.MustParseAddr("169.254.169.254")
+	var prefixes []netip.Prefix
+	var hosts []string
+	for _, raw := range entries {
+		e := strings.TrimSpace(raw)
+		if e == "" {
+			return nil, nil, errors.New("settings.network.allowed_private_hosts: entries must not be empty")
+		}
+		if strings.Contains(e, "/") {
+			p, err := netip.ParsePrefix(e)
+			if err != nil {
+				return nil, nil, fmt.Errorf("settings.network.allowed_private_hosts: %q is not a valid CIDR range", e)
+			}
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()).Masked()
+			if p.Contains(metadata) {
+				return nil, nil, fmt.Errorf("settings.network.allowed_private_hosts: %q includes the cloud metadata address, which can never be allowed", e)
+			}
+			prefixes = append(prefixes, p)
+			continue
+		}
+		if addr, err := netip.ParseAddr(e); err == nil {
+			addr = addr.Unmap()
+			if addr == metadata {
+				return nil, nil, errors.New("settings.network.allowed_private_hosts: the cloud metadata address can never be allowed")
+			}
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+			continue
+		}
+		name := strings.ToLower(strings.TrimSuffix(e, "."))
+		if !validAllowedHostName(name) {
+			return nil, nil, fmt.Errorf("settings.network.allowed_private_hosts: %q is not a valid IP, CIDR, host name or .domain", e)
+		}
+		hosts = append(hosts, name)
+	}
+	return prefixes, hosts, nil
+}
+
+// validAllowedHostName reports whether name is a plain host name, optionally
+// with one leading dot, made of letters, digits, hyphens and dots.
+func validAllowedHostName(name string) bool {
+	body := strings.TrimPrefix(name, ".")
+	if body == "" || strings.HasPrefix(body, ".") || strings.Contains(body, "..") {
+		return false
+	}
+	for _, r := range body {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '.', r > 127:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // UpdateCheckEnabled returns true when update_check is unset or explicitly true.

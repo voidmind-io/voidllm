@@ -85,7 +85,7 @@ func TestForward_Legacy_Pinned_SendsExactlyOneHandshake(t *testing.T) {
 	srv := newShutdownServer(t, forwardMethodLogHandler(http.StatusNotFound, "", &seen, &mu))
 	t.Cleanup(srv.Close)
 
-	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20250326, testStreamIdleTimeout)
 
 	res, err := tr.Forward(context.Background(), []byte(clientInitializeRequest), mcp.MapHeader{})
@@ -120,7 +120,7 @@ func TestCall_Legacy_Pinned_StillWrapsClientPayloadInItsOwnWarmup(t *testing.T) 
 	srv := newShutdownServer(t, forwardMethodLogHandler(http.StatusNotFound, "", &seen, &mu))
 	t.Cleanup(srv.Close)
 
-	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20250326, testStreamIdleTimeout)
 
 	_, err := tr.Call(context.Background(), &mcp.CallRequest{Raw: []byte(clientInitializeRequest)}, "")
@@ -182,7 +182,7 @@ func TestForward_Auto_FirstContactStillProbesOnceAndOrphansASession(t *testing.T
 
 	// pinnedVersion is deliberately the empty Version ("auto"): no pin, so
 	// resolveBinding must probe on first use.
-	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, "", testStreamIdleTimeout)
 
 	res, err := tr.Forward(context.Background(), []byte(clientInitializeRequest), mcp.MapHeader{})
@@ -246,7 +246,7 @@ func TestForward_MRTR_InputRequired_PassedThroughByteIdentical(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20260728, testStreamIdleTimeout)
 
 	res, err := tr.Forward(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"deploy"}}`), mcp.MapHeader{})
@@ -284,7 +284,7 @@ func TestForward_UpstreamErrorStatus_PassedThroughUnchanged(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20260728, testStreamIdleTimeout)
 
 	res, err := tr.Forward(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"deploy"}}`), mcp.MapHeader{})
@@ -393,7 +393,7 @@ func TestForward_NeverChecksOrTracksAnySession_BothErasRelayUnconditionally(t *t
 			}))
 			t.Cleanup(srv.Close)
 
-			tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
+			tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 				"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, tc.pinned, testStreamIdleTimeout)
 
 			const neverIssued = "never-issued-to-any-scope-under-any-era"
@@ -449,7 +449,7 @@ func TestForward_ResponseSessionHeader_AlwaysMirroredBackUnconditionally(t *test
 	}))
 	t.Cleanup(srv.Close)
 
-	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20250326, testStreamIdleTimeout)
 
 	res, err := tr.Forward(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`),
@@ -512,7 +512,7 @@ func TestForward_Auth_HeaderReachesUpstream(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			tr := mcp.NewHTTPTransport(srv.URL, tc.authType, tc.authHeader, tc.authToken, 5*time.Second, true,
+			tr := mcp.NewHTTPTransport(srv.URL, tc.authType, tc.authHeader, tc.authToken, 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 				"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20260728, testStreamIdleTimeout)
 
 			res, err := tr.Forward(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`), mcp.MapHeader{})
@@ -573,7 +573,7 @@ func TestForward_AuthHeaderVsMCPHeaderCollision_AuthHeaderProtected(t *testing.T
 	// isReservedMCPHeader/reservedMCPProtocolHeaders exists to reject at
 	// registration time, constructed here directly to test Forward's own
 	// ordering in isolation.
-	tr := mcp.NewHTTPTransport(srv.URL, "header", mcp.HeaderMethod, authValue, 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "header", mcp.HeaderMethod, authValue, 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20260728, testStreamIdleTimeout)
 
 	// hdr carries the caller's own already-validated Mcp-Method — exactly
@@ -628,7 +628,7 @@ func TestCall_UpstreamMirroredParamHeader_NeverOverwritesAuthHeader(t *testing.T
 	// A server registered before isReservedMCPHeader forbade it, with
 	// auth_header pointed at exactly the Mcp-Param-Token name a
 	// dialect2026Client.Prepare-rendered x-mcp-header binding would use.
-	tr := mcp.NewHTTPTransport(srv.URL, "header", paramHeaderName, authValue, 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "header", paramHeaderName, authValue, 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20260728, testStreamIdleTimeout)
 
 	req := &mcp.CallRequest{
@@ -673,7 +673,7 @@ func TestForward_TransportError_ConnectionRefused_ReturnsErrorBeforeAnyBody(t *t
 		t.Fatalf("release ephemeral port: %v", err)
 	}
 
-	tr := mcp.NewHTTPTransport(unreachable, "none", "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(unreachable, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20260728, testStreamIdleTimeout)
 
 	res, err := tr.Forward(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`), mcp.MapHeader{})

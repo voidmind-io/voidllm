@@ -121,7 +121,7 @@ func (u *userUpstream) seenTokens() []string {
 }
 
 func newUserTransport(endpoint string) *mcp.HTTPTransport {
-	return mcp.NewHTTPTransport(endpoint, mcp.AuthTypeOAuthUser, "", "", 5*time.Second, true,
+	return mcp.NewHTTPTransport(endpoint, mcp.AuthTypeOAuthUser, "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"srv-1", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, "", testStreamIdleTimeout)
 }
 
@@ -425,7 +425,7 @@ func TestUserAuth_RetryNetworkErrorDoesNotPanicAndIsClosedOnce(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			src := &fakeTokenSource{tokens: map[string]string{"a": "old"}, refreshed: map[string]string{"a": "new"}}
-			tr := mcp.NewHTTPTransport(srv.URL, mcp.AuthTypeOAuthUser, "", "", 5*time.Second, true,
+			tr := mcp.NewHTTPTransport(srv.URL, mcp.AuthTypeOAuthUser, "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 				"srv-1", nil, nil, mcp.ClientInfo{Name: "t", Version: "t"}, mcp.V20260728, testStreamIdleTimeout)
 			t.Cleanup(func() { _ = tr.Close() })
 			var err error
@@ -539,7 +539,7 @@ func TestUserAuth_UpstreamSessionsAreNeverSharedAcrossUsers(t *testing.T) {
 	t.Parallel()
 	up := newSessionUpstream(t, map[string]string{"tok-a": "a", "tok-b": "b"})
 	src := &fakeTokenSource{tokens: map[string]string{"a": "tok-a", "b": "tok-b"}}
-	tr := mcp.NewHTTPTransport(up.srv.URL, mcp.AuthTypeOAuthUser, "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(up.srv.URL, mcp.AuthTypeOAuthUser, "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"srv-1", nil, nil, mcp.ClientInfo{Name: "t", Version: "t"}, mcp.V20250326, testStreamIdleTimeout)
 	t.Cleanup(func() { _ = tr.Close() })
 
@@ -682,7 +682,7 @@ func TestUserAuth_StreamingRejectionIsClosedWithoutDrainingAStalledBody(t *testi
 	}))
 	t.Cleanup(func() { close(release); srv.Close() })
 	src := &fakeTokenSource{tokens: map[string]string{"a": "old"}, refreshed: map[string]string{"a": "new"}}
-	tr := mcp.NewHTTPTransport(srv.URL, mcp.AuthTypeOAuthUser, "", "", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, mcp.AuthTypeOAuthUser, "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"srv-1", nil, nil, mcp.ClientInfo{Name: "t", Version: "t"}, mcp.V20260728, testStreamIdleTimeout)
 	t.Cleanup(func() { _ = tr.Close() })
 

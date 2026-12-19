@@ -695,7 +695,10 @@ a proxy, VoidLLM cannot see the final address, so it resolves the target host
 before sending the request and refuses it if the host is an internal IP address
 or any resolved address is internal (loopback, private, link-local, cloud
 metadata). The connection to the proxy itself is not subject to this check, so
-proxies on private addresses work. Setting `settings.mcp.allow_private_urls`
+proxies on private addresses work. That exemption covers only the proxy address
+chosen for that request: a request that bypasses the proxy through `NO_PROXY`
+and targets the proxy's own address is still refused. If the host name cannot be
+resolved, the request is refused. Setting `settings.mcp.allow_private_urls`
 disables the check.
 
 Because the proxy resolves the target again, DNS rebinding through a proxy cannot
@@ -703,6 +706,50 @@ be excluded completely. List internal MCP servers in `NO_PROXY` so they are
 reached directly, where the connection-time check applies.
 
 Redirects are never followed, with or without a proxy.
+
+## Internal destinations (allowed_private_hosts)
+
+MCP servers, MCP OAuth discovery, budget alert destinations and per-organization
+SSO providers may not point to internal addresses (loopback, private,
+link-local). To allow specific internal destinations without switching the
+protection off, list them:
+
+```yaml
+settings:
+  network:
+    allowed_private_hosts:
+      - 192.168.178.55        # one IP address
+      - 10.20.0.0/16          # a CIDR range
+      - mcp.corp.internal     # one host name, whatever it resolves to
+      - .corp.internal        # every subdomain of corp.internal
+```
+
+An entry is an IP address, a CIDR range, a host name, or `.domain` for all
+subdomains of a domain (not the domain itself). Invalid entries stop VoidLLM from
+starting. The cloud metadata address `169.254.169.254` can never be allowed, and
+an entry that includes it is rejected.
+
+Homelab, one MCP server on the local network:
+
+```yaml
+settings:
+  network:
+    allowed_private_hosts: ["192.168.178.55"]
+```
+
+Corporate network, internal servers under one domain and one address range:
+
+```yaml
+settings:
+  network:
+    allowed_private_hosts: [".corp.internal", "10.20.0.0/16"]
+```
+
+Prefer this list over `settings.mcp.allow_private_urls: true` as soon as several
+people can add MCP servers: that switch disables the protection for every
+address, while the list opens only what you named. The switches
+`settings.mcp.allow_private_urls` and `settings.budget_alerts.allow_private_destinations`
+still work as before and allow everything for their area.
 
 ## Cache
 

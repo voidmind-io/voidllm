@@ -2,6 +2,7 @@ package admin_test
 
 import (
 	"context"
+	"github.com/voidmind-io/voidllm/internal/mcp"
 	"io"
 	"log/slog"
 	"net/http"
@@ -57,7 +58,7 @@ func newAlertFixture(t *testing.T, name string, licensed, allowPrivate bool) *al
 		DB:       database, HMACSecret: testHMACSecret, KeyCache: keyCache, EncryptionKey: alertTestKey,
 		License:                       license.NewHolder(license.Verify("", licensed)),
 		AlertAllowPrivateDestinations: allowPrivate,
-		AlertSender:                   alerts.NewSender(allowPrivate),
+		AlertSender:                   alerts.NewSender(mcp.SSRFPolicy{AllowAll: allowPrivate}),
 		Log:                           slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	app := fiber.New()

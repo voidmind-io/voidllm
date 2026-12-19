@@ -40,17 +40,15 @@ var errSSODiscoveryTooLarge = errors.New("discovery response too large")
 // newSSODiscoveryClient returns the HTTP client used for OIDC issuer
 // discovery: internal destinations are refused at dial time, redirects are not
 // followed, and the response body is size-limited.
-func newSSODiscoveryClient() *http.Client {
-	return newSSODiscoveryClientWithGuard(false)
+func newSSODiscoveryClient(allowed mcp.SSRFPolicy) *http.Client {
+	return newSSODiscoveryClientWithGuard(allowed)
 }
 
-// newSSODiscoveryClientWithGuard builds the discovery client. allowPrivate
-// disables the dial guard and exists only so tests can reach local servers;
-// production code must go through newSSODiscoveryClient.
-func newSSODiscoveryClientWithGuard(allowPrivate bool) *http.Client {
-	transport := mcp.NewSSRFSafeTransport(allowPrivate)
-	transport.DisableKeepAlives = true
-	transport.IdleConnTimeout = ssoDiscoveryIdleConnTimeout
+// newSSODiscoveryClientWithGuard builds the discovery client for policy.
+// A policy with AllowAll disables the dial guard and exists only so tests can
+// reach local servers; production code must go through newSSODiscoveryClient.
+func newSSODiscoveryClientWithGuard(policy mcp.SSRFPolicy) *http.Client {
+	transport := mcp.NewSSRFSafeTransport(policy, mcp.WithDisableKeepAlives(), mcp.WithIdleConnTimeout(ssoDiscoveryIdleConnTimeout))
 	return &http.Client{
 		Transport: &limitedBodyTransport{base: transport, limit: ssoDiscoveryMaxBody},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -63,7 +61,7 @@ func newSSODiscoveryClientWithGuard(allowPrivate bool) *http.Client {
 // limitedBodyTransport wraps an http.Transport and replaces each response
 // body with a reader that fails, rather than truncates, past limit bytes.
 type limitedBodyTransport struct {
-	base  *http.Transport
+	base  http.RoundTripper
 	limit int64
 }
 
@@ -79,7 +77,9 @@ func (t *limitedBodyTransport) RoundTrip(req *http.Request) (*http.Response, err
 
 // CloseIdleConnections closes idle connections on the base transport.
 func (t *limitedBodyTransport) CloseIdleConnections() {
-	t.base.CloseIdleConnections()
+	if c, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
 }
 
 // limitedBody is a response body that returns errSSODiscoveryTooLarge once more
@@ -372,7 +372,7 @@ func (h *Handler) TestSSOConnection(c fiber.Ctx) error {
 	// Discovery runs through a dial-time guarded transport so that hostnames
 	// resolving to internal addresses are refused, and redirects are not
 	// followed. This is independent of MCPAllowPrivateURLs.
-	client := newSSODiscoveryClient()
+	client := newSSODiscoveryClient(h.ssoSSRFPolicy())
 	defer client.CloseIdleConnections()
 	if _, err := oidc.NewProvider(oidc.ClientContext(c.Context(), client), req.Issuer); err != nil {
 		// The error text may embed the upstream response body, so it is

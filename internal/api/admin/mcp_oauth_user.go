@@ -371,7 +371,7 @@ func (h *Handler) CheckMCPServerOAuth(c fiber.Ctx) error {
 	if req.OAuthClientRegistration != "" && !validClientRegistration(req.OAuthClientRegistration) {
 		return apierror.BadRequest(c, clientRegistrationError)
 	}
-	if err := validateMCPServerURL(c.Context(), h.hostResolver(), req.URL, h.MCPAllowPrivateURLs); err != nil {
+	if err := validateMCPServerURL(c.Context(), h.hostResolver(), req.URL, h.mcpSSRFPolicy()); err != nil {
 		return apierror.BadRequest(c, err.Error())
 	}
 	if h.OAuthUser == nil || !h.OAuthUser.Enabled() {
