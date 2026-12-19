@@ -47,6 +47,10 @@ air
 6. **Commit** with a descriptive message (see Commit Messages below)
 7. **Open a Pull Request** against `main`
 
+## Licensing of Contributions
+
+Contributions are submitted under the repository [LICENSE](LICENSE). By submitting a contribution, you grant the maintainer the right to also distribute it under other license terms, for example commercial licenses. A contributor license agreement will be introduced; until then, this section applies.
+
 ## Refreshing the Price Catalog
 
 The suggested list prices are compiled into the binary from `internal/pricing/catalog.json`, generated from [models.dev](https://models.dev) (MIT license). Refresh the snapshot before a release:
