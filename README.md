@@ -373,6 +373,16 @@ This is not a feature toggle. It's an architectural decision that makes VoidLLM 
 - There is no `enable_content_logging` option. It doesn't exist.
 - Designed to support GDPR compliance - no personal data in prompts is stored or processed
 
+## Security & Trust
+
+- [Security Policy](SECURITY.md) - private reporting (email or GitHub), response times, supported versions, support and exit statement
+- [Network Egress](docs/security/network-egress.md) - every outbound connection, what is sent, and how to turn it off
+- [Threat Model](docs/security/threat-model.md) - assets, trust boundaries, threats, and known limits
+- [Supply Chain Security](docs/security/supply-chain.md) - signatures, SBOM, provenance
+- [CRA Readiness](docs/security/cra.md) - EU Cyber Resilience Act readiness (not a declaration of conformity)
+- [Security Questionnaire Answers](docs/enterprise/security-questionnaire.md) - pre-written answers for procurement reviews
+- [Privacy Architecture](docs/security/privacy.md) and [Hardening](docs/security/hardening.md)
+
 ## CLI Tools
 
 ```bash
