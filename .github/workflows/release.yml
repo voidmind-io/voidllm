@@ -130,6 +130,7 @@ jobs:
       - name: Mark the chart release as a pre-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.docker.outputs.version }}
         run: |
           # Keeps the chart release out of the "Latest" slot, which belongs to
@@ -162,6 +163,8 @@ jobs:
       - name: Push chart to OCI registry and sign it
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.docker.outputs.version }}
         run: |
           set -euo pipefail
           OUT="${RUNNER_TEMP}/chart-oci"
@@ -170,6 +173,23 @@ jobs:
           PACKAGE=$(ls "$OUT"/voidllm-*.tgz)
           echo "$GH_TOKEN" | helm registry login ghcr.io \
             --username "$GITHUB_ACTOR" --password-stdin
+          CHART_VERSION=$(helm show chart "$PACKAGE" | sed -n 's/^version: //p')
+          # Rerun safety: a chart version that is already on GHCR is never
+          # pushed again. If it is signed by this workflow, there is nothing
+          # left to do; if it is not, it needs manual attention.
+          if helm show chart oci://ghcr.io/voidmind-io/charts/voidllm --version "$CHART_VERSION" >/dev/null 2>&1; then
+            if cosign verify \
+                --certificate-identity "https://github.com/voidmind-io/voidllm/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+                "ghcr.io/voidmind-io/charts/voidllm:${CHART_VERSION}" >/dev/null; then
+              echo "Chart ${CHART_VERSION} is already published and signed; nothing to do."
+              exit 0
+            fi
+            echo "::error::Chart ${CHART_VERSION} already exists on ghcr.io/voidmind-io/charts/voidllm but is not signed by this workflow; remove or verify it by hand"
+            exit 1
+          fi
+          # From here on DIGEST is the digest this run pushed itself, and it
+          # is the only one the cleanup below may delete.
           helm push "$PACKAGE" oci://ghcr.io/voidmind-io/charts 2>&1 | tee "$OUT/push.log"
           DIGEST=$(sed -n 's/^Digest: \(sha256:[0-9a-f]\{64\}\)$/\1/p' "$OUT/push.log" | tail -n 1)
           if [ -z "$DIGEST" ]; then
@@ -355,6 +375,7 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
