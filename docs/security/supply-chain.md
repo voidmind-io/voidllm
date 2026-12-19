@@ -52,45 +52,54 @@ This command was run against `0.0.31` (index digest `sha256:64ec4241548a0119b3fe
 
 ## Verify the binaries
 
-Replace `X.Y.Z` with the version you downloaded. Both checks need a release built after this change.
+Both checks need a release built after this change. Set `VERSION` to the version you downloaded. The certificate identity names the exact release tag, so a signature from any other tag is rejected.
 
-Verify the signed checksum file, then check your archive against it:
+Verify the signed checksum file, then check your archive against it. `set -euo pipefail` stops the script at the first failure:
 
 ```bash
+set -euo pipefail
 VERSION=X.Y.Z
+ARCHIVE=voidllm-linux-amd64.tar.gz
 BASE=https://github.com/voidmind-io/voidllm/releases/download/v$VERSION
 curl -fsSLO $BASE/SHA256SUMS
 curl -fsSLO $BASE/SHA256SUMS.sigstore.json
+curl -fsSLO $BASE/$ARCHIVE
 
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/voidmind-io/voidllm/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+  --certificate-identity "https://github.com/voidmind-io/voidllm/.github/workflows/release.yml@refs/tags/v$VERSION" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS
 
-sha256sum --ignore-missing -c SHA256SUMS
+grep " $ARCHIVE\$" SHA256SUMS | sha256sum -c -
 ```
 
-The archives also carry GitHub build provenance attestations. Verify one with the GitHub CLI:
+The archives also carry GitHub build provenance attestations. Verify one with the GitHub CLI, bound to the release tag:
 
 ```bash
-gh attestation verify voidllm-linux-amd64.tar.gz --repo voidmind-io/voidllm
+gh attestation verify "$ARCHIVE" \
+  --repo voidmind-io/voidllm \
+  --source-ref "refs/tags/v$VERSION"
 ```
 
 ## Verify the Helm chart
 
-The OCI chart is signed with cosign in keyless mode, with the same identity as the image:
+The OCI chart is signed with cosign in keyless mode, with the same workflow identity as the image:
 
 ```bash
+set -euo pipefail
+VERSION=X.Y.Z
 cosign verify \
-  --certificate-identity-regexp '^https://github.com/voidmind-io/voidllm/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+  --certificate-identity "https://github.com/voidmind-io/voidllm/.github/workflows/release.yml@refs/tags/v$VERSION" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/voidmind-io/charts/voidllm:X.Y.Z
+  ghcr.io/voidmind-io/charts/voidllm:$VERSION
 
-helm install voidllm oci://ghcr.io/voidmind-io/charts/voidllm --version X.Y.Z
+helm install voidllm oci://ghcr.io/voidmind-io/charts/voidllm --version $VERSION
 ```
 
 For production, resolve the tag to a digest and verify and install by digest.
+
+Anonymous pulls of the chart need the GHCR package `charts/voidllm` to be public. GHCR creates new packages as private, so the maintainer sets the visibility to public once, after the first push.
 
 ## Standalone SBOMs
 
@@ -102,13 +111,15 @@ Each release has two CycloneDX JSON SBOMs as release assets:
 Each has a sigstore bundle next to it (`<file>.sigstore.json`). Verify and read one:
 
 ```bash
+set -euo pipefail
+VERSION=X.Y.Z
 cosign verify-blob \
-  --bundle voidllm-X.Y.Z.go.cdx.json.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/voidmind-io/voidllm/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+  --bundle voidllm-$VERSION.go.cdx.json.sigstore.json \
+  --certificate-identity "https://github.com/voidmind-io/voidllm/.github/workflows/release.yml@refs/tags/v$VERSION" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  voidllm-X.Y.Z.go.cdx.json
+  voidllm-$VERSION.go.cdx.json
 
-jq -r '.components[] | "\(.name) \(.version)"' voidllm-X.Y.Z.go.cdx.json
+jq -r '.components[] | "\(.name) \(.version)"' voidllm-$VERSION.go.cdx.json
 ```
 
 Any tool that reads CycloneDX can ingest the files directly.

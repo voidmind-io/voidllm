@@ -45,6 +45,9 @@ jobs:
 
       - name: Compute image tags
         id: tags
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
           IMG=ghcr.io/voidmind-io/voidllm
           # Stable releases get the immutable version tag plus :latest.
@@ -52,8 +55,8 @@ jobs:
           # and NEVER :latest — so users on :latest stay on stable.
           {
             echo "tags<<EOF"
-            echo "${IMG}:${{ steps.version.outputs.version }}"
-            if [[ "${{ steps.version.outputs.prerelease }}" == "true" ]]; then
+            echo "${IMG}:${VERSION}"
+            if [[ "$PRERELEASE" == "true" ]]; then
               echo "${IMG}:beta"
             else
               echo "${IMG}:latest"
@@ -82,9 +85,10 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign container image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          cosign sign --yes \
-            ghcr.io/voidmind-io/voidllm@${{ steps.build.outputs.digest }}
+          cosign sign --yes "ghcr.io/voidmind-io/voidllm@${DIGEST}"
 
   # The chart defaults image.tag to its own appVersion, so it must never be
   # published before that image exists on the registry. needs: [docker] makes
@@ -151,6 +155,10 @@ jobs:
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
+      # A pushed tag cannot be signed before it exists: cosign needs the
+      # digest, which only exists after the push. So the push is followed by
+      # the signature, and a failed signature removes the pushed package
+      # version again (best effort) and fails the job loudly either way.
       - name: Push chart to OCI registry and sign it
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -165,17 +173,26 @@ jobs:
           helm push "$PACKAGE" oci://ghcr.io/voidmind-io/charts 2>&1 | tee "$OUT/push.log"
           DIGEST=$(sed -n 's/^Digest: \(sha256:[0-9a-f]\{64\}\)$/\1/p' "$OUT/push.log" | tail -n 1)
           if [ -z "$DIGEST" ]; then
-            echo "Could not determine the pushed chart digest" >&2
+            echo "::error::Could not determine the pushed chart digest; an unsigned chart may have been pushed"
             exit 1
           fi
-          cosign sign --yes "ghcr.io/voidmind-io/charts/voidllm@${DIGEST}"
+          if ! cosign sign --yes "ghcr.io/voidmind-io/charts/voidllm@${DIGEST}"; then
+            if VERSION_ID=$(gh api --paginate "/orgs/voidmind-io/packages/container/charts%2Fvoidllm/versions" \
+                | jq -r --arg d "$DIGEST" '.[] | select(.name == $d) | .id' | head -n 1) \
+                && [ -n "$VERSION_ID" ] \
+                && gh api -X DELETE "/orgs/voidmind-io/packages/container/charts%2Fvoidllm/versions/${VERSION_ID}"; then
+              echo "::error::Signing the chart failed; the unsigned chart ${DIGEST} was pushed and has been deleted again"
+            else
+              echo "::error::Signing the chart failed and an UNSIGNED chart ${DIGEST} was pushed to ghcr.io/voidmind-io/charts/voidllm and could not be deleted; remove it by hand"
+            fi
+            exit 1
+          fi
 
-  binaries:
+  # Build holds no write token and no OIDC. Its outputs travel as artifacts.
+  build:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -222,23 +239,97 @@ jobs:
               (cd "$BUILDDIR" && zip "../$ARCHIVE" "$BINARY")
             fi
           done
+          mkdir -p sbom-input
+          cp dist/build-linux-amd64/voidllm sbom-input/voidllm
+          cp ui/package.json ui/package-lock.json sbom-input/
+
+      - name: Upload archives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archives
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+      - name: Upload SBOM inputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-input
+          path: sbom-input
+          if-no-files-found: error
+
+  # SBOM tooling is third-party code fetched at run time, so it runs in a job
+  # with no token and no OIDC. It only sees the shipped binary and the UI
+  # lockfile, and only produces unsigned SBOM files.
+  sbom:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom-input
+          path: sbom-input
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Generate SBOMs
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${REF_NAME#v}"
+          mkdir -p sbom
+          # Module integrity is checked by the Go checksum database; the
+          # resulting binary checksum is printed for the run log.
+          GOBIN="${RUNNER_TEMP}/tools" go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
+          sha256sum "${RUNNER_TEMP}/tools/cyclonedx-gomod"
+          # Describes the modules compiled into the shipped linux/amd64 binary.
+          "${RUNNER_TEMP}/tools/cyclonedx-gomod" bin \
+            -json -version "$VERSION" \
+            -output "sbom/voidllm-${VERSION}.go.cdx.json" \
+            sbom-input/voidllm
+          (cd sbom-input && npx --yes @cyclonedx/cyclonedx-npm@7.0.1 \
+            --package-lock-only --output-format JSON \
+            --output-file "../sbom/voidllm-${VERSION}.ui.cdx.json")
+
+      - name: Upload SBOMs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sboms
+          path: sbom/*.cdx.json
+          if-no-files-found: error
+
+  # The only job that signs and publishes. The release stays a draft until
+  # every asset is uploaded, so nobody sees a partial release.
+  release:
+    needs: [build, sbom]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archives
+          path: dist
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sboms
+          path: sbom
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-
-      - name: Generate SBOMs
-        run: |
-          set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          mkdir -p sbom
-          # Describes the modules compiled into the shipped linux/amd64 binary.
-          go run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0 bin \
-            -json -version "$VERSION" \
-            -output "sbom/voidllm-${VERSION}.go.cdx.json" \
-            dist/build-linux-amd64/voidllm
-          (cd ui && npx --yes @cyclonedx/cyclonedx-npm@7.0.1 \
-            --package-lock-only --output-format JSON \
-            --output-file "../sbom/voidllm-${VERSION}.ui.cdx.json")
 
       - name: Create checksums
         run: |
@@ -261,19 +352,28 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
 
-      - name: Upload release assets
+      - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
         run: |
-          # Mark pre-release tags (v*-beta.N) as GitHub pre-releases so they are
-          # not surfaced as the latest stable release. Hand-written notes created
-          # before the tag are preserved (create no-ops via || true, then upload).
-          PRERELEASE=""
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then PRERELEASE="--prerelease"; fi
-          gh release create "$GITHUB_REF_NAME" --generate-notes $PRERELEASE 2>/dev/null || true
-          gh release upload "$GITHUB_REF_NAME" \
+          set -euo pipefail
+          # Pre-release tags (v*-beta.N) are marked as GitHub pre-releases so
+          # they are not surfaced as the latest stable release. Hand-written
+          # notes created before the tag are preserved: an existing release is
+          # switched back to a draft while assets are uploaded, a missing one
+          # is created as a draft.
+          PRERELEASE=()
+          if [[ "$TAG" == *-* ]]; then PRERELEASE=(--prerelease); fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --draft
+          else
+            gh release create "$TAG" --draft --generate-notes "${PRERELEASE[@]}"
+          fi
+          gh release upload "$TAG" \
             dist/*.tar.gz dist/*.zip dist/SHA256SUMS dist/SHA256SUMS.sigstore.json \
             sbom/*.cdx.json sbom/*.cdx.json.sigstore.json --clobber
+          gh release edit "$TAG" --draft=false "${PRERELEASE[@]}"
 
   provenance:
     needs: docker
