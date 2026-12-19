@@ -23,7 +23,7 @@ A self-hosted proxy between your applications and LLM providers, with an organiz
 | VoidLLM API keys (`vl_uk_`, `vl_tk_`, `vl_sa_`, session keys) | Grant proxy and admin access | Database, only as HMAC-SHA256 hashes. The plaintext is shown once at creation |
 | `VOIDLLM_ENCRYPTION_KEY` | Decrypts upstream keys and derives the key-hash secret | Environment or secret store of the operator |
 | User passwords | Admin UI login | Database, bcrypt hashes |
-| Prompts and responses | Possibly confidential or personal data | In process memory while streaming only. Never stored or logged |
+| Prompts and responses | Possibly confidential or personal data | In process memory while streaming. By design not stored or logged |
 | Usage metadata | Who used which model, token counts, cost | Database |
 | MCP server credentials and per-user OAuth tokens | Access to external tools and user data | Database, encrypted |
 | License key | Enables paid features | Config, environment, database |
@@ -48,7 +48,7 @@ A self-hosted proxy between your applications and LLM providers, with an organiz
 
 | Boundary | Who is trusted | What crosses it |
 |---|---|---|
-| Client to proxy | Nobody until the API key is validated | API key, request body. Only the `model` field is read for routing |
+| Client to proxy | Nobody until the API key is validated | API key, request body. The proxy reads the `model` field for routing and passes the rest through; provider adapters and optional features such as PII pseudonymization transform the body where configured |
 | Browser to admin API | Nobody until login or SSO | Session key, admin requests |
 | Proxy to model provider | The provider is trusted with the prompt, by your choice | Prompt, provider credential |
 | Proxy to MCP server | The server is trusted with the tool call arguments and its credential | Tool calls and results |
@@ -62,11 +62,11 @@ A self-hosted proxy between your applications and LLM providers, with an organiz
 | Threat | Countermeasure | Residual risk |
 |---|---|---|
 | Stolen or guessed API key | Keys are random, shown once, stored only as HMAC-SHA256 hashes. Rotation with a 24-hour grace period. Per-key limits and budgets bound the damage | A leaked key works until it is revoked or rotated |
-| Brute-force login | Per-IP rate limit and per-account lockout (10 attempts per IP per minute, 15-minute lockout after 5 consecutive failures per email), bcrypt hashing. Sessions expire after 24 hours | Counters are per process without Redis |
+| Brute-force login | Per-IP rate limit and per-account lockout (10 attempts per IP per minute, 15-minute lockout after 5 consecutive failures per email), bcrypt hashing. Sessions expire after 24 hours | Login throttling is per process and is not shared through Redis, so it is per instance even with Redis configured |
 | Privilege escalation across org or team | RBAC enforced in route middleware and again in handlers, most-restrictive-wins limits. See [RBAC](rbac.md) | Authorization bugs are possible. Several have been found and fixed; see the advisories in [Supply Chain Security](supply-chain.md) |
 | Exposure of upstream keys from a database leak | AES-256-GCM encryption at rest | An attacker with the database and the encryption key can decrypt. Protect the key separately |
 | Prompt or response leakage through logs or storage | No code path stores content. Logs and usage events carry metadata only | Content is in process memory while streaming. Provider-side retention is outside VoidLLM. A host-level memory dump would expose it |
-| SSRF through user-supplied URLs (MCP servers, SSO issuers, alert URLs) | Dial-time guard refusing private, loopback, link-local and cloud metadata addresses, redirects not followed | Model provider `base_url` values may point to private addresses on purpose, because self-hosted providers such as vLLM run on private networks. They are set by administrators, so treat the permission to configure models as highly privileged. `settings.mcp.allow_private_urls` weakens the MCP guard on purpose |
+| SSRF through user-supplied URLs (MCP servers, alert destinations, per-organization SSO issuer check) | Dial-time guard refusing private, loopback, link-local and cloud metadata addresses, redirects not followed. The global SSO issuer discovery at startup uses the standard HTTP client without this guard; that issuer is set by the operator in the config file, not by users | Model provider `base_url` values may point to private addresses on purpose, because self-hosted providers such as vLLM run on private networks. They are set by administrators, so treat the permission to configure models as highly privileged. `settings.mcp.allow_private_urls` weakens the MCP guard on purpose |
 | DNS rebinding against MCP endpoints | Origin header validation on MCP endpoints | Clients that send no `Origin` header are not affected by the check |
 | Header injection and credential forwarding to the wrong place | Header forwarding by allowlist, `Authorization` rewritten per provider | Custom providers receive what the adapter forwards |
 | Tampered release artifacts | Signed container images, SLSA provenance, SBOM. See [Supply Chain Security](supply-chain.md) | Verification is the operator's responsibility |
@@ -85,7 +85,7 @@ These are the limits we know about and state openly.
 
 Code Mode runs JavaScript written by the key holder in a WASM runtime. The full list is in [Code Mode](../mcp/code-mode.md#sandbox-restrictions). In short:
 
-- **Memory is not capped as a total.** The configured limit applies to each single allocation. A single execution has been measured at up to about 1.7 GB within 200 ms before the time limit ended it. Enable Code Mode only for keys you trust and size the host and the pool accordingly.
+- **Memory is not capped as a total.** The configured limit applies to each single allocation. A single execution has been measured in internal testing (December 2026) at up to about 1.7 GB within 200 ms before the time limit ended it. Enable Code Mode only for keys you trust and size the host and the pool accordingly.
 - **The block on the engine's host modules is a source filter, not a boundary.** The engine's built-in modules cannot be switched off. VoidLLM refuses code containing a dynamic `import(` call and removes `eval` and the `Function` constructors. This is an additional hurdle.
 - **A disconnected client does not stop a running execution.** It ends at the time limit.
 - Tool calls in progress stop at the time limit only if the upstream call honors the execution context.

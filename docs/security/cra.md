@@ -77,9 +77,9 @@ Status values: **in place** means implemented and verifiable in the code or rele
 | Protection from unauthorized access (authentication, identity and access management) | In place | API keys stored as HMAC-SHA256 hashes, bcrypt passwords, login throttling, 24-hour sessions, role-based access control at four levels, SSO/OIDC (Enterprise). See [RBAC](rbac.md) |
 | Confidentiality of data (encryption of stored and transmitted data) | Partly | Upstream and MCP credentials are encrypted with AES-256-GCM. TLS is supported on the admin port and expected at a reverse proxy for the proxy port. The database as a whole is not encrypted by VoidLLM |
 | Integrity of data and commands | In place | Parameterized SQL, header allowlists, signed releases, signed alert webhooks, signed license keys (Ed25519) |
-| Data minimization | In place | Prompts and responses are never stored or logged. Usage events hold metadata only. See [Privacy Architecture](privacy.md) |
+| Data minimization | In place | By design, prompts and responses are not stored or logged. Usage events hold metadata only. See [Privacy Architecture](privacy.md) |
 | Availability and resilience, including against denial of service | Partly | Rate limits and budgets, request and response body limits, circuit breakers, health checks, graceful shutdown. Without Redis, limits are per process |
-| Minimize negative impact on other devices or networks | In place | SSRF guards on user-supplied URLs, no redirect following, bounded timeouts |
+| Minimize negative impact on other devices or networks | In place | Dial-time SSRF guards on MCP, alert and per-organization SSO URLs, no redirect following on outbound clients, bounded timeouts |
 | Limit attack surfaces, including external interfaces | Partly | Admin port can be separated from the proxy port. Network egress is documented and limited. The attack surface of Code Mode is documented as a known limit |
 | Reduce the impact of an incident (exploitation mitigation) | Partly | Non-root, capabilities dropped, per-key limits, key revocation and rotation. Code Mode memory use is not capped in total |
 | Security logging and monitoring of internal activity, with opt-out | Partly | Structured logs and Prometheus metrics. An audit log of administrative actions is available with an Enterprise license |

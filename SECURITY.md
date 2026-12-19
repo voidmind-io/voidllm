@@ -92,6 +92,6 @@ VoidLLM follows these security principles by design:
 - **Zero-knowledge proxy** - no prompt or response content is ever stored or logged
 - **Defense in depth** - RBAC enforced at both route middleware and handler level
 - **Allowlist, not blocklist** - header forwarding uses explicit allowlists
-- **Constant-time comparison** - API key verification uses `hmac.Equal`
+- **Keyed hashing for API keys** - keys are hashed with HMAC-SHA256 under a server-side secret and looked up in an in-memory cache, so request-supplied input cannot be used to probe the stored values by timing
 - **No redirect following** - prevents SSRF via HTTP redirects
 - **Encryption at rest** - upstream API keys encrypted with AES-256-GCM

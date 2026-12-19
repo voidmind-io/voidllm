@@ -148,7 +148,7 @@ Prompt and response content is never sent anywhere except to the upstream model 
 
 ## HTTP proxy environment variables
 
-Go's default HTTP transport honors `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. In VoidLLM this applies only to clients that use the default transport: the update check, the price catalog refresh, the trial request, and the startup OIDC discovery and login token exchange. The other clients (model providers, license heartbeat, health probes, upstream model lists, MCP, alerts, and the per-organization SSO check) use their own transports without proxy settings and connect directly. If your network only allows internet access through a proxy, allow the target hosts above directly from the VoidLLM host, or expect the license heartbeat to fail (the instance continues with its last known license state).
+Go's default HTTP transport honors `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. In VoidLLM this applies only to clients that use the default transport: the update check, the price catalog refresh, the trial request, and the startup OIDC discovery and login token exchange. The other clients (model providers, license heartbeat, health probes, upstream model lists, MCP, alerts, and the per-organization SSO check) use their own transports without proxy settings and connect directly. If your network only allows internet access through a proxy, allow the target hosts above directly from the VoidLLM host, or expect the license heartbeat to fail (the instance continues with its last known license state). For SSO specifically: the startup discovery of the global issuer and the login token exchange use the default client and honor the proxy variables, while the per-organization SSO connection check uses the guarded transport and connects directly.
 
 ## Firewall allowlist for a typical deployment
 
@@ -158,6 +158,9 @@ Go's default HTTP transport honors `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. I
 | License heartbeat | `license.voidllm.ai` | 443 | Only with a paid or trial license, optional (offline works) |
 | Update check | `api.github.com` | 443 | No, informational |
 | Price catalog | `models.dev` | 443 | Only if `catalog_refresh` is on |
+| PostgreSQL (remote DSN) | as configured | 5432 (or your own) | Only if `database.driver` is `postgres` with a remote server |
 | OIDC issuer, collector, Redis, MCP servers, alert URLs | as configured | as configured | Only if used |
 
 Inbound traffic is only what you expose: port 8080 (proxy and UI) and optionally 8443 (admin). See [Hardening](hardening.md).
+
+Last verified against the source at commit 6631f47 (`origin/main`).
