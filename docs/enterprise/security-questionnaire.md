@@ -15,7 +15,7 @@ VoidLLM is self-hosted software. You run it on your own infrastructure, so many 
 
 | Question | Answer |
 |---|---|
-| Who publishes the product? | VoidMind. The licensor named in the [LICENSE](https://github.com/voidmind-io/voidllm/blob/main/LICENSE) is "The VoidLLM Authors" |
+| Who publishes the product? | VoidMind. The licensor named in the [LICENSE](https://github.com/voidmind-io/voidllm/blob/main/LICENSE) is Christian Romeni (VoidMind) |
 | Deployment model | Self-hosted: Docker, Kubernetes (Helm chart) or a single binary. There is no VoidMind-hosted service for VoidLLM itself |
 | License | Business Source License 1.1. Self-hosting for internal production use is permitted. Each release converts to Apache License 2.0 four years after release |
 | Source code | Available at [github.com/voidmind-io/voidllm](https://github.com/voidmind-io/voidllm) |

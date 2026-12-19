@@ -24,7 +24,9 @@ Reporting timeline we follow for an actively exploited vulnerability or a severe
 
 ## Manufacturer and contact (Annex II)
 
-Manufacturer: <legal name, postal address>
+Manufacturer: VoidMind, Christian Romeni, Holzwasen 11, 73087 Bad Boll, Germany
+
+Contact: hello@voidmind.io (general), security@voidmind.io (vulnerabilities)
 
 | | |
 |---|---|
