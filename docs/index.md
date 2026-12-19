@@ -49,6 +49,9 @@ Privacy-first LLM proxy and AI gateway. Self-hosted, single binary, sub-500us ov
 - [PII Anonymization](security/pii.md) - opt-in identifier pseudonymization (early/beta)
 - [Hardening](security/hardening.md) - security checklist, TLS, network policies
 - [Supply Chain](security/supply-chain.md) - image signatures, SBOM, provenance, disclosure
+- [Network Egress](security/network-egress.md) - every outbound connection, what is sent, how to disable it
+- [Threat Model](security/threat-model.md) - assets, trust boundaries, threats, known limits
+- [CRA Readiness](security/cra.md) - EU Cyber Resilience Act readiness and user information
 
 ## Enterprise
 
@@ -57,6 +60,7 @@ Privacy-first LLM proxy and AI gateway. Self-hosted, single binary, sub-500us ov
 - [Audit Logs](enterprise/audit.md) - admin action logging
 - [OpenTelemetry](enterprise/otel.md) - distributed tracing
 - [Pricing](enterprise/pricing.md) - Community, Pro, Enterprise, Enterprise Plus, 30-day trial
+- [Security Questionnaire Answers](enterprise/security-questionnaire.md) - pre-written answers for procurement and security reviews
 
 ## API
 
