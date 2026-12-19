@@ -16,20 +16,32 @@ data:
       {{- end }}
       proxy:
         port: {{ .Values.config.server.proxy.port }}
-        read_timeout: {{ .Values.config.server.proxy.readTimeout | quote }}
-        write_timeout: {{ .Values.config.server.proxy.writeTimeout | quote }}
-        idle_timeout: {{ .Values.config.server.proxy.idleTimeout | quote }}
+        {{- with include "voidllm.kvq" (dict "key" "read_timeout" "val" .Values.config.server.proxy.readTimeout) }}
+        {{ . }}
+        {{- end }}
+        {{- with include "voidllm.kvq" (dict "key" "write_timeout" "val" .Values.config.server.proxy.writeTimeout) }}
+        {{ . }}
+        {{- end }}
+        {{- with include "voidllm.kvq" (dict "key" "idle_timeout" "val" .Values.config.server.proxy.idleTimeout) }}
+        {{ . }}
+        {{- end }}
         max_request_body: {{ .Values.config.server.proxy.maxRequestBody | int64 }}
         max_response_body: {{ .Values.config.server.proxy.maxResponseBody | int64 }}
-        max_stream_duration: {{ .Values.config.server.proxy.maxStreamDuration | quote }}
+        {{- with include "voidllm.kvq" (dict "key" "max_stream_duration" "val" .Values.config.server.proxy.maxStreamDuration) }}
+        {{ . }}
+        {{- end }}
       {{- if gt (int .Values.config.server.admin.port) 0 }}
       admin:
         port: {{ .Values.config.server.admin.port }}
         {{- if .Values.config.server.admin.tls.enabled }}
         tls:
           enabled: true
-          cert: {{ .Values.config.server.admin.tls.cert | quote }}
-          key: {{ .Values.config.server.admin.tls.key | quote }}
+          {{- with include "voidllm.kvq" (dict "key" "cert" "val" .Values.config.server.admin.tls.cert) }}
+          {{ . }}
+          {{- end }}
+          {{- with include "voidllm.kvq" (dict "key" "key" "val" .Values.config.server.admin.tls.key) }}
+          {{ . }}
+          {{- end }}
         {{- end }}
       {{- end }}
 
@@ -37,23 +49,35 @@ data:
       {{- if .Values.postgresql.enabled }}
       driver: "postgres"
       {{- else }}
-      driver: {{ .Values.config.database.driver | quote }}
+      {{- with include "voidllm.kvq" (dict "key" "driver" "val" .Values.config.database.driver) }}
+      {{ . }}
+      {{- end }}
       {{- end }}
       {{- if .Values.postgresql.enabled }}
       dsn: {{ printf "postgres://%s:${POSTGRES_PASSWORD}@%s-postgresql:5432/%s?sslmode=%s" .Values.postgresql.auth.username (include "voidllm.fullname" .) .Values.postgresql.auth.database (.Values.postgresql.sslmode | default "disable") | quote }}
       {{- else }}
-      dsn: {{ .Values.config.database.dsn | quote }}
+      {{- with include "voidllm.kvq" (dict "key" "dsn" "val" .Values.config.database.dsn) }}
+      {{ . }}
+      {{- end }}
       {{- end }}
       {{- if or .Values.postgresql.enabled (eq .Values.config.database.driver "postgres") }}
       max_open_conns: {{ .Values.config.database.maxOpenConns }}
       max_idle_conns: {{ .Values.config.database.maxIdleConns }}
-      conn_max_lifetime: {{ .Values.config.database.connMaxLifetime | quote }}
+      {{- with include "voidllm.kvq" (dict "key" "conn_max_lifetime" "val" .Values.config.database.connMaxLifetime) }}
+      {{ . }}
+      {{- end }}
       {{- end }}
 
     cache:
-      key_ttl: {{ .Values.config.cache.keyTTL | quote }}
-      model_ttl: {{ .Values.config.cache.modelTTL | quote }}
-      alias_ttl: {{ .Values.config.cache.aliasTTL | quote }}
+      {{- with include "voidllm.kvq" (dict "key" "key_ttl" "val" .Values.config.cache.keyTTL) }}
+      {{ . }}
+      {{- end }}
+      {{- with include "voidllm.kvq" (dict "key" "model_ttl" "val" .Values.config.cache.modelTTL) }}
+      {{ . }}
+      {{- end }}
+      {{- with include "voidllm.kvq" (dict "key" "alias_ttl" "val" .Values.config.cache.aliasTTL) }}
+      {{ . }}
+      {{- end }}
 
     {{- if include "voidllm.hasRedis" . }}
     redis:
@@ -69,8 +93,12 @@ data:
     {{- end }}
 
     logging:
-      level: {{ .Values.config.logging.level | quote }}
-      format: {{ .Values.config.logging.format | quote }}
+      {{- with include "voidllm.kvq" (dict "key" "level" "val" .Values.config.logging.level) }}
+      {{ . }}
+      {{- end }}
+      {{- with include "voidllm.kvq" (dict "key" "format" "val" .Values.config.logging.format) }}
+      {{ . }}
+      {{- end }}
 
     settings:
       admin_key: ${VOIDLLM_ADMIN_KEY}
@@ -86,7 +114,9 @@ data:
         admin_email: {{ .Values.config.settings.bootstrap.adminEmail | quote }}
       usage:
         buffer_size: {{ .Values.config.settings.usage.bufferSize }}
-        flush_interval: {{ .Values.config.settings.usage.flushInterval | quote }}
+        {{- with include "voidllm.kvq" (dict "key" "flush_interval" "val" .Values.config.settings.usage.flushInterval) }}
+        {{ . }}
+        {{- end }}
         drop_on_full: {{ .Values.config.settings.usage.dropOnFull }}
       {{- with .Values.config.settings.retention }}
       {{- if or .usageEvents .auditLogs .budgetAlertEvents .interval }}
@@ -115,13 +145,17 @@ data:
       audit:
         enabled: true
         buffer_size: {{ .Values.config.settings.audit.bufferSize }}
-        flush_interval: {{ .Values.config.settings.audit.flushInterval | quote }}
+        {{- with include "voidllm.kvq" (dict "key" "flush_interval" "val" .Values.config.settings.audit.flushInterval) }}
+        {{ . }}
+        {{- end }}
       {{- end }}
       {{- if .Values.config.settings.circuitBreaker.enabled }}
       circuit_breaker:
         enabled: true
         threshold: {{ .Values.config.settings.circuitBreaker.threshold }}
-        timeout: {{ .Values.config.settings.circuitBreaker.timeout | quote }}
+        {{- with include "voidllm.kvq" (dict "key" "timeout" "val" .Values.config.settings.circuitBreaker.timeout) }}
+        {{ . }}
+        {{- end }}
         half_open_max: {{ .Values.config.settings.circuitBreaker.halfOpenMax }}
       {{- end }}
       {{- if .Values.config.settings.otel.enabled }}
@@ -154,21 +188,29 @@ data:
       {{- end }}
 
       mcp:
-        call_timeout: {{ .Values.config.settings.mcp.callTimeout | quote }}
+        {{- with include "voidllm.kvq" (dict "key" "call_timeout" "val" .Values.config.settings.mcp.callTimeout) }}
+        {{ . }}
+        {{- end }}
         allow_private_urls: {{ .Values.config.settings.mcp.allowPrivateUrls }}
         code_mode:
           enabled: {{ .Values.config.settings.mcp.codeMode.enabled }}
           memory_limit_mb: {{ .Values.config.settings.mcp.codeMode.memoryLimitMb }}
-          timeout: {{ .Values.config.settings.mcp.codeMode.timeout | quote }}
+          {{- with include "voidllm.kvq" (dict "key" "timeout" "val" .Values.config.settings.mcp.codeMode.timeout) }}
+          {{ . }}
+          {{- end }}
           pool_size: {{ .Values.config.settings.mcp.codeMode.poolSize }}
           max_tool_calls: {{ .Values.config.settings.mcp.codeMode.maxToolCalls }}
       health_check:
         health:
           enabled: {{ .Values.config.settings.healthCheck.health.enabled }}
-          interval: {{ .Values.config.settings.healthCheck.health.interval | quote }}
+          {{- with include "voidllm.kvq" (dict "key" "interval" "val" .Values.config.settings.healthCheck.health.interval) }}
+          {{ . }}
+          {{- end }}
         functional:
           enabled: {{ .Values.config.settings.healthCheck.functional.enabled }}
-          interval: {{ .Values.config.settings.healthCheck.functional.interval | quote }}
+          {{- with include "voidllm.kvq" (dict "key" "interval" "val" .Values.config.settings.healthCheck.functional.interval) }}
+          {{ . }}
+          {{- end }}
 
     {{- if .Values.config.mcpServers }}
     mcp_servers:

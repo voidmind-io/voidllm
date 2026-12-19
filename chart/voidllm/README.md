@@ -83,7 +83,7 @@ autoscaling:
 
 Without Redis, `replicaCount > 1` or `autoscaling.enabled` makes the chart fail, because every pod would enforce its own limits. Set `allowPerInstanceLimits: true` to accept that on purpose.
 
-An external Redis is configured with `config.redis.url`, a complete URL such as `rediss://:password@redis.example:6379` (percent-encode the password). The URL is stored in the chart Secret as `REDIS_URL` and never appears in the ConfigMap. With `secrets.existingSecret`, put `REDIS_URL` into that Secret and set `config.redis.urlFromSecret: true`.
+An external Redis is configured with `config.redis.url`, a complete URL such as `rediss://:password@redis.example:6379` (percent-encode the password). The URL must not contain `${...}`: environment interpolation runs once over the config file, so references inside the stored value are not expanded. `config.redis.url` cannot be combined with `secrets.existingSecret`. The URL is stored in the chart Secret as `REDIS_URL` and never appears in the ConfigMap. With `secrets.existingSecret`, put `REDIS_URL` into that Secret and set `config.redis.urlFromSecret: true`.
 
 The chart does not install Redis. For an in-cluster Redis reachable at `<fullname>-redis-master` with authentication:
 
@@ -96,7 +96,7 @@ redis:
     existingSecretPasswordKey: redis-password
 ```
 
-Alternatively set `redis.auth.password`. With auth enabled and neither source set, the chart fails. The URL embeds `${REDIS_PASSWORD}`, so the password must not contain `@ : / ? # %`; otherwise use `config.redis.url`.
+Alternatively set `redis.auth.password`. With auth enabled and neither source set, the chart fails. The URL embeds `${REDIS_PASSWORD}`, so the password must not contain `@ : / ? # %`, quotes, backslashes or whitespace; otherwise use `config.redis.url`.
 
 ### With an existing Secret
 
@@ -200,7 +200,7 @@ The chart now fails to render when `replicaCount > 1` or `autoscaling.enabled` i
 
 The schema migration hook Job is now deleted after a failure as well, so its pod and secret environment do not linger. Use your log collection to capture its output.
 
-The SQLite PersistentVolumeClaim and the chart-managed Secret now carry `helm.sh/resource-policy: keep`. Switching to `postgresql.enabled` or to `secrets.existingSecret` therefore never deletes them, and they also survive `helm uninstall`. Delete them by hand once you no longer need the data (keep the Secret until `VOIDLLM_ENCRYPTION_KEY` is stored elsewhere, since encrypted upstream keys depend on it).
+The SQLite PersistentVolumeClaim (rendered whenever `persistence.enabled` and the driver is sqlite, even with `postgresql.enabled`) and the chart-managed Secret now carry `helm.sh/resource-policy: keep`, so they also survive `helm uninstall`. When you switch to `secrets.existingSecret` and the chart-managed Secret already exists in the cluster, the chart keeps rendering it so Helm does not delete the original encryption key. Remove it by hand once the keys are stored in your own Secret (encrypted upstream keys depend on `VOIDLLM_ENCRYPTION_KEY`). Under `helm template` no cluster lookup happens, so the Secret is not rendered there.
 
 The ConfigMap now quotes string values, `redis.enabled` renders valid YAML, and an external Redis URL moved from the ConfigMap into the Secret.
 

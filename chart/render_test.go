@@ -75,3 +75,29 @@ func TestRedisURLNotInConfigMap(t *testing.T) {
 		t.Fatalf("redis.key_prefix = %v", got)
 	}
 }
+
+func TestEmptyValuesAreOmitted(t *testing.T) {
+	cfg := renderConfig(t,
+		"config.server.proxy.readTimeout=",
+		"config.cache.keyTTL=",
+		"config.settings.mcp.callTimeout=",
+		"config.logging.level=",
+	)
+	server := cfg["server"].(map[string]any)["proxy"].(map[string]any)
+	if _, ok := server["read_timeout"]; ok {
+		t.Errorf("read_timeout rendered despite empty value: %v", server["read_timeout"])
+	}
+	if _, ok := cfg["cache"].(map[string]any)["key_ttl"]; ok {
+		t.Error("key_ttl rendered despite empty value")
+	}
+	mcp := cfg["settings"].(map[string]any)["mcp"].(map[string]any)
+	if _, ok := mcp["call_timeout"]; ok {
+		t.Error("call_timeout rendered despite empty value")
+	}
+	if _, ok := cfg["logging"].(map[string]any)["level"]; ok {
+		t.Error("logging.level rendered despite empty value")
+	}
+	if got := server["write_timeout"]; got != "120s" {
+		t.Errorf("write_timeout = %v, want 120s", got)
+	}
+}

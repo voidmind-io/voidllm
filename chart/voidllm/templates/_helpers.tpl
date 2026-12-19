@@ -113,12 +113,21 @@ Validates value combinations and fails the render with a clear message.
 {{- if and (include "voidllm.multiReplica" .) (not (include "voidllm.hasRedis" .)) (not .Values.allowPerInstanceLimits) -}}
 {{- fail "replicaCount > 1 or autoscaling.enabled (with maxReplicas > 1) without Redis gives every pod its own rate limits and token budgets, so limits are enforced N times too loosely. Enable redis (redis.enabled=true or config.redis.url; Redis requires an Enterprise license), or set allowPerInstanceLimits=true to accept per-pod limits on purpose." -}}
 {{- end -}}
+{{- if and .Values.secrets.existingSecret .Values.config.redis.url -}}
+{{- fail "config.redis.url cannot be combined with secrets.existingSecret: put REDIS_URL into your Secret and set config.redis.urlFromSecret=true." -}}
+{{- end -}}
+{{- if and .Values.config.redis.urlFromSecret (not .Values.secrets.existingSecret) -}}
+{{- fail "config.redis.urlFromSecret=true requires secrets.existingSecret holding a REDIS_URL key." -}}
+{{- end -}}
+{{- if and .Values.config.redis.url (contains "${" .Values.config.redis.url) -}}
+{{- fail "config.redis.url must be a complete URL without ${...} references: environment interpolation runs once over the config file, so references inside the stored URL are not expanded." -}}
+{{- end -}}
 {{- if and .Values.redis.enabled (not (include "voidllm.redisURLFromSecret" .)) (get $auth "enabled") -}}
 {{- if and (not (get $auth "password")) (not (get $auth "existingSecret")) -}}
 {{- fail "redis.auth.enabled=true needs a password source: set redis.auth.password or redis.auth.existingSecret (with existingSecretPasswordKey). The chart does not install Redis, so there is no generated Redis Secret to read." -}}
 {{- end -}}
-{{- if and (get $auth "password") (regexMatch "[@:/?#%]" (toString (get $auth "password"))) -}}
-{{- fail "redis.auth.password contains URL-unsafe characters (@ : / ? # %) and cannot be embedded in the Redis URL. Use a URL-safe password, or set the complete URL (with an encoded password) in config.redis.url." -}}
+{{- if and (get $auth "password") (regexMatch `[@:/?#%"\\\s]` (toString (get $auth "password"))) -}}
+{{- fail "redis.auth.password contains URL-unsafe characters (@ : / ? # % \" \\ or whitespace) and cannot be embedded in the Redis URL. Use a URL-safe password, or set the complete URL (with an encoded password) in config.redis.url." -}}
 {{- end -}}
 {{- if and (get $auth "password") .Values.secrets.existingSecret (not (get $auth "existingSecret")) -}}
 {{- fail "redis.auth.password is stored in the chart-managed Secret, which is not created when secrets.existingSecret is set. Add the password to that Secret and set redis.auth.existingSecret and redis.auth.existingSecretPasswordKey." -}}
@@ -174,4 +183,12 @@ automountServiceAccountToken: false
 {{- with .Values.priorityClassName }}
 priorityClassName: {{ . | quote }}
 {{- end }}
+{{- end }}
+
+{{/*
+Renders "key: "value"" only when the value is non-empty, so empty values fall
+back to the application defaults.
+*/}}
+{{- define "voidllm.kvq" -}}
+{{- if .val }}{{ .key }}: {{ .val | quote }}{{- end }}
 {{- end }}
