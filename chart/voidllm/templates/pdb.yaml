@@ -1,4 +1,5 @@
-{{- if and .Values.podDisruptionBudget.enabled (include "voidllm.multiReplica" .) }}
+{{- $pdb := .Values.podDisruptionBudget | default dict }}
+{{- if and (dig "enabled" true $pdb) (include "voidllm.multiReplica" .) }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
@@ -6,10 +7,11 @@ metadata:
   labels:
     {{- include "voidllm.labels" . | nindent 4 }}
 spec:
-  {{- if .Values.podDisruptionBudget.minAvailable }}
-  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  {{- $min := toString (dig "minAvailable" "" $pdb) }}
+  {{- if ne $min "" }}
+  minAvailable: {{ $min }}
   {{- else }}
-  maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable | default 1 }}
+  maxUnavailable: {{ dig "maxUnavailable" 1 $pdb }}
   {{- end }}
   selector:
     matchLabels:

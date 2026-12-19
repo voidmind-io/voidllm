@@ -1,6 +1,19 @@
-{{- if .Values.networkPolicy.enabled }}
-{{- $np := .Values.networkPolicy }}
+{{- $np := .Values.networkPolicy | default dict }}
+{{- if dig "enabled" false $np }}
 {{- $adminPort := int .Values.config.server.admin.port }}
+{{- $proxyFrom := dig "ingress" "proxy" "from" (list) $np }}
+{{- $adminFrom := dig "ingress" "admin" "from" (list) $np }}
+{{- $metricsFrom := dig "ingress" "metrics" "from" (list) $np }}
+{{- $dnsNS := dig "egress" "dns" "namespace" "kube-system" $np }}
+{{- $dnsLabels := dig "egress" "dns" "podLabels" (dict "k8s-app" "kube-dns") $np }}
+{{- $dnsPorts := dig "egress" "dns" "ports" (list 53) $np }}
+{{- $dnsExtra := dig "egress" "dns" "extraTo" (list) $np }}
+{{- $httpsEnabled := dig "egress" "https" "enabled" true $np }}
+{{- $httpsExcept := dig "egress" "https" "except" (list "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "169.254.0.0/16" "100.64.0.0/10" "127.0.0.0/8") $np }}
+{{- $pgCIDRs := dig "egress" "postgresCIDRs" (list) $np }}
+{{- $pgPort := dig "egress" "postgresPort" 5432 $np }}
+{{- $redisCIDRs := dig "egress" "redisCIDRs" (list) $np }}
+{{- $redisPort := dig "egress" "redisPort" 6379 $np }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -18,7 +31,7 @@ spec:
     - ports:
         - port: {{ .Values.config.server.proxy.port }}
           protocol: TCP
-      {{- with $np.ingress.proxy.from }}
+      {{- with $proxyFrom }}
       from:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -26,12 +39,12 @@ spec:
     - ports:
         - port: {{ $adminPort }}
           protocol: TCP
-      {{- with $np.ingress.admin.from }}
+      {{- with $adminFrom }}
       from:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     {{- end }}
-    {{- with $np.ingress.metrics.from }}
+    {{- with $metricsFrom }}
     - ports:
         - port: {{ $.Values.config.server.proxy.port }}
           protocol: TCP
@@ -46,15 +59,20 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ $np.egress.dns.namespace }}
+              kubernetes.io/metadata.name: {{ $dnsNS }}
           podSelector:
             matchLabels:
-              {{- toYaml $np.egress.dns.podLabels | nindent 14 }}
+              {{- toYaml $dnsLabels | nindent 14 }}
+        {{- with $dnsExtra }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       ports:
-        - port: 53
+        {{- range $dnsPorts }}
+        - port: {{ . }}
           protocol: UDP
-        - port: 53
+        - port: {{ . }}
           protocol: TCP
+        {{- end }}
     {{- if .Values.postgresql.enabled }}
     - to:
         - podSelector:
@@ -75,31 +93,31 @@ spec:
         - port: 6379
           protocol: TCP
     {{- end }}
-    {{- with $np.egress.postgresCIDRs }}
+    {{- with $pgCIDRs }}
     - to:
         {{- range . }}
         - ipBlock:
             cidr: {{ . | quote }}
         {{- end }}
       ports:
-        - port: {{ $np.egress.postgresPort }}
+        - port: {{ $pgPort }}
           protocol: TCP
     {{- end }}
-    {{- with $np.egress.redisCIDRs }}
+    {{- with $redisCIDRs }}
     - to:
         {{- range . }}
         - ipBlock:
             cidr: {{ . | quote }}
         {{- end }}
       ports:
-        - port: {{ $np.egress.redisPort }}
+        - port: {{ $redisPort }}
           protocol: TCP
     {{- end }}
-    {{- if $np.egress.https.enabled }}
+    {{- if $httpsEnabled }}
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
-            {{- with $np.egress.https.except }}
+            {{- with $httpsExcept }}
             except:
               {{- toYaml . | nindent 14 }}
             {{- end }}
@@ -107,7 +125,7 @@ spec:
         - port: 443
           protocol: TCP
     {{- end }}
-    {{- with $np.extraEgress }}
+    {{- with dig "extraEgress" (list) $np }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 {{- end }}

@@ -40,7 +40,7 @@ spec:
           envFrom:
             - secretRef:
                 name: {{ include "voidllm.secretName" . }}
-          {{- with include "voidllm.redisEnv" . }}
+          {{- with include "voidllm.redisEnv" (dict "root" . "optional" true) }}
           env:
             {{- . | nindent 12 }}
           {{- end }}
@@ -58,7 +58,7 @@ spec:
             name: {{ include "voidllm.fullname" . }}-config
         - name: tmp
           emptyDir:
-            sizeLimit: {{ .Values.tmpSizeLimit }}
+            sizeLimit: {{ .Values.tmpSizeLimit | default "256Mi" }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

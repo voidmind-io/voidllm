@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "voidllm.labels" . | nindent 4 }}
 spec:
-  {{- if not .Values.autoscaling.enabled }}
+  {{- if not (include "voidllm.autoscaling" .) }}
   replicas: {{ .Values.replicaCount }}
   {{- end }}
   selector:
@@ -54,17 +54,18 @@ spec:
           envFrom:
             - secretRef:
                 name: {{ include "voidllm.secretName" . }}
-          {{- with include "voidllm.redisEnv" . }}
+          {{- with include "voidllm.redisEnv" (dict "root" . "optional" false) }}
           env:
             {{- . | nindent 12 }}
           {{- end }}
-          {{- if .Values.startupProbe.enabled }}
+          {{- $sp := .Values.startupProbe | default dict }}
+          {{- if dig "enabled" true $sp }}
           startupProbe:
             httpGet:
               path: /healthz
               port: http
-            periodSeconds: {{ .Values.startupProbe.periodSeconds }}
-            failureThreshold: {{ .Values.startupProbe.failureThreshold }}
+            periodSeconds: {{ dig "periodSeconds" 5 $sp }}
+            failureThreshold: {{ dig "failureThreshold" 30 $sp }}
           {{- end }}
           livenessProbe:
             httpGet:
@@ -105,7 +106,7 @@ spec:
         {{- end }}
         - name: tmp
           emptyDir:
-            sizeLimit: {{ .Values.tmpSizeLimit }}
+            sizeLimit: {{ .Values.tmpSizeLimit | default "256Mi" }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

@@ -83,18 +83,20 @@ autoscaling:
 
 Without Redis, `replicaCount > 1` or `autoscaling.enabled` makes the chart fail, because every pod would enforce its own limits. Set `allowPerInstanceLimits: true` to accept that on purpose.
 
-An external Redis is configured with `config.redis.url`. For the in-cluster Redis with authentication:
+An external Redis is configured with `config.redis.url`, a complete URL such as `rediss://:password@redis.example:6379` (percent-encode the password). The URL is stored in the chart Secret as `REDIS_URL` and never appears in the ConfigMap. With `secrets.existingSecret`, put `REDIS_URL` into that Secret and set `config.redis.urlFromSecret: true`.
+
+The chart does not install Redis. For an in-cluster Redis reachable at `<fullname>-redis-master` with authentication:
 
 ```yaml
 redis:
   enabled: true
   auth:
     enabled: true
-    existingSecret: my-redis      # optional; default is <fullname>-redis
+    existingSecret: my-redis
     existingSecretPasswordKey: redis-password
 ```
 
-The URL then embeds `${REDIS_PASSWORD}`, so the password must be URL-safe.
+Alternatively set `redis.auth.password`. With auth enabled and neither source set, the chart fails. The URL embeds `${REDIS_PASSWORD}`, so the password must not contain `@ : / ? # %`; otherwise use `config.redis.url`.
 
 ### With an existing Secret
 
@@ -150,6 +152,12 @@ networkPolicy:
 
 An empty `from` list allows any source on that port.
 
+Notes:
+
+- `/metrics` is served on every listener. With a separate admin port, `ingress.metrics.from` opens the proxy and the admin listener completely to that selector, because a NetworkPolicy cannot filter by path. Restrict it to the Prometheus pods (namespaceSelector plus podSelector).
+- DNS defaults to kube-dns in `kube-system`. For NodeLocal DNSCache add `egress.dns.extraTo: [{ipBlock: {cidr: 169.254.20.10/32}}]`. On OpenShift use `egress.dns.namespace: openshift-dns`, `egress.dns.podLabels: {dns.operator.openshift.io/daemonset-dns: default}` and `egress.dns.ports: [53, 5353]`.
+- The HTTPS rule excludes private, link-local, CGNAT and loopback IPv4 ranges. The generated rules are IPv4 only; add IPv6 destinations (`::/0`) through `extraEgress` on dual-stack clusters.
+
 ### Pod security
 
 The pod meets the Pod Security `restricted` profile (non-root, `RuntimeDefault` seccomp, no privilege escalation, all capabilities dropped, read-only root filesystem, no service account token). The user and group stay at UID/GID 1000 so existing SQLite volumes remain writable. For a fresh install you can switch to the image's own user (101/102, verify against your image) by changing `podSecurityContext` and `securityContext` together. Do not change it on an existing volume.
@@ -190,7 +198,11 @@ persistence:
 
 The chart now fails to render when `replicaCount > 1` or `autoscaling.enabled` is set without Redis (`redis.enabled` or `config.redis.url`), because limits and budgets would be enforced per pod. Enable Redis (Enterprise license) or set `allowPerInstanceLimits: true` to keep the previous behaviour.
 
-The schema migration hook Job is now deleted after a failure as well, so its pod and secret environment do not linger. Read its logs right after the failure or from your log collection.
+The schema migration hook Job is now deleted after a failure as well, so its pod and secret environment do not linger. Use your log collection to capture its output.
+
+The SQLite PersistentVolumeClaim and the chart-managed Secret now carry `helm.sh/resource-policy: keep`. Switching to `postgresql.enabled` or to `secrets.existingSecret` therefore never deletes them, and they also survive `helm uninstall`. Delete them by hand once you no longer need the data (keep the Secret until `VOIDLLM_ENCRYPTION_KEY` is stored elsewhere, since encrypted upstream keys depend on it).
+
+The ConfigMap now quotes string values, `redis.enabled` renders valid YAML, and an external Redis URL moved from the ConfigMap into the Secret.
 
 ## Links
 

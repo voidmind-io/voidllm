@@ -34,24 +34,37 @@ VoidLLM has been deployed!
    are per pod and N replicas are N times looser. Restart the pods after a
    license change.
 {{- end }}
-{{- if and .Values.redis.enabled (not .Values.redis.auth.enabled) }}
+{{- $auth := .Values.redis.auth | default dict }}
+{{- if and .Values.redis.enabled (not (get $auth "enabled")) (not (include "voidllm.redisURLFromSecret" .)) }}
 
 WARNING: Redis authentication is disabled (redis.auth.enabled=false). Any pod
 that can reach Redis can read and manipulate rate limits and budgets. Enable
 redis.auth or restrict access with networkPolicy.enabled=true.
+{{- end }}
+{{- if and (include "voidllm.hasRedis" .) (not .Values.secrets.license) (not .Values.secrets.existingSecret) }}
+
+WARNING: Redis is configured but no license is set (secrets.license). Redis
+requires an Enterprise license; without it VoidLLM ignores Redis and rate
+limits and budgets stay per pod.
 {{- end }}
 {{- if and .Values.ingress.enabled (not .Values.ingress.tls) }}
 
 WARNING: The ingress has no TLS configured (ingress.tls is empty). API keys and
 prompts travel unencrypted unless TLS terminates in front of the cluster.
 {{- end }}
+{{- $np := .Values.networkPolicy | default dict }}
+{{- if dig "enabled" false $np }}
+{{- if or (not (dig "ingress" "proxy" "from" (list) $np)) (and (gt (int .Values.config.server.admin.port) 0) (not (dig "ingress" "admin" "from" (list) $np))) }}
+
+WARNING: networkPolicy is enabled but an ingress "from" list is empty, so that
+port accepts traffic from any source. Set networkPolicy.ingress.*.from.
+{{- end }}
+{{- end }}
 {{- if .Values.migrations.hook.enabled }}
 
-Schema migration hook: the Job is deleted after success AND after failure.
-After a failed upgrade read its output before the next attempt:
-  kubectl --namespace {{ .Release.Namespace }} logs job/{{ include "voidllm.fullname" . }}-migrate-schema
-(the pod is removed with the Job, so check right after the failure or use your
-log collection).
+Schema migration hook: the Job is deleted after success AND after failure, so
+its logs are gone once it ends. Make sure your log collection captures the
+migrate-schema pod output, or run "voidllm migrate-schema" by hand to debug.
 {{- end }}
 {{- if and (include "voidllm.multiReplica" .) (not (include "voidllm.hasRedis" .)) }}
 

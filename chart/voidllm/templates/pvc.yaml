@@ -5,10 +5,11 @@ metadata:
   name: {{ include "voidllm.fullname" . }}-data
   labels:
     {{- include "voidllm.labels" . | nindent 4 }}
-  {{- with .Values.persistence.annotations }}
   annotations:
+    helm.sh/resource-policy: keep
+    {{- with .Values.persistence.annotations }}
     {{- toYaml . | nindent 4 }}
-  {{- end }}
+    {{- end }}
 spec:
   accessModes:
     {{- toYaml .Values.persistence.accessModes | nindent 4 }}

@@ -82,10 +82,13 @@ config:
     aliasTTL: 60s
 
   redis:
-    # -- External Redis URL (e.g. redis://:${REDIS_PASSWORD}@redis.example:6379).
-    # Overrides the in-cluster URL of the redis subchart settings. ${VAR}
-    # references are resolved from the pod environment (secrets.extraEnv).
+    # -- Complete external Redis URL (e.g. rediss://:password@redis.example:6379).
+    # It is stored in the chart Secret as REDIS_URL, never in the ConfigMap, and
+    # overrides the in-cluster URL. The password must be percent-encoded.
     url: ""
+    # -- Take the Redis URL from the REDIS_URL key of secrets.existingSecret
+    # instead of config.redis.url.
+    urlFromSecret: false
     # -- Key prefix for all Redis keys. Used when redis subchart is enabled.
     keyPrefix: "voidllm:"
 
@@ -188,7 +191,8 @@ secrets:
   # Secrets, Vault, Sealed Secrets, GitOps). When set, no Secret is created and
   # the other values under secrets.* are ignored. Expected keys:
   # VOIDLLM_ADMIN_KEY, VOIDLLM_ENCRYPTION_KEY, optional VOIDLLM_LICENSE,
-  # VOIDLLM_SSO_CLIENT_SECRET, POSTGRES_PASSWORD (with postgresql.enabled) and
+  # VOIDLLM_SSO_CLIENT_SECRET, POSTGRES_PASSWORD (with postgresql.enabled),
+  # REDIS_URL (with config.redis.urlFromSecret) and
   # any variable referenced as ${VAR} in config.models / config.mcpServers.
   existingSecret: ""
   # -- Admin bootstrap key (≥32 chars). Auto-generated if empty.
@@ -359,9 +363,10 @@ redis:
   auth:
     # -- Authenticate against Redis. The password is read from
     # existingSecret/existingSecretPasswordKey, else from password (stored in
-    # the chart Secret), else from the <fullname>-redis Secret key
-    # redis-password. The URL embeds it as ${REDIS_PASSWORD}, so the password
-    # must be URL-safe (no @ : / ? # % characters).
+    # the chart Secret). One of the two is required when auth is enabled, since
+    # the chart does not install Redis. The URL embeds it as ${REDIS_PASSWORD},
+    # so the password must be URL-safe (no @ : / ? # % characters); otherwise
+    # set the complete URL in config.redis.url.
     enabled: false
     password: ""
     existingSecret: ""
@@ -396,8 +401,10 @@ networkPolicy:
     # Empty list = any source.
     admin:
       from: []
-    # -- Additional sources for /metrics on the proxy (and admin) port, e.g. the
-    # monitoring namespace. Empty = no extra rule.
+    # -- Additional sources for /metrics. /metrics is served on every listener, so
+    # with an admin port this opens the proxy AND admin listener completely to
+    # the selector (NetworkPolicy cannot filter by path). Restrict it to the
+    # Prometheus pods (namespaceSelector plus podSelector). Empty = no extra rule.
     metrics:
       from: []
       # from:
@@ -405,10 +412,18 @@ networkPolicy:
       #       matchLabels:
       #         kubernetes.io/metadata.name: monitoring
   egress:
+    # OpenShift: namespace openshift-dns, podLabels
+    # {dns.operator.openshift.io/daemonset-dns: default}, ports [53, 5353].
     dns:
       namespace: kube-system
       podLabels:
         k8s-app: kube-dns
+      ports: [53]
+      # -- Extra DNS peers, e.g. NodeLocal DNSCache:
+      # extraTo:
+      #   - ipBlock:
+      #       cidr: 169.254.20.10/32
+      extraTo: []
     # -- External PostgreSQL / Redis addresses (CIDR) and ports. The in-cluster
     # subcharts are allowed by pod selector automatically.
     postgresCIDRs: []
@@ -425,6 +440,8 @@ networkPolicy:
         - 172.16.0.0/12
         - 192.168.0.0/16
         - 169.254.0.0/16
+        - 100.64.0.0/10
         - 127.0.0.0/8
-  # -- Additional raw egress rules (list of NetworkPolicy egress entries)
+  # -- Additional raw egress rules. The generated rules are IPv4 only; allow
+  # IPv6 destinations (::/0) here if your cluster runs dual-stack.
   extraEgress: []
