@@ -81,6 +81,81 @@ autoscaling:
   maxReplicas: 10
 ```
 
+Without Redis, `replicaCount > 1` or `autoscaling.enabled` makes the chart fail, because every pod would enforce its own limits. Set `allowPerInstanceLimits: true` to accept that on purpose.
+
+An external Redis is configured with `config.redis.url`. For the in-cluster Redis with authentication:
+
+```yaml
+redis:
+  enabled: true
+  auth:
+    enabled: true
+    existingSecret: my-redis      # optional; default is <fullname>-redis
+    existingSecretPasswordKey: redis-password
+```
+
+The URL then embeds `${REDIS_PASSWORD}`, so the password must be URL-safe.
+
+### With an existing Secret
+
+```yaml
+secrets:
+  existingSecret: voidllm-secrets
+```
+
+The chart then creates no Secret. The Secret must contain `VOIDLLM_ADMIN_KEY` and `VOIDLLM_ENCRYPTION_KEY`, and optionally `VOIDLLM_LICENSE`, `VOIDLLM_SSO_CLIENT_SECRET`, `POSTGRES_PASSWORD` (with `postgresql.enabled`) and every variable referenced as `${VAR}` in `config.models` or `config.mcpServers`.
+
+### Data retention
+
+```yaml
+config:
+  settings:
+    retention:
+      usageEvents: 2160h
+      auditLogs: 8760h
+      budgetAlertEvents: 2160h
+      interval: 24h
+```
+
+Only keys that are set are rendered.
+
+### NetworkPolicy
+
+Off by default. Egress is limited to DNS, the in-cluster PostgreSQL and Redis, external database CIDRs, and HTTPS (443) to public addresses. In-cluster model servers (vLLM, Ollama) need an entry in `networkPolicy.extraEgress`.
+
+```yaml
+networkPolicy:
+  enabled: true
+  ingress:
+    proxy:
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+    metrics:
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+  egress:
+    postgresCIDRs: ["10.20.0.0/24"]
+  extraEgress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: vllm
+      ports:
+        - port: 8000
+```
+
+An empty `from` list allows any source on that port.
+
+### Pod security
+
+The pod meets the Pod Security `restricted` profile (non-root, `RuntimeDefault` seccomp, no privilege escalation, all capabilities dropped, read-only root filesystem, no service account token). The user and group stay at UID/GID 1000 so existing SQLite volumes remain writable. For a fresh install you can switch to the image's own user (101/102, verify against your image) by changing `podSecurityContext` and `securityContext` together. Do not change it on an existing volume.
+
+Other options: `image.digest` (wins over the tag), `postgresql.sslmode`, `tmpSizeLimit`, `podDisruptionBudget`, `topologySpreadConstraints`, `priorityClassName`, `startupProbe`.
+
 ### With Istio
 
 ```yaml
@@ -110,6 +185,12 @@ SQLite data is stored in a PersistentVolumeClaim by default. When using PostgreS
 persistence:
   enabled: false
 ```
+
+## Upgrade notes
+
+The chart now fails to render when `replicaCount > 1` or `autoscaling.enabled` is set without Redis (`redis.enabled` or `config.redis.url`), because limits and budgets would be enforced per pod. Enable Redis (Enterprise license) or set `allowPerInstanceLimits: true` to keep the previous behaviour.
+
+The schema migration hook Job is now deleted after a failure as well, so its pod and secret environment do not linger. Read its logs right after the failure or from your log collection.
 
 ## Links
 

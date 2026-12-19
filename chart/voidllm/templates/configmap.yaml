@@ -19,8 +19,8 @@ data:
         read_timeout: {{ .Values.config.server.proxy.readTimeout }}
         write_timeout: {{ .Values.config.server.proxy.writeTimeout }}
         idle_timeout: {{ .Values.config.server.proxy.idleTimeout }}
-        max_request_body: {{ .Values.config.server.proxy.maxRequestBody }}
-        max_response_body: {{ .Values.config.server.proxy.maxResponseBody }}
+        max_request_body: {{ .Values.config.server.proxy.maxRequestBody | int64 }}
+        max_response_body: {{ .Values.config.server.proxy.maxResponseBody | int64 }}
         max_stream_duration: {{ .Values.config.server.proxy.maxStreamDuration }}
       {{- if gt (int .Values.config.server.admin.port) 0 }}
       admin:
@@ -40,7 +40,7 @@ data:
       driver: {{ .Values.config.database.driver }}
       {{- end }}
       {{- if .Values.postgresql.enabled }}
-      dsn: postgres://{{ .Values.postgresql.auth.username }}:${POSTGRES_PASSWORD}@{{ include "voidllm.fullname" . }}-postgresql:5432/{{ .Values.postgresql.auth.database }}?sslmode=disable
+      dsn: postgres://{{ .Values.postgresql.auth.username }}:${POSTGRES_PASSWORD}@{{ include "voidllm.fullname" . }}-postgresql:5432/{{ .Values.postgresql.auth.database }}?sslmode={{ .Values.postgresql.sslmode | default "disable" }}
       {{- else }}
       dsn: {{ .Values.config.database.dsn }}
       {{- end }}
@@ -55,10 +55,16 @@ data:
       model_ttl: {{ .Values.config.cache.modelTTL }}
       alias_ttl: {{ .Values.config.cache.aliasTTL }}
 
-    {{- if .Values.redis.enabled }}
+    {{- if or .Values.redis.enabled .Values.config.redis.url }}
     redis:
       enabled: true
+      {{- if .Values.config.redis.url }}
+      url: {{ .Values.config.redis.url | quote }}
+      {{- else if .Values.redis.auth.enabled }}
+      url: redis://:${REDIS_PASSWORD}@{{ include "voidllm.fullname" . }}-redis-master:6379
+      {{- else }}
       url: redis://{{ include "voidllm.fullname" . }}-redis-master:6379
+      {{- end }}
       key_prefix: {{ .Values.config.redis.keyPrefix | default "voidllm:" }}
     {{- end }}
 
@@ -82,6 +88,23 @@ data:
         buffer_size: {{ .Values.config.settings.usage.bufferSize }}
         flush_interval: {{ .Values.config.settings.usage.flushInterval }}
         drop_on_full: {{ .Values.config.settings.usage.dropOnFull }}
+      {{- with .Values.config.settings.retention }}
+      {{- if or .usageEvents .auditLogs .budgetAlertEvents .interval }}
+      retention:
+        {{- if .usageEvents }}
+        usage_events: {{ .usageEvents | quote }}
+        {{- end }}
+        {{- if .auditLogs }}
+        audit_logs: {{ .auditLogs | quote }}
+        {{- end }}
+        {{- if .budgetAlertEvents }}
+        budget_alert_events: {{ .budgetAlertEvents | quote }}
+        {{- end }}
+        {{- if .interval }}
+        interval: {{ .interval | quote }}
+        {{- end }}
+      {{- end }}
+      {{- end }}
       token_counting:
         enabled: {{ .Values.config.settings.tokenCounting.enabled }}
       soft_limit_threshold: {{ .Values.config.settings.softLimitThreshold }}

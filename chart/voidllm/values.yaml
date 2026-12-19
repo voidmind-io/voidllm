@@ -1,10 +1,18 @@
-# -- Number of replicas. >1 requires PostgreSQL + Redis (Enterprise).
+# -- Number of replicas. >1 requires PostgreSQL + Redis (Enterprise). The chart
+# refuses to render replicaCount > 1 (or autoscaling) without Redis unless
+# allowPerInstanceLimits is true.
 replicaCount: 1
+
+# -- Accept per-pod rate limits and token budgets when running more than one
+# replica without Redis. Default false: the chart fails instead.
+allowPerInstanceLimits: false
 
 image:
   repository: ghcr.io/voidmind-io/voidllm
   # -- Overrides the image tag (default: Chart appVersion)
   tag: ""
+  # -- Image digest (sha256:...). Takes precedence over the tag when set.
+  digest: ""
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
@@ -74,6 +82,10 @@ config:
     aliasTTL: 60s
 
   redis:
+    # -- External Redis URL (e.g. redis://:${REDIS_PASSWORD}@redis.example:6379).
+    # Overrides the in-cluster URL of the redis subchart settings. ${VAR}
+    # references are resolved from the pod environment (secrets.extraEnv).
+    url: ""
     # -- Key prefix for all Redis keys. Used when redis subchart is enabled.
     keyPrefix: "voidllm:"
 
@@ -95,6 +107,13 @@ config:
     softLimitThreshold: 0.9
     # -- ISO 4217 currency code for cost and budget display (empty = app default, USD)
     currency: ""
+    # -- Periodic deletion of old records. Durations in Go syntax (e.g. 2160h);
+    # only keys that are set are rendered. Empty = keep forever (or app default).
+    retention:
+      usageEvents: ""
+      auditLogs: ""
+      budgetAlertEvents: ""
+      interval: ""
     audit:
       # -- Enable enterprise audit logging (requires license with audit_logs feature)
       enabled: false
@@ -165,6 +184,13 @@ config:
 # Secrets
 # ---------------------------------------------------------------------------
 secrets:
+  # -- Use an existing Secret instead of the chart-managed one (External
+  # Secrets, Vault, Sealed Secrets, GitOps). When set, no Secret is created and
+  # the other values under secrets.* are ignored. Expected keys:
+  # VOIDLLM_ADMIN_KEY, VOIDLLM_ENCRYPTION_KEY, optional VOIDLLM_LICENSE,
+  # VOIDLLM_SSO_CLIENT_SECRET, POSTGRES_PASSWORD (with postgresql.enabled) and
+  # any variable referenced as ${VAR} in config.models / config.mcpServers.
+  existingSecret: ""
   # -- Admin bootstrap key (≥32 chars). Auto-generated if empty.
   adminKey: ""
   # -- AES-256-GCM encryption key (base64, 32 bytes). Auto-generated if empty.
@@ -231,6 +257,22 @@ autoscaling:
   maxReplicas: 5
   targetCPUUtilizationPercentage: 80
 
+# -- PodDisruptionBudget. Only rendered with more than one replica or autoscaling.
+podDisruptionBudget:
+  enabled: true
+  # -- Set minAvailable to use it instead of maxUnavailable.
+  minAvailable: ""
+  maxUnavailable: 1
+
+# -- Size limit of the /tmp emptyDir (Deployment and migration Job)
+tmpSizeLimit: 256Mi
+
+startupProbe:
+  # -- Gate liveness checks until the first successful /healthz (slow first boots)
+  enabled: true
+  periodSeconds: 5
+  failureThreshold: 30
+
 # ---------------------------------------------------------------------------
 # Pod configuration
 # ---------------------------------------------------------------------------
@@ -238,14 +280,27 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 podAnnotations: {}
+topologySpreadConstraints: []
+# -- priorityClassName of the pods
+priorityClassName: ""
 
+# Pod Security "restricted" compatible. UID/GID 1000 is kept so existing SQLite
+# volumes stay writable. For a fresh install you may use the image's own
+# non-root user instead by setting runAsUser: 101, runAsGroup: 101 and
+# fsGroup: 101 together with securityContext.runAsUser/runAsGroup 101 (verify the
+# IDs against the image you run). Do not change them on an existing volume.
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 1000
+  runAsGroup: 1000
   fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
 
 securityContext:
   allowPrivilegeEscalation: false
+  seccompProfile:
+    type: RuntimeDefault
   readOnlyRootFilesystem: true
   capabilities:
     drop: [ALL]
@@ -290,6 +345,9 @@ postgresql:
     database: voidllm
     username: voidllm
     password: ""
+  # -- sslmode of the generated in-cluster DSN. Use require or verify-full
+  # through config.database.dsn when the database is external.
+  sslmode: disable
   primary:
     persistence:
       size: 10Gi
@@ -299,7 +357,15 @@ postgresql:
 redis:
   enabled: false
   auth:
+    # -- Authenticate against Redis. The password is read from
+    # existingSecret/existingSecretPasswordKey, else from password (stored in
+    # the chart Secret), else from the <fullname>-redis Secret key
+    # redis-password. The URL embeds it as ${REDIS_PASSWORD}, so the password
+    # must be URL-safe (no @ : / ? # % characters).
+    enabled: false
     password: ""
+    existingSecret: ""
+    existingSecretPasswordKey: redis-password
   architecture: standalone
 
 # ---------------------------------------------------------------------------
@@ -312,3 +378,53 @@ redis:
 migrations:
   hook:
     enabled: false
+
+# ---------------------------------------------------------------------------
+# NetworkPolicy (optional, requires a CNI that enforces policies)
+# ---------------------------------------------------------------------------
+networkPolicy:
+  enabled: false
+  ingress:
+    # -- Allowed sources for the proxy port. Empty list = any source.
+    proxy:
+      from: []
+      # from:
+      #   - namespaceSelector:
+      #       matchLabels:
+      #         kubernetes.io/metadata.name: ingress-nginx
+    # -- Allowed sources for the admin port (only when config.server.admin.port > 0).
+    # Empty list = any source.
+    admin:
+      from: []
+    # -- Additional sources for /metrics on the proxy (and admin) port, e.g. the
+    # monitoring namespace. Empty = no extra rule.
+    metrics:
+      from: []
+      # from:
+      #   - namespaceSelector:
+      #       matchLabels:
+      #         kubernetes.io/metadata.name: monitoring
+  egress:
+    dns:
+      namespace: kube-system
+      podLabels:
+        k8s-app: kube-dns
+    # -- External PostgreSQL / Redis addresses (CIDR) and ports. The in-cluster
+    # subcharts are allowed by pod selector automatically.
+    postgresCIDRs: []
+    postgresPort: 5432
+    redisCIDRs: []
+    redisPort: 6379
+    https:
+      # -- Allow HTTPS (443) to public addresses for upstream LLM providers and
+      # MCP servers. Turn off when an egress gateway handles this and add it
+      # through extraEgress.
+      enabled: true
+      except:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 169.254.0.0/16
+        - 127.0.0.0/8
+  # -- Additional raw egress rules (list of NetworkPolicy egress entries)
+  extraEgress: []
