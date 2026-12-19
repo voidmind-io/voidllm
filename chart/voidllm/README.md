@@ -81,6 +81,89 @@ autoscaling:
   maxReplicas: 10
 ```
 
+Without Redis, `replicaCount > 1` or `autoscaling.enabled` makes the chart fail, because every pod would enforce its own limits. Set `allowPerInstanceLimits: true` to accept that on purpose.
+
+An external Redis is configured with `config.redis.url`, a complete URL such as `rediss://:password@redis.example:6379` (percent-encode the password). The URL must not contain `${...}`: environment interpolation runs once over the config file, so references inside the stored value are not expanded. `config.redis.url` cannot be combined with `secrets.existingSecret`. The URL is stored in the chart Secret as `REDIS_URL` and never appears in the ConfigMap. With `secrets.existingSecret`, put `REDIS_URL` into that Secret and set `config.redis.urlFromSecret: true`.
+
+The chart does not install Redis. For an in-cluster Redis reachable at `<fullname>-redis-master` with authentication:
+
+```yaml
+redis:
+  enabled: true
+  auth:
+    enabled: true
+    existingSecret: my-redis
+    existingSecretPasswordKey: redis-password
+```
+
+Alternatively set `redis.auth.password`. With auth enabled and neither source set, the chart fails. The URL embeds `${REDIS_PASSWORD}`, so the password must not contain `@ : / ? # %`, quotes, backslashes or whitespace; otherwise use `config.redis.url`.
+
+### With an existing Secret
+
+```yaml
+secrets:
+  existingSecret: voidllm-secrets
+```
+
+The chart then creates no Secret. The Secret must contain `VOIDLLM_ADMIN_KEY` and `VOIDLLM_ENCRYPTION_KEY`, and optionally `VOIDLLM_LICENSE`, `VOIDLLM_SSO_CLIENT_SECRET`, `POSTGRES_PASSWORD` (with `postgresql.enabled`) and every variable referenced as `${VAR}` in `config.models` or `config.mcpServers`.
+
+### Data retention
+
+```yaml
+config:
+  settings:
+    retention:
+      usageEvents: 2160h
+      auditLogs: 8760h
+      budgetAlertEvents: 2160h
+      interval: 24h
+```
+
+Only keys that are set are rendered.
+
+### NetworkPolicy
+
+Off by default. Egress is limited to DNS, the in-cluster PostgreSQL and Redis, external database CIDRs, and HTTPS (443) to public addresses. In-cluster model servers (vLLM, Ollama) need an entry in `networkPolicy.extraEgress`.
+
+```yaml
+networkPolicy:
+  enabled: true
+  ingress:
+    proxy:
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+    metrics:
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+  egress:
+    postgresCIDRs: ["10.20.0.0/24"]
+  extraEgress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: vllm
+      ports:
+        - port: 8000
+```
+
+An empty `from` list allows any source on that port.
+
+Notes:
+
+- `/metrics` is served on every listener. With a separate admin port, `ingress.metrics.from` opens the proxy and the admin listener completely to that selector, because a NetworkPolicy cannot filter by path. Restrict it to the Prometheus pods (namespaceSelector plus podSelector).
+- DNS defaults to kube-dns in `kube-system`. For NodeLocal DNSCache add `egress.dns.extraTo: [{ipBlock: {cidr: 169.254.20.10/32}}]`. On OpenShift use `egress.dns.namespace: openshift-dns`, `egress.dns.podLabels: {dns.operator.openshift.io/daemonset-dns: default}` and `egress.dns.ports: [53, 5353]`.
+- The HTTPS rule excludes private, link-local, CGNAT and loopback IPv4 ranges. The generated rules are IPv4 only; add IPv6 destinations (`::/0`) through `extraEgress` on dual-stack clusters.
+
+### Pod security
+
+The pod meets the Pod Security `restricted` profile (non-root, `RuntimeDefault` seccomp, no privilege escalation, all capabilities dropped, read-only root filesystem, no service account token). The user and group stay at UID/GID 1000 so existing SQLite volumes remain writable. For a fresh install you can switch to the image's own user (101/102, verify against your image) by changing `podSecurityContext` and `securityContext` together. Do not change it on an existing volume.
+
+Other options: `image.digest` (wins over the tag), `postgresql.sslmode`, `tmpSizeLimit`, `podDisruptionBudget`, `topologySpreadConstraints`, `priorityClassName`, `startupProbe`.
+
 ### With Istio
 
 ```yaml
@@ -110,6 +193,16 @@ SQLite data is stored in a PersistentVolumeClaim by default. When using PostgreS
 persistence:
   enabled: false
 ```
+
+## Upgrade notes
+
+The chart now fails to render when `replicaCount > 1` or `autoscaling.enabled` is set without Redis (`redis.enabled` or `config.redis.url`), because limits and budgets would be enforced per pod. Enable Redis (Enterprise license) or set `allowPerInstanceLimits: true` to keep the previous behaviour.
+
+The schema migration hook Job is now deleted after a failure as well, so its pod and secret environment do not linger. Use your log collection to capture its output.
+
+The SQLite PersistentVolumeClaim (rendered whenever `persistence.enabled` and the driver is sqlite, even with `postgresql.enabled`) and the chart-managed Secret now carry `helm.sh/resource-policy: keep`, so they also survive `helm uninstall`. When you switch to `secrets.existingSecret` and the chart-managed Secret already exists in the cluster, the chart keeps rendering it so Helm does not delete the original encryption key. Remove it by hand once the keys are stored in your own Secret (encrypted upstream keys depend on `VOIDLLM_ENCRYPTION_KEY`). Under `helm template` no cluster lookup happens, so the Secret is not rendered there.
+
+The ConfigMap now quotes string values, `redis.enabled` renders valid YAML, and an external Redis URL moved from the ConfigMap into the Secret.
 
 ## Links
 

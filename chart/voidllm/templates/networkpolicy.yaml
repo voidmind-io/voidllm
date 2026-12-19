@@ -1,0 +1,131 @@
+{{- $np := .Values.networkPolicy | default dict }}
+{{- if dig "enabled" false $np }}
+{{- $adminPort := int .Values.config.server.admin.port }}
+{{- $proxyFrom := dig "ingress" "proxy" "from" (list) $np }}
+{{- $adminFrom := dig "ingress" "admin" "from" (list) $np }}
+{{- $metricsFrom := dig "ingress" "metrics" "from" (list) $np }}
+{{- $dnsNS := dig "egress" "dns" "namespace" "kube-system" $np }}
+{{- $dnsLabels := dig "egress" "dns" "podLabels" (dict "k8s-app" "kube-dns") $np }}
+{{- $dnsPorts := dig "egress" "dns" "ports" (list 53) $np }}
+{{- $dnsExtra := dig "egress" "dns" "extraTo" (list) $np }}
+{{- $httpsEnabled := dig "egress" "https" "enabled" true $np }}
+{{- $httpsExcept := dig "egress" "https" "except" (list "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "169.254.0.0/16" "100.64.0.0/10" "127.0.0.0/8") $np }}
+{{- $pgCIDRs := dig "egress" "postgresCIDRs" (list) $np }}
+{{- $pgPort := dig "egress" "postgresPort" 5432 $np }}
+{{- $redisCIDRs := dig "egress" "redisCIDRs" (list) $np }}
+{{- $redisPort := dig "egress" "redisPort" 6379 $np }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "voidllm.fullname" . }}
+  labels:
+    {{- include "voidllm.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "voidllm.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - port: {{ .Values.config.server.proxy.port }}
+          protocol: TCP
+      {{- with $proxyFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- if gt $adminPort 0 }}
+    - ports:
+        - port: {{ $adminPort }}
+          protocol: TCP
+      {{- with $adminFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
+    {{- with $metricsFrom }}
+    - ports:
+        - port: {{ $.Values.config.server.proxy.port }}
+          protocol: TCP
+        {{- if gt $adminPort 0 }}
+        - port: {{ $adminPort }}
+          protocol: TCP
+        {{- end }}
+      from:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $dnsNS }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $dnsLabels | nindent 14 }}
+        {{- with $dnsExtra }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        {{- range $dnsPorts }}
+        - port: {{ . }}
+          protocol: UDP
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+    {{- if .Values.postgresql.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgresql
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - port: 5432
+          protocol: TCP
+    {{- end }}
+    {{- if .Values.redis.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: redis
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - port: 6379
+          protocol: TCP
+    {{- end }}
+    {{- with $pgCIDRs }}
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: {{ $pgPort }}
+          protocol: TCP
+    {{- end }}
+    {{- with $redisCIDRs }}
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: {{ $redisPort }}
+          protocol: TCP
+    {{- end }}
+    {{- if $httpsEnabled }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            {{- with $httpsExcept }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+      ports:
+        - port: 443
+          protocol: TCP
+    {{- end }}
+    {{- with dig "extraEgress" (list) $np }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

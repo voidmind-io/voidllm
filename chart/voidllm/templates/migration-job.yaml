@@ -8,7 +8,7 @@ metadata:
   annotations:
     "helm.sh/hook": pre-upgrade
     "helm.sh/hook-weight": "-5"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed
 spec:
   backoffLimit: 3
   activeDeadlineSeconds: 300
@@ -24,13 +24,14 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "voidllm.serviceAccountName" . }}
+      {{- include "voidllm.podCommon" . | nindent 6 }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: migrate-schema
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: {{ include "voidllm.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - migrate-schema
@@ -38,7 +39,11 @@ spec:
             - /etc/voidllm/voidllm.yaml
           envFrom:
             - secretRef:
-                name: {{ include "voidllm.fullname" . }}
+                name: {{ include "voidllm.secretName" . }}
+          {{- with include "voidllm.redisEnv" (dict "root" . "optional" true) }}
+          env:
+            {{- . | nindent 12 }}
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
@@ -52,7 +57,8 @@ spec:
           configMap:
             name: {{ include "voidllm.fullname" . }}-config
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: {{ .Values.tmpSizeLimit | default "256Mi" }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

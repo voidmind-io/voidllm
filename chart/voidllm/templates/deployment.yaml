@@ -1,3 +1,4 @@
+{{- include "voidllm.validate" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -5,7 +6,7 @@ metadata:
   labels:
     {{- include "voidllm.labels" . | nindent 4 }}
 spec:
-  {{- if not .Values.autoscaling.enabled }}
+  {{- if not (include "voidllm.autoscaling" .) }}
   replicas: {{ .Values.replicaCount }}
   {{- end }}
   selector:
@@ -15,7 +16,9 @@ spec:
     metadata:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if not .Values.secrets.existingSecret }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -27,13 +30,14 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "voidllm.serviceAccountName" . }}
+      {{- include "voidllm.podCommon" . | nindent 6 }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: {{ .Chart.Name }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: {{ include "voidllm.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --config
@@ -49,7 +53,20 @@ spec:
             {{- end }}
           envFrom:
             - secretRef:
-                name: {{ include "voidllm.fullname" . }}
+                name: {{ include "voidllm.secretName" . }}
+          {{- with include "voidllm.redisEnv" (dict "root" . "optional" false) }}
+          env:
+            {{- . | nindent 12 }}
+          {{- end }}
+          {{- $sp := .Values.startupProbe | default dict }}
+          {{- if dig "enabled" true $sp }}
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: {{ dig "periodSeconds" 5 $sp }}
+            failureThreshold: {{ dig "failureThreshold" 30 $sp }}
+          {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz
@@ -88,7 +105,8 @@ spec:
           {{- end }}
         {{- end }}
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: {{ .Values.tmpSizeLimit | default "256Mi" }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -99,5 +117,9 @@ spec:
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
         {{- toYaml . | nindent 8 }}
       {{- end }}

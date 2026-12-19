@@ -1,0 +1,19 @@
+{{- $pdb := .Values.podDisruptionBudget | default dict }}
+{{- if and (dig "enabled" true $pdb) (include "voidllm.multiReplica" .) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "voidllm.fullname" . }}
+  labels:
+    {{- include "voidllm.labels" . | nindent 4 }}
+spec:
+  {{- $min := toString (dig "minAvailable" "" $pdb) }}
+  {{- if ne $min "" }}
+  minAvailable: {{ $min }}
+  {{- else }}
+  maxUnavailable: {{ dig "maxUnavailable" 1 $pdb }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "voidllm.selectorLabels" . | nindent 6 }}
+{{- end }}
