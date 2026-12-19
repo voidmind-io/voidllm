@@ -244,7 +244,7 @@ type Handler struct {
 	// the login endpoint. Nil disables throttling (test environments only).
 	LoginThrottle *auth.LoginThrottle
 	// UpdateChecker provides cached update status read from the settings table.
-	// Nil in dev builds (Version == "dev") — GetUpdateStatus returns a static
+	// Nil in dev builds and when settings.update_check is false; GetUpdateStatus returns a static
 	// response in that case.
 	UpdateChecker *update.Checker
 	// ReloadModels triggers an in-process rebuild of the model registry,

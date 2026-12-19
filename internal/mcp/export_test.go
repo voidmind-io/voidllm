@@ -633,3 +633,8 @@ var KindFromContext = kindFromContext
 // RelocateScriptLines exposes the internal relocateScriptLines function for
 // white-box testing from the mcp_test package.
 var RelocateScriptLines = relocateScriptLines
+
+// NewSSRFSafeTransportWithProxy exposes newSSRFSafeTransport so tests can
+// inject a proxy selection function instead of relying on the process
+// environment, which http.ProxyFromEnvironment reads only once.
+var NewSSRFSafeTransportWithProxy = newSSRFSafeTransport

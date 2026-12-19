@@ -636,6 +636,13 @@ settings:
   # Soft limit warning threshold
   soft_limit_threshold: 0.9        # Warn at 90% of limit
 
+  # Background check for new VoidLLM releases (contacts api.github.com once
+  # every 24 hours, release builds only). Default: true. Set false in networks
+  # without outbound access to GitHub. Can also be set with the environment
+  # variable VOIDLLM_SETTINGS_UPDATE_CHECK (true/false) when the YAML leaves it
+  # unset; a value in the YAML always wins.
+  update_check: true
+
   # Currency of model prices, cost reports and cost limits (ISO 4217, default USD).
   # A label only: no exchange rates are applied.
   currency: USD
@@ -646,6 +653,56 @@ settings:
   pricing:
     catalog_refresh: false
 ```
+
+## Outbound proxy
+
+All outbound connections of VoidLLM honor the standard proxy environment
+variables: calls to model providers, health probes, upstream model lists, MCP
+servers, alerts, per-organization SSO discovery, the license heartbeat and the
+price catalog refresh. There is nothing to configure in `voidllm.yaml`.
+
+| Variable | Meaning |
+|---|---|
+| `HTTPS_PROXY` | Proxy for `https://` targets (for example `http://proxy.corp.example:3128`) |
+| `HTTP_PROXY` | Proxy for `http://` targets |
+| `NO_PROXY` | Targets that bypass the proxy |
+
+Lower-case variants (`https_proxy`, `http_proxy`, `no_proxy`) work too. Go reads
+them once at process start, so restart VoidLLM after changing them.
+
+`NO_PROXY` is a comma-separated list. Each entry is a host name, a domain with a
+leading dot (`.corp.internal` matches every subdomain), an IP address, a CIDR
+range (`10.0.0.0/8`), or any of these with a port (`mcp.local:8443`). `*` bypasses
+the proxy for everything. Requests to `localhost` and loopback addresses never use
+the proxy.
+
+Mixed operation, with external traffic through the proxy and internal servers
+reached directly:
+
+```bash
+HTTPS_PROXY=http://proxy.corp.example:3128
+NO_PROXY=10.0.0.0/8,.corp.internal,mcp.local,localhost,127.0.0.1
+```
+
+With the Helm chart, set them through `secrets.extraEnv` (see the chart README).
+
+### SSRF protection with a proxy
+
+Outbound requests to MCP servers, alert destinations and per-organization SSO
+providers are protected against requests to internal addresses. Without a proxy
+this check happens when the connection is opened. When a request goes through
+a proxy, VoidLLM cannot see the final address, so it resolves the target host
+before sending the request and refuses it if the host is an internal IP address
+or any resolved address is internal (loopback, private, link-local, cloud
+metadata). The connection to the proxy itself is not subject to this check, so
+proxies on private addresses work. Setting `settings.mcp.allow_private_urls`
+disables the check.
+
+Because the proxy resolves the target again, DNS rebinding through a proxy cannot
+be excluded completely. List internal MCP servers in `NO_PROXY` so they are
+reached directly, where the connection-time check applies.
+
+Redirects are never followed, with or without a proxy.
 
 ## Cache
 

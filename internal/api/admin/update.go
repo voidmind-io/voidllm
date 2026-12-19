@@ -2,6 +2,8 @@ package admin
 
 import (
 	"github.com/gofiber/fiber/v3"
+
+	apihealth "github.com/voidmind-io/voidllm/internal/api/health"
 )
 
 // GetUpdateStatus returns the current version and any available update
@@ -12,7 +14,7 @@ import (
 func (h *Handler) GetUpdateStatus(c fiber.Ctx) error {
 	if h.UpdateChecker == nil {
 		return c.JSON(map[string]any{
-			"current_version": "dev",
+			"current_version": apihealth.Version,
 			"needs_update":    false,
 		})
 	}

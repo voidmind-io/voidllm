@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -921,6 +922,20 @@ type SettingsConfig struct {
 	SoftLimitThreshold *float64 `yaml:"soft_limit_threshold"`
 	// PII holds settings for in-memory PII anonymization. Disabled by default.
 	PII PIIConfig `yaml:"pii"`
+	// UpdateCheck controls the background check for new VoidLLM releases,
+	// which contacts api.github.com once every 24 hours. A *bool is used so
+	// that an explicit false can be distinguished from the zero value. When
+	// unset it falls back to VOIDLLM_SETTINGS_UPDATE_CHECK and then to true.
+	// Use UpdateCheckEnabled to read the value.
+	UpdateCheck *bool `yaml:"update_check"`
+}
+
+// UpdateCheckEnabled returns true when update_check is unset or explicitly true.
+func (s SettingsConfig) UpdateCheckEnabled() bool {
+	if s.UpdateCheck == nil {
+		return true
+	}
+	return *s.UpdateCheck
 }
 
 // LogValue implements slog.LogValuer to prevent secrets from appearing in logs.
@@ -1003,6 +1018,9 @@ func Load(path string) (*Config, bool, error) {
 	}
 
 	applyEnvFallbacks(&cfg)
+	if err := applyUpdateCheckEnv(&cfg); err != nil {
+		return nil, false, fmt.Errorf("config: %w", err)
+	}
 	warnIgnoredDatabaseEnv(&cfg)
 	cfg.setDefaults()
 
@@ -1077,6 +1095,33 @@ func applyEnvFallbacks(cfg *Config) {
 	}
 }
 
+// updateCheckEnv is the environment variable that sets settings.update_check
+// when the YAML does not.
+const updateCheckEnv = "VOIDLLM_SETTINGS_UPDATE_CHECK"
+
+// applyUpdateCheckEnv sets settings.update_check from VOIDLLM_SETTINGS_UPDATE_CHECK
+// when the YAML leaves it unset, so values set in the YAML file always win.
+// The value is parsed with strconv.ParseBool; anything else is a config error.
+func applyUpdateCheckEnv(cfg *Config) error {
+	if cfg.Settings.UpdateCheck != nil {
+		return nil
+	}
+	v := os.Getenv(updateCheckEnv)
+	if v == "" {
+		return nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return fmt.Errorf("%s: invalid boolean value", updateCheckEnv)
+	}
+	cfg.Settings.UpdateCheck = &b
+	slog.Info("config: setting filled from environment",
+		slog.String("setting", "settings.update_check"),
+		slog.String("env", updateCheckEnv),
+	)
+	return nil
+}
+
 // warnIgnoredDatabaseEnv logs a warning when the YAML leaves the database DSN
 // or driver empty while the matching VOIDLLM_DATABASE_* variable is set. The
 // variables are deliberately not applied with a config file; the warning tells
@@ -1100,6 +1145,9 @@ func warnIgnoredDatabaseEnv(cfg *Config) {
 func loadDefaults() (*Config, error) {
 	var cfg Config
 	applyEnvFallbacks(&cfg)
+	if err := applyUpdateCheckEnv(&cfg); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
 	cfg.Database.DSN = os.Getenv("VOIDLLM_DATABASE_DSN")
 	cfg.Database.Driver = os.Getenv("VOIDLLM_DATABASE_DRIVER")
 	cfg.setDefaults()

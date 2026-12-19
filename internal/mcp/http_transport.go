@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -335,22 +336,103 @@ const (
 // When allowPrivate is true the transport is unrestricted (for self-hosted
 // vLLM deployments on private networks).
 //
+// The transport honors HTTPS_PROXY, HTTP_PROXY and NO_PROXY. Requests that no
+// proxy applies to keep the dial-time guard unchanged. For requests that go
+// through a proxy the guard cannot see the target address at dial time, so the
+// target host is resolved before the request is sent and the request is
+// refused if the host is an internal IP literal or any resolved address is
+// blocked; the dial to the proxy itself is exempt from the guard, since
+// proxies commonly sit on private addresses. The proxy resolves the target
+// again, so DNS rebinding through a proxy is not fully excluded; internal
+// servers should be listed in NO_PROXY.
+//
 // The returned transport also bounds the dial, TLS handshake, and
 // response-header wait phases — see ssrfDialTimeout's doc for why these
 // three, and only these three, are set here rather than on the body-read
 // phase.
 func NewSSRFSafeTransport(allowPrivate bool) *http.Transport {
-	dialer := &net.Dialer{Timeout: ssrfDialTimeout}
-	if !allowPrivate {
-		dialer.Control = func(_, address string, _ syscall.RawConn) error {
-			return checkDialAddress(address)
+	return newSSRFSafeTransport(allowPrivate, http.ProxyFromEnvironment)
+}
+
+// newSSRFSafeTransport builds the transport behind NewSSRFSafeTransport with
+// an injectable proxy selection function, so tests need not touch the process
+// environment (which http.ProxyFromEnvironment reads only once).
+func newSSRFSafeTransport(allowPrivate bool, proxyFn func(*http.Request) (*url.URL, error)) *http.Transport {
+	open := &net.Dialer{Timeout: ssrfDialTimeout}
+	if allowPrivate {
+		return &http.Transport{
+			Proxy:                 proxyFn,
+			DialContext:           open.DialContext,
+			TLSHandshakeTimeout:   ssrfTLSHandshakeTimeout,
+			ResponseHeaderTimeout: ssrfResponseHeaderTimeout,
 		}
 	}
+	guarded := &net.Dialer{Timeout: ssrfDialTimeout}
+	guarded.Control = func(_, address string, _ syscall.RawConn) error {
+		return checkDialAddress(address)
+	}
+	var proxyAddrs sync.Map
 	return &http.Transport{
-		DialContext:           dialer.DialContext,
+		Proxy: func(req *http.Request) (*url.URL, error) {
+			proxyURL, err := proxyFn(req)
+			if err != nil || proxyURL == nil {
+				return proxyURL, err
+			}
+			if err := checkProxiedTarget(req.Context(), req.URL.Hostname()); err != nil {
+				return nil, err
+			}
+			proxyAddrs.Store(proxyDialAddr(proxyURL), struct{}{})
+			return proxyURL, nil
+		},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if _, ok := proxyAddrs.Load(strings.ToLower(addr)); ok {
+				return open.DialContext(ctx, network, addr)
+			}
+			return guarded.DialContext(ctx, network, addr)
+		},
 		TLSHandshakeTimeout:   ssrfTLSHandshakeTimeout,
 		ResponseHeaderTimeout: ssrfResponseHeaderTimeout,
 	}
+}
+
+// checkProxiedTarget applies the dial guard's rules to a request target that
+// will be reached through a proxy: an IP literal is checked directly, a host
+// name is resolved and every resulting address must pass. Resolution failures
+// refuse the request (fail closed).
+func checkProxiedTarget(ctx context.Context, host string) error {
+	if _, err := netip.ParseAddr(host); err == nil {
+		return checkDialAddress(host)
+	}
+	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return fmt.Errorf("resolve proxied target: %w", err)
+	}
+	if len(addrs) == 0 {
+		return ErrDialInternalBlocked
+	}
+	for _, a := range addrs {
+		if err := checkDialAddress(a.String()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// proxyDialAddr returns the host:port net/http dials for proxyURL, lower-cased
+// for comparison: an explicit port, otherwise the scheme's default.
+func proxyDialAddr(proxyURL *url.URL) string {
+	port := proxyURL.Port()
+	if port == "" {
+		switch proxyURL.Scheme {
+		case "https":
+			port = "443"
+		case "socks5", "socks5h":
+			port = "1080"
+		default:
+			port = "80"
+		}
+	}
+	return strings.ToLower(net.JoinHostPort(proxyURL.Hostname(), port))
 }
 
 // eraBinding pairs a resolved ClientDialect with one UpstreamState per

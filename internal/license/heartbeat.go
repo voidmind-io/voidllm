@@ -71,6 +71,7 @@ var activationDelay = 10 * time.Second
 
 var heartbeatClient = &http.Client{
 	Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
 		TLSHandshakeTimeout: 10 * time.Second,
 		IdleConnTimeout:     90 * time.Second,
 	},

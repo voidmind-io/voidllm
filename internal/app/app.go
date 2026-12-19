@@ -1478,6 +1478,24 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	}, nil
 }
 
+// startUpdateChecker starts the background update checker when version is a
+// real build (not "dev") and settings.update_check is not disabled. The checker
+// fires after a 5-minute initial delay to keep startup fast. When the check is
+// disabled no checker exists, so the update status endpoint reports the running
+// version with needs_update false and no outbound request is ever made.
+func (a *Application) startUpdateChecker(version string) {
+	if version == "dev" {
+		return
+	}
+	if !a.cfg.Settings.UpdateCheckEnabled() {
+		a.log.LogAttrs(context.Background(), slog.LevelInfo, "update check disabled")
+		return
+	}
+	updateChecker := update.NewChecker(version, a.database, a.log)
+	a.stopFuncs = append(a.stopFuncs, updateChecker.Start())
+	a.adminHandler.UpdateChecker = updateChecker
+}
+
 // Start launches background goroutines (cache refresh tickers, pprof if dev
 // mode) and begins listening on the configured port(s). Start must be called
 // exactly once after New returns successfully.
@@ -1696,13 +1714,7 @@ func (a *Application) Start() error {
 		},
 	}))
 
-	// Start update checker when running a real build (not dev).
-	// The checker fires after a 5-minute initial delay to keep startup fast.
-	if apihealth.Version != "dev" {
-		updateChecker := update.NewChecker(apihealth.Version, a.database, a.log)
-		a.stopFuncs = append(a.stopFuncs, updateChecker.Start())
-		a.adminHandler.UpdateChecker = updateChecker
-	}
+	a.startUpdateChecker(apihealth.Version)
 
 	// pprof profiling is enabled in dev mode. Handlers are registered on a
 	// dedicated ServeMux so they are never reachable unless dev mode is
