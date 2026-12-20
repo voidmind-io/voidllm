@@ -9,6 +9,46 @@ entries:
         - name: Blog
           url: https://voidllm.ai/blog
     apiVersion: v2
+    appVersion: 0.0.39
+    created: "2026-12-20T13:42:41.884386531Z"
+    description: Privacy-first LLM proxy and AI gateway with load balancing, RBAC,
+      MCP gateway, and built-in admin UI. Self-hosted, single binary, sub-500us overhead.
+    digest: a39d8448de208158abc06f1192def507e566f69c9090c9456433f5f8e13cbed2
+    home: https://voidllm.ai
+    icon: https://voidllm.ai/logo.svg
+    keywords:
+    - llm
+    - proxy
+    - ai
+    - openai
+    - anthropic
+    - azure
+    - vllm
+    - ollama
+    - ai-gateway
+    - llm-proxy
+    - mcp
+    - privacy
+    - rbac
+    maintainers:
+    - email: hello@voidmind.io
+      name: VoidMind
+      url: https://voidmind.io
+    name: voidllm
+    sources:
+    - https://github.com/voidmind-io/voidllm
+    type: application
+    urls:
+    - https://github.com/voidmind-io/voidllm/releases/download/voidllm-0.0.39/voidllm-0.0.39.tgz
+    version: 0.0.39
+  - annotations:
+      artifacthub.io/license: BUSL-1.1
+      artifacthub.io/links: |
+        - name: Documentation
+          url: https://github.com/voidmind-io/voidllm/tree/main/docs
+        - name: Blog
+          url: https://voidllm.ai/blog
+    apiVersion: v2
     appVersion: 0.0.38
     created: "2026-12-13T13:00:10.063142536Z"
     description: Privacy-first LLM proxy and AI gateway with load balancing, RBAC,
@@ -1186,4 +1226,4 @@ entries:
     urls:
     - https://voidmind-io.github.io/voidllm/voidllm-0.0.9.tgz
     version: 0.0.9
-generated: "2026-12-13T13:00:10.063326917Z"
+generated: "2026-12-20T13:42:41.884506825Z"
