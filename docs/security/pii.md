@@ -134,7 +134,7 @@ What the name rules cannot do: find a name that has no anchor and is not in any 
 
 ### Gazetteer (separately opt-in)
 
-Term lists matched against the text. Matching of the small packs is whole-token and case-insensitive. The larger packs below are matched per word and only when the word is capitalized, not at a sentence start, and not an ordinary word.
+Term lists matched against the text. Matching of the small packs is whole-token and case-insensitive, except that terms of up to 3 characters written entirely in uppercase (such as "AB", "AG" or "LLC") are matched with exact case so that ordinary words like "ab" are left alone; this includes short names you write in all caps in your own lists (for example "LI"), while mixed-case terms such as "Ltd" or "Oy" stay case-insensitive. The larger packs below are matched per word and only when the word is capitalized, not at a sentence start, and not an ordinary word.
 
 | Pack | Content | Terms | Embedded size (gzip / unpacked) |
 |---|---|---|---|

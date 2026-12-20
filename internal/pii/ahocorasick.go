@@ -32,8 +32,11 @@ type acState struct {
 
 // acTerm pairs a normalized term with the PII type it represents.
 type acTerm struct {
-	norm    string // case-folded (or original if case-sensitive)
-	typ     string
+	norm string // case-folded (or original if case-sensitive)
+	typ  string
+	// exact, when non-empty, is the term as written. A hit is accepted only
+	// when the scanned text has exactly these runes (case-sensitive).
+	exact   string
 	runeLen int // precomputed len([]rune(norm)); set once in newACMatcher
 }
 

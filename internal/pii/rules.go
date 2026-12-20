@@ -397,7 +397,7 @@ func baseSpecs() []recSpec {
 			expr: emailExpr, score: 1, scan: scanAtWindows,
 		}}},
 		{typ: "PHONE", patterns: []specPattern{{
-			expr: `^(?:\+49[ \-]?|0)[0-9][0-9 \-]{5,14}[0-9]|^0[0-9]{2,4}/[0-9][0-9 \-]{3,11}[0-9]`, score: 1, scan: scanAnchored, guard: phoneStandsAlone,
+			expr: `^(?:\+49[ \-]?|0)[0-9][0-9 \-]{5,14}[0-9]|^0[0-9]{2,4}/[0-9][0-9 \-]{3,11}[0-9]|^00/[1-9][0-9 \-]{5,14}[0-9]`, score: 1, scan: scanAnchored, guard: phoneStandsAlone,
 		}}},
 	}
 }
@@ -667,8 +667,17 @@ func cardPrefixLen(text string, start, end int) (int, bool) {
 
 // phoneStandsAlone rejects a phone number match that starts inside a word or
 // digit run or is cut off in the middle of a digit run. Such a match is a
-// fragment of a longer identifier (an IBAN, a tax ID, a card number).
+// fragment of a longer identifier (an IBAN, a tax ID, a card number). It also
+// rejects matches that are all zeros, that start with two or more zeros
+// without being an international prefix (0049 or 00 49), and digit runs that
+// are part of a decimal number.
 func phoneStandsAlone(text string, start, end int) bool {
+	if !plausiblePhoneDigits(text[start:end]) {
+		return false
+	}
+	if digitRunInDecimal(text, start, end) {
+		return false
+	}
 	if start > 0 {
 		r, _ := utf8.DecodeLastRuneInString(text[:start])
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
@@ -689,6 +698,47 @@ func phoneStandsAlone(text string, start, end int) bool {
 		}
 	}
 	return true
+}
+
+// digitRunInDecimal reports whether text[start:end] is a pure digit run
+// without separators that sits directly next to a decimal separator and a
+// digit, as in "1234567,0000000". Candidates with separators, a leading plus
+// or a leading zero (the national trunk prefix) are never rejected here.
+func digitRunInDecimal(text string, start, end int) bool {
+	if start >= end || text[start] == '0' {
+		return false
+	}
+	for i := start; i < end; i++ {
+		if text[i] < '0' || text[i] > '9' {
+			return false
+		}
+	}
+	if start > 0 && (text[start-1] == '.' || text[start-1] == ',') {
+		if r, _ := utf8.DecodeLastRuneInString(text[:start-1]); unicode.IsDigit(r) {
+			return true
+		}
+	}
+	if end < len(text) && (text[end] == '.' || text[end] == ',') {
+		if r, _ := utf8.DecodeRuneInString(text[end+1:]); unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// plausiblePhoneDigits reports whether a phone candidate has a believable
+// digit structure. It is false for an all-zero candidate and for a candidate
+// that begins with "00" unless that is followed, after any spaces, hyphens or
+// slashes, by a non-zero digit (an international prefix such as 0049 or 00 49).
+func plausiblePhoneDigits(match string) bool {
+	if strings.TrimLeft(match, "0 -/") == "" {
+		return false
+	}
+	if !strings.HasPrefix(match, "00") {
+		return true
+	}
+	rest := strings.TrimLeft(match[2:], " -/")
+	return rest != "" && rest[0] >= '1' && rest[0] <= '9'
 }
 
 // wordRune reports whether r can be part of a word for guard purposes.
