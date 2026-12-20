@@ -208,6 +208,32 @@ jobs:
             exit 1
           fi
 
+      # Artifact Hub reads the OCI repository. Its publisher metadata
+      # (Verified Publisher status) lives in the artifacthub.io tag as a
+      # separate artifact, not a chart. It is pushed on every stable release
+      # so it stays in sync with artifacthub-repo.yml in the repository.
+      - name: Install ORAS
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
+        with:
+          version: 1.2.3
+
+      - name: Publish Artifact Hub repository metadata
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! echo "$GH_TOKEN" | oras login ghcr.io \
+              --username "$GITHUB_ACTOR" --password-stdin; then
+            echo "::error::Could not log in to ghcr.io to publish the Artifact Hub metadata"
+            exit 1
+          fi
+          if ! oras push ghcr.io/voidmind-io/charts/voidllm:artifacthub.io \
+              --config /dev/null:application/vnd.cncf.artifacthub.config.v1+yaml \
+              artifacthub-repo.yml:application/vnd.cncf.artifacthub.repository-metadata.layer.v1.yaml; then
+            echo "::error::Could not push the Artifact Hub metadata to ghcr.io/voidmind-io/charts/voidllm:artifacthub.io"
+            exit 1
+          fi
+
   # Build holds no write token and no OIDC. Its outputs travel as artifacts.
   build:
     runs-on: ubuntu-latest

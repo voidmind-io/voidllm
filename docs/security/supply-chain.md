@@ -101,6 +101,8 @@ For production, resolve the tag to a digest and verify and install by digest.
 
 Anonymous pulls of the chart need the GHCR package `charts/voidllm` to be public. GHCR creates new packages as private, so the maintainer sets the visibility to public once, after the first push.
 
+Artifact Hub reads the OCI repository; its `artifacthub.io` tag holds only the publisher metadata (repository ID and contact address), not a chart.
+
 ## Standalone SBOMs
 
 Each release has two CycloneDX JSON SBOMs as release assets:
