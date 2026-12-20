@@ -61,11 +61,26 @@ func ipv4Score(text string, start, end int) (float64, bool) {
 	if !ipv4Valid(text[start:end]) {
 		return 0, false
 	}
-	if hasContext(text, start, ipVersionCues) {
+	// A version cue drops the match unless an address cue is as close or
+	// closer: "client IP: 8.8.4.4" after a "version" further back is an
+	// address, "version 1.2.3.4" is not.
+	words := contextTail(text, start)
+	ver := cueDistanceIn(words, ipVersionCues)
+	private := false
+	if addr, err := netip.ParseAddr(text[start:end]); err == nil {
+		private = addr.IsPrivate()
+	}
+	// The address cue list is only needed when a version cue competes or the
+	// address is private.
+	ip := -1
+	if ver >= 0 || private {
+		ip = cueDistanceIn(words, ipCues)
+	}
+	if ver >= 0 && (ip < 0 || ver < ip) {
 		return 0, false
 	}
-	if addr, err := netip.ParseAddr(text[start:end]); err == nil && addr.IsPrivate() {
-		if !hasContext(text, start, ipCues) {
+	if private {
+		if ip < 0 {
 			return 0, false
 		}
 		return 0.5, true
@@ -75,8 +90,9 @@ func ipv4Score(text string, start, end int) (float64, bool) {
 
 // appendIPv6Candidates scans maximal runs of hex digits, colons and dots (an
 // IPv4 tail such as in 64:ff9b::192.0.2.1) and keeps those that parse as an
-// IPv6 address. At least three colons are required, which keeps C++ scope
-// operators such as A::B and std::vector out.
+// IPv6 address. A compressed address with only two colons (2001::1, fe80::1)
+// must have a group of two or more hex characters and a digit, which keeps
+// C++ scope operators such as A::B and Fa::Ca out.
 func appendIPv6Candidates(cands []candidate, text string, order int) []candidate {
 	n := len(text)
 	for i := 0; i < n; {
@@ -94,7 +110,7 @@ func appendIPv6Candidates(cands []candidate, text string, order int) []candidate
 		}
 		start, end := i, j
 		i = j
-		if colons < 3 {
+		if colons < 2 {
 			continue
 		}
 		for end-start > 1 && (text[end-1] == '.' || (text[end-1] == ':' && text[end-2] != ':')) {
@@ -110,12 +126,30 @@ func appendIPv6Candidates(cands []candidate, text string, order int) []candidate
 				continue
 			}
 		}
-		if !ipv6Valid(text[start:end]) {
+		if !ipv6Valid(text[start:end]) || (colons == 2 && !compressedLooksLikeIP(text[start:end])) {
 			continue
 		}
 		cands = append(cands, candidate{start: start, end: end, typ: "IP_ADDRESS", score: 0.9, order: order})
 	}
 	return cands
+}
+
+// compressedLooksLikeIP vets an address with two colons: it needs the :: form,
+// a hex group of at least two characters and a digit somewhere.
+func compressedLooksLikeIP(s string) bool {
+	if !strings.Contains(s, "::") {
+		return false
+	}
+	long, digit := false, false
+	for _, g := range strings.Split(s, ":") {
+		if len(g) >= 2 {
+			long = true
+		}
+		if strings.ContainsAny(g, "0123456789") {
+			digit = true
+		}
+	}
+	return long && digit
 }
 
 func isIPv6Byte(c byte) bool {

@@ -20,6 +20,8 @@ func referenceExpr(t *testing.T, p specPattern) string {
 		switch p.shapeKey {
 		case "icao9":
 			return `\b[CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{8}\b`
+		case "mrz":
+			return fmt.Sprintf(`\b([CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{8}[0-9])[A-Z]{%d}<`, p.runMin-10)
 		case "icao10":
 			return `\b[CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{8}[0-9]\b`
 		case "tid":
@@ -75,6 +77,10 @@ func referenceFind(t *testing.T, opts RulesOptions, text string) []Span {
 						locs = append(locs, []int{pos, pos + loc[1]})
 						cursor = pos + loc[1]
 					}
+				}
+			} else if p.prefixLen > 0 {
+				for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
+					locs = append(locs, []int{m[2], m[3]})
 				}
 			} else {
 				locs = re.FindAllStringIndex(text, -1)
@@ -137,7 +143,7 @@ func TestRulesDetector_ScanEquivalenceStructured(t *testing.T) {
 		"DE89370400440532013000", "DE89 3704 0044 0532 0130 00", "GB29 NWBK 6016 1331 9268 19", "4111 1111 1111 1111",
 		"4111111111111111", "86095742719", "15070649C103", "L01X00T44", "C01X00T41", "T22000125", "HRB 123456",
 		"DE136695976", "DE 136 695 976", "123/456/78901", "M XY 999", "HH-AB-1234E", "10115", "123456601", "A000500015",
-		"BO12345678A", "+49 170 1234567", "030 12345678", "0170-1234567", "max.mustermann@example.com", "Steuernummer",
+		"BO12345678A", "+49 170 1234567", "030 12345678", "0170-1234567", "max.mustermann@example.com", "C26311T473D<<9001011M", "L01X00T471<<<", "Steuernummer",
 		"Kennzeichen", "PLZ", "LANR", "Kreditkarte", "Reisepass", "und", "der", "Berlin", "12345", "2893081508152", "0",
 	}
 	seps := []string{" ", " ", ", ", "\n", ": ", "-", ""}

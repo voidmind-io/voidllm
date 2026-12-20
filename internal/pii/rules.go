@@ -3,6 +3,7 @@ package pii
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -275,11 +276,9 @@ func resolveCandidates(cands []candidate, textLen int) []Span {
 	return spans
 }
 
-// hasContext reports whether one of the cue words appears in the
-// ruleContextWords words that precede start. Cue words shorter than five
-// characters must equal a whole word; longer ones may be part of a word, so
-// "strasse" also matches "Hauptstrasse".
-func hasContext(text string, start int, cues []string) bool {
+// contextTail returns the lower-cased, punctuation-trimmed words that precede
+// start, at most ruleContextWords of them, nearest word last.
+func contextTail(text string, start int) []string {
 	lo := start - ruleContextMaxBytes
 	if lo < 0 {
 		lo = 0
@@ -291,34 +290,52 @@ func hasContext(text string, start int, cues []string) bool {
 	if len(words) > ruleContextWords {
 		words = words[len(words)-ruleContextWords:]
 	}
-	if len(words) == 0 {
-		return false
-	}
 	for i, w := range words {
 		words[i] = strings.TrimFunc(w, func(r rune) bool {
 			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 		})
 	}
+	return words
+}
+
+// cueDistance returns how many words separate the nearest cue word from
+// start: 0 when the cue is the word right before it, and -1 when no cue is in
+// the window. Cue words shorter than five characters must equal a whole word;
+// longer ones may be part of a word, so "strasse" also matches "Hauptstrasse".
+func cueDistance(text string, start int, cues []string) int {
+	return cueDistanceIn(contextTail(text, start), cues)
+}
+
+// cueDistanceIn is cueDistance over words that contextTail already returned.
+func cueDistanceIn(words, cues []string) int {
 	joined := strings.Join(words, " ")
+	best := -1
 	for _, cue := range cues {
 		if strings.Contains(cue, " ") {
-			if strings.Contains(joined, cue) {
-				return true
+			if k := strings.LastIndex(joined, cue); k >= 0 {
+				if d := strings.Count(joined[k+len(cue):], " "); best < 0 || d < best {
+					best = d
+				}
 			}
 			continue
 		}
 		short := utf8.RuneCountInString(cue) < 5
-		for _, w := range words {
-			if short {
-				if w == cue {
-					return true
+		for i := len(words) - 1; i >= 0; i-- {
+			if (short && words[i] == cue) || (!short && strings.Contains(words[i], cue)) {
+				if d := len(words) - 1 - i; best < 0 || d < best {
+					best = d
 				}
-			} else if strings.Contains(w, cue) {
-				return true
+				break
 			}
 		}
 	}
-	return false
+	return best
+}
+
+// hasContext reports whether one of the cue words appears in the
+// ruleContextWords words that precede start.
+func hasContext(text string, start int, cues []string) bool {
+	return cueDistance(text, start, cues) >= 0
 }
 
 // recSpec is the uncompiled description of a recognizer.
@@ -400,24 +417,27 @@ func checksumSpecs() []recSpec {
 			context:  []string{"iban", "konto", "kontonummer", "bankverbindung", "überweisung", "ueberweisung", "account", "bank"},
 		},
 		{
-			// A number in card grouping (4-4-4-4, 4-6-5) is masked even when
-			// the Luhn check fails: for privacy a missed card costs more than
-			// a masked look-alike. A trailing group such as a CVV is cut off
-			// when the digits before it form a valid number.
+			// A number in card grouping is masked when it passes the Luhn
+			// check, or when it fails it but the grouping is that of a card
+			// (4-4-4-4 or 4-6-5 with spaces) and the prefix fits. A trailing
+			// group such as a CVV is cut off when the digits before it are a
+			// valid number.
 			typ: "CREDIT_CARD",
 			patterns: []specPattern{
-				{expr: `\b\d{4}(?:(?:[ \t-]\d{4}){2,3}(?:[ \t-]\d{1,3})?|[ \t-]\d{6}[ \t-]\d{5})\b`, score: 0.1, scan: scanWindows, minDigitRun: 4},
+				{expr: `\b\d{4}(?:(?:[ \t-]\d{4}){2,3}(?:[ \t-]\d{1,4})?|[ \t-]\d{6}[ \t-]\d{5}(?:[ \t-]\d{1,4})?)\b`, score: 0.9, scan: scanWindows, minDigitRun: 4},
 			},
-			validate:  cardValidation,
+			validate:  cardGroupedValidation,
 			refine:    cardPrefixLen,
-			failScore: 0.9,
+			failScore: 0.1,
 			context:   cardCues,
 		},
 		{
-			// A bare digit run that fails the Luhn check needs a cue word.
+			// A bare digit run is a card only when it passes Luhn, has a card
+			// prefix and is no plausible Unix timestamp. Anything else needs a
+			// cue word.
 			typ:       "CREDIT_CARD",
 			patterns:  []specPattern{{score: 0.1, scan: scanDigitRun, runMin: 13, runMax: 19}},
-			validate:  cardValidation,
+			validate:  cardBareValidation,
 			failScore: 0.1,
 			context:   cardCues,
 		},
@@ -454,28 +474,115 @@ func ibanPrefixLen(match string) (int, bool) {
 	return 0, false
 }
 
-// cardValidation applies the Luhn check to a card number with optional space,
-// tab or hyphen separators. Every first digit is accepted: UATP cards start
-// with 1.
-func cardValidation(match string) validation {
+// cardIIN reports whether the digits start with an issuer prefix of a major
+// card scheme: 2221-2720 (Mastercard 2-series), 3 (Amex, Diners, JCB),
+// 4 (Visa), 5 (Mastercard) or 6 (Discover, UnionPay, Maestro).
+func cardIIN(digits string) bool {
+	if digits == "" {
+		return false
+	}
+	switch digits[0] {
+	case '3', '4', '5', '6':
+		return true
+	case '2':
+		if len(digits) < 4 {
+			return false
+		}
+		p, err := strconv.Atoi(digits[:4])
+		return err == nil && p >= 2221 && p <= 2720
+	}
+	return false
+}
+
+// plausibleTimestamp reports whether the digits look like a Unix timestamp
+// between the years 2000 and 2100, in seconds (10 digits) or milliseconds
+// (13 digits).
+func plausibleTimestamp(digits string) bool {
+	const lo, hi = 946684800, 4102444800
+	switch len(digits) {
+	case 10:
+		v, err := strconv.ParseInt(digits, 10, 64)
+		return err == nil && v >= lo && v <= hi
+	case 13:
+		v, err := strconv.ParseInt(digits, 10, 64)
+		return err == nil && v >= lo*1000 && v <= hi*1000
+	}
+	return false
+}
+
+// cardBareValidation judges a digit run without grouping: it must pass Luhn,
+// carry a card prefix and not be a plausible timestamp.
+func cardBareValidation(match string) validation {
 	digits, ok := onlyDigits(match)
 	if !ok || len(digits) < 13 || len(digits) > 19 {
 		return validFail
 	}
-	return boolValidation(luhnValid(digits))
+	return boolValidation(luhnValid(digits) && cardIIN(digits) && !plausibleTimestamp(digits))
 }
 
-// cardPrefixLen shrinks a grouped match to its longest prefix at a group
-// boundary that is a valid card number, which cuts off a trailing CVV. When no
-// prefix is valid the whole match is kept, so it is masked as a number in card
-// grouping. It reports false when the digits are not 13 to 19.
+// cardGroupedValidation judges a number in card grouping. Luhn passes. A Luhn
+// failure is unknown (kept at the pattern score) when the grouping is that of
+// a card and the prefix fits, and a failure (cue word needed) otherwise.
+func cardGroupedValidation(match string) validation {
+	digits, ok := onlyDigits(match)
+	if !ok || len(digits) < 13 || len(digits) > 19 {
+		return validFail
+	}
+	if luhnValid(digits) {
+		return validPass
+	}
+	if cardIIN(digits) && cardGroupingPlausible(match) {
+		return validUnknown
+	}
+	return validFail
+}
+
+// cardGroupingPlausible reports whether match is written like a card: groups
+// of 4-4-4-4 or 4-6-5 separated by single spaces.
+func cardGroupingPlausible(match string) bool {
+	groups := strings.Split(match, " ")
+	if len(groups) < 3 {
+		return false
+	}
+	sizes := make([]int, len(groups))
+	for i, g := range groups {
+		sizes[i] = len(g)
+	}
+	eq := func(want ...int) bool {
+		if len(sizes) != len(want) {
+			return false
+		}
+		for i := range want {
+			if sizes[i] != want[i] {
+				return false
+			}
+		}
+		return true
+	}
+	return eq(4, 4, 4, 4) || eq(4, 6, 5)
+}
+
+// cardPrefixLen shrinks a grouped match. A trailing group of three or four
+// digits behind a space is cut off when the digits before it are a valid card
+// number, even if all digits together pass Luhn as well. Otherwise the
+// longest valid prefix at a group boundary wins, and without one the whole
+// match is kept. A hyphenated number whose first group is a year (2024-0815-
+// 0001-0023) is a reference, not a card. It reports false when the digits are
+// not 13 to 19 or the match is such a reference.
 func cardPrefixLen(match string) (int, bool) {
-	if digits, ok := onlyDigits(match); !ok || len(digits) < 13 || len(digits) > 19 {
-		return 0, false
+	if strings.Contains(match[:4+1], "-") {
+		if y, err := strconv.Atoi(match[:4]); err == nil && y >= 1900 && y <= 2100 {
+			return 0, false
+		}
+	}
+	if i := strings.LastIndexAny(match, " \t"); i > 0 && len(match)-i-1 >= 3 {
+		if digits, ok := onlyDigits(match[:i]); ok && len(digits) >= 13 && len(digits) <= 19 && luhnValid(digits) {
+			return i, true
+		}
 	}
 	end := len(match)
 	for end > 0 {
-		if digits, ok := onlyDigits(match[:end]); ok && len(digits) >= 13 && luhnValid(digits) {
+		if digits, ok := onlyDigits(match[:end]); ok && len(digits) >= 13 && len(digits) <= 19 && luhnValid(digits) {
 			return end, true
 		}
 		i := strings.LastIndexAny(match[:end], " \t-")
@@ -483,6 +590,9 @@ func cardPrefixLen(match string) (int, bool) {
 			break
 		}
 		end = i
+	}
+	if digits, ok := onlyDigits(match); !ok || len(digits) < 13 || len(digits) > 19 {
+		return 0, false
 	}
 	return len(match), true
 }
@@ -496,8 +606,8 @@ func phoneStandsAlone(text string, start, end int) bool {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			return false
 		}
-		// Inside a reference code such as REF-2024-0815-001.
-		if (r == '-' || r == '/') && start >= 2 && asciiWordByte(text[start-2]) {
+		// Behind a digit-hyphen structure such as 2024-0815-001.
+		if (r == '-' || r == '/') && start >= 2 && text[start-2] >= '0' && text[start-2] <= '9' {
 			return false
 		}
 	}

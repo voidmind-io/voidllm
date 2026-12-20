@@ -107,7 +107,7 @@ func TestCardPolicy(t *testing.T) {
 	assertSpans(t, d, "Kreditkarte 4111111111111112", "CREDIT_CARD:4111111111111112")
 	assertSpans(t, d, "Karte 4111 1111 1111 1111 123 CVV", "CREDIT_CARD:4111 1111 1111 1111")
 	// UATP numbers start with 1.
-	assertSpans(t, d, "UATP 135436789012345 ok", "CREDIT_CARD:135436789012345")
+	assertSpans(t, d, "Karte 135436789012345 ok", "CREDIT_CARD:135436789012345")
 }
 
 func TestCapitalNamesAfterStrongCue(t *testing.T) {
@@ -216,7 +216,7 @@ func legacyExclusion(text string, s Span) bool {
 	v := text[s.Start:s.End]
 	switch s.Type {
 	case "CREDIT_CARD":
-		return !luhnValid(v)
+		return cardBareValidation(v) != validPass
 	case "TAX_ID":
 		return taxIDValid(v) != validPass
 	case "PHONE":

@@ -75,6 +75,9 @@ func germanSpecs() []recSpec {
 				{scan: scanToken, runMin: 9, runMax: 9, shapeKey: "icao9", shape: shapeICAO9, score: 0.3},
 				{scan: scanToken, runMin: 10, runMax: 10, shapeKey: "icao10", shape: shapeICAO10, score: 0.3},
 				{scan: scanToken, runMin: 9, runMax: 9, shapeKey: "tid", shape: shapeLegacyID, score: 0.5},
+				{scan: scanToken, runMin: 11, runMax: 11, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<'},
+				{scan: scanToken, runMin: 12, runMax: 12, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<'},
+				{scan: scanToken, runMin: 13, runMax: 13, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<'},
 			},
 			validate: documentNumberValid,
 			context: []string{
@@ -88,6 +91,9 @@ func germanSpecs() []recSpec {
 			patterns: []specPattern{
 				{scan: scanToken, runMin: 9, runMax: 9, shapeKey: "icao9", shape: shapeICAO9, score: 0.3},
 				{scan: scanToken, runMin: 10, runMax: 10, shapeKey: "icao10", shape: shapeICAO10, score: 0.3},
+				{scan: scanToken, runMin: 11, runMax: 11, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<'},
+				{scan: scanToken, runMin: 12, runMax: 12, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<'},
+				{scan: scanToken, runMin: 13, runMax: 13, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<'},
 			},
 			validate: documentNumberValid,
 			context: []string{
@@ -194,6 +200,21 @@ func shapeICAO9(tok string) bool {
 	for i := 1; i < 9; i++ {
 		c := tok[i]
 		if (c < '0' || c > '9') && !strings.ContainsRune(icaoLetters, rune(c)) {
+			return false
+		}
+	}
+	return true
+}
+
+// shapeMRZField matches the start of a machine readable zone field: a ten
+// character number with check digit followed by the one to three upper case
+// letters of the nationality code.
+func shapeMRZField(tok string) bool {
+	if len(tok) < 11 || len(tok) > 13 || !shapeICAO10(tok[:10]) {
+		return false
+	}
+	for i := 10; i < len(tok); i++ {
+		if !upperLetter(tok[i]) {
 			return false
 		}
 	}

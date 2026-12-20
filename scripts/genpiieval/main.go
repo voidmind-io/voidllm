@@ -726,6 +726,14 @@ func developerNegatives() []sample {
 		"[assembly: AssemblyVersion(\"1.2.3.4\")]",
 		"REF-2024-0815-001 was closed by the nightly job",
 		"kubectl get svc -n kube-system | grep 10.0.0.1",
+		"{\"timestamp\":1767225600009}",
+		"Ref 2024-0815-0001-0023 was archived",
+		"Ref 4111-1111-1111-1112 was archived",
+		"Ref 9111 1111 1111 1112 was archived",
+		"Order 135436789012345 shipped",
+		"version 1.2.3.4 shipped",
+		"call A::B and Fa::Ca and std::map<int>",
+		"Ticket 2024-0815-001 and REF-2024-0815-001 closed",
 	}
 	out := make([]sample, 0, len(texts))
 	for _, t := range texts {
@@ -744,6 +752,15 @@ func formattingEdgeCases() []sample {
 		{"en", "Card {{CREDIT_CARD|4111-1111-1111-1111}} expires soon."},
 		{"en", "Mail {{EMAIL|Max.Mustermann+tag@Example.COM}} for details."},
 		{"de", "Kennzeichen {{DE_KFZ|HH-AB 1234}} steht vor der Tür."},
+		{"en", "Card {{CREDIT_CARD|4111 1111 1111 1111}} 128 CVV was entered."},
+		{"en", "Card {{CREDIT_CARD|4111 1111 1111 1111}} 1234 CVV was entered."},
+		{"en", "Kreditkarte {{CREDIT_CARD|135436789012345}} wurde belastet."},
+		{"de", "Tel/{{PHONE|0170-1234567}} bitte zurückrufen."},
+		{"de", "Tel.:{{PHONE|0170 1234567}} bitte zurückrufen."},
+		{"de", "Fax/{{PHONE|030 12345678}} ist erreichbar."},
+		{"en", "Reisepass MRZ Zeile 2: {{DE_PASSPORT|C26311T473}}D<<9001011M2801013<<<<<<<<<<<<<<04"},
+		{"en", "link-local {{IP_ADDRESS|fe80::1}} and documentation {{IP_ADDRESS|2001::1}} are reachable."},
+		{"en", "Release notes mention version 1.2.3.4, but client IP: {{IP_ADDRESS|8.8.4.4}} sent the request."},
 	}
 	var out []sample
 	for _, p := range pos {

@@ -57,11 +57,17 @@ type specPattern struct {
 	// shapeKey identifies shape for grouping; shape checks a scanToken match.
 	shapeKey string
 	shape    func(token string) bool
+	// prefixLen, when non-zero, reports only the first prefixLen bytes of a
+	// token and afterByte must follow the token. It finds a document number
+	// at the start of a longer machine readable zone field, such as
+	// C26311T473D<<: number, check digit and nationality code before '<'.
+	prefixLen int
+	afterByte byte
 }
 
 // key identifies patterns that can share one scan.
 func (p specPattern) key() string {
-	return fmt.Sprintf("%d|%s|%d|%d|%d|%d|%s", p.scan, p.expr, p.minDigitRun, p.requiredByte, p.runMin, p.runMax, p.shapeKey)
+	return fmt.Sprintf("%d|%s|%d|%d|%d|%d|%s|%d|%d", p.scan, p.expr, p.minDigitRun, p.requiredByte, p.runMin, p.runMax, p.shapeKey, p.prefixLen, p.afterByte)
 }
 
 // groupUser is one recognizer pattern that consumes the matches of a group.
@@ -83,6 +89,8 @@ type scanGroup struct {
 	runMin       int
 	runMax       int
 	shape        func(token string) bool
+	prefixLen    int
+	afterByte    byte
 	users        []groupUser
 }
 
@@ -94,6 +102,8 @@ func newScanGroup(p specPattern) (*scanGroup, error) {
 		runMin:       p.runMin,
 		runMax:       p.runMax,
 		shape:        p.shape,
+		prefixLen:    p.prefixLen,
+		afterByte:    p.afterByte,
 	}
 	if p.expr != "" {
 		re, err := regexp.Compile(p.expr)
@@ -129,8 +139,13 @@ func (g *scanGroup) scan(text string, sc *scanState, emit func(start, end int)) 
 		}
 	case scanToken:
 		for _, t := range sc.tokens() {
-			if t.end-t.start == g.runMin && g.shape(text[t.start:t.end]) {
+			if t.end-t.start != g.runMin || !g.shape(text[t.start:t.end]) {
+				continue
+			}
+			if g.prefixLen == 0 {
 				emit(t.start, t.end)
+			} else if t.end < len(text) && text[t.end] == g.afterByte {
+				emit(t.start, t.start+g.prefixLen)
 			}
 		}
 	case scanAtWindows:
@@ -291,7 +306,7 @@ func (s *scanState) digitRuns() []window {
 // look at.
 const (
 	minTokenLen = 9
-	maxTokenLen = 12
+	maxTokenLen = 13
 )
 
 // tokens returns the maximal ASCII word tokens of minTokenLen to maxTokenLen

@@ -17,7 +17,7 @@ This is **opt-in and off by default** (`settings.pii.enabled`).
 If you already run with `settings.pii.enabled: true`, a new release changes what is detected **without any config change**. Read this before upgrading.
 
 - **More is replaced.** The rule families `checksums`, `german_ids` and `names` are on by default. New things get replaced: IBANs of every country, German identifiers (postal codes and license plates next to a cue word, tax numbers, ID card and passport numbers, doctor and insurance numbers), and person names found by the name rules (`Herr Müller`, `Jens Schwarzkopf`, `mein Name ist ...`, names in email addresses). Prompts that were forwarded unchanged before can now contain pseudonyms such as `PII_NM_...`, and models may comment on them.
-- **Some numbers are replaced less.** A 13-19 digit number that fails the Luhn check, with no card grouping and no cue word such as "Kreditkarte", is no longer treated as a card. An 11 digit number that fails the Steuer-IdNr check digit is no longer a tax ID unless a cue word stands next to it. Phone number matches cut out of a longer digit run or a reference code (`REF-2024-0815-001`) are no longer replaced.
+- **Some numbers are replaced less.** A 13-19 digit number that fails the Luhn check, with no card grouping and no cue word such as "Kreditkarte", is no longer treated as a card. An 11 digit number that fails the Steuer-IdNr check digit is no longer a tax ID unless a cue word stands next to it. Phone number matches cut out of a longer digit run or behind a digit-hyphen structure (`2024-0815-001`) are no longer replaced; `Tel/0170-1234567` still is.
 - **Phone numbers with a space after `+49`** (`+49 170 1234567`) are now found; they were not before.
 - **IP addresses stay off** unless you set `rules.ip_addresses: true`.
 - **To keep the earlier behavior**, set all three switches to `false`:
@@ -91,9 +91,9 @@ Detection runs in three layers. All of them run in memory on every string of a r
 | Email | `EM` | RFC style addresses | none |
 | Phone | `PH` | German formats, `+49` with or without a space after the country code | must not be cut out of a longer digit run |
 | IBAN | `IB` | German IBANs always; with `rules.checksums`, IBANs of all 88 IBAN registry countries, compact or in groups of four | mod 97 check and the country's registered length; a German IBAN with a wrong check digit is still reported |
-| Credit card | `CC` | 13-19 digits, compact or in groups | with `rules.checksums`: a Luhn-valid number is a card, whatever its first digit (UATP cards start with 1). A number in card grouping (4-4-4-4, 4-6-5) is masked even when the Luhn check fails; a trailing group such as a CVV is cut off when the digits before it are a valid number. A bare digit run that fails the check is reported only with a cue word such as "Kreditkarte". A Luhn-valid 13-19 digit number is a card, so an occasional timestamp or order number is masked as one |
+| Credit card | `CC` | 13-19 digits, compact or in groups | with `rules.checksums`. A bare digit run is a card only when it passes Luhn, starts with a real card prefix (2221-2720, 3, 4, 5, 6) and is no plausible Unix timestamp (10 or 13 digits between 2000 and 2100); other numbers, such as UATP cards, need a cue word like "Kreditkarte". A number in card grouping (4-4-4-4 or 4-6-5 with spaces) that passes Luhn is a card whatever its prefix; one that fails Luhn is masked only with a card prefix. A hyphenated number whose first group is a year (`2024-0815-0001-0023`) is a reference. A trailing 3-4 digit group (CVV) behind a valid number is cut off even when all digits together would pass. A Luhn-valid 16 digit run with a card prefix is a card, so a rare order number is masked as one |
 | Tax ID (Steuer-IdNr) | `TX` | 11 digits | with `rules.german_ids`: ISO 7064 check digit and digit-repeat rule; a failed check needs a cue word |
-| IP address | `IP` | IPv4 and IPv6 including an IPv4 tail (`64:ff9b::192.0.2.1`); not loopback, unspecified or broadcast | off by default (`rules.ip_addresses`). Dotted numbers next to a version cue (`version`, `release`, `build`, `AssemblyVersion`) are not addresses, nor are C++ scope operators (`A::B`). Private ranges (10/8, 172.16/12, 192.168/16) are masked only next to a cue word such as `server`, `gateway` or `host` |
+| IP address | `IP` | IPv4 and IPv6, including compressed forms (`2001::1`, `fe80::1`) and an IPv4 tail (`64:ff9b::192.0.2.1`); not loopback, unspecified or broadcast | off by default (`rules.ip_addresses`). A dotted number next to a version cue (`version`, `release`, `build`, `AssemblyVersion`) is not an address unless an address cue (`client IP:`, `address`, `host`) stands as close or closer. C++ scope operators (`A::B`) are not addresses. Private ranges (10/8, 172.16/12, 192.168/16) are masked only next to an address cue |
 
 With `rules.german_ids` (default on) these German identifiers are added. They are ported from Presidio's German recognizers (MIT, see the `NOTICE` file):
 
@@ -102,7 +102,7 @@ With `rules.german_ids` (default on) these German identifiers are added. They ar
 | `DE_TAX_NUMBER` | `TN` | Steuernummer: `123/456/78901` style and the 13 digit federal form, which starts with the state prefix of the federal tax office number (10, 11, 21-24, 26-28, 30-32, 40, 41, or 5 and 9 for NRW and Bavaria) | format; the 13 digit form needs a cue word ("Steuernummer") |
 | `DE_SOCIAL_SECURITY` | `SS` | Rentenversicherungsnummer, `12345678A123` | birth date range and check digit |
 | `DE_KFZ` | `KZ` | license plate, `M XY 999`, `HH-AB-1234E` | needs a cue word ("Kennzeichen", "Fahrzeug", ...) |
-| `DE_ID_CARD` | `ID` | Personalausweis number: nine characters (letters `CFGHJKLMNPRTVWXYZ` and digits, may end in a letter), or ten characters with the check digit as printed in the machine readable zone; the old format `T` plus 8 digits | the ten character form is checked with the ICAO 9303 check digit. The nine character number printed on the card has no check digit and needs a cue word ("Personalausweis", "Ausweisnummer") |
+| `DE_ID_CARD` | `ID` | Personalausweis number: nine characters (letters `CFGHJKLMNPRTVWXYZ` and digits, may end in a letter), or ten characters with the check digit as printed in the machine readable zone, also at the start of a passport MRZ field (`C26311T473D<<...`); the old format `T` plus 8 digits | the ten character form is checked with the ICAO 9303 check digit. The nine character number printed on the card has no check digit and needs a cue word ("Personalausweis", "Ausweisnummer") |
 | `DE_PASSPORT` | `PP` | Reisepass number, same nine or ten character forms | as for the ID card, cue words "Reisepass", "Passnummer", "passport" |
 | `DE_PLZ` | `PZ` | postal code, 5 digits | needs a cue word ("PLZ", "Straße", "Adresse", ...) |
 | `DE_HANDELSREGISTER` | `HR` | `HRA 12345`, `HRB 123456` | format |
@@ -255,12 +255,12 @@ Familie Özdemir
 
 ## Quality
 
-Quality is measured on a synthetic corpus (`internal/pii/testdata/eval/corpus.jsonl`, about 1,410 samples, generated by `scripts/genpiieval`). It holds German and English template sentences with person names from the Wikidata packs and from a syllable generator (names no list knows), identifiers with valid check digits, 22 hand written sentences, 15 hand written paragraphs without any PII, about 100 hard negatives (`Der Koch kommt später`, `Herr der Ringe`, order numbers, timestamps, version strings, numbers that fail their check digit) and three groups that do not come from the generator: 18 positives on **published vectors** (IBAN registry and national examples, payment card test numbers, the ICAO 9303 specimen number, the German ID card specimen, example federal tax numbers), 24 **developer texts** without PII (stack traces, JSON with ids, Kubernetes output, SQL, docker-compose, semver, git hashes, UUIDs, MAC addresses, timestamps, `0815` placeholders) and 7 **formatting variants** (lowercase IBAN, double spaces, tabs, hyphenated card number, mixed case email). A span counts only when type and both offsets match exactly. `TestEval` computes the figures below and fails when a configuration drops under its thresholds, including a 0.95 recall floor for every check digit type and for the independent vectors.
+Quality is measured on a synthetic corpus (`internal/pii/testdata/eval/corpus.jsonl`, about 1,430 samples, generated by `scripts/genpiieval`). It holds German and English template sentences with person names from the Wikidata packs and from a syllable generator (names no list knows), identifiers with valid check digits, 22 hand written sentences, 15 hand written paragraphs without any PII, about 100 hard negatives (`Der Koch kommt später`, `Herr der Ringe`, order numbers, timestamps, version strings, numbers that fail their check digit) and three groups that do not come from the generator: 18 positives on **published vectors** (IBAN registry and national examples, payment card test numbers, the ICAO 9303 specimen number, the German ID card specimen, example federal tax numbers), 32 **developer texts** without PII (stack traces, JSON with ids, Kubernetes output, SQL, docker-compose, semver, git hashes, UUIDs, MAC addresses, timestamps, `0815` placeholders) and 16 **formatting variants and edge cases** (lowercase IBAN, double spaces, tabs, hyphenated card number, mixed case email). A span counts only when type and both offsets match exactly. `TestEval` computes the figures below and fails when a configuration drops under its thresholds, including a 0.95 recall floor for every check digit type and for the independent vectors.
 
 | Configuration | Structured types | NAME recall, listed names | NAME recall, unknown names | NAME precision | Hand written P / R | Published vectors and formats P / R | False positives per 1k words (all negatives, incl. developer text) |
 |---|---|---|---|---|---|---|---|
-| Before (`DefaultPatterns` only) | EMAIL 1.00; PHONE P 0.28 R 0.77; CC P 0.65 R 0.48; IBAN R 0.08; TAX_ID P 0.96; the 12 German types not detected | 0.00 | 0.00 | n/a | 0.75 / 0.11 | 0.20 / 0.12 | 8.2 |
-| Before, plus `de-firstnames`, `de-cities`, `company-forms` | as above | 0.00 exact, 0.07 partial | 0.00 | 0.02 | 0.20 / 0.11 | 0.19 / 0.12 | 10.9 |
+| Before (`DefaultPatterns` only) | EMAIL 1.00; PHONE P 0.28 R 0.77; CC P 0.65 R 0.48; IBAN R 0.08; TAX_ID P 0.96; the 12 German types not detected | 0.00 | 0.00 | n/a | 0.75 / 0.11 | 0.37 / 0.20 | 11.3 |
+| Before, plus `de-firstnames`, `de-cities`, `company-forms` | as above | 0.00 exact, 0.07 partial | 0.00 | 0.02 | 0.20 / 0.11 | 0.35 / 0.20 | 14.0 |
 | Now, defaults (rules and name rules, no packs) | all types P and R 1.00 | 0.66 | 0.85 | 1.00 | 1.00 / 0.71 | 1.00 / 1.00 | 0.0 |
 | Now, defaults plus the six Wikidata packs | all types P and R 1.00 | 0.99 | 0.85 | 1.00 | 0.96 / 0.89 | 1.00 / 1.00 | 0.0 |
 
@@ -272,10 +272,10 @@ Detection runs in memory on every string of a request. Go benchmarks on one core
 
 | Text | Before (`DefaultPatterns`) | Now, defaults | Now, defaults plus six name and place packs |
 |---|---|---|---|
-| 2 KB prose, few digits | 136 µs | 57 µs | 96 µs |
-| 20 KB prose | 1.6 ms | 0.49 ms | 0.95 ms |
-| 2 KB identifier-dense text | 143 µs | 224 µs | 294 µs |
-| 20 KB identifier-dense text | 1.7 ms | 2.4 ms | 3.1 ms |
+| 2 KB prose, few digits | 140 µs | 50 µs | 94 µs |
+| 20 KB prose | 1.8 ms | 0.48 ms | 0.87 ms |
+| 2 KB identifier-dense text | 145 µs | 239 µs | 270 µs |
+| 20 KB identifier-dense text | 1.7 ms | 2.5 ms | 2.8 ms |
 
 Input that is built to be slow does not make detection quadratic: 700 KB of `a@b.co ` repeated (100,000 matches) takes about 60 ms, 800 KB of emails and titles about 70 ms, and `TestAdversarial_ManyMatchesStayFast` fails the build above 250 ms per MiB.
 
