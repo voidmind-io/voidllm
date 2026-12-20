@@ -814,6 +814,14 @@ type PIIGazetteerOptionsConfig struct {
 	CaseInsensitive *bool `yaml:"case_insensitive"`
 }
 
+// KnownGazetteerPacks lists the names of the embedded gazetteer packs that
+// settings.pii.gazetteer.packs accepts. The pii package keeps its registry in
+// sync with this list; a test enforces it.
+var KnownGazetteerPacks = []string{
+	"company-forms", "de-cities", "de-firstnames",
+	"de-firstnames-large", "en-firstnames", "de-surnames", "en-surnames", "de-places", "en-places",
+}
+
 // PIIGazetteerConfig controls the gazetteer-based PII detector. It is an
 // opt-in subsystem within pii: the outer pii.enabled flag must also be true
 // for any detection to occur.
@@ -854,6 +862,48 @@ func (o PIIGazetteerOptionsConfig) IsCaseInsensitive() bool {
 	return *o.CaseInsensitive
 }
 
+// PIIRulesConfig switches the rule based detection families of the PII
+// filter. Every key is optional; an absent key keeps its default. The rules
+// only run when settings.pii.enabled is true.
+type PIIRulesConfig struct {
+	// Checksums enables IBAN detection for all countries with mod 97
+	// validation, and Luhn validation for credit card numbers. Default true.
+	Checksums *bool `yaml:"checksums"`
+	// GermanIDs enables the German identifier recognizers (tax number, pension
+	// insurance number, license plate, ID card, passport, postal code,
+	// commercial register, VAT ID, doctor and practice numbers, health
+	// insurance number, driving license) and the check digit for TAX_ID.
+	// Default true.
+	GermanIDs *bool `yaml:"german_ids"`
+	// Names enables the name rules: salutation and title, known given name
+	// followed by a capitalized word, cue phrases, and names in email local
+	// parts. Default true.
+	Names *bool `yaml:"names"`
+	// IPAddresses enables IPv4 and IPv6 address detection. Default false,
+	// because dotted numbers such as version strings are common in prompts.
+	IPAddresses *bool `yaml:"ip_addresses"`
+}
+
+// ChecksumsEnabled reports whether IBAN and credit card validation is on.
+func (r PIIRulesConfig) ChecksumsEnabled() bool { return boolOr(r.Checksums, true) }
+
+// GermanIDsEnabled reports whether the German identifier recognizers are on.
+func (r PIIRulesConfig) GermanIDsEnabled() bool { return boolOr(r.GermanIDs, true) }
+
+// NamesEnabled reports whether the name rules are on.
+func (r PIIRulesConfig) NamesEnabled() bool { return boolOr(r.Names, true) }
+
+// IPAddressesEnabled reports whether IP address detection is on.
+func (r PIIRulesConfig) IPAddressesEnabled() bool { return boolOr(r.IPAddresses, false) }
+
+// boolOr returns *p, or def when p is nil.
+func boolOr(p *bool, def bool) bool {
+	if p == nil {
+		return def
+	}
+	return *p
+}
+
 // PIIConfig controls in-memory PII anonymization of outbound LLM requests.
 // When enabled, PII detected in message content is replaced with
 // deterministic pseudonyms before the request leaves the proxy. The
@@ -874,6 +924,9 @@ type PIIConfig struct {
 	// Gazetteer controls the optional gazetteer-based PII detector. Disabled
 	// by default; set gazetteer.enabled: true to activate.
 	Gazetteer PIIGazetteerConfig `yaml:"gazetteer"`
+	// Rules switches the rule based detection families (validated identifiers,
+	// German identifiers, name rules, IP addresses).
+	Rules PIIRulesConfig `yaml:"rules"`
 }
 
 // IsEnabled returns true only when PII anonymization has been explicitly
