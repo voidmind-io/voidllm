@@ -224,7 +224,7 @@ func isCanonicalPrefix(b []byte) bool {
 		case i == 6:
 			ok = c == '_'
 		default:
-			ok = c >= '0' && c <= '9' || c >= 'a' && c <= 'f'
+			ok = c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 		}
 		if !ok {
 			return false
@@ -537,6 +537,11 @@ func responsesDeltaBuilder(typ string, ident map[string]jsonx.RawMessage) func(s
 		if err != nil {
 			return nil, err
 		}
+		// The SDK schema carries logprobs on text deltas. The upstream tokens are
+		// never forwarded (they can hold pseudonym fragments), so it is empty.
+		if typ == "response.output_text.delta" {
+			ev["logprobs"] = jsonx.RawMessage("[]")
+		}
 		ev["type"], err = jsonx.Marshal(typ)
 		if err != nil {
 			return nil, err
@@ -662,6 +667,18 @@ func (s *NativeStreamRestorer) closeThenRestore(typ string, payload []byte, ev m
 	flushed, err := s.flushLanes(match, ev["sequence_number"])
 	if err != nil {
 		return nil, false, err
+	}
+	if typ == "response.output_text.done" {
+		// The schema carries logprobs here as well; restoreTree empties any
+		// upstream value, and an absent one is added empty.
+		if _, ok := ev["logprobs"]; !ok {
+			ev["logprobs"] = jsonx.RawMessage("[]")
+			rebuilt, merr := jsonx.Marshal(ev)
+			if merr != nil {
+				return nil, false, errStreamAborted
+			}
+			payload = rebuilt
+		}
 	}
 	out, err := s.restored(typ, payload)
 	return append(flushed, out...), false, err

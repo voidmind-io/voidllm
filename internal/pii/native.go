@@ -96,7 +96,7 @@ func checkVerbatim(texts []string, originals []string, detectors []Detector) err
 // Canonical pseudonyms are blanked out first, so a pseudonym issued by this
 // proxy never triggers one.
 func structuredSpans(detectors []Detector, text string) ([]Span, error) {
-	scrubbed := canonicalPseudonymRe.ReplaceAllString(text, " ")
+	scrubbed := nativeCanonicalRe.ReplaceAllString(text, " ")
 	var spans []Span
 	for _, d := range detectors {
 		if IsNameBased(d) {
@@ -875,6 +875,12 @@ func (w *nativeWalker) responsesRequest(doc map[string]jsonx.RawMessage) (bool, 
 				return false, ErrNativeUnsupported
 			}
 			did, err = field(doc, k, w.leaves)
+		case "prompt":
+			// A stored prompt template is resolved server-side: its variables can
+			// carry files and images and nothing of it can be inspected.
+			if !isJSONNullOrAbsent(doc[k]) {
+				return false, errNativeBody
+			}
 		case "previous_response_id", "conversation":
 			if !isJSONNullOrAbsent(doc[k]) {
 				return false, errNativeBody

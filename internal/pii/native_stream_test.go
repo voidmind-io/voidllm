@@ -410,7 +410,7 @@ func TestNativeStream_Responses_TextSplitEverywhere(t *testing.T) {
 		if err != nil || !terminal {
 			t.Fatalf("frags %q: terminal=%v err=%v", frags, terminal, err)
 		}
-		if strings.Contains(out, "PII_") || strings.Contains(out, "logprobs") || strings.Contains(out, "obfuscation") {
+		if strings.Contains(out, "PII_") || strings.Contains(out, `"token"`) || strings.Contains(out, "obfuscation") {
 			t.Fatalf("frags %q: pseudonym leaked or field not dropped: %s", frags, out)
 		}
 		evs := clientEvents(t, out)

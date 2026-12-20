@@ -170,3 +170,36 @@ func TestNativePII_StreamWithoutTrailingBlankLine(t *testing.T) {
 		t.Errorf("usage rows = %+v", rows)
 	}
 }
+
+func TestNativePII_PromptTemplateIsRejected(t *testing.T) {
+	t.Parallel()
+	var spy upstreamSpy
+	rig := newNativeRig(t, "openai", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { spy.record(r) }))
+	rig.h.PIIEngine = newTestPIIEngine(t)
+	status, _, body := rig.do(t, http.MethodPost, "/v1/responses",
+		`{"model":"native-model","input":"hi","prompt":{"id":"pmpt_1","variables":{"f":{"type":"input_file","file_data":"data:application/pdf;base64,AAAA"}}}}`,
+		map[string]string{"Authorization": "Bearer " + rig.key})
+	if status != http.StatusUnprocessableEntity || spy.calls.Load() != 0 {
+		t.Errorf("status = %d, upstream calls = %d, body = %s", status, spy.calls.Load(), body)
+	}
+}
+
+func TestNativePII_UppercasePseudonymAndLogprobs(t *testing.T) {
+	t.Parallel()
+	var spy upstreamSpy
+	rig := newNativeRig(t, "openai", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := pseudonymIn(t, spy.record(r))
+		up := p[:7] + strings.ToUpper(p[7:])
+		w.Header().Set("Content-Type", "text/event-stream")
+		sseWrite(w, "response.output_text.delta", `{"type":"response.output_text.delta","sequence_number":1,"item_id":"i","output_index":0,"content_index":0,"delta":"to `+up[:12]+`","logprobs":[{"token":"x"}]}`)
+		sseWrite(w, "response.output_text.delta", `{"type":"response.output_text.delta","sequence_number":2,"item_id":"i","output_index":0,"content_index":0,"delta":"`+up[12:]+`","logprobs":[{"token":"y"}]}`)
+		sseWrite(w, "response.completed", `{"type":"response.completed","sequence_number":3,"response":{"output":[],"usage":{"input_tokens":1,"output_tokens":1}}}`)
+	}))
+	rig.h.PIIEngine = newTestPIIEngine(t)
+	_, _, body := rig.do(t, http.MethodPost, "/v1/responses",
+		`{"model":"native-model","stream":true,"input":"Write to `+piiTestEmail+`"}`,
+		map[string]string{"Authorization": "Bearer " + rig.key})
+	if strings.Contains(strings.ToUpper(body), "PII_") || !strings.Contains(body, piiTestEmail) || strings.Count(body, `"logprobs":[]`) != 2 || strings.Contains(body, `"token"`) {
+		t.Errorf("body = %s", body)
+	}
+}

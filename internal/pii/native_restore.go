@@ -3,6 +3,7 @@ package pii
 import (
 	"bytes"
 	"errors"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -41,12 +42,29 @@ var dataKeys = map[string]bool{
 	"arguments": true,
 }
 
+// nativeCanonicalRe matches the canonical pseudonym shape with the hex part in
+// either case. Issued pseudonyms use lowercase hex, but a model may write them
+// in uppercase; such a spelling must be restored when known and rejected when
+// not, never passed on.
+var nativeCanonicalRe = regexp.MustCompile(`PII_[A-Za-z0-9]{2}_[0-9A-Fa-f]{24}`)
+
+// normalizePseudonymCase lowercases the hex part of every canonical pseudonym
+// in s, so a pseudonym spelled in uppercase hex is found by the restoration.
+func normalizePseudonymCase(s string) string {
+	if !strings.Contains(s, pseudonymMarker) {
+		return s
+	}
+	return nativeCanonicalRe.ReplaceAllStringFunc(s, func(m string) string {
+		return m[:7] + strings.ToLower(m[7:])
+	})
+}
+
 // restoreText replaces every known pseudonym in s with its original value.
 func (f *Filter) restoreText(s string) string {
 	if len(f.rev) == 0 {
 		return s
 	}
-	return string(f.Restore([]byte(s)))
+	return string(f.Restore([]byte(normalizePseudonymCase(s))))
 }
 
 // restoreArgs replaces every known pseudonym in s, which is JSON text, with its
@@ -68,7 +86,7 @@ func (f *Filter) restoreArgs(s string) string {
 		}
 		f.argsReplacer = strings.NewReplacer(pairs...)
 	}
-	return f.argsReplacer.Replace(s)
+	return f.argsReplacer.Replace(normalizePseudonymCase(s))
 }
 
 // RestoreNative restores pseudonyms in a complete (non-streaming) native
@@ -128,7 +146,7 @@ func (f *Filter) restoreString(s, key string) (string, bool, error) {
 		return f.restoreJSON(s, 1)
 	}
 	restored := f.restoreText(s)
-	if canonicalPseudonymRe.MatchString(restored) {
+	if nativeCanonicalRe.MatchString(restored) {
 		return "", false, errNativeRestore
 	}
 	return restored, restored != s, nil
@@ -140,7 +158,7 @@ func (f *Filter) restoreString(s, key string) (string, bool, error) {
 func (f *Filter) restoreJSON(src string, depth int) (string, bool, error) {
 	return mapJSONStrings(src, func(v string, isKey bool) (string, bool, error) {
 		if isKey {
-			if canonicalPseudonymRe.MatchString(v) {
+			if nativeCanonicalRe.MatchString(v) {
 				return "", false, errNativeRestore
 			}
 			return v, false, nil
@@ -149,7 +167,7 @@ func (f *Filter) restoreJSON(src string, depth int) (string, bool, error) {
 			return f.restoreJSON(v, depth+1)
 		}
 		restored := f.restoreText(v)
-		if canonicalPseudonymRe.MatchString(restored) {
+		if nativeCanonicalRe.MatchString(restored) {
 			return "", false, errNativeRestore
 		}
 		return restored, restored != v, nil
@@ -203,8 +221,17 @@ func (f *Filter) restoreTreeDepth(raw jsonx.RawMessage, pos treePos, depth int) 
 		sort.Strings(keys)
 		changed := false
 		for _, k := range keys {
-			if canonicalPseudonymRe.MatchString(k) {
+			if nativeCanonicalRe.MatchString(k) {
 				return nil, false, errNativeRestore
+			}
+			if k == "logprobs" {
+				// Token texts can hold fragments of pseudonyms and are not
+				// restorable: never forward them.
+				if v := bytes.TrimSpace(obj[k]); !bytes.Equal(v, []byte("[]")) && !bytes.Equal(v, []byte("null")) {
+					obj[k] = jsonx.RawMessage("[]")
+					changed = true
+				}
+				continue
 			}
 			child := treePos{key: k, blockKey: k, data: pos.data || dataKeys[k]}
 			out, did, err := f.restoreTreeDepth(obj[k], child, depth+1)
