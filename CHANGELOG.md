@@ -2,6 +2,50 @@
 
 All notable changes to VoidLLM are documented in this file.
 
+## [0.0.39] - 2026-12-20
+
+### Features
+- PII pseudonymization for the native endpoints `/v1/messages` (incl. `count_tokens`) and `/v1/responses`, including streaming, tool calls and signed thinking/reasoning blocks, so clients such as Claude Code can be used with PII enabled (#418)
+- Structured PII recognizers with check digits (IBAN for 88 countries, credit cards with Luhn and IIN prefix), German identifiers (tax number, social security, ID card, passport, license plate, postal code, commercial register, VAT ID, health insurance and others), name rules (salutation plus name, first name plus family name) and large embedded word lists, configurable under `settings.pii.rules` (#417, #421)
+- Swiss AHV number and UID, Austrian social security number (with cue word), and international phone numbers with any country code, parenthesised area codes and extensions (#422)
+- PII system hint: a fixed note explains the placeholders and their type codes to the model, so it keeps them intact instead of asking or reformatting; `settings.pii.system_hint` (default on) (#419, #424)
+- Outbound proxy support: all admin-configured outbound clients honor `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`; SSRF-guarded destinations (MCP, alerts, per-org SSO) connect directly unless `settings.network.proxy_guarded_destinations` is set (#415)
+- `settings.network.allowed_private_hosts` allows specific internal hosts, CIDRs or domains for MCP, OAuth, alerts and SSO without opening all private addresses; the cloud metadata address can never be allowed (#415)
+- `settings.update_check` switches the daily release check off (#415)
+- Trial requests open the website form with the instance ID filled in (#416)
+- Helm chart: Pod Security "restricted" security context, `existingSecret`, Redis password via Secret, optional NetworkPolicy, replica guard without Redis (#414)
+- Signed release checksums (`SHA256SUMS` with Cosign), build provenance attestations, CycloneDX SBOMs for the Go binary and the UI, and the Helm chart as a signed OCI artifact (#413)
+- Security documentation: security policy, network egress, threat model, security questionnaire and CRA readiness (#413)
+
+### Fixes
+- PII: the German preposition "ab" and similar words are no longer masked as company forms; fewer phone false positives on zero runs and decimal numbers (#420)
+- PII: the family name after a frequent German given name ("Peter Müller braucht ...") is masked together with the given name (#421)
+- The Gemini adapter maps `developer` messages to the system instruction (#419)
+- Flaky key dialog and MCP tool pagination tests stabilized (#398)
+
+### Security
+- Security hardening (#415, #418)
+
+### Dependencies
+- fasthttp 1.83.0, aws-sdk-go-v2 (credentials 1.22.1, config 1.34.1), modernc.org/sqlite 1.64.0, react and react-dom 19.3.1, recharts 3.11.3, tailwind-merge 3.7.3, swagger-ui-dist 5.36.0, codeql-action 4.39.7, setup-node 7.2.0, Alpine 3.25 runtime image (#423)
+- vite 8.4.4 (dev only) (#416)
+
+### License
+- LICENSE now contains the official Business Source License 1.1 text with the licensor named; terms unchanged (#413)
+
+### Upgrade notes
+- **No new database migrations** in this release.
+- **Outbound proxy:** if `HTTPS_PROXY` or `HTTP_PROXY` is set in the environment, provider calls, the license heartbeat, health probes and the update check now go through it. MCP servers, alert webhooks and per-org SSO keep connecting directly unless `settings.network.proxy_guarded_destinations: true` (#415).
+- **Internal MCP servers:** instead of `allow_private_urls: true` you can now list just the hosts you need in `settings.network.allowed_private_hosts` (#415).
+- **Trial endpoint removed:** `POST /api/v1/license/trial` no longer exists; the UI links to the website form (#416).
+- **PII users (`settings.pii.enabled: true`):**
+  - Requests to `/v1/messages` and `/v1/responses` on filtered deployments are now pseudonymized instead of being routed only to unfiltered deployments; request shapes the filter cannot inspect safely (for example prompt templates or compaction) are rejected with 422 (#418).
+  - The new recognizers and name rules are on by default; detection changes compared with 0.0.38 (#417, #420, #421, #422).
+  - The system hint is on by default and adds about 270 input tokens per request with Claude's tokenizer. Turning it on invalidates an existing cached prompt prefix once; set `settings.pii.system_hint: false` to opt out (#419, #424).
+- **Helm chart:** pod and container now set a `RuntimeDefault` seccomp profile to meet Pod Security "restricted". Check custom sidecars and init containers before upgrading. The NetworkPolicy is off by default (#414).
+
+---
+
 ## [0.0.38] - 2026-12-13
 
 ### Features
