@@ -93,7 +93,7 @@ Detection runs in three layers. All of them run in memory on every string of a r
 | Type | Code | Detected | Validation |
 |---|---|---|---|
 | Email | `EM` | RFC style addresses | none |
-| Phone | `PH` | German formats, `+49` with or without a space after the country code, and the area code with a slash (`030/12345678`, `0711/123456`) | must not be cut out of a longer digit run |
+| Phone | `PH` | German formats (`+49` with or without a space after the country code, the area code with a slash such as `030/12345678`), international numbers with any country code (`+41 79 123 45 67`, `+33 (0)4 67 05 44 12`, `+49 (30) 1234567`, `+1 (212) 555-0142`) German numbers with a parenthesized area code (`(030) 12345678`), no-break and narrow no-break spaces as separators, and an extension (`030 123456 x123`, `ext. 77`, `Durchwahl 12`, `tel:+41-79-123-45-67;ext=77`). A North American number without `+1` (`(212) 555-0142`, `212-555-0142`, `212.555.0142`) is reported only next to a cue word (phone, tel, Telefon, call, mobile, fax, Handy, ...), because such digit groups look like order numbers; the cue may also follow the number (`(212) 555-0142 (phone)`), and a dotted version number is never a phone number | must not be cut out of a longer digit run; a number with `+` needs 8 to 15 digits (11 or more without separators, so `+20230215` and `+1700000000` are no phone numbers) and is not a date (`+2024-12-20`) or part of a decimal number. When the match runs into following digits (`+49 30 12345678 2024`), the longest prefix that ends at a separator is used |
 | IBAN | `IB` | German IBANs always; with `rules.checksums`, IBANs of all 88 IBAN registry countries, compact or in groups of four | mod 97 check and the country's registered length; a German IBAN with a wrong check digit is still reported |
 | Credit card | `CC` | 13-19 digits, compact or in groups | with `rules.checksums`. A bare digit run is a card only when it passes Luhn, starts with a real card prefix (2221-2720, 3, 4, 5, 6) and is no plausible Unix timestamp (10 or 13 digits between 2000 and 2100); other numbers, such as UATP cards, need a cue word like "Kreditkarte" or "UATP". A number in card grouping (4-4-4-4 or 4-6-5 with spaces) that passes Luhn is a card whatever its prefix; one that fails Luhn is masked only with a card prefix. A hyphenated number whose first group is a year (`2024-0815-0001-0023`) is a reference. A trailing group behind a comma or slash is cut off. A trailing 3-4 digit group behind a space is cut off only when a CVV, CVC or Prüfziffer label follows; without a label a valid number of up to 19 digits stays whole, because masking too much is the safer error. When two numbers follow each other, both are found. A Luhn-valid 16 digit run with a card prefix is a card, so a rare order number is masked as one |
 | Tax ID (Steuer-IdNr) | `TX` | 11 digits | with `rules.german_ids`: ISO 7064 check digit and digit-repeat rule; a failed check needs a cue word |
@@ -115,6 +115,19 @@ With `rules.german_ids` (default on) these German identifiers are added. They ar
 | `DE_BSNR` | `BN` | Betriebsstättennummer, 9 digits | needs a cue word |
 | `DE_HEALTH_INSURANCE` | `HI` | Krankenversichertennummer, letter and 9 digits | check digit and a cue word |
 | `DE_FUEHRERSCHEIN` | `FS` | driving license number, 11 characters | needs a cue word |
+
+The same option enables two Swiss identifiers and one Austrian one. The Swiss ones need no cue word, because the check digit is required:
+
+| Type | Code | What | Check |
+|---|---|---|---|
+| `CH_AHV` | `AH` | AHV number (Swiss social security number), `756.9217.0769.85`, with dots, spaces, no-break spaces or compact, also after a hyphen (`AHV-756...`) | starts with 756 and has a valid EAN-13 check digit; a number that fails is not reported |
+| `CH_UID` | `UI` | company identification number, `CHE-100.155.212`, with an optional `MWST`, `TVA` or `IVA` suffix that is part of the span | mod 11 check digit; a number that fails is not reported (so the layout example `CHE-123.456.789` is left alone) |
+
+The Austrian number is weaker evidence, because ten digit runs are common, so it needs a cue word:
+
+| Type | Code | What | Check |
+|---|---|---|---|
+| `AT_SVNR` | `AS` | Austrian social security number (Versicherungsnummer), ten digits, usually `1237 010180` | check digit at position 4 (weights 3, 7, 9, 0, 5, 8, 4, 2, 1, 6, modulo 11) and a birth date part with a day 01-31 and a month 01-12. **A cue word is required** (`SVNR`, `VSNR`, `SV-Nummer`, `Versicherungsnummer`, `Sozialversicherung`, `e-card`, ...); without one a valid number is left alone |
 
 **Cue words (context reinforcement).** A weak pattern, such as a bare five digit number, is reported only when a cue word stands within the five words before it. "10115" alone is left alone, "PLZ: 10115" and "Hauptstraße 5, 10115 Berlin" are replaced. A valid check digit together with a cue word counts as the strongest evidence. Cue words shorter than five characters must match a whole word, longer ones may be part of a compound ("Hauptstraße" contains "straße"). The cue words are the ones of the Presidio recognizers, plus address cues for the postal code and payment cues for IBAN and card numbers.
 

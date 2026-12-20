@@ -167,6 +167,12 @@ func typeAbbrev(typ string) string {
 		return "HI"
 	case "DE_FUEHRERSCHEIN":
 		return "FS"
+	case "CH_AHV":
+		return "AH"
+	case "CH_UID":
+		return "UI"
+	case "AT_SVNR":
+		return "AS"
 	default:
 		return stableAbbrev(typ)
 	}

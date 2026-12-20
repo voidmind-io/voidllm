@@ -346,3 +346,105 @@ func ipv4Valid(s string) bool {
 	}
 	return !addr.IsLoopback() && !addr.IsUnspecified() && s != "255.255.255.255"
 }
+
+// ean13Valid reports whether digits (exactly 13 ASCII digits) carries a valid
+// EAN-13 check digit: the digits at odd positions count once, those at even
+// positions three times, and the total including the check digit is a
+// multiple of 10.
+func ean13Valid(digits string) bool {
+	if len(digits) != 13 || !allDigits(digits) {
+		return false
+	}
+	sum := 0
+	for i := 0; i < 13; i++ {
+		d := int(digits[i] - '0')
+		if i%2 == 1 {
+			d *= 3
+		}
+		sum += d
+	}
+	return sum%10 == 0
+}
+
+// ahvValid checks a Swiss AHV number (Versichertennummer) written with dots,
+// spaces or none: 13 digits starting with 756 (the country code of
+// Switzerland) and a valid EAN-13 check digit.
+func ahvValid(match string) validation {
+	var b strings.Builder
+	for i := 0; i < len(match); i++ {
+		if c := match[i]; c >= '0' && c <= '9' {
+			b.WriteByte(c)
+		}
+	}
+	n := b.String()
+	return boolValidation(strings.HasPrefix(n, "756") && ean13Valid(n))
+}
+
+// uidValid checks a Swiss company identification number (UID, "CHE-123.456.789",
+// with or without separators and with an optional MWST, TVA or IVA suffix).
+// The check digit is 11 minus the weighted sum of the first eight digits
+// (weights 5, 4, 3, 2, 7, 6, 5, 4) modulo 11. A result of 10 is never issued,
+// so such a number is invalid.
+func uidValid(match string) validation {
+	var digits [9]int
+	n := 0
+	for i := 0; i < len(match); i++ {
+		c := match[i]
+		if c < '0' || c > '9' {
+			continue
+		}
+		if n == len(digits) {
+			return validFail
+		}
+		digits[n] = int(c - '0')
+		n++
+	}
+	if n != len(digits) {
+		return validFail
+	}
+	weights := [8]int{5, 4, 3, 2, 7, 6, 5, 4}
+	sum := 0
+	for i, w := range weights {
+		sum += w * digits[i]
+	}
+	check := (11 - sum%11) % 11
+	return boolValidation(check < 10 && check == digits[8])
+}
+
+// svnrValid checks an Austrian Versicherungsnummer, written "1237 010180" or
+// without the space (a no-break space or narrow no-break space also works): a
+// three digit serial number from 100 to 999, the check digit, and the birth
+// date as DDMMYY with a day from 01 to 31 and a month from 01 to 12. The check
+// digit is the sum of the nine other digits weighted 3, 7, 9, (check digit),
+// 5, 8, 4, 2, 1, 6 modulo 11; a remainder of 10 is never issued.
+func svnrValid(match string) validation {
+	match = strings.NewReplacer("\u00a0", "", "\u202f", "").Replace(match)
+	var digits [10]int
+	n := 0
+	for i := 0; i < len(match); i++ {
+		c := match[i]
+		if c == ' ' {
+			continue
+		}
+		if c < '0' || c > '9' || n == len(digits) {
+			return validFail
+		}
+		digits[n] = int(c - '0')
+		n++
+	}
+	if n != len(digits) || digits[0] == 0 {
+		return validFail
+	}
+	day := digits[4]*10 + digits[5]
+	month := digits[6]*10 + digits[7]
+	if day < 1 || day > 31 || month < 1 || month > 12 {
+		return validFail
+	}
+	weights := [10]int{3, 7, 9, 0, 5, 8, 4, 2, 1, 6}
+	sum := 0
+	for i, w := range weights {
+		sum += w * digits[i]
+	}
+	check := sum % 11
+	return boolValidation(check < 10 && check == digits[3])
+}

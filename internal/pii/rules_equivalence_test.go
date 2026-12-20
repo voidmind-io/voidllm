@@ -70,12 +70,23 @@ func referenceFind(t *testing.T, opts RulesOptions, text string) []Span {
 				// without the production length cap.
 				cursor := 0
 				for pos := 0; pos < len(text); pos++ {
-					if pos < cursor || (text[pos] != '0' && text[pos] != '+') || (pos > 0 && asciiWordByte(text[pos-1])) {
+					if pos < cursor || (text[pos] != '0' && text[pos] != '+' && text[pos] != '(') || (pos > 0 && asciiWordByte(text[pos-1])) {
 						continue
 					}
 					if loc := re.FindStringIndex(text[pos:]); loc != nil {
 						locs = append(locs, []int{pos, pos + loc[1]})
 						cursor = pos + loc[1]
+						// The scan resumes at the end of a refined span.
+						c, ok := rec.score(text, pos, pos+loc[1], p.score, i)
+						if p.guard != nil && !p.guard(text, pos, pos+loc[1]) {
+							ok = false
+						}
+						switch {
+						case ok && c.end > pos && c.end < cursor:
+							cursor = c.end
+						case !ok && p.retryInside:
+							cursor = pos + 1
+						}
 					}
 				}
 			} else if p.prefixLen > 0 {

@@ -2,6 +2,7 @@ package pii
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,7 +42,8 @@ type RulesOptions struct {
 	// pension insurance number, license plate, ID card, passport, postal
 	// code, commercial register, VAT ID, doctor and practice numbers, health
 	// insurance number, driving license) and applies the Steuer-IdNr check
-	// digit to TAX_ID.
+	// digit to TAX_ID. It also enables the Swiss and Austrian identifier
+	// recognizers (AHV number, UID, Austrian insurance number).
 	GermanIDs bool
 	// IPAddresses enables IPv4 and IPv6 address detection.
 	IPAddresses bool
@@ -65,6 +67,13 @@ type recognizer struct {
 	// discards the match.
 	failScore float64
 	context   []string
+	// contextAfter also accepts a cue word in the two words after the match.
+	contextAfter bool
+	// grows makes a candidate of this recognizer absorb every candidate of
+	// the same type from another recognizer that overlaps it, so that an
+	// overlap resolved in favor of the longer span never loses the part of
+	// the other one that sticks out.
+	grows bool
 }
 
 // RulesDetector finds structured identifiers (EMAIL, PHONE, IBAN, CREDIT_CARD,
@@ -89,8 +98,14 @@ func NewRulesDetector(opts RulesOptions) (*RulesDetector, error) {
 	}
 	if opts.GermanIDs {
 		specs = append(specs, germanSpecs()...)
+		specs = append(specs, dachSpecs()...)
 	}
-	d := &RulesDetector{ips: opts.IPAddresses}
+	return newRulesDetectorFromSpecs(specs, opts.IPAddresses)
+}
+
+// newRulesDetectorFromSpecs compiles specs into a RulesDetector.
+func newRulesDetectorFromSpecs(specs []recSpec, ips bool) (*RulesDetector, error) {
+	d := &RulesDetector{ips: ips}
 	byKey := make(map[string]*scanGroup)
 	for i, sp := range specs {
 		d.recs = append(d.recs, sp.recognizer())
@@ -118,6 +133,7 @@ type candidate struct {
 	score      float64
 	ctx        bool
 	order      int
+	grows      bool
 }
 
 // Find returns the non-overlapping spans of all recognizers. When matches
@@ -142,6 +158,9 @@ func (d *RulesDetector) Find(text string) ([]Span, error) {
 					accepted = true
 				}
 			}
+			if !accepted && g.retryInside {
+				return start + 1
+			}
 			return reported
 		})
 	}
@@ -151,7 +170,56 @@ func (d *RulesDetector) Find(text string) ([]Span, error) {
 	if len(cands) == 0 {
 		return nil, nil
 	}
+	cands = absorbOverlaps(cands)
 	return resolveCandidates(cands, len(text)), nil
+}
+
+// absorbOverlaps widens every candidate that grows to the union of itself and
+// the candidates of the same type that overlap it and do not grow.
+func absorbOverlaps(cands []candidate) []candidate {
+	growTypes := make(map[string]bool)
+	for _, c := range cands {
+		if c.grows {
+			growTypes[c.typ] = true
+		}
+	}
+	if len(growTypes) == 0 {
+		return cands
+	}
+	var plain []candidate
+	for _, c := range cands {
+		if !c.grows && growTypes[c.typ] {
+			plain = append(plain, c)
+		}
+	}
+	sort.Slice(plain, func(i, j int) bool { return plain[i].start < plain[j].start })
+	// reach[i] is the largest end among plain[0..i], which is non-decreasing
+	// and so lets a binary search find the first candidate that can overlap.
+	reach := make([]int, len(plain))
+	for i, c := range plain {
+		reach[i] = c.end
+		if i > 0 && reach[i-1] > reach[i] {
+			reach[i] = reach[i-1]
+		}
+	}
+	for i := range cands {
+		g := &cands[i]
+		if !g.grows {
+			continue
+		}
+		for k := sort.SearchInts(reach, g.start+1); k < len(plain) && plain[k].start < g.end; k++ {
+			if plain[k].typ != g.typ || plain[k].end <= g.start {
+				continue
+			}
+			if plain[k].start < g.start {
+				g.start = plain[k].start
+			}
+			if plain[k].end > g.end {
+				g.end = plain[k].end
+			}
+		}
+	}
+	return cands
 }
 
 // score evaluates one match and returns the candidate when its final
@@ -180,7 +248,7 @@ func (r *recognizer) score(text string, start, end int, base float64, order int)
 		}
 	}
 	ctx := false
-	if len(r.context) > 0 && hasContext(text, start, r.context) {
+	if len(r.context) > 0 && (hasContext(text, start, r.context) || (r.contextAfter && hasContextAfter(text, end, r.context))) {
 		ctx = true
 		if passed {
 			// A valid check digit together with a cue word is as strong as
@@ -199,7 +267,7 @@ func (r *recognizer) score(text string, start, end int, base float64, order int)
 	if score < ruleMinScore {
 		return candidate{}, false
 	}
-	return candidate{start: start, end: end, typ: r.typ, score: score, ctx: ctx, order: order}, true
+	return candidate{start: start, end: end, typ: r.typ, score: score, ctx: ctx, order: order, grows: r.grows}, true
 }
 
 // coverage is a bitset over the bytes of a text. It answers "is any byte of
@@ -362,6 +430,26 @@ func hasContext(text string, start int, cues []string) bool {
 	return cueDistance(text, start, cues) >= 0
 }
 
+// hasContextAfter reports whether one of the cue words is one of the two words
+// that follow end.
+func hasContextAfter(text string, end int, cues []string) bool {
+	tail := text[end:]
+	if len(tail) > ruleContextMaxBytes {
+		tail = tail[:ruleContextMaxBytes]
+	}
+	var words []string
+	for _, w := range strings.Fields(tail) {
+		w = strings.TrimFunc(strings.ToLower(w), func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		})
+		words = append(words, w)
+		if len(words) == 2 {
+			break
+		}
+	}
+	return cueDistanceIn(words, cues) >= 0
+}
+
 // recSpec is the uncompiled description of a recognizer.
 type recSpec struct {
 	typ       string
@@ -371,6 +459,9 @@ type recSpec struct {
 	passScore float64
 	failScore float64
 	context   []string
+	// contextAfter also accepts a cue word in the two words after the match.
+	contextAfter bool
+	grows        bool
 }
 
 // recognizer returns the runtime form of the spec without its patterns.
@@ -382,6 +473,9 @@ func (s recSpec) recognizer() recognizer {
 		passScore: s.passScore,
 		failScore: s.failScore,
 		context:   s.context,
+
+		contextAfter: s.contextAfter,
+		grows:        s.grows,
 	}
 	if rec.passScore == 0 {
 		rec.passScore = 1
@@ -396,10 +490,78 @@ func baseSpecs() []recSpec {
 		{typ: "EMAIL", patterns: []specPattern{{
 			expr: emailExpr, score: 1, scan: scanAtWindows,
 		}}},
-		{typ: "PHONE", patterns: []specPattern{{
-			expr: `^(?:\+49[ \-]?|0)[0-9][0-9 \-]{5,14}[0-9]|^0[0-9]{2,4}/[0-9][0-9 \-]{3,11}[0-9]|^00/[1-9][0-9 \-]{5,14}[0-9]`, score: 1, scan: scanAnchored, guard: phoneStandsAlone,
-		}}},
+		{
+			// The recognizer of the plain German forms. It is kept as it
+			// was, so that every number found before the extended recognizer
+			// was added is still found.
+			typ: "PHONE", patterns: []specPattern{{
+				expr: mainPhoneExpr, score: 1, scan: scanAnchored, guard: phoneStandsAlone,
+			}},
+		},
+		{
+			// International numbers, parenthesized area codes and
+			// extensions. A rejected candidate does not hide a number that
+			// starts inside it.
+			typ: "PHONE", patterns: []specPattern{{
+				expr: phoneExprExt, score: 1, scan: scanAnchored, retryInside: true,
+			}},
+			refine: phoneRefine,
+			grows:  true,
+		},
+		{
+			// North American numbers have no prefix that sets them apart from
+			// order numbers and IDs, so they need a cue word. With a +1 prefix
+			// they are matched by the pattern above without one.
+			typ: "PHONE",
+			patterns: []specPattern{{
+				expr: nanpExpr, score: 0.1, scan: scanWindows, minDigitRun: 3, guard: nanpStandsAlone,
+			}},
+			context:      phoneCues,
+			contextAfter: true,
+		},
 	}
+}
+
+// mainPhoneExpr matches the German phone forms: +49 or the trunk prefix 0, an
+// area code with a slash, and the 00/ prefix. It is anchored for scanAnchored.
+const mainPhoneExpr = `^(?:\+49[ \-]?|0)[0-9][0-9 \-]{5,14}[0-9]|^0[0-9]{2,4}/[0-9][0-9 \-]{3,11}[0-9]|^00/[1-9][0-9 \-]{5,14}[0-9]`
+
+// phoneSep lists the characters that may separate the groups of a phone number
+// inside a regexp character class: space, hyphen, no-break space and narrow
+// no-break space.
+const phoneSep = ` \-\x{A0}\x{202F}`
+
+// phoneExtExpr matches an optional extension after a phone number: "x123",
+// "ext. 123", "Durchwahl 12" or the RFC 3966 form ";ext=77". The \b keeps a
+// longer digit run from being cut into an extension.
+const phoneExtExpr = `(?:;ext=[0-9]{1,5}\b| ?(?:[xX]|(?i:ext\.?|durchwahl:?) ?)[0-9]{1,5}\b)?`
+
+// phoneExpr matches, in this order of preference: a German number with +49 or
+// the trunk prefix 0, a number with an area code and a slash, a 00/ prefix,
+// an international number with any country code, an optional trunk zero in
+// parentheses ("+49 (0)30 ...") and an optional parenthesized area code, a
+// +1 number with dots, and a German number with a parenthesized area code
+// ("(030) 12345678"). It is anchored for scanAnchored.
+const phoneExpr = `(?:\+49[` + phoneSep + `]?|0)[0-9][0-9` + phoneSep + `]{5,14}[0-9]` +
+	`|0[0-9]{2,4}/[0-9][0-9` + phoneSep + `]{3,11}[0-9]` +
+	`|00/[1-9][0-9` + phoneSep + `]{5,14}[0-9]` +
+	`|\+[1-9][0-9]{0,2}[` + phoneSep + `]?(?:\(0\)[` + phoneSep + `]?)?(?:\([0-9]{1,5}\)[` + phoneSep + `]?)?[0-9][0-9` + phoneSep + `]{5,14}[0-9]` +
+	`|\+1\.[2-9][0-9]{2}\.[0-9]{3}\.[0-9]{4}` +
+	`|\(0[0-9]{2,5}\)[` + phoneSep + `]?[0-9][0-9` + phoneSep + `]{3,12}[0-9]`
+
+// phoneExprExt is phoneExpr followed by the optional extension. The grouping
+// keeps the ^ anchor in front of every alternative.
+const phoneExprExt = `^(?:` + phoneExpr + `)` + phoneExtExpr
+
+// nanpExpr matches a North American number: area code (parenthesized or
+// followed by a separator), exchange and line number, with an optional
+// extension. Area code and exchange start with 2 to 9.
+const nanpExpr = `(?:\([2-9][0-9]{2}\) ?|[2-9][0-9]{2}[ .\-])[2-9][0-9]{2}[ .\-][0-9]{4}` + phoneExtExpr
+
+// phoneCues are the words that mark a telephone number in running text.
+var phoneCues = []string{
+	"phone", "telephone", "telefon", "tel", "call", "mobile", "mobil", "cell", "fax", "handy",
+	"rufnummer", "whatsapp", "sms", "contact", "kontakt", "anrufen", "reach",
 }
 
 // legacyIdentifierSpecs returns the format-only IBAN, CREDIT_CARD and TAX_ID
@@ -665,6 +827,58 @@ func cardPrefixLen(text string, start, end int) (int, bool) {
 	return end, true
 }
 
+// phoneRefine settles the extent of an extended phone candidate. The greedy
+// match may run into the digits that follow a + number ("+49 30 12345678
+// 2024"), so when the candidate fails phoneStandsAloneIntl it is shortened to
+// the previous separator. A shortened candidate is accepted only when it
+// matches the complete phone pattern and passes the same checks. It reports
+// false when no prefix qualifies.
+func phoneRefine(text string, start, end int) (int, bool) {
+	if phoneStandsAloneIntl(text, start, end) {
+		return end, true
+	}
+	if text[start] != '+' {
+		return 0, false
+	}
+	for end > start {
+		cut := lastPhoneSeparator(text, start, end)
+		if cut <= start {
+			return 0, false
+		}
+		end = cut
+		if phoneFull.MatchString(text[start:end]) && phoneStandsAloneIntl(text, start, end) {
+			return end, true
+		}
+	}
+	return 0, false
+}
+
+// lastPhoneSeparator returns the offset where the last run of separators
+// inside text[start:end] begins, or -1 when there is none. The separators are
+// space, hyphen, semicolon, no-break space and narrow no-break space.
+func lastPhoneSeparator(text string, start, end int) int {
+	i := end
+	for i > start {
+		r, size := utf8.DecodeLastRuneInString(text[start:i])
+		if isPhoneSeparator(r) {
+			for i > start {
+				p, n := utf8.DecodeLastRuneInString(text[start:i])
+				if !isPhoneSeparator(p) {
+					break
+				}
+				i -= n
+			}
+			return i
+		}
+		i -= size
+	}
+	return -1
+}
+
+func isPhoneSeparator(r rune) bool {
+	return r == ' ' || r == '-' || r == ';' || r == '\u00a0' || r == '\u202f'
+}
+
 // phoneStandsAlone rejects a phone number match that starts inside a word or
 // digit run or is cut off in the middle of a digit run. Such a match is a
 // fragment of a longer identifier (an IBAN, a tax ID, a card number). It also
@@ -696,6 +910,111 @@ func phoneStandsAlone(text string, start, end int) bool {
 		if (r == '-' || r == '/') && end+1 < len(text) && asciiWordByte(text[end+1]) {
 			return false
 		}
+	}
+	return true
+}
+
+// phoneStandsAloneIntl is phoneStandsAlone for the extended phone recognizer.
+// It additionally rejects + numbers that are a date, a timestamp, a decimal
+// number, or a compact number glued to "=" or ":".
+func phoneStandsAloneIntl(text string, start, end int) bool {
+	if !plausiblePhoneDigits(text[start:end]) {
+		return false
+	}
+	if digitRunInDecimal(text, start, end) {
+		return false
+	}
+	if text[start] == '+' {
+		if !plausibleInternationalDigits(text[start:end]) || phoneDateShape.MatchString(phoneCore(text[start:end])) {
+			return false
+		}
+		if phoneCompact(text[start:end]) && start > 0 && (text[start-1] == '=' || text[start-1] == ':') {
+			return false
+		}
+		if end < len(text) && (text[end] == '.' || text[end] == ',') {
+			if r, _ := utf8.DecodeRuneInString(text[end+1:]); unicode.IsDigit(r) {
+				return false
+			}
+		}
+	}
+	if start > 0 {
+		r, _ := utf8.DecodeLastRuneInString(text[:start])
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return false
+		}
+		// Behind a digit-hyphen structure such as 2024-0815-001.
+		if (r == '-' || r == '/') && start >= 2 && text[start-2] >= '0' && text[start-2] <= '9' {
+			return false
+		}
+	}
+	if end < len(text) {
+		r, _ := utf8.DecodeRuneInString(text[end:])
+		if unicode.IsDigit(r) {
+			return false
+		}
+		if (r == '-' || r == '/') && end+1 < len(text) && asciiWordByte(text[end+1]) {
+			return false
+		}
+	}
+	return true
+}
+
+// phoneDateShape matches the digits of a + candidate that spell a date,
+// YYYY-MM-DD or YYYYMMDD with an optional space or hyphen.
+var phoneDateShape = regexp.MustCompile(`^\+(?:19|20)[0-9]{2}[` + phoneSep + `]?(?:0[1-9]|1[0-2])[` + phoneSep + `]?(?:0[1-9]|[12][0-9]|3[01])$`)
+
+// phoneCompact reports whether an international candidate has no separator
+// between its digits (an extension is ignored).
+func phoneCompact(match string) bool {
+	return strings.Trim(strings.Replace(phoneCore(match), "(0)", "", 1)[1:], "0123456789") == ""
+}
+
+// phoneFull matches a complete extended phone number, to vet a shortened
+// candidate.
+var phoneFull = regexp.MustCompile(phoneExprExt + `$`)
+
+// phoneCore returns an international candidate without its extension.
+func phoneCore(match string) string {
+	if i := strings.IndexFunc(match, func(r rune) bool { return unicode.IsLetter(r) || r == ';' }); i >= 0 {
+		match = match[:i]
+	}
+	return strings.TrimRight(match, " ")
+}
+
+// plausibleInternationalDigits reports whether an international number has
+// between 8 and 15 digits, the range of E.164 numbers with country code. The
+// trunk zero in "(0)" is not part of the number and is not counted; an
+// extension is not counted either. A number written without any separator
+// needs 11 digits, so that a signed timestamp such as +1700000000 or a date
+// is no phone number.
+func plausibleInternationalDigits(match string) bool {
+	compact := phoneCompact(match)
+	match = strings.Replace(phoneCore(match), "(0)", "", 1)
+	minDigits := 8
+	if compact {
+		minDigits = 11
+	}
+	n := 0
+	for i := 0; i < len(match); i++ {
+		if match[i] >= '0' && match[i] <= '9' {
+			n++
+		}
+	}
+	return n >= minDigits && n <= 15
+}
+
+// nanpStandsAlone vets a North American candidate: no word character next to
+// it, and not part of a dotted version number such as "212.555.0142.7" or
+// "1.212.555.0142".
+func nanpStandsAlone(text string, start, end int) bool {
+	if !noWordAround(text, start, end) {
+		return false
+	}
+	if start >= 2 && text[start-1] == '.' && text[start-2] >= '0' && text[start-2] <= '9' {
+		return false
+	}
+	if end+1 < len(text) && text[end] == '.' && text[end+1] >= '0' && text[end+1] <= '9' {
+		return false
 	}
 	return true
 }
