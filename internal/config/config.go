@@ -534,7 +534,7 @@ type CodeModeConfig struct {
 	// execution, including all tool calls. Default: 30s.
 	Timeout time.Duration `yaml:"timeout"`
 	// PoolSize is the number of pre-warmed QuickJS runtimes kept in the pool.
-	// Each runtime handles one concurrent execution. Default: 4.
+	// Each runtime handles one concurrent execution. Default: 8.
 	PoolSize int `yaml:"pool_size"`
 	// MaxToolCalls is the maximum number of MCP tool calls allowed within a
 	// single Code Mode execution. Prevents runaway scripts from making

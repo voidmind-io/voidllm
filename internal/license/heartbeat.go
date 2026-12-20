@@ -20,9 +20,6 @@ const (
 	// DefaultServerURL is the production license verification endpoint.
 	DefaultServerURL = "https://license.voidllm.ai"
 
-	// TrialRequestPath is the license server path that accepts trial requests.
-	TrialRequestPath = "/v1/trial/request"
-
 	// DefaultInterval is the default heartbeat interval.
 	DefaultInterval = 24 * time.Hour
 

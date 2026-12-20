@@ -17,17 +17,16 @@ Prompt and response content is never sent anywhere except to the upstream model 
 |---|---|---|---|---|---|
 | 1 | Update check | `api.github.com` | No | Yes (release builds) | No, block it at the firewall |
 | 2 | License heartbeat | `license.voidllm.ai` | A license key must be present | Yes, when a key is present | No, block it at the firewall |
-| 3 | Trial request | `license.voidllm.ai` | No | No, only when an admin submits the form | Do not submit the form |
-| 4 | Price catalog refresh | `models.dev` | No | No | Yes, off unless enabled |
-| 5 | Model providers (proxied requests) | URLs you configure | No | Yes, this is the product | n/a |
-| 6 | Upstream model list fetch | Provider URLs you configure | No | Yes, only with pattern entries | Do not configure pattern entries |
-| 7 | Model health probes | Provider URLs you configure | No | No | Yes, off unless enabled |
-| 8 | MCP servers (calls, health, tool cache, OAuth) | URLs you register | No | Yes, for registered servers | Partly, see below |
-| 9 | OIDC / SSO | Issuer you configure | Enterprise | No | Yes, off unless enabled |
-| 10 | OpenTelemetry export | Collector you configure | Enterprise | No | Yes, off unless enabled |
-| 11 | Budget alert delivery | Webhook, Slack, Teams URLs you configure | Pro or higher | No | Do not create channels |
-| 12 | Redis | Server you configure | Enterprise | No | Yes, off unless enabled |
-| 13 | Cloud credential lookups | AWS credential chain | No | No | Use `bedrock_auth` API key mode |
+| 3 | Price catalog refresh | `models.dev` | No | No | Yes, off unless enabled |
+| 4 | Model providers (proxied requests) | URLs you configure | No | Yes, this is the product | n/a |
+| 5 | Upstream model list fetch | Provider URLs you configure | No | Yes, only with pattern entries | Do not configure pattern entries |
+| 6 | Model health probes | Provider URLs you configure | No | No | Yes, off unless enabled |
+| 7 | MCP servers (calls, health, tool cache, OAuth) | URLs you register | No | Yes, for registered servers | Partly, see below |
+| 8 | OIDC / SSO | Issuer you configure | Enterprise | No | Yes, off unless enabled |
+| 9 | OpenTelemetry export | Collector you configure | Enterprise | No | Yes, off unless enabled |
+| 10 | Budget alert delivery | Webhook, Slack, Teams URLs you configure | Pro or higher | No | Do not create channels |
+| 11 | Redis | Server you configure | Enterprise | No | Yes, off unless enabled |
+| 12 | Cloud credential lookups | AWS credential chain | No | No | Use `bedrock_auth` API key mode |
 
 ## Connections to VoidMind or third-party services run by VoidMind
 
@@ -53,14 +52,7 @@ Prompt and response content is never sent anywhere except to the upstream model 
 - **If it fails:** the instance keeps running with the last known license state and logs a warning. An air-gapped deployment works; the license is verified offline at startup (Ed25519 signature).
 - **How to disable:** run without a license key (Community edition), or block `license.voidllm.ai` at the firewall. There is no separate switch.
 
-### 3. Trial request
-
-- **Target:** `POST https://license.voidllm.ai/v1/trial/request`. Code: `internal/api/admin/trial.go`.
-- **Trigger:** only when a system administrator submits the trial form in the UI (System -> License) or calls `POST /api/v1/license/trial`. Nothing is sent otherwise.
-- **Data sent:** email address, optional company name, the two consent flags, the consent text version, the source (`product`), the instance ID, and the product version. No prompts, responses or usage data.
-- **How to disable:** do not submit the form. Redirects are not followed.
-
-### 4. Price catalog refresh
+### 3. Price catalog refresh
 
 - **Target:** `https://models.dev/experimental/v2.0/index.json` and `/providers/<id>.json`. Code: `internal/pricing/fetch.go`, `internal/pricing/manager.go`.
 - **Trigger:** only when `settings.pricing.catalog_refresh: true`. Default is `false`: the catalog embedded in the binary is used and no request is made. When enabled, a refresh runs at start and every 24 hours.
@@ -69,7 +61,7 @@ Prompt and response content is never sent anywhere except to the upstream model 
 
 ## Connections to services you configure
 
-### 5. Model providers
+### 4. Model providers
 
 - **Target:** the `base_url` of each model or deployment you configure (OpenAI, Anthropic, Azure, Gemini, Vertex AI, AWS Bedrock, Ollama, vLLM, custom). Code: `internal/proxy/handler.go`.
 - **Trigger:** every proxied client request.
@@ -78,21 +70,21 @@ Prompt and response content is never sent anywhere except to the upstream model 
 - **Safeguards:** redirects are not followed.
 - **How to disable:** remove the model.
 
-### 6. Upstream model list fetch
+### 5. Upstream model list fetch
 
 - **Target:** the model list endpoint of the provider of each pattern (wildcard) model entry: OpenAI-compatible and Anthropic `/models`, and the Gemini `/v1beta/models` list. Code: `internal/upstreammodels/upstreammodels.go`.
 - **Trigger:** in the background after start, then hourly, and shortly after the model registry changes. Only for pattern entries.
 - **Data sent:** a `GET` with the provider credential configured for that entry. No client data.
 - **How to disable:** do not configure pattern entries.
 
-### 7. Model health probes
+### 6. Model health probes
 
 - **Target:** the base URL of each configured model or deployment. Code: `internal/health/checker.go`, `internal/health/probe_request.go`.
 - **Trigger:** only when enabled under `settings.health_check` (`health`, `models`, `functional`). Default is off. Intervals default to 30 s, 60 s and 5 min and are bounded below at 10 s, 10 s and 60 s.
 - **Data sent:** `health`: `GET` to the server root. `models`: `GET` to the model list endpoint. `functional`: a minimal real inference request (for example a one-token Bedrock Converse call), which **is billable** by the provider. VoidLLM logs a warning when the functional probe is enabled.
 - **How to disable:** leave the probes disabled, or turn off `functional_probe` per model.
 
-### 8. MCP servers
+### 7. MCP servers
 
 - **Target:** the URL of every external MCP server registered by an administrator (or user, for personal servers), and the OAuth endpoints of those servers. Code: `internal/mcp/`, `internal/health/mcp_checker.go`.
 - **Trigger:**
@@ -105,21 +97,21 @@ Prompt and response content is never sent anywhere except to the upstream model 
 - **Safeguards:** an SSRF guard refuses private, loopback, link-local and cloud metadata addresses unless `settings.mcp.allow_private_urls: true`. Specific internal destinations can be allowed with `settings.network.allowed_private_hosts` (the metadata address can never be allowed). Redirects are not followed.
 - **How to disable:** do not register external MCP servers. Set `settings.mcp.health.enabled: false` to stop the periodic probes. The 24 hour tool cache refresh has no switch.
 
-### 9. OIDC / SSO (Enterprise)
+### 8. OIDC / SSO (Enterprise)
 
 - **Target:** the issuer you configure under `settings.sso.issuer` and the endpoints in its discovery document (authorization, token, signing keys). Code: `internal/sso/oidc.go`.
 - **Trigger:** discovery at startup when SSO is enabled and licensed, the token exchange and key fetches on each login. When an administrator saves a per-organization SSO issuer, a discovery request to that issuer checks it (`internal/api/admin/org_sso.go`, with an SSRF guard and a 10 second timeout).
 - **Data sent:** standard OIDC requests, including the client ID and client secret and the authorization code.
 - **How to disable:** `settings.sso.enabled: false` (the default).
 
-### 10. OpenTelemetry (Enterprise)
+### 9. OpenTelemetry (Enterprise)
 
 - **Target:** the OTLP/gRPC collector at `settings.otel.endpoint`. Code: `internal/otel/otel.go`.
 - **Trigger:** only when `settings.otel.enabled: true` and the license includes the feature. Spans are exported in batches.
 - **Data sent:** trace spans with service name `voidllm` and the version. See [OpenTelemetry](../enterprise/otel.md) for the attributes.
 - **How to disable:** `settings.otel.enabled: false` (the default).
 
-### 11. Budget alert delivery
+### 10. Budget alert delivery
 
 - **Target:** the webhook, Slack or Microsoft Teams URL of each alert channel an administrator creates. Code: `internal/alerts/sender.go`.
 - **Trigger:** when a budget reaches a threshold, and when a channel is tested.
@@ -127,14 +119,14 @@ Prompt and response content is never sent anywhere except to the upstream model 
 - **Safeguards:** destinations resolving to internal addresses are refused unless `settings.budget_alerts.allow_private_destinations` is set. Redirects are not followed.
 - **How to disable:** do not create alert channels.
 
-### 12. Redis (Enterprise)
+### 11. Redis (Enterprise)
 
 - **Target:** the Redis server at `redis.url`. Code: `internal/redis/`, `internal/app/app.go` (`connectRedis`).
 - **Trigger:** only when `redis.enabled: true` and the license allows multi-instance operation. Without the license VoidLLM logs a warning and does not connect.
 - **Data sent:** rate limit and budget counters and cache invalidation messages. No prompts or responses.
 - **How to disable:** `redis.enabled: false` (the default).
 
-### 13. Cloud credential lookups
+### 12. Cloud credential lookups
 
 - **Target:** for Bedrock models with `bedrock_auth: iam`, the AWS default credential chain of the AWS SDK, which can contact the instance metadata service, the container credentials endpoint, or AWS STS when a role is assumed. Code: `internal/awsauth/signer.go`.
 - **Trigger:** lazily, on the first IAM signed request.
@@ -148,7 +140,7 @@ Prompt and response content is never sent anywhere except to the upstream model 
 
 ## HTTP proxy environment variables
 
-`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` apply to model providers, health probes, upstream model lists, the license heartbeat, the update check, the price catalog refresh, the trial request, and the startup OIDC discovery and login token exchange. `NO_PROXY` accepts host names, domains with a leading dot, IP addresses and bare CIDR ranges; ports work for host names and IP addresses only. Failures of the update check and the license heartbeat are logged as a fixed category, never with the raw error, which can name the proxy host and port. See [Configuration](../configuration.md#outbound-proxy).
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` apply to model providers, health probes, upstream model lists, the license heartbeat, the update check, the price catalog refresh, and the startup OIDC discovery and login token exchange. `NO_PROXY` accepts host names, domains with a leading dot, IP addresses and bare CIDR ranges; ports work for host names and IP addresses only. Failures of the update check and the license heartbeat are logged as a fixed category, never with the raw error, which can name the proxy host and port. See [Configuration](../configuration.md#outbound-proxy).
 
 MCP servers (including OAuth discovery and token requests), budget alert destinations and the per-organization SSO check take URLs that users can enter. They are protected against requests to internal addresses, and that protection verifies the address VoidLLM actually connects to. A proxy resolves the target itself, so these destinations connect directly by default and ignore the proxy variables. When a proxy variable is set, VoidLLM logs one warning at startup saying so. If these destinations can only be reached through the proxy, set `settings.network.proxy_guarded_destinations: true` (or `VOIDLLM_SETTINGS_NETWORK_PROXY_GUARDED_DESTINATIONS=true`). The target is then resolved and checked before the request is sent, and the connection to the proxy is allowed for that request only. The proxy resolves the target again, so DNS rebinding through the proxy cannot be fully excluded; list internal servers in `NO_PROXY`. Internal destinations that should be reachable are listed in `settings.network.allowed_private_hosts` (IP, CIDR, host name or `.domain`). Redirects are never followed.
 

@@ -1094,6 +1094,12 @@ definitions:
         items:
           type: string
         type: array
+      instance_id:
+        description: |-
+          InstanceID is the stable identifier of this installation, used to prefill
+          the trial form on voidllm.ai. Only system admins receive it; it is empty
+          for other roles.
+        type: string
       max_orgs:
         description: MaxOrgs is the maximum permitted organization count. -1 means
           unlimited.
@@ -2386,27 +2392,6 @@ definitions:
       status:
         type: string
     type: object
-  internal_api_admin.trialRequest:
-    properties:
-      company:
-        description: Company is an optional company name.
-        type: string
-      consent_marketing:
-        description: ConsentMarketing is optional consent to product emails.
-        type: boolean
-      consent_trial:
-        description: 'ConsentTrial must be true: consent to the trial processing terms.'
-        type: boolean
-      email:
-        description: Email is the address the trial key is sent to.
-        type: string
-    type: object
-  internal_api_admin.trialResponse:
-    properties:
-      status:
-        description: Status is always "check_inbox" on success.
-        type: string
-    type: object
   internal_api_admin.updateAPIKeyRequest:
     properties:
       daily_cost_limit:
@@ -3185,43 +3170,6 @@ paths:
       security:
       - BearerAuth: []
       summary: Get license information
-      tags:
-      - license
-  /license/trial:
-    post:
-      consumes:
-      - application/json
-      description: Sends a trial request to the VoidLLM license server. The key is
-        delivered by email.
-      parameters:
-      - description: Trial request
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/internal_api_admin.trialRequest'
-      produces:
-      - application/json
-      responses:
-        "202":
-          description: Accepted
-          schema:
-            $ref: '#/definitions/internal_api_admin.trialResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
-        "429":
-          description: Too Many Requests
-          schema:
-            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
-        "502":
-          description: Bad Gateway
-          schema:
-            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
-      security:
-      - BearerAuth: []
-      summary: Request a trial license
       tags:
       - license
   /mcp-servers:

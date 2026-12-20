@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"net/http"
 	"time"
 )
 
@@ -88,13 +87,6 @@ func SetMCPListenWriteDeadlineForTest(d time.Duration) (restore func()) {
 // CacheSavings exposes the internal cacheSavings function for white-box
 // testing from the admin_test package.
 var CacheSavings = cacheSavings
-
-// SetTrialEndpoint points the trial request relay at a test server and
-// optionally replaces its HTTP client, for use from the admin_test package.
-func SetTrialEndpoint(h *Handler, baseURL string, client *http.Client) {
-	h.trialBaseURL = baseURL
-	h.trialClient = client
-}
 
 // ExtractToolCallResult exposes the internal extractToolCallResult function
 // for white-box testing from the admin_test package.

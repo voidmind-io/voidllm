@@ -25,7 +25,7 @@ VoidLLM is self-hosted software. You run it on your own infrastructure, so many 
 
 | Question | Answer |
 |---|---|
-| Does the vendor have access to our data? | No. The software runs in your environment. VoidMind receives only what is listed in [Network Egress](../security/network-egress.md): with a license, the license key and a random instance ID once per day; if a system administrator submits the in-product trial form, the email address, optional company name, consent choices, instance ID and product version (nothing is sent unless the form is submitted; the license server now answers such in-product requests with a pointer to the website trial form); from every release build, a version check goes to `api.github.com` (not to VoidMind) 5 minutes after start and every 24 hours, with no license data. It has no config switch yet; block it at the firewall if needed |
+| Does the vendor have access to our data? | No. The software runs in your environment. VoidMind receives only what is listed in [Network Egress](../security/network-egress.md): with a license, the license key and a random instance ID once per day; the product itself sends nothing for a trial request (the License page only links to the trial form on voidllm.ai, with the instance ID in the link); from every release build, a version check goes to `api.github.com` (not to VoidMind) 5 minutes after start and every 24 hours, with no license data. It has no config switch yet; block it at the firewall if needed |
 | Are prompts and responses stored or logged? | No. There is no code path that stores them, and it is not configurable. They pass through process memory while streaming. See [Privacy Architecture](../security/privacy.md) |
 | What is stored? | API key hashes, encrypted upstream credentials, user accounts (email, display name, password hash), usage events (who, when, model, token counts, cost, duration), MCP tool call logs (server, tool name, duration, status), and audit logs with an Enterprise license |
 | Where is data stored? | In the database you operate (SQLite or PostgreSQL) in the region you choose |
@@ -104,7 +104,7 @@ VoidLLM is self-hosted software. You run it on your own infrastructure, so many 
 |---|---|
 | Sub-processors for the self-hosted software | None. VoidMind does not process your data when you self-host. Your chosen model providers, MCP servers, identity provider and infrastructure providers are your processors |
 | Sub-processors for the license portal (voidllm.ai, license server, billing) | Cloudflare (hosting and edge), Stripe (payments), Resend (transactional email), and Telegram for internal operational notices, which contain only a domain name |
-| What does the license server receive? | The license key and a random instance ID with the daily heartbeat, and for a trial request the email, optional company name and consent choices. See [Network Egress](../security/network-egress.md) |
+| What does the license server receive? | The license key and a random instance ID with the daily heartbeat, and, for a trial requested through the website form, the email, optional company name, consent choices and instance ID. See [Network Egress](../security/network-egress.md) |
 
 ## Availability and resilience
 
