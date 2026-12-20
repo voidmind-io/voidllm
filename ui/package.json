@@ -15,14 +15,14 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.101.4",
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
     "react-router-dom": "^7.18.7",
-    "recharts": "^3.11.1",
+    "recharts": "^3.11.3",
     "remark-gfm": "^4.0.1",
-    "swagger-ui-dist": "5.34.1",
-    "tailwind-merge": "^3.7.0"
+    "swagger-ui-dist": "5.36.0",
+    "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -32,7 +32,7 @@
     "@testing-library/user-event": "^14.6.9",
     "@types/node": "^25.5.0",
     "@types/react": "^19.2.17",
-    "@types/react-dom": "^19.2.3",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.0.3",
     "eslint": "^10.7.0",
     "eslint-plugin-react-hooks": "^7.1.1",
