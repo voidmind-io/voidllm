@@ -11,6 +11,7 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
+	"github.com/voidmind-io/voidllm/internal/pii"
 )
 
 // apiFormat identifies the wire format of a proxied endpoint. It is derived
@@ -174,9 +175,6 @@ const (
 	nativeUsable nativeBlock = iota
 	// nativeProviderBlocked means no deployment has a compatible provider.
 	nativeProviderBlocked
-	// nativePIIBlocked means compatible deployments exist but PII anonymization
-	// applies to all of them, which native endpoints cannot honor.
-	nativePIIBlocked
 )
 
 // piiAppliesTo reports whether PII anonymization must be applied for the given
@@ -200,43 +198,27 @@ func piiAppliesTo(dep Deployment, m Model) bool {
 }
 
 // nativeUsableModel narrows m to the deployments that can serve the native
-// endpoint f: deployments with an incompatible provider are dropped, and so are
-// deployments for which PII anonymization applies (the PII walkers only
-// understand chat completions, so a native request is never forwarded to a
-// destination that requires scanning). The returned model is a copy; the
-// registry's own state is never modified. When nothing is usable the reason is
-// reported and the model is returned unchanged.
+// endpoint f: deployments with an incompatible provider are dropped. PII
+// anonymization does not take part in this decision, because native requests
+// are pseudonymized per hop like chat requests (see pickBody in Handle). The
+// returned model is a copy; the registry's own state is never modified. When
+// nothing is usable the model is returned unchanged.
 func (p *ProxyHandler) nativeUsableModel(m Model, f apiFormat) (Model, nativeBlock) {
-	piiOn := p.PIIEngine != nil
-
 	if p.Router == nil || len(m.Deployments) == 0 {
 		// tryModel synthesizes one candidate from the model's own fields here.
-		d := Deployment{Provider: m.Provider, destPrivate: m.destPrivate, PIIFilter: m.PIIFilter}
-		if !providerSupportsFormat(d.Provider, f) {
+		if !providerSupportsFormat(m.Provider, f) {
 			return m, nativeProviderBlocked
-		}
-		if piiOn && piiAppliesTo(d, m) {
-			return m, nativePIIBlocked
 		}
 		return m, nativeUsable
 	}
 
 	kept := make([]Deployment, 0, len(m.Deployments))
-	providerOK := false
 	for _, d := range m.Deployments {
-		if !providerSupportsFormat(d.Provider, f) {
-			continue
+		if providerSupportsFormat(d.Provider, f) {
+			kept = append(kept, d)
 		}
-		providerOK = true
-		if piiOn && piiAppliesTo(d, m) {
-			continue
-		}
-		kept = append(kept, d)
 	}
 	if len(kept) == 0 {
-		if providerOK {
-			return m, nativePIIBlocked
-		}
 		return m, nativeProviderBlocked
 	}
 	if len(kept) < len(m.Deployments) {
@@ -367,4 +349,59 @@ func defaultResponsesStore(body []byte) []byte {
 		return body
 	}
 	return out
+}
+
+// nativePIIFormat maps a native apiFormat to the format of the PII package.
+// It must only be called for native formats.
+func nativePIIFormat(f apiFormat) pii.NativeFormat {
+	if f == formatMessages {
+		return pii.NativeMessages
+	}
+	return pii.NativeResponses
+}
+
+// anonymizeBody pseudonymizes a request body with the walker of its wire
+// format: chat and the other OpenAI-shaped endpoints share one, the native
+// formats have their own.
+func anonymizeBody(f *pii.Filter, format apiFormat, body []byte) ([]byte, error) {
+	if format.native() {
+		return f.AnonymizeNative(nativePIIFormat(format), body)
+	}
+	return f.AnonymizeJSON(body)
+}
+
+// writeNativeLines writes the SSE lines produced by the native stream restorer
+// and flushes after every event. A nil element is a blank event separator. It
+// returns false when the client is gone.
+func writeNativeLines(w *bufio.Writer, lines [][]byte) bool {
+	for _, l := range lines {
+		if _, err := w.Write(l); err != nil {
+			return false
+		}
+		if err := w.WriteByte('\n'); err != nil {
+			return false
+		}
+		if len(l) == 0 {
+			if err := w.Flush(); err != nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// writeFormatPIIAbortEvent writes the content-free event that ends a native
+// stream the PII restorer refused to forward, in the wire format of f, and
+// flushes. It returns whether the event was fully written.
+func writeFormatPIIAbortEvent(w *bufio.Writer, f apiFormat) bool {
+	var err error
+	if f == formatMessages {
+		_, err = w.WriteString("event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"response withheld by PII policy\"}}\n\n")
+	} else {
+		_, err = w.WriteString("event: error\ndata: {\"type\":\"error\",\"code\":\"pii_restore_aborted\",\"message\":\"response withheld by PII policy\"}\n\n")
+	}
+	if err != nil {
+		return false
+	}
+	return w.Flush() == nil
 }
