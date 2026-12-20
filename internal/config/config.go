@@ -927,7 +927,15 @@ type PIIConfig struct {
 	// Rules switches the rule based detection families (validated identifiers,
 	// German identifiers, name rules, IP addresses).
 	Rules PIIRulesConfig `yaml:"rules"`
+	// SystemHint controls the fixed system prompt note that explains the
+	// placeholders to the model. Default true. A pointer distinguishes an
+	// explicit false from an absent key; use SystemHintEnabled to read it.
+	SystemHint *bool `yaml:"system_hint"`
 }
+
+// SystemHintEnabled reports whether the placeholder explanation is inserted
+// into the system prompt of anonymized requests.
+func (p PIIConfig) SystemHintEnabled() bool { return boolOr(p.SystemHint, true) }
 
 // IsEnabled returns true only when PII anonymization has been explicitly
 // enabled. A nil pointer (field absent from YAML) returns false so that

@@ -672,6 +672,9 @@ settings:
       names: true               # salutation/title, given name, cue phrase and email name rules
       ip_addresses: false       # IPv4/IPv6 detection; off because version strings look like addresses
 
+    # Fixed system prompt note that explains the placeholders to the model.
+    system_hint: true           # default true, see docs/security/pii.md
+
     # Extra structured patterns on top of the built-ins.
     patterns:
       - type: PASSPORT_NO       # label, becomes part of the pseudonym
@@ -695,6 +698,7 @@ settings:
 | `settings.pii.rules.german_ids` | `true` | Tax number, pension insurance number, license plate, ID card, passport, postal code, commercial register, VAT ID, doctor and practice numbers, health insurance number, driving license; check digit for the 11 digit tax ID. Weak patterns need a cue word. |
 | `settings.pii.rules.names` | `true` | Name rules: salutation or title plus name, known given name plus capitalized word, cue phrases (`mein Name ist`, `Name:`, `my name is`), names in email local parts. |
 | `settings.pii.rules.ip_addresses` | `false` | IPv4 and IPv6 addresses. |
+| `settings.pii.system_hint` | `true` | Inserts a fixed note (about 170 tokens) into the system prompt of every anonymizing request that explains the placeholders to the model. See [PII anonymization](security/pii.md#system-hint). |
 | `settings.pii.patterns[]` | none | Custom `type` and `regexp` pairs. Both are required. |
 | `settings.pii.gazetteer.enabled` | `false` | Turns the term lists on. |
 | `settings.pii.gazetteer.packs[]` | none | Embedded packs: `company-forms`, `de-cities`, `de-firstnames` (small, curated) and `de-firstnames-large`, `en-firstnames`, `de-surnames`, `en-surnames`, `de-places`, `en-places` (generated from Wikidata, CC0, collision filtered; unpacked only when selected). |

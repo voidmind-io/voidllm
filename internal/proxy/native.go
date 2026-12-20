@@ -370,6 +370,37 @@ func anonymizeBody(f *pii.Filter, format apiFormat, body []byte) ([]byte, error)
 	return f.AnonymizeJSON(body)
 }
 
+// hintFormat maps an apiFormat to the format of the system hint. The second
+// result is false for endpoints that carry no system prompt.
+func hintFormat(f apiFormat) (pii.HintFormat, bool) {
+	switch f {
+	case formatChat:
+		return pii.HintChat, true
+	case formatMessages:
+		return pii.HintMessages, true
+	case formatResponses:
+		return pii.HintResponses, true
+	}
+	return 0, false
+}
+
+// withSystemHint adds the fixed PII system hint to an already anonymized body.
+// The hint is an aid, not a protection: when the body has a shape it cannot be
+// inserted into, the anonymized body is returned unchanged. Nothing about the
+// body is logged.
+func (p *ProxyHandler) withSystemHint(ctx context.Context, format apiFormat, anon []byte) []byte {
+	hf, ok := hintFormat(format)
+	if !ok {
+		return anon
+	}
+	out, err := pii.AddSystemHint(hf, anon)
+	if err != nil {
+		p.Log.LogAttrs(ctx, slog.LevelDebug, "pii system hint not inserted")
+		return anon
+	}
+	return out
+}
+
 // writeNativeLines writes the SSE lines produced by the native stream restorer
 // and flushes after every event. A nil element is a blank event separator. It
 // returns false when the client is gone.
