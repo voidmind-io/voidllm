@@ -130,7 +130,7 @@ func TestSVNRValid(t *testing.T) {
 			t.Errorf("svnrValid(%q) rejected a valid number", v)
 		}
 	}
-	invalid := []string{"2237 010180", "1238 010180", "0237 010180", "1237 000180", "1237 010080", "1237 01018", "1237 0101800", "1237 01018a"}
+	invalid := []string{"2237 010180", "1238 010180", "0237 010180", "1237 000180", "1237 010080", "1237 01018", "1237 0101800", "1237 01018a", "1239 901980", "1237 013280", "1237 011380"}
 	for _, v := range invalid {
 		if svnrValid(v) != validFail {
 			t.Errorf("svnrValid(%q) accepted", v)
@@ -149,6 +149,9 @@ func TestRulesDetector_ATSVNR(t *testing.T) {
 		{"compact with cue", "Sozialversicherungsnummer 1237010180", []string{"AT_SVNR:1237010180"}},
 		{"other cue", "Versicherungsnummer 1028 110433 bitte", []string{"AT_SVNR:1028 110433"}},
 		{"ecard cue", "Meine e-card Nummer ist 1237 010180", []string{"AT_SVNR:1237 010180"}},
+		{"nbsp group", "SVNR: 1237\u00a0010180", []string{"AT_SVNR:1237\u00a0010180"}},
+		{"narrow nbsp group", "SVNR: 1237\u202f010180", []string{"AT_SVNR:1237\u202f010180"}},
+		{"impossible day and month", "SVNR: 1239 901980", nil},
 		{"valid without cue", "Nummer 1237 010180 und 1237010180", nil},
 		{"bad check digit with cue", "SVNR: 2237 010180", nil},
 		{"impossible date with cue", "SVNR: 1237 000180", nil},

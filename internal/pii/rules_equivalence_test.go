@@ -77,8 +77,15 @@ func referenceFind(t *testing.T, opts RulesOptions, text string) []Span {
 						locs = append(locs, []int{pos, pos + loc[1]})
 						cursor = pos + loc[1]
 						// The scan resumes at the end of a refined span.
-						if c, ok := rec.score(text, pos, pos+loc[1], p.score, i); ok && c.end > pos && c.end < cursor {
+						c, ok := rec.score(text, pos, pos+loc[1], p.score, i)
+						if p.guard != nil && !p.guard(text, pos, pos+loc[1]) {
+							ok = false
+						}
+						switch {
+						case ok && c.end > pos && c.end < cursor:
 							cursor = c.end
+						case !ok && p.retryInside:
+							cursor = pos + 1
 						}
 					}
 				}

@@ -38,7 +38,7 @@ func dachSpecs() []recSpec {
 			typ: "AT_SVNR",
 			patterns: []specPattern{
 				{scan: scanDigitRun, runMin: 10, runMax: 10, score: 0.3},
-				{expr: `\b[1-9][0-9]{3} [0-9]{6}\b`, score: 0.3, scan: scanWindows, minDigitRun: 4, guard: noWordAround},
+				{expr: `\b[1-9][0-9]{3}[ \x{A0}\x{202F}][0-9]{6}\b`, score: 0.3, scan: scanWindows, minDigitRun: 4, guard: noWordAround},
 			},
 			validate:  svnrValid,
 			passScore: 0.35,

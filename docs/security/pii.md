@@ -127,7 +127,7 @@ The Austrian number is weaker evidence, because ten digit runs are common, so it
 
 | Type | Code | What | Check |
 |---|---|---|---|
-| `AT_SVNR` | `AS` | Austrian social security number (Versicherungsnummer), ten digits, usually `1237 010180` | check digit at position 4 (weights 3, 7, 9, 0, 5, 8, 4, 2, 1, 6, modulo 11) and a non-zero day and month in the birth date part. **A cue word is required** (`SVNR`, `VSNR`, `SV-Nummer`, `Versicherungsnummer`, `Sozialversicherung`, `e-card`, ...); without one a valid number is left alone |
+| `AT_SVNR` | `AS` | Austrian social security number (Versicherungsnummer), ten digits, usually `1237 010180` | check digit at position 4 (weights 3, 7, 9, 0, 5, 8, 4, 2, 1, 6, modulo 11) and a birth date part with a day 01-31 and a month 01-12. **A cue word is required** (`SVNR`, `VSNR`, `SV-Nummer`, `Versicherungsnummer`, `Sozialversicherung`, `e-card`, ...); without one a valid number is left alone |
 
 **Cue words (context reinforcement).** A weak pattern, such as a bare five digit number, is reported only when a cue word stands within the five words before it. "10115" alone is left alone, "PLZ: 10115" and "Hauptstraße 5, 10115 Berlin" are replaced. A valid check digit together with a cue word counts as the strongest evidence. Cue words shorter than five characters must match a whole word, longer ones may be part of a compound ("Hauptstraße" contains "straße"). The cue words are the ones of the Presidio recognizers, plus address cues for the postal code and payment cues for IBAN and card numbers.
 

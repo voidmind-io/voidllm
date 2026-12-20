@@ -63,11 +63,15 @@ type specPattern struct {
 	// C26311T473D<<: number, check digit and nationality code before '<'.
 	prefixLen int
 	afterByte byte
+	// retryInside makes a scanAnchored scan continue one byte after the start
+	// of a rejected candidate instead of at its end, so that a number that
+	// starts inside the rejected text is still found.
+	retryInside bool
 }
 
 // key identifies patterns that can share one scan.
 func (p specPattern) key() string {
-	return fmt.Sprintf("%d|%s|%d|%d|%d|%d|%s|%d|%d", p.scan, p.expr, p.minDigitRun, p.requiredByte, p.runMin, p.runMax, p.shapeKey, p.prefixLen, p.afterByte)
+	return fmt.Sprintf("%d|%s|%d|%d|%d|%d|%s|%d|%d|%t", p.scan, p.expr, p.minDigitRun, p.requiredByte, p.runMin, p.runMax, p.shapeKey, p.prefixLen, p.afterByte, p.retryInside)
 }
 
 // groupUser is one recognizer pattern that consumes the matches of a group.
@@ -91,6 +95,7 @@ type scanGroup struct {
 	shape        func(token string) bool
 	prefixLen    int
 	afterByte    byte
+	retryInside  bool
 	users        []groupUser
 }
 
@@ -104,6 +109,7 @@ func newScanGroup(p specPattern) (*scanGroup, error) {
 		shape:        p.shape,
 		prefixLen:    p.prefixLen,
 		afterByte:    p.afterByte,
+		retryInside:  p.retryInside,
 	}
 	if p.expr != "" {
 		re, err := regexp.Compile(p.expr)

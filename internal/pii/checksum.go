@@ -412,13 +412,13 @@ func uidValid(match string) validation {
 }
 
 // svnrValid checks an Austrian Versicherungsnummer, written "1237 010180" or
-// without the space: a three digit serial number from 100 to 999, the check
-// digit, and the birth date as DDMMYY. The check digit is the sum of the nine
-// other digits weighted 3, 7, 9, (check digit), 5, 8, 4, 2, 1, 6 modulo 11; a
-// remainder of 10 is never issued. Day and month must not be zero. They may
-// exceed 31 and 12, because a person with an unknown birth date gets a
-// placeholder date.
+// without the space (a no-break space or narrow no-break space also works): a
+// three digit serial number from 100 to 999, the check digit, and the birth
+// date as DDMMYY with a day from 01 to 31 and a month from 01 to 12. The check
+// digit is the sum of the nine other digits weighted 3, 7, 9, (check digit),
+// 5, 8, 4, 2, 1, 6 modulo 11; a remainder of 10 is never issued.
 func svnrValid(match string) validation {
+	match = strings.NewReplacer("\u00a0", "", "\u202f", "").Replace(match)
 	var digits [10]int
 	n := 0
 	for i := 0; i < len(match); i++ {
@@ -435,7 +435,9 @@ func svnrValid(match string) validation {
 	if n != len(digits) || digits[0] == 0 {
 		return validFail
 	}
-	if (digits[4] == 0 && digits[5] == 0) || (digits[6] == 0 && digits[7] == 0) {
+	day := digits[4]*10 + digits[5]
+	month := digits[6]*10 + digits[7]
+	if day < 1 || day > 31 || month < 1 || month > 12 {
 		return validFail
 	}
 	weights := [10]int{3, 7, 9, 0, 5, 8, 4, 2, 1, 6}
