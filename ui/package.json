@@ -21,7 +21,7 @@
     "react-router-dom": "^7.18.7",
     "recharts": "^3.11.1",
     "remark-gfm": "^4.0.1",
-    "swagger-ui-dist": "5.34.1",
+    "swagger-ui-dist": "5.36.0",
     "tailwind-merge": "^3.7.0"
   },
   "devDependencies": {
