@@ -2,6 +2,7 @@ package admin_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -334,5 +335,50 @@ func TestSetLicense_InvalidKey(t *testing.T) {
 
 	if got := reloadCalled.Load(); got != 0 {
 		t.Errorf("ReloadModels called %d times, want 0 for invalid key", got)
+	}
+}
+
+// TestGetLicense_InstanceID verifies that GET /license exposes the instance ID
+// to system admins only and leaves it empty for other roles.
+func TestGetLicense_InstanceID(t *testing.T) {
+	t.Parallel()
+
+	dsn := fmt.Sprintf("file:TestGetLicense_InstanceID_%d?mode=memory&cache=private", time.Now().UnixNano())
+	app, _, keyCache := setupLicenseTestApp(t, dsn, nil)
+
+	get := func(t *testing.T, role string) string {
+		t.Helper()
+		token := addTestKey(t, keyCache, role, "org-instance-id-"+role)
+		req := httptest.NewRequest("GET", "/api/v1/license", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("app.Test: %v", err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		if resp.StatusCode != fiber.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+		var body struct {
+			InstanceID string `json:"instance_id"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return body.InstanceID
+	}
+
+	first := get(t, auth.RoleSystemAdmin)
+	if first == "" {
+		t.Fatal("system admin got empty instance_id")
+	}
+	if again := get(t, auth.RoleSystemAdmin); again != first {
+		t.Errorf("instance_id changed between calls: %q vs %q", first, again)
+	}
+	if got := get(t, auth.RoleOrgAdmin); got != "" {
+		t.Errorf("org admin got instance_id %q, want empty", got)
+	}
+	if got := get(t, auth.RoleMember); got != "" {
+		t.Errorf("member got instance_id %q, want empty", got)
 	}
 }

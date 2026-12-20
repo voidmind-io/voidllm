@@ -1120,7 +1120,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			}
 			// System admins are exempt from issuer inheritance, like sessions.
 			var apiKey *db.APIKey
-			if mcp.KeyIdentityFromCtx(ctx).Role == auth.RoleSystemAdmin {
+			if auth.HasRole(mcp.KeyIdentityFromCtx(ctx).Role, auth.RoleSystemAdmin) {
 				apiKey, err = database.CreateAPIKey(ctx, keyParams)
 			} else {
 				apiKey, err = database.CreateSelfIssuedKey(ctx, issuerID, keyParams)

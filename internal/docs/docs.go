@@ -468,63 +468,6 @@ const docTemplate = `{
                 }
             }
         },
-        "/license/trial": {
-            "post": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "Sends a trial request to the VoidLLM license server. The key is delivered by email.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "license"
-                ],
-                "summary": "Request a trial license",
-                "parameters": [
-                    {
-                        "description": "Trial request",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/internal_api_admin.trialRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "202": {
-                        "description": "Accepted",
-                        "schema": {
-                            "$ref": "#/definitions/internal_api_admin.trialResponse"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
-                        }
-                    },
-                    "429": {
-                        "description": "Too Many Requests",
-                        "schema": {
-                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
-                        }
-                    },
-                    "502": {
-                        "description": "Bad Gateway",
-                        "schema": {
-                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
-                        }
-                    }
-                }
-            }
-        },
         "/mcp-servers": {
             "get": {
                 "security": [
@@ -9824,6 +9767,10 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "instance_id": {
+                    "description": "InstanceID is the stable identifier of this installation, used to prefill\nthe trial form on voidllm.ai. Only system admins receive it; it is empty\nfor other roles.",
+                    "type": "string"
+                },
                 "max_orgs": {
                     "description": "MaxOrgs is the maximum permitted organization count. -1 means unlimited.",
                     "type": "integer"
@@ -11497,36 +11444,6 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "status": {
-                    "type": "string"
-                }
-            }
-        },
-        "internal_api_admin.trialRequest": {
-            "type": "object",
-            "properties": {
-                "company": {
-                    "description": "Company is an optional company name.",
-                    "type": "string"
-                },
-                "consent_marketing": {
-                    "description": "ConsentMarketing is optional consent to product emails.",
-                    "type": "boolean"
-                },
-                "consent_trial": {
-                    "description": "ConsentTrial must be true: consent to the trial processing terms.",
-                    "type": "boolean"
-                },
-                "email": {
-                    "description": "Email is the address the trial key is sent to.",
-                    "type": "string"
-                }
-            }
-        },
-        "internal_api_admin.trialResponse": {
-            "type": "object",
-            "properties": {
-                "status": {
-                    "description": "Status is always \"check_inbox\" on success.",
                     "type": "string"
                 }
             }

@@ -84,6 +84,10 @@ type licenseResponse struct {
 	// RedisActive is true when this instance is connected to Redis. It is
 	// decided at startup.
 	RedisActive bool `json:"redis_active"`
+	// InstanceID is the stable identifier of this installation, used to prefill
+	// the trial form on voidllm.ai. Only system admins receive it; it is empty
+	// for other roles.
+	InstanceID string `json:"instance_id"`
 	// RedisStatus is one of disabled, active, unlicensed, unreachable or
 	// config_error. unlicensed means the license did not include
 	// multi-instance support at startup; unreachable means Redis did not
@@ -268,6 +272,16 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 	keyInfo := auth.KeyInfoFromCtx(c)
 	if keyInfo != nil && auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
 		resp.CustomerID = lic.CustomerID()
+	}
+
+	if keyInfo != nil && auth.HasRole(keyInfo.Role, auth.RoleSystemAdmin) {
+		instanceID, err := license.GetOrCreateInstanceID(c.Context(), h.DB)
+		if err != nil {
+			h.Log.LogAttrs(c.Context(), slog.LevelWarn, "get license: instance id unavailable",
+				slog.String("error", err.Error()))
+		} else {
+			resp.InstanceID = instanceID
+		}
 	}
 
 	if !lic.ExpiresAt().IsZero() {

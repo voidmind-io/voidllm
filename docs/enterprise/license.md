@@ -75,9 +75,9 @@ voidllm license verify < license.jwt
 
 Try the paid features for 30 days, free and without payment data.
 
-**How to request:** as a system admin open System -> License in the UI and fill in the trial form, or go to [voidllm.ai/trial](https://voidllm.ai/trial). The key is emailed to you. Paste it into System -> License to activate it; no restart is needed.
+**How to request:** as a system admin open System -> License in the UI. The License page links to the trial form on [voidllm.ai/trial](https://voidllm.ai/trial) with your instance ID prefilled. Confirm your email address, copy the key from the email, and paste it into System -> License to activate it; no restart is needed.
 
-**What is sent:** nothing leaves your instance until you submit the form. The request contains your email, an optional company name, your consent choices, the instance ID, and the product version. No prompts, responses, or usage data are included, and no payment data is collected.
+**What is sent:** your instance sends nothing. The trial form is a page on voidllm.ai that your browser opens; it receives the email, optional company name, and consent choices you enter, plus the instance ID from the link. No prompts, responses, or usage data are included, and no payment data is collected.
 
 **What happens after 30 days:** the key stops working. An hourly check switches the running instance back to Community mode, and the License page shows that the license has expired. If audit logs, SSO, or OpenTelemetry were enabled at startup, they stay active until you restart VoidLLM, and the page tells you so. The proxy keeps running throughout.
 

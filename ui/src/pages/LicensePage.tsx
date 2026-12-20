@@ -8,7 +8,7 @@ import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { StatCard } from '../components/ui/StatCard'
 import { useMe } from '../hooks/useMe'
-import { useLicense, useActivateLicense, useRequestTrial } from '../hooks/useLicense'
+import { useLicense, useActivateLicense } from '../hooks/useLicense'
 import type { LicenseInfo } from '../hooks/useLicense'
 import { useUpdateCheck } from '../hooks/useUpdateCheck'
 import { useToast } from '../hooks/useToast'
@@ -269,7 +269,6 @@ function CurrentPlanPanel({
 
 const PRICING_URL = 'https://voidllm.ai/#pricing'
 const CONTACT_URL = 'mailto:hello@voidmind.io'
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 interface LinkButtonProps {
   href: string
@@ -392,44 +391,10 @@ function LicenseLifecycleBanner({ license }: { license: LicenseInfo }) {
 // TrialCard
 // ---------------------------------------------------------------------------
 
-function TrialCard() {
-  const requestTrial = useRequestTrial()
-  const { toast } = useToast()
-  const [open, setOpen] = useState(false)
-  const [email, setEmail] = useState('')
-  const [company, setCompany] = useState('')
-  const [consentTrial, setConsentTrial] = useState(false)
-  const [consentMarketing, setConsentMarketing] = useState(false)
-  const [requested, setRequested] = useState(false)
-  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+const TRIAL_URL = 'https://voidllm.ai/trial'
 
-  const trimmedEmail = email.trim()
-  const emailValid = EMAIL_PATTERN.test(trimmedEmail)
-  const canSubmit = emailValid && consentTrial
-
-  function handleSubmit() {
-    if (!canSubmit) return
-    setErrorMessage(null)
-    const trimmedCompany = company.trim()
-    requestTrial.mutate(
-      {
-        email: trimmedEmail,
-        ...(trimmedCompany !== '' ? { company: trimmedCompany } : {}),
-        consent_trial: true,
-        consent_marketing: consentMarketing,
-      },
-      {
-        onSuccess: () => setRequested(true),
-        onError: (err) => {
-          const msg = err instanceof Error ? err.message : 'Failed to request trial'
-          setErrorMessage(msg)
-          toast({ variant: 'error', message: msg })
-        },
-      },
-    )
-  }
-
-  const linkClass = 'text-accent hover:underline'
+function TrialCard({ instanceId }: { instanceId?: string }) {
+  const href = instanceId ? `${TRIAL_URL}?instance_id=${encodeURIComponent(instanceId)}` : TRIAL_URL
 
   return (
     <div className="rounded-lg border border-accent/30 bg-bg-secondary p-6">
@@ -437,94 +402,10 @@ function TrialCard() {
       <p className="text-sm text-text-secondary mb-4">
         Unlocks SSO / OIDC, audit logs, custom roles, OpenTelemetry tracing and model fallback chains.
       </p>
-
-      {requested ? (
-        <div role="status" className="rounded-md bg-bg-tertiary px-4 py-3 text-sm text-text-secondary">
-          Check your inbox and confirm the email. You will get your key on the confirmation page and by email. Paste it below to activate.
-        </div>
-      ) : !open ? (
-        <Button variant="primary" onClick={() => setOpen(true)}>
-          Start free trial
-        </Button>
-      ) : (
-        <div className="space-y-4">
-          <Input
-            label="Work email"
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@company.com"
-            autoComplete="email"
-            disabled={requestTrial.isPending}
-          />
-          <Input
-            label="Company (optional)"
-            value={company}
-            onChange={(e) => setCompany(e.target.value)}
-            autoComplete="organization"
-            maxLength={100}
-            disabled={requestTrial.isPending}
-          />
-
-          <label className="flex items-start gap-3 text-sm text-text-secondary cursor-pointer">
-            <input
-              type="checkbox"
-              checked={consentTrial}
-              onChange={(e) => setConsentTrial(e.target.checked)}
-              disabled={requestTrial.isPending}
-              className="accent-accent h-4 w-4 shrink-0 mt-0.5 cursor-pointer"
-            />
-            <span>
-              Send me a 30-day Enterprise trial key. I agree to the{' '}
-              <a href="https://voidllm.ai/trial#terms" target="_blank" rel="noopener noreferrer" className={linkClass}>trial terms</a>
-              {' '}and the{' '}
-              <a href="https://voidllm.ai/privacy" target="_blank" rel="noopener noreferrer" className={linkClass}>privacy notice</a>.
-            </span>
-          </label>
-
-          <label className="flex items-start gap-3 text-sm text-text-secondary cursor-pointer">
-            <input
-              type="checkbox"
-              checked={consentMarketing}
-              onChange={(e) => setConsentMarketing(e.target.checked)}
-              disabled={requestTrial.isPending}
-              className="accent-accent h-4 w-4 shrink-0 mt-0.5 cursor-pointer"
-            />
-            <span>
-              VoidLLM may contact me by email about my trial and VoidLLM. I can withdraw at any time.
-            </span>
-          </label>
-
-          <p className="text-xs text-text-tertiary">
-            Nothing is sent until you click the button. We send only the email, company and an anonymous instance ID.
-          </p>
-          <p className="text-xs text-text-tertiary">
-            The trial key works on this VoidLLM instance only.
-          </p>
-
-          {errorMessage != null && (
-            <p role="alert" className="text-sm text-error">{errorMessage}</p>
-          )}
-
-          <div className="flex gap-2">
-            <Button
-              variant="primary"
-              disabled={!canSubmit}
-              loading={requestTrial.isPending}
-              onClick={handleSubmit}
-            >
-              Request trial key
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={requestTrial.isPending}
-              onClick={() => setOpen(false)}
-            >
-              Cancel
-            </Button>
-          </div>
-        </div>
-      )}
+      <p className="text-sm text-text-secondary mb-4">
+        Request your trial key on voidllm.ai. Confirm the email, copy the key and paste it into the license field below.
+      </p>
+      <LinkButton href={href} variant="primary">Request trial on voidllm.ai</LinkButton>
     </div>
   )
 }
@@ -649,9 +530,9 @@ export default function LicensePage() {
         </div>
 
         {/* Right panel — Upgrade CTAs (60%) — shown only for non-enterprise plans */}
-        {!(!isCommunity && !isPro) && (
+        {!isLoading && license != null && !(!isCommunity && !isPro) && (
           <div className="flex-1 space-y-4">
-            {isCommunity && <TrialCard />}
+            {isCommunity && <TrialCard instanceId={license.instance_id} />}
 
             {/* Pro card — shown for community users */}
             {isCommunity && (

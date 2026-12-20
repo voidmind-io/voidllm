@@ -67,9 +67,9 @@ Everything in Enterprise, with custom terms for larger deployments. Pricing depe
 
 You can try the paid features for 30 days at no cost and without payment data.
 
-- Request it from the UI (System -> License) as a system admin, or at [voidllm.ai/trial](https://voidllm.ai/trial).
-- The trial key is sent to your email address. Paste it into System -> License to activate it.
-- Nothing is sent to VoidLLM until you submit the request form. The request contains your email, an optional company name, your consent choices, the instance ID, and the product version. No prompts, responses, or usage data are included.
+- Request it from the UI (System -> License) as a system admin: the License page links to the trial form on [voidllm.ai/trial](https://voidllm.ai/trial) with your instance ID prefilled.
+- Confirm your email address, copy the key from the email, and paste it into System -> License to activate it.
+- Your instance sends nothing for a trial request. The website form receives the email, optional company name, and consent choices you enter, plus the instance ID from the link. No prompts, responses, or usage data are included.
 - No payment details are collected.
 - The key stops working after 30 days. VoidLLM then reverts to Community mode and keeps proxying. If audit logs, SSO, or OpenTelemetry were enabled, a restart is needed to fully switch them off.
 

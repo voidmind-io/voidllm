@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"sync"
 	"time"
 
@@ -92,12 +91,6 @@ type Handler struct {
 	// LicenseHeartbeat starts the license heartbeat when a key is activated at
 	// runtime. Nil disables that behavior (for example in dev mode).
 	LicenseHeartbeat *license.HeartbeatManager
-	// trialBaseURL overrides the license server base URL for trial requests.
-	// Empty means license.DefaultServerURL. Set only by tests.
-	trialBaseURL string
-	// trialClient overrides the HTTP client used for trial requests. Nil means
-	// the package default (10s timeout, no redirects). Set only by tests.
-	trialClient      *http.Client
 	FallbackMaxDepth int // from config; 0 = fallback disabled; exposed via GET /license
 	// Currency is the ISO 4217 code that model prices and cost limits are
 	// denominated in, from settings.currency. Exposed read-only on GET /me.
