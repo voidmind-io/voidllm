@@ -76,10 +76,13 @@ type Gazetteer struct {
 type GazetteerOptions struct {
 	// CaseInsensitive folds the case of both dictionary terms and the scanned
 	// text before matching. Original byte offsets are always preserved in the
-	// returned Spans. Default: true. Short terms (up to 3 runes) that contain
-	// an uppercase letter, such as "AB", "AG" or "Oy", are still matched with
-	// exact case, so that "ab" in running text is not mistaken for a company
-	// form. This applies to embedded packs and operator terms alike.
+	// returned Spans. Default: true. Terms of up to 3 runes written
+	// entirely in uppercase, such as "AB", "AG" or "LLC", are still matched
+	// with exact case, so that "ab" in running text is not mistaken for a
+	// company form. Mixed-case or lowercase short terms ("Ltd", "Oy", "Jan")
+	// stay case-insensitive. This applies to embedded packs and operator
+	// terms alike, so an operator who writes a short name in all caps
+	// ("LI") gets exact-case matching for it.
 	CaseInsensitive bool
 }
 
@@ -107,18 +110,28 @@ func (d *GazetteerDetector) Lexicon() *Lexicon {
 }
 
 // maxAbbreviationRunes is the longest term, in runes, that is treated as an
-// abbreviation by caseSensitiveAbbreviation.
+// abbreviation by exactCaseAbbreviation.
 const maxAbbreviationRunes = 3
 
-// caseSensitiveAbbreviation reports whether term is a short abbreviation
-// written with an uppercase letter (such as "AB", "AG" or "Oy"). Such terms
-// collide with ordinary words when folded ("ab", "se"), so they are matched
-// with exact case even when case-insensitive matching is on.
-func caseSensitiveAbbreviation(term string) bool {
+// exactCaseAbbreviation reports whether term is a short abbreviation written
+// entirely in uppercase (such as "AB", "AG" or "LLC"). Such terms collide
+// with ordinary words when folded ("ab", "se"), so they are matched with
+// exact case even when case-insensitive matching is on. Mixed-case and
+// lowercase short terms ("Ltd", "Oy", "Jan") stay case-insensitive.
+func exactCaseAbbreviation(term string) bool {
 	if utf8.RuneCountInString(term) > maxAbbreviationRunes {
 		return false
 	}
-	return strings.IndexFunc(term, unicode.IsUpper) >= 0
+	hasUpper := false
+	for _, r := range term {
+		if unicode.IsLower(r) {
+			return false
+		}
+		if unicode.IsUpper(r) {
+			hasUpper = true
+		}
+	}
+	return hasUpper
 }
 
 // foldRunes lowercases s one rune at a time using unicode.ToLower, guaranteeing
@@ -193,7 +206,7 @@ func NewGazetteerDetector(gazes []Gazetteer, opts GazetteerOptions) (*GazetteerD
 				norm = foldRunes(raw)
 			}
 			exact := ""
-			if opts.CaseInsensitive && caseSensitiveAbbreviation(raw) {
+			if opts.CaseInsensitive && exactCaseAbbreviation(raw) {
 				exact = raw
 			}
 			k := termKey{norm: norm, exact: exact, typ: g.Type}
@@ -337,14 +350,16 @@ func (d *GazetteerDetector) findTerms(text string) ([]Span, error) {
 
 		// Collect all outputs at this state (term matches ending at pos+1).
 		for _, tIdx := range states[cur].output {
+			t := terms[tIdx]
+			startRune := pos + 1 - t.runeLen
+			// An exact-case term that does not match the original case is
+			// not a hit and does not count toward the cap.
+			if t.exact != "" && string(origRunes[startRune:pos+1]) != t.exact {
+				continue
+			}
 			rawCount++
 			if rawCount > maxGazetteerMatches {
 				return nil, fmt.Errorf("pii: gazetteer: match count exceeded %d for a single input (request rejected)", maxGazetteerMatches)
-			}
-			t := terms[tIdx]
-			startRune := pos + 1 - t.runeLen
-			if t.exact != "" && string(origRunes[startRune:pos+1]) != t.exact {
-				continue
 			}
 			// Apply word-boundary filter inline so only whole-token hits
 			// are kept; this avoids a separate allocation for all raw hits.

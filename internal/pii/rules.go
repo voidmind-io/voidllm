@@ -397,7 +397,7 @@ func baseSpecs() []recSpec {
 			expr: emailExpr, score: 1, scan: scanAtWindows,
 		}}},
 		{typ: "PHONE", patterns: []specPattern{{
-			expr: `^(?:\+49[ \-]?|0)[0-9][0-9 \-]{5,14}[0-9]|^0[0-9]{2,4}/[0-9][0-9 \-]{3,11}[0-9]`, score: 1, scan: scanAnchored, guard: phoneStandsAlone,
+			expr: `^(?:\+49[ \-]?|0)[0-9][0-9 \-]{5,14}[0-9]|^0[0-9]{2,4}/[0-9][0-9 \-]{3,11}[0-9]|^00/[1-9][0-9 \-]{5,14}[0-9]`, score: 1, scan: scanAnchored, guard: phoneStandsAlone,
 		}}},
 	}
 }
@@ -675,10 +675,7 @@ func phoneStandsAlone(text string, start, end int) bool {
 	if !plausiblePhoneDigits(text[start:end]) {
 		return false
 	}
-	if start >= 2 && (text[start-1] == '.' || text[start-1] == ',') && asciiDigit(text[start-2]) {
-		return false
-	}
-	if end+1 < len(text) && (text[end] == '.' || text[end] == ',') && asciiDigit(text[end+1]) {
+	if digitRunInDecimal(text, start, end) {
 		return false
 	}
 	if start > 0 {
@@ -703,15 +700,33 @@ func phoneStandsAlone(text string, start, end int) bool {
 	return true
 }
 
-// asciiDigit reports whether b is an ASCII digit.
-func asciiDigit(b byte) bool {
-	return b >= '0' && b <= '9'
+// digitRunInDecimal reports whether text[start:end] is a pure digit run
+// without separators that sits directly next to a decimal separator and a
+// digit, as in "0.0000123456789" or "1234567,0000000". Candidates with
+// separators or a leading plus are never part of a decimal number.
+func digitRunInDecimal(text string, start, end int) bool {
+	for i := start; i < end; i++ {
+		if text[i] < '0' || text[i] > '9' {
+			return false
+		}
+	}
+	if start > 0 && (text[start-1] == '.' || text[start-1] == ',') {
+		if r, _ := utf8.DecodeLastRuneInString(text[:start-1]); unicode.IsDigit(r) {
+			return true
+		}
+	}
+	if end < len(text) && (text[end] == '.' || text[end] == ',') {
+		if r, _ := utf8.DecodeRuneInString(text[end+1:]); unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // plausiblePhoneDigits reports whether a phone candidate has a believable
 // digit structure. It is false for an all-zero candidate and for a candidate
-// that begins with "00" unless that is followed, after at most one space or
-// hyphen, by a non-zero digit (an international prefix such as 0049 or 00 49).
+// that begins with "00" unless that is followed, after any spaces, hyphens or
+// slashes, by a non-zero digit (an international prefix such as 0049 or 00 49).
 func plausiblePhoneDigits(match string) bool {
 	if strings.TrimLeft(match, "0 -/") == "" {
 		return false
@@ -719,10 +734,7 @@ func plausiblePhoneDigits(match string) bool {
 	if !strings.HasPrefix(match, "00") {
 		return true
 	}
-	rest := match[2:]
-	if rest != "" && (rest[0] == ' ' || rest[0] == '-') {
-		rest = rest[1:]
-	}
+	rest := strings.TrimLeft(match[2:], " -/")
 	return rest != "" && rest[0] >= '1' && rest[0] <= '9'
 }
 
