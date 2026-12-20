@@ -76,7 +76,10 @@ type Gazetteer struct {
 type GazetteerOptions struct {
 	// CaseInsensitive folds the case of both dictionary terms and the scanned
 	// text before matching. Original byte offsets are always preserved in the
-	// returned Spans. Default: true.
+	// returned Spans. Default: true. Short terms (up to 3 runes) that contain
+	// an uppercase letter, such as "AB", "AG" or "Oy", are still matched with
+	// exact case, so that "ab" in running text is not mistaken for a company
+	// form. This applies to embedded packs and operator terms alike.
 	CaseInsensitive bool
 }
 
@@ -101,6 +104,21 @@ type GazetteerDetector struct {
 // name rules use it as evidence. It is empty when no role gazetteer is loaded.
 func (d *GazetteerDetector) Lexicon() *Lexicon {
 	return d.lex
+}
+
+// maxAbbreviationRunes is the longest term, in runes, that is treated as an
+// abbreviation by caseSensitiveAbbreviation.
+const maxAbbreviationRunes = 3
+
+// caseSensitiveAbbreviation reports whether term is a short abbreviation
+// written with an uppercase letter (such as "AB", "AG" or "Oy"). Such terms
+// collide with ordinary words when folded ("ab", "se"), so they are matched
+// with exact case even when case-insensitive matching is on.
+func caseSensitiveAbbreviation(term string) bool {
+	if utf8.RuneCountInString(term) > maxAbbreviationRunes {
+		return false
+	}
+	return strings.IndexFunc(term, unicode.IsUpper) >= 0
 }
 
 // foldRunes lowercases s one rune at a time using unicode.ToLower, guaranteeing
@@ -147,8 +165,9 @@ func foldRunes(s string) string {
 func NewGazetteerDetector(gazes []Gazetteer, opts GazetteerOptions) (*GazetteerDetector, error) {
 	// Collect all (term, type) pairs, deduplicating identical (norm, type) pairs.
 	type termKey struct {
-		norm string
-		typ  string
+		norm  string
+		exact string
+		typ   string
 	}
 	seen := make(map[termKey]struct{})
 	var terms []acTerm
@@ -173,12 +192,16 @@ func NewGazetteerDetector(gazes []Gazetteer, opts GazetteerOptions) (*GazetteerD
 			if opts.CaseInsensitive {
 				norm = foldRunes(raw)
 			}
-			k := termKey{norm: norm, typ: g.Type}
+			exact := ""
+			if opts.CaseInsensitive && caseSensitiveAbbreviation(raw) {
+				exact = raw
+			}
+			k := termKey{norm: norm, exact: exact, typ: g.Type}
 			if _, dup := seen[k]; dup {
 				continue
 			}
 			seen[k] = struct{}{}
-			terms = append(terms, acTerm{norm: norm, typ: g.Type})
+			terms = append(terms, acTerm{norm: norm, exact: exact, typ: g.Type})
 		}
 	}
 
@@ -320,6 +343,9 @@ func (d *GazetteerDetector) findTerms(text string) ([]Span, error) {
 			}
 			t := terms[tIdx]
 			startRune := pos + 1 - t.runeLen
+			if t.exact != "" && string(origRunes[startRune:pos+1]) != t.exact {
+				continue
+			}
 			// Apply word-boundary filter inline so only whole-token hits
 			// are kept; this avoids a separate allocation for all raw hits.
 			if isWordBoundary(origRunes, startRune, pos+1) {

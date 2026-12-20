@@ -667,8 +667,20 @@ func cardPrefixLen(text string, start, end int) (int, bool) {
 
 // phoneStandsAlone rejects a phone number match that starts inside a word or
 // digit run or is cut off in the middle of a digit run. Such a match is a
-// fragment of a longer identifier (an IBAN, a tax ID, a card number).
+// fragment of a longer identifier (an IBAN, a tax ID, a card number). It also
+// rejects matches that are all zeros, that start with two or more zeros
+// without being an international prefix (0049 or 00 49), and digit runs that
+// are part of a decimal number.
 func phoneStandsAlone(text string, start, end int) bool {
+	if !plausiblePhoneDigits(text[start:end]) {
+		return false
+	}
+	if start >= 2 && (text[start-1] == '.' || text[start-1] == ',') && asciiDigit(text[start-2]) {
+		return false
+	}
+	if end+1 < len(text) && (text[end] == '.' || text[end] == ',') && asciiDigit(text[end+1]) {
+		return false
+	}
 	if start > 0 {
 		r, _ := utf8.DecodeLastRuneInString(text[:start])
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
@@ -689,6 +701,29 @@ func phoneStandsAlone(text string, start, end int) bool {
 		}
 	}
 	return true
+}
+
+// asciiDigit reports whether b is an ASCII digit.
+func asciiDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+// plausiblePhoneDigits reports whether a phone candidate has a believable
+// digit structure. It is false for an all-zero candidate and for a candidate
+// that begins with "00" unless that is followed, after at most one space or
+// hyphen, by a non-zero digit (an international prefix such as 0049 or 00 49).
+func plausiblePhoneDigits(match string) bool {
+	if strings.TrimLeft(match, "0 -/") == "" {
+		return false
+	}
+	if !strings.HasPrefix(match, "00") {
+		return true
+	}
+	rest := match[2:]
+	if rest != "" && (rest[0] == ' ' || rest[0] == '-') {
+		rest = rest[1:]
+	}
+	return rest != "" && rest[0] >= '1' && rest[0] <= '9'
 }
 
 // wordRune reports whether r can be part of a word for guard purposes.
