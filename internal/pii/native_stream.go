@@ -260,7 +260,7 @@ func normalizeEscapes(pend *[]byte, frag string) string {
 		if i+6 > len(in) {
 			break
 		}
-		if v, err := strconv.ParseUint(string(in[i+2:i+6]), 16, 16); err == nil && isPseudonymChar(v) {
+		if v, err := strconv.ParseUint(string(in[i+2:i+6]), 16, 16); err == nil && v <= 0x7f && isPseudonymChar(v) {
 			out = append(out, byte(v))
 		} else {
 			out = append(out, in[i:i+6]...)
