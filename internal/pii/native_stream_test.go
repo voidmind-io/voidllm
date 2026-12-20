@@ -281,7 +281,7 @@ func TestNativeStream_Messages_ErrorEventIsTerminalAndRestored(t *testing.T) {
 
 func TestNativeStream_Messages_FailClosed(t *testing.T) {
 	t.Parallel()
-	f, ps := nativeFilterWith(t, "EMAIL", nativeTestEmail)
+	_, ps := nativeFilterWith(t, "EMAIL", nativeTestEmail)
 	text := func(s string) sseEvent {
 		return sseEvent{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":` + nativeJSONString(t, s) + `}}`}
 	}
@@ -306,6 +306,7 @@ func TestNativeStream_Messages_FailClosed(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			f, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
 			r := NewNativeStreamRestorer(f, NativeMessages)
 			out, _, err := feedNative(r, tt.events)
 			if err == nil {
@@ -325,10 +326,10 @@ func TestNativeStream_Messages_FailClosed(t *testing.T) {
 
 func TestNativeStream_Messages_FramingRules(t *testing.T) {
 	t.Parallel()
-	f, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
 
 	t.Run("two data lines in one event", func(t *testing.T) {
 		t.Parallel()
+		f, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
 		r := NewNativeStreamRestorer(f, NativeMessages)
 		_, _, _ = r.Push([]byte(`data: {"type":"ping"}`))
 		if _, _, err := r.Push([]byte(`data: {"type":"ping"}`)); err == nil {
@@ -337,6 +338,7 @@ func TestNativeStream_Messages_FramingRules(t *testing.T) {
 	})
 	t.Run("comments and ids dropped, event name re-derived", func(t *testing.T) {
 		t.Parallel()
+		f, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
 		r := NewNativeStreamRestorer(f, NativeMessages)
 		var out []string
 		for _, l := range []string{": keepalive PII_EM_x", "event: wrong", "id: 7", `data: {"type":"ping"}`, ""} {
@@ -354,6 +356,7 @@ func TestNativeStream_Messages_FramingRules(t *testing.T) {
 	})
 	t.Run("DONE sentinel", func(t *testing.T) {
 		t.Parallel()
+		f, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
 		r := NewNativeStreamRestorer(f, NativeMessages)
 		_, _, _ = r.Push([]byte("data: [DONE]"))
 		lines, terminal, err := r.Push(nil)
@@ -363,6 +366,7 @@ func TestNativeStream_Messages_FramingRules(t *testing.T) {
 	})
 	t.Run("push after terminal", func(t *testing.T) {
 		t.Parallel()
+		f, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
 		r := NewNativeStreamRestorer(f, NativeMessages)
 		_, terminal, err := feedNative(r, []sseEvent{{"message_stop", `{"type":"message_stop"}`}})
 		if err != nil || !terminal {
@@ -517,7 +521,7 @@ func TestNativeStream_Responses_RefusalAndError(t *testing.T) {
 
 func TestNativeStream_Responses_FailClosed(t *testing.T) {
 	t.Parallel()
-	f, ps := nativeFilterWith(t, "EMAIL", nativeTestEmail)
+	_, ps := nativeFilterWith(t, "EMAIL", nativeTestEmail)
 	delta := func(s string) sseEvent {
 		return sseEvent{"response.output_text.delta", `{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":` + nativeJSONString(t, s) + `}`}
 	}
@@ -539,6 +543,7 @@ func TestNativeStream_Responses_FailClosed(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			f, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
 			out, _, err := feedNative(NewNativeStreamRestorer(f, NativeResponses), tt.events)
 			if err == nil {
 				t.Fatalf("want error, got output %q", out)

@@ -25,7 +25,7 @@ func nativeFilterWith(t *testing.T, pairs ...string) (*Filter, []string) {
 
 func TestRestoreNative(t *testing.T) {
 	t.Parallel()
-	f, ps := nativeFilterWith(t, "EMAIL", nativeTestEmail, "NAME", `Max "Mad" Mustermann`)
+	_, ps := nativeFilterWith(t, "EMAIL", nativeTestEmail, "NAME", `Max "Mad" Mustermann`)
 	email, name := ps[0], ps[1]
 
 	tests := []struct {
@@ -113,6 +113,7 @@ func TestRestoreNative(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			f, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail, "NAME", `Max "Mad" Mustermann`)
 			out, err := f.RestoreNative([]byte(tt.body))
 			if tt.wantErr {
 				if err == nil {
