@@ -2,6 +2,7 @@ package pii
 
 import (
 	"bufio"
+	"compress/gzip"
 	"embed"
 	"fmt"
 	"io"
@@ -14,8 +15,24 @@ import (
 	"unicode/utf8"
 )
 
-//go:embed gazetteer_packs/*.txt
+//go:embed gazetteer_packs/*.txt gazetteer_packs/*.txt.gz
 var embeddedPacks embed.FS
+
+// Roles of a gazetteer. A gazetteer without a role is matched with the term
+// automaton, character by character. A gazetteer with a role is loaded into
+// the word-level Lexicon, which scales to tens of thousands of entries and
+// feeds the name rules.
+const (
+	// RoleFirstName marks a list of given names.
+	RoleFirstName = "firstname"
+	// RoleSurname marks a list of family names.
+	RoleSurname = "surname"
+	// RolePlace marks a list of place names.
+	RolePlace = "place"
+)
+
+// maxPackDecompressedBytes caps the size of one decompressed embedded pack.
+const maxPackDecompressedBytes = 16 << 20
 
 // maxGazetteerMatches is the maximum number of raw automaton hits (before
 // word-boundary filtering) allowed for a single Find call. Exceeding this
@@ -40,6 +57,19 @@ type Gazetteer struct {
 	Type string
 	// Terms is the list of terms to match. Empty terms are ignored.
 	Terms []string
+	// Role, when non-empty, selects word-level matching instead of the term
+	// automaton: one of RoleFirstName, RoleSurname or RolePlace. In a pack
+	// file it is set with a "# role:" header.
+	Role string
+	// RulesOnly makes the gazetteer evidence for the name rules only: its
+	// terms never match on their own. In a pack file it is set with the
+	// header "# match: rules-only".
+	RulesOnly bool
+	// CollidingTerms lists terms of a role gazetteer that are also ordinary
+	// words. They never match on their own and, as given names, need a
+	// known family name next to them before the name rules fire. In a pack
+	// file they are the lines that start with "~".
+	CollidingTerms []string
 }
 
 // GazetteerOptions controls matching behaviour of a GazetteerDetector.
@@ -63,6 +93,14 @@ type GazetteerOptions struct {
 type GazetteerDetector struct {
 	matcher *acMatcher
 	opts    GazetteerOptions
+	// lex holds the word-level role gazetteers. It is never nil.
+	lex *Lexicon
+}
+
+// Lexicon returns the word-level lexicon built from the role gazetteers. The
+// name rules use it as evidence. It is empty when no role gazetteer is loaded.
+func (d *GazetteerDetector) Lexicon() *Lexicon {
+	return d.lex
 }
 
 // foldRunes lowercases s one rune at a time using unicode.ToLower, guaranteeing
@@ -114,8 +152,18 @@ func NewGazetteerDetector(gazes []Gazetteer, opts GazetteerOptions) (*GazetteerD
 	}
 	seen := make(map[termKey]struct{})
 	var terms []acTerm
+	lex := newLexicon()
 
 	for _, g := range gazes {
+		if g.Role != "" {
+			switch g.Role {
+			case RoleFirstName, RoleSurname, RolePlace:
+				lex.add(g)
+			default:
+				return nil, fmt.Errorf("pii: gazetteer %q: unknown role %q", g.Name, g.Role)
+			}
+			continue
+		}
 		for _, raw := range g.Terms {
 			raw = strings.TrimSpace(raw)
 			if raw == "" {
@@ -139,7 +187,7 @@ func NewGazetteerDetector(gazes []Gazetteer, opts GazetteerOptions) (*GazetteerD
 		return nil, err
 	}
 
-	return &GazetteerDetector{matcher: matcher, opts: opts}, nil
+	return &GazetteerDetector{matcher: matcher, opts: opts, lex: lex}, nil
 }
 
 // Find returns all non-overlapping PII spans in text where a gazetteer term
@@ -160,7 +208,50 @@ func NewGazetteerDetector(gazes []Gazetteer, opts GazetteerOptions) (*GazetteerD
 // would risk leaving PII unmasked. The request must be rejected rather than
 // forwarded with incomplete anonymization.
 func (d *GazetteerDetector) Find(text string) ([]Span, error) {
-	if len(text) == 0 || len(d.matcher.states) == 0 {
+	if len(text) == 0 {
+		return nil, nil
+	}
+	spans, err := d.findTerms(text)
+	if err != nil {
+		return nil, err
+	}
+	if d.lex.empty() {
+		return spans, nil
+	}
+	lexSpans := d.lex.standaloneSpans(text, tokenizeWords(text))
+	if len(lexSpans) == 0 {
+		return spans, nil
+	}
+	return mergeSpans(spans, lexSpans), nil
+}
+
+// mergeSpans combines two span lists into one list without overlaps: the
+// leftmost span wins, ties go to the longest.
+func mergeSpans(a, b []Span) []Span {
+	all := make([]Span, 0, len(a)+len(b))
+	all = append(all, a...)
+	all = append(all, b...)
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].Start != all[j].Start {
+			return all[i].Start < all[j].Start
+		}
+		return all[i].End > all[j].End
+	})
+	out := all[:0]
+	cursor := 0
+	for _, s := range all {
+		if s.Start < cursor {
+			continue
+		}
+		out = append(out, s)
+		cursor = s.End
+	}
+	return out
+}
+
+// findTerms runs the term automaton over text.
+func (d *GazetteerDetector) findTerms(text string) ([]Span, error) {
+	if len(d.matcher.states) == 0 {
 		return nil, nil
 	}
 
@@ -297,6 +388,22 @@ var embeddedPackRegistry = map[string]string{
 	"company-forms": "gazetteer_packs/company-forms.txt",
 	"de-cities":     "gazetteer_packs/de-cities.txt",
 	"de-firstnames": "gazetteer_packs/de-firstnames.txt",
+
+	// Packs generated from Wikidata (CC0) by scripts/genpiipacks. They are
+	// stored gzip-compressed and decompressed only when selected.
+	"de-firstnames-large": "gazetteer_packs/de-firstnames-large.txt.gz",
+	"en-firstnames":       "gazetteer_packs/en-firstnames.txt.gz",
+	"de-surnames":         "gazetteer_packs/de-surnames.txt.gz",
+	"en-surnames":         "gazetteer_packs/en-surnames.txt.gz",
+	"de-places":           "gazetteer_packs/de-places.txt.gz",
+	"en-places":           "gazetteer_packs/en-places.txt.gz",
+}
+
+// corePackPaths are the small embedded lists of the most common given names.
+// The name rules always load them; they never match on their own.
+var corePackPaths = []string{
+	"gazetteer_packs/core-firstnames-de.txt.gz",
+	"gazetteer_packs/core-firstnames-en.txt.gz",
 }
 
 // loadEmbeddedPack loads a Gazetteer from an embedded pack file by name.
@@ -311,7 +418,25 @@ func loadEmbeddedPack(name string) (Gazetteer, error) {
 		return Gazetteer{}, fmt.Errorf("pii: gazetteer: open embedded pack %q: %w", name, err)
 	}
 	defer f.Close()
-	return parseGazetteerFile(f, name)
+	return parseEmbeddedPack(f, path, name)
+}
+
+// parseEmbeddedPack parses an embedded pack file, decompressing it first when
+// its name ends in .gz. The decompressed size is capped.
+func parseEmbeddedPack(f io.Reader, path, name string) (g Gazetteer, err error) {
+	if !strings.HasSuffix(path, ".gz") {
+		return parseGazetteerFile(f, name)
+	}
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return Gazetteer{}, fmt.Errorf("pii: gazetteer: decompress pack %q: %w", name, err)
+	}
+	defer func() {
+		if cerr := zr.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("pii: gazetteer: close pack %q: %w", name, cerr)
+		}
+	}()
+	return parseGazetteerFile(io.LimitReader(zr, maxPackDecompressedBytes), name)
 }
 
 // maxGazetteerFiles is the maximum total number of *.txt files read across
@@ -435,6 +560,16 @@ func parseGazetteerFile(r io.Reader, name string) (Gazetteer, error) {
 				g.Locale = strings.TrimSpace(rest[len("locale:"):])
 			} else if strings.HasPrefix(rest, "type:") {
 				g.Type = strings.TrimSpace(strings.ToUpper(rest[len("type:"):]))
+			} else if strings.HasPrefix(rest, "role:") {
+				g.Role = strings.TrimSpace(strings.ToLower(rest[len("role:"):]))
+			} else if strings.HasPrefix(rest, "match:") {
+				g.RulesOnly = strings.TrimSpace(strings.ToLower(rest[len("match:"):])) == "rules-only"
+			}
+			continue
+		}
+		if g.Role != "" && strings.HasPrefix(line, "~") {
+			if term := strings.TrimSpace(line[1:]); term != "" {
+				g.CollidingTerms = append(g.CollidingTerms, term)
 			}
 			continue
 		}
