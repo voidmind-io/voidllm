@@ -19,11 +19,11 @@ func referenceExpr(t *testing.T, p specPattern) string {
 	case scanToken:
 		switch p.shapeKey {
 		case "icao9":
-			return `\b[CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{8}\b`
+			return `(?i)\b[CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{8}\b`
 		case "mrz":
-			return fmt.Sprintf(`\b([CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{8}[0-9])[A-Z]{%d}<`, p.runMin-10)
+			return fmt.Sprintf(`\b((?i:[CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{8}[0-9]))[A-Z]{%d}<`, p.runMin-10)
 		case "icao10":
-			return `\b[CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{8}[0-9]\b`
+			return `(?i)\b[CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{8}[0-9]\b`
 		case "tid":
 			return `\bT\d{8}\b`
 		case "rvnr":
@@ -83,7 +83,28 @@ func referenceFind(t *testing.T, opts RulesOptions, text string) []Span {
 					locs = append(locs, []int{m[2], m[3]})
 				}
 			} else {
-				locs = re.FindAllStringIndex(text, -1)
+				// One match at a time, resuming at the end of a refined
+				// span, like the production scan.
+				for pos := 0; pos < len(text); {
+					loc := re.FindStringIndex(text[pos:])
+					if loc == nil {
+						break
+					}
+					st, en := pos+loc[0], pos+loc[1]
+					next := en
+					if p.guard == nil || p.guard(text, st, en) {
+						if c, ok := rec.score(text, st, en, p.score, i); ok {
+							cands = append(cands, c)
+							if c.end > st && c.end < en {
+								next = c.end
+							}
+						}
+					}
+					if next <= pos {
+						next = pos + 1
+					}
+					pos = next
+				}
 			}
 			for _, loc := range locs {
 				if p.guard != nil && !p.guard(text, loc[0], loc[1]) {

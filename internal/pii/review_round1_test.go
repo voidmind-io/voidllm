@@ -10,14 +10,6 @@ import (
 	"github.com/voidmind-io/voidllm/internal/config"
 )
 
-// timeBound returns d, scaled for the race detector.
-func timeBound(d time.Duration) time.Duration {
-	if raceEnabled {
-		return d * 15
-	}
-	return d
-}
-
 // assertSpans checks the exact "TYPE:value" list Find returns.
 func assertSpans(t *testing.T, d Detector, text string, want ...string) {
 	t.Helper()
@@ -27,26 +19,55 @@ func assertSpans(t *testing.T, d Detector, text string, want ...string) {
 	}
 }
 
+// minDetectTime returns the fastest of three runs of d over text.
+func minDetectTime(t *testing.T, d Detector, text string) time.Duration {
+	t.Helper()
+	best := time.Duration(1<<63 - 1)
+	for i := 0; i < 3; i++ {
+		start := time.Now()
+		if _, err := d.Find(text); err != nil {
+			t.Fatal(err)
+		}
+		if el := time.Since(start); el < best {
+			best = el
+		}
+	}
+	return best
+}
+
+// TestAdversarial_ManyMatchesStayFast catches quadratic behavior on inputs
+// built to produce very many matches. It compares the time for n units with
+// the time for 4n units: linear work gives a ratio of about 4, quadratic work
+// about 16. The ratio must stay under 9. Comparing two runs on the same
+// machine, instead of using an absolute limit, keeps the test stable under
+// load, the race detector and slow CI hosts.
 func TestAdversarial_ManyMatchesStayFast(t *testing.T) {
 	rules := newTestRules(t, RulesOptions{Checksums: true, GermanIDs: true, IPAddresses: true})
 	names := newTestNames(t, largePacks...)
-	inputs := map[string]string{
-		"emails":        strings.Repeat("a@b.co ", 100_000),
-		"emails+titles": strings.Repeat("a@b.co Mr Smith\n", 50_000),
-		"numbers":       strings.Repeat("10115 ", 120_000),
-		"ips":           strings.Repeat("8.8.8.8 ", 90_000),
+	units := map[string]struct {
+		unit string
+		n    int
+	}{
+		"emails":        {"a@b.co ", 15_000},
+		"emails+titles": {"a@b.co Mr Smith\n", 8_000},
+		"numbers":       {"10115 ", 20_000},
+		"ips":           {"8.8.8.8 ", 15_000},
+		"titles":        {"Dr ", 40_000},
+		"title mix":     {"Herr Dr. Prof. ", 8_000},
+		"cards":         {"4111 1111 1111 1111 ", 8_000},
 	}
-	for name, text := range inputs {
+	for name, u := range units {
+		small := strings.Repeat(u.unit, u.n)
+		large := strings.Repeat(u.unit, 4*u.n)
 		for dn, d := range map[string]Detector{"rules": rules, "names": names} {
-			start := time.Now()
-			if _, err := d.Find(text); err != nil {
-				t.Fatalf("%s/%s: %v", name, dn, err)
+			ts := minDetectTime(t, d, small)
+			tl := minDetectTime(t, d, large)
+			// Runs below a millisecond are dominated by timer noise.
+			if ts < time.Millisecond {
+				ts = time.Millisecond
 			}
-			// 250 ms per MiB, a hard bound far above the measured speed and
-			// far below what quadratic behavior needs for these sizes.
-			limit := time.Duration(float64(len(text)) / (1 << 20) * float64(250*time.Millisecond))
-			if el := time.Since(start); el > timeBound(limit) {
-				t.Errorf("%s/%s: %d bytes took %v, limit %v", name, dn, len(text), el, timeBound(limit))
+			if ratio := float64(tl) / float64(ts); ratio > 9 {
+				t.Errorf("%s/%s: 4x the input took %.1fx the time (%v -> %v), want about 4x", name, dn, ratio, ts, tl)
 			}
 		}
 	}

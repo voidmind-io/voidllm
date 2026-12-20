@@ -72,12 +72,12 @@ func germanSpecs() []recSpec {
 			// digit and needs a cue word.
 			typ: "DE_ID_CARD",
 			patterns: []specPattern{
-				{scan: scanToken, runMin: 9, runMax: 9, shapeKey: "icao9", shape: shapeICAO9, score: 0.3},
-				{scan: scanToken, runMin: 10, runMax: 10, shapeKey: "icao10", shape: shapeICAO10, score: 0.3},
-				{scan: scanToken, runMin: 9, runMax: 9, shapeKey: "tid", shape: shapeLegacyID, score: 0.5},
-				{scan: scanToken, runMin: 11, runMax: 11, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<'},
-				{scan: scanToken, runMin: 12, runMax: 12, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<'},
-				{scan: scanToken, runMin: 13, runMax: 13, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<'},
+				{scan: scanToken, runMin: 9, runMax: 9, shapeKey: "icao9", shape: shapeICAO9, score: 0.3, guard: docLowerNeedsLabel},
+				{scan: scanToken, runMin: 10, runMax: 10, shapeKey: "icao10", shape: shapeICAO10, score: 0.3, guard: docLowerNeedsLabel},
+				{scan: scanToken, runMin: 9, runMax: 9, shapeKey: "tid", shape: shapeLegacyID, score: 0.5, guard: docLowerNeedsLabel},
+				{scan: scanToken, runMin: 11, runMax: 11, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<', guard: docLowerNeedsLabel},
+				{scan: scanToken, runMin: 12, runMax: 12, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<', guard: docLowerNeedsLabel},
+				{scan: scanToken, runMin: 13, runMax: 13, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<', guard: docLowerNeedsLabel},
 			},
 			validate: documentNumberValid,
 			context: []string{
@@ -89,11 +89,11 @@ func germanSpecs() []recSpec {
 		{
 			typ: "DE_PASSPORT",
 			patterns: []specPattern{
-				{scan: scanToken, runMin: 9, runMax: 9, shapeKey: "icao9", shape: shapeICAO9, score: 0.3},
-				{scan: scanToken, runMin: 10, runMax: 10, shapeKey: "icao10", shape: shapeICAO10, score: 0.3},
-				{scan: scanToken, runMin: 11, runMax: 11, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<'},
-				{scan: scanToken, runMin: 12, runMax: 12, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<'},
-				{scan: scanToken, runMin: 13, runMax: 13, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<'},
+				{scan: scanToken, runMin: 9, runMax: 9, shapeKey: "icao9", shape: shapeICAO9, score: 0.3, guard: docLowerNeedsLabel},
+				{scan: scanToken, runMin: 10, runMax: 10, shapeKey: "icao10", shape: shapeICAO10, score: 0.3, guard: docLowerNeedsLabel},
+				{scan: scanToken, runMin: 11, runMax: 11, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<', guard: docLowerNeedsLabel},
+				{scan: scanToken, runMin: 12, runMax: 12, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<', guard: docLowerNeedsLabel},
+				{scan: scanToken, runMin: 13, runMax: 13, shapeKey: "mrz", shape: shapeMRZField, score: 0.3, prefixLen: 10, afterByte: '<', guard: docLowerNeedsLabel},
 			},
 			validate: documentNumberValid,
 			context: []string{
@@ -194,12 +194,12 @@ const icaoLetters = "CFGHJKLMNPRTVWXYZ"
 // ICAO set followed by eight letters of the set or digits. The number may end
 // in a letter.
 func shapeICAO9(tok string) bool {
-	if len(tok) != 9 || !strings.ContainsRune(icaoLetters, rune(tok[0])) {
+	if len(tok) != 9 || !strings.ContainsRune(icaoLetters, rune(upperASCII(tok[0]))) {
 		return false
 	}
 	for i := 1; i < 9; i++ {
 		c := tok[i]
-		if (c < '0' || c > '9') && !strings.ContainsRune(icaoLetters, rune(c)) {
+		if (c < '0' || c > '9') && !strings.ContainsRune(icaoLetters, rune(upperASCII(c))) {
 			return false
 		}
 	}
@@ -254,3 +254,30 @@ func shapeFuehrerschein(tok string) bool {
 }
 
 func upperLetter(c byte) bool { return c >= 'A' && c <= 'Z' }
+
+func upperASCII(c byte) byte {
+	if c >= 'a' && c <= 'z' {
+		return c - 'a' + 'A'
+	}
+	return c
+}
+
+// docLabelCues are the labels after which a lower case document number is
+// accepted.
+var docLabelCues = []string{
+	"personalausweis", "ausweis", "ausweisnummer", "dokumentennummer", "seriennummer", "reisepass",
+	"passnummer", "passport", "pass-nr", "identity card", "national id", "mrz",
+}
+
+// docLowerNeedsLabel is a guard: a document number with a lower case letter
+// counts only when an explicit label stands before it. Capitals alone are
+// the normal way to write these numbers; lower case is rare enough to ask for
+// a label.
+func docLowerNeedsLabel(text string, start, end int) bool {
+	for i := start; i < end; i++ {
+		if text[i] >= 'a' && text[i] <= 'z' {
+			return hasContext(text, start, docLabelCues)
+		}
+	}
+	return true
+}

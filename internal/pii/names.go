@@ -12,6 +12,11 @@ import (
 // including particles such as "von der".
 const maxNameTokens = 4
 
+// maxTitleChain is the longest run of titles and salutations one name may
+// carry ("Frau Prof. Dr. Dr. h. c."). The cap also keeps a long run of titles
+// from being scanned again from every one of its words.
+const maxTitleChain = 6
+
 // titleKind classifies a word that introduces or extends a name.
 type titleKind uint8
 
@@ -394,7 +399,7 @@ func (st *nameState) applyTitles() {
 			continue
 		}
 		last := i
-		for {
+		for chain := 1; chain < maxTitleChain; chain++ {
 			nxt := last + 1
 			if nxt >= len(st.toks) || !st.titleGap(last, nxt) || titleWords[st.low[nxt]] == titleNone {
 				break

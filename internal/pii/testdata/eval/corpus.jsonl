@@ -1409,6 +1409,9 @@
 {"text":"version 1.2.3.4 shipped","spans":[],"lang":"en","kind":"dev-neg"}
 {"text":"call A::B and Fa::Ca and std::map<int>","spans":[],"lang":"en","kind":"dev-neg"}
 {"text":"Ticket 2024-0815-001 and REF-2024-0815-001 closed","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"Am 01/02/2024 und 12/03/2023 war das Büro geschlossen.","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"code lz6311t475 wurde gebucht","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"Dr Dr Dr Dr Dr Dr Dr Dr Dr Dr","spans":[],"lang":"en","kind":"dev-neg"}
 {"text":"iban: de89 3704 0044 0532 0130 00","spans":[{"start":6,"end":33,"type":"IBAN"}],"lang":"de","kind":"format"}
 {"text":"IBAN DE89  3704  0044  0532  0130  00 (doppelte Leerzeichen)","spans":[{"start":5,"end":37,"type":"IBAN"}],"lang":"de","kind":"format"}
 {"text":"IBAN DE89\t3704\t0044\t0532\t0130\t00 (Tabs)","spans":[{"start":5,"end":32,"type":"IBAN"}],"lang":"de","kind":"format"}
@@ -1425,3 +1428,11 @@
 {"text":"Reisepass MRZ Zeile 2: C26311T473D<<9001011M2801013<<<<<<<<<<<<<<04","spans":[{"start":23,"end":33,"type":"DE_PASSPORT"}],"lang":"en","kind":"format"}
 {"text":"link-local fe80::1 and documentation 2001::1 are reachable.","spans":[{"start":11,"end":18,"type":"IP_ADDRESS"},{"start":37,"end":44,"type":"IP_ADDRESS"}],"lang":"en","kind":"format"}
 {"text":"Release notes mention version 1.2.3.4, but client IP: 8.8.4.4 sent the request.","spans":[{"start":54,"end":61,"type":"IP_ADDRESS"}],"lang":"en","kind":"format"}
+{"text":"Zwei Testkarten 4111 1111 1111 1111 5555 5555 5555 4444 liegen vor.","spans":[{"start":16,"end":35,"type":"CREDIT_CARD"},{"start":36,"end":55,"type":"CREDIT_CARD"}],"lang":"de","kind":"format"}
+{"text":"Zwei Konten DE89 3704 0044 0532 0130 00 GB82 WEST 1234 5698 7654 32 sind hinterlegt.","spans":[{"start":12,"end":39,"type":"IBAN"},{"start":40,"end":67,"type":"IBAN"}],"lang":"de","kind":"format"}
+{"text":"Card 4111 1111 1111 1111, 123 expires 12/29.","spans":[{"start":5,"end":24,"type":"CREDIT_CARD"}],"lang":"en","kind":"format"}
+{"text":"Card 4111 1111 1111 1111/123 expires 12/29.","spans":[{"start":5,"end":24,"type":"CREDIT_CARD"}],"lang":"en","kind":"format"}
+{"text":"UATP 135436789012345 was used for the booking.","spans":[{"start":5,"end":20,"type":"CREDIT_CARD"}],"lang":"en","kind":"format"}
+{"text":"Tel. 030/12345678 erreichbar bis 17 Uhr.","spans":[{"start":5,"end":17,"type":"PHONE"}],"lang":"de","kind":"format"}
+{"text":"Büro 0711/123456 oder mobil.","spans":[{"start":6,"end":17,"type":"PHONE"}],"lang":"de","kind":"format"}
+{"text":"Reisepass c26311t47 wurde kopiert.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"format"}

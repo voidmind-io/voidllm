@@ -115,44 +115,44 @@ func newScanGroup(p specPattern) (*scanGroup, error) {
 	return g, nil
 }
 
-// scan calls emit for every candidate match of the group in text.
-func (g *scanGroup) scan(text string, sc *scanState, emit func(start, end int)) {
+// scan calls emit for every candidate match of the group in text. emit
+// returns the end of the span it reported, which may be shorter than the match
+// when the recognizer refined it (a trailing CVV cut off, a trailing word
+// dropped from an IBAN). The scan resumes at that end, so a second number that
+// directly follows the first is not swallowed by the first match.
+func (g *scanGroup) scan(text string, sc *scanState, emit func(start, end int) int) {
 	if g.requiredByte != 0 && strings.IndexByte(text, g.requiredByte) < 0 {
 		return
 	}
 	switch g.kind {
 	case scanWhole:
-		for _, loc := range g.re.FindAllStringIndex(text, -1) {
-			emit(loc[0], loc[1])
-		}
+		g.regexEach(text, 0, len(text), emit)
 	case scanWindows:
 		for _, w := range sc.digitWindows(g.minDigitRun) {
-			for _, loc := range g.re.FindAllStringIndex(text[w.start:w.end], -1) {
-				emit(loc[0]+w.start, loc[1]+w.start)
-			}
+			g.regexEach(text, w.start, w.end, emit)
 		}
 	case scanDigitRun:
+		resume := 0
 		for _, r := range sc.digitRuns() {
-			if n := r.end - r.start; n >= g.runMin && n <= g.runMax {
-				emit(r.start, r.end)
+			if n := r.end - r.start; r.start >= resume && n >= g.runMin && n <= g.runMax {
+				resume = emit(r.start, r.end)
 			}
 		}
 	case scanToken:
+		resume := 0
 		for _, t := range sc.tokens() {
-			if t.end-t.start != g.runMin || !g.shape(text[t.start:t.end]) {
+			if t.start < resume || t.end-t.start != g.runMin || !g.shape(text[t.start:t.end]) {
 				continue
 			}
 			if g.prefixLen == 0 {
-				emit(t.start, t.end)
+				resume = emit(t.start, t.end)
 			} else if t.end < len(text) && text[t.end] == g.afterByte {
-				emit(t.start, t.start+g.prefixLen)
+				resume = emit(t.start, t.start+g.prefixLen)
 			}
 		}
 	case scanAtWindows:
 		for _, w := range sc.atWindows() {
-			for _, loc := range g.re.FindAllStringIndex(text[w.start:w.end], -1) {
-				emit(loc[0]+w.start, loc[1]+w.start)
-			}
+			g.regexEach(text, w.start, w.end, emit)
 		}
 	case scanAnchored:
 		cursor := 0
@@ -168,10 +168,34 @@ func (g *scanGroup) scan(text string, sc *scanState, emit func(start, end int)) 
 				end = len(text)
 			}
 			if loc := g.re.FindStringIndex(text[i:end]); loc != nil {
-				emit(i, i+loc[1])
-				cursor = i + loc[1]
+				cursor = emit(i, i+loc[1])
 			}
 		}
+	}
+}
+
+// regexEach runs the group's expression over text[lo:hi] one match at a time
+// and resumes each search at the end of the span emit reported. The slice
+// start gives the expression no left context; every expression that starts
+// with a word boundary ends with one, and the others use guards that look at
+// the whole text, so a search that resumes mid-text cannot start a false
+// match.
+func (g *scanGroup) regexEach(text string, lo, hi int, emit func(start, end int) int) {
+	pos := lo
+	for pos < hi {
+		loc := g.re.FindStringIndex(text[pos:hi])
+		if loc == nil {
+			return
+		}
+		start, end := pos+loc[0], pos+loc[1]
+		next := emit(start, end)
+		if next <= start || next > end {
+			next = end
+		}
+		if next <= pos {
+			next = pos + 1
+		}
+		pos = next
 	}
 }
 

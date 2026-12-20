@@ -58,7 +58,7 @@ type recognizer struct {
 	typ      string
 	validate func(match string) validation
 	// refine, when non-nil, may shrink a regexp match to the validated part.
-	refine func(match string) (int, bool)
+	refine func(text string, start, end int) (int, bool)
 	// passScore is the confidence of a validated match.
 	passScore float64
 	// failScore is the confidence of a match whose validation failed. Zero
@@ -127,15 +127,22 @@ func (d *RulesDetector) Find(text string) ([]Span, error) {
 	var cands []candidate
 	sc := newScanState(text)
 	for _, g := range d.groups {
-		g.scan(text, sc, func(start, end int) {
+		g.scan(text, sc, func(start, end int) int {
+			reported := end
+			accepted := false
 			for _, u := range g.users {
 				if u.guard != nil && !u.guard(text, start, end) {
 					continue
 				}
 				if c, ok := d.recs[u.rec].score(text, start, end, u.score, u.rec); ok {
 					cands = append(cands, c)
+					if !accepted || c.end > reported {
+						reported = c.end
+					}
+					accepted = true
 				}
 			}
+			return reported
 		})
 	}
 	if d.ips {
@@ -151,11 +158,11 @@ func (d *RulesDetector) Find(text string) ([]Span, error) {
 // confidence reaches ruleMinScore.
 func (r *recognizer) score(text string, start, end int, base float64, order int) (candidate, bool) {
 	if r.refine != nil {
-		n, ok := r.refine(text[start:end])
+		n, ok := r.refine(text, start, end)
 		if !ok {
 			return candidate{}, false
 		}
-		end = start + n
+		end = n
 	}
 	score := base
 	passed := false
@@ -283,15 +290,32 @@ func contextTail(text string, start int) []string {
 	if lo < 0 {
 		lo = 0
 	}
-	for lo < start && !utf8.RuneStart(text[lo]) {
-		lo++
+	// Walk back over at most ruleContextWords whitespace separated words.
+	var bounds [ruleContextWords][2]int
+	n := 0
+	end := start
+	for end > lo && n < ruleContextWords {
+		for end > lo && isSpaceByte(text[end-1]) {
+			end--
+		}
+		wend := end
+		for end > lo && !isSpaceByte(text[end-1]) {
+			end--
+		}
+		if wend > end {
+			bounds[n] = [2]int{end, wend}
+			n++
+		}
 	}
-	words := strings.Fields(strings.ToLower(text[lo:start]))
-	if len(words) > ruleContextWords {
-		words = words[len(words)-ruleContextWords:]
-	}
-	for i, w := range words {
-		words[i] = strings.TrimFunc(w, func(r rune) bool {
+	words := make([]string, n)
+	for k := 0; k < n; k++ {
+		b := bounds[n-1-k]
+		w := text[b[0]:b[1]]
+		// A word cut by the byte limit may start inside a rune.
+		for len(w) > 0 && !utf8.RuneStart(w[0]) {
+			w = w[1:]
+		}
+		words[k] = strings.TrimFunc(strings.ToLower(w), func(r rune) bool {
 			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 		})
 	}
@@ -343,7 +367,7 @@ type recSpec struct {
 	typ       string
 	patterns  []specPattern
 	validate  func(string) validation
-	refine    func(string) (int, bool)
+	refine    func(text string, start, end int) (int, bool)
 	passScore float64
 	failScore float64
 	context   []string
@@ -373,7 +397,7 @@ func baseSpecs() []recSpec {
 			expr: emailExpr, score: 1, scan: scanAtWindows,
 		}}},
 		{typ: "PHONE", patterns: []specPattern{{
-			expr: `^(?:\+49[ \-]?|0)[0-9][0-9 \-]{5,14}[0-9]`, score: 1, scan: scanAnchored, guard: phoneStandsAlone,
+			expr: `^(?:\+49[ \-]?|0)[0-9][0-9 \-]{5,14}[0-9]|^0[0-9]{2,4}/[0-9][0-9 \-]{3,11}[0-9]`, score: 1, scan: scanAnchored, guard: phoneStandsAlone,
 		}}},
 	}
 }
@@ -424,7 +448,7 @@ func checksumSpecs() []recSpec {
 			// valid number.
 			typ: "CREDIT_CARD",
 			patterns: []specPattern{
-				{expr: `\b\d{4}(?:(?:[ \t-]\d{4}){2,3}(?:[ \t-]\d{1,4})?|[ \t-]\d{6}[ \t-]\d{5}(?:[ \t-]\d{1,4})?)\b`, score: 0.9, scan: scanWindows, minDigitRun: 4},
+				{expr: `\b\d{4}(?:(?:[ \t-]\d{4}){2,3}(?:[ \t]*[,/][ \t]*\d{1,4}|[ \t-]\d{1,4})?|[ \t-]\d{6}[ \t-]\d{5}(?:[ \t]*[,/][ \t]*\d{1,4}|[ \t-]\d{1,4})?)\b`, score: 0.9, scan: scanWindows, minDigitRun: 4},
 			},
 			validate:  cardGroupedValidation,
 			refine:    cardPrefixLen,
@@ -448,7 +472,7 @@ func checksumSpecs() []recSpec {
 var cardCues = []string{
 	"kreditkarte", "kreditkartennummer", "kartennummer", "visa", "mastercard", "amex",
 	"american express", "credit card", "creditcard", "card number", "cardnumber", "debit",
-	"kartenzahlung", "karte", "card",
+	"kartenzahlung", "karte", "card", "uatp",
 }
 
 // compactIBAN removes spaces and tabs from a candidate IBAN and upper-cases it.
@@ -458,18 +482,20 @@ func compactIBAN(s string) string {
 
 // ibanPrefixLen shrinks a greedy spaced match to its longest valid prefix at a
 // group boundary, so trailing words that look like a short group are not
-// swallowed. It reports false when no prefix is a valid IBAN.
-func ibanPrefixLen(match string) (int, bool) {
-	end := len(match)
-	for end > 0 {
-		if ibanValid(compactIBAN(match[:end])) {
-			return end, true
+// swallowed, and returns the new end offset. It reports false when no prefix is
+// a valid IBAN.
+func ibanPrefixLen(text string, start, end int) (int, bool) {
+	match := text[start:end]
+	n := len(match)
+	for n > 0 {
+		if ibanValid(compactIBAN(match[:n])) {
+			return start + n, true
 		}
-		i := strings.LastIndexAny(match[:end], " \t")
+		i := strings.LastIndexAny(match[:n], " \t")
 		if i < 0 {
 			return 0, false
 		}
-		end = len(strings.TrimRight(match[:i], " \t"))
+		n = len(strings.TrimRight(match[:i], " \t"))
 	}
 	return 0, false
 }
@@ -562,39 +588,81 @@ func cardGroupingPlausible(match string) bool {
 	return eq(4, 4, 4, 4) || eq(4, 6, 5)
 }
 
-// cardPrefixLen shrinks a grouped match. A trailing group of three or four
-// digits behind a space is cut off when the digits before it are a valid card
-// number, even if all digits together pass Luhn as well. Otherwise the
-// longest valid prefix at a group boundary wins, and without one the whole
-// match is kept. A hyphenated number whose first group is a year (2024-0815-
-// 0001-0023) is a reference, not a card. It reports false when the digits are
-// not 13 to 19 or the match is such a reference.
-func cardPrefixLen(match string) (int, bool) {
+// cvvCues are the words that label a trailing group as a card security code.
+var cvvCues = []string{"cvv", "cvc", "cid", "prüfziffer", "pruefziffer", "prüfnummer", "sicherheitscode", "security code"}
+
+// cvvCueAfter reports whether a CVV label follows end closely.
+func cvvCueAfter(text string, end int) bool {
+	tail := text[end:]
+	if len(tail) > 24 {
+		tail = tail[:24]
+	}
+	tail = strings.ToLower(tail)
+	for _, c := range cvvCues {
+		if strings.Contains(tail, c) {
+			return true
+		}
+	}
+	return false
+}
+
+// cardPrefixLen refines a grouped match and returns the new end offset. A
+// trailing group behind a comma or slash is cut off. A trailing group of three
+// or four digits behind a space is cut off only when a CVV label follows and
+// the digits before it are a valid card number; without a label a valid
+// number of up to 19 digits stays whole, because masking too much is the safer
+// error. Otherwise the longest valid prefix at a group boundary wins, and
+// without one the whole match is kept. A hyphenated number whose first group is
+// a year (2024-0815-0001-0023) is a reference, not a card. It reports false
+// when the digits are not 13 to 19 or the match is such a reference.
+func cardPrefixLen(text string, start, end int) (int, bool) {
+	match := text[start:end]
 	if strings.Contains(match[:4+1], "-") {
 		if y, err := strconv.Atoi(match[:4]); err == nil && y >= 1900 && y <= 2100 {
 			return 0, false
 		}
 	}
-	if i := strings.LastIndexAny(match, " \t"); i > 0 && len(match)-i-1 >= 3 {
-		if digits, ok := onlyDigits(match[:i]); ok && len(digits) >= 13 && len(digits) <= 19 && luhnValid(digits) {
-			return i, true
+	valid := func(s string) bool {
+		digits, ok := onlyDigits(s)
+		return ok && len(digits) >= 13 && len(digits) <= 19 && luhnValid(digits)
+	}
+	if i := strings.LastIndexAny(match, " \t,/-"); i > 0 {
+		group := match[i+1:]
+		sepStart := i
+		for sepStart > 0 && strings.IndexByte(" \t,/", match[sepStart-1]) >= 0 {
+			sepStart--
+		}
+		sep := match[sepStart : i+1]
+		if len(group) >= 1 && len(group) <= 4 {
+			if strings.ContainsAny(sep, ",/") {
+				if digits, ok := onlyDigits(match[:sepStart]); !ok || len(digits) < 13 || len(digits) > 19 {
+					return 0, false
+				}
+				return start + sepStart, true
+			}
+			if len(group) >= 3 && cvvCueAfter(text, end) && valid(match[:sepStart]) {
+				return start + sepStart, true
+			}
 		}
 	}
-	end := len(match)
-	for end > 0 {
-		if digits, ok := onlyDigits(match[:end]); ok && len(digits) >= 13 && len(digits) <= 19 && luhnValid(digits) {
-			return end, true
+	if valid(match) {
+		return end, true
+	}
+	n := len(match)
+	for n > 0 {
+		if valid(match[:n]) {
+			return start + n, true
 		}
-		i := strings.LastIndexAny(match[:end], " \t-")
+		i := strings.LastIndexAny(match[:n], " \t-")
 		if i < 0 {
 			break
 		}
-		end = i
+		n = i
 	}
 	if digits, ok := onlyDigits(match); !ok || len(digits) < 13 || len(digits) > 19 {
 		return 0, false
 	}
-	return len(match), true
+	return end, true
 }
 
 // phoneStandsAlone rejects a phone number match that starts inside a word or

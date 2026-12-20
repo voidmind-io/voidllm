@@ -734,6 +734,9 @@ func developerNegatives() []sample {
 		"version 1.2.3.4 shipped",
 		"call A::B and Fa::Ca and std::map<int>",
 		"Ticket 2024-0815-001 and REF-2024-0815-001 closed",
+		"Am 01/02/2024 und 12/03/2023 war das Büro geschlossen.",
+		"code lz6311t475 wurde gebucht",
+		"Dr Dr Dr Dr Dr Dr Dr Dr Dr Dr",
 	}
 	out := make([]sample, 0, len(texts))
 	for _, t := range texts {
@@ -761,6 +764,14 @@ func formattingEdgeCases() []sample {
 		{"en", "Reisepass MRZ Zeile 2: {{DE_PASSPORT|C26311T473}}D<<9001011M2801013<<<<<<<<<<<<<<04"},
 		{"en", "link-local {{IP_ADDRESS|fe80::1}} and documentation {{IP_ADDRESS|2001::1}} are reachable."},
 		{"en", "Release notes mention version 1.2.3.4, but client IP: {{IP_ADDRESS|8.8.4.4}} sent the request."},
+		{"de", "Zwei Testkarten {{CREDIT_CARD|4111 1111 1111 1111}} {{CREDIT_CARD|5555 5555 5555 4444}} liegen vor."},
+		{"de", "Zwei Konten {{IBAN|DE89 3704 0044 0532 0130 00}} {{IBAN|GB82 WEST 1234 5698 7654 32}} sind hinterlegt."},
+		{"en", "Card {{CREDIT_CARD|4111 1111 1111 1111}}, 123 expires 12/29."},
+		{"en", "Card {{CREDIT_CARD|4111 1111 1111 1111}}/123 expires 12/29."},
+		{"en", "UATP {{CREDIT_CARD|135436789012345}} was used for the booking."},
+		{"de", "Tel. {{PHONE|030/12345678}} erreichbar bis 17 Uhr."},
+		{"de", "Büro {{PHONE|0711/123456}} oder mobil."},
+		{"de", "Reisepass {{DE_PASSPORT|c26311t47}} wurde kopiert."},
 	}
 	var out []sample
 	for _, p := range pos {
