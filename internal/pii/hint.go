@@ -46,6 +46,7 @@ var hintCodes = []hintCode{
 	{"DE_FUEHRERSCHEIN", "driving license"},
 	{"CH_AHV", "Swiss social security number"},
 	{"CH_UID", "Swiss company ID"},
+	{"AT_SVNR", "Austrian social security number"},
 }
 
 // SystemHint is the fixed text inserted into the system prompt of an

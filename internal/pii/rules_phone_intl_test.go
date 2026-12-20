@@ -1,6 +1,7 @@
 package pii
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -46,6 +47,24 @@ func TestRulesDetector_PhoneInternational(t *testing.T) {
 		{"developer id", "Snowflake 1797729593348 und 175512345678901", nil},
 		{"timestamp", "ts=1700000000 ms=1700000000123", nil},
 		{"decimal", "Preis +12.345678 Euro", nil},
+		{"trailing year retries prefix", "Tel: +49 30 12345678 2024", []string{"PHONE:+49 30 12345678"}},
+		{"shortened 00 prefix is no phone", "Konto 0045 4199 0701 5555 1234", []string{"CREDIT_CARD:0045 4199 0701 5555"}},
+		{"iso date after plus", "Stand +2024-12-20", nil},
+		{"compact timestamp after plus", "ts=+1700000000", nil},
+		{"plus decimal", "Preis +123456789.50 EUR", nil},
+		{"plus decimal comma", "Preis +123456789,50 EUR", nil},
+		{"parenthesized area code 030", "Rufen Sie (030) 12345678 an", []string{"PHONE:(030) 12345678"}},
+		{"parenthesized area code 0711", "(0711) 123456", []string{"PHONE:(0711) 123456"}},
+		{"parenthesized area code 089", "Tel (089) 1234567.", []string{"PHONE:(089) 1234567"}},
+		{"parenthesized year is no phone", "Stand (2024) 12345678", nil},
+		{"nbsp separators", "Mobil +41\u00a079\u00a0123\u00a045\u00a067 bitte", []string{"PHONE:+41\u00a079\u00a0123\u00a045\u00a067"}},
+		{"narrow nbsp separators", "Mobil +41\u202f79\u202f123\u202f45\u202f67 bitte", []string{"PHONE:+41\u202f79\u202f123\u202f45\u202f67"}},
+		{"plus one dots", "+1.212.555.0142", []string{"PHONE:+1.212.555.0142"}},
+		{"rfc 3966 extension", "tel:+41-79-123-45-67;ext=77", []string{"PHONE:+41-79-123-45-67;ext=77"}},
+		{"nanp cue after", "(212) 555-0142 (phone)", []string{"PHONE:(212) 555-0142"}},
+		{"nanp cue after far", "Order (212) 555-0142 shipped by tomorrow to the phone", nil},
+		{"nanp dotted version", "mobile build 212.555.0142.7", nil},
+		{"nanp dotted version before", "mobile build 1.212.555.0142", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -55,5 +74,22 @@ func TestRulesDetector_PhoneInternational(t *testing.T) {
 				t.Errorf("Find(%q) = %v, want %v", tt.text, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestPhoneExprFitsAnchoredMaxLen builds the longest text the phone expression
+// can match, with three byte separators and an RFC 3966 extension, and checks
+// that the anchored scan window is large enough for it.
+func TestPhoneExprFitsAnchoredMaxLen(t *testing.T) {
+	t.Parallel()
+	sep := "\u202f"
+	longest := "+123" + sep + "(0)" + sep + "(12345)" + sep + "1" + strings.Repeat(sep, 14) + "1" + " durchwahl: 12345"
+	if len(longest) > anchoredMaxLen {
+		t.Fatalf("longest phone form has %d bytes, anchoredMaxLen is %d", len(longest), anchoredMaxLen)
+	}
+	re := regexp.MustCompile(phoneExprExt)
+	loc := re.FindStringIndex(longest)
+	if loc == nil || loc[1] != len(longest) {
+		t.Errorf("phone expression matches %v of %d bytes", loc, len(longest))
 	}
 }

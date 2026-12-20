@@ -31,7 +31,7 @@ const (
 	// scanAtWindows runs the expression on windows around '@' bytes.
 	scanAtWindows
 	// scanAnchored runs an expression that starts with ^ at every position
-	// that holds a '0' or '+' and is not preceded by a word byte.
+	// that holds a '0', '+' or '(' and is not preceded by a word byte.
 	scanAnchored
 )
 
@@ -157,7 +157,7 @@ func (g *scanGroup) scan(text string, sc *scanState, emit func(start, end int) i
 	case scanAnchored:
 		cursor := 0
 		for i := 0; i < len(text); i++ {
-			if i < cursor || (text[i] != '0' && text[i] != '+') {
+			if i < cursor || (text[i] != '0' && text[i] != '+' && text[i] != '(') {
 				continue
 			}
 			if i > 0 && asciiWordByte(text[i-1]) {
@@ -200,7 +200,7 @@ func (g *scanGroup) regexEach(text string, lo, hi int, emit func(start, end int)
 }
 
 // anchoredMaxLen is the longest text a scanAnchored expression can match.
-const anchoredMaxLen = 56
+const anchoredMaxLen = 96
 
 // window is a byte range of the text that a regexp is run on.
 type window struct{ start, end int }

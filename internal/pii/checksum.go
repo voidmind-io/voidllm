@@ -372,7 +372,7 @@ func ean13Valid(digits string) bool {
 func ahvValid(match string) validation {
 	var b strings.Builder
 	for i := 0; i < len(match); i++ {
-		if c := match[i]; c != '.' && c != ' ' {
+		if c := match[i]; c >= '0' && c <= '9' {
 			b.WriteByte(c)
 		}
 	}
@@ -409,4 +409,40 @@ func uidValid(match string) validation {
 	}
 	check := (11 - sum%11) % 11
 	return boolValidation(check < 10 && check == digits[8])
+}
+
+// svnrValid checks an Austrian Versicherungsnummer, written "1237 010180" or
+// without the space: a three digit serial number from 100 to 999, the check
+// digit, and the birth date as DDMMYY. The check digit is the sum of the nine
+// other digits weighted 3, 7, 9, (check digit), 5, 8, 4, 2, 1, 6 modulo 11; a
+// remainder of 10 is never issued. Day and month must not be zero. They may
+// exceed 31 and 12, because a person with an unknown birth date gets a
+// placeholder date.
+func svnrValid(match string) validation {
+	var digits [10]int
+	n := 0
+	for i := 0; i < len(match); i++ {
+		c := match[i]
+		if c == ' ' {
+			continue
+		}
+		if c < '0' || c > '9' || n == len(digits) {
+			return validFail
+		}
+		digits[n] = int(c - '0')
+		n++
+	}
+	if n != len(digits) || digits[0] == 0 {
+		return validFail
+	}
+	if (digits[4] == 0 && digits[5] == 0) || (digits[6] == 0 && digits[7] == 0) {
+		return validFail
+	}
+	weights := [10]int{3, 7, 9, 0, 5, 8, 4, 2, 1, 6}
+	sum := 0
+	for i, w := range weights {
+		sum += w * digits[i]
+	}
+	check := sum % 11
+	return boolValidation(check < 10 && check == digits[3])
 }

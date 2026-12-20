@@ -59,7 +59,10 @@ func TestRulesDetector_CHAHV(t *testing.T) {
 		{"bad check digit compact", "AHV 7569217076986", nil},
 		{"longer digit run", "ID 75692170769851234", nil},
 		{"inside word", "abc7569217076985", nil},
-		{"after hyphen", "ID-7569217076985", nil},
+		{"after hyphen", "AHV-756.9217.0769.85", []string{"CH_AHV:756.9217.0769.85"}},
+		{"nbsp groups", "AHV 756\u00a09217\u202f0769 85", []string{"CH_AHV:756\u00a09217\u202f0769 85"}},
+		{"spaced groups", "AHV 756 9217 0769 85", []string{"CH_AHV:756 9217 0769 85"}},
+		{"letter after", "AHV 7569217076985é", nil},
 		{"timestamp", "ms 1700000000123", nil},
 		{"order number", "Bestellung 7561234 vom 12.03.2024", nil},
 		{"version", "Version 756.1.2.3", nil},
@@ -104,7 +107,55 @@ func TestRulesDetector_CHUID(t *testing.T) {
 		{"layout example is invalid", "Format CHE-123.456.789 gemaess UID", nil},
 		{"bad check digit", "CHE-100.155.213", nil},
 		{"inside word", "XCHE-100.155.212", nil},
+		{"after hyphen", "VAT-CHE-100.155.212", []string{"CH_UID:CHE-100.155.212"}},
+		{"nbsp groups", "CHE\u00a0100.155.212", []string{"CH_UID:CHE\u00a0100.155.212"}},
+		{"non ascii letter after suffix", "CHE-100.155.212 MWSTé", []string{"CH_UID:CHE-100.155.212"}},
+		{"letter after digits", "CHE-100.155.212é", nil},
 		{"too many digits", "CHE-100.155.2121", nil},
 		{"lower case prefix", "che-100.155.212", nil},
+	})
+}
+
+// TestSVNRValid covers the check digit of the Austrian Versicherungsnummer.
+// 1237 010180 is the worked example of the German Wikipedia article on the
+// Sozialversicherungsnummer and the doctest of the python-stdnum at.vnr
+// module; 1028 110433 is the example of the German Wikipedia article on the
+// Versicherungsnummer (person born 11 April 1933). 4562 150295 is built with
+// the algorithm described there (3, 7, 9, check digit, 5, 8, 4, 2, 1, 6).
+func TestSVNRValid(t *testing.T) {
+	t.Parallel()
+	valid := []string{"1237 010180", "1237010180", "1028 110433", "4562 150295"}
+	for _, v := range valid {
+		if svnrValid(v) != validPass {
+			t.Errorf("svnrValid(%q) rejected a valid number", v)
+		}
+	}
+	invalid := []string{"2237 010180", "1238 010180", "0237 010180", "1237 000180", "1237 010080", "1237 01018", "1237 0101800", "1237 01018a"}
+	for _, v := range invalid {
+		if svnrValid(v) != validFail {
+			t.Errorf("svnrValid(%q) accepted", v)
+		}
+	}
+}
+
+func TestRulesDetector_ATSVNR(t *testing.T) {
+	t.Parallel()
+	dachFindCases(t, []struct {
+		name string
+		text string
+		want []string
+	}{
+		{"spaced with cue", "SVNR: 1237 010180 laut e-card", []string{"AT_SVNR:1237 010180"}},
+		{"compact with cue", "Sozialversicherungsnummer 1237010180", []string{"AT_SVNR:1237010180"}},
+		{"other cue", "Versicherungsnummer 1028 110433 bitte", []string{"AT_SVNR:1028 110433"}},
+		{"ecard cue", "Meine e-card Nummer ist 1237 010180", []string{"AT_SVNR:1237 010180"}},
+		{"valid without cue", "Nummer 1237 010180 und 1237010180", nil},
+		{"bad check digit with cue", "SVNR: 2237 010180", nil},
+		{"impossible date with cue", "SVNR: 1237 000180", nil},
+		{"unix timestamp with cue", "SV-Nummer ts 1700000000", nil},
+		{"developer id", "SVNR Snowflake 1797729593348", nil},
+		{"longer run", "SVNR 12370101801", nil},
+		{"inside word", "SVNR x1237010180", nil},
+		{"order number", "Bestellnummer 4711 081524 geliefert", nil},
 	})
 }
