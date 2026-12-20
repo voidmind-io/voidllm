@@ -28,10 +28,15 @@ type nativeLane struct {
 	carry []byte
 	// tail is the last pseudonymLen-1 emitted bytes, for residualScan.
 	tail []byte
-	// escTail is the last raw bytes of an argument lane, for checkEscapes.
-	escTail []byte
+	// pend holds the unfinished JSON escape at the end of the last argument
+	// fragment, for normalizeEscapes.
+	pend []byte
 	// args marks a lane whose text is JSON, restored with escaping.
 	args bool
+	// auto marks a lane whose text is JSON only if it starts like a JSON
+	// object or array (custom tool input, which may also be free text). It is
+	// resolved by the first fragment with visible content.
+	auto bool
 	// eventType is the SSE event type of the delta events of this lane.
 	eventType string
 	// build renders a delta event carrying text; seq is the sequence number of
@@ -167,14 +172,14 @@ func (s *NativeStreamRestorer) restored(typ string, payload []byte) ([][]byte, e
 
 // lane returns the lane for key, creating it from the builder arguments on first
 // use.
-func (s *NativeStreamRestorer) lane(key, eventType string, args bool, build func(text string, seq jsonx.RawMessage) ([]byte, error)) (*nativeLane, error) {
+func (s *NativeStreamRestorer) lane(key, eventType string, args, auto bool, build func(text string, seq jsonx.RawMessage) ([]byte, error)) (*nativeLane, error) {
 	if l, ok := s.lanes[key]; ok {
 		return l, nil
 	}
 	if len(s.lanes) >= maxNativeLanes {
 		return nil, errStreamAborted
 	}
-	l := &nativeLane{args: args, eventType: eventType, build: build}
+	l := &nativeLane{args: args, auto: auto, eventType: eventType, build: build}
 	s.lanes[key] = l
 	return l, nil
 }
@@ -228,41 +233,61 @@ func isCanonicalPrefix(b []byte) bool {
 	return true
 }
 
-// escapedASCIIRe matches a JSON \u00XX escape.
-var escapedASCIIRe = regexp.MustCompile(`\\u00([0-9A-Fa-f]{2})`)
+// normalizeEscapes rewrites the JSON \u00XX escapes of a letter, digit or
+// underscore in an argument fragment to the plain character, which is the same
+// JSON string. Without it such a spelling would hide a pseudonym from the
+// hold-back and the restoration. An escape that is not complete at the end of
+// the fragment stays in pend and is released with the next fragment, so nothing
+// partial leaves the lane. Other escapes, including \\ pairs, are kept.
+func normalizeEscapes(pend *[]byte, frag string) string {
+	in := append(*pend, frag...)
+	out := make([]byte, 0, len(in))
+	i := 0
+	for i < len(in) {
+		if in[i] != '\\' {
+			out = append(out, in[i])
+			i++
+			continue
+		}
+		if i+1 >= len(in) {
+			break
+		}
+		if in[i+1] != 'u' {
+			out = append(out, in[i], in[i+1])
+			i += 2
+			continue
+		}
+		if i+6 > len(in) {
+			break
+		}
+		if v, err := strconv.ParseUint(string(in[i+2:i+6]), 16, 16); err == nil && isPseudonymChar(v) {
+			out = append(out, byte(v))
+		} else {
+			out = append(out, in[i:i+6]...)
+		}
+		i += 6
+	}
+	*pend = append([]byte(nil), in[i:]...)
+	return string(out)
+}
 
-// checkEscapes rejects a JSON fragment of a tool argument lane that spells a
-// pseudonym character (letter, digit or underscore) as a \uXXXX escape. Such a
-// spelling would pass the hold-back and the residual scan while a client that
-// decodes the JSON sees the pseudonym. tail carries the last bytes of the
-// previous fragment, because an escape can be split across events.
-func checkEscapes(tail *[]byte, frag string) error {
-	combined := string(*tail) + frag
-	for _, m := range escapedASCIIRe.FindAllStringSubmatch(combined, -1) {
-		v, err := strconv.ParseUint(m[1], 16, 8)
-		if err != nil {
-			return errStreamAborted
-		}
-		c := byte(v)
-		if c == '_' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' {
-			return errStreamAborted
-		}
-	}
-	const keep = len(`\u00XX`) - 1
-	if len(combined) > keep {
-		combined = combined[len(combined)-keep:]
-	}
-	*tail = []byte(combined)
-	return nil
+// isPseudonymChar reports whether code point v is a letter, digit or underscore
+// of the ASCII range, the characters a pseudonym is made of.
+func isPseudonymChar(v uint64) bool {
+	return v == '_' || v >= '0' && v <= '9' || v >= 'A' && v <= 'Z' || v >= 'a' && v <= 'z'
 }
 
 // push appends frag to the lane and returns the text that is safe to emit. Bytes
 // that could start a known pseudonym stay in the carry.
 func (s *NativeStreamRestorer) push(l *nativeLane, frag string) (string, error) {
-	if l.args {
-		if err := checkEscapes(&l.escTail, frag); err != nil {
-			return "", err
+	if l.auto {
+		if t := strings.TrimLeft(frag, " \t\r\n"); t != "" {
+			l.args = t[0] == '{' || t[0] == '['
+			l.auto = false
 		}
+	}
+	if l.args {
+		frag = normalizeEscapes(&l.pend, frag)
 	}
 	before := len(l.carry)
 	l.carry = append(l.carry, frag...)
@@ -287,6 +312,11 @@ func (s *NativeStreamRestorer) push(l *nativeLane, frag string) (string, error) 
 // pseudonym ("PII_" and more) is a truncated pseudonym and aborts the stream;
 // anything else (a trailing "P", for example) is ordinary text.
 func (s *NativeStreamRestorer) flush(l *nativeLane) (string, error) {
+	if len(l.pend) > 0 {
+		s.totalCarry += len(l.pend)
+		l.carry = append(l.carry, l.pend...)
+		l.pend = nil
+	}
 	if len(l.carry) == 0 {
 		return "", nil
 	}
@@ -468,7 +498,7 @@ func (s *NativeStreamRestorer) messagesLaneDelta(index int, delta map[string]jso
 	if err != nil || !ok {
 		return nil, errStreamAborted
 	}
-	l, err := s.lane(messagesLaneKey(index), "content_block_delta", args, messagesDeltaBuilder(index, dtype, field))
+	l, err := s.lane(messagesLaneKey(index), "content_block_delta", args, false, messagesDeltaBuilder(index, dtype, field))
 	if err != nil {
 		return nil, err
 	}
@@ -662,7 +692,7 @@ func (s *NativeStreamRestorer) responsesLaneDelta(typ, kind string, args, hasCon
 			ident[k] = v
 		}
 	}
-	l, err := s.lane(responsesLaneKey(kind, oi, ci), typ, args, responsesDeltaBuilder(typ, ident))
+	l, err := s.lane(responsesLaneKey(kind, oi, ci), typ, args, kind == "c", responsesDeltaBuilder(typ, ident))
 	if err != nil {
 		return nil, err
 	}

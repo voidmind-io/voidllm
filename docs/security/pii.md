@@ -77,6 +77,9 @@ Three further limits worth internalizing:
 - **You are not anonymous.** The API key, account, organization, and billing identity are known to the provider. Only identifiers of third parties *mentioned in the text* are masked.
 - **Stable pseudonyms allow pseudonymous profiling.** Determinism is required for multi-turn coherence, but it also means a provider can accumulate everything ever said about `PII_NM_cb0aaf...` across requests - a dossier without a name attached.
 - **Coverage is finite.** Only what the detectors recognize is masked. Everything else passes through in clear text.
+- **Native endpoints, replayed reasoning:** Anthropic `thinking` blocks and OpenAI `reasoning` items are signed or encrypted and cannot be rewritten. They are checked for originals and structured identifiers only, so a name that exists only in replayed reasoning (and nowhere else in the request) is not detected.
+- **Native endpoints, earlier turns:** a pseudonym from an earlier turn that the model echoes, and that this request did not issue, is not restored. It reaches the client as a pseudonym; it is never emitted in pieces.
+- **Native endpoints, numbers:** a number inside JSON (a tool input or tool output) cannot be replaced by a string pseudonym without changing its type. A number that a structured detector flags (card, IBAN digits, tax ID, phone) makes the request fail with `422`, as does a structured identifier in an object key. Long numeric values such as millisecond timestamps can trigger this.
 
 If you need the *statement* withheld, pseudonymization is the wrong tool. Do not send the prompt to an external provider at all - route it to a self-hosted model instead.
 

@@ -84,18 +84,39 @@ func checkVerbatim(texts []string, originals []string, detectors []Detector) err
 		if len(matcher.match([]rune(foldRunes(text)))) > 0 {
 			return errNativeBody
 		}
-		scrubbed := canonicalPseudonymRe.ReplaceAllString(text, " ")
-		for _, d := range detectors {
-			if _, nameBased := d.(*GazetteerDetector); nameBased {
-				continue
-			}
-			spans, err := d.Find(scrubbed)
-			if err != nil || len(spans) > 0 {
-				return errNativeBody
-			}
+		if hit, err := structuredHit(detectors, text); err != nil || hit {
+			return errNativeBody
 		}
 	}
 	return nil
+}
+
+// isNameBased reports whether d finds names or words from lists instead of
+// structured identifiers. Such detectors are too imprecise for text that cannot
+// be rewritten (replayed reasoning) and for object keys.
+func isNameBased(d Detector) bool {
+	_, gazetteer := d.(*GazetteerDetector)
+	return gazetteer
+}
+
+// structuredHit reports whether any structured-identifier detector (every
+// detector that is not name based) finds PII in text. Canonical pseudonyms are
+// blanked out first, so a pseudonym issued by this proxy never triggers one.
+func structuredHit(detectors []Detector, text string) (bool, error) {
+	scrubbed := canonicalPseudonymRe.ReplaceAllString(text, " ")
+	for _, d := range detectors {
+		if isNameBased(d) {
+			continue
+		}
+		spans, err := d.Find(scrubbed)
+		if err != nil {
+			return false, err
+		}
+		if len(spans) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // anonymizeNative is the testable core of AnonymizeNative. originals is
@@ -110,7 +131,7 @@ func anonymizeNative(format NativeFormat, body []byte, detectors []Detector, rep
 		return nil, errNativeBody
 	}
 
-	w := &nativeWalker{detect: newDetectFunc(detectors, replace)}
+	w := &nativeWalker{detect: newDetectFunc(detectors, replace), detectors: detectors}
 	var touched bool
 	var err error
 	switch format {
@@ -152,6 +173,9 @@ var anthropicToolTypeRe = regexp.MustCompile(`^(custom|bash_[0-9]{8}|text_editor
 // any unexpected shape.
 type nativeWalker struct {
 	detect func(string) (string, bool, error)
+	// detectors are the detectors behind detect, for the structured-only checks
+	// of object keys and numbers.
+	detectors []Detector
 	// verbatim collects text that is forwarded unchanged because the provider
 	// signed or encrypted it. It is checked against the originals found in the
 	// whole request once the walk is complete.
@@ -193,12 +217,63 @@ func (w *nativeWalker) text(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error
 	return out, true, nil
 }
 
+// maxJSONNesting bounds how many levels of JSON-in-a-string are decoded.
+const maxJSONNesting = 8
+
+// minNumberDigits is the digit count from which a number literal is checked
+// for structured identifiers; shorter numbers cannot be a card, IBAN, tax ID
+// or phone number.
+const minNumberDigits = 7
+
+// scanJSON pseudonymizes the string values of the valid JSON document src in
+// place. Values that are themselves JSON documents are decoded and scanned the
+// same way, up to maxJSONNesting levels. Keys and number literals cannot be
+// replaced by a pseudonym without changing the document, so a structured
+// identifier in a key or in a number is rejected instead; names in keys are
+// ignored. Key order and formatting are kept.
+func (w *nativeWalker) scanJSON(src string, depth int) (string, bool, error) {
+	return mapJSONStrings(src, func(v string, isKey bool) (string, bool, error) {
+		if isKey {
+			if hit, err := structuredHit(w.detectors, v); err != nil || hit {
+				return "", false, errNativeBody
+			}
+			return v, false, nil
+		}
+		if depth < maxJSONNesting && looksLikeJSON(v) {
+			return w.scanJSON(v, depth+1)
+		}
+		replaced, hit, err := w.detect(v)
+		if err != nil {
+			return "", false, errNativeBody
+		}
+		return replaced, hit, nil
+	}, func(lit string) error {
+		if digitCount(lit) < minNumberDigits {
+			return nil
+		}
+		if hit, err := structuredHit(w.detectors, lit); err != nil || hit {
+			return errNativeBody
+		}
+		return nil
+	})
+}
+
+// digitCount returns the number of ASCII digits in s.
+func digitCount(s string) int {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			n++
+		}
+	}
+	return n
+}
+
 // jsonText pseudonymizes a string value that may hold serialized JSON (tool
-// call arguments and results). When the string is valid JSON, its string values
-// are decoded, scanned and re-encoded in place, so escaped spellings such as
-// \u0061lice@example.com are seen decoded; keys, order and formatting stay as
-// sent, and only a string that was rewritten is re-encoded. Anything else is
-// scanned as plain text.
+// call arguments and results). When the string is valid JSON it is scanned with
+// scanJSON, so escaped spellings such as \u0061lice@example.com are seen
+// decoded and key order and formatting stay as sent. Anything else is scanned
+// as plain text.
 func (w *nativeWalker) jsonText(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
 	if !isJSONString(raw) {
 		return nil, false, errNativeBody
@@ -210,16 +285,7 @@ func (w *nativeWalker) jsonText(raw jsonx.RawMessage) (jsonx.RawMessage, bool, e
 	if !looksLikeJSON(s) {
 		return w.text(raw)
 	}
-	out, did, err := mapJSONStrings(s, func(v string, isKey bool) (string, bool, error) {
-		replaced, hit, err := w.detect(v)
-		if err != nil || (isKey && hit) {
-			return "", false, errNativeBody
-		}
-		if isKey {
-			return v, false, nil
-		}
-		return replaced, hit, nil
-	})
+	out, did, err := w.scanJSON(s, 1)
 	if err != nil {
 		return nil, false, errNativeBody
 	}
@@ -241,14 +307,28 @@ func looksLikeJSON(s string) bool {
 
 // mapJSONStrings calls fn for every string literal of the valid JSON document
 // src, decoded, and splices the result of those that fn reports as changed back
-// into src. Everything else, including key order and whitespace, is kept
-// byte for byte. isKey tells an object key from a value.
-func mapJSONStrings(src string, fn func(v string, isKey bool) (string, bool, error)) (string, bool, error) {
+// into src. Everything else, including key order and whitespace, is kept byte
+// for byte. isKey tells an object key from a value. num, when not nil, is
+// called with every number literal and may reject the document.
+func mapJSONStrings(src string, fn func(v string, isKey bool) (string, bool, error), num func(lit string) error) (string, bool, error) {
 	var b strings.Builder
 	changed := false
 	for i := 0; i < len(src); {
-		if src[i] != '"' {
-			b.WriteByte(src[i])
+		c := src[i]
+		if c != '"' {
+			if num != nil && (c == '-' || c >= '0' && c <= '9') {
+				j := i + 1
+				for j < len(src) && (src[j] >= '0' && src[j] <= '9' || src[j] == '.' || src[j] == 'e' || src[j] == 'E' || src[j] == '+' || src[j] == '-') {
+					j++
+				}
+				if err := num(src[i:j]); err != nil {
+					return "", false, err
+				}
+				b.WriteString(src[i:j])
+				i = j
+				continue
+			}
+			b.WriteByte(c)
 			i++
 			continue
 		}
@@ -291,14 +371,21 @@ func mapJSONStrings(src string, fn func(v string, isKey bool) (string, bool, err
 	return b.String(), changed, nil
 }
 
-// leaves pseudonymizes every string leaf of an arbitrary JSON value. Object
-// keys are never rewritten; PII in a key is rejected.
+// leaves pseudonymizes every string of an arbitrary JSON value with scanJSON:
+// nested JSON documents are decoded, keys and numbers are checked for
+// structured identifiers.
 func (w *nativeWalker) leaves(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
-	out, did, err := scanStringLeaves(raw, w.detect)
+	if !jsonx.Valid(raw) {
+		return nil, false, errNativeBody
+	}
+	out, did, err := w.scanJSON(string(raw), 1)
 	if err != nil {
 		return nil, false, errNativeBody
 	}
-	return out, did, nil
+	if !did {
+		return raw, false, nil
+	}
+	return jsonx.RawMessage(out), true, nil
 }
 
 // object decodes raw as a JSON object, lets fn edit it, and re-encodes it when
@@ -603,7 +690,11 @@ func (w *nativeWalker) messagesBlock(raw jsonx.RawMessage, ctx blockContext) (js
 		}
 		switch {
 		case typ == "text":
-			changed, err := field(m, "text", w.text)
+			textFn := w.text
+			if ctx == blockContextToolResult {
+				textFn = w.jsonText
+			}
+			changed, err := field(m, "text", textFn)
 			if err != nil {
 				return false, err
 			}
@@ -788,7 +879,7 @@ func (w *nativeWalker) responsesItem(m map[string]jsonx.RawMessage) (bool, error
 			if isJSONString(c) {
 				return w.text(c)
 			}
-			return w.array(c, w.responsesPart)
+			return w.array(c, w.responsesPart(false))
 		})
 		if err != nil {
 			return false, err
@@ -810,7 +901,7 @@ func (w *nativeWalker) responsesItem(m map[string]jsonx.RawMessage) (bool, error
 			if isJSONString(o) {
 				return w.jsonText(o)
 			}
-			return w.array(o, w.responsesPart)
+			return w.array(o, w.responsesPart(true))
 		})
 		if err != nil {
 			return false, err
@@ -832,7 +923,7 @@ func (w *nativeWalker) responsesItem(m map[string]jsonx.RawMessage) (bool, error
 			if isJSONString(o) {
 				return w.jsonText(o)
 			}
-			return w.array(o, w.responsesPart)
+			return w.array(o, w.responsesPart(true))
 		})
 		if err != nil {
 			return false, err
@@ -847,32 +938,39 @@ func (w *nativeWalker) responsesItem(m map[string]jsonx.RawMessage) (bool, error
 	return false, errNativeBody
 }
 
-// responsesPart walks one content part of a message or a function output. Only
-// text parts are accepted; images, files and audio are rejected.
-func (w *nativeWalker) responsesPart(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
-	return w.object(raw, func(m map[string]jsonx.RawMessage) (bool, error) {
-		typ, err := typeOf(m)
-		if err != nil {
-			return false, err
-		}
-		switch typ {
-		case "input_text", "output_text":
-			changed, err := field(m, "text", w.text)
+// responsesPart returns the walker of one content part of a message or a tool
+// output. Only text parts are accepted; images, files and audio are rejected.
+// When toolOutput is set, text that holds serialized JSON is scanned as JSON.
+func (w *nativeWalker) responsesPart(toolOutput bool) func(jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+	textFn := w.text
+	if toolOutput {
+		textFn = w.jsonText
+	}
+	return func(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		return w.object(raw, func(m map[string]jsonx.RawMessage) (bool, error) {
+			typ, err := typeOf(m)
 			if err != nil {
 				return false, err
 			}
-			did, err := w.rest(m, "type", "text")
-			return changed || did, err
-		case "refusal":
-			changed, err := field(m, "refusal", w.text)
-			if err != nil {
-				return false, err
+			switch typ {
+			case "input_text", "output_text":
+				changed, err := field(m, "text", textFn)
+				if err != nil {
+					return false, err
+				}
+				did, err := w.rest(m, "type", "text")
+				return changed || did, err
+			case "refusal":
+				changed, err := field(m, "refusal", w.text)
+				if err != nil {
+					return false, err
+				}
+				did, err := w.rest(m, "type", "refusal")
+				return changed || did, err
 			}
-			did, err := w.rest(m, "type", "refusal")
-			return changed || did, err
-		}
-		return false, errNativeBody
-	})
+			return false, errNativeBody
+		})
+	}
 }
 
 // reasoningItem validates a reasoning item. Its encrypted content is opaque and

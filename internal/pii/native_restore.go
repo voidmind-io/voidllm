@@ -124,28 +124,36 @@ type treePos struct {
 // the decoded string values of that document, so escaped spellings of a
 // pseudonym are restored (or rejected) too.
 func (f *Filter) restoreString(s, key string) (string, bool, error) {
-	if key == "arguments" || key == "input" {
-		if looksLikeJSON(s) {
-			return mapJSONStrings(s, func(v string, isKey bool) (string, bool, error) {
-				if canonicalPseudonymRe.MatchString(v) && isKey {
-					return "", false, errNativeRestore
-				}
-				if isKey {
-					return v, false, nil
-				}
-				restored := f.restoreText(v)
-				if canonicalPseudonymRe.MatchString(restored) {
-					return "", false, errNativeRestore
-				}
-				return restored, restored != v, nil
-			})
-		}
+	if (key == "arguments" || key == "input") && looksLikeJSON(s) {
+		return f.restoreJSON(s, 1)
 	}
 	restored := f.restoreText(s)
 	if canonicalPseudonymRe.MatchString(restored) {
 		return "", false, errNativeRestore
 	}
 	return restored, restored != s, nil
+}
+
+// restoreJSON restores the string values of the JSON document src in place,
+// descending into values that are JSON documents themselves up to
+// maxJSONNesting levels.
+func (f *Filter) restoreJSON(src string, depth int) (string, bool, error) {
+	return mapJSONStrings(src, func(v string, isKey bool) (string, bool, error) {
+		if isKey {
+			if canonicalPseudonymRe.MatchString(v) {
+				return "", false, errNativeRestore
+			}
+			return v, false, nil
+		}
+		if depth < maxJSONNesting && looksLikeJSON(v) {
+			return f.restoreJSON(v, depth+1)
+		}
+		restored := f.restoreText(v)
+		if canonicalPseudonymRe.MatchString(restored) {
+			return "", false, errNativeRestore
+		}
+		return restored, restored != v, nil
+	}, nil)
 }
 
 // restoreTreeDepth is the depth-bounded implementation of restoreTree.

@@ -239,33 +239,188 @@ func TestCanonicalHoldBack(t *testing.T) {
 
 func TestNativeStream_EscapedPseudonymCharsInArguments(t *testing.T) {
 	t.Parallel()
-	f, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
-	frag := func(s string) sseEvent {
-		return sseEvent{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":` + nativeJSONString(t, s) + `}}`}
+	const quoted = `Max "Mad" Mustermann`
+	_, ps := nativeFilterWith(t, "EMAIL", nativeTestEmail, "NAME", quoted)
+	escP := strings.Replace(ps[0], "PI", bsu+"0050I", 1)
+	escName := strings.Replace(ps[1], "_", bsu+"005f", 1)
+	foreign := strings.Replace("PII_EM_0123456789abcdef01234567", "PI", bsu+"0050I", 1)
+	args := func(frags ...string) []sseEvent {
+		var evs []sseEvent
+		for _, fr := range frags {
+			evs = append(evs, sseEvent{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":` + nativeJSONString(t, fr) + `}}`})
+		}
+		return append(evs, sseEvent{"content_block_stop", `{"type":"content_block_stop","index":0}`})
 	}
+	partial := func(out string) string {
+		return deltaText(t, clientEvents(t, out), "content_block_delta", "delta", "partial_json")
+	}
+
+	t.Run("escaped known pseudonym is restored, split at every position", func(t *testing.T) {
+		t.Parallel()
+		full := `{"to":"` + escP + `","who":"` + escName + `"}`
+		for _, frags := range splitVariants(full) {
+			g, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail, "NAME", quoted)
+			out, _, err := feedNative(NewNativeStreamRestorer(g, NativeMessages), args(frags...))
+			if err != nil {
+				t.Fatalf("frags %q: %v", frags, err)
+			}
+			var parsed struct{ To, Who string }
+			if err := jsonx.Unmarshal([]byte(partial(out)), &parsed); err != nil || parsed.To != nativeTestEmail || parsed.Who != quoted {
+				t.Fatalf("frags %q: %q (%v)", frags, partial(out), err)
+			}
+			if strings.Contains(out, "PII_") {
+				t.Fatalf("frags %q: pseudonym leaked", frags)
+			}
+		}
+	})
+	t.Run("escaped unknown pseudonym aborts without partial output", func(t *testing.T) {
+		t.Parallel()
+		g, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
+		out, _, err := feedNative(NewNativeStreamRestorer(g, NativeMessages), args(`{"a":"`+foreign+`"}`))
+		if err == nil || strings.Contains(out, "PII") || strings.Contains(out, "0050") {
+			t.Fatalf("out=%q err=%v", out, err)
+		}
+	})
+	t.Run("incomplete escape is held back", func(t *testing.T) {
+		t.Parallel()
+		g, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
+		out, _, err := feedNative(NewNativeStreamRestorer(g, NativeMessages), args(`{"a":"x` + bsu + `00`)[:1])
+		if err != nil || strings.Contains(out, bsu) || !strings.Contains(out, `{\"a\":\"x`) {
+			t.Fatalf("out=%q err=%v", out, err)
+		}
+	})
+	t.Run("ordinary escapes pass unchanged", func(t *testing.T) {
+		t.Parallel()
+		g, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
+		in := `{"a":"` + bsu + `00fc` + bsu + `00e9 \n \"q\" \\u0041"}`
+		out, _, err := feedNative(NewNativeStreamRestorer(g, NativeMessages), args(in))
+		if err != nil || partial(out) != in {
+			t.Fatalf("got %q want %q (%v)", partial(out), in, err)
+		}
+	})
+	t.Run("custom tool input as JSON is restored with escaping", func(t *testing.T) {
+		t.Parallel()
+		g, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail, "NAME", quoted)
+		full := `{"who":"` + escName + `"}`
+		var evs []sseEvent
+		for i, fr := range []string{full[:9], full[9:20], full[20:]} {
+			evs = append(evs, sseEvent{"response.custom_tool_call_input.delta", fmt.Sprintf(`{"type":"response.custom_tool_call_input.delta","sequence_number":%d,"item_id":"i","output_index":1,"delta":%s}`, i, nativeJSONString(t, fr))})
+		}
+		out, _, err := feedNative(NewNativeStreamRestorer(g, NativeResponses), evs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := deltaText(t, clientEvents(t, out), "response.custom_tool_call_input.delta", "", "delta")
+		var parsed struct{ Who string }
+		if err := jsonx.Unmarshal([]byte(got), &parsed); err != nil || parsed.Who != quoted {
+			t.Fatalf("got %q (%v)", got, err)
+		}
+	})
+	t.Run("custom tool input as free text keeps quotes", func(t *testing.T) {
+		t.Parallel()
+		g, _ := nativeFilterWith(t, "NAME", quoted)
+		ps2, _ := g.pseudonymFor("NAME", quoted)
+		full := "owner: " + ps2 + "\n"
+		ev := sseEvent{"response.custom_tool_call_input.delta", `{"type":"response.custom_tool_call_input.delta","output_index":1,"delta":` + nativeJSONString(t, full) + `}`}
+		out, _, err := feedNative(NewNativeStreamRestorer(g, NativeResponses), []sseEvent{ev})
+		got := deltaText(t, clientEvents(t, out), "response.custom_tool_call_input.delta", "", "delta")
+		if err != nil || got != "owner: "+quoted+"\n" {
+			t.Fatalf("got %q (%v)", got, err)
+		}
+	})
+	t.Run("custom tool input with an escaped foreign pseudonym aborts", func(t *testing.T) {
+		t.Parallel()
+		g, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
+		ev := sseEvent{"response.custom_tool_call_input.delta", `{"type":"response.custom_tool_call_input.delta","output_index":1,"delta":` + nativeJSONString(t, `{"a":"`+foreign+`"}`) + `}`}
+		out, _, err := feedNative(NewNativeStreamRestorer(g, NativeResponses), []sseEvent{ev})
+		if err == nil || strings.Contains(out, "PII") {
+			t.Fatalf("out=%q err=%v", out, err)
+		}
+	})
+}
+
+func TestAnonymizeNative_JSONTextInParts(t *testing.T) {
+	t.Parallel()
+	inner := `{"to":"` + bsu + `0061lice@example.com"}`
 	tests := []struct {
-		name  string
-		frags []string
-		bad   bool
+		name   string
+		format NativeFormat
+		body   string
 	}{
-		{"escaped P", []string{`{"a":"` + bsu + `0050II_EM_`}, true},
-		{"escape split across events", []string{`{"a":"` + bsu + `00`, `50II"}`}, true},
-		{"escaped underscore", []string{`{"a":"PII` + bsu + `005f"}`}, true},
-		{"escaped umlaut is fine", []string{`{"a":"` + bsu + `00fc` + bsu + `00e9 \n"}`}, false},
-		{"escaped quote is fine", []string{`{"a":"say \"hi\""}`}, false},
+		{"function_call_output parts", NativeResponses, `{"model":"m","input":[{"type":"function_call_output","call_id":"c","output":[{"type":"input_text","text":` + nativeJSONString(t, inner) + `}]}]}`},
+		{"custom_tool_call_output parts", NativeResponses, `{"model":"m","input":[{"type":"custom_tool_call_output","call_id":"c","output":[{"type":"input_text","text":` + nativeJSONString(t, inner) + `}]}]}`},
+		{"tool_result text blocks", NativeMessages, `{"model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"text","text":` + nativeJSONString(t, inner) + `}]}]}]}`},
+		{"doubly nested JSON in string", NativeResponses, `{"model":"m","input":[{"type":"function_call","call_id":"c","name":"f","arguments":` + nativeJSONString(t, `{"payload":`+nativeJSONString(t, inner)+`}`) + `}]}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			var events []sseEvent
-			for _, fr := range tt.frags {
-				events = append(events, frag(fr))
+			out, _, err := anonNative(t, tt.format, tt.body)
+			if err != nil {
+				t.Fatalf("AnonymizeNative: %v", err)
 			}
-			_, _, err := feedNative(NewNativeStreamRestorer(f, NativeMessages), events)
-			if (err != nil) != tt.bad {
-				t.Fatalf("err = %v, bad = %t", err, tt.bad)
+			if strings.Contains(strings.ToLower(out), "alice@example") || strings.Contains(out, "0061lice") || !strings.Contains(out, "PII_EM_") {
+				t.Errorf("original reached the output: %s", out)
 			}
 		})
 	}
-	_ = fmt.Sprint
+}
+
+func TestAnonymizeNative_NumbersAndKeys(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		format  NativeFormat
+		body    string
+		wantErr bool
+	}{
+		{"card number in tool_use input", NativeMessages, `{"model":"m","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"pay","input":{"card_number":4111111111111111}}]}]}`, true},
+		{"card number in JSON tool output", NativeResponses, `{"model":"m","input":[{"type":"function_call_output","call_id":"c","output":"{\"card_number\":4111111111111111}"}]}`, true},
+		{"card number in tool_result string", NativeMessages, `{"model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"{\"n\":[4111111111111111]}"}]}]}`, true},
+		{"card number in a top-level field", NativeMessages, `{"model":"m","messages":[],"metadata":{"n":4111111111111111}}`, true},
+		{"short numbers are fine", NativeMessages, `{"model":"m","max_tokens":4096,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"x","input":{"n":42,"f":1.5e3,"neg":-7}}]}]}`, false},
+		{"pseudonym as key is fine", NativeResponses, `{"model":"m","input":[{"type":"function_call_output","call_id":"c","output":"{\"PII_EM_0123456789abcdef01234567\":\"processed\"}"}]}`, false},
+		{"pseudonym as key in tool input is fine", NativeMessages, `{"model":"m","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"x","input":{"PII_EM_0123456789abcdef01234567":"processed"}}]}]}`, false},
+		{"email as key is rejected", NativeResponses, `{"model":"m","input":[{"type":"function_call_output","call_id":"c","output":"{\"` + nativeTestEmail + `\":1}"}]}`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			out, _, err := anonNative(t, tt.format, tt.body)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %t (%s)", err, tt.wantErr, out)
+			}
+		})
+	}
+}
+
+func TestAnonymizeNative_MalformedContextManagement(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		format  NativeFormat
+		body    string
+		wantErr bool
+	}{
+		{"messages as array", NativeMessages, `{"model":"m","messages":[],"context_management":[{"type":"compact_20260112"}]}`, true},
+		{"messages as string", NativeMessages, `{"model":"m","messages":[],"context_management":"compact"}`, true},
+		{"messages edits as object", NativeMessages, `{"model":"m","messages":[],"context_management":{"edits":{"type":"compact_20260112"}}}`, true},
+		{"messages edit without type", NativeMessages, `{"model":"m","messages":[],"context_management":{"edits":[{}]}}`, true},
+		{"messages object without edits", NativeMessages, `{"model":"m","messages":[],"context_management":{}}`, false},
+		{"messages null", NativeMessages, `{"model":"m","messages":[],"context_management":null}`, false},
+		{"responses as object", NativeResponses, `{"model":"m","input":"x","context_management":{"type":"compaction","compact_threshold":1}}`, true},
+		{"responses entry without type", NativeResponses, `{"model":"m","input":"x","context_management":[{}]}`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, err := anonNative(t, tt.format, tt.body)
+			if tt.wantErr && !errors.Is(err, ErrNativeUnsupported) {
+				t.Fatalf("err = %v, want ErrNativeUnsupported", err)
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
 }
