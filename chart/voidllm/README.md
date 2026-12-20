@@ -58,8 +58,10 @@ secrets:
 
 ### Behind an outbound proxy
 
-VoidLLM honors the standard proxy variables for all outbound connections. Set
-them through `secrets.extraEnv`, which is mounted into the pod as environment
+VoidLLM honors the standard proxy variables for model providers, health probes,
+the license heartbeat, the update check and the price catalog. MCP servers, alert
+destinations and per-organization SSO connect directly unless
+`settings.network.proxy_guarded_destinations` is enabled. Set the variables through `secrets.extraEnv`, which is mounted into the pod as environment
 variables (the proxy URL may contain credentials, so it is stored in the Secret):
 
 ```yaml
@@ -71,7 +73,7 @@ secrets:
 
 Keep in-cluster services (the database, Redis, internal MCP servers and
 self-hosted model servers) in `NO_PROXY`. To switch off the release check against
-GitHub, add `VOIDLLM_SETTINGS_UPDATE_CHECK: "false"` to `secrets.extraEnv`. See the
+GitHub, add `VOIDLLM_SETTINGS_UPDATE_CHECK: "false"` to `secrets.extraEnv`. To route MCP, alert and SSO destinations through the proxy too, add `VOIDLLM_SETTINGS_NETWORK_PROXY_GUARDED_DESTINATIONS: "true"`. See the
 [configuration reference](../../docs/configuration.md#outbound-proxy).
 
 ### With PostgreSQL

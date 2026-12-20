@@ -28,6 +28,12 @@ type SSRFPolicy struct {
 	// AllowedPrefixes lists addresses and CIDR ranges that may be reached even
 	// though they are internal.
 	AllowedPrefixes []netip.Prefix
+	// ProxyGuarded routes requests through the outbound proxy
+	// (HTTPS_PROXY, HTTP_PROXY, NO_PROXY) when set. Off by default: a proxy
+	// resolves the target itself, so the address actually connected to cannot be
+	// verified, and these destinations connect directly with the dial-time
+	// guard instead (settings.network.proxy_guarded_destinations).
+	ProxyGuarded bool
 	// AllowedHosts lists host names that may be reached even though they
 	// resolve to internal addresses. An entry is an exact name or, with a
 	// leading dot, any subdomain of that name. Names are lower case.
@@ -149,8 +155,9 @@ type hostResolver interface {
 }
 
 // SSRFTransport is an http.RoundTripper that refuses requests to internal
-// destinations according to its SSRFPolicy, and honors HTTPS_PROXY, HTTP_PROXY
-// and NO_PROXY. It decides per request and keeps no state that one request
+// destinations according to its SSRFPolicy. It ignores the proxy environment
+// unless policy.ProxyGuarded is set, in which case it honors HTTPS_PROXY,
+// HTTP_PROXY and NO_PROXY. It decides per request and keeps no state that one request
 // could use to relax the checks of another:
 //
 //   - A request no proxy applies to is sent on the direct transport, whose
@@ -164,7 +171,7 @@ type hostResolver interface {
 //     nothing else.
 //
 // The proxy resolves the target again, so DNS rebinding through a proxy is not
-// fully excluded; list internal servers in NO_PROXY.
+// fully excluded, which is why the proxy is opt-in for these destinations.
 type SSRFTransport struct {
 	policy   SSRFPolicy
 	proxyFn  func(*http.Request) (*url.URL, error)
@@ -197,6 +204,9 @@ func NewSSRFSafeTransport(policy SSRFPolicy, opts ...TransportOption) *SSRFTrans
 // process environment (which http.ProxyFromEnvironment reads only once) nor
 // real DNS.
 func newSSRFTransport(policy SSRFPolicy, proxyFn func(*http.Request) (*url.URL, error), resolver hostResolver, opts ...TransportOption) *SSRFTransport {
+	if !policy.ProxyGuarded {
+		proxyFn = func(*http.Request) (*url.URL, error) { return nil, nil }
+	}
 	s := &SSRFTransport{
 		policy:   policy,
 		proxyFn:  proxyFn,
@@ -272,12 +282,23 @@ func (s *SSRFTransport) checkProxiedTarget(ctx context.Context, host string) err
 	if addr, err := netip.ParseAddr(zoneFree(host)); err == nil {
 		return s.policy.checkAddr(addr)
 	}
-	if s.policy.allowsName(host) {
-		return nil
-	}
+	allowedName := s.policy.allowsName(host)
 	addrs, err := s.resolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
+		if allowedName {
+			// The proxy resolves the name itself; an allowlisted name is
+			// trusted to be internal, only metadata is refused below.
+			return nil
+		}
 		return fmt.Errorf("resolve proxied target: %w", err)
+	}
+	if allowedName {
+		for _, a := range addrs {
+			if a.WithZone("").Unmap() == cloudMetadataAddr {
+				return ErrDialMetadataBlocked
+			}
+		}
+		return nil
 	}
 	if len(addrs) == 0 {
 		return ErrDialInternalBlocked

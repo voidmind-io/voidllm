@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -126,6 +127,11 @@ func (l *countingListener) Accept() (net.Conn, error) {
 
 func setupSSOTestApp(t *testing.T, dsn string, logOut io.Writer) (*fiber.App, string) {
 	t.Helper()
+	return setupSSOTestAppWithPolicy(t, dsn, logOut, mcp.SSRFPolicy{})
+}
+
+func setupSSOTestAppWithPolicy(t *testing.T, dsn string, logOut io.Writer, allowlist mcp.SSRFPolicy) (*fiber.App, string) {
+	t.Helper()
 
 	ctx := context.Background()
 	database, err := db.Open(ctx, config.DatabaseConfig{
@@ -145,13 +151,14 @@ func setupSSOTestApp(t *testing.T, dsn string, logOut io.Writer) (*fiber.App, st
 
 	keyCache := cache.New[string, auth.KeyInfo]()
 	handler := &admin.Handler{
-		Resolver:      noLookupResolver{},
-		DB:            database,
-		HMACSecret:    testHMACSecret,
-		EncryptionKey: testEncryptionKey,
-		KeyCache:      keyCache,
-		License:       license.NewHolder(license.Verify("", true)),
-		Log:           slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Resolver:         noLookupResolver{},
+		DB:               database,
+		HMACSecret:       testHMACSecret,
+		EncryptionKey:    testEncryptionKey,
+		KeyCache:         keyCache,
+		License:          license.NewHolder(license.Verify("", true)),
+		PrivateAllowlist: allowlist,
+		Log:              slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
 	app := fiber.New()
 	admin.RegisterRoutes(app, handler, keyCache, testHMACSecret, nil)
@@ -384,5 +391,38 @@ func TestSSODiscoveryClient_BodySizeLimit(t *testing.T) {
 	defer resp2.Body.Close()
 	if m, err := io.Copy(io.Discard, resp2.Body); err != nil || m != 1<<20 {
 		t.Errorf("exactly-at-limit body: read %d, err %v; want full read without error", m, err)
+	}
+}
+
+// TestTestSSOConnection_AllowlistedPrivateIssuer verifies that the issuer
+// pre-check honors settings.network.allowed_private_hosts: a loopback issuer
+// is refused without an allowlist, and with one it passes the pre-check and
+// reaches discovery (which then fails on the test server's certificate).
+func TestTestSSOConnection_AllowlistedPrivateIssuer(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.NotFound(w, nil)
+	}))
+	t.Cleanup(srv.Close)
+
+	tests := []struct {
+		name       string
+		allowlist  mcp.SSRFPolicy
+		wantStatus int
+	}{
+		{"no allowlist", mcp.SSRFPolicy{}, http.StatusBadRequest},
+		{"allowlisted prefix", mcp.SSRFPolicy{AllowedPrefixes: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}, http.StatusOK},
+		{"other prefix", mcp.SSRFPolicy{AllowedPrefixes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}, http.StatusBadRequest},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			app, key := setupSSOTestAppWithPolicy(t, "file:TestSSOAllowlist"+string(rune('a'+i))+"?mode=memory&cache=private", io.Discard, tc.allowlist)
+			status, body := postSSOTest(t, app, key, srv.URL)
+			if status != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body: %s", status, tc.wantStatus, body)
+			}
+		})
 	}
 }

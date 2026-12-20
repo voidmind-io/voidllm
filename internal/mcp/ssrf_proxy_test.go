@@ -107,6 +107,8 @@ func TestSSRFSafeTransportProxy(t *testing.T) {
 		{name: "allowlist IP does not cover neighbor", policy: mcp.SSRFPolicy{AllowedPrefixes: prefix("10.0.0.5/32")}, target: "http://10.0.0.6/", wantErr: mcp.ErrDialInternalBlocked},
 		{name: "allowlist CIDR via proxy", policy: mcp.SSRFPolicy{AllowedPrefixes: prefix("10.0.0.0/8")}, target: "http://10.20.30.40/", wantBody: "via-proxy", wantProxy: 1},
 		{name: "allowlist CIDR covers resolved name", policy: mcp.SSRFPolicy{AllowedPrefixes: prefix("10.0.0.0/8")}, target: "http://svc.corp.example/", wantBody: "via-proxy", wantProxy: 1},
+		{name: "allowlisted name resolving to metadata rejected", policy: mcp.SSRFPolicy{AllowedHosts: []string{"meta.example.com"}}, target: "http://meta.example.com/", wantErr: mcp.ErrDialMetadataBlocked},
+		{name: "allowlisted name tolerates resolver failure", policy: mcp.SSRFPolicy{AllowedHosts: []string{"unknown.example.com"}}, target: "http://unknown.example.com/", wantBody: "via-proxy", wantProxy: 1},
 		{name: "allowlist host name via proxy", policy: mcp.SSRFPolicy{AllowedHosts: []string{"nas.home"}}, target: "http://nas.home/", wantBody: "via-proxy", wantProxy: 1},
 		{name: "allowlist .domain matches subdomain", policy: mcp.SSRFPolicy{AllowedHosts: []string{".corp.example"}}, target: "http://svc.corp.example/", wantBody: "via-proxy", wantProxy: 1},
 		{name: "allowlist .domain does not match apex", policy: mcp.SSRFPolicy{AllowedHosts: []string{".corp.example"}}, target: "http://corp.example/", wantAnyErr: true},
@@ -125,6 +127,7 @@ func TestSSRFSafeTransportProxy(t *testing.T) {
 			if tc.target == "http://localhost:"+originURL.Port()+"/" {
 				fn = func(*http.Request) (*url.URL, error) { return nil, nil }
 			}
+			tc.policy.ProxyGuarded = true
 			client := &http.Client{Transport: mcp.NewSSRFSafeTransportWithProxy(tc.policy, fn, resolver)}
 			resp, err := client.Get(tc.target)
 			switch {
@@ -175,7 +178,7 @@ func TestSSRFSafeTransportProxyAddressNotExemptForDirect(t *testing.T) {
 		}
 		return proxyURL, nil
 	}
-	client := &http.Client{Transport: mcp.NewSSRFSafeTransportWithProxy(mcp.SSRFPolicy{}, proxyFn, fakeResolver{})}
+	client := &http.Client{Transport: mcp.NewSSRFSafeTransportWithProxy(mcp.SSRFPolicy{ProxyGuarded: true}, proxyFn, fakeResolver{})}
 
 	resp, err := client.Get("http://203.0.113.10/")
 	if err != nil {
@@ -211,7 +214,7 @@ func TestSSRFSafeTransportConcurrentProxyAndDirect(t *testing.T) {
 		}
 		return proxyURL, nil
 	}
-	client := &http.Client{Transport: mcp.NewSSRFSafeTransportWithProxy(mcp.SSRFPolicy{}, proxyFn, fakeResolver{})}
+	client := &http.Client{Transport: mcp.NewSSRFSafeTransportWithProxy(mcp.SSRFPolicy{ProxyGuarded: true}, proxyFn, fakeResolver{})}
 
 	const n = 20
 	var blocked atomic.Int64
@@ -273,5 +276,70 @@ func TestProxyDialAddr(t *testing.T) {
 				t.Errorf("ProxyDialAddr = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestSSRFSafeTransportIgnoresProxyByDefault verifies that without
+// ProxyGuarded the proxy selection is never consulted: the request goes out
+// directly and meets the dial-time guard, the proxy sees nothing.
+func TestSSRFSafeTransportIgnoresProxyByDefault(t *testing.T) {
+	proxySrv, proxyHits := countingServer(t, "via-proxy")
+	proxyURL, err := url.Parse(proxySrv.URL)
+	if err != nil {
+		t.Fatalf("parse proxy url: %v", err)
+	}
+	origin, originHits := countingServer(t, "direct")
+	proxyFn := func(*http.Request) (*url.URL, error) { return proxyURL, nil }
+
+	tests := []struct {
+		name       string
+		policy     mcp.SSRFPolicy
+		wantErr    error
+		wantOrigin int64
+	}{
+		{"zero policy hits the dial guard", mcp.SSRFPolicy{}, mcp.ErrDialInternalBlocked, 0},
+		{"allowAll connects directly", mcp.SSRFPolicy{AllowAll: true}, nil, 1},
+		{"allowlisted prefix connects directly", mcp.SSRFPolicy{AllowedPrefixes: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}, nil, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			proxyHits.Store(0)
+			originHits.Store(0)
+			client := &http.Client{Transport: mcp.NewSSRFSafeTransportWithProxy(tc.policy, proxyFn, fakeResolver{})}
+			resp, err := client.Get(origin.URL)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("error = %v, want %v", err, tc.wantErr)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("Get: %v", err)
+				}
+				_ = resp.Body.Close()
+			}
+			if proxyHits.Load() != 0 {
+				t.Errorf("proxy was used: hits = %d", proxyHits.Load())
+			}
+			if originHits.Load() != tc.wantOrigin {
+				t.Errorf("origin hits = %d, want %d", originHits.Load(), tc.wantOrigin)
+			}
+		})
+	}
+}
+
+// TestSSRFSafeTransportDirectAllowedNameStillBlocksMetadata covers a name the
+// policy allows on the direct path (as when it is in NO_PROXY): connecting to
+// the metadata address, as a rebinding answer would, is refused at dial time.
+// The metadata literal stands in for a name that resolves to it.
+func TestSSRFSafeTransportDirectAllowedNameStillBlocksMetadata(t *testing.T) {
+	client := &http.Client{Transport: mcp.NewSSRFSafeTransportWithProxy(
+		mcp.SSRFPolicy{ProxyGuarded: true, AllowedHosts: []string{"169.254.169.254"}},
+		func(*http.Request) (*url.URL, error) { return nil, nil }, fakeResolver{})}
+	resp, err := client.Get("http://169.254.169.254/")
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, mcp.ErrDialMetadataBlocked) {
+		t.Fatalf("error = %v, want ErrDialMetadataBlocked", err)
 	}
 }

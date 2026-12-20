@@ -943,6 +943,21 @@ type NetworkConfig struct {
 	// Prefer this over settings.mcp.allow_private_urls, which disables the
 	// protection entirely.
 	AllowedPrivateHosts []string `yaml:"allowed_private_hosts"`
+	// ProxyGuardedDestinations routes MCP servers (including OAuth discovery
+	// and token requests), budget alert destinations and per-organization SSO
+	// through the outbound proxy (HTTPS_PROXY, HTTP_PROXY, NO_PROXY) when one
+	// is set. Default false: these destinations connect directly with the
+	// dial-time SSRF guard, because a proxy resolves the target itself and the
+	// address actually connected to cannot be verified. When unset it falls
+	// back to VOIDLLM_SETTINGS_NETWORK_PROXY_GUARDED_DESTINATIONS. Use
+	// ProxyGuardedDestinationsEnabled to read the value.
+	ProxyGuardedDestinations *bool `yaml:"proxy_guarded_destinations"`
+}
+
+// ProxyGuardedDestinationsEnabled returns true only when
+// proxy_guarded_destinations is explicitly true.
+func (n NetworkConfig) ProxyGuardedDestinationsEnabled() bool {
+	return n.ProxyGuardedDestinations != nil && *n.ProxyGuardedDestinations
 }
 
 // ParseAllowedPrivateHosts splits entries into address prefixes (IPs and
@@ -962,7 +977,13 @@ func ParseAllowedPrivateHosts(entries []string) ([]netip.Prefix, []string, error
 			if err != nil {
 				return nil, nil, fmt.Errorf("settings.network.allowed_private_hosts: %q is not a valid CIDR range", e)
 			}
-			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()).Masked()
+			if p.Addr().Is4In6() {
+				if p.Bits() < 96 {
+					return nil, nil, fmt.Errorf("settings.network.allowed_private_hosts: %q is an IPv4-mapped range wider than IPv4; write it as an IPv4 CIDR", e)
+				}
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
+			p = p.Masked()
 			if p.Contains(metadata) {
 				return nil, nil, fmt.Errorf("settings.network.allowed_private_hosts: %q includes the cloud metadata address, which can never be allowed", e)
 			}
@@ -1168,31 +1189,41 @@ func applyEnvFallbacks(cfg *Config) {
 	}
 }
 
-// updateCheckEnv is the environment variable that sets settings.update_check
-// when the YAML does not.
-const updateCheckEnv = "VOIDLLM_SETTINGS_UPDATE_CHECK"
+// Environment variables that set boolean settings the YAML leaves unset.
+const (
+	updateCheckEnv             = "VOIDLLM_SETTINGS_UPDATE_CHECK"
+	proxyGuardedDestinationEnv = "VOIDLLM_SETTINGS_NETWORK_PROXY_GUARDED_DESTINATIONS"
+)
 
-// applyUpdateCheckEnv sets settings.update_check from VOIDLLM_SETTINGS_UPDATE_CHECK
-// when the YAML leaves it unset, so values set in the YAML file always win.
-// The value is parsed with strconv.ParseBool; anything else is a config error.
-func applyUpdateCheckEnv(cfg *Config) error {
-	if cfg.Settings.UpdateCheck != nil {
+// applyBoolEnv sets *dst from the environment variable env when the YAML left
+// it unset, so values set in the YAML file always win. The value is parsed with
+// strconv.ParseBool; anything else is a config error.
+func applyBoolEnv(dst **bool, env, setting string) error {
+	if *dst != nil {
 		return nil
 	}
-	v := os.Getenv(updateCheckEnv)
+	v := os.Getenv(env)
 	if v == "" {
 		return nil
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
-		return fmt.Errorf("%s: invalid boolean value", updateCheckEnv)
+		return fmt.Errorf("%s: invalid boolean value", env)
 	}
-	cfg.Settings.UpdateCheck = &b
+	*dst = &b
 	slog.Info("config: setting filled from environment",
-		slog.String("setting", "settings.update_check"),
-		slog.String("env", updateCheckEnv),
+		slog.String("setting", setting),
+		slog.String("env", env),
 	)
 	return nil
+}
+
+// applyUpdateCheckEnv applies the boolean environment fallbacks.
+func applyUpdateCheckEnv(cfg *Config) error {
+	if err := applyBoolEnv(&cfg.Settings.UpdateCheck, updateCheckEnv, "settings.update_check"); err != nil {
+		return err
+	}
+	return applyBoolEnv(&cfg.Settings.Network.ProxyGuardedDestinations, proxyGuardedDestinationEnv, "settings.network.proxy_guarded_destinations")
 }
 
 // warnIgnoredDatabaseEnv logs a warning when the YAML leaves the database DSN

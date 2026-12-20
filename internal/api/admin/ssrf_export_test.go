@@ -36,3 +36,8 @@ func NewSSODiscoveryClientAllowPrivate() *http.Client {
 
 // NewSSODiscoveryClient exposes the production SSO discovery client builder.
 var NewSSODiscoveryClient = newSSODiscoveryClient
+
+// ValidateBudgetAlertURL exposes validateBudgetAlertURL for black-box tests.
+func ValidateBudgetAlertURL(raw string, policy mcp.SSRFPolicy) error {
+	return validateBudgetAlertURL(context.Background(), noDNSResolver{}, raw, policy)
+}

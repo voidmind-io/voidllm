@@ -246,7 +246,12 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	if err != nil {
 		return nil, err
 	}
-	privateAllowlist := mcp.SSRFPolicy{AllowedPrefixes: prefixes, AllowedHosts: hosts}
+	privateAllowlist := mcp.SSRFPolicy{
+		AllowedPrefixes: prefixes,
+		AllowedHosts:    hosts,
+		ProxyGuarded:    cfg.Settings.Network.ProxyGuardedDestinationsEnabled(),
+	}
+	warnGuardedDestinationsDirect(log, privateAllowlist.ProxyGuarded)
 	mcpPolicy := privateAllowlist
 	mcpPolicy.AllowAll = cfg.Settings.MCP.AllowPrivateURLs
 	alertPolicy := privateAllowlist
@@ -1487,6 +1492,25 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		redisCancel:           redisCancel,
 		otelShutdown:          otelShutdownFn,
 	}, nil
+}
+
+// proxyEnvVars are the environment variables that select an outbound proxy.
+var proxyEnvVars = []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"}
+
+// warnGuardedDestinationsDirect logs one warning when an outbound proxy is
+// configured in the environment but MCP, alert and SSO destinations are not
+// routed through it (settings.network.proxy_guarded_destinations is off).
+func warnGuardedDestinationsDirect(log *slog.Logger, proxyGuarded bool) {
+	if proxyGuarded {
+		return
+	}
+	for _, name := range proxyEnvVars {
+		if os.Getenv(name) != "" {
+			log.LogAttrs(context.Background(), slog.LevelWarn,
+				"outbound proxy is set; MCP, alert and SSO destinations connect directly (set settings.network.proxy_guarded_destinations to route them through the proxy)")
+			return
+		}
+	}
 }
 
 // startUpdateChecker starts the background update checker when version is a

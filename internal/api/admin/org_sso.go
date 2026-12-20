@@ -365,7 +365,7 @@ func (h *Handler) TestSSOConnection(c fiber.Ctx) error {
 	if u.Scheme != "https" {
 		return apierror.BadRequest(c, "issuer must use https")
 	}
-	if isPrivateHost(u.Hostname()) {
+	if isPrivateHost(u.Hostname()) && !h.ssoSSRFPolicy().AllowsHost(u.Hostname()) {
 		return apierror.BadRequest(c, "issuer URL must not point to a private address")
 	}
 

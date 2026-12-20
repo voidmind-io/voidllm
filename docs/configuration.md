@@ -656,10 +656,8 @@ settings:
 
 ## Outbound proxy
 
-All outbound connections of VoidLLM honor the standard proxy environment
-variables: calls to model providers, health probes, upstream model lists, MCP
-servers, alerts, per-organization SSO discovery, the license heartbeat and the
-price catalog refresh. There is nothing to configure in `voidllm.yaml`.
+VoidLLM honors the standard proxy environment variables. There is nothing to
+configure in `voidllm.yaml` for the clients an administrator sets up:
 
 | Variable | Meaning |
 |---|---|
@@ -676,9 +674,6 @@ range (`10.0.0.0/8`), or any of these with a port (`mcp.local:8443`). `*` bypass
 the proxy for everything. Requests to `localhost` and loopback addresses never use
 the proxy.
 
-Mixed operation, with external traffic through the proxy and internal servers
-reached directly:
-
 ```bash
 HTTPS_PROXY=http://proxy.corp.example:3128
 NO_PROXY=10.0.0.0/8,.corp.internal,mcp.local,localhost,127.0.0.1
@@ -686,26 +681,60 @@ NO_PROXY=10.0.0.0/8,.corp.internal,mcp.local,localhost,127.0.0.1
 
 With the Helm chart, set them through `secrets.extraEnv` (see the chart README).
 
-### SSRF protection with a proxy
+### Which traffic uses the proxy
 
-Outbound requests to MCP servers, alert destinations and per-organization SSO
-providers are protected against requests to internal addresses. Without a proxy
-this check happens when the connection is opened. When a request goes through
-a proxy, VoidLLM cannot see the final address, so it resolves the target host
-before sending the request and refuses it if the host is an internal IP address
-or any resolved address is internal (loopback, private, link-local, cloud
-metadata). The connection to the proxy itself is not subject to this check, so
-proxies on private addresses work. That exemption covers only the proxy address
-chosen for that request: a request that bypasses the proxy through `NO_PROXY`
-and targets the proxy's own address is still refused. If the host name cannot be
-resolved, the request is refused. Setting `settings.mcp.allow_private_urls`
-disables the check.
+| Traffic | Proxy |
+|---|---|
+| Model providers, health probes, upstream model lists | Yes |
+| License heartbeat, update check, price catalog refresh | Yes |
+| MCP servers (including OAuth discovery and token requests) | No, direct (unless `proxy_guarded_destinations`) |
+| Budget alert destinations | No, direct (unless `proxy_guarded_destinations`) |
+| Per-organization SSO discovery | No, direct (unless `proxy_guarded_destinations`) |
 
-Because the proxy resolves the target again, DNS rebinding through a proxy cannot
-be excluded completely. List internal MCP servers in `NO_PROXY` so they are
-reached directly, where the connection-time check applies.
+The first two rows are configured by administrators. The last three take URLs
+that users can enter, so they are protected against requests to internal
+addresses (SSRF). That protection checks the address VoidLLM actually connects
+to. A proxy resolves the target itself, so VoidLLM could not verify that
+address; these destinations therefore connect directly, with the connection-time
+check, and ignore the proxy variables. When a proxy variable is set and the
+opt-in below is off, VoidLLM logs one warning at startup:
+`outbound proxy is set; MCP, alert and SSO destinations connect directly (set settings.network.proxy_guarded_destinations to route them through the proxy)`.
+
+### Routing MCP, alert and SSO destinations through the proxy
+
+If these destinations can only be reached through the proxy, opt in:
+
+```yaml
+settings:
+  network:
+    proxy_guarded_destinations: true   # default: false
+```
+
+or set `VOIDLLM_SETTINGS_NETWORK_PROXY_GUARDED_DESTINATIONS=true` (a value in the
+YAML wins). With it on, `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` apply to these
+destinations. For a request that goes through the proxy, VoidLLM resolves the
+target host before sending and refuses the request if the host is an internal IP
+address or any resolved address is internal (loopback, private, link-local,
+cloud metadata), or if the name cannot be resolved. The connection to the proxy
+itself is allowed for that request only; a request that bypasses the proxy via
+`NO_PROXY` keeps the connection-time check, including when it targets the
+proxy's own address. A host name on `allowed_private_hosts` skips the internal
+address check but is still refused if it resolves to the metadata address.
+
+Residual risk: the proxy resolves the target again, so DNS rebinding through a
+proxy cannot be excluded. List internal MCP servers in `NO_PROXY` so they are
+reached directly, where the connection-time check applies, and keep the opt-in
+off unless the proxy is required.
 
 Redirects are never followed, with or without a proxy.
+
+### Upgrade note
+
+If `HTTPS_PROXY`, `HTTP_PROXY` or `NO_PROXY` are set in the environment of the
+VoidLLM process, model provider, health probe, upstream model list, license
+heartbeat, update check and price catalog traffic now follows them. Earlier
+versions ignored the variables for most of these. Add provider hosts that must
+be reached directly (for example self-hosted model servers) to `NO_PROXY`.
 
 ## Internal destinations (allowed_private_hosts)
 

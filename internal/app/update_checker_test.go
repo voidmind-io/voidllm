@@ -52,3 +52,32 @@ func TestStartUpdateChecker(t *testing.T) {
 		})
 	}
 }
+
+// TestWarnGuardedDestinationsDirect verifies the startup warning appears only
+// when a proxy variable is set and the opt-in is off.
+func TestWarnGuardedDestinationsDirect(t *testing.T) {
+	tests := []struct {
+		name     string
+		env      map[string]string
+		guarded  bool
+		wantWarn bool
+	}{
+		{"no proxy", nil, false, false},
+		{"https proxy", map[string]string{"HTTPS_PROXY": "http://proxy.example:3128"}, false, true},
+		{"lower-case http proxy", map[string]string{"http_proxy": "http://proxy.example:3128"}, false, true},
+		{"opt-in on", map[string]string{"HTTPS_PROXY": "http://proxy.example:3128"}, true, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, name := range proxyEnvVars {
+				t.Setenv(name, tc.env[name])
+			}
+			var buf bytes.Buffer
+			warnGuardedDestinationsDirect(slog.New(slog.NewTextHandler(&buf, nil)), tc.guarded)
+			got := strings.Count(buf.String(), "connect directly")
+			if want := map[bool]int{true: 1, false: 0}[tc.wantWarn]; got != want {
+				t.Errorf("warning lines = %d, want %d", got, want)
+			}
+		})
+	}
+}
