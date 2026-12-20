@@ -1,0 +1,72 @@
+VoidLLM
+Copyright (c) VoidMind
+
+This product includes software and data derived from third party sources.
+The sections below give the required notices. The VoidLLM license in the
+LICENSE file applies to the VoidLLM code as a whole; the notices here apply to
+the parts named.
+
+--------------------------------------------------------------------------------
+Presidio (MIT License)
+--------------------------------------------------------------------------------
+
+The German identifier recognizers are derived from the German recognizers of
+Presidio (presidio-analyzer, predefined_recognizers/country_specific/germany),
+https://github.com/microsoft/presidio, now maintained as
+https://github.com/data-privacy-stack/presidio.
+
+The following files contain patterns, base scores, validation logic and
+context words ported from the Python sources, rewritten in Go:
+
+  internal/pii/rules_de.go    recognizer definitions (tax number, pension
+                              insurance number, license plate, ID card,
+                              passport, postal code, commercial register, VAT
+                              ID, doctor and practice numbers, health insurance
+                              number, driving license, tax ID)
+  internal/pii/checksum.go    the check digit algorithms of those recognizers
+
+The context enhancement in internal/pii/rules.go (a cue word before a match
+raises its confidence by 0.35, with a floor of 0.4) follows the approach of
+Presidio's context aware enhancer.
+
+Deviations from the originals are marked "deviation" in the source: the 13
+digit tax number and the LANR and health insurance numbers need a cue word,
+a failed Steuer-IdNr check is reported when a cue word is present, the 13
+digit tax number prefix is the state prefix of the federal tax office number
+instead of 01-16, and the ID card and passport check digit is applied as ICAO
+Doc 9303 defines it (a ten character number: nine characters plus the check
+digit), with the nine character number needing a cue word.
+
+The MIT License (MIT)
+
+Copyright (c) Presidio Contributors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+Wikidata (CC0 1.0 Universal)
+--------------------------------------------------------------------------------
+
+The embedded gazetteer packs internal/pii/gazetteer_packs/*.txt.gz (given
+names, family names, places) and the collision filter used to build them are
+generated from Wikidata items and lexemes, https://www.wikidata.org, which are
+dedicated to the public domain under CC0 1.0 Universal
+(https://creativecommons.org/publicdomain/zero/1.0/). No attribution is
+required; it is given here for transparency. The script scripts/genpiipacks
+regenerates the packs from the public QLever SPARQL endpoint.

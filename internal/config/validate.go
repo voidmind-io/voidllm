@@ -556,10 +556,9 @@ func (c *Config) validate() error {
 		gaz := c.Settings.PII.Gazetteer
 
 		// Validate pack names against the known embedded registry.
-		knownPacks := map[string]bool{
-			"company-forms": true,
-			"de-cities":     true,
-			"de-firstnames": true,
+		knownPacks := make(map[string]bool, len(KnownGazetteerPacks))
+		for _, name := range KnownGazetteerPacks {
+			knownPacks[name] = true
 		}
 		for _, packName := range gaz.Packs {
 			if !knownPacks[packName] {

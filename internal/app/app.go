@@ -2153,20 +2153,32 @@ func buildPIIEngine(encKey []byte, cfg config.PIIConfig, log *slog.Logger) (*pii
 	// Zero the local copy once the engine has taken its own internal copy.
 	defer crypto.ZeroKey(piiSecret)
 
-	// Build detector list: start with built-in defaults.
-	patterns := pii.DefaultPatterns()
-
-	// Append custom patterns from config.
-	for _, cp := range cfg.Patterns {
-		patterns = append(patterns, pii.Pattern{Type: cp.Type, Regexp: cp.Regexp})
-	}
-
-	detector, err := pii.NewRegexDetector(patterns)
+	// Built-in structured identifiers: email, phone, IBAN, credit card and
+	// tax ID, plus the optional validated and German recognizers.
+	rules, err := pii.NewRulesDetector(pii.RulesOptions{
+		Checksums:   cfg.Rules.ChecksumsEnabled(),
+		GermanIDs:   cfg.Rules.GermanIDsEnabled(),
+		IPAddresses: cfg.Rules.IPAddressesEnabled(),
+	})
 	if err != nil {
-		return nil, fmt.Errorf("compile detector patterns: %w", err)
+		return nil, fmt.Errorf("build rules detector: %w", err)
+	}
+	detectors := []pii.Detector{rules}
+
+	// Custom patterns from config.
+	if len(cfg.Patterns) > 0 {
+		patterns := make([]pii.Pattern, 0, len(cfg.Patterns))
+		for _, cp := range cfg.Patterns {
+			patterns = append(patterns, pii.Pattern{Type: cp.Type, Regexp: cp.Regexp})
+		}
+		custom, customErr := pii.NewRegexDetector(patterns)
+		if customErr != nil {
+			return nil, fmt.Errorf("compile detector patterns: %w", customErr)
+		}
+		detectors = append(detectors, custom)
 	}
 
-	detectors := []pii.Detector{detector}
+	var lexicon *pii.Lexicon
 
 	// When the gazetteer sub-system is also enabled, build and append it.
 	// The gazetteer detector is built at startup and adds zero overhead when
@@ -2177,6 +2189,7 @@ func buildPIIEngine(encKey []byte, cfg config.PIIConfig, log *slog.Logger) (*pii
 			return nil, fmt.Errorf("build gazetteer detector: %w", gazErr)
 		}
 		detectors = append(detectors, gazDetector)
+		lexicon = gazDetector.Lexicon()
 		log.LogAttrs(context.Background(), slog.LevelInfo,
 			"pii gazetteer detector enabled",
 			slog.Int("packs", len(cfg.Gazetteer.Packs)),
@@ -2185,9 +2198,22 @@ func buildPIIEngine(encKey []byte, cfg config.PIIConfig, log *slog.Logger) (*pii
 		)
 	}
 
+	// Name rules run after the gazetteer so they can use its word lists as
+	// evidence. They never report a capitalized word without an anchor.
+	if cfg.Rules.NamesEnabled() {
+		names, namesErr := pii.NewNameDetector(lexicon)
+		if namesErr != nil {
+			return nil, fmt.Errorf("build name detector: %w", namesErr)
+		}
+		detectors = append(detectors, names)
+	}
+
 	log.LogAttrs(context.Background(), slog.LevelInfo,
 		"pii anonymization enabled",
-		slog.Int("builtin_patterns", len(pii.DefaultPatterns())),
+		slog.Bool("checksums", cfg.Rules.ChecksumsEnabled()),
+		slog.Bool("german_ids", cfg.Rules.GermanIDsEnabled()),
+		slog.Bool("names", cfg.Rules.NamesEnabled()),
+		slog.Bool("ip_addresses", cfg.Rules.IPAddressesEnabled()),
 		slog.Int("custom_patterns", len(cfg.Patterns)),
 	)
 	return pii.NewEngine(piiSecret, detectors), nil

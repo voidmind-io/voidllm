@@ -363,12 +363,12 @@ func TestConfig_UnknownPackStillErrors(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.PIIGazetteerConfig{
-		Packs: []string{"de-surnames"}, // plausible but not registered
+		Packs: []string{"fr-surnames"}, // plausible but not registered
 	}
 
 	_, err := LoadGazetteerDetector(cfg)
 	if err == nil {
-		t.Error("expected error for unknown pack 'de-surnames', got nil")
+		t.Error("expected error for unknown pack 'fr-surnames', got nil")
 	}
 	if !strings.Contains(err.Error(), "unknown embedded pack") {
 		t.Errorf("error should mention 'unknown embedded pack', got: %v", err)

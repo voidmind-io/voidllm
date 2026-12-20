@@ -372,6 +372,14 @@ settings:
   # pii:
   #   enabled: false
   #   action: pseudonymize
+  #   rules:                        # rule based detection, every key optional
+  #     checksums: true             # IBAN of all countries (mod 97), Luhn for card numbers
+  #     german_ids: true            # German identifier recognizers, tax ID check digit
+  #     names: true                 # salutation/title, given name, cue phrase and email name rules
+  #     ip_addresses: false         # IPv4/IPv6 detection
+  #   gazetteer:                    # term lists, opt-in
+  #     enabled: false
+  #     packs: [de-firstnames-large, en-firstnames, de-surnames, en-surnames, de-places, en-places]
   #   patterns:                     # custom patterns added to the built-in defaults
   #     - type: PASSPORT_NO
   #       regexp: '\b[A-Z]{1,3}[0-9]{6,9}\b'
