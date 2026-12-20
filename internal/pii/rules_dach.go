@@ -15,5 +15,17 @@ func dachSpecs() []recSpec {
 			}},
 			validate: ahvValid,
 		},
+		{
+			// Swiss company identification number (UID) with its mod 11
+			// check digit and the optional VAT suffix MWST, TVA or IVA. A
+			// UID names a company, not a person, but it identifies the
+			// holder of a sole proprietorship.
+			typ: "CH_UID",
+			patterns: []specPattern{{
+				expr:  `CHE[\- ]?[0-9]{3}[. ]?[0-9]{3}[. ]?[0-9]{3}(?:[ ]?(?:MWST|TVA|IVA))?\b`,
+				score: 0.5, scan: scanWhole, guard: noWordAround,
+			}},
+			validate: uidValid,
+		},
 	}
 }

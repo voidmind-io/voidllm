@@ -379,3 +379,34 @@ func ahvValid(match string) validation {
 	n := b.String()
 	return boolValidation(strings.HasPrefix(n, "756") && ean13Valid(n))
 }
+
+// uidValid checks a Swiss company identification number (UID, "CHE-123.456.789",
+// with or without separators and with an optional MWST, TVA or IVA suffix).
+// The check digit is 11 minus the weighted sum of the first eight digits
+// (weights 5, 4, 3, 2, 7, 6, 5, 4) modulo 11. A result of 10 is never issued,
+// so such a number is invalid.
+func uidValid(match string) validation {
+	var digits [9]int
+	n := 0
+	for i := 0; i < len(match); i++ {
+		c := match[i]
+		if c < '0' || c > '9' {
+			continue
+		}
+		if n == len(digits) {
+			return validFail
+		}
+		digits[n] = int(c - '0')
+		n++
+	}
+	if n != len(digits) {
+		return validFail
+	}
+	weights := [8]int{5, 4, 3, 2, 7, 6, 5, 4}
+	sum := 0
+	for i, w := range weights {
+		sum += w * digits[i]
+	}
+	check := (11 - sum%11) % 11
+	return boolValidation(check < 10 && check == digits[8])
+}
