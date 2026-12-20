@@ -1,0 +1,750 @@
+package pii
+
+import (
+	"bytes"
+	"errors"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/voidmind-io/voidllm/internal/jsonx"
+)
+
+// NativeFormat identifies a provider-native wire format that is forwarded
+// without translation and therefore needs its own request walker and response
+// restorer.
+type NativeFormat int
+
+const (
+	// NativeMessages is the Anthropic Messages format, used by /v1/messages and
+	// /v1/messages/count_tokens.
+	NativeMessages NativeFormat = iota + 1
+	// NativeResponses is the OpenAI Responses format, used by /v1/responses.
+	NativeResponses
+)
+
+// errNativeBody is the only error the native request walkers return. It never
+// carries body content or PII values.
+var errNativeBody = errors.New("pii: request body could not be processed for anonymization")
+
+// AnonymizeNative replaces PII in a request body of the given native format
+// with deterministic pseudonyms, like AnonymizeJSON does for chat completions.
+// The returned slice is a new allocation; the input is never modified.
+//
+// Every text-bearing field is walked with default-deny semantics: a block, item
+// or tool type the walker does not know is rejected, never forwarded. Content
+// that cannot be inspected (images, documents, audio, files, server-side tools,
+// stored item references) is rejected as well. Reasoning content that the
+// provider signed or encrypted (Anthropic thinking and redacted_thinking
+// blocks, Responses reasoning items) cannot be rewritten without invalidating
+// it, so it is forwarded verbatim when it has the expected shape and carries no
+// original value that was found elsewhere in the same request, and rejected
+// otherwise.
+//
+// Fail-closed: on any parse, shape or mapping error an error is returned and
+// the caller must not forward the original body to a PII-applying hop.
+func (f *Filter) AnonymizeNative(format NativeFormat, body []byte) ([]byte, error) {
+	return anonymizeNative(format, body, f.detectors, f.pseudonymFor, f.containsOriginal)
+}
+
+// containsOriginal reports whether text contains any original value that this
+// filter replaced so far.
+func (f *Filter) containsOriginal(text string) bool {
+	for _, orig := range f.rev {
+		if orig != "" && strings.Contains(text, orig) {
+			return true
+		}
+	}
+	return false
+}
+
+// anonymizeNative is the testable core of AnonymizeNative. containsOriginal is
+// consulted after the whole body was walked, for text that is forwarded
+// verbatim.
+func anonymizeNative(format NativeFormat, body []byte, detectors []Detector, replace func(typ, value string) (string, error), containsOriginal func(string) bool) ([]byte, error) {
+	if dup, err := hasDuplicateKeys(body); err != nil || dup {
+		return nil, errNativeBody
+	}
+	var doc map[string]jsonx.RawMessage
+	if err := jsonx.Unmarshal(body, &doc); err != nil || doc == nil {
+		return nil, errNativeBody
+	}
+
+	w := &nativeWalker{detect: newDetectFunc(detectors, replace)}
+	var touched bool
+	var err error
+	switch format {
+	case NativeMessages:
+		touched, err = w.messagesRequest(doc)
+	case NativeResponses:
+		touched, err = w.responsesRequest(doc)
+	default:
+		err = errNativeBody
+	}
+	if err != nil {
+		return nil, errNativeBody
+	}
+	for _, text := range w.verbatim {
+		if containsOriginal(text) {
+			return nil, errNativeBody
+		}
+	}
+	if !touched {
+		out := make([]byte, len(body))
+		copy(out, body)
+		return out, nil
+	}
+	out, err := jsonx.Marshal(doc)
+	if err != nil {
+		return nil, errNativeBody
+	}
+	return out, nil
+}
+
+// anthropicToolTypeRe matches the tool types of Anthropic client-executed
+// tools. Server-executed tools (web search, code execution, MCP connector and
+// so on) answer with encrypted or provider-signed blocks and are not supported.
+var anthropicToolTypeRe = regexp.MustCompile(`^(custom|bash_[0-9]{8}|text_editor_[0-9]{8}|computer_[0-9]{8}|memory_[0-9]{8})$`)
+
+// nativeWalker rewrites native request bodies. Its methods return the
+// (possibly rewritten) value, whether anything changed, and errNativeBody on
+// any unexpected shape.
+type nativeWalker struct {
+	detect func(string) (string, bool, error)
+	// verbatim collects text that is forwarded unchanged because the provider
+	// signed or encrypted it. It is checked against the originals found in the
+	// whole request once the walk is complete.
+	verbatim []string
+}
+
+// isJSONString reports whether raw is a JSON string literal.
+func isJSONString(raw jsonx.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 && t[0] == '"'
+}
+
+// isJSONNullOrAbsent reports whether raw is empty or the JSON null literal.
+func isJSONNullOrAbsent(raw jsonx.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) == 0 || bytes.Equal(t, []byte("null"))
+}
+
+// text pseudonymizes a JSON string value.
+func (w *nativeWalker) text(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+	if !isJSONString(raw) {
+		return nil, false, errNativeBody
+	}
+	var s string
+	if err := jsonx.Unmarshal(raw, &s); err != nil {
+		return nil, false, errNativeBody
+	}
+	replaced, did, err := w.detect(s)
+	if err != nil {
+		return nil, false, errNativeBody
+	}
+	if !did {
+		return raw, false, nil
+	}
+	out, err := jsonx.Marshal(replaced)
+	if err != nil {
+		return nil, false, errNativeBody
+	}
+	return out, true, nil
+}
+
+// leaves pseudonymizes every string leaf of an arbitrary JSON value. Object
+// keys are never rewritten; PII in a key is rejected.
+func (w *nativeWalker) leaves(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+	out, did, err := scanStringLeaves(raw, w.detect)
+	if err != nil {
+		return nil, false, errNativeBody
+	}
+	return out, did, nil
+}
+
+// object decodes raw as a JSON object, lets fn edit it, and re-encodes it when
+// fn reports a change.
+func (w *nativeWalker) object(raw jsonx.RawMessage, fn func(m map[string]jsonx.RawMessage) (bool, error)) (jsonx.RawMessage, bool, error) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || t[0] != '{' {
+		return nil, false, errNativeBody
+	}
+	var m map[string]jsonx.RawMessage
+	if err := jsonx.Unmarshal(raw, &m); err != nil || m == nil {
+		return nil, false, errNativeBody
+	}
+	changed, err := fn(m)
+	if err != nil {
+		return nil, false, err
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	out, err := jsonx.Marshal(m)
+	if err != nil {
+		return nil, false, errNativeBody
+	}
+	return out, true, nil
+}
+
+// array decodes raw as a JSON array, lets fn rewrite each element, and
+// re-encodes it when any element changed.
+func (w *nativeWalker) array(raw jsonx.RawMessage, fn func(elem jsonx.RawMessage) (jsonx.RawMessage, bool, error)) (jsonx.RawMessage, bool, error) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || t[0] != '[' {
+		return nil, false, errNativeBody
+	}
+	var elems []jsonx.RawMessage
+	if err := jsonx.Unmarshal(raw, &elems); err != nil {
+		return nil, false, errNativeBody
+	}
+	changed := false
+	for i, e := range elems {
+		out, did, err := fn(e)
+		if err != nil {
+			return nil, false, err
+		}
+		if did {
+			elems[i] = out
+			changed = true
+		}
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	out, err := jsonx.Marshal(elems)
+	if err != nil {
+		return nil, false, errNativeBody
+	}
+	return out, true, nil
+}
+
+// field applies fn to m[key] when the key is present and not JSON null.
+func field(m map[string]jsonx.RawMessage, key string, fn func(jsonx.RawMessage) (jsonx.RawMessage, bool, error)) (bool, error) {
+	raw, ok := m[key]
+	if !ok || isJSONNullOrAbsent(raw) {
+		return false, nil
+	}
+	out, did, err := fn(raw)
+	if err != nil {
+		return false, err
+	}
+	if did {
+		m[key] = out
+	}
+	return did, nil
+}
+
+// rest scans every string leaf of the keys of m that are not listed in skip.
+// Keys are processed in sorted order so the first-seen spelling recorded for a
+// case-normalized value is deterministic.
+func (w *nativeWalker) rest(m map[string]jsonx.RawMessage, skip ...string) (bool, error) {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		if !containsString(skip, k) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	changed := false
+	for _, k := range keys {
+		did, err := field(m, k, w.leaves)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || did
+	}
+	return changed, nil
+}
+
+// containsString reports whether list contains s.
+func containsString(list []string, s string) bool {
+	for _, e := range list {
+		if e == s {
+			return true
+		}
+	}
+	return false
+}
+
+// name applies the shared function-name policy to m[key] when present: the name
+// is validated and never rewritten.
+func (w *nativeWalker) name(m map[string]jsonx.RawMessage, key string) error {
+	raw, ok := m[key]
+	if !ok || isJSONNullOrAbsent(raw) {
+		return nil
+	}
+	if err := validateFunctionName(raw, w.detect); err != nil {
+		return errNativeBody
+	}
+	return nil
+}
+
+// stringField returns the decoded string value of m[key]. ok is false when the
+// key is absent; a present value that is not a string is an error.
+func stringField(m map[string]jsonx.RawMessage, key string) (value string, ok bool, err error) {
+	raw, present := m[key]
+	if !present {
+		return "", false, nil
+	}
+	if !isJSONString(raw) {
+		return "", false, errNativeBody
+	}
+	if err := jsonx.Unmarshal(raw, &value); err != nil {
+		return "", false, errNativeBody
+	}
+	return value, true, nil
+}
+
+// typeOf returns the mandatory string "type" of a block or item.
+func typeOf(m map[string]jsonx.RawMessage) (string, error) {
+	typ, ok, err := stringField(m, "type")
+	if err != nil || !ok {
+		return "", errNativeBody
+	}
+	return typ, nil
+}
+
+// onlyKeys reports whether every key of m is listed in allowed.
+func onlyKeys(m map[string]jsonx.RawMessage, allowed ...string) bool {
+	for k := range m {
+		if !containsString(allowed, k) {
+			return false
+		}
+	}
+	return true
+}
+
+// ---------------------------------------------------------------------------
+// Anthropic Messages
+// ---------------------------------------------------------------------------
+
+// messagesRequest walks an Anthropic Messages or count_tokens request.
+func (w *nativeWalker) messagesRequest(doc map[string]jsonx.RawMessage) (bool, error) {
+	keys := make([]string, 0, len(doc))
+	for k := range doc {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	changed := false
+	for _, k := range keys {
+		var (
+			did bool
+			err error
+		)
+		switch k {
+		case "model":
+			continue
+		case "system":
+			did, err = field(doc, k, w.messagesSystem)
+		case "messages":
+			did, err = field(doc, k, w.messagesList)
+		case "tools":
+			did, err = field(doc, k, w.messagesTools)
+		case "tool_choice":
+			did, err = field(doc, k, w.messagesToolChoice)
+		case "mcp_servers":
+			// The MCP connector runs server-side tools whose results come back
+			// as provider-encrypted blocks.
+			if !isEmptyArrayOrNull(doc[k]) {
+				return false, errNativeBody
+			}
+		default:
+			did, err = field(doc, k, w.leaves)
+		}
+		if err != nil {
+			return false, err
+		}
+		changed = changed || did
+	}
+	return changed, nil
+}
+
+// isEmptyArrayOrNull reports whether raw is JSON null or an empty array.
+func isEmptyArrayOrNull(raw jsonx.RawMessage) bool {
+	if isJSONNullOrAbsent(raw) {
+		return true
+	}
+	var arr []jsonx.RawMessage
+	return jsonx.Unmarshal(raw, &arr) == nil && len(arr) == 0
+}
+
+// messagesSystem walks the system prompt: a string or an array of text blocks.
+func (w *nativeWalker) messagesSystem(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+	if isJSONString(raw) {
+		return w.text(raw)
+	}
+	return w.array(raw, func(e jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		return w.messagesBlock(e, blockContextSystem)
+	})
+}
+
+// messagesList walks messages[].
+func (w *nativeWalker) messagesList(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+	return w.array(raw, func(e jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		return w.object(e, func(m map[string]jsonx.RawMessage) (bool, error) {
+			changed, err := field(m, "content", w.messagesContent)
+			if err != nil {
+				return false, err
+			}
+			did, err := w.rest(m, "content", "role")
+			return changed || did, err
+		})
+	})
+}
+
+// messagesContent walks a message content: a string or an array of blocks.
+func (w *nativeWalker) messagesContent(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+	if isJSONString(raw) {
+		return w.text(raw)
+	}
+	return w.array(raw, func(e jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		return w.messagesBlock(e, blockContextMessage)
+	})
+}
+
+// blockContext selects which Messages block types are acceptable at a position.
+type blockContext int
+
+const (
+	// blockContextSystem allows text blocks only.
+	blockContextSystem blockContext = iota
+	// blockContextMessage allows the blocks of a conversation turn.
+	blockContextMessage
+	// blockContextToolResult allows the blocks inside a tool_result.
+	blockContextToolResult
+)
+
+// messagesBlock walks one content block. Image and document blocks, and every
+// type that is not listed, are rejected: their content cannot be inspected or
+// is bound to provider-side state.
+func (w *nativeWalker) messagesBlock(raw jsonx.RawMessage, ctx blockContext) (jsonx.RawMessage, bool, error) {
+	return w.object(raw, func(m map[string]jsonx.RawMessage) (bool, error) {
+		typ, err := typeOf(m)
+		if err != nil {
+			return false, err
+		}
+		switch {
+		case typ == "text":
+			changed, err := field(m, "text", w.text)
+			if err != nil {
+				return false, err
+			}
+			did, err := w.rest(m, "type", "text")
+			return changed || did, err
+		case typ == "tool_use" && ctx == blockContextMessage:
+			if err := w.name(m, "name"); err != nil {
+				return false, err
+			}
+			did, err := w.rest(m, "type", "name")
+			return did, err
+		case typ == "tool_result" && ctx == blockContextMessage:
+			changed, err := field(m, "content", func(c jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+				if isJSONString(c) {
+					return w.text(c)
+				}
+				return w.array(c, func(e jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+					return w.messagesBlock(e, blockContextToolResult)
+				})
+			})
+			if err != nil {
+				return false, err
+			}
+			did, err := w.rest(m, "type", "content")
+			return changed || did, err
+		case typ == "search_result" && ctx != blockContextSystem:
+			changed, err := field(m, "content", func(c jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+				return w.array(c, func(e jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+					return w.messagesBlock(e, blockContextSystem)
+				})
+			})
+			if err != nil {
+				return false, err
+			}
+			did, err := w.rest(m, "type", "content")
+			return changed || did, err
+		case typ == "thinking" && ctx == blockContextMessage:
+			return false, w.signedThinking(m)
+		case typ == "redacted_thinking" && ctx == blockContextMessage:
+			if !onlyKeys(m, "type", "data") {
+				return false, errNativeBody
+			}
+			if data, ok, err := stringField(m, "data"); err != nil || !ok || data == "" {
+				return false, errNativeBody
+			}
+			return false, nil
+		}
+		return false, errNativeBody
+	})
+}
+
+// signedThinking validates a thinking block. Its text is covered by a provider
+// signature, so it is forwarded verbatim; a block without a signature or with
+// any additional field is rejected.
+func (w *nativeWalker) signedThinking(m map[string]jsonx.RawMessage) error {
+	if !onlyKeys(m, "type", "thinking", "signature") {
+		return errNativeBody
+	}
+	thinking, ok, err := stringField(m, "thinking")
+	if err != nil || !ok {
+		return errNativeBody
+	}
+	if sig, ok, err := stringField(m, "signature"); err != nil || !ok || sig == "" {
+		return errNativeBody
+	}
+	w.verbatim = append(w.verbatim, thinking)
+	return nil
+}
+
+// messagesTools walks tools[]: client tools whose names are validated and whose
+// descriptions and schemas are scanned.
+func (w *nativeWalker) messagesTools(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+	return w.array(raw, func(e jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		return w.object(e, func(m map[string]jsonx.RawMessage) (bool, error) {
+			typ, ok, err := stringField(m, "type")
+			if err != nil {
+				return false, err
+			}
+			if !ok {
+				typ = "custom"
+			}
+			if !anthropicToolTypeRe.MatchString(typ) {
+				return false, errNativeBody
+			}
+			if err := w.name(m, "name"); err != nil {
+				return false, err
+			}
+			changed, err := field(m, "description", w.text)
+			if err != nil {
+				return false, err
+			}
+			did, err := w.rest(m, "type", "name", "description")
+			return changed || did, err
+		})
+	})
+}
+
+// messagesToolChoice walks tool_choice: an object whose name is validated.
+func (w *nativeWalker) messagesToolChoice(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+	return w.object(raw, func(m map[string]jsonx.RawMessage) (bool, error) {
+		if err := w.name(m, "name"); err != nil {
+			return false, err
+		}
+		return w.rest(m, "name")
+	})
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI Responses
+// ---------------------------------------------------------------------------
+
+// responsesRequest walks an OpenAI Responses request.
+func (w *nativeWalker) responsesRequest(doc map[string]jsonx.RawMessage) (bool, error) {
+	keys := make([]string, 0, len(doc))
+	for k := range doc {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	changed := false
+	for _, k := range keys {
+		var (
+			did bool
+			err error
+		)
+		switch k {
+		case "model":
+			continue
+		case "input":
+			did, err = field(doc, k, w.responsesInput)
+		case "instructions":
+			did, err = field(doc, k, w.text)
+		case "tools":
+			did, err = field(doc, k, w.responsesTools)
+		case "tool_choice":
+			did, err = field(doc, k, w.responsesToolChoice)
+		case "previous_response_id", "conversation":
+			if !isJSONNullOrAbsent(doc[k]) {
+				return false, errNativeBody
+			}
+		default:
+			did, err = field(doc, k, w.leaves)
+		}
+		if err != nil {
+			return false, err
+		}
+		changed = changed || did
+	}
+	return changed, nil
+}
+
+// responsesInput walks input: a string or an array of items.
+func (w *nativeWalker) responsesInput(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+	if isJSONString(raw) {
+		return w.text(raw)
+	}
+	return w.array(raw, func(e jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		return w.object(e, w.responsesItem)
+	})
+}
+
+// responsesItem walks one input item. Hosted-tool items, item references and
+// every unlisted type are rejected.
+func (w *nativeWalker) responsesItem(m map[string]jsonx.RawMessage) (bool, error) {
+	typ, ok, err := stringField(m, "type")
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		typ = "message"
+	}
+	switch typ {
+	case "message":
+		changed, err := field(m, "content", func(c jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+			if isJSONString(c) {
+				return w.text(c)
+			}
+			return w.array(c, w.responsesPart)
+		})
+		if err != nil {
+			return false, err
+		}
+		did, err := w.rest(m, "type", "role", "content")
+		return changed || did, err
+	case "function_call":
+		if err := w.name(m, "name"); err != nil {
+			return false, err
+		}
+		changed, err := field(m, "arguments", w.text)
+		if err != nil {
+			return false, err
+		}
+		did, err := w.rest(m, "type", "name", "arguments")
+		return changed || did, err
+	case "function_call_output":
+		changed, err := field(m, "output", func(o jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+			if isJSONString(o) {
+				return w.text(o)
+			}
+			return w.array(o, w.responsesPart)
+		})
+		if err != nil {
+			return false, err
+		}
+		did, err := w.rest(m, "type", "output")
+		return changed || did, err
+	case "reasoning":
+		return false, w.reasoningItem(m)
+	}
+	return false, errNativeBody
+}
+
+// responsesPart walks one content part of a message or a function output. Only
+// text parts are accepted; images, files and audio are rejected.
+func (w *nativeWalker) responsesPart(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+	return w.object(raw, func(m map[string]jsonx.RawMessage) (bool, error) {
+		typ, err := typeOf(m)
+		if err != nil {
+			return false, err
+		}
+		switch typ {
+		case "input_text", "output_text":
+			changed, err := field(m, "text", w.text)
+			if err != nil {
+				return false, err
+			}
+			did, err := w.rest(m, "type", "text")
+			return changed || did, err
+		case "refusal":
+			changed, err := field(m, "refusal", w.text)
+			if err != nil {
+				return false, err
+			}
+			did, err := w.rest(m, "type", "refusal")
+			return changed || did, err
+		}
+		return false, errNativeBody
+	})
+}
+
+// reasoningItem validates a reasoning item. Its encrypted content is opaque and
+// its summary is produced by the provider, so the item is forwarded verbatim.
+func (w *nativeWalker) reasoningItem(m map[string]jsonx.RawMessage) error {
+	if !onlyKeys(m, "type", "id", "summary", "content", "encrypted_content", "status") {
+		return errNativeBody
+	}
+	for _, key := range []string{"summary", "content"} {
+		raw, ok := m[key]
+		if !ok || isJSONNullOrAbsent(raw) {
+			continue
+		}
+		var parts []map[string]jsonx.RawMessage
+		if err := jsonx.Unmarshal(raw, &parts); err != nil {
+			return errNativeBody
+		}
+		for _, p := range parts {
+			if !onlyKeys(p, "type", "text") {
+				return errNativeBody
+			}
+			txt, ok, err := stringField(p, "text")
+			if err != nil || !ok {
+				return errNativeBody
+			}
+			w.verbatim = append(w.verbatim, txt)
+		}
+	}
+	if raw, ok := m["encrypted_content"]; ok && !isJSONNullOrAbsent(raw) && !isJSONString(raw) {
+		return errNativeBody
+	}
+	return nil
+}
+
+// responsesTools walks tools[]: only function tools are supported.
+func (w *nativeWalker) responsesTools(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+	return w.array(raw, func(e jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		return w.object(e, func(m map[string]jsonx.RawMessage) (bool, error) {
+			typ, err := typeOf(m)
+			if err != nil || typ != "function" {
+				return false, errNativeBody
+			}
+			if err := w.name(m, "name"); err != nil {
+				return false, err
+			}
+			changed, err := field(m, "description", w.text)
+			if err != nil {
+				return false, err
+			}
+			did, err := w.rest(m, "type", "name", "description")
+			return changed || did, err
+		})
+	})
+}
+
+// responsesToolChoice walks tool_choice: a string mode or an object that names a
+// function or lists allowed tools.
+func (w *nativeWalker) responsesToolChoice(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+	if isJSONString(raw) {
+		return w.text(raw)
+	}
+	return w.object(raw, func(m map[string]jsonx.RawMessage) (bool, error) {
+		if err := w.name(m, "name"); err != nil {
+			return false, err
+		}
+		changed, err := field(m, "tools", func(t jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+			return w.array(t, func(e jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+				return w.object(e, func(tm map[string]jsonx.RawMessage) (bool, error) {
+					if err := w.name(tm, "name"); err != nil {
+						return false, err
+					}
+					return w.rest(tm, "name")
+				})
+			})
+		})
+		if err != nil {
+			return false, err
+		}
+		did, err := w.rest(m, "name", "tools")
+		return changed || did, err
+	})
+}

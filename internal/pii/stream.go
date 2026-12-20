@@ -1259,30 +1259,27 @@ func (s *StreamRestorer) pushContent(choiceIdx int, cc *choiceCarry, content str
 // of distinct pseudonyms. This replaces the former O(N * pseudonymLen) map
 // construction that allocated up to ~300 000 map entries per request.
 func (s *StreamRestorer) longestPseudonymPrefixSuffix(carry []byte) int {
-	if len(s.sortedPseudonyms) == 0 {
+	return holdBackLen(s.sortedPseudonyms, carry)
+}
+
+// holdBackLen is the implementation of longestPseudonymPrefixSuffix over an
+// explicit sorted pseudonym snapshot, shared with the native stream restorer.
+func holdBackLen(sortedPseudonyms []string, carry []byte) int {
+	if len(sortedPseudonyms) == 0 {
 		return 0
 	}
 	n := len(carry)
-	// Check suffixes from longest to shortest (skip length 0 and length=pseudonymLen).
-	// A suffix of length pseudonymLen would be a complete pseudonym — it would be
-	// replaced by Restore rather than held; we only hold proper prefixes.
 	maxCheck := n
 	if maxCheck >= pseudonymLen {
 		maxCheck = pseudonymLen - 1
 	}
 	for l := maxCheck; l >= 1; l-- {
 		suffix := string(carry[n-l:])
-		// Quick structural filter: a valid pseudonym prefix must match the
-		// leading structure of "PII_". Skip suffixes that cannot possibly
-		// start any known pseudonym.
 		if !couldBePseudonymPrefix(suffix) {
 			continue
 		}
-		// Binary search: find the first pseudonym >= suffix.
-		// If that pseudonym starts with suffix, then suffix is a proper prefix
-		// of a known pseudonym (since len(suffix) < pseudonymLen by construction).
-		idx := sort.SearchStrings(s.sortedPseudonyms, suffix)
-		if idx < len(s.sortedPseudonyms) && strings.HasPrefix(s.sortedPseudonyms[idx], suffix) {
+		idx := sort.SearchStrings(sortedPseudonyms, suffix)
+		if idx < len(sortedPseudonyms) && strings.HasPrefix(sortedPseudonyms[idx], suffix) {
 			return l
 		}
 	}

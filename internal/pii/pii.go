@@ -130,6 +130,11 @@ type Filter struct {
 	// for subsequent calls. Streaming restore calls Restore once per SSE
 	// chunk, so avoiding repeated construction matters on the hot path.
 	replacer *strings.Replacer
+	// argsReplacer is the JSON-string-escaped variant of replacer, built lazily
+	// on the first restoreArgs call. It restores pseudonyms inside text that is
+	// itself JSON (tool call arguments) so a restored value containing quotes or
+	// backslashes cannot break the surrounding JSON.
+	argsReplacer *strings.Replacer
 }
 
 // AnonymizeJSON replaces PII found in PII-bearing fields of an
