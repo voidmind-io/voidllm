@@ -190,6 +190,10 @@ var genericLocalParts = map[string]struct{}{
 type NameDetector struct {
 	core  *Lexicon
 	extra *Lexicon
+	// common holds the German core given names. A name on it that is also an
+	// ordinary word ("Peter", "Anna") is still evidence on its own, because
+	// its use as a given name is far more frequent than its other meanings.
+	common *Lexicon
 }
 
 // NewNameDetector builds a NameDetector. The small embedded given name lists
@@ -197,6 +201,7 @@ type NameDetector struct {
 // the selected large packs and may be nil.
 func NewNameDetector(extra *Lexicon) (*NameDetector, error) {
 	core := newLexicon()
+	common := newLexicon()
 	for _, path := range corePackPaths {
 		f, err := embeddedPacks.Open(path)
 		if err != nil {
@@ -208,8 +213,11 @@ func NewNameDetector(extra *Lexicon) (*NameDetector, error) {
 			return nil, fmt.Errorf("pii: names: %w", err)
 		}
 		core.add(g)
+		if path == commonPackPath {
+			common.add(g)
+		}
 	}
-	return &NameDetector{core: core, extra: extra}, nil
+	return &NameDetector{core: core, extra: extra, common: common}, nil
 }
 
 // flags returns the combined lexicon flags of a folded word.
@@ -525,9 +533,12 @@ func (st *nameState) isFirstName(i int) bool {
 }
 
 // firstNameCollides reports whether a known given name is also an ordinary
-// word, so it is no evidence without a known family name next to it.
+// word, so it is no evidence without a known family name next to it. Given
+// names on the German core list are exempt: a capitalized word after one of
+// them reads as a family name, with or without a family name list.
 func (st *nameState) firstNameCollides(i int) bool {
-	return st.d.flags(st.low[i])&lexFirstColl != 0
+	f := st.d.flags(st.low[i])
+	return f&lexFirstColl != 0 && st.d.common.lookup(st.low[i])&lexFirst == 0
 }
 
 // isSurname reports whether token i is a known family name.

@@ -440,10 +440,13 @@ var embeddedPackRegistry = map[string]string{
 	"en-places":           "gazetteer_packs/en-places.txt.gz",
 }
 
+// commonPackPath is the core pack of the most frequent German given names.
+const commonPackPath = "gazetteer_packs/core-firstnames-de.txt.gz"
+
 // corePackPaths are the small embedded lists of the most common given names.
 // The name rules always load them; they never match on their own.
 var corePackPaths = []string{
-	"gazetteer_packs/core-firstnames-de.txt.gz",
+	commonPackPath,
 	"gazetteer_packs/core-firstnames-en.txt.gz",
 }
 
