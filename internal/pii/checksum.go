@@ -346,3 +346,36 @@ func ipv4Valid(s string) bool {
 	}
 	return !addr.IsLoopback() && !addr.IsUnspecified() && s != "255.255.255.255"
 }
+
+// ean13Valid reports whether digits (exactly 13 ASCII digits) carries a valid
+// EAN-13 check digit: the digits at odd positions count once, those at even
+// positions three times, and the total including the check digit is a
+// multiple of 10.
+func ean13Valid(digits string) bool {
+	if len(digits) != 13 || !allDigits(digits) {
+		return false
+	}
+	sum := 0
+	for i := 0; i < 13; i++ {
+		d := int(digits[i] - '0')
+		if i%2 == 1 {
+			d *= 3
+		}
+		sum += d
+	}
+	return sum%10 == 0
+}
+
+// ahvValid checks a Swiss AHV number (Versichertennummer) written with dots,
+// spaces or none: 13 digits starting with 756 (the country code of
+// Switzerland) and a valid EAN-13 check digit.
+func ahvValid(match string) validation {
+	var b strings.Builder
+	for i := 0; i < len(match); i++ {
+		if c := match[i]; c != '.' && c != ' ' {
+			b.WriteByte(c)
+		}
+	}
+	n := b.String()
+	return boolValidation(strings.HasPrefix(n, "756") && ean13Valid(n))
+}

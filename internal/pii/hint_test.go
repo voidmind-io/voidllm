@@ -17,7 +17,7 @@ var builtinCodes = map[string]string{
 	"SS": "DE_SOCIAL_SECURITY", "KZ": "DE_KFZ", "ID": "DE_ID_CARD",
 	"PP": "DE_PASSPORT", "PZ": "DE_PLZ", "HR": "DE_HANDELSREGISTER",
 	"VA": "DE_VAT_ID", "LN": "DE_LANR", "BN": "DE_BSNR",
-	"HI": "DE_HEALTH_INSURANCE", "FS": "DE_FUEHRERSCHEIN",
+	"HI": "DE_HEALTH_INSURANCE", "FS": "DE_FUEHRERSCHEIN", "AH": "CH_AHV",
 }
 
 func TestSystemHint_TableMatchesTypeAbbrev(t *testing.T) {

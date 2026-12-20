@@ -41,7 +41,8 @@ type RulesOptions struct {
 	// pension insurance number, license plate, ID card, passport, postal
 	// code, commercial register, VAT ID, doctor and practice numbers, health
 	// insurance number, driving license) and applies the Steuer-IdNr check
-	// digit to TAX_ID.
+	// digit to TAX_ID. It also enables the Swiss and Austrian identifier
+	// recognizers (AHV number, UID, Austrian insurance number).
 	GermanIDs bool
 	// IPAddresses enables IPv4 and IPv6 address detection.
 	IPAddresses bool
@@ -89,6 +90,7 @@ func NewRulesDetector(opts RulesOptions) (*RulesDetector, error) {
 	}
 	if opts.GermanIDs {
 		specs = append(specs, germanSpecs()...)
+		specs = append(specs, dachSpecs()...)
 	}
 	d := &RulesDetector{ips: opts.IPAddresses}
 	byKey := make(map[string]*scanGroup)
