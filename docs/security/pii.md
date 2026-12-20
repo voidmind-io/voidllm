@@ -132,6 +132,8 @@ Sentence starts are handled: a given or family name from a pack never matches on
 
 What the name rules cannot do: find a name that has no anchor and is not in any list. They also cannot tell a person from a work that contains a name: `Frau Holle`, `Herr der Ringe` style references, `Mr. Bean` or a street named after a person are replaced or left alone depending on the wording, never by meaning. Treat this as a known limit. `Er hat mit Okonkwo gesprochen` is not detected. The rules work per string; a name found in one message is not carried over to other messages of the same request. The first occurrence of a name in each message needs its own anchor.
 
+**Known limits of rule-based name detection.** A given name that is also an ordinary word and a capitalized noun after it cannot be told apart from a first name and family name without a family name list: `Tom Bericht` and `Peter Principle` are masked as names, and `Christian Müller` is left alone when the family name pack is loaded, because `Christian` is word-primary. A family name found this way does not mask its other occurrences. NER planned.
+
 ### Gazetteer (separately opt-in)
 
 Term lists matched against the text. Matching of the small packs is whole-token and case-insensitive, except that terms of up to 3 characters written entirely in uppercase (such as "AB", "AG" or "LLC") are matched with exact case so that ordinary words like "ab" are left alone; this includes short names you write in all caps in your own lists (for example "LI"), while mixed-case terms such as "Ltd" or "Oy" stay case-insensitive. The larger packs below are matched per word and only when the word is capitalized, not at a sentence start, and not an ordinary word.

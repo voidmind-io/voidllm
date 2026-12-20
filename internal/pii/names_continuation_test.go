@@ -1,6 +1,7 @@
 package pii
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -47,6 +48,14 @@ func TestNameDetector_CollidingFirstNameContinuation(t *testing.T) {
 		{"Peter Fischer kommt morgen.", []string{"Peter", "Fischer"}, []string{"kommt", "morgen"}},
 		{"Peter Koch hat angerufen.", []string{"Peter", "Koch"}, []string{"hat", "angerufen"}},
 		{"Peter MÜLLER braucht Hilfe.", []string{"Peter", "MÜLLER"}, []string{"braucht", "Hilfe"}},
+		{"Bitte an Frau Anna Novák/Vertrieb weiterleiten.", []string{"Anna", "Novák"}, []string{"Vertrieb", "weiterleiten"}},
+		{"Herr Peter Dvořák\tVertrieb", []string{"Peter", "Dvořák"}, []string{"Vertrieb"}},
+		{"Peter\tMüller braucht Hilfe.", []string{"Peter"}, []string{"Müller"}},
+		{"Peter\nMüller braucht Hilfe.", []string{"Peter"}, []string{"Müller"}},
+		{"Was steht an?\nPeter Dvořák kommt morgen.", []string{"Peter", "Dvořák"}, []string{"kommt", "morgen"}},
+		{"Peter Example.COM ist online.", nil, []string{"Example.COM"}},
+		{"Peter AN-N kommt.", nil, []string{"AN-N"}},
+		{"Paul  Projekt beginnt. Das Projekt endet.", nil, []string{"Projekt"}},
 		{"Peter  Müller braucht Hilfe.", []string{"Peter", "Müller"}, []string{"braucht", "Hilfe"}},
 		{"Peter\u00a0Müller braucht Hilfe.", []string{"Peter", "Müller"}, []string{"braucht", "Hilfe"}},
 		{"Im August Termin beim Arzt. Morgen habe ich einen Termin.", nil, []string{"August", "Termin beim Arzt", "einen Termin"}},
@@ -62,7 +71,11 @@ func TestNameDetector_CollidingFirstNameContinuation(t *testing.T) {
 	}
 	for _, tc := range tests {
 		f := engine.NewFilter(testOrgID)
-		out, err := f.AnonymizeJSON([]byte(`{"messages":[{"role":"user","content":"` + tc.text + `"}]}`))
+		body, err := json.Marshal(map[string]any{"messages": []map[string]string{{"role": "user", "content": tc.text}}})
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		out, err := f.AnonymizeJSON(body)
 		if err != nil {
 			t.Fatalf("AnonymizeJSON(%q): %v", tc.text, err)
 		}
@@ -92,5 +105,25 @@ func TestNameDetector_CollidingFirstNameEmail(t *testing.T) {
 	}
 	if !strings.Contains(got, "PII_EM_") {
 		t.Errorf("want an email pseudonym: %s", got)
+	}
+}
+
+func TestNameDetector_TitleListsKeepMainBehaviour(t *testing.T) {
+	d := NewEngine(testSecret, productionChain(t))
+	f := d.NewFilter(testOrgID)
+	out, err := f.AnonymizeJSON([]byte(`{"messages":[{"role":"user","content":"Herr Peter Dvořák\tJulia Novák"}]}`))
+	if err != nil {
+		t.Fatalf("AnonymizeJSON: %v", err)
+	}
+	if got := strings.Count(string(out), "PII_NM_"); got != 2 {
+		t.Errorf("want two separate name spans, got %d: %s", got, out)
+	}
+	f = d.NewFilter(testOrgID)
+	out, err = f.AnonymizeJSON([]byte(`{"messages":[{"role":"user","content":"Peter MUELLER+tag@example.com wrote."}]}`))
+	if err != nil {
+		t.Fatalf("AnonymizeJSON: %v", err)
+	}
+	if strings.Contains(string(out), "MUELLER") || strings.Count(string(out), "PII_NM_") > 0 && !strings.Contains(string(out), "PII_EM_") {
+		t.Errorf("address not masked as email: %s", out)
 	}
 }

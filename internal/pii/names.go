@@ -566,7 +566,7 @@ func (st *nameState) firstNameCollides(i int) bool {
 // collidingAnchor reports whether the colliding given name at token i may
 // anchor a name without a known family name: it is on the German core list,
 // it is not word-primary and no determiner, preposition or time word stands
-// directly before it.
+// directly before it in the same sentence.
 func (st *nameState) collidingAnchor(i int) bool {
 	if st.d.common.lookup(st.low[i])&lexFirst == 0 {
 		return false
@@ -574,7 +574,7 @@ func (st *nameState) collidingAnchor(i int) bool {
 	if _, word := wordPrimaryNames[st.low[i]]; word {
 		return false
 	}
-	if i > 0 {
+	if i > 0 && !strings.ContainsAny(st.text[st.toks[i-1].end:st.toks[i].start], ".?!:\n\r") {
 		if _, opener := nounPhraseOpeners[st.low[i-1]]; opener {
 			return false
 		}
@@ -608,11 +608,11 @@ func (st *nameState) parseName(k int, allowCaps, greedy bool) (int, bool) {
 	count := p - k + 1
 	for count < maxNameTokens {
 		nxt := last + 1
-		if nxt >= len(st.toks) || !st.blankGap(last, nxt) {
+		if nxt >= len(st.toks) || !st.singleSpace(last, nxt) {
 			break
 		}
 		z := st.nameStart(nxt)
-		if z < 0 || z >= len(st.toks) || !st.nameWord(z, allowCaps) || st.attached(z) || st.inEmail(st.toks[z].start) {
+		if z < 0 || z >= len(st.toks) || !st.nameWord(z, allowCaps) {
 			break
 		}
 		if greedy {
@@ -655,10 +655,11 @@ func (st *nameState) addSpanSeeding(first, last, seedLast int) {
 }
 
 // applyFirstNames finds a known given name followed by a capitalized word,
-// separated by spaces, tabs or no-break spaces. The family name may be written
-// in capitals. A given name that is also an ordinary word needs a known family
-// name next to it, unless it is a name-primary core name (see collidingAnchor);
-// such a span rests on weak evidence and does not seed propagation.
+// separated by spaces or no-break spaces. The family name may be written in
+// capitals. A given name that is also an ordinary word needs a known family
+// name next to it, unless it is a name-primary core name (see
+// collidingAnchor). Only a known family name seeds propagation: without one
+// the second word is a guess and must not mask its other occurrences.
 func (st *nameState) applyFirstNames() {
 	for i := 0; i+1 < len(st.toks); i++ {
 		t := st.toks[i]
@@ -673,58 +674,65 @@ func (st *nameState) applyFirstNames() {
 			continue
 		}
 		z := st.nameStart(nxt)
-		if z < 0 || z >= len(st.toks) || st.used[z] || st.attached(z) {
+		if z < 0 || z >= len(st.toks) || st.used[z] || st.attached(z) || st.inEmail(st.toks[z].start) {
 			continue
 		}
 		shout := st.toks[z].allCaps
-		if !st.nameWord(z, shout) || (shout && st.toks[z].runes < 4) {
+		if !st.nameWord(z, shout) || (shout && st.letterCount(z) < 4) {
 			continue
 		}
-		weak := false
-		if st.firstNameCollides(i) && !st.isStrongSurname(z) {
-			if !st.collidingAnchor(i) {
-				continue
-			}
-			weak = true
+		strong := st.isStrongSurname(z)
+		if st.firstNameCollides(i) && !strong && !st.collidingAnchor(i) {
+			continue
 		}
 		end := z
 		if !shout {
 			var ok bool
-			end, ok = st.parseName(i, false, false)
-			if !ok || end <= i {
+			if end, ok = st.parseName(z, false, false); !ok {
 				continue
 			}
 		}
-		if weak {
-			st.addSpanSeeding(i, end, i)
-		} else {
+		if strong {
 			st.addSpan(i, end)
+		} else {
+			st.addSpanSeeding(i, end, -1)
 		}
 		i = end
 	}
 }
 
-// blankGap reports whether tokens a and b are separated only by spaces, tabs
-// and no-break spaces, at least one of them.
+// blankGap reports whether tokens a and b are separated only by spaces and
+// no-break spaces, at least one of them.
 func (st *nameState) blankGap(a, b int) bool {
 	gap := st.text[st.toks[a].end:st.toks[b].start]
-	return gap != "" && strings.Trim(gap, " \t\u00a0") == ""
+	return gap != "" && strings.Trim(gap, " \u00a0") == ""
 }
 
-// attached reports whether token i is glued to an email address or a web
-// address: an at sign or a slash follows it, or a full stop and a lower case
-// letter, as in "mueller@example.com" or "mueller.example.com".
+// letterCount returns the number of letters of token i.
+func (st *nameState) letterCount(i int) int {
+	n := 0
+	for _, r := range st.text[st.toks[i].start:st.toks[i].end] {
+		if unicode.IsLetter(r) {
+			n++
+		}
+	}
+	return n
+}
+
+// attached reports whether token i is glued to an email or web address: an at
+// sign or a plus sign follows it, or a full stop and a letter, as in
+// "mueller@example.com", "mueller+tag@example.com" or "Example.COM".
 func (st *nameState) attached(i int) bool {
 	rest := st.text[st.toks[i].end:]
 	if rest == "" {
 		return false
 	}
 	switch rest[0] {
-	case '@', '/':
+	case '@', '+':
 		return true
 	case '.':
 		r, _ := utf8.DecodeRuneInString(rest[1:])
-		return unicode.IsLower(r)
+		return unicode.IsLetter(r)
 	}
 	return false
 }
