@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -106,18 +106,30 @@ describe('LicensePage trial card', () => {
     expect(screen.queryByText(/Redis is configured but inactive/)).not.toBeInTheDocument()
   })
 
-  it('links the trial button to the website form with the encoded instance id', async () => {
-    setupFetch({ ...COMMUNITY, instance_id: 'a b/1' })
+  it('shows no trial link until the license has loaded, then links with the encoded instance id', async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      let body: unknown = {}
+      if (url.endsWith('/api/v1/me')) body = ME_ADMIN
+      else if (url.endsWith('/api/v1/license')) {
+        await gate
+        body = { ...COMMUNITY, instance_id: 'a b/1' }
+      }
+      return { ok: true, status: 200, statusText: 'OK', json: () => Promise.resolve(body) }
+    }))
     renderPage()
-    await screen.findByText('Try Enterprise free for 30 days')
-    const link = screen.getByRole('link', { name: 'Request trial on voidllm.ai' })
-    await waitFor(() => expect(link).toHaveAttribute('href', 'https://voidllm.ai/trial?instance_id=a%20b%2F1'))
+    expect(screen.queryByRole('link', { name: 'Request trial on voidllm.ai' })).not.toBeInTheDocument()
+    release()
+    const link = await screen.findByRole('link', { name: 'Request trial on voidllm.ai' })
+    expect(link).toHaveAttribute('href', 'https://voidllm.ai/trial?instance_id=a%20b%2F1')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
   })
 
-  it('links without a query param when the instance id is missing', async () => {
-    setupFetch(COMMUNITY)
+  it('links without a query param when the instance id is empty', async () => {
+    setupFetch({ ...COMMUNITY, instance_id: '' })
     renderPage()
     const link = await screen.findByRole('link', { name: 'Request trial on voidllm.ai' })
     expect(link).toHaveAttribute('href', 'https://voidllm.ai/trial')

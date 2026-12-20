@@ -530,9 +530,9 @@ export default function LicensePage() {
         </div>
 
         {/* Right panel — Upgrade CTAs (60%) — shown only for non-enterprise plans */}
-        {!(!isCommunity && !isPro) && (
+        {!isLoading && license != null && !(!isCommunity && !isPro) && (
           <div className="flex-1 space-y-4">
-            {isCommunity && <TrialCard instanceId={license?.instance_id} />}
+            {isCommunity && <TrialCard instanceId={license.instance_id} />}
 
             {/* Pro card — shown for community users */}
             {isCommunity && (
