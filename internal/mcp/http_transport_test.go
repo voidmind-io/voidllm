@@ -29,7 +29,7 @@ const testStreamIdleTimeout = 5 * time.Second
 // auto-probe (which is covered exhaustively in probe_test.go). A 5-second
 // timeout with private addresses allowed (test servers run on loopback).
 func newLegacyTransport(endpoint, authType, authHeader, authToken string) *mcp.HTTPTransport {
-	return mcp.NewHTTPTransport(endpoint, authType, authHeader, authToken, 5*time.Second, true,
+	return mcp.NewHTTPTransport(endpoint, authType, authHeader, authToken, 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20250326, testStreamIdleTimeout)
 }
 
@@ -38,7 +38,7 @@ func newLegacyTransport(endpoint, authType, authHeader, authToken string) *mcp.H
 // HTTP request, which is what the plain transport-plumbing tests below (auth
 // headers, timeouts, HTTP error propagation, body limits) want to isolate.
 func newModernTransport(endpoint, authType, authHeader, authToken string) *mcp.HTTPTransport {
-	return mcp.NewHTTPTransport(endpoint, authType, authHeader, authToken, 5*time.Second, true,
+	return mcp.NewHTTPTransport(endpoint, authType, authHeader, authToken, 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20260728, testStreamIdleTimeout)
 }
 
@@ -163,7 +163,7 @@ func TestHTTPTransport_Call_Timeout(t *testing.T) {
 		srv.Close()
 	})
 
-	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 50*time.Millisecond, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "none", "", "", 50*time.Millisecond, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20260728, testStreamIdleTimeout)
 	_, err := tr.Call(context.Background(), &mcp.CallRequest{Raw: []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)}, "")
 	if err == nil {
@@ -1453,7 +1453,7 @@ func TestProbeEra_ThroughListTools_WithAuth_ReturnsNotSupported(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	tr := mcp.NewHTTPTransport(srv.URL, "bearer", "", "secret-token", 5*time.Second, true,
+	tr := mcp.NewHTTPTransport(srv.URL, "bearer", "", "secret-token", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, "", testStreamIdleTimeout)
 	_, err := tr.ListTools(context.Background())
 	if err == nil {

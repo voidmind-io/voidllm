@@ -18,6 +18,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/license"
+	"github.com/voidmind-io/voidllm/internal/mcp"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
 )
 
@@ -178,7 +179,7 @@ func validateBudgetAlertScopes(in []string) ([]string, error) {
 
 // validateBudgetAlertURL checks a destination URL: https (http only when
 // private URLs are allowed), a host, no credentials and no internal address.
-func validateBudgetAlertURL(ctx context.Context, resolver HostResolver, raw string, allowPrivate bool) error {
+func validateBudgetAlertURL(ctx context.Context, resolver HostResolver, raw string, policy mcp.SSRFPolicy) error {
 	if raw == "" || len(raw) > budgetAlertURLMax {
 		return fmt.Errorf("url must be 1-%d characters", budgetAlertURLMax)
 	}
@@ -191,11 +192,11 @@ func validateBudgetAlertURL(ctx context.Context, resolver HostResolver, raw stri
 	}
 	switch {
 	case u.Scheme == "https":
-	case u.Scheme == "http" && allowPrivate:
+	case u.Scheme == "http" && policy.AllowAll:
 	default:
 		return errors.New("url must use https")
 	}
-	if err := validateMCPServerURL(ctx, resolver, raw, allowPrivate); err != nil {
+	if err := validateMCPServerURL(ctx, resolver, raw, policy); err != nil {
 		return err
 	}
 	return nil
@@ -330,7 +331,7 @@ func (h *Handler) CreateBudgetAlertChannel(c fiber.Ctx) error {
 	if req.Kind != alerts.KindWebhook && req.Kind != alerts.KindSlack && req.Kind != alerts.KindTeams {
 		return apierror.BadRequest(c, "kind must be webhook, slack or teams")
 	}
-	if err := validateBudgetAlertURL(c.Context(), h.hostResolver(), req.URL, h.AlertAllowPrivateDestinations); err != nil {
+	if err := validateBudgetAlertURL(c.Context(), h.hostResolver(), req.URL, h.alertSSRFPolicy()); err != nil {
 		return apierror.BadRequest(c, err.Error())
 	}
 	thresholds := defaultBudgetAlertThresholds
@@ -454,7 +455,7 @@ func (h *Handler) UpdateBudgetAlertChannel(c fiber.Ctx) error {
 		u.Enabled = req.Enabled
 	}
 	if req.URL != "" {
-		if err := validateBudgetAlertURL(c.Context(), h.hostResolver(), req.URL, h.AlertAllowPrivateDestinations); err != nil {
+		if err := validateBudgetAlertURL(c.Context(), h.hostResolver(), req.URL, h.alertSSRFPolicy()); err != nil {
 			return apierror.BadRequest(c, err.Error())
 		}
 		urlEnc, err := h.encryptBudgetAlertURL(orgID, id, req.URL)

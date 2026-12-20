@@ -204,6 +204,7 @@ func NewChecker(registry *proxy.Registry, cfg config.HealthCheckConfig, log *slo
 		cfg:      cfg,
 		client: &http.Client{
 			Transport: &http.Transport{
+				Proxy:               http.ProxyFromEnvironment,
 				TLSHandshakeTimeout: 10 * time.Second,
 				IdleConnTimeout:     90 * time.Second,
 			},

@@ -97,6 +97,7 @@ func NewProxyHandler(registry *Registry, log *slog.Logger) *ProxyHandler {
 		// No Timeout here — Client.Timeout kills streaming reads mid-flight.
 		// Use Transport-level timeouts instead.
 		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
 			MaxIdleConnsPerHost:   100,
 			IdleConnTimeout:       120 * time.Second,
 			ResponseHeaderTimeout: 600 * time.Second, // wait up to 10min for upstream to start responding

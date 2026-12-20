@@ -313,8 +313,7 @@ func (h *Handler) buildAdHocTransport(server *db.MCPServer, timeout time.Duratio
 		if h.MCPTransportCache != nil {
 			oauthMgr = h.MCPTransportCache.OAuthManager()
 		} else {
-			oauthTransport := mcp.NewSSRFSafeTransport(h.MCPAllowPrivateURLs)
-			oauthTransport.IdleConnTimeout = 30 * time.Second
+			oauthTransport := mcp.NewSSRFSafeTransport(h.mcpSSRFPolicy(), mcp.WithIdleConnTimeout(30*time.Second))
 			oauthMgr = mcp.NewOAuthTokenManager(&http.Client{
 				Transport: oauthTransport,
 				Timeout:   30 * time.Second,
@@ -333,7 +332,7 @@ func (h *Handler) buildAdHocTransport(server *db.MCPServer, timeout time.Duratio
 	if streamIdleTimeout == 0 {
 		streamIdleTimeout = 120 * time.Second
 	}
-	transport := mcp.NewHTTPTransport(server.URL, server.AuthType, server.AuthHeader, authToken, timeout, h.MCPAllowPrivateURLs,
+	transport := mcp.NewHTTPTransport(server.URL, server.AuthType, server.AuthHeader, authToken, timeout, h.mcpSSRFPolicy(),
 		server.ID, oauthMgr, oauthCfg, mcpClientInfo, mcp.ResolvePinnedVersion(server.ProtocolVersion), streamIdleTimeout)
 	transport.SetUserBinding(proxy.UserBindingOf(server))
 	return transport, nil

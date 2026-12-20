@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -921,6 +923,113 @@ type SettingsConfig struct {
 	SoftLimitThreshold *float64 `yaml:"soft_limit_threshold"`
 	// PII holds settings for in-memory PII anonymization. Disabled by default.
 	PII PIIConfig `yaml:"pii"`
+	// UpdateCheck controls the background check for new VoidLLM releases,
+	// which contacts api.github.com once every 24 hours. A *bool is used so
+	// that an explicit false can be distinguished from the zero value. When
+	// unset it falls back to VOIDLLM_SETTINGS_UPDATE_CHECK and then to true.
+	// Use UpdateCheckEnabled to read the value.
+	UpdateCheck *bool `yaml:"update_check"`
+	// Network holds settings for outbound connections.
+	Network NetworkConfig `yaml:"network"`
+}
+
+// NetworkConfig holds settings for outbound connections.
+type NetworkConfig struct {
+	// AllowedPrivateHosts lists internal destinations that MCP servers, OAuth
+	// discovery, budget alert destinations and per-organization SSO may reach
+	// although they are loopback, private or link-local. An entry is an IP
+	// address, a CIDR range, a host name, or ".domain" for every subdomain of
+	// domain. The cloud metadata address 169.254.169.254 can never be allowed.
+	// Prefer this over settings.mcp.allow_private_urls, which disables the
+	// protection entirely.
+	AllowedPrivateHosts []string `yaml:"allowed_private_hosts"`
+	// ProxyGuardedDestinations routes MCP servers (including OAuth discovery
+	// and token requests), budget alert destinations and per-organization SSO
+	// through the outbound proxy (HTTPS_PROXY, HTTP_PROXY, NO_PROXY) when one
+	// is set. Default false: these destinations connect directly with the
+	// dial-time SSRF guard, because a proxy resolves the target itself and the
+	// address actually connected to cannot be verified. When unset it falls
+	// back to VOIDLLM_SETTINGS_NETWORK_PROXY_GUARDED_DESTINATIONS. Use
+	// ProxyGuardedDestinationsEnabled to read the value.
+	ProxyGuardedDestinations *bool `yaml:"proxy_guarded_destinations"`
+}
+
+// ProxyGuardedDestinationsEnabled returns true only when
+// proxy_guarded_destinations is explicitly true.
+func (n NetworkConfig) ProxyGuardedDestinationsEnabled() bool {
+	return n.ProxyGuardedDestinations != nil && *n.ProxyGuardedDestinations
+}
+
+// ParseAllowedPrivateHosts splits entries into address prefixes (IPs and
+// CIDRs) and lower-case host names, rejecting malformed entries and any entry
+// that would allow the cloud metadata address.
+func ParseAllowedPrivateHosts(entries []string) ([]netip.Prefix, []string, error) {
+	metadata := netip.MustParseAddr("169.254.169.254")
+	var prefixes []netip.Prefix
+	var hosts []string
+	for _, raw := range entries {
+		e := strings.TrimSpace(raw)
+		if e == "" {
+			return nil, nil, errors.New("settings.network.allowed_private_hosts: entries must not be empty")
+		}
+		if strings.Contains(e, "/") {
+			p, err := netip.ParsePrefix(e)
+			if err != nil {
+				return nil, nil, fmt.Errorf("settings.network.allowed_private_hosts: %q is not a valid CIDR range", e)
+			}
+			if p.Addr().Is4In6() {
+				if p.Bits() < 96 {
+					return nil, nil, fmt.Errorf("settings.network.allowed_private_hosts: %q is an IPv4-mapped range wider than IPv4; write it as an IPv4 CIDR", e)
+				}
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
+			p = p.Masked()
+			if p.Contains(metadata) {
+				return nil, nil, fmt.Errorf("settings.network.allowed_private_hosts: %q includes the cloud metadata address, which can never be allowed", e)
+			}
+			prefixes = append(prefixes, p)
+			continue
+		}
+		if addr, err := netip.ParseAddr(e); err == nil {
+			addr = addr.Unmap()
+			if addr == metadata {
+				return nil, nil, errors.New("settings.network.allowed_private_hosts: the cloud metadata address can never be allowed")
+			}
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+			continue
+		}
+		name := strings.ToLower(strings.TrimSuffix(e, "."))
+		if !validAllowedHostName(name) {
+			return nil, nil, fmt.Errorf("settings.network.allowed_private_hosts: %q is not a valid IP, CIDR, host name or .domain", e)
+		}
+		hosts = append(hosts, name)
+	}
+	return prefixes, hosts, nil
+}
+
+// validAllowedHostName reports whether name is a plain host name, optionally
+// with one leading dot, made of letters, digits, hyphens and dots.
+func validAllowedHostName(name string) bool {
+	body := strings.TrimPrefix(name, ".")
+	if body == "" || strings.HasPrefix(body, ".") || strings.Contains(body, "..") {
+		return false
+	}
+	for _, r := range body {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '.', r > 127:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// UpdateCheckEnabled returns true when update_check is unset or explicitly true.
+func (s SettingsConfig) UpdateCheckEnabled() bool {
+	if s.UpdateCheck == nil {
+		return true
+	}
+	return *s.UpdateCheck
 }
 
 // LogValue implements slog.LogValuer to prevent secrets from appearing in logs.
@@ -1003,6 +1112,9 @@ func Load(path string) (*Config, bool, error) {
 	}
 
 	applyEnvFallbacks(&cfg)
+	if err := applyUpdateCheckEnv(&cfg); err != nil {
+		return nil, false, fmt.Errorf("config: %w", err)
+	}
 	warnIgnoredDatabaseEnv(&cfg)
 	cfg.setDefaults()
 
@@ -1077,6 +1189,43 @@ func applyEnvFallbacks(cfg *Config) {
 	}
 }
 
+// Environment variables that set boolean settings the YAML leaves unset.
+const (
+	updateCheckEnv             = "VOIDLLM_SETTINGS_UPDATE_CHECK"
+	proxyGuardedDestinationEnv = "VOIDLLM_SETTINGS_NETWORK_PROXY_GUARDED_DESTINATIONS"
+)
+
+// applyBoolEnv sets *dst from the environment variable env when the YAML left
+// it unset, so values set in the YAML file always win. The value is parsed with
+// strconv.ParseBool; anything else is a config error.
+func applyBoolEnv(dst **bool, env, setting string) error {
+	if *dst != nil {
+		return nil
+	}
+	v := os.Getenv(env)
+	if v == "" {
+		return nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return fmt.Errorf("%s: invalid boolean value", env)
+	}
+	*dst = &b
+	slog.Info("config: setting filled from environment",
+		slog.String("setting", setting),
+		slog.String("env", env),
+	)
+	return nil
+}
+
+// applyUpdateCheckEnv applies the boolean environment fallbacks.
+func applyUpdateCheckEnv(cfg *Config) error {
+	if err := applyBoolEnv(&cfg.Settings.UpdateCheck, updateCheckEnv, "settings.update_check"); err != nil {
+		return err
+	}
+	return applyBoolEnv(&cfg.Settings.Network.ProxyGuardedDestinations, proxyGuardedDestinationEnv, "settings.network.proxy_guarded_destinations")
+}
+
 // warnIgnoredDatabaseEnv logs a warning when the YAML leaves the database DSN
 // or driver empty while the matching VOIDLLM_DATABASE_* variable is set. The
 // variables are deliberately not applied with a config file; the warning tells
@@ -1100,6 +1249,9 @@ func warnIgnoredDatabaseEnv(cfg *Config) {
 func loadDefaults() (*Config, error) {
 	var cfg Config
 	applyEnvFallbacks(&cfg)
+	if err := applyUpdateCheckEnv(&cfg); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
 	cfg.Database.DSN = os.Getenv("VOIDLLM_DATABASE_DSN")
 	cfg.Database.Driver = os.Getenv("VOIDLLM_DATABASE_DRIVER")
 	cfg.setDefaults()

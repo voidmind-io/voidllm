@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"fmt"
+	"github.com/voidmind-io/voidllm/internal/mcp"
 	"log/slog"
 	"testing"
 	"time"
@@ -63,7 +64,7 @@ func TestMCPTransportCache_LoadAll_ProtocolVersionChange_RebuildsTransport(t *te
 		t.Fatalf("CreateMCPServer: %v", err)
 	}
 
-	c := NewMCPTransportCache(make([]byte, 32), true, 5*time.Second, 5*time.Second, slog.Default())
+	c := NewMCPTransportCache(make([]byte, 32), mcp.SSRFPolicy{AllowAll: true}, 5*time.Second, 5*time.Second, slog.Default())
 	t.Cleanup(c.Close)
 
 	c.LoadAll([]db.MCPServer{*created})
@@ -126,7 +127,7 @@ func TestMCPTransportCache_LoadAll_NoChange_ReusesTransport(t *testing.T) {
 		t.Fatalf("CreateMCPServer: %v", err)
 	}
 
-	c := NewMCPTransportCache(make([]byte, 32), true, 5*time.Second, 5*time.Second, slog.Default())
+	c := NewMCPTransportCache(make([]byte, 32), mcp.SSRFPolicy{AllowAll: true}, 5*time.Second, 5*time.Second, slog.Default())
 	t.Cleanup(c.Close)
 
 	c.LoadAll([]db.MCPServer{*created})
@@ -220,7 +221,7 @@ func TestMCPTransportCache_LoadAll_OAuthFieldChange_RebuildsTransport(t *testing
 				t.Fatalf("CreateMCPServer: %v", err)
 			}
 
-			c := NewMCPTransportCache(make([]byte, 32), true, 5*time.Second, 5*time.Second, slog.Default())
+			c := NewMCPTransportCache(make([]byte, 32), mcp.SSRFPolicy{AllowAll: true}, 5*time.Second, 5*time.Second, slog.Default())
 			t.Cleanup(c.Close)
 
 			c.LoadAll([]db.MCPServer{*created})
@@ -277,7 +278,7 @@ func TestMCPTransportCache_LoadAll_OAuthFieldsUnchanged_ReusesTransport(t *testi
 		t.Fatalf("CreateMCPServer: %v", err)
 	}
 
-	c := NewMCPTransportCache(make([]byte, 32), true, 5*time.Second, 5*time.Second, slog.Default())
+	c := NewMCPTransportCache(make([]byte, 32), mcp.SSRFPolicy{AllowAll: true}, 5*time.Second, 5*time.Second, slog.Default())
 	t.Cleanup(c.Close)
 
 	c.LoadAll([]db.MCPServer{*created})
@@ -342,7 +343,7 @@ func TestMCPTransportCache_LoadAll_DecryptFailure_ServerSkipped_GetReturnsNothin
 		t.Fatalf("CreateMCPServer: %v", err)
 	}
 
-	c := NewMCPTransportCache(make([]byte, 32), true, 5*time.Second, 5*time.Second, slog.Default())
+	c := NewMCPTransportCache(make([]byte, 32), mcp.SSRFPolicy{AllowAll: true}, 5*time.Second, 5*time.Second, slog.Default())
 	t.Cleanup(c.Close)
 
 	c.LoadAll([]db.MCPServer{*created})
@@ -388,7 +389,7 @@ func TestMCPTransportCache_LoadAll_ValidToken_TransportBuilt(t *testing.T) {
 		t.Fatalf("UpdateMCPServer: %v", err)
 	}
 
-	c := NewMCPTransportCache(encKey, true, 5*time.Second, 5*time.Second, slog.Default())
+	c := NewMCPTransportCache(encKey, mcp.SSRFPolicy{AllowAll: true}, 5*time.Second, 5*time.Second, slog.Default())
 	t.Cleanup(c.Close)
 
 	c.LoadAll([]db.MCPServer{*updated})

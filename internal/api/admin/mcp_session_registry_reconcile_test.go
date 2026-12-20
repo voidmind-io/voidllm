@@ -67,7 +67,7 @@ func setupReconcileTestApp(t *testing.T, dsn string) *reconcileTestApp {
 	}
 
 	keyCache := cache.New[string, auth.KeyInfo]()
-	transportCache := proxy.NewMCPTransportCache(testEncryptionKey, true, 5*time.Second, 5*time.Second, noopLogger(t))
+	transportCache := proxy.NewMCPTransportCache(testEncryptionKey, mcp.SSRFPolicy{AllowAll: true}, 5*time.Second, 5*time.Second, noopLogger(t))
 	t.Cleanup(transportCache.Close)
 
 	handler := &admin.Handler{

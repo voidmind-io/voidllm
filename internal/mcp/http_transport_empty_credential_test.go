@@ -30,7 +30,7 @@ import (
 // any era, so in both cases the very first HTTP attempt this transport would
 // ever make is the one the empty-credential check must block.
 func newEmptyCredentialTransport(endpoint, authType, authHeader, authToken string) *mcp.HTTPTransport {
-	return mcp.NewHTTPTransport(endpoint, authType, authHeader, authToken, 5*time.Second, true,
+	return mcp.NewHTTPTransport(endpoint, authType, authHeader, authToken, 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20260728, testStreamIdleTimeout)
 }
 

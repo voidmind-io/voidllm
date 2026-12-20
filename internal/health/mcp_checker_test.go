@@ -29,7 +29,7 @@ var testClientInfo = mcp.ClientInfo{Name: "voidllm-health-test", Version: "test"
 // hands the health checker in production. allowPrivate is true so loopback
 // httptest servers are reachable.
 func newAutoProbeTransport(endpoint string) *mcp.HTTPTransport {
-	return mcp.NewHTTPTransport(endpoint, "none", "", "", 5*time.Second, true,
+	return mcp.NewHTTPTransport(endpoint, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, testClientInfo, "", testStreamIdleTimeout)
 }
 
@@ -38,7 +38,7 @@ func newAutoProbeTransport(endpoint string) *mcp.HTTPTransport {
 // checker's own orchestration (cleanup, start/stop) and would otherwise pay
 // an unnecessary probe round trip.
 func newPinnedModernTransport(endpoint string) *mcp.HTTPTransport {
-	return mcp.NewHTTPTransport(endpoint, "none", "", "", 5*time.Second, true,
+	return mcp.NewHTTPTransport(endpoint, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, testClientInfo, mcp.V20260728, testStreamIdleTimeout)
 }
 
@@ -46,7 +46,7 @@ func newPinnedModernTransport(endpoint string) *mcp.HTTPTransport {
 // skipping era probing and forcing the initialize/notifications/initialized
 // handshake deterministically.
 func newPinnedLegacyTransport(endpoint string) *mcp.HTTPTransport {
-	return mcp.NewHTTPTransport(endpoint, "none", "", "", 5*time.Second, true,
+	return mcp.NewHTTPTransport(endpoint, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, testClientInfo, mcp.V20250326, testStreamIdleTimeout)
 }
 

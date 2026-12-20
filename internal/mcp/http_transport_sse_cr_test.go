@@ -26,7 +26,7 @@ import (
 // newModernTransport (http_transport_test.go) — both unexported to their own
 // files — so this file defines its own copy rather than depending on either.
 func newCRModernTransport(endpoint string) *mcp.HTTPTransport {
-	return mcp.NewHTTPTransport(endpoint, "none", "", "", 5*time.Second, true,
+	return mcp.NewHTTPTransport(endpoint, "none", "", "", 5*time.Second, mcp.SSRFPolicy{AllowAll: true},
 		"", nil, nil, mcp.ClientInfo{Name: "voidllm-test", Version: "test"}, mcp.V20260728, testStreamIdleTimeout)
 }
 

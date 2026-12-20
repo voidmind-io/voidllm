@@ -159,7 +159,7 @@ func TestDialect2026Client_Prepare_RoundTripsAgainstRealServer(t *testing.T) {
 			srv, key := newRoundTripAdminServer(t, dsn)
 
 			tr := mcp.NewHTTPTransport(srv.URL+"/api/v1/mcp/voidllm", "bearer", "", key,
-				5*time.Second, true, "", nil, nil,
+				5*time.Second, mcp.SSRFPolicy{AllowAll: true}, "", nil, nil,
 				mcp.ClientInfo{Name: "voidllm-roundtrip-client", Version: "test"}, mcp.V20260728, testStreamIdleTimeout)
 
 			result, err := tr.Call(context.Background(), &mcp.CallRequest{Raw: []byte(tc.raw)}, "")
@@ -328,7 +328,7 @@ func TestDialect2026Client_Prepare_HeaderParams_RoundTripsAgainstRealServer(t *t
 	}
 
 	tr := mcp.NewHTTPTransport(srv.URL+"/api/v1/mcp/voidllm", "bearer", "", plaintext,
-		5*time.Second, true, "", nil, nil,
+		5*time.Second, mcp.SSRFPolicy{AllowAll: true}, "", nil, nil,
 		mcp.ClientInfo{Name: "voidllm-roundtrip-headerparams-client", Version: "test"}, mcp.V20260728, testStreamIdleTimeout)
 
 	raw := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lookup","arguments":{"region":"us-west1","query":"q"}}}`)

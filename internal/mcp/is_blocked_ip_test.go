@@ -92,7 +92,7 @@ func TestSSRFSafeTransport_UnspecifiedAddressDial(t *testing.T) {
 			if tc.needsV6 && !hasV6Loopback {
 				t.Skip("no IPv6 loopback available")
 			}
-			client := &http.Client{Transport: mcp.NewSSRFSafeTransport(tc.allowPrivate)}
+			client := &http.Client{Transport: mcp.NewSSRFSafeTransport(mcp.SSRFPolicy{AllowAll: tc.allowPrivate})}
 			t.Cleanup(client.CloseIdleConnections)
 
 			resp, err := client.Get(tc.url)
@@ -227,7 +227,7 @@ func TestSSRFSafeTransport_DialErrorDoesNotLeakAddress(t *testing.T) {
 		t.Fatalf("split addr: %v", err)
 	}
 
-	client := &http.Client{Transport: mcp.NewSSRFSafeTransport(false)}
+	client := &http.Client{Transport: mcp.NewSSRFSafeTransport(mcp.SSRFPolicy{})}
 	t.Cleanup(client.CloseIdleConnections)
 
 	resp, err := client.Get(srv.URL)

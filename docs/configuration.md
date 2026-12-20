@@ -636,6 +636,13 @@ settings:
   # Soft limit warning threshold
   soft_limit_threshold: 0.9        # Warn at 90% of limit
 
+  # Background check for new VoidLLM releases (contacts api.github.com once
+  # every 24 hours, release builds only). Default: true. Set false in networks
+  # without outbound access to GitHub. Can also be set with the environment
+  # variable VOIDLLM_SETTINGS_UPDATE_CHECK (true/false) when the YAML leaves it
+  # unset; a value in the YAML always wins.
+  update_check: true
+
   # Currency of model prices, cost reports and cost limits (ISO 4217, default USD).
   # A label only: no exchange rates are applied.
   currency: USD
@@ -646,6 +653,134 @@ settings:
   pricing:
     catalog_refresh: false
 ```
+
+## Outbound proxy
+
+VoidLLM honors the standard proxy environment variables. There is nothing to
+configure in `voidllm.yaml` for the clients an administrator sets up:
+
+| Variable | Meaning |
+|---|---|
+| `HTTPS_PROXY` | Proxy for `https://` targets (for example `http://proxy.corp.example:3128`) |
+| `HTTP_PROXY` | Proxy for `http://` targets |
+| `NO_PROXY` | Targets that bypass the proxy |
+
+Lower-case variants (`https_proxy`, `http_proxy`, `no_proxy`) work too. Go reads
+them once at process start, so restart VoidLLM after changing them.
+
+`NO_PROXY` is a comma-separated list. Each entry is a host name, a domain with a
+leading dot (`.corp.internal` matches every subdomain), an IP address, or a CIDR
+range (`10.0.0.0/8`). Host names and IP addresses may carry a port
+(`mcp.local:8443`); CIDR ranges may not, because Go's matcher only accepts bare
+CIDRs. `*` bypasses the proxy for everything. Requests to `localhost` and loopback addresses never use
+the proxy.
+
+```bash
+HTTPS_PROXY=http://proxy.corp.example:3128
+NO_PROXY=10.0.0.0/8,.corp.internal,mcp.local,localhost,127.0.0.1
+```
+
+With the Helm chart, set them through `secrets.extraEnv` (see the chart README).
+
+### Which traffic uses the proxy
+
+| Traffic | Proxy |
+|---|---|
+| Model providers, health probes, upstream model lists | Yes |
+| License heartbeat, update check, price catalog refresh | Yes |
+| MCP servers (including OAuth discovery and token requests) | No, direct (unless `proxy_guarded_destinations`) |
+| Budget alert destinations | No, direct (unless `proxy_guarded_destinations`) |
+| Per-organization SSO discovery | No, direct (unless `proxy_guarded_destinations`) |
+
+The first two rows are configured by administrators. The last three take URLs
+that users can enter, so they are protected against requests to internal
+addresses (SSRF). That protection checks the address VoidLLM actually connects
+to. A proxy resolves the target itself, so VoidLLM could not verify that
+address; these destinations therefore connect directly, with the connection-time
+check, and ignore the proxy variables. When a proxy variable is set and the
+opt-in below is off, VoidLLM logs one warning at startup:
+`outbound proxy is set; MCP, alert and SSO destinations connect directly (set settings.network.proxy_guarded_destinations to route them through the proxy)`.
+
+### Routing MCP, alert and SSO destinations through the proxy
+
+If these destinations can only be reached through the proxy, opt in:
+
+```yaml
+settings:
+  network:
+    proxy_guarded_destinations: true   # default: false
+```
+
+or set `VOIDLLM_SETTINGS_NETWORK_PROXY_GUARDED_DESTINATIONS=true` (a value in the
+YAML wins). With it on, `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` apply to these
+destinations. For a request that goes through the proxy, VoidLLM resolves the
+target host before sending and refuses the request if the host is an internal IP
+address or any resolved address is internal (loopback, private, link-local,
+cloud metadata), or if the name cannot be resolved. The connection to the proxy
+itself is allowed for that request only; a request that bypasses the proxy via
+`NO_PROXY` keeps the connection-time check, including when it targets the
+proxy's own address. A host name on `allowed_private_hosts` skips the internal
+address check but is still refused if it resolves to the metadata address
+(including its IPv4-mapped, 6to4 and NAT64 forms), or if it cannot be resolved.
+
+Residual risk: the proxy resolves the target again, so DNS rebinding through a
+proxy cannot be excluded. List internal MCP servers in `NO_PROXY` so they are
+reached directly, where the connection-time check applies, and keep the opt-in
+off unless the proxy is required.
+
+Redirects are never followed, with or without a proxy.
+
+### Upgrade note
+
+If `HTTPS_PROXY`, `HTTP_PROXY` or `NO_PROXY` are set in the environment of the
+VoidLLM process, model provider, health probe, upstream model list, license
+heartbeat, update check and price catalog traffic now follows them. Earlier
+versions ignored the variables for most of these. Add provider hosts that must
+be reached directly (for example self-hosted model servers) to `NO_PROXY`.
+
+## Internal destinations (allowed_private_hosts)
+
+MCP servers, MCP OAuth discovery, budget alert destinations and per-organization
+SSO providers may not point to internal addresses (loopback, private,
+link-local). To allow specific internal destinations without switching the
+protection off, list them:
+
+```yaml
+settings:
+  network:
+    allowed_private_hosts:
+      - 192.168.178.55        # one IP address
+      - 10.20.0.0/16          # a CIDR range
+      - mcp.corp.internal     # one host name, whatever it resolves to
+      - .corp.internal        # every subdomain of corp.internal
+```
+
+An entry is an IP address, a CIDR range, a host name, or `.domain` for all
+subdomains of a domain (not the domain itself). Invalid entries stop VoidLLM from
+starting. The cloud metadata address `169.254.169.254` can never be allowed, and
+an entry that includes it is rejected.
+
+Homelab, one MCP server on the local network:
+
+```yaml
+settings:
+  network:
+    allowed_private_hosts: ["192.168.178.55"]
+```
+
+Corporate network, internal servers under one domain and one address range:
+
+```yaml
+settings:
+  network:
+    allowed_private_hosts: [".corp.internal", "10.20.0.0/16"]
+```
+
+Prefer this list over `settings.mcp.allow_private_urls: true` as soon as several
+people can add MCP servers: that switch disables the protection for every
+address, while the list opens only what you named. The switches
+`settings.mcp.allow_private_urls` and `settings.budget_alerts.allow_private_destinations`
+still work as before and allow everything for their area.
 
 ## Cache
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/voidmind-io/voidllm/internal/mcp"
 	"io"
 	"log/slog"
 	"net/http"
@@ -69,7 +70,7 @@ func newTSEnv(t *testing.T, name string) *tsEnv {
 		DB:       database, HMACSecret: testHMACSecret, EncryptionKey: alertTestKey, Registry: reg, KeyCache: keyCache,
 		License:                       license.NewHolder(license.Verify("", true)),
 		AlertAllowPrivateDestinations: true,
-		AlertSender:                   alerts.NewSender(true),
+		AlertSender:                   alerts.NewSender(mcp.SSRFPolicy{AllowAll: true}),
 		MCPAllowPrivateURLs:           true,
 		Log:                           slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}

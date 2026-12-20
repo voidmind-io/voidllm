@@ -194,6 +194,10 @@ type Handler struct {
 	// test that does not exercise this path, gets the same fail-closed
 	// treatment — it never sees an unchecked session relayed on its behalf.
 	MCPSessionRegistry *mcp.SessionRegistry
+	// PrivateAllowlist carries settings.network.allowed_private_hosts (its
+	// AllowedPrefixes and AllowedHosts). Never set AllowAll on it: the allow-all
+	// switches are separate fields.
+	PrivateAllowlist mcp.SSRFPolicy
 	// MCPAllowPrivateURLs disables SSRF protection for MCP server URLs.
 	// Set via YAML config only — not exposed in Admin API.
 	MCPAllowPrivateURLs bool
@@ -244,7 +248,7 @@ type Handler struct {
 	// the login endpoint. Nil disables throttling (test environments only).
 	LoginThrottle *auth.LoginThrottle
 	// UpdateChecker provides cached update status read from the settings table.
-	// Nil in dev builds (Version == "dev") — GetUpdateStatus returns a static
+	// Nil in dev builds and when settings.update_check is false; GetUpdateStatus returns a static
 	// response in that case.
 	UpdateChecker *update.Checker
 	// ReloadModels triggers an in-process rebuild of the model registry,
@@ -583,4 +587,25 @@ func (h *Handler) publishKeyInvalidations(op string, payloads []string) {
 			h.Log.ErrorContext(ctx, op+": publish key cache invalidation", slog.String("error", err.Error()))
 		}
 	}
+}
+
+// mcpSSRFPolicy returns the SSRF policy for MCP servers and their OAuth
+// endpoints.
+func (h *Handler) mcpSSRFPolicy() mcp.SSRFPolicy {
+	p := h.PrivateAllowlist
+	p.AllowAll = h.MCPAllowPrivateURLs
+	return p
+}
+
+// alertSSRFPolicy returns the SSRF policy for budget alert destinations.
+func (h *Handler) alertSSRFPolicy() mcp.SSRFPolicy {
+	p := h.PrivateAllowlist
+	p.AllowAll = h.AlertAllowPrivateDestinations
+	return p
+}
+
+// ssoSSRFPolicy returns the SSRF policy for per-organization SSO discovery,
+// which has no allow-all switch.
+func (h *Handler) ssoSSRFPolicy() mcp.SSRFPolicy {
+	return h.PrivateAllowlist
 }

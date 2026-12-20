@@ -207,6 +207,28 @@ settings:
     allow_private_urls: false   # block MCP servers on localhost/private IPs
 ```
 
+### Reaching internal MCP servers
+
+By default VoidLLM refuses MCP servers on loopback, private and link-local
+addresses. Name the internal destinations you want to allow in
+`settings.network.allowed_private_hosts` (an IP address, a CIDR range, a host
+name, or `.domain` for all subdomains):
+
+```yaml
+settings:
+  network:
+    # Homelab: one server on the local network
+    allowed_private_hosts: ["192.168.178.55"]
+    # Corporate: every host under one domain plus one range
+    # allowed_private_hosts: [".corp.internal", "10.20.0.0/16"]
+```
+
+This also applies to OAuth discovery and token requests of these servers. The
+cloud metadata address can never be allowed. When several users can add MCP
+servers, use this list instead of `allow_private_urls: true`, which turns the
+protection off for every address. See the
+[Configuration Reference](../configuration.md#internal-destinations-allowed_private_hosts).
+
 See [Configuration Reference](../configuration.md#mcp) for the full option list, including `allowed_origins` and `health`.
 
 ### Long-lived streams (`subscriptions/listen`)

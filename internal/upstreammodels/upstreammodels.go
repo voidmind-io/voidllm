@@ -104,6 +104,7 @@ func New(reg *proxy.Registry, interval time.Duration, log *slog.Logger) *Refresh
 		reg: reg,
 		client: &http.Client{
 			Transport: &http.Transport{
+				Proxy:               http.ProxyFromEnvironment,
 				TLSHandshakeTimeout: 10 * time.Second,
 				IdleConnTimeout:     90 * time.Second,
 			},

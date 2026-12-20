@@ -242,6 +242,21 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		log.LogAttrs(ctx, slog.LevelWarn, "ENTERPRISE DEV MODE: all enterprise features enabled without license")
 	}
 
+	prefixes, hosts, err := config.ParseAllowedPrivateHosts(cfg.Settings.Network.AllowedPrivateHosts)
+	if err != nil {
+		return nil, err
+	}
+	privateAllowlist := mcp.SSRFPolicy{
+		AllowedPrefixes: prefixes,
+		AllowedHosts:    hosts,
+		ProxyGuarded:    cfg.Settings.Network.ProxyGuardedDestinationsEnabled(),
+	}
+	warnGuardedDestinationsDirect(log, privateAllowlist.ProxyGuarded)
+	mcpPolicy := privateAllowlist
+	mcpPolicy.AllowAll = cfg.Settings.MCP.AllowPrivateURLs
+	alertPolicy := privateAllowlist
+	alertPolicy.AllowAll = cfg.Settings.BudgetAlerts.AllowPrivateDestinations
+
 	// Step 1: open database and run migrations.
 	database, err := db.Open(ctx, cfg.Database)
 	if err != nil {
@@ -379,7 +394,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			}
 			// For the startup SSE probe, OAuth is not needed — we pass nil for the
 			// OAuth manager and config. The probe only detects deprecated SSE transport.
-			transport := mcp.NewHTTPTransport(s.URL, s.AuthType, s.AuthHeader, token, 10*time.Second, cfg.Settings.MCP.AllowPrivateURLs,
+			transport := mcp.NewHTTPTransport(s.URL, s.AuthType, s.AuthHeader, token, 10*time.Second, mcpPolicy,
 				"", nil, nil, mcp.ClientInfo{Name: "voidllm", Version: apihealth.Version}, mcp.ResolvePinnedVersion(s.ProtocolVersion), cfg.Settings.MCP.StreamIdleTimeout)
 			_, probeErr := transport.ListTools(ctx)
 			transport.Close()
@@ -590,7 +605,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		return nil
 	})
 
-	mcpTransportCache := proxy.NewMCPTransportCache(encKey, cfg.Settings.MCP.AllowPrivateURLs, cfg.Settings.MCP.CallTimeout, cfg.Settings.MCP.StreamIdleTimeout, log)
+	mcpTransportCache := proxy.NewMCPTransportCache(encKey, mcpPolicy, cfg.Settings.MCP.CallTimeout, cfg.Settings.MCP.StreamIdleTimeout, log)
 	if mcpServersForTransport, mcpTransportErr := database.LoadAllActiveMCPServers(ctx); mcpTransportErr == nil {
 		mcpTransportCache.LoadAll(mcpServersForTransport)
 	} else {
@@ -848,7 +863,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	oauthUserService := userauth.NewService(userauth.Config{
 		DB:                database,
 		EncryptionKey:     encKey,
-		HTTPClient:        &http.Client{Timeout: 30 * time.Second, Transport: mcp.NewSSRFSafeTransport(cfg.Settings.MCP.AllowPrivateURLs)},
+		HTTPClient:        &http.Client{Timeout: 30 * time.Second, Transport: mcp.NewSSRFSafeTransport(mcpPolicy)},
 		PublicURL:         cfg.Server.PublicURL,
 		ClientMetadataURL: cfg.Server.OAuthClientMetadataURL,
 		Servers:           mcpServerCache,
@@ -1368,12 +1383,13 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	adminHandler.MCPStreamIdleTimeout = cfg.Settings.MCP.StreamIdleTimeout
 	adminHandler.MCPStreamMaxBytes = cfg.Settings.MCP.EffectiveStreamMaxBytes()
 	adminHandler.MCPAllowPrivateURLs = cfg.Settings.MCP.AllowPrivateURLs
+	adminHandler.PrivateAllowlist = privateAllowlist
 	adminHandler.MCPAllowedOrigins = cfg.Settings.MCP.AllowedOrigins
 	adminHandler.FallbackMaxDepth = cfg.Settings.FallbackMaxDepth
 	adminHandler.Currency = cfg.Settings.Currency
 	adminHandler.Pricing = pricingManager
 	adminHandler.BudgetCounter = budgetCounter
-	alertSender := alerts.NewSender(cfg.Settings.BudgetAlerts.AllowPrivateDestinations)
+	alertSender := alerts.NewSender(alertPolicy)
 	adminHandler.AlertSender = alertSender
 	adminHandler.AlertAllowPrivateDestinations = cfg.Settings.BudgetAlerts.AllowPrivateDestinations
 	alertService := alerts.New(alerts.Config{
@@ -1476,6 +1492,43 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		redisCancel:           redisCancel,
 		otelShutdown:          otelShutdownFn,
 	}, nil
+}
+
+// proxyEnvVars are the environment variables that select an outbound proxy.
+var proxyEnvVars = []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"}
+
+// warnGuardedDestinationsDirect logs one warning when an outbound proxy is
+// configured in the environment but MCP, alert and SSO destinations are not
+// routed through it (settings.network.proxy_guarded_destinations is off).
+func warnGuardedDestinationsDirect(log *slog.Logger, proxyGuarded bool) {
+	if proxyGuarded {
+		return
+	}
+	for _, name := range proxyEnvVars {
+		if os.Getenv(name) != "" {
+			log.LogAttrs(context.Background(), slog.LevelWarn,
+				"outbound proxy is set; MCP, alert and SSO destinations connect directly (set settings.network.proxy_guarded_destinations to route them through the proxy)")
+			return
+		}
+	}
+}
+
+// startUpdateChecker starts the background update checker when version is a
+// real build (not "dev") and settings.update_check is not disabled. The checker
+// fires after a 5-minute initial delay to keep startup fast. When the check is
+// disabled no checker exists, so the update status endpoint reports the running
+// version with needs_update false and no outbound request is ever made.
+func (a *Application) startUpdateChecker(version string) {
+	if version == "dev" {
+		return
+	}
+	if !a.cfg.Settings.UpdateCheckEnabled() {
+		a.log.LogAttrs(context.Background(), slog.LevelInfo, "update check disabled")
+		return
+	}
+	updateChecker := update.NewChecker(version, a.database, a.log)
+	a.stopFuncs = append(a.stopFuncs, updateChecker.Start())
+	a.adminHandler.UpdateChecker = updateChecker
 }
 
 // Start launches background goroutines (cache refresh tickers, pprof if dev
@@ -1696,13 +1749,7 @@ func (a *Application) Start() error {
 		},
 	}))
 
-	// Start update checker when running a real build (not dev).
-	// The checker fires after a 5-minute initial delay to keep startup fast.
-	if apihealth.Version != "dev" {
-		updateChecker := update.NewChecker(apihealth.Version, a.database, a.log)
-		a.stopFuncs = append(a.stopFuncs, updateChecker.Start())
-		a.adminHandler.UpdateChecker = updateChecker
-	}
+	a.startUpdateChecker(apihealth.Version)
 
 	// pprof profiling is enabled in dev mode. Handlers are registered on a
 	// dedicated ServeMux so they are never reachable unless dev mode is
