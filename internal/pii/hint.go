@@ -204,10 +204,7 @@ func hintTextField(doc map[string]jsonx.RawMessage, key string, allowArray bool)
 // leading instruction message the hint becomes a system message at position 0.
 //
 // Provider adapters merge system and developer messages in order into their
-// system prompt, so the hint ends up last there. The Gemini adapter only reads
-// system messages and drops developer messages, the user's own as well as the
-// hint when the run ends in a developer message; that is existing adapter
-// behaviour and is left unchanged.
+// system prompt, so the hint ends up last there.
 func hintChat(doc map[string]jsonx.RawMessage) error {
 	raw, present := doc["messages"]
 	if !present {
