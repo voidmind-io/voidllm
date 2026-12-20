@@ -397,9 +397,45 @@ func baseSpecs() []recSpec {
 			expr: emailExpr, score: 1, scan: scanAtWindows,
 		}}},
 		{typ: "PHONE", patterns: []specPattern{{
-			expr: `^(?:\+49[ \-]?|0)[0-9][0-9 \-]{5,14}[0-9]|^0[0-9]{2,4}/[0-9][0-9 \-]{3,11}[0-9]|^00/[1-9][0-9 \-]{5,14}[0-9]`, score: 1, scan: scanAnchored, guard: phoneStandsAlone,
+			expr: phoneExpr, score: 1, scan: scanAnchored, guard: phoneStandsAlone,
 		}}},
+		{
+			// North American numbers have no prefix that sets them apart from
+			// order numbers and IDs, so they need a cue word. With a +1 prefix
+			// they are matched by the pattern above without one.
+			typ: "PHONE",
+			patterns: []specPattern{{
+				expr: nanpExpr, score: 0.1, scan: scanWindows, minDigitRun: 3, guard: noWordAround,
+			}},
+			context: phoneCues,
+		},
 	}
+}
+
+// phoneExtExpr matches an optional extension after a phone number: "x123",
+// "ext. 123" or "Durchwahl 12". The \b keeps a longer digit run from being cut
+// into an extension.
+const phoneExtExpr = `(?: ?(?:[xX]|(?i:ext\.?|durchwahl:?) ?)[0-9]{1,5}\b)?`
+
+// phoneExpr matches, in this order of preference: a German number with +49 or
+// the trunk prefix 0, a number with an area code and a slash, a 00/ prefix,
+// and an international number with any country code, an optional trunk zero
+// in parentheses ("+49 (0)30 ...") and an optional parenthesized area code.
+// It is anchored for scanAnchored.
+const phoneExpr = `^(?:\+49[ \-]?|0)[0-9][0-9 \-]{5,14}[0-9]` + phoneExtExpr +
+	`|^0[0-9]{2,4}/[0-9][0-9 \-]{3,11}[0-9]` + phoneExtExpr +
+	`|^00/[1-9][0-9 \-]{5,14}[0-9]` + phoneExtExpr +
+	`|^\+[1-9][0-9]{0,2}[ \-]?(?:\(0\)[ \-]?)?(?:\([0-9]{1,5}\)[ \-]?)?[0-9][0-9 \-]{5,14}[0-9]` + phoneExtExpr
+
+// nanpExpr matches a North American number: area code (parenthesized or
+// followed by a separator), exchange and line number, with an optional
+// extension. Area code and exchange start with 2 to 9.
+const nanpExpr = `(?:\([2-9][0-9]{2}\) ?|[2-9][0-9]{2}[ .\-])[2-9][0-9]{2}[ .\-][0-9]{4}` + phoneExtExpr
+
+// phoneCues are the words that mark a telephone number in running text.
+var phoneCues = []string{
+	"phone", "telephone", "telefon", "tel", "call", "mobile", "mobil", "cell", "fax", "handy",
+	"rufnummer", "whatsapp", "sms", "contact", "kontakt", "anrufen", "reach",
 }
 
 // legacyIdentifierSpecs returns the format-only IBAN, CREDIT_CARD and TAX_ID
@@ -678,6 +714,9 @@ func phoneStandsAlone(text string, start, end int) bool {
 	if digitRunInDecimal(text, start, end) {
 		return false
 	}
+	if text[start] == '+' && !plausibleInternationalDigits(text[start:end]) {
+		return false
+	}
 	if start > 0 {
 		r, _ := utf8.DecodeLastRuneInString(text[:start])
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
@@ -698,6 +737,32 @@ func phoneStandsAlone(text string, start, end int) bool {
 		}
 	}
 	return true
+}
+
+// plausibleInternationalDigits reports whether an international number has
+// between 8 and 15 digits, the range of E.164 numbers with country code. The
+// trunk zero in "(0)" is not part of the number and is not counted; an
+// extension is not counted either. A number written without any separator
+// needs 9 digits, so that a signed date such as +20230215 is no phone number.
+func plausibleInternationalDigits(match string) bool {
+	if i := strings.IndexAny(match, "xX"); i >= 0 {
+		match = match[:i]
+	}
+	if i := strings.IndexFunc(match, unicode.IsLetter); i >= 0 {
+		match = match[:i]
+	}
+	match = strings.Replace(match, "(0)", "", 1)
+	minDigits := 8
+	if strings.Trim(match[1:], "0123456789") == "" {
+		minDigits = 9
+	}
+	n := 0
+	for i := 0; i < len(match); i++ {
+		if match[i] >= '0' && match[i] <= '9' {
+			n++
+		}
+	}
+	return n >= minDigits && n <= 15
 }
 
 // digitRunInDecimal reports whether text[start:end] is a pure digit run

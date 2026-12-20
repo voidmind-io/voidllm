@@ -200,7 +200,7 @@ func (g *scanGroup) regexEach(text string, lo, hi int, emit func(start, end int)
 }
 
 // anchoredMaxLen is the longest text a scanAnchored expression can match.
-const anchoredMaxLen = 40
+const anchoredMaxLen = 56
 
 // window is a byte range of the text that a regexp is run on.
 type window struct{ start, end int }
