@@ -84,35 +84,67 @@ func checkVerbatim(texts []string, originals []string, detectors []Detector) err
 		if len(matcher.match([]rune(foldRunes(text)))) > 0 {
 			return errNativeBody
 		}
-		if hit, err := structuredHit(detectors, text); err != nil || hit {
+		if hit, err := structuredHit(detectors, text, "IP_ADDRESS"); err != nil || hit {
 			return errNativeBody
 		}
 	}
 	return nil
 }
 
-// isNameBased reports whether d finds names or words from lists instead of
-// structured identifiers. Such detectors are too imprecise for text that cannot
-// be rewritten (replayed reasoning) and for object keys.
-func isNameBased(d Detector) bool {
-	_, gazetteer := d.(*GazetteerDetector)
-	return gazetteer
-}
-
-// structuredHit reports whether any structured-identifier detector (every
-// detector that is not name based) finds PII in text. Canonical pseudonyms are
-// blanked out first, so a pseudonym issued by this proxy never triggers one.
-func structuredHit(detectors []Detector, text string) (bool, error) {
+// structuredSpans returns the spans that the structured-identifier detectors
+// (every detector that is not name based, see IsNameBased) find in text.
+// Canonical pseudonyms are blanked out first, so a pseudonym issued by this
+// proxy never triggers one.
+func structuredSpans(detectors []Detector, text string) ([]Span, error) {
 	scrubbed := canonicalPseudonymRe.ReplaceAllString(text, " ")
+	var spans []Span
 	for _, d := range detectors {
-		if isNameBased(d) {
+		if IsNameBased(d) {
 			continue
 		}
-		spans, err := d.Find(scrubbed)
+		found, err := d.Find(scrubbed)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		if len(spans) > 0 {
+		spans = append(spans, found...)
+	}
+	return spans, nil
+}
+
+// structuredHit reports whether any structured-identifier detector finds PII
+// in text, ignoring the types listed in ignore.
+func structuredHit(detectors []Detector, text string, ignore ...string) (bool, error) {
+	spans, err := structuredSpans(detectors, text)
+	if err != nil {
+		return false, err
+	}
+	for _, sp := range spans {
+		if !containsString(ignore, sp.Type) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// numberCueRe matches key names that announce an identifier. A number under
+// such a key is rejected when any structured detector flags it; under other
+// keys only a payment card number is.
+var numberCueRe = regexp.MustCompile(`(?i)(card|karte|iban|phone|tel|mobile|handy|fax|steuer|tax|ssn|rvnr|vat|passport|ausweis|konto|account)`)
+
+// numberHit reports whether the number literal lit under key must be rejected.
+// A number cannot be swapped for a string pseudonym without changing its type,
+// and numeric ids, timestamps, sizes and ports are everywhere in developer
+// data, so only high-confidence identifiers count: a card number (the detector
+// validates the checksum and rejects timestamps) anywhere, and any other
+// structured identifier only under a key that names it.
+func numberHit(detectors []Detector, key, lit string) (bool, error) {
+	spans, err := structuredSpans(detectors, lit)
+	if err != nil {
+		return false, err
+	}
+	cued := numberCueRe.MatchString(key)
+	for _, sp := range spans {
+		if sp.Type == "CREDIT_CARD" || cued {
 			return true, nil
 		}
 	}
@@ -247,11 +279,11 @@ func (w *nativeWalker) scanJSON(src string, depth int) (string, bool, error) {
 			return "", false, errNativeBody
 		}
 		return replaced, hit, nil
-	}, func(lit string) error {
+	}, func(key, lit string) error {
 		if digitCount(lit) < minNumberDigits {
 			return nil
 		}
-		if hit, err := structuredHit(w.detectors, lit); err != nil || hit {
+		if hit, err := numberHit(w.detectors, key, lit); err != nil || hit {
 			return errNativeBody
 		}
 		return nil
@@ -309,10 +341,12 @@ func looksLikeJSON(s string) bool {
 // src, decoded, and splices the result of those that fn reports as changed back
 // into src. Everything else, including key order and whitespace, is kept byte
 // for byte. isKey tells an object key from a value. num, when not nil, is
-// called with every number literal and may reject the document.
-func mapJSONStrings(src string, fn func(v string, isKey bool) (string, bool, error), num func(lit string) error) (string, bool, error) {
+// called with every number literal and the most recent object key, and may
+// reject the document.
+func mapJSONStrings(src string, fn func(v string, isKey bool) (string, bool, error), num func(key, lit string) error) (string, bool, error) {
 	var b strings.Builder
 	changed := false
+	lastKey := ""
 	for i := 0; i < len(src); {
 		c := src[i]
 		if c != '"' {
@@ -321,7 +355,7 @@ func mapJSONStrings(src string, fn func(v string, isKey bool) (string, bool, err
 				for j < len(src) && (src[j] >= '0' && src[j] <= '9' || src[j] == '.' || src[j] == 'e' || src[j] == 'E' || src[j] == '+' || src[j] == '-') {
 					j++
 				}
-				if err := num(src[i:j]); err != nil {
+				if err := num(lastKey, src[i:j]); err != nil {
 					return "", false, err
 				}
 				b.WriteString(src[i:j])
@@ -351,6 +385,9 @@ func mapJSONStrings(src string, fn func(v string, isKey bool) (string, bool, err
 		var v string
 		if err := jsonx.Unmarshal([]byte(literal), &v); err != nil {
 			return "", false, errNativeBody
+		}
+		if isKey {
+			lastKey = v
 		}
 		nv, did, err := fn(v, isKey)
 		if err != nil {
