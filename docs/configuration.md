@@ -654,6 +654,54 @@ settings:
     catalog_refresh: false
 ```
 
+### PII anonymization
+
+Opt-in pseudonymization of personal identifiers in outbound prompts. Off by default. What it protects and what it does not is described in [PII Anonymization](security/pii.md); this section lists every key.
+
+```yaml
+settings:
+  pii:
+    enabled: false              # master switch, default false
+    action: pseudonymize        # only "pseudonymize" is supported
+
+    # Rule based detection. Every key is optional; the values are the defaults.
+    # Read only when enabled is true.
+    rules:
+      checksums: true           # IBAN of all countries (mod 97), Luhn for card numbers
+      german_ids: true          # German identifier recognizers, tax ID check digit
+      names: true               # salutation/title, given name, cue phrase and email name rules
+      ip_addresses: false       # IPv4/IPv6 detection; off because version strings look like addresses
+
+    # Extra structured patterns on top of the built-ins.
+    patterns:
+      - type: PASSPORT_NO       # label, becomes part of the pseudonym
+        regexp: '\b[A-Z]{1,3}[0-9]{6,9}\b'
+
+    # Term lists. Opt-in; the name rules work without it but get stronger with name packs.
+    gazetteer:
+      enabled: false            # default false
+      packs: []                 # embedded packs, see below; unknown names fail at startup
+      dirs: []                  # directories with your own *.txt lists, read at startup
+      terms: []                 # inline lists: [{type: NAME, values: ["Kwame"]}]
+      options:
+        case_insensitive: true  # default true
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `settings.pii.enabled` | `false` | Turns anonymization on. Applies to external destinations by default, see the per-model `pii_filter` override. |
+| `settings.pii.action` | `pseudonymize` | Anonymization strategy. Only `pseudonymize` exists. |
+| `settings.pii.rules.checksums` | `true` | IBAN detection for all countries with mod 97 check (spaced and compact), Luhn check for card numbers. Off restores the earlier format-only matching of German IBANs and 13-19 digit numbers. |
+| `settings.pii.rules.german_ids` | `true` | Tax number, pension insurance number, license plate, ID card, passport, postal code, commercial register, VAT ID, doctor and practice numbers, health insurance number, driving license; check digit for the 11 digit tax ID. Weak patterns need a cue word. |
+| `settings.pii.rules.names` | `true` | Name rules: salutation or title plus name, known given name plus capitalized word, cue phrases (`mein Name ist`, `Name:`, `my name is`), names in email local parts. |
+| `settings.pii.rules.ip_addresses` | `false` | IPv4 and IPv6 addresses. |
+| `settings.pii.patterns[]` | none | Custom `type` and `regexp` pairs. Both are required. |
+| `settings.pii.gazetteer.enabled` | `false` | Turns the term lists on. |
+| `settings.pii.gazetteer.packs[]` | none | Embedded packs: `company-forms`, `de-cities`, `de-firstnames` (small, curated) and `de-firstnames-large`, `en-firstnames`, `de-surnames`, `en-surnames`, `de-places`, `en-places` (generated from Wikidata, CC0, collision filtered; unpacked only when selected). |
+| `settings.pii.gazetteer.dirs[]` | none | Directories of `*.txt` term files. The file format, including the optional `# role:` and `# match:` headers, is described in [PII Anonymization](security/pii.md#extending-the-lists). |
+| `settings.pii.gazetteer.terms[]` | none | Inline term sets with a required `type` and a list of `values`. |
+| `settings.pii.gazetteer.options.case_insensitive` | `true` | Case folding for the term lists. The word-level packs always require a capitalized word. |
+
 ## Outbound proxy
 
 VoidLLM honors the standard proxy environment variables. There is nothing to

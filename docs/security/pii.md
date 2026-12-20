@@ -10,7 +10,7 @@ VoidLLM can replace personal identifiers in outbound prompts with deterministic 
 
 This is **opt-in and off by default** (`settings.pii.enabled`).
 
-> **Status: early / beta.** The feature is new and still evolving. Detection today is regular expressions plus curated word lists - there is no NER model, so coverage is finite and names are only found if they are in a list. The zero-knowledge and fail-closed properties described here are implemented and tested, including against live provider endpoints, but the feature has limited production mileage. Treat it as a strong reduction of re-identification risk, not as a completed privacy guarantee, and validate it against your own data before relying on it.
+> **Status: early / beta.** The feature is new and still evolving. Detection today is rules (regular expressions with check digits, context words and name rules) plus word lists - there is no NER model, so coverage is finite. A name the rules and lists do not reach is sent in clear text. The zero-knowledge and fail-closed properties described here are implemented and tested, including against live provider endpoints, but the feature has limited production mileage. Treat it as a strong reduction of re-identification risk, not as a completed privacy guarantee, and validate it against your own data before relying on it.
 
 > **Read the [limits](#what-it-does-not-protect) section before enabling this.** Identifier pseudonymization is frequently misunderstood, and the wrong mental model creates false confidence.
 
@@ -60,21 +60,73 @@ If you need the *statement* withheld, pseudonymization is the wrong tool. Do not
 
 ## What is detected
 
-**Structured identifiers (regex, always on when PII is enabled):**
+Detection runs in three layers. All of them run in memory on every string of a request and add microseconds to a few milliseconds (see [Performance](#performance)).
 
-| Type | Code | Notes |
-|---|---|---|
-| Email | `EM` | |
-| IBAN | `IB` | German format (`DE` + 20 digits) |
-| Phone | `PH` | German formats |
-| Credit card | `CC` | 13-19 digits |
-| Tax ID | `TX` | German 11-digit |
+### Structured identifiers (rules, always on when PII is enabled)
 
-**Unstructured terms (gazetteer, separately opt-in):** names, places, company forms, and any term list you supply. Matching is whole-token and case-insensitive.
+| Type | Code | Detected | Validation |
+|---|---|---|---|
+| Email | `EM` | RFC style addresses | none |
+| Phone | `PH` | German formats, `+49` with or without a space after the country code | must not be cut out of a longer digit run |
+| IBAN | `IB` | German IBANs always; with `rules.checksums`, IBANs of all 88 IBAN registry countries, compact or in groups of four | mod 97 check and the country's registered length; a German IBAN with a wrong check digit is still reported |
+| Credit card | `CC` | 13-19 digits, compact or in groups | with `rules.checksums`: Luhn check and plausible first digit; a number that fails the check is reported only when a cue word such as "Kreditkarte" stands before it |
+| Tax ID (Steuer-IdNr) | `TX` | 11 digits | with `rules.german_ids`: ISO 7064 check digit and digit-repeat rule; a failed check needs a cue word |
+| IP address | `IP` | IPv4 and IPv6, not loopback or unspecified | off by default (`rules.ip_addresses`) |
 
-Names are only detected if they appear in a loaded list. A name that is not in any list - an uncommon given name, a surname, a nickname - is sent in clear text. There is no NER model; transformer-based detection is planned.
+With `rules.german_ids` (default on) these German identifiers are added. They are ported from Presidio's German recognizers (MIT, see the `NOTICE` file):
 
-Not detected, by design: free-form facts, diagnoses, addresses, dates of birth, non-German identifier formats, and anything else without a pattern or list entry.
+| Type | Code | What | Check |
+|---|---|---|---|
+| `DE_TAX_NUMBER` | `TN` | Steuernummer: `123/456/78901` style and the 13 digit ELSTER form | format; the 13 digit form needs a cue word |
+| `DE_SOCIAL_SECURITY` | `SS` | Rentenversicherungsnummer, `12345678A123` | birth date range and check digit |
+| `DE_KFZ` | `KZ` | license plate, `M XY 999`, `HH-AB-1234E` | needs a cue word ("Kennzeichen", "Fahrzeug", ...) |
+| `DE_ID_CARD` | `ID` | Personalausweis number, new and old format | ICAO 9303 check digit |
+| `DE_PASSPORT` | `PP` | Reisepass number | ICAO 9303 check digit |
+| `DE_PLZ` | `PZ` | postal code, 5 digits | needs a cue word ("PLZ", "Straße", "Adresse", ...) |
+| `DE_HANDELSREGISTER` | `HR` | `HRA 12345`, `HRB 123456` | format |
+| `DE_VAT_ID` | `VA` | USt-IdNr, `DE123456789`, also with separators | check digit (heuristic: a failure keeps the match) |
+| `DE_LANR` | `LN` | Lebenslange Arztnummer, 9 digits | check digit and a cue word |
+| `DE_BSNR` | `BN` | Betriebsstättennummer, 9 digits | needs a cue word |
+| `DE_HEALTH_INSURANCE` | `HI` | Krankenversichertennummer, letter and 9 digits | check digit and a cue word |
+| `DE_FUEHRERSCHEIN` | `FS` | driving license number, 11 characters | needs a cue word |
+
+**Cue words (context reinforcement).** A weak pattern, such as a bare five digit number, is reported only when a cue word stands within the five words before it. "10115" alone is left alone, "PLZ: 10115" and "Hauptstraße 5, 10115 Berlin" are replaced. A valid check digit together with a cue word counts as the strongest evidence. Cue words shorter than five characters must match a whole word, longer ones may be part of a compound ("Hauptstraße" contains "straße"). The cue words are the ones of the Presidio recognizers, plus address cues for the postal code and payment cues for IBAN and card numbers.
+
+### Name rules (on by default, `rules.names`)
+
+The name rules never report "a capitalized word". German capitalizes every noun, so a capital letter is no evidence. A name is reported only when a rule has an anchor:
+
+1. **Salutation or title, then a name.** `Herr`, `Frau`, `Familie`, `Hr.`, `Fr.`, `Dr.`, `Prof.`, `Dipl.-Ing.`, `Dr. rer. nat.`, `Mr`, `Mrs`, `Ms`, `Mx`, `Sir`, `Dame` and job titles such as `Doktor`, `Direktor` can be chained (`Frau Prof. Dr. Okonkwo`). The salutation itself is not replaced, only the name. Up to four words in total follow, including hyphenated names and particles: `Herr von Neumann`, `Frau Müller-Lüdenscheidt`.
+2. **Known given name, then a capitalized word.** `Jens Schwarzkopf`, `Anna-Lena Berger`, `Karl von der Heide`, `John O'Callaghan`. The given name must be in the small built-in list of about 800 common given names (the 400 most frequent German and the 400 most frequent English ones) or in a selected pack. A given name that is also an ordinary word (Art, Frank, Will) only counts when a family name from a pack follows it, so `Art Gallery` is left alone.
+3. **Cue phrases.** Strong cues: `mein Name ist`, `ich heiße`, `my name is`, `Vorname:`, `Nachname:`, `Ansprechpartner:`, `Kunde:`, `Patient:`, `z. Hd.`, `gez.`, `i. A.`. The generic labels `Name:`, `Kontakt:`, `Contact:` need a known name. Greetings and sign-offs (`Hallo Anna`, `Dear Priya`, `Mit freundlichen Grüßen` / `Kind regards` followed by a name line) need a known given or family name, except a sign-off line of two or more capitalized words, which is taken as a name.
+4. **Names in email addresses.** `jens.schwarzkopf@example.com`: when a part of the local part is a known given or family name, the address's name parts are also replaced elsewhere in the same text (`Schwarzkopf ruft zurück`). The address itself is replaced as an email.
+5. **Same name again.** Once a name is found, every other occurrence of its parts in the same text is replaced too.
+
+Sentence starts are handled: a given or family name from a pack never matches on its own at the start of a sentence. The rules may still use a sentence start as part of an anchored match.
+
+What the name rules cannot do: find a name that has no anchor and is not in any list. `Er hat mit Okonkwo gesprochen` is not detected. The rules work per string; a name found in one message is not carried over to other messages of the same request. The first occurrence of a name in each message needs its own anchor.
+
+### Gazetteer (separately opt-in)
+
+Term lists matched against the text. Matching of the small packs is whole-token and case-insensitive. The larger packs below are matched per word and only when the word is capitalized, not at a sentence start, and not an ordinary word.
+
+| Pack | Content | Terms | Embedded size (gzip / unpacked) |
+|---|---|---|---|
+| `company-forms` | legal forms (GmbH, AG, Ltd, ...) | 65 | plain text, 1 KB |
+| `de-cities` | curated major German cities | 127 | plain text, 3 KB |
+| `de-firstnames` | curated common German given names | 243 | plain text, 4 KB |
+| `de-firstnames-large` | given names of German, Austrian, Swiss persons (Wikidata) | 4,063 + 497 evidence only | 14 KB / 35 KB |
+| `en-firstnames` | given names of US, UK, Irish, Canadian, Australian, NZ persons | 4,162 + 941 | 16 KB / 37 KB |
+| `de-surnames` | family names, at least 3 bearers (DE/AT/CH) | 17,917 + 3,500 | 67 KB / 180 KB |
+| `en-surnames` | family names, at least 10 bearers (US/UK/IE/CA/AU/NZ) | 8,604 + 2,454 | 35 KB / 87 KB |
+| `de-places` | settlements in DE/AT/CH with at least 5,000 inhabitants, plus world cities of 1 million or more (German names) | 3,685 | 18 KB / 43 KB |
+| `en-places` | settlements in US/UK/IE/CA/AU/NZ with at least 50,000 inhabitants, plus world cities of 1 million or more | 2,993 | 15 KB / 48 KB |
+
+The four Wikidata name packs and two place packs come from Wikidata, which is public domain (CC0). They are generated by `scripts/genpiipacks` and embedded gzip-compressed (about 165 KB in the binary). They are decompressed only when a pack is selected in `settings.pii.gazetteer.packs`; with the gazetteer off or no such pack selected nothing is unpacked, and loading all six takes about 12 ms and 2.3 MB of heap.
+
+**Collision filter.** A name that is also an ordinary German or English word (Koch, Fischer, Bauer, Braun, Will, Mark) would otherwise be replaced wherever it appears. The packs mark such names with `~` (the "evidence only" numbers above). They never match on their own, but the name rules still use them: `Herr Koch` and `Mark Zuckerberg`-style matches work, `Der Koch kommt später` is left alone. The filter is built from German and English words in Wikidata lexemes (CC0), plus a short hand-written list of weekdays and months. It errs on the side of marking: some ordinary given names (for example Sabine) are also lexeme nouns and therefore need a known family name next to them.
+
+Not detected, by design: free-form facts, diagnoses, street addresses without a postal code, dates of birth, non-German identifier formats other than IBAN and card numbers, and anything else without a pattern or list entry.
 
 ## Field coverage
 
@@ -106,6 +158,13 @@ settings:
     enabled: true
     action: pseudonymize
 
+    # rule based detection; every key is optional, the values shown are the defaults
+    rules:
+      checksums: true       # IBAN of all countries (mod 97), Luhn for card numbers
+      german_ids: true      # German identifier recognizers, check digit for the tax ID
+      names: true           # salutation/title, given name, cue phrase and email name rules
+      ip_addresses: false   # IPv4 and IPv6, off because version strings look like addresses
+
     # optional: extra structured patterns on top of the built-ins
     patterns:
       - type: PASSPORT_NO
@@ -114,11 +173,17 @@ settings:
     gazetteer:
       enabled: true
 
-      # bundled, curated packs (opt-in by name)
+      # bundled packs (opt-in by name)
       packs:
         - company-forms      # legal forms: GmbH, AG, Ltd, Inc, ...
-        - de-firstnames      # common German given names
-        - de-cities          # major German cities
+        - de-firstnames      # curated common German given names
+        - de-cities          # curated major German cities
+        - de-firstnames-large  # given names, Wikidata (CC0)
+        - en-firstnames
+        - de-surnames        # family names, Wikidata (CC0), collision filtered
+        - en-surnames
+        - de-places          # settlements, Wikidata (CC0)
+        - en-places
 
       # your own term lists, any language
       dirs:
@@ -134,6 +199,19 @@ settings:
           values: ["Nordwind Logistik", "Familie Özdemir"]
 ```
 
+### Rule switches
+
+All four keys live under `settings.pii.rules` and are read only when `settings.pii.enabled` is true. An absent key keeps its default.
+
+| Key | Default | Effect |
+|---|---|---|
+| `checksums` | `true` | IBANs of all countries with mod 97 validation (spaced or compact), Luhn validation of card numbers. Off: German IBANs and any 13-19 digit number, as before. |
+| `german_ids` | `true` | The German identifier recognizers and the check digit for `TAX_ID`. Off: any 11 digit number is a tax ID, as before. |
+| `names` | `true` | The name rules (salutation, given name, cue phrase, email local part). They need no gazetteer; selected name packs make them stronger. |
+| `ip_addresses` | `false` | IPv4 and IPv6 addresses. Loopback, unspecified and broadcast addresses are skipped. Off by default because four-part numbers such as version strings are common in prompts. |
+
+These switches add detections, except that a number which used to match on format alone must now pass its check digit. A 16 digit number that fails the Luhn check, for example, is no longer replaced unless a cue word stands next to it. Set `checksums: false` to get the earlier behavior back.
+
 ### Extending the lists
 
 Bundled packs are deliberately small and conservative. The lists you add yourself are usually the highest-value ones, because you know your own sensitive terms: employee names, customer names, project code names, internal system names.
@@ -148,9 +226,36 @@ Familie Özdemir
 ```
 
 - One term per line; `#` starts a comment. Multi-word terms are supported.
+- Optional `# role: firstname|surname|place` selects word-level matching instead of the character-level term automaton: the file feeds the name rules and scales to tens of thousands of entries. With a role, a line that starts with `~` marks a term that is also an ordinary word, so it never matches on its own. `# match: rules-only` makes the whole file evidence for the name rules only.
 - `# type:` is required. Any label works; unknown labels get a stable two-character code in the pseudonym (`PROJECT` becomes `PR`, `CUSTOMER` becomes `CU`).
 - `# locale:` is metadata only. The matcher is language-neutral, so lists of any language can be loaded together.
 - Files are read at startup. Restart to pick up changes.
+
+## Quality
+
+Quality is measured on a synthetic corpus (`internal/pii/testdata/eval/corpus.jsonl`, about 1,360 sentences, generated by `scripts/genpiieval`). It holds German and English template sentences with person names from the Wikidata packs and from a syllable generator (names no list knows), identifiers with valid check digits, 22 hand written sentences, 15 hand written paragraphs without any PII, and about 100 hard negatives (`Der Koch kommt später`, `Herr der Ringe`, order numbers, timestamps, version strings, numbers that fail their check digit). A span counts only when type and both offsets match exactly. `TestEval` computes the figures below and fails when a configuration drops under its thresholds.
+
+| Configuration | Structured types | NAME recall, listed names | NAME recall, unknown names | NAME precision | Hand written P / R | False positives per 1k words (negatives) |
+|---|---|---|---|---|---|---|
+| Before (`DefaultPatterns` only) | EMAIL 1.00; PHONE P 0.27 R 0.58; CC P 0.81 R 0.52; IBAN R 0.15; TAX_ID P 0.96; the 12 German types not detected | 0.00 | 0.00 | n/a | 0.75 / 0.11 | 4.6 |
+| Before, plus `de-firstnames`, `de-cities`, `company-forms` | as above | 0.00 exact, 0.07 partial | 0.00 | 0.02 | 0.20 / 0.11 | 7.6 |
+| Now, defaults (rules and name rules, no packs) | all types P and R 1.00 | 0.66 | 0.85 | 1.00 | 1.00 / 0.71 | 0.0 |
+| Now, defaults plus the six Wikidata packs | all types P and R 1.00 | 0.99 | 0.85 | 1.00 | 0.96 / 0.89 | 0.0 |
+
+How to read this. The structured rows are close to perfect partly because the corpus generator and the recognizers share the same specifications; they mainly show that validators, cue words and scans work together, and that German phone numbers with a space after `+49` are now found. The informative columns are the names and the hand written ones, and even they are a synthetic proxy: real prompts contain names in forms and contexts the corpus does not have. The unknown-name column (0.85) is the share of names found with no list at all, by salutation, cue and email rules. Expect lower recall on running prose without an anchor. Validate on your own data before you rely on it.
+
+## Performance
+
+Detection runs in memory on every string of a request. Go benchmarks on one core of a Ryzen 9 7900X (`go test ./internal/pii -bench .`), time of one detection call over a whole string:
+
+| Text | Before (`DefaultPatterns`) | Now, defaults | Now, defaults plus six name and place packs |
+|---|---|---|---|
+| 2 KB prose, few digits | 178 µs | 47 µs | 91 µs |
+| 20 KB prose | 1.7 ms | 0.46 ms | 0.89 ms |
+| 2 KB identifier-dense text | 146 µs | 210 µs | 256 µs |
+| 20 KB identifier-dense text | 1.8 ms | 2.2 ms | 2.6 ms |
+
+The structured recognizers do not scan the text once per recognizer. They are routed to the cheapest scan that finds exactly their matches (digit runs, word tokens, windows around digits and around `@`), and a test checks the scans against a naive run of the original expressions on random strings. Typical prose is faster than the five legacy regular expressions; text with an identifier every few words is 20 to 75 percent slower than before, which is still well under a millisecond per 2 KB. Loading all six packs takes about 12 ms at startup and 2.3 MB of heap. The embedded packs and code add about 290 KB to the binary, about 165 KB of that are the compressed packs.
 
 ## Per-model behavior
 
