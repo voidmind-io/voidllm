@@ -90,9 +90,9 @@ var ErrHintShape = errors.New("pii: system hint cannot be inserted into this req
 // AddSystemHint returns body with SystemHint added to the system prompt of the
 // given format, at a fixed position and with fixed bytes:
 //
-//   - chat: appended to a leading system message (a string gets "\n\n" and the
-//     hint, an array gets a trailing text part); otherwise a new system message
-//     is inserted at position 0.
+//   - chat: a new message with the hint inserted directly after the leading
+//     run of system and developer messages, with the role of the last of them;
+//     a new system message at position 0 when there is none.
 //   - messages: appended to a string system, added as a trailing text block
 //     without cache_control to an array system, or set when absent.
 //   - responses: appended to instructions, or set when absent.
@@ -195,7 +195,19 @@ func hintTextField(doc map[string]jsonx.RawMessage, key string, allowArray bool)
 	return nil
 }
 
-// hintChat inserts the hint into the messages array of a chat request.
+// hintChat inserts the hint into the messages array of a chat request as a new
+// message. It finds the leading run of instruction messages (role system or
+// developer) and inserts the hint directly after it with the role of the last
+// message of the run, so an upstream that only accepts one of the two roles
+// never sees the other and the user's own messages, including any cache
+// markers on them, are never modified and stay ahead of the hint. Without a
+// leading instruction message the hint becomes a system message at position 0.
+//
+// Provider adapters merge system and developer messages in order into their
+// system prompt, so the hint ends up last there. The Gemini adapter only reads
+// system messages and drops developer messages, the user's own as well as the
+// hint when the run ends in a developer message; that is existing adapter
+// behaviour and is left unchanged.
 func hintChat(doc map[string]jsonx.RawMessage) error {
 	raw, present := doc["messages"]
 	if !present {
@@ -205,52 +217,27 @@ func hintChat(doc map[string]jsonx.RawMessage) error {
 	if jsonx.Unmarshal(raw, &msgs) != nil {
 		return ErrHintShape
 	}
-	if len(msgs) > 0 {
-		var first map[string]jsonx.RawMessage
-		if jsonx.Unmarshal(msgs[0], &first) == nil && first != nil {
-			var role string
-			if jsonx.Unmarshal(first["role"], &role) == nil && role == "system" {
-				return hintLeadingSystem(doc, msgs, first)
-			}
+	role := "system"
+	run := 0
+	for run < len(msgs) {
+		var m struct {
+			Role string `json:"role"`
 		}
+		if jsonx.Unmarshal(msgs[run], &m) != nil || (m.Role != "system" && m.Role != "developer") {
+			break
+		}
+		role = m.Role
+		run++
 	}
-	sys, err := jsonx.Marshal(map[string]string{"role": "system", "content": SystemHint})
+	hint, err := jsonx.Marshal(map[string]string{"role": role, "content": SystemHint})
 	if err != nil {
 		return ErrHintShape
 	}
-	out, err := jsonx.Marshal(append([]jsonx.RawMessage{sys}, msgs...))
-	if err != nil {
-		return ErrHintShape
-	}
-	doc["messages"] = out
-	return nil
-}
-
-// hintLeadingSystem appends the hint to the content of the leading system
-// message and stores the updated messages array in doc.
-func hintLeadingSystem(doc map[string]jsonx.RawMessage, msgs []jsonx.RawMessage, first map[string]jsonx.RawMessage) error {
-	content := first["content"]
-	trimmed := strings.TrimSpace(string(content))
-	var (
-		updated jsonx.RawMessage
-		ok      bool
-	)
-	switch {
-	case strings.HasPrefix(trimmed, `"`):
-		updated, ok = appendHintText(content)
-	case strings.HasPrefix(trimmed, "["):
-		updated, ok = appendHintPart(content)
-	}
-	if !ok {
-		return ErrHintShape
-	}
-	first["content"] = updated
-	msg, err := jsonx.Marshal(first)
-	if err != nil {
-		return ErrHintShape
-	}
-	msgs[0] = msg
-	out, err := jsonx.Marshal(msgs)
+	merged := make([]jsonx.RawMessage, 0, len(msgs)+1)
+	merged = append(merged, msgs[:run]...)
+	merged = append(merged, hint)
+	merged = append(merged, msgs[run:]...)
+	out, err := jsonx.Marshal(merged)
 	if err != nil {
 		return ErrHintShape
 	}

@@ -80,43 +80,43 @@ func TestAddSystemHint_Chat(t *testing.T) {
 		}
 		return msgs
 	}
-	str := func(raw jsonx.RawMessage) string {
+	isHint := func(m msg, role string) bool {
 		var s string
-		if err := jsonx.Unmarshal(raw, &s); err != nil {
-			t.Fatalf("not a string: %s", raw)
-		}
-		return s
+		return m.Role == role && jsonx.Unmarshal(m.Content, &s) == nil && s == SystemHint
 	}
 
 	m := get(`{"model":"x","messages":[{"role":"user","content":"hi"}]}`)
-	if len(m) != 2 || m[0].Role != "system" || str(m[0].Content) != SystemHint || m[1].Role != "user" {
+	if len(m) != 2 || !isHint(m[0], "system") || m[1].Role != "user" {
 		t.Errorf("no system: %+v", m)
 	}
 
 	m = get(`{"messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"hi"}]}`)
-	if len(m) != 2 || str(m[0].Content) != "Be brief.\n\n"+SystemHint {
+	if len(m) != 3 || string(m[0].Content) != `"Be brief."` || !isHint(m[1], "system") || m[2].Role != "user" {
 		t.Errorf("string system: %+v", m)
 	}
 
-	m = get(`{"messages":[{"role":"system","content":[{"type":"text","text":"Be brief.","cache_control":{"type":"ephemeral"}}]},{"role":"user","content":"hi"}]}`)
-	var parts []map[string]jsonx.RawMessage
-	if err := jsonx.Unmarshal(m[0].Content, &parts); err != nil || len(parts) != 2 {
-		t.Fatalf("array system: %s", m[0].Content)
-	}
-	if _, ok := parts[0]["cache_control"]; !ok {
-		t.Errorf("user cache_control lost")
-	}
-	if _, ok := parts[1]["cache_control"]; ok || str(parts[1]["text"]) != SystemHint {
-		t.Errorf("hint part wrong: %v", parts[1])
-	}
-
 	m = get(`{"messages":[{"role":"developer","content":"Dev."},{"role":"user","content":"hi"}]}`)
-	if len(m) != 3 || m[0].Role != "system" || str(m[0].Content) != SystemHint || m[1].Role != "developer" {
+	if len(m) != 3 || m[0].Role != "developer" || !isHint(m[1], "developer") || m[2].Role != "user" {
 		t.Errorf("developer first: %+v", m)
 	}
 
+	m = get(`{"messages":[{"role":"system","content":"S"},{"role":"developer","content":[{"type":"text","text":"D","cache_control":{"type":"ephemeral"}}]},{"role":"user","content":"hi"}]}`)
+	if len(m) != 4 || !isHint(m[2], "developer") || m[3].Role != "user" || !strings.Contains(string(m[1].Content), "cache_control") {
+		t.Errorf("system then developer: %+v", m)
+	}
+
+	m = get(`{"messages":[{"role":"developer","content":"D"},{"role":"system","content":"S"},{"role":"user","content":"hi"}]}`)
+	if len(m) != 4 || !isHint(m[2], "system") {
+		t.Errorf("developer then system: %+v", m)
+	}
+
+	m = get(`{"messages":[{"role":"user","content":"hi"},{"role":"system","content":"late"}]}`)
+	if len(m) != 3 || !isHint(m[0], "system") {
+		t.Errorf("late system must not count as leading: %+v", m)
+	}
+
 	m = get(`{"messages":[]}`)
-	if len(m) != 1 || m[0].Role != "system" {
+	if len(m) != 1 || !isHint(m[0], "system") {
 		t.Errorf("empty messages: %+v", m)
 	}
 }
@@ -177,8 +177,6 @@ func TestAddSystemHint_UnexpectedShapes(t *testing.T) {
 		{"array body", HintChat, `[]`},
 		{"chat without messages", HintChat, `{"prompt":"x"}`},
 		{"chat messages not array", HintChat, `{"messages":"x"}`},
-		{"chat system content null", HintChat, `{"messages":[{"role":"system","content":null}]}`},
-		{"chat system content number", HintChat, `{"messages":[{"role":"system","content":5}]}`},
 		{"messages system object", HintMessages, `{"system":{"a":1}}`},
 		{"responses instructions array", HintResponses, `{"instructions":[1]}`},
 		{"unknown format", HintFormat(99), `{}`},

@@ -3,6 +3,7 @@ package proxy
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -254,22 +255,183 @@ func TestPIIHint_AdaptersCarryHintAsSystemPrompt(t *testing.T) {
 		t.Errorf("bedrock system = %s", fieldOf(t, string(bed), "system"))
 	}
 
-	withUser, err := pii.AddSystemHint(pii.HintChat, []byte(`{"model":"m","messages":[{"role":"system","content":[{"type":"text","text":"U","cache_control":{"type":"ephemeral"}}]},{"role":"user","content":"hi"}]}`))
+	withUser, err := pii.AddSystemHint(pii.HintChat, []byte(`{"model":"m","messages":[{"role":"system","content":"S"},{"role":"developer","content":[{"type":"text","text":"D","cache_control":{"type":"ephemeral"}}]},{"role":"user","content":"hi"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	anth, err = (&AnthropicAdapter{}).TransformRequest(withUser, Model{})
 	if err != nil {
-		t.Fatalf("anthropic array: %v", err)
+		t.Fatalf("anthropic system+developer: %v", err)
 	}
 	var blocks []map[string]jsonx.RawMessage
-	if err := jsonx.Unmarshal(fieldOf(t, string(anth), "system"), &blocks); err != nil || len(blocks) != 2 {
-		t.Fatalf("anthropic array system: %s", fieldOf(t, string(anth), "system"))
+	if err := jsonx.Unmarshal(fieldOf(t, string(anth), "system"), &blocks); err != nil || len(blocks) != 3 {
+		t.Fatalf("anthropic system: %s", fieldOf(t, string(anth), "system"))
 	}
-	if _, ok := blocks[0]["cache_control"]; !ok {
+	if jsonString(t, blocks[1]["text"]) != "D" {
+		t.Errorf("cache-marked block must precede the hint: %s", fieldOf(t, string(anth), "system"))
+	}
+	if _, ok := blocks[1]["cache_control"]; !ok {
 		t.Errorf("user cache_control lost")
 	}
-	if _, ok := blocks[1]["cache_control"]; ok {
-		t.Errorf("hint block carries cache_control")
+	if _, ok := blocks[2]["cache_control"]; ok || jsonString(t, blocks[2]["text"]) != pii.SystemHint {
+		t.Errorf("hint must be the last block without cache_control: %s", fieldOf(t, string(anth), "system"))
+	}
+
+	sysThenSys, err := pii.AddSystemHint(pii.HintChat, []byte(`{"model":"m","messages":[{"role":"system","content":"S"},{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gem, err = (&GeminiAdapter{}).TransformRequest(sysThenSys, Model{})
+	if err != nil {
+		t.Fatalf("gemini: %v", err)
+	}
+	if err := jsonx.Unmarshal(fieldOf(t, string(gem), "systemInstruction"), &si); err != nil || len(si.Parts) != 2 || si.Parts[1].Text != pii.SystemHint {
+		t.Errorf("gemini: hint must be last: %s", fieldOf(t, string(gem), "systemInstruction"))
+	}
+	bed, err = (&BedrockAdapter{}).TransformRequest(sysThenSys, Model{})
+	if err != nil {
+		t.Fatalf("bedrock: %v", err)
+	}
+	sys = nil
+	if err := jsonx.Unmarshal(fieldOf(t, string(bed), "system"), &sys); err != nil || len(sys) != 2 || sys[1].Text != pii.SystemHint {
+		t.Errorf("bedrock: hint must be last: %s", fieldOf(t, string(bed), "system"))
+	}
+}
+
+func TestPIIHint_FallbackOnlyAnonymizingHopGetsHint(t *testing.T) {
+	t.Parallel()
+	var primary, fallback upstreamSpy
+	rig := newNativeRig(t, "anthropic", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primary.record(r)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	rig.h.PIIEngine = newTestPIIEngine(t)
+	rig.h.PIISystemHint = true
+	no := false
+	rig.h.Registry.models["native-model"].PIIFilter = &no
+	srv := httptest.NewServer(hintUpstreamJSON(&fallback, `{"content":[],"usage":{"input_tokens":1,"output_tokens":1}}`))
+	t.Cleanup(srv.Close)
+	rig.h.Registry.models["native-model"].FallbackModelName = "fb-model"
+	rig.h.Registry.models["fb-model"] = &Model{Name: "fb-model", Provider: "anthropic", BaseURL: srv.URL, APIKey: "k"}
+	rig.h.Registry.rebuildSorted()
+	rig.h.FallbackMaxDepth = 1
+
+	body := `{"model":"native-model","max_tokens":5,"messages":[{"role":"user","content":"mail ` + piiTestEmail + `"}]}`
+	if status, _, resp := rig.do(t, http.MethodPost, "/v1/messages", body, map[string]string{"x-api-key": rig.key}); status != http.StatusOK {
+		t.Fatalf("status %d: %s", status, resp)
+	}
+	if got := primary.lastBody(); !strings.Contains(got, piiTestEmail) || strings.Contains(got, "Privacy note") {
+		t.Errorf("non-anonymizing hop 1 must be untouched: %s", got)
+	}
+	got := fallback.lastBody()
+	if strings.Contains(got, piiTestEmail) || jsonString(t, fieldOf(t, got, "system")) != pii.SystemHint {
+		t.Errorf("anonymizing hop 2 must carry the hint and no original: %s", got)
+	}
+}
+
+func TestPIIHint_LegacyCompletionsGetsNoHintAndIsNotRejected(t *testing.T) {
+	t.Parallel()
+	var spy upstreamSpy
+	upstream := httptest.NewServer(hintUpstreamJSON(&spy, `{"id":"c","object":"text_completion","choices":[{"text":"ok"}]}`))
+	t.Cleanup(upstream.Close)
+	h := piiHandler(t, piiRegistryExternal(t, upstream.URL))
+	h.PIISystemHint = true
+	app := testApp(t, h)
+	req := httptest.NewRequest(http.MethodPost, "/v1/completions",
+		strings.NewReader(fmt.Sprintf(`{"model":"ext-model","prompt":"mail %s"}`, piiTestEmail)))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req, testTimeout)
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status %d: %s", resp.StatusCode, b)
+	}
+	got := spy.lastBody()
+	if strings.Contains(got, piiTestEmail) || !strings.Contains(got, "PII_EM_") {
+		t.Errorf("prompt not anonymized: %s", got)
+	}
+	if strings.Contains(got, "Privacy note") || strings.Contains(got, `"messages"`) {
+		t.Errorf("legacy completions must not get a hint: %s", got)
+	}
+}
+
+func TestPIIHint_ResponsesNullInstructions(t *testing.T) {
+	t.Parallel()
+	var spy upstreamSpy
+	rig := newNativeRig(t, "openai", hintUpstreamJSON(&spy, `{"output":[],"usage":{"input_tokens":1,"output_tokens":1}}`))
+	rig.h.PIIEngine = newTestPIIEngine(t)
+	rig.h.PIISystemHint = true
+	body := `{"model":"native-model","instructions":null,"input":"mail ` + piiTestEmail + `"}`
+	if status, _, resp := rig.do(t, http.MethodPost, "/v1/responses", body, map[string]string{"Authorization": "Bearer " + rig.key}); status != http.StatusOK {
+		t.Fatalf("status %d: %s", status, resp)
+	}
+	if jsonString(t, fieldOf(t, spy.lastBody(), "instructions")) != pii.SystemHint {
+		t.Errorf("null instructions must become the hint: %s", spy.lastBody())
+	}
+}
+
+// streamChatWithEcho sends a streaming chat request to a model whose upstream
+// answers with the given SSE data payloads and returns the client body.
+func streamChatWithEcho(t *testing.T, payloads ...string) string {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		for _, p := range payloads {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", p)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	h := NewProxyHandler(piiRegistryExternal(t, upstream.URL), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h.PIIEngine = newTestPIIEngine(t)
+	h.PIISystemHint = true
+	baseURL := startTestServer(t, h)
+	body := fmt.Sprintf(`{"model":"ext-model","messages":[{"role":"user","content":"mail %s"}],"stream":true}`, piiTestEmail)
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/v1/chat/completions", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: testTimeout.Timeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	return string(b)
+}
+
+// TestPIIHint_EchoedPlaceholderShapeInStream documents the existing restorer
+// behaviour for a model that quotes the placeholder shape of the hint: in plain
+// content it passes through, inside tool-call arguments the stream is aborted
+// fail-closed.
+func TestPIIHint_EchoedPlaceholderShapeInStream(t *testing.T) {
+	t.Parallel()
+	const frag = "PII_<type>_<id>"
+
+	content := streamChatWithEcho(t,
+		fmt.Sprintf(`{"id":"s","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":%q},"finish_reason":null}]}`, "form "+frag),
+		`{"id":"s","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+		`[DONE]`)
+	// The client body is JSON, which escapes the angle brackets.
+	if !strings.Contains(content, `PII_\u003ctype\u003e_\u003cid\u003e`) || strings.Contains(content, "withheld") {
+		t.Errorf("fragment in plain content must pass through: %s", content)
+	}
+
+	args := fmt.Sprintf(`{"x":%q}`, frag)
+	tool := streamChatWithEcho(t,
+		fmt.Sprintf(`{"id":"s","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"f","arguments":%q}}]},"finish_reason":null}]}`, args),
+		`{"id":"s","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+		`[DONE]`)
+	if !strings.Contains(tool, "pii_restore_aborted") || strings.Contains(tool, "tool_calls") {
+		t.Errorf("fragment in tool-call arguments must abort the stream fail-closed: %s", tool)
 	}
 }
