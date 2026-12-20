@@ -23,9 +23,15 @@ const (
 	NativeResponses
 )
 
-// errNativeBody is the only error the native request walkers return. It never
-// carries body content or PII values.
+// errNativeBody is the error the native request walkers return for a body they
+// cannot process. It never carries body content or PII values.
 var errNativeBody = errors.New("pii: request body could not be processed for anonymization")
+
+// ErrNativeUnsupported is returned by AnonymizeNative for a request that uses a
+// feature which cannot work while PII anonymization applies (context
+// compaction). The caller may report it to the client as such; it carries no
+// content.
+var ErrNativeUnsupported = errors.New("pii: request uses a feature that is not supported while PII anonymization applies")
 
 // AnonymizeNative replaces PII in a request body of the given native format
 // with deterministic pseudonyms, like AnonymizeJSON does for chat completions.
@@ -44,24 +50,58 @@ var errNativeBody = errors.New("pii: request body could not be processed for ano
 // Fail-closed: on any parse, shape or mapping error an error is returned and
 // the caller must not forward the original body to a PII-applying hop.
 func (f *Filter) AnonymizeNative(format NativeFormat, body []byte) ([]byte, error) {
-	return anonymizeNative(format, body, f.detectors, f.pseudonymFor, f.containsOriginal)
+	return anonymizeNative(format, body, f.detectors, f.pseudonymFor, f.originals)
 }
 
-// containsOriginal reports whether text contains any original value that this
-// filter replaced so far.
-func (f *Filter) containsOriginal(text string) bool {
+// originals returns every original value that this filter replaced so far.
+func (f *Filter) originals() []string {
+	out := make([]string, 0, len(f.rev))
 	for _, orig := range f.rev {
-		if orig != "" && strings.Contains(text, orig) {
-			return true
+		out = append(out, orig)
+	}
+	return out
+}
+
+// checkVerbatim rejects text that is forwarded verbatim but holds PII: any
+// original value replaced elsewhere in the request (matched case-insensitively
+// with one Aho-Corasick pass) or a hit of a high-precision detector. Pseudonyms
+// this proxy issued are blanked out first so they cannot trigger a detector.
+func checkVerbatim(texts []string, originals []string, detectors []Detector) error {
+	if len(texts) == 0 {
+		return nil
+	}
+	terms := make([]acTerm, 0, len(originals))
+	for _, o := range originals {
+		if n := foldRunes(strings.TrimSpace(o)); n != "" {
+			terms = append(terms, acTerm{norm: n})
 		}
 	}
-	return false
+	matcher, err := newACMatcher(terms)
+	if err != nil {
+		return errNativeBody
+	}
+	for _, text := range texts {
+		if len(matcher.match([]rune(foldRunes(text)))) > 0 {
+			return errNativeBody
+		}
+		scrubbed := canonicalPseudonymRe.ReplaceAllString(text, " ")
+		for _, d := range detectors {
+			if _, nameBased := d.(*GazetteerDetector); nameBased {
+				continue
+			}
+			spans, err := d.Find(scrubbed)
+			if err != nil || len(spans) > 0 {
+				return errNativeBody
+			}
+		}
+	}
+	return nil
 }
 
-// anonymizeNative is the testable core of AnonymizeNative. containsOriginal is
-// consulted after the whole body was walked, for text that is forwarded
-// verbatim.
-func anonymizeNative(format NativeFormat, body []byte, detectors []Detector, replace func(typ, value string) (string, error), containsOriginal func(string) bool) ([]byte, error) {
+// anonymizeNative is the testable core of AnonymizeNative. originals is
+// consulted after the whole body was walked, to check the text that is
+// forwarded verbatim.
+func anonymizeNative(format NativeFormat, body []byte, detectors []Detector, replace func(typ, value string) (string, error), originals func() []string) ([]byte, error) {
 	if dup, err := hasDuplicateKeys(body); err != nil || dup {
 		return nil, errNativeBody
 	}
@@ -82,12 +122,13 @@ func anonymizeNative(format NativeFormat, body []byte, detectors []Detector, rep
 		err = errNativeBody
 	}
 	if err != nil {
+		if errors.Is(err, ErrNativeUnsupported) {
+			return nil, ErrNativeUnsupported
+		}
 		return nil, errNativeBody
 	}
-	for _, text := range w.verbatim {
-		if containsOriginal(text) {
-			return nil, errNativeBody
-		}
+	if err := checkVerbatim(w.verbatim, originals(), detectors); err != nil {
+		return nil, err
 	}
 	if !touched {
 		out := make([]byte, len(body))
@@ -150,6 +191,104 @@ func (w *nativeWalker) text(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error
 		return nil, false, errNativeBody
 	}
 	return out, true, nil
+}
+
+// jsonText pseudonymizes a string value that may hold serialized JSON (tool
+// call arguments and results). When the string is valid JSON, its string values
+// are decoded, scanned and re-encoded in place, so escaped spellings such as
+// \u0061lice@example.com are seen decoded; keys, order and formatting stay as
+// sent, and only a string that was rewritten is re-encoded. Anything else is
+// scanned as plain text.
+func (w *nativeWalker) jsonText(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+	if !isJSONString(raw) {
+		return nil, false, errNativeBody
+	}
+	var s string
+	if err := jsonx.Unmarshal(raw, &s); err != nil {
+		return nil, false, errNativeBody
+	}
+	if !looksLikeJSON(s) {
+		return w.text(raw)
+	}
+	out, did, err := mapJSONStrings(s, func(v string, isKey bool) (string, bool, error) {
+		replaced, hit, err := w.detect(v)
+		if err != nil || (isKey && hit) {
+			return "", false, errNativeBody
+		}
+		if isKey {
+			return v, false, nil
+		}
+		return replaced, hit, nil
+	})
+	if err != nil {
+		return nil, false, errNativeBody
+	}
+	if !did {
+		return raw, false, nil
+	}
+	enc, err := jsonx.Marshal(out)
+	if err != nil {
+		return nil, false, errNativeBody
+	}
+	return enc, true, nil
+}
+
+// looksLikeJSON reports whether s is a JSON object, array or string document.
+func looksLikeJSON(s string) bool {
+	t := strings.TrimSpace(s)
+	return t != "" && (t[0] == '{' || t[0] == '[' || t[0] == '"') && jsonx.Valid([]byte(t))
+}
+
+// mapJSONStrings calls fn for every string literal of the valid JSON document
+// src, decoded, and splices the result of those that fn reports as changed back
+// into src. Everything else, including key order and whitespace, is kept
+// byte for byte. isKey tells an object key from a value.
+func mapJSONStrings(src string, fn func(v string, isKey bool) (string, bool, error)) (string, bool, error) {
+	var b strings.Builder
+	changed := false
+	for i := 0; i < len(src); {
+		if src[i] != '"' {
+			b.WriteByte(src[i])
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(src) && src[j] != '"' {
+			if src[j] == '\\' {
+				j++
+			}
+			j++
+		}
+		if j >= len(src) {
+			return "", false, errNativeBody
+		}
+		literal := src[i : j+1]
+		k := j + 1
+		for k < len(src) && (src[k] == ' ' || src[k] == '\t' || src[k] == '\n' || src[k] == '\r') {
+			k++
+		}
+		isKey := k < len(src) && src[k] == ':'
+		var v string
+		if err := jsonx.Unmarshal([]byte(literal), &v); err != nil {
+			return "", false, errNativeBody
+		}
+		nv, did, err := fn(v, isKey)
+		if err != nil {
+			return "", false, err
+		}
+		if did {
+			enc, err := jsonx.Marshal(nv)
+			if err != nil {
+				return "", false, errNativeBody
+			}
+			b.Write(enc)
+			changed = true
+		} else {
+			b.WriteString(literal)
+		}
+		i = j + 1
+	}
+	return b.String(), changed, nil
 }
 
 // leaves pseudonymizes every string leaf of an arbitrary JSON value. Object
@@ -344,6 +483,11 @@ func (w *nativeWalker) messagesRequest(doc map[string]jsonx.RawMessage) (bool, e
 			did, err = field(doc, k, w.messagesTools)
 		case "tool_choice":
 			did, err = field(doc, k, w.messagesToolChoice)
+		case "context_management":
+			if hasCompaction(doc[k], "edits") {
+				return false, ErrNativeUnsupported
+			}
+			did, err = field(doc, k, w.leaves)
 		case "mcp_servers":
 			// The MCP connector runs server-side tools whose results come back
 			// as provider-encrypted blocks.
@@ -359,6 +503,38 @@ func (w *nativeWalker) messagesRequest(doc map[string]jsonx.RawMessage) (bool, e
 		changed = changed || did
 	}
 	return changed, nil
+}
+
+// hasCompaction reports whether a context_management value enables context
+// compaction. For Messages the entries sit in the array under editsKey; for
+// Responses the value is the array itself (editsKey ""). A value of an unknown
+// shape counts as enabling it.
+func hasCompaction(raw jsonx.RawMessage, editsKey string) bool {
+	if isJSONNullOrAbsent(raw) {
+		return false
+	}
+	list := raw
+	if editsKey != "" {
+		var obj map[string]jsonx.RawMessage
+		if jsonx.Unmarshal(raw, &obj) != nil {
+			return true
+		}
+		list = obj[editsKey]
+		if isJSONNullOrAbsent(list) {
+			return false
+		}
+	}
+	var entries []map[string]jsonx.RawMessage
+	if jsonx.Unmarshal(list, &entries) != nil {
+		return true
+	}
+	for _, e := range entries {
+		var typ string
+		if jsonx.Unmarshal(e["type"], &typ) != nil || strings.HasPrefix(typ, "compact") {
+			return true
+		}
+	}
+	return false
 }
 
 // isEmptyArrayOrNull reports whether raw is JSON null or an empty array.
@@ -442,7 +618,7 @@ func (w *nativeWalker) messagesBlock(raw jsonx.RawMessage, ctx blockContext) (js
 		case typ == "tool_result" && ctx == blockContextMessage:
 			changed, err := field(m, "content", func(c jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
 				if isJSONString(c) {
-					return w.text(c)
+					return w.jsonText(c)
 				}
 				return w.array(c, func(e jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
 					return w.messagesBlock(e, blockContextToolResult)
@@ -474,6 +650,8 @@ func (w *nativeWalker) messagesBlock(raw jsonx.RawMessage, ctx blockContext) (js
 				return false, errNativeBody
 			}
 			return false, nil
+		case typ == "compaction":
+			return false, ErrNativeUnsupported
 		}
 		return false, errNativeBody
 	})
@@ -564,6 +742,11 @@ func (w *nativeWalker) responsesRequest(doc map[string]jsonx.RawMessage) (bool, 
 			did, err = field(doc, k, w.responsesTools)
 		case "tool_choice":
 			did, err = field(doc, k, w.responsesToolChoice)
+		case "context_management":
+			if hasCompaction(doc[k], "") {
+				return false, ErrNativeUnsupported
+			}
+			did, err = field(doc, k, w.leaves)
 		case "previous_response_id", "conversation":
 			if !isJSONNullOrAbsent(doc[k]) {
 				return false, errNativeBody
@@ -616,7 +799,7 @@ func (w *nativeWalker) responsesItem(m map[string]jsonx.RawMessage) (bool, error
 		if err := w.name(m, "name"); err != nil {
 			return false, err
 		}
-		changed, err := field(m, "arguments", w.text)
+		changed, err := field(m, "arguments", w.jsonText)
 		if err != nil {
 			return false, err
 		}
@@ -625,7 +808,7 @@ func (w *nativeWalker) responsesItem(m map[string]jsonx.RawMessage) (bool, error
 	case "function_call_output":
 		changed, err := field(m, "output", func(o jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
 			if isJSONString(o) {
-				return w.text(o)
+				return w.jsonText(o)
 			}
 			return w.array(o, w.responsesPart)
 		})
@@ -638,7 +821,7 @@ func (w *nativeWalker) responsesItem(m map[string]jsonx.RawMessage) (bool, error
 		if err := w.name(m, "name"); err != nil {
 			return false, err
 		}
-		changed, err := field(m, "input", w.text)
+		changed, err := field(m, "input", w.jsonText)
 		if err != nil {
 			return false, err
 		}
@@ -647,7 +830,7 @@ func (w *nativeWalker) responsesItem(m map[string]jsonx.RawMessage) (bool, error
 	case "custom_tool_call_output":
 		changed, err := field(m, "output", func(o jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
 			if isJSONString(o) {
-				return w.text(o)
+				return w.jsonText(o)
 			}
 			return w.array(o, w.responsesPart)
 		})
@@ -658,6 +841,8 @@ func (w *nativeWalker) responsesItem(m map[string]jsonx.RawMessage) (bool, error
 		return changed || did, err
 	case "reasoning":
 		return false, w.reasoningItem(m)
+	case "compaction", "compaction_summary":
+		return false, ErrNativeUnsupported
 	}
 	return false, errNativeBody
 }

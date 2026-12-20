@@ -28,6 +28,8 @@ type nativeLane struct {
 	carry []byte
 	// tail is the last pseudonymLen-1 emitted bytes, for residualScan.
 	tail []byte
+	// escTail is the last raw bytes of an argument lane, for checkEscapes.
+	escTail []byte
 	// args marks a lane whose text is JSON, restored with escaping.
 	args bool
 	// eventType is the SSE event type of the delta events of this lane.
@@ -52,7 +54,6 @@ type nativeLane struct {
 type NativeStreamRestorer struct {
 	filter *Filter
 	format NativeFormat
-	sorted []string
 
 	lanes      map[string]*nativeLane
 	totalCarry int
@@ -72,7 +73,6 @@ func NewNativeStreamRestorer(filter *Filter, format NativeFormat) *NativeStreamR
 	return &NativeStreamRestorer{
 		filter: filter,
 		format: format,
-		sorted: makeSortedPseudonyms(filter.pseudonyms()),
 		lanes:  make(map[string]*nativeLane),
 	}
 }
@@ -187,16 +187,90 @@ func (s *NativeStreamRestorer) restoreLane(l *nativeLane, text string) string {
 	return s.filter.restoreText(text)
 }
 
+// canonicalHoldBack returns the length of the longest suffix of carry that is a
+// proper prefix of the canonical pseudonym shape PII_<2 alphanumerics>_<24 hex>.
+// It is not limited to the pseudonyms issued for this request: a pseudonym of an
+// earlier turn that the model echoes is held back as well, so no piece of it
+// reaches the client before the stream is judged. The result is bounded by the
+// pseudonym length.
+func canonicalHoldBack(carry []byte) int {
+	n := len(carry)
+	for l := min(n, pseudonymLen-1); l >= 1; l-- {
+		if carry[n-l] == 'P' && isCanonicalPrefix(carry[n-l:]) {
+			return l
+		}
+	}
+	return 0
+}
+
+// isCanonicalPrefix reports whether b is a proper prefix of the canonical
+// pseudonym shape.
+func isCanonicalPrefix(b []byte) bool {
+	if len(b) >= pseudonymLen {
+		return false
+	}
+	for i, c := range b {
+		var ok bool
+		switch {
+		case i < len(pseudonymMarker):
+			ok = c == pseudonymMarker[i]
+		case i < 6:
+			ok = c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+		case i == 6:
+			ok = c == '_'
+		default:
+			ok = c >= '0' && c <= '9' || c >= 'a' && c <= 'f'
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// escapedASCIIRe matches a JSON \u00XX escape.
+var escapedASCIIRe = regexp.MustCompile(`\\u00([0-9A-Fa-f]{2})`)
+
+// checkEscapes rejects a JSON fragment of a tool argument lane that spells a
+// pseudonym character (letter, digit or underscore) as a \uXXXX escape. Such a
+// spelling would pass the hold-back and the residual scan while a client that
+// decodes the JSON sees the pseudonym. tail carries the last bytes of the
+// previous fragment, because an escape can be split across events.
+func checkEscapes(tail *[]byte, frag string) error {
+	combined := string(*tail) + frag
+	for _, m := range escapedASCIIRe.FindAllStringSubmatch(combined, -1) {
+		v, err := strconv.ParseUint(m[1], 16, 8)
+		if err != nil {
+			return errStreamAborted
+		}
+		c := byte(v)
+		if c == '_' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' {
+			return errStreamAborted
+		}
+	}
+	const keep = len(`\u00XX`) - 1
+	if len(combined) > keep {
+		combined = combined[len(combined)-keep:]
+	}
+	*tail = []byte(combined)
+	return nil
+}
+
 // push appends frag to the lane and returns the text that is safe to emit. Bytes
 // that could start a known pseudonym stay in the carry.
 func (s *NativeStreamRestorer) push(l *nativeLane, frag string) (string, error) {
+	if l.args {
+		if err := checkEscapes(&l.escTail, frag); err != nil {
+			return "", err
+		}
+	}
 	before := len(l.carry)
 	l.carry = append(l.carry, frag...)
 	s.totalCarry += len(l.carry) - before
 	if s.totalCarry > maxPIIStreamBytes {
 		return "", errStreamAborted
 	}
-	n := len(l.carry) - holdBackLen(s.sorted, l.carry)
+	n := len(l.carry) - canonicalHoldBack(l.carry)
 	if n <= 0 {
 		return "", nil
 	}
@@ -354,7 +428,7 @@ func (s *NativeStreamRestorer) checkBlockStart(ev map[string]jsonx.RawMessage) e
 	if err != nil {
 		return errStreamAborted
 	}
-	if holdBackLen(s.sorted, []byte(text)) > 0 {
+	if canonicalHoldBack([]byte(text)) > 0 {
 		return errStreamAborted
 	}
 	return nil

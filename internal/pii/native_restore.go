@@ -13,26 +13,33 @@ import (
 // safely. It never carries response content.
 var errNativeRestore = errors.New("pii: native response could not be restored safely")
 
-// opaqueTypes lists the object types whose content is signed or encrypted by
-// the provider. They are forwarded verbatim in both directions: restoring their
-// text would invalidate the signature when the client sends the block back, and
-// the pseudonyms in them stay pseudonyms.
+// opaqueTypes lists the block and item types whose content is signed or
+// encrypted by the provider. They are forwarded verbatim in both directions:
+// restoring their text would invalidate the signature when the client sends the
+// block back, and the pseudonyms in them stay pseudonyms.
 var opaqueTypes = map[string]bool{
 	"thinking":          true,
 	"redacted_thinking": true,
 	"reasoning":         true,
 }
 
-// opaqueKeys lists object keys whose string value is provider-signed or
-// encrypted state and must never be rewritten.
-var opaqueKeys = map[string]bool{
-	"signature":         true,
-	"encrypted_content": true,
+// blockKeys lists the keys under which response content blocks and output items
+// sit: Messages content, Responses output and the item or block of a stream
+// event. An opaque type is only recognized there, never inside tool input or
+// arguments, where the model controls every key.
+var blockKeys = map[string]bool{
+	"content":       true,
+	"output":        true,
+	"item":          true,
+	"content_block": true,
 }
 
-// jsonTextKey is the key of a Responses function call whose string value is
-// itself JSON text.
-const jsonTextKey = "arguments"
+// dataKeys lists the keys whose subtree is model-generated data (tool input,
+// arguments). Opaque types are not recognized below them.
+var dataKeys = map[string]bool{
+	"input":     true,
+	"arguments": true,
+}
 
 // restoreText replaces every known pseudonym in s with its original value.
 func (f *Filter) restoreText(s string) string {
@@ -95,16 +102,54 @@ func (f *Filter) RestoreNative(body []byte) ([]byte, error) {
 }
 
 // restoreTree restores the pseudonyms in a JSON value and reports whether
-// anything changed. Opaque provider state is skipped, JSON text values are
-// restored with escaping, and a canonical pseudonym shape that survives
+// anything changed. Opaque provider blocks are skipped, tool arguments are
+// restored at the JSON level, and a canonical pseudonym shape that survives
 // restoration is an error.
 func (f *Filter) restoreTree(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
-	return f.restoreTreeDepth(raw, "", 0)
+	return f.restoreTreeDepth(raw, treePos{}, 0)
 }
 
-// restoreTreeDepth is the depth-bounded implementation of restoreTree. key is
-// the object key the value sits under, or "" for array elements and the root.
-func (f *Filter) restoreTreeDepth(raw jsonx.RawMessage, key string, depth int) (jsonx.RawMessage, bool, error) {
+// treePos describes where a value sits in the document.
+type treePos struct {
+	// key is the object key of the value; array elements have none.
+	key string
+	// blockKey is the nearest enclosing object key, inherited by array elements.
+	blockKey string
+	// data is true below a tool input or arguments key.
+	data bool
+}
+
+// restoreString restores one decoded string value. When the value is under an
+// arguments or input key and holds a JSON document, the restoration happens on
+// the decoded string values of that document, so escaped spellings of a
+// pseudonym are restored (or rejected) too.
+func (f *Filter) restoreString(s, key string) (string, bool, error) {
+	if key == "arguments" || key == "input" {
+		if looksLikeJSON(s) {
+			return mapJSONStrings(s, func(v string, isKey bool) (string, bool, error) {
+				if canonicalPseudonymRe.MatchString(v) && isKey {
+					return "", false, errNativeRestore
+				}
+				if isKey {
+					return v, false, nil
+				}
+				restored := f.restoreText(v)
+				if canonicalPseudonymRe.MatchString(restored) {
+					return "", false, errNativeRestore
+				}
+				return restored, restored != v, nil
+			})
+		}
+	}
+	restored := f.restoreText(s)
+	if canonicalPseudonymRe.MatchString(restored) {
+		return "", false, errNativeRestore
+	}
+	return restored, restored != s, nil
+}
+
+// restoreTreeDepth is the depth-bounded implementation of restoreTree.
+func (f *Filter) restoreTreeDepth(raw jsonx.RawMessage, pos treePos, depth int) (jsonx.RawMessage, bool, error) {
 	if depth > maxScanDepth {
 		return nil, false, errNativeRestore
 	}
@@ -114,23 +159,15 @@ func (f *Filter) restoreTreeDepth(raw jsonx.RawMessage, key string, depth int) (
 	}
 	switch t[0] {
 	case '"':
-		if opaqueKeys[key] {
-			return raw, false, nil
-		}
 		var s string
 		if err := jsonx.Unmarshal(raw, &s); err != nil {
 			return nil, false, errNativeRestore
 		}
-		var restored string
-		if key == jsonTextKey {
-			restored = f.restoreArgs(s)
-		} else {
-			restored = f.restoreText(s)
+		restored, changed, err := f.restoreString(s, pos.key)
+		if err != nil {
+			return nil, false, err
 		}
-		if canonicalPseudonymRe.MatchString(restored) {
-			return nil, false, errNativeRestore
-		}
-		if restored == s {
+		if !changed {
 			return raw, false, nil
 		}
 		out, err := jsonx.Marshal(restored)
@@ -143,10 +180,12 @@ func (f *Filter) restoreTreeDepth(raw jsonx.RawMessage, key string, depth int) (
 		if err := jsonx.Unmarshal(raw, &obj); err != nil || obj == nil {
 			return nil, false, errNativeRestore
 		}
-		if rawType, ok := obj["type"]; ok {
-			var typ string
-			if isJSONString(rawType) && jsonx.Unmarshal(rawType, &typ) == nil && opaqueTypes[typ] {
-				return raw, false, nil
+		if !pos.data && blockKeys[pos.blockKey] {
+			if rawType, ok := obj["type"]; ok {
+				var typ string
+				if isJSONString(rawType) && jsonx.Unmarshal(rawType, &typ) == nil && opaqueTypes[typ] {
+					return raw, false, nil
+				}
 			}
 		}
 		keys := make([]string, 0, len(obj))
@@ -159,7 +198,8 @@ func (f *Filter) restoreTreeDepth(raw jsonx.RawMessage, key string, depth int) (
 			if canonicalPseudonymRe.MatchString(k) {
 				return nil, false, errNativeRestore
 			}
-			out, did, err := f.restoreTreeDepth(obj[k], k, depth+1)
+			child := treePos{key: k, blockKey: k, data: pos.data || dataKeys[k]}
+			out, did, err := f.restoreTreeDepth(obj[k], child, depth+1)
 			if err != nil {
 				return nil, false, err
 			}
@@ -183,7 +223,7 @@ func (f *Filter) restoreTreeDepth(raw jsonx.RawMessage, key string, depth int) (
 		}
 		changed := false
 		for i, e := range arr {
-			out, did, err := f.restoreTreeDepth(e, key, depth+1)
+			out, did, err := f.restoreTreeDepth(e, treePos{blockKey: pos.blockKey, data: pos.data}, depth+1)
 			if err != nil {
 				return nil, false, err
 			}
