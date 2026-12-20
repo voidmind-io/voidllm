@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -532,13 +533,53 @@ func (st *nameState) isFirstName(i int) bool {
 	return true
 }
 
+// wordPrimaryNames are given names on the German core list whose everyday
+// word reading is at least as common as the name reading: the month August,
+// "Ernst" (earnest), "Frank" (frank), "Wolf", "Roman" (novel), "Mark"
+// (currency), "Christian", "Max" (maximum), "Beat" (beat), "Else"
+// (else), "Iris", "Jasmin", "Rosa" (pink), "Kai" (quay), "Marina" and "Pascal"
+// (unit and language). They anchor a family name only next to a known family
+// name. The other colliding core names ("Peter", "Anna", "Klaus", "Martin",
+// "Tom", ...) are mostly used as given names and keep the exemption.
+var wordPrimaryNames = map[string]struct{}{
+	"august": {}, "beat": {}, "christian": {}, "else": {}, "ernst": {}, "frank": {}, "iris": {},
+	"jasmin": {}, "kai": {}, "marina": {}, "mark": {}, "max": {}, "pascal": {}, "roman": {},
+	"rosa": {}, "wolf": {},
+}
+
+// nounPhraseOpeners are the lower case words that open a noun phrase or a time
+// expression. A capitalized pair right after one of them ("im August Termin",
+// "der Ernst Lage") is a noun phrase, not a given name with a family name.
+var nounPhraseOpeners = map[string]struct{}{
+	"im": {}, "am": {}, "um": {}, "ab": {}, "bis": {}, "seit": {}, "ende": {}, "anfang": {}, "mitte": {},
+	"der": {}, "die": {}, "das": {}, "den": {}, "dem": {}, "des": {}, "ein": {}, "eine": {}, "einen": {},
+	"einem": {}, "einer": {}, "zum": {}, "zur": {}, "vom": {}, "beim": {}, "the": {}, "a": {}, "an": {},
+	"in": {}, "on": {}, "of": {},
+}
+
 // firstNameCollides reports whether a known given name is also an ordinary
-// word, so it is no evidence without a known family name next to it. Given
-// names on the German core list are exempt: a capitalized word after one of
-// them reads as a family name, with or without a family name list.
+// word, so it is no evidence without a known family name next to it.
 func (st *nameState) firstNameCollides(i int) bool {
-	f := st.d.flags(st.low[i])
-	return f&lexFirstColl != 0 && st.d.common.lookup(st.low[i])&lexFirst == 0
+	return st.d.flags(st.low[i])&lexFirstColl != 0
+}
+
+// collidingAnchor reports whether the colliding given name at token i may
+// anchor a name without a known family name: it is on the German core list,
+// it is not word-primary and no determiner, preposition or time word stands
+// directly before it.
+func (st *nameState) collidingAnchor(i int) bool {
+	if st.d.common.lookup(st.low[i])&lexFirst == 0 {
+		return false
+	}
+	if _, word := wordPrimaryNames[st.low[i]]; word {
+		return false
+	}
+	if i > 0 {
+		if _, opener := nounPhraseOpeners[st.low[i-1]]; opener {
+			return false
+		}
+	}
+	return true
 }
 
 // isSurname reports whether token i is a known family name.
@@ -567,11 +608,11 @@ func (st *nameState) parseName(k int, allowCaps, greedy bool) (int, bool) {
 	count := p - k + 1
 	for count < maxNameTokens {
 		nxt := last + 1
-		if nxt >= len(st.toks) || !st.singleSpace(last, nxt) {
+		if nxt >= len(st.toks) || !st.blankGap(last, nxt) {
 			break
 		}
 		z := st.nameStart(nxt)
-		if z < 0 || z >= len(st.toks) || !st.nameWord(z, allowCaps) {
+		if z < 0 || z >= len(st.toks) || !st.nameWord(z, allowCaps) || st.attached(z) || st.inEmail(st.toks[z].start) {
 			break
 		}
 		if greedy {
@@ -593,10 +634,18 @@ func (st *nameState) parseName(k int, allowCaps, greedy bool) (int, bool) {
 // every capitalized word of the span that is not an ordinary word or a place
 // is looked for elsewhere in the text.
 func (st *nameState) addSpan(first, last int) {
+	st.addSpanSeeding(first, last, last)
+}
+
+// addSpanSeeding records tokens first..last as a NAME span like addSpan, but
+// seeds propagation only from tokens first..seedLast. A name that rests on weak
+// evidence passes its anchor as seedLast, so its other words do not mask every
+// later occurrence of an ordinary word.
+func (st *nameState) addSpanSeeding(first, last, seedLast int) {
 	st.spans = append(st.spans, Span{Start: st.toks[first].start, End: st.toks[last].end, Type: "NAME"})
 	for k := first; k <= last; k++ {
 		st.used[k] = true
-		if st.toks[k].runes < 3 || !st.toks[k].capital {
+		if k > seedLast || st.toks[k].runes < 3 || !st.toks[k].capital {
 			continue
 		}
 		if st.d.flags(st.low[k])&(lexFirstColl|lexSurnameColl|lexPlace) == 0 {
@@ -605,7 +654,11 @@ func (st *nameState) addSpan(first, last int) {
 	}
 }
 
-// applyFirstNames finds a known given name followed by a capitalized word.
+// applyFirstNames finds a known given name followed by a capitalized word,
+// separated by spaces, tabs or no-break spaces. The family name may be written
+// in capitals. A given name that is also an ordinary word needs a known family
+// name next to it, unless it is a name-primary core name (see collidingAnchor);
+// such a span rests on weak evidence and does not seed propagation.
 func (st *nameState) applyFirstNames() {
 	for i := 0; i+1 < len(st.toks); i++ {
 		t := st.toks[i]
@@ -616,23 +669,64 @@ func (st *nameState) applyFirstNames() {
 			continue
 		}
 		nxt := i + 1
-		if !st.singleSpace(i, nxt) {
+		if !st.blankGap(i, nxt) {
 			continue
 		}
 		z := st.nameStart(nxt)
-		if z < 0 || z >= len(st.toks) || !st.nameWord(z, false) || st.used[z] {
+		if z < 0 || z >= len(st.toks) || st.used[z] || st.attached(z) {
 			continue
 		}
+		shout := st.toks[z].allCaps
+		if !st.nameWord(z, shout) || (shout && st.toks[z].runes < 4) {
+			continue
+		}
+		weak := false
 		if st.firstNameCollides(i) && !st.isStrongSurname(z) {
-			continue
+			if !st.collidingAnchor(i) {
+				continue
+			}
+			weak = true
 		}
-		end, ok := st.parseName(i, false, false)
-		if !ok || end <= i {
-			continue
+		end := z
+		if !shout {
+			var ok bool
+			end, ok = st.parseName(i, false, false)
+			if !ok || end <= i {
+				continue
+			}
 		}
-		st.addSpan(i, end)
+		if weak {
+			st.addSpanSeeding(i, end, i)
+		} else {
+			st.addSpan(i, end)
+		}
 		i = end
 	}
+}
+
+// blankGap reports whether tokens a and b are separated only by spaces, tabs
+// and no-break spaces, at least one of them.
+func (st *nameState) blankGap(a, b int) bool {
+	gap := st.text[st.toks[a].end:st.toks[b].start]
+	return gap != "" && strings.Trim(gap, " \t\u00a0") == ""
+}
+
+// attached reports whether token i is glued to an email address or a web
+// address: an at sign or a slash follows it, or a full stop and a lower case
+// letter, as in "mueller@example.com" or "mueller.example.com".
+func (st *nameState) attached(i int) bool {
+	rest := st.text[st.toks[i].end:]
+	if rest == "" {
+		return false
+	}
+	switch rest[0] {
+	case '@', '/':
+		return true
+	case '.':
+		r, _ := utf8.DecodeRuneInString(rest[1:])
+		return unicode.IsLower(r)
+	}
+	return false
 }
 
 // applyCues finds cue phrases followed by a name.
