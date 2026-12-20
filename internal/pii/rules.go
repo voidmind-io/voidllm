@@ -1,0 +1,475 @@
+package pii
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// ruleMinScore is the lowest confidence at which a candidate becomes a span.
+// It equals the floor that context reinforcement lifts a weak match to, so a
+// weak pattern (for example a bare five digit number) is reported only when a
+// cue word stands next to it.
+const ruleMinScore = 0.4
+
+// ruleContextBoost is the confidence added when a cue word is found in the
+// context window before a match.
+const ruleContextBoost = 0.35
+
+// ruleContextWords is the number of whitespace separated words before a match
+// that are searched for cue words.
+const ruleContextWords = 5
+
+// ruleContextMaxBytes bounds the look-back window in bytes so that a long
+// unbroken string cannot make the context check expensive.
+const ruleContextMaxBytes = 160
+
+// RulesOptions selects the optional recognizer families of a RulesDetector.
+// EMAIL and PHONE are always active. The zero value reproduces the behaviour
+// of DefaultPatterns, except that a phone number match is not accepted when it
+// is cut out of the middle of a longer digit run or word.
+type RulesOptions struct {
+	// Checksums enables IBAN detection for every country with mod 97 check
+	// (spaced and compact forms) and requires a Luhn check for credit card
+	// numbers. A number that fails its check is still reported when a cue
+	// word such as "Kreditkarte" stands before it.
+	Checksums bool
+	// GermanIDs enables the German identifier recognizers (tax number,
+	// pension insurance number, license plate, ID card, passport, postal
+	// code, commercial register, VAT ID, doctor and practice numbers, health
+	// insurance number, driving license) and applies the Steuer-IdNr check
+	// digit to TAX_ID.
+	GermanIDs bool
+	// IPAddresses enables IPv4 and IPv6 address detection.
+	IPAddresses bool
+}
+
+// emailExpr matches an email address.
+const emailExpr = `\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`
+
+// recognizer detects one PII type. The confidence model follows the common
+// pattern-recognizer design: a pattern gives a base score, an optional
+// validator can confirm (passScore), reject (failScore, 0 drops) or abstain,
+// and a cue word before the match adds ruleContextBoost.
+type recognizer struct {
+	typ      string
+	validate func(match string) validation
+	// refine, when non-nil, may shrink a regexp match to the validated part.
+	refine func(match string) (int, bool)
+	// passScore is the confidence of a validated match.
+	passScore float64
+	// failScore is the confidence of a match whose validation failed. Zero
+	// discards the match.
+	failScore float64
+	context   []string
+}
+
+// RulesDetector finds structured identifiers (EMAIL, PHONE, IBAN, CREDIT_CARD,
+// TAX_ID, German identifiers, IP addresses) with validators and context cue
+// words. It is safe for concurrent use; all state is read-only after
+// construction.
+type RulesDetector struct {
+	recs   []recognizer
+	groups []*scanGroup
+	ips    bool
+}
+
+// NewRulesDetector builds a RulesDetector for opts. It returns an error when
+// an internal expression fails to compile.
+func NewRulesDetector(opts RulesOptions) (*RulesDetector, error) {
+	var specs []recSpec
+	specs = append(specs, baseSpecs()...)
+	if opts.Checksums {
+		specs = append(specs, checksumSpecs()...)
+	} else {
+		specs = append(specs, legacyIdentifierSpecs(opts.GermanIDs)...)
+	}
+	if opts.GermanIDs {
+		specs = append(specs, germanSpecs()...)
+	}
+	d := &RulesDetector{ips: opts.IPAddresses}
+	byKey := make(map[string]*scanGroup)
+	for i, sp := range specs {
+		d.recs = append(d.recs, sp.recognizer())
+		for _, p := range sp.patterns {
+			g, ok := byKey[p.key()]
+			if !ok {
+				var err error
+				g, err = newScanGroup(p)
+				if err != nil {
+					return nil, fmt.Errorf("pii: rules: %s: %w", sp.typ, err)
+				}
+				byKey[p.key()] = g
+				d.groups = append(d.groups, g)
+			}
+			g.users = append(g.users, groupUser{score: p.score, guard: p.guard, rec: i})
+		}
+	}
+	return d, nil
+}
+
+// candidate is a scored match produced by one recognizer.
+type candidate struct {
+	start, end int
+	typ        string
+	score      float64
+	ctx        bool
+	order      int
+}
+
+// Find returns the non-overlapping spans of all recognizers. When matches
+// overlap, the higher confidence wins, then a cue word hit, then the longer
+// match, then the earlier recognizer. It never returns an error.
+func (d *RulesDetector) Find(text string) ([]Span, error) {
+	var cands []candidate
+	sc := newScanState(text)
+	for _, g := range d.groups {
+		g.scan(text, sc, func(start, end int) {
+			for _, u := range g.users {
+				if u.guard != nil && !u.guard(text, start, end) {
+					continue
+				}
+				if c, ok := d.recs[u.rec].score(text, start, end, u.score, u.rec); ok {
+					cands = append(cands, c)
+				}
+			}
+		})
+	}
+	if d.ips {
+		cands = appendIPCandidates(cands, text, len(d.recs), sc)
+	}
+	if len(cands) == 0 {
+		return nil, nil
+	}
+	return resolveCandidates(cands), nil
+}
+
+// score evaluates one match and returns the candidate when its final
+// confidence reaches ruleMinScore.
+func (r *recognizer) score(text string, start, end int, base float64, order int) (candidate, bool) {
+	if r.refine != nil {
+		n, ok := r.refine(text[start:end])
+		if !ok {
+			return candidate{}, false
+		}
+		end = start + n
+	}
+	score := base
+	passed := false
+	if r.validate != nil {
+		switch r.validate(text[start:end]) {
+		case validPass:
+			score = r.passScore
+			passed = true
+		case validFail:
+			score = r.failScore
+		case validUnknown:
+		}
+		if score <= 0 {
+			return candidate{}, false
+		}
+	}
+	ctx := false
+	if len(r.context) > 0 && hasContext(text, start, r.context) {
+		ctx = true
+		if passed {
+			// A valid check digit together with a cue word is as strong as
+			// evidence gets for these identifiers.
+			score = 1
+		} else if score < 1 {
+			score += ruleContextBoost
+			if score < ruleMinScore {
+				score = ruleMinScore
+			}
+			if score > 1 {
+				score = 1
+			}
+		}
+	}
+	if score < ruleMinScore {
+		return candidate{}, false
+	}
+	return candidate{start: start, end: end, typ: r.typ, score: score, ctx: ctx, order: order}, true
+}
+
+// resolveCandidates removes overlaps (best candidate first) and returns the
+// remaining spans sorted by start offset.
+func resolveCandidates(cands []candidate) []Span {
+	sort.Slice(cands, func(i, j int) bool {
+		a, b := cands[i], cands[j]
+		if a.score != b.score {
+			return a.score > b.score
+		}
+		if a.ctx != b.ctx {
+			return a.ctx
+		}
+		if la, lb := a.end-a.start, b.end-b.start; la != lb {
+			return la > lb
+		}
+		if a.order != b.order {
+			return a.order < b.order
+		}
+		return a.start < b.start
+	})
+	kept := make([]candidate, 0, len(cands))
+	for _, c := range cands {
+		overlap := false
+		for _, k := range kept {
+			if c.start < k.end && k.start < c.end {
+				overlap = true
+				break
+			}
+		}
+		if !overlap {
+			kept = append(kept, c)
+		}
+	}
+	sort.Slice(kept, func(i, j int) bool { return kept[i].start < kept[j].start })
+	spans := make([]Span, len(kept))
+	for i, k := range kept {
+		spans[i] = Span{Start: k.start, End: k.end, Type: k.typ}
+	}
+	return spans
+}
+
+// hasContext reports whether one of the cue words appears in the
+// ruleContextWords words that precede start. Cue words shorter than five
+// characters must equal a whole word; longer ones may be part of a word, so
+// "strasse" also matches "Hauptstrasse".
+func hasContext(text string, start int, cues []string) bool {
+	lo := start - ruleContextMaxBytes
+	if lo < 0 {
+		lo = 0
+	}
+	for lo < start && !utf8.RuneStart(text[lo]) {
+		lo++
+	}
+	words := strings.Fields(strings.ToLower(text[lo:start]))
+	if len(words) > ruleContextWords {
+		words = words[len(words)-ruleContextWords:]
+	}
+	if len(words) == 0 {
+		return false
+	}
+	for i, w := range words {
+		words[i] = strings.TrimFunc(w, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		})
+	}
+	joined := strings.Join(words, " ")
+	for _, cue := range cues {
+		if strings.Contains(cue, " ") {
+			if strings.Contains(joined, cue) {
+				return true
+			}
+			continue
+		}
+		short := utf8.RuneCountInString(cue) < 5
+		for _, w := range words {
+			if short {
+				if w == cue {
+					return true
+				}
+			} else if strings.Contains(w, cue) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// recSpec is the uncompiled description of a recognizer.
+type recSpec struct {
+	typ       string
+	patterns  []specPattern
+	validate  func(string) validation
+	refine    func(string) (int, bool)
+	passScore float64
+	failScore float64
+	context   []string
+}
+
+// recognizer returns the runtime form of the spec without its patterns.
+func (s recSpec) recognizer() recognizer {
+	rec := recognizer{
+		typ:       s.typ,
+		validate:  s.validate,
+		refine:    s.refine,
+		passScore: s.passScore,
+		failScore: s.failScore,
+		context:   s.context,
+	}
+	if rec.passScore == 0 {
+		rec.passScore = 1
+	}
+	return rec
+}
+
+// baseSpecs returns the recognizers that are always active and unchanged by
+// any option: EMAIL and PHONE.
+func baseSpecs() []recSpec {
+	return []recSpec{
+		{typ: "EMAIL", patterns: []specPattern{{
+			expr: emailExpr, score: 1, scan: scanAtWindows,
+		}}},
+		{typ: "PHONE", patterns: []specPattern{{
+			expr: `^(?:\+49[ \-]?|0)[0-9][0-9 \-]{5,14}[0-9]`, score: 1, scan: scanAnchored, guard: phoneStandsAlone,
+		}}},
+	}
+}
+
+// legacyIdentifierSpecs returns the format-only IBAN, CREDIT_CARD and TAX_ID
+// patterns of DefaultPatterns. When germanIDs is true, TAX_ID is handled by
+// the validated recognizer in germanSpecs instead.
+func legacyIdentifierSpecs(germanIDs bool) []recSpec {
+	specs := []recSpec{
+		{typ: "IBAN", patterns: []specPattern{{expr: `DE\d{20}\b`, score: 1, scan: scanWhole, guard: startsWord}}},
+		{typ: "CREDIT_CARD", patterns: []specPattern{{score: 1, scan: scanDigitRun, runMin: 13, runMax: 19}}},
+	}
+	if !germanIDs {
+		specs = append(specs, recSpec{typ: "TAX_ID", patterns: []specPattern{{
+			score: 1, scan: scanDigitRun, runMin: 11, runMax: 11, guard: leadingDigitNonZero,
+		}}})
+	}
+	return specs
+}
+
+// checksumSpecs returns the IBAN and credit card recognizers with check digit
+// validation.
+func checksumSpecs() []recSpec {
+	return []recSpec{
+		{
+			// German format is always reported, as before; a valid check
+			// digit only raises the confidence.
+			typ:       "IBAN",
+			patterns:  []specPattern{{expr: `DE\d{20}\b`, score: 0.9, scan: scanWhole, guard: startsWord}},
+			validate:  func(m string) validation { return boolValidation(ibanValid(m)) },
+			failScore: 0.9,
+		},
+		{
+			typ: "IBAN",
+			patterns: []specPattern{{
+				expr:  `\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b`,
+				score: 0.1, scan: scanWindows, minDigitRun: 4,
+			}},
+			validate: func(m string) validation { return boolValidation(ibanValid(compactIBAN(m))) },
+			refine:   ibanPrefixLen,
+			context:  []string{"iban", "konto", "kontonummer", "bankverbindung", "überweisung", "ueberweisung", "account", "bank"},
+		},
+		{
+			typ: "CREDIT_CARD",
+			patterns: []specPattern{
+				{expr: `\b\d{4}(?:(?:[ -]\d{4}){2,3}(?:[ -]\d{1,3})?|[ -]\d{6}[ -]\d{5})\b`, score: 0.1, scan: scanWindows, minDigitRun: 4},
+				{score: 0.1, scan: scanDigitRun, runMin: 13, runMax: 19},
+			},
+			validate:  cardValidation,
+			failScore: 0.1,
+			context: []string{
+				"kreditkarte", "kreditkartennummer", "kartennummer", "visa", "mastercard", "amex",
+				"american express", "credit card", "creditcard", "card number", "cardnumber", "debit",
+				"kartenzahlung", "karte", "card",
+			},
+		},
+	}
+}
+
+// compactIBAN removes spaces from a candidate IBAN.
+func compactIBAN(s string) string {
+	return strings.ReplaceAll(s, " ", "")
+}
+
+// ibanPrefixLen shrinks a greedy spaced match to its longest valid prefix at a
+// group boundary, so trailing words that look like a short group are not
+// swallowed. It reports false when no prefix is a valid IBAN.
+func ibanPrefixLen(match string) (int, bool) {
+	end := len(match)
+	for end > 0 {
+		if ibanValid(compactIBAN(match[:end])) {
+			return end, true
+		}
+		i := strings.LastIndexByte(match[:end], ' ')
+		if i < 0 {
+			return 0, false
+		}
+		end = i
+	}
+	return 0, false
+}
+
+// cardValidation applies the Luhn check and a plausible major industry
+// identifier to a card number with optional space or hyphen separators.
+func cardValidation(match string) validation {
+	digits, ok := onlyDigits(match)
+	if !ok || len(digits) < 13 || len(digits) > 19 {
+		return validFail
+	}
+	if digits[0] < '2' || digits[0] > '6' {
+		return validFail
+	}
+	return boolValidation(luhnValid(digits))
+}
+
+// phoneStandsAlone rejects a phone number match that starts inside a word or
+// digit run or is cut off in the middle of a digit run. Such a match is a
+// fragment of a longer identifier (an IBAN, a tax ID, a card number).
+func phoneStandsAlone(text string, start, end int) bool {
+	if start > 0 {
+		r, _ := utf8.DecodeLastRuneInString(text[:start])
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return false
+		}
+	}
+	if end < len(text) {
+		r, _ := utf8.DecodeRuneInString(text[end:])
+		if unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// wordRune reports whether r can be part of a word for guard purposes.
+func wordRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// noWordBefore reports whether the rune before start is neither a word rune
+// nor a hyphen.
+func noWordBefore(text string, start, _ int) bool {
+	if start == 0 {
+		return true
+	}
+	r, _ := utf8.DecodeLastRuneInString(text[:start])
+	return !wordRune(r) && r != '-'
+}
+
+// noWordAround additionally requires that no word rune follows the match.
+func noWordAround(text string, start, end int) bool {
+	if !noWordBefore(text, start, end) {
+		return false
+	}
+	if end >= len(text) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(text[end:])
+	return !wordRune(r)
+}
+
+// noWordAroundLoose requires no word rune on either side, hyphens allowed.
+func noWordAroundLoose(text string, start, end int) bool {
+	if start > 0 {
+		r, _ := utf8.DecodeLastRuneInString(text[:start])
+		if wordRune(r) {
+			return false
+		}
+	}
+	if end < len(text) {
+		r, _ := utf8.DecodeRuneInString(text[end:])
+		if wordRune(r) {
+			return false
+		}
+	}
+	return true
+}

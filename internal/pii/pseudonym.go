@@ -138,6 +138,35 @@ func typeAbbrev(typ string) string {
 		return "OR"
 	case "COMPANY":
 		return "CO"
+	// Structured identifier types added with the rules detector. Every code
+	// is fixed here so that the 2-character abbreviation stays stable and
+	// distinct from the codes above.
+	case "IP_ADDRESS":
+		return "IP"
+	case "DE_TAX_NUMBER":
+		return "TN"
+	case "DE_SOCIAL_SECURITY":
+		return "SS"
+	case "DE_KFZ":
+		return "KZ"
+	case "DE_ID_CARD":
+		return "ID"
+	case "DE_PASSPORT":
+		return "PP"
+	case "DE_PLZ":
+		return "PZ"
+	case "DE_HANDELSREGISTER":
+		return "HR"
+	case "DE_VAT_ID":
+		return "VA"
+	case "DE_LANR":
+		return "LN"
+	case "DE_BSNR":
+		return "BN"
+	case "DE_HEALTH_INSURANCE":
+		return "HI"
+	case "DE_FUEHRERSCHEIN":
+		return "FS"
 	default:
 		return stableAbbrev(typ)
 	}
