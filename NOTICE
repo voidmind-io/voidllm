@@ -31,7 +31,11 @@ Presidio's context aware enhancer.
 
 Deviations from the originals are marked "deviation" in the source: the 13
 digit tax number and the LANR and health insurance numbers need a cue word,
-and a failed Steuer-IdNr check is reported when a cue word is present.
+a failed Steuer-IdNr check is reported when a cue word is present, the 13
+digit tax number prefix is the state prefix of the federal tax office number
+instead of 01-16, and the ID card and passport check digit is applied as ICAO
+Doc 9303 defines it (a ten character number: nine characters plus the check
+digit), with the nine character number needing a cue word.
 
 The MIT License (MIT)
 

@@ -834,42 +834,42 @@
 {"text":"Rentenversicherungsnummer 24200140J058.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
 {"text":"Die LANR des Arztes ist 190694963.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
 {"text":"Versichertennummer Z817207025 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis VR5H99R23 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass M7TMGJ335 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf FR57 6780 7149 4751 0485 9289 771 bis Freitag.","spans":[{"start":37,"end":70,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 379954282671438.","spans":[{"start":35,"end":50,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 12163302431, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter +49 89 8374336 an.","spans":[{"start":21,"end":35,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to sofasi@kenova.example.org for details.","spans":[{"start":9,"end":34,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 55.204.26.57 antwortet nicht.","spans":[{"start":11,"end":23,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Bahnhofstraße 83, 92745 Köln","spans":[{"start":34,"end":39,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet HH PR 2058, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":33,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 61103 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE373784012","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 962/371/77402 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 39210212A385.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 270752862.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer I523128735 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis GZFNPHN51 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass JLR3J1183 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf DE89749225859798753544 bis Freitag.","spans":[{"start":37,"end":59,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 4166 3761 6131 7819.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 16333170924, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter +49 30 1531291 an.","spans":[{"start":21,"end":35,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to gugochei@neilitau.example.org for details.","spans":[{"start":9,"end":38,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 162.115.167.132 antwortet nicht.","spans":[{"start":11,"end":26,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Schulstraße 8, 36092 Köln","spans":[{"start":31,"end":36,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet MIL-HG-8170, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":34,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 65537 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE945285145","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 239/658/92874 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 53200524W279.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 080192565.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer X054103953 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis LTF5HPM91 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass WMC5058G6 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf GB18 NWBK 2017 4796 2221 79 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 6011602842832229.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Personalausweis VR5H99R2R0 liegt vor.","spans":[{"start":16,"end":26,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass WMGJ330YR0 ist gültig bis 2031.","spans":[{"start":10,"end":20,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf GB16 NWBK 7149 4751 0485 92 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 379771399542827.","spans":[{"start":35,"end":50,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 77143821633, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 030 2434983 an.","spans":[{"start":21,"end":32,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to chotokwa@beimi.example.org for details.","spans":[{"start":9,"end":35,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 51.217.92.79 antwortet nicht.","spans":[{"start":11,"end":23,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Gartenstraße 96, 41541 Köln","spans":[{"start":33,"end":38,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet F FH 5004, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 76711 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE286376432","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 593/247/95328 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 40041141M217.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 521892238.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer E707526227 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis HNZPT91Y2 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass WNPHN59LR4 ist gültig bis 2031.","spans":[{"start":10,"end":20,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf AT901072749225859798 bis Freitag.","spans":[{"start":37,"end":57,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 5253 5445 1663 7618.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 51317814630, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 0221 1709203 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to vautauche@gochei.example.org for details.","spans":[{"start":9,"end":37,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 25.126.253.129 antwortet nicht.","spans":[{"start":11,"end":25,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Hauptstraße 114, 50608 Köln","spans":[{"start":33,"end":38,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet F UW 8240, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 2832 beim Amtsgericht Köln.","spans":[{"start":37,"end":45,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE197535051","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 223/737/59300 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 48050295Q144.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 981186334.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer U708019264 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis Z057F747V liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass LTF5HPM98 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf DE79 9628 7620 1747 9622 21 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 5294602842832229.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
 {"text":"Meine Steuer-ID lautet 59389389247, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
 {"text":"Rufen Sie mich unter 089 5825716 an.","spans":[{"start":21,"end":32,"type":"PHONE"}],"lang":"de","kind":"phone"}
 {"text":"Write to taubeso@zbabeife.example.org for details.","spans":[{"start":9,"end":37,"type":"EMAIL"}],"lang":"en","kind":"email"}
@@ -882,344 +882,344 @@
 {"text":"Rentenversicherungsnummer 36281094P268.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
 {"text":"Die LANR des Arztes ist 723446614.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
 {"text":"Versichertennummer B552930067 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis JTRMCNM75 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass ZLMNPXV64 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf NL76ABNA0906128960 bis Freitag.","spans":[{"start":37,"end":55,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 6011 4581 4687 2068.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 88683519776, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter +49 151 6131300 an.","spans":[{"start":21,"end":36,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to zbaurei@sozivo.example.org for details.","spans":[{"start":9,"end":35,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 61.11.36.149 antwortet nicht.","spans":[{"start":11,"end":23,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Hauptstraße 120, 35106 Köln","spans":[{"start":33,"end":38,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet KA-KY-8973, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":33,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 19334 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE198063992","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 242/903/49597 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 51220149N067.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 025411309.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer U706502281 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis VN03JM967 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass CCTFNTJV8 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf GB39 NWBK 0337 9784 4512 30 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 6011806011810938.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 70052262997, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter 089 7177487 an.","spans":[{"start":21,"end":32,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to senau@vekwau.example.org for details.","spans":[{"start":9,"end":33,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 169.166.101.132 antwortet nicht.","spans":[{"start":11,"end":26,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Schulstraße 74, 79058 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet M-DN-8438, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 44643 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE750773854","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 969/730/44225 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 88070917C435.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 431360257.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer O693701589 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis HTGVMKKT2 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass YP7HM54L1 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf DE12294566778874137772 bis Freitag.","spans":[{"start":37,"end":59,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 5156 9335 2680 2601.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 21450944231, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter +49 89 2367285 an.","spans":[{"start":21,"end":35,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to tendau@kaunde.example.org for details.","spans":[{"start":9,"end":34,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 102.80.105.114 antwortet nicht.","spans":[{"start":11,"end":25,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Hauptstraße 66, 11873 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet K-PX-1811, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 54544 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE546166758","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 430/654/75698 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 63141128T721.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 739764675.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer E480186219 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis NZ7JKVTT7 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass VT057JKR0 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf FR42 8416 3146 7309 6605 2817 661 bis Freitag.","spans":[{"start":37,"end":70,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 4586836188872197.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 55418737738, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter +49 170 0436934 an.","spans":[{"start":21,"end":36,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to sichu@neilauvei.example.org for details.","spans":[{"start":9,"end":36,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 16.51.71.197 antwortet nicht.","spans":[{"start":11,"end":23,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Schulstraße 77, 12982 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet M-FG-4128, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 12296 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE053456657","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 292/256/14982 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 35050311A722.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 211476120.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer T289150413 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis K7PWFMG70 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass P21FYJV76 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf AT168428300146304119 bis Freitag.","spans":[{"start":37,"end":57,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 374901120149700.","spans":[{"start":35,"end":50,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 38375130664, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter 0176-9634735 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to kwaugigu@bezbitu.example.org for details.","spans":[{"start":9,"end":37,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 67.130.20.201 antwortet nicht.","spans":[{"start":11,"end":24,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Lindenweg 67, 54902 Köln","spans":[{"start":29,"end":34,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet K ZS 4355, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 79333 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE733661739","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 813/624/12679 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 34040641F321.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 461660838.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer Z909333592 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis X1CNH96G7 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass J59K5WTV0 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf FR98 6067 8798 0030 1210 6518 254 bis Freitag.","spans":[{"start":37,"end":70,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 374847100511841.","spans":[{"start":35,"end":50,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 43566849611, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter +49 170 0569333 an.","spans":[{"start":21,"end":36,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to zoveikwa@batera.example.org for details.","spans":[{"start":9,"end":36,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 157.231.247.238 antwortet nicht.","spans":[{"start":11,"end":26,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Bahnhofstraße 89, 02885 Köln","spans":[{"start":34,"end":39,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet F-HR-5637, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 60188 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE755987197","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 677/632/63965 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 80240869D041.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 263386324.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer B130003348 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis XY1P6KNM4 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass XGYRK8181 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf NL63ABNA9756130804 bis Freitag.","spans":[{"start":37,"end":55,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 5197 9416 3967 7522.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 80938552126, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter 0170-6790745 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to bucho@chanduvau.example.org for details.","spans":[{"start":9,"end":36,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 122.88.118.149 antwortet nicht.","spans":[{"start":11,"end":25,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Schulstraße 87, 12310 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet MIL-XT-4014, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":34,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 49896 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE914362782","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 526/622/61611 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 47210663H981.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 895003074.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer A438267498 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis K2T42PKW0 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass X1M12HCW6 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf ES13 4870 6427 3116 6371 2715 bis Freitag.","spans":[{"start":37,"end":66,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 5268941450020764.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 81049386522, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter +49 30 6908018 an.","spans":[{"start":21,"end":35,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to nufe@zbeche.example.org for details.","spans":[{"start":9,"end":32,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 34.18.235.154 antwortet nicht.","spans":[{"start":11,"end":24,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Hauptstraße 64, 48888 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet M-TQ-4237, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 77466 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE909325543","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 911/446/28926 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 56080138I447.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 061500777.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer M905619257 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis HV001LC55 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass F0632RC41 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf ES4419686568882207076515 bis Freitag.","spans":[{"start":37,"end":61,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 5155 3677 5270 8359.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 52622978464, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter 0176-1297319 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to meizbokwe@gofo.example.org for details.","spans":[{"start":9,"end":35,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 14.76.87.177 antwortet nicht.","spans":[{"start":11,"end":23,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Bahnhofstraße 101, 98422 Köln","spans":[{"start":35,"end":40,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet M QO 6750, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 96256 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE144547641","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 378/483/17516 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 40070414P812.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 689107663.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer Q718929890 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis CNN8GN6P0 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass PTNGZ28F5 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf ES34 9438 9557 6967 5979 7326 bis Freitag.","spans":[{"start":37,"end":66,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 4455613426949923.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 62612467587, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter 040 1533852 an.","spans":[{"start":21,"end":32,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to labi@feiduli.example.org for details.","spans":[{"start":9,"end":33,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 202.175.157.159 antwortet nicht.","spans":[{"start":11,"end":26,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Schulstraße 33, 74822 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet S-YG-8124, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 95724 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE408201716","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 797/135/20508 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 48170896B740.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 810468735.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer P899487049 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis RXCMLR169 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass Z7XC9M0K2 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf DE67715284470922325510 bis Freitag.","spans":[{"start":37,"end":59,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 6011 6543 2702 5589.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 85219789087, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter 0151-3590520 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to cheisinu@reiri.example.org for details.","spans":[{"start":9,"end":35,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 194.206.167.92 antwortet nicht.","spans":[{"start":11,"end":25,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Gartenstraße 77, 96595 Köln","spans":[{"start":33,"end":38,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet MIL-UC-8580, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":34,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 15003 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE442563443","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 357/178/89004 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 82050646Z335.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 907043373.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer A746991650 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis FTX64FV14 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass P2LKV79F0 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf FR94 8777 9641 2965 9408 0747 263 bis Freitag.","spans":[{"start":37,"end":70,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 6011840663699257.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 26610811652, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter 0151-9463040 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to gizba@ndazbo.example.org for details.","spans":[{"start":9,"end":33,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 30.217.211.103 antwortet nicht.","spans":[{"start":11,"end":25,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Hauptstraße 46, 60515 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet KA TZ 2615, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":33,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 74285 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE145581168","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 996/128/67452 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 34180822P360.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 356650517.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer S335237638 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis PPVL0LW29 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass N0V0MW2X3 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf ES9492219455153018553248 bis Freitag.","spans":[{"start":37,"end":61,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 6011 6831 9315 2938.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 98725289646, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter +49 160 0838343 an.","spans":[{"start":21,"end":36,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to fuge@kenofe.example.org for details.","spans":[{"start":9,"end":32,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 184.65.2.180 antwortet nicht.","spans":[{"start":11,"end":23,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Lindenweg 47, 90206 Köln","spans":[{"start":29,"end":34,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet MIL PB 2554, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":34,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 55236 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE674427908","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 172/680/86922 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 77050787R271.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 413484909.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer L532505911 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis N08FL3PH6 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass V3JKMK878 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf AT42 7687 0129 4626 7686 bis Freitag.","spans":[{"start":37,"end":61,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 5111537313543932.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 18205138228, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter 0170-0359631 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to faulegau@cheizba.example.org for details.","spans":[{"start":9,"end":37,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 194.144.12.219 antwortet nicht.","spans":[{"start":11,"end":25,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Bahnhofstraße 17, 83860 Köln","spans":[{"start":34,"end":39,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet B JU 3940, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 7257 beim Amtsgericht Köln.","spans":[{"start":37,"end":45,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE202976049","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 329/430/61228 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 35080129S066.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 246383693.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer X883023778 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis G8NLLJXZ4 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass XWLMX7V05 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf AT229751980055730910 bis Freitag.","spans":[{"start":37,"end":57,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 6011 8180 9510 2686.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 37485473601, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter 0221 5037838 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to teikeve@baumeizbe.example.org for details.","spans":[{"start":9,"end":38,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 136.100.160.75 antwortet nicht.","spans":[{"start":11,"end":25,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Gartenstraße 82, 47914 Köln","spans":[{"start":33,"end":38,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet MIL KN 6479, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":34,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 32238 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE926101243","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 749/118/54968 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 37280979P934.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 520906788.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer S816032142 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis Y517TKLY9 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass HRZNVT943 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf FR08 2694 4015 3569 5000 1853 219 bis Freitag.","spans":[{"start":37,"end":70,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 5105629093097045.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 13174482941, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter 040 8333234 an.","spans":[{"start":21,"end":32,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to ndaukwo@dunu.example.org for details.","spans":[{"start":9,"end":33,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 105.189.84.46 antwortet nicht.","spans":[{"start":11,"end":24,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Lindenweg 69, 23773 Köln","spans":[{"start":29,"end":34,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet KA CL 5438, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":33,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 42544 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE270181154","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 794/730/15727 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 53030329R493.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 899670933.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer O470942352 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis VVKY7XRC7 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass M092F8M91 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf FR3176118056188605825102387 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 6011 6101 2441 0648.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 22974182589, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter +49 89 6898338 an.","spans":[{"start":21,"end":35,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to deiva@beireire.example.org for details.","spans":[{"start":9,"end":35,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 151.227.62.184 antwortet nicht.","spans":[{"start":11,"end":25,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Gartenstraße 95, 45817 Köln","spans":[{"start":33,"end":38,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet KA KC 575, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 76801 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE091165108","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 705/847/66049 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 70131209Z546.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 473395164.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer K827535185 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis LFW6F0RP5 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass F0R6ZT2X1 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf NL91 ABNA 4375 0400 71 bis Freitag.","spans":[{"start":37,"end":59,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 6011233250910875.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 61530769059, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter 030 7077155 an.","spans":[{"start":21,"end":32,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to data@chisi.example.org for details.","spans":[{"start":9,"end":31,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 197.40.51.109 antwortet nicht.","spans":[{"start":11,"end":24,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Bahnhofstraße 76, 72560 Köln","spans":[{"start":34,"end":39,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet M NV 1370, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 82770 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE766628224","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 286/918/31669 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 53161116M384.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 938551191.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer D836008272 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis M2G3NJRW0 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass X3X1N0LM2 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf ES5734773989813558774327 bis Freitag.","spans":[{"start":37,"end":61,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 5108 3573 5968 7450.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 62900287807, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter +49 151 1419805 an.","spans":[{"start":21,"end":36,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to ruseche@kaseidau.example.org for details.","spans":[{"start":9,"end":37,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 43.34.93.112 antwortet nicht.","spans":[{"start":11,"end":23,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Schulstraße 98, 57856 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet S FC 3051, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 66013 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE863547810","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 480/868/53547 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 50140968V205.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 263510744.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer O891723066 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis WF0HGGGP9 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass RM42P6FT6 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf GB27 NWBK 7357 1714 4257 51 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 4147607076604626.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 45147969513, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter 030 9915567 an.","spans":[{"start":21,"end":32,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to veimei@teindevo.example.org for details.","spans":[{"start":9,"end":36,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 24.147.164.19 antwortet nicht.","spans":[{"start":11,"end":24,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Hauptstraße 54, 54485 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet B KR 3236, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 21721 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE597048748","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 990/569/41793 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 41271163R403.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 268695143.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer T909151340 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis ZPHXTKWT6 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass YTL71K1W1 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
-{"text":"Bitte überweisen Sie den Betrag auf NL11ABNA6239177617 bis Freitag.","spans":[{"start":37,"end":55,"type":"IBAN"}],"lang":"de","kind":"iban"}
-{"text":"Die Zahlung erfolgte mit der Karte 5166 8852 8423 8139.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
-{"text":"Meine Steuer-ID lautet 52919947322, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
-{"text":"Rufen Sie mich unter +49 89 9610429 an.","spans":[{"start":21,"end":35,"type":"PHONE"}],"lang":"de","kind":"phone"}
-{"text":"Write to zukwafo@deichaume.example.org for details.","spans":[{"start":9,"end":38,"type":"EMAIL"}],"lang":"en","kind":"email"}
-{"text":"Der Server 44.46.240.145 antwortet nicht.","spans":[{"start":11,"end":24,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
-{"text":"Lieferadresse: Gartenstraße 26, 63794 Köln","spans":[{"start":33,"end":38,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
-{"text":"Das Kennzeichen lautet B FY 1382, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
-{"text":"Eingetragen im Handelsregister unter HRB 10255 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
-{"text":"USt-IdNr.: DE676068456","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
-{"text":"Steuernummer 155/778/49393 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
-{"text":"Rentenversicherungsnummer 31241100I727.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
-{"text":"Die LANR des Arztes ist 445835913.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
-{"text":"Versichertennummer E538793392 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
-{"text":"Personalausweis X71FW62K4 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
-{"text":"Reisepass P65XFRJC0 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Personalausweis JTRMCNM7H2 liegt vor.","spans":[{"start":16,"end":26,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass JNPXV6H899 ist gültig bis 2031.","spans":[{"start":10,"end":20,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf DE07128960445814687206 bis Freitag.","spans":[{"start":37,"end":59,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 6011 9228 6729 2988.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 28351977818, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 0176-3130092 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to kwoko@gasei.example.org for details.","spans":[{"start":9,"end":32,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 71.6.11.27 antwortet nicht.","spans":[{"start":11,"end":21,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Lindenweg 11, 34626 Köln","spans":[{"start":29,"end":34,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet MIL CK 5381, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":34,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 10863 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE419806396","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 239/242/58371 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 45060241K909.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 602541810.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer R470650221 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis G5N03JM965 liegt vor.","spans":[{"start":16,"end":26,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass VTFNTJVJZ ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf ES83 7978 4451 2309 8060 1181 bis Freitag.","spans":[{"start":37,"end":66,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 4932489401544507.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 81774872094, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter +49 170 9054146 an.","spans":[{"start":21,"end":36,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to rondi@nabaza.example.org for details.","spans":[{"start":9,"end":33,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 170.207.67.186 antwortet nicht.","spans":[{"start":11,"end":25,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Gartenstraße 76, 34636 Köln","spans":[{"start":33,"end":38,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet HH JS 4447, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":33,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 37398 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE743431368","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 910/185/25889 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 63270197B018.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 580593076.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer B656800648 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis XPZPV7J7Z liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass CGN5MHLCZ1 ist gültig bis 2031.","spans":[{"start":10,"end":20,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf NL66ABNA5693352680 bis Freitag.","spans":[{"start":37,"end":55,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 5260 0861 1881 4139.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 82367285892, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter +49 160 3460125 an.","spans":[{"start":21,"end":36,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to fizoma@novindu.example.org for details.","spans":[{"start":9,"end":35,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 16.16.117.254 antwortet nicht.","spans":[{"start":11,"end":24,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Hauptstraße 15, 92273 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet M-AT-1983, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 85157 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE273976479","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 135/278/43799 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 58230136X215.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 033433670.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer B690563762 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis C40G8CYL8 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass PXR4076P6 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf DE82 6155 8683 6188 8721 98 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 4418737734004364.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 83438687528, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 089 7787935 an.","spans":[{"start":21,"end":32,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to mesei@dikwau.example.org for details.","spans":[{"start":9,"end":33,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 160.115.128.237 antwortet nicht.","spans":[{"start":11,"end":26,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Hauptstraße 77, 79723 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet M-IC-8285, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 52062 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE451722116","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 654/527/22348 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 12190588T919.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 504179636.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer Y496580241 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis YV7RZGRPT1 liegt vor.","spans":[{"start":16,"end":26,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass ZGW87G17W ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf ES4949011201497068375130 bis Freitag.","spans":[{"start":37,"end":61,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 5164 5963 4735 7640.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 92919673650, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 0151-3168970 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to lareza@chalaso.example.org for details.","spans":[{"start":9,"end":35,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 34.4.126.122 antwortet nicht.","spans":[{"start":11,"end":23,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Lindenweg 65, 49708 Köln","spans":[{"start":29,"end":34,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet K KQ 6415, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 89796 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE603819090","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 433/683/60934 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 61140659I639.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 188893721.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer H012606781 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis X97ZTM9LV liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass T0WTVCK5K8 ist gültig bis 2031.","spans":[{"start":10,"end":20,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf DE63 4710 0511 8423 5668 49 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 5119505693338845.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 48493895152, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 040 5379271 an.","spans":[{"start":21,"end":32,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to veibuzbe@nokwauno.example.org for details.","spans":[{"start":9,"end":38,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 42.191.69.208 antwortet nicht.","spans":[{"start":11,"end":24,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Lindenweg 71, 81836 Köln","spans":[{"start":29,"end":34,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet S CE 97, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":30,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 47423 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE862431307","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 260/220/73493 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 53260557P013.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 967973669.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer Y531975610 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis M34L09Z0R5 liegt vor.","spans":[{"start":16,"end":26,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass V481PM6R26 ist gültig bis 2031.","spans":[{"start":10,"end":20,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf GB75NWBK93855212346790 bis Freitag.","spans":[{"start":37,"end":59,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 5245 9450 2764 5704.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 53739228822, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 0176-3139706 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to bigara@zbaugeno.example.org for details.","spans":[{"start":9,"end":36,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 185.15.245.246 antwortet nicht.","spans":[{"start":11,"end":25,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Lindenweg 115, 97467 Köln","spans":[{"start":30,"end":35,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet B ZQ 257, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":31,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 92847 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE491240179","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 483/617/47820 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 57270557P784.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 148706142.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer H311663717 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis GJ63T73M4 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass LZ9T323X8 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf DE77 4938 6523 8690 8018 33 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 4682641089084352.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 25315789462, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 030 9325541 an.","spans":[{"start":21,"end":32,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to vaba@nemau.example.org for details.","spans":[{"start":9,"end":31,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 20.217.27.11 antwortet nicht.","spans":[{"start":11,"end":23,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Schulstraße 11, 73052 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet HH FJ 9255, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":33,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 23483 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE375821902","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 405/393/69799 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 55181155P195.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 686568988.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer E207076517 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis L3T078W8T1 liegt vor.","spans":[{"start":16,"end":26,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass LP1RRWX419 ist gültig bis 2031.","spans":[{"start":10,"end":20,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf ES9778460812973195932593 bis Freitag.","spans":[{"start":37,"end":61,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 6011 4482 2335 0468.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 74105724008, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter +49 151 4454764 an.","spans":[{"start":21,"end":36,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to baufu@nizburau.example.org for details.","spans":[{"start":9,"end":35,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 73.177.97.236 antwortet nicht.","spans":[{"start":11,"end":24,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Gartenstraße 40, 17679 Köln","spans":[{"start":33,"end":38,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet MIL EJ 2664, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":34,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 76761 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE234901423","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 480/665/48690 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 59110574R385.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 955769167.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer J979732653 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis H53044C70 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass KR67XFL812 ist gültig bis 2031.","spans":[{"start":10,"end":20,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf GB67 NWBK 7581 1153 3852 61 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 5132426090422525.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 50885311203, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 030 9252223 an.","spans":[{"start":21,"end":32,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to sauchu@vube.example.org for details.","spans":[{"start":9,"end":32,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 125.191.143.139 antwortet nicht.","spans":[{"start":11,"end":26,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Lindenweg 35, 70505 Köln","spans":[{"start":29,"end":34,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet F AS 135, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":31,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 3853 beim Amtsgericht Köln.","spans":[{"start":37,"end":45,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE578994873","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 260/454/36590 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 33040484Z131.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 264021520.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer W715284471 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis PP7LM84W46 liegt vor.","spans":[{"start":16,"end":26,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass H178F07JV ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf AT488852197890815359 bis Freitag.","spans":[{"start":37,"end":57,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 4520 0521 5990 3156.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 22148841772, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 0151-8106323 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to rigu@kififau.example.org for details.","spans":[{"start":9,"end":33,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 123.19.205.58 antwortet nicht.","spans":[{"start":11,"end":24,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Hauptstraße 25, 12010 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet MIL-JA-3709, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":34,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 35656 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE991655197","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 258/805/60050 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 49070420Q536.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 986887177.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer P641296599 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis HPG0N6L5T liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass TXLZYGGN8 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf DE96 5266 1081 1658 8946 30 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 6011092099620792.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 24598851456, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 0176-1166833 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to raukweibo@chevikwi.example.org for details.","spans":[{"start":9,"end":39,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 177.156.178.220 antwortet nicht.","spans":[{"start":11,"end":26,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Hauptstraße 31, 27010 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet B-HY-1654, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 90279 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE975152198","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 552/672/42245 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 35041141R534.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 018553724.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer S968319311 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis J7L2070039 liegt vor.","spans":[{"start":16,"end":26,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass NT0WYVPVT2 ist gültig bis 2031.","spans":[{"start":10,"end":20,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf ES6143834272652856471374 bis Freitag.","spans":[{"start":37,"end":61,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 4772 6993 7636 6743.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 32790204480, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 0151-7274134 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to dizbeili@kaubau.example.org for details.","spans":[{"start":9,"end":36,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 86.230.237.150 antwortet nicht.","spans":[{"start":11,"end":25,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Bahnhofstraße 24, 22082 Köln","spans":[{"start":34,"end":39,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet MIL IU 826, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":33,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 86393 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE768701294","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 944/346/63236 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 68271076G612.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 153731535.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer U393575667 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis F39Z01LRM liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass WFXXK9V9Z ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf NL50 ABNA 6318 2272 59 bis Freitag.","spans":[{"start":37,"end":59,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 6011162844436446.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 32029760495, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter +49 89 9445906 an.","spans":[{"start":21,"end":35,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to naudendu@komifo.example.org for details.","spans":[{"start":9,"end":36,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 13.222.232.226 antwortet nicht.","spans":[{"start":11,"end":25,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Gartenstraße 47, 43181 Köln","spans":[{"start":33,"end":38,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet K LF 9157, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 6741 beim Amtsgericht Köln.","spans":[{"start":37,"end":45,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE797519807","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 190/155/68255 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 19021071Y093.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 818095610.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer C686748544 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis MYPLZK38Z liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass L6PGV1280 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf AT508904103173716550 bis Freitag.","spans":[{"start":37,"end":57,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 371730763892612.","spans":[{"start":35,"end":50,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 71249897012, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 0170-9352090 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to fauna@kive.example.org for details.","spans":[{"start":9,"end":31,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 58.105.32.202 antwortet nicht.","spans":[{"start":11,"end":24,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Bahnhofstraße 73, 92473 Köln","spans":[{"start":34,"end":39,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet M-FX-120, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":31,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 25956 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE642694407","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 601/475/15010 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 85080540D003.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 185321096.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer I562909300 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis TNV3CV8HK8 liegt vor.","spans":[{"start":16,"end":26,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass LHF7ZVNP0 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf DE41 3483 3924 4677 6252 54 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 6011378668362423.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 67033047090, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter +49 160 3571639 an.","spans":[{"start":21,"end":36,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to fibeibe@cheive.example.org for details.","spans":[{"start":9,"end":35,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 100.30.1.64 antwortet nicht.","spans":[{"start":11,"end":22,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Gartenstraße 109, 67043 Köln","spans":[{"start":34,"end":39,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet B DQ 4870, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 11831 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE023879611","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 980/351/89401 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 70110546X463.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 297418125.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer G946898330 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis NMKT56PZ0 liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass J4PPNYWJJ ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf FR3573402808210911651057401 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 370954473395648.","spans":[{"start":35,"end":50,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 78275351855, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 0221 4465319 an.","spans":[{"start":21,"end":33,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to ndacheigu@nauzese.example.org for details.","spans":[{"start":9,"end":38,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 83.197.170.91 antwortet nicht.","spans":[{"start":11,"end":24,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Schulstraße 82, 01517 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet KA-ZA-65, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":31,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 53933 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE076905646","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 357/730/73420 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 65200627L797.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 619638311.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer A027062650 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis KW653F63Z7 liegt vor.","spans":[{"start":16,"end":26,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass VVZ49YNJV3 ist gültig bis 2031.","spans":[{"start":10,"end":20,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf DE48 3638 9385 5191 9836 00 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 372778294163465.","spans":[{"start":35,"end":50,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 66188413474, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 040 9898135 an.","spans":[{"start":21,"end":32,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to fefau@ndimauko.example.org for details.","spans":[{"start":9,"end":35,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 156.138.232.113 antwortet nicht.","spans":[{"start":11,"end":26,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Hauptstraße 87, 75509 Köln","spans":[{"start":32,"end":37,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet MIL SE 732, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":33,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 10667 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE807614193","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 978/120/45368 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 15040745A135.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 319628975.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer M336839355 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis CW6PLZX077 liegt vor.","spans":[{"start":16,"end":26,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass YT7J0K53V0 ist gültig bis 2031.","spans":[{"start":10,"end":20,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf NL45ABNA0508202635 bis Freitag.","spans":[{"start":37,"end":55,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 5104 4889 1723 0634.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 20382673577, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 040 1442575 an.","spans":[{"start":21,"end":32,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to seve@neizi.example.org for details.","spans":[{"start":9,"end":31,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 206.142.45.234 antwortet nicht.","spans":[{"start":11,"end":25,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Bahnhofstraße 85, 88894 Köln","spans":[{"start":34,"end":39,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet K-YD-5738, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 99206 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE299155674","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 784/503/46364 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 16061172M922.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 376381314.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer X420384873 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis RJHRX6LTX liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass T0FPCRF9P3 ist gültig bis 2031.","spans":[{"start":10,"end":20,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf DE49 2686 9543 3909 1513 41 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 5106944976132978.","spans":[{"start":35,"end":51,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 51623917769, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter 040 6668852 an.","spans":[{"start":21,"end":32,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to kworeikwe@mado.example.org for details.","spans":[{"start":9,"end":35,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 18.234.99.179 antwortet nicht.","spans":[{"start":11,"end":24,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Bahnhofstraße 61, 14291 Köln","spans":[{"start":34,"end":39,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet S-VQ-2846, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 83796 beim Amtsgericht Köln.","spans":[{"start":37,"end":46,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE217613094","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 231/913/64180 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 25061232D467.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 003578392.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer S356760684 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis JRFHL5RC67 liegt vor.","spans":[{"start":16,"end":26,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass HHYRX5KT6 ist gültig bis 2031.","spans":[{"start":10,"end":19,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
+{"text":"Bitte überweisen Sie den Betrag auf FR7653879339518160272056508 bis Freitag.","spans":[{"start":37,"end":64,"type":"IBAN"}],"lang":"de","kind":"iban"}
+{"text":"Die Zahlung erfolgte mit der Karte 6011 7456 0773 0672.","spans":[{"start":35,"end":54,"type":"CREDIT_CARD"}],"lang":"de","kind":"card"}
+{"text":"Meine Steuer-ID lautet 53997189503, bitte vermerken.","spans":[{"start":23,"end":34,"type":"TAX_ID"}],"lang":"de","kind":"taxid"}
+{"text":"Rufen Sie mich unter +49 30 2040955 an.","spans":[{"start":21,"end":35,"type":"PHONE"}],"lang":"de","kind":"phone"}
+{"text":"Write to dega@zutige.example.org for details.","spans":[{"start":9,"end":32,"type":"EMAIL"}],"lang":"en","kind":"email"}
+{"text":"Der Server 12.44.65.54 antwortet nicht.","spans":[{"start":11,"end":22,"type":"IP_ADDRESS"}],"lang":"de","kind":"ip"}
+{"text":"Lieferadresse: Bahnhofstraße 43, 55685 Köln","spans":[{"start":34,"end":39,"type":"DE_PLZ"}],"lang":"de","kind":"plz"}
+{"text":"Das Kennzeichen lautet S KN 6357, der Wagen steht auf dem Hof.","spans":[{"start":23,"end":32,"type":"DE_KFZ"}],"lang":"de","kind":"kfz"}
+{"text":"Eingetragen im Handelsregister unter HRB 9929 beim Amtsgericht Köln.","spans":[{"start":37,"end":45,"type":"DE_HANDELSREGISTER"}],"lang":"de","kind":"hr"}
+{"text":"USt-IdNr.: DE096218140","spans":[{"start":11,"end":22,"type":"DE_VAT_ID"}],"lang":"de","kind":"vat"}
+{"text":"Steuernummer 500/917/55306 laut Finanzamt.","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"taxnr"}
+{"text":"Rentenversicherungsnummer 21080413C579.","spans":[{"start":26,"end":38,"type":"DE_SOCIAL_SECURITY"}],"lang":"de","kind":"rvnr"}
+{"text":"Die LANR des Arztes ist 377128823.","spans":[{"start":24,"end":33,"type":"DE_LANR"}],"lang":"de","kind":"lanr"}
+{"text":"Versichertennummer I034457540 auf der Gesundheitskarte.","spans":[{"start":19,"end":29,"type":"DE_HEALTH_INSURANCE"}],"lang":"de","kind":"kvnr"}
+{"text":"Personalausweis YP4CJTGMT liegt vor.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"idcard"}
+{"text":"Reisepass GRJHTW1Z68 ist gültig bis 2031.","spans":[{"start":10,"end":20,"type":"DE_PASSPORT"}],"lang":"de","kind":"passport"}
 {"text":"Der Bauer kommt später und bringt die Unterlagen mit.","spans":[],"lang":"de","kind":"negative"}
 {"text":"Wir suchen einen erfahrenen Bauer für das Team.","spans":[],"lang":"de","kind":"negative"}
 {"text":"Die Gewerkschaft vertritt jeden Bauer im Betrieb.","spans":[],"lang":"de","kind":"negative"}
@@ -1287,7 +1287,7 @@
 {"text":"Sendungsnummer 1234567890123456 wurde zugestellt.","spans":[],"lang":"de","kind":"negative"}
 {"text":"Auftrag 12345678901 ist in Bearbeitung.","spans":[],"lang":"de","kind":"negative"}
 {"text":"Die Rechnung hat die Nummer 123456789 und ist offen.","spans":[],"lang":"de","kind":"negative"}
-{"text":"Referenz GB00 WEST 1234 5698 7654 32 ist ein Testwert.","spans":[],"lang":"de","kind":"negative"}
+{"text":"Referenz GB00WEST12345698765432 ist ein Testwert.","spans":[],"lang":"de","kind":"negative"}
 {"text":"Das Treffen findet am 12.03.2025 in Raum B AB 12 statt.","spans":[],"lang":"de","kind":"negative"}
 {"text":"Der Preis beträgt 99999 Cent und ist fest.","spans":[],"lang":"de","kind":"negative"}
 {"text":"Die Genauigkeit liegt bei 0,95 und die Latenz bei 12 ms.","spans":[],"lang":"de","kind":"negative"}
@@ -1359,3 +1359,52 @@
 {"text":"The office is open Monday to Friday from 8 to 5. It is closed on Saturday and Sunday. In December different hours apply, which we will announce in time. Please pay the Bill before the end of the month.","spans":[],"lang":"en","kind":"hand-neg"}
 {"text":"The contract runs until 31 December 2026 and renews automatically for one year. Notice must be given in writing three months before expiry. Price changes are announced six weeks in advance.","spans":[],"lang":"en","kind":"hand-neg"}
 {"text":"Mark the checkbox if you agree. Will you join the call on Thursday? The Baker Street branch handles returns, and the Art Gallery on the second floor is open to visitors.","spans":[],"lang":"en","kind":"hand-neg"}
+{"text":"Bitte überweisen Sie auf DE89 3704 0044 0532 0130 00 bis Freitag.","spans":[{"start":26,"end":53,"type":"IBAN"}],"lang":"de","kind":"official"}
+{"text":"Wire the amount to GB82 WEST 1234 5698 7654 32 please.","spans":[{"start":19,"end":46,"type":"IBAN"}],"lang":"en","kind":"official"}
+{"text":"Konto: FR76 3000 6000 0112 3456 7890 189","spans":[{"start":7,"end":40,"type":"IBAN"}],"lang":"de","kind":"official"}
+{"text":"Zahlung an IT60 X054 2811 1010 0000 0123 456 erbeten.","spans":[{"start":11,"end":44,"type":"IBAN"}],"lang":"de","kind":"official"}
+{"text":"Our Spanish account is ES91 2100 0418 4502 0005 1332.","spans":[{"start":23,"end":52,"type":"IBAN"}],"lang":"en","kind":"official"}
+{"text":"Schweizer Konto CH93 0076 2011 6238 5295 7 nutzen.","spans":[{"start":16,"end":42,"type":"IBAN"}],"lang":"de","kind":"official"}
+{"text":"NL-Konto NL91ABNA0417164300 ist hinterlegt.","spans":[{"start":9,"end":27,"type":"IBAN"}],"lang":"de","kind":"official"}
+{"text":"Test card 4111 1111 1111 1111 was declined.","spans":[{"start":10,"end":29,"type":"CREDIT_CARD"}],"lang":"en","kind":"official"}
+{"text":"Mastercard test number 5555 5555 5555 4444 works in the sandbox.","spans":[{"start":23,"end":42,"type":"CREDIT_CARD"}],"lang":"en","kind":"official"}
+{"text":"Amex test number 3782 822463 10005 works in the sandbox.","spans":[{"start":17,"end":34,"type":"CREDIT_CARD"}],"lang":"en","kind":"official"}
+{"text":"JCB test number 3530 1113 3330 0000 works in the sandbox.","spans":[{"start":16,"end":35,"type":"CREDIT_CARD"}],"lang":"en","kind":"official"}
+{"text":"Discover test number 6011111111111117 works in the sandbox.","spans":[{"start":21,"end":37,"type":"CREDIT_CARD"}],"lang":"en","kind":"official"}
+{"text":"Passport number L898902C36 in the machine readable zone.","spans":[{"start":16,"end":26,"type":"DE_PASSPORT"}],"lang":"en","kind":"official"}
+{"text":"Personalausweis LZ6311T47 liegt dem Antrag bei.","spans":[{"start":16,"end":25,"type":"DE_ID_CARD"}],"lang":"de","kind":"official"}
+{"text":"Personalausweis IDD<<L01X00T471<<<<<<<<<<<<<<<","spans":[{"start":21,"end":31,"type":"DE_ID_CARD"}],"lang":"de","kind":"official"}
+{"text":"Steuernummer 2893081508152 (Baden-Württemberg).","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"official"}
+{"text":"Steuernummer 2129081508158 (Schleswig-Holstein).","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"official"}
+{"text":"Steuernummer 4151081508156 (Thüringen).","spans":[{"start":13,"end":26,"type":"DE_TAX_NUMBER"}],"lang":"de","kind":"official"}
+{"text":"at com.example.service.UserService.load(UserService.java:142)\n\tat java.base/java.lang.Thread.run(Thread.java:833)","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"Traceback (most recent call last):\n  File \"/app/main.py\", line 88, in handle\n    raise ValueError(\"bad id 4711\")","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"{\"id\": 1700000000123, \"orderId\": \"A-2024-000815\", \"count\": 12345, \"version\": \"2.4.1.3\"}","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"service/api ClusterIP 10.96.12.5 <none> 8080/TCP 12d","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"pod/api-7d9f8c5b6-x2k4p 1/1 Running 0 3d 10.244.1.17 node-3","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"SELECT id, name FROM users WHERE created_at > '2024-03-12 14:30:00' AND id IN (1001, 1002, 1003);","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"ports:\n  - \"8080:80\"\n  - \"127.0.0.1:5432:5432\"\nimage: postgres:16.2","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"Upgrade from v1.12.3 to 2.0.0-rc.1 (build 20240312.5)","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"commit 3f2a9c1d4e5b6a7f8091a2b3c4d5e6f708192a3b by the build bot","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"request_id=550e8400-e29b-41d4-a716-446655440000 status=200","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"eth0 link/ether 02:42:ac:11:00:02 brd ff:ff:ff:ff:ff:ff","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"2024-03-12 14:30:05,123 INFO [main] started in 4.567 seconds","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"TODO fill in order 0815 and customer 4711 before release","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"std::vector<int> v; A::B::run(); Foo::Bar baz;","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"digest sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"level=info msg=\"cache hit\" key=user:42 ttl=3600 size=12345","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"func (s *Server) Handle(ctx context.Context) error { return nil }","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"192.168.1.10 - - [12/Mar/2024:14:30:05 +0000] \"GET /api/v1/items?id=1234567890 HTTP/1.1\" 200 5123","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"timeout: 30s\nretries: 3\nmax_connections: 100000","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"id,qty,price\n1001,12,19.99\n1002,7,5.49","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"{\"timestamp\": 1710254405123, \"bytes\": 123456789}","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"[assembly: AssemblyVersion(\"1.2.3.4\")]","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"REF-2024-0815-001 was closed by the nightly job","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"kubectl get svc -n kube-system | grep 10.0.0.1","spans":[],"lang":"en","kind":"dev-neg"}
+{"text":"iban: de89 3704 0044 0532 0130 00","spans":[{"start":6,"end":33,"type":"IBAN"}],"lang":"de","kind":"format"}
+{"text":"IBAN DE89  3704  0044  0532  0130  00 (doppelte Leerzeichen)","spans":[{"start":5,"end":37,"type":"IBAN"}],"lang":"de","kind":"format"}
+{"text":"IBAN DE89\t3704\t0044\t0532\t0130\t00 (Tabs)","spans":[{"start":5,"end":32,"type":"IBAN"}],"lang":"de","kind":"format"}
+{"text":"Konto (DE89370400440532013000), bitte prüfen.","spans":[{"start":7,"end":29,"type":"IBAN"}],"lang":"de","kind":"format"}
+{"text":"Card 4111-1111-1111-1111 expires soon.","spans":[{"start":5,"end":24,"type":"CREDIT_CARD"}],"lang":"en","kind":"format"}
+{"text":"Mail Max.Mustermann+tag@Example.COM for details.","spans":[{"start":5,"end":35,"type":"EMAIL"}],"lang":"en","kind":"format"}
+{"text":"Kennzeichen HH-AB 1234 steht vor der Tür.","spans":[{"start":12,"end":22,"type":"DE_KFZ"}],"lang":"de","kind":"format"}

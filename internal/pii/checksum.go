@@ -76,7 +76,7 @@ func luhnValid(digits string) bool {
 	return len(digits) > 0 && sum%10 == 0
 }
 
-// onlyDigits returns s without the characters ' ' and '-'. The second result
+// onlyDigits returns s without the characters ' ', '\t' and '-'. The second result
 // is false when any other non-digit byte remains.
 func onlyDigits(s string) (string, bool) {
 	var b strings.Builder
@@ -86,7 +86,7 @@ func onlyDigits(s string) (string, bool) {
 		switch {
 		case c >= '0' && c <= '9':
 			b.WriteByte(c)
-		case c == ' ' || c == '-':
+		case c == ' ' || c == '-' || c == '\t':
 		default:
 			return "", false
 		}
@@ -187,16 +187,20 @@ func vatIDValid(raw string) validation {
 	return validUnknown
 }
 
-// icaoCheck verifies the ICAO Doc 9303 check digit of a 9 character document
-// number: weights 7, 3, 1 over the first eight characters, letters mapped to
-// 10..35, modulo 10 equals the ninth character.
+// icaoCheck verifies an ICAO Doc 9303 document number with its check digit:
+// the last character is the check digit of the characters before it. Weights
+// 7, 3, 1 repeat over the number, letters map to 10..35, and the sum modulo 10
+// equals the check digit. A German ID card or passport has a nine character
+// number, so the checked form has ten characters, as in the machine readable
+// zone.
 func icaoCheck(s string) bool {
-	if len(s) != 9 || s[8] < '0' || s[8] > '9' {
+	n := len(s) - 1
+	if n < 1 || s[n] < '0' || s[n] > '9' {
 		return false
 	}
 	weights := [3]int{7, 3, 1}
 	total := 0
-	for i := 0; i < 8; i++ {
+	for i := 0; i < n; i++ {
 		c := s[i]
 		var v int
 		switch {
@@ -209,30 +213,22 @@ func icaoCheck(s string) bool {
 		}
 		total += v * weights[i%3]
 	}
-	return total%10 == int(s[8]-'0')
+	return total%10 == int(s[n]-'0')
 }
 
-// idCardValid checks a Personalausweis number. The legacy format T plus eight
-// digits has no check digit and stays unknown.
-func idCardValid(s string) validation {
+// documentNumberValid checks a German ID card or passport number. The ten
+// character form (nine character number plus check digit, as printed in the
+// machine readable zone) is verified. The nine character number printed on
+// the document has no check digit, so it stays unknown and needs a cue word.
+func documentNumberValid(s string) validation {
 	s = strings.ToUpper(s)
-	if len(s) != 9 {
-		return validFail
-	}
-	if s[0] == 'T' && allDigits(s[1:]) {
+	switch len(s) {
+	case 10:
+		return boolValidation(icaoCheck(s))
+	case 9:
 		return validUnknown
 	}
-	return boolValidation(icaoCheck(s))
-}
-
-// passportValid checks a Reisepass number against the ICAO check digit and
-// the restricted ICAO character set.
-func passportValid(s string) validation {
-	s = strings.ToUpper(s)
-	if len(s) != 9 || strings.ContainsAny(s[:8], "ABDEIOQSU") {
-		return validFail
-	}
-	return boolValidation(icaoCheck(s))
+	return validFail
 }
 
 // rvnrValid checks a Rentenversicherungsnummer (12 characters): plausible
@@ -313,7 +309,7 @@ func kvnrValid(s string) validation {
 
 // plzValid rejects values outside 01001-99998, the assigned postal code range.
 func plzValid(s string) validation {
-	if s == "01000" || s == "99999" || s[:2] == "00" {
+	if len(s) != 5 || s == "01000" || s == "99999" || s[:2] == "00" {
 		return validFail
 	}
 	return validUnknown

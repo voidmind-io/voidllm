@@ -3,6 +3,7 @@ package pii
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -228,9 +229,14 @@ type nameState struct {
 
 // nameChunkBytes bounds the text one pass of the name rules handles. Longer
 // texts are cut at whitespace into chunks, which caps the memory of the token
-// lists. A name that starts in one chunk and continues in the next is not
-// joined, and seeds do not carry over between chunks.
+// lists. Seeds do not carry over between chunks, except around the cut points:
+// a second pass over a window on both sides of every cut joins names that the
+// cut split and carries seeds across it.
 const nameChunkBytes = 1 << 20
+
+// nameSeamBytes is the size of the window on each side of a cut point that the
+// seam pass scans.
+const nameSeamBytes = 4096
 
 // Find returns the person name spans of text. Spans never overlap.
 func (d *NameDetector) Find(text string) ([]Span, error) {
@@ -244,13 +250,18 @@ func (d *NameDetector) Find(text string) ([]Span, error) {
 			end = len(text)
 		} else {
 			end = chunkEnd(text, off, end)
+			lo := snapLeft(text, end-nameSeamBytes)
+			hi := snapRight(text, end+nameSeamBytes)
+			for _, s := range d.findChunk(text[lo:hi]) {
+				all = append(all, Span{Start: s.Start + lo, End: s.End + lo, Type: s.Type})
+			}
 		}
 		for _, s := range d.findChunk(text[off:end]) {
 			all = append(all, Span{Start: s.Start + off, End: s.End + off, Type: s.Type})
 		}
 		off = end
 	}
-	return all, nil
+	return mergeSpans(nil, all), nil
 }
 
 // chunkEnd returns a cut position at or before limit that follows a line
@@ -261,7 +272,7 @@ func chunkEnd(text string, start, limit int) int {
 			return i
 		}
 	}
-	for limit < len(text) && !utf8.RuneStart(text[limit]) {
+	for limit > start && limit < len(text) && !utf8.RuneStart(text[limit]) {
 		limit--
 	}
 	return limit
@@ -358,18 +369,17 @@ func (st *nameState) seedEmailLocal(local string) {
 // umlautVariant turns the ASCII transliterations ae, oe, ue back into
 // umlauts, the form a name takes in running text.
 func umlautVariant(w string) string {
-	r := strings.NewReplacer("ae", "ä", "oe", "ö", "ue", "ü")
-	return r.Replace(w)
+	return umlautReplacer.Replace(w)
 }
+
+// umlautReplacer is built once; strings.Replacer is safe for concurrent use.
+var umlautReplacer = strings.NewReplacer("ae", "ä", "oe", "ö", "ue", "ü")
 
 // inEmail reports whether byte offset pos lies inside an email address.
 func (st *nameState) inEmail(pos int) bool {
-	for _, e := range st.emails {
-		if pos >= e.start && pos < e.end {
-			return true
-		}
-	}
-	return false
+	// emails is sorted by start and its ranges do not overlap.
+	i := sort.Search(len(st.emails), func(i int) bool { return st.emails[i].end > pos })
+	return i < len(st.emails) && st.emails[i].start <= pos
 }
 
 // applyTitles finds salutations and titles followed by a name.
@@ -395,11 +405,26 @@ func (st *nameState) applyTitles() {
 		if start >= len(st.toks) || !st.nameGap(last, start) {
 			continue
 		}
-		if end, ok := st.parseName(start, t.allCaps, true); ok {
-			st.addSpan(start, end)
-			i = end
+		end, ok := st.parseName(start, t.allCaps, true)
+		if !ok {
+			continue
 		}
+		// MS, HR and similar acronyms without a full stop are salutations
+		// only when a known name follows ("MS SQL Server" is not a name).
+		if t.allCaps && t.runes < 4 && !st.followedByDot(i) {
+			if p := st.nameStart(start); p < 0 || (!st.isFirstName(p) && !st.isStrongSurname(p)) {
+				continue
+			}
+		}
+		st.addSpan(start, end)
+		i = end
 	}
+}
+
+// followedByDot reports whether token i is directly followed by a full stop.
+func (st *nameState) followedByDot(i int) bool {
+	end := st.toks[i].end
+	return end < len(st.text) && st.text[end] == '.'
 }
 
 // titleGap reports whether the text between two title tokens only holds
@@ -670,7 +695,10 @@ skip:
 	if titleWords[st.low[q]] != titleNone {
 		return false
 	}
-	end, ok := st.parseName(q, false, cue.kind != cueWeak || cue.newline)
+	// Names in capitals (a form field filled in upper case) are accepted
+	// after the cues that announce a person, never after a generic label.
+	caps := cue.kind == cueStrong || cue.kind == cuePerson
+	end, ok := st.parseName(q, caps, cue.kind != cueWeak || cue.newline)
 	if !ok {
 		return false
 	}
@@ -730,4 +758,29 @@ func (st *nameState) propagate() {
 		}
 		prev = i
 	}
+}
+
+// NameBased marks the detector as name-based, see IsNameBased.
+func (d *NameDetector) NameBased() bool { return true }
+
+// NameBased marks the detector as name-based, see IsNameBased.
+func (d *GazetteerDetector) NameBased() bool { return true }
+
+// nameBasedDetector is implemented by detectors whose matches are guesses
+// about words in running text (names, places, organizations) rather than
+// identifiers with a fixed format.
+type nameBasedDetector interface {
+	NameBased() bool
+}
+
+// IsNameBased reports whether d finds names, places or organizations by their
+// wording instead of by an identifier format. Callers that scan text which is
+// not the user's own prose, such as a model's reasoning output that is passed
+// through verbatim, use it to run only the format-based detectors: name guesses
+// there would corrupt text that is not personal data. The built-in
+// NameDetector and GazetteerDetector are name-based; RulesDetector and
+// RegexDetector are not.
+func IsNameBased(d Detector) bool {
+	nb, ok := d.(nameBasedDetector)
+	return ok && nb.NameBased()
 }

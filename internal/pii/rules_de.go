@@ -66,12 +66,17 @@ func germanSpecs() []recSpec {
 			},
 		},
 		{
+			// Deviation: the ICAO check digit follows the nine character
+			// number (ten characters, as in the machine readable zone). The
+			// nine character number printed on the document has no check
+			// digit and needs a cue word.
 			typ: "DE_ID_CARD",
 			patterns: []specPattern{
-				{scan: scanToken, runMin: 9, runMax: 9, shapeKey: "icao", shape: shapeICAO, score: 0.4},
+				{scan: scanToken, runMin: 9, runMax: 9, shapeKey: "icao9", shape: shapeICAO9, score: 0.3},
+				{scan: scanToken, runMin: 10, runMax: 10, shapeKey: "icao10", shape: shapeICAO10, score: 0.3},
 				{scan: scanToken, runMin: 9, runMax: 9, shapeKey: "tid", shape: shapeLegacyID, score: 0.5},
 			},
-			validate: idCardValid,
+			validate: documentNumberValid,
 			context: []string{
 				"personalausweis", "ausweis", "personalausweisnummer", "ausweisnummer", "ausweisdokument",
 				"dokumentennummer", "seriennummer", "npa", "neuer personalausweis", "personalausweisgesetz",
@@ -79,9 +84,12 @@ func germanSpecs() []recSpec {
 			},
 		},
 		{
-			typ:      "DE_PASSPORT",
-			patterns: []specPattern{{scan: scanToken, runMin: 9, runMax: 9, shapeKey: "icao", shape: shapeICAO, score: 0.4}},
-			validate: passportValid,
+			typ: "DE_PASSPORT",
+			patterns: []specPattern{
+				{scan: scanToken, runMin: 9, runMax: 9, shapeKey: "icao9", shape: shapeICAO9, score: 0.3},
+				{scan: scanToken, runMin: 10, runMax: 10, shapeKey: "icao10", shape: shapeICAO10, score: 0.3},
+			},
+			validate: documentNumberValid,
 			context: []string{
 				"reisepass", "pass", "passnummer", "reisepassnummer", "passport", "passport number", "pass-nr",
 				"dokumentennummer", "bundesrepublik deutschland", "ausweisdokument", "mrz",
@@ -173,20 +181,28 @@ func germanSpecs() []recSpec {
 	}
 }
 
-// shapeICAO matches the nPA and passport number shape
-// [CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{7}[0-9].
-func shapeICAO(tok string) bool {
-	if len(tok) != 9 || tok[8] < '0' || tok[8] > '9' {
+// icaoLetters are the letters German ID card and passport numbers use.
+const icaoLetters = "CFGHJKLMNPRTVWXYZ"
+
+// shapeICAO9 matches a nine character document number: a letter from the
+// ICAO set followed by eight letters of the set or digits. The number may end
+// in a letter.
+func shapeICAO9(tok string) bool {
+	if len(tok) != 9 || !strings.ContainsRune(icaoLetters, rune(tok[0])) {
 		return false
 	}
-	for i := 0; i < 8; i++ {
+	for i := 1; i < 9; i++ {
 		c := tok[i]
-		digit := c >= '0' && c <= '9' && i > 0
-		if !digit && !strings.ContainsRune("CFGHJKLMNPRTVWXYZ", rune(c)) {
+		if (c < '0' || c > '9') && !strings.ContainsRune(icaoLetters, rune(c)) {
 			return false
 		}
 	}
 	return true
+}
+
+// shapeICAO10 matches the nine character number followed by its check digit.
+func shapeICAO10(tok string) bool {
+	return len(tok) == 10 && tok[9] >= '0' && tok[9] <= '9' && shapeICAO9(tok[:9])
 }
 
 // shapeLegacyID matches the old Personalausweis shape T followed by eight

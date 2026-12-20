@@ -143,7 +143,7 @@ func (d *RulesDetector) Find(text string) ([]Span, error) {
 	if len(cands) == 0 {
 		return nil, nil
 	}
-	return resolveCandidates(cands), nil
+	return resolveCandidates(cands, len(text)), nil
 }
 
 // score evaluates one match and returns the candidate when its final
@@ -194,9 +194,54 @@ func (r *recognizer) score(text string, start, end int, base float64, order int)
 	return candidate{start: start, end: end, typ: r.typ, score: score, ctx: ctx, order: order}, true
 }
 
+// coverage is a bitset over the bytes of a text. It answers "is any byte of
+// this range taken" in time proportional to the range length divided by 64,
+// which keeps overlap resolution O(n log n) however many candidates there are.
+type coverage []uint64
+
+func newCoverage(n int) coverage { return make(coverage, n/64+1) }
+
+// wordMask returns the mask of bits lo..hi (inclusive) of one word.
+func wordMask(lo, hi uint) uint64 {
+	return (^uint64(0) << lo) & (^uint64(0) >> (63 - hi))
+}
+
+// any reports whether a byte in [start, end) is marked.
+func (c coverage) any(start, end int) bool {
+	return c.visit(start, end, func(w *uint64, m uint64) bool { return *w&m != 0 })
+}
+
+// mark marks the bytes in [start, end).
+func (c coverage) mark(start, end int) {
+	c.visit(start, end, func(w *uint64, m uint64) bool { *w |= m; return false })
+}
+
+// visit calls f for every word that [start, end) touches with the mask of the
+// touched bits and stops at the first true result.
+func (c coverage) visit(start, end int, f func(w *uint64, mask uint64) bool) bool {
+	if end <= start {
+		return false
+	}
+	first, last := start/64, (end-1)/64
+	for i := first; i <= last; i++ {
+		lo, hi := uint(0), uint(63)
+		if i == first {
+			lo = uint(start % 64)
+		}
+		if i == last {
+			hi = uint((end - 1) % 64)
+		}
+		if f(&c[i], wordMask(lo, hi)) {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveCandidates removes overlaps (best candidate first) and returns the
-// remaining spans sorted by start offset.
-func resolveCandidates(cands []candidate) []Span {
+// remaining spans sorted by start offset. textLen is the length of the text
+// the candidates refer to.
+func resolveCandidates(cands []candidate, textLen int) []Span {
 	sort.Slice(cands, func(i, j int) bool {
 		a, b := cands[i], cands[j]
 		if a.score != b.score {
@@ -214,17 +259,13 @@ func resolveCandidates(cands []candidate) []Span {
 		return a.start < b.start
 	})
 	kept := make([]candidate, 0, len(cands))
+	taken := newCoverage(textLen)
 	for _, c := range cands {
-		overlap := false
-		for _, k := range kept {
-			if c.start < k.end && k.start < c.end {
-				overlap = true
-				break
-			}
+		if taken.any(c.start, c.end) {
+			continue
 		}
-		if !overlap {
-			kept = append(kept, c)
-		}
+		taken.mark(c.start, c.end)
+		kept = append(kept, c)
 	}
 	sort.Slice(kept, func(i, j int) bool { return kept[i].start < kept[j].start })
 	spans := make([]Span, len(kept))
@@ -351,7 +392,7 @@ func checksumSpecs() []recSpec {
 		{
 			typ: "IBAN",
 			patterns: []specPattern{{
-				expr:  `\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b`,
+				expr:  `(?i)\b[A-Z]{2}\d{2}(?:[ \t]{0,2}[A-Z0-9]{4}){2,7}(?:[ \t]{0,2}[A-Z0-9]{1,3})?\b`,
 				score: 0.1, scan: scanWindows, minDigitRun: 4,
 			}},
 			validate: func(m string) validation { return boolValidation(ibanValid(compactIBAN(m))) },
@@ -359,25 +400,40 @@ func checksumSpecs() []recSpec {
 			context:  []string{"iban", "konto", "kontonummer", "bankverbindung", "überweisung", "ueberweisung", "account", "bank"},
 		},
 		{
+			// A number in card grouping (4-4-4-4, 4-6-5) is masked even when
+			// the Luhn check fails: for privacy a missed card costs more than
+			// a masked look-alike. A trailing group such as a CVV is cut off
+			// when the digits before it form a valid number.
 			typ: "CREDIT_CARD",
 			patterns: []specPattern{
-				{expr: `\b\d{4}(?:(?:[ -]\d{4}){2,3}(?:[ -]\d{1,3})?|[ -]\d{6}[ -]\d{5})\b`, score: 0.1, scan: scanWindows, minDigitRun: 4},
-				{score: 0.1, scan: scanDigitRun, runMin: 13, runMax: 19},
+				{expr: `\b\d{4}(?:(?:[ \t-]\d{4}){2,3}(?:[ \t-]\d{1,3})?|[ \t-]\d{6}[ \t-]\d{5})\b`, score: 0.1, scan: scanWindows, minDigitRun: 4},
 			},
 			validate:  cardValidation,
+			refine:    cardPrefixLen,
+			failScore: 0.9,
+			context:   cardCues,
+		},
+		{
+			// A bare digit run that fails the Luhn check needs a cue word.
+			typ:       "CREDIT_CARD",
+			patterns:  []specPattern{{score: 0.1, scan: scanDigitRun, runMin: 13, runMax: 19}},
+			validate:  cardValidation,
 			failScore: 0.1,
-			context: []string{
-				"kreditkarte", "kreditkartennummer", "kartennummer", "visa", "mastercard", "amex",
-				"american express", "credit card", "creditcard", "card number", "cardnumber", "debit",
-				"kartenzahlung", "karte", "card",
-			},
+			context:   cardCues,
 		},
 	}
 }
 
-// compactIBAN removes spaces from a candidate IBAN.
+// cardCues are the cue words that mark a payment card number.
+var cardCues = []string{
+	"kreditkarte", "kreditkartennummer", "kartennummer", "visa", "mastercard", "amex",
+	"american express", "credit card", "creditcard", "card number", "cardnumber", "debit",
+	"kartenzahlung", "karte", "card",
+}
+
+// compactIBAN removes spaces and tabs from a candidate IBAN and upper-cases it.
 func compactIBAN(s string) string {
-	return strings.ReplaceAll(s, " ", "")
+	return strings.ToUpper(strings.NewReplacer(" ", "", "\t", "").Replace(s))
 }
 
 // ibanPrefixLen shrinks a greedy spaced match to its longest valid prefix at a
@@ -389,26 +445,46 @@ func ibanPrefixLen(match string) (int, bool) {
 		if ibanValid(compactIBAN(match[:end])) {
 			return end, true
 		}
-		i := strings.LastIndexByte(match[:end], ' ')
+		i := strings.LastIndexAny(match[:end], " \t")
 		if i < 0 {
 			return 0, false
 		}
-		end = i
+		end = len(strings.TrimRight(match[:i], " \t"))
 	}
 	return 0, false
 }
 
-// cardValidation applies the Luhn check and a plausible major industry
-// identifier to a card number with optional space or hyphen separators.
+// cardValidation applies the Luhn check to a card number with optional space,
+// tab or hyphen separators. Every first digit is accepted: UATP cards start
+// with 1.
 func cardValidation(match string) validation {
 	digits, ok := onlyDigits(match)
 	if !ok || len(digits) < 13 || len(digits) > 19 {
 		return validFail
 	}
-	if digits[0] < '2' || digits[0] > '6' {
-		return validFail
-	}
 	return boolValidation(luhnValid(digits))
+}
+
+// cardPrefixLen shrinks a grouped match to its longest prefix at a group
+// boundary that is a valid card number, which cuts off a trailing CVV. When no
+// prefix is valid the whole match is kept, so it is masked as a number in card
+// grouping. It reports false when the digits are not 13 to 19.
+func cardPrefixLen(match string) (int, bool) {
+	if digits, ok := onlyDigits(match); !ok || len(digits) < 13 || len(digits) > 19 {
+		return 0, false
+	}
+	end := len(match)
+	for end > 0 {
+		if digits, ok := onlyDigits(match[:end]); ok && len(digits) >= 13 && luhnValid(digits) {
+			return end, true
+		}
+		i := strings.LastIndexAny(match[:end], " \t-")
+		if i < 0 {
+			break
+		}
+		end = i
+	}
+	return len(match), true
 }
 
 // phoneStandsAlone rejects a phone number match that starts inside a word or
@@ -420,10 +496,17 @@ func phoneStandsAlone(text string, start, end int) bool {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			return false
 		}
+		// Inside a reference code such as REF-2024-0815-001.
+		if (r == '-' || r == '/') && start >= 2 && asciiWordByte(text[start-2]) {
+			return false
+		}
 	}
 	if end < len(text) {
 		r, _ := utf8.DecodeRuneInString(text[end:])
 		if unicode.IsDigit(r) {
+			return false
+		}
+		if (r == '-' || r == '/') && end+1 < len(text) && asciiWordByte(text[end+1]) {
 			return false
 		}
 	}

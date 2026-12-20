@@ -18,8 +18,10 @@ func referenceExpr(t *testing.T, p specPattern) string {
 		return fmt.Sprintf(`\b\d{%d,%d}\b`, p.runMin, p.runMax)
 	case scanToken:
 		switch p.shapeKey {
-		case "icao":
-			return `\b[CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{7}[0-9]\b`
+		case "icao9":
+			return `\b[CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{8}\b`
+		case "icao10":
+			return `\b[CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{8}[0-9]\b`
 		case "tid":
 			return `\bT\d{8}\b`
 		case "rvnr":
@@ -90,7 +92,7 @@ func referenceFind(t *testing.T, opts RulesOptions, text string) []Span {
 	if len(cands) == 0 {
 		return nil
 	}
-	return resolveCandidates(cands)
+	return resolveCandidates(cands, len(text))
 }
 
 // TestRulesDetector_ScanEquivalence checks the optimized scans against a naive
@@ -136,7 +138,7 @@ func TestRulesDetector_ScanEquivalenceStructured(t *testing.T) {
 		"4111111111111111", "86095742719", "15070649C103", "L01X00T44", "C01X00T41", "T22000125", "HRB 123456",
 		"DE136695976", "DE 136 695 976", "123/456/78901", "M XY 999", "HH-AB-1234E", "10115", "123456601", "A000500015",
 		"BO12345678A", "+49 170 1234567", "030 12345678", "0170-1234567", "max.mustermann@example.com", "Steuernummer",
-		"Kennzeichen", "PLZ", "LANR", "Kreditkarte", "Reisepass", "und", "der", "Berlin", "12345", "1218150815012", "0",
+		"Kennzeichen", "PLZ", "LANR", "Kreditkarte", "Reisepass", "und", "der", "Berlin", "12345", "2893081508152", "0",
 	}
 	seps := []string{" ", " ", ", ", "\n", ": ", "-", ""}
 	for iter := 0; iter < 2000; iter++ {

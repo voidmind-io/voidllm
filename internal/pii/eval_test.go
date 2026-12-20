@@ -104,6 +104,9 @@ type evalResult struct {
 	nameKnown, nameUnknown typeScore
 	// hand aggregates all spans of the hand written samples.
 	hand typeScore
+	// official aggregates the samples built on independent vectors and the
+	// formatting edge cases.
+	official typeScore
 	// namePartial counts expected NAME spans that any detected NAME span
 	// overlaps, a lenient recall that credits half-masked names.
 	namePartial typeScore
@@ -140,17 +143,26 @@ func runEval(t *testing.T, corpus []evalSample, detectors []Detector) evalResult
 			if strings.HasPrefix(s.Kind, "hand") {
 				res.hand.fp++
 			}
+			if isIndependent(s.Kind) {
+				res.official.fp++
+			}
 		}
 		for _, w := range s.Spans {
 			if matched[w] {
 				if strings.HasPrefix(s.Kind, "hand") {
 					res.hand.tp++
 				}
+				if isIndependent(s.Kind) {
+					res.official.tp++
+				}
 				continue
 			}
 			score(w.Type).fn++
 			if strings.HasPrefix(s.Kind, "hand") {
 				res.hand.fn++
+			}
+			if isIndependent(s.Kind) {
+				res.official.fn++
 			}
 		}
 		if isNegative(s.Kind) {
@@ -187,7 +199,13 @@ func runEval(t *testing.T, corpus []evalSample, detectors []Detector) evalResult
 
 // isNegative reports whether the corpus kind has no expected spans.
 func isNegative(kind string) bool {
-	return kind == "negative" || kind == "hand-neg"
+	return kind == "negative" || kind == "hand-neg" || kind == "dev-neg"
+}
+
+// isIndependent reports whether the corpus kind holds samples built on
+// published vectors or typed formatting variants rather than generator output.
+func isIndependent(kind string) bool {
+	return kind == "official" || kind == "format"
 }
 
 func (r evalResult) fpPer1k() float64 {
@@ -204,8 +222,8 @@ func (r evalResult) report(name string) string {
 	}
 	sort.Strings(types)
 	var b strings.Builder
-	fmt.Fprintf(&b, "config %-14s negatives: %d false positives, %.1f per 1k words; NAME recall known %.3f unknown %.3f; NAME partial recall %.3f; hand written P %.3f R %.3f\n",
-		name, r.negFP, r.fpPer1k(), r.nameKnown.recall(), r.nameUnknown.recall(), r.namePartial.recall(), r.hand.precision(), r.hand.recall())
+	fmt.Fprintf(&b, "config %-14s negatives: %d false positives, %.1f per 1k words; NAME recall known %.3f unknown %.3f; NAME partial recall %.3f; hand written P %.3f R %.3f; independent vectors P %.3f R %.3f\n",
+		name, r.negFP, r.fpPer1k(), r.nameKnown.recall(), r.nameUnknown.recall(), r.namePartial.recall(), r.hand.precision(), r.hand.recall(), r.official.precision(), r.official.recall())
 	for _, typ := range types {
 		s := r.byType[typ]
 		fmt.Fprintf(&b, "  %-20s P %.3f R %.3f (tp %d fp %d fn %d)\n", typ, s.precision(), s.recall(), s.tp, s.fp, s.fn)
@@ -324,6 +342,27 @@ func TestEval(t *testing.T) {
 		}
 		if res.hand.precision() < th.handPrecision || res.hand.recall() < th.handRecall {
 			t.Errorf("%s: hand written precision %.3f recall %.3f, want >= %.2f / %.2f", name, res.hand.precision(), res.hand.recall(), th.handPrecision, th.handRecall)
+		}
+	}
+
+	for name, res := range results {
+		if name == "legacy" || name == "legacy+curated" {
+			continue
+		}
+		if res.official.precision() < 0.95 || res.official.recall() < 0.95 {
+			t.Errorf("%s: independent vectors precision %.3f recall %.3f, want >= 0.95", name, res.official.precision(), res.official.recall())
+		}
+		// Check digit types must be found on their own floor, so a loss in
+		// one of them cannot hide behind the others.
+		for _, typ := range []string{"IBAN", "CREDIT_CARD", "TAX_ID", "DE_SOCIAL_SECURITY", "DE_ID_CARD", "DE_PASSPORT", "DE_LANR", "DE_HEALTH_INSURANCE", "DE_VAT_ID", "DE_TAX_NUMBER"} {
+			s := res.byType[typ]
+			if s == nil || s.tp+s.fn == 0 {
+				t.Errorf("%s: no corpus samples for %s", name, typ)
+				continue
+			}
+			if s.recall() < 0.95 {
+				t.Errorf("%s: %s recall %.3f, want >= 0.95", name, typ, s.recall())
+			}
 		}
 	}
 

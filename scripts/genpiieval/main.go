@@ -102,6 +102,9 @@ func run(packDir, out string, seed int64) (err error) {
 	all = append(all, g.structuredSamples()...)
 	all = append(all, g.negativeSamples()...)
 	all = append(all, handwritten()...)
+	all = append(all, officialVectors()...)
+	all = append(all, developerNegatives()...)
+	all = append(all, formattingEdgeCases()...)
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
@@ -404,14 +407,19 @@ func icao(body string) string {
 	return body + string(byte('0'+sum%10))
 }
 
+// icaoNumber returns a nine character document number; half of them carry
+// the MRZ check digit.
 func (g *gen) icaoNumber() string {
 	const set = "CFGHJKLMNPRTVWXYZ0123456789"
-	b := make([]byte, 8)
+	b := make([]byte, 9)
 	b[0] = "CFGHJKLMNPRTVWXYZ"[g.rng.Intn(17)]
-	for i := 1; i < 8; i++ {
+	for i := 1; i < 9; i++ {
 		b[i] = set[g.rng.Intn(len(set))]
 	}
-	return icao(string(b))
+	if g.rng.Intn(2) == 0 {
+		return icao(string(b))
+	}
+	return string(b)
 }
 
 func (g *gen) rvnr() string {
@@ -539,7 +547,7 @@ func (g *gen) negativeSamples() []sample {
 		{"de", "Sendungsnummer 1234567890123456 wurde zugestellt."},
 		{"de", "Auftrag 12345678901 ist in Bearbeitung."},
 		{"de", "Die Rechnung hat die Nummer 123456789 und ist offen."},
-		{"de", "Referenz GB00 WEST 1234 5698 7654 32 ist ein Testwert."},
+		{"de", "Referenz GB00WEST12345698765432 ist ein Testwert."},
 		{"de", "Das Treffen findet am 12.03.2025 in Raum B AB 12 statt."},
 		{"de", "Der Preis beträgt 99999 Cent und ist fest."},
 		{"de", "Die Genauigkeit liegt bei 0,95 und die Latenz bei 12 ms."},
@@ -652,6 +660,94 @@ func handwritten() []sample {
 	}
 	for _, n := range neg {
 		out = append(out, sample{Text: n.text, Spans: []span{}, Lang: n.lang, Kind: "hand-neg"})
+	}
+	return out
+}
+
+// officialVectors are positives built on published specimen and test numbers
+// that this project did not generate: IBAN examples of the IBAN registry and
+// national banks, payment card test numbers, the ICAO Doc 9303 specimen
+// document number, and the example federal tax numbers of the state tax
+// authorities. The kind is "official".
+func officialVectors() []sample {
+	pos := []struct{ lang, text string }{
+		{"de", "Bitte überweisen Sie auf {{IBAN|DE89 3704 0044 0532 0130 00}} bis Freitag."},
+		{"en", "Wire the amount to {{IBAN|GB82 WEST 1234 5698 7654 32}} please."},
+		{"de", "Konto: {{IBAN|FR76 3000 6000 0112 3456 7890 189}}"},
+		{"de", "Zahlung an {{IBAN|IT60 X054 2811 1010 0000 0123 456}} erbeten."},
+		{"en", "Our Spanish account is {{IBAN|ES91 2100 0418 4502 0005 1332}}."},
+		{"de", "Schweizer Konto {{IBAN|CH93 0076 2011 6238 5295 7}} nutzen."},
+		{"de", "NL-Konto {{IBAN|NL91ABNA0417164300}} ist hinterlegt."},
+		{"en", "Test card {{CREDIT_CARD|4111 1111 1111 1111}} was declined."},
+		{"en", "Mastercard test number {{CREDIT_CARD|5555 5555 5555 4444}} works in the sandbox."},
+		{"en", "Amex test number {{CREDIT_CARD|3782 822463 10005}} works in the sandbox."},
+		{"en", "JCB test number {{CREDIT_CARD|3530 1113 3330 0000}} works in the sandbox."},
+		{"en", "Discover test number {{CREDIT_CARD|6011111111111117}} works in the sandbox."},
+		{"en", "Passport number {{DE_PASSPORT|L898902C36}} in the machine readable zone."},
+		{"de", "Personalausweis {{DE_ID_CARD|LZ6311T47}} liegt dem Antrag bei."},
+		{"de", "Personalausweis IDD<<{{DE_ID_CARD|L01X00T471}}<<<<<<<<<<<<<<<"},
+		{"de", "Steuernummer {{DE_TAX_NUMBER|2893081508152}} (Baden-Württemberg)."},
+		{"de", "Steuernummer {{DE_TAX_NUMBER|2129081508158}} (Schleswig-Holstein)."},
+		{"de", "Steuernummer {{DE_TAX_NUMBER|4151081508156}} (Thüringen)."},
+	}
+	var out []sample
+	for _, p := range pos {
+		out = append(out, markedSample(p.lang, "official", p.text))
+	}
+	return out
+}
+
+// developerNegatives are texts developers paste into prompts: stack traces,
+// logs, JSON, SQL and configuration. They contain numbers and dotted names but
+// no personal data.
+func developerNegatives() []sample {
+	texts := []string{
+		"at com.example.service.UserService.load(UserService.java:142)\n\tat java.base/java.lang.Thread.run(Thread.java:833)",
+		"Traceback (most recent call last):\n  File \"/app/main.py\", line 88, in handle\n    raise ValueError(\"bad id 4711\")",
+		"{\"id\": 1700000000123, \"orderId\": \"A-2024-000815\", \"count\": 12345, \"version\": \"2.4.1.3\"}",
+		"service/api ClusterIP 10.96.12.5 <none> 8080/TCP 12d",
+		"pod/api-7d9f8c5b6-x2k4p 1/1 Running 0 3d 10.244.1.17 node-3",
+		"SELECT id, name FROM users WHERE created_at > '2024-03-12 14:30:00' AND id IN (1001, 1002, 1003);",
+		"ports:\n  - \"8080:80\"\n  - \"127.0.0.1:5432:5432\"\nimage: postgres:16.2",
+		"Upgrade from v1.12.3 to 2.0.0-rc.1 (build 20240312.5)",
+		"commit 3f2a9c1d4e5b6a7f8091a2b3c4d5e6f708192a3b by the build bot",
+		"request_id=550e8400-e29b-41d4-a716-446655440000 status=200",
+		"eth0 link/ether 02:42:ac:11:00:02 brd ff:ff:ff:ff:ff:ff",
+		"2024-03-12 14:30:05,123 INFO [main] started in 4.567 seconds",
+		"TODO fill in order 0815 and customer 4711 before release",
+		"std::vector<int> v; A::B::run(); Foo::Bar baz;",
+		"digest sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+		"level=info msg=\"cache hit\" key=user:42 ttl=3600 size=12345",
+		"func (s *Server) Handle(ctx context.Context) error { return nil }",
+		"192.168.1.10 - - [12/Mar/2024:14:30:05 +0000] \"GET /api/v1/items?id=1234567890 HTTP/1.1\" 200 5123",
+		"timeout: 30s\nretries: 3\nmax_connections: 100000",
+		"id,qty,price\n1001,12,19.99\n1002,7,5.49",
+		"{\"timestamp\": 1710254405123, \"bytes\": 123456789}",
+		"[assembly: AssemblyVersion(\"1.2.3.4\")]",
+		"REF-2024-0815-001 was closed by the nightly job",
+		"kubectl get svc -n kube-system | grep 10.0.0.1",
+	}
+	out := make([]sample, 0, len(texts))
+	for _, t := range texts {
+		out = append(out, sample{Text: t, Spans: []span{}, Lang: "en", Kind: "dev-neg"})
+	}
+	return out
+}
+
+// formattingEdgeCases are identifiers written the way people really type them.
+func formattingEdgeCases() []sample {
+	pos := []struct{ lang, text string }{
+		{"de", "iban: {{IBAN|de89 3704 0044 0532 0130 00}}"},
+		{"de", "IBAN {{IBAN|DE89  3704  0044  0532  0130  00}} (doppelte Leerzeichen)"},
+		{"de", "IBAN {{IBAN|DE89	3704	0044	0532	0130	00}} (Tabs)"},
+		{"de", "Konto ({{IBAN|DE89370400440532013000}}), bitte prüfen."},
+		{"en", "Card {{CREDIT_CARD|4111-1111-1111-1111}} expires soon."},
+		{"en", "Mail {{EMAIL|Max.Mustermann+tag@Example.COM}} for details."},
+		{"de", "Kennzeichen {{DE_KFZ|HH-AB 1234}} steht vor der Tür."},
+	}
+	var out []sample
+	for _, p := range pos {
+		out = append(out, markedSample(p.lang, "format", p.text))
 	}
 	return out
 }

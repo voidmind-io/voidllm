@@ -174,11 +174,12 @@ const windowPad = 48
 // so that word boundary assertions at the edge behave as on the full text.
 const windowSnap = 24
 
-// emailPadBefore and emailPadAfter size the window around an '@' byte: a
-// local part is at most 64 bytes and a domain rarely exceeds 128.
+// emailPadBefore and emailPadAfter size the window around an '@' byte: RFC
+// 5321 limits a local part to 64 bytes and a domain to 255, plus the bytes
+// the window edge may snap outward.
 const (
-	emailPadBefore = 70
-	emailPadAfter  = 130
+	emailPadBefore = 80
+	emailPadAfter  = 270
 )
 
 // scanState holds the per-text structures that several groups share. It lives
@@ -337,10 +338,23 @@ func leadingDigitNonZero(text string, start, _ int) bool {
 	return text[start] != '0'
 }
 
-// elsterPrefix requires the federal state code 01-16 at the start of a match.
+// elsterStates are the two digit prefixes of the 13 digit federal tax number
+// that stand for a single state: the first digits of the four digit federal
+// tax office number (BUFA-Nr.). North Rhine-Westphalia (5) and Bavaria (9) use
+// a single digit and are handled separately.
+var elsterStates = map[string]struct{}{
+	"10": {}, "11": {}, "21": {}, "22": {}, "23": {}, "24": {}, "26": {}, "27": {}, "28": {},
+	"30": {}, "31": {}, "32": {}, "40": {}, "41": {},
+}
+
+// elsterPrefix requires the state prefix of the 13 digit federal tax number
+// at the start of a match: 5 (NRW), 9 (Bavaria) or one of elsterStates.
 func elsterPrefix(text string, start, _ int) bool {
-	state := int(text[start]-'0')*10 + int(text[start+1]-'0')
-	return state >= 1 && state <= 16
+	if c := text[start]; c == '5' || c == '9' {
+		return true
+	}
+	_, ok := elsterStates[text[start:start+2]]
+	return ok
 }
 
 // snapLeft moves pos left to a position that follows whitespace (or the text

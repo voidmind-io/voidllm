@@ -74,7 +74,7 @@ func TestRulesDetector_IBAN(t *testing.T) {
 		{"gb spaced", "pay GB29 NWBK 6016 1331 9268 19 AND more", []string{"IBAN:GB29 NWBK 6016 1331 9268 19"}},
 		{"fr compact", "FR1420041010050500013M02606", []string{"IBAN:FR1420041010050500013M02606"}},
 		{"nl", "NL91ABNA0417164300", []string{"IBAN:NL91ABNA0417164300"}},
-		{"bad checksum foreign", "GB29 NWBK 6016 1331 9268 18 x", nil},
+		{"bad checksum foreign", "NL91 ABNA 5417 1643 01 x", nil},
 		{"de bad checksum still reported", "DE00370400440532013000", []string{"IBAN:DE00370400440532013000"}},
 		{"unknown country", "ZZ89370400440532013000", nil},
 	}
@@ -119,7 +119,7 @@ func TestRulesDetector_IP(t *testing.T) {
 		want []string
 	}{
 		{"v4", "server 192.168.10.25 down", []string{"IP_ADDRESS:192.168.10.25"}},
-		{"v4 trailing period", "reach 10.1.2.3.", []string{"IP_ADDRESS:10.1.2.3"}},
+		{"v4 trailing period", "reach 81.1.2.3.", []string{"IP_ADDRESS:81.1.2.3"}},
 		{"loopback", "localhost 127.0.0.1", nil},
 		{"version five parts", "release 1.2.3.4.5 out", nil},
 		{"bad octet", "300.1.1.1", nil},
@@ -173,7 +173,7 @@ func TestRulesDetector_German(t *testing.T) {
 		{"fuehrerschein cue", "Führerschein BO12345678A", []string{"DE_FUEHRERSCHEIN:BO12345678A"}},
 		{"fuehrerschein no cue", "Code BO12345678A", nil},
 		{"tax number slash", "Steuernummer 123/456/78901", []string{"DE_TAX_NUMBER:123/456/78901"}},
-		{"tax number elster cue", "Steuernummer 1218150815012", []string{"DE_TAX_NUMBER:1218150815012"}},
+		{"tax number elster cue", "Steuernummer 2893081508152", []string{"DE_TAX_NUMBER:2893081508152"}},
 		{"timestamp no cue", "ts 1700000000000", nil},
 	}
 	for _, tc := range tests {
