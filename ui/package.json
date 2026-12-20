@@ -22,7 +22,7 @@
     "recharts": "^3.11.1",
     "remark-gfm": "^4.0.1",
     "swagger-ui-dist": "5.34.1",
-    "tailwind-merge": "^3.7.0"
+    "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
