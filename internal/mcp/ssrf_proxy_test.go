@@ -71,12 +71,13 @@ func TestSSRFSafeTransportProxy(t *testing.T) {
 		return proxyURL, nil
 	}
 	resolver := fakeResolver{
-		"api.example.com":  {"203.0.113.9"},
-		"evil.example.com": {"203.0.113.9", "10.1.2.3"},
-		"meta.example.com": {"169.254.169.254"},
-		"nas.home":         {"192.168.1.5"},
-		"svc.corp.example": {"10.9.9.9"},
-		"localhost":        {"127.0.0.1"},
+		"api.example.com":   {"203.0.113.9"},
+		"evil.example.com":  {"203.0.113.9", "10.1.2.3"},
+		"meta.example.com":  {"169.254.169.254"},
+		"nas.home":          {"192.168.1.5"},
+		"nat64.example.com": {"64:ff9b::a9fe:a9fe"},
+		"svc.corp.example":  {"10.9.9.9"},
+		"localhost":         {"127.0.0.1"},
 	}
 	prefix := func(s string) []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix(s)} }
 
@@ -108,7 +109,9 @@ func TestSSRFSafeTransportProxy(t *testing.T) {
 		{name: "allowlist CIDR via proxy", policy: mcp.SSRFPolicy{AllowedPrefixes: prefix("10.0.0.0/8")}, target: "http://10.20.30.40/", wantBody: "via-proxy", wantProxy: 1},
 		{name: "allowlist CIDR covers resolved name", policy: mcp.SSRFPolicy{AllowedPrefixes: prefix("10.0.0.0/8")}, target: "http://svc.corp.example/", wantBody: "via-proxy", wantProxy: 1},
 		{name: "allowlisted name resolving to metadata rejected", policy: mcp.SSRFPolicy{AllowedHosts: []string{"meta.example.com"}}, target: "http://meta.example.com/", wantErr: mcp.ErrDialMetadataBlocked},
-		{name: "allowlisted name tolerates resolver failure", policy: mcp.SSRFPolicy{AllowedHosts: []string{"unknown.example.com"}}, target: "http://unknown.example.com/", wantBody: "via-proxy", wantProxy: 1},
+		{name: "allowlisted name with resolver failure rejected", policy: mcp.SSRFPolicy{AllowedHosts: []string{"unknown.example.com"}}, target: "http://unknown.example.com/", wantAnyErr: true},
+		{name: "allowlisted name resolving to NAT64 metadata rejected", policy: mcp.SSRFPolicy{AllowedHosts: []string{"nat64.example.com"}}, target: "http://nat64.example.com/", wantErr: mcp.ErrDialMetadataBlocked},
+		{name: "NAT64 metadata literal rejected", policy: mcp.SSRFPolicy{AllowedPrefixes: prefix("64:ff9b::/96")}, target: "http://[64:ff9b::a9fe:a9fe]/", wantErr: mcp.ErrDialMetadataBlocked},
 		{name: "allowlist host name via proxy", policy: mcp.SSRFPolicy{AllowedHosts: []string{"nas.home"}}, target: "http://nas.home/", wantBody: "via-proxy", wantProxy: 1},
 		{name: "allowlist .domain matches subdomain", policy: mcp.SSRFPolicy{AllowedHosts: []string{".corp.example"}}, target: "http://svc.corp.example/", wantBody: "via-proxy", wantProxy: 1},
 		{name: "allowlist .domain does not match apex", policy: mcp.SSRFPolicy{AllowedHosts: []string{".corp.example"}}, target: "http://corp.example/", wantAnyErr: true},

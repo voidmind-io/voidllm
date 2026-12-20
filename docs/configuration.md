@@ -669,9 +669,10 @@ Lower-case variants (`https_proxy`, `http_proxy`, `no_proxy`) work too. Go reads
 them once at process start, so restart VoidLLM after changing them.
 
 `NO_PROXY` is a comma-separated list. Each entry is a host name, a domain with a
-leading dot (`.corp.internal` matches every subdomain), an IP address, a CIDR
-range (`10.0.0.0/8`), or any of these with a port (`mcp.local:8443`). `*` bypasses
-the proxy for everything. Requests to `localhost` and loopback addresses never use
+leading dot (`.corp.internal` matches every subdomain), an IP address, or a CIDR
+range (`10.0.0.0/8`). Host names and IP addresses may carry a port
+(`mcp.local:8443`); CIDR ranges may not, because Go's matcher only accepts bare
+CIDRs. `*` bypasses the proxy for everything. Requests to `localhost` and loopback addresses never use
 the proxy.
 
 ```bash
@@ -719,7 +720,8 @@ cloud metadata), or if the name cannot be resolved. The connection to the proxy
 itself is allowed for that request only; a request that bypasses the proxy via
 `NO_PROXY` keeps the connection-time check, including when it targets the
 proxy's own address. A host name on `allowed_private_hosts` skips the internal
-address check but is still refused if it resolves to the metadata address.
+address check but is still refused if it resolves to the metadata address
+(including its IPv4-mapped, 6to4 and NAT64 forms), or if it cannot be resolved.
 
 Residual risk: the proxy resolves the target again, so DNS rebinding through a
 proxy cannot be excluded. List internal MCP servers in `NO_PROXY` so they are

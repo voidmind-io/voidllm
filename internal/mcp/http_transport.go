@@ -227,15 +227,40 @@ func IsBlockedAddr(addr netip.Addr) bool {
 		nat64LocalUse.Contains(addr) {
 		return true
 	}
+	if v4, ok := embeddedIPv4(addr); ok {
+		return isBlockedV4(v4)
+	}
+	return false
+}
+
+// embeddedIPv4 returns the IPv4 address embedded in an IPv6 address of the
+// 6to4, NAT64 well-known or IPv4-compatible form. addr must be unmapped and
+// zone-free.
+func embeddedIPv4(addr netip.Addr) (netip.Addr, bool) {
 	b := addr.As16()
 	switch {
 	case b[0] == 0x20 && b[1] == 0x02:
 		// 6to4: the IPv4 address sits in bytes 2..5.
-		return isBlockedV4(netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}))
-	case nat64WellKnown.Contains(addr):
-		return isBlockedV4(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
-	case isIPv4Compatible(b):
-		return isBlockedV4(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
+		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true
+	case nat64WellKnown.Contains(addr), isIPv4Compatible(b):
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+	}
+	return netip.Addr{}, false
+}
+
+// isMetadataAddr reports whether addr is the cloud metadata service address,
+// directly or embedded in an IPv4-mapped, IPv4-compatible, 6to4 or NAT64 form.
+// The Teredo and NAT64 local-use ranges are blocked wholesale by
+// IsBlockedAddr and are not reported here.
+func isMetadataAddr(addr netip.Addr) bool {
+	addr = addr.WithZone("").Unmap()
+	if addr == cloudMetadataAddr {
+		return true
+	}
+	if addr.Is6() {
+		if v4, ok := embeddedIPv4(addr); ok {
+			return v4 == cloudMetadataAddr
+		}
 	}
 	return false
 }
@@ -292,7 +317,7 @@ func checkDialAddress(address string) error {
 	addr = addr.WithZone("").Unmap()
 	// The metadata address is link-local and would be refused by IsBlockedAddr
 	// anyway; it is checked separately only so it gets its own message.
-	if addr == cloudMetadataAddr {
+	if isMetadataAddr(addr) {
 		return ErrDialMetadataBlocked
 	}
 	if IsBlockedAddr(addr) {

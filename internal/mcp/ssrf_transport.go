@@ -57,7 +57,7 @@ func (p SSRFPolicy) AllowsHost(host string) bool {
 // metadata address is never allowed.
 func (p SSRFPolicy) allowsAddr(addr netip.Addr) bool {
 	addr = addr.WithZone("").Unmap()
-	if addr == cloudMetadataAddr {
+	if isMetadataAddr(addr) {
 		return false
 	}
 	for _, prefix := range p.AllowedPrefixes {
@@ -130,7 +130,7 @@ func metadataOnlyControl(_, address string, _ syscall.RawConn) error {
 	if err != nil {
 		return ErrDialInternalBlocked
 	}
-	if addr.WithZone("").Unmap() == cloudMetadataAddr {
+	if isMetadataAddr(addr) {
 		return ErrDialMetadataBlocked
 	}
 	return nil
@@ -285,16 +285,11 @@ func (s *SSRFTransport) checkProxiedTarget(ctx context.Context, host string) err
 	allowedName := s.policy.allowsName(host)
 	addrs, err := s.resolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
-		if allowedName {
-			// The proxy resolves the name itself; an allowlisted name is
-			// trusted to be internal, only metadata is refused below.
-			return nil
-		}
 		return fmt.Errorf("resolve proxied target: %w", err)
 	}
 	if allowedName {
 		for _, a := range addrs {
-			if a.WithZone("").Unmap() == cloudMetadataAddr {
+			if isMetadataAddr(a) {
 				return ErrDialMetadataBlocked
 			}
 		}
