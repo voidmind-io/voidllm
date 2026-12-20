@@ -1,5 +1,4 @@
 import { render, screen, waitFor } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -24,31 +23,14 @@ const COMMUNITY = {
   fallback_max_depth: 0,
 }
 
-interface FetchCall {
-  url: string
-  method: string
-  body?: string
-}
-
-function setupFetch(
-  license: unknown,
-  trialResponse: { status: number; body: unknown } = { status: 202, body: { status: 'check_inbox' } },
-) {
-  const calls: FetchCall[] = []
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+function setupFetch(license: unknown) {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString()
-    const method = (init?.method ?? 'GET').toUpperCase()
-    calls.push({ url, method, body: init?.body as string | undefined })
-    let status = 200
     let body: unknown = {}
     if (url.endsWith('/api/v1/me')) body = ME_ADMIN
-    else if (url.endsWith('/api/v1/license/trial')) {
-      status = trialResponse.status
-      body = trialResponse.body
-    } else if (url.endsWith('/api/v1/license')) body = license
-    return { ok: status < 400, status, statusText: 'err', json: () => Promise.resolve(body) }
+    else if (url.endsWith('/api/v1/license')) body = license
+    return { ok: true, status: 200, statusText: 'OK', json: () => Promise.resolve(body) }
   }))
-  return calls
 }
 
 function renderPage() {
@@ -66,17 +48,7 @@ function renderPage() {
   )
 }
 
-async function openForm() {
-  const user = userEvent.setup()
-  await user.click(await screen.findByRole('button', { name: 'Start free trial' }))
-  return user
-}
-
-const boxA = () => screen.getByRole('checkbox', { name: /Send me a 30-day Enterprise trial key/ })
-const boxB = () => screen.getByRole('checkbox', { name: /VoidLLM may contact me by email/ })
-const submitBtn = () => screen.getByRole('button', { name: 'Request trial key' })
-
-describe('LicensePage trial request', () => {
+describe('LicensePage trial card', () => {
   beforeEach(() => {
     vi.unstubAllGlobals()
     localStorage.clear()
@@ -134,130 +106,31 @@ describe('LicensePage trial request', () => {
     expect(screen.queryByText(/Redis is configured but inactive/)).not.toBeInTheDocument()
   })
 
-  it('checkboxes are unchecked by default and submit is disabled', async () => {
+  it('links the trial button to the website form with the encoded instance id', async () => {
+    setupFetch({ ...COMMUNITY, instance_id: 'a b/1' })
+    renderPage()
+    await screen.findByText('Try Enterprise free for 30 days')
+    const link = screen.getByRole('link', { name: 'Request trial on voidllm.ai' })
+    await waitFor(() => expect(link).toHaveAttribute('href', 'https://voidllm.ai/trial?instance_id=a%20b%2F1'))
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('links without a query param when the instance id is missing', async () => {
     setupFetch(COMMUNITY)
     renderPage()
-    await openForm()
-    expect(boxA()).not.toBeChecked()
-    expect(boxB()).not.toBeChecked()
-    expect(submitBtn()).toBeDisabled()
+    const link = await screen.findByRole('link', { name: 'Request trial on voidllm.ai' })
+    expect(link).toHaveAttribute('href', 'https://voidllm.ai/trial')
   })
 
-  it('keeps submit disabled without consent A even with a valid email', async () => {
-    setupFetch(COMMUNITY)
+  it('has no trial form fields or consent checkboxes', async () => {
+    setupFetch({ ...COMMUNITY, instance_id: 'inst-1' })
     renderPage()
-    const user = await openForm()
-    await user.type(screen.getByLabelText('Work email'), 'dev@company.com')
-    expect(submitBtn()).toBeDisabled()
-    await user.click(boxB())
-    expect(submitBtn()).toBeDisabled()
-  })
-
-  it('keeps submit disabled for an invalid email', async () => {
-    setupFetch(COMMUNITY)
-    renderPage()
-    const user = await openForm()
-    await user.type(screen.getByLabelText('Work email'), 'not-an-email')
-    await user.click(boxA())
-    expect(submitBtn()).toBeDisabled()
-  })
-
-  it('enables submit with valid email and consent A only (B optional)', async () => {
-    setupFetch(COMMUNITY)
-    renderPage()
-    const user = await openForm()
-    await user.type(screen.getByLabelText('Work email'), 'dev@company.com')
-    await user.click(boxA())
-    expect(submitBtn()).toBeEnabled()
-  })
-
-  it('sends the exact body and shows the inbox state', async () => {
-    const calls = setupFetch(COMMUNITY)
-    renderPage()
-    const user = await openForm()
-    await user.type(screen.getByLabelText('Work email'), 'dev@company.com')
-    await user.type(screen.getByLabelText('Company (optional)'), 'Acme')
-    await user.click(boxA())
-    await user.click(boxB())
-    await user.click(submitBtn())
-
-    await waitFor(() => {
-      expect(screen.getByText(/Check your inbox and confirm the email/)).toBeInTheDocument()
-    })
-    const call = calls.find((c) => c.url.endsWith('/license/trial'))
-    expect(call?.method).toBe('POST')
-    expect(JSON.parse(call?.body ?? '{}')).toEqual({
-      email: 'dev@company.com',
-      company: 'Acme',
-      consent_trial: true,
-      consent_marketing: true,
-    })
-  })
-
-  it('omits company and sends consent_marketing false when left default', async () => {
-    const calls = setupFetch(COMMUNITY)
-    renderPage()
-    const user = await openForm()
-    await user.type(screen.getByLabelText('Work email'), 'dev@company.com')
-    await user.click(boxA())
-    await user.click(submitBtn())
-    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/license/trial'))).toBe(true))
-    const call = calls.find((c) => c.url.endsWith('/license/trial'))
-    expect(JSON.parse(call?.body ?? '{}')).toEqual({
-      email: 'dev@company.com',
-      consent_trial: true,
-      consent_marketing: false,
-    })
-  })
-
-  it('shows the server message on 429', async () => {
-    setupFetch(COMMUNITY, { status: 429, body: { error: { message: 'Too many requests' } } })
-    renderPage()
-    const user = await openForm()
-    await user.type(screen.getByLabelText('Work email'), 'dev@company.com')
-    await user.click(boxA())
-    await user.click(submitBtn())
-    expect(await screen.findAllByText('Too many requests')).not.toHaveLength(0)
-    expect(screen.queryByText(/Check your inbox/)).not.toBeInTheDocument()
-  })
-
-  it('shows the server message on 502', async () => {
-    const message = 'Could not reach the license server. You can request a trial at https://voidllm.ai/trial'
-    setupFetch(COMMUNITY, { status: 502, body: { error: { code: 'trial_unavailable', message } } })
-    renderPage()
-    const user = await openForm()
-    await user.type(screen.getByLabelText('Work email'), 'dev@company.com')
-    await user.click(boxA())
-    await user.click(submitBtn())
-    expect(await screen.findAllByText(message)).not.toHaveLength(0)
-  })
-
-  it('shows a 400 trial_rejected message inline', async () => {
-    const message = 'This email cannot receive a trial'
-    setupFetch(COMMUNITY, { status: 400, body: { error: { code: 'trial_rejected', message } } })
-    renderPage()
-    const user = await openForm()
-    await user.type(screen.getByLabelText('Work email'), 'dev@company.com')
-    await user.click(boxA())
-    await user.click(submitBtn())
-    const alerts = await screen.findAllByRole('alert')
-    expect(alerts.some((a) => a.tagName === 'P' && a.textContent === message)).toBe(true)
-  })
-
-  it('shows the instance-only note and limits company length', async () => {
-    setupFetch(COMMUNITY)
-    renderPage()
-    await openForm()
-    expect(screen.getByText('The trial key works on this VoidLLM instance only.')).toBeInTheDocument()
-    expect(screen.getByLabelText('Company (optional)')).toHaveAttribute('maxlength', '100')
-  })
-
-  it('links to the terms and privacy notice', async () => {
-    setupFetch(COMMUNITY)
-    renderPage()
-    await openForm()
-    expect(screen.getByRole('link', { name: 'trial terms' })).toHaveAttribute('href', 'https://voidllm.ai/trial#terms')
-    expect(screen.getByRole('link', { name: 'privacy notice' })).toHaveAttribute('href', 'https://voidllm.ai/privacy')
+    await screen.findByText('Try Enterprise free for 30 days')
+    expect(screen.queryByLabelText('Work email')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Company (optional)')).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /trial/i })).not.toBeInTheDocument()
   })
 })
 

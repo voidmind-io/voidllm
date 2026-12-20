@@ -10,6 +10,7 @@ export interface LicenseInfo {
   max_orgs: number       // -1 = unlimited
   max_teams: number      // -1 = unlimited
   customer_id?: string   // only visible to admins
+  instance_id?: string   // anonymous instance ID, used to link trial requests to this instance
   fallback_max_depth: number // 0 = fallback disabled
   trial?: boolean            // true if the active license is a trial
   days_left?: number         // whole days remaining on a trial
@@ -20,17 +21,6 @@ export interface LicenseInfo {
   redis_active?: boolean // true if this instance is connected to Redis
   redis_status?: 'disabled' | 'active' | 'unlicensed' | 'unreachable' | 'config_error'
   redis_restart_required?: boolean // true if Redis was skipped for lack of a license that has since been added
-}
-
-export interface RequestTrialInput {
-  email: string
-  company?: string
-  consent_trial: true
-  consent_marketing: boolean
-}
-
-export interface RequestTrialResponse {
-  status: string // "check_inbox"
 }
 
 export function useLicense() {
@@ -50,16 +40,6 @@ export function useActivateLicense() {
         body: JSON.stringify({ key }),
       }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['license'] }),
-  })
-}
-
-export function useRequestTrial() {
-  return useMutation({
-    mutationFn: (input: RequestTrialInput) =>
-      apiClient<RequestTrialResponse>('/license/trial', {
-        method: 'POST',
-        body: JSON.stringify(input),
-      }),
   })
 }
 
