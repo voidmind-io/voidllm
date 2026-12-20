@@ -702,9 +702,12 @@ func phoneStandsAlone(text string, start, end int) bool {
 
 // digitRunInDecimal reports whether text[start:end] is a pure digit run
 // without separators that sits directly next to a decimal separator and a
-// digit, as in "0.0000123456789" or "1234567,0000000". Candidates with
-// separators or a leading plus are never part of a decimal number.
+// digit, as in "1234567,0000000". Candidates with separators, a leading plus
+// or a leading zero (the national trunk prefix) are never rejected here.
 func digitRunInDecimal(text string, start, end int) bool {
+	if start >= end || text[start] == '0' {
+		return false
+	}
 	for i := start; i < end; i++ {
 		if text[i] < '0' || text[i] > '9' {
 			return false

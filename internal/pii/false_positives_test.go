@@ -91,7 +91,8 @@ func TestPhoneFalsePositives(t *testing.T) {
 		{"00  43 12345678", true},
 		{"00/49 170 1234567", true},
 		{"0001 1234567890", false},
-		{"١,01701234567", false},
+		{"030123456,040123456", true},
+		{"030123456, 040123456", true},
 	}
 	for _, tt := range tests {
 		spans, err := d.Find(tt.text)
