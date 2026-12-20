@@ -32,6 +32,9 @@ VoidLLM is self-hosted software. You run it on your own infrastructure, so many 
 | Does data go to model providers? | Yes, the prompt goes to the provider you configure, because that is the purpose of the proxy. Your agreement with the provider governs that. Optional [PII pseudonymization](../security/pii.md) can replace identifiers first (opt-in, beta) |
 | Retention and deletion | Usage events, audit logs and budget alert history can be deleted automatically after a configured age (`settings.retention`). Usage can be exported as CSV or JSON. Most records are soft-deleted |
 | GDPR | VoidLLM is designed to support GDPR compliance by data minimization. You, the deployer, are the controller of the usage metadata. Whether your deployment is compliant depends on how you operate it. We do not claim compliance on your behalf |
+| Is the update check optional? | Yes. `settings.update_check: false` (or `VOIDLLM_SETTINGS_UPDATE_CHECK=false`) stops it; no request to api.github.com is made then. Enabled by default |
+| Can it run behind an outbound proxy? | Yes. `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` apply to provider, health, license, update and price-catalog traffic. MCP, alert and SSO destinations connect directly by default so the SSRF check sees the real destination; routing them through the proxy is an opt-in (`settings.network.proxy_guarded_destinations`) with a documented residual DNS-rebinding risk |
+| SSRF protection | Outbound requests to MCP servers, alert destinations and per-organization SSO are blocked from reaching loopback, private, link-local and cloud metadata addresses, checked at connection time. Specific internal destinations can be allowed with `settings.network.allowed_private_hosts`; the metadata address cannot be allowed. Redirects are not followed |
 | Does it send telemetry or analytics? | No analytics or crash reporting. See [Network Egress](../security/network-egress.md) for the complete list of outbound connections |
 
 ## Encryption
@@ -65,7 +68,7 @@ VoidLLM is self-hosted software. You run it on your own infrastructure, so many 
 
 | Question | Answer |
 |---|---|
-| Application logs | Structured JSON logs (slog). Known secret fields are redacted by design. The logging code does not write prompt or response content |
+| Application logs | Structured JSON logs (slog). Known secret fields are redacted by design. The logging code does not write prompt or response content. Network errors of the update check and the license heartbeat are logged as a fixed category, without addresses |
 | Audit log | Successful state-changing administrative actions (POST, PUT, PATCH, DELETE with a 2xx result) with actor, resource, action and time. Reads and rejected or failed attempts are not recorded. Enterprise license. See [Audit Logs](audit.md) |
 | Usage records | Per request metadata: who, which model, tokens, cost, duration, time to first token |
 | Metrics | Prometheus metrics at `/metrics` |
@@ -125,7 +128,7 @@ VoidLLM is self-hosted software. You run it on your own infrastructure, so many 
 
 - Code Mode runs untrusted code with documented limits, including no total memory cap. See [Code Mode](../mcp/code-mode.md#sandbox-restrictions).
 - Without Redis (Enterprise), rate limits and budgets are per process.
-- Release builds check `api.github.com` for updates (5 minutes after start, then every 24 hours; no license data is sent). There is currently no config switch for this; a firewall block is the workaround. A config switch is planned separately.
+- Release builds check `api.github.com` for updates (5 minutes after start, then every 24 hours; no license data is sent). It can be disabled with `settings.update_check: false`; the default is enabled.
 - No external penetration test, no SOC 2, no ISO 27001.
 
 See the [Threat Model](../security/threat-model.md) for the full list.

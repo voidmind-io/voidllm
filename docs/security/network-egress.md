@@ -37,7 +37,7 @@ Prompt and response content is never sent anywhere except to the upstream model 
 - **Trigger:** a background goroutine, first run 5 minutes after start, then every 24 hours. It starts whenever the binary was built with a version other than `dev`, which is every released binary and image. **No license is needed.** Code: `internal/app/app.go` (update checker block), `internal/update/checker.go`.
 - **Data sent:** a plain `GET` with `Accept` and `User-Agent: VoidLLM/<version>`. No instance ID, no key, no usage data. GitHub sees the source IP address of your server and the version in the user agent.
 - **Data used:** the latest release tag, URL and notes are cached in the database and shown in the admin UI as "update available".
-- **How to disable:** release builds check `api.github.com` for updates, 5 minutes after start and then every 24 hours, and no license data is sent. There is currently **no configuration setting** for this check; a config switch is planned separately. Until then, block outbound access to `api.github.com` at your firewall or egress proxy. The check is best effort: failures are logged at debug level and have no other effect. A binary built without a version (a plain `go build`, version `dev`) does not run the check. Development mode (`--dev`) does not switch it off.
+- **How to disable:** set `settings.update_check: false` (or `VOIDLLM_SETTINGS_UPDATE_CHECK=false` when the YAML leaves it unset). The default is `true`. When disabled, VoidLLM makes no request to `api.github.com` and logs `update check disabled` once at startup; the admin UI simply shows no update banner. Alternatively block outbound access to `api.github.com` at your firewall or egress proxy. The check is best effort: failures are logged at debug level as a fixed category (never the raw error, which can name a proxy) and have no other effect. A binary built without a version (a plain `go build`, version `dev`) does not run the check. Development mode (`--dev`) does not switch it off.
 
 ### 2. License heartbeat
 
@@ -102,7 +102,7 @@ Prompt and response content is never sent anywhere except to the upstream model 
   - OAuth: for servers configured with OAuth, discovery requests (`/.well-known/oauth-authorization-server` and the protected resource and authorization server metadata of the MCP authorization specification), dynamic client registration, token requests (`client_credentials` for server-wide credentials, authorization code and refresh for per-user authorization), and token revocation.
   - A DNS lookup of the host in the OAuth client metadata URL (the configured metadata URL, or `server.public_url` plus `/oauth/client-metadata.json`) to decide whether it is publicly reachable. This is DNS only; no HTTP request is made to that URL by VoidLLM (the authorization server fetches it).
 - **Data sent:** JSON-RPC requests, the credentials configured for that server, and for OAuth the client credentials or the user's tokens. Tool call arguments are sent as the client provided them.
-- **Safeguards:** an SSRF guard refuses private, loopback, link-local and cloud metadata addresses unless `settings.mcp.allow_private_urls: true`. Redirects are not followed.
+- **Safeguards:** an SSRF guard refuses private, loopback, link-local and cloud metadata addresses unless `settings.mcp.allow_private_urls: true`. Specific internal destinations can be allowed with `settings.network.allowed_private_hosts` (the metadata address can never be allowed). Redirects are not followed.
 - **How to disable:** do not register external MCP servers. Set `settings.mcp.health.enabled: false` to stop the periodic probes. The 24 hour tool cache refresh has no switch.
 
 ### 9. OIDC / SSO (Enterprise)
@@ -148,7 +148,9 @@ Prompt and response content is never sent anywhere except to the upstream model 
 
 ## HTTP proxy environment variables
 
-Go's default HTTP transport honors `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. In VoidLLM this applies only to clients that use the default transport: the update check, the price catalog refresh, the trial request, and the startup OIDC discovery and login token exchange. The other clients (model providers, license heartbeat, health probes, upstream model lists, MCP, alerts, and the per-organization SSO check) use their own transports without proxy settings and connect directly. If your network only allows internet access through a proxy, allow the target hosts above directly from the VoidLLM host, or expect the license heartbeat to fail (the instance continues with its last known license state). For SSO specifically: the startup discovery of the global issuer and the login token exchange use the default client and honor the proxy variables, while the per-organization SSO connection check uses the guarded transport and connects directly.
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` apply to model providers, health probes, upstream model lists, the license heartbeat, the update check, the price catalog refresh, the trial request, and the startup OIDC discovery and login token exchange. `NO_PROXY` accepts host names, domains with a leading dot, IP addresses, CIDR ranges and ports. Failures of the update check and the license heartbeat are logged as a fixed category, never with the raw error, which can name the proxy host and port. See [Configuration](../configuration.md#outbound-proxy).
+
+MCP servers (including OAuth discovery and token requests), budget alert destinations and the per-organization SSO check take URLs that users can enter. They are protected against requests to internal addresses, and that protection verifies the address VoidLLM actually connects to. A proxy resolves the target itself, so these destinations connect directly by default and ignore the proxy variables. When a proxy variable is set, VoidLLM logs one warning at startup saying so. If these destinations can only be reached through the proxy, set `settings.network.proxy_guarded_destinations: true` (or `VOIDLLM_SETTINGS_NETWORK_PROXY_GUARDED_DESTINATIONS=true`). The target is then resolved and checked before the request is sent, and the connection to the proxy is allowed for that request only. The proxy resolves the target again, so DNS rebinding through the proxy cannot be fully excluded; list internal servers in `NO_PROXY`. Internal destinations that should be reachable are listed in `settings.network.allowed_private_hosts` (IP, CIDR, host name or `.domain`). Redirects are never followed.
 
 ## Firewall allowlist for a typical deployment
 
@@ -163,4 +165,4 @@ Go's default HTTP transport honors `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. I
 
 Inbound traffic is only what you expose: port 8080 (proxy and UI) and optionally 8443 (admin). See [Hardening](hardening.md).
 
-Last verified against the source at commit 6631f47 (`origin/main`).
+Last verified against the source at commit 1e6d15d (`origin/main`).
