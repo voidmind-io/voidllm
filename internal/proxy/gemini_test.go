@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/voidmind-io/voidllm/internal/pii"
 )
 
 // ---- TransformRequest -------------------------------------------------------
@@ -3830,5 +3832,47 @@ func TestGetAdapter_GeminiVertex(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestGeminiTransformRequest_DeveloperRoleIsSystemInstruction verifies that a
+// developer message is sent as system instruction, with and without the PII
+// system hint, and never as a contents entry.
+func TestGeminiTransformRequest_DeveloperRoleIsSystemInstruction(t *testing.T) {
+	t.Parallel()
+
+	plain := `{"model":"gemini-1.5-pro","messages":[{"role":"developer","content":"Be brief."},{"role":"user","content":"Hi"}]}`
+	hinted, err := pii.AddSystemHint(pii.HintChat, []byte(plain))
+	if err != nil {
+		t.Fatalf("AddSystemHint: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		body string
+		want []string
+	}{
+		"plain developer": {plain, []string{"Be brief."}},
+		"with hint":       {string(hinted), []string{"Be brief.", pii.SystemHint}},
+	} {
+		out, err := (&GeminiAdapter{}).TransformRequest([]byte(tc.body), Model{})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var req geminiRequest
+		if err := json.Unmarshal(out, &req); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if req.SystemInstruction == nil || len(req.SystemInstruction.Parts) != len(tc.want) {
+			t.Fatalf("%s: systemInstruction = %+v", name, req.SystemInstruction)
+		}
+		for i, w := range tc.want {
+			if req.SystemInstruction.Parts[i].Text != w {
+				t.Errorf("%s: part %d = %q, want %q", name, i, req.SystemInstruction.Parts[i].Text, w)
+			}
+		}
+		for _, c := range req.Contents {
+			if c.Role == "developer" {
+				t.Errorf("%s: contents entry with role developer", name)
+			}
+		}
 	}
 }

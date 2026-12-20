@@ -79,6 +79,10 @@ type ProxyHandler struct {
 	// bodies and restores original values in responses. A nil value
 	// disables PII anonymization entirely with zero overhead on the hot path.
 	PIIEngine *pii.Engine
+	// PIISystemHint enables the fixed system prompt note that explains PII
+	// placeholders to the model on every anonymizing hop. It has no effect
+	// without PIIEngine.
+	PIISystemHint bool
 	// PriceCatalog supplies list prices for requests served by pattern entries
 	// that carry no explicit price. A nil value leaves such requests unpriced.
 	PriceCatalog PriceCatalogSource
@@ -562,6 +566,9 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		if !anonDone {
 			anonBody, anonErr = anonymizeBody(piiFilter, format, body)
 			anonDone = true
+			if anonErr == nil && p.PIISystemHint {
+				anonBody = p.withSystemHint(c.Context(), format, anonBody)
+			}
 		}
 		if errors.Is(anonErr, pii.ErrNativeUnsupported) {
 			return nil, errPIIUnsupported

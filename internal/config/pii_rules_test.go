@@ -79,3 +79,27 @@ func TestPIIGazetteerPacksValidate(t *testing.T) {
 		t.Error("unknown pack accepted")
 	}
 }
+
+// TestPIISystemHint verifies the default and an explicit false.
+func TestPIISystemHint(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want bool
+	}{
+		{"default", "\n    enabled: true\n", true},
+		{"explicit false", "\n    enabled: true\n    system_hint: false\n", false},
+		{"explicit true", "\n    enabled: true\n    system_hint: true\n", true},
+	} {
+		path := writeTemp(t, "voidllm.yaml", minimalValidYAMLWithPII(tc.yaml))
+		cfg, _, err := config.Load(path)
+		if err != nil {
+			t.Fatalf("%s: Load: %v", tc.name, err)
+		}
+		if got := cfg.Settings.PII.SystemHintEnabled(); got != tc.want {
+			t.Errorf("%s: SystemHintEnabled = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

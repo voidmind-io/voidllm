@@ -31,7 +31,7 @@ settings:
       names: false
 ```
 
-- **Check what is active.** At startup the log has one line, `pii anonymization enabled`, with the flags `checksums`, `german_ids`, `names`, `ip_addresses` and the number of custom patterns. It never contains any content.
+- **Check what is active.** At startup the log has one line, `pii anonymization enabled`, with the flags `checksums`, `german_ids`, `names`, `ip_addresses`, `system_hint` and the number of custom patterns. It never contains any content.
 - The word lists (`gazetteer.packs`) are unchanged and stay opt-in by name.
 
 > **Read the [limits](#what-it-does-not-protect) section before enabling this.** Identifier pseudonymization is frequently misunderstood, and the wrong mental model creates false confidence.
@@ -197,6 +197,8 @@ settings:
       names: true           # salutation/title, given name, cue phrase and email name rules
       ip_addresses: false   # IPv4 and IPv6, off because version strings look like addresses
 
+    system_hint: true       # fixed system prompt note that explains the placeholders to the model
+
     # optional: extra structured patterns on top of the built-ins
     patterns:
       - type: PASSPORT_NO
@@ -243,6 +245,19 @@ All four keys live under `settings.pii.rules` and are read only when `settings.p
 | `ip_addresses` | `false` | IPv4 and IPv6 addresses. Loopback, unspecified and broadcast addresses are skipped. Off by default because four-part numbers such as version strings are common in prompts. |
 
 These switches add detections, except that a number which used to match on format alone must now pass its check digit. A 16 digit number that fails the Luhn check, for example, is no longer replaced unless a cue word stands next to it. Set `checksums: false` to get the earlier behavior back.
+
+### System hint
+
+Small models sometimes read a placeholder such as `PII_NM_...` as a missing value ("I did not receive a first name"), comment on it, or change its case or spelling, which makes it impossible to restore. With `system_hint: true` (the default) VoidLLM adds a short note to the system prompt that tells the model to treat each placeholder as the real value, to copy it exactly and not to ask for the original, and that lists the type codes (`NM` name, `EM` email, `IB` IBAN, and so on).
+
+- **Where.** Chat completions: a separate new message is inserted directly after the leading run of `system` and `developer` messages, with the role of the last of them (so an upstream that only accepts `developer` never sees a `system` message). Without a leading instruction message a `system` message is inserted first. Your own messages are never modified. `/v1/messages` and `count_tokens`: appended to `system` (a string gets the text, an array gets one more text block without `cache_control`, so your own cache markers stay valid), or `system` is set when absent. `/v1/responses`: appended to `instructions`, or `instructions` is set when absent. With the Anthropic and Bedrock adapters the note ends up last in the provider's system prompt. The Gemini adapter maps `developer` messages to its system instruction like `system` messages, so the note is kept there too. Instruction messages that appear later in the conversation, after the first non-instruction message, are merged by the Anthropic, Bedrock and Gemini adapters into the system prompt after the note; a cache marker on such a later instruction block therefore sits after the note, which is fine because the note is fixed. The legacy `/v1/completions` endpoint (prompt based) gets no note because it has no system prompt.
+- **Every anonymizing hop, even if nothing was replaced.** The note is added on each hop where anonymization applies, including when a request contained no PII. Hops that are not anonymized (internal destinations, `pii_filter: false`) never get it.
+- **The text is fixed.** It is the same bytes for every request, every organization and every user, with no list of the types that actually occurred. Provider prompt caching works on an exact prefix; a note that varied per request would invalidate the cached prefix, including the whole conversation history behind it. The position is fixed as well.
+- **Token cost.** Roughly 170 to 190 tokens per request, depending on the model's tokenizer. The note is byte-identical, so once it is in place it does not break prompt caching. Turning it on, or upgrading to a version that has it, invalidates an already cached prefix once. Providers cache only prompts above their minimum length, so a short prompt may not be cached at all.
+- **Not scanned.** The note is added after anonymization, so it is never pseudonymized and never counts as PII.
+- **An aid, not a protection.** If the note cannot be inserted because the request has an unexpected shape, the anonymized request is forwarded without it. Nothing is rejected, and nothing about the request is logged.
+
+It is on by default, so existing PII deployments get the note after an upgrade. Set `system_hint: false` to turn it off.
 
 ### Extending the lists
 

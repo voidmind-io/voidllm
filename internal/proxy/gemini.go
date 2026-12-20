@@ -302,7 +302,7 @@ func (a *GeminiAdapter) TransformRequest(body []byte, _ Model) ([]byte, error) {
 
 		for _, m := range msgs {
 			switch m.Role {
-			case "system":
+			case "system", "developer":
 				// System content may be a plain string or a content-block array.
 				var text string
 				if err := jsonx.Unmarshal(m.Content, &text); err == nil {

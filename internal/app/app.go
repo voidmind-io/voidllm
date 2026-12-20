@@ -827,6 +827,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 			return nil, fmt.Errorf("pii engine: %w", piiErr)
 		}
 		proxyHandler.PIIEngine = piiEngine
+		proxyHandler.PIISystemHint = cfg.Settings.PII.SystemHintEnabled()
 	}
 
 	loginThrottle := auth.NewLoginThrottle()
@@ -2214,6 +2215,7 @@ func buildPIIEngine(encKey []byte, cfg config.PIIConfig, log *slog.Logger) (*pii
 		slog.Bool("german_ids", cfg.Rules.GermanIDsEnabled()),
 		slog.Bool("names", cfg.Rules.NamesEnabled()),
 		slog.Bool("ip_addresses", cfg.Rules.IPAddressesEnabled()),
+		slog.Bool("system_hint", cfg.SystemHintEnabled()),
 		slog.Int("custom_patterns", len(cfg.Patterns)),
 	)
 	return pii.NewEngine(piiSecret, detectors), nil

@@ -377,6 +377,7 @@ settings:
   #     german_ids: true            # German identifier recognizers, tax ID check digit
   #     names: true                 # salutation/title, given name, cue phrase and email name rules
   #     ip_addresses: false         # IPv4/IPv6 detection
+  #   system_hint: true             # fixed system prompt note that explains the placeholders to the model
   #   gazetteer:                    # term lists, opt-in
   #     enabled: false
   #     packs: [de-firstnames-large, en-firstnames, de-surnames, en-surnames, de-places, en-places]
