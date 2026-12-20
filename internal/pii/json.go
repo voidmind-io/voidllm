@@ -227,37 +227,7 @@ func scanForDuplicateKeys(dec *json.Decoder) (bool, error) {
 // re-serialized, or replace returns an error. Error messages never contain
 // body content or PII values.
 func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ, value string) (string, error)) ([]byte, error) {
-	detect := func(text string) (string, bool, error) {
-		var spans []Span
-		for _, d := range detectors {
-			found, err := d.Find(text)
-			if err != nil {
-				return "", false, err
-			}
-			spans = append(spans, found...)
-		}
-		if len(spans) == 0 {
-			return text, false, nil
-		}
-		// Sort and de-overlap merged spans from all detectors.
-		// Primary: Start ascending. Secondary: End descending (longest first).
-		// Tertiary: Type ascending — ensures fully-identical intervals (same
-		// Start and End, different Type) always produce the same winner in
-		// deOverlap regardless of detector ordering or input order, making
-		// multi-turn pseudonym assignment fully deterministic.
-		sort.Slice(spans, func(i, j int) bool {
-			if spans[i].Start != spans[j].Start {
-				return spans[i].Start < spans[j].Start
-			}
-			if spans[i].End != spans[j].End {
-				return spans[i].End > spans[j].End // longest first on tie
-			}
-			return spans[i].Type < spans[j].Type // stable type tie-break
-		})
-		spans = deOverlap(spans)
-		out, touched, err := replaceSpansInText(text, spans, replace)
-		return out, touched, err
-	}
+	detect := newDetectFunc(detectors, replace)
 
 	// Fix #3: reject any body that contains duplicate JSON object keys anywhere
 	// in the document (recursive, all nesting levels). A body with duplicate keys
@@ -1363,6 +1333,44 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 		return nil, errors.New("pii: request body could not be processed for anonymization")
 	}
 	return out, nil
+}
+
+// newDetectFunc returns the shared text scanner used by every request walker.
+// For a text it runs all detectors, sorts and de-overlaps the merged spans and
+// replaces them with the pseudonyms returned by replace. It reports the
+// rewritten text and whether anything was replaced.
+func newDetectFunc(detectors []Detector, replace func(typ, value string) (string, error)) func(string) (string, bool, error) {
+	return func(text string) (string, bool, error) {
+		var spans []Span
+		for _, d := range detectors {
+			found, err := d.Find(text)
+			if err != nil {
+				return "", false, err
+			}
+			spans = append(spans, found...)
+		}
+		if len(spans) == 0 {
+			return text, false, nil
+		}
+		// Sort and de-overlap merged spans from all detectors.
+		// Primary: Start ascending. Secondary: End descending (longest first).
+		// Tertiary: Type ascending — ensures fully-identical intervals (same
+		// Start and End, different Type) always produce the same winner in
+		// deOverlap regardless of detector ordering or input order, making
+		// multi-turn pseudonym assignment fully deterministic.
+		sort.Slice(spans, func(i, j int) bool {
+			if spans[i].Start != spans[j].Start {
+				return spans[i].Start < spans[j].Start
+			}
+			if spans[i].End != spans[j].End {
+				return spans[i].End > spans[j].End // longest first on tie
+			}
+			return spans[i].Type < spans[j].Type // stable type tie-break
+		})
+		spans = deOverlap(spans)
+		out, touched, err := replaceSpansInText(text, spans, replace)
+		return out, touched, err
+	}
 }
 
 // replaceSpansInText substitutes the given non-overlapping, Start-sorted

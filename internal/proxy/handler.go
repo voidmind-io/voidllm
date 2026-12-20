@@ -139,6 +139,14 @@ const attachmentsNotAnonymizableMessage = "attachments cannot be sent while PII 
 // applies to it but the anonymizer rejected the request. Nothing was sent.
 var errPIIAnonymizeFailed = errors.New("pii anonymization failed")
 
+// errPIIUnsupported marks a deployment skipped because anonymization applies
+// to it and the request uses a feature that cannot work with it (context
+// compaction). Nothing was sent.
+var errPIIUnsupported = errors.New("request feature unsupported with pii anonymization")
+
+// piiUnsupportedMessage is the static client message for errPIIUnsupported.
+const piiUnsupportedMessage = "context compaction is not supported while PII anonymization is active for this model"
+
 // errUpstreamFailed records that an upstream answered a hop with a retryable
 // failure whose response was discarded to continue the fallback chain.
 var errUpstreamFailed = errors.New("upstream failed")
@@ -154,7 +162,7 @@ func routingErrRank(err error) int {
 		errors.Is(err, errBedrockCredentials):
 		// Local failures: nothing was sent upstream.
 		return 1
-	case errors.Is(err, errAttachmentsNotAnonymizable), errors.Is(err, errPIIAnonymizeFailed):
+	case errors.Is(err, errAttachmentsNotAnonymizable), errors.Is(err, errPIIAnonymizeFailed), errors.Is(err, errPIIUnsupported):
 		return 2
 	}
 	return 3
@@ -430,10 +438,9 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// it instead of requestedModelName so a client-chosen id never reaches them.
 	requestedEntryName := model.Name
 
-	// Native endpoints are forwarded without adapter translation and without
-	// PII scanning. Narrow the model to the deployments that can serve the
-	// endpoint; a model with none is a clean client error, never an upstream
-	// call.
+	// Native endpoints are forwarded without adapter translation. Narrow the
+	// model to the deployments that can serve the endpoint; a model with none
+	// is a clean client error, never an upstream call.
 	maxFallbackDepth := p.FallbackMaxDepth
 	usable, block := p.endpointUsableModel(model, format, upstreamPath)
 	switch block {
@@ -445,9 +452,6 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			return apierror.SendProxy(c, fiber.StatusBadRequest,
 				"bad_request", "endpoint not supported for this model")
 		}
-	case nativePIIBlocked:
-		return apierror.SendProxy(c, fiber.StatusBadRequest,
-			"bad_request", "not available while PII filtering is enabled for this model")
 	default:
 		// The price is fixed here, over the deployments that can serve this
 		// endpoint, and travels with the model to billing.
@@ -489,7 +493,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// is rejected with 422.
 	var piiFilter *pii.Filter
 	var anonBody []byte // anonymized body; set lazily by pickBody
-	if p.PIIEngine != nil && !format.native() {
+	if p.PIIEngine != nil {
 		// OrgID is always non-empty for authenticated requests because the auth
 		// middleware (internal/auth) validates the API key and rejects requests
 		// with no matching key. The only path with a nil keyInfo is test code or
@@ -543,7 +547,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			return false
 		}
 		if !attachmentsScanned {
-			hasAttachments = chatBodyHasAttachments(body)
+			hasAttachments = bodyHasAttachments(format, body)
 			attachmentsScanned = true
 		}
 		return hasAttachments
@@ -556,8 +560,11 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			return nil, errAttachmentsNotAnonymizable
 		}
 		if !anonDone {
-			anonBody, anonErr = piiFilter.AnonymizeJSON(body)
+			anonBody, anonErr = anonymizeBody(piiFilter, format, body)
 			anonDone = true
+		}
+		if errors.Is(anonErr, pii.ErrNativeUnsupported) {
+			return nil, errPIIUnsupported
 		}
 		if anonErr != nil {
 			return nil, errPIIAnonymizeFailed
@@ -720,6 +727,10 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 				return apierror.SendProxy(c, fiber.StatusBadRequest,
 					"bad_request", "endpoint not supported for this model")
 			}
+			if errors.Is(finalErr, errPIIUnsupported) {
+				return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
+					"pii_policy", piiUnsupportedMessage)
+			}
 			if errors.Is(finalErr, errPIIAnonymizeFailed) {
 				return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
 					"pii_policy", "request rejected by PII policy")
@@ -737,6 +748,13 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		metrics.CircuitBreakerRejectionsTotal.WithLabelValues(currentModel.Name).Inc()
 		return apierror.SendProxy(c, fiber.StatusServiceUnavailable,
 			"circuit_open", "upstream temporarily unavailable")
+	}
+
+	// Only the hop that answered decides whether pseudonyms must be restored: a
+	// fallback without anonymization received the original and its response
+	// holds no pseudonyms of an earlier, failed attempt.
+	if piiFilter != nil && !shouldAnonymize(usedDep, currentModel) {
+		piiFilter = nil
 	}
 
 	if isStreamingResponse(resp, adapter) {
@@ -1788,6 +1806,14 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 		// passthrough is used with zero overhead.
 		needsContentRestore := filter != nil && filter.Touched()
 
+		// nativeRestorer restores pseudonyms in a native Messages or Responses
+		// stream. It sits in the raw passthrough loop below and replaces the
+		// verbatim line forwarding there; nil when nothing was pseudonymized.
+		var nativeRestorer *pii.NativeStreamRestorer
+		if nat != nil && needsContentRestore {
+			nativeRestorer = pii.NewNativeStreamRestorer(filter, nativePIIFormat(format))
+		}
+
 		var ttftMS *int
 		firstChunk := true
 		// streamIncomplete is true when the streaming loop ended without a clean
@@ -1799,7 +1825,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 		// nativeOK is true when a native stream ended on its clean terminal event.
 		nativeOK := false
 
-		if needsContentRestore {
+		if needsContentRestore && nat == nil {
 			// Incremental PII restore path (Stage 0b).
 			//
 			// StreamRestorer maintains a per-choice rolling carry buffer of at
@@ -2075,6 +2101,15 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			// nativeKind is the terminal classification of a native stream once
 			// its terminal event has been fully written to the client.
 			nativeKind := termNone
+			// policyAborted is true when nativeRestorer rejected the stream
+			// (protocol violation, pseudonym that cannot be restored safely, size
+			// cap). A content-free error event is written and nothing more.
+			policyAborted := false
+			// restoredBytes counts the raw upstream bytes fed to nativeRestorer.
+			restoredBytes := 0
+			// restorerTerminal is true when nativeRestorer emitted the terminal
+			// event of the stream.
+			restorerTerminal := false
 
 		plainScanLoop:
 			for scanner.Scan() {
@@ -2161,6 +2196,10 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 				// not be separated by proxy-inserted blank lines. With ScanLines,
 				// LF-framed streams are forwarded byte-for-byte, CRLF is normalized
 				// to LF, and lone-CR framing is not supported.
+				//
+				// A native stream whose request was pseudonymized goes through
+				// nativeRestorer instead: it re-emits whole events, so the
+				// upstream lines are fed to it and its output is written.
 				if len(line) > 0 {
 					rawEventOpen = true
 					fieldName, _, _ := bytes.Cut(line, []byte(":"))
@@ -2177,17 +2216,41 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 					}
 				}
 
-				if _, err := w.Write(line); err != nil {
-					clientDisconnected = true
-					break plainScanLoop
-				}
-				if err := w.WriteByte('\n'); err != nil {
-					clientDisconnected = true
-					break plainScanLoop
-				}
-				if err := w.Flush(); err != nil {
-					clientDisconnected = true
-					break plainScanLoop
+				if nativeRestorer != nil {
+					restoredBytes += len(line) + 1
+					if restoredBytes > maxRespBody {
+						p.Log.LogAttrs(context.Background(), slog.LevelWarn,
+							"pii: aggregate input stream size limit exceeded; stream aborted to prevent memory exhaustion")
+						policyAborted = true
+						break plainScanLoop
+					}
+					outLines, restorerDone, pushErr := nativeRestorer.Push(line)
+					if pushErr != nil {
+						p.Log.LogAttrs(context.Background(), slog.LevelWarn,
+							"pii: native stream restore error; stream aborted to prevent pseudonym leak",
+							slog.String("error", pushErr.Error()),
+						)
+						policyAborted = true
+						break plainScanLoop
+					}
+					if !writeNativeLines(w, outLines) {
+						clientDisconnected = true
+						break plainScanLoop
+					}
+					restorerTerminal = restorerTerminal || restorerDone
+				} else {
+					if _, err := w.Write(line); err != nil {
+						clientDisconnected = true
+						break plainScanLoop
+					}
+					if err := w.WriteByte('\n'); err != nil {
+						clientDisconnected = true
+						break plainScanLoop
+					}
+					if err := w.Flush(); err != nil {
+						clientDisconnected = true
+						break plainScanLoop
+					}
 				}
 
 				if len(line) == 0 {
@@ -2196,6 +2259,11 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 						// Native streams end on their own terminal event; a
 						// trailing [DONE] is neither required nor meaningful.
 						kind := nat.endEvent()
+						if kind == termNone && restorerTerminal {
+							// The restorer ended the stream on an event the usage
+							// observer did not classify: treat it as a failure.
+							kind = termFailed
+						}
 						isTerminalEvent = rawEventOpen && kind != termNone
 						if isTerminalEvent {
 							nativeKind = kind
@@ -2215,18 +2283,46 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			// that event before classification so any injected abort event starts
 			// at a fresh boundary. A lone [DONE] event becomes terminal only after
 			// this successfully writes and flushes its missing separator.
-			if adapter == nil && !clientDisconnected && !terminalSeen && rawEventOpen {
-				if err := w.WriteByte('\n'); err != nil {
+			if adapter == nil && !clientDisconnected && !terminalSeen && !policyAborted && rawEventOpen {
+				closed := true
+				if nativeRestorer != nil {
+					// The restorer re-emits whole events: a blank line completes
+					// and flushes the last one.
+					outLines, restorerDone, pushErr := nativeRestorer.Push(nil)
+					switch {
+					case pushErr != nil:
+						p.Log.LogAttrs(context.Background(), slog.LevelWarn,
+							"pii: native stream restore error; stream aborted to prevent pseudonym leak",
+							slog.String("error", pushErr.Error()),
+						)
+						policyAborted = true
+						closed = false
+					case !writeNativeLines(w, outLines):
+						clientDisconnected = true
+						closed = false
+					default:
+						restorerTerminal = restorerTerminal || restorerDone
+					}
+				} else if err := w.WriteByte('\n'); err != nil {
 					clientDisconnected = true
+					closed = false
 				} else if err := w.Flush(); err != nil {
 					clientDisconnected = true
-				} else if nat != nil {
-					if kind := nat.endEvent(); kind != termNone {
-						nativeKind = kind
+					closed = false
+				}
+				if closed {
+					if nat != nil {
+						kind := nat.endEvent()
+						if kind == termNone && restorerTerminal {
+							kind = termFailed
+						}
+						if kind != termNone {
+							nativeKind = kind
+							terminalSeen = true
+						}
+					} else if rawEventDataLines == 1 && rawEventHasDoneLine {
 						terminalSeen = true
 					}
-				} else if rawEventDataLines == 1 && rawEventHasDoneLine {
-					terminalSeen = true
 				}
 			}
 
@@ -2235,11 +2331,15 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			// terminal event is still captured and charged. The read is bounded by
 			// nativeDisconnectDrain; the stream timer above bounds it by the
 			// remaining stream deadline.
-			if clientDisconnected && nat != nil && !terminalSeen {
+			//
+			// The same drain runs after a PII policy abort, which also stops the
+			// forwarding while the upstream has already consumed the tokens.
+			if (clientDisconnected || policyAborted) && nat != nil && !terminalSeen {
 				// Free a half-open probe slot now rather than after the drain.
 				// A client disconnect is a neutral outcome; clearing breaker
-				// keeps the switch below from recording a second one.
-				if breaker != nil {
+				// keeps the switch below from recording a second one. A policy
+				// abort keeps the breaker: the upstream broke the protocol.
+				if clientDisconnected && breaker != nil {
 					breaker.RecordNeutral()
 					breaker = nil
 				}
@@ -2281,6 +2381,16 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 				// untouched here (a disconnect has its own usage semantics,
 				// handled by the breaker switch below, not the incomplete/502
 				// path).
+
+			case policyAborted:
+				// Case 1b: nativeRestorer refused to forward the stream. A
+				// content-free error event ends it; the breaker records the
+				// upstream protocol violation below (default branch).
+				if writeFormatPIIAbortEvent(w, format) {
+					streamIncomplete = true
+				} else {
+					clientDisconnected = true
+				}
 
 			case plainAborted:
 				// Case 2: the adapter transform reported
@@ -2515,8 +2625,25 @@ func (p *ProxyHandler) handleBufferedResponse(c fiber.Ctx, resp *http.Response, 
 	// any pseudonym — and when it did, restoring is the correct behaviour.
 	// filter.Touched() guards against the cost of building the Replacer on
 	// requests where no PII was detected.
+	//
+	// Native bodies are restored value by value (see Filter.RestoreNative): a
+	// raw byte replace would corrupt the JSON when an original value needs
+	// escaping, and would also rewrite provider-signed reasoning content.
 	if filter != nil && filter.Touched() {
-		finalBody = filter.Restore(finalBody)
+		if format.native() {
+			restored, restoreErr := filter.RestoreNative(finalBody)
+			if restoreErr != nil {
+				p.Log.LogAttrs(c.Context(), slog.LevelWarn,
+					"pii: native response withheld; restore failed",
+					slog.String("model", model.Name),
+				)
+				return apierror.SendProxy(c, fiber.StatusBadGateway,
+					"pii_restore_aborted", "response withheld by PII policy")
+			}
+			finalBody = restored
+		} else {
+			finalBody = filter.Restore(finalBody)
+		}
 	}
 
 	if err := c.Send(finalBody); err != nil {

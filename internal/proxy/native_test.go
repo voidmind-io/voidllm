@@ -322,19 +322,19 @@ func TestNativeUsableModel(t *testing.T) {
 		t.Errorf("vllm for responses: block = %d, want usable", block)
 	}
 
-	// With the PII engine active, a public destination is blocked unless PII
-	// filtering is explicitly turned off for it.
+	// PII anonymization does not narrow the deployments: native requests are
+	// pseudonymized per hop like chat requests.
 	h.PIIEngine = newTestPIIEngine(t)
-	if _, block := h.nativeUsableModel(vllm, formatResponses); block != nativePIIBlocked {
-		t.Errorf("public destination with PII engine: block = %d, want PII-blocked", block)
+	if _, block := h.nativeUsableModel(vllm, formatResponses); block != nativeUsable {
+		t.Errorf("public destination with PII engine: block = %d, want usable", block)
 	}
 	vllm.PIIFilter = &off
 	if _, block := h.nativeUsableModel(vllm, formatResponses); block != nativeUsable {
 		t.Errorf("pii_filter=false: block = %d, want usable", block)
 	}
 
-	// Multi-deployment: incompatible and PII-bound deployments are dropped, the
-	// rest is kept, and the input model is not modified.
+	// Multi-deployment: provider-incompatible deployments are dropped, the rest
+	// is kept whatever its PII setting, and the input model is not modified.
 	h.Router = stubPicker{}
 	multi := Model{Name: "multi", Provider: "anthropic", Deployments: []Deployment{
 		{Name: "a", Provider: "openai"},
@@ -342,15 +342,14 @@ func TestNativeUsableModel(t *testing.T) {
 		{Name: "c", Provider: "anthropic"},
 	}}
 	usable, block := h.nativeUsableModel(multi, formatMessages)
-	if block != nativeUsable || len(usable.Deployments) != 1 || usable.Deployments[0].Name != "b" {
-		t.Errorf("multi: block = %d, deployments = %+v, want only b", block, usable.Deployments)
+	if block != nativeUsable || len(usable.Deployments) != 2 || usable.Deployments[0].Name != "b" || usable.Deployments[1].Name != "c" {
+		t.Errorf("multi: block = %d, deployments = %+v, want b and c", block, usable.Deployments)
 	}
 	if len(multi.Deployments) != 3 {
 		t.Errorf("input model was modified: %d deployments", len(multi.Deployments))
 	}
-	if _, block := h.nativeUsableModel(multi, formatResponses); block != nativePIIBlocked {
-		// only deployment a (openai) is provider-compatible, and it is public.
-		t.Errorf("multi for responses: block = %d, want PII-blocked", block)
+	if usable, block := h.nativeUsableModel(multi, formatResponses); block != nativeUsable || len(usable.Deployments) != 1 || usable.Deployments[0].Name != "a" {
+		t.Errorf("multi for responses: block = %d, deployments = %+v, want only a", block, usable.Deployments)
 	}
 	onlyOpenAI := Model{Name: "x", Provider: "openai", Deployments: []Deployment{{Name: "a", Provider: "openai"}}}
 	if _, block := h.nativeUsableModel(onlyOpenAI, formatMessages); block != nativeProviderBlocked {
@@ -778,26 +777,5 @@ func TestNative_AuthEnvelopeOnMessages(t *testing.T) {
 	status, _, body = rig.do(t, http.MethodPost, "/v1/responses", `{"model":"native-model"}`, nil)
 	if status != http.StatusUnauthorized || !strings.Contains(body, `"code":"unauthorized"`) {
 		t.Errorf("responses without key must keep the standard envelope: status %d body %s", status, body)
-	}
-}
-
-func TestNative_PIIEngineBlocksPublicDestination(t *testing.T) {
-	t.Parallel()
-	var hits atomic.Int32
-	rig := newNativeRig(t, "anthropic", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"usage":{"input_tokens":1,"output_tokens":1}}`)
-	}))
-	rig.h.PIIEngine = newTestPIIEngine(t)
-
-	status, _, body := rig.do(t, http.MethodPost, "/v1/messages",
-		`{"model":"native-model","messages":[{"role":"user","content":"mail me at `+piiTestEmail+`"}]}`,
-		map[string]string{"x-api-key": rig.key})
-	if status != http.StatusBadRequest || !strings.Contains(body, "not available while PII filtering is enabled for this model") {
-		t.Errorf("status = %d, body = %s", status, body)
-	}
-	if hits.Load() != 0 {
-		t.Errorf("upstream was contacted %d times with PII filtering active", hits.Load())
 	}
 }
