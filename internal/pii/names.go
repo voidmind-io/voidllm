@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -190,6 +191,10 @@ var genericLocalParts = map[string]struct{}{
 type NameDetector struct {
 	core  *Lexicon
 	extra *Lexicon
+	// common holds the German core given names. A name on it that is also an
+	// ordinary word ("Peter", "Anna") is still evidence on its own, because
+	// its use as a given name is far more frequent than its other meanings.
+	common *Lexicon
 }
 
 // NewNameDetector builds a NameDetector. The small embedded given name lists
@@ -197,6 +202,7 @@ type NameDetector struct {
 // the selected large packs and may be nil.
 func NewNameDetector(extra *Lexicon) (*NameDetector, error) {
 	core := newLexicon()
+	common := newLexicon()
 	for _, path := range corePackPaths {
 		f, err := embeddedPacks.Open(path)
 		if err != nil {
@@ -208,8 +214,11 @@ func NewNameDetector(extra *Lexicon) (*NameDetector, error) {
 			return nil, fmt.Errorf("pii: names: %w", err)
 		}
 		core.add(g)
+		if path == commonPackPath {
+			common.add(g)
+		}
 	}
-	return &NameDetector{core: core, extra: extra}, nil
+	return &NameDetector{core: core, extra: extra, common: common}, nil
 }
 
 // flags returns the combined lexicon flags of a folded word.
@@ -524,10 +533,53 @@ func (st *nameState) isFirstName(i int) bool {
 	return true
 }
 
+// wordPrimaryNames are given names on the German core list whose everyday
+// word reading is at least as common as the name reading: the month August,
+// "Ernst" (earnest), "Frank" (frank), "Wolf", "Roman" (novel), "Mark"
+// (currency), "Christian", "Max" (maximum), "Beat" (beat), "Else"
+// (else), "Iris", "Jasmin", "Rosa" (pink), "Kai" (quay), "Marina" and "Pascal"
+// (unit and language). They anchor a family name only next to a known family
+// name. The other colliding core names ("Peter", "Anna", "Klaus", "Martin",
+// "Tom", ...) are mostly used as given names and keep the exemption.
+var wordPrimaryNames = map[string]struct{}{
+	"august": {}, "beat": {}, "christian": {}, "else": {}, "ernst": {}, "frank": {}, "iris": {},
+	"jasmin": {}, "kai": {}, "marina": {}, "mark": {}, "max": {}, "pascal": {}, "roman": {},
+	"rosa": {}, "wolf": {},
+}
+
+// nounPhraseOpeners are the lower case words that open a noun phrase or a time
+// expression. A capitalized pair right after one of them ("im August Termin",
+// "der Ernst Lage") is a noun phrase, not a given name with a family name.
+var nounPhraseOpeners = map[string]struct{}{
+	"im": {}, "am": {}, "um": {}, "ab": {}, "bis": {}, "seit": {}, "ende": {}, "anfang": {}, "mitte": {},
+	"der": {}, "die": {}, "das": {}, "den": {}, "dem": {}, "des": {}, "ein": {}, "eine": {}, "einen": {},
+	"einem": {}, "einer": {}, "zum": {}, "zur": {}, "vom": {}, "beim": {}, "the": {}, "a": {}, "an": {},
+	"in": {}, "on": {}, "of": {},
+}
+
 // firstNameCollides reports whether a known given name is also an ordinary
 // word, so it is no evidence without a known family name next to it.
 func (st *nameState) firstNameCollides(i int) bool {
 	return st.d.flags(st.low[i])&lexFirstColl != 0
+}
+
+// collidingAnchor reports whether the colliding given name at token i may
+// anchor a name without a known family name: it is on the German core list,
+// it is not word-primary and no determiner, preposition or time word stands
+// directly before it in the same sentence.
+func (st *nameState) collidingAnchor(i int) bool {
+	if st.d.common.lookup(st.low[i])&lexFirst == 0 {
+		return false
+	}
+	if _, word := wordPrimaryNames[st.low[i]]; word {
+		return false
+	}
+	if i > 0 && !strings.ContainsAny(st.text[st.toks[i-1].end:st.toks[i].start], ".?!:\n\r") {
+		if _, opener := nounPhraseOpeners[st.low[i-1]]; opener {
+			return false
+		}
+	}
+	return true
 }
 
 // isSurname reports whether token i is a known family name.
@@ -582,10 +634,18 @@ func (st *nameState) parseName(k int, allowCaps, greedy bool) (int, bool) {
 // every capitalized word of the span that is not an ordinary word or a place
 // is looked for elsewhere in the text.
 func (st *nameState) addSpan(first, last int) {
+	st.addSpanSeeding(first, last, last)
+}
+
+// addSpanSeeding records tokens first..last as a NAME span like addSpan, but
+// seeds propagation only from tokens first..seedLast. A name that rests on weak
+// evidence passes its anchor as seedLast, so its other words do not mask every
+// later occurrence of an ordinary word.
+func (st *nameState) addSpanSeeding(first, last, seedLast int) {
 	st.spans = append(st.spans, Span{Start: st.toks[first].start, End: st.toks[last].end, Type: "NAME"})
 	for k := first; k <= last; k++ {
 		st.used[k] = true
-		if st.toks[k].runes < 3 || !st.toks[k].capital {
+		if k > seedLast || st.toks[k].runes < 3 || !st.toks[k].capital {
 			continue
 		}
 		if st.d.flags(st.low[k])&(lexFirstColl|lexSurnameColl|lexPlace) == 0 {
@@ -594,7 +654,12 @@ func (st *nameState) addSpan(first, last int) {
 	}
 }
 
-// applyFirstNames finds a known given name followed by a capitalized word.
+// applyFirstNames finds a known given name followed by a capitalized word,
+// separated by spaces or no-break spaces. The family name may be written in
+// capitals. A given name that is also an ordinary word needs a known family
+// name next to it, unless it is a name-primary core name (see
+// collidingAnchor). Only a known family name seeds propagation: without one
+// the second word is a guess and must not mask its other occurrences.
 func (st *nameState) applyFirstNames() {
 	for i := 0; i+1 < len(st.toks); i++ {
 		t := st.toks[i]
@@ -605,23 +670,71 @@ func (st *nameState) applyFirstNames() {
 			continue
 		}
 		nxt := i + 1
-		if !st.singleSpace(i, nxt) {
+		if !st.blankGap(i, nxt) {
 			continue
 		}
 		z := st.nameStart(nxt)
-		if z < 0 || z >= len(st.toks) || !st.nameWord(z, false) || st.used[z] {
+		if z < 0 || z >= len(st.toks) || st.used[z] || st.attached(z) || st.inEmail(st.toks[z].start) {
 			continue
 		}
-		if st.firstNameCollides(i) && !st.isStrongSurname(z) {
+		shout := st.toks[z].allCaps
+		if !st.nameWord(z, shout) || (shout && st.letterCount(z) < 4) {
 			continue
 		}
-		end, ok := st.parseName(i, false, false)
-		if !ok || end <= i {
+		strong := st.isStrongSurname(z)
+		if st.firstNameCollides(i) && !strong && !st.collidingAnchor(i) {
 			continue
 		}
-		st.addSpan(i, end)
+		end := z
+		if !shout {
+			var ok bool
+			if end, ok = st.parseName(z, false, false); !ok {
+				continue
+			}
+		}
+		if strong {
+			st.addSpan(i, end)
+		} else {
+			st.addSpanSeeding(i, end, -1)
+		}
 		i = end
 	}
+}
+
+// blankGap reports whether tokens a and b are separated only by spaces and
+// no-break spaces, at least one of them.
+func (st *nameState) blankGap(a, b int) bool {
+	gap := st.text[st.toks[a].end:st.toks[b].start]
+	return gap != "" && strings.Trim(gap, " \u00a0") == ""
+}
+
+// letterCount returns the number of letters of token i.
+func (st *nameState) letterCount(i int) int {
+	n := 0
+	for _, r := range st.text[st.toks[i].start:st.toks[i].end] {
+		if unicode.IsLetter(r) {
+			n++
+		}
+	}
+	return n
+}
+
+// attached reports whether token i is glued to an email or web address: an at
+// sign or a plus sign follows it, or a full stop and a letter, as in
+// "mueller@example.com", "mueller+tag@example.com" or "Example.COM".
+func (st *nameState) attached(i int) bool {
+	rest := st.text[st.toks[i].end:]
+	if rest == "" {
+		return false
+	}
+	switch rest[0] {
+	case '@', '+':
+		return true
+	case '.':
+		r, _ := utf8.DecodeRuneInString(rest[1:])
+		return unicode.IsLetter(r)
+	}
+	return false
 }
 
 // applyCues finds cue phrases followed by a name.
