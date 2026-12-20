@@ -464,13 +464,19 @@ var responsesLaneSpec = map[string]struct {
 	"response.output_text.delta":             {"o", false, true},
 	"response.refusal.delta":                 {"r", false, true},
 	"response.function_call_arguments.delta": {"a", true, false},
+	"response.custom_tool_call_input.delta":  {"c", false, false},
 }
 
-// responsesDoneLane maps a closing event type to the lane kind it ends.
-var responsesDoneLane = map[string]string{
-	"response.output_text.done":             "o",
-	"response.refusal.done":                 "r",
-	"response.function_call_arguments.done": "a",
+// responsesDoneLane maps a closing event type to the lane kind it ends and
+// whether the lane is addressed by content index.
+var responsesDoneLane = map[string]struct {
+	kind    string
+	content bool
+}{
+	"response.output_text.done":             {"o", true},
+	"response.refusal.done":                 {"r", true},
+	"response.function_call_arguments.done": {"a", false},
+	"response.custom_tool_call_input.done":  {"c", false},
 }
 
 // handleResponsesEvent processes one OpenAI Responses event.
@@ -512,20 +518,20 @@ func (s *NativeStreamRestorer) handleResponsesEvent(typ string, payload []byte, 
 		// pseudonym across events.
 		return nil, false, errStreamAborted
 	}
-	if kind, ok := responsesDoneLane[typ]; ok {
+	if spec, ok := responsesDoneLane[typ]; ok {
 		oi, okO := intField(ev, "output_index")
 		if !okO {
 			return nil, false, errStreamAborted
 		}
 		ci := -1
-		if kind != "a" {
+		if spec.content {
 			c, okC := intField(ev, "content_index")
 			if !okC {
 				return nil, false, errStreamAborted
 			}
 			ci = c
 		}
-		key := responsesLaneKey(kind, oi, ci)
+		key := responsesLaneKey(spec.kind, oi, ci)
 		return s.closeThenRestore(typ, payload, ev, func(k string) bool { return k == key })
 	}
 	out, err := s.restored(typ, payload)

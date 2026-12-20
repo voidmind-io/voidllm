@@ -489,6 +489,33 @@ func TestNativeStream_Responses_FunctionArguments(t *testing.T) {
 	}
 }
 
+func TestNativeStream_Responses_CustomToolInput(t *testing.T) {
+	t.Parallel()
+	f, ps := nativeFilterWith(t, "EMAIL", nativeTestEmail)
+	input := "*** Add File: notes.txt\n+owner \"" + ps[0] + "\"\n"
+	for _, frags := range splitVariants(input) {
+		evs := []sseEvent{}
+		for i, fr := range frags {
+			evs = append(evs, sseEvent{"response.custom_tool_call_input.delta", fmt.Sprintf(`{"type":"response.custom_tool_call_input.delta","sequence_number":%d,"item_id":"ctc_1","output_index":3,"delta":%s}`, i, nativeJSONString(t, fr))})
+		}
+		evs = append(evs,
+			sseEvent{"response.custom_tool_call_input.done", `{"type":"response.custom_tool_call_input.done","sequence_number":99,"item_id":"ctc_1","output_index":3,"input":` + nativeJSONString(t, input) + `}`},
+			sseEvent{"response.completed", `{"type":"response.completed","response":{"output":[{"type":"custom_tool_call","name":"apply_patch","input":` + nativeJSONString(t, input) + `}]}}`})
+		out, terminal, err := feedNative(NewNativeStreamRestorer(f, NativeResponses), evs)
+		if err != nil || !terminal {
+			t.Fatalf("frags %q: terminal=%v err=%v", frags, terminal, err)
+		}
+		want := "*** Add File: notes.txt\n+owner \"" + nativeTestEmail + "\"\n"
+		got := deltaText(t, clientEvents(t, out), "response.custom_tool_call_input.delta", "", "delta")
+		if got != want || strings.Contains(out, "PII_") {
+			t.Fatalf("frags %q: input = %q (leak: %v)", frags, got, strings.Contains(out, "PII_"))
+		}
+		if done := deltaText(t, clientEvents(t, out), "response.custom_tool_call_input.done", "", "input"); done != want {
+			t.Fatalf("frags %q: done input = %q", frags, done)
+		}
+	}
+}
+
 func TestNativeStream_Responses_ReasoningVerbatim(t *testing.T) {
 	t.Parallel()
 	f, ps := nativeFilterWith(t, "EMAIL", nativeTestEmail)

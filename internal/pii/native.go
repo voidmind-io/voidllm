@@ -634,6 +634,28 @@ func (w *nativeWalker) responsesItem(m map[string]jsonx.RawMessage) (bool, error
 		}
 		did, err := w.rest(m, "type", "output")
 		return changed || did, err
+	case "custom_tool_call":
+		if err := w.name(m, "name"); err != nil {
+			return false, err
+		}
+		changed, err := field(m, "input", w.text)
+		if err != nil {
+			return false, err
+		}
+		did, err := w.rest(m, "type", "name", "input")
+		return changed || did, err
+	case "custom_tool_call_output":
+		changed, err := field(m, "output", func(o jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+			if isJSONString(o) {
+				return w.text(o)
+			}
+			return w.array(o, w.responsesPart)
+		})
+		if err != nil {
+			return false, err
+		}
+		did, err := w.rest(m, "type", "output")
+		return changed || did, err
 	case "reasoning":
 		return false, w.reasoningItem(m)
 	}
@@ -700,12 +722,13 @@ func (w *nativeWalker) reasoningItem(m map[string]jsonx.RawMessage) error {
 	return nil
 }
 
-// responsesTools walks tools[]: only function tools are supported.
+// responsesTools walks tools[]: function tools and custom (freeform) tools are
+// supported; hosted tools are not.
 func (w *nativeWalker) responsesTools(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
 	return w.array(raw, func(e jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
 		return w.object(e, func(m map[string]jsonx.RawMessage) (bool, error) {
 			typ, err := typeOf(m)
-			if err != nil || typ != "function" {
+			if err != nil || (typ != "function" && typ != "custom") {
 				return false, errNativeBody
 			}
 			if err := w.name(m, "name"); err != nil {
