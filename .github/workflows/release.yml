@@ -62,13 +62,15 @@ jobs:
         run: |
           IMG=ghcr.io/voidmind-io/voidllm
           # Stable releases get the immutable version tag plus :latest.
-          # Pre-releases (v*-beta.N) get the version tag plus a floating :beta,
-          # and NEVER :latest — so users on :latest stay on stable.
+          # Pre-releases get the version tag plus a floating :alpha, :beta or :rc
+          # (scripts/release-channel.sh), and NEVER :latest, so users on :latest
+          # stay on stable. Other pre-release identifiers get the version tag only.
+          CHANNEL="$(bash scripts/release-channel.sh "$VERSION")"
           {
             echo "tags<<EOF"
             echo "${IMG}:${VERSION}"
             if [[ "$PRERELEASE" == "true" ]]; then
-              echo "${IMG}:beta"
+              if [[ -n "$CHANNEL" ]]; then echo "${IMG}:${CHANNEL}"; fi
             else
               echo "${IMG}:latest"
             fi
@@ -104,7 +106,7 @@ jobs:
   # The -ner variant: the same VoidLLM binary plus the NER helper and ONNX
   # Runtime on a distroless glibc base (Dockerfile.ner). It runs in parallel
   # with the default image and is tagged :<version>-ner plus :ner (stable) or
-  # :beta-ner (pre-release). It never gets :latest. The chart and the release
+  # :alpha-ner, :beta-ner or :rc-ner (pre-release). It never gets :latest. The chart and the release
   # notes do not depend on it.
   docker-ner:
     needs: [validate-tag]
@@ -149,11 +151,12 @@ jobs:
           PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
           IMG=ghcr.io/voidmind-io/voidllm
+          CHANNEL="$(bash scripts/release-channel.sh "$VERSION")"
           {
             echo "tags<<EOF"
             echo "${IMG}:${VERSION}-ner"
             if [[ "$PRERELEASE" == "true" ]]; then
-              echo "${IMG}:beta-ner"
+              if [[ -n "$CHANNEL" ]]; then echo "${IMG}:${CHANNEL}-ner"; fi
             else
               echo "${IMG}:ner"
             fi
