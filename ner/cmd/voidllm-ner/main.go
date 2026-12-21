@@ -1,0 +1,177 @@
+// Command voidllm-ner is a PII entity detection helper. It loads one ONNX
+// NER model and serves the /v1/detect contract over a Unix socket. It sees
+// request text in plaintext and belongs in the same trust zone as the proxy;
+// it never logs or stores that text.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"time"
+
+	"github.com/voidmind-io/voidllm/ner/internal/harden"
+	"github.com/voidmind-io/voidllm/ner/internal/model"
+	"github.com/voidmind-io/voidllm/ner/internal/server"
+)
+
+// tokenEnv names the environment variable that can carry the bearer token.
+const tokenEnv = "VOIDLLM_NER_TOKEN"
+
+// shutdownTimeout bounds the wait for running requests at shutdown.
+const shutdownTimeout = 10 * time.Second
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	if err := run(os.Args[1:], os.Stdout, log); err != nil {
+		log.LogAttrs(context.Background(), slog.LevelError, "voidllm-ner failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+}
+
+type options struct {
+	socket, workdir, tokenFile string
+	cfg                        model.Config
+	kind                       string
+	maxTexts, maxTotalBytes    int
+	maxInflight                int
+	timeout                    time.Duration
+}
+
+func parseFlags(args []string) (options, error) {
+	var o options
+	cpus := runtime.NumCPU()
+	defWorkers, defThreads := model.DefaultParallelism(cpus)
+	fs := flag.NewFlagSet("voidllm-ner", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&o.socket, "socket", "", "absolute path of the Unix socket (required); its directory must be mode 0700")
+	fs.StringVar(&o.workdir, "workdir", "/", "working directory the process changes into at start")
+	fs.StringVar(&o.tokenFile, "token-file", "", "file holding the bearer token (alternative to "+tokenEnv+")")
+	fs.StringVar(&o.cfg.Dir, "model-dir", "", "model directory with config.json, tokenizer.json and the ONNX file (required)")
+	fs.StringVar(&o.cfg.ONNX, "onnx", "", "ONNX file relative to the model directory (default: the only .onnx file)")
+	fs.StringVar(&o.cfg.Name, "model-name", "", "model name in the model id (default: model directory name)")
+	fs.StringVar(&o.kind, "kind", string(model.KindTokCls), "model kind: tokcls or gliner")
+	fs.StringVar(&o.cfg.ORTDir, "ort-dir", "/usr/lib", "directory holding libonnxruntime.so")
+	fs.IntVar(&o.cfg.Workers, "workers", defWorkers, "parallel inference sessions")
+	fs.IntVar(&o.cfg.Threads, "threads", defThreads, "intra-op threads per session")
+	fs.IntVar(&o.cfg.ChunkTokens, "chunk-tokens", 400, "token budget per window (tokcls)")
+	fs.IntVar(&o.cfg.OverlapTokens, "overlap-tokens", 64, "token overlap between windows (tokcls)")
+	fs.Float64Var(&o.cfg.GLiNERThreshold, "gliner-threshold", 0.05, "GLiNER decode floor; requests cannot see spans below it")
+	fs.IntVar(&o.maxTexts, "max-texts", server.DefaultMaxTexts, "maximum texts per request")
+	fs.IntVar(&o.maxTotalBytes, "max-total-bytes", server.DefaultMaxTotalBytes, "maximum summed text bytes per request")
+	fs.IntVar(&o.maxInflight, "max-inflight", 0, "maximum admitted detect requests (default: 4 per worker)")
+	fs.DurationVar(&o.timeout, "timeout", server.DefaultTimeout, "per-request deadline including queueing")
+	if err := fs.Parse(args); err != nil {
+		return o, fmt.Errorf("flags: %w", err)
+	}
+	if fs.NArg() > 0 {
+		return o, errors.New("unexpected arguments")
+	}
+	if o.socket == "" || o.cfg.Dir == "" {
+		return o, errors.New("-socket and -model-dir are required")
+	}
+	if !filepath.IsAbs(o.workdir) {
+		return o, errors.New("-workdir must be absolute")
+	}
+	o.cfg.Kind = model.Kind(o.kind)
+	if o.cfg.Kind == model.KindTokCls {
+		if err := model.ValidateChunking(o.cfg.ChunkTokens, o.cfg.OverlapTokens); err != nil {
+			return o, err
+		}
+	}
+	if o.maxInflight == 0 {
+		o.maxInflight = 4 * o.cfg.Workers
+	}
+	return o, nil
+}
+
+func run(args []string, stdout io.Writer, log *slog.Logger) error {
+	o, err := parseFlags(args)
+	if err != nil {
+		return err
+	}
+	// Set the umask once, before the helper starts any goroutine of its own:
+	// it is process-wide state and changing it later would race with other
+	// file creation. The helper creates only its socket and lock file, and
+	// both must be private (the socket is checked for mode 0600 in Listen).
+	syscall.Umask(0o177)
+	if err := harden.DisableCoreDumps(); err != nil {
+		return err
+	}
+	if err := os.Chdir(o.workdir); err != nil {
+		return fmt.Errorf("change working directory: %w", err)
+	}
+	token, err := server.LoadToken(tokenEnv, o.tokenFile)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	start := time.Now()
+	loaded, err := model.Open(ctx, o.cfg)
+	if err != nil {
+		return fmt.Errorf("open model: %w", err)
+	}
+	srv, err := server.New(server.Config{
+		Detector:      loaded.Detector,
+		ModelID:       loaded.ID,
+		ModelSHA256:   loaded.SHA256,
+		Labels:        loaded.Labels,
+		Token:         token,
+		MaxTexts:      o.maxTexts,
+		MaxTotalBytes: o.maxTotalBytes,
+		Timeout:       o.timeout,
+		MaxInflight:   o.maxInflight,
+		Logger:        log,
+	})
+	if err != nil {
+		return errors.Join(err, loaded.Detector.Close())
+	}
+	sock, err := server.Listen(o.socket)
+	if err != nil {
+		return errors.Join(err, loaded.Detector.Close())
+	}
+	log.LogAttrs(ctx, slog.LevelInfo, "voidllm-ner ready",
+		slog.String("model", loaded.ID),
+		slog.Int("workers", o.cfg.Workers),
+		slog.Int("threads", o.cfg.Threads),
+		slog.Int64("startup_ms", time.Since(start).Milliseconds()),
+	)
+	if _, err := fmt.Fprintf(stdout, "ready %s\n", loaded.SHA256); err != nil {
+		return errors.Join(fmt.Errorf("write ready line: %w", err), sock.Close(), loaded.Detector.Close())
+	}
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(sock.Listener) }()
+	var runErr error
+	served := false
+	select {
+	case runErr = <-serveErr:
+		served = true
+	case <-ctx.Done():
+	}
+	// Whatever ended the server, cancel and drain the handlers before the
+	// model is closed.
+	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	runErr = errors.Join(runErr, srv.Shutdown(sctx))
+	cancel()
+	if !served {
+		runErr = errors.Join(runErr, <-serveErr)
+	}
+	runErr = errors.Join(runErr, sock.Close())
+	if errors.Is(runErr, server.ErrHandlersRunning) {
+		// A handler may still use the model; closing it now could crash the
+		// process. Exit instead and let the OS reclaim everything.
+		return runErr
+	}
+	return errors.Join(runErr, loaded.Detector.Close())
+}

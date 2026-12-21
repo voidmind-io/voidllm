@@ -1,0 +1,123 @@
+//go:build cgo && ORT
+
+package model
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/knights-analytics/hugot"
+	"github.com/knights-analytics/hugot/backends"
+	"github.com/knights-analytics/hugot/options"
+	"github.com/knights-analytics/hugot/pipelines"
+
+	"github.com/voidmind-io/voidllm/ner/internal/spans"
+)
+
+// openBackend starts one Hugot ONNX Runtime session and cfg.Workers
+// independent inference sessions on it. Hugot caches loaded models by
+// path and file name, so each worker gets a distinct spelling of the model
+// path (trailing separators), which makes it load its own ONNX Runtime
+// session with its own intra-op thread pool. Telemetry is never enabled: the
+// backend disables it unless WithTelemetry is passed, which this code does not.
+func openBackend(ctx context.Context, cfg Config, onnxRel string) (*backend, error) {
+	opts := []options.WithOption{
+		options.WithOnnxLibraryPath(cfg.ORTDir),
+		options.WithIntraOpNumThreads(cfg.Threads),
+		options.WithInterOpNumThreads(1),
+	}
+	sess, err := hugot.NewORTSession(ctx, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("start onnx runtime: %w", err)
+	}
+	be := &backend{close: sess.Destroy}
+	fail := func(err error) (*backend, error) {
+		return nil, errors.Join(err, sess.Destroy())
+	}
+	for i := range cfg.Workers {
+		path := cfg.Dir + strings.Repeat("/", i)
+		name := fmt.Sprintf("ner-%d", i)
+		switch cfg.Kind {
+		case KindTokCls:
+			p, err := sess.NewPipeline(hugot.TokenClassificationConfig{
+				ModelPath: path, OnnxFilename: onnxRel, Name: name,
+				Options: []hugot.TokenClassificationOption{pipelines.WithoutAggregation()},
+			})
+			if err != nil {
+				return fail(fmt.Errorf("load token classification model: %w", err))
+			}
+			be.tok = append(be.tok, &hugotTok{p: p})
+			if i == 0 {
+				be.native = slices.Collect(maps.Values(p.IDLabelMap))
+			}
+		case KindGLiNER:
+			p, err := sess.NewPipeline(hugot.GLiNERConfig{
+				ModelPath: path, OnnxFilename: onnxRel, Name: name,
+				Options: []hugot.GLiNEROption{pipelines.WithGLiNERThreshold(float32(cfg.GLiNERThreshold))},
+			})
+			if err != nil {
+				return fail(fmt.Errorf("load gliner model: %w", err))
+			}
+			be.gliner = append(be.gliner, &hugotGLiNER{p: p})
+		default:
+			return fail(fmt.Errorf("unknown model kind %q", cfg.Kind))
+		}
+	}
+	var sessions []*backends.Model
+	switch cfg.Kind {
+	case KindTokCls:
+		for _, r := range be.tok {
+			sessions = append(sessions, r.(*hugotTok).p.Model)
+		}
+	case KindGLiNER:
+		for _, r := range be.gliner {
+			sessions = append(sessions, r.(*hugotGLiNER).p.Model)
+		}
+	}
+	if err := distinct(sessions); err != nil {
+		return fail(err)
+	}
+	return be, nil
+}
+
+type hugotTok struct {
+	p *pipelines.TokenClassificationPipeline
+}
+
+func (h *hugotTok) Cost(word string) int { return len(h.p.Model.Tokenizer.EncodeWord(word)) }
+
+func (h *hugotTok) Classify(ctx context.Context, windows []string) ([][]spans.Token, error) {
+	res, err := h.p.RunPipeline(ctx, windows)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]spans.Token, len(res.Entities))
+	for i, ents := range res.Entities {
+		for _, e := range ents {
+			out[i] = append(out[i], spans.Token{Tag: e.Entity, Start: int(e.Start), End: int(e.End), Score: float64(e.Score)})
+		}
+	}
+	return out, nil
+}
+
+type hugotGLiNER struct {
+	p *pipelines.GLiNERPipeline
+}
+
+func (h *hugotGLiNER) Extract(ctx context.Context, texts, prompts []string) ([][]glinerEntity, error) {
+	res, err := h.p.RunWithLabels(ctx, texts, prompts)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]glinerEntity, len(res.Entities))
+	for i, ents := range res.Entities {
+		for _, e := range ents {
+			out[i] = append(out[i], glinerEntity{Prompt: e.Label, Start: e.Start, End: e.End, Score: float64(e.Score)})
+		}
+	}
+	return out, nil
+}

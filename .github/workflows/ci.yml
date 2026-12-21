@@ -228,3 +228,131 @@ jobs:
         with:
           version: v2.15.0
           only-new-issues: true
+
+  ner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      ORT_VERSION: "1.32.0"
+      ORT_SHA256: bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
+      MODEL_REPO: Xenova/distilbert-base-multilingual-cased-ner-hrl
+      MODEL_REVISION: c2a4dbf593c57f47004c5bc2d3770d311aee9c43
+      GOLANGCI_LINT_VERSION: v2.15.0
+      GO_VERSION: "1.27.5"
+    defaults:
+      run:
+        working-directory: ner
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Runs always on push to main; on pull requests only when the helper, its
+      # docs, the corpus it measures against, or this workflow changed. The
+      # steps below are skipped, not the job, so the check still reports green.
+      - name: Detect relevant changes
+        id: changes
+        working-directory: ${{ github.workspace }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash ner/ci/changed.sh
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.changes.outputs.run == 'true'
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: ner/go.sum
+
+      - name: Cache ONNX Runtime and model
+        if: steps.changes.outputs.run == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ner-assets
+          key: ner-assets-ort-${{ env.ORT_VERSION }}-${{ env.ORT_SHA256 }}-model-${{ env.MODEL_REVISION }}
+
+      - name: Fetch ONNX Runtime and model (pinned, checksum verified)
+        if: steps.changes.outputs.run == 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          mkdir -p ner-assets/model/onnx
+          cd ner-assets
+          if [ ! -f ort.tgz ]; then
+            curl -fsSL --retry 3 -o ort.tgz "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz"
+          fi
+          echo "${ORT_SHA256}  ort.tgz" | sha256sum -c -
+          rm -rf ort && mkdir ort && tar xzf ort.tgz -C ort --strip-components=1
+          cd model
+          while read -r sum file; do
+            if [ ! -f "$file" ]; then
+              curl -fsSL --retry 3 -o "$file" "https://huggingface.co/${MODEL_REPO}/resolve/${MODEL_REVISION}/${file}"
+            fi
+            echo "${sum}  ${file}" | sha256sum -c -
+          done <<'SUMS'
+          38847be4dc6699b1218a749ed69f888c2ccc7b4deba98e3c4a1cac8cb34d54c8 config.json
+          bf1b59b7b11c95f194f51708d918eea378e09d05f84c0e1656dc5180e8117088 tokenizer.json
+          2d61ce6c7646881e0e7ef08e3b5dd655a19553ab85c41b1a3c27090a63ff6f49 tokenizer_config.json
+          b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3 special_tokens_map.json
+          24a0b98f4dd4cd92842f5a541272f86f760225a64a29928eddef14bdb2edb986 onnx/model_quantized.onnx
+          SUMS
+
+      - name: Vet
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          go vet ./...
+          go vet -tags ORT ./...
+
+      # golangci-lint-action installs prebuilt binaries that were built with an
+      # older Go and refuse Go 1.27 modules, so build it here and cache it.
+      - name: Cache golangci-lint
+        if: steps.changes.outputs.run == 'true'
+        id: lint-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bin
+          key: ner-golangci-lint-${{ env.GOLANGCI_LINT_VERSION }}-go${{ env.GO_VERSION }}
+
+      - name: Build golangci-lint
+        if: steps.changes.outputs.run == 'true' && steps.lint-cache.outputs.cache-hit != 'true'
+        run: GOBIN="${RUNNER_TEMP}/bin" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+
+      - name: Lint
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          "${RUNNER_TEMP}/bin/golangci-lint" run ./...
+          "${RUNNER_TEMP}/bin/golangci-lint" run --build-tags ORT ./...
+
+      - name: Unit tests (no ONNX Runtime)
+        if: steps.changes.outputs.run == 'true'
+        run: go test -race -timeout 10m ./...
+
+      # GLiNER is not downloaded in CI (the model is over a gigabyte), so its
+      # integration test skips here and runs locally with NER_GLINER_DIR set.
+      - name: Integration tests (DistilBERT INT8, ONNX Runtime)
+        if: steps.changes.outputs.run == 'true'
+        env:
+          CGO_ENABLED: "1"
+          NER_REQUIRE: "1"
+          NER_ORT_DIR: ${{ runner.temp }}/ner-assets/ort/lib
+          NER_DISTIL_DIR: ${{ runner.temp }}/ner-assets/model
+          NER_DISTIL_ONNX: model_quantized.onnx
+          NER_LATENCY_LIMIT_MS: "100"
+        run: go test -tags ORT -count=1 -timeout 20m -v -skip TestNoEgress ./integration
+
+      # The no-egress test needs an unprivileged network namespace and strace.
+      # Relaxing the AppArmor restriction is scoped to this step.
+      - name: No-egress test (network namespace and system call trace)
+        if: steps.changes.outputs.run == 'true'
+        env:
+          CGO_ENABLED: "1"
+          NER_REQUIRE: "1"
+          NER_ORT_DIR: ${{ runner.temp }}/ner-assets/ort/lib
+          NER_DISTIL_DIR: ${{ runner.temp }}/ner-assets/model
+          NER_DISTIL_ONNX: model_quantized.onnx
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends strace
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          go test -tags ORT -count=1 -timeout 10m -v -run TestNoEgress ./integration
