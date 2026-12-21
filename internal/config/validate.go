@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/voidmind-io/voidllm/internal/dropparams"
 	"github.com/voidmind-io/voidllm/internal/mcp"
@@ -763,6 +764,12 @@ func validateClientMetadataURL(raw string) error {
 	return nil
 }
 
+// Bounds of settings.pii.ner.never_mask; internal/pii enforces the same.
+const (
+	maxNeverMaskTerms = 1000
+	maxNeverMaskRunes = 100
+)
+
 // nerLabels are the entity labels the NER helper contract accepts for the
 // model detector.
 var nerLabels = map[string]bool{"PERSON": true, "ORG": true, "LOCATION": true, "ADDRESS": true}
@@ -807,6 +814,17 @@ func validatePIINER(p PIIConfig) []error {
 	}
 	if n.Timeout <= 0 || n.Timeout > time.Minute {
 		errs = append(errs, errors.New("settings.pii.ner.timeout must be between 0 and 1m"))
+	}
+	if len(n.NeverMask) > maxNeverMaskTerms {
+		errs = append(errs, fmt.Errorf("settings.pii.ner.never_mask: at most %d entries", maxNeverMaskTerms))
+	}
+	for i, w := range n.NeverMask {
+		switch {
+		case strings.TrimSpace(w) == "":
+			errs = append(errs, fmt.Errorf("settings.pii.ner.never_mask[%d]: must not be empty", i))
+		case utf8.RuneCountInString(w) > maxNeverMaskRunes:
+			errs = append(errs, fmt.Errorf("settings.pii.ner.never_mask[%d]: at most %d characters", i, maxNeverMaskRunes))
+		}
 	}
 	if n.Cache.IsEnabled() {
 		if n.Cache.TTL <= 0 {

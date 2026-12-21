@@ -72,6 +72,10 @@ func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg
 	if err != nil {
 		return nil, err
 	}
+	neverMask, err := pii.NewNeverMask(n.NeverMask)
+	if err != nil {
+		return nil, err
+	}
 	sup := ner.NewSupervisor(ner.SupervisorOptions{
 		Binary:    n.Binary,
 		ModelDir:  n.ModelDir,
@@ -107,11 +111,18 @@ func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg
 		Timeout: n.Timeout,
 		Cache:   nerCache,
 	})
-	engine.WithModel(svc, pii.ModelOptions{Lexicon: lex, CommonWordMinScore: n.CommonWordMinScore})
+	engine.WithModel(svc, pii.ModelOptions{
+		Lexicon:            lex,
+		CommonWordMinScore: n.CommonWordMinScore,
+		NeverMask:          neverMask,
+		DisableContextRule: !n.ContextRuleEnabled(),
+	})
 	log.LogAttrs(ctx, slog.LevelInfo, "pii ner detection enabled (beta)",
 		slog.String("model_kind", n.ModelKind),
 		slog.Int("labels", len(n.Labels)),
 		slog.Bool("cache", n.Cache.IsEnabled()),
+		slog.Int("never_mask", len(n.NeverMask)),
+		slog.Bool("context_rule", n.ContextRuleEnabled()),
 	)
 	return svc, nil
 }

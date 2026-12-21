@@ -403,6 +403,8 @@ settings:
   #       ttl: 10m
   #       max_entries: 100000
   #     common_word_min_score: 0.9  # keeps a model NAME on an everyday word only from this score
+  #     never_mask: []              # words or phrases that never count as model hits (never rule spans)
+  #     context_rule: true          # drop an occupational family name after an article ("der Wagner")
 
 
 # =============================================================================

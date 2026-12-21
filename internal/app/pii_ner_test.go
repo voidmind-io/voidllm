@@ -272,3 +272,52 @@ func TestStartPIINER_HelperMissingIsStartupError(t *testing.T) {
 		t.Fatal("startPIINER succeeded without a helper binary")
 	}
 }
+
+func TestStartPIINER_NeverMaskAndContextRule(t *testing.T) {
+	model := nertest.NewModel(t)
+	model.SetNames(t, "PERSON\tFrieda Quast\t0.95")
+	short, err := os.MkdirTemp("", "an")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(short); err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+	})
+	boolTrue, boolFalse := true, false
+	cfg := config.PIIConfig{
+		Enabled: &boolTrue,
+		Action:  "pseudonymize",
+		NER: config.PIINERConfig{
+			Enabled: true, Binary: fakeHelperBin, ModelDir: model.Dir, ModelKind: "tokcls",
+			Labels: []string{"PERSON"}, MinScore: 0.5, Timeout: 2 * time.Second,
+			SocketDir:          filepath.Join(short, "s"),
+			Cache:              config.PIINERCacheConfig{Enabled: &boolFalse},
+			CommonWordMinScore: 0.9,
+			NeverMask:          []string{"frieda quast"},
+			ContextRule:        &boolFalse,
+		},
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	encKey := bytes.Repeat([]byte{7}, 32)
+	engine, err := buildPIIEngine(encKey, cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	svc, err := startPIINER(context.Background(), encKey, cfg, config.DatabaseConfig{}, engine, log)
+	if err != nil {
+		t.Fatalf("startPIINER: %v", err)
+	}
+	defer stopPIINER(svc, log)
+	out, err := engine.NewFilter("org").AnonymizeJSONContext(context.Background(), []byte(`{"model":"m","messages":[{"role":"user","content":"Ich bin Frieda Quast."}]}`))
+	if err != nil || !strings.Contains(string(out), "Frieda Quast") {
+		t.Errorf("a never_mask entry was masked: %s, %v", out, err)
+	}
+	bad := cfg
+	bad.NER.NeverMask = []string{" "}
+	if _, err := startPIINER(context.Background(), encKey, bad, config.DatabaseConfig{}, engine, log); err == nil {
+		t.Error("an empty never_mask entry was accepted")
+	}
+}

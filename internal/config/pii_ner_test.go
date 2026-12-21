@@ -42,6 +42,9 @@ func TestPIINERConfig_Defaults(t *testing.T) {
 		n.CommonWordMinScore != 0.9 || n.Cache.TTL != 10*time.Minute || n.Cache.MaxEntries != 100_000 || !n.Cache.IsEnabled() {
 		t.Errorf("defaults = %+v", n)
 	}
+	if !n.ContextRuleEnabled() || len(n.NeverMask) != 0 {
+		t.Errorf("context_rule must default to on and never_mask to empty: %+v", n)
+	}
 	if strings.Join(n.Labels, ",") != "PERSON,ORG,LOCATION,ADDRESS" {
 		t.Errorf("labels = %v", n.Labels)
 	}
@@ -70,6 +73,8 @@ func TestPIINERConfig_Parse(t *testing.T) {
         ttl: 1m
         max_entries: 50
       common_word_min_score: 0.95
+      never_mask: [Sir, "Frank Feedback"]
+      context_rule: false
 `)))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -80,6 +85,9 @@ func TestPIINERConfig_Parse(t *testing.T) {
 		n.Timeout != 5*time.Second || n.SocketDir != "/var/lib/voidllm/ner" || n.Cache.IsEnabled() ||
 		n.Cache.TTL != time.Minute || n.Cache.MaxEntries != 50 || n.CommonWordMinScore != 0.95 {
 		t.Errorf("parsed = %+v", n)
+	}
+	if strings.Join(n.NeverMask, "|") != "Sir|Frank Feedback" || n.ContextRuleEnabled() {
+		t.Errorf("never_mask %v, context_rule %v", n.NeverMask, n.ContextRuleEnabled())
 	}
 	if strings.Join(n.Labels, ",") != "PERSON,ORG" {
 		t.Errorf("labels = %v", n.Labels)
@@ -122,6 +130,10 @@ func TestPIINERConfig_Validation(t *testing.T) {
 		{"negative timeout", base("      timeout: -1s\n"), "timeout"},
 		{"negative ttl", base("      cache:\n        ttl: -1s\n"), "cache.ttl"},
 		{"negative max entries", base("      cache:\n        max_entries: -5\n"), "cache.max_entries"},
+		{"never_mask valid", base("      never_mask: [Sir, \"Frank Feedback\"]\n"), ""},
+		{"never_mask empty entry", base("      never_mask: [Sir, \"  \"]\n"), "never_mask[1]"},
+		{"never_mask too long", base("      never_mask: [" + strings.Repeat("x", 101) + "]\n"), "never_mask[0]"},
+		{"never_mask too many", base("      never_mask: [" + strings.TrimSuffix(strings.Repeat("a, ", 1001), ", ") + "]\n"), "at most 1000"},
 		{"cache off, bad ttl is not validated", base("      cache:\n        enabled: false\n        ttl: -1s\n"), ""},
 		{"cache off, bad max entries is not validated", base("      cache:\n        enabled: false\n        max_entries: -5\n"), ""},
 	}

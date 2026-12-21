@@ -709,6 +709,8 @@ settings:
         ttl: 10m
         max_entries: 100000
       common_word_min_score: 0.9   # score from which a model NAME on an everyday word is kept
+      never_mask: []            # words or phrases that never count as model hits (case-insensitive, whole words)
+      context_rule: true        # drop an occupational family name after an article ("der Wagner")
 ```
 
 | Key | Default | Meaning |
@@ -741,6 +743,8 @@ settings:
 | `settings.pii.ner.cache.enabled` | `true` | Cache of checked texts: span offsets only, per organization, memory only. See [Cache](security/pii.md#cache). |
 | `settings.pii.ner.cache.ttl` | `10m` | How long a cache entry is served. Validated only when the cache is enabled. |
 | `settings.pii.ner.cache.max_entries` | `100000` | Entry cap; the least recently used entry is evicted first. Validated only when the cache is enabled. |
+| `settings.pii.ner.never_mask[]` | none | Words or phrases that never count as model hits, matched case-insensitively as whole words. Applies to model spans only, never to rule or checksum spans. At most 1,000 entries of at most 100 characters, none empty. See [Tuning](security/pii.md#tuning). |
+| `settings.pii.ner.context_rule` | `true` | Switches the determiner context rule of the [common word filter](security/pii.md#common-word-filter). |
 | `settings.pii.ner.common_word_min_score` | `0.9` | Score from which a model `NAME` span on an everyday word without further evidence is kept, between `min_score` and 1. See [Common word filter](security/pii.md#common-word-filter). |
 
 ## Outbound proxy

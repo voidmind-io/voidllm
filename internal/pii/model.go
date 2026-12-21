@@ -37,6 +37,87 @@ type ModelOptions struct {
 	// CommonWordMinScore is the score from which a model NAME span that
 	// consists of everyday words only, and has no other evidence, is kept.
 	CommonWordMinScore float64
+	// NeverMask lists words and phrases that never count as model hits. It
+	// applies to model spans only, never to rule or checksum spans.
+	NeverMask *NeverMask
+	// DisableContextRule switches the determiner context rule off. The
+	// stoplist and the common word score rule stay.
+	DisableContextRule bool
+}
+
+// Bounds of the never_mask list.
+const (
+	// MaxNeverMaskTerms is the largest number of never_mask entries.
+	MaxNeverMaskTerms = 1000
+	// MaxNeverMaskRunes is the longest never_mask entry in characters.
+	MaxNeverMaskRunes = 100
+)
+
+// NeverMask is a set of words and phrases, matched case-insensitively as whole
+// words, that never count as model hits. It is read-only and safe for
+// concurrent use.
+type NeverMask struct {
+	matcher *acMatcher
+}
+
+// NewNeverMask compiles the terms. An entry must not be empty and must not
+// exceed MaxNeverMaskRunes characters, and there may be at most
+// MaxNeverMaskTerms entries. No terms give a nil NeverMask.
+func NewNeverMask(terms []string) (*NeverMask, error) {
+	if len(terms) == 0 {
+		return nil, nil
+	}
+	if len(terms) > MaxNeverMaskTerms {
+		return nil, fmt.Errorf("pii: never_mask has more than %d entries", MaxNeverMaskTerms)
+	}
+	acTerms := make([]acTerm, 0, len(terms))
+	for i, t := range terms {
+		t = strings.TrimSpace(t)
+		if t == "" {
+			return nil, fmt.Errorf("pii: never_mask[%d] is empty", i)
+		}
+		if utf8.RuneCountInString(t) > MaxNeverMaskRunes {
+			return nil, fmt.Errorf("pii: never_mask[%d] is longer than %d characters", i, MaxNeverMaskRunes)
+		}
+		acTerms = append(acTerms, acTerm{norm: foldRunes(t)})
+	}
+	m, err := newACMatcher(acTerms)
+	if err != nil {
+		return nil, fmt.Errorf("pii: compile never_mask: %w", err)
+	}
+	return &NeverMask{matcher: m}, nil
+}
+
+// covers returns, for text, the byte ranges of every whole-word occurrence of
+// an entry.
+func (n *NeverMask) covers(text string) [][2]int {
+	if n == nil {
+		return nil
+	}
+	runes := []rune(text)
+	folded := make([]rune, len(runes))
+	offsets := make([]int, len(runes)+1)
+	pos := 0
+	for i, r := range runes {
+		folded[i] = unicode.ToLower(r)
+		offsets[i] = pos
+		pos += utf8.RuneLen(r)
+	}
+	offsets[len(runes)] = pos
+	if pos != len(text) {
+		return nil
+	}
+	var out [][2]int
+	for _, m := range n.matcher.match(folded) {
+		if m.startRune > 0 && isWordRune(runes[m.startRune-1]) {
+			continue
+		}
+		if m.endRune < len(runes) && isWordRune(runes[m.endRune]) {
+			continue
+		}
+		out = append(out, [2]int{offsets[m.startRune], offsets[m.endRune]})
+	}
+	return out
 }
 
 // errModelSpans is returned when the model spans do not fit the request
@@ -309,10 +390,14 @@ func (f *Filter) filterModel(text string, spans []ner.Span, strict bool) ([]Span
 		return nil, nil
 	}
 	ev := &evidence{f: f, text: text}
+	never := f.modelOpts.NeverMask.covers(text)
 	kept := make([]Span, 0, len(spans))
 	for _, s := range spans {
 		if s.Start < 0 || s.Start >= s.End || s.End > len(text) {
 			return nil, fmt.Errorf("%w: %w", ErrDetectorUnavailable, errModelSpans)
+		}
+		if coveredBy(never, s.Start, s.End) {
+			continue
 		}
 		keep, err := ev.keep(s, strict)
 		if err != nil {
@@ -323,6 +408,16 @@ func (f *Filter) filterModel(text string, spans []ner.Span, strict bool) ([]Span
 		}
 	}
 	return kept, nil
+}
+
+// coveredBy reports whether one of the ranges contains [start, end).
+func coveredBy(ranges [][2]int, start, end int) bool {
+	for _, r := range ranges {
+		if r[0] <= start && end <= r[1] {
+			return true
+		}
+	}
+	return false
 }
 
 // applyPrecedence lets structured identifiers (checksum validated or fixed
@@ -443,7 +538,7 @@ func (e *evidence) keep(s ner.Span, strict bool) (bool, error) {
 	if len(words) == 1 && !strict {
 		key := lowerASCIIOrFold(e.text[s.Start+words[0].start : s.Start+words[0].end])
 		_, stop := lex.stop[key]
-		if (stop && !e.vocativeOrSignature(s)) || (isOccupationalSurname(lex.lookup(key)) && e.precededByDeterminer(s)) {
+		if (stop && !e.vocativeOrSignature(s)) || (!e.f.modelOpts.DisableContextRule && isOccupationalSurname(lex.lookup(key)) && e.precededByDeterminer(s)) {
 			if lex.cleanName(key) {
 				return true, nil
 			}

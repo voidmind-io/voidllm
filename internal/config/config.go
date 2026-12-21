@@ -978,7 +978,18 @@ type PIINERConfig struct {
 	// CommonWordMinScore is the score from which a model NAME on an everyday
 	// word without further evidence is kept. Default 0.9.
 	CommonWordMinScore float64 `yaml:"common_word_min_score"`
+	// NeverMask lists words and phrases (case-insensitive, whole words) that
+	// never count as model hits. It applies to model spans only, never to
+	// rule or checksum spans.
+	NeverMask []string `yaml:"never_mask"`
+	// ContextRule switches the determiner context rule that drops an
+	// occupational family name after an article. Default true.
+	ContextRule *bool `yaml:"context_rule"`
 }
+
+// ContextRuleEnabled reports whether the determiner context rule is on. An
+// absent key means on.
+func (n PIINERConfig) ContextRuleEnabled() bool { return boolOr(n.ContextRule, true) }
 
 // PIINERCacheConfig controls the in-memory cache of NER results.
 type PIINERCacheConfig struct {
