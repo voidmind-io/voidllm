@@ -75,14 +75,15 @@ func (d *GLiNER) Detect(ctx context.Context, texts []string, want []string, minS
 		text := texts[idx[j]]
 		for _, e := range ents {
 			contract, ok := labels.FromPrompt(e.Prompt)
-			if !ok || !allow.Has(contract) || e.Score < minScore {
+			score := spans.Round3(e.Score)
+			if !ok || !allow.Has(contract) || score < minScore {
 				continue
 			}
-			start, end := spans.Snap(text, e.Start, e.End)
+			start, end := spans.Expand(text, e.Start, e.End)
 			if start >= end {
 				continue
 			}
-			out = append(out, spans.Span{Index: idx[j], Start: start, End: end, Type: contract, Score: spans.Round3(e.Score)})
+			out = append(out, spans.Span{Index: idx[j], Start: start, End: end, Type: contract, Score: score})
 		}
 	}
 	return spans.Merge(out), nil

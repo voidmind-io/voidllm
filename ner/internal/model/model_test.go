@@ -140,10 +140,16 @@ func TestTokClsWaitsForWorkerAndHonoursContext(t *testing.T) {
 	}
 }
 
-type fakeGLiNER struct{ sawTexts int }
+type fakeGLiNER struct {
+	sawTexts int
+	ents     []glinerEntity
+}
 
 func (f *fakeGLiNER) Extract(_ context.Context, texts, prompts []string) ([][]glinerEntity, error) {
 	f.sawTexts = len(texts)
+	if f.ents != nil {
+		return [][]glinerEntity{f.ents}, nil
+	}
 	out := make([][]glinerEntity, len(texts))
 	for i, t := range texts {
 		if at := strings.Index(t, "山田"); at >= 0 {
@@ -180,6 +186,38 @@ func TestGLiNERDetect(t *testing.T) {
 	all, err := d.Detect(context.Background(), texts, []string{"LOCATION"}, 0.2)
 	if err != nil || len(all) != 2 {
 		t.Fatalf("location spans = %+v, %v", all, err)
+	}
+}
+
+func TestGLiNERExpandsToWholeWordsAndRoundsBeforeFiltering(t *testing.T) {
+	f := &fakeGLiNER{ents: []glinerEntity{
+		{Prompt: "person", Start: 5, End: 12, Score: 0.4996}, // "Schwarz" of "Schwarzkopf"
+		{Prompt: "location", Start: 20, End: 26, Score: 1.0004},
+	}}
+	d := newGLiNER([]glinerRunner{f}, func() error { return nil })
+	text := "Frau Schwarzkopf aus München"
+	got, err := d.Detect(context.Background(), []string{text}, []string{"PERSON", "LOCATION"}, 0.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("0.4996 rounds to 0.5 and must pass min_score 0.5: %+v", got)
+	}
+	if text[got[0].Start:got[0].End] != "Schwarzkopf" {
+		t.Fatalf("span not expanded to the word: %q", text[got[0].Start:got[0].End])
+	}
+	if got[1].Score != 1 {
+		t.Fatalf("score = %v, want clamped 1", got[1].Score)
+	}
+}
+
+func TestDistinctRejectsSharedSessions(t *testing.T) {
+	a, b := new(int), new(int)
+	if err := distinct([]*int{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if err := distinct([]*int{a, b, a}); err == nil {
+		t.Fatal("shared session must be rejected")
 	}
 }
 

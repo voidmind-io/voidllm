@@ -6,6 +6,7 @@ package spans
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"unicode"
 	"unicode/utf8"
@@ -92,8 +93,10 @@ func Expand(text string, start, end int) (int, int) {
 	return start, end
 }
 
-// Merge unions overlapping or touching spans of the same index and type. The
-// merged span keeps the highest score. The result is sorted by index, start
+// Merge unions overlapping spans of the same index and type, which are the
+// duplicates that overlapping windows produce. Spans that merely touch stay
+// separate (two adjacent locations are two entities). The merged span keeps
+// the highest score. The result is sorted by index, start
 // and type.
 func Merge(in []Span) []Span {
 	s := append([]Span(nil), in...)
@@ -108,7 +111,7 @@ func Merge(in []Span) []Span {
 	})
 	var out []Span
 	for _, sp := range s {
-		if n := len(out); n > 0 && out[n-1].Index == sp.Index && out[n-1].Type == sp.Type && sp.Start <= out[n-1].End {
+		if n := len(out); n > 0 && out[n-1].Index == sp.Index && out[n-1].Type == sp.Type && sp.Start < out[n-1].End {
 			out[n-1].End = max(out[n-1].End, sp.End)
 			out[n-1].Score = max(out[n-1].Score, sp.Score)
 			continue
@@ -149,7 +152,7 @@ func Validate(texts []string, in []Span) error {
 	return nil
 }
 
-// Round3 rounds f to three decimal places.
+// Round3 rounds f to three decimal places and clamps the result to [0, 1].
 func Round3(f float64) float64 {
-	return float64(int64(f*1000+0.5)) / 1000
+	return min(1, max(0, math.Floor(f*1000+0.5)/1000))
 }

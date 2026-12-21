@@ -126,7 +126,7 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 	if err != nil {
 		return errors.Join(err, loaded.Detector.Close())
 	}
-	ln, err := server.Listen(o.socket)
+	sock, err := server.Listen(o.socket)
 	if err != nil {
 		return errors.Join(err, loaded.Detector.Close())
 	}
@@ -137,11 +137,11 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 		slog.Int64("startup_ms", time.Since(start).Milliseconds()),
 	)
 	if _, err := fmt.Fprintf(stdout, "ready %s\n", loaded.SHA256); err != nil {
-		return errors.Join(fmt.Errorf("write ready line: %w", err), ln.Close(), loaded.Detector.Close())
+		return errors.Join(fmt.Errorf("write ready line: %w", err), sock.Close(), loaded.Detector.Close())
 	}
 
 	serveErr := make(chan error, 1)
-	go func() { serveErr <- srv.Serve(ln) }()
+	go func() { serveErr <- srv.Serve(sock) }()
 	var runErr error
 	select {
 	case runErr = <-serveErr:
@@ -153,8 +153,11 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 			runErr = serr
 		}
 	}
-	if err := os.Remove(o.socket); err != nil && !errors.Is(err, os.ErrNotExist) {
-		runErr = errors.Join(runErr, fmt.Errorf("remove socket: %w", err))
+	runErr = errors.Join(runErr, sock.Remove())
+	if errors.Is(runErr, server.ErrHandlersRunning) {
+		// A handler may still use the model; closing it now could crash the
+		// process. Exit instead and let the OS reclaim everything.
+		return runErr
 	}
 	return errors.Join(runErr, loaded.Detector.Close())
 }

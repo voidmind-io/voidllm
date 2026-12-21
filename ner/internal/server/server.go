@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -39,8 +40,12 @@ const (
 	MinTokenLength = 16
 )
 
-// bodyOverhead is the allowance for JSON framing and escaping on top of the
-// text bytes when sizing the body limit.
+// maxEscapeFactor is the worst growth of a JSON string when every character
+// is written as a \u escape (6 bytes for 1 byte of text).
+const maxEscapeFactor = 6
+
+// bodyOverhead is the allowance for JSON framing on top of the escaped text
+// when sizing the body limit.
 const bodyOverhead = 64 << 10
 
 // Config configures a Server.
@@ -59,10 +64,12 @@ type Config struct {
 	MaxTexts int
 	// MaxTotalBytes limits the summed text bytes per request.
 	MaxTotalBytes int
-	// Timeout is the deadline of one detect request, including queueing.
+	// Timeout is the deadline of one detect request: reading the body, waiting
+	// for a worker and inference.
 	Timeout time.Duration
-	// MaxInflight limits the detect requests admitted at once (running and
-	// queued). Requests beyond it are rejected with 503.
+	// MaxInflight limits the detect requests admitted at once, whether running
+	// or waiting for a free worker. There is no queue beyond it: the next
+	// request is rejected with 503 immediately.
 	MaxInflight int
 	// Logger receives content-free operational lines.
 	Logger *slog.Logger
@@ -74,7 +81,21 @@ type Server struct {
 	tokenHash [sha256.Size]byte
 	inflight  chan struct{}
 	http      *http.Server
+	// baseCtx is the parent of every request context; Shutdown cancels it
+	// when the graceful phase runs out of time.
+	baseCtx context.Context
+	cancel  context.CancelFunc
+	// drainTimeout bounds the wait for handlers after a forced stop.
+	drainTimeout time.Duration
 }
+
+// ErrHandlersRunning is returned by Shutdown when a request handler is still
+// running after the forced stop. The detector must not be closed then.
+var ErrHandlersRunning = errors.New("request handlers are still running")
+
+// defaultDrainTimeout is how long Shutdown waits for handlers after canceling their
+// contexts.
+const defaultDrainTimeout = 30 * time.Second
 
 // New validates cfg and builds a Server.
 func New(cfg Config) (*Server, error) {
@@ -91,10 +112,14 @@ func New(cfg Config) (*Server, error) {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
 	s := &Server{
-		cfg:       cfg,
-		tokenHash: sha256.Sum256(cfg.Token),
-		inflight:  make(chan struct{}, cfg.MaxInflight),
+		cfg:          cfg,
+		tokenHash:    sha256.Sum256(cfg.Token),
+		inflight:     make(chan struct{}, cfg.MaxInflight),
+		drainTimeout: defaultDrainTimeout,
 	}
+	clear(cfg.Token)
+	s.cfg.Token = nil
+	s.baseCtx, s.cancel = context.WithCancel(context.Background())
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /readyz", s.readyz)
@@ -107,6 +132,7 @@ func New(cfg Config) (*Server, error) {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),
+		BaseContext:       func(net.Listener) context.Context { return s.baseCtx },
 	}
 	return s, nil
 }
@@ -120,12 +146,27 @@ func (s *Server) Serve(ln net.Listener) error {
 	return nil
 }
 
-// Shutdown stops accepting requests and waits for running ones until ctx ends.
+// Shutdown stops accepting requests and waits for running ones until ctx
+// ends. Then it cancels the context of every request still running and waits
+// for all handlers to return, so the caller can close the detector safely. It
+// returns the shutdown error, joined with ErrHandlersRunning when a handler
+// did not return in time; in that case the detector must stay open.
 func (s *Server) Shutdown(ctx context.Context) error {
-	if err := s.http.Shutdown(ctx); err != nil {
-		return fmt.Errorf("shutdown: %w", err)
+	err := s.http.Shutdown(ctx)
+	if err != nil {
+		err = fmt.Errorf("shutdown: %w", err)
 	}
-	return nil
+	s.cancel()
+	timer := time.NewTimer(s.drainTimeout)
+	defer timer.Stop()
+	for range cap(s.inflight) {
+		select {
+		case s.inflight <- struct{}{}:
+		case <-timer.C:
+			return errors.Join(err, ErrHandlersRunning)
+		}
+	}
+	return err
 }
 
 // Handler returns the HTTP handler, for tests.
@@ -239,12 +280,20 @@ func (s *Server) handleDetect(w http.ResponseWriter, r *http.Request) (status, n
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Timeout)
 	defer cancel()
+	// The deadline covers reading the body too.
+	rc := http.NewResponseController(w)
+	if err := rc.SetReadDeadline(time.Now().Add(s.cfg.Timeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return reply(http.StatusInternalServerError, "internal_error")
+	}
 
-	limit := int64(s.cfg.MaxTotalBytes)*2 + bodyOverhead
+	limit := int64(s.cfg.MaxTotalBytes)*maxEscapeFactor + bodyOverhead
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	var req detectRequest
 	if code, msg := decodeBody(r.Body, &req); code != 0 {
 		return reply(code, msg)
+	}
+	if ctx.Err() != nil {
+		return reply(http.StatusGatewayTimeout, "timeout")
 	}
 	if req.Texts == nil {
 		return reply(http.StatusUnprocessableEntity, "texts_required")
@@ -260,8 +309,8 @@ func (s *Server) handleDetect(w http.ResponseWriter, r *http.Request) (status, n
 	if nBytes > s.cfg.MaxTotalBytes {
 		return reply(http.StatusRequestEntityTooLarge, "texts_too_large")
 	}
-	want, bad := s.cfg.Labels.Resolve(req.Labels)
-	if bad != "" {
+	want, _, ok := s.cfg.Labels.Resolve(req.Labels)
+	if !ok {
 		return reply(http.StatusUnprocessableEntity, "unsupported_label")
 	}
 	if want.Len() == 0 {
@@ -286,6 +335,9 @@ func (s *Server) handleDetect(w http.ResponseWriter, r *http.Request) (status, n
 		s.cfg.Logger.LogAttrs(ctx, slog.LevelError, "detection failed")
 		return reply(http.StatusInternalServerError, "inference_failed")
 	}
+	if ctx.Err() != nil {
+		return reply(http.StatusGatewayTimeout, "timeout")
+	}
 	if err := spans.Validate(texts, found); err != nil {
 		s.cfg.Logger.LogAttrs(ctx, slog.LevelError, "span validation failed")
 		return reply(http.StatusInternalServerError, "invalid_spans")
@@ -302,6 +354,9 @@ func (s *Server) handleDetect(w http.ResponseWriter, r *http.Request) (status, n
 func decodeBody(body io.Reader, v *detectRequest) (int, string) {
 	data, err := io.ReadAll(body)
 	if err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return http.StatusGatewayTimeout, "timeout"
+		}
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			return http.StatusRequestEntityTooLarge, "body_too_large"

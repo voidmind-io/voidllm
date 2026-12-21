@@ -78,6 +78,28 @@ func TestMerge(t *testing.T) {
 	}
 }
 
+func TestMergeKeepsTouchingSpansApart(t *testing.T) {
+	got := Merge([]Span{
+		{Index: 0, Start: 0, End: 6, Type: "LOCATION", Score: 0.9},
+		{Index: 0, Start: 6, End: 12, Type: "LOCATION", Score: 0.8},
+	})
+	if len(got) != 2 {
+		t.Fatalf("touching spans must stay separate: %+v", got)
+	}
+}
+
+func TestRound3Clamps(t *testing.T) {
+	if got := Round3(1.0005); got != 1 {
+		t.Fatalf("Round3(1.0005) = %v", got)
+	}
+	if got := Round3(-0.2); got != 0 {
+		t.Fatalf("Round3(-0.2) = %v", got)
+	}
+	if got := Round3(0.4996); got != 0.5 {
+		t.Fatalf("Round3(0.4996) = %v", got)
+	}
+}
+
 func TestValidate(t *testing.T) {
 	texts := []string{"Grüße Anna", "x"}
 	ok := Span{Index: 0, Start: 7, End: 10, Type: "PERSON", Score: 0.9}
@@ -117,6 +139,22 @@ func TestGroup(t *testing.T) {
 	}
 	if got[1].Start != 126 || got[1].End != 130 || got[1].Type != "LOC" {
 		t.Fatalf("second span = %+v", got[1])
+	}
+}
+
+func TestGroupJoinsCJKTokensWithOffsetsInsideRunes(t *testing.T) {
+	window := "山田太郎さんは東京に"
+	toks := []Token{
+		{Tag: "B-PER", Start: 0, End: 1, Score: 1},
+		{Tag: "I-PER", Start: 3, End: 4, Score: 1},
+		{Tag: "I-PER", Start: 6, End: 7, Score: 1},
+		{Tag: "I-PER", Start: 9, End: 10, Score: 1},
+		{Tag: "B-LOC", Start: 21, End: 22, Score: 1},
+		{Tag: "I-LOC", Start: 24, End: 25, Score: 1},
+	}
+	got := Group(window, toks, 0)
+	if len(got) != 2 || window[got[0].Start:got[0].End] != "山田太郎" || window[got[1].Start:got[1].End] != "東京" {
+		t.Fatalf("Group = %+v", got)
 	}
 }
 

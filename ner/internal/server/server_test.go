@@ -1,14 +1,18 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,9 +32,15 @@ type fakeDetector struct {
 	err      error
 	block    chan struct{}
 	entered  chan struct{}
+	delay    time.Duration
+	returned atomic.Bool
 }
 
 func (f *fakeDetector) Detect(ctx context.Context, _ []string, want []string, minScore float64) ([]spans.Span, error) {
+	defer f.returned.Store(true)
+	if f.delay > 0 {
+		time.Sleep(f.delay)
+	}
 	f.mu.Lock()
 	f.gotLabel, f.gotMin = want, minScore
 	f.mu.Unlock()
@@ -199,6 +209,7 @@ func TestRequestRejections(t *testing.T) {
 		{"huge body", `{"texts":["` + strings.Repeat("a", 70000) + `"]}`, 413, "body_too_large"},
 		{"invalid utf8", "{\"texts\":[\"a\xffb\"]}", 422, "invalid_utf8"},
 		{"unknown label", `{"texts":["a"],"labels":["EMAIL"]}`, 422, "unsupported_label"},
+		{"empty label", `{"texts":["a"],"labels":[""]}`, 422, "unsupported_label"},
 		{"score high", `{"texts":["a"],"min_score":1.5}`, 422, "invalid_min_score"},
 		{"score negative", `{"texts":["a"],"min_score":-0.1}`, 422, "invalid_min_score"},
 	}
@@ -281,5 +292,99 @@ func TestPanicIsContained(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/x", nil))
 	if rec.Code != 500 || strings.Contains(logs.String(), "Anna") {
 		t.Fatalf("status %d logs %s", rec.Code, logs.String())
+	}
+}
+
+func TestDeadlinePassedIsNever200(t *testing.T) {
+	det := &fakeDetector{delay: 120 * time.Millisecond, result: []spans.Span{{Index: 0, Start: 0, End: 1, Type: "PERSON", Score: 1}}}
+	s, _ := newTestServer(t, det, func(c *Config) { c.Timeout = 30 * time.Millisecond })
+	rec := do(t, s, "POST", "/v1/detect", "Bearer "+testToken, `{"texts":["a"]}`)
+	if rec.Code != http.StatusGatewayTimeout || errCode(t, rec) != "timeout" {
+		t.Fatalf("late answer = %d %s, want 504", rec.Code, rec.Body.String())
+	}
+}
+
+func TestEscapedTextWithinLimitIsAccepted(t *testing.T) {
+	const textLen = 512 << 10
+	s, _ := newTestServer(t, &fakeDetector{}, func(c *Config) { c.MaxTotalBytes = 1 << 20 })
+	body := `{"texts":["` + strings.Repeat(`\u0061`, textLen) + `"]}`
+	rec := do(t, s, "POST", "/v1/detect", "Bearer "+testToken, body)
+	if rec.Code != 200 {
+		t.Fatalf("fully escaped text under the limit = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestNewZeroesToken(t *testing.T) {
+	tok := []byte(testToken)
+	if _, err := New(Config{Detector: &fakeDetector{}, Token: tok, MaxTexts: 1, MaxTotalBytes: 1, Timeout: time.Second, MaxInflight: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(tok, make([]byte, len(tok))) {
+		t.Fatal("the caller's token copy must be zeroed after hashing")
+	}
+}
+
+func unixClient(path string) *http.Client {
+	return &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", path)
+	}}}
+}
+
+func TestShutdownWaitsForRunningHandlers(t *testing.T) {
+	det := &fakeDetector{block: make(chan struct{}), entered: make(chan struct{}, 1)}
+	s, _ := newTestServer(t, det, nil)
+	path := filepath.Join(t.TempDir(), "run", "s.sock")
+	sock, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = s.Serve(sock) }()
+	go func() {
+		req, err := http.NewRequest("POST", "http://x/v1/detect", strings.NewReader(`{"texts":["a"]}`))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		resp, err := unixClient(path).Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	<-det.entered
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err = s.Shutdown(ctx)
+	if !det.returned.Load() {
+		t.Fatal("Shutdown returned while a handler was still inside the detector")
+	}
+	if err == nil {
+		t.Fatal("a forced shutdown must report the timeout")
+	}
+}
+
+func TestSlowBodyHitsTheRequestDeadline(t *testing.T) {
+	s, _ := newTestServer(t, &fakeDetector{}, func(c *Config) { c.Timeout = 300 * time.Millisecond })
+	path := filepath.Join(t.TempDir(), "run", "s.sock")
+	sock, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = s.Serve(sock) }()
+	defer func() { _ = s.Shutdown(context.Background()) }()
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Write([]byte("POST /v1/detect HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + testToken + "\r\nContent-Length: 200\r\n\r\n{\"texts\":")); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || !strings.Contains(line, "504") {
+		t.Fatalf("stalled body answer = %q, %v; want 504", line, err)
 	}
 }

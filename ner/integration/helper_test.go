@@ -83,6 +83,9 @@ func distil(t *testing.T) model {
 	return model{dir: need(t, "NER_DISTIL_DIR"), onnx: onnx, kind: "tokcls"}
 }
 
+// gliner returns the GLiNER model, or skips the test. GLiNER is optional even
+// with NER_REQUIRE=1: the model is over a gigabyte, so CI does not download it
+// and these tests run only where NER_GLINER_DIR is set (locally).
 func gliner(t *testing.T) model {
 	t.Helper()
 	onnx := os.Getenv("NER_GLINER_ONNX")
@@ -144,7 +147,8 @@ func start(t *testing.T, m model, prefix []string, extra ...string) *helper {
 	args = append(args, extra...)
 	h := &helper{t: t, socket: socket, stderr: &lockedBuffer{}}
 	h.cmd = exec.Command(args[0], args[1:]...)
-	h.cmd.Env = append(os.Environ(), "VOIDLLM_NER_TOKEN="+token)
+	// A minimal environment: the helper must not inherit CI secrets.
+	h.cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "VOIDLLM_NER_TOKEN=" + token}
 	h.cmd.Stderr = h.stderr
 	h.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out, err := h.cmd.StdoutPipe()

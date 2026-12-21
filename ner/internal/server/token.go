@@ -5,12 +5,13 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"syscall"
 )
 
 // LoadToken reads the bearer token from the environment variable env or from
-// file, and requires exactly one of them. A file must not be readable by group
-// or others. The token is trimmed of surrounding whitespace and must be at
-// least MinTokenLength bytes. The environment variable is removed from the
+// file, and requires exactly one of them. A file must be a regular file (no
+// symlink) owned by the current user and not readable by group or others. The token is trimmed of surrounding
+// whitespace and must be at least MinTokenLength bytes. The environment variable is removed from the
 // process environment after reading.
 func LoadToken(env, file string) ([]byte, error) {
 	fromEnv := os.Getenv(env)
@@ -22,9 +23,15 @@ func LoadToken(env, file string) ([]byte, error) {
 	}
 	raw := fromEnv
 	if file != "" {
-		st, err := os.Stat(file)
+		st, err := os.Lstat(file)
 		if err != nil {
 			return nil, fmt.Errorf("stat token file: %w", err)
+		}
+		if !st.Mode().IsRegular() {
+			return nil, errors.New("token file must be a regular file, not a symlink")
+		}
+		if sys, ok := st.Sys().(*syscall.Stat_t); !ok || int(sys.Uid) != os.Geteuid() {
+			return nil, errors.New("token file must be owned by the current user")
 		}
 		if st.Mode().Perm()&0o077 != 0 {
 			return nil, errors.New("token file must not be accessible by group or others")

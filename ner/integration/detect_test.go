@@ -5,6 +5,7 @@ package integration
 import (
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"syscall"
 	"testing"
@@ -160,6 +161,7 @@ func TestNoContentInLogs(t *testing.T) {
 }
 
 func TestHardening(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "canary-secret-value")
 	h := start(t, distil(t), nil, "-workdir", "/")
 	pid := h.cmd.Process.Pid
 	limits, err := os.ReadFile("/proc/" + itoa(pid) + "/limits")
@@ -170,6 +172,9 @@ func TestHardening(t *testing.T) {
 		if strings.HasPrefix(line, "Max core file size") && !strings.Contains(line, "0                    0") {
 			t.Errorf("core dumps not disabled: %q", line)
 		}
+	}
+	if env, err := os.ReadFile("/proc/" + itoa(pid) + "/environ"); err == nil && strings.Contains(string(env), "canary-secret-value") {
+		t.Error("the helper inherited the parent environment")
 	}
 	cwd, err := os.Readlink("/proc/" + itoa(pid) + "/cwd")
 	if err != nil || cwd != "/" {
@@ -216,5 +221,21 @@ func TestDetectGLiNER(t *testing.T) {
 	}
 	if len(h.detect([]string{strings.Repeat("Anna Müller wohnt in Wien. ", 400)}, []string{"PERSON"}, 0.5)) == 0 {
 		t.Error("long text found nothing")
+	}
+}
+
+func TestSecondHelperRefusesALiveSocket(t *testing.T) {
+	m := distil(t)
+	h := start(t, m, nil)
+	cmd := exec.Command(binary, "-socket", h.socket, "-model-dir", m.dir, "-onnx", m.onnx, "-ort-dir", need(t, "NER_ORT_DIR"),
+		"-workers", "1", "-threads", "1")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "VOIDLLM_NER_TOKEN=" + token}
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "already listening") {
+		t.Fatalf("second helper must refuse to start: %v\n%s", err, out)
+	}
+	h.detect([]string{"Frau Schwarzkopf"}, nil, 0.5)
+	if _, err := os.Stat(h.socket); err != nil {
+		t.Fatalf("the first helper's socket is gone: %v", err)
 	}
 }

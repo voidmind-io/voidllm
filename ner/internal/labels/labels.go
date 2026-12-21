@@ -122,25 +122,26 @@ func (s Set) Sorted() []string {
 
 // Resolve validates the requested labels against the supported set and
 // returns the effective request set. An empty request selects the default
-// labels (PERSON, ORG, LOCATION, ADDRESS) that the model supports. The second
-// result is the first unsupported label, or "" when all are supported. The
-// returned set is empty when nothing can be selected.
-func (s Set) Resolve(requested []string) (Set, string) {
+// labels (PERSON, ORG, LOCATION, ADDRESS) that the model supports; the set is
+// empty when none of them is supported. When a requested label is not
+// supported, ok is false and unsupported names the first such label (which can
+// be the empty string, so callers must test ok, not unsupported).
+func (s Set) Resolve(requested []string) (sel Set, unsupported string, ok bool) {
 	if len(requested) == 0 {
-		var sel []string
+		var def []string
 		for _, d := range defaults {
 			if s.Has(d) {
-				sel = append(sel, d)
+				def = append(def, d)
 			}
 		}
-		return NewSet(sel...), ""
+		return NewSet(def...), "", true
 	}
 	for _, l := range requested {
 		if !s.Has(l) {
-			return Set{}, l
+			return Set{}, l, false
 		}
 	}
-	return NewSet(requested...), ""
+	return NewSet(requested...), "", true
 }
 
 // PromptLabels returns the contract labels a GLiNER model can be asked for.

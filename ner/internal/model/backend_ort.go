@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/knights-analytics/hugot"
+	"github.com/knights-analytics/hugot/backends"
 	"github.com/knights-analytics/hugot/options"
 	"github.com/knights-analytics/hugot/pipelines"
 
@@ -65,6 +66,20 @@ func openBackend(ctx context.Context, cfg Config, onnxRel string) (*backend, err
 		default:
 			return fail(fmt.Errorf("unknown model kind %q", cfg.Kind))
 		}
+	}
+	var sessions []*backends.Model
+	switch cfg.Kind {
+	case KindTokCls:
+		for _, r := range be.tok {
+			sessions = append(sessions, r.(*hugotTok).p.Model)
+		}
+	case KindGLiNER:
+		for _, r := range be.gliner {
+			sessions = append(sessions, r.(*hugotGLiNER).p.Model)
+		}
+	}
+	if err := distinct(sessions); err != nil {
+		return fail(err)
 	}
 	return be, nil
 }

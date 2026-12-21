@@ -37,19 +37,22 @@ func TestPromptRoundTrip(t *testing.T) {
 
 func TestResolve(t *testing.T) {
 	s := NewSet(Person, Location, Date)
-	def, bad := s.Resolve(nil)
-	if bad != "" || def.Len() != 2 || !def.Has(Person) || !def.Has(Location) || def.Has(Date) {
-		t.Fatalf("default = %v bad=%q", def.Sorted(), bad)
+	def, _, ok := s.Resolve(nil)
+	if !ok || def.Len() != 2 || !def.Has(Person) || !def.Has(Location) || def.Has(Date) {
+		t.Fatalf("default = %v", def.Sorted())
 	}
-	got, bad := s.Resolve([]string{Date, Person})
-	if bad != "" || got.Len() != 2 {
-		t.Fatalf("explicit = %v bad=%q", got.Sorted(), bad)
+	got, _, ok := s.Resolve([]string{Date, Person})
+	if !ok || got.Len() != 2 {
+		t.Fatalf("explicit = %v", got.Sorted())
 	}
-	if _, bad := s.Resolve([]string{Person, Address}); bad != Address {
-		t.Fatalf("unsupported = %q", bad)
+	if _, bad, ok := s.Resolve([]string{Person, Address}); ok || bad != Address {
+		t.Fatalf("unsupported = %q %v", bad, ok)
 	}
-	none, bad := NewSet(Date).Resolve(nil)
-	if bad != "" || none.Len() != 0 {
+	if _, _, ok := s.Resolve([]string{""}); ok {
+		t.Fatal("the empty label must be unsupported")
+	}
+	none, _, ok := NewSet(Date).Resolve(nil)
+	if !ok || none.Len() != 0 {
 		t.Fatalf("no defaults available = %v", none.Sorted())
 	}
 }

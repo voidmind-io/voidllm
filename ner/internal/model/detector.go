@@ -51,3 +51,17 @@ func (p *pool[T]) acquire(ctx context.Context) (T, error) {
 }
 
 func (p *pool[T]) release(it T) { p.free <- it }
+
+// distinct reports an error when two workers share the same session handle.
+// Workers must not share a session: they would then share one intra-op thread
+// pool and the configured workers x threads layout would not exist.
+func distinct[T comparable](sessions []T) error {
+	seen := make(map[T]struct{}, len(sessions))
+	for _, s := range sessions {
+		if _, dup := seen[s]; dup {
+			return errors.New("inference workers share one session")
+		}
+		seen[s] = struct{}{}
+	}
+	return nil
+}

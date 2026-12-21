@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -60,24 +61,99 @@ func TestListenRejectsUnsafePaths(t *testing.T) {
 
 func TestListenReplacesStaleSocket(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "run", "s.sock")
-	ln, err := Listen(path)
+	sock, err := Listen(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ul, ok := ln.(*net.UnixListener)
-	if !ok {
-		t.Fatalf("listener is %T", ln)
-	}
-	ul.SetUnlinkOnClose(false)
-	if err := ln.Close(); err != nil {
+	// Close the listener without removing the file, as a crashed helper would.
+	if err := sock.Listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	ln2, err := Listen(path)
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("closing the listener must leave the file, as after a crash: %v", err)
+	}
+	sock2, err := Listen(path)
 	if err != nil {
 		t.Fatalf("stale socket must be replaced: %v", err)
 	}
-	if err := ln2.Close(); err != nil {
+	if err := sock2.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSecondHelperDoesNotStealALiveSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run", "s.sock")
+	first, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Close() }()
+	if second, err := Listen(path); err == nil {
+		_ = second.Close()
+		t.Fatal("a second Listen on a live socket must fail")
+	}
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatalf("the first helper's socket must still answer: %v", err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCloseRemovesOnlyOwnSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run", "s.sock")
+	first, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Move the file away instead of deleting it, so the replacement cannot
+	// reuse its inode number.
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	second, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Close() }()
+	if err := first.Remove(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("the replacement socket was removed by the old owner: %v", err)
+	}
+	own := filepath.Join(t.TempDir(), "run", "own.sock")
+	sock, err := Listen(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(own); !os.IsNotExist(err) {
+		t.Fatalf("Close must remove the own socket, stat err = %v", err)
+	}
+}
+
+func TestListenCreatesSocketPrivateUnderOpenUmask(t *testing.T) {
+	old := syscall.Umask(0)
+	defer syscall.Umask(old)
+	path := filepath.Join(t.TempDir(), "run", "s.sock")
+	sock, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sock.Close() }()
+	st, err := os.Stat(path)
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("socket = %v, %v", st, err)
+	}
+	if got := syscall.Umask(0); got != 0 {
+		t.Fatalf("Listen must restore the umask, found %o", got)
 	}
 }
 

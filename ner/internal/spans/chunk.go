@@ -19,16 +19,28 @@ type unit struct {
 
 // Plan splits text into windows of at most maxTokens tokens that overlap by
 // about overlap tokens. Windows start and end at word boundaries, so a window
-// never cuts a word. A single word that alone exceeds maxTokens (for example
-// unspaced CJK text) is split into pieces at character boundaries first.
-// cost reports the token count of a word. Plan returns nil for text without
-// non-space content.
+// never cuts a word, with one exception: a word too long to be a unit is
+// split into pieces at character boundaries first (unspaced CJK text).
+//
+// The overlap is a guarantee, not a hint. For overlap >= 2, every substring of
+// at most overlap tokens that starts and ends on a non-space character lies
+// completely inside at least one window, so an entity of that size is never
+// cut at every window boundary. To make that hold, words are split into pieces
+// of at most (maxTokens-overlap+2)/2 tokens, and the next window starts at the
+// first unit that leaves at least overlap-1 tokens in common. The overlap is
+// capped at maxTokens-1. cost reports the token count of a word. Plan returns
+// nil for text without non-space content.
 func Plan(text string, cost func(string) int, maxTokens, overlap int) []Window {
-	if maxTokens < 1 {
-		maxTokens = 1
-	}
+	maxTokens = max(1, maxTokens)
 	overlap = max(0, min(overlap, maxTokens-1))
-	units := splitUnits(text, cost, maxTokens)
+	if overlap < 2 {
+		overlap = 0
+	}
+	pieceMax := maxTokens
+	if overlap > 0 {
+		pieceMax = max(1, (maxTokens-overlap+2)/2)
+	}
+	units := splitUnits(text, cost, pieceMax)
 	if len(units) == 0 {
 		return nil
 	}
@@ -44,9 +56,9 @@ func Plan(text string, cost func(string) int, maxTokens, overlap int) []Window {
 			break
 		}
 		back, n := b, 0
-		for back > a+1 && n+units[back-1].cost <= overlap {
-			n += units[back-1].cost
+		for back > a+1 && n < overlap-1 {
 			back--
+			n += units[back].cost
 		}
 		a = back
 	}

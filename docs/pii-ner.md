@@ -22,13 +22,15 @@ It runs inference with ONNX Runtime on the CPU. The model, the tokenizer and the
 
 What the helper does to keep that boundary tight:
 
-- It listens only on a Unix socket, in a directory with mode `0700` owned by the user that runs it. The socket has mode `0600`. There is no TCP listener.
-- Every detection request needs a bearer token. The token is required, at least 16 bytes, and compared in constant time. It comes from the `VOIDLLM_NER_TOKEN` environment variable (removed from the process environment after reading) or from a file with mode `0600` or tighter.
+- It listens only on a Unix socket, in a directory with mode `0700` owned by the user that runs it. The socket is created under umask `0177`, so it never exists with rights broader than `0600`. There is no TCP listener.
+- It never takes over the socket of a running helper: before replacing a leftover socket file it tries to connect, and refuses to start if something answers. On shutdown it removes only the socket file it created.
+- Every detection request needs a bearer token. The token is required, at least 16 bytes, and compared in constant time. Prefer `-token-file`: the file must be a regular file (a symlink is refused) owned by the user that runs the helper, with mode `0600` or tighter. The `VOIDLLM_NER_TOKEN` environment variable also works, but the process environment stays readable in `/proc/<pid>/environ` for the same user (and root), even though the helper removes the variable from its own environment after reading; so use the file where you can. The helper clears its copy of the token after hashing it.
 - It never logs or stores request content. Log lines are static messages with counts (texts, bytes, spans) and latency. Panic values and inference errors are not logged.
 - Core dumps are disabled (`RLIMIT_CORE=0`), so a crash does not write memory to disk.
-- ONNX Runtime telemetry is never enabled, and the helper opens no network connection. The integration tests run it in an empty network namespace with a system call trace and check that it creates no internet socket. In a read-only container ONNX Runtime can still print one warning at start ("Failed to persist telemetry device ID"); it is a local message and does not mean a connection was made.
+- ONNX Runtime telemetry is never enabled, and the helper opens no network connection. The integration tests run it in an empty network namespace with a system call trace and check that it creates no internet socket. Without a writable home directory (for example in a read-only container) ONNX Runtime can still print one warning at start ("Failed to persist telemetry device ID"); it is a local message and does not mean a connection was made.
 - It changes into an explicit working directory (`/` by default) at start, so it does not depend on `$HOME` or the directory it was started from.
-- The request size, the number of texts and the time per request are limited, and the number of requests admitted at once is capped.
+- The request size, the number of texts and the time per request are limited, and the number of requests admitted at once is capped. The time limit covers reading the body as well as the inference; a request that is not finished in time gets `504`, never a late `200`.
+- On shutdown the helper waits for running requests, cancels the ones still running after the grace period, and closes the model only after every handler has returned.
 
 `/healthz` and `/readyz` need no token, so that a supervisor can probe them. They are reachable only through the socket.
 
@@ -47,11 +49,12 @@ What the helper does to keep that boundary tight:
  "spans": [{"index": 0, "start": 18, "end": 29, "type": "PERSON", "score": 0.999}]}
 ```
 
-- `start` and `end` are UTF-8 byte offsets into `texts[index]`, half-open, always on character boundaries. Tokenizers sometimes report offsets inside a multi-byte character (seen with Chinese and Japanese text); the helper snaps them to character boundaries. It also grows a span that covers only part of a word to the whole word, except in scripts written without spaces between words.
+- `start` and `end` are UTF-8 byte offsets into `texts[index]`, half-open, always on character boundaries. Tokenizers sometimes report offsets inside a multi-byte character (seen with Chinese and Japanese text); the helper snaps them to character boundaries. It also grows a span that covers only part of a word to the whole word, except in scripts written without spaces between words. This applies to both model kinds. A word ends at the first character that is not a letter, digit or combining mark, so names with a hyphen or an apostrophe (`Müller-Schmidt`, `O'Brien`) are not grown across that character; when a model marks only one part, only that part is returned. This is a known limit; the tier-1 name rules cover such names.
 - `labels` selects what to return. When it is empty, the helper uses `PERSON`, `ORG`, `LOCATION` and `ADDRESS`, limited to what the model supports. A label the model does not support is an error.
 - `min_score` defaults to 0.5 and must be between 0 and 1. A GLiNER model decodes with a fixed floor (`-gliner-threshold`, default 0.05), so a lower `min_score` cannot return spans below that floor.
-- Overlapping results of the same type are merged. Spans of different types may overlap.
-- Long texts are split into windows of at most `-chunk-tokens` tokens that overlap by `-overlap-tokens` tokens, classified separately, and merged. Text without spaces is split at character boundaries. GLiNER chunks internally.
+- The body limit is six times `-max-total-bytes`, because a text written entirely as `\uXXXX` escapes is six times larger in JSON; `-max-total-bytes` itself applies to the decoded text.
+- Overlapping results of the same type are merged (they are duplicates from overlapping windows). Spans that only touch stay separate, so two adjacent locations are two spans. Spans of different types may overlap.
+- Long texts are split into windows of at most `-chunk-tokens` tokens that overlap by `-overlap-tokens` tokens, classified separately, and merged. The overlap is a guarantee: any entity of at most `-overlap-tokens` tokens lies completely inside at least one window. To keep that true, a word longer than about `(chunk - overlap + 2) / 2` tokens is split at character boundaries (this happens for text without spaces, such as Chinese or Japanese). GLiNER chunks internally.
 - The model id in every response is `<name>@sha256:<hex>`, where the hash covers the ONNX file (and its external weight file when there is one). `GET /readyz` returns the id, the hash, and the supported labels once the model is loaded.
 
 Every span is checked against the contract before it is sent (index in range, `0 <= start < end <= len(text)`, character boundaries, score in `[0, 1]`). A violation is an internal error, never a bad span.
@@ -65,8 +68,8 @@ Errors are JSON `{"error": "<code>"}` with a fixed code:
 | 413 | `body_too_large`, `too_many_texts`, `texts_too_large` | A limit was exceeded |
 | 422 | `texts_required`, `invalid_utf8`, `unsupported_label`, `no_labels`, `invalid_min_score` | The request is well-formed but not acceptable |
 | 500 | `inference_failed`, `invalid_spans`, `internal_error` | The model failed |
-| 503 | `busy` | Too many requests are admitted already |
-| 504 | `timeout` | The request deadline passed, including time in the queue |
+| 503 | `busy` | The limit of admitted requests is reached; there is no queue beyond it, the answer is immediate |
+| 504 | `timeout` | The request deadline passed (reading the body, waiting for a free worker, or inference) |
 
 ## Flags
 
@@ -85,9 +88,9 @@ Errors are JSON `{"error": "<code>"}` with a fixed code:
 | `-gliner-threshold` | 0.05 | GLiNER decode floor |
 | `-max-texts` | 512 | Texts per request |
 | `-max-total-bytes` | 4194304 | Summed text bytes per request |
-| `-max-inflight` | 4 per worker | Requests admitted at once, running and queued |
-| `-timeout` | 30s | Deadline per request, including queueing |
-| `-token-file` | | Token file; the alternative to `VOIDLLM_NER_TOKEN` |
+| `-max-inflight` | 4 per worker | Requests admitted at once (running, or waiting for a free worker); the next one gets `503` immediately |
+| `-timeout` | 30s | Deadline per request: body read, wait for a worker and inference |
+| `-token-file` | | Token file (recommended); the alternative to `VOIDLLM_NER_TOKEN` |
 | `-workdir` | `/` | Working directory |
 
 Exactly one of `VOIDLLM_NER_TOKEN` and `-token-file` must be set.
@@ -96,7 +99,7 @@ When started, the helper prints `ready <sha256>` on standard output once the mod
 
 ### Workers and threads
 
-Each worker is its own ONNX Runtime session with its own copy of the model weights and its own intra-op thread pool. The default is `min(4, cpus/3)` workers (at least one) and `cpus/workers` threads each. Four sessions of three threads handle parallel requests better than one session of twelve threads, at the price of four copies of the model in memory. For a small INT8 model that is a few hundred megabytes; for a large model, lower `-workers`.
+Each worker is its own ONNX Runtime session with its own copy of the model weights and its own intra-op thread pool. At start the helper checks that the workers really hold distinct sessions and refuses to start otherwise. The default is `min(4, cpus/3)` workers (at least one) and `cpus/workers` threads each. Four sessions of three threads handle parallel requests better than one session of twelve threads, at the price of four copies of the model in memory. For a small INT8 model that is a few hundred megabytes; for a large model, lower `-workers`.
 
 ## Supported models
 
@@ -136,7 +139,7 @@ export NER_GLINER_DIR=/path/to/gliner             # optional
 go test -tags ORT -count=1 -v ./integration
 ```
 
-They check the contract on German, English and Chinese/Japanese text, chunking of long text, limits and authentication, that logs hold no content, the process hardening, a model-only NAME recall figure on the synthetic evaluation corpus, a 1 KB latency bound, and that the helper creates no internet socket inside an empty network namespace (needs `unshare` and `strace`). Without the environment variables the tests are skipped; with `NER_REQUIRE=1` a missing prerequisite fails instead.
+They check the contract on German, English and Chinese/Japanese text, chunking of long text, limits and authentication, that logs hold no content, the process hardening, a model-only NAME recall figure on the synthetic evaluation corpus, a 1 KB latency bound, and that the helper creates no internet socket inside an empty network namespace (needs `unshare` and `strace`). Without the environment variables the tests are skipped; with `NER_REQUIRE=1` a missing prerequisite fails instead. The GLiNER test is the exception: GLiNER models are over a gigabyte, so CI does not download one and that test skips unless `NER_GLINER_DIR` is set (a local run). The integration tests start the helper with a minimal environment (no inherited variables such as CI tokens).
 
 ## Running in a minimal container
 

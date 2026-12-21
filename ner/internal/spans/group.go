@@ -36,6 +36,9 @@ func Group(window string, tokens []Token, base int) []Span {
 		if t.Start < 0 || t.Start >= t.End || t.End > len(window) {
 			continue
 		}
+		// Tokenizers can report an end offset inside a multi-byte character;
+		// snap before joining, or the gap check would see half a character.
+		t.Start, t.End = Snap(window, t.Start, t.End)
 		prefix, name := labels.SplitTag(t.Tag)
 		cont := cur != nil && cur.Type == name &&
 			(prefix == "I" || prefix == "E") && lastPrefix != "E" && lastPrefix != "S" &&

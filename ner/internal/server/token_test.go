@@ -41,6 +41,16 @@ func TestLoadToken(t *testing.T) {
 	if _, err := LoadToken(env, file); err == nil {
 		t.Fatal("readable token file must fail")
 	}
+	link := filepath.Join(dir, "link")
+	if err := os.Chmod(file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadToken(env, link); err == nil {
+		t.Fatal("a symlinked token file must fail")
+	}
 	short := filepath.Join(dir, "short")
 	if err := os.WriteFile(short, []byte("tiny"), 0o600); err != nil {
 		t.Fatal(err)
