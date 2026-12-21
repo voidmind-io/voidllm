@@ -52,13 +52,15 @@ jobs:
             echo "::error::No definition models/${MODEL}.yaml"
             exit 1
           fi
-          {
-            echo "id=$(yq -r '.id' "$DEF")"
-            echo "kind=$(yq -r '.kind' "$DEF")"
-            echo "repo=$(yq -r '.repo' "$DEF")"
-            echo "revision=$(yq -r '.revision' "$DEF")"
-            echo "license=$(yq -r '.license' "$DEF")"
-          } >> "$GITHUB_OUTPUT"
+          out() {
+            local delim="EOF_$(openssl rand -hex 8)"
+            printf '%s<<%s\n%s\n%s\n' "$1" "$delim" "$2" "$delim" >> "$GITHUB_OUTPUT"
+          }
+          out id "$(yq -r '.id' "$DEF")"
+          out kind "$(yq -r '.kind' "$DEF")"
+          out repo "$(yq -r '.repo' "$DEF")"
+          out revision "$(yq -r '.revision' "$DEF")"
+          out license "$(yq -r '.license' "$DEF")"
 
       # Every file is fetched at the pinned upstream revision and must match
       # the SHA-256 and size of the definition. A mismatch stops the job
@@ -102,8 +104,8 @@ jobs:
 
       # One layer per file, the file name as the layer title, the license
       # notice as its own layer. Rerun safety: a version that already exists
-      # is never pushed again; the existing digest is used (and signed if it
-      # is not yet).
+      # is never pushed again, and its manifest must carry exactly the layers
+      # and the config this definition describes before anything is signed.
       - name: Push the artifact
         id: push
         env:
@@ -118,22 +120,36 @@ jobs:
           DEF="models/${MODEL}.yaml"
           REF="ghcr.io/voidmind-io/models/${MODEL}"
           TAG="${REVISION:0:12}"
+          FILE_TYPE="application/vnd.voidllm.ner.model.file.v1"
+          LICENSE_TYPE="application/vnd.voidllm.ner.model.license.v1"
+          CONFIG_TYPE="application/vnd.voidllm.ner.model.config.v1+json"
+
+          jq -n --arg id "$MODEL" --arg kind "$KIND" --arg revision "$REVISION" --arg license "$LICENSE_ID" \
+            '{id: $id, kind: $kind, revision: $revision, license: $license}' > "$WORK/artifact-config.json"
+          CONFIG_DIGEST="sha256:$(sha256sum "$WORK/artifact-config.json" | cut -d' ' -f1)"
+
+          # What the manifest must contain: name, sha256, size, media type.
+          EXPECTED="${RUNNER_TEMP}/expected.tsv"
+          : > "$EXPECTED"
+          ARGS=()
+          COUNT=$(yq -r '.files | length' "$DEF")
+          for i in $(seq 0 $((COUNT - 1))); do
+            NAME=$(yq -r ".files[$i].name" "$DEF")
+            printf '%s\t%s\t%s\t%s\n' "$NAME" "$(yq -r ".files[$i].sha256" "$DEF")" "$(yq -r ".files[$i].size" "$DEF")" "$FILE_TYPE" >> "$EXPECTED"
+            ARGS+=("${NAME}:${FILE_TYPE}")
+          done
+          printf '%s\t%s\t%s\t%s\n' "NOTICE.txt" "$(yq -r '.notice_sha256' "$DEF")" "$(stat -c %s "$WORK/NOTICE.txt")" "$LICENSE_TYPE" >> "$EXPECTED"
+          ARGS+=("NOTICE.txt:${LICENSE_TYPE}")
+          sort -o "$EXPECTED" "$EXPECTED"
+
           echo "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           if DIGEST=$(oras resolve "${REF}:${TAG}" 2>/dev/null); then
             echo "Version ${TAG} already exists with digest ${DIGEST}; not pushing again."
           else
-            jq -n --arg id "$MODEL" --arg kind "$KIND" --arg revision "$REVISION" --arg license "$LICENSE_ID" \
-              '{id: $id, kind: $kind, revision: $revision, license: $license}' > "$WORK/artifact-config.json"
-            ARGS=()
-            COUNT=$(yq -r '.files | length' "$DEF")
-            for i in $(seq 0 $((COUNT - 1))); do
-              ARGS+=("$(yq -r ".files[$i].name" "$DEF"):application/vnd.voidllm.ner.model.file.v1")
-            done
-            ARGS+=("NOTICE.txt:application/vnd.voidllm.ner.model.license.v1")
             cd "$WORK"
             oras push "${REF}:${TAG}" \
               --artifact-type application/vnd.voidllm.ner.model.v1 \
-              --config "artifact-config.json:application/vnd.voidllm.ner.model.config.v1+json" \
+              --config "artifact-config.json:${CONFIG_TYPE}" \
               "${ARGS[@]}"
             DIGEST=$(oras resolve "${REF}:${TAG}")
           fi
@@ -146,10 +162,28 @@ jobs:
             echo "::error::The fetched manifest does not hash to its digest"
             exit 1
           fi
-          {
-            echo "digest=${DIGEST}"
-            echo "ref=${REF}"
-          } >> "$GITHUB_OUTPUT"
+
+          # Never sign content this definition does not describe: every layer
+          # and the config must match, and there must be no other layer.
+          ACTUAL="${RUNNER_TEMP}/actual.tsv"
+          jq -r '.layers[] | [.annotations["org.opencontainers.image.title"], (.digest | sub("^sha256:"; "")), (.size | tostring), .mediaType] | @tsv' \
+            "${RUNNER_TEMP}/manifest.json" | sort > "$ACTUAL"
+          if ! diff -u "$EXPECTED" "$ACTUAL"; then
+            echo "::error::The layers of ${REF}@${DIGEST} do not match models/${MODEL}.yaml; refusing to sign. Remove the tag or fix the definition"
+            exit 1
+          fi
+          if [ "$(jq -r '.config.digest' "${RUNNER_TEMP}/manifest.json")" != "$CONFIG_DIGEST" ] || \
+             [ "$(jq -r '.config.mediaType' "${RUNNER_TEMP}/manifest.json")" != "$CONFIG_TYPE" ]; then
+            echo "::error::The config of ${REF}@${DIGEST} does not match this definition; refusing to sign"
+            exit 1
+          fi
+
+          out() {
+            local delim="EOF_$(openssl rand -hex 8)"
+            printf '%s<<%s\n%s\n%s\n' "$1" "$delim" "$2" "$delim" >> "$GITHUB_OUTPUT"
+          }
+          out digest "$DIGEST"
+          out ref "$REF"
 
       - name: Sign the artifact
         env:

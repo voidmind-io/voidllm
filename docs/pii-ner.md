@@ -139,6 +139,7 @@ Errors are JSON `{"error": "<code>"}` with a fixed code:
 | `-max-total-bytes` | 4194304 | Summed text bytes per request |
 | `-max-inflight` | 4 per worker | Requests admitted at once (running, or waiting for a free worker); the next one gets `503` immediately |
 | `-timeout` | 30s | Deadline per request: body read, wait for a worker and inference |
+| `-expect-model-sha` | | Model hash (the sha256 of the ready line) the loaded files must have. The helper hashes the files before and after it opens the model and refuses to start on a mismatch. VoidLLM sets it for catalog models |
 | `-token-file` | | Token file (recommended); the alternative to `VOIDLLM_NER_TOKEN` |
 | `-parent-pid` | parent at start | Process id of the supervisor. The helper checks at start and every 2 seconds that its parent still has this id and exits at once when it does not (no parent death signal exists outside Linux). VoidLLM passes its own pid |
 

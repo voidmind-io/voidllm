@@ -9,7 +9,9 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 // DefaultModelID is the catalog model used when NER is enabled without an
@@ -79,6 +81,10 @@ type Model struct {
 	Source string `json:"source"`
 	// Revision is the upstream revision of the files; documentation only.
 	Revision string `json:"revision"`
+	// ModelSHA256 is the model hash the helper computes over the files it
+	// loads (the sha256 of its ready line). VoidLLM passes it to the helper,
+	// which refuses to start on any other files.
+	ModelSHA256 string `json:"model_sha256"`
 	// Files lists every file with its expected hash and size.
 	Files []ModelFile `json:"files"`
 }
@@ -92,8 +98,12 @@ type catalogFile struct {
 // error when the catalog is malformed; the build tests keep that from
 // happening in a release.
 func Catalog() ([]Model, error) {
-	return parseCatalog(catalogJSON)
+	return loadCatalog()
 }
+
+// loadCatalog parses the embedded catalog once. Callers must not modify the
+// result.
+var loadCatalog = sync.OnceValues(func() ([]Model, error) { return parseCatalog(catalogJSON) })
 
 // LookupModel returns the catalog model with the given id.
 func LookupModel(id string) (Model, error) {
@@ -150,6 +160,9 @@ func (m Model) validate() error {
 	}
 	if m.Digest != "" && !validDigest(m.Digest) {
 		return errors.New("invalid digest")
+	}
+	if !hexSHA256Re.MatchString(m.ModelSHA256) {
+		return errors.New("invalid model_sha256")
 	}
 	if m.Kind != "tokcls" && m.Kind != "gliner" {
 		return fmt.Errorf("invalid kind %q", m.Kind)
@@ -224,7 +237,7 @@ func validDigest(d string) bool {
 // repository path.
 func splitRef(ref string) (host, repo string, err error) {
 	host, repo, ok := strings.Cut(ref, "/")
-	if !ok || !registryRe.MatchString(host) || !repoPathRe.MatchString(repo) {
+	if !ok || !ValidRegistry(host) || !repoPathRe.MatchString(repo) {
 		return "", "", errors.New("invalid ref")
 	}
 	return host, repo, nil
@@ -232,7 +245,17 @@ func splitRef(ref string) (host, repo string, err error) {
 
 // ValidRegistry reports whether s is a registry host with an optional port,
 // without scheme or path.
-func ValidRegistry(s string) bool { return registryRe.MatchString(s) }
+func ValidRegistry(s string) bool {
+	if !registryRe.MatchString(s) {
+		return false
+	}
+	_, port, hasPort := strings.Cut(s, ":")
+	if !hasPort {
+		return true
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
 
 // Published reports whether the model has a pinned manifest digest.
 func (m Model) Published() bool { return m.Digest != "" }

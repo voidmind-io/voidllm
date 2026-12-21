@@ -18,6 +18,8 @@ const (
 	maxBytesPerCall    = 1 << 20
 	maxConcurrentCalls = 4
 	defaultTimeout     = 2 * time.Second
+	// supervisorStopTimeout bounds the stop of the helper in Close.
+	supervisorStopTimeout = 20 * time.Second
 )
 
 // Metric label values.
@@ -86,10 +88,15 @@ func (s *Service) Close(ctx context.Context) error {
 	if s.loader != nil {
 		loadErr = s.loader.stop(ctx)
 	}
-	if s.sup == nil || loadErr != nil {
+	if s.sup == nil {
 		return loadErr
 	}
-	return s.sup.Stop(ctx)
+	// The supervisor is stopped even when the pending resolution did not end
+	// in time: a helper it starts later is refused, and one that is running
+	// is stopped. A fresh context keeps an expired ctx from skipping this.
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), supervisorStopTimeout)
+	defer cancel()
+	return errors.Join(loadErr, s.sup.Stop(stopCtx))
 }
 
 // Detect returns the model spans of every text, one slice per text, in the

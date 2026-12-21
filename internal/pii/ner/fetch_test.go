@@ -43,7 +43,7 @@ func newTestModel(t *testing.T, refHost string, files map[string][]byte) (Model,
 	reg := nertest.NewRegistry(t, repo, "test-model", "tokcls", files)
 	m := Model{
 		ID: "test-model", Ref: refHost + "/" + repo, Digest: reg.ManifestDigest, Kind: "tokcls",
-		ONNXFile: "onnx/model.onnx", Labels: []string{"PERSON"}, License: "Apache-2.0",
+		ONNXFile: "onnx/model.onnx", Labels: []string{"PERSON"}, License: "Apache-2.0", ModelSHA256: strings.Repeat("c", 64),
 	}
 	for _, l := range reg.Layers {
 		m.Files = append(m.Files, ModelFile{Name: l.Name, SHA256: l.SHA256, Size: l.Size})
@@ -56,7 +56,7 @@ func testOpts(t *testing.T, reg *nertest.Registry) FetchOptions {
 	t.Helper()
 	return FetchOptions{
 		CacheDir: filepath.Join(t.TempDir(), "cache"),
-		Client:   reg.Client(),
+		Client:   newHTTPClient(reg.TLSConfig()),
 		Log:      slog.New(slog.DiscardHandler),
 		Attempts: 3,
 		Backoff:  time.Millisecond,
@@ -71,11 +71,14 @@ func assertCacheEmpty(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatalf("read cache dir: %v", err)
 	}
-	if len(entries) != 0 {
-		names := make([]string, len(entries))
-		for i, e := range entries {
-			names[i] = e.Name()
+	var names []string
+	for _, e := range entries {
+		// The lock file of an entry stays behind by design.
+		if !strings.HasPrefix(e.Name(), ".lock-") {
+			names = append(names, e.Name())
 		}
+	}
+	if len(names) != 0 {
 		t.Fatalf("cache dir is not empty: %v", names)
 	}
 }
@@ -104,8 +107,8 @@ func TestResolveHappyPath(t *testing.T) {
 		}
 	}
 	entries, err := os.ReadDir(opts.CacheDir)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("cache dir entries = %v, err %v, want only the model directory", entries, err)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("cache dir entries = %v, err %v, want the model directory and its lock file", entries, err)
 	}
 	if info, err := os.Stat(opts.CacheDir); err != nil || info.Mode().Perm() != 0o700 {
 		t.Errorf("cache dir mode = %v, err %v, want 0700", info.Mode().Perm(), err)

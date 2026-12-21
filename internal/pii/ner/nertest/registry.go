@@ -51,6 +51,12 @@ type Registry struct {
 
 	// ManifestOverride, when set, replaces the manifest body that is served.
 	ManifestOverride []byte
+	// Challenge, when set, replaces the WWW-Authenticate header values of a 401
+	// answer; "{HOST}" stands for the registry host.
+	Challenge []string
+	// TokenHook and ManifestHook, when set, run for every token or manifest
+	// request; returning true means the hook answered the request itself.
+	TokenHook, ManifestHook func(w http.ResponseWriter, r *http.Request) bool
 	// BlobHook, when set, runs for every blob request; returning true means it
 	// answered the request itself.
 	BlobHook func(w http.ResponseWriter, r *http.Request, digest string, attempt int) bool
@@ -138,6 +144,9 @@ func (r *Registry) Requests() (tokens, manifests, blobs int) {
 func (r *Registry) handle(w http.ResponseWriter, req *http.Request) {
 	if req.URL.Path == "/token" {
 		r.tokenCalls.Add(1)
+		if r.TokenHook != nil && r.TokenHook(w, req) {
+			return
+		}
 		if req.URL.Query().Get("scope") != "repository:"+r.Repo+":pull" {
 			http.Error(w, "bad scope", http.StatusForbidden)
 			return
@@ -146,7 +155,7 @@ func (r *Registry) handle(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if req.Header.Get("Authorization") != "Bearer "+token {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="https://`+req.Host+`/token",service="test"`)
+		r.Unauthorized(w, req)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -159,7 +168,10 @@ func (r *Registry) handle(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case strings.HasPrefix(rest, "manifests/"):
 		r.manifests.Add(1)
-		if strings.TrimPrefix(rest, "manifests/") != r.ManifestDigest || req.Header.Get("Accept") != mediaTypeManifest {
+		if r.ManifestHook != nil && r.ManifestHook(w, req) {
+			return
+		}
+		if strings.TrimPrefix(rest, "manifests/") != r.ManifestDigest || !strings.Contains(req.Header.Get("Accept"), mediaTypeManifest) {
 			http.NotFound(w, req)
 			return
 		}
@@ -188,6 +200,18 @@ func (r *Registry) handle(w http.ResponseWriter, req *http.Request) {
 	default:
 		http.NotFound(w, req)
 	}
+}
+
+// Unauthorized answers 401 with the configured challenge.
+func (r *Registry) Unauthorized(w http.ResponseWriter, req *http.Request) {
+	values := r.Challenge
+	if values == nil {
+		values = []string{`Bearer realm="https://{HOST}/token",service="test"`}
+	}
+	for _, v := range values {
+		w.Header().Add("WWW-Authenticate", strings.ReplaceAll(v, "{HOST}", req.Host))
+	}
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
 // Blob returns the stored content of a blob digest.

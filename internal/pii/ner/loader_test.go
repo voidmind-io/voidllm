@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -105,5 +106,61 @@ func TestDeferredServiceCloseStopsPendingResolve(t *testing.T) {
 	svc := NewDeferredService(sup, resolve, ServiceOptions{}, slog.New(slog.DiscardHandler))
 	if err := svc.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestCloseStopsSupervisorWhenResolveIgnoresCancel(t *testing.T) {
+	m := nertest.NewModel(t)
+	sup, _ := newSupervisor(t, m, nil)
+	release := make(chan struct{})
+	resolve := func(context.Context) (ResolvedModel, error) {
+		<-release
+		return ResolvedModel{ID: "m", Dir: m.Dir, ONNXFile: "model.onnx", Kind: "tokcls"}, nil
+	}
+	svc := NewDeferredService(sup, resolve, ServiceOptions{}, slog.New(slog.DiscardHandler))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := svc.Close(ctx); err == nil {
+		t.Fatal("Close succeeded although the resolution did not end")
+	}
+	// The resolution now finishes and tries to start the helper: the stopped
+	// supervisor must refuse it, so no process is left behind.
+	close(release)
+	<-svc.loader.done
+	if svc.Ready(context.Background()) {
+		t.Error("a helper is running after Close")
+	}
+	if n := m.Starts(t); n != 0 {
+		t.Errorf("helper was started %d times after Close", n)
+	}
+}
+
+func TestCloseStopsRunningHelperWithExpiredContext(t *testing.T) {
+	m := nertest.NewModel(t)
+	sup, _ := newSupervisor(t, m, nil)
+	resolve := func(context.Context) (ResolvedModel, error) {
+		return ResolvedModel{ID: "m", Dir: m.Dir, ONNXFile: "model.onnx", Kind: "tokcls"}, nil
+	}
+	svc := NewDeferredService(sup, resolve, ServiceOptions{}, slog.New(slog.DiscardHandler))
+	waitFor(t, "helper ready", func() bool { return svc.Ready(context.Background()) })
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = svc.Close(expired)
+	if svc.Ready(context.Background()) {
+		t.Error("helper still ready after Close with an expired context")
+	}
+}
+
+func TestSupervisorPassesExpectedModelHash(t *testing.T) {
+	t.Parallel()
+	s := NewSupervisor(SupervisorOptions{ModelDir: "/m", ModelKind: "tokcls", ExpectModelSHA: strings.Repeat("a", 64)}, slog.New(slog.DiscardHandler))
+	args := strings.Join(s.helperArgs("/s", "/t"), " ")
+	if !strings.Contains(args, "-expect-model-sha "+strings.Repeat("a", 64)) {
+		t.Errorf("helper args %q lack the expected model hash", args)
+	}
+	s = NewSupervisor(SupervisorOptions{ModelDir: "/m", ModelKind: "tokcls"}, slog.New(slog.DiscardHandler))
+	if strings.Contains(strings.Join(s.helperArgs("/s", "/t"), " "), "expect-model-sha") {
+		t.Error("custom model got an expected hash")
 	}
 }

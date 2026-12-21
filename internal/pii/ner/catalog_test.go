@@ -48,7 +48,7 @@ func TestCatalogValidation(t *testing.T) {
 	t.Parallel()
 	good := func() Model {
 		return Model{
-			ID: "m", Ref: "ghcr.io/voidmind-io/models/m", Kind: "tokcls", ONNXFile: "model.onnx", Labels: []string{"PERSON"},
+			ID: "m", Ref: "ghcr.io/voidmind-io/models/m", Kind: "tokcls", ModelSHA256: strings.Repeat("b", 64), ONNXFile: "model.onnx", Labels: []string{"PERSON"},
 			Files: []ModelFile{{Name: "model.onnx", SHA256: strings.Repeat("a", 64), Size: 10}},
 		}
 	}
@@ -62,6 +62,7 @@ func TestCatalogValidation(t *testing.T) {
 		{"bad id", func(m *Model) { m.ID = "Bad/ID" }},
 		{"bad ref", func(m *Model) { m.Ref = "no-slash" }},
 		{"bad digest", func(m *Model) { m.Digest = "sha256:xyz" }},
+		{"bad model sha", func(m *Model) { m.ModelSHA256 = "" }},
 		{"bad kind", func(m *Model) { m.Kind = "x" }},
 		{"no labels", func(m *Model) { m.Labels = nil }},
 		{"traversal", func(m *Model) { m.Files[0].Name = "../model.onnx"; m.ONNXFile = "../model.onnx" }},

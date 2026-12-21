@@ -64,6 +64,7 @@ func parseFlags(args []string) (options, error) {
 	fs.StringVar(&o.cfg.Dir, "model-dir", "", "model directory with config.json, tokenizer.json and the ONNX file (required)")
 	fs.StringVar(&o.cfg.ONNX, "onnx", "", "ONNX file relative to the model directory (default: the only .onnx file)")
 	fs.StringVar(&o.cfg.Name, "model-name", "", "model name in the model id (default: model directory name)")
+	fs.StringVar(&o.cfg.ExpectSHA256, "expect-model-sha", "", "model hash (the sha256 in the ready line) the loaded files must have; the helper refuses to start on a mismatch")
 	fs.StringVar(&o.kind, "kind", string(model.KindTokCls), "model kind: tokcls or gliner")
 	fs.StringVar(&o.cfg.ORTDir, "ort-dir", "/usr/lib", "directory holding libonnxruntime.so")
 	fs.IntVar(&o.cfg.Workers, "workers", defWorkers, "parallel inference sessions")

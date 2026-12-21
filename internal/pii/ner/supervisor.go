@@ -22,6 +22,9 @@ import (
 	"github.com/voidmind-io/voidllm/internal/metrics"
 )
 
+// errStopped is returned by Start after Stop.
+var errStopped = errors.New("ner helper supervisor is stopped")
+
 // errUnsupported is returned when the managed helper is requested on a
 // platform without process groups or Unix file ownership.
 var errUnsupported = errors.New("managed ner helper is not supported on this platform")
@@ -62,6 +65,9 @@ type SupervisorOptions struct {
 	ModelFile string
 	// ModelKind is "tokcls" or "gliner".
 	ModelKind string
+	// ExpectModelSHA is the model hash the helper must compute over the files
+	// it loads; empty skips the check (custom models).
+	ExpectModelSHA string
 	// ORTDir is the directory with libonnxruntime.so; empty keeps the helper
 	// default.
 	ORTDir string
@@ -105,6 +111,10 @@ type Supervisor struct {
 	// suspectCh carries reports of failed requests to the instance loop.
 	suspectCh chan struct{}
 
+	// mu guards cancel and stopped, so a Stop that races with a Start in
+	// another goroutine can neither miss the helper nor leave one behind.
+	mu       sync.Mutex
+	stopped  bool
 	cancel   context.CancelFunc
 	done     chan struct{}
 	first    chan error
@@ -153,8 +163,14 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	s.opts.SocketDir = dir
 	s.opts.Binary = bin
 
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return errStopped
+	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	s.mu.Unlock()
 	go s.loop(runCtx)
 
 	select {
@@ -176,10 +192,14 @@ func (s *Supervisor) Start(ctx context.Context) error {
 // removes its socket directory and waits for the supervisor to finish. It is
 // safe to call more than once.
 func (s *Supervisor) Stop(ctx context.Context) error {
-	if s.cancel == nil {
+	s.mu.Lock()
+	s.stopped = true
+	cancel := s.cancel
+	s.mu.Unlock()
+	if cancel == nil {
 		return nil
 	}
-	s.cancel()
+	cancel()
 	select {
 	case <-s.done:
 		return nil
@@ -295,6 +315,9 @@ func (s *Supervisor) helperArgs(sock, tokenFile string) []string {
 		"-parent-pid", strconv.Itoa(os.Getpid())}
 	if s.opts.ModelFile != "" {
 		args = append(args, "-onnx", s.opts.ModelFile)
+	}
+	if s.opts.ExpectModelSHA != "" {
+		args = append(args, "-expect-model-sha", s.opts.ExpectModelSHA)
 	}
 	if s.opts.ORTDir != "" {
 		args = append(args, "-ort-dir", s.opts.ORTDir)
@@ -543,6 +566,8 @@ var stderrCodes = []struct{ fragment, code string }{
 	{"start onnx runtime", "ort_unavailable"},
 	{"load token classification model", "model_load_failed"},
 	{"load gliner model", "model_load_failed"},
+	{"model hash does not match", "model_hash_mismatch"},
+	{"expected model hash", "model_hash_mismatch"},
 	{"open model", "model_open_failed"},
 	{"token", "token_invalid"},
 }

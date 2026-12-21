@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,9 +65,19 @@ func TestEndToEndRealModel(t *testing.T) {
 
 	sockDir := shortDir(t)
 	sup := NewSupervisor(SupervisorOptions{
-		Binary: helper, ModelDir: res.Dir, ModelFile: res.ONNXFile, ModelKind: res.Kind, ORTDir: ortDir,
+		Binary: helper, ModelDir: res.Dir, ModelFile: res.ONNXFile, ModelKind: res.Kind, ORTDir: ortDir, ExpectModelSHA: res.ModelSHA256,
 		SocketDir: filepath.Join(sockDir, "ner"), Labels: []string{"PERSON", "ORG", "LOCATION"}, MinScore: 0.5,
 	}, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	// A wrong expected hash must stop the helper before it serves anything.
+	bad := NewSupervisor(SupervisorOptions{
+		Binary: helper, ModelDir: res.Dir, ModelFile: res.ONNXFile, ModelKind: res.Kind, ORTDir: ortDir,
+		ExpectModelSHA: strings.Repeat("0", 64), SocketDir: filepath.Join(shortDir(t), "ner"),
+		Labels: []string{"PERSON"}, MinScore: 0.5,
+	}, slog.New(slog.DiscardHandler))
+	if err := bad.Start(context.Background()); err == nil {
+		_ = bad.Stop(context.Background())
+		t.Fatal("helper started with a wrong expected model hash")
+	}
 	svc := NewService(sup, ServiceOptions{})
 	if err := sup.Start(context.Background()); err != nil {
 		t.Fatalf("start helper: %v", err)

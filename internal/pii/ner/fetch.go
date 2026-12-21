@@ -15,8 +15,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -25,11 +25,15 @@ import (
 // Media types and annotation keys of the model artifacts.
 const (
 	mediaTypeManifest = "application/vnd.oci.image.manifest.v1+json"
-	mediaTypeConfig   = "application/vnd.voidllm.ner.model.config.v1+json"
-	mediaTypeFile     = "application/vnd.voidllm.ner.model.file.v1"
-	mediaTypeLicense  = "application/vnd.voidllm.ner.model.license.v1"
-	annotationTitle   = "org.opencontainers.image.title"
-	noticeFileName    = "NOTICE.txt"
+	// manifestAccept is the Accept header of a manifest request: the OCI type
+	// plus the Docker type some registries insist on for negotiation. Only the
+	// OCI type passes validation.
+	manifestAccept   = mediaTypeManifest + ", application/vnd.docker.distribution.manifest.v2+json"
+	mediaTypeConfig  = "application/vnd.voidllm.ner.model.config.v1+json"
+	mediaTypeFile    = "application/vnd.voidllm.ner.model.file.v1"
+	mediaTypeLicense = "application/vnd.voidllm.ner.model.license.v1"
+	annotationTitle  = "org.opencontainers.image.title"
+	noticeFileName   = "NOTICE.txt"
 )
 
 // Limits of the download.
@@ -43,6 +47,9 @@ const (
 	tempDirPrefix    = ".tmp-"
 	defaultAttempts  = 4
 	defaultBackoff   = time.Second
+	defaultOpTimeout = time.Minute
+	// drainTimeout bounds the read of the body of an error answer.
+	drainTimeout = 5 * time.Second
 )
 
 var (
@@ -54,8 +61,6 @@ var (
 	ErrRegistry = errors.New("ner model registry error")
 	// ErrStorage reports a local file system error.
 	ErrStorage = errors.New("ner model storage error")
-
-	challengeParamRe = regexp.MustCompile(`([a-zA-Z_]+)="([^"]*)"`)
 )
 
 // FetchOptions configures Resolve.
@@ -78,6 +83,9 @@ type FetchOptions struct {
 	// Backoff is the delay before the second try; it doubles after each
 	// failure. Default 1s.
 	Backoff time.Duration
+	// OpTimeout bounds one token, manifest or config request including the
+	// read of its body, per attempt. Default 1m.
+	OpTimeout time.Duration
 	// MaxFileBytes lowers the per file size limit below MaxFileBytes. Zero
 	// keeps the default.
 	MaxFileBytes int64
@@ -95,6 +103,9 @@ type ResolvedModel struct {
 	ONNXFile string
 	// Kind is the helper model kind.
 	Kind string
+	// ModelSHA256 is the model hash the helper must verify when it loads the
+	// directory.
+	ModelSHA256 string
 	// Downloaded reports whether this call fetched the model; false means a
 	// verified copy was already in the cache.
 	Downloaded bool
@@ -108,6 +119,11 @@ func NewHTTPClient() *http.Client { return newHTTPClient(nil) }
 
 // newHTTPClient builds the client; tlsCfg is nil outside of tests.
 func newHTTPClient(tlsCfg *tls.Config) *http.Client {
+	if tlsCfg == nil {
+		tlsCfg = &tls.Config{}
+	}
+	tlsCfg = tlsCfg.Clone()
+	tlsCfg.MinVersion = max(tlsCfg.MinVersion, tls.VersionTLS12)
 	return &http.Client{
 		Transport: &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
@@ -124,6 +140,11 @@ func newHTTPClient(tlsCfg *tls.Config) *http.Client {
 			}
 			if req.URL.Scheme != "https" {
 				return errors.New("redirect to a non https url")
+			}
+			// The credential belongs to the registry host alone: not to
+			// another host, a subdomain or another port.
+			if req.URL.Host != via[0].URL.Host {
+				req.Header.Del("Authorization")
 			}
 			return nil
 		},
@@ -166,13 +187,26 @@ func Resolve(ctx context.Context, m Model, opts FetchOptions) (ResolvedModel, er
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
-	if err := prepareCacheDir(opts.CacheDir); err != nil {
+	realDir, err := prepareCacheDir(opts.CacheDir)
+	if err != nil {
 		return ResolvedModel{}, err
 	}
+	opts.CacheDir = realDir
+	// One resolver per cache entry at a time: another process must not
+	// remove a directory this one has just verified.
+	unlock, err := lockFile(ctx, filepath.Join(realDir, ".lock-"+modelDirName(m)))
+	if err != nil {
+		return ResolvedModel{}, err
+	}
+	defer func() {
+		if uerr := unlock(); uerr != nil {
+			opts.Log.LogAttrs(ctx, slog.LevelWarn, "release ner model lock failed")
+		}
+	}()
 	cleanStaleTemp(opts.CacheDir, opts.Log)
 
 	final := filepath.Join(opts.CacheDir, modelDirName(m))
-	res := ResolvedModel{ID: m.ID, Digest: m.Digest, Dir: final, ONNXFile: m.ONNXFile, Kind: m.Kind}
+	res := ResolvedModel{ID: m.ID, Digest: m.Digest, Dir: final, ONNXFile: m.ONNXFile, Kind: m.Kind, ModelSHA256: m.ModelSHA256}
 
 	start := time.Now()
 	switch err := verifyDir(final, m); {
@@ -203,23 +237,60 @@ func dirExists(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-// prepareCacheDir creates the cache directory with mode 0700 and refuses one
-// that others can write to.
-func prepareCacheDir(dir string) error {
+// prepareCacheDir creates the cache directory with mode 0700, resolves
+// symlinks and returns the resolved path. It refuses a directory that is not
+// owned by the current user or that group or others can write to, and a
+// directory with an ancestor that someone else could use to replace it: an
+// ancestor writable by group or others, or owned by another user. The one
+// exception is a sticky directory such as /tmp, and only when the cache
+// directory itself is ours with mode 0700.
+func prepareCacheDir(dir string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("%w: create cache directory: %w", ErrStorage, err)
+		return "", fmt.Errorf("%w: create cache directory: %w", ErrStorage, err)
 	}
-	info, err := os.Stat(dir)
+	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		return fmt.Errorf("%w: stat cache directory: %w", ErrStorage, err)
+		return "", fmt.Errorf("%w: resolve cache directory: %w", ErrStorage, err)
+	}
+	resolved, err = filepath.Abs(resolved)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve cache directory: %w", ErrStorage, err)
+	}
+	if runtime.GOOS == "windows" {
+		return resolved, nil
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", fmt.Errorf("%w: stat cache directory: %w", ErrStorage, err)
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("%w: cache path is not a directory", ErrStorage)
+		return "", fmt.Errorf("%w: cache path is not a directory", ErrStorage)
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("%w: cache directory must not be writable by group or others", ErrStorage)
+	euid := uint32(os.Geteuid())
+	if uid, ok := ownerUID(info); !ok || uid != euid {
+		return "", fmt.Errorf("%w: cache directory is not owned by the current user", ErrStorage)
 	}
-	return nil
+	if info.Mode().Perm()&0o022 != 0 {
+		return "", fmt.Errorf("%w: cache directory must not be writable by group or others", ErrStorage)
+	}
+	private := info.Mode().Perm() == 0o700
+	for p := filepath.Dir(resolved); ; p = filepath.Dir(p) {
+		pi, err := os.Stat(p)
+		if err != nil {
+			return "", fmt.Errorf("%w: stat cache parent: %w", ErrStorage, err)
+		}
+		if pi.Mode().Perm()&0o022 != 0 {
+			if pi.Mode()&os.ModeSticky == 0 || !private {
+				return "", fmt.Errorf("%w: a parent of the cache directory is writable by group or others", ErrStorage)
+			}
+		} else if uid, ok := ownerUID(pi); ok && uid != 0 && uid != euid {
+			return "", fmt.Errorf("%w: a parent of the cache directory belongs to another user", ErrStorage)
+		}
+		if next := filepath.Dir(p); next == p {
+			break
+		}
+	}
+	return resolved, nil
 }
 
 // cleanStaleTemp removes temporary download directories that an earlier
@@ -248,6 +319,13 @@ func cleanStaleTemp(dir string, log *slog.Logger) {
 // symlink cannot lead out of the directory. It returns an error wrapping
 // fs.ErrNotExist when dir itself is missing and ErrIntegrity otherwise.
 func verifyDir(dir string, m Model) error {
+	li, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !li.IsDir() {
+		return fmt.Errorf("%w: model path is not a resolved directory", ErrIntegrity)
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -280,8 +358,17 @@ func checkNoExtras(root *os.Root, want map[string]ModelFile) error {
 	if err != nil {
 		return fmt.Errorf("%w: read model directory: %w", ErrIntegrity, err)
 	}
+	dirs := make(map[string]bool)
+	for name := range want {
+		if d := path.Dir(name); d != "." {
+			dirs[d] = true
+		}
+	}
 	for _, e := range top {
 		if e.IsDir() {
+			if !dirs[e.Name()] {
+				return fmt.Errorf("%w: unexpected directory in model directory", ErrIntegrity)
+			}
 			sub, err := fs.ReadDir(root.FS(), e.Name())
 			if err != nil {
 				return fmt.Errorf("%w: read model directory: %w", ErrIntegrity, err)
@@ -370,10 +457,14 @@ func download(ctx context.Context, m Model, final string, opts FetchOptions) (er
 		}
 	}()
 
-	c := &registryClient{hc: opts.Client, host: host, repo: repo, log: opts.Log, attempts: opts.Attempts, backoff: opts.Backoff}
+	if opts.OpTimeout <= 0 {
+		opts.OpTimeout = defaultOpTimeout
+	}
+	c := &registryClient{hc: opts.Client, host: host, repo: repo, log: opts.Log, attempts: opts.Attempts, backoff: opts.Backoff, opTimeout: opts.OpTimeout}
 	start := time.Now()
 	opts.Log.LogAttrs(ctx, slog.LevelInfo, "ner model download started",
-		slog.String("model", m.ID), slog.String("digest", m.Digest), slog.String("registry", host))
+		slog.String("model", m.ID), slog.String("digest", m.Digest))
+	opts.Log.LogAttrs(ctx, slog.LevelDebug, "ner model registry", slog.String("registry", host))
 
 	layers, err := c.loadManifest(ctx, m)
 	if err != nil {
@@ -416,7 +507,9 @@ type registryClient struct {
 	log      *slog.Logger
 	attempts int
 	backoff  time.Duration
-	token    string
+	// opTimeout bounds one token, manifest or config request with its body.
+	opTimeout time.Duration
+	token     string
 }
 
 // descriptor is an OCI content descriptor.
@@ -446,7 +539,9 @@ type modelConfig struct {
 func (c *registryClient) loadManifest(ctx context.Context, m Model) (map[string]descriptor, error) {
 	var body []byte
 	err := c.withRetry(ctx, "manifest", func() error {
-		resp, err := c.get(ctx, "/manifests/"+m.Digest, mediaTypeManifest)
+		ctx, cancel := context.WithTimeout(ctx, c.opTimeout)
+		defer cancel()
+		resp, err := c.get(ctx, "/manifests/"+m.Digest, manifestAccept)
 		if err != nil {
 			return err
 		}
@@ -472,6 +567,8 @@ func (c *registryClient) loadManifest(ctx context.Context, m Model) (map[string]
 
 	var cfgBody []byte
 	err = c.withRetry(ctx, "config", func() error {
+		ctx, cancel := context.WithTimeout(ctx, c.opTimeout)
+		defer cancel()
 		resp, err := c.get(ctx, "/blobs/"+man.Config.Digest, "")
 		if err != nil {
 			return err
@@ -587,11 +684,15 @@ func (c *registryClient) fetchBlobTo(ctx context.Context, root *os.Root, f Model
 	h := sha256.New()
 	body := newStallReader(resp.Body, cancel, stallTimeout)
 	defer body.stop()
-	n, copyErr := io.Copy(io.MultiWriter(out, h), io.LimitReader(body, f.Size+1))
+	sink := &storageWriter{w: io.MultiWriter(out, h)}
+	n, copyErr := io.Copy(sink, io.LimitReader(body, f.Size+1))
 	if closeErr := out.Close(); copyErr == nil && closeErr != nil {
 		return fmt.Errorf("%w: write file: %w", ErrStorage, closeErr)
 	}
 	switch {
+	case sink.err != nil:
+		// A full disk or another local write error: retrying cannot help.
+		return fmt.Errorf("%w: write file: %w", ErrStorage, sink.err)
 	case copyErr != nil:
 		return &retryableError{err: fmt.Errorf("%w: read blob: %w", ErrRegistry, copyErr)}
 	case n > f.Size:
@@ -605,6 +706,22 @@ func (c *registryClient) fetchBlobTo(ctx context.Context, root *os.Root, f Model
 		return fmt.Errorf("%w: set file mode: %w", ErrStorage, err)
 	}
 	return nil
+}
+
+// storageWriter remembers a write error, so a local write failure is told
+// apart from a network read failure.
+type storageWriter struct {
+	w   io.Writer
+	err error
+}
+
+// Write writes to the wrapped writer and keeps the first error.
+func (s *storageWriter) Write(p []byte) (int, error) {
+	n, err := s.w.Write(p)
+	if err != nil && s.err == nil {
+		s.err = err
+	}
+	return n, err
 }
 
 // stallReader cancels a download whose body delivers nothing for too long.
@@ -692,9 +809,9 @@ func (c *registryClient) get(ctx context.Context, p, accept string) (*http.Respo
 		case resp.StatusCode == http.StatusOK:
 			return resp, nil
 		case resp.StatusCode == http.StatusUnauthorized && !authed:
-			challenge := resp.Header.Get("WWW-Authenticate")
+			headers := resp.Header.Values("WWW-Authenticate")
 			drainClose(resp.Body)
-			if err := c.authenticate(ctx, challenge); err != nil {
+			if err := c.authenticate(ctx, headers); err != nil {
 				return nil, err
 			}
 		case resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests:
@@ -739,23 +856,90 @@ func unwrapURLError(err error) error {
 }
 
 // drainClose discards a little of a body and closes it, so the connection can
-// be reused.
+// be reused. A body that stalls is closed after drainTimeout.
 func drainClose(body io.ReadCloser) {
+	t := time.AfterFunc(drainTimeout, func() { _ = body.Close() })
 	_, _ = io.CopyN(io.Discard, body, 4096)
+	t.Stop()
 	_ = body.Close()
+}
+
+// challenge is one authentication challenge of a WWW-Authenticate header.
+type challenge struct {
+	scheme string
+	params map[string]string
+}
+
+// parseChallenges parses the values of WWW-Authenticate headers into
+// challenges. Parameter values are quoted strings or plain tokens
+// (RFC 7235), and one header value may hold several challenges.
+func parseChallenges(values []string) []challenge {
+	var out []challenge
+	for _, h := range values {
+		i, n := 0, len(h)
+		for i < n {
+			for i < n && (h[i] == ' ' || h[i] == '\t' || h[i] == ',') {
+				i++
+			}
+			start := i
+			for i < n && h[i] != ' ' && h[i] != '\t' && h[i] != ',' && h[i] != '=' {
+				i++
+			}
+			tok := h[start:i]
+			j := i
+			for j < n && (h[j] == ' ' || h[j] == '\t') {
+				j++
+			}
+			if tok == "" {
+				i = j + 1
+				continue
+			}
+			if j < n && h[j] == '=' && len(out) > 0 {
+				j++
+				for j < n && (h[j] == ' ' || h[j] == '\t') {
+					j++
+				}
+				var val strings.Builder
+				if j < n && h[j] == '"' {
+					j++
+					for j < n && h[j] != '"' {
+						if h[j] == '\\' && j+1 < n {
+							j++
+						}
+						val.WriteByte(h[j])
+						j++
+					}
+					j++
+				} else {
+					for j < n && h[j] != ',' && h[j] != ' ' && h[j] != '\t' {
+						val.WriteByte(h[j])
+						j++
+					}
+				}
+				out[len(out)-1].params[strings.ToLower(tok)] = val.String()
+				i = j
+				continue
+			}
+			out = append(out, challenge{scheme: tok, params: map[string]string{}})
+			i = j
+		}
+	}
+	return out
 }
 
 // authenticate fetches an anonymous pull token as the Bearer challenge
 // directs. The token endpoint must be an https url on the registry host, so a
 // registry cannot send the client to another server.
-func (c *registryClient) authenticate(ctx context.Context, challenge string) error {
-	scheme, params, _ := strings.Cut(challenge, " ")
-	if !strings.EqualFold(scheme, "Bearer") {
-		return fmt.Errorf("%w: registry requires an unsupported login", ErrRegistry)
+func (c *registryClient) authenticate(ctx context.Context, headers []string) error {
+	var fields map[string]string
+	for _, ch := range parseChallenges(headers) {
+		if strings.EqualFold(ch.scheme, "Bearer") {
+			fields = ch.params
+			break
+		}
 	}
-	fields := make(map[string]string)
-	for _, kv := range challengeParamRe.FindAllStringSubmatch(params, -1) {
-		fields[strings.ToLower(kv[1])] = kv[2]
+	if fields == nil {
+		return fmt.Errorf("%w: registry requires an unsupported login", ErrRegistry)
 	}
 	realm, err := url.Parse(fields["realm"])
 	if err != nil || realm.Scheme != "https" || realm.Host != c.host || realm.User != nil {
@@ -768,6 +952,8 @@ func (c *registryClient) authenticate(ctx context.Context, challenge string) err
 	q.Set("scope", "repository:"+c.repo+":pull")
 	realm.RawQuery = q.Encode()
 
+	ctx, cancel := context.WithTimeout(ctx, c.opTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
 	if err != nil {
 		return fmt.Errorf("%w: build token request: %w", ErrRegistry, err)

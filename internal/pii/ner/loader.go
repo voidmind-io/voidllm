@@ -48,6 +48,7 @@ func (l *deferredLoader) run(ctx context.Context, sup *Supervisor, resolve Model
 			sup.opts.ModelDir = m.Dir
 			sup.opts.ModelFile = m.ONNXFile
 			sup.opts.ModelKind = m.Kind
+			sup.opts.ExpectModelSHA = m.ModelSHA256
 			if err := sup.Start(ctx); err != nil {
 				if ctx.Err() == nil {
 					log.LogAttrs(ctx, slog.LevelError, "ner helper did not start; pii detection stays unavailable",
