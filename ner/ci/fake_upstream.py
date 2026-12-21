@@ -1,7 +1,7 @@
 """Minimal OpenAI-compatible upstream for the image smoke test.
 
-Appends every received request body as one line to the file given as the first
-argument and answers with a fixed chat completion. Usage:
+Decodes every received chat request and appends the text of its messages (one
+message content per line) to the file given as the first argument, then answers with a fixed chat completion. Usage:
 python3 -I fake_upstream.py <received-file> <port>
 """
 import json
@@ -16,8 +16,17 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length)
-        with open(OUT, "ab") as f:
-            f.write(body + b"\n")
+        text = ""
+        try:
+            for message in json.loads(body).get("messages", []):
+                content = message.get("content", "")
+                if isinstance(content, list):
+                    content = " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+                text += str(content) + "\n"
+        except (ValueError, AttributeError):
+            text = "undecodable request\n"
+        with open(OUT, "a", encoding="utf-8") as f:
+            f.write(text)
         resp = json.dumps({
             "id": "x", "object": "chat.completion", "created": 1, "model": "fake",
             "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],

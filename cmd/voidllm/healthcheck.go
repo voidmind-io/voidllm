@@ -10,9 +10,9 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/voidmind-io/voidllm/internal/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -86,18 +86,17 @@ func resolveHealthPort(flagPort int, configPath string) int {
 		var doc struct {
 			Server struct {
 				Proxy struct {
-					Port string `yaml:"port"`
+					Port int `yaml:"port"`
 				} `yaml:"proxy"`
 			} `yaml:"server"`
 		}
-		if err := yaml.Unmarshal(raw, &doc); err != nil {
+		if err := yaml.Unmarshal(config.InterpolateEnv(raw), &doc); err != nil {
 			return defaultHealthPort
 		}
-		n, err := strconv.Atoi(strings.TrimSpace(os.ExpandEnv(doc.Server.Proxy.Port)))
-		if err != nil || n < 1 || n > 65535 {
-			return defaultHealthPort
+		if n := doc.Server.Proxy.Port; n >= 1 && n <= 65535 {
+			return n
 		}
-		return n
+		return defaultHealthPort
 	}
 	return defaultHealthPort
 }

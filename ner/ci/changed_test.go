@@ -108,7 +108,7 @@ func TestGate(t *testing.T) {
 		}
 	})
 	t.Run("the ner image runs", func(t *testing.T) {
-		for _, path := range []string{"Dockerfile.ner", "cmd/voidllm/healthcheck.go", "cmd/voidllm/healthcheck_test.go", "cmd/voidllm/main.go", "Dockerfile", "scripts/check-dockerfile-stages.sh"} {
+		for _, path := range []string{"Dockerfile.ner", "cmd/voidllm/healthcheck.go", "cmd/voidllm/healthcheck_test.go", "cmd/voidllm/main.go", "Dockerfile", "scripts/check-dockerfile-stages.sh", "internal/app/pii_ner.go", "internal/config/config.go", "internal/config/env.go", ".dockerignore", ".github/workflows/release.yml"} {
 			work, base := repo(t)
 			write(t, work, path, "x\n")
 			commit(t, work)

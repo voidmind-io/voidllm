@@ -8,7 +8,18 @@ permissions:
   contents: read
 
 jobs:
+  # Every other job needs this one. A tag must be strict SemVer and must not
+  # end in -ner, which would let the default image and the NER image share a tag.
+  validate-tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the release tag
+        run: bash scripts/check-release-tag.sh "$GITHUB_REF_NAME"
+
   docker:
+    needs: [validate-tag]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -25,12 +36,6 @@ jobs:
         id: version
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          # The -ner image is tagged <version>-ner. A release tag that itself
-          # ends in -ner would give the default image the same tag.
-          if [[ "$VERSION" == *-ner ]]; then
-            echo "::error::release tag ${GITHUB_REF_NAME} ends in -ner, which is reserved for the NER image tag"
-            exit 1
-          fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           # SemVer pre-release tags carry a hyphen (e.g. v0.0.22-beta.1).
           if [[ "$VERSION" == *-* ]]; then
@@ -102,6 +107,7 @@ jobs:
   # :beta-ner (pre-release). It never gets :latest. The chart and the release
   # notes do not depend on it.
   docker-ner:
+    needs: [validate-tag]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -116,12 +122,6 @@ jobs:
         id: version
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          # The -ner image is tagged <version>-ner. A release tag that itself
-          # ends in -ner would give the default image the same tag.
-          if [[ "$VERSION" == *-ner ]]; then
-            echo "::error::release tag ${GITHUB_REF_NAME} ends in -ner, which is reserved for the NER image tag"
-            exit 1
-          fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           # SemVer pre-release tags carry a hyphen (e.g. v0.0.22-beta.1).
           if [[ "$VERSION" == *-* ]]; then
@@ -160,16 +160,18 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Build and push
+      # The image is pushed by digest only, without tags. The tags are created
+      # at the end, after the check and the signature, so a tag never points at
+      # an image that failed either.
+      - name: Build and push by digest
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: Dockerfile.ner
           platforms: linux/amd64,linux/arm64
-          push: true
+          outputs: type=image,name=ghcr.io/voidmind-io/voidllm,push-by-digest=true,name-canonical=true,push=true
           build-args: VERSION=${{ steps.version.outputs.version }}
-          tags: ${{ steps.tags.outputs.tags }}
           sbom: true
           provenance: mode=max
           cache-from: type=gha,scope=ner-image
@@ -205,6 +207,18 @@ jobs:
             --certificate-identity "https://github.com/voidmind-io/voidllm/.github/workflows/release.yml@refs/tags/${TAG}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "ghcr.io/voidmind-io/voidllm@${DIGEST}" >/dev/null
+
+      - name: Tag the signed image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          args=()
+          while read -r tag; do
+            [ -n "$tag" ] && args+=(-t "$tag")
+          done <<<"$TAGS"
+          docker buildx imagetools create "${args[@]}" "ghcr.io/voidmind-io/voidllm@${DIGEST}"
 
   # The chart defaults image.tag to its own appVersion, so it must never be
   # published before that image exists on the registry. needs: [docker] makes
@@ -352,6 +366,7 @@ jobs:
 
   # Build holds no write token and no OIDC. Its outputs travel as artifacts.
   build:
+    needs: [validate-tag]
     runs-on: ubuntu-latest
     permissions:
       contents: read

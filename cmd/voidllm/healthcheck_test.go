@@ -85,6 +85,19 @@ func TestResolveHealthPort(t *testing.T) {
 			t.Errorf("got %d", got)
 		}
 	})
+	t.Run("default value syntax", func(t *testing.T) {
+		t.Setenv("HC_UNSET_PORT", "")
+		cfg := writeConfig(t, "server:\n  proxy:\n    port: ${HC_UNSET_PORT:-9090}\n")
+		if got := resolveHealthPort(0, cfg); got != 9090 {
+			t.Errorf("got %d", got)
+		}
+	})
+	t.Run("hex port like the server parses it", func(t *testing.T) {
+		cfg := writeConfig(t, "server:\n  proxy:\n    port: 0x2382\n")
+		if got := resolveHealthPort(0, cfg); got != 0x2382 {
+			t.Errorf("got %d", got)
+		}
+	})
 	t.Run("nothing else is validated", func(t *testing.T) {
 		cfg := writeConfig(t, "settings:\n  license_file: /does/not/exist\n  encryption_key: \"\"\nserver:\n  proxy:\n    port: 9004\n")
 		if got := resolveHealthPort(0, cfg); got != 9004 {

@@ -8,7 +8,8 @@ b="${2:-Dockerfile.ner}"
 
 stage_from() {
   local file="$1" stage="$2" line
-  line=$(grep -E "^FROM .* AS ${stage}\$" "$file" || true)
+  line=$(grep -iE "^FROM .* AS ${stage}\$" "$file" | head -n 1 \
+    | sed -E 's/^[Ff][Rr][Oo][Mm] /FROM /; s/ [Aa][Ss] ([^ ]+)$/ AS \1/' || true)
   if [ -z "$line" ]; then
     echo "stage ${stage} not found in ${file}" >&2
     return 1

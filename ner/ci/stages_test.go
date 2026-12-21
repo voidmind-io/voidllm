@@ -21,6 +21,10 @@ func TestDockerfileStages(t *testing.T) {
 	if err := runStages(t, stages, stages+"RUN more\n"); err != nil {
 		t.Errorf("identical stages: %v", err)
 	}
+	lower := "from --platform=$BUILDPLATFORM node:24 as ui-builder\nfrom golang:1.26 as go-builder\n"
+	if err := runStages(t, stages, lower); err != nil {
+		t.Errorf("lower case keywords: %v", err)
+	}
 	drift := "FROM --platform=$BUILDPLATFORM node:24 AS ui-builder\nFROM golang:1.27 AS go-builder\n"
 	if err := runStages(t, stages, drift); err == nil {
 		t.Error("a different go-builder pin must fail")
