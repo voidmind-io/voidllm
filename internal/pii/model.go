@@ -136,7 +136,16 @@ func (c *collectDetector) NameBased() bool { return true }
 // modelDetector serves the precomputed model spans of one request. The
 // request walkers call Find with exactly the texts of the first pass.
 type modelDetector struct {
+	// byText holds the spans of every text for rewriting: the model spans after
+	// all filters, plus the names propagated from other texts.
 	byText map[string][]Span
+	// strict holds the model spans the text itself has, with only the score
+	// threshold applied, never the context rule or the stoplist (those only
+	// make sense where the text can be rewritten). Object keys and signed
+	// text are judged by it.
+	strict map[string][]Span
+	// propagated holds the names found in the text by propagation.
+	propagated map[string][]Span
 }
 
 // Find returns the model spans of text. A text that was not part of the first
@@ -213,6 +222,11 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 	if len(res) != len(send) {
 		return nil, fmt.Errorf("%w: %w", ErrDetectorUnavailable, errModelSpans)
 	}
+	strict := make(map[string][]Span, len(texts))
+	propagated := make(map[string][]Span)
+	for _, t := range texts {
+		strict[t] = nil
+	}
 	structured := make(map[string][]Span)
 	precedence := func(t string, in []Span) ([]Span, error) {
 		cut, ok := structured[t]
@@ -228,7 +242,14 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 	var names []string
 	seenName := make(map[string]struct{})
 	for i, t := range send {
-		kept, err := f.filterModel(t, res[i])
+		keptStrict, err := f.filterModel(t, res[i], true)
+		if err != nil {
+			return nil, err
+		}
+		if strict[t], err = precedence(t, keptStrict); err != nil {
+			return nil, err
+		}
+		kept, err := f.filterModel(t, res[i], false)
 		if err != nil {
 			return nil, err
 		}
@@ -260,6 +281,7 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 		if err != nil {
 			return nil, err
 		}
+		propagated[t] = pieces
 		have := make(map[Span]struct{}, len(byText[t]))
 		for _, s := range byText[t] {
 			have[s] = struct{}{}
@@ -271,7 +293,7 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 			}
 		}
 	}
-	return &modelDetector{byText: byText}, nil
+	return &modelDetector{byText: byText, strict: strict, propagated: propagated}, nil
 }
 
 // minPropagatedRunes is the shortest name that is looked for in the other
@@ -279,8 +301,10 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 const minPropagatedRunes = 3
 
 // filterModel checks the bounds of the validated model spans of one text and
-// drops the ones the common word filter rejects.
-func (f *Filter) filterModel(text string, spans []ner.Span) ([]Span, error) {
+// drops the ones the common word filter rejects. With strict set only the
+// score threshold of the common word rule applies, not the context rule or the
+// stoplist: that is the judgment for text that cannot be rewritten.
+func (f *Filter) filterModel(text string, spans []ner.Span, strict bool) ([]Span, error) {
 	if len(spans) == 0 {
 		return nil, nil
 	}
@@ -290,7 +314,7 @@ func (f *Filter) filterModel(text string, spans []ner.Span) ([]Span, error) {
 		if s.Start < 0 || s.Start >= s.End || s.End > len(text) {
 			return nil, fmt.Errorf("%w: %w", ErrDetectorUnavailable, errModelSpans)
 		}
-		keep, err := ev.keep(s)
+		keep, err := ev.keep(s, strict)
 		if err != nil {
 			return nil, err
 		}
@@ -320,7 +344,7 @@ func applyPrecedence(text string, spans, structured []Span) []Span {
 // common word filter and the precedence of structured identifiers, without
 // propagation between texts.
 func (f *Filter) refine(text string, spans []ner.Span) ([]Span, error) {
-	kept, err := f.filterModel(text, spans)
+	kept, err := f.filterModel(text, spans, false)
 	if err != nil || len(kept) == 0 {
 		return nil, err
 	}
@@ -397,9 +421,9 @@ type evidence struct {
 // keep reports whether the model span s is kept. Only NAME spans are put to
 // the test, in this order:
 //
-//   - A span of one token that is on the stoplist (greeting and interface
-//     words) or that is a common noun by its context (see precededByDeterminer)
-//     is dropped, unless there is name evidence.
+//   - Unless strict: a span of one token that is on the stoplist (greeting and
+//     interface words that are never names), or that is a common noun by its
+//     context (see precededByDeterminer), is dropped, unless there is name evidence.
 //   - A span below the common word score whose every word is an ordinary word
 //     that is also on the name lists is dropped, unless there is name evidence.
 //
@@ -407,7 +431,7 @@ type evidence struct {
 // title cue, a rule, the gazetteer), a clean given name or family name (not
 // also an ordinary word) stands directly next to the span, or, for a single
 // token, the token itself is a clean given name or family name.
-func (e *evidence) keep(s ner.Span) (bool, error) {
+func (e *evidence) keep(s ner.Span, strict bool) (bool, error) {
 	lex := e.f.modelOpts.Lexicon
 	if s.Type != "NAME" || lex == nil {
 		return true, nil
@@ -416,10 +440,10 @@ func (e *evidence) keep(s ner.Span) (bool, error) {
 	if len(words) == 0 {
 		return true, nil
 	}
-	if len(words) == 1 {
+	if len(words) == 1 && !strict {
 		key := lowerASCIIOrFold(e.text[s.Start+words[0].start : s.Start+words[0].end])
 		_, stop := lex.stop[key]
-		if stop || e.precededByDeterminer(s) {
+		if (stop && !e.vocativeOrSignature(s)) || (isOccupationalSurname(lex.lookup(key)) && e.precededByDeterminer(s)) {
 			if lex.cleanName(key) {
 				return true, nil
 			}
@@ -446,6 +470,34 @@ func (e *evidence) keep(s ner.Span) (bool, error) {
 	return e.neighborEvidence(s), nil
 }
 
+// isOccupationalSurname reports whether the lexicon flags mark a word that is
+// a family name and also an ordinary word (Schneider, Wagner, Koch), and not a
+// given name: only such a word can be a common noun in the context rule. A word
+// that is also a given name (Frank, Wolf) is a name often enough to stay.
+func isOccupationalSurname(flags lexFlags) bool {
+	return flags&lexSurnameColl != 0 && flags&lexFirst == 0
+}
+
+// vocativeOrSignature reports whether the span is a direct address or a
+// signature: it is followed directly by a comma or a line break, or it stands
+// after a dash. A stoplist word used like that is kept, because the word
+// there can be the name of the person addressed or signing.
+func (e *evidence) vocativeOrSignature(s ner.Span) bool {
+	if s.End < len(e.text) {
+		switch e.text[s.End] {
+		case ',', '\n', '\r':
+			return true
+		}
+	}
+	before := strings.TrimRight(e.text[:s.Start], " \t")
+	for _, dash := range []string{"-", "\u2013", "\u2014"} {
+		if strings.HasSuffix(before, dash) {
+			return true
+		}
+	}
+	return false
+}
+
 // cleanName reports whether the folded word is a known given name or family
 // name that is not also an ordinary word.
 func (l *Lexicon) cleanName(folded string) bool {
@@ -464,7 +516,7 @@ var determiners = map[string]struct{}{
 	"kein": {}, "unser": {}, "euer": {}, "mein": {}, "dein": {}, "sein": {}, "ihr": {},
 	"jeder": {}, "jede": {}, "jedes": {}, "jeden": {}, "jedem": {},
 	"dieser": {}, "diese": {}, "dieses": {}, "diesen": {}, "diesem": {},
-	"the": {}, "a": {}, "this": {}, "that": {}, "our": {}, "your": {},
+	"the": {}, "a": {}, "our": {}, "your": {},
 	"my": {}, "his": {}, "her": {}, "their": {}, "every": {}, "each": {},
 }
 
@@ -654,17 +706,51 @@ type textChecker interface {
 	CheckText(text string) (bool, error)
 }
 
+// FindKey records an object key for the model and reports no span.
+func (c *collectDetector) FindKey(text string) ([]Span, error) {
+	return c.Find(text)
+}
+
 // CheckText records text for the model and reports no hit.
 func (c *collectDetector) CheckText(text string) (bool, error) {
 	_, err := c.Find(text)
 	return false, err
 }
 
-// CheckText reports whether the model found an entity in text, after the
-// common word filter and the precedence of structured identifiers.
+// CheckText reports whether the model found an entity in text that cannot be
+// rewritten (signed reasoning): its own strict spans, or a name found in
+// another text of the request. The context rule and the stoplist do not apply
+// here, so a hit they would drop for rewritable text still rejects.
 func (d *modelDetector) CheckText(text string) (bool, error) {
-	spans, err := d.Find(text)
-	return len(spans) > 0, err
+	if _, ok := d.byText[text]; !ok {
+		return false, errModelSpans
+	}
+	return len(d.strict[text]) > 0 || len(d.propagated[text]) > 0, nil
+}
+
+// FindKey returns the strict spans of an object key or function name: only a
+// hit on the text itself counts, never a name propagated from other texts.
+func (d *modelDetector) FindKey(text string) ([]Span, error) {
+	if _, ok := d.byText[text]; !ok {
+		return nil, errModelSpans
+	}
+	return d.strict[text], nil
+}
+
+// modelKeyHit reports whether a model detector among detectors found an entity
+// in the object key itself.
+func modelKeyHit(detectors []Detector, key string) (bool, error) {
+	for _, d := range detectors {
+		kf, ok := d.(keyFinder)
+		if !ok {
+			continue
+		}
+		found, err := kf.FindKey(key)
+		if err != nil || len(found) > 0 {
+			return len(found) > 0, err
+		}
+	}
+	return false, nil
 }
 
 // modelHit reports whether a model detector among detectors found an entity

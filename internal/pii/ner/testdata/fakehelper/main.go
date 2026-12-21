@@ -2,7 +2,7 @@
 // NER integration. It speaks the /v1/detect contract on a Unix socket and is
 // steered by files in its model directory:
 //
-//	mode    ok (default), slow:<duration>, slowready:<duration>, crash, invalid:<kind>, status500, down, noready
+//	mode    ok (default), slow:<duration>, slowready:<duration>, hang, crash, invalid:<kind>, status500, down, noready
 //	names   lines "LABEL<TAB>value<TAB>score" that are reported as spans
 //	sha     the model SHA-256 to report (default: 64 times "ab")
 //	starts  one line is appended for every start
@@ -56,6 +56,7 @@ func main() {
 	flag.StringVar(&ignored, "ort-dir", "", "")
 	flag.IntVar(&ignoredInt, "workers", 0, "")
 	flag.IntVar(&ignoredInt, "threads", 0, "")
+	flag.IntVar(&ignoredInt, "parent-pid", 0, "")
 	flag.Parse()
 
 	appendLine(filepath.Join(modelDir, "starts"), "start")
@@ -91,6 +92,9 @@ func main() {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if mode(modelDir) == "hang" {
+			time.Sleep(time.Hour)
+		}
 		if d, ok := strings.CutPrefix(mode(modelDir), "slowready:"); ok {
 			delay, _ := time.ParseDuration(d)
 			time.Sleep(delay)
@@ -111,6 +115,8 @@ func main() {
 		appendLine(filepath.Join(modelDir, "calls"), fmt.Sprint(len(req.Texts)))
 		m := mode(modelDir)
 		switch {
+		case m == "hang":
+			time.Sleep(time.Hour)
 		case m == "crash":
 			if _, err := os.Stat(filepath.Join(modelDir, "crashed")); err != nil {
 				_ = os.WriteFile(filepath.Join(modelDir, "crashed"), nil, 0o600)
@@ -128,6 +134,9 @@ func main() {
 		}
 		spans := findSpans(modelDir, req.Texts)
 		spans = corrupt(m, spans, req.Texts)
+		if spans == nil {
+			spans = []span{}
+		}
 		model := "fake@sha256:" + modelSHA(modelDir)
 		if m == "invalid:model" {
 			model = "fake@sha256:" + strings.Repeat("00", 32)

@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestParseFlags(t *testing.T) {
 	o, err := parseFlags([]string{"-socket", "/run/ner/s.sock", "-model-dir", "/models/m", "-workers", "2", "-threads", "3"})
@@ -21,5 +24,18 @@ func TestParseFlags(t *testing.T) {
 		if _, err := parseFlags(args); err == nil {
 			t.Errorf("%s: want error", name)
 		}
+	}
+}
+
+func TestParentPIDFlag(t *testing.T) {
+	o, err := parseFlags([]string{"-socket", "/s", "-model-dir", "/m", "-parent-pid", "4321"})
+	if err != nil || o.parentPID != 4321 {
+		t.Fatalf("parentPID = %d, %v", o.parentPID, err)
+	}
+	if got := expectedParent(4321); got != 4321 {
+		t.Errorf("expectedParent(4321) = %d", got)
+	}
+	if got := expectedParent(0); got != os.Getppid() {
+		t.Errorf("expectedParent(0) = %d, want the parent at start %d", got, os.Getppid())
 	}
 }

@@ -96,6 +96,45 @@ func TestNerSocketDir(t *testing.T) {
 	}
 }
 
+func TestNerSocketDir_TooLongCandidatesFallThrough(t *testing.T) {
+	t.Parallel()
+	long := filepath.Join(t.TempDir(), strings.Repeat("d", 70))
+	if err := os.MkdirAll(long, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := func(k string) string {
+		if k == "XDG_RUNTIME_DIR" {
+			return long
+		}
+		return ""
+	}
+	// A runtime directory whose socket path would be too long is skipped, not an error.
+	got, err := nerSocketDir(config.PIINERConfig{}, config.DatabaseConfig{Driver: "sqlite", DSN: "/data/voidllm.db"}, env)
+	if err != nil || got != "/data/ner" {
+		t.Errorf("long runtime dir: %q, %v, want the sqlite directory", got, err)
+	}
+	// So is a sqlite directory that is too long: the random temp directory is next.
+	longDSN := "/" + strings.Repeat("x", 70) + "/voidllm.db"
+	got, err = nerSocketDir(config.PIINERConfig{}, config.DatabaseConfig{Driver: "sqlite", DSN: longDSN}, env)
+	if err != nil {
+		t.Fatalf("long runtime and sqlite dir: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(got); err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+	})
+	if filepath.Dir(got) != filepath.Clean(os.TempDir()) {
+		t.Errorf("long runtime and sqlite dir: %q, want a directory below the temp directory", got)
+	}
+	// An explicitly configured directory is used as written; the supervisor
+	// rejects it when it is too long.
+	got, err = nerSocketDir(config.PIINERConfig{SocketDir: long}, config.DatabaseConfig{}, env)
+	if err != nil || got != long {
+		t.Errorf("configured dir: %q, %v", got, err)
+	}
+}
+
 func TestNerSocketDir_FallbackIsRandomAndPrivate(t *testing.T) {
 	t.Parallel()
 	for _, db := range []config.DatabaseConfig{

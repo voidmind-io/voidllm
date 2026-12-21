@@ -163,6 +163,11 @@ func (s *Service) detect(ctx context.Context, orgID string, texts []string) ([][
 		result := metricsResultError
 		if errors.Is(err, errTransport) {
 			result = metricsResultDown
+			// A timeout or a broken connection may mean a hung helper: have
+			// the supervisor probe it now instead of at the next interval.
+			if s.sup != nil {
+				s.sup.reportFailure()
+			}
 		}
 		return nil, result, err
 	}

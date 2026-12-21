@@ -60,3 +60,24 @@ func TestWatchParentStop(t *testing.T) {
 		t.Fatal("onGone called after stop")
 	}
 }
+
+func TestWatchParentChecksAtOnce(t *testing.T) {
+	gone := make(chan struct{}, 1)
+	// The expected parent differs from the real one: the first check, not the
+	// first tick of a long interval, must notice.
+	stop := WatchParent(1234, time.Hour, func() int { return 99 }, func() { gone <- struct{}{} })
+	defer stop()
+	select {
+	case <-gone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a wrong parent id was not noticed at the first check")
+	}
+	alive := make(chan struct{}, 1)
+	stop2 := WatchParent(99, time.Hour, func() int { return 99 }, func() { alive <- struct{}{} })
+	defer stop2()
+	select {
+	case <-alive:
+		t.Fatal("the right parent id was reported gone")
+	case <-time.After(50 * time.Millisecond):
+	}
+}

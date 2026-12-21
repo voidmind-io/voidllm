@@ -30,13 +30,17 @@ const nerCacheInfo = "voidllm-pii-ner-cache-v1"
 // absolute path of a directory owned by the current user with mode 0700; else
 // a "ner" directory next to a SQLite database file; else a fresh directory
 // with a random name below the system temp directory (never a predictable
-// path another user could occupy first).
+// path another user could occupy first). A candidate whose socket path would
+// be too long for a Unix socket is skipped, so a long runtime or data path
+// never fails the startup.
 func nerSocketDir(cfg config.PIINERConfig, db config.DatabaseConfig, getenv func(string) string) (string, error) {
 	if cfg.SocketDir != "" {
 		return cfg.SocketDir, nil
 	}
 	if xdg := getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(xdg) && ner.IsPrivateDir(xdg) {
-		return filepath.Join(xdg, "voidllm-ner"), nil
+		if dir := filepath.Join(xdg, "voidllm-ner"); ner.SocketDirFits(dir) {
+			return dir, nil
+		}
 	}
 	if db.Driver == "sqlite" || db.Driver == "" {
 		dsn := strings.TrimPrefix(db.DSN, "file:")
@@ -45,7 +49,9 @@ func nerSocketDir(cfg config.PIINERConfig, db config.DatabaseConfig, getenv func
 		}
 		if dsn != "" && dsn != ":memory:" {
 			if abs, err := filepath.Abs(dsn); err == nil {
-				return filepath.Join(filepath.Dir(abs), "ner"), nil
+				if dir := filepath.Join(filepath.Dir(abs), "ner"); ner.SocketDirFits(dir) {
+					return dir, nil
+				}
 			}
 		}
 	}

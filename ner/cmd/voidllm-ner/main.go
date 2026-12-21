@@ -46,7 +46,10 @@ type options struct {
 	kind                       string
 	maxTexts, maxTotalBytes    int
 	maxInflight                int
-	timeout                    time.Duration
+	// parentPID is the process id of the supervisor that started the helper; 0
+	// means the parent at start is taken as the expected one.
+	parentPID int
+	timeout   time.Duration
 }
 
 func parseFlags(args []string) (options, error) {
@@ -71,6 +74,7 @@ func parseFlags(args []string) (options, error) {
 	fs.IntVar(&o.maxTexts, "max-texts", server.DefaultMaxTexts, "maximum texts per request")
 	fs.IntVar(&o.maxTotalBytes, "max-total-bytes", server.DefaultMaxTotalBytes, "maximum summed text bytes per request")
 	fs.IntVar(&o.maxInflight, "max-inflight", 0, "maximum admitted detect requests (default: 4 per worker)")
+	fs.IntVar(&o.parentPID, "parent-pid", 0, "expected parent process id; the helper exits at once when its parent differs (default: the parent at start)")
 	fs.DurationVar(&o.timeout, "timeout", server.DefaultTimeout, "per-request deadline including queueing")
 	if err := fs.Parse(args); err != nil {
 		return o, fmt.Errorf("flags: %w", err)
@@ -123,7 +127,7 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 	// the parent id changes.
 	ctx, cancelParent := context.WithCancel(ctx)
 	defer cancelParent()
-	stopWatch := harden.WatchParent(os.Getppid(), parentPollInterval, os.Getppid, cancelParent)
+	stopWatch := harden.WatchParent(expectedParent(o.parentPID), parentPollInterval, os.Getppid, cancelParent)
 	defer stopWatch()
 
 	start := time.Now()
@@ -184,4 +188,13 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 		return runErr
 	}
 	return errors.Join(runErr, loaded.Detector.Close())
+}
+
+// expectedParent returns the parent process id the helper must keep: the one
+// the supervisor passed, or the parent at start.
+func expectedParent(flagPID int) int {
+	if flagPID > 0 {
+		return flagPID
+	}
+	return os.Getppid()
 }

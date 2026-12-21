@@ -176,7 +176,8 @@ func anonymizeNative(format NativeFormat, body []byte, detectors []Detector, rep
 		return nil, errNativeBody
 	}
 
-	w := &nativeWalker{detect: newDetectFunc(detectors, replace), detectors: detectors}
+	fns := newScanFns(detectors, replace)
+	w := &nativeWalker{detect: fns.text, fns: fns, detectors: detectors}
 	var touched bool
 	var err error
 	switch format {
@@ -223,6 +224,8 @@ var anthropicToolTypeRe = regexp.MustCompile(`^(custom|bash_[0-9]{8}|text_editor
 // any unexpected shape.
 type nativeWalker struct {
 	detect func(string) (string, bool, error)
+	// fns are the scanners behind detect, including the key check.
+	fns scanFns
 	// detectors are the detectors behind detect, for the structured-only checks
 	// of object keys and numbers.
 	detectors []Detector
@@ -287,7 +290,7 @@ func (w *nativeWalker) scanJSON(src string, depth int) (string, bool, error) {
 			if hit, err := structuredHit(w.detectors, v); err != nil || hit {
 				return "", false, errNativeBody
 			}
-			if hit, err := modelHit(w.detectors, v); err != nil || hit {
+			if hit, err := modelKeyHit(w.detectors, v); err != nil || hit {
 				return "", false, errNativeBody
 			}
 			return v, false, nil
@@ -558,7 +561,7 @@ func (w *nativeWalker) name(m map[string]jsonx.RawMessage, key string) error {
 	if !ok || isJSONNullOrAbsent(raw) {
 		return nil
 	}
-	if err := validateFunctionName(raw, w.detect); err != nil {
+	if err := validateFunctionName(raw, w.fns); err != nil {
 		return errNativeBody
 	}
 	return nil

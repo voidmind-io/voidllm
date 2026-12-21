@@ -227,7 +227,8 @@ func scanForDuplicateKeys(dec *json.Decoder) (bool, error) {
 // re-serialized, or replace returns an error. Error messages never contain
 // body content or PII values.
 func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ, value string) (string, error)) ([]byte, error) {
-	detect := newDetectFunc(detectors, replace)
+	fns := newScanFns(detectors, replace)
+	detect := fns.text
 
 	// Fix #3: reject any body that contains duplicate JSON object keys anywhere
 	// in the document (recursive, all nesting levels). A body with duplicate keys
@@ -423,7 +424,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 					if k == "function" {
 						continue
 					}
-					scanned, did, err := scanStringLeaves(toolChoice[k], detect)
+					scanned, did, err := scanStringLeaves(toolChoice[k], fns)
 					if err != nil {
 						return nil, errors.New("pii: request body could not be processed for anonymization")
 					}
@@ -447,7 +448,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 						// string, which fails functionNamePattern's 1-character
 						// minimum, so a null "name" is rejected here exactly as
 						// before this policy was shared across locations.
-						if err := validateFunctionName(rawName, detect); err != nil {
+						if err := validateFunctionName(rawName, fns); err != nil {
 							return nil, err
 						}
 						// Valid name: left untouched, never passed to detect.
@@ -464,7 +465,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 					sort.Strings(fnKeys)
 
 					for _, k := range fnKeys {
-						scanned, did, err := scanStringLeaves(fn[k], detect)
+						scanned, did, err := scanStringLeaves(fn[k], fns)
 						if err != nil {
 							return nil, errors.New("pii: request body could not be processed for anonymization")
 						}
@@ -687,7 +688,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 				// unchanged): it is left as-is rather than validated or rejected.
 				if rawName, hasName := fn["name"]; hasName {
 					if !bytes.Equal(bytes.TrimSpace(rawName), []byte("null")) {
-						if err := validateFunctionName(rawName, detect); err != nil {
+						if err := validateFunctionName(rawName, fns); err != nil {
 							return nil, err
 						}
 					}
@@ -717,7 +718,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 
 				// tools[].function.parameters: scan string leaf values only.
 				if rawParams, hasParams := fn["parameters"]; hasParams {
-					scanned, paramsTouched, err := scanStringLeaves(rawParams, detect)
+					scanned, paramsTouched, err := scanStringLeaves(rawParams, fns)
 					if err != nil {
 						return nil, errors.New("pii: request body could not be processed for anonymization")
 					}
@@ -740,7 +741,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 				}
 				sort.Strings(fnKeys)
 				for _, k := range fnKeys {
-					scanned, did, err := scanStringLeaves(fn[k], detect)
+					scanned, did, err := scanStringLeaves(fn[k], fns)
 					if err != nil {
 						return nil, errors.New("pii: request body could not be processed for anonymization")
 					}
@@ -772,7 +773,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 			}
 			sort.Strings(toolKeys)
 			for _, k := range toolKeys {
-				scanned, did, err := scanStringLeaves(tool[k], detect)
+				scanned, did, err := scanStringLeaves(tool[k], fns)
 				if err != nil {
 					return nil, errors.New("pii: request body could not be processed for anonymization")
 				}
@@ -832,7 +833,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 			// "name" was a scalar leaf left untouched by scanStringLeaves.
 			if rawName, hasName := fn["name"]; hasName {
 				if !bytes.Equal(bytes.TrimSpace(rawName), []byte("null")) {
-					if err := validateFunctionName(rawName, detect); err != nil {
+					if err := validateFunctionName(rawName, fns); err != nil {
 						return nil, err
 					}
 				}
@@ -860,7 +861,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 
 			// functions[].parameters: scan string leaf values only.
 			if rawParams, hasParams := fn["parameters"]; hasParams {
-				scanned, paramsTouched, err := scanStringLeaves(rawParams, detect)
+				scanned, paramsTouched, err := scanStringLeaves(rawParams, fns)
 				if err != nil {
 					return nil, errors.New("pii: request body could not be processed for anonymization")
 				}
@@ -883,7 +884,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 			}
 			sort.Strings(fnKeys)
 			for _, k := range fnKeys {
-				scanned, did, err := scanStringLeaves(fn[k], detect)
+				scanned, did, err := scanStringLeaves(fn[k], fns)
 				if err != nil {
 					return nil, errors.New("pii: request body could not be processed for anonymization")
 				}
@@ -956,7 +957,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 				sort.Strings(fcKeys)
 
 				for _, k := range fcKeys {
-					scanned, did, err := scanStringLeaves(fc[k], detect)
+					scanned, did, err := scanStringLeaves(fc[k], fns)
 					if err != nil {
 						return nil, errors.New("pii: request body could not be processed for anonymization")
 					}
@@ -973,7 +974,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 				// scanStringLeaves.
 				if rawName, hasName := fc["name"]; hasName {
 					if !bytes.Equal(bytes.TrimSpace(rawName), []byte("null")) {
-						if err := validateFunctionName(rawName, detect); err != nil {
+						if err := validateFunctionName(rawName, fns); err != nil {
 							return nil, err
 						}
 					}
@@ -1078,6 +1079,19 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 									return nil, errors.New("pii: request body could not be processed for anonymization")
 								}
 								if partType == "text" {
+									// Every other member and key of the text part.
+									partExtras, err := scanRemainingFields(part, map[string]bool{"type": true, "text": true}, fns)
+									if err != nil {
+										return nil, errors.New("pii: request body could not be processed for anonymization")
+									}
+									if partExtras {
+										newPartJSON, err := jsonx.Marshal(part)
+										if err != nil {
+											return nil, errors.New("pii: request body could not be processed for anonymization")
+										}
+										parts[j] = jsonx.RawMessage(newPartJSON)
+										partsTouched = true
+									}
 									// Text part: scan and replace PII in the "text" field.
 									rawText, hasText := part["text"]
 									if !hasText {
@@ -1150,10 +1164,24 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 				// unvalidated and passed through unchanged).
 				if rawName, ok := fc["name"]; ok {
 					if !bytes.Equal(bytes.TrimSpace(rawName), []byte("null")) {
-						if err := validateFunctionName(rawName, detect); err != nil {
+						if err := validateFunctionName(rawName, fns); err != nil {
 							return nil, err
 						}
 					}
+				}
+
+				// Every other member and key of the legacy function call.
+				fcExtras, err := scanRemainingFields(fc, map[string]bool{"name": true, "arguments": true}, fns)
+				if err != nil {
+					return nil, errors.New("pii: request body could not be processed for anonymization")
+				}
+				if fcExtras {
+					newFC, err := jsonx.Marshal(fc)
+					if err != nil {
+						return nil, errors.New("pii: request body could not be processed for anonymization")
+					}
+					msg["function_call"] = jsonx.RawMessage(newFC)
+					msgTouched = true
 				}
 
 				if rawArgs, ok := fc["arguments"]; ok {
@@ -1216,10 +1244,29 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 					// unvalidated and passed through unchanged).
 					if rawName, hasName := callFn["name"]; hasName {
 						if !bytes.Equal(bytes.TrimSpace(rawName), []byte("null")) {
-							if err := validateFunctionName(rawName, detect); err != nil {
+							if err := validateFunctionName(rawName, fns); err != nil {
 								return nil, err
 							}
 						}
+					}
+
+					// Every other member and key of the function object.
+					fnExtras, err := scanRemainingFields(callFn, map[string]bool{"name": true, "arguments": true}, fns)
+					if err != nil {
+						return nil, errors.New("pii: request body could not be processed for anonymization")
+					}
+					if fnExtras {
+						newFn, err := jsonx.Marshal(callFn)
+						if err != nil {
+							return nil, errors.New("pii: request body could not be processed for anonymization")
+						}
+						call["function"] = jsonx.RawMessage(newFn)
+						newCall, err := jsonx.Marshal(call)
+						if err != nil {
+							return nil, errors.New("pii: request body could not be processed for anonymization")
+						}
+						toolCalls[ti] = jsonx.RawMessage(newCall)
+						tcTouched = true
 					}
 
 					rawArgs, hasArgs := callFn["arguments"]
@@ -1261,7 +1308,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 					if err := jsonx.Unmarshal(rawCall, &call); err != nil || call == nil {
 						return nil, errors.New("pii: request body could not be processed for anonymization")
 					}
-					callChanged, err := scanCustomToolCall(call, detect)
+					callChanged, err := scanCustomToolCall(call, fns)
 					if err != nil {
 						return nil, errors.New("pii: request body could not be processed for anonymization")
 					}
@@ -1287,7 +1334,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 			// Every other message field (refusal, reasoning_content, audio,
 			// annotations, and any field a provider adds) is scanned like an
 			// unknown top-level field instead of being skipped.
-			extrasChanged, err := scanRemainingFields(msg, messageHandledKeys, detect)
+			extrasChanged, err := scanRemainingFields(msg, messageHandledKeys, fns)
 			if err != nil {
 				return nil, errors.New("pii: request body could not be processed for anonymization")
 			}
@@ -1340,7 +1387,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 	sort.Strings(unknownKeys)
 	for _, key := range unknownKeys {
 		raw := doc[key]
-		scanned, did, err := scanStringLeaves(raw, detect)
+		scanned, did, err := scanStringLeaves(raw, fns)
 		if err != nil {
 			return nil, errors.New("pii: request body could not be processed for anonymization")
 		}
@@ -1512,7 +1559,7 @@ var functionNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.+\-]{1,128}$`)
 // matches functionNamePattern but detect finds PII in it anyway, or if raw is
 // not a JSON string at all, the request is rejected fail-closed rather than
 // silently forwarding or rewriting the name.
-func validateFunctionName(raw jsonx.RawMessage, detect func(string) (string, bool, error)) error {
+func validateFunctionName(raw jsonx.RawMessage, fns scanFns) error {
 	var name string
 	if err := jsonx.Unmarshal(raw, &name); err != nil {
 		return errors.New("pii: request body could not be processed for anonymization")
@@ -1520,7 +1567,7 @@ func validateFunctionName(raw jsonx.RawMessage, detect func(string) (string, boo
 	if !functionNamePattern.MatchString(name) {
 		return errors.New("pii: request body could not be processed for anonymization")
 	}
-	_, matched, err := detect(name)
+	matched, err := fns.key(name)
 	if err != nil {
 		return errors.New("pii: request body could not be processed for anonymization")
 	}
@@ -1650,13 +1697,13 @@ const maxScanDepth = 128
 //
 // Returns the (possibly modified) RawMessage, a bool indicating whether any
 // replacement was made, and any error from detect or re-serialization.
-func scanStringLeaves(raw jsonx.RawMessage, detect func(string) (string, bool, error)) (jsonx.RawMessage, bool, error) {
-	return scanStringLeavesDepth(raw, detect, 0)
+func scanStringLeaves(raw jsonx.RawMessage, fns scanFns) (jsonx.RawMessage, bool, error) {
+	return scanStringLeavesDepth(raw, fns, 0)
 }
 
 // scanStringLeavesDepth is the depth-bounded implementation of scanStringLeaves.
 // depth is the current recursion depth; the initial caller passes 0.
-func scanStringLeavesDepth(raw jsonx.RawMessage, detect func(string) (string, bool, error), depth int) (jsonx.RawMessage, bool, error) {
+func scanStringLeavesDepth(raw jsonx.RawMessage, fns scanFns, depth int) (jsonx.RawMessage, bool, error) {
 	if depth > maxScanDepth {
 		return nil, false, errors.New("pii: parameters schema exceeds maximum nesting depth")
 	}
@@ -1664,7 +1711,7 @@ func scanStringLeavesDepth(raw jsonx.RawMessage, detect func(string) (string, bo
 	// Try string first.
 	var s string
 	if err := jsonx.Unmarshal(raw, &s); err == nil {
-		replaced, did, err := detect(s)
+		replaced, did, err := fns.text(s)
 		if err != nil {
 			return nil, false, err
 		}
@@ -1702,14 +1749,14 @@ func scanStringLeavesDepth(raw jsonx.RawMessage, detect func(string) (string, bo
 			v := obj[k]
 			// Scan the key for PII. If the key contains PII, fail-closed:
 			// rewriting a structural key would corrupt the schema.
-			_, keyHasPII, err := detect(k)
+			keyHasPII, err := fns.key(k)
 			if err != nil {
 				return nil, false, err
 			}
 			if keyHasPII {
 				return nil, false, errors.New("pii: parameters schema contains PII in an object key")
 			}
-			scanned, did, err := scanStringLeavesDepth(v, detect, depth+1)
+			scanned, did, err := scanStringLeavesDepth(v, fns, depth+1)
 			if err != nil {
 				return nil, false, err
 			}
@@ -1733,7 +1780,7 @@ func scanStringLeavesDepth(raw jsonx.RawMessage, detect func(string) (string, bo
 	if err := jsonx.Unmarshal(raw, &arr); err == nil {
 		arrTouched := false
 		for i, elem := range arr {
-			scanned, did, err := scanStringLeavesDepth(elem, detect, depth+1)
+			scanned, did, err := scanStringLeavesDepth(elem, fns, depth+1)
 			if err != nil {
 				return nil, false, err
 			}
@@ -1770,7 +1817,7 @@ var toolCallHandledKeys = map[string]bool{"id": true, "type": true, "function": 
 // scanRemainingFields scans every key of obj that is not in handled with
 // scanStringLeaves and reports whether anything changed. Keys are visited in
 // sorted order, so the result is deterministic.
-func scanRemainingFields(obj map[string]jsonx.RawMessage, handled map[string]bool, detect func(string) (string, bool, error)) (bool, error) {
+func scanRemainingFields(obj map[string]jsonx.RawMessage, handled map[string]bool, fns scanFns) (bool, error) {
 	keys := make([]string, 0, len(obj))
 	for k := range obj {
 		if !handled[k] {
@@ -1780,7 +1827,15 @@ func scanRemainingFields(obj map[string]jsonx.RawMessage, handled map[string]boo
 	sort.Strings(keys)
 	changed := false
 	for _, k := range keys {
-		scanned, did, err := scanStringLeaves(obj[k], detect)
+		// The key itself cannot be rewritten: a hit rejects the request.
+		keyHit, err := fns.key(k)
+		if err != nil {
+			return false, err
+		}
+		if keyHit {
+			return false, errors.New("pii: object key contains PII")
+		}
+		scanned, did, err := scanStringLeaves(obj[k], fns)
 		if err != nil {
 			return false, err
 		}
@@ -1796,7 +1851,7 @@ func scanRemainingFields(obj map[string]jsonx.RawMessage, handled map[string]boo
 // call handling does not: the custom tool payload (name under the function
 // name policy, input as text) and any other key. It reports whether call
 // changed.
-func scanCustomToolCall(call map[string]jsonx.RawMessage, detect func(string) (string, bool, error)) (bool, error) {
+func scanCustomToolCall(call map[string]jsonx.RawMessage, fns scanFns) (bool, error) {
 	changed := false
 	if rawCustom, ok := call["custom"]; ok && !bytes.Equal(bytes.TrimSpace(rawCustom), []byte("null")) {
 		var custom map[string]jsonx.RawMessage
@@ -1805,7 +1860,7 @@ func scanCustomToolCall(call map[string]jsonx.RawMessage, detect func(string) (s
 		}
 		customChanged := false
 		if rawName, ok := custom["name"]; ok && !bytes.Equal(bytes.TrimSpace(rawName), []byte("null")) {
-			if err := validateFunctionName(rawName, detect); err != nil {
+			if err := validateFunctionName(rawName, fns); err != nil {
 				return false, err
 			}
 		}
@@ -1814,7 +1869,7 @@ func scanCustomToolCall(call map[string]jsonx.RawMessage, detect func(string) (s
 			if err := jsonx.Unmarshal(rawInput, &input); err != nil {
 				return false, errors.New("pii: custom tool input is not a string")
 			}
-			replaced, did, err := detect(input)
+			replaced, did, err := fns.text(input)
 			if err != nil {
 				return false, err
 			}
@@ -1827,7 +1882,7 @@ func scanCustomToolCall(call map[string]jsonx.RawMessage, detect func(string) (s
 				customChanged = true
 			}
 		}
-		did, err := scanRemainingFields(custom, map[string]bool{"name": true, "input": true}, detect)
+		did, err := scanRemainingFields(custom, map[string]bool{"name": true, "input": true}, fns)
 		if err != nil {
 			return false, err
 		}
@@ -1840,9 +1895,52 @@ func scanCustomToolCall(call map[string]jsonx.RawMessage, detect func(string) (s
 			changed = true
 		}
 	}
-	did, err := scanRemainingFields(call, toolCallHandledKeys, detect)
+	did, err := scanRemainingFields(call, toolCallHandledKeys, fns)
 	if err != nil {
 		return false, err
 	}
 	return changed || did, nil
+}
+
+// scanFns are the scanners the request walkers share. text finds and replaces
+// PII in a string value. key checks an object key or a function name, which
+// cannot be rewritten: it reports whether any detector found something in it.
+// For keys the model detector reports only what it found in the key itself,
+// never a name propagated from other texts.
+type scanFns struct {
+	text func(string) (string, bool, error)
+	key  func(string) (bool, error)
+}
+
+// keyFinder is implemented by detectors that treat object keys differently
+// from values (the model detector: no propagated names, no rewrite-only
+// rules). Other detectors find in a key what they find in any text.
+type keyFinder interface {
+	// FindKey returns the spans found in the key text itself.
+	FindKey(text string) ([]Span, error)
+}
+
+// newScanFns returns the scanners for one request.
+func newScanFns(detectors []Detector, replace func(typ, value string) (string, error)) scanFns {
+	return scanFns{
+		text: newDetectFunc(detectors, replace),
+		key: func(k string) (bool, error) {
+			for _, d := range detectors {
+				var found []Span
+				var err error
+				if kf, ok := d.(keyFinder); ok {
+					found, err = kf.FindKey(k)
+				} else {
+					found, err = d.Find(k)
+				}
+				if err != nil {
+					return false, err
+				}
+				if len(found) > 0 {
+					return true, nil
+				}
+			}
+			return false, nil
+		},
+	}
 }

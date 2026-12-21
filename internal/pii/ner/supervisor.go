@@ -102,6 +102,9 @@ type Supervisor struct {
 
 	cur atomic.Pointer[instance]
 
+	// suspectCh carries reports of failed requests to the instance loop.
+	suspectCh chan struct{}
+
 	cancel   context.CancelFunc
 	done     chan struct{}
 	first    chan error
@@ -128,7 +131,7 @@ func NewSupervisor(opts SupervisorOptions, log *slog.Logger) *Supervisor {
 	if opts.BackoffMax < opts.BackoffMin {
 		opts.BackoffMax = max(defaultBackoffMax, opts.BackoffMin)
 	}
-	return &Supervisor{opts: opts, log: log, done: make(chan struct{}), first: make(chan error, 1)}
+	return &Supervisor{opts: opts, log: log, done: make(chan struct{}), first: make(chan error, 1), suspectCh: make(chan struct{}, 1)}
 }
 
 // Start prepares the socket directory, starts the helper and waits until it
@@ -206,9 +209,15 @@ func (s *Supervisor) Ready(_ context.Context) bool {
 // count: a probe that ended because the parent context was canceled says
 // nothing about the helper.
 type probeTracker struct {
-	limit    int
-	failures int
+	limit     int
+	failures  int
+	suspected bool
 }
+
+// suspect records that a request to the helper failed at the transport level
+// (it timed out or the connection broke). The next failed probe then marks
+// the helper down at once instead of after the usual number of failures.
+func (t *probeTracker) suspect() { t.suspected = true }
 
 // observe records the outcome of one probe. parent is the context the probe
 // derived its deadline from. It reports whether the helper must now be marked
@@ -217,16 +226,27 @@ type probeTracker struct {
 func (t *probeTracker) observe(err error, parent context.Context) (down, restart bool) {
 	if err == nil {
 		t.failures = 0
+		t.suspected = false
 		return false, false
 	}
 	if parent != nil && parent.Err() != nil {
 		return false, false
 	}
 	t.failures++
-	if t.failures >= t.limit {
+	if t.suspected || t.failures >= t.limit {
 		return true, true
 	}
 	return false, false
+}
+
+// reportFailure tells the supervisor that a request to the helper failed at
+// the transport level. The instance loop then probes the helper at once and
+// marks it down if the probe fails too. It never blocks.
+func (s *Supervisor) reportFailure() {
+	select {
+	case s.suspectCh <- struct{}{}:
+	default:
+	}
 }
 
 // setFirst reports the result of the first start once.
@@ -271,7 +291,8 @@ func (s *Supervisor) loop(ctx context.Context) {
 
 // helperArgs builds the command line of the helper.
 func (s *Supervisor) helperArgs(sock, tokenFile string) []string {
-	args := []string{"-socket", sock, "-token-file", tokenFile, "-model-dir", s.opts.ModelDir, "-kind", s.opts.ModelKind}
+	args := []string{"-socket", sock, "-token-file", tokenFile, "-model-dir", s.opts.ModelDir, "-kind", s.opts.ModelKind,
+		"-parent-pid", strconv.Itoa(os.Getpid())}
 	if s.opts.ModelFile != "" {
 		args = append(args, "-onnx", s.opts.ModelFile)
 	}
@@ -409,6 +430,27 @@ func (s *Supervisor) runOnce(ctx context.Context) (err error) {
 	ticker := time.NewTicker(s.opts.ProbeInterval)
 	defer ticker.Stop()
 	tracker := &probeTracker{limit: probeFailuresBeforeDown}
+	// probe asks the helper whether it is ready and acts on the answer. It
+	// reports whether the helper must be restarted.
+	probe := func() bool {
+		pctx, pcancel := context.WithTimeout(ctx, s.opts.ProbeTimeout)
+		_, perr := client.ready(pctx)
+		pcancel()
+		down, restart := tracker.observe(perr, ctx)
+		if perr == nil {
+			if s.cur.CompareAndSwap(nil, inst) {
+				metrics.PIINERUp.Set(1)
+			}
+			return false
+		}
+		if down && s.cur.CompareAndSwap(inst, nil) {
+			metrics.PIINERUp.Set(0)
+		}
+		if restart {
+			s.log.LogAttrs(ctx, slog.LevelWarn, "ner helper unresponsive, restarting")
+		}
+		return restart
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -418,22 +460,14 @@ func (s *Supervisor) runOnce(ctx context.Context) (err error) {
 			s.log.LogAttrs(ctx, slog.LevelWarn, "ner helper exited",
 				slog.String("reason", exitInfo()), slog.Int("exit_code", exitCode(waitErr)))
 			return nil
+		case <-s.suspectCh:
+			tracker.suspect()
+			if probe() {
+				terminate()
+				return nil
+			}
 		case <-ticker.C:
-			pctx, pcancel := context.WithTimeout(ctx, s.opts.ProbeTimeout)
-			_, perr := client.ready(pctx)
-			pcancel()
-			down, restart := tracker.observe(perr, ctx)
-			if perr == nil {
-				if s.cur.CompareAndSwap(nil, inst) {
-					metrics.PIINERUp.Set(1)
-				}
-				continue
-			}
-			if down && s.cur.CompareAndSwap(inst, nil) {
-				metrics.PIINERUp.Set(0)
-			}
-			if restart {
-				s.log.LogAttrs(ctx, slog.LevelWarn, "ner helper unresponsive, restarting")
+			if probe() {
 				terminate()
 				return nil
 			}
@@ -582,6 +616,13 @@ func writeTokenFile(path string) (string, error) {
 		return "", fmt.Errorf("close helper token file: %w", err)
 	}
 	return token, nil
+}
+
+// SocketDirFits reports whether a socket path inside dir stays below the
+// length limit of Unix socket addresses.
+func SocketDirFits(dir string) bool {
+	abs, err := filepath.Abs(dir)
+	return err == nil && len(abs) <= maxSocketDirLen
 }
 
 // IsPrivateDir reports whether path is an existing directory owned by the

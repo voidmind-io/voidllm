@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -103,7 +104,7 @@ func TestSupervisor_StartReadyAndStop(t *testing.T) {
 	}
 
 	args := m.Read(t, "args")
-	for _, want := range []string{"-socket ", "-token-file ", "-model-dir " + m.Dir, "-kind tokcls", "-onnx model.onnx", "-ort-dir /ort", "-workers 2", "-threads 3"} {
+	for _, want := range []string{"-socket ", "-token-file ", "-model-dir " + m.Dir, "-kind tokcls", "-onnx model.onnx", "-ort-dir /ort", "-workers 2", "-threads 3", "-parent-pid " + strconv.Itoa(os.Getpid())} {
 		if !strings.Contains(args, want) {
 			t.Errorf("helper args %q lack %q", args, want)
 		}
@@ -457,5 +458,73 @@ func TestSupervisor_SlowReadinessIsNotDownUntilConsecutiveFailures(t *testing.T)
 			t.Fatal("an unresponsive helper was never restarted")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestProbeTracker_SuspectFlipsAtTheFirstFailedProbe(t *testing.T) {
+	tr := &probeTracker{limit: 3}
+	tr.suspect()
+	if down, restart := tr.observe(errors.New("probe failed"), nil); !down || !restart {
+		t.Error("a failed probe after a failed request did not mark the helper down")
+	}
+	tr2 := &probeTracker{limit: 3}
+	tr2.suspect()
+	if down, _ := tr2.observe(nil, nil); down {
+		t.Error("a successful probe after a failed request marked the helper down")
+	}
+	if down, _ := tr2.observe(errors.New("probe failed"), nil); down {
+		t.Error("the suspicion was not cleared by the successful probe")
+	}
+}
+
+func TestSupervisor_HungHelperFlipsToDownWithinOneProbeTimeout(t *testing.T) {
+	m := nertest.NewModel(t)
+	sup, _ := newSupervisor(t, m, nil)
+	sup.opts.ProbeInterval = time.Hour // only the report of a failed request can trigger the probe
+	sup.opts.ProbeTimeout = 300 * time.Millisecond
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer stopSupervisor(t, sup)
+	svc := newService(sup, sup, ServiceOptions{Timeout: 200 * time.Millisecond})
+	if _, err := svc.Detect(context.Background(), "org", []string{"Anna"}); err != nil {
+		t.Fatalf("Detect on a healthy helper: %v", err)
+	}
+	m.SetMode(t, "hang")
+	begin := time.Now()
+	if _, err := svc.Detect(context.Background(), "org", []string{"Berta"}); err == nil {
+		t.Fatal("Detect succeeded on a hung helper")
+	}
+	for sup.Ready(context.Background()) {
+		if time.Since(begin) > 3*time.Second {
+			t.Fatal("a hung helper was still reported ready")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if took := time.Since(begin); took > 2*time.Second {
+		t.Errorf("flipped to down after %v, want about the request timeout plus one probe timeout", took)
+	}
+	// Even a request that needs no helper call is refused now.
+	if _, err := svc.Detect(context.Background(), "org", nil); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("an empty request after the flip = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestSupervisor_AHealthyRequestFailureDoesNotMarkItDown(t *testing.T) {
+	m := nertest.NewModel(t)
+	m.SetMode(t, "status500")
+	sup, _ := newSupervisor(t, m, nil)
+	sup.opts.ProbeInterval = time.Hour
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer stopSupervisor(t, sup)
+	svc := newService(sup, sup, ServiceOptions{Timeout: time.Second})
+	if _, err := svc.Detect(context.Background(), "org", []string{"Anna"}); err == nil {
+		t.Fatal("Detect succeeded with a failing helper")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if !sup.Ready(context.Background()) {
+		t.Error("a helper that answers its probe was marked down because one request failed")
 	}
 }
