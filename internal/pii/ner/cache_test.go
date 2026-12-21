@@ -177,3 +177,18 @@ func TestCache_Concurrent(t *testing.T) {
 		t.Errorf("Len = %d exceeds the cap", c.Len())
 	}
 }
+
+func TestCache_LabelsAreLengthPrefixed(t *testing.T) {
+	c, _ := newTestCache(time.Minute, 10)
+	a := c.Key("org", "sha", []string{"PERSON,ORG"}, 0.5, "t")
+	b := c.Key("org", "sha", []string{"PERSON", "ORG"}, 0.5, "t")
+	if a == b {
+		t.Error("a label that contains a comma collides with two labels")
+	}
+	if c.Key("org", "sha", []string{"A", "B"}, 0.5, "t") == c.Key("org", "sha", []string{"B", "A"}, 0.5, "t") {
+		t.Error("the label order is not part of the key")
+	}
+	if c.Key("org", "sha", []string{"AB"}, 0.5, "t") == c.Key("org", "sha", []string{"A", "B"}, 0.5, "t") {
+		t.Error("label boundaries are not part of the key")
+	}
+}

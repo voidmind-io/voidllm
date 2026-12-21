@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -51,26 +52,94 @@ func TestNerSocketDir(t *testing.T) {
 		}
 		return a
 	}
+	private := t.TempDir()
+	if err := os.Chmod(private, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	open := t.TempDir()
+	if err := os.Chmod(open, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := func(xdg string) func(string) string {
+		return func(k string) string {
+			if k == "XDG_RUNTIME_DIR" {
+				return xdg
+			}
+			return ""
+		}
+	}
+	sqlite := func(dsn string) config.DatabaseConfig { return config.DatabaseConfig{Driver: "sqlite", DSN: dsn} }
 	tests := []struct {
 		name string
 		ner  config.PIINERConfig
 		db   config.DatabaseConfig
+		xdg  string
 		want string
 	}{
-		{"configured", config.PIINERConfig{SocketDir: "/run/ner"}, config.DatabaseConfig{Driver: "sqlite", DSN: "/data/v.db"}, "/run/ner"},
-		{"next to the sqlite file", config.PIINERConfig{}, config.DatabaseConfig{Driver: "sqlite", DSN: "/data/voidllm.db"}, "/data/ner"},
-		{"sqlite file uri with options", config.PIINERConfig{}, config.DatabaseConfig{Driver: "sqlite", DSN: "file:/data/voidllm.db?_pragma=busy_timeout(5000)"}, "/data/ner"},
-		{"relative sqlite path", config.PIINERConfig{}, config.DatabaseConfig{Driver: "sqlite", DSN: "voidllm.db"}, filepath.Join(abs("."), "ner")},
-		{"in memory", config.PIINERConfig{}, config.DatabaseConfig{Driver: "sqlite", DSN: ":memory:"}, filepath.Join(os.TempDir(), fmt.Sprintf("voidllm-ner-%d", os.Geteuid()))},
-		{"postgres", config.PIINERConfig{}, config.DatabaseConfig{Driver: "postgres", DSN: "postgres://x"}, filepath.Join(os.TempDir(), fmt.Sprintf("voidllm-ner-%d", os.Geteuid()))},
+		{"configured wins", config.PIINERConfig{SocketDir: "/run/ner"}, sqlite("/data/v.db"), private, "/run/ner"},
+		{"runtime dir that is private", config.PIINERConfig{}, sqlite("/data/v.db"), private, filepath.Join(private, "voidllm-ner")},
+		{"runtime dir open to others is skipped", config.PIINERConfig{}, sqlite("/data/voidllm.db"), open, "/data/ner"},
+		{"runtime dir that does not exist is skipped", config.PIINERConfig{}, sqlite("/data/voidllm.db"), filepath.Join(private, "nope"), "/data/ner"},
+		{"relative runtime dir is skipped", config.PIINERConfig{}, sqlite("/data/voidllm.db"), "relative/dir", "/data/ner"},
+		{"next to the sqlite file", config.PIINERConfig{}, sqlite("/data/voidllm.db"), "", "/data/ner"},
+		{"sqlite file uri with options", config.PIINERConfig{}, sqlite("file:/data/voidllm.db?_pragma=busy_timeout(5000)"), "", "/data/ner"},
+		{"relative sqlite path", config.PIINERConfig{}, sqlite("voidllm.db"), "", filepath.Join(abs("."), "ner")},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := nerSocketDir(tc.ner, tc.db); got != tc.want {
-				t.Errorf("nerSocketDir = %q, want %q", got, tc.want)
+			got, err := nerSocketDir(tc.ner, tc.db, env(tc.xdg))
+			if err != nil || got != tc.want {
+				t.Errorf("nerSocketDir = %q, %v, want %q", got, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestNerSocketDir_FallbackIsRandomAndPrivate(t *testing.T) {
+	t.Parallel()
+	for _, db := range []config.DatabaseConfig{
+		{Driver: "sqlite", DSN: ":memory:"},
+		{Driver: "postgres", DSN: "postgres://x"},
+	} {
+		a, err := nerSocketDir(config.PIINERConfig{}, db, func(string) string { return "" })
+		if err != nil {
+			t.Fatalf("nerSocketDir: %v", err)
+		}
+		b, err := nerSocketDir(config.PIINERConfig{}, db, func(string) string { return "" })
+		if err != nil {
+			t.Fatalf("nerSocketDir: %v", err)
+		}
+		t.Cleanup(func() {
+			for _, d := range []string{a, b} {
+				if err := os.RemoveAll(d); err != nil {
+					t.Errorf("cleanup: %v", err)
+				}
+			}
+		})
+		if a == b {
+			t.Errorf("the fallback directory is predictable: %q twice", a)
+		}
+		if a == filepath.Join(os.TempDir(), fmt.Sprintf("voidllm-ner-%d", os.Geteuid())) {
+			t.Errorf("the fallback directory name is the predictable uid form: %q", a)
+		}
+		info, err := os.Stat(a)
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 || filepath.Dir(a) != filepath.Clean(os.TempDir()) {
+			t.Errorf("fallback dir %q: %v, %v", a, info, err)
+		}
+	}
+}
+
+func TestStopReason(t *testing.T) {
+	t.Parallel()
+	if got := stopReason(fmt.Errorf("stop ner helper: %w", context.DeadlineExceeded)); got != "timeout" {
+		t.Errorf("deadline reason = %q", got)
+	}
+	if got := stopReason(fmt.Errorf("stop: %w", context.Canceled)); got != "canceled" {
+		t.Errorf("cancel reason = %q", got)
+	}
+	if got := stopReason(errors.New("path /secret/model-dir said Anna Berger")); got != "failed" {
+		t.Errorf("other reason = %q, want a fixed category", got)
 	}
 }
 

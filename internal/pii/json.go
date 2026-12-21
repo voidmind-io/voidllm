@@ -1254,6 +1254,26 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 						tcTouched = true
 					}
 				}
+				// Custom tool calls and any other key of a tool call that the
+				// function handling above does not cover.
+				for ti, rawCall := range toolCalls {
+					var call map[string]jsonx.RawMessage
+					if err := jsonx.Unmarshal(rawCall, &call); err != nil || call == nil {
+						return nil, errors.New("pii: request body could not be processed for anonymization")
+					}
+					callChanged, err := scanCustomToolCall(call, detect)
+					if err != nil {
+						return nil, errors.New("pii: request body could not be processed for anonymization")
+					}
+					if callChanged {
+						newCallJSON, err := jsonx.Marshal(call)
+						if err != nil {
+							return nil, errors.New("pii: request body could not be processed for anonymization")
+						}
+						toolCalls[ti] = jsonx.RawMessage(newCallJSON)
+						tcTouched = true
+					}
+				}
 				if tcTouched {
 					newTCJSON, err := jsonx.Marshal(toolCalls)
 					if err != nil {
@@ -1262,6 +1282,17 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 					msg["tool_calls"] = jsonx.RawMessage(newTCJSON)
 					msgTouched = true
 				}
+			}
+
+			// Every other message field (refusal, reasoning_content, audio,
+			// annotations, and any field a provider adds) is scanned like an
+			// unknown top-level field instead of being skipped.
+			extrasChanged, err := scanRemainingFields(msg, messageHandledKeys, detect)
+			if err != nil {
+				return nil, errors.New("pii: request body could not be processed for anonymization")
+			}
+			if extrasChanged {
+				msgTouched = true
 			}
 
 			if msgTouched {
@@ -1723,4 +1754,95 @@ func scanStringLeavesDepth(raw jsonx.RawMessage, detect func(string) (string, bo
 
 	// Scalar (number, bool, null): leave unchanged.
 	return raw, false, nil
+}
+
+// messageHandledKeys are the chat message keys with their own handling in
+// anonymizeWithDetectors or that are structural: role and tool_call_id are
+// identifiers that must reach the upstream unchanged.
+var messageHandledKeys = map[string]bool{
+	"role": true, "tool_call_id": true, "name": true, "content": true,
+	"function_call": true, "tool_calls": true,
+}
+
+// toolCallHandledKeys are the tool call keys with their own handling.
+var toolCallHandledKeys = map[string]bool{"id": true, "type": true, "function": true, "custom": true}
+
+// scanRemainingFields scans every key of obj that is not in handled with
+// scanStringLeaves and reports whether anything changed. Keys are visited in
+// sorted order, so the result is deterministic.
+func scanRemainingFields(obj map[string]jsonx.RawMessage, handled map[string]bool, detect func(string) (string, bool, error)) (bool, error) {
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		if !handled[k] {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	changed := false
+	for _, k := range keys {
+		scanned, did, err := scanStringLeaves(obj[k], detect)
+		if err != nil {
+			return false, err
+		}
+		if did {
+			obj[k] = scanned
+			changed = true
+		}
+	}
+	return changed, nil
+}
+
+// scanCustomToolCall scans the parts of one chat tool call that the function
+// call handling does not: the custom tool payload (name under the function
+// name policy, input as text) and any other key. It reports whether call
+// changed.
+func scanCustomToolCall(call map[string]jsonx.RawMessage, detect func(string) (string, bool, error)) (bool, error) {
+	changed := false
+	if rawCustom, ok := call["custom"]; ok && !bytes.Equal(bytes.TrimSpace(rawCustom), []byte("null")) {
+		var custom map[string]jsonx.RawMessage
+		if err := jsonx.Unmarshal(rawCustom, &custom); err != nil || custom == nil {
+			return false, errors.New("pii: custom tool call is not an object")
+		}
+		customChanged := false
+		if rawName, ok := custom["name"]; ok && !bytes.Equal(bytes.TrimSpace(rawName), []byte("null")) {
+			if err := validateFunctionName(rawName, detect); err != nil {
+				return false, err
+			}
+		}
+		if rawInput, ok := custom["input"]; ok && !bytes.Equal(bytes.TrimSpace(rawInput), []byte("null")) {
+			var input string
+			if err := jsonx.Unmarshal(rawInput, &input); err != nil {
+				return false, errors.New("pii: custom tool input is not a string")
+			}
+			replaced, did, err := detect(input)
+			if err != nil {
+				return false, err
+			}
+			if did {
+				newInput, err := jsonx.Marshal(replaced)
+				if err != nil {
+					return false, err
+				}
+				custom["input"] = jsonx.RawMessage(newInput)
+				customChanged = true
+			}
+		}
+		did, err := scanRemainingFields(custom, map[string]bool{"name": true, "input": true}, detect)
+		if err != nil {
+			return false, err
+		}
+		if customChanged || did {
+			newCustom, err := jsonx.Marshal(custom)
+			if err != nil {
+				return false, err
+			}
+			call["custom"] = jsonx.RawMessage(newCustom)
+			changed = true
+		}
+	}
+	did, err := scanRemainingFields(call, toolCallHandledKeys, detect)
+	if err != nil {
+		return false, err
+	}
+	return changed || did, nil
 }

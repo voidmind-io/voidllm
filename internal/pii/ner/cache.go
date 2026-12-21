@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -75,7 +74,11 @@ func (c *Cache) Key(orgID, modelSHA string, labels []string, minScore float64, t
 	}
 	field(orgID)
 	field(modelSHA)
-	field(strings.Join(labels, ","))
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(labels)))
+	mac.Write(lenBuf[:])
+	for _, l := range labels {
+		field(l)
+	}
 	field(strconv.FormatFloat(minScore, 'g', -1, 64))
 	field(text)
 	var key [sha256.Size]byte

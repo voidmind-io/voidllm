@@ -3,6 +3,7 @@ package ner
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -377,5 +378,84 @@ func TestSupervisor_StartFailsWithoutCommonLabels(t *testing.T) {
 	if err := sup.Start(context.Background()); err == nil {
 		stopSupervisor(t, sup)
 		t.Fatal("Start succeeded although the model supports none of the labels")
+	}
+}
+
+func TestProbeTracker(t *testing.T) {
+	tr := &probeTracker{limit: 3}
+	errProbe := errors.New("probe failed")
+	if down, restart := tr.observe(nil, nil); down || restart {
+		t.Error("a successful probe reported a problem")
+	}
+	for i := 1; i <= 2; i++ {
+		if down, restart := tr.observe(errProbe, nil); down || restart {
+			t.Errorf("failure %d marked the helper down", i)
+		}
+	}
+	if down, restart := tr.observe(nil, nil); down || restart {
+		t.Error("success after two failures reported a problem")
+	}
+	// The counter was reset by the success.
+	for i := 1; i <= 2; i++ {
+		if down, _ := tr.observe(errProbe, nil); down {
+			t.Errorf("failure %d after a reset marked the helper down", i)
+		}
+	}
+	if down, restart := tr.observe(errProbe, nil); !down || !restart {
+		t.Error("the third consecutive failure did not mark the helper down and restart it")
+	}
+	// A canceled parent context says nothing about the helper.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	tr2 := &probeTracker{limit: 1}
+	if down, restart := tr2.observe(context.Canceled, canceled); down || restart {
+		t.Error("a canceled probe counted as a failure")
+	}
+	if down, _ := tr2.observe(context.DeadlineExceeded, context.Background()); !down {
+		t.Error("a probe that timed out against a live parent did not count")
+	}
+}
+
+func TestSupervisor_ReadyIsTheLastKnownStateAndNeverProbes(t *testing.T) {
+	m := nertest.NewModel(t)
+	sup, _ := newSupervisor(t, m, nil)
+	sup.opts.ProbeInterval = time.Hour // only the explicit state counts
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer stopSupervisor(t, sup)
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := 0; i < 20; i++ {
+		if !sup.Ready(canceled) {
+			t.Fatal("Ready with a canceled context cleared the shared instance")
+		}
+	}
+	if _, _, ok := sup.current(); !ok {
+		t.Error("the instance was cleared")
+	}
+}
+
+func TestSupervisor_SlowReadinessIsNotDownUntilConsecutiveFailures(t *testing.T) {
+	m := nertest.NewModel(t)
+	sup, _ := newSupervisor(t, m, nil)
+	sup.opts.ProbeInterval = 20 * time.Millisecond
+	sup.opts.ProbeTimeout = 60 * time.Millisecond
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer stopSupervisor(t, sup)
+	m.SetMode(t, "slowready:400ms")
+	// Within two intervals the helper must still be reported up.
+	time.Sleep(100 * time.Millisecond)
+	if !sup.Ready(context.Background()) {
+		t.Error("the helper was marked down after fewer than three failed probes")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for m.Starts(t) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("an unresponsive helper was never restarted")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

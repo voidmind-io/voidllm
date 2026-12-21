@@ -737,10 +737,10 @@ settings:
 | `settings.pii.ner.workers` | `0` | Parallel inference sessions, each with its own copy of the model. `0` keeps the helper default. |
 | `settings.pii.ner.threads` | `0` | Intra-op threads per session. `0` keeps the helper default. |
 | `settings.pii.ner.timeout` | `2s` | Deadline of the whole model call of one request, up to `1m`. A first request with a long history can need more; see [Latency](security/pii.md#latency). |
-| `settings.pii.ner.socket_dir` | empty | Directory for the helper socket and token file, created with mode `0700`, at most 60 bytes long. Empty: a `ner` directory next to the SQLite file, otherwise below the system temp directory. |
+| `settings.pii.ner.socket_dir` | empty | Directory for the helper socket and token file, created with mode `0700`, at most 60 bytes long. Empty: a `voidllm-ner` directory in `$XDG_RUNTIME_DIR` when that is a directory owned by you with mode `0700`, otherwise a `ner` directory next to the SQLite file, otherwise a new directory with a random name below the system temp directory. |
 | `settings.pii.ner.cache.enabled` | `true` | Cache of checked texts: span offsets only, per organization, memory only. See [Cache](security/pii.md#cache). |
-| `settings.pii.ner.cache.ttl` | `10m` | How long a cache entry is served. |
-| `settings.pii.ner.cache.max_entries` | `100000` | Entry cap; the least recently used entry is evicted first. |
+| `settings.pii.ner.cache.ttl` | `10m` | How long a cache entry is served. Validated only when the cache is enabled. |
+| `settings.pii.ner.cache.max_entries` | `100000` | Entry cap; the least recently used entry is evicted first. Validated only when the cache is enabled. |
 | `settings.pii.ner.common_word_min_score` | `0.9` | Score from which a model `NAME` span on an everyday word without further evidence is kept, between `min_score` and 1. See [Common word filter](security/pii.md#common-word-filter). |
 
 ## Outbound proxy

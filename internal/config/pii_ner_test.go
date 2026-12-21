@@ -122,6 +122,8 @@ func TestPIINERConfig_Validation(t *testing.T) {
 		{"negative timeout", base("      timeout: -1s\n"), "timeout"},
 		{"negative ttl", base("      cache:\n        ttl: -1s\n"), "cache.ttl"},
 		{"negative max entries", base("      cache:\n        max_entries: -5\n"), "cache.max_entries"},
+		{"cache off, bad ttl is not validated", base("      cache:\n        enabled: false\n        ttl: -1s\n"), ""},
+		{"cache off, bad max entries is not validated", base("      cache:\n        enabled: false\n        max_entries: -5\n"), ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

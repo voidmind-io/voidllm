@@ -193,6 +193,11 @@ func anonymizeNative(format NativeFormat, body []byte, detectors []Detector, rep
 		}
 		return nil, errNativeBody
 	}
+	for _, text := range w.verbatim {
+		if hit, err := modelHit(detectors, text); err != nil || hit {
+			return nil, errNativeBody
+		}
+	}
 	if err := checkVerbatim(w.verbatim, originals(), detectors); err != nil {
 		return nil, err
 	}
@@ -280,6 +285,9 @@ func (w *nativeWalker) scanJSON(src string, depth int) (string, bool, error) {
 	return mapJSONStrings(src, func(v string, isKey bool) (string, bool, error) {
 		if isKey {
 			if hit, err := structuredHit(w.detectors, v); err != nil || hit {
+				return "", false, errNativeBody
+			}
+			if hit, err := modelHit(w.detectors, v); err != nil || hit {
 				return "", false, errNativeBody
 			}
 			return v, false, nil

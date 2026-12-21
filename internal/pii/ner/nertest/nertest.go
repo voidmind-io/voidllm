@@ -43,7 +43,7 @@ func NewModel(t testing.TB) *Model {
 	return &Model{Dir: t.TempDir()}
 }
 
-// SetMode writes the mode file: ok, slow:<duration>, crash, invalid:<kind>,
+// SetMode writes the mode file: ok, slow:<duration>, slowready:<duration>, crash, invalid:<kind>,
 // status500, down or noready.
 func (m *Model) SetMode(t testing.TB, mode string) {
 	t.Helper()

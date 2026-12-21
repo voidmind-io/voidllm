@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -156,8 +155,9 @@ func worthChecking(text string) bool {
 }
 
 // modelSpans runs the model on texts and merges its spans with the request:
-// the common word filter, precedence of structured identifiers, and
-// propagation of names within the request.
+// the common word filter, propagation of names within the request, and
+// precedence of structured identifiers. The helper must be up even when no
+// text is worth sending, so Detect is always called.
 func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector, error) {
 	byText := make(map[string][]Span, len(texts))
 	send := make([]string, 0, len(texts))
@@ -167,9 +167,6 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 			send = append(send, t)
 		}
 	}
-	if len(send) == 0 {
-		return &modelDetector{byText: byText}, nil
-	}
 	res, err := f.model.Detect(ctx, f.orgID, send)
 	if err != nil {
 		return nil, err
@@ -177,15 +174,31 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 	if len(res) != len(send) {
 		return nil, fmt.Errorf("%w: %w", ErrDetectorUnavailable, errModelSpans)
 	}
+	structured := make(map[string][]Span)
+	precedence := func(t string, in []Span) ([]Span, error) {
+		cut, ok := structured[t]
+		if !ok {
+			var err error
+			if cut, err = structuredSpansExact(f.detectors, t); err != nil {
+				return nil, err
+			}
+			structured[t] = cut
+		}
+		return applyPrecedence(t, in, cut), nil
+	}
 	var names []string
 	seenName := make(map[string]struct{})
 	for i, t := range send {
-		spans, err := f.refine(t, res[i])
+		kept, err := f.filterModel(t, res[i])
 		if err != nil {
 			return nil, err
 		}
-		byText[t] = spans
-		for _, s := range spans {
+		pieces, err := precedence(t, kept)
+		if err != nil {
+			return nil, err
+		}
+		byText[t] = pieces
+		for _, s := range pieces {
 			if s.Type != "NAME" {
 				continue
 			}
@@ -199,8 +212,25 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 			}
 		}
 	}
-	if err := propagateNames(byText, names); err != nil {
+	found, err := propagatedNames(texts, names)
+	if err != nil {
 		return nil, err
+	}
+	for t, spans := range found {
+		pieces, err := precedence(t, spans)
+		if err != nil {
+			return nil, err
+		}
+		have := make(map[Span]struct{}, len(byText[t]))
+		for _, s := range byText[t] {
+			have[s] = struct{}{}
+		}
+		for _, s := range pieces {
+			if _, dup := have[s]; !dup {
+				have[s] = struct{}{}
+				byText[t] = append(byText[t], s)
+			}
+		}
 	}
 	return &modelDetector{byText: byText}, nil
 }
@@ -209,16 +239,14 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 // texts of a request.
 const minPropagatedRunes = 3
 
-// refine turns the validated model spans of one text into pii spans: spans
-// the common word filter rejects are dropped, and spans that overlap a
-// structured identifier (checksum validated or fixed format types) give up
-// the overlapping bytes, so the identifier keeps its type.
-func (f *Filter) refine(text string, spans []ner.Span) ([]Span, error) {
+// filterModel checks the bounds of the validated model spans of one text and
+// drops the ones the common word filter rejects.
+func (f *Filter) filterModel(text string, spans []ner.Span) ([]Span, error) {
 	if len(spans) == 0 {
 		return nil, nil
 	}
 	ev := &evidence{f: f, text: text}
-	kept := make([]ner.Span, 0, len(spans))
+	kept := make([]Span, 0, len(spans))
 	for _, s := range spans {
 		if s.Start < 0 || s.Start >= s.End || s.End > len(text) {
 			return nil, fmt.Errorf("%w: %w", ErrDetectorUnavailable, errModelSpans)
@@ -228,25 +256,40 @@ func (f *Filter) refine(text string, spans []ner.Span) ([]Span, error) {
 			return nil, err
 		}
 		if keep {
-			kept = append(kept, s)
+			kept = append(kept, Span{Start: s.Start, End: s.End, Type: s.Type})
 		}
 	}
-	if len(kept) == 0 {
-		return nil, nil
-	}
-	structured, err := structuredSpansExact(f.detectors, text)
-	if err != nil {
-		return nil, err
-	}
+	return kept, nil
+}
+
+// applyPrecedence lets structured identifiers (checksum validated or fixed
+// format types) keep their type: every span gives up the bytes a structured
+// span covers and is trimmed to its first and last letter, digit or mark.
+func applyPrecedence(text string, spans, structured []Span) []Span {
 	var out []Span
-	for _, s := range kept {
-		for _, piece := range subtractSpans(Span{Start: s.Start, End: s.End, Type: s.Type}, structured) {
+	for _, s := range spans {
+		for _, piece := range subtractSpans(s, structured) {
 			if trimmed, ok := trimSpan(text, piece); ok {
 				out = append(out, trimmed)
 			}
 		}
 	}
-	return out, nil
+	return out
+}
+
+// refine turns the validated model spans of one text into pii spans: the
+// common word filter and the precedence of structured identifiers, without
+// propagation between texts.
+func (f *Filter) refine(text string, spans []ner.Span) ([]Span, error) {
+	kept, err := f.filterModel(text, spans)
+	if err != nil || len(kept) == 0 {
+		return nil, err
+	}
+	structured, err := structuredSpansExact(f.detectors, text)
+	if err != nil {
+		return nil, err
+	}
+	return applyPrecedence(text, kept, structured), nil
 }
 
 // structuredSpansExact returns the spans of the structured identifier
@@ -377,23 +420,24 @@ func (e *evidence) neighborEvidence(s ner.Span) bool {
 		return name && flags&(lexFirstColl|lexSurnameColl) == 0
 	}
 	for _, t := range e.toks {
-		if t.end == s.Start-1 && e.text[t.end] == ' ' && clean(t) {
+		if s.Start > 0 && t.end == s.Start-1 && e.text[t.end] == ' ' && clean(t) {
 			return true
 		}
-		if t.start == s.End+1 && e.text[s.End] == ' ' && clean(t) {
+		if s.End < len(e.text) && t.start == s.End+1 && e.text[s.End] == ' ' && clean(t) {
 			return true
 		}
 	}
 	return false
 }
 
-// propagateNames adds, to every text, the exact occurrences of the names the
+// propagatedNames returns, per text, the exact occurrences of the names the
 // model found anywhere in the request. A name that was caught in one message
 // and missed in another would let the provider link the plaintext to the
-// pseudonym. An occurrence counts when it does not touch a letter or digit.
-func propagateNames(byText map[string][]Span, names []string) error {
+// pseudonym. An occurrence counts when it does not touch a letter, digit or
+// mark. The spans still have to go through the precedence step.
+func propagatedNames(texts []string, names []string) (map[string][]Span, error) {
 	if len(names) == 0 {
-		return nil
+		return nil, nil
 	}
 	terms := make([]acTerm, len(names))
 	for i, n := range names {
@@ -401,14 +445,13 @@ func propagateNames(byText map[string][]Span, names []string) error {
 	}
 	matcher, err := newACMatcher(terms)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrDetectorUnavailable, errModelSpans)
+		return nil, fmt.Errorf("%w: %w", ErrDetectorUnavailable, errModelSpans)
 	}
-	texts := make([]string, 0, len(byText))
-	for t := range byText {
-		texts = append(texts, t)
-	}
-	sort.Strings(texts)
+	out := make(map[string][]Span)
 	for _, t := range texts {
+		if _, done := out[t]; done {
+			continue
+		}
 		runes := []rune(t)
 		offsets := make([]int, len(runes)+1)
 		pos := 0
@@ -419,8 +462,9 @@ func propagateNames(byText map[string][]Span, names []string) error {
 		offsets[len(runes)] = pos
 		if len(t) != pos {
 			// Invalid UTF-8 in the text: rune offsets cannot be trusted.
-			return errors.New("pii: request text is not valid UTF-8")
+			return nil, errors.New("pii: request text is not valid UTF-8")
 		}
+		out[t] = nil
 		for _, m := range matcher.match(runes) {
 			if m.startRune > 0 && isWordRune(runes[m.startRune-1]) {
 				continue
@@ -428,8 +472,46 @@ func propagateNames(byText map[string][]Span, names []string) error {
 			if m.endRune < len(runes) && isWordRune(runes[m.endRune]) {
 				continue
 			}
-			byText[t] = append(byText[t], Span{Start: offsets[m.startRune], End: offsets[m.endRune], Type: "NAME"})
+			out[t] = append(out[t], Span{Start: offsets[m.startRune], End: offsets[m.endRune], Type: "NAME"})
 		}
 	}
-	return nil
+	return out, nil
+}
+
+// textChecker is implemented by the model detectors. It checks text that
+// cannot be rewritten (signed reasoning, object keys): the collect pass
+// records it for the model, the second pass reports whether the model found
+// anything in it.
+type textChecker interface {
+	// CheckText reports whether the model found an entity in text.
+	CheckText(text string) (bool, error)
+}
+
+// CheckText records text for the model and reports no hit.
+func (c *collectDetector) CheckText(text string) (bool, error) {
+	_, err := c.Find(text)
+	return false, err
+}
+
+// CheckText reports whether the model found an entity in text, after the
+// common word filter and the precedence of structured identifiers.
+func (d *modelDetector) CheckText(text string) (bool, error) {
+	spans, err := d.Find(text)
+	return len(spans) > 0, err
+}
+
+// modelHit reports whether a model detector among detectors found an entity
+// in text that must not be rewritten. Without a model detector it is false.
+func modelHit(detectors []Detector, text string) (bool, error) {
+	for _, d := range detectors {
+		tc, ok := d.(textChecker)
+		if !ok {
+			continue
+		}
+		hit, err := tc.CheckText(text)
+		if err != nil || hit {
+			return hit, err
+		}
+	}
+	return false, nil
 }

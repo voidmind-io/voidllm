@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -25,11 +26,17 @@ import (
 const nerCacheInfo = "voidllm-pii-ner-cache-v1"
 
 // nerSocketDir returns the directory for the helper socket: the configured
-// one, a "ner" directory next to a SQLite database file, or a directory below
-// the system temp directory.
-func nerSocketDir(cfg config.PIINERConfig, db config.DatabaseConfig) string {
+// one; else a "voidllm-ner" directory in $XDG_RUNTIME_DIR when that is an
+// absolute path of a directory owned by the current user with mode 0700; else
+// a "ner" directory next to a SQLite database file; else a fresh directory
+// with a random name below the system temp directory (never a predictable
+// path another user could occupy first).
+func nerSocketDir(cfg config.PIINERConfig, db config.DatabaseConfig, getenv func(string) string) (string, error) {
 	if cfg.SocketDir != "" {
-		return cfg.SocketDir
+		return cfg.SocketDir, nil
+	}
+	if xdg := getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(xdg) && ner.IsPrivateDir(xdg) {
+		return filepath.Join(xdg, "voidllm-ner"), nil
 	}
 	if db.Driver == "sqlite" || db.Driver == "" {
 		dsn := strings.TrimPrefix(db.DSN, "file:")
@@ -38,11 +45,15 @@ func nerSocketDir(cfg config.PIINERConfig, db config.DatabaseConfig) string {
 		}
 		if dsn != "" && dsn != ":memory:" {
 			if abs, err := filepath.Abs(dsn); err == nil {
-				return filepath.Join(filepath.Dir(abs), "ner")
+				return filepath.Join(filepath.Dir(abs), "ner"), nil
 			}
 		}
 	}
-	return filepath.Join(os.TempDir(), fmt.Sprintf("voidllm-ner-%d", os.Geteuid()))
+	dir, err := os.MkdirTemp("", "voidllm-ner-")
+	if err != nil {
+		return "", fmt.Errorf("create ner socket directory: %w", err)
+	}
+	return dir, nil
 }
 
 // startPIINER starts the managed NER helper and adds model detection to
@@ -51,6 +62,10 @@ func nerSocketDir(cfg config.PIINERConfig, db config.DatabaseConfig) string {
 // silently drop the model detection the operator asked for.
 func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg config.DatabaseConfig, engine *pii.Engine, log *slog.Logger) (*ner.Service, error) {
 	n := cfg.NER
+	socketDir, err := nerSocketDir(n, dbCfg, os.Getenv)
+	if err != nil {
+		return nil, err
+	}
 	sup := ner.NewSupervisor(ner.SupervisorOptions{
 		Binary:    n.Binary,
 		ModelDir:  n.ModelDir,
@@ -59,7 +74,7 @@ func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg
 		ORTDir:    n.ORTDir,
 		Workers:   n.Workers,
 		Threads:   n.Threads,
-		SocketDir: nerSocketDir(n, dbCfg),
+		SocketDir: socketDir,
 		Labels:    n.Labels,
 		MinScore:  n.MinScore,
 	}, log)
@@ -112,6 +127,19 @@ func stopPIINER(svc *ner.Service, log *slog.Logger) {
 	ctx, cancel := context.WithTimeout(context.Background(), nerStopTimeout)
 	defer cancel()
 	if err := svc.Close(ctx); err != nil {
-		log.LogAttrs(ctx, slog.LevelWarn, "pii ner helper did not stop cleanly")
+		log.LogAttrs(ctx, slog.LevelWarn, "pii ner helper did not stop cleanly",
+			slog.String("reason", stopReason(err)))
 	}
+}
+
+// stopReason maps a stop error to a fixed category. The error text itself is
+// never logged: it could carry paths.
+func stopReason(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	}
+	return "failed"
 }

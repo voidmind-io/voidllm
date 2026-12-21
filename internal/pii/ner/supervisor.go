@@ -36,11 +36,13 @@ const (
 	// stableRun is how long a helper must run before the restart backoff is
 	// reset.
 	stableRun = time.Minute
-	// probeFailuresBeforeKill is the number of consecutive failed health
-	// probes after which a helper that is still alive is restarted.
-	probeFailuresBeforeKill = 3
-	// probeTimeout bounds one health probe.
-	probeTimeout = 2 * time.Second
+	// probeFailuresBeforeDown is the number of consecutive failed health
+	// probes after which a helper is marked down and, if still alive,
+	// restarted. One slow answer under load is not a failure of the helper.
+	probeFailuresBeforeDown = 3
+	// defaultProbeTimeout bounds one health probe; generous, because a probe
+	// competes with a large batch for the CPU.
+	defaultProbeTimeout = 5 * time.Second
 	// maxSocketDirLen keeps the full socket path below the 104 byte limit of
 	// Unix socket addresses.
 	maxSocketDirLen = 60
@@ -78,6 +80,8 @@ type SupervisorOptions struct {
 	StopGrace time.Duration
 	// ProbeInterval is the health probe period. Default 10s.
 	ProbeInterval time.Duration
+	// ProbeTimeout bounds one health probe. Default 5s.
+	ProbeTimeout time.Duration
 	// BackoffMin and BackoffMax bound the restart delay. Defaults 1s and 30s.
 	BackoffMin, BackoffMax time.Duration
 }
@@ -114,6 +118,9 @@ func NewSupervisor(opts SupervisorOptions, log *slog.Logger) *Supervisor {
 	}
 	if opts.ProbeInterval <= 0 {
 		opts.ProbeInterval = defaultProbeInterval
+	}
+	if opts.ProbeTimeout <= 0 {
+		opts.ProbeTimeout = defaultProbeTimeout
 	}
 	if opts.BackoffMin <= 0 {
 		opts.BackoffMin = defaultBackoffMin
@@ -187,22 +194,39 @@ func (s *Supervisor) current() (*Client, string, bool) {
 	return inst.client, inst.sha, true
 }
 
-// Ready probes the helper now and reports whether it can serve requests. A
-// failed probe marks the helper down until the next successful periodic probe.
-func (s *Supervisor) Ready(ctx context.Context) bool {
-	inst := s.cur.Load()
-	if inst == nil {
-		return false
+// Ready reports the last known state of the helper, kept by the periodic
+// probe and by the process watcher. It sends no probe and changes nothing, so
+// a /readyz request, a canceled context or a slow helper under load can never
+// mark the helper down.
+func (s *Supervisor) Ready(_ context.Context) bool {
+	return s.cur.Load() != nil
+}
+
+// probeTracker counts consecutive failed health probes. Only real failures
+// count: a probe that ended because the parent context was canceled says
+// nothing about the helper.
+type probeTracker struct {
+	limit    int
+	failures int
+}
+
+// observe records the outcome of one probe. parent is the context the probe
+// derived its deadline from. It reports whether the helper must now be marked
+// down and whether it must be restarted (both at the limit of consecutive
+// failures).
+func (t *probeTracker) observe(err error, parent context.Context) (down, restart bool) {
+	if err == nil {
+		t.failures = 0
+		return false, false
 	}
-	pctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	if _, err := inst.client.ready(pctx); err != nil {
-		if s.cur.CompareAndSwap(inst, nil) {
-			metrics.PIINERUp.Set(0)
-		}
-		return false
+	if parent != nil && parent.Err() != nil {
+		return false, false
 	}
-	return true
+	t.failures++
+	if t.failures >= t.limit {
+		return true, true
+	}
+	return false, false
 }
 
 // setFirst reports the result of the first start once.
@@ -355,7 +379,7 @@ func (s *Supervisor) runOnce(ctx context.Context) (err error) {
 
 	client := newClient(sock, token, s.opts.Labels, s.opts.MinScore)
 	defer client.close()
-	rctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	rctx, cancel := context.WithTimeout(ctx, defaultProbeTimeout)
 	info, err := client.ready(rctx)
 	cancel()
 	if err != nil || info.sha != sha {
@@ -384,7 +408,7 @@ func (s *Supervisor) runOnce(ctx context.Context) (err error) {
 
 	ticker := time.NewTicker(s.opts.ProbeInterval)
 	defer ticker.Stop()
-	failures := 0
+	tracker := &probeTracker{limit: probeFailuresBeforeDown}
 	for {
 		select {
 		case <-ctx.Done():
@@ -395,21 +419,20 @@ func (s *Supervisor) runOnce(ctx context.Context) (err error) {
 				slog.String("reason", exitInfo()), slog.Int("exit_code", exitCode(waitErr)))
 			return nil
 		case <-ticker.C:
-			pctx, pcancel := context.WithTimeout(ctx, probeTimeout)
+			pctx, pcancel := context.WithTimeout(ctx, s.opts.ProbeTimeout)
 			_, perr := client.ready(pctx)
 			pcancel()
+			down, restart := tracker.observe(perr, ctx)
 			if perr == nil {
-				failures = 0
 				if s.cur.CompareAndSwap(nil, inst) {
 					metrics.PIINERUp.Set(1)
 				}
 				continue
 			}
-			failures++
-			if s.cur.CompareAndSwap(inst, nil) {
+			if down && s.cur.CompareAndSwap(inst, nil) {
 				metrics.PIINERUp.Set(0)
 			}
-			if failures >= probeFailuresBeforeKill {
+			if restart {
 				s.log.LogAttrs(ctx, slog.LevelWarn, "ner helper unresponsive, restarting")
 				terminate()
 				return nil
@@ -559,4 +582,15 @@ func writeTokenFile(path string) (string, error) {
 		return "", fmt.Errorf("close helper token file: %w", err)
 	}
 	return token, nil
+}
+
+// IsPrivateDir reports whether path is an existing directory owned by the
+// current user that group and others cannot enter. VoidLLM uses it to decide
+// whether a runtime directory is fit to hold the helper socket.
+func IsPrivateDir(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	return ownedByUs(info) && info.Mode().Perm()&0o077 == 0
 }

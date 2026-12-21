@@ -26,6 +26,9 @@ import (
 // tokenEnv names the environment variable that can carry the bearer token.
 const tokenEnv = "VOIDLLM_NER_TOKEN"
 
+// parentPollInterval is how often the helper checks that its parent lives.
+const parentPollInterval = 2 * time.Second
+
 // shutdownTimeout bounds the wait for running requests at shutdown.
 const shutdownTimeout = 10 * time.Second
 
@@ -115,6 +118,13 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// Without a parent death signal (every Unix but Linux) a helper whose
+	// parent died would keep running with the model in memory: shut down when
+	// the parent id changes.
+	ctx, cancelParent := context.WithCancel(ctx)
+	defer cancelParent()
+	stopWatch := harden.WatchParent(os.Getppid(), parentPollInterval, os.Getppid, cancelParent)
+	defer stopWatch()
 
 	start := time.Now()
 	loaded, err := model.Open(ctx, o.cfg)

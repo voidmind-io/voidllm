@@ -426,8 +426,8 @@ func TestModel_TextsWithoutLettersAreNotSent(t *testing.T) {
 	if _, err := f2.AnonymizeJSONContext(context.Background(), chatJSON(t, "123", "---")); err != nil {
 		t.Fatal(err)
 	}
-	if len(m2.calls) != 0 {
-		t.Error("the model was called with nothing to check")
+	if len(m2.calls) != 1 || len(m2.calls[0]) != 0 {
+		t.Errorf("calls = %v, want one availability call without texts", m2.calls)
 	}
 }
 

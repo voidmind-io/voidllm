@@ -25,8 +25,10 @@ type detectRequest struct {
 
 // detectResponse is the body of a successful POST /v1/detect.
 type detectResponse struct {
-	Model string     `json:"model"`
-	Spans []wireSpan `json:"spans"`
+	Model string `json:"model"`
+	// Spans is a pointer so that a missing or null field can be told from an
+	// empty array: only the latter is a valid answer for "nothing found".
+	Spans *[]wireSpan `json:"spans"`
 }
 
 // readyResponse is the body of GET /readyz.
@@ -111,7 +113,10 @@ func (c *Client) detect(ctx context.Context, texts []string) (string, [][]Span, 
 	if err := dec.Decode(&dr); err != nil {
 		return "", nil, fmt.Errorf("%w: undecodable response", errInvalidResponse)
 	}
-	spans, err := validateSpans(texts, dr.Spans, c.allowed, c.minScore)
+	if dr.Spans == nil {
+		return "", nil, fmt.Errorf("%w: spans field missing", errInvalidResponse)
+	}
+	spans, err := validateSpans(texts, *dr.Spans, c.allowed, c.minScore)
 	if err != nil {
 		return "", nil, err
 	}

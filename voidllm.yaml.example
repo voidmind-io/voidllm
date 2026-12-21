@@ -396,7 +396,8 @@ settings:
   #     workers: 0                  # 0 = helper default
   #     threads: 0                  # 0 = helper default
   #     timeout: 2s                 # deadline of the whole model call of one request
-  #     socket_dir: ""              # default: "ner" next to the SQLite file, else the temp directory
+  #     socket_dir: ""              # default: $XDG_RUNTIME_DIR/voidllm-ner if private, else "ner" next to the SQLite file,
+  #                                 # else a random directory below the temp directory
   #     cache:
   #       enabled: true             # spans only, memory only, per organization
   #       ttl: 10m

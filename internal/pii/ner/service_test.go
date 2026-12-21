@@ -88,13 +88,13 @@ func startStub(t *testing.T, h *helperStub) *staticBackend {
 
 // personFinder answers with a PERSON span for every occurrence of "Anna".
 func personFinder(w http.ResponseWriter, req detectRequest) {
-	var spans []wireSpan
+	spans := []wireSpan{}
 	for i, t := range req.Texts {
 		if at := strings.Index(t, "Anna"); at >= 0 {
 			spans = append(spans, wireSpan{Index: i, Start: at, End: at + 4, Type: "PERSON", Score: 0.9})
 		}
 	}
-	_ = json.NewEncoder(w).Encode(detectResponse{Model: "stub@sha256:" + testSHA, Spans: spans})
+	_ = json.NewEncoder(w).Encode(detectResponse{Model: "stub@sha256:" + testSHA, Spans: &spans})
 }
 
 func newTestService(b backend, cache *Cache) *Service {
@@ -223,10 +223,10 @@ func TestService_Failures(t *testing.T) {
 		{"status 401", good, func(_ *staticBackend, h *helperStub) { h.token = "other" }, errHelper},
 		{"not json", func(w http.ResponseWriter, _ detectRequest) { _, _ = w.Write([]byte("<html>")) }, nil, errInvalidResponse},
 		{"span out of range", func(w http.ResponseWriter, _ detectRequest) {
-			_ = json.NewEncoder(w).Encode(detectResponse{Model: "m@sha256:" + testSHA, Spans: []wireSpan{{Index: 0, Start: 0, End: 99, Type: "PERSON", Score: 0.9}}})
+			_ = json.NewEncoder(w).Encode(detectResponse{Model: "m@sha256:" + testSHA, Spans: &[]wireSpan{{Index: 0, Start: 0, End: 99, Type: "PERSON", Score: 0.9}}})
 		}, nil, errInvalidResponse},
 		{"wrong model", func(w http.ResponseWriter, _ detectRequest) {
-			_ = json.NewEncoder(w).Encode(detectResponse{Model: "m@sha256:" + strings.Repeat("00", 32)})
+			_ = json.NewEncoder(w).Encode(detectResponse{Model: "m@sha256:" + strings.Repeat("00", 32), Spans: &[]wireSpan{}})
 		}, nil, errInvalidResponse},
 		{"timeout", func(w http.ResponseWriter, req detectRequest) { time.Sleep(600 * time.Millisecond); good(w, req) }, nil, errTransport},
 	}
@@ -420,5 +420,68 @@ func TestClient_RestrictLabels(t *testing.T) {
 	}
 	if _, err := c.restrictLabels([]string{"DATE"}); err == nil {
 		t.Error("no common label was accepted")
+	}
+}
+
+func TestService_EmptyInputNeedsAReadyHelper(t *testing.T) {
+	h := &helperStub{handler: personFinder}
+	b := startStub(t, h)
+	svc := newTestService(b, nil)
+	if _, err := svc.Detect(context.Background(), "org", nil); err != nil {
+		t.Fatalf("Detect(nil) with a ready helper: %v", err)
+	}
+	if h.calls.Load() != 0 {
+		t.Error("an empty request called the helper")
+	}
+	b.down.Store(true)
+	if _, err := svc.Detect(context.Background(), "org", nil); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("Detect(nil) with the helper down = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestService_WarmCacheDoesNotServeWhileDown(t *testing.T) {
+	h := &helperStub{handler: personFinder}
+	b := startStub(t, h)
+	cache, _ := newTestCache(time.Minute, 10)
+	svc := newTestService(b, cache)
+	if _, err := svc.Detect(context.Background(), "org", []string{"Anna"}); err != nil {
+		t.Fatal(err)
+	}
+	b.down.Store(true)
+	if got, err := svc.Detect(context.Background(), "org", []string{"Anna"}); err == nil {
+		t.Fatalf("a full cache hit was served while the helper is down: %+v", got)
+	}
+	b.down.Store(false)
+	if _, err := svc.Detect(context.Background(), "org", []string{"Anna"}); err != nil {
+		t.Errorf("Detect after recovery: %v", err)
+	}
+}
+
+func TestService_SpansFieldIsRequired(t *testing.T) {
+	cases := map[string]string{
+		"missing": `{"model":"stub@sha256:` + testSHA + `"}`,
+		"null":    `{"model":"stub@sha256:` + testSHA + `","spans":null}`,
+		"object":  `{"model":"stub@sha256:` + testSHA + `","spans":{}}`,
+		"string":  `{"model":"stub@sha256:` + testSHA + `","spans":"none"}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := &helperStub{handler: func(w http.ResponseWriter, _ detectRequest) { _, _ = w.Write([]byte(body)) }}
+			cache, _ := newTestCache(time.Minute, 10)
+			svc := newTestService(startStub(t, h), cache)
+			if _, err := svc.Detect(context.Background(), "org", []string{"Anna"}); !errors.Is(err, errInvalidResponse) {
+				t.Fatalf("err = %v, want errInvalidResponse", err)
+			}
+			if cache.Len() != 0 {
+				t.Error("an invalid response was cached")
+			}
+		})
+	}
+	h := &helperStub{handler: func(w http.ResponseWriter, _ detectRequest) {
+		_, _ = w.Write([]byte(`{"model":"stub@sha256:` + testSHA + `","spans":[]}`))
+	}}
+	svc := newTestService(startStub(t, h), nil)
+	if got, err := svc.Detect(context.Background(), "org", []string{"Anna"}); err != nil || len(got) != 1 || len(got[0]) != 0 {
+		t.Errorf("an empty spans array must be valid: %v, %v", got, err)
 	}
 }

@@ -808,11 +808,13 @@ func validatePIINER(p PIIConfig) []error {
 	if n.Timeout <= 0 || n.Timeout > time.Minute {
 		errs = append(errs, errors.New("settings.pii.ner.timeout must be between 0 and 1m"))
 	}
-	if n.Cache.TTL <= 0 {
-		errs = append(errs, errors.New("settings.pii.ner.cache.ttl must be > 0"))
-	}
-	if n.Cache.MaxEntries <= 0 {
-		errs = append(errs, errors.New("settings.pii.ner.cache.max_entries must be > 0"))
+	if n.Cache.IsEnabled() {
+		if n.Cache.TTL <= 0 {
+			errs = append(errs, errors.New("settings.pii.ner.cache.ttl must be > 0"))
+		}
+		if n.Cache.MaxEntries <= 0 {
+			errs = append(errs, errors.New("settings.pii.ner.cache.max_entries must be > 0"))
+		}
 	}
 	return errs
 }

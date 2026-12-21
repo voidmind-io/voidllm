@@ -104,15 +104,18 @@ func (s *Service) Detect(ctx context.Context, orgID string, texts []string) ([][
 
 // detect does the work of Detect and names the metrics result.
 func (s *Service) detect(ctx context.Context, orgID string, texts []string) ([][]Span, string, error) {
+	// The helper must be up before anything is served, a full cache hit and
+	// an empty request included: with the helper down, a request that needs
+	// anonymization must fail, not pass on cached state.
+	client, sha, ok := s.b.current()
+	if !ok {
+		return nil, metricsResultDown, errors.New("helper not ready")
+	}
 	if len(texts) == 0 {
 		return nil, metricsResultOK, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.opts.Timeout)
 	defer cancel()
-	client, sha, ok := s.b.current()
-	if !ok {
-		return nil, metricsResultDown, errors.New("helper not ready")
-	}
 
 	out := make([][]Span, len(texts))
 	// Equal texts are looked up and sent once.

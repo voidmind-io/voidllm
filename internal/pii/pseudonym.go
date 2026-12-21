@@ -136,6 +136,8 @@ func typeAbbrev(typ string) string {
 		return "LO"
 	case "ORG":
 		return "OR"
+	case "ADDRESS":
+		return "AD"
 	case "COMPANY":
 		return "CO"
 	// Structured identifier types added with the rules detector. Every code
