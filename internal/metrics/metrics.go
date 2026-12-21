@@ -280,6 +280,49 @@ var UsageRollupFailuresTotal = promauto.NewCounter(prometheus.CounterOpts{
 	Help: "Usage flushes stored without their hourly rollup (usage_hourly undercounts).",
 })
 
+// PII NER metrics. They hold counts and latency only, never content.
+
+// PIINERDurationSeconds observes the time of one model detection call of a
+// request, including the cache lookup and the helper round trip.
+var PIINERDurationSeconds = promauto.NewHistogram(prometheus.HistogramOpts{
+	Namespace: "voidllm",
+	Name:      "pii_ner_duration_seconds",
+	Help:      "Time spent on model based PII detection per request.",
+	Buckets:   []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5},
+})
+
+// PIINERRequestsTotal counts model detection calls by result: ok, error (the
+// helper answered with an error or an invalid response) or unavailable (the
+// helper could not be reached in time).
+var PIINERRequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "voidllm",
+	Name:      "pii_ner_requests_total",
+	Help:      "Model based PII detection calls by result.",
+}, []string{"result"})
+
+// PIINERCacheTotal counts texts looked up in the NER cache by result: hit or
+// miss.
+var PIINERCacheTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "voidllm",
+	Name:      "pii_ner_cache_total",
+	Help:      "NER cache lookups by result.",
+}, []string{"result"})
+
+// PIINERHelperRestartsTotal counts restarts of the managed NER helper after an
+// unexpected exit.
+var PIINERHelperRestartsTotal = promauto.NewCounter(prometheus.CounterOpts{
+	Namespace: "voidllm",
+	Name:      "pii_ner_helper_restarts_total",
+	Help:      "Restarts of the managed NER helper process.",
+})
+
+// PIINERUp is 1 while the managed NER helper is ready and 0 otherwise.
+var PIINERUp = promauto.NewGauge(prometheus.GaugeOpts{
+	Namespace: "voidllm",
+	Name:      "pii_ner_up",
+	Help:      "1 when the managed NER helper is ready, 0 otherwise.",
+})
+
 // Code Mode metrics
 
 // CodeModeExecutionsTotal counts Code Mode script executions by outcome.

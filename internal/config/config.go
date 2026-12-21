@@ -931,7 +931,67 @@ type PIIConfig struct {
 	// placeholders to the model. Default true. A pointer distinguishes an
 	// explicit false from an absent key; use SystemHintEnabled to read it.
 	SystemHint *bool `yaml:"system_hint"`
+	// NER controls the model based detection of names, organizations and
+	// places through the managed voidllm-ner helper. Disabled by default.
+	NER PIINERConfig `yaml:"ner"`
 }
+
+// PIINERConfig controls the model based PII detector. VoidLLM starts the
+// voidllm-ner helper itself, talks to it over a private Unix socket and adds
+// the spans of the model to the rule based detection. The outer pii.enabled
+// flag must also be true. Beta.
+type PIINERConfig struct {
+	// Enabled starts the helper and adds model detection. Default false.
+	Enabled bool `yaml:"enabled"`
+	// Binary is the helper executable. Default "voidllm-ner", looked up on PATH.
+	Binary string `yaml:"binary"`
+	// ModelDir is the model directory with config.json, tokenizer.json and the
+	// ONNX file. Required when enabled.
+	ModelDir string `yaml:"model_dir"`
+	// ModelFile is the ONNX file relative to ModelDir. Empty means the only
+	// .onnx file of the directory.
+	ModelFile string `yaml:"model_file"`
+	// ModelKind is "tokcls" (default) or "gliner".
+	ModelKind string `yaml:"model_kind"`
+	// ORTDir is the directory with libonnxruntime.so. Empty keeps the helper
+	// default (/usr/lib).
+	ORTDir string `yaml:"ort_dir"`
+	// Labels selects the entity labels to request. Default PERSON, ORG,
+	// LOCATION, ADDRESS.
+	Labels []string `yaml:"labels"`
+	// MinScore is the minimum model score of a span. Default 0.5.
+	MinScore float64 `yaml:"min_score"`
+	// Workers is the number of parallel inference sessions. 0 keeps the
+	// helper default.
+	Workers int `yaml:"workers"`
+	// Threads is the number of intra-op threads per session. 0 keeps the
+	// helper default.
+	Threads int `yaml:"threads"`
+	// Timeout bounds the whole detection call of one request. Default 2s.
+	Timeout time.Duration `yaml:"timeout"`
+	// SocketDir is the directory for the helper socket and token file. It is
+	// created with mode 0700. Default: a "ner" directory next to the SQLite
+	// database file, or below the system temp directory.
+	SocketDir string `yaml:"socket_dir"`
+	// Cache controls the cache of already checked texts.
+	Cache PIINERCacheConfig `yaml:"cache"`
+	// CommonWordMinScore is the score from which a model NAME on an everyday
+	// word without further evidence is kept. Default 0.9.
+	CommonWordMinScore float64 `yaml:"common_word_min_score"`
+}
+
+// PIINERCacheConfig controls the in-memory cache of NER results.
+type PIINERCacheConfig struct {
+	// Enabled switches the cache on. Default true.
+	Enabled *bool `yaml:"enabled"`
+	// TTL is how long an entry is kept. Default 10m.
+	TTL time.Duration `yaml:"ttl"`
+	// MaxEntries caps the number of entries. Default 100000.
+	MaxEntries int `yaml:"max_entries"`
+}
+
+// IsEnabled reports whether the NER cache is on. An absent key means on.
+func (c PIINERCacheConfig) IsEnabled() bool { return boolOr(c.Enabled, true) }
 
 // SystemHintEnabled reports whether the placeholder explanation is inserted
 // into the system prompt of anonymized requests.
@@ -1571,6 +1631,8 @@ func (c *Config) setDefaults() {
 		c.Settings.PII.Action = "pseudonymize"
 	}
 
+	applyNERDefaults(&c.Settings.PII.NER)
+
 	// PII gazetteer — disabled by default (opt-in).
 	if c.Settings.PII.Gazetteer.Enabled == nil {
 		disabled := false
@@ -1609,4 +1671,43 @@ func deriveSlug(name string) string {
 		return "default"
 	}
 	return slug
+}
+
+// Defaults of settings.pii.ner.
+const (
+	defaultNERBinary             = "voidllm-ner"
+	defaultNERKind               = "tokcls"
+	defaultNERMinScore           = 0.5
+	defaultNERTimeout            = 2 * time.Second
+	defaultNERCacheTTL           = 10 * time.Minute
+	defaultNERCacheMaxEntries    = 100_000
+	defaultNERCommonWordMinScore = 0.9
+)
+
+// applyNERDefaults fills the unset keys of settings.pii.ner.
+func applyNERDefaults(n *PIINERConfig) {
+	if n.Binary == "" {
+		n.Binary = defaultNERBinary
+	}
+	if n.ModelKind == "" {
+		n.ModelKind = defaultNERKind
+	}
+	if len(n.Labels) == 0 {
+		n.Labels = []string{"PERSON", "ORG", "LOCATION", "ADDRESS"}
+	}
+	if n.MinScore == 0 {
+		n.MinScore = defaultNERMinScore
+	}
+	if n.Timeout == 0 {
+		n.Timeout = defaultNERTimeout
+	}
+	if n.Cache.TTL == 0 {
+		n.Cache.TTL = defaultNERCacheTTL
+	}
+	if n.Cache.MaxEntries == 0 {
+		n.Cache.MaxEntries = defaultNERCacheMaxEntries
+	}
+	if n.CommonWordMinScore == 0 {
+		n.CommonWordMinScore = defaultNERCommonWordMinScore
+	}
 }

@@ -583,6 +583,8 @@ func (c *Config) validate() error {
 		}
 	}
 
+	errs = append(errs, validatePIINER(c.Settings.PII)...)
+
 	// --- settings.retention ---
 	const maxRetention = 10 * 365 * 24 * time.Hour // 10 years
 	if c.Settings.Retention.UsageEvents < 0 {
@@ -759,4 +761,58 @@ func validateClientMetadataURL(raw string) error {
 		return fmt.Errorf("server.oauth_client_metadata_url: must not contain a query or fragment")
 	}
 	return nil
+}
+
+// nerLabels are the entity labels the NER helper contract accepts for the
+// model detector.
+var nerLabels = map[string]bool{"PERSON": true, "ORG": true, "LOCATION": true, "ADDRESS": true}
+
+// validatePIINER checks settings.pii.ner. It only reports problems when the
+// NER detector is enabled.
+func validatePIINER(p PIIConfig) []error {
+	n := p.NER
+	if !n.Enabled {
+		return nil
+	}
+	var errs []error
+	if !p.IsEnabled() {
+		errs = append(errs, errors.New("settings.pii.ner.enabled requires settings.pii.enabled"))
+	}
+	if n.ModelDir == "" {
+		errs = append(errs, errors.New("settings.pii.ner.model_dir is required when NER is enabled"))
+	} else if info, err := os.Stat(n.ModelDir); err != nil {
+		errs = append(errs, fmt.Errorf("settings.pii.ner.model_dir: %q: %w", n.ModelDir, err))
+	} else if !info.IsDir() {
+		errs = append(errs, fmt.Errorf("settings.pii.ner.model_dir: %q is not a directory", n.ModelDir))
+	}
+	if n.ModelKind != "tokcls" && n.ModelKind != "gliner" {
+		errs = append(errs, fmt.Errorf("settings.pii.ner.model_kind: must be tokcls or gliner, got %q", n.ModelKind))
+	}
+	if n.MinScore <= 0 || n.MinScore > 1 {
+		errs = append(errs, errors.New("settings.pii.ner.min_score must be in (0, 1]"))
+	}
+	if n.CommonWordMinScore < n.MinScore || n.CommonWordMinScore > 1 {
+		errs = append(errs, errors.New("settings.pii.ner.common_word_min_score must be between min_score and 1"))
+	}
+	for i, l := range n.Labels {
+		if !nerLabels[l] {
+			errs = append(errs, fmt.Errorf("settings.pii.ner.labels[%d]: %q is not one of PERSON, ORG, LOCATION, ADDRESS", i, l))
+		}
+	}
+	if n.Workers < 0 {
+		errs = append(errs, errors.New("settings.pii.ner.workers must be >= 0"))
+	}
+	if n.Threads < 0 {
+		errs = append(errs, errors.New("settings.pii.ner.threads must be >= 0"))
+	}
+	if n.Timeout <= 0 || n.Timeout > time.Minute {
+		errs = append(errs, errors.New("settings.pii.ner.timeout must be between 0 and 1m"))
+	}
+	if n.Cache.TTL <= 0 {
+		errs = append(errs, errors.New("settings.pii.ner.cache.ttl must be > 0"))
+	}
+	if n.Cache.MaxEntries <= 0 {
+		errs = append(errs, errors.New("settings.pii.ner.cache.max_entries must be > 0"))
+	}
+	return errs
 }

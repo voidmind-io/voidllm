@@ -1,0 +1,255 @@
+package ner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/voidmind-io/voidllm/internal/metrics"
+)
+
+// Limits of one helper call. Larger batches are split into several calls that
+// run concurrently, at most maxConcurrentCalls at a time.
+const (
+	maxTextsPerCall    = 256
+	maxBytesPerCall    = 1 << 20
+	maxConcurrentCalls = 4
+	defaultTimeout     = 2 * time.Second
+)
+
+// Metric label values.
+const (
+	metricsResultOK    = "ok"
+	metricsResultError = "error"
+	metricsResultDown  = "unavailable"
+	cacheResultHit     = "hit"
+	cacheResultMiss    = "miss"
+)
+
+// backend provides the client of a ready helper.
+type backend interface {
+	// current returns the client and model SHA-256 of a ready helper.
+	current() (*Client, string, bool)
+}
+
+// ServiceOptions configures a Service.
+type ServiceOptions struct {
+	// Timeout bounds one Detect call as a whole. Default 2s.
+	Timeout time.Duration
+	// Cache is the optional cache of checked texts; nil disables caching.
+	Cache *Cache
+}
+
+// Service is the detection entry point of the pii package: it serves texts
+// from the cache, sends the rest to the helper in bounded concurrent calls,
+// validates the result and records metrics. It is safe for concurrent use.
+type Service struct {
+	b    backend
+	sup  *Supervisor
+	opts ServiceOptions
+}
+
+// NewService returns a Service on top of a started supervisor.
+func NewService(sup *Supervisor, opts ServiceOptions) *Service {
+	return newService(sup, sup, opts)
+}
+
+// newService wires a backend; sup may be nil when the backend is not a
+// supervisor.
+func newService(b backend, sup *Supervisor, opts ServiceOptions) *Service {
+	if opts.Timeout <= 0 {
+		opts.Timeout = defaultTimeout
+	}
+	return &Service{b: b, sup: sup, opts: opts}
+}
+
+// Ready probes the helper now and reports whether detection can be served.
+func (s *Service) Ready(ctx context.Context) bool {
+	if s.sup == nil {
+		_, _, ok := s.b.current()
+		return ok
+	}
+	return s.sup.Ready(ctx)
+}
+
+// Close stops the helper and drops the cache.
+func (s *Service) Close(ctx context.Context) error {
+	if s.opts.Cache != nil {
+		s.opts.Cache.Close()
+	}
+	if s.sup == nil {
+		return nil
+	}
+	return s.sup.Stop(ctx)
+}
+
+// Detect returns the model spans of every text, one slice per text, in the
+// order of texts. Texts of the same organization that were checked before are
+// served from the cache. Any failure, including an invalid helper response,
+// returns an error that wraps ErrUnavailable: the caller must not forward the
+// request. The error never contains text.
+func (s *Service) Detect(ctx context.Context, orgID string, texts []string) ([][]Span, error) {
+	start := time.Now()
+	out, result, err := s.detect(ctx, orgID, texts)
+	metrics.PIINERDurationSeconds.Observe(time.Since(start).Seconds())
+	metrics.PIINERRequestsTotal.WithLabelValues(result).Inc()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return out, nil
+}
+
+// detect does the work of Detect and names the metrics result.
+func (s *Service) detect(ctx context.Context, orgID string, texts []string) ([][]Span, string, error) {
+	if len(texts) == 0 {
+		return nil, metricsResultOK, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.opts.Timeout)
+	defer cancel()
+	client, sha, ok := s.b.current()
+	if !ok {
+		return nil, metricsResultDown, errors.New("helper not ready")
+	}
+
+	out := make([][]Span, len(texts))
+	// Equal texts are looked up and sent once.
+	type slot struct {
+		text string
+		key  [32]byte
+		idx  []int
+	}
+	unique := make(map[string]*slot)
+	var order []*slot
+	for i, t := range texts {
+		if sl, dup := unique[t]; dup {
+			sl.idx = append(sl.idx, i)
+			continue
+		}
+		sl := &slot{text: t, idx: []int{i}}
+		unique[t] = sl
+		order = append(order, sl)
+	}
+	var misses []*slot
+	for _, sl := range order {
+		if c := s.opts.Cache; c != nil {
+			sl.key = c.Key(orgID, sha, client.labels, client.minScore, sl.text)
+			if spans, hit := c.Get(sl.key); hit {
+				metrics.PIINERCacheTotal.WithLabelValues(cacheResultHit).Inc()
+				for _, i := range sl.idx {
+					out[i] = spans
+				}
+				continue
+			}
+			metrics.PIINERCacheTotal.WithLabelValues(cacheResultMiss).Inc()
+		}
+		misses = append(misses, sl)
+	}
+	if len(misses) == 0 {
+		return out, metricsResultOK, nil
+	}
+
+	missTexts := make([]string, len(misses))
+	for i, m := range misses {
+		missTexts[i] = m.text
+	}
+	spans, err := s.callBatches(ctx, client, sha, missTexts)
+	if err != nil {
+		result := metricsResultError
+		if errors.Is(err, errTransport) {
+			result = metricsResultDown
+		}
+		return nil, result, err
+	}
+	for i, m := range misses {
+		if s.opts.Cache != nil {
+			s.opts.Cache.Put(m.key, spans[i])
+		}
+		for _, idx := range m.idx {
+			out[idx] = spans[i]
+		}
+	}
+	return out, metricsResultOK, nil
+}
+
+// batchRange is a half-open range of texts sent in one call.
+type batchRange struct{ from, to int }
+
+// splitBatches cuts texts into ranges of at most maxTextsPerCall texts and
+// maxBytesPerCall bytes; a single larger text gets its own range.
+func splitBatches(texts []string) []batchRange {
+	var out []batchRange
+	from, bytes := 0, 0
+	for i, t := range texts {
+		if i > from && (i-from >= maxTextsPerCall || bytes+len(t) > maxBytesPerCall) {
+			out = append(out, batchRange{from, i})
+			from, bytes = i, 0
+		}
+		bytes += len(t)
+	}
+	return append(out, batchRange{from, len(texts)})
+}
+
+// callBatches sends texts to the helper in concurrent calls and returns the
+// spans in text order. The first failure cancels the other calls.
+func (s *Service) callBatches(ctx context.Context, client *Client, sha string, texts []string) ([][]Span, error) {
+	ranges := splitBatches(texts)
+	out := make([][]Span, len(texts))
+	if len(ranges) == 1 {
+		spans, err := callOne(ctx, client, sha, texts)
+		if err != nil {
+			return nil, err
+		}
+		copy(out, spans)
+		return out, nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+	sem := make(chan struct{}, maxConcurrentCalls)
+	for _, r := range ranges {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() {
+				<-sem
+				wg.Done()
+			}()
+			spans, err := callOne(ctx, client, sha, texts[r.from:r.to])
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+					cancel()
+				}
+				return
+			}
+			copy(out[r.from:r.to], spans)
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return out, nil
+}
+
+// callOne sends one batch and checks that the helper answered for the model
+// that was loaded when it became ready.
+func callOne(ctx context.Context, client *Client, sha string, texts []string) ([][]Span, error) {
+	model, spans, err := client.detect(ctx, texts)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasSuffix(model, "@sha256:"+sha) {
+		return nil, fmt.Errorf("%w: unexpected model", errInvalidResponse)
+	}
+	return spans, nil
+}
