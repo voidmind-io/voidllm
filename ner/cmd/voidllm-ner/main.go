@@ -23,6 +23,11 @@ import (
 	"github.com/voidmind-io/voidllm/ner/internal/server"
 )
 
+// defaultORTDir is the directory the helper searches for libonnxruntime.so
+// when -ort-dir is not given. Image builds replace it at link time with
+// -ldflags "-X main.defaultORTDir=<dir>".
+var defaultORTDir = "/usr/lib"
+
 // tokenEnv names the environment variable that can carry the bearer token.
 const tokenEnv = "VOIDLLM_NER_TOKEN"
 
@@ -50,6 +55,8 @@ type options struct {
 	// means the parent at start is taken as the expected one.
 	parentPID int
 	timeout   time.Duration
+	// checkRuntime loads the ONNX Runtime library without a model and exits.
+	checkRuntime bool
 }
 
 func parseFlags(args []string) (options, error) {
@@ -66,7 +73,8 @@ func parseFlags(args []string) (options, error) {
 	fs.StringVar(&o.cfg.Name, "model-name", "", "model name in the model id (default: model directory name)")
 	fs.StringVar(&o.cfg.ExpectSHA256, "expect-model-sha", "", "model hash (the sha256 in the ready line) the loaded files must have; the helper refuses to start on a mismatch")
 	fs.StringVar(&o.kind, "kind", string(model.KindTokCls), "model kind: tokcls or gliner")
-	fs.StringVar(&o.cfg.ORTDir, "ort-dir", "/usr/lib", "directory holding libonnxruntime.so")
+	fs.StringVar(&o.cfg.ORTDir, "ort-dir", defaultORTDir, "directory holding libonnxruntime.so")
+	fs.BoolVar(&o.checkRuntime, "check-runtime", false, "load the ONNX Runtime library without a model, print ok and exit")
 	fs.IntVar(&o.cfg.Workers, "workers", defWorkers, "parallel inference sessions")
 	fs.IntVar(&o.cfg.Threads, "threads", defThreads, "intra-op threads per session")
 	fs.IntVar(&o.cfg.ChunkTokens, "chunk-tokens", 400, "token budget per window (tokcls)")
@@ -82,6 +90,9 @@ func parseFlags(args []string) (options, error) {
 	}
 	if fs.NArg() > 0 {
 		return o, errors.New("unexpected arguments")
+	}
+	if o.checkRuntime {
+		return o, nil
 	}
 	if o.socket == "" || o.cfg.Dir == "" {
 		return o, errors.New("-socket and -model-dir are required")
@@ -105,6 +116,15 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 	o, err := parseFlags(args)
 	if err != nil {
 		return err
+	}
+	if o.checkRuntime {
+		if err := model.CheckRuntime(context.Background(), o.cfg.ORTDir); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintln(stdout, "ok"); err != nil {
+			return fmt.Errorf("write result: %w", err)
+		}
+		return nil
 	}
 	// Set the umask once, before the helper starts any goroutine of its own:
 	// it is process-wide state and changing it later would race with other

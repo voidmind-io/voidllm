@@ -90,6 +90,96 @@ jobs:
         run: |
           cosign sign --yes "ghcr.io/voidmind-io/voidllm@${DIGEST}"
 
+  # The -ner variant: the same VoidLLM binary plus the NER helper and ONNX
+  # Runtime on a distroless glibc base (Dockerfile.ner). It runs in parallel
+  # with the default image and is tagged :<version>-ner plus :ner (stable) or
+  # :beta-ner (pre-release). It never gets :latest. The chart and the release
+  # notes do not depend on it.
+  docker-ner:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Extract version from tag
+        id: version
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          # SemVer pre-release tags carry a hyphen (e.g. v0.0.22-beta.1).
+          if [[ "$VERSION" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The helper needs cgo and glibc, so the arm64 image is built under
+      # QEMU emulation instead of cross-compiling.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: tags
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          IMG=ghcr.io/voidmind-io/voidllm
+          {
+            echo "tags<<EOF"
+            echo "${IMG}:${VERSION}-ner"
+            if [[ "$PRERELEASE" == "true" ]]; then
+              echo "${IMG}:beta-ner"
+            else
+              echo "${IMG}:ner"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: Dockerfile.ner
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ steps.version.outputs.version }}
+          tags: ${{ steps.tags.outputs.tags }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha,scope=ner-image
+          cache-to: type=gha,scope=ner-image,mode=min
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign container image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          cosign sign --yes "ghcr.io/voidmind-io/voidllm@${DIGEST}"
+
+      - name: Verify the signature
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cosign verify \
+            --certificate-identity "https://github.com/voidmind-io/voidllm/.github/workflows/release.yml@refs/tags/${TAG}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "ghcr.io/voidmind-io/voidllm@${DIGEST}" >/dev/null
+
   # The chart defaults image.tag to its own appVersion, so it must never be
   # published before that image exists on the registry. needs: [docker] makes
   # that ordering a property of the workflow graph rather than of timing -

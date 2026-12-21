@@ -374,3 +374,61 @@ jobs:
           sudo apt-get install -y --no-install-recommends strace
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           go test -tags ORT -count=1 -timeout 10m -v -run TestNoEgress ./integration
+
+  # Builds the voidllm:<version>-ner image (amd64, no push) and smoke tests it.
+  # Gated like the ner job: always on push, on pull requests only when the
+  # image, the healthcheck it runs, the helper or the workflow changed.
+  ner-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Detect relevant changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash ner/ci/changed.sh
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.changes.outputs.run == 'true'
+
+      - name: Build the -ner image
+        if: steps.changes.outputs.run == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: Dockerfile.ner
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: voidllm-ner-smoke:ci
+          cache-from: type=gha,scope=ner-image
+          cache-to: type=gha,scope=ner-image,mode=min
+
+      # The image has no shell, so everything runs as exec-form commands:
+      # the container must turn healthy through its own HEALTHCHECK, and the
+      # helper must load the bundled ONNX Runtime without a model.
+      - name: Smoke test the -ner image
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          trap 'docker logs voidllm-ner-smoke || true; docker rm -f voidllm-ner-smoke >/dev/null 2>&1 || true' EXIT
+          docker run -d --name voidllm-ner-smoke \
+            -e VOIDLLM_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
+            voidllm-ner-smoke:ci
+          status=starting
+          for _ in $(seq 1 40); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' voidllm-ner-smoke)
+            [ "$status" = "healthy" ] && break
+            sleep 3
+          done
+          if [ "$status" != "healthy" ]; then
+            echo "::error::container did not become healthy (status: ${status})"
+            exit 1
+          fi
+          docker exec voidllm-ner-smoke /usr/local/bin/voidllm healthcheck
+          docker exec voidllm-ner-smoke /usr/local/bin/voidllm-ner -check-runtime 2>/dev/null | grep -qx ok

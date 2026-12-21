@@ -2,13 +2,14 @@
 # Decides whether the ner CI job has to run. Writes run=true or run=false to
 # $GITHUB_OUTPUT. Pushes always run. A pull request runs when it touches the
 # helper, its docs, the corpus it measures against, the VoidLLM side of the
-# integration (internal/pii/ner, model.go and its integration test), this gate
-# or the workflow. When the diff cannot be computed, the job runs: failing safe means
+# integration (internal/pii/ner, model.go and its integration test), the -ner
+# image (Dockerfile.ner and the healthcheck it runs), this gate or the
+# workflow. When the diff cannot be computed, the job runs: failing safe means
 # running, never skipping.
 set -euo pipefail
 
 out="${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
-pattern='^(ner/|docs/pii-ner\.md$|internal/pii/testdata/eval/|internal/pii/ner/|internal/pii/model\.go$|internal/pii/ner_integration_test\.go$|\.github/workflows/ci\.yml$)'
+pattern='^(ner/|docs/pii-ner\.md$|internal/pii/testdata/eval/|internal/pii/ner/|internal/pii/model\.go$|internal/pii/ner_integration_test\.go$|Dockerfile\.ner$|cmd/voidllm/healthcheck(_test)?\.go$|\.github/workflows/ci\.yml$)'
 
 if [ "${EVENT_NAME:-}" != "pull_request" ]; then
   echo "run=true" >> "$out"

@@ -109,3 +109,39 @@ The Docker image sets `VOIDLLM_DATABASE_DSN=/data/voidllm.db` by default. Overri
 curl http://localhost:8080/healthz
 # {"status":"ok","uptime_seconds":42,"version":"0.0.39"}
 ```
+
+Both images declare a Docker `HEALTHCHECK` that runs `voidllm healthcheck`. It sends `GET /healthz` to `127.0.0.1` on the proxy port (the configured `server.proxy.port`, default 8080) with a 3 second timeout, prints one status line and exits 0 (healthy) or 1. It reads the config file and the environment the same way the server does, and works without a config file. You can run it yourself: `docker exec voidllm voidllm healthcheck`.
+
+## Image with the NER helper (`-ner`)
+
+`ghcr.io/voidmind-io/voidllm:<version>-ner` (and `:ner` for the latest stable release, `:beta-ner` for the latest pre-release) is the variant to use when you turn on model-based name detection (`settings.pii.ner`, see [NER detection helper](../pii-ner.md)). It holds the same `voidllm` binary plus the `voidllm-ner` helper and the ONNX Runtime library, on a distroless glibc base (`gcr.io/distroless/cc-debian13`) for linux/amd64 and linux/arm64. It is about 230 MB uncompressed. The default image does not contain the helper; use it when you do not need NER. The model is not part of either image: VoidLLM downloads it once at run time.
+
+```bash
+docker run -d --name voidllm \
+  -p 8080:8080 \
+  -e VOIDLLM_ADMIN_KEY -e VOIDLLM_ENCRYPTION_KEY \
+  -v "$(pwd)/voidllm.yaml":/etc/voidllm/voidllm.yaml:ro \
+  -v voidllm_data:/data \
+  ghcr.io/voidmind-io/voidllm:0.0.39-ner
+```
+
+Activate NER in `voidllm.yaml`. The helper binary and the ONNX Runtime directory are found without any setting, and with a config file the database must point into the volume:
+
+```yaml
+database:
+  dsn: /data/voidllm.db
+settings:
+  pii:
+    enabled: true
+    ner:
+      enabled: true
+      model: distilbert-multilingual-ner-int8
+```
+
+- **Model cache.** The model is downloaded from `ghcr.io/voidmind-io/models` on the first start and cached in `/data/ner-models` (next to the SQLite file), so keep the volume. Until it is ready, `/readyz` reports `pii_detector: down`. Later starts verify the cached files and need no network.
+- **Memory.** DistilBERT needs about 0.3 to 1.5 GB of RAM depending on the number of workers (set `workers` and `threads`); GLiNER about 2 to 3 GB. Plan the container limit with that on top of VoidLLM itself.
+- **Health check.** The image has no shell, `wget` or `curl`, so its `HEALTHCHECK` is the exec-form `voidllm healthcheck`. Docker always runs a `--health-cmd` given on the command line through `/bin/sh`, which this image does not have.
+- **Unraid and Compose users:** remove your own health check commands that use `wget` or `curl` (for example `--health-cmd "wget -qO- http://127.0.0.1:8080/healthz || exit 1"` in the Unraid extra parameters, or `healthcheck: test: [...]` in a Compose file) when you switch to the `-ner` image. They fail there and mark the container unhealthy. Use the image's own health check, or in Compose `test: ["CMD", "/usr/local/bin/voidllm", "healthcheck"]`.
+- **User and volume.** It runs as UID 101, GID 102 like the default image, and `/data` is created with that owner. The same rules for bind mounts apply (see Persistence).
+- **GPU.** The image is CPU only. GPU inference needs your own image built from `Dockerfile.ner` with a GPU build of ONNX Runtime and is not covered here.
+- **Supply chain.** The image is signed and carries an SBOM and provenance, see [Supply Chain Security](../security/supply-chain.md).

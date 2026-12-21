@@ -32,4 +32,5 @@ VOLUME ["/data"]
 ENV VOIDLLM_DATABASE_DSN=/data/voidllm.db
 EXPOSE 8080 8443
 USER voidllm
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD ["/usr/local/bin/voidllm", "healthcheck"]
 ENTRYPOINT ["voidllm"]

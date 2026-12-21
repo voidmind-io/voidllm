@@ -85,6 +85,10 @@ cosign verify \
 
 See [PII Anonymization](security/pii.md#model-detection-ner-beta) for the full description and [Supply Chain](security/supply-chain.md#ner-models) for how the artifacts are built and signed.
 
+## Container image
+
+The `voidllm:<version>-ner` image contains VoidLLM, the helper and ONNX Runtime, and finds both without configuration; see [Docker Deployment](deployment/docker.md#image-with-the-ner-helper--ner). You do not set `binary` or `ort_dir` there.
+
 ## Contract
 
 `POST /v1/detect`, `Authorization: Bearer <token>`, `Content-Type: application/json`
@@ -131,7 +135,8 @@ Errors are JSON `{"error": "<code>"}` with a fixed code:
 | `-onnx` | the only `.onnx` file | ONNX file relative to the model directory (also looked up in `onnx/`) |
 | `-kind` | `tokcls` | `tokcls` or `gliner` |
 | `-model-name` | name of the model directory | Name in the model id |
-| `-ort-dir` | `/usr/lib` | Directory that holds `libonnxruntime.so` |
+| `-ort-dir` | `/usr/lib` (`/usr/lib/voidllm-ner/ort` in the `-ner` image, set at build time) | Directory that holds `libonnxruntime.so` |
+| `-check-runtime` | off | Load the ONNX Runtime library from `-ort-dir` without a model, print `ok` and exit; `-socket` and `-model-dir` are not needed |
 | `-workers` | from CPU count | Parallel inference sessions |
 | `-threads` | from CPU count | Intra-op threads per session |
 | `-chunk-tokens` | 400 | Token budget per window (`tokcls`) |

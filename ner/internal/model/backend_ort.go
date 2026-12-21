@@ -84,6 +84,20 @@ func openBackend(ctx context.Context, cfg Config, onnxRel string) (*backend, err
 	return be, nil
 }
 
+// CheckRuntime loads the ONNX Runtime shared library from ortDir and starts
+// and closes a session without any model. It proves the library and its
+// dependencies resolve in this environment.
+func CheckRuntime(ctx context.Context, ortDir string) error {
+	sess, err := hugot.NewORTSession(ctx, options.WithOnnxLibraryPath(ortDir))
+	if err != nil {
+		return fmt.Errorf("start onnx runtime: %w", err)
+	}
+	if err := sess.Destroy(); err != nil {
+		return fmt.Errorf("close onnx runtime: %w", err)
+	}
+	return nil
+}
+
 type hugotTok struct {
 	p *pipelines.TokenClassificationPipeline
 }
