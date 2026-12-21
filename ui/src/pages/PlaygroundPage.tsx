@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { isPatternName, patternPrefix, validateConcreteId } from '../lib/modelPattern'
 import { useQuery } from '@tanstack/react-query'
 import { PageHeader } from '../components/ui/PageHeader'
@@ -8,6 +8,8 @@ import { Textarea } from '../components/ui/Textarea'
 import { Select } from '../components/ui/Select'
 import type { SelectOption } from '../components/ui/Select'
 import { Toggle } from '../components/ui/Toggle'
+import { Badge } from '../components/ui/Badge'
+import { PiiPreview } from '../components/features/PiiPreview'
 import TabSwitcher from '../components/ui/TabSwitcher'
 import apiClient from '../api/client'
 import { LOCAL_STORAGE_KEY } from '../lib/constants'
@@ -25,6 +27,12 @@ import {
   requestBodySize,
 } from '../lib/attachments'
 import type { Attachment } from '../lib/attachments'
+import {
+  PII_BADGE,
+  PII_PREVIEW_ENDPOINT,
+  PII_PREVIEW_STORAGE_KEY,
+} from '../lib/piiPreview'
+import type { PiiPreviewError, PiiPreviewReason, PiiPreviewResponse, PiiReplacement } from '../lib/piiPreview'
 
 interface AvailableModel {
   name: string
@@ -45,6 +53,10 @@ interface ChatMessage {
   // In-memory only - never persisted to any storage.
   attachments?: Attachment[]
 }
+
+type PreviewEntry =
+  | { kind: 'ok'; text: string; replacements: PiiReplacement[]; truncated: boolean }
+  | { kind: 'error'; error: PiiPreviewError }
 
 interface UsageInfo {
   prompt_tokens: number
@@ -216,6 +228,21 @@ function ConfigLabel({ htmlFor, children }: { htmlFor?: string; children: React.
   )
 }
 
+function PreviewBlock({ entry, requestFailed }: { entry: PreviewEntry; requestFailed: boolean }) {
+  if (entry.kind === 'ok') {
+    return <PiiPreview text={entry.text} replacements={entry.replacements} truncated={entry.truncated} />
+  }
+  const { error } = entry
+  const detectorDown = error.status === 503 && requestFailed
+  return (
+    <p className="max-w-[80%] text-xs text-text-tertiary" role="status">
+      {detectorDown
+        ? 'PII detection unavailable, nothing was sent to the provider'
+        : `Preview unavailable: ${error.message}`}
+    </p>
+  )
+}
+
 // ---------------------------------------------------------------------------
 // Build a user-facing error message from a failed fetch Response.
 //
@@ -279,6 +306,12 @@ export default function PlaygroundPage() {
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [dragActive, setDragActive] = useState(false)
   const [preparing, setPreparing] = useState(0)
+  const [piiPreviewOn, setPiiPreviewOn] = useState(
+    () => localStorage.getItem(PII_PREVIEW_STORAGE_KEY) === 'true',
+  )
+  const [previews, setPreviews] = useState<Record<string, PreviewEntry>>({})
+  const [piiReason, setPiiReason] = useState<PiiPreviewReason | null>(null)
+  const [failedIds, setFailedIds] = useState<Record<string, true>>({})
 
   // Embedding state
   const [embedInput, setEmbedInput] = useState('')
@@ -391,9 +424,76 @@ export default function PlaygroundPage() {
       setLoading(false)
       invalidatePreparation()
       setChatHistory([])
+      setPreviews({})
+      setFailedIds({})
       setAttachments([])
       attachmentsRef.current = []
       setLastUsage(null)
+    }
+  }
+
+  function handlePiiPreviewChange(on: boolean) {
+    setPiiPreviewOn(on)
+    localStorage.setItem(PII_PREVIEW_STORAGE_KEY, String(on))
+  }
+
+  function markFailed(id: string) {
+    setFailedIds((prev) => ({ ...prev, [id]: true }))
+  }
+
+  // Fire-and-forget: runs in parallel with the real request and never
+  // affects it. Failures are stored per message and rendered separately.
+  async function runPiiPreview(messageId: string, body: string, messageIndex: number, token: string) {
+    try {
+      const res = await fetch(PII_PREVIEW_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body,
+      })
+      if (!res.ok) {
+        const text = await res.text().catch(() => '')
+        let code = 'unknown'
+        let message = ''
+        try {
+          const parsed = JSON.parse(text) as { error?: { code?: unknown; message?: unknown } }
+          code = asNonEmptyString(parsed?.error?.code) ?? code
+          message = asNonEmptyString(parsed?.error?.message) ?? ''
+        } catch {
+          // non-JSON body
+        }
+        const error: PiiPreviewError = {
+          status: res.status,
+          code,
+          message: message || text.trim().slice(0, 200) || `HTTP ${res.status}`,
+        }
+        setPreviews((prev) => ({ ...prev, [messageId]: { kind: 'error', error } }))
+        return
+      }
+      const data = (await res.json()) as PiiPreviewResponse
+      setPiiReason(data.reason)
+      if (data.applies) {
+        const text = data.messages?.[messageIndex]?.text
+        if (typeof text === 'string') {
+          setPreviews((prev) => ({
+            ...prev,
+            [messageId]: {
+              kind: 'ok',
+              text,
+              replacements: data.replacements ?? [],
+              truncated: data.truncated === true,
+            },
+          }))
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Request failed'
+      setPreviews((prev) => ({
+        ...prev,
+        [messageId]: { kind: 'error', error: { status: 0, code: 'network', message: message.slice(0, 200) } },
+      }))
     }
   }
 
@@ -534,6 +634,10 @@ export default function PlaygroundPage() {
     const token = apiKey.trim() || localStorage.getItem(LOCAL_STORAGE_KEY) || ''
     const startTime = Date.now()
 
+    if (piiPreviewOn) {
+      void runPiiPreview(userMessage.id, requestBody, messages.length - 1, token)
+    }
+
     try {
       const res = await fetch(CHAT_ENDPOINT, {
         method: 'POST',
@@ -549,6 +653,7 @@ export default function PlaygroundPage() {
         // Show error instead of logging out — the 401 may come from an
         // upstream provider (no API key configured for the model), not
         // from the proxy rejecting our session.
+        markFailed(userMessage.id)
         setError('Authentication failed. Check that the model has a valid upstream API key configured.')
         return
       }
@@ -556,6 +661,7 @@ export default function PlaygroundPage() {
       if (!res.ok) {
         const msg = await errorMessageFromResponse(res)
         if (controller.signal.aborted) return
+        markFailed(userMessage.id)
         setError(msg)
         return
       }
@@ -675,6 +781,7 @@ export default function PlaygroundPage() {
       if (controller.signal.aborted) return
       if (err instanceof DOMException && err.name === 'AbortError') return
       const raw = err instanceof Error ? err.message : 'Request failed'
+      markFailed(userMessage.id)
       setError(raw.length > 200 ? raw.slice(0, 200) + '...' : raw)
     } finally {
       // A cleared or superseded request must not reset loading for a newer one
@@ -803,7 +910,7 @@ export default function PlaygroundPage() {
               <Select
                 options={modelOptions}
                 value={effectiveModel}
-                onChange={(v) => { setModel(v); setConcreteId(null) }}
+                onChange={(v) => { setModel(v); setConcreteId(null); setPiiReason(null) }}
                 placeholder={
                   modelsData
                     ? modelOptions.length === 0
@@ -857,6 +964,17 @@ export default function PlaygroundPage() {
                     aria-label="Stream response"
                     checked={streaming}
                     onChange={setStreaming}
+                    size="sm"
+                  />
+                </div>
+
+                {/* PII preview toggle */}
+                <div className="flex items-center justify-between gap-3">
+                  <ConfigLabel>Show what the provider sees</ConfigLabel>
+                  <Toggle
+                    aria-label="Show what the provider sees"
+                    checked={piiPreviewOn}
+                    onChange={handlePiiPreviewChange}
                     size="sm"
                   />
                 </div>
@@ -1009,6 +1127,9 @@ export default function PlaygroundPage() {
                   No model selected
                 </span>
               )}
+              {!isEmbedding && piiPreviewOn && piiReason !== null && (
+                <Badge variant={PII_BADGE[piiReason].variant}>{PII_BADGE[piiReason].text}</Badge>
+              )}
               {!isEmbedding && (
                 <div className="flex items-center gap-1.5">
                   <span className="relative flex h-2 w-2">
@@ -1047,8 +1168,8 @@ export default function PlaygroundPage() {
                 )}
 
                 {chatHistory.map((msg) => (
+                  <Fragment key={msg.id}>
                   <div
-                    key={msg.id}
                     className={cn(
                       'flex gap-3',
                       msg.role === 'user' ? 'justify-end' : 'justify-start',
@@ -1093,6 +1214,12 @@ export default function PlaygroundPage() {
                       )}
                     </div>
                   </div>
+                  {msg.role === 'user' && piiPreviewOn && previews[msg.id] !== undefined && (
+                    <div className="flex justify-end">
+                      <PreviewBlock entry={previews[msg.id]} requestFailed={failedIds[msg.id] === true} />
+                    </div>
+                  )}
+                  </Fragment>
                 ))}
 
                 {/* Non-streaming loading indicator */}

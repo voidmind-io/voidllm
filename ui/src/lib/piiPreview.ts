@@ -1,0 +1,119 @@
+export type PiiPreviewReason = 'ok' | 'pii_disabled' | 'model_private' | 'pii_filter_off'
+
+export interface PiiReplacement {
+  pseudonym: string
+  type: string
+  original: string
+}
+
+export interface PiiPreviewMessage {
+  role: string
+  text: string
+}
+
+export interface PiiPreviewResponse {
+  applies: boolean
+  reason: PiiPreviewReason
+  messages: PiiPreviewMessage[]
+  replacements: PiiReplacement[]
+  truncated?: boolean
+}
+
+export interface PiiPreviewError {
+  status: number
+  code: string
+  message: string
+}
+
+export const PII_PREVIEW_ENDPOINT = '/api/v1/playground/pii-preview'
+export const PII_PREVIEW_STORAGE_KEY = 'voidllm_playground_pii_preview'
+
+export type PiiSegment =
+  | { kind: 'text'; text: string }
+  | { kind: 'pii'; pseudonym: string; original: string; type: string }
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Splits pseudonymized text into verbatim segments and pseudonym segments.
+ * Segments between pseudonyms are verbatim copies of the original text, so
+ * substituting each pseudonym with its original value rebuilds the original.
+ * All indices are JS string indices (UTF-16 code units); no byte offsets.
+ */
+export function segmentPseudonymized(text: string, replacements: PiiReplacement[]): PiiSegment[] {
+  const byPseudonym = new Map<string, PiiReplacement>()
+  for (const r of replacements) {
+    if (r.pseudonym !== '' && !byPseudonym.has(r.pseudonym)) byPseudonym.set(r.pseudonym, r)
+  }
+  if (byPseudonym.size === 0) return text === '' ? [] : [{ kind: 'text', text }]
+
+  // Longest first so a pseudonym that prefixes another cannot shadow it.
+  const pattern = new RegExp(
+    [...byPseudonym.keys()]
+      .sort((a, b) => b.length - a.length)
+      .map(escapeRegExp)
+      .join('|'),
+    'g',
+  )
+
+  const segments: PiiSegment[] = []
+  let last = 0
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index
+    const rep = byPseudonym.get(match[0])
+    if (rep === undefined) continue
+    if (start > last) segments.push({ kind: 'text', text: text.slice(last, start) })
+    segments.push({ kind: 'pii', pseudonym: rep.pseudonym, original: rep.original, type: rep.type })
+    last = start + match[0].length
+  }
+  if (last < text.length) segments.push({ kind: 'text', text: text.slice(last) })
+  return segments
+}
+
+export interface PiiTypeInfo {
+  label: string
+  /** Plain-words description used in tooltips. */
+  words: string
+  className: string
+}
+
+const NAME: PiiTypeInfo = { label: 'NAME', words: 'a person name', className: 'bg-sky-500/20 text-sky-200 border-sky-400/50' }
+const PLACE: PiiTypeInfo = { label: 'PLACE', words: 'a place', className: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50' }
+const ORG: PiiTypeInfo = { label: 'ORG', words: 'an organization', className: 'bg-amber-500/20 text-amber-200 border-amber-400/50' }
+const EMAIL: PiiTypeInfo = { label: 'EMAIL', words: 'an email address', className: 'bg-pink-500/20 text-pink-200 border-pink-400/50' }
+const IBAN: PiiTypeInfo = { label: 'IBAN', words: 'a bank account number', className: 'bg-rose-500/20 text-rose-200 border-rose-400/50' }
+const PHONE: PiiTypeInfo = { label: 'PHONE', words: 'a phone number', className: 'bg-teal-500/20 text-teal-200 border-teal-400/50' }
+const GENERIC: PiiTypeInfo = { label: 'PII', words: 'sensitive data', className: 'bg-violet-500/20 text-violet-200 border-violet-400/50' }
+
+const TYPE_MAP: Record<string, PiiTypeInfo> = {
+  NAME: NAME,
+  PERSON: NAME,
+  PER: NAME,
+  NM: NAME,
+  LOCATION: PLACE,
+  LOC: PLACE,
+  CITY: PLACE,
+  PLACE: PLACE,
+  ADDRESS: PLACE,
+  ORG: ORG,
+  ORGANIZATION: ORG,
+  ORGANISATION: ORG,
+  COMPANY: ORG,
+  EMAIL: EMAIL,
+  IBAN: IBAN,
+  PHONE: PHONE,
+  PHONE_NUMBER: PHONE,
+}
+
+export function piiTypeInfo(type: string): PiiTypeInfo {
+  return TYPE_MAP[type.trim().toUpperCase()] ?? GENERIC
+}
+
+export const PII_BADGE: Record<PiiPreviewReason, { text: string; variant: 'success' | 'muted' | 'warning' }> = {
+  ok: { text: 'PII on', variant: 'success' },
+  model_private: { text: 'PII off: private model', variant: 'muted' },
+  pii_disabled: { text: 'PII off', variant: 'muted' },
+  pii_filter_off: { text: 'PII filter off for this model', variant: 'warning' },
+}
