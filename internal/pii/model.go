@@ -1,9 +1,11 @@
 package pii
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -54,6 +56,38 @@ func (e *Engine) WithModel(m ModelDetector, opts ModelOptions) *Engine {
 // common word filter.
 var commonWordPacks = []string{"de-firstnames-large", "en-firstnames", "de-surnames", "en-surnames"}
 
+// stoplistPath is the embedded list of greeting and interface words that never
+// count as a name on their own, see Lexicon.stop.
+const stoplistPath = "gazetteer_packs/ner-stoplist.txt.gz"
+
+// loadStoplist reads the embedded stoplist: one lower case word per line, lines
+// starting with # are comments.
+func loadStoplist() (stop map[string]struct{}, err error) {
+	f, err := embeddedPacks.Open(stoplistPath)
+	if err != nil {
+		return nil, fmt.Errorf("pii: open stoplist: %w", err)
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, fmt.Errorf("pii: decompress stoplist: %w", err)
+	}
+	defer func() { err = errors.Join(err, zr.Close()) }()
+	data, err := io.ReadAll(io.LimitReader(zr, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("pii: read stoplist: %w", err)
+	}
+	stop = make(map[string]struct{})
+	for _, line := range strings.Split(string(data), "\n") {
+		w := strings.TrimSpace(line)
+		if w == "" || strings.HasPrefix(w, "#") {
+			continue
+		}
+		stop[w] = struct{}{}
+	}
+	return stop, nil
+}
+
 // NewCommonWordLexicon loads the word lists the common word filter needs: the
 // large given name and family name packs with their marks for names that are
 // also ordinary words. It is independent of the gazetteer settings and adds
@@ -67,6 +101,11 @@ func NewCommonWordLexicon() (*Lexicon, error) {
 		}
 		lex.add(g)
 	}
+	stop, err := loadStoplist()
+	if err != nil {
+		return nil, err
+	}
+	lex.stop = stop
 	return lex, nil
 }
 
@@ -355,17 +394,43 @@ type evidence struct {
 	baseOK bool
 }
 
-// keep reports whether the model span s is kept. Only NAME spans below the
-// common word score whose every word is an ordinary word that is also a name
-// are put to the test; they stay when another detector found something
-// there, or a clean given name or family name stands next to them.
+// keep reports whether the model span s is kept. Only NAME spans are put to
+// the test, in this order:
+//
+//   - A span of one token that is on the stoplist (greeting and interface
+//     words) or that is a common noun by its context (see precededByDeterminer)
+//     is dropped, unless there is name evidence.
+//   - A span below the common word score whose every word is an ordinary word
+//     that is also on the name lists is dropped, unless there is name evidence.
+//
+// Name evidence is: another detector found something there (a salutation or
+// title cue, a rule, the gazetteer), a clean given name or family name (not
+// also an ordinary word) stands directly next to the span, or, for a single
+// token, the token itself is a clean given name or family name.
 func (e *evidence) keep(s ner.Span) (bool, error) {
 	lex := e.f.modelOpts.Lexicon
-	if s.Type != "NAME" || lex.empty() || s.Score >= e.f.modelOpts.CommonWordMinScore {
+	if s.Type != "NAME" || lex == nil {
 		return true, nil
 	}
 	words := tokenizeWords(e.text[s.Start:s.End])
 	if len(words) == 0 {
+		return true, nil
+	}
+	if len(words) == 1 {
+		key := lowerASCIIOrFold(e.text[s.Start+words[0].start : s.Start+words[0].end])
+		_, stop := lex.stop[key]
+		if stop || e.precededByDeterminer(s) {
+			if lex.cleanName(key) {
+				return true, nil
+			}
+			hit, err := e.otherDetectorHit(s)
+			if err != nil || hit {
+				return hit, err
+			}
+			return e.neighborEvidence(s), nil
+		}
+	}
+	if lex.empty() || s.Score >= e.f.modelOpts.CommonWordMinScore {
 		return true, nil
 	}
 	for _, w := range words {
@@ -380,6 +445,108 @@ func (e *evidence) keep(s ner.Span) (bool, error) {
 	}
 	return e.neighborEvidence(s), nil
 }
+
+// cleanName reports whether the folded word is a known given name or family
+// name that is not also an ordinary word.
+func (l *Lexicon) cleanName(folded string) bool {
+	flags := l.lookup(folded)
+	return flags&(lexFirst|lexSurname) != 0 && flags&(lexFirstColl|lexSurnameColl) == 0
+}
+
+// determiners are the German and English articles, demonstratives and
+// possessives that open a noun phrase. German forms with case endings are
+// matched by isDeterminer. The English article "an" is left out on purpose:
+// in German it is a preposition that very often stands before a name
+// ("Rückruf an Quastmeier").
+var determiners = map[string]struct{}{
+	"der": {}, "die": {}, "das": {}, "den": {}, "dem": {}, "des": {},
+	"ein": {}, "eine": {}, "einen": {}, "einem": {}, "einer": {}, "eines": {},
+	"kein": {}, "unser": {}, "euer": {}, "mein": {}, "dein": {}, "sein": {}, "ihr": {},
+	"jeder": {}, "jede": {}, "jedes": {}, "jeden": {}, "jedem": {},
+	"dieser": {}, "diese": {}, "dieses": {}, "diesen": {}, "diesem": {},
+	"the": {}, "a": {}, "this": {}, "that": {}, "our": {}, "your": {},
+	"my": {}, "his": {}, "her": {}, "their": {}, "every": {}, "each": {},
+}
+
+// determinerStems take the case endings e, en, em, er and es in German.
+var determinerStems = []string{"kein", "unser", "mein", "dein", "sein", "ihr", "euer"}
+
+// isDeterminer reports whether the lower case word is a determiner: one of
+// the listed words or a listed German stem with a case ending ("keinen",
+// "unserem", "eure").
+func isDeterminer(w string) bool {
+	if _, ok := determiners[w]; ok {
+		return true
+	}
+	for _, stem := range determinerStems {
+		if rest, ok := strings.CutPrefix(w, stem); ok {
+			switch rest {
+			case "e", "en", "em", "er", "es":
+				return true
+			}
+		}
+	}
+	if w == "eure" || w == "euren" || w == "eurem" || w == "eurer" || w == "eures" {
+		return true
+	}
+	return false
+}
+
+// startsLower reports whether w starts with a lower case letter.
+func startsLower(w string) bool {
+	r, _ := utf8.DecodeRuneInString(w)
+	return unicode.IsLower(r)
+}
+
+// spaceOnly reports whether gap is one or more blanks or tabs: no punctuation
+// and no line break between two words.
+func spaceOnly(gap string) bool {
+	return gap != "" && strings.Trim(gap, " \t") == ""
+}
+
+// precededByDeterminer reports whether the model span s is a single token that
+// stands in a noun phrase: directly after a determiner ("der Wagner", "the
+// Baker"), or after a determiner and one attributive adjective ("ein
+// erfahrener Schneider", "unser neuer Koch", "the senior Baker"). Words must be
+// separated by blanks only, so a comma or a line break ends the phrase. An
+// adjective is a lower case word ending in e, er, es, en or em (German) or any
+// lower case word (English; the German endings are a subset). The rule is narrow on purpose: it looks at two
+// words before the span and nothing else.
+func (e *evidence) precededByDeterminer(s ner.Span) bool {
+	if !e.toksOK {
+		e.toks = tokenizeWords(e.text)
+		e.toksOK = true
+	}
+	i := -1
+	for k, t := range e.toks {
+		if t.start == s.Start && t.end == s.End {
+			i = k
+			break
+		}
+	}
+	if i < 1 {
+		return false
+	}
+	word := func(k int) string { return lowerASCIIOrFold(e.text[e.toks[k].start:e.toks[k].end]) }
+	linked := func(k int) bool { return spaceOnly(e.text[e.toks[k].end:e.toks[k+1].start]) }
+	if !linked(i - 1) {
+		return false
+	}
+	if isDeterminer(word(i - 1)) {
+		return true
+	}
+	if i < 2 || !linked(i-2) || !isDeterminer(word(i-2)) {
+		return false
+	}
+	return isAttributiveAdjective(e.text[e.toks[i-1].start:e.toks[i-1].end])
+}
+
+// isAttributiveAdjective reports whether w can be an attributive adjective
+// between a determiner and a noun. English adjectives are any lower case word,
+// and German ones are lower case words ending in e, er, es, en or em, which is
+// a subset of that. Without a language guess the rule is therefore: a lower
+// case word.
+func isAttributiveAdjective(w string) bool { return startsLower(w) }
 
 // otherDetectorHit reports whether a rule, the gazetteer or the name rules
 // found something that overlaps s.

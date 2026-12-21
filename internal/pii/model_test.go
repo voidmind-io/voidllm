@@ -292,9 +292,9 @@ func TestModel_CommonWordFilter(t *testing.T) {
 		score   float64
 		wantHid bool
 	}{
-		{"everyday word below the score", "Die Hoffnung stirbt zuletzt.", "Hoffnung", 0.7, false},
-		{"everyday word at the score", "Die Hoffnung stirbt zuletzt.", "Hoffnung", 0.9, true},
-		{"everyday word above the score", "Die Hoffnung stirbt zuletzt.", "Hoffnung", 0.97, true},
+		{"everyday word below the score", "Mit Hoffnung geht es weiter.", "Hoffnung", 0.7, false},
+		{"everyday word at the score", "Mit Hoffnung geht es weiter.", "Hoffnung", 0.9, true},
+		{"everyday word above the score", "Mit Hoffnung geht es weiter.", "Hoffnung", 0.97, true},
 		{"not an everyday word, low score", "Wir treffen Quast im Buero.", "Quast", 0.55, true},
 		{"clean given name next to it", "Wir treffen Karl Bauer im Buero.", "Bauer", 0.6, true},
 		{"clean family name before it", "Wir treffen Rose Brandt im Buero.", "Rose", 0.6, true},
