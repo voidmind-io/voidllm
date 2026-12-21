@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/voidmind-io/voidllm/internal/pii/ner"
 	"github.com/voidmind-io/voidllm/internal/provider"
 	"gopkg.in/yaml.v3"
 )
@@ -945,13 +946,28 @@ type PIINERConfig struct {
 	Enabled bool `yaml:"enabled"`
 	// Binary is the helper executable. Default "voidllm-ner", looked up on PATH.
 	Binary string `yaml:"binary"`
-	// ModelDir is the model directory with config.json, tokenizer.json and the
-	// ONNX file. Required when enabled.
+	// Model is the id of a vetted model from the built-in catalog. VoidLLM
+	// downloads it once from a signed OCI artifact and verifies it against
+	// digests built into the binary. Default distilbert-multilingual-ner-int8
+	// when ModelDir is not set. Exclusive with ModelDir.
+	Model string `yaml:"model"`
+	// ModelCacheDir is the directory that holds downloaded models. Default: a
+	// "ner-models" directory next to the SQLite database file, else below the
+	// user cache directory. Created with mode 0700.
+	ModelCacheDir string `yaml:"model_cache_dir"`
+	// Registry replaces the host ghcr.io of the model download, for a mirror
+	// that serves the same repository path and digests. Host with optional
+	// port, no scheme.
+	Registry string `yaml:"registry"`
+	// ModelDir is a local model directory with config.json, tokenizer.json
+	// and the ONNX file, used instead of a catalog model (custom model).
+	// Exclusive with Model.
 	ModelDir string `yaml:"model_dir"`
 	// ModelFile is the ONNX file relative to ModelDir. Empty means the only
-	// .onnx file of the directory.
+	// .onnx file of the directory. Only valid with ModelDir.
 	ModelFile string `yaml:"model_file"`
-	// ModelKind is "tokcls" (default) or "gliner".
+	// ModelKind is "tokcls" (default) or "gliner". Only used with ModelDir; a
+	// catalog model brings its own kind.
 	ModelKind string `yaml:"model_kind"`
 	// ORTDir is the directory with libonnxruntime.so. Empty keeps the helper
 	// default (/usr/lib).
@@ -1697,6 +1713,9 @@ const (
 
 // applyNERDefaults fills the unset keys of settings.pii.ner.
 func applyNERDefaults(n *PIINERConfig) {
+	if n.Model == "" && n.ModelDir == "" {
+		n.Model = ner.DefaultModelID
+	}
 	if n.Binary == "" {
 		n.Binary = defaultNERBinary
 	}

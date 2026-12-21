@@ -27,6 +27,7 @@ Prompt and response content is never sent anywhere except to the upstream model 
 | 10 | Budget alert delivery | Webhook, Slack, Teams URLs you configure | Pro or higher | No | Do not create channels |
 | 11 | Redis | Server you configure | Enterprise | No | Yes, off unless enabled |
 | 12 | Cloud credential lookups | AWS credential chain | No | No | Use `bedrock_auth` API key mode |
+| 13 | NER model download | `ghcr.io` or your mirror | No | No, only once with `settings.pii.ner.enabled` and a catalog model | Use `model_dir`, or `voidllm ner pull` and `model_cache_dir` |
 
 ## Connections to VoidMind or third-party services run by VoidMind
 
@@ -136,12 +137,20 @@ Prompt and response content is never sent anywhere except to the upstream model 
 
 - **No telemetry, analytics or crash reporting.** The code contains no analytics endpoint. The only VoidMind-operated endpoint contacted by the binary is `license.voidllm.ai`, and only as described above.
 - **No content logging or upload.** Prompts and responses are not stored or sent anywhere except to the provider of the request.
-- **Model based PII detection makes no outbound connection.** With `settings.pii.ner.enabled`, VoidLLM starts the `voidllm-ner` helper as a child process and talks to it over a Unix socket in a private directory. There is no TCP listener, no license heartbeat and no download; the model is read from a local directory. The helper opens no internet socket, and its start environment holds `PATH` only. See [PII Anonymization](pii.md#model-detection-ner-beta) and [NER detection helper](../pii-ner.md).
+- **Model based PII detection makes no outbound connection except the one-time model download (item 13).** With `settings.pii.ner.enabled`, VoidLLM starts the `voidllm-ner` helper as a child process and talks to it over a Unix socket in a private directory. There is no TCP listener and no license heartbeat; once the model is in the cache or in `model_dir`, nothing is downloaded. The helper opens no internet socket, and its start environment holds `PATH` only. See [PII Anonymization](pii.md#model-detection-ner-beta) and [NER detection helper](../pii-ner.md).
 - **The web UI loads no external scripts, styles or fonts.**
 
 ## HTTP proxy environment variables
 
-`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` apply to model providers, health probes, upstream model lists, the license heartbeat, the update check, the price catalog refresh, and the startup OIDC discovery and login token exchange. `NO_PROXY` accepts host names, domains with a leading dot, IP addresses and bare CIDR ranges; ports work for host names and IP addresses only. Failures of the update check and the license heartbeat are logged as a fixed category, never with the raw error, which can name the proxy host and port. See [Configuration](../configuration.md#outbound-proxy).
+### 13. NER model download
+
+- **Target:** `ghcr.io` (the artifact `ghcr.io/voidmind-io/models/<id>`), or the host in `settings.pii.ner.registry`. Anonymous pull; the redirect target of blob downloads (GitHub's package storage) is contacted too. Code: `internal/pii/ner/fetch.go`.
+- **Trigger:** once, when `settings.pii.ner.enabled` is on with a catalog model (`settings.pii.ner.model`) and no verified copy is in `model_cache_dir` yet, and again only when the cached copy fails its hash check. `voidllm ner pull` makes the same requests.
+- **Data sent:** anonymous HTTPS requests for a token, a manifest and blobs by digest. No identifiers of your installation, no content.
+- **Safeguards:** HTTPS only, also across redirects; the token endpoint must be on the registry host; the manifest is fetched by a digest built into the binary; every blob is verified before it is used.
+- **How to disable:** use `settings.pii.ner.model_dir` with a local model directory, or copy a verified cache from another host (`voidllm ner pull`) and point `model_cache_dir` at it. Then nothing is downloaded.
+
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` apply to model providers, health probes, upstream model lists, the license heartbeat, the update check, the NER model download, the price catalog refresh, and the startup OIDC discovery and login token exchange. `NO_PROXY` accepts host names, domains with a leading dot, IP addresses and bare CIDR ranges; ports work for host names and IP addresses only. Failures of the update check and the license heartbeat are logged as a fixed category, never with the raw error, which can name the proxy host and port. See [Configuration](../configuration.md#outbound-proxy).
 
 MCP servers (including OAuth discovery and token requests), budget alert destinations and the per-organization SSO check take URLs that users can enter. They are protected against requests to internal addresses, and that protection verifies the address VoidLLM actually connects to. A proxy resolves the target itself, so these destinations connect directly by default and ignore the proxy variables. When a proxy variable is set, VoidLLM logs one warning at startup saying so. If these destinations can only be reached through the proxy, set `settings.network.proxy_guarded_destinations: true` (or `VOIDLLM_SETTINGS_NETWORK_PROXY_GUARDED_DESTINATIONS=true`). The target is then resolved and checked before the request is sent, and the connection to the proxy is allowed for that request only. The proxy resolves the target again, so DNS rebinding through the proxy cannot be fully excluded; list internal servers in `NO_PROXY`. Internal destinations that should be reachable are listed in `settings.network.allowed_private_hosts` (IP, CIDR, host name or `.domain`). Redirects are never followed.
 
@@ -154,6 +163,7 @@ MCP servers (including OAuth discovery and token requests), budget alert destina
 | Update check | `api.github.com` | 443 | No, informational |
 | Price catalog | `models.dev` | 443 | Only if `catalog_refresh` is on |
 | PostgreSQL (remote DSN) | as configured | 5432 (or your own) | Only if `database.driver` is `postgres` with a remote server |
+| NER model download | `ghcr.io` or your mirror, and GitHub package storage for blobs | 443 | Only once, with a catalog NER model and no local copy |
 | OIDC issuer, collector, Redis, MCP servers, alert URLs | as configured | as configured | Only if used |
 
 Inbound traffic is only what you expose: port 8080 (proxy and UI) and optionally 8443 (admin). See [Hardening](hardening.md).

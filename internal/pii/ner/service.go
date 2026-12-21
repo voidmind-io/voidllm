@@ -50,6 +50,8 @@ type Service struct {
 	b    backend
 	sup  *Supervisor
 	opts ServiceOptions
+	// loader is set for a service whose model is resolved in the background.
+	loader *deferredLoader
 }
 
 // NewService returns a Service on top of a started supervisor.
@@ -75,13 +77,17 @@ func (s *Service) Ready(ctx context.Context) bool {
 	return s.sup.Ready(ctx)
 }
 
-// Close stops the helper and drops the cache.
+// Close stops a pending model resolution and the helper and drops the cache.
 func (s *Service) Close(ctx context.Context) error {
 	if s.opts.Cache != nil {
 		s.opts.Cache.Close()
 	}
-	if s.sup == nil {
-		return nil
+	var loadErr error
+	if s.loader != nil {
+		loadErr = s.loader.stop(ctx)
+	}
+	if s.sup == nil || loadErr != nil {
+		return loadErr
 	}
 	return s.sup.Stop(ctx)
 }

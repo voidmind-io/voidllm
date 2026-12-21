@@ -1,0 +1,201 @@
+name: Models
+
+# Publishes a vetted NER model as a signed OCI artifact on ghcr.io. It runs
+# only by hand and never on a release: pushing a model is a deliberate step.
+# The manifest digest it prints goes into internal/pii/ner/catalog.json in a
+# regular pull request, together with the manifest file.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Model id (the name of a file models/<id>.yaml)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: models-${{ inputs.model }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Install ORAS
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
+        with:
+          version: 1.2.3
+
+      - name: Read the model definition
+        id: def
+        env:
+          MODEL: ${{ inputs.model }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$MODEL" | grep -Eq '^[a-z0-9][a-z0-9.-]{0,62}$'; then
+            echo "::error::Invalid model id"
+            exit 1
+          fi
+          DEF="models/${MODEL}.yaml"
+          if [ ! -f "$DEF" ]; then
+            echo "::error::No definition models/${MODEL}.yaml"
+            exit 1
+          fi
+          {
+            echo "id=$(yq -r '.id' "$DEF")"
+            echo "kind=$(yq -r '.kind' "$DEF")"
+            echo "repo=$(yq -r '.repo' "$DEF")"
+            echo "revision=$(yq -r '.revision' "$DEF")"
+            echo "license=$(yq -r '.license' "$DEF")"
+          } >> "$GITHUB_OUTPUT"
+
+      # Every file is fetched at the pinned upstream revision and must match
+      # the SHA-256 and size of the definition. A mismatch stops the job
+      # before anything is pushed.
+      - name: Download and verify the files
+        env:
+          MODEL: ${{ inputs.model }}
+          REPO: ${{ steps.def.outputs.repo }}
+          REVISION: ${{ steps.def.outputs.revision }}
+        run: |
+          set -euo pipefail
+          DEF="models/${MODEL}.yaml"
+          WORK="${RUNNER_TEMP}/model"
+          mkdir -p "$WORK"
+          COUNT=$(yq -r '.files | length' "$DEF")
+          for i in $(seq 0 $((COUNT - 1))); do
+            NAME=$(yq -r ".files[$i].name" "$DEF")
+            WANT_SHA=$(yq -r ".files[$i].sha256" "$DEF")
+            WANT_SIZE=$(yq -r ".files[$i].size" "$DEF")
+            if ! printf '%s' "$NAME" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)?$'; then
+              echo "::error::Invalid file name in ${DEF}"
+              exit 1
+            fi
+            mkdir -p "$WORK/$(dirname "$NAME")"
+            curl -fsSL --retry 3 --proto '=https' -o "$WORK/$NAME" \
+              "https://huggingface.co/${REPO}/resolve/${REVISION}/${NAME}"
+            GOT_SHA=$(sha256sum "$WORK/$NAME" | cut -d' ' -f1)
+            GOT_SIZE=$(stat -c %s "$WORK/$NAME")
+            if [ "$GOT_SHA" != "$WANT_SHA" ] || [ "$GOT_SIZE" != "$WANT_SIZE" ]; then
+              echo "::error::${NAME} does not match the pinned hash or size"
+              exit 1
+            fi
+            echo "verified ${NAME} (${GOT_SIZE} bytes)"
+          done
+          NOTICE=$(yq -r '.notice' "$DEF")
+          cp "$NOTICE" "$WORK/NOTICE.txt"
+          if [ "$(sha256sum "$WORK/NOTICE.txt" | cut -d' ' -f1)" != "$(yq -r '.notice_sha256' "$DEF")" ]; then
+            echo "::error::NOTICE.txt does not match the pinned hash"
+            exit 1
+          fi
+
+      # One layer per file, the file name as the layer title, the license
+      # notice as its own layer. Rerun safety: a version that already exists
+      # is never pushed again; the existing digest is used (and signed if it
+      # is not yet).
+      - name: Push the artifact
+        id: push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODEL: ${{ inputs.model }}
+          KIND: ${{ steps.def.outputs.kind }}
+          REVISION: ${{ steps.def.outputs.revision }}
+          LICENSE_ID: ${{ steps.def.outputs.license }}
+        run: |
+          set -euo pipefail
+          WORK="${RUNNER_TEMP}/model"
+          DEF="models/${MODEL}.yaml"
+          REF="ghcr.io/voidmind-io/models/${MODEL}"
+          TAG="${REVISION:0:12}"
+          echo "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          if DIGEST=$(oras resolve "${REF}:${TAG}" 2>/dev/null); then
+            echo "Version ${TAG} already exists with digest ${DIGEST}; not pushing again."
+          else
+            jq -n --arg id "$MODEL" --arg kind "$KIND" --arg revision "$REVISION" --arg license "$LICENSE_ID" \
+              '{id: $id, kind: $kind, revision: $revision, license: $license}' > "$WORK/artifact-config.json"
+            ARGS=()
+            COUNT=$(yq -r '.files | length' "$DEF")
+            for i in $(seq 0 $((COUNT - 1))); do
+              ARGS+=("$(yq -r ".files[$i].name" "$DEF"):application/vnd.voidllm.ner.model.file.v1")
+            done
+            ARGS+=("NOTICE.txt:application/vnd.voidllm.ner.model.license.v1")
+            cd "$WORK"
+            oras push "${REF}:${TAG}" \
+              --artifact-type application/vnd.voidllm.ner.model.v1 \
+              --config "artifact-config.json:application/vnd.voidllm.ner.model.config.v1+json" \
+              "${ARGS[@]}"
+            DIGEST=$(oras resolve "${REF}:${TAG}")
+          fi
+          if ! printf '%s' "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::Could not determine the manifest digest"
+            exit 1
+          fi
+          oras manifest fetch "${REF}@${DIGEST}" > "${RUNNER_TEMP}/manifest.json"
+          if [ "sha256:$(sha256sum "${RUNNER_TEMP}/manifest.json" | cut -d' ' -f1)" != "$DIGEST" ]; then
+            echo "::error::The fetched manifest does not hash to its digest"
+            exit 1
+          fi
+          {
+            echo "digest=${DIGEST}"
+            echo "ref=${REF}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Sign the artifact
+        env:
+          REF: ${{ steps.push.outputs.ref }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "${REF}@${DIGEST}"
+
+      - name: Verify the signature
+        env:
+          REF: ${{ steps.push.outputs.ref }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cosign verify \
+            --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "${REF}@${DIGEST}" > /dev/null
+
+      - name: Summary
+        env:
+          MODEL: ${{ inputs.model }}
+          REF: ${{ steps.push.outputs.ref }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Model ${MODEL}"
+            echo
+            echo "Manifest digest: \`${DIGEST}\`"
+            echo
+            echo "Put this digest into \`digest\` of the model in \`internal/pii/ner/catalog.json\`"
+            echo "and commit the manifest as \`models/${MODEL}.manifest.json\`, fetched byte for byte:"
+            echo
+            echo '```'
+            echo "oras manifest fetch ${REF}@${DIGEST} > models/${MODEL}.manifest.json"
+            echo '```'
+            echo
+            echo "If the package is private, make it public in the GitHub package settings first."
+            echo
+            echo "Verify the signature:"
+            echo
+            echo '```'
+            echo "cosign verify ${REF}@${DIGEST} \\"
+            echo "  --certificate-identity-regexp '^https://github.com/voidmind-io/voidllm/.github/workflows/models.yml@' \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

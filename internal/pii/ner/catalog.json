@@ -1,0 +1,44 @@
+{
+  "models": [
+    {
+      "id": "distilbert-multilingual-ner-int8",
+      "ref": "ghcr.io/voidmind-io/models/distilbert-multilingual-ner-int8",
+      "digest": "",
+      "kind": "tokcls",
+      "onnx_file": "onnx/model_quantized.onnx",
+      "labels": ["PERSON", "ORG", "LOCATION"],
+      "license": "AFL-3.0",
+      "source": "https://huggingface.co/Xenova/distilbert-base-multilingual-cased-ner-hrl",
+      "revision": "c2a4dbf593c57f47004c5bc2d3770d311aee9c43",
+      "files": [
+        {"name": "NOTICE.txt", "sha256": "a127534409d56a009922025ec5f729be9f2eca103037b94e4604e8ad42460e1e", "size": 826},
+        {"name": "config.json", "sha256": "38847be4dc6699b1218a749ed69f888c2ccc7b4deba98e3c4a1cac8cb34d54c8", "size": 927},
+        {"name": "onnx/model_quantized.onnx", "sha256": "24a0b98f4dd4cd92842f5a541272f86f760225a64a29928eddef14bdb2edb986", "size": 135359829},
+        {"name": "special_tokens_map.json", "sha256": "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3", "size": 125},
+        {"name": "tokenizer.json", "sha256": "bf1b59b7b11c95f194f51708d918eea378e09d05f84c0e1656dc5180e8117088", "size": 2919362},
+        {"name": "tokenizer_config.json", "sha256": "2d61ce6c7646881e0e7ef08e3b5dd655a19553ab85c41b1a3c27090a63ff6f49", "size": 373}
+      ]
+    },
+    {
+      "id": "gliner-multi-pii-v1",
+      "ref": "ghcr.io/voidmind-io/models/gliner-multi-pii-v1",
+      "digest": "",
+      "kind": "gliner",
+      "onnx_file": "onnx/model.onnx",
+      "labels": ["PERSON", "ORG", "LOCATION", "ADDRESS"],
+      "license": "Apache-2.0",
+      "source": "https://huggingface.co/onnx-community/gliner_multi_pii-v1",
+      "revision": "2e0397a7e8a250d76c37122232b3cbde42c8d629",
+      "files": [
+        {"name": "NOTICE.txt", "sha256": "d22859397c0a58ce967e44c9b64b76686f73f958ef770e87ee459323e4fac8e0", "size": 684},
+        {"name": "added_tokens.json", "sha256": "030e747c4ca7992a3ac794c6fda9919352c88ae722e85178217cd083b450078d", "size": 86},
+        {"name": "config.json", "sha256": "8aece71b73ca0fbd6dd121ad755deb736e7757d053ced523c2e4959ff446d3f5", "size": 28},
+        {"name": "gliner_config.json", "sha256": "69e141f7fe1864e0d81ab0e542c68387d588db62393bcd93b471d54dcf0f5c16", "size": 732},
+        {"name": "onnx/model.onnx", "sha256": "7704865e414f24591da6aee08716a25677855bc8a84af81396d90e40df1e68d2", "size": 1157129714},
+        {"name": "special_tokens_map.json", "sha256": "9463f61e1b109a8eb4688b829260d7c6b1e6dff04c98ff7269bb89e2b92369b9", "size": 286},
+        {"name": "tokenizer.json", "sha256": "914bd3c8fb7b525af9e23b60d0ec7b1248ddb2b99014efd9c02ebeb022f8cab7", "size": 16331948},
+        {"name": "tokenizer_config.json", "sha256": "78f866883daf7ee2bc400200a155cdbe9116ed0a6ed597ff573ea2c9862a89a6", "size": 1806}
+      ]
+    }
+  ]
+}

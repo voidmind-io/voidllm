@@ -45,7 +45,43 @@ With `settings.pii.ner.enabled: true`, VoidLLM runs the helper as a child proces
 - It probes `GET /readyz` every 10 seconds with a 5 second timeout. A helper that exits is restarted with backoff from 1 to 30 seconds; one that stops answering is marked down and restarted after three consecutive failed probes. The `/readyz` of VoidLLM reports that last known state and sends no probe.
 - It asks for the configured labels that the model supports (from `/readyz`), validates every span of every response against the contract below, and fails the request on any violation.
 
-The managed mode makes no network connection; the sidecar and remote modes are not part of this release.
+The managed mode makes no network connection of its own. The one connection VoidLLM itself can make is the one-time download of a catalog model, described next; the sidecar and remote modes are not part of this release.
+
+## Models by id
+
+With `settings.pii.ner.model` VoidLLM resolves a model from its built-in catalog, so the helper gets a verified model directory without you assembling one:
+
+| Id | Kind | License |
+|---|---|---|
+| `distilbert-multilingual-ner-int8` (default) | `tokcls`, INT8 | AFL-3.0 |
+| `gliner-multi-pii-v1` | `gliner`, fp32 | Apache-2.0 |
+
+```yaml
+settings:
+  pii:
+    enabled: true
+    ner:
+      enabled: true
+      model: distilbert-multilingual-ner-int8
+      ort_dir: /opt/onnxruntime/lib
+```
+
+- **Download.** On first activation the model is fetched from the signed OCI artifact `ghcr.io/voidmind-io/models/<id>` by its pinned manifest digest, with the standard library HTTP client (it honors `HTTPS_PROXY` and `NO_PROXY`). Every blob is verified against its digest and against the SHA-256 and size in the catalog; file names come from the catalog only. The files go to a temporary directory in the cache and are renamed into `<cache>/<id>@sha256-<digest>/` in one step, so an aborted download leaves nothing behind.
+- **Cache.** `model_cache_dir` (default: `ner-models` next to the SQLite file, else in the user cache directory, mode `0700`). The files are hashed again at every start (about 60 ms for DistilBERT, about 0.8 s for the 1.16 GB GLiNER file, warm cache); a changed, missing or extra file means the model is fetched again.
+- **Until the model is ready** the helper is not started, `/readyz` reports `pii_detector: down`, and requests that need anonymization fail closed with `503`.
+- **Mirror.** `registry: harbor.example.com` replaces `ghcr.io`; the repository path and digest stay the same.
+- **Offline.** On a host with access run `voidllm ner pull --model <id> --dir <path>`, copy `<path>` to the offline host and set `model_cache_dir` to it. `--registry <host>` uses a mirror. The command prints the model directory and verifies it exactly as the server does.
+- **Custom model.** `model_dir`, `model_file` and `model_kind` still work and are exclusive with `model`. Nothing is downloaded or checked against the catalog.
+- **Verify the artifact yourself:**
+
+```bash
+cosign verify \
+  --certificate-identity-regexp '^https://github.com/voidmind-io/voidllm/\.github/workflows/models\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/voidmind-io/models/<id>@sha256:<digest from internal/pii/ner/catalog.json>
+```
+
+See [PII Anonymization](security/pii.md#model-detection-ner-beta) for the full description and [Supply Chain](security/supply-chain.md#ner-models) for how the artifacts are built and signed.
 
 ## Contract
 
@@ -116,12 +152,12 @@ Each worker is its own ONNX Runtime session with its own copy of the model weigh
 
 ## Supported models
 
-The helper loads a model directory, not a model name. It does not download models.
+The helper loads a model directory, not a model name. It does not download models; VoidLLM does that for catalog models (see [Models by id](#models-by-id)).
 
 - **Token classification (`-kind tokcls`)**: an ONNX export of a `*ForTokenClassification` model with `config.json` (including `id2label`) and `tokenizer.json`. Tags in BIO or BIOES form are recognized. These tags map to contract labels: `PER`/`PERSON` to `PERSON`, `ORG` to `ORG`, `LOC`/`LOCATION` to `LOCATION`, `DATE` to `DATE`, and the `private_*` tags of PII models. Tags that are not in the table are ignored. An INT8 DistilBERT multilingual NER model is the intended default.
 - **GLiNER (`-kind gliner`)**: an ONNX export of a GLiNER model with `gliner_config.json` and `tokenizer.json`. The labels are given to the model as text (`person`, `organization`, `location`, `address`, `email`, `phone number`, `date`).
 
-The model license is the model's own. Check it before you use or redistribute a model.
+The model license is the model's own. Check it before you use or redistribute a model; the catalog models are attributed in the `NOTICE` file of the repository.
 
 ## Build
 

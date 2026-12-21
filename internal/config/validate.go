@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -13,6 +15,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/dropparams"
 	"github.com/voidmind-io/voidllm/internal/mcp"
 	"github.com/voidmind-io/voidllm/internal/modelpattern"
+	"github.com/voidmind-io/voidllm/internal/pii/ner"
 	"github.com/voidmind-io/voidllm/internal/provider"
 )
 
@@ -774,6 +777,58 @@ const (
 // model detector.
 var nerLabels = map[string]bool{"PERSON": true, "ORG": true, "LOCATION": true, "ADDRESS": true}
 
+// validateNERModelSource checks that exactly one model source is effective:
+// a catalog model (settings.pii.ner.model) or a local directory
+// (settings.pii.ner.model_dir), and that the keys of the other source are
+// unset.
+func validateNERModelSource(n PIINERConfig) []error {
+	var errs []error
+	if n.Model != "" && n.ModelDir != "" {
+		return []error{errors.New("settings.pii.ner.model and settings.pii.ner.model_dir are exclusive: set one model source")}
+	}
+	if n.ModelDir != "" {
+		if info, err := os.Stat(n.ModelDir); err != nil {
+			errs = append(errs, fmt.Errorf("settings.pii.ner.model_dir: %q: %w", n.ModelDir, err))
+		} else if !info.IsDir() {
+			errs = append(errs, fmt.Errorf("settings.pii.ner.model_dir: %q is not a directory", n.ModelDir))
+		}
+		if n.ModelKind != "tokcls" && n.ModelKind != "gliner" {
+			errs = append(errs, fmt.Errorf("settings.pii.ner.model_kind: must be tokcls or gliner, got %q", n.ModelKind))
+		}
+		if n.ModelCacheDir != "" || n.Registry != "" {
+			errs = append(errs, errors.New("settings.pii.ner.model_cache_dir and settings.pii.ner.registry only apply to a catalog model, not to model_dir"))
+		}
+		return errs
+	}
+	if n.ModelFile != "" {
+		errs = append(errs, errors.New("settings.pii.ner.model_file requires settings.pii.ner.model_dir"))
+	}
+	m, err := ner.LookupModel(n.Model)
+	if err != nil {
+		return append(errs, fmt.Errorf("settings.pii.ner.model: %w", err))
+	}
+	if n.Registry != "" && !ner.ValidRegistry(n.Registry) {
+		errs = append(errs, errors.New("settings.pii.ner.registry must be a lowercase host with an optional port, without scheme or path"))
+	}
+	if n.ModelCacheDir != "" && !filepath.IsAbs(n.ModelCacheDir) {
+		errs = append(errs, errors.New("settings.pii.ner.model_cache_dir must be an absolute path"))
+	}
+	if !supportsAnyLabel(m, n.Labels) {
+		errs = append(errs, fmt.Errorf("settings.pii.ner.labels: model %q supports none of the configured labels", m.ID))
+	}
+	return errs
+}
+
+// supportsAnyLabel reports whether at least one of labels is a label of m.
+func supportsAnyLabel(m ner.Model, labels []string) bool {
+	for _, l := range labels {
+		if slices.Contains(m.Labels, l) {
+			return true
+		}
+	}
+	return false
+}
+
 // validatePIINER checks settings.pii.ner. It only reports problems when the
 // NER detector is enabled.
 func validatePIINER(p PIIConfig) []error {
@@ -785,16 +840,7 @@ func validatePIINER(p PIIConfig) []error {
 	if !p.IsEnabled() {
 		errs = append(errs, errors.New("settings.pii.ner.enabled requires settings.pii.enabled"))
 	}
-	if n.ModelDir == "" {
-		errs = append(errs, errors.New("settings.pii.ner.model_dir is required when NER is enabled"))
-	} else if info, err := os.Stat(n.ModelDir); err != nil {
-		errs = append(errs, fmt.Errorf("settings.pii.ner.model_dir: %q: %w", n.ModelDir, err))
-	} else if !info.IsDir() {
-		errs = append(errs, fmt.Errorf("settings.pii.ner.model_dir: %q is not a directory", n.ModelDir))
-	}
-	if n.ModelKind != "tokcls" && n.ModelKind != "gliner" {
-		errs = append(errs, fmt.Errorf("settings.pii.ner.model_kind: must be tokcls or gliner, got %q", n.ModelKind))
-	}
+	errs = append(errs, validateNERModelSource(n)...)
 	if n.MinScore <= 0 || n.MinScore > 1 {
 		errs = append(errs, errors.New("settings.pii.ner.min_score must be in (0, 1]"))
 	}

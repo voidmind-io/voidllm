@@ -1,0 +1,16 @@
+gliner-multi-pii-v1
+
+GLiNER model for detecting personally identifiable information in multiple
+languages, fp32 ONNX export.
+
+Source:   https://huggingface.co/onnx-community/gliner_multi_pii-v1
+Revision: 2e0397a7e8a250d76c37122232b3cbde42c8d629
+License:  Apache License 2.0 (Apache-2.0)
+
+The model is an ONNX conversion of urchade/gliner_multi_pii-v1. The files are
+redistributed unchanged from the source revision above. The license text is
+available at https://www.apache.org/licenses/LICENSE-2.0
+
+This artifact is published by VoidMind so that VoidLLM does not depend on
+Hugging Face at run time. The license of the model is the license of its
+authors, not the license of VoidLLM.

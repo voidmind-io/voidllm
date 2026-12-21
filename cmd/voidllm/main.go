@@ -40,6 +40,9 @@ func main() {
 		case "license":
 			runLicense(os.Args[2:])
 			return
+		case "ner":
+			runNER(os.Args[2:])
+			return
 		}
 	}
 
