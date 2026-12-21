@@ -49,21 +49,6 @@ func DeploymentKey(modelName, deploymentName string) string {
 // For single-deployment models (no Deployments slice), Pick synthesizes
 // a single-element slice from the model's own fields.
 func (r *Router) Pick(model proxy.Model) []proxy.Deployment {
-	return r.order(model, true)
-}
-
-// Peek returns the candidates Pick would return for model right now, without
-// changing any routing state: the round-robin position stays where it is, so
-// repeated Peek calls never shift which deployment real requests get. For the
-// weighted strategy, whose order is random, the available deployments are
-// returned in their configured order.
-func (r *Router) Peek(model proxy.Model) []proxy.Deployment {
-	return r.order(model, false)
-}
-
-// order builds the candidate list for Pick (advance true) and Peek (advance
-// false).
-func (r *Router) order(model proxy.Model, advance bool) []proxy.Deployment {
 	// Single-deployment fast path: synthesize from model-level fields.
 	if len(model.Deployments) == 0 {
 		return []proxy.Deployment{{
@@ -106,17 +91,13 @@ func (r *Router) order(model proxy.Model, advance bool) []proxy.Deployment {
 	var ordered []proxy.Deployment
 	switch model.Strategy {
 	case "least-latency":
-		ordered = r.leastLatency(model.Name, rrKey, candidates, advance)
+		ordered = r.leastLatency(model.Name, rrKey, candidates)
 	case "weighted":
-		if advance {
-			ordered = r.weighted(candidates)
-		} else {
-			ordered = append([]proxy.Deployment(nil), candidates...)
-		}
+		ordered = r.weighted(candidates)
 	case "priority":
 		ordered = r.priority(candidates)
 	default: // "round-robin" or ""
-		ordered = r.roundRobin(rrKey, candidates, advance)
+		ordered = r.roundRobin(rrKey, candidates)
 	}
 
 	// Deprioritize deployments that are currently rate-limit-cooling: a
@@ -224,25 +205,18 @@ func (r *Router) filterAvailable(model proxy.Model) []proxy.Deployment {
 
 // roundRobin rotates through candidates using a per-model atomic counter so
 // successive calls distribute load evenly across all available deployments.
-// With advance false the counter is only read.
-func (r *Router) roundRobin(modelName string, candidates []proxy.Deployment, advance bool) []proxy.Deployment {
+func (r *Router) roundRobin(modelName string, candidates []proxy.Deployment) []proxy.Deployment {
 	counter := r.getCounter(modelName)
-	var pos uint64
-	if advance {
-		pos = counter.Add(1) - 1
-	} else {
-		pos = counter.Load()
-	}
-	idx := int(pos % uint64(len(candidates)))
+	idx := int(counter.Add(1)-1) % len(candidates)
 	return rotate(candidates, idx)
 }
 
 // leastLatency sorts candidates by ascending health-checker latency. If the
 // health checker is not configured, or no latency data exists for any
 // candidate, it falls back to round-robin.
-func (r *Router) leastLatency(modelName, rrKey string, candidates []proxy.Deployment, advance bool) []proxy.Deployment {
+func (r *Router) leastLatency(modelName, rrKey string, candidates []proxy.Deployment) []proxy.Deployment {
 	if r.healthChecker == nil {
-		return r.roundRobin(rrKey, candidates, advance)
+		return r.roundRobin(rrKey, candidates)
 	}
 
 	// Build a copy so we do not sort the caller's slice.
@@ -262,7 +236,7 @@ func (r *Router) leastLatency(modelName, rrKey string, candidates []proxy.Deploy
 	}
 
 	if !hasData {
-		return r.roundRobin(rrKey, candidates, advance)
+		return r.roundRobin(rrKey, candidates)
 	}
 
 	sort.SliceStable(ordered, func(i, j int) bool {

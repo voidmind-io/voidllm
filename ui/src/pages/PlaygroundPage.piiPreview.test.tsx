@@ -291,4 +291,48 @@ describe('PlaygroundPage - PII preview', () => {
     expect(screen.queryByText('PII off: private model')).toBeNull()
     expect(screen.getByText(/PII filtering is off for this message: the model is private/)).toBeInTheDocument()
   })
+
+  it('hides the badge when the credential changes', async () => {
+    setup(okPreview())
+    await ready()
+    await userEvent.click(toggle())
+    await send(USER_TEXT)
+    expect(await screen.findByText('PII on')).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('API key override'), 'vl_uk_other')
+    await waitFor(() => expect(screen.queryByText('PII on')).toBeNull())
+  })
+
+  it('uses the generic line for a pii_detector_unavailable chat error that is not HTTP 503', async () => {
+    const pre = { status: 503, body: { error: { code: 'pii_detector_unavailable', message: 'PII detection is temporarily unavailable' } } }
+    const chat = { status: 502, body: { error: { code: 'pii_detector_unavailable', message: 'upstream said so' } } }
+    setup(pre, chat)
+    await ready()
+    await userEvent.click(toggle())
+    await send('hello')
+    expect(await screen.findByText(/Preview unavailable: PII detection is temporarily unavailable/)).toBeInTheDocument()
+    expect(screen.queryByText(/nothing was sent to the provider/)).toBeNull()
+  })
+
+  it('explains mixed_off in the badge title and the info line', async () => {
+    setup({ status: 200, body: { applies: false, reason: 'mixed_off', coverage: 'none', messages: [], replacements: [] } })
+    await ready()
+    await userEvent.click(toggle())
+    await send('hello')
+    expect(await screen.findByText(/it is off for all targets of this model/)).toBeInTheDocument()
+    expect(screen.getByText('PII off')).toHaveAttribute('title', 'PII off for all targets of this model')
+  })
+
+  it('prunes preview state for messages that rolled out of the history', async () => {
+    setup({ status: 200, body: { applies: false, reason: 'model_private', coverage: 'none', messages: [], replacements: [] } })
+    await ready()
+    await userEvent.click(toggle())
+    for (let i = 0; i < 27; i++) {
+      await userEvent.type(screen.getByPlaceholderText('Type your message...'), 'm')
+      await userEvent.click(screen.getByRole('button', { name: /send message/i }))
+      await waitFor(() => expect(screen.getAllByText('real answer').length).toBeGreaterThanOrEqual(Math.min(i + 1, 25)))
+    }
+    await waitFor(() =>
+      expect(screen.getAllByText(/PII filtering is off for this message/).length).toBeLessThanOrEqual(26),
+    )
+  }, 60000)
 })

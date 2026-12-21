@@ -1,4 +1,4 @@
-export type PiiPreviewReason = 'ok' | 'pii_disabled' | 'model_private' | 'pii_filter_off'
+export type PiiPreviewReason = 'ok' | 'partial' | 'pii_disabled' | 'model_private' | 'pii_filter_off' | 'mixed_off'
 
 export interface PiiReplacement {
   pseudonym: string
@@ -136,6 +136,8 @@ const BADGE_BY_REASON: Record<PiiPreviewReason, { text: string; variant: 'succes
   model_private: { text: 'PII off: private model', variant: 'muted' },
   pii_disabled: { text: 'PII off', variant: 'muted' },
   pii_filter_off: { text: 'PII filter off for this model', variant: 'warning' },
+  mixed_off: { text: 'PII off', variant: 'muted' },
+  partial: { text: 'PII partial', variant: 'warning' },
 }
 
 export interface PiiBadgeInfo {
@@ -150,14 +152,17 @@ export function piiBadgeFor(e: CoverageFields & { reason: PiiPreviewReason; unfi
     return { text: 'PII partial', variant: 'warning', title: piiPartialText(e.unfilteredTargets) }
   }
   if (coverage === 'none' || !e.applies) {
-    const info = BADGE_BY_REASON[e.reason === 'ok' ? 'pii_disabled' : e.reason]
-    return info
+    const fallback = e.reason === 'ok' || e.reason === 'partial' ? 'pii_disabled' : e.reason
+    if (fallback === 'mixed_off') return { ...BADGE_BY_REASON.mixed_off, title: 'PII off for all targets of this model' }
+    return BADGE_BY_REASON[fallback]
   }
   return BADGE_BY_REASON.ok
 }
 
 const INFO_LINES: Record<PiiPreviewReason, string> = {
   ok: 'PII filtering is off for this message',
+  partial: 'PII filtering is off for this message',
+  mixed_off: 'PII filtering is off for this message: it is off for all targets of this model',
   model_private: 'PII filtering is off for this message: the model is private, so nothing leaves your infrastructure',
   pii_disabled: 'PII filtering is off for this message: it is disabled for this organization',
   pii_filter_off: 'PII filtering is off for this message: the filter is turned off for this model',
@@ -165,4 +170,17 @@ const INFO_LINES: Record<PiiPreviewReason, string> = {
 
 export function piiInfoLine(reason: PiiPreviewReason): string {
   return INFO_LINES[reason]
+}
+
+/**
+ * Non-reversible 32-bit fingerprint of a credential, used only to notice that
+ * the credential changed. The credential itself is never stored.
+ */
+export function credentialFingerprint(token: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < token.length; i++) {
+    h ^= token.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(16)
 }

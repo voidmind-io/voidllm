@@ -31,7 +31,7 @@ import {
   PII_PREVIEW_ENDPOINT,
   PII_PREVIEW_STORAGE_KEY,
 } from '../lib/piiPreview'
-import { PII_PREVIEW_RATE_LIMITED, effectiveCoverage, piiBadgeFor, piiInfoLine, piiPartialText } from '../lib/piiPreview'
+import { PII_PREVIEW_RATE_LIMITED, credentialFingerprint, effectiveCoverage, piiBadgeFor, piiInfoLine, piiPartialText } from '../lib/piiPreview'
 import type {
   PiiPreviewCoverage,
   PiiPreviewError,
@@ -64,6 +64,7 @@ type PreviewEntry =
   | {
       kind: 'ok'
       model: string
+      credential: string
       applies: boolean
       reason: PiiPreviewReason
       coverage: PiiPreviewCoverage
@@ -72,7 +73,7 @@ type PreviewEntry =
       replacements: PiiReplacement[]
       truncated: boolean
     }
-  | { kind: 'error'; model: string; error: PiiPreviewError }
+  | { kind: 'error'; model: string; credential: string; error: PiiPreviewError }
 
 interface UsageInfo {
   prompt_tokens: number
@@ -433,7 +434,8 @@ export default function PlaygroundPage() {
   const latestUserId = [...chatHistory].reverse().find((m) => m.role === 'user')?.id
   const latestEntry = latestUserId !== undefined ? previews[latestUserId] : undefined
   const latestPreview =
-    latestEntry !== undefined && latestEntry.kind === 'ok' && latestEntry.model === requestModel
+    latestEntry !== undefined && latestEntry.kind === 'ok' && latestEntry.model === requestModel &&
+    latestEntry.credential === credentialFingerprint(apiKey.trim() || localStorage.getItem(LOCAL_STORAGE_KEY) || '')
       ? latestEntry
       : null
 
@@ -502,6 +504,7 @@ export default function PlaygroundPage() {
     signal: AbortSignal,
     previewModel: string,
   ) {
+    const credential = credentialFingerprint(token)
     try {
       const res = await fetch(PII_PREVIEW_ENDPOINT, {
         method: 'POST',
@@ -529,7 +532,7 @@ export default function PlaygroundPage() {
           message: message || text.trim().slice(0, 200) || `HTTP ${res.status}`,
         }
         if (signal.aborted) return
-        setPreviews((prev) => ({ ...prev, [messageId]: { kind: 'error', model: previewModel, error } }))
+        setPreviews((prev) => ({ ...prev, [messageId]: { kind: 'error', model: previewModel, credential, error } }))
         return
       }
       const data = (await res.json()) as PiiPreviewResponse
@@ -540,6 +543,7 @@ export default function PlaygroundPage() {
         [messageId]: {
           kind: 'ok',
           model: previewModel,
+          credential,
           applies: data.applies,
           reason: data.reason,
           coverage: data.coverage,
@@ -557,6 +561,7 @@ export default function PlaygroundPage() {
         [messageId]: {
           kind: 'error',
           model: previewModel,
+          credential,
           error: { status: 0, code: 'network', message: message.slice(0, 200) },
         },
       }))
@@ -689,6 +694,12 @@ export default function PlaygroundPage() {
 
     invalidatePreparation()
     setChatHistory(newHistory)
+    // Drop preview state for messages that rolled out of the capped history.
+    const keptIds = new Set(newHistory.map((m) => m.id))
+    const prune = <T,>(prev: Record<string, T>): Record<string, T> =>
+      Object.fromEntries(Object.entries(prev).filter(([k]) => keptIds.has(k)))
+    setPreviews(prune)
+    setChatErrorCodes(prune)
     setMessage('')
     setAttachments([])
     attachmentsRef.current = []
@@ -727,7 +738,7 @@ export default function PlaygroundPage() {
       if (!res.ok) {
         const info = await errorInfoFromResponse(res)
         if (controller.signal.aborted) return
-        markFailed(userMessage.id, info.code)
+        markFailed(userMessage.id, res.status === 503 ? info.code : null)
         setError(info.message)
         return
       }
