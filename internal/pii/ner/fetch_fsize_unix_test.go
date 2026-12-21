@@ -28,9 +28,20 @@ func TestFullDiskChild(t *testing.T) {
 	if err := json.Unmarshal([]byte(os.Getenv(proxyModelEnv)), &m); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 4096, Max: 4096}); err != nil {
+	var orig syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &orig); err != nil {
 		t.Fatal(err)
 	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 4096, Max: orig.Max}); err != nil {
+		t.Fatal(err)
+	}
+	// The limit is lifted again before the test binary exits, so that a
+	// coverage report written at exit does not fail like a full disk.
+	defer func() {
+		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &orig); err != nil {
+			t.Error(err)
+		}
+	}()
 	_, err := Resolve(context.Background(), m, FetchOptions{
 		CacheDir: os.Getenv(proxyDirEnv),
 		Client:   newHTTPClient(trustPEM(t, os.Getenv(proxyCertEnv))),

@@ -554,7 +554,7 @@ func (c *registryClient) loadManifest(ctx context.Context, m Model) (map[string]
 			return err
 		}
 		defer func() { _ = resp.Body.Close() }()
-		b, err := readAllLimited(resp.Body, maxManifestBytes)
+		b, err := readAllLimited(ctx, resp.Body, maxManifestBytes)
 		if err != nil {
 			return err
 		}
@@ -582,7 +582,7 @@ func (c *registryClient) loadManifest(ctx context.Context, m Model) (map[string]
 			return err
 		}
 		defer func() { _ = resp.Body.Close() }()
-		b, err := readAllLimited(resp.Body, maxConfigBytes)
+		b, err := readAllLimited(ctx, resp.Body, maxConfigBytes)
 		if err != nil {
 			return err
 		}
@@ -757,9 +757,14 @@ func (s *stallReader) Read(p []byte) (int, error) {
 func (s *stallReader) stop() { s.timer.Stop() }
 
 // readAllLimited reads r completely and fails when it holds more than limit
-// bytes.
-func readAllLimited(r io.Reader, limit int64) ([]byte, error) {
+// bytes. A body cut off by the expiry of ctx is a retryable transport error,
+// even when the transport reports the cut as a clean end of the body, so it
+// never reaches a digest check.
+func readAllLimited(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		return nil, &retryableError{err: fmt.Errorf("%w: read body: %w", ErrRegistry, err)}
 	}
@@ -983,7 +988,7 @@ func (c *registryClient) authenticate(ctx context.Context, headers []string) err
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%w: token status %d", ErrRegistry, resp.StatusCode)
 	}
-	body, err := readAllLimited(resp.Body, maxTokenBytes)
+	body, err := readAllLimited(ctx, resp.Body, maxTokenBytes)
 	if err != nil {
 		return err
 	}
