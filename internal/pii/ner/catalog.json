@@ -3,7 +3,7 @@
     {
       "id": "distilbert-multilingual-ner-int8",
       "ref": "ghcr.io/voidmind-io/models/distilbert-multilingual-ner-int8",
-      "digest": "",
+      "digest": "sha256:58cae48f1df1c92c104bd34c1fa4e9a919823b2cca2d3dd343feac15c27717c8",
       "kind": "tokcls",
       "onnx_file": "onnx/model_quantized.onnx",
       "labels": ["PERSON", "ORG", "LOCATION"],
@@ -23,7 +23,7 @@
     {
       "id": "gliner-multi-pii-v1",
       "ref": "ghcr.io/voidmind-io/models/gliner-multi-pii-v1",
-      "digest": "",
+      "digest": "sha256:5b94b61b1fcc4de9d28064ba1f9d24b03634c0404c9e8d7decb8fc1bbe91f682",
       "kind": "gliner",
       "onnx_file": "onnx/model.onnx",
       "labels": ["PERSON", "ORG", "LOCATION", "ADDRESS"],
