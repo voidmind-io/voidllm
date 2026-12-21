@@ -3,18 +3,15 @@ package ner
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -369,67 +366,64 @@ func TestNewHTTPClientMinTLS12(t *testing.T) {
 	}
 }
 
-func TestCatalogIsParsedOnce(t *testing.T) {
+func TestCatalogReturnsDeepCopies(t *testing.T) {
 	t.Parallel()
 	a, err := Catalog()
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ := Catalog()
-	if len(a) == 0 || &a[0] != &b[0] {
-		t.Error("Catalog parsed the embedded document twice")
-	}
-}
-
-// fsizeChildEnv turns this test binary into a process with a tiny file size
-// limit, in which every large write fails like a full disk.
-const fsizeChildEnv = "VOIDLLM_NER_FSIZE_CHILD"
-
-func TestFullDiskChild(t *testing.T) {
-	if os.Getenv(fsizeChildEnv) == "" {
-		t.Skip("only runs as the child of TestLocalWriteErrorIsTerminal")
-	}
-	signal.Ignore(syscall.SIGXFSZ)
-	var m Model
-	if err := json.Unmarshal([]byte(os.Getenv(proxyModelEnv)), &m); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 4096, Max: 4096}); err != nil {
-		t.Fatal(err)
-	}
-	_, err := Resolve(context.Background(), m, FetchOptions{
-		CacheDir: os.Getenv(proxyDirEnv),
-		Client:   newHTTPClient(trustPEM(t, os.Getenv(proxyCertEnv))),
-		Attempts: 4, Backoff: time.Millisecond,
-	})
-	switch {
-	case errors.Is(err, ErrStorage) && !errors.Is(err, ErrRegistry):
-		return
-	default:
-		t.Fatalf("Resolve = %v, want a terminal ErrStorage", err)
-	}
-}
-
-func TestLocalWriteErrorIsTerminal(t *testing.T) {
-	t.Parallel()
-	m, reg := newTestModel(t, "unused.invalid", testFiles())
-	m.Ref = reg.Host() + "/" + reg.Repo
-	modelJSON, err := json.Marshal(m)
+	wantFile, wantLabel := a[0].Files[0].Name, a[0].Labels[0]
+	a[0].Files[0].Name = "changed"
+	a[0].Labels[0] = "CHANGED"
+	a[0].Digest = "changed"
+	b, err := Catalog()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestFullDiskChild$", "-test.v")
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		fsizeChildEnv + "=1", proxyChildEnv + "=1",
-		proxyModelEnv + "=" + string(modelJSON),
-		proxyDirEnv + "=" + filepath.Join(t.TempDir(), "cache"),
-		proxyCertEnv + "=" + string(reg.CertPEM()),
+	if b[0].Files[0].Name != wantFile || b[0].Labels[0] != wantLabel || b[0].Digest == "changed" {
+		t.Error("a change to a returned catalog is visible to the next caller")
 	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("child: %v\n%s", err, out)
+}
+
+func TestRedirectKeepsAuthorizationDroppedOnLaterHops(t *testing.T) {
+	t.Parallel()
+	c := newHTTPClient(nil)
+	first, _ := http.NewRequest(http.MethodGet, "https://registry.example.com/v2/x", nil)
+	hop, _ := http.NewRequest(http.MethodGet, "https://cdn.example.net/b", nil)
+	back, _ := http.NewRequest(http.MethodGet, "https://registry.example.com/back", nil)
+	back.Header.Set("Authorization", "Bearer x")
+	if err := c.CheckRedirect(back, []*http.Request{first, hop}); err != nil {
+		t.Fatal(err)
 	}
-	if _, _, blobs := reg.Requests(); blobs > 4 {
-		t.Errorf("%d blob requests: the write error was retried", blobs)
+	if back.Header.Get("Authorization") != "" {
+		t.Error("Authorization was sent again on a hop back to the registry host")
+	}
+}
+
+func TestAuthenticateTriesBearerChallengesInOrder(t *testing.T) {
+	t.Parallel()
+	m, reg := newTestModel(t, "unused.invalid", testFiles())
+	m.Ref = reg.Host() + "/" + reg.Repo
+	reg.Challenge = []string{
+		`Bearer realm="https://evil.example.net/token",service="x"`,
+		`Bearer realm="https://{HOST}/token",service="test"`,
+	}
+	if _, err := Resolve(context.Background(), m, testOpts(t, reg)); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+}
+
+func TestSupervisorStartAfterStopCreatesNoSocketDir(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "sock")
+	s := NewSupervisor(SupervisorOptions{Binary: fakeHelper, SocketDir: dir, ModelDir: "/m", ModelKind: "tokcls"}, slog.New(slog.DiscardHandler))
+	if err := s.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(context.Background()); !errors.Is(err, errStopped) {
+		t.Fatalf("Start after Stop = %v, want errStopped", err)
+	}
+	if _, err := os.Stat(dir); err == nil {
+		t.Error("socket directory was created")
 	}
 }

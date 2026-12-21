@@ -71,6 +71,8 @@ settings:
 - **Until the model is ready** the helper is not started, `/readyz` reports `pii_detector: down`, and requests that need anonymization fail closed with `503`.
 - **Mirror.** `registry: harbor.example.com` replaces `ghcr.io`; the repository path and digest stay the same.
 - **Offline.** On a host with access run `voidllm ner pull --model <id> --dir <path>`, copy `<path>` to the offline host and set `model_cache_dir` to it. `--registry <host>` uses a mirror. The command prints the model directory and verifies it exactly as the server does.
+- **Limits of the hash check.** The helper hashes the model files before and after it loads them, not the exact bytes the backend reads; this is acceptable because VoidLLM refuses cache directories with group- or world-writable ancestors.
+- **Locking.** The per-entry lock that keeps two resolvers from working on the same cache entry is a no-op on non-Unix systems.
 - **Custom model.** `model_dir`, `model_file` and `model_kind` still work and are exclusive with `model`. Nothing is downloaded or checked against the catalog.
 - **Verify the artifact yourself:**
 

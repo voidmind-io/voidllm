@@ -135,10 +135,10 @@ jobs:
           COUNT=$(yq -r '.files | length' "$DEF")
           for i in $(seq 0 $((COUNT - 1))); do
             NAME=$(yq -r ".files[$i].name" "$DEF")
-            printf '%s\t%s\t%s\t%s\n' "$NAME" "$(yq -r ".files[$i].sha256" "$DEF")" "$(yq -r ".files[$i].size" "$DEF")" "$FILE_TYPE" >> "$EXPECTED"
+            printf '%s\t%s\t%s\t%s\n' "$NAME" "sha256:$(yq -r ".files[$i].sha256" "$DEF")" "$(yq -r ".files[$i].size" "$DEF")" "$FILE_TYPE" >> "$EXPECTED"
             ARGS+=("${NAME}:${FILE_TYPE}")
           done
-          printf '%s\t%s\t%s\t%s\n' "NOTICE.txt" "$(yq -r '.notice_sha256' "$DEF")" "$(stat -c %s "$WORK/NOTICE.txt")" "$LICENSE_TYPE" >> "$EXPECTED"
+          printf '%s\t%s\t%s\t%s\n' "NOTICE.txt" "sha256:$(yq -r '.notice_sha256' "$DEF")" "$(stat -c %s "$WORK/NOTICE.txt")" "$LICENSE_TYPE" >> "$EXPECTED"
           ARGS+=("NOTICE.txt:${LICENSE_TYPE}")
           sort -o "$EXPECTED" "$EXPECTED"
 
@@ -166,13 +166,15 @@ jobs:
           # Never sign content this definition does not describe: every layer
           # and the config must match, and there must be no other layer.
           ACTUAL="${RUNNER_TEMP}/actual.tsv"
-          jq -r '.layers[] | [.annotations["org.opencontainers.image.title"], (.digest | sub("^sha256:"; "")), (.size | tostring), .mediaType] | @tsv' \
+          jq -r '.layers[] | [.annotations["org.opencontainers.image.title"], .digest, (.size | tostring), .mediaType] | @tsv' \
             "${RUNNER_TEMP}/manifest.json" | sort > "$ACTUAL"
           if ! diff -u "$EXPECTED" "$ACTUAL"; then
             echo "::error::The layers of ${REF}@${DIGEST} do not match models/${MODEL}.yaml; refusing to sign. Remove the tag or fix the definition"
             exit 1
           fi
+          CONFIG_SIZE=$(stat -c %s "$WORK/artifact-config.json")
           if [ "$(jq -r '.config.digest' "${RUNNER_TEMP}/manifest.json")" != "$CONFIG_DIGEST" ] || \
+             [ "$(jq -r '.config.size' "${RUNNER_TEMP}/manifest.json")" != "$CONFIG_SIZE" ] || \
              [ "$(jq -r '.config.mediaType' "${RUNNER_TEMP}/manifest.json")" != "$CONFIG_TYPE" ]; then
             echo "::error::The config of ${REF}@${DIGEST} does not match this definition; refusing to sign"
             exit 1

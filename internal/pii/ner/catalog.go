@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -98,11 +99,20 @@ type catalogFile struct {
 // error when the catalog is malformed; the build tests keep that from
 // happening in a release.
 func Catalog() ([]Model, error) {
-	return loadCatalog()
+	models, err := loadCatalog()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Model, len(models))
+	for i, m := range models {
+		m.Labels = slices.Clone(m.Labels)
+		m.Files = slices.Clone(m.Files)
+		out[i] = m
+	}
+	return out, nil
 }
 
-// loadCatalog parses the embedded catalog once. Callers must not modify the
-// result.
+// loadCatalog parses the embedded catalog once. Catalog hands out copies.
 var loadCatalog = sync.OnceValues(func() ([]Model, error) { return parseCatalog(catalogJSON) })
 
 // LookupModel returns the catalog model with the given id.

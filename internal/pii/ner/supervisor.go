@@ -156,6 +156,11 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("find ner helper binary: %w", err)
 	}
+	if s.isStopped() {
+		return errStopped
+	}
+	_, statErr := os.Stat(s.opts.SocketDir)
+	existed := statErr == nil
 	dir, err := prepareSocketDir(s.opts.SocketDir)
 	if err != nil {
 		return err
@@ -166,6 +171,11 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
+		if !existed {
+			if rmErr := os.Remove(dir); rmErr != nil {
+				return errors.Join(errStopped, fmt.Errorf("remove socket directory: %w", rmErr))
+			}
+		}
 		return errStopped
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
@@ -186,6 +196,13 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		<-s.done
 		return fmt.Errorf("start ner helper: %w", ctx.Err())
 	}
+}
+
+// isStopped reports whether Stop has been called.
+func (s *Supervisor) isStopped() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopped
 }
 
 // Stop terminates the helper (SIGTERM, then SIGKILL after the grace period),

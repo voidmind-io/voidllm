@@ -143,8 +143,16 @@ func newHTTPClient(tlsCfg *tls.Config) *http.Client {
 			}
 			// The credential belongs to the registry host alone: not to
 			// another host, a subdomain or another port.
+			// Once dropped it stays dropped: the headers of the first request
+			// are copied again on every hop, so a later hop, even one back to
+			// the registry host, must not get it either.
 			if req.URL.Host != via[0].URL.Host {
 				req.Header.Del("Authorization")
+			}
+			for _, prev := range via[1:] {
+				if prev.URL.Host != via[0].URL.Host {
+					req.Header.Del("Authorization")
+				}
 			}
 			return nil
 		},
@@ -932,17 +940,23 @@ func parseChallenges(values []string) []challenge {
 // registry cannot send the client to another server.
 func (c *registryClient) authenticate(ctx context.Context, headers []string) error {
 	var fields map[string]string
+	var realm *url.URL
+	sawBearer := false
 	for _, ch := range parseChallenges(headers) {
-		if strings.EqualFold(ch.scheme, "Bearer") {
-			fields = ch.params
+		if !strings.EqualFold(ch.scheme, "Bearer") {
+			continue
+		}
+		sawBearer = true
+		u, err := url.Parse(ch.params["realm"])
+		if err == nil && u.Scheme == "https" && u.Host == c.host && u.User == nil {
+			fields, realm = ch.params, u
 			break
 		}
 	}
-	if fields == nil {
+	if !sawBearer {
 		return fmt.Errorf("%w: registry requires an unsupported login", ErrRegistry)
 	}
-	realm, err := url.Parse(fields["realm"])
-	if err != nil || realm.Scheme != "https" || realm.Host != c.host || realm.User != nil {
+	if realm == nil {
 		return fmt.Errorf("%w: registry token endpoint is not an https url on the registry host", ErrRegistry)
 	}
 	q := realm.Query()
