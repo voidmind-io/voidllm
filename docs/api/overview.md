@@ -269,9 +269,9 @@ Response `200`:
 ```
 
 - `coverage` says how many of the possible targets anonymize: `all`, `partial` or `none`. The targets are every deployment of the model and of the models in its fallback chain, resolved with the key's model access. `applies` is true when at least one target anonymizes. `unfiltered_targets` is only present for `partial` and counts the targets that receive the text unchanged (no names).
-- `reason` is the decision for the first candidate deployment: `ok`, `pii_disabled`, `model_private` or `pii_filter_off`. When `applies` is false, `messages` and `replacements` are empty.
-- `messages` has one entry per request message. Tool call arguments follow the content, one per line. `truncated: true` appears when more than 1000 replacements were found.
-- Previews have their own limit of 60 per minute and key, answered with `429` `preview_rate_limited` and a `Retry-After` header. They do not use up the request, token or budget limits.
+- `reason` follows `coverage`: `ok` for `all`, `partial` for `partial`, and for `none` the reason the targets share (`pii_disabled`, `model_private` or `pii_filter_off`) or `mixed_off` when they differ. When `applies` is false, `messages` and `replacements` are empty.
+- `messages` has one entry per request message. `tool_calls` arguments (and custom tool inputs) follow the content, one per line; the legacy `function_call` field is not shown. `truncated: true` appears when more than 1000 replacements were found.
+- Previews have their own limit of 60 per minute and key (in-memory, per process, over clock-aligned minutes, with a bound on the number of keys counted per minute), answered with `429` `preview_rate_limited` and a `Retry-After` header. They do not use up the request, token or budget limits.
 
 Other errors use the proxy's codes, for example `model_access_denied`, `pii_detector_unavailable` (503) and `pii_policy` (422). Responses are sent with `Cache-Control: no-store`.
 

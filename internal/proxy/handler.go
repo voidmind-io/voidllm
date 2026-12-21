@@ -46,9 +46,6 @@ import (
 // cycle between the proxy and router packages (router already imports proxy).
 type DeploymentPicker interface {
 	Pick(model Model) []Deployment
-	// Peek returns the candidates Pick would return, without changing any
-	// routing state such as the round-robin position.
-	Peek(model Model) []Deployment
 }
 
 // ProxyHandler forwards OpenAI-compatible requests to upstream LLM providers.

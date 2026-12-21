@@ -12178,7 +12178,7 @@ const docTemplate = `{
                     }
                 },
                 "reason": {
-                    "description": "Reason explains the decision for the first candidate deployment: one of\nok, pii_disabled, model_private and pii_filter_off.",
+                    "description": "Reason follows Coverage: ok for all, partial for partial, and for none\nthe common reason of the targets (pii_disabled, model_private or\npii_filter_off), or mixed_off when they differ.",
                     "type": "string",
                     "example": "ok"
                 },

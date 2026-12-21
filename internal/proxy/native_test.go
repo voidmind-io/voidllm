@@ -360,9 +360,6 @@ func TestNativeUsableModel(t *testing.T) {
 // stubPicker is a DeploymentPicker that returns the model's deployments as-is.
 type stubPicker struct{}
 
-// Peek returns the deployments of model unchanged.
-func (stubPicker) Peek(model Model) []Deployment { return model.Deployments }
-
 // Pick returns the deployments of model unchanged.
 func (stubPicker) Pick(model Model) []Deployment { return model.Deployments }
 

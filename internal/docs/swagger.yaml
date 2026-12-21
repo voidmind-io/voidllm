@@ -2935,8 +2935,9 @@ definitions:
         type: array
       reason:
         description: |-
-          Reason explains the decision for the first candidate deployment: one of
-          ok, pii_disabled, model_private and pii_filter_off.
+          Reason follows Coverage: ok for all, partial for partial, and for none
+          the common reason of the targets (pii_disabled, model_private or
+          pii_filter_off), or mixed_off when they differ.
         example: ok
         type: string
       replacements:
