@@ -70,3 +70,26 @@ dedicated to the public domain under CC0 1.0 Universal
 (https://creativecommons.org/publicdomain/zero/1.0/). No attribution is
 required; it is given here for transparency. The script scripts/genpiipacks
 regenerates the packs from the public QLever SPARQL endpoint.
+
+--------------------------------------------------------------------------------
+NER models (downloaded on demand, not part of the VoidLLM binary or images)
+--------------------------------------------------------------------------------
+
+VoidLLM can download the following models for the optional model based PII
+detector (settings.pii.ner.model). They are redistributed unchanged as signed
+OCI artifacts on ghcr.io/voidmind-io/models, from the pinned revisions below.
+Each model remains under the license of its authors; the notice is also
+published as a layer of every artifact.
+
+distilbert-multilingual-ner-int8
+  Source:   https://huggingface.co/Xenova/distilbert-base-multilingual-cased-ner-hrl
+  Revision: c2a4dbf593c57f47004c5bc2d3770d311aee9c43
+  License:  Academic Free License v3.0 (AFL-3.0)
+  An ONNX conversion of Davlan/distilbert-base-multilingual-cased-ner-hrl, a
+  fine-tuned distilbert-base-multilingual-cased.
+
+gliner-multi-pii-v1
+  Source:   https://huggingface.co/onnx-community/gliner_multi_pii-v1
+  Revision: 2e0397a7e8a250d76c37122232b3cbde42c8d629
+  License:  Apache License 2.0 (Apache-2.0)
+  An ONNX conversion of urchade/gliner_multi_pii-v1.

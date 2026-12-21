@@ -52,6 +52,7 @@ func main() {
 	flag.StringVar(&tokenFile, "token-file", "", "")
 	flag.StringVar(&modelDir, "model-dir", "", "")
 	flag.StringVar(&ignored, "kind", "", "")
+	flag.StringVar(&ignored, "expect-model-sha", "", "")
 	flag.StringVar(&ignored, "onnx", "", "")
 	flag.StringVar(&ignored, "ort-dir", "", "")
 	flag.IntVar(&ignoredInt, "workers", 0, "")

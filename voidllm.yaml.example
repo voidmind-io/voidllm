@@ -385,11 +385,14 @@ settings:
   #     - type: PASSPORT_NO
   #       regexp: '\b[A-Z]{1,3}[0-9]{6,9}\b'
   #   ner:                          # model based names, organizations, places (beta); needs the
-  #     enabled: false              # voidllm-ner helper, ONNX Runtime and a model directory
+  #     enabled: false              # voidllm-ner helper and ONNX Runtime; the model is downloaded once
   #     binary: voidllm-ner         # helper executable, looked up on PATH
-  #     model_dir: /models/distilbert-ner       # required when enabled
-  #     model_file: onnx/model_quantized.onnx   # empty: the only .onnx file of the directory
-  #     model_kind: tokcls          # tokcls or gliner
+  #     model: distilbert-multilingual-ner-int8   # catalog id (signed, verified); or gliner-multi-pii-v1
+  #     model_cache_dir: ""         # default: "ner-models" next to the SQLite file, else the user cache directory
+  #     registry: ""                # mirror host replacing ghcr.io (same repository path and digests)
+  #     # model_dir: /models/distilbert-ner     # a local model directory instead of "model" (custom model)
+  #     # model_file: onnx/model_quantized.onnx # only with model_dir
+  #     # model_kind: tokcls        # only with model_dir: tokcls or gliner
   #     ort_dir: ""                 # directory with libonnxruntime.so (empty: helper default /usr/lib)
   #     labels: [PERSON, ORG, LOCATION, ADDRESS]   # unsupported labels are dropped at start
   #     min_score: 0.5

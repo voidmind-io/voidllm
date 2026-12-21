@@ -22,6 +22,7 @@ Releases are built by the `release.yml` GitHub Actions workflow when a `v*` tag 
 | Binaries (linux, windows, darwin; amd64 and arm64) | GitHub release assets | Yes, through a cosign-signed `SHA256SUMS` file (sigstore bundle) and GitHub build provenance attestations (releases after 0.0.38) |
 | `SHA256SUMS` and `SHA256SUMS.sigstore.json` | GitHub release assets | Checksums of all archives, signed keyless with cosign (releases after 0.0.38) |
 | Standalone SBOMs (CycloneDX JSON): `voidllm-X.Y.Z.go.cdx.json`, `voidllm-X.Y.Z.ui.cdx.json` | GitHub release assets, including pre-releases | Yes, each with a `.sigstore.json` bundle (releases after 0.0.38) |
+| NER models | `ghcr.io/voidmind-io/models/<id>` | Yes, cosign keyless signature on the manifest digest. Published by hand by the `models.yml` workflow, not on a release |
 | Helm chart | GitHub release `voidllm-X.Y.Z` and OCI artifact `oci://ghcr.io/voidmind-io/charts/voidllm` (stable releases only) | OCI chart: cosign keyless signature on the pushed digest (releases after 0.0.38). The chart archive on the GitHub release is not signed |
 
 The signed checksums, attestations, standalone SBOMs and the OCI chart apply to releases built after this change, starting with the next version. Older releases keep their previous state: their binaries and the chart on the GitHub release are not signed, and they have no standalone SBOM. For those, use the container image.
@@ -102,6 +103,22 @@ For production, resolve the tag to a digest and verify and install by digest.
 Anonymous pulls of the chart need the GHCR package `charts/voidllm` to be public. GHCR creates new packages as private, so the maintainer sets the visibility to public once, after the first push.
 
 Artifact Hub reads the OCI repository; its `artifacthub.io` tag holds only the publisher metadata (repository ID and contact address), not a chart.
+
+## NER models
+
+The models of the PII detector (see [PII Anonymization](pii.md#model-detection-ner-beta)) are mirrored from their upstream source into OCI artifacts on `ghcr.io/voidmind-io/models/<id>`, so VoidLLM does not depend on Hugging Face at run time. The `models.yml` workflow (manual, `workflow_dispatch` only, minimal permissions) downloads every file at a pinned upstream revision, checks it against the SHA-256 and size in `models/<id>.yaml`, pushes it with ORAS as an OCI artifact (one layer per file, plus a license notice layer), signs the manifest keyless with cosign and prints the manifest digest. Models are never pushed by a release.
+
+- **What VoidLLM trusts:** the manifest digest that is part of the catalog inside the VoidLLM binary, and the SHA-256 and size of every file, which are part of it too. The binary is signed (see above), so the digest has the same trust as the code. VoidLLM fetches by digest only, verifies every blob while it is written, and checks the cached files again at every start. It contains no signature library for this.
+- **What you can verify yourself:** the cosign signature of the artifact, the licenses and the upstream revision (`models/<id>.yaml`, the `NOTICE.txt` layer and the repository `NOTICE`).
+
+```bash
+cosign verify \
+  --certificate-identity-regexp '^https://github.com/voidmind-io/voidllm/\.github/workflows/models\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/voidmind-io/models/distilbert-multilingual-ner-int8@sha256:<digest from catalog.json>
+```
+
+Anonymous pulls need the GHCR package `models/<id>` to be public. GHCR creates new packages as private, so the maintainer sets the visibility to public once after the first push.
 
 ## Standalone SBOMs
 

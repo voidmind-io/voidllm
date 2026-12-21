@@ -694,9 +694,12 @@ settings:
     ner:
       enabled: false            # default false; needs the helper, ONNX Runtime and a model
       binary: voidllm-ner       # helper executable, looked up on PATH
-      model_dir: /models/distilbert-ner   # required when enabled
-      model_file: onnx/model_quantized.onnx   # empty: the only .onnx file of the directory
-      model_kind: tokcls        # tokcls or gliner
+      model: distilbert-multilingual-ner-int8   # catalog id; downloaded once, signed. Or gliner-multi-pii-v1
+      model_cache_dir: ""       # default: "ner-models" next to the SQLite file, else the user cache directory
+      registry: ""              # mirror host replacing ghcr.io (same repository path and digests)
+      # model_dir: /models/distilbert-ner   # a local model directory instead of "model" (custom model)
+      # model_file: onnx/model_quantized.onnx   # only with model_dir; empty: the only .onnx file
+      # model_kind: tokcls      # only with model_dir: tokcls or gliner
       ort_dir: ""               # directory with libonnxruntime.so; empty: helper default (/usr/lib)
       labels: [PERSON, ORG, LOCATION, ADDRESS]   # labels the model does not support are dropped at start
       min_score: 0.5            # minimum score of a model span
@@ -728,11 +731,14 @@ settings:
 | `settings.pii.gazetteer.dirs[]` | none | Directories of `*.txt` term files. The file format, including the optional `# role:` and `# match:` headers, is described in [PII Anonymization](security/pii.md#extending-the-lists). |
 | `settings.pii.gazetteer.terms[]` | none | Inline term sets with a required `type` and a list of `values`. |
 | `settings.pii.gazetteer.options.case_insensitive` | `true` | Case folding for the term lists. The word-level packs always require a capitalized word. |
-| `settings.pii.ner.enabled` | `false` | Starts the `voidllm-ner` helper and adds model detection of names, organizations and places to the rules (beta). Requires `settings.pii.enabled`. VoidLLM does not start when the helper cannot start. A request that needs anonymization is rejected with `503` while the helper is unavailable, and `/readyz` reports not ready. |
+| `settings.pii.ner.enabled` | `false` | Starts the `voidllm-ner` helper and adds model detection of names, organizations and places to the rules (beta). Requires `settings.pii.enabled`. With `model_dir`, VoidLLM does not start when the helper cannot start. With a catalog `model` the download and the helper start run in the background. A request that needs anonymization is rejected with `503` while the helper is unavailable (this includes the time of the first download), and `/readyz` reports not ready. |
 | `settings.pii.ner.binary` | `voidllm-ner` | The helper executable, a path or a name on `PATH`. |
-| `settings.pii.ner.model_dir` | none | Model directory with `config.json`, `tokenizer.json` and the ONNX file. Required when NER is enabled; must exist. |
-| `settings.pii.ner.model_file` | empty | ONNX file relative to `model_dir`. Empty means the only `.onnx` file of the directory. |
-| `settings.pii.ner.model_kind` | `tokcls` | `tokcls` (token classification, for example DistilBERT NER) or `gliner`. |
+| `settings.pii.ner.model` | `distilbert-multilingual-ner-int8` | Id of a vetted model from the built-in catalog (`distilbert-multilingual-ner-int8`, `gliner-multi-pii-v1`). Downloaded once as a signed OCI artifact, by pinned digest, and verified at every start. Exclusive with `model_dir`; the default applies only when `model_dir` is unset. See [Model detection](security/pii.md#model-detection-ner-beta). |
+| `settings.pii.ner.model_cache_dir` | empty | Absolute directory for downloaded models, created with mode `0700`. Empty: `ner-models` next to the SQLite file, otherwise `voidllm/ner-models` in the user cache directory. Only with `model`. |
+| `settings.pii.ner.registry` | empty | Host (and optional port, lowercase, no scheme or path) that replaces `ghcr.io` for the download, for a mirror with the same repository path and digests. Only with `model`. |
+| `settings.pii.ner.model_dir` | none | A local model directory with `config.json`, `tokenizer.json` and the ONNX file, used instead of a catalog model (custom model). Must exist. Exclusive with `model`. |
+| `settings.pii.ner.model_file` | empty | ONNX file relative to `model_dir`. Empty means the only `.onnx` file of the directory. Only valid with `model_dir`. |
+| `settings.pii.ner.model_kind` | `tokcls` | With `model_dir`: `tokcls` (token classification, for example DistilBERT NER) or `gliner`. A catalog model brings its own kind. |
 | `settings.pii.ner.ort_dir` | empty | Directory with `libonnxruntime.so`. Empty keeps the helper default (`/usr/lib`). |
 | `settings.pii.ner.labels[]` | `PERSON`, `ORG`, `LOCATION`, `ADDRESS` | Entity labels to request. Labels the model does not support are dropped at start and logged. |
 | `settings.pii.ner.min_score` | `0.5` | Minimum score of a model span, above 0 and at most 1. |

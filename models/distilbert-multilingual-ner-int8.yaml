@@ -1,0 +1,29 @@
+# Publishing input of the model artifact ghcr.io/voidmind-io/models/distilbert-multilingual-ner-int8.
+# Run the "models" workflow with this id. The catalog in
+# internal/pii/ner/catalog.json must list the same files; a test keeps both in
+# step.
+id: distilbert-multilingual-ner-int8
+kind: tokcls
+repo: Xenova/distilbert-base-multilingual-cased-ner-hrl
+revision: c2a4dbf593c57f47004c5bc2d3770d311aee9c43
+license: AFL-3.0
+onnx_file: onnx/model_quantized.onnx
+# Published as NOTICE.txt in its own layer.
+notice: models/distilbert-multilingual-ner-int8.NOTICE.txt
+notice_sha256: a127534409d56a009922025ec5f729be9f2eca103037b94e4604e8ad42460e1e
+files:
+  - name: config.json
+    sha256: 38847be4dc6699b1218a749ed69f888c2ccc7b4deba98e3c4a1cac8cb34d54c8
+    size: 927
+  - name: onnx/model_quantized.onnx
+    sha256: 24a0b98f4dd4cd92842f5a541272f86f760225a64a29928eddef14bdb2edb986
+    size: 135359829
+  - name: special_tokens_map.json
+    sha256: b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3
+    size: 125
+  - name: tokenizer.json
+    sha256: bf1b59b7b11c95f194f51708d918eea378e09d05f84c0e1656dc5180e8117088
+    size: 2919362
+  - name: tokenizer_config.json
+    sha256: 2d61ce6c7646881e0e7ef08e3b5dd655a19553ab85c41b1a3c27090a63ff6f49
+    size: 373

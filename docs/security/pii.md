@@ -181,7 +181,7 @@ The rules and lists find names by wording and by lists. A model finds names, org
 
 ### Activation
 
-VoidLLM starts the helper `voidllm-ner` itself and talks to it over a private Unix socket. You need the helper binary, the ONNX Runtime library and a model directory; how to build and obtain them is described in [NER detection helper](../pii-ner.md). Models are not part of any image. Then:
+VoidLLM starts the helper `voidllm-ner` itself and talks to it over a private Unix socket. You need the helper binary and the ONNX Runtime library; how to build and obtain them is described in [NER detection helper](../pii-ner.md). The model is chosen by id from a built-in catalog and is downloaded once, on first activation. Models are not part of any image. Then:
 
 ```yaml
 settings:
@@ -189,12 +189,51 @@ settings:
     enabled: true
     ner:
       enabled: true
-      model_dir: /models/distilbert-ner       # required
-      model_file: onnx/model_quantized.onnx   # when the directory holds several .onnx files
-      ort_dir: /opt/onnxruntime/lib           # directory with libonnxruntime.so
+      model: distilbert-multilingual-ner-int8   # default; or gliner-multi-pii-v1
+      ort_dir: /opt/onnxruntime/lib             # directory with libonnxruntime.so
 ```
 
-Every key is listed in the [configuration reference](../configuration.md#pii-anonymization). VoidLLM refuses to start when the helper cannot start (wrong path, no model, no ONNX Runtime); the log names a fixed status code such as `model_load_failed` or `ort_unavailable`, never the helper's own output. At start it asks the helper which labels its model supports and drops the others from the request: the default labels `PERSON`, `ORG`, `LOCATION` and `ADDRESS` become `PERSON`, `ORG` and `LOCATION` for DistilBERT, which has no address label. The log names the dropped labels.
+The catalog models:
+
+| Id | Kind | License | Use |
+|---|---|---|---|
+| `distilbert-multilingual-ner-int8` (default) | token classification, INT8 | AFL-3.0 | CPU; labels `PERSON`, `ORG`, `LOCATION`; about 140 MB |
+| `gliner-multi-pii-v1` | GLiNER, fp32 | Apache-2.0 | best quality, mainly for a GPU; labels `PERSON`, `ORG`, `LOCATION`, `ADDRESS`; about 1.2 GB |
+
+#### Where the model comes from
+
+Each catalog model is a signed OCI artifact on `ghcr.io/voidmind-io/models/<id>`, built from a pinned upstream revision by the `models` workflow of this repository. VoidLLM has no run time dependency on Hugging Face. The binary carries the manifest digest of every model and the SHA-256 and size of every file. The download works like this:
+
+1. VoidLLM asks `ghcr.io` for an anonymous pull token, then fetches the manifest **by its pinned digest** and the files by their digests. Nothing is fetched by tag.
+2. Every blob is checked against its digest while it is written, and against the hash and size in the catalog. File names come from the catalog only, never from the registry. A file larger than its catalog size is refused.
+3. The files are written to a temporary directory inside the cache and moved to `<cache>/<id>@sha256-<digest>/` with one rename. An aborted or failed download leaves no model directory. Failed requests are retried with backoff.
+4. **On every start**, the files of a cached model are hashed again and compared with the catalog, and a directory with a missing, changed or additional file is removed and fetched again. Measured here, hashing the 1.16 GB GLiNER file takes about 0.8 s, and the whole DistilBERT model about 60 ms (warm file cache; a cold disk takes longer).
+
+5. **The helper checks what it loads.** VoidLLM passes the model hash of the catalog (`-expect-model-sha`) to the helper, which hashes the files it opens, before and after it creates its inference sessions, and refuses to start on a mismatch (`model_hash_mismatch`). A model directory swapped after VoidLLM verified it is therefore not served. In addition VoidLLM refuses a cache directory that is not owned by you, that group or others can write to, or whose parents can be replaced by someone else (a parent writable by group or others, or owned by another user; a sticky directory such as `/tmp` is accepted only for a private `0700` cache directory), and a model directory that is a symlink. Resolvers of the same cache serialize on a lock file.
+
+The digest is the trust anchor and is part of the signed VoidLLM binary, so VoidLLM needs no signature library for this. The cosign signature of the artifact is for you: see [Verify a model](#verify-a-model).
+
+The helper starts after the model is verified. While the model downloads, `/readyz` reports `"pii_detector": "down"` and requests that need anonymization are refused with `503`, the same fail-closed behavior as a helper that is down. A registry error is retried with a delay that starts at 30 s and doubles up to 10 minutes; a failed integrity check is not retried and leaves the detector down until you fix the cause and restart. A catalog model whose digest is not pinned in the running build cannot be downloaded: VoidLLM refuses to start and names `model_dir` as the alternative.
+
+#### Cache, mirror and offline use
+
+- **`model_cache_dir`** is where models are kept. Default: a `ner-models` directory next to the SQLite file, otherwise `voidllm/ner-models` in the user cache directory. It is created with mode `0700`; VoidLLM refuses a directory that group or others can write to.
+- **`registry`** replaces the host `ghcr.io`, for an internal mirror such as Harbor. The repository path (`voidmind-io/models/<id>`) and the digest stay the same, so mirror the artifact with `oras copy` or `crane copy` by digest. The token endpoint of the mirror must be on the mirror host. `HTTPS_PROXY` and `NO_PROXY` apply.
+- **Offline**: `voidllm ner pull --model <id> --dir <path>` downloads and verifies a model into `<path>`, in the same layout the server uses. Copy that directory to the offline host and set `model_cache_dir` to it. The server looks for `<id>@sha256-<digest>` in it, hashes every file against the catalog at start, and never reaches the network when they match.
+- **Custom model**: `model_dir` (with `model_file` and `model_kind`) uses a model directory you provide instead of a catalog model. It is exclusive with `model`; the helper loads it as before, and neither the download nor the catalog checks apply. You are responsible for that model and its license.
+
+#### Verify a model
+
+```bash
+cosign verify \
+  --certificate-identity-regexp '^https://github.com/voidmind-io/voidllm/\.github/workflows/models\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/voidmind-io/models/distilbert-multilingual-ner-int8@sha256:<digest>
+```
+
+The digests are in `internal/pii/ner/catalog.json`. The licenses and sources of the models are in the `NOTICE` file of the repository and in the `NOTICE.txt` layer of every artifact.
+
+Every key is listed in the [configuration reference](../configuration.md#pii-anonymization). With a local `model_dir`, VoidLLM refuses to start when the helper cannot start (wrong path, no model, no ONNX Runtime); with a catalog model the helper starts in the background as described above, and a failure leaves the detector down with a fixed reason in the log (`not_published`, `integrity`, `storage`, `registry`, `helper_start`). The helper's status codes such as `model_load_failed` or `ort_unavailable` are logged, never its own output. At start it asks the helper which labels its model supports and drops the others from the request: the default labels `PERSON`, `ORG`, `LOCATION` and `ADDRESS` become `PERSON`, `ORG` and `LOCATION` for DistilBERT, which has no address label. The log names the dropped labels.
 
 ### What it detects
 

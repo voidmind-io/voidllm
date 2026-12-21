@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -42,17 +43,9 @@ func nerSocketDir(cfg config.PIINERConfig, db config.DatabaseConfig, getenv func
 			return dir, nil
 		}
 	}
-	if db.Driver == "sqlite" || db.Driver == "" {
-		dsn := strings.TrimPrefix(db.DSN, "file:")
-		if i := strings.IndexByte(dsn, '?'); i >= 0 {
-			dsn = dsn[:i]
-		}
-		if dsn != "" && dsn != ":memory:" {
-			if abs, err := filepath.Abs(dsn); err == nil {
-				if dir := filepath.Join(filepath.Dir(abs), "ner"); ner.SocketDirFits(dir) {
-					return dir, nil
-				}
-			}
+	if base, ok := sqliteDir(db); ok {
+		if dir := filepath.Join(base, "ner"); ner.SocketDirFits(dir) {
+			return dir, nil
 		}
 	}
 	dir, err := os.MkdirTemp("", "voidllm-ner-")
@@ -62,10 +55,47 @@ func nerSocketDir(cfg config.PIINERConfig, db config.DatabaseConfig, getenv func
 	return dir, nil
 }
 
+// sqliteDir returns the directory of the SQLite database file, or false when
+// the database is not a file based SQLite one.
+func sqliteDir(db config.DatabaseConfig) (string, bool) {
+	if db.Driver != "sqlite" && db.Driver != "" {
+		return "", false
+	}
+	dsn := strings.TrimPrefix(db.DSN, "file:")
+	if i := strings.IndexByte(dsn, '?'); i >= 0 {
+		dsn = dsn[:i]
+	}
+	if dsn == "" || dsn == ":memory:" {
+		return "", false
+	}
+	abs, err := filepath.Abs(dsn)
+	if err != nil {
+		return "", false
+	}
+	return filepath.Dir(abs), true
+}
+
+// nerModelCacheDir returns the directory for downloaded models: the
+// configured one; else a "ner-models" directory next to the SQLite database
+// file; else a "voidllm/ner-models" directory in the user cache directory.
+func nerModelCacheDir(cfg config.PIINERConfig, db config.DatabaseConfig) (string, error) {
+	if cfg.ModelCacheDir != "" {
+		return cfg.ModelCacheDir, nil
+	}
+	if dir, ok := sqliteDir(db); ok {
+		return filepath.Join(dir, "ner-models"), nil
+	}
+	return ner.DefaultCacheDir()
+}
+
 // startPIINER starts the managed NER helper and adds model detection to
 // engine. It returns the service that stops the helper; the caller owns it.
-// A helper that cannot start is a startup error: running without it would
-// silently drop the model detection the operator asked for.
+// With a local model directory a helper that cannot start is a startup error:
+// running without it would silently drop the model detection the operator
+// asked for. With a catalog model the download and the helper start run in
+// the background; until they are done the service is not ready and requests
+// that need detection fail closed. A model without a pinned digest is a
+// startup error.
 func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg config.DatabaseConfig, engine *pii.Engine, log *slog.Logger) (*ner.Service, error) {
 	n := cfg.NER
 	socketDir, err := nerSocketDir(n, dbCfg, os.Getenv)
@@ -75,6 +105,19 @@ func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg
 	neverMask, err := pii.NewNeverMask(n.NeverMask)
 	if err != nil {
 		return nil, err
+	}
+	var catalogModel ner.Model
+	if n.ModelDir == "" {
+		catalogModel, err = ner.LookupModel(n.Model)
+		if err != nil {
+			return nil, err
+		}
+		if err := catalogModel.CheckPublished(); err != nil {
+			return nil, err
+		}
+		if _, err := exec.LookPath(n.Binary); err != nil {
+			return nil, fmt.Errorf("find ner helper binary: %w", err)
+		}
 	}
 	sup := ner.NewSupervisor(ner.SupervisorOptions{
 		Binary:    n.Binary,
@@ -101,16 +144,35 @@ func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg
 		nerCache = ner.NewCache(secret, ner.CacheOptions{TTL: n.Cache.TTL, MaxEntries: n.Cache.MaxEntries})
 		crypto.ZeroKey(secret)
 	}
-	if err := sup.Start(ctx); err != nil {
-		if nerCache != nil {
-			nerCache.Close()
+	svcOpts := ner.ServiceOptions{Timeout: n.Timeout, Cache: nerCache}
+	var svc *ner.Service
+	modelKind := n.ModelKind
+	if n.ModelDir == "" {
+		cacheDir, err := nerModelCacheDir(n, dbCfg)
+		if err != nil {
+			if nerCache != nil {
+				nerCache.Close()
+			}
+			return nil, err
 		}
-		return nil, fmt.Errorf("start ner helper: %w", err)
+		modelKind = catalogModel.Kind
+		resolve := func(ctx context.Context) (ner.ResolvedModel, error) {
+			return ner.Resolve(ctx, catalogModel, ner.FetchOptions{
+				CacheDir: cacheDir,
+				Registry: n.Registry,
+				Log:      log,
+			})
+		}
+		svc = ner.NewDeferredService(sup, resolve, svcOpts, log)
+	} else {
+		if err := sup.Start(ctx); err != nil {
+			if nerCache != nil {
+				nerCache.Close()
+			}
+			return nil, fmt.Errorf("start ner helper: %w", err)
+		}
+		svc = ner.NewService(sup, svcOpts)
 	}
-	svc := ner.NewService(sup, ner.ServiceOptions{
-		Timeout: n.Timeout,
-		Cache:   nerCache,
-	})
 	engine.WithModel(svc, pii.ModelOptions{
 		Lexicon:            lex,
 		CommonWordMinScore: n.CommonWordMinScore,
@@ -118,7 +180,8 @@ func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg
 		DisableContextRule: !n.ContextRuleEnabled(),
 	})
 	log.LogAttrs(ctx, slog.LevelInfo, "pii ner detection enabled (beta)",
-		slog.String("model_kind", n.ModelKind),
+		slog.String("model", n.Model),
+		slog.String("model_kind", modelKind),
 		slog.Int("labels", len(n.Labels)),
 		slog.Bool("cache", n.Cache.IsEnabled()),
 		slog.Int("never_mask", len(n.NeverMask)),

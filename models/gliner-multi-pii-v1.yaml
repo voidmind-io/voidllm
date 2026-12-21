@@ -1,0 +1,35 @@
+# Publishing input of the model artifact ghcr.io/voidmind-io/models/gliner-multi-pii-v1.
+# Run the "models" workflow with this id. The catalog in
+# internal/pii/ner/catalog.json must list the same files; a test keeps both in
+# step.
+id: gliner-multi-pii-v1
+kind: gliner
+repo: onnx-community/gliner_multi_pii-v1
+revision: 2e0397a7e8a250d76c37122232b3cbde42c8d629
+license: Apache-2.0
+onnx_file: onnx/model.onnx
+# Published as NOTICE.txt in its own layer.
+notice: models/gliner-multi-pii-v1.NOTICE.txt
+notice_sha256: d22859397c0a58ce967e44c9b64b76686f73f958ef770e87ee459323e4fac8e0
+files:
+  - name: added_tokens.json
+    sha256: 030e747c4ca7992a3ac794c6fda9919352c88ae722e85178217cd083b450078d
+    size: 86
+  - name: config.json
+    sha256: 8aece71b73ca0fbd6dd121ad755deb736e7757d053ced523c2e4959ff446d3f5
+    size: 28
+  - name: gliner_config.json
+    sha256: 69e141f7fe1864e0d81ab0e542c68387d588db62393bcd93b471d54dcf0f5c16
+    size: 732
+  - name: onnx/model.onnx
+    sha256: 7704865e414f24591da6aee08716a25677855bc8a84af81396d90e40df1e68d2
+    size: 1157129714
+  - name: special_tokens_map.json
+    sha256: 9463f61e1b109a8eb4688b829260d7c6b1e6dff04c98ff7269bb89e2b92369b9
+    size: 286
+  - name: tokenizer.json
+    sha256: 914bd3c8fb7b525af9e23b60d0ec7b1248ddb2b99014efd9c02ebeb022f8cab7
+    size: 16331948
+  - name: tokenizer_config.json
+    sha256: 78f866883daf7ee2bc400200a155cdbe9116ed0a6ed597ff573ea2c9862a89a6
+    size: 1806

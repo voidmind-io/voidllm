@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -150,5 +151,31 @@ func TestHashModelCoversEveryInferenceAsset(t *testing.T) {
 	h2, _ := HashModel(cfg, onnx)
 	if h1 == h2 {
 		t.Error("the encoding is not length prefixed")
+	}
+}
+
+func TestOpenRefusesUnexpectedModelHash(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{"model.onnx": "weights", "config.json": "{}"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := Config{Dir: dir, Kind: KindTokCls, Workers: 1, Threads: 1, ChunkTokens: 400, OverlapTokens: 64}
+	want, err := HashModel(cfg, filepath.Join(dir, "model.onnx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ExpectSHA256 = want[:63] + "0"
+	if want[63] == '0' {
+		cfg.ExpectSHA256 = want[:63] + "1"
+	}
+	_, err = Open(context.Background(), cfg)
+	if err == nil || !strings.Contains(err.Error(), "model hash does not match") {
+		t.Fatalf("Open with a wrong expected hash = %v, want a hash mismatch error", err)
+	}
+	cfg.ExpectSHA256 = "not-hex"
+	if _, err = Open(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "expected model hash") {
+		t.Fatalf("Open with a malformed expected hash = %v", err)
 	}
 }

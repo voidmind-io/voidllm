@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -50,6 +51,11 @@ type Config struct {
 	// GLiNERThreshold is the decode floor of a GLiNER model. Requests with a
 	// lower min_score cannot see spans below it.
 	GLiNERThreshold float64
+	// ExpectSHA256 is the model hash (see HashModel) the loaded files must
+	// have. When set, Open refuses a model that hashes differently, both
+	// before and after the inference sessions are created, so files swapped
+	// after the caller checked them are not loaded. Empty disables the check.
+	ExpectSHA256 string
 }
 
 // Loaded is an opened model.
@@ -179,6 +185,21 @@ func HashModel(cfg Config, onnxPath string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// checkExpected compares the hash of the model files with the expected one in
+// constant time. An empty expectation accepts every model.
+func checkExpected(expect, got string) error {
+	if expect == "" {
+		return nil
+	}
+	if len(expect) != 64 {
+		return errors.New("expected model hash must be 64 hex characters")
+	}
+	if subtle.ConstantTimeCompare([]byte(expect), []byte(got)) != 1 {
+		return errors.New("model hash does not match the expected hash")
+	}
+	return nil
+}
+
 // ValidateChunking checks the window settings of a token-classification
 // model. The overlap must be 0 (no overlap) or at least 2: with an overlap of
 // 1 no entity is guaranteed to lie inside a single window.
@@ -216,6 +237,9 @@ func Open(ctx context.Context, cfg Config) (*Loaded, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkExpected(cfg.ExpectSHA256, sum); err != nil {
+		return nil, err
+	}
 	rel, err := filepath.Rel(cfg.Dir, onnxPath)
 	if err != nil {
 		return nil, fmt.Errorf("relative onnx path: %w", err)
@@ -223,6 +247,16 @@ func Open(ctx context.Context, cfg Config) (*Loaded, error) {
 	be, err := openBackend(ctx, cfg, rel)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.ExpectSHA256 != "" {
+		// The files were read again by the runtime: hash what is on disk now.
+		again, err := HashModel(cfg, onnxPath)
+		if err == nil {
+			err = checkExpected(cfg.ExpectSHA256, again)
+		}
+		if err != nil {
+			return nil, errors.Join(err, be.close())
+		}
 	}
 	name := cfg.Name
 	if name == "" {
