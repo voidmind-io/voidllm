@@ -28,11 +28,17 @@ import {
 } from '../lib/attachments'
 import type { Attachment } from '../lib/attachments'
 import {
-  PII_BADGE,
   PII_PREVIEW_ENDPOINT,
   PII_PREVIEW_STORAGE_KEY,
 } from '../lib/piiPreview'
-import type { PiiPreviewError, PiiPreviewReason, PiiPreviewResponse, PiiReplacement } from '../lib/piiPreview'
+import { PII_PREVIEW_RATE_LIMITED, effectiveCoverage, piiBadgeFor, piiInfoLine, piiPartialText } from '../lib/piiPreview'
+import type {
+  PiiPreviewCoverage,
+  PiiPreviewError,
+  PiiPreviewReason,
+  PiiPreviewResponse,
+  PiiReplacement,
+} from '../lib/piiPreview'
 
 interface AvailableModel {
   name: string
@@ -55,8 +61,18 @@ interface ChatMessage {
 }
 
 type PreviewEntry =
-  | { kind: 'ok'; text: string; replacements: PiiReplacement[]; truncated: boolean }
-  | { kind: 'error'; error: PiiPreviewError }
+  | {
+      kind: 'ok'
+      model: string
+      applies: boolean
+      reason: PiiPreviewReason
+      coverage: PiiPreviewCoverage
+      unfilteredTargets: number
+      text: string
+      replacements: PiiReplacement[]
+      truncated: boolean
+    }
+  | { kind: 'error'; model: string; error: PiiPreviewError }
 
 interface UsageInfo {
   prompt_tokens: number
@@ -228,18 +244,38 @@ function ConfigLabel({ htmlFor, children }: { htmlFor?: string; children: React.
   )
 }
 
-function PreviewBlock({ entry, requestFailed }: { entry: PreviewEntry; requestFailed: boolean }) {
-  if (entry.kind === 'ok') {
-    return <PiiPreview text={entry.text} replacements={entry.replacements} truncated={entry.truncated} />
+function PreviewBlock({ entry, chatErrorCode }: { entry: PreviewEntry; chatErrorCode: string | null }) {
+  if (entry.kind === 'error') {
+    const { error } = entry
+    let text: string
+    if (error.status === 503 && chatErrorCode === 'pii_detector_unavailable') {
+      text = 'PII detection unavailable, nothing was sent to the provider'
+    } else if (error.code === PII_PREVIEW_RATE_LIMITED) {
+      text = 'Preview paused: too many previews, try again in a minute'
+    } else {
+      text = `Preview unavailable: ${error.message}`
+    }
+    return (
+      <p className="max-w-[80%] text-xs text-text-tertiary" role="status">
+        {text}
+      </p>
+    )
   }
-  const { error } = entry
-  const detectorDown = error.status === 503 && requestFailed
+  const coverage = effectiveCoverage(entry)
+  if (!entry.applies) {
+    return (
+      <p className="max-w-[80%] text-xs text-text-tertiary" role="status">
+        {piiInfoLine(entry.reason)}
+      </p>
+    )
+  }
   return (
-    <p className="max-w-[80%] text-xs text-text-tertiary" role="status">
-      {detectorDown
-        ? 'PII detection unavailable, nothing was sent to the provider'
-        : `Preview unavailable: ${error.message}`}
-    </p>
+    <PiiPreview
+      text={entry.text}
+      replacements={entry.replacements}
+      truncated={entry.truncated}
+      warning={coverage === 'partial' ? piiPartialText(entry.unfilteredTargets) : undefined}
+    />
   )
 }
 
@@ -256,6 +292,10 @@ function asNonEmptyString(value: unknown): string | null {
 }
 
 async function errorMessageFromResponse(res: Response): Promise<string> {
+  return (await errorInfoFromResponse(res)).message
+}
+
+async function errorInfoFromResponse(res: Response): Promise<{ message: string; code: string | null }> {
   const text = await res.text().catch(() => '')
   let parsed: unknown = null
   try {
@@ -268,7 +308,10 @@ async function errorMessageFromResponse(res: Response): Promise<string> {
     asNonEmptyString((parsed as { error?: { message?: unknown } } | null)?.error?.message) ??
     asNonEmptyString((parsed as { message?: unknown } | null)?.message) ??
     textFallback
-  return raw.length > 200 ? raw.slice(0, 200) + '...' : raw
+  return {
+    message: raw.length > 200 ? raw.slice(0, 200) + '...' : raw,
+    code: asNonEmptyString((parsed as { error?: { code?: unknown } } | null)?.error?.code),
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -310,8 +353,7 @@ export default function PlaygroundPage() {
     () => localStorage.getItem(PII_PREVIEW_STORAGE_KEY) === 'true',
   )
   const [previews, setPreviews] = useState<Record<string, PreviewEntry>>({})
-  const [piiReason, setPiiReason] = useState<PiiPreviewReason | null>(null)
-  const [failedIds, setFailedIds] = useState<Record<string, true>>({})
+  const [chatErrorCodes, setChatErrorCodes] = useState<Record<string, string>>({})
 
   // Embedding state
   const [embedInput, setEmbedInput] = useState('')
@@ -386,6 +428,15 @@ export default function PlaygroundPage() {
   const modelReady = effectiveModel !== '' && (!isPatternModel || (concreteId.trim() !== '' && concreteIdError === null))
   const requestModel = isPatternModel ? concreteId.trim() : effectiveModel
 
+  // The badge reflects the latest user message only, and only while the
+  // model it was previewed for is still selected.
+  const latestUserId = [...chatHistory].reverse().find((m) => m.role === 'user')?.id
+  const latestEntry = latestUserId !== undefined ? previews[latestUserId] : undefined
+  const latestPreview =
+    latestEntry !== undefined && latestEntry.kind === 'ok' && latestEntry.model === requestModel
+      ? latestEntry
+      : null
+
   const modelOptions: SelectOption[] = tabModels.map((m) => ({
     value: m.name,
     label: m.name,
@@ -425,7 +476,7 @@ export default function PlaygroundPage() {
       invalidatePreparation()
       setChatHistory([])
       setPreviews({})
-      setFailedIds({})
+      setChatErrorCodes({})
       setAttachments([])
       attachmentsRef.current = []
       setLastUsage(null)
@@ -437,13 +488,20 @@ export default function PlaygroundPage() {
     localStorage.setItem(PII_PREVIEW_STORAGE_KEY, String(on))
   }
 
-  function markFailed(id: string) {
-    setFailedIds((prev) => ({ ...prev, [id]: true }))
+  function markFailed(id: string, code: string | null = null) {
+    setChatErrorCodes((prev) => ({ ...prev, [id]: code ?? 'unknown' }))
   }
 
   // Fire-and-forget: runs in parallel with the real request and never
   // affects it. Failures are stored per message and rendered separately.
-  async function runPiiPreview(messageId: string, body: string, messageIndex: number, token: string) {
+  async function runPiiPreview(
+    messageId: string,
+    body: string,
+    messageIndex: number,
+    token: string,
+    signal: AbortSignal,
+    previewModel: string,
+  ) {
     try {
       const res = await fetch(PII_PREVIEW_ENDPOINT, {
         method: 'POST',
@@ -452,6 +510,7 @@ export default function PlaygroundPage() {
           Authorization: `Bearer ${token}`,
         },
         body,
+        signal,
       })
       if (!res.ok) {
         const text = await res.text().catch(() => '')
@@ -469,30 +528,37 @@ export default function PlaygroundPage() {
           code,
           message: message || text.trim().slice(0, 200) || `HTTP ${res.status}`,
         }
-        setPreviews((prev) => ({ ...prev, [messageId]: { kind: 'error', error } }))
+        if (signal.aborted) return
+        setPreviews((prev) => ({ ...prev, [messageId]: { kind: 'error', model: previewModel, error } }))
         return
       }
       const data = (await res.json()) as PiiPreviewResponse
-      setPiiReason(data.reason)
-      if (data.applies) {
-        const text = data.messages?.[messageIndex]?.text
-        if (typeof text === 'string') {
-          setPreviews((prev) => ({
-            ...prev,
-            [messageId]: {
-              kind: 'ok',
-              text,
-              replacements: data.replacements ?? [],
-              truncated: data.truncated === true,
-            },
-          }))
-        }
-      }
+      if (signal.aborted) return
+      const text = data.messages?.[messageIndex]?.text ?? ''
+      setPreviews((prev) => ({
+        ...prev,
+        [messageId]: {
+          kind: 'ok',
+          model: previewModel,
+          applies: data.applies,
+          reason: data.reason,
+          coverage: data.coverage,
+          unfilteredTargets: data.unfiltered_targets ?? 0,
+          text,
+          replacements: data.replacements ?? [],
+          truncated: data.truncated === true,
+        },
+      }))
     } catch (err) {
+      if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return
       const message = err instanceof Error ? err.message : 'Request failed'
       setPreviews((prev) => ({
         ...prev,
-        [messageId]: { kind: 'error', error: { status: 0, code: 'network', message: message.slice(0, 200) } },
+        [messageId]: {
+          kind: 'error',
+          model: previewModel,
+          error: { status: 0, code: 'network', message: message.slice(0, 200) },
+        },
       }))
     }
   }
@@ -635,7 +701,7 @@ export default function PlaygroundPage() {
     const startTime = Date.now()
 
     if (piiPreviewOn) {
-      void runPiiPreview(userMessage.id, requestBody, messages.length - 1, token)
+      void runPiiPreview(userMessage.id, requestBody, messages.length - 1, token, controller.signal, requestModel)
     }
 
     try {
@@ -659,10 +725,10 @@ export default function PlaygroundPage() {
       }
 
       if (!res.ok) {
-        const msg = await errorMessageFromResponse(res)
+        const info = await errorInfoFromResponse(res)
         if (controller.signal.aborted) return
-        markFailed(userMessage.id)
-        setError(msg)
+        markFailed(userMessage.id, info.code)
+        setError(info.message)
         return
       }
 
@@ -910,7 +976,7 @@ export default function PlaygroundPage() {
               <Select
                 options={modelOptions}
                 value={effectiveModel}
-                onChange={(v) => { setModel(v); setConcreteId(null); setPiiReason(null) }}
+                onChange={(v) => { setModel(v); setConcreteId(null) }}
                 placeholder={
                   modelsData
                     ? modelOptions.length === 0
@@ -1127,8 +1193,13 @@ export default function PlaygroundPage() {
                   No model selected
                 </span>
               )}
-              {!isEmbedding && piiPreviewOn && piiReason !== null && (
-                <Badge variant={PII_BADGE[piiReason].variant}>{PII_BADGE[piiReason].text}</Badge>
+              {!isEmbedding && piiPreviewOn && latestPreview !== null && (
+                <Badge
+                  variant={piiBadgeFor(latestPreview).variant}
+                  title={piiBadgeFor(latestPreview).title}
+                >
+                  {piiBadgeFor(latestPreview).text}
+                </Badge>
               )}
               {!isEmbedding && (
                 <div className="flex items-center gap-1.5">
@@ -1169,56 +1240,56 @@ export default function PlaygroundPage() {
 
                 {chatHistory.map((msg) => (
                   <Fragment key={msg.id}>
-                  <div
-                    className={cn(
-                      'flex gap-3',
-                      msg.role === 'user' ? 'justify-end' : 'justify-start',
-                    )}
-                  >
-                    {msg.role === 'assistant' && (
-                      <div className="shrink-0 w-8 h-8 rounded-lg bg-bg-tertiary border border-border flex items-center justify-center mt-0.5">
-                        <svg
-                          className="h-4 w-4 text-accent"
-                          fill="none"
-                          viewBox="0 0 24 24"
-                          stroke="currentColor"
-                          strokeWidth={1.75}
-                          aria-hidden="true"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            d="M9.75 3.104v5.714a2.25 2.25 0 01-.659 1.591L5 14.5M9.75 3.104c-.251.023-.501.05-.75.082m.75-.082a24.301 24.301 0 014.5 0m0 0v5.714c0 .597.237 1.17.659 1.591L19.8 15.3M14.25 3.104c.251.023.501.05.75.082M19.8 15.3l-1.57.393A9.065 9.065 0 0112 15a9.065 9.065 0 00-6.23-.693L5 14.5m14.8.8l1.402 1.402c1 1 .03 2.798-1.402 2.798H4.2c-1.432 0-2.402-1.799-1.402-2.798L4.2 15.3"
-                          />
-                        </svg>
-                      </div>
-                    )}
-
                     <div
                       className={cn(
-                        'px-5 py-4 text-sm leading-relaxed max-w-[80%]',
-                        msg.role === 'user'
-                          ? 'bg-accent/10 border border-accent/20 rounded-2xl rounded-tr-sm text-text-primary'
-                          : 'bg-bg-secondary border border-border rounded-2xl rounded-tl-sm text-text-primary',
+                        'flex gap-3',
+                        msg.role === 'user' ? 'justify-end' : 'justify-start',
                       )}
                     >
-                      {msg.role === 'user' ? (
-                        <>
-                          {msg.attachments && msg.attachments.length > 0 && (
-                            <MessageAttachments attachments={msg.attachments} />
-                          )}
-                          {msg.content && <p className="whitespace-pre-wrap">{msg.content}</p>}
-                        </>
-                      ) : (
-                        <AssistantMessageContent content={msg.content} />
+                      {msg.role === 'assistant' && (
+                        <div className="shrink-0 w-8 h-8 rounded-lg bg-bg-tertiary border border-border flex items-center justify-center mt-0.5">
+                          <svg
+                            className="h-4 w-4 text-accent"
+                            fill="none"
+                            viewBox="0 0 24 24"
+                            stroke="currentColor"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M9.75 3.104v5.714a2.25 2.25 0 01-.659 1.591L5 14.5M9.75 3.104c-.251.023-.501.05-.75.082m.75-.082a24.301 24.301 0 014.5 0m0 0v5.714c0 .597.237 1.17.659 1.591L19.8 15.3M14.25 3.104c.251.023.501.05.75.082M19.8 15.3l-1.57.393A9.065 9.065 0 0112 15a9.065 9.065 0 00-6.23-.693L5 14.5m14.8.8l1.402 1.402c1 1 .03 2.798-1.402 2.798H4.2c-1.432 0-2.402-1.799-1.402-2.798L4.2 15.3"
+                            />
+                          </svg>
+                        </div>
                       )}
+
+                      <div
+                        className={cn(
+                          'px-5 py-4 text-sm leading-relaxed max-w-[80%]',
+                          msg.role === 'user'
+                            ? 'bg-accent/10 border border-accent/20 rounded-2xl rounded-tr-sm text-text-primary'
+                            : 'bg-bg-secondary border border-border rounded-2xl rounded-tl-sm text-text-primary',
+                        )}
+                      >
+                        {msg.role === 'user' ? (
+                          <>
+                            {msg.attachments && msg.attachments.length > 0 && (
+                              <MessageAttachments attachments={msg.attachments} />
+                            )}
+                            {msg.content && <p className="whitespace-pre-wrap">{msg.content}</p>}
+                          </>
+                        ) : (
+                          <AssistantMessageContent content={msg.content} />
+                        )}
+                      </div>
                     </div>
-                  </div>
-                  {msg.role === 'user' && piiPreviewOn && previews[msg.id] !== undefined && (
-                    <div className="flex justify-end">
-                      <PreviewBlock entry={previews[msg.id]} requestFailed={failedIds[msg.id] === true} />
-                    </div>
-                  )}
+                    {msg.role === 'user' && piiPreviewOn && previews[msg.id] !== undefined && (
+                      <div className="flex justify-end">
+                        <PreviewBlock entry={previews[msg.id]} chatErrorCode={chatErrorCodes[msg.id] ?? null} />
+                      </div>
+                    )}
                   </Fragment>
                 ))}
 

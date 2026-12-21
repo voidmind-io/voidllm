@@ -11,9 +11,13 @@ export interface PiiPreviewMessage {
   text: string
 }
 
+export type PiiPreviewCoverage = 'all' | 'partial' | 'none'
+
 export interface PiiPreviewResponse {
   applies: boolean
   reason: PiiPreviewReason
+  coverage: PiiPreviewCoverage
+  unfiltered_targets?: number
   messages: PiiPreviewMessage[]
   replacements: PiiReplacement[]
   truncated?: boolean
@@ -25,6 +29,7 @@ export interface PiiPreviewError {
   message: string
 }
 
+export const PII_PREVIEW_RATE_LIMITED = 'preview_rate_limited'
 export const PII_PREVIEW_ENDPOINT = '/api/v1/playground/pii-preview'
 export const PII_PREVIEW_STORAGE_KEY = 'voidllm_playground_pii_preview'
 
@@ -111,9 +116,53 @@ export function piiTypeInfo(type: string): PiiTypeInfo {
   return TYPE_MAP[type.trim().toUpperCase()] ?? GENERIC
 }
 
-export const PII_BADGE: Record<PiiPreviewReason, { text: string; variant: 'success' | 'muted' | 'warning' }> = {
+export function piiPartialText(unfilteredTargets: number): string {
+  const n = unfilteredTargets > 0 ? String(unfilteredTargets) : 'some'
+  return `PII partial: ${n} of the possible targets for this model send text unfiltered (fallback or other deployment)`
+}
+
+interface CoverageFields {
+  applies: boolean
+  coverage?: PiiPreviewCoverage
+}
+
+/** Coverage with a fallback for responses that predate the field. */
+export function effectiveCoverage(e: CoverageFields): PiiPreviewCoverage {
+  return e.coverage ?? (e.applies ? 'all' : 'none')
+}
+
+const BADGE_BY_REASON: Record<PiiPreviewReason, { text: string; variant: 'success' | 'muted' | 'warning' }> = {
   ok: { text: 'PII on', variant: 'success' },
   model_private: { text: 'PII off: private model', variant: 'muted' },
   pii_disabled: { text: 'PII off', variant: 'muted' },
   pii_filter_off: { text: 'PII filter off for this model', variant: 'warning' },
+}
+
+export interface PiiBadgeInfo {
+  text: string
+  variant: 'success' | 'muted' | 'warning'
+  title?: string
+}
+
+export function piiBadgeFor(e: CoverageFields & { reason: PiiPreviewReason; unfilteredTargets: number }): PiiBadgeInfo {
+  const coverage = effectiveCoverage(e)
+  if (coverage === 'partial') {
+    return { text: 'PII partial', variant: 'warning', title: piiPartialText(e.unfilteredTargets) }
+  }
+  if (coverage === 'none' || !e.applies) {
+    const info = BADGE_BY_REASON[e.reason === 'ok' ? 'pii_disabled' : e.reason]
+    return info
+  }
+  return BADGE_BY_REASON.ok
+}
+
+const INFO_LINES: Record<PiiPreviewReason, string> = {
+  ok: 'PII filtering is off for this message',
+  model_private: 'PII filtering is off for this message: the model is private, so nothing leaves your infrastructure',
+  pii_disabled: 'PII filtering is off for this message: it is disabled for this organization',
+  pii_filter_off: 'PII filtering is off for this message: the filter is turned off for this model',
+}
+
+export function piiInfoLine(reason: PiiPreviewReason): string {
+  return INFO_LINES[reason]
 }

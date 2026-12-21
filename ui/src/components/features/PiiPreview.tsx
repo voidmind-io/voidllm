@@ -1,4 +1,5 @@
 import { useId, useMemo, useState } from 'react'
+import type React from 'react'
 import { cn } from '../../lib/utils'
 import { piiTypeInfo, segmentPseudonymized } from '../../lib/piiPreview'
 import type { PiiReplacement } from '../../lib/piiPreview'
@@ -8,9 +9,16 @@ export interface PiiPreviewProps {
   text: string
   replacements: PiiReplacement[]
   truncated?: boolean
+  /** Coverage warning; rendered prominently when set. */
+  warning?: string
 }
 
 type View = 'you' | 'provider'
+
+const VIEWS: { key: View; label: string }[] = [
+  { key: 'you', label: 'You' },
+  { key: 'provider', label: 'Provider sees' },
+]
 
 function Highlight({ original, pseudonym, type }: { original: string; pseudonym: string; type: string }) {
   const tipId = useId()
@@ -43,10 +51,23 @@ function Highlight({ original, pseudonym, type }: { original: string; pseudonym:
   )
 }
 
-export function PiiPreview({ text, replacements, truncated }: PiiPreviewProps) {
+export function PiiPreview({ text, replacements, truncated, warning }: PiiPreviewProps) {
   const [view, setView] = useState<View>('you')
+  const baseId = useId()
+  const tabId = (v: View) => `${baseId}-tab-${v}`
+  const panelId = `${baseId}-panel`
   const segments = useMemo(() => segmentPseudonymized(text, replacements), [text, replacements])
   const hasPii = segments.some((s) => s.kind === 'pii')
+
+  function onTabKey(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return
+    e.preventDefault()
+    const idx = VIEWS.findIndex((v) => v.key === view)
+    const next =
+      e.key === 'Home' ? 0 : e.key === 'End' ? VIEWS.length - 1 : (idx + (e.key === 'ArrowRight' ? 1 : -1) + VIEWS.length) % VIEWS.length
+    setView(VIEWS[next].key)
+    document.getElementById(tabId(VIEWS[next].key))?.focus()
+  }
 
   const tabClass = (active: boolean) =>
     cn(
@@ -56,16 +77,35 @@ export function PiiPreview({ text, replacements, truncated }: PiiPreviewProps) {
 
   return (
     <div className="mt-2 max-w-[80%] rounded-lg border border-border bg-bg-secondary px-3 py-2 text-xs" data-testid="pii-preview">
-      <div className="mb-2 flex items-center gap-1" role="group" aria-label="Preview view">
-        <button type="button" aria-pressed={view === 'you'} onClick={() => setView('you')} className={tabClass(view === 'you')}>
-          You
-        </button>
-        <button type="button" aria-pressed={view === 'provider'} onClick={() => setView('provider')} className={tabClass(view === 'provider')}>
-          Provider sees
-        </button>
+      {warning !== undefined && (
+        <p className="mb-2 rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-warning" role="status">
+          {warning}
+        </p>
+      )}
+      <div className="mb-2 flex items-center gap-1" role="tablist" aria-label="Preview view" onKeyDown={onTabKey}>
+        {VIEWS.map((v) => (
+          <button
+            key={v.key}
+            id={tabId(v.key)}
+            type="button"
+            role="tab"
+            aria-selected={view === v.key}
+            aria-controls={panelId}
+            tabIndex={view === v.key ? 0 : -1}
+            onClick={() => setView(v.key)}
+            className={tabClass(view === v.key)}
+          >
+            {v.label}
+          </button>
+        ))}
       </div>
 
-      <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-text-primary">
+      <p
+        id={panelId}
+        role="tabpanel"
+        aria-labelledby={tabId(view)}
+        className="whitespace-pre-wrap break-words text-sm leading-relaxed text-text-primary"
+      >
         {segments.map((seg, i) => {
           if (seg.kind === 'text') return <span key={i}>{seg.text}</span>
           if (view === 'you') {

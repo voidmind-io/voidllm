@@ -71,6 +71,7 @@ const okPreview = (overrides: Record<string, unknown> = {}): Reply => ({
   body: {
     applies: true,
     reason: 'ok',
+    coverage: 'all',
     messages: [
       { role: 'system', text: 'You are a helpful assistant.' },
       { role: 'user', text: 'Hi PII_NM_ab12 from PII_LC_cd34 and PII_NM_ab12' },
@@ -136,7 +137,7 @@ describe('PlaygroundPage - PII preview', () => {
     const tip = document.getElementById(marks[0].getAttribute('aria-describedby') ?? '')
     expect(tip).toHaveTextContent('Peter Müller → PII_NM_ab12')
     expect(screen.getByText('PII on')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Provider sees' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Provider sees' }))
     expect(screen.getAllByTestId('pii-chip')).toHaveLength(3)
   })
 
@@ -145,7 +146,7 @@ describe('PlaygroundPage - PII preview', () => {
     ['pii_disabled', 'PII off'],
     ['pii_filter_off', 'PII filter off for this model'],
   ])('shows the badge for %s', async (reason, text) => {
-    setup({ status: 200, body: { applies: false, reason, messages: [], replacements: [] } })
+    setup({ status: 200, body: { applies: false, reason, coverage: 'none', messages: [], replacements: [] } })
     await ready()
     await userEvent.click(toggle())
     await send('hello')
@@ -171,7 +172,7 @@ describe('PlaygroundPage - PII preview', () => {
     expect(screen.queryByText(/nothing was sent to the provider/)).toBeNull()
   })
 
-  it('says nothing was sent when both preview and real request fail with 503', async () => {
+  it('says nothing was sent when the real request fails with pii_detector_unavailable', async () => {
     const err = { status: 503, body: { error: { code: 'pii_detector_unavailable', message: 'PII detection is temporarily unavailable' } } }
     setup(err, err)
     await ready()
@@ -189,5 +190,105 @@ describe('PlaygroundPage - PII preview', () => {
     await send('hello')
     expect(await screen.findByText(/Preview unavailable: Attachments cannot be anonymized/)).toBeInTheDocument()
     expect(await screen.findByText('real answer')).toBeInTheDocument()
+  })
+  it('uses the generic line when the chat failed with a different 503 code', async () => {
+    const pre = { status: 503, body: { error: { code: 'pii_detector_unavailable', message: 'PII detection is temporarily unavailable' } } }
+    const chat = { status: 503, body: { error: { code: 'upstream_down', message: 'upstream down' } } }
+    setup(pre, chat)
+    await ready()
+    await userEvent.click(toggle())
+    await send('hello')
+    expect(await screen.findByText(/Preview unavailable: PII detection is temporarily unavailable/)).toBeInTheDocument()
+    expect(screen.queryByText(/nothing was sent to the provider/)).toBeNull()
+  })
+
+  it('shows a coverage warning on the panel and badge when partial', async () => {
+    setup(okPreview({ coverage: 'partial', unfiltered_targets: 2 }))
+    await ready()
+    await userEvent.click(toggle())
+    await send(USER_TEXT)
+    expect(await screen.findByText('PII partial')).toBeInTheDocument()
+    expect(
+      screen.getByText('PII partial: 2 of the possible targets for this model send text unfiltered (fallback or other deployment)'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('PII on')).toBeNull()
+  })
+
+  it('shows PII off for coverage none', async () => {
+    setup({ status: 200, body: { applies: false, reason: 'pii_disabled', coverage: 'none', messages: [], replacements: [] } })
+    await ready()
+    await userEvent.click(toggle())
+    await send('hello')
+    expect(await screen.findByText('PII off')).toBeInTheDocument()
+  })
+
+  it('shows a per-message info line when PII does not apply', async () => {
+    setup({ status: 200, body: { applies: false, reason: 'model_private', coverage: 'none', messages: [], replacements: [] } })
+    await ready()
+    await userEvent.click(toggle())
+    await send('hello')
+    expect(await screen.findByText(/PII filtering is off for this message: the model is private/)).toBeInTheDocument()
+  })
+
+  it('shows a short note for preview_rate_limited', async () => {
+    setup({ status: 429, body: { error: { code: 'preview_rate_limited', message: 'slow down' } } })
+    await ready()
+    await userEvent.click(toggle())
+    await send('hello')
+    expect(await screen.findByText('Preview paused: too many previews, try again in a minute')).toBeInTheDocument()
+  })
+
+  it('passes the chat abort signal to the preview request and ignores AbortError', async () => {
+    const signals: (AbortSignal | undefined)[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url.includes(PREVIEW)) {
+          signals.push(init?.signal ?? undefined)
+          throw new DOMException('aborted', 'AbortError')
+        }
+        if (url.includes(CHAT)) {
+          return { ok: true, status: 200, json: () => Promise.resolve({ choices: [{ message: { content: 'real answer' } }] }), text: () => Promise.resolve('') }
+        }
+        return { ok: true, status: 200, json: () => Promise.resolve({ models: [{ name: 'chat-alpha', type: 'chat' }] }) }
+      }),
+    )
+    await ready()
+    await userEvent.click(toggle())
+    await send('hello')
+    await waitFor(() => expect(signals).toHaveLength(1))
+    expect(signals[0]).toBeInstanceOf(AbortSignal)
+    expect(await screen.findByText('real answer')).toBeInTheDocument()
+    expect(screen.queryByText(/Preview unavailable/)).toBeNull()
+  })
+
+  it('keeps each message state and lets the badge follow the latest message', async () => {
+    let n = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        const reply = (body: unknown) => ({ ok: true, status: 200, json: () => Promise.resolve(body), text: () => Promise.resolve(JSON.stringify(body)) })
+        if (url.includes(PREVIEW)) {
+          n += 1
+          return reply(
+            n === 1
+              ? { applies: false, reason: 'model_private', coverage: 'none', messages: [], replacements: [] }
+              : { applies: true, reason: 'ok', coverage: 'all', messages: [{ role: 'system', text: 's' }, { role: 'user', text: 'a' }, { role: 'assistant', text: 'x' }, { role: 'user', text: 'second' }], replacements: [] },
+          )
+        }
+        if (url.includes(CHAT)) return reply({ choices: [{ message: { content: 'x' } }] })
+        return reply({ models: [{ name: 'chat-alpha', type: 'chat' }] })
+      }),
+    )
+    await ready()
+    await userEvent.click(toggle())
+    await send('one')
+    expect(await screen.findByText('PII off: private model')).toBeInTheDocument()
+    await send('two')
+    expect(await screen.findByText('PII on')).toBeInTheDocument()
+    expect(screen.queryByText('PII off: private model')).toBeNull()
+    expect(screen.getByText(/PII filtering is off for this message: the model is private/)).toBeInTheDocument()
   })
 })

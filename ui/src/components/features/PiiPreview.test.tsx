@@ -26,7 +26,7 @@ describe('PiiPreview', () => {
 
   it('switches to the provider view with chips', async () => {
     render(<PiiPreview text={text} replacements={reps} />)
-    await userEvent.click(screen.getByRole('button', { name: 'Provider sees' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Provider sees' }))
     const chips = screen.getAllByTestId('pii-chip')
     expect(chips.map((c) => c.textContent)).toEqual(['PII_NM_ab12', 'PII_LC_cd34'])
     expect(screen.queryByTestId('pii-highlight')).toBeNull()
@@ -40,5 +40,22 @@ describe('PiiPreview', () => {
   it('notes when nothing was detected', () => {
     render(<PiiPreview text="plain" replacements={[]} />)
     expect(screen.getByText('No sensitive values detected.')).toBeInTheDocument()
+  })
+
+  it('exposes tabs with keyboard support and a tabpanel', async () => {
+    render(<PiiPreview text={text} replacements={reps} />)
+    const you = screen.getByRole('tab', { name: 'You' })
+    expect(you).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tabpanel')).toBeInTheDocument()
+    you.focus()
+    await userEvent.keyboard('{ArrowRight}')
+    const provider = screen.getByRole('tab', { name: 'Provider sees' })
+    expect(provider).toHaveAttribute('aria-selected', 'true')
+    expect(provider).toHaveFocus()
+  })
+
+  it('renders a coverage warning', () => {
+    render(<PiiPreview text={text} replacements={reps} warning="PII partial: 1 of the possible targets" />)
+    expect(screen.getByText('PII partial: 1 of the possible targets')).toBeInTheDocument()
   })
 })
