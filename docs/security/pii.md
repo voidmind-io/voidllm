@@ -468,6 +468,16 @@ models:
 
 The native endpoints (`/v1/messages`, `/v1/messages/count_tokens`, `/v1/responses`) follow the same rules. Their requests are pseudonymized with walkers for the Anthropic Messages and OpenAI Responses formats, and responses and streams are restored, including pseudonyms that arrive split across stream events. Attachments (`image`, `document`, `input_image`, `input_file`) are handled exactly like chat attachments. Anthropic `thinking` blocks and OpenAI `reasoning` items are signed or encrypted by the provider, so they pass through unchanged and show pseudonyms to the client instead of being restored. They are checked for originals and structured identifiers (email, IBAN, phone, card and so on, not names) and rejected with `422` on a hit. Serialized JSON in tool arguments and results is scanned after decoding. Context compaction is rejected with `422` while anonymization applies. Content the walkers cannot inspect (unknown block types, server-executed tools, item references) is rejected with `422`. Details are in [Native endpoints](../api/overview.md#pii-filtering-on-native-endpoints).
 
+## Playground preview
+
+The Playground can show what the provider would receive. The dashboard calls `POST /api/v1/playground/pii-preview` with the chat body, and the endpoint answers with the messages after anonymization and the list of replaced values (pseudonym, type, original), so the UI can highlight them and show the pseudonym on hover.
+
+- **Same decision as a real request.** The model, aliases and access rules are resolved like for the proxy, and the PII decision is made for the first candidate deployment. `reason` tells why anonymization does not apply: `pii_disabled` (PII is off), `model_private` (a private upstream, off by default) or `pii_filter_off` (`pii_filter: false`). With `ok` the same filter, rules and name detection run as for a real request, so the pseudonyms are the ones the provider receives for the same organization and text.
+- **Nothing is sent and nothing is stored.** There is no upstream call. The text and the originals are not logged, not written to usage events and not counted in metrics. Responses carry `Cache-Control: no-store`.
+- **Session or key only.** The route lives on the authenticated Playground routes with the same rate limits, never on `/v1/*`. The response contains the caller's own text and nothing else.
+- **Fails closed like the proxy.** With name detection enabled and the helper unavailable the answer is `503` `pii_detector_unavailable`. Bodies the proxy rejects (unsupported shapes, attachments) get the same status and code. The request size limit is the proxy's, at most 1000 replacements are listed and `truncated` is `true` when there were more.
+- **Not included:** the optional system hint, and the response side (restoration).
+
 ## Operational notes
 
 - **Models may notice pseudonyms.** A pseudonym is an odd-looking token. Models sometimes comment on it, refuse to repeat it, or handle it awkwardly. Expect some quality impact on text that is heavily pseudonymized.

@@ -873,28 +873,10 @@ func (p *ProxyHandler) tryModel(
 		}
 		candidates = p.Router.Pick(model)
 	} else {
-		// Synthesize a single deployment from the model's own fields.
-		// destPrivate and PIIFilter are copied from the model's pre-computed
-		// fields so that single-deployment models receive the same PII decision
-		// as multi-deployment models. Both fields are immutable after registry
-		// load; the pointer copy for PIIFilter is safe.
-		candidates = []Deployment{{
-			Name:            model.Name,
-			Provider:        model.Provider,
-			BaseURL:         model.BaseURL,
-			APIKey:          model.APIKey,
-			AzureDeployment: model.AzureDeployment,
-			AzureAPIVersion: model.AzureAPIVersion,
-			GCPProject:      model.GCPProject,
-			GCPLocation:     model.GCPLocation,
-			Region:          model.Region,
-			BedrockModelID:  model.BedrockModelID,
-			BedrockAuth:     model.BedrockAuth,
-			BedrockRoleARN:  model.BedrockRoleARN,
-			Weight:          1,
-			destPrivate:     model.destPrivate,
-			PIIFilter:       model.PIIFilter,
-		}}
+		// Synthesize a single deployment from the model's own fields so
+		// single-deployment models receive the same PII decision as
+		// multi-deployment models.
+		candidates = []Deployment{singleDeployment(model)}
 	}
 
 	var (
@@ -1227,6 +1209,31 @@ func (p *ProxyHandler) initShutdownTracking() func() {
 		}
 	}
 	return trackDone
+}
+
+// singleDeployment synthesizes the one candidate of a model without a
+// deployment list from the model's own fields. destPrivate and PIIFilter are
+// copied from the model's pre-computed fields so that single-deployment models
+// receive the same PII decision as multi-deployment models. Both fields are
+// immutable after registry load; the pointer copy for PIIFilter is safe.
+func singleDeployment(model Model) Deployment {
+	return Deployment{
+		Name:            model.Name,
+		Provider:        model.Provider,
+		BaseURL:         model.BaseURL,
+		APIKey:          model.APIKey,
+		AzureDeployment: model.AzureDeployment,
+		AzureAPIVersion: model.AzureAPIVersion,
+		GCPProject:      model.GCPProject,
+		GCPLocation:     model.GCPLocation,
+		Region:          model.Region,
+		BedrockModelID:  model.BedrockModelID,
+		BedrockAuth:     model.BedrockAuth,
+		BedrockRoleARN:  model.BedrockRoleARN,
+		Weight:          1,
+		destPrivate:     model.destPrivate,
+		PIIFilter:       model.PIIFilter,
+	}
 }
 
 // readAndValidateBody reads the request body, enforces the size limit, and

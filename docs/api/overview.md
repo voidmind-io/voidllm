@@ -251,6 +251,24 @@ These are registered in `internal/api/admin/routes.go`. Most of them are in the 
 - License: `GET /api/v1/license` and `PUT /api/v1/settings/license`.
 - `GET /api/v1/system/update-check` for the cached update status, open to any authenticated key.
 
+### Playground PII preview
+
+`POST /api/v1/playground/pii-preview` shows what the provider would receive for a chat request, without calling it. The body is the chat completion body the Playground would send (`model`, `messages`). It needs the same authentication (session or API key), rate limits and model access as the Playground and is not available on `/v1/*`. See [Playground preview](../security/pii.md#playground-preview).
+
+Response `200`:
+
+```json
+{
+  "applies": true,
+  "reason": "ok",
+  "messages": [{"role": "user", "text": "Mail PII_EM_0123456789abcdef01234567"}],
+  "replacements": [{"pseudonym": "PII_EM_0123456789abcdef01234567", "type": "EMAIL", "original": "jane@example.com"}],
+  "truncated": false
+}
+```
+
+`reason` is `ok`, `pii_disabled`, `model_private` or `pii_filter_off`. When `applies` is false, `messages` and `replacements` are empty. Errors use the proxy's codes, for example `model_access_denied`, `pii_detector_unavailable` (503) and `pii_policy` (422). Responses are sent with `Cache-Control: no-store`.
+
 ### Public routes
 
 These need no API key:
