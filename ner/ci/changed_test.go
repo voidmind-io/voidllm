@@ -97,6 +97,24 @@ func TestGate(t *testing.T) {
 			t.Fatal(got)
 		}
 	})
+	t.Run("the voidllm side of the integration runs", func(t *testing.T) {
+		for _, path := range []string{"internal/pii/ner/client.go", "internal/pii/model.go", "internal/pii/ner_integration_test.go"} {
+			work, base := repo(t)
+			write(t, work, path, "package x\n")
+			commit(t, work)
+			if got := gate(t, work, "pull_request", base); got != "run=true" {
+				t.Fatalf("%s: %s", path, got)
+			}
+		}
+	})
+	t.Run("other pii files skip", func(t *testing.T) {
+		work, base := repo(t)
+		write(t, work, "internal/pii/rules.go", "package x\n")
+		commit(t, work)
+		if got := gate(t, work, "pull_request", base); got != "run=false" {
+			t.Fatal(got)
+		}
+	})
 	t.Run("a huge diff with ner first still runs", func(t *testing.T) {
 		// The listing is far larger than a pipe buffer; with pipefail a
 		// grep -q that exits early must not turn this into a skip.

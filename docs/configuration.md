@@ -688,6 +688,27 @@ settings:
       terms: []                 # inline lists: [{type: NAME, values: ["Kwame"]}]
       options:
         case_insensitive: true  # default true
+
+    # Model based detection of names, organizations and places (beta). VoidLLM starts the
+    # voidllm-ner helper itself. See docs/security/pii.md#model-detection-ner-beta.
+    ner:
+      enabled: false            # default false; needs the helper, ONNX Runtime and a model
+      binary: voidllm-ner       # helper executable, looked up on PATH
+      model_dir: /models/distilbert-ner   # required when enabled
+      model_file: onnx/model_quantized.onnx   # empty: the only .onnx file of the directory
+      model_kind: tokcls        # tokcls or gliner
+      ort_dir: ""               # directory with libonnxruntime.so; empty: helper default (/usr/lib)
+      labels: [PERSON, ORG, LOCATION, ADDRESS]   # labels the model does not support are dropped at start
+      min_score: 0.5            # minimum score of a model span
+      workers: 0                # parallel inference sessions; 0 = helper default
+      threads: 0                # threads per session; 0 = helper default
+      timeout: 2s               # deadline of the whole model call of one request
+      socket_dir: ""            # default: "ner" next to the SQLite file, else below the temp directory
+      cache:
+        enabled: true           # remember checked texts per organization (spans only, memory only)
+        ttl: 10m
+        max_entries: 100000
+      common_word_min_score: 0.9   # score from which a model NAME on an everyday word is kept
 ```
 
 | Key | Default | Meaning |
@@ -705,6 +726,22 @@ settings:
 | `settings.pii.gazetteer.dirs[]` | none | Directories of `*.txt` term files. The file format, including the optional `# role:` and `# match:` headers, is described in [PII Anonymization](security/pii.md#extending-the-lists). |
 | `settings.pii.gazetteer.terms[]` | none | Inline term sets with a required `type` and a list of `values`. |
 | `settings.pii.gazetteer.options.case_insensitive` | `true` | Case folding for the term lists. The word-level packs always require a capitalized word. |
+| `settings.pii.ner.enabled` | `false` | Starts the `voidllm-ner` helper and adds model detection of names, organizations and places to the rules (beta). Requires `settings.pii.enabled`. VoidLLM does not start when the helper cannot start. A request that needs anonymization is rejected with `503` while the helper is unavailable, and `/readyz` reports not ready. |
+| `settings.pii.ner.binary` | `voidllm-ner` | The helper executable, a path or a name on `PATH`. |
+| `settings.pii.ner.model_dir` | none | Model directory with `config.json`, `tokenizer.json` and the ONNX file. Required when NER is enabled; must exist. |
+| `settings.pii.ner.model_file` | empty | ONNX file relative to `model_dir`. Empty means the only `.onnx` file of the directory. |
+| `settings.pii.ner.model_kind` | `tokcls` | `tokcls` (token classification, for example DistilBERT NER) or `gliner`. |
+| `settings.pii.ner.ort_dir` | empty | Directory with `libonnxruntime.so`. Empty keeps the helper default (`/usr/lib`). |
+| `settings.pii.ner.labels[]` | `PERSON`, `ORG`, `LOCATION`, `ADDRESS` | Entity labels to request. Labels the model does not support are dropped at start and logged. |
+| `settings.pii.ner.min_score` | `0.5` | Minimum score of a model span, above 0 and at most 1. |
+| `settings.pii.ner.workers` | `0` | Parallel inference sessions, each with its own copy of the model. `0` keeps the helper default. |
+| `settings.pii.ner.threads` | `0` | Intra-op threads per session. `0` keeps the helper default. |
+| `settings.pii.ner.timeout` | `2s` | Deadline of the whole model call of one request, up to `1m`. A first request with a long history can need more; see [Latency](security/pii.md#latency). |
+| `settings.pii.ner.socket_dir` | empty | Directory for the helper socket and token file, created with mode `0700`, at most 60 bytes long. Empty: a `ner` directory next to the SQLite file, otherwise below the system temp directory. |
+| `settings.pii.ner.cache.enabled` | `true` | Cache of checked texts: span offsets only, per organization, memory only. See [Cache](security/pii.md#cache). |
+| `settings.pii.ner.cache.ttl` | `10m` | How long a cache entry is served. |
+| `settings.pii.ner.cache.max_entries` | `100000` | Entry cap; the least recently used entry is evicted first. |
+| `settings.pii.ner.common_word_min_score` | `0.9` | Score from which a model `NAME` span on an everyday word without further evidence is kept, between `min_score` and 1. See [Common word filter](security/pii.md#common-word-filter). |
 
 ## Outbound proxy
 

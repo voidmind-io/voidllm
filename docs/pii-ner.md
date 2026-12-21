@@ -6,7 +6,7 @@ order: 4
 ---
 # NER detection helper (`voidllm-ner`)
 
-`voidllm-ner` is a small, separate program that loads one ONNX named-entity model and answers detection requests over a Unix socket. It is the model-based detector that sits behind the `/v1/detect` contract. It is not part of the `voidllm` binary and it is not wired into VoidLLM yet; this page describes the helper itself.
+`voidllm-ner` is a small, separate program that loads one ONNX named-entity model and answers detection requests over a Unix socket. It is the model-based detector that sits behind the `/v1/detect` contract. It is not part of the `voidllm` binary. VoidLLM starts it itself in managed mode and uses it as an additional PII detector; see [Use from VoidLLM](#use-from-voidllm). The rest of this page describes the helper itself.
 
 ## What it does
 
@@ -34,6 +34,18 @@ What the helper does to keep that boundary tight:
 - On shutdown the helper waits for running requests, cancels the ones still running after the grace period, and closes the model only after every handler has returned.
 
 `/healthz` and `/readyz` need no token, so that a supervisor can probe them. They are reachable only through the socket.
+
+## Use from VoidLLM
+
+With `settings.pii.ner.enabled: true`, VoidLLM runs the helper as a child process (managed mode, no license needed) and adds the model spans to the PII rules. The details, the keys and the limits are in [PII Anonymization](security/pii.md#model-detection-ner-beta) and the [configuration reference](configuration.md#pii-anonymization). What VoidLLM does with the helper:
+
+- It creates a private directory (mode `0700`, owned by the user running VoidLLM) for each helper start, writes a random 256 bit bearer token to a file in it (mode `0600`, created exclusively) and starts the helper with `-socket`, `-token-file`, `-model-dir` and `-kind` (plus `-onnx`, `-ort-dir`, `-workers` and `-threads` when configured). The token never appears in the environment or in arguments.
+- The helper gets an environment that holds `PATH` and nothing else, runs in its own process group, and on Linux is killed by the kernel if VoidLLM dies. On shutdown it gets `SIGTERM`, then `SIGKILL` after 10 seconds, and its directory is removed.
+- It waits for the `ready <sha256>` line and checks `GET /readyz` before it serves. The helper's standard output and error are never logged or kept. Startup errors are logged as a fixed status code (`model_load_failed`, `ort_unavailable`, `onnx_missing`, `onnx_ambiguous`, `socket_locked`, `socket_dir_invalid`, `token_invalid`).
+- It probes `GET /readyz` every 10 seconds. A helper that exits is restarted with backoff from 1 to 30 seconds; one that stops answering is restarted after three failed probes. `/readyz` of VoidLLM reports `pii_detector: down` meanwhile.
+- It asks for the configured labels that the model supports (from `/readyz`), validates every span of every response against the contract below, and fails the request on any violation.
+
+The managed mode makes no network connection; the sidecar and remote modes are not part of this release.
 
 ## Contract
 
