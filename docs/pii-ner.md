@@ -1,0 +1,155 @@
+---
+title: "NER detection helper"
+description: "voidllm-ner: a separate program that finds names, organizations and locations with an ONNX model and answers over a Unix socket"
+section: security
+order: 4
+---
+# NER detection helper (`voidllm-ner`)
+
+`voidllm-ner` is a small, separate program that loads one ONNX named-entity model and answers detection requests over a Unix socket. It is the model-based detector that sits behind the `/v1/detect` contract. It is not part of the `voidllm` binary and it is not wired into VoidLLM yet; this page describes the helper itself.
+
+## What it does
+
+- Loads a token-classification model (for example a multilingual DistilBERT NER) or a GLiNER model from a directory.
+- Serves `POST /v1/detect` (detection), `GET /healthz` and `GET /readyz` over a Unix socket.
+- Returns spans with UTF-8 byte offsets, a contract label and a score.
+
+It runs inference with ONNX Runtime on the CPU. The model, the tokenizer and the ONNX Runtime library are inputs you provide; the helper does not download anything.
+
+## Security boundary
+
+**The helper sees request text in plaintext.** It has to, because it reads the text to find entities. It therefore belongs in the same trust zone as VoidLLM: same host or pod, same operator, same access controls.
+
+What the helper does to keep that boundary tight:
+
+- It listens only on a Unix socket, in a directory with mode `0700` owned by the user that runs it. The socket has mode `0600`. There is no TCP listener.
+- Every detection request needs a bearer token. The token is required, at least 16 bytes, and compared in constant time. It comes from the `VOIDLLM_NER_TOKEN` environment variable (removed from the process environment after reading) or from a file with mode `0600` or tighter.
+- It never logs or stores request content. Log lines are static messages with counts (texts, bytes, spans) and latency. Panic values and inference errors are not logged.
+- Core dumps are disabled (`RLIMIT_CORE=0`), so a crash does not write memory to disk.
+- ONNX Runtime telemetry is never enabled, and the helper opens no network connection. The integration tests run it in an empty network namespace with a system call trace and check that it creates no internet socket. In a read-only container ONNX Runtime can still print one warning at start ("Failed to persist telemetry device ID"); it is a local message and does not mean a connection was made.
+- It changes into an explicit working directory (`/` by default) at start, so it does not depend on `$HOME` or the directory it was started from.
+- The request size, the number of texts and the time per request are limited, and the number of requests admitted at once is capped.
+
+`/healthz` and `/readyz` need no token, so that a supervisor can probe them. They are reachable only through the socket.
+
+## Contract
+
+`POST /v1/detect`, `Authorization: Bearer <token>`, `Content-Type: application/json`
+
+```json
+{"texts": ["Sehr geehrte Frau Schwarzkopf aus München"],
+ "labels": ["PERSON", "ORG", "LOCATION", "ADDRESS"],
+ "min_score": 0.5}
+```
+
+```json
+{"model": "distilbert-ner@sha256:24a0b98f...",
+ "spans": [{"index": 0, "start": 18, "end": 29, "type": "PERSON", "score": 0.999}]}
+```
+
+- `start` and `end` are UTF-8 byte offsets into `texts[index]`, half-open, always on character boundaries. Tokenizers sometimes report offsets inside a multi-byte character (seen with Chinese and Japanese text); the helper snaps them to character boundaries. It also grows a span that covers only part of a word to the whole word, except in scripts written without spaces between words.
+- `labels` selects what to return. When it is empty, the helper uses `PERSON`, `ORG`, `LOCATION` and `ADDRESS`, limited to what the model supports. A label the model does not support is an error.
+- `min_score` defaults to 0.5 and must be between 0 and 1. A GLiNER model decodes with a fixed floor (`-gliner-threshold`, default 0.05), so a lower `min_score` cannot return spans below that floor.
+- Overlapping results of the same type are merged. Spans of different types may overlap.
+- Long texts are split into windows of at most `-chunk-tokens` tokens that overlap by `-overlap-tokens` tokens, classified separately, and merged. Text without spaces is split at character boundaries. GLiNER chunks internally.
+- The model id in every response is `<name>@sha256:<hex>`, where the hash covers the ONNX file (and its external weight file when there is one). `GET /readyz` returns the id, the hash, and the supported labels once the model is loaded.
+
+Every span is checked against the contract before it is sent (index in range, `0 <= start < end <= len(text)`, character boundaries, score in `[0, 1]`). A violation is an internal error, never a bad span.
+
+Errors are JSON `{"error": "<code>"}` with a fixed code:
+
+| Status | Code | Cause |
+|---|---|---|
+| 400 | `invalid_json` | The body is not exactly one valid JSON object |
+| 401 | `unauthorized` | Missing or wrong bearer token |
+| 413 | `body_too_large`, `too_many_texts`, `texts_too_large` | A limit was exceeded |
+| 422 | `texts_required`, `invalid_utf8`, `unsupported_label`, `no_labels`, `invalid_min_score` | The request is well-formed but not acceptable |
+| 500 | `inference_failed`, `invalid_spans`, `internal_error` | The model failed |
+| 503 | `busy` | Too many requests are admitted already |
+| 504 | `timeout` | The request deadline passed, including time in the queue |
+
+## Flags
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-socket` | required | Absolute path of the Unix socket. Its directory is created with mode `0700` if missing and must not be open to group or others |
+| `-model-dir` | required | Model directory with `config.json`, `tokenizer.json` and the ONNX file |
+| `-onnx` | the only `.onnx` file | ONNX file relative to the model directory (also looked up in `onnx/`) |
+| `-kind` | `tokcls` | `tokcls` or `gliner` |
+| `-model-name` | name of the model directory | Name in the model id |
+| `-ort-dir` | `/usr/lib` | Directory that holds `libonnxruntime.so` |
+| `-workers` | from CPU count | Parallel inference sessions |
+| `-threads` | from CPU count | Intra-op threads per session |
+| `-chunk-tokens` | 400 | Token budget per window (`tokcls`) |
+| `-overlap-tokens` | 64 | Overlap between windows (`tokcls`) |
+| `-gliner-threshold` | 0.05 | GLiNER decode floor |
+| `-max-texts` | 512 | Texts per request |
+| `-max-total-bytes` | 4194304 | Summed text bytes per request |
+| `-max-inflight` | 4 per worker | Requests admitted at once, running and queued |
+| `-timeout` | 30s | Deadline per request, including queueing |
+| `-token-file` | | Token file; the alternative to `VOIDLLM_NER_TOKEN` |
+| `-workdir` | `/` | Working directory |
+
+Exactly one of `VOIDLLM_NER_TOKEN` and `-token-file` must be set.
+
+When started, the helper prints `ready <sha256>` on standard output once the model is loaded and the socket is listening, and exits cleanly on `SIGINT` or `SIGTERM`, removing the socket.
+
+### Workers and threads
+
+Each worker is its own ONNX Runtime session with its own copy of the model weights and its own intra-op thread pool. The default is `min(4, cpus/3)` workers (at least one) and `cpus/workers` threads each. Four sessions of three threads handle parallel requests better than one session of twelve threads, at the price of four copies of the model in memory. For a small INT8 model that is a few hundred megabytes; for a large model, lower `-workers`.
+
+## Supported models
+
+The helper loads a model directory, not a model name. It does not download models.
+
+- **Token classification (`-kind tokcls`)**: an ONNX export of a `*ForTokenClassification` model with `config.json` (including `id2label`) and `tokenizer.json`. Tags in BIO or BIOES form are recognized. These tags map to contract labels: `PER`/`PERSON` to `PERSON`, `ORG` to `ORG`, `LOC`/`LOCATION` to `LOCATION`, `DATE` to `DATE`, and the `private_*` tags of PII models. Tags that are not in the table are ignored. An INT8 DistilBERT multilingual NER model is the intended default.
+- **GLiNER (`-kind gliner`)**: an ONNX export of a GLiNER model with `gliner_config.json` and `tokenizer.json`. The labels are given to the model as text (`person`, `organization`, `location`, `address`, `email`, `phone number`, `date`).
+
+The model license is the model's own. Check it before you use or redistribute a model.
+
+## Build
+
+The helper is a separate Go module in `ner/`, so its dependencies do not touch the main module.
+
+```bash
+cd ner
+CGO_ENABLED=1 go build -tags ORT -trimpath -o voidllm-ner ./cmd/voidllm-ner
+```
+
+It needs cgo and glibc. ONNX Runtime is loaded at run time from `-ort-dir`; version 1.29 or newer is needed, and the tests pin 1.32.0. Without the `ORT` tag the program builds but refuses to load a model, which is what the unit tests use.
+
+The binary is about 56 MB (45 MB with `-ldflags "-s -w"`). Most of it is code from the model runtime library that is not used with ONNX Runtime (an embedded GPU kernel set of about 18 MB and a pure-Go inference backend); the library pulls it in unconditionally through its top-level package, so a build tag cannot remove it. Using the library's lower-level packages directly instead of its session type brings a test binary to about 23 MB, but means maintaining our own session and model lifecycle. That is not done here.
+
+## Tests
+
+```bash
+cd ner
+go vet ./... && go test -race ./...      # unit tests, no ONNX Runtime needed
+```
+
+The integration tests build and start the real binary. They need ONNX Runtime and a model:
+
+```bash
+export NER_ORT_DIR=/path/to/onnxruntime/lib
+export NER_DISTIL_DIR=/path/to/distilbert-ner     # contains onnx/model_quantized.onnx
+export NER_GLINER_DIR=/path/to/gliner             # optional
+go test -tags ORT -count=1 -v ./integration
+```
+
+They check the contract on German, English and Chinese/Japanese text, chunking of long text, limits and authentication, that logs hold no content, the process hardening, a model-only NAME recall figure on the synthetic evaluation corpus, a 1 KB latency bound, and that the helper creates no internet socket inside an empty network namespace (needs `unshare` and `strace`). Without the environment variables the tests are skipped; with `NER_REQUIRE=1` a missing prerequisite fails instead.
+
+## Running in a minimal container
+
+The helper runs in `gcr.io/distroless/cc-debian13` with a read-only root file system and no network. Mount the binary, the ONNX Runtime library directory and the model read-only, and share the socket directory with the process that talks to it:
+
+```bash
+docker run --rm --read-only --network none --cap-drop ALL \
+  --user "$(id -u):$(id -g)" \
+  -e VOIDLLM_NER_TOKEN="$TOKEN" \
+  -v "$SOCKDIR:/run/ner" -v "$ORT_LIB:/ort:ro" -v "$MODEL:/model:ro" \
+  -v "$PWD/voidllm-ner:/voidllm-ner:ro" \
+  gcr.io/distroless/cc-debian13:nonroot \
+  /voidllm-ner -socket /run/ner/s.sock -model-dir /model -onnx model_quantized.onnx -ort-dir /ort
+```
+
+`$SOCKDIR` must be a directory with mode `0700` owned by that user.
