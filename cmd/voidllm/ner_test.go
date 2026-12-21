@@ -26,7 +26,7 @@ func pullFixture(t *testing.T) (func(string) (ner.Model, error), *nertest.Regist
 	reg := nertest.NewRegistry(t, repo, "cli-model", "tokcls", files)
 	m := ner.Model{
 		ID: "cli-model", Ref: "ghcr.io/" + repo, Digest: reg.ManifestDigest, Kind: "tokcls",
-		ONNXFile: "onnx/model.onnx", Labels: []string{"PERSON"},
+		ONNXFile: "onnx/model.onnx", Labels: []string{"PERSON"}, ModelSHA256: strings.Repeat("c", 64),
 	}
 	for _, l := range reg.Layers {
 		m.Files = append(m.Files, ner.ModelFile{Name: l.Name, SHA256: l.SHA256, Size: l.Size})
