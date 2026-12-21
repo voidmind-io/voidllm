@@ -39,3 +39,20 @@ func TestParentPIDFlag(t *testing.T) {
 		t.Errorf("expectedParent(0) = %d, want the parent at start %d", got, os.Getppid())
 	}
 }
+
+func TestCheckRuntimeFlag(t *testing.T) {
+	o, err := parseFlags([]string{"-check-runtime", "-ort-dir", "/ort"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !o.checkRuntime || o.cfg.ORTDir != "/ort" {
+		t.Fatalf("options = %+v", o)
+	}
+	o, err = parseFlags([]string{"-socket", "/s", "-model-dir", "/m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.cfg.ORTDir != defaultORTDir {
+		t.Errorf("ort dir = %q, want the compiled-in default %q", o.cfg.ORTDir, defaultORTDir)
+	}
+}

@@ -26,3 +26,10 @@ func interpolateEnv(data []byte) []byte {
 		return []byte(fallback)
 	})
 }
+
+// InterpolateEnv applies the ${VAR} and ${VAR:-fallback} substitution that
+// Load applies to the raw configuration file before parsing it. Callers that
+// read single keys of the file use it to see the same text the server parses.
+func InterpolateEnv(data []byte) []byte {
+	return interpolateEnv(data)
+}

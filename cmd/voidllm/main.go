@@ -43,6 +43,9 @@ func main() {
 		case "ner":
 			runNER(os.Args[2:])
 			return
+		case "healthcheck":
+			runHealthcheck(os.Args[2:])
+			return
 		}
 	}
 

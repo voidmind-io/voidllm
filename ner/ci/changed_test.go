@@ -107,6 +107,24 @@ func TestGate(t *testing.T) {
 			}
 		}
 	})
+	t.Run("the ner image runs", func(t *testing.T) {
+		for _, path := range []string{"Dockerfile.ner", "cmd/voidllm/healthcheck.go", "cmd/voidllm/healthcheck_test.go", "cmd/voidllm/main.go", "Dockerfile", "scripts/check-dockerfile-stages.sh", "internal/app/pii_ner.go", "internal/config/config.go", "internal/config/env.go", ".dockerignore", ".github/workflows/release.yml"} {
+			work, base := repo(t)
+			write(t, work, path, "x\n")
+			commit(t, work)
+			if got := gate(t, work, "pull_request", base); got != "run=true" {
+				t.Fatalf("%s: %s", path, got)
+			}
+		}
+	})
+	t.Run("other cmd files skip", func(t *testing.T) {
+		work, base := repo(t)
+		write(t, work, "cmd/voidllm/migrate.go", "package main\n")
+		commit(t, work)
+		if got := gate(t, work, "pull_request", base); got != "run=false" {
+			t.Fatal(got)
+		}
+	})
 	t.Run("other pii files skip", func(t *testing.T) {
 		work, base := repo(t)
 		write(t, work, "internal/pii/rules.go", "package x\n")
