@@ -352,7 +352,7 @@ func (a *Application) setupRoutes() {
 
 	// Health and metrics are always mounted on the proxy port.
 	a.proxyApp.Get("/healthz", health.Liveness())
-	a.proxyApp.Get("/readyz", health.Readiness(a.database, a.shutdownState))
+	a.proxyApp.Get("/readyz", health.Readiness(a.database, a.shutdownState, a.readinessOptions()...))
 	a.proxyApp.Get("/health", health.Liveness())
 	a.proxyApp.Get("/metrics", health.Metrics())
 
@@ -458,7 +458,7 @@ func (a *Application) setupRoutes() {
 	}
 
 	a.adminApp.Get("/healthz", health.Liveness())
-	a.adminApp.Get("/readyz", health.Readiness(a.database, a.shutdownState))
+	a.adminApp.Get("/readyz", health.Readiness(a.database, a.shutdownState, a.readinessOptions()...))
 	a.adminApp.Get("/health", health.Liveness())
 	a.adminApp.Get("/metrics", health.Metrics())
 	admin.RegisterRoutes(a.adminApp, a.adminHandler, a.keyCache, a.hmacSecret, a.auditLogger)

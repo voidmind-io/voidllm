@@ -2,6 +2,7 @@ package pii
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"regexp"
 	"sort"
@@ -49,8 +50,20 @@ var ErrNativeUnsupported = errors.New("pii: request uses a feature that is not s
 //
 // Fail-closed: on any parse, shape or mapping error an error is returned and
 // the caller must not forward the original body to a PII-applying hop.
+//
+// AnonymizeNative runs without a deadline of its own; with a model detector
+// configured, use AnonymizeNativeContext.
 func (f *Filter) AnonymizeNative(format NativeFormat, body []byte) ([]byte, error) {
-	return anonymizeNative(format, body, f.detectors, f.pseudonymFor, f.originals)
+	return f.AnonymizeNativeContext(context.Background(), format, body)
+}
+
+// AnonymizeNativeContext is AnonymizeNative with a context for the model
+// detector. When model detection is configured and unavailable it returns an
+// error that wraps ErrDetectorUnavailable.
+func (f *Filter) AnonymizeNativeContext(ctx context.Context, format NativeFormat, body []byte) ([]byte, error) {
+	return f.anonymize(ctx, func(detectors []Detector, originals func() []string) ([]byte, error) {
+		return anonymizeNative(format, body, detectors, f.pseudonymFor, originals)
+	})
 }
 
 // originals returns every original value that this filter replaced so far.

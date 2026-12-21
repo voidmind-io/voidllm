@@ -42,6 +42,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/metrics"
 	voidotel "github.com/voidmind-io/voidllm/internal/otel"
 	"github.com/voidmind-io/voidllm/internal/pii"
+	"github.com/voidmind-io/voidllm/internal/pii/ner"
 	"github.com/voidmind-io/voidllm/internal/pricing"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
@@ -120,6 +121,10 @@ type Application struct {
 	redisClient *voidredis.Client
 	redisConn   *voidredis.Client
 	redisCancel context.CancelFunc
+
+	// nerService is the model based PII detector (managed helper); nil when
+	// settings.pii.ner is off. cleanup stops the helper.
+	nerService *ner.Service
 
 	proxyApp *fiber.App
 	adminApp *fiber.App
@@ -329,6 +334,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		redisBudget      *ratelimit.RedisBudgetCounter
 		redisConn        *voidredis.Client
 		redisCancel      context.CancelFunc
+		nerService       *ner.Service
 	)
 
 	// From this point on, any early return must clean up in reverse order.
@@ -356,6 +362,9 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		}
 		if redisConn != nil {
 			redisConn.Close() //nolint:errcheck // best-effort on error path
+		}
+		if nerService != nil {
+			stopPIINER(nerService, log)
 		}
 		crypto.ZeroKey(hmacSecret)
 		crypto.ZeroKey(encKey)
@@ -825,6 +834,14 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		if piiErr != nil {
 			redisCancel()
 			return nil, fmt.Errorf("pii engine: %w", piiErr)
+		}
+		if cfg.Settings.PII.NER.Enabled {
+			svc, nerErr := startPIINER(ctx, encKey, cfg.Settings.PII, cfg.Database, piiEngine, log)
+			if nerErr != nil {
+				redisCancel()
+				return nil, fmt.Errorf("pii ner: %w", nerErr)
+			}
+			nerService = svc
 		}
 		proxyHandler.PIIEngine = piiEngine
 		proxyHandler.PIISystemHint = cfg.Settings.PII.SystemHintEnabled()
@@ -1491,6 +1508,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		redisClient:           redisClient,
 		redisConn:             redisConn,
 		redisCancel:           redisCancel,
+		nerService:            nerService,
 		otelShutdown:          otelShutdownFn,
 	}, nil
 }
@@ -2120,6 +2138,11 @@ func (a *Application) cleanup(ctx context.Context) {
 		a.log.LogAttrs(ctx, slog.LevelError, "database close error",
 			slog.String("error", err.Error()),
 		)
+	}
+
+	// Stop the NER helper once no request can need it any more.
+	if a.nerService != nil {
+		stopPIINER(a.nerService, a.log)
 	}
 
 	// Zero PII Engine secret material before zeroing the main keys.

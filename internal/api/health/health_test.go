@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -233,5 +234,62 @@ func TestMetrics(t *testing.T) {
 
 	if !strings.Contains(string(body), "go_goroutines") {
 		t.Error("metrics body does not contain \"go_goroutines\"")
+	}
+}
+
+// fakeDetector is a DetectorChecker whose state a test sets.
+type fakeDetector struct{ ready atomic.Bool }
+
+func (f *fakeDetector) Ready(context.Context) bool { return f.ready.Load() }
+
+func TestReadiness_Detector(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDB(t)
+	det := &fakeDetector{}
+	app := fiber.New()
+	app.Get("/readyz", Readiness(database, nil, WithDetector(det)))
+
+	get := func() (int, map[string]string) {
+		resp, err := app.Test(httptest.NewRequest("GET", "/readyz", nil))
+		if err != nil {
+			t.Fatalf("app.Test: %v", err)
+		}
+		defer closeBody(t, resp.Body)
+		var body map[string]string
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return resp.StatusCode, body
+	}
+
+	status, body := get()
+	if status != fiber.StatusServiceUnavailable || body["status"] != "not ready" || body["pii_detector"] != "down" {
+		t.Errorf("detector down: %d %v", status, body)
+	}
+	det.ready.Store(true)
+	status, body = get()
+	if status != fiber.StatusOK || body["status"] != "ok" || body["pii_detector"] != "ok" {
+		t.Errorf("detector ready: %d %v", status, body)
+	}
+
+	// A nil detector changes nothing.
+	plain := fiber.New()
+	plain.Get("/readyz", Readiness(database, nil, WithDetector(nil)))
+	resp, err := plain.Test(httptest.NewRequest("GET", "/readyz", nil))
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer closeBody(t, resp.Body)
+	if resp.StatusCode != fiber.StatusOK {
+		t.Errorf("nil detector: status %d", resp.StatusCode)
+	}
+}
+
+// closeBody closes a response body and reports a failure.
+func closeBody(t *testing.T, c io.Closer) {
+	t.Helper()
+	if err := c.Close(); err != nil {
+		t.Errorf("close body: %v", err)
 	}
 }
