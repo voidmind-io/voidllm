@@ -10,9 +10,10 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
-	"github.com/voidmind-io/voidllm/internal/config"
+	"gopkg.in/yaml.v3"
 )
 
 // healthcheckTimeout bounds the whole probe, including connecting.
@@ -30,27 +31,75 @@ func runHealthcheck(args []string) {
 	fmt.Println("healthy")
 }
 
-// healthcheck probes the server and returns nil when it is healthy. The port
-// is resolved like the server resolves it: the config file (-config,
-// VOIDLLM_CONFIG, ./voidllm.yaml or /etc/voidllm/voidllm.yaml) and its
-// defaults, so the probe also works without any config file.
+// defaultHealthPort is the proxy port when no config names another one.
+const defaultHealthPort = 8080
+
+// healthcheck probes the server and returns nil when it is healthy. It does
+// not load or validate the configuration: the port comes from -port, else
+// from server.proxy.port of the config file (see resolveHealthPort), else
+// 8080. A missing encryption key or license file must not make the probe fail.
 func healthcheck(args []string) error {
 	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	configPath := fs.String("config", "", "path to voidllm.yaml config file")
+	configPath := fs.String("config", "", "path to the voidllm.yaml the server runs with (only server.proxy.port is read)")
+	port := fs.Int("port", 0, "proxy port to probe (default: server.proxy.port of the config, else 8080)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("unexpected arguments")
 	}
-	cfg, _, err := config.Load(*configPath)
-	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+	if *port < 0 || *port > 65535 {
+		return fmt.Errorf("port %d out of range", *port)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), healthcheckTimeout)
 	defer cancel()
-	return probeHealth(ctx, http.DefaultClient, healthURL(cfg.Server.Proxy.Port))
+	return probeHealth(ctx, healthClient(), healthURL(resolveHealthPort(*port, *configPath)))
+}
+
+// healthClient returns the HTTP client of the probe. It never follows
+// redirects: only the server itself answering 200 counts as healthy.
+func healthClient() *http.Client {
+	return &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// resolveHealthPort returns the port to probe: flagPort when set, else
+// server.proxy.port of the first readable config file (configPath,
+// VOIDLLM_CONFIG, ./voidllm.yaml, /etc/voidllm/voidllm.yaml), else 8080.
+// Only that one key is read; nothing else in the file is validated, and any
+// problem falls back to the default.
+func resolveHealthPort(flagPort int, configPath string) int {
+	if flagPort > 0 {
+		return flagPort
+	}
+	candidates := []string{configPath, os.Getenv("VOIDLLM_CONFIG"), "./voidllm.yaml", "/etc/voidllm/voidllm.yaml"}
+	for _, p := range candidates {
+		if p == "" {
+			continue
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var doc struct {
+			Server struct {
+				Proxy struct {
+					Port string `yaml:"port"`
+				} `yaml:"proxy"`
+			} `yaml:"server"`
+		}
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			return defaultHealthPort
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(os.ExpandEnv(doc.Server.Proxy.Port)))
+		if err != nil || n < 1 || n > 65535 {
+			return defaultHealthPort
+		}
+		return n
+	}
+	return defaultHealthPort
 }
 
 // healthURL returns the loopback liveness URL for the given proxy port.

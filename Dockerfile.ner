@@ -6,8 +6,10 @@
 # There is no shell and no wget in the runtime image, so the health check is
 # the exec-form "voidllm healthcheck".
 #
-# Keep ARG VERSION and the go-builder and ui-builder pins in step with
-# Dockerfile. Build: docker buildx build -f Dockerfile.ner .
+# The ui-builder and go-builder FROM lines must stay identical to Dockerfile;
+# scripts/check-dockerfile-stages.sh checks that in CI. The version comes only
+# from the VERSION build arg (the binary reports "dev" when it is empty).
+# Build: docker buildx build -f Dockerfile.ner [--build-arg VERSION=x.y.z] .
 
 # Stage 1: Build UI (arch-independent, runs on build platform)
 FROM --platform=$BUILDPLATFORM node:24-alpine@sha256:a0b9bf06e4e6193cf7a0f58816cc935ff8c2a908f81e6f1a95432d679c54fbfd AS ui-builder
@@ -27,9 +29,9 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=ui-builder /app/ui/dist ./ui/dist
-ARG VERSION=0.0.39
+ARG VERSION
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
-    -ldflags="-s -w -X 'github.com/voidmind-io/voidllm/internal/api/health.Version=${VERSION}'" \
+    -ldflags="-s -w -X 'github.com/voidmind-io/voidllm/internal/api/health.Version=${VERSION:-dev}'" \
     -o /voidllm ./cmd/voidllm
 
 # Stage 3: Build the NER helper and fetch ONNX Runtime. This stage runs on the
@@ -40,7 +42,6 @@ ARG TARGETARCH
 ARG ORT_VERSION=1.32.0
 ARG ORT_SHA256_AMD64=bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
 ARG ORT_SHA256_ARM64=81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939
-ARG ORT_DIR=/usr/lib/voidllm-ner/ort
 RUN set -eu; \
     case "${TARGETARCH}" in \
       amd64) ort_arch=x64; ort_sha="${ORT_SHA256_AMD64}" ;; \
@@ -51,16 +52,16 @@ RUN set -eu; \
       "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-${ort_arch}-${ORT_VERSION}.tgz"; \
     echo "${ort_sha}  /tmp/ort.tgz" > /tmp/ort.sha256; \
     sha256sum -c /tmp/ort.sha256; \
-    mkdir -p /tmp/ort "/out${ORT_DIR}"; \
+    mkdir -p /tmp/ort /out/usr/lib/voidllm-ner/ort; \
     tar xzf /tmp/ort.tgz -C /tmp/ort --strip-components=1; \
-    cp -a /tmp/ort/lib/libonnxruntime.so* "/out${ORT_DIR}/"; \
+    cp -a /tmp/ort/lib/libonnxruntime.so* /out/usr/lib/voidllm-ner/ort/; \
     mkdir -p /out/data
 WORKDIR /src/ner
 COPY ner/go.mod ner/go.sum ./
 RUN go mod download
 COPY ner/ ./
 RUN CGO_ENABLED=1 go build -tags ORT -trimpath \
-    -ldflags="-s -w -X 'main.defaultORTDir=${ORT_DIR}'" \
+    -ldflags="-s -w -X 'main.defaultORTDir=/usr/lib/voidllm-ner/ort'" \
     -o /out/voidllm-ner ./cmd/voidllm-ner
 
 # Stage 4: Runtime. The distroless nonroot-style user 101:102 matches the
@@ -71,7 +72,8 @@ COPY --from=ner-builder /out/voidllm-ner /usr/local/bin/voidllm-ner
 COPY --from=ner-builder /out/usr/lib/voidllm-ner/ /usr/lib/voidllm-ner/
 COPY --from=ner-builder --chown=101:102 /out/data /data
 VOLUME ["/data"]
-ENV VOIDLLM_DATABASE_DSN=/data/voidllm.db
+ENV VOIDLLM_DATABASE_DSN=/data/voidllm.db \
+    VOIDLLM_SETTINGS_PII_NER_MODEL_CACHE_DIR=/data/ner-models
 EXPOSE 8080 8443
 USER 101:102
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD ["/usr/local/bin/voidllm", "healthcheck"]

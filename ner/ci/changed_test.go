@@ -108,7 +108,7 @@ func TestGate(t *testing.T) {
 		}
 	})
 	t.Run("the ner image runs", func(t *testing.T) {
-		for _, path := range []string{"Dockerfile.ner", "cmd/voidllm/healthcheck.go", "cmd/voidllm/healthcheck_test.go"} {
+		for _, path := range []string{"Dockerfile.ner", "cmd/voidllm/healthcheck.go", "cmd/voidllm/healthcheck_test.go", "cmd/voidllm/main.go", "Dockerfile", "scripts/check-dockerfile-stages.sh"} {
 			work, base := repo(t)
 			write(t, work, path, "x\n")
 			commit(t, work)
@@ -117,10 +117,9 @@ func TestGate(t *testing.T) {
 			}
 		}
 	})
-	t.Run("the default image file skips", func(t *testing.T) {
+	t.Run("other cmd files skip", func(t *testing.T) {
 		work, base := repo(t)
-		write(t, work, "Dockerfile", "x\n")
-		write(t, work, "cmd/voidllm/main.go", "package main\n")
+		write(t, work, "cmd/voidllm/migrate.go", "package main\n")
 		commit(t, work)
 		if got := gate(t, work, "pull_request", base); got != "run=false" {
 			t.Fatal(got)

@@ -237,8 +237,6 @@ jobs:
     env:
       ORT_VERSION: "1.32.0"
       ORT_SHA256: bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
-      MODEL_REPO: Xenova/distilbert-base-multilingual-cased-ner-hrl
-      MODEL_REVISION: c2a4dbf593c57f47004c5bc2d3770d311aee9c43
       GOLANGCI_LINT_VERSION: v2.15.0
       GO_VERSION: "1.27.5"
     defaults:
@@ -270,33 +268,21 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ner-assets
-          key: ner-assets-ort-${{ env.ORT_VERSION }}-${{ env.ORT_SHA256 }}-model-${{ env.MODEL_REVISION }}
+          key: ner-assets-ort-${{ env.ORT_VERSION }}-${{ env.ORT_SHA256 }}-model-${{ hashFiles('ner/ci/fetch-model.sh') }}
 
       - name: Fetch ONNX Runtime and model (pinned, checksum verified)
         if: steps.changes.outputs.run == 'true'
         working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          mkdir -p ner-assets/model/onnx
+          mkdir -p ner-assets/model
           cd ner-assets
           if [ ! -f ort.tgz ]; then
             curl -fsSL --retry 3 -o ort.tgz "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz"
           fi
           echo "${ORT_SHA256}  ort.tgz" | sha256sum -c -
           rm -rf ort && mkdir ort && tar xzf ort.tgz -C ort --strip-components=1
-          cd model
-          while read -r sum file; do
-            if [ ! -f "$file" ]; then
-              curl -fsSL --retry 3 -o "$file" "https://huggingface.co/${MODEL_REPO}/resolve/${MODEL_REVISION}/${file}"
-            fi
-            echo "${sum}  ${file}" | sha256sum -c -
-          done <<'SUMS'
-          38847be4dc6699b1218a749ed69f888c2ccc7b4deba98e3c4a1cac8cb34d54c8 config.json
-          bf1b59b7b11c95f194f51708d918eea378e09d05f84c0e1656dc5180e8117088 tokenizer.json
-          2d61ce6c7646881e0e7ef08e3b5dd655a19553ab85c41b1a3c27090a63ff6f49 tokenizer_config.json
-          b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3 special_tokens_map.json
-          24a0b98f4dd4cd92842f5a541272f86f760225a64a29928eddef14bdb2edb986 onnx/model_quantized.onnx
-          SUMS
+          bash "${GITHUB_WORKSPACE}/ner/ci/fetch-model.sh" "${RUNNER_TEMP}/ner-assets/model"
 
       - name: Vet
         if: steps.changes.outputs.run == 'true'
@@ -393,6 +379,10 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: bash ner/ci/changed.sh
 
+      - name: Check that the shared Dockerfile stages are identical
+        if: steps.changes.outputs.run == 'true'
+        run: bash scripts/check-dockerfile-stages.sh Dockerfile Dockerfile.ner
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: steps.changes.outputs.run == 'true'
 
@@ -409,26 +399,22 @@ jobs:
           cache-from: type=gha,scope=ner-image
           cache-to: type=gha,scope=ner-image,mode=min
 
-      # The image has no shell, so everything runs as exec-form commands:
-      # the container must turn healthy through its own HEALTHCHECK, and the
-      # helper must load the bundled ONNX Runtime without a model.
+      - name: Cache the test model
+        if: steps.changes.outputs.run == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ner-model
+          key: ner-image-model-${{ hashFiles('ner/ci/fetch-model.sh') }}
+
+      - name: Fetch the test model (pinned, checksum verified)
+        if: steps.changes.outputs.run == 'true'
+        run: bash ner/ci/fetch-model.sh "${RUNNER_TEMP}/ner-model"
+
+      # The image has no shell, so everything runs as exec-form commands. The
+      # script starts it with a read-only root file system and NER on the
+      # mounted model, waits for healthy and for the detector, sends a chat
+      # request through a fake upstream and checks that only pseudonyms
+      # arrive there.
       - name: Smoke test the -ner image
         if: steps.changes.outputs.run == 'true'
-        run: |
-          set -euo pipefail
-          trap 'docker logs voidllm-ner-smoke || true; docker rm -f voidllm-ner-smoke >/dev/null 2>&1 || true' EXIT
-          docker run -d --name voidllm-ner-smoke \
-            -e VOIDLLM_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
-            voidllm-ner-smoke:ci
-          status=starting
-          for _ in $(seq 1 40); do
-            status=$(docker inspect --format '{{.State.Health.Status}}' voidllm-ner-smoke)
-            [ "$status" = "healthy" ] && break
-            sleep 3
-          done
-          if [ "$status" != "healthy" ]; then
-            echo "::error::container did not become healthy (status: ${status})"
-            exit 1
-          fi
-          docker exec voidllm-ner-smoke /usr/local/bin/voidllm healthcheck
-          docker exec voidllm-ner-smoke /usr/local/bin/voidllm-ner -check-runtime 2>/dev/null | grep -qx ok
+        run: bash ner/ci/smoke-image.sh voidllm-ner-smoke:ci "${RUNNER_TEMP}/ner-model"

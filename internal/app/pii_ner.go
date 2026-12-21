@@ -75,12 +75,25 @@ func sqliteDir(db config.DatabaseConfig) (string, bool) {
 	return filepath.Dir(abs), true
 }
 
+// nerModelCacheDirEnv names the environment variable that sets the model
+// cache directory when settings.pii.ner.model_cache_dir is empty. The -ner
+// image sets it to /data/ner-models so the cache lives in the volume for any
+// database.
+const nerModelCacheDirEnv = "VOIDLLM_SETTINGS_PII_NER_MODEL_CACHE_DIR"
+
 // nerModelCacheDir returns the directory for downloaded models: the
-// configured one; else a "ner-models" directory next to the SQLite database
-// file; else a "voidllm/ner-models" directory in the user cache directory.
+// configured one; else the one in VOIDLLM_SETTINGS_PII_NER_MODEL_CACHE_DIR;
+// else a "ner-models" directory next to the SQLite database file; else a
+// "voidllm/ner-models" directory in the user cache directory.
 func nerModelCacheDir(cfg config.PIINERConfig, db config.DatabaseConfig) (string, error) {
 	if cfg.ModelCacheDir != "" {
 		return cfg.ModelCacheDir, nil
+	}
+	if dir := os.Getenv(nerModelCacheDirEnv); dir != "" {
+		if !filepath.IsAbs(dir) {
+			return "", fmt.Errorf("%s must be an absolute path", nerModelCacheDirEnv)
+		}
+		return dir, nil
 	}
 	if dir, ok := sqliteDir(db); ok {
 		return filepath.Join(dir, "ner-models"), nil

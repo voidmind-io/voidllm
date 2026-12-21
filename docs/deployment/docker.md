@@ -110,7 +110,9 @@ curl http://localhost:8080/healthz
 # {"status":"ok","uptime_seconds":42,"version":"0.0.39"}
 ```
 
-Both images declare a Docker `HEALTHCHECK` that runs `voidllm healthcheck`. It sends `GET /healthz` to `127.0.0.1` on the proxy port (the configured `server.proxy.port`, default 8080) with a 3 second timeout, prints one status line and exits 0 (healthy) or 1. It reads the config file and the environment the same way the server does, and works without a config file. You can run it yourself: `docker exec voidllm voidllm healthcheck`.
+Both images declare a Docker `HEALTHCHECK` that runs `voidllm healthcheck`. It sends `GET /healthz` to `127.0.0.1` on the proxy port with a 3 second timeout, does not follow redirects, prints one status line and exits 0 (healthy) or 1. It does not load or validate the configuration, so a missing encryption key or license file cannot make it fail. The port is, in this order: `-port`, else `server.proxy.port` read from the config file given with `-config`, `VOIDLLM_CONFIG`, `./voidllm.yaml` or `/etc/voidllm/voidllm.yaml` (a `${VAR}` reference in the port is expanded), else 8080. You can run it yourself: `docker exec voidllm voidllm healthcheck`.
+
+A Docker `HEALTHCHECK` cannot see the arguments the server was started with. If you run with a non-default port that is not in a config file at one of those paths (for example `-config /other.yaml`), give the probe the port in your own health check: `--health-cmd` needs a shell, so use Compose `test: ["CMD", "/usr/local/bin/voidllm", "healthcheck", "-port", "9090"]` or `docker run --health-cmd` on the default image.
 
 ## Image with the NER helper (`-ner`)
 
@@ -138,10 +140,13 @@ settings:
       model: distilbert-multilingual-ner-int8
 ```
 
-- **Model cache.** The model is downloaded from `ghcr.io/voidmind-io/models` on the first start and cached in `/data/ner-models` (next to the SQLite file), so keep the volume. Until it is ready, `/readyz` reports `pii_detector: down`. Later starts verify the cached files and need no network.
+- **Model cache.** The model is downloaded from `ghcr.io/voidmind-io/models` on the first start and cached in `/data/ner-models`, so keep the volume. The image sets `VOIDLLM_SETTINGS_PII_NER_MODEL_CACHE_DIR=/data/ner-models`, which is used when `settings.pii.ner.model_cache_dir` is empty, so this also holds with PostgreSQL. Until it is ready, `/readyz` reports `pii_detector: down`. Later starts verify the cached files and need no network.
 - **Memory.** DistilBERT needs about 0.3 to 1.5 GB of RAM depending on the number of workers (set `workers` and `threads`); GLiNER about 2 to 3 GB. Plan the container limit with that on top of VoidLLM itself.
 - **Health check.** The image has no shell, `wget` or `curl`, so its `HEALTHCHECK` is the exec-form `voidllm healthcheck`. Docker always runs a `--health-cmd` given on the command line through `/bin/sh`, which this image does not have.
 - **Unraid and Compose users:** remove your own health check commands that use `wget` or `curl` (for example `--health-cmd "wget -qO- http://127.0.0.1:8080/healthz || exit 1"` in the Unraid extra parameters, or `healthcheck: test: [...]` in a Compose file) when you switch to the `-ner` image. They fail there and mark the container unhealthy. Use the image's own health check, or in Compose `test: ["CMD", "/usr/local/bin/voidllm", "healthcheck"]`.
+- **Read-only root file system.** `docker run --read-only` works with `/data` as a volume (tested with SQLite). With PostgreSQL the helper socket directory falls back to the temporary directory, so add `--tmpfs /tmp` or set `settings.pii.ner.socket_dir` to a directory in the volume.
+- **Version.** `Dockerfile.ner` takes the version only from the `VERSION` build arg and reports `dev` when it is not given; there is no default to bump. The released images are built with the release version.
+- **Tags.** The tags are `<version>-ner`, `ner` and `beta-ner`; there is no `latest`. Release tags that end in `-ner` are rejected by the release workflow, so a tag of the default image can never equal a `-ner` tag.
 - **User and volume.** It runs as UID 101, GID 102 like the default image, and `/data` is created with that owner. The same rules for bind mounts apply (see Persistence).
 - **GPU.** The image is CPU only. GPU inference needs your own image built from `Dockerfile.ner` with a GPU build of ONNX Runtime and is not covered here.
 - **Supply chain.** The image is signed and carries an SBOM and provenance, see [Supply Chain Security](../security/supply-chain.md).

@@ -321,3 +321,40 @@ func TestStartPIINER_NeverMaskAndContextRule(t *testing.T) {
 		t.Error("an empty never_mask entry was accepted")
 	}
 }
+
+func TestNerModelCacheDir(t *testing.T) {
+	t.Run("configured dir wins over the environment", func(t *testing.T) {
+		t.Setenv(nerModelCacheDirEnv, "/data/ner-models")
+		got, err := nerModelCacheDir(config.PIINERConfig{ModelCacheDir: "/cfg"}, config.DatabaseConfig{Driver: "sqlite", DSN: "/x/v.db"})
+		if err != nil || got != "/cfg" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+	t.Run("postgres without a cache dir uses the environment", func(t *testing.T) {
+		t.Setenv(nerModelCacheDirEnv, "/data/ner-models")
+		got, err := nerModelCacheDir(config.PIINERConfig{}, config.DatabaseConfig{Driver: "postgres", DSN: "postgres://u@h/db"})
+		if err != nil || got != "/data/ner-models" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+	t.Run("sqlite without a cache dir uses the environment", func(t *testing.T) {
+		t.Setenv(nerModelCacheDirEnv, "/data/ner-models")
+		got, err := nerModelCacheDir(config.PIINERConfig{}, config.DatabaseConfig{Driver: "sqlite", DSN: "/other/v.db"})
+		if err != nil || got != "/data/ner-models" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+	t.Run("sqlite without the environment keeps the default", func(t *testing.T) {
+		t.Setenv(nerModelCacheDirEnv, "")
+		got, err := nerModelCacheDir(config.PIINERConfig{}, config.DatabaseConfig{Driver: "sqlite", DSN: "/x/v.db"})
+		if err != nil || got != "/x/ner-models" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+	t.Run("a relative environment value is refused", func(t *testing.T) {
+		t.Setenv(nerModelCacheDirEnv, "rel/dir")
+		if _, err := nerModelCacheDir(config.PIINERConfig{}, config.DatabaseConfig{Driver: "postgres"}); err == nil {
+			t.Fatal("want error")
+		}
+	})
+}
