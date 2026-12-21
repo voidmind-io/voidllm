@@ -46,6 +46,9 @@ import (
 // cycle between the proxy and router packages (router already imports proxy).
 type DeploymentPicker interface {
 	Pick(model Model) []Deployment
+	// Peek returns the candidates Pick would return, without changing any
+	// routing state such as the round-robin position.
+	Peek(model Model) []Deployment
 }
 
 // ProxyHandler forwards OpenAI-compatible requests to upstream LLM providers.
@@ -83,6 +86,9 @@ type ProxyHandler struct {
 	// placeholders to the model on every anonymizing hop. It has no effect
 	// without PIIEngine.
 	PIISystemHint bool
+	// previewLimits bounds the PII preview per key, apart from the request
+	// and token limits. The zero value is ready to use.
+	previewLimits previewLimiter
 	// PriceCatalog supplies list prices for requests served by pattern entries
 	// that carry no explicit price. A nil value leaves such requests unpriced.
 	PriceCatalog PriceCatalogSource

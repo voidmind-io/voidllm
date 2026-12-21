@@ -1047,6 +1047,9 @@ type staticDeploymentPicker struct {
 	deps []Deployment
 }
 
+// Peek implements DeploymentPicker for staticDeploymentPicker.
+func (s *staticDeploymentPicker) Peek(_ Model) []Deployment { return s.deps }
+
 // Pick implements DeploymentPicker for staticDeploymentPicker.
 func (s *staticDeploymentPicker) Pick(_ Model) []Deployment {
 	return s.deps

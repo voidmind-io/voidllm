@@ -341,6 +341,9 @@ func TestPII_ShadowedTypeKeysAreBlocked(t *testing.T) {
 // order and applies MaxRetries like the real router: at most MaxRetries+1.
 type cappedPicker struct{}
 
+// Peek implements DeploymentPicker.
+func (p cappedPicker) Peek(m Model) []Deployment { return p.Pick(m) }
+
 // Pick implements DeploymentPicker.
 func (cappedPicker) Pick(m Model) []Deployment {
 	deps := m.Deployments

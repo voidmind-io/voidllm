@@ -2917,8 +2917,15 @@ definitions:
   internal_proxy.PIIPreviewResponse:
     properties:
       applies:
-        description: Applies reports whether anonymization applies to the request.
+        description: Applies is true when at least one possible target anonymizes
+          the request.
         type: boolean
+      coverage:
+        description: |-
+          Coverage tells how many of the possible targets (every deployment of the
+          model and of its fallback chain) anonymize: all, partial or none.
+        example: all
+        type: string
       messages:
         description: |-
           Messages holds the request messages in order with pseudonyms. It is empty
@@ -2927,7 +2934,9 @@ definitions:
           $ref: '#/definitions/internal_proxy.PIIPreviewMessage'
         type: array
       reason:
-        description: Reason is one of ok, pii_disabled, model_private and pii_filter_off.
+        description: |-
+          Reason explains the decision for the first candidate deployment: one of
+          ok, pii_disabled, model_private and pii_filter_off.
         example: ok
         type: string
       replacements:
@@ -2941,6 +2950,11 @@ definitions:
         description: Truncated is true when more replacements were found than are
           listed.
         type: boolean
+      unfiltered_targets:
+        description: |-
+          UnfilteredTargets is the number of targets that receive the text
+          unchanged. It is only present when Coverage is partial.
+        type: integer
     type: object
 info:
   contact: {}

@@ -12162,8 +12162,13 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "applies": {
-                    "description": "Applies reports whether anonymization applies to the request.",
+                    "description": "Applies is true when at least one possible target anonymizes the request.",
                     "type": "boolean"
+                },
+                "coverage": {
+                    "description": "Coverage tells how many of the possible targets (every deployment of the\nmodel and of its fallback chain) anonymize: all, partial or none.",
+                    "type": "string",
+                    "example": "all"
                 },
                 "messages": {
                     "description": "Messages holds the request messages in order with pseudonyms. It is empty\nwhen anonymization does not apply.",
@@ -12173,7 +12178,7 @@ const docTemplate = `{
                     }
                 },
                 "reason": {
-                    "description": "Reason is one of ok, pii_disabled, model_private and pii_filter_off.",
+                    "description": "Reason explains the decision for the first candidate deployment: one of\nok, pii_disabled, model_private and pii_filter_off.",
                     "type": "string",
                     "example": "ok"
                 },
@@ -12187,6 +12192,10 @@ const docTemplate = `{
                 "truncated": {
                     "description": "Truncated is true when more replacements were found than are listed.",
                     "type": "boolean"
+                },
+                "unfiltered_targets": {
+                    "description": "UnfilteredTargets is the number of targets that receive the text\nunchanged. It is only present when Coverage is partial.",
+                    "type": "integer"
                 }
             }
         }

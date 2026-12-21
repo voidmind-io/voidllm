@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/cache"
+	"github.com/voidmind-io/voidllm/internal/ratelimit"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
@@ -35,12 +37,18 @@ type previewEnv struct {
 // middleware for a key of org-1.
 func newPreviewEnv(t *testing.T, h *ProxyHandler) *previewEnv {
 	t.Helper()
+	return newPreviewEnvFor(t, h, auth.KeyInfo{ID: "key-1", OrgID: "org-1", Role: "member"})
+}
+
+// newPreviewEnvFor is newPreviewEnv for a key with the given info.
+func newPreviewEnvFor(t *testing.T, h *ProxyHandler, info auth.KeyInfo) *previewEnv {
+	t.Helper()
 	keys := cache.New[string, auth.KeyInfo]()
 	raw, err := keygen.Generate(keygen.KeyTypeUser)
 	if err != nil {
 		t.Fatalf("keygen.Generate: %v", err)
 	}
-	keys.Set(keygen.Hash(raw, previewHMACSecret), auth.KeyInfo{ID: "key-1", OrgID: "org-1", Role: "member"})
+	keys.Set(keygen.Hash(raw, previewHMACSecret), info)
 	app := fiber.New()
 	mw := auth.Middleware(keys, previewHMACSecret)
 	app.Post(previewPath, mw, h.PIIPreview)
@@ -319,5 +327,202 @@ func TestPIIPreview_NERHelperDownFailsClosed(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Error("the preview reached the upstream")
+	}
+}
+
+// countingPicker counts Pick and Peek calls and keeps the model's order.
+type countingPicker struct {
+	picks, peeks atomic.Int32
+}
+
+// Pick implements DeploymentPicker.
+func (c *countingPicker) Pick(m Model) []Deployment {
+	c.picks.Add(1)
+	return m.Deployments
+}
+
+// Peek implements DeploymentPicker.
+func (c *countingPicker) Peek(m Model) []Deployment {
+	c.peeks.Add(1)
+	return m.Deployments
+}
+
+// previewModels builds a registry of the given models.
+func previewModels(models ...*Model) *Registry {
+	r := &Registry{models: map[string]*Model{}, aliases: map[string]string{}}
+	for _, m := range models {
+		r.models[m.Name] = m
+	}
+	r.rebuildSorted()
+	return r
+}
+
+func TestPIIPreview_DoesNotAdvanceRouting(t *testing.T) {
+	m := &Model{Name: "multi", Provider: "openai", Type: "chat", Deployments: []Deployment{
+		{Name: "a", Provider: "openai", BaseURL: "http://127.0.0.1:1"},
+		{Name: "b", Provider: "openai", BaseURL: "http://127.0.0.1:2"},
+	}}
+	h := piiHandler(t, previewModels(m))
+	picker := &countingPicker{}
+	h.Router = picker
+	env := newPreviewEnv(t, h)
+
+	for range 5 {
+		status, _, raw := env.post(t, previewPath, chatBody("multi", "mail "+piiTestEmail))
+		decodePreview(t, status, raw)
+	}
+	if picker.picks.Load() != 0 || picker.peeks.Load() == 0 {
+		t.Errorf("picks = %d, peeks = %d, want 0 picks and some peeks", picker.picks.Load(), picker.peeks.Load())
+	}
+}
+
+func TestPIIPreview_Coverage(t *testing.T) {
+	yes, no := true, false
+	pub := func(name string, f *bool) Deployment {
+		return Deployment{Name: name, Provider: "openai", BaseURL: "http://example.invalid", PIIFilter: f}
+	}
+	priv := func(name string) Deployment {
+		return Deployment{Name: name, Provider: "vllm", BaseURL: "http://127.0.0.1:1", destPrivate: true}
+	}
+	tests := []struct {
+		name        string
+		models      []*Model
+		depth       int
+		wantApplies bool
+		wantCover   string
+		wantReason  string
+		wantUnfilt  int
+	}{
+		{"all deployments filter", []*Model{{Name: "m", Type: "chat", Deployments: []Deployment{pub("a", nil), pub("b", &yes)}}}, 0, true, PIIPreviewCoverageAll, PIIPreviewReasonOK, 0},
+		{"mixed deployments", []*Model{{Name: "m", Type: "chat", Deployments: []Deployment{pub("a", nil), pub("b", &no)}}}, 0, true, PIIPreviewCoveragePartial, PIIPreviewReasonOK, 1},
+		{"deployment off, model unset", []*Model{{Name: "m", Type: "chat", Deployments: []Deployment{pub("a", &no), pub("b", nil)}}}, 0, true, PIIPreviewCoveragePartial, PIIPreviewReasonFilterOff, 1},
+		{"all private", []*Model{{Name: "m", Type: "chat", Deployments: []Deployment{priv("a"), priv("b")}}}, 0, false, PIIPreviewCoverageNone, PIIPreviewReasonModelPrivate, 0},
+		{"filtering primary, unfiltered fallback", []*Model{
+			{Name: "m", Provider: "openai", Type: "chat", BaseURL: "http://example.invalid", FallbackModelName: "fb"},
+			{Name: "fb", Provider: "vllm", Type: "chat", BaseURL: "http://127.0.0.1:1", destPrivate: true},
+		}, 1, true, PIIPreviewCoveragePartial, PIIPreviewReasonOK, 1},
+		{"fallback ignored without depth", []*Model{
+			{Name: "m", Provider: "openai", Type: "chat", BaseURL: "http://example.invalid", FallbackModelName: "fb"},
+			{Name: "fb", Provider: "vllm", Type: "chat", BaseURL: "http://127.0.0.1:1", destPrivate: true},
+		}, 0, true, PIIPreviewCoverageAll, PIIPreviewReasonOK, 0},
+		{"private primary, filtering fallback", []*Model{
+			{Name: "m", Provider: "vllm", Type: "chat", BaseURL: "http://127.0.0.1:1", destPrivate: true, FallbackModelName: "fb"},
+			{Name: "fb", Provider: "openai", Type: "chat", BaseURL: "http://example.invalid"},
+		}, 1, true, PIIPreviewCoveragePartial, PIIPreviewReasonModelPrivate, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := piiHandler(t, previewModels(tc.models...))
+			h.Router = stubPicker{}
+			h.FallbackMaxDepth = tc.depth
+			env := newPreviewEnv(t, h)
+
+			status, _, raw := env.post(t, previewPath, chatBody("m", "mail "+piiTestEmail))
+			got := decodePreview(t, status, raw)
+			if got.Applies != tc.wantApplies || got.Coverage != tc.wantCover || got.Reason != tc.wantReason || got.UnfilteredTargets != tc.wantUnfilt {
+				t.Errorf("applies=%v coverage=%q reason=%q unfiltered=%d; want %v %q %q %d",
+					got.Applies, got.Coverage, got.Reason, got.UnfilteredTargets, tc.wantApplies, tc.wantCover, tc.wantReason, tc.wantUnfilt)
+			}
+			if tc.wantApplies && len(got.Replacements) != 1 {
+				t.Errorf("replacements = %+v", got.Replacements)
+			}
+			if tc.wantCover != PIIPreviewCoveragePartial && strings.Contains(raw, "unfiltered_targets") {
+				t.Errorf("unfiltered_targets present: %s", raw)
+			}
+		})
+	}
+}
+
+func TestPIIPreview_FallbackAccessDeniedEndsChain(t *testing.T) {
+	models := []*Model{
+		{Name: "m", Provider: "openai", Type: "chat", BaseURL: "http://example.invalid", FallbackModelName: "fb"},
+		{Name: "fb", Provider: "vllm", Type: "chat", BaseURL: "http://127.0.0.1:1", destPrivate: true},
+	}
+	h := piiHandler(t, previewModels(models...))
+	h.FallbackMaxDepth = 1
+	h.AccessCache = NewModelAccessCache()
+	h.AccessCache.Load(nil, nil, map[string][]string{"key-1": {"m"}})
+	env := newPreviewEnv(t, h)
+
+	status, _, raw := env.post(t, previewPath, chatBody("m", "mail "+piiTestEmail))
+	if got := decodePreview(t, status, raw); got.Coverage != PIIPreviewCoverageAll {
+		t.Errorf("coverage = %q, want all (the denied fallback is never used)", got.Coverage)
+	}
+}
+
+func TestPIIPreview_OwnLimiterNotRequestCounters(t *testing.T) {
+	upstream, _, _ := captureUpstream(t, http.StatusOK, `{"choices":[]}`, map[string]string{"Content-Type": "application/json"})
+	h := piiHandler(t, piiRegistryExternal(t, upstream.URL))
+	h.RateLimiter = ratelimit.NewRateLimiter()
+	env := newPreviewEnvFor(t, h, auth.KeyInfo{ID: "key-1", OrgID: "org-1", Role: "member", RequestsPerMinute: 1})
+
+	for range 3 {
+		status, _, raw := env.post(t, previewPath, chatBody("ext-model", "mail "+piiTestEmail))
+		decodePreview(t, status, raw)
+	}
+	if status, _, raw := env.post(t, "/v1/chat/completions", chatBody("ext-model", "hi")); status != http.StatusOK {
+		t.Fatalf("real request after previews: %d %s", status, raw)
+	}
+	if status, _, raw := env.post(t, "/v1/chat/completions", chatBody("ext-model", "hi")); status != http.StatusTooManyRequests {
+		t.Fatalf("second real request: %d %s, want 429", status, raw)
+	}
+}
+
+func TestPIIPreview_PreviewRateLimit(t *testing.T) {
+	upstream, _, _ := captureUpstream(t, http.StatusOK, `{}`, nil)
+	h := piiHandler(t, piiRegistryExternal(t, upstream.URL))
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	h.previewLimits.limit = 2
+	h.previewLimits.now = func() time.Time { return now }
+	env := newPreviewEnv(t, h)
+
+	for range 2 {
+		status, _, raw := env.post(t, previewPath, chatBody("ext-model", "hi"))
+		decodePreview(t, status, raw)
+	}
+	status, hdr, raw := env.post(t, previewPath, chatBody("ext-model", "hi"))
+	if status != http.StatusTooManyRequests || previewErrorCode(t, raw) != "preview_rate_limited" {
+		t.Fatalf("third preview: %d %s", status, raw)
+	}
+	if hdr.Get("Retry-After") == "" || hdr.Get("Cache-Control") != "no-store" {
+		t.Errorf("headers = %v", hdr)
+	}
+	now = now.Add(61 * time.Second)
+	status, _, raw = env.post(t, previewPath, chatBody("ext-model", "hi"))
+	decodePreview(t, status, raw)
+}
+
+func TestPIIPreview_ToolCallArguments(t *testing.T) {
+	upstream, _, _ := captureUpstream(t, http.StatusOK, `{}`, nil)
+	env := newPreviewEnv(t, piiHandler(t, piiRegistryExternal(t, upstream.URL)))
+
+	args := `{\"to\":\"` + piiTestEmail + `\"}`
+	body := `{"model":"ext-model","messages":[` +
+		`{"role":"user","content":"send it"},` +
+		`{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"send","arguments":"` + args + `"}}]},` +
+		`{"role":"assistant","content":"done","tool_calls":[{"id":"c2","type":"custom","custom":{"name":"x","input":"` + piiTestEmail + `"}}]}]}`
+	status, _, raw := env.post(t, previewPath, body)
+	got := decodePreview(t, status, raw)
+	if len(got.Messages) != 3 || len(got.Replacements) != 1 || got.Replacements[0].Original != piiTestEmail {
+		t.Fatalf("got %+v", got)
+	}
+	pseudo := got.Replacements[0].Pseudonym
+	if !strings.Contains(got.Messages[1].Text, pseudo) || strings.Contains(got.Messages[1].Text, "piitest") {
+		t.Errorf("tool call arguments not shown: %q", got.Messages[1].Text)
+	}
+	if got.Messages[2].Text != "done\n"+pseudo {
+		t.Errorf("custom input = %q, want content, newline, input", got.Messages[2].Text)
+	}
+}
+
+func TestPIIPreview_UnissuedPseudonymShapeIgnored(t *testing.T) {
+	upstream, _, _ := captureUpstream(t, http.StatusOK, `{}`, nil)
+	env := newPreviewEnv(t, piiHandler(t, piiRegistryExternal(t, upstream.URL)))
+
+	fake := "PII_EM_abcdefabcdefabcdefabcdef"
+	status, _, raw := env.post(t, previewPath, chatBody("ext-model", "see "+fake+" and "+piiTestEmail))
+	got := decodePreview(t, status, raw)
+	if len(got.Replacements) != 1 || got.Replacements[0].Pseudonym == fake || got.Replacements[0].Original != piiTestEmail {
+		t.Errorf("replacements = %+v", got.Replacements)
 	}
 }
