@@ -131,6 +131,19 @@ func HashONNX(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// ValidateChunking checks the window settings of a token-classification
+// model. The overlap must be 0 (no overlap) or at least 2: with an overlap of
+// 1 no entity is guaranteed to lie inside a single window.
+func ValidateChunking(chunkTokens, overlapTokens int) error {
+	if chunkTokens < 8 {
+		return errors.New("chunk tokens must be at least 8")
+	}
+	if overlapTokens == 1 || overlapTokens < 0 || overlapTokens >= chunkTokens {
+		return errors.New("overlap tokens must be 0 or at least 2, and smaller than the chunk tokens")
+	}
+	return nil
+}
+
 // Open loads the model and starts its inference sessions.
 func Open(ctx context.Context, cfg Config) (*Loaded, error) {
 	if cfg.Dir == "" {
@@ -142,8 +155,10 @@ func Open(ctx context.Context, cfg Config) (*Loaded, error) {
 	if cfg.Workers < 1 || cfg.Threads < 1 {
 		return nil, errors.New("workers and threads must be at least 1")
 	}
-	if cfg.Kind == KindTokCls && (cfg.ChunkTokens < 8 || cfg.OverlapTokens < 0 || cfg.OverlapTokens >= cfg.ChunkTokens) {
-		return nil, errors.New("chunk tokens must be at least 8 and larger than the overlap")
+	if cfg.Kind == KindTokCls {
+		if err := ValidateChunking(cfg.ChunkTokens, cfg.OverlapTokens); err != nil {
+			return nil, err
+		}
 	}
 	onnxPath, err := ResolveONNX(cfg.Dir, cfg.ONNX)
 	if err != nil {

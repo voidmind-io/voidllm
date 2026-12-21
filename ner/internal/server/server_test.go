@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +33,9 @@ type fakeDetector struct {
 	entered  chan struct{}
 	delay    time.Duration
 	returned atomic.Bool
+	// ignoreCtx makes block ignore context cancellation, like inference that
+	// cannot be interrupted.
+	ignoreCtx bool
 }
 
 func (f *fakeDetector) Detect(ctx context.Context, _ []string, want []string, minScore float64) ([]spans.Span, error) {
@@ -48,10 +50,14 @@ func (f *fakeDetector) Detect(ctx context.Context, _ []string, want []string, mi
 		f.entered <- struct{}{}
 	}
 	if f.block != nil {
-		select {
-		case <-f.block:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		if f.ignoreCtx {
+			<-f.block
+		} else {
+			select {
+			case <-f.block:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		}
 	}
 	return f.result, f.err
@@ -334,7 +340,7 @@ func unixClient(path string) *http.Client {
 func TestShutdownWaitsForRunningHandlers(t *testing.T) {
 	det := &fakeDetector{block: make(chan struct{}), entered: make(chan struct{}, 1)}
 	s, _ := newTestServer(t, det, nil)
-	path := filepath.Join(t.TempDir(), "run", "s.sock")
+	path := sockPath(t, "run", "s.sock")
 	sock, err := Listen(path)
 	if err != nil {
 		t.Fatal(err)
@@ -365,7 +371,7 @@ func TestShutdownWaitsForRunningHandlers(t *testing.T) {
 
 func TestSlowBodyHitsTheRequestDeadline(t *testing.T) {
 	s, _ := newTestServer(t, &fakeDetector{}, func(c *Config) { c.Timeout = 300 * time.Millisecond })
-	path := filepath.Join(t.TempDir(), "run", "s.sock")
+	path := sockPath(t, "run", "s.sock")
 	sock, err := Listen(path)
 	if err != nil {
 		t.Fatal(err)
@@ -387,4 +393,49 @@ func TestSlowBodyHitsTheRequestDeadline(t *testing.T) {
 	if err != nil || !strings.Contains(line, "504") {
 		t.Fatalf("stalled body answer = %q, %v; want 504", line, err)
 	}
+}
+
+func TestDeadlineIsCheckedAgainJustBeforeWriting(t *testing.T) {
+	det := &fakeDetector{result: []spans.Span{{Index: 0, Start: 0, End: 1, Type: "PERSON", Score: 1}}}
+	s, _ := newTestServer(t, det, func(c *Config) { c.Timeout = 100 * time.Millisecond })
+	s.beforeWrite = func() { time.Sleep(150 * time.Millisecond) }
+	rec := do(t, s, "POST", "/v1/detect", "Bearer "+testToken, `{"texts":["a"]}`)
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("answer after the deadline = %d, want 504", rec.Code)
+	}
+}
+
+func TestSecondShutdownDoesNotWaitAgain(t *testing.T) {
+	det := &fakeDetector{block: make(chan struct{}), entered: make(chan struct{}, 1), ignoreCtx: true}
+	s, _ := newTestServer(t, det, nil)
+	s.drainTimeout = 300 * time.Millisecond
+	path := sockPath(t, "run", "s.sock")
+	sock, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = s.Serve(sock) }()
+	go func() {
+		req, err := http.NewRequest("POST", "http://x/v1/detect", strings.NewReader(`{"texts":["a"]}`))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		if resp, err := unixClient(path).Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	<-det.entered
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	first := s.Shutdown(ctx)
+	if !errors.Is(first, ErrHandlersRunning) {
+		t.Fatalf("first shutdown = %v, want ErrHandlersRunning", first)
+	}
+	start := time.Now()
+	second := s.Shutdown(context.Background())
+	if time.Since(start) > 100*time.Millisecond || !errors.Is(second, ErrHandlersRunning) {
+		t.Fatalf("second shutdown took %v and returned %v", time.Since(start), second)
+	}
+	close(det.block)
 }

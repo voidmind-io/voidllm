@@ -14,6 +14,7 @@ func TestParseFlags(t *testing.T) {
 		"no socket":    {"-model-dir", "/m"},
 		"no model":     {"-socket", "/s"},
 		"relative dir": {"-socket", "/s", "-model-dir", "/m", "-workdir", "tmp"},
+		"overlap one":  {"-socket", "/s", "-model-dir", "/m", "-overlap-tokens", "1"},
 		"extra arg":    {"-socket", "/s", "-model-dir", "/m", "x"},
 		"unknown flag": {"-socket", "/s", "-model-dir", "/m", "-tcp", ":80"},
 	} {

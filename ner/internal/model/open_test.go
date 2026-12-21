@@ -57,6 +57,7 @@ func TestOpenValidatesConfig(t *testing.T) {
 		"bad kind":   {Dir: "x", Kind: "other", Workers: 1, Threads: 1},
 		"no workers": {Dir: "x", Kind: KindTokCls, Threads: 1, ChunkTokens: 400, OverlapTokens: 64},
 		"bad chunk":  {Dir: "x", Kind: KindTokCls, Workers: 1, Threads: 1, ChunkTokens: 10, OverlapTokens: 10},
+		"overlap 1":  {Dir: "x", Kind: KindTokCls, Workers: 1, Threads: 1, ChunkTokens: 400, OverlapTokens: 1},
 	} {
 		if _, err := Open(ctx, cfg); err == nil {
 			t.Errorf("%s: want error", name)
@@ -69,5 +70,18 @@ func TestOpenValidatesConfig(t *testing.T) {
 	cfg := Config{Dir: dir, Kind: KindTokCls, Workers: 1, Threads: 1, ChunkTokens: 400, OverlapTokens: 64}
 	if _, err := Open(ctx, cfg); err == nil {
 		t.Fatal("an invalid model file must not open")
+	}
+}
+
+func TestValidateChunking(t *testing.T) {
+	for _, ok := range [][2]int{{400, 64}, {400, 0}, {400, 2}, {8, 7}} {
+		if err := ValidateChunking(ok[0], ok[1]); err != nil {
+			t.Errorf("ValidateChunking(%d,%d) = %v", ok[0], ok[1], err)
+		}
+	}
+	for _, bad := range [][2]int{{400, 1}, {400, -1}, {400, 400}, {7, 0}} {
+		if err := ValidateChunking(bad[0], bad[1]); err == nil {
+			t.Errorf("ValidateChunking(%d,%d) must fail", bad[0], bad[1])
+		}
 	}
 }

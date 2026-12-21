@@ -3,6 +3,7 @@ package server
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -50,6 +51,13 @@ func TestLoadToken(t *testing.T) {
 	}
 	if _, err := LoadToken(env, link); err == nil {
 		t.Fatal("a symlinked token file must fail")
+	}
+	big := filepath.Join(dir, "big")
+	if err := os.WriteFile(big, []byte(strings.Repeat("a", MaxTokenFileSize+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadToken(env, big); err == nil {
+		t.Fatal("an oversized token file must fail")
 	}
 	short := filepath.Join(dir, "short")
 	if err := os.WriteFile(short, []byte("tiny"), 0o600); err != nil {

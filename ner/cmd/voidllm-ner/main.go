@@ -82,6 +82,11 @@ func parseFlags(args []string) (options, error) {
 		return o, errors.New("-workdir must be absolute")
 	}
 	o.cfg.Kind = model.Kind(o.kind)
+	if o.cfg.Kind == model.KindTokCls {
+		if err := model.ValidateChunking(o.cfg.ChunkTokens, o.cfg.OverlapTokens); err != nil {
+			return o, err
+		}
+	}
 	if o.maxInflight == 0 {
 		o.maxInflight = 4 * o.cfg.Workers
 	}
@@ -93,6 +98,11 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// Set the umask once, before the helper starts any goroutine of its own:
+	// it is process-wide state and changing it later would race with other
+	// file creation. The helper creates only its socket and lock file, and
+	// both must be private (the socket is checked for mode 0600 in Listen).
+	syscall.Umask(0o177)
 	if err := harden.DisableCoreDumps(); err != nil {
 		return err
 	}
@@ -141,19 +151,23 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 	}
 
 	serveErr := make(chan error, 1)
-	go func() { serveErr <- srv.Serve(sock) }()
+	go func() { serveErr <- srv.Serve(sock.Listener) }()
 	var runErr error
+	served := false
 	select {
 	case runErr = <-serveErr:
+		served = true
 	case <-ctx.Done():
-		sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-		runErr = srv.Shutdown(sctx)
-		cancel()
-		if serr := <-serveErr; runErr == nil {
-			runErr = serr
-		}
 	}
-	runErr = errors.Join(runErr, sock.Remove())
+	// Whatever ended the server, cancel and drain the handlers before the
+	// model is closed.
+	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	runErr = errors.Join(runErr, srv.Shutdown(sctx))
+	cancel()
+	if !served {
+		runErr = errors.Join(runErr, <-serveErr)
+	}
+	runErr = errors.Join(runErr, sock.Close())
 	if errors.Is(runErr, server.ErrHandlersRunning) {
 		// A handler may still use the model; closing it now could crash the
 		// process. Exit instead and let the OS reclaim everything.

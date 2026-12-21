@@ -23,8 +23,9 @@ It runs inference with ONNX Runtime on the CPU. The model, the tokenizer and the
 What the helper does to keep that boundary tight:
 
 - It listens only on a Unix socket, in a directory with mode `0700` owned by the user that runs it. The socket is created under umask `0177`, so it never exists with rights broader than `0600`. There is no TCP listener.
-- It never takes over the socket of a running helper: before replacing a leftover socket file it tries to connect, and refuses to start if something answers. On shutdown it removes only the socket file it created.
-- Every detection request needs a bearer token. The token is required, at least 16 bytes, and compared in constant time. Prefer `-token-file`: the file must be a regular file (a symlink is refused) owned by the user that runs the helper, with mode `0600` or tighter. The `VOIDLLM_NER_TOKEN` environment variable also works, but the process environment stays readable in `/proc/<pid>/environ` for the same user (and root), even though the helper removes the variable from its own environment after reading; so use the file where you can. The helper clears its copy of the token after hashing it.
+- It never takes over the socket of a running helper. Before binding it takes an exclusive `flock` on `<socket>.lock` (a file next to the socket, mode `0600`) and holds it until it exits. Only the holder may remove a leftover socket file and bind; a second helper on the same path fails with a clear error. On shutdown it removes only the socket file it created (checked by device and inode), while it still holds the lock. The lock file itself stays, because removing it would reopen the race.
+- The process umask is set to `0177` once at start, before anything else runs, and the socket is checked to have mode `0600` after binding.
+- Every detection request needs a bearer token. The token is required, at least 16 bytes, and compared in constant time. Prefer `-token-file`: the file is opened without following symlinks, and the open descriptor must be a regular file owned by the user that runs the helper, with mode `0600` or tighter and at most 4 KiB. The `VOIDLLM_NER_TOKEN` environment variable also works, but the process environment stays readable in `/proc/<pid>/environ` for the same user (and root), even though the helper removes the variable from its own environment after reading; so use the file where you can. The helper clears its copy of the token after hashing it.
 - It never logs or stores request content. Log lines are static messages with counts (texts, bytes, spans) and latency. Panic values and inference errors are not logged.
 - Core dumps are disabled (`RLIMIT_CORE=0`), so a crash does not write memory to disk.
 - ONNX Runtime telemetry is never enabled, and the helper opens no network connection. The integration tests run it in an empty network namespace with a system call trace and check that it creates no internet socket. Without a writable home directory (for example in a read-only container) ONNX Runtime can still print one warning at start ("Failed to persist telemetry device ID"); it is a local message and does not mean a connection was made.
@@ -75,7 +76,7 @@ Errors are JSON `{"error": "<code>"}` with a fixed code:
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-socket` | required | Absolute path of the Unix socket. Its directory is created with mode `0700` if missing and must not be open to group or others |
+| `-socket` | required | Absolute path of the Unix socket. Its directory is created with mode `0700` if missing (its parent must exist) and must not be open to group or others |
 | `-model-dir` | required | Model directory with `config.json`, `tokenizer.json` and the ONNX file |
 | `-onnx` | the only `.onnx` file | ONNX file relative to the model directory (also looked up in `onnx/`) |
 | `-kind` | `tokcls` | `tokcls` or `gliner` |
@@ -84,7 +85,7 @@ Errors are JSON `{"error": "<code>"}` with a fixed code:
 | `-workers` | from CPU count | Parallel inference sessions |
 | `-threads` | from CPU count | Intra-op threads per session |
 | `-chunk-tokens` | 400 | Token budget per window (`tokcls`) |
-| `-overlap-tokens` | 64 | Overlap between windows (`tokcls`) |
+| `-overlap-tokens` | 64 | Overlap between windows (`tokcls`). Must be 0 or at least 2; 1 is refused because it cannot guarantee anything |
 | `-gliner-threshold` | 0.05 | GLiNER decode floor |
 | `-max-texts` | 512 | Texts per request |
 | `-max-total-bytes` | 4194304 | Summed text bytes per request |

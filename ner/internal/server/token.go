@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"syscall"
@@ -23,24 +24,11 @@ func LoadToken(env, file string) ([]byte, error) {
 	}
 	raw := fromEnv
 	if file != "" {
-		st, err := os.Lstat(file)
+		b, err := readTokenFile(file)
 		if err != nil {
-			return nil, fmt.Errorf("stat token file: %w", err)
+			return nil, err
 		}
-		if !st.Mode().IsRegular() {
-			return nil, errors.New("token file must be a regular file, not a symlink")
-		}
-		if sys, ok := st.Sys().(*syscall.Stat_t); !ok || int(sys.Uid) != os.Geteuid() {
-			return nil, errors.New("token file must be owned by the current user")
-		}
-		if st.Mode().Perm()&0o077 != 0 {
-			return nil, errors.New("token file must not be accessible by group or others")
-		}
-		b, err := os.ReadFile(file)
-		if err != nil {
-			return nil, fmt.Errorf("read token file: %w", err)
-		}
-		raw = string(b)
+		raw = b
 	} else if err := os.Unsetenv(env); err != nil {
 		return nil, fmt.Errorf("unset %s: %w", env, err)
 	}
@@ -49,4 +37,42 @@ func LoadToken(env, file string) ([]byte, error) {
 		return nil, fmt.Errorf("token must be at least %d bytes", MinTokenLength)
 	}
 	return []byte(tok), nil
+}
+
+// MaxTokenFileSize is the largest accepted token file.
+const MaxTokenFileSize = 4 << 10
+
+// readTokenFile opens the file without following symlinks and without
+// blocking (a FIFO would otherwise hang the open), checks the open descriptor
+// (not the path, which could change in between) and reads at most
+// MaxTokenFileSize bytes from that same descriptor.
+func readTokenFile(path string) (string, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", fmt.Errorf("open token file: %w", err)
+	}
+	st, err := f.Stat()
+	if err != nil {
+		return "", errors.Join(fmt.Errorf("stat token file: %w", err), f.Close())
+	}
+	if !st.Mode().IsRegular() {
+		return "", errors.Join(errors.New("token file must be a regular file"), f.Close())
+	}
+	if sys, ok := st.Sys().(*syscall.Stat_t); !ok || int(sys.Uid) != os.Geteuid() {
+		return "", errors.Join(errors.New("token file must be owned by the current user"), f.Close())
+	}
+	if st.Mode().Perm()&0o077 != 0 {
+		return "", errors.Join(errors.New("token file must not be accessible by group or others"), f.Close())
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxTokenFileSize+1))
+	if err != nil {
+		return "", errors.Join(fmt.Errorf("read token file: %w", err), f.Close())
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("close token file: %w", err)
+	}
+	if len(data) > MaxTokenFileSize {
+		return "", fmt.Errorf("token file is larger than %d bytes", MaxTokenFileSize)
+	}
+	return string(data), nil
 }

@@ -12,8 +12,20 @@ import (
 	"time"
 )
 
+// sockPath returns a path under a fresh temp directory and sets the process
+// umask to 0177 for the rest of the test, as main does at start. The temp
+// directory is created first, because under that umask a new directory would
+// have no search permission.
+func sockPath(t *testing.T, elems ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	old := syscall.Umask(0o177)
+	t.Cleanup(func() { syscall.Umask(old) })
+	return filepath.Join(append([]string{dir}, elems...)...)
+}
+
 func TestListenCreatesPrivateDirAndSocket(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "run", "ner.sock")
+	path := sockPath(t, "run", "ner.sock")
 	ln, err := Listen(path)
 	if err != nil {
 		t.Fatal(err)
@@ -60,13 +72,17 @@ func TestListenRejectsUnsafePaths(t *testing.T) {
 }
 
 func TestListenReplacesStaleSocket(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "run", "s.sock")
+	path := sockPath(t, "run", "s.sock")
 	sock, err := Listen(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Close the listener without removing the file, as a crashed helper would.
+	// Drop the listener and the lock without removing the file, as a crashed
+	// helper would.
 	if err := sock.Listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sock.lock.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(path); err != nil {
@@ -82,7 +98,7 @@ func TestListenReplacesStaleSocket(t *testing.T) {
 }
 
 func TestSecondHelperDoesNotStealALiveSocket(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "run", "s.sock")
+	path := sockPath(t, "run", "s.sock")
 	first, err := Listen(path)
 	if err != nil {
 		t.Fatal(err)
@@ -102,12 +118,15 @@ func TestSecondHelperDoesNotStealALiveSocket(t *testing.T) {
 }
 
 func TestCloseRemovesOnlyOwnSocket(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "run", "s.sock")
+	path := sockPath(t, "run", "s.sock")
 	first, err := Listen(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := first.Listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.lock.Close(); err != nil {
 		t.Fatal(err)
 	}
 	// Move the file away instead of deleting it, so the replacement cannot
@@ -126,7 +145,7 @@ func TestCloseRemovesOnlyOwnSocket(t *testing.T) {
 	if _, err := os.Lstat(path); err != nil {
 		t.Fatalf("the replacement socket was removed by the old owner: %v", err)
 	}
-	own := filepath.Join(t.TempDir(), "run", "own.sock")
+	own := filepath.Join(filepath.Dir(path), "own.sock")
 	sock, err := Listen(own)
 	if err != nil {
 		t.Fatal(err)
@@ -139,27 +158,46 @@ func TestCloseRemovesOnlyOwnSocket(t *testing.T) {
 	}
 }
 
-func TestListenCreatesSocketPrivateUnderOpenUmask(t *testing.T) {
+func TestListenFailsClosedUnderAnOpenUmask(t *testing.T) {
+	path := sockPath(t, "run", "s.sock")
 	old := syscall.Umask(0)
 	defer syscall.Umask(old)
-	path := filepath.Join(t.TempDir(), "run", "s.sock")
-	sock, err := Listen(path)
+	if sock, err := Listen(path); err == nil {
+		_ = sock.Close()
+		t.Fatal("a socket that would not be 0600 must be refused")
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("the refused socket must not stay behind: %v", err)
+	}
+}
+
+func TestListenRefusesWhileTheLockIsHeld(t *testing.T) {
+	path := sockPath(t, "run", "s.sock")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Another helper holds the lock but has not bound yet (or its socket
+	// does not answer): probing would let us steal the path.
+	lock, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = sock.Close() }()
-	st, err := os.Stat(path)
-	if err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("socket = %v, %v", st, err)
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
 	}
-	if got := syscall.Umask(0); got != 0 {
-		t.Fatalf("Listen must restore the umask, found %o", got)
+	if sock, err := Listen(path); err == nil {
+		_ = sock.Close()
+		t.Fatal("Listen must fail while another process holds the lock")
 	}
 }
 
 func TestServeOverUnixSocket(t *testing.T) {
 	s, _ := newTestServer(t, &fakeDetector{}, nil)
-	path := filepath.Join(t.TempDir(), "run", "s.sock")
+	path := sockPath(t, "run", "s.sock")
 	ln, err := Listen(path)
 	if err != nil {
 		t.Fatal(err)

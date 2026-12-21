@@ -158,6 +158,18 @@ func TestGroupJoinsCJKTokensWithOffsetsInsideRunes(t *testing.T) {
 	}
 }
 
+func TestGroupKeepsTheLargestEnd(t *testing.T) {
+	window := "Müller kam"
+	toks := []Token{
+		{Tag: "B-PER", Start: 0, End: 7, Score: 1},
+		{Tag: "I-PER", Start: 1, End: 2, Score: 1},
+	}
+	got := Group(window, toks, 0)
+	if len(got) != 1 || got[0].End != 7 {
+		t.Fatalf("an overlapping shorter token must not shrink the span: %+v", got)
+	}
+}
+
 func TestGroupBoundaries(t *testing.T) {
 	window := "Anna Berta"
 	// Two B tags stay separate; invalid and overlapping tokens do not panic.

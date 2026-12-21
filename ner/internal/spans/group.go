@@ -48,7 +48,7 @@ func Group(window string, tokens []Token, base int) []Span {
 			cur = &Span{Start: base + t.Start, End: base + t.End, Type: name}
 			n = 0
 		}
-		cur.End = base + t.End
+		cur.End = max(cur.End, base+t.End)
 		cur.Score += t.Score
 		n++
 		lastPrefix = prefix

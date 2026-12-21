@@ -231,7 +231,7 @@ func TestSecondHelperRefusesALiveSocket(t *testing.T) {
 		"-workers", "1", "-threads", "1")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "VOIDLLM_NER_TOKEN=" + token}
 	out, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "already listening") {
+	if err == nil || !strings.Contains(string(out), "socket lock") {
 		t.Fatalf("second helper must refuse to start: %v\n%s", err, out)
 	}
 	h.detect([]string{"Frau Schwarzkopf"}, nil, 0.5)

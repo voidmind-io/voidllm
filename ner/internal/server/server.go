@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -87,6 +88,13 @@ type Server struct {
 	cancel  context.CancelFunc
 	// drainTimeout bounds the wait for handlers after a forced stop.
 	drainTimeout time.Duration
+	// shutdownOnce makes Shutdown idempotent: later calls return the result of
+	// the first without waiting again.
+	shutdownOnce sync.Once
+	shutdownErr  error
+	// beforeWrite is called after the response is encoded and before the
+	// final deadline check. Tests use it to let the deadline pass there.
+	beforeWrite func()
 }
 
 // ErrHandlersRunning is returned by Shutdown when a request handler is still
@@ -150,8 +158,14 @@ func (s *Server) Serve(ln net.Listener) error {
 // ends. Then it cancels the context of every request still running and waits
 // for all handlers to return, so the caller can close the detector safely. It
 // returns the shutdown error, joined with ErrHandlersRunning when a handler
-// did not return in time; in that case the detector must stay open.
+// did not return in time; in that case the detector must stay open. Only the
+// first call does the work; later calls return its result at once.
 func (s *Server) Shutdown(ctx context.Context) error {
+	s.shutdownOnce.Do(func() { s.shutdownErr = s.shutdown(ctx) })
+	return s.shutdownErr
+}
+
+func (s *Server) shutdown(ctx context.Context) error {
 	err := s.http.Shutdown(ctx)
 	if err != nil {
 		err = fmt.Errorf("shutdown: %w", err)
@@ -200,6 +214,10 @@ func writeJSON[T any](w http.ResponseWriter, status int, v T) {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
+	writeBody(w, status, body)
+}
+
+func writeBody(w http.ResponseWriter, status int, body []byte) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", fmt.Sprint(len(body)))
 	w.WriteHeader(status)
@@ -335,9 +353,6 @@ func (s *Server) handleDetect(w http.ResponseWriter, r *http.Request) (status, n
 		s.cfg.Logger.LogAttrs(ctx, slog.LevelError, "detection failed")
 		return reply(http.StatusInternalServerError, "inference_failed")
 	}
-	if ctx.Err() != nil {
-		return reply(http.StatusGatewayTimeout, "timeout")
-	}
 	if err := spans.Validate(texts, found); err != nil {
 		s.cfg.Logger.LogAttrs(ctx, slog.LevelError, "span validation failed")
 		return reply(http.StatusInternalServerError, "invalid_spans")
@@ -345,7 +360,19 @@ func (s *Server) handleDetect(w http.ResponseWriter, r *http.Request) (status, n
 	if found == nil {
 		found = []spans.Span{}
 	}
-	writeJSON(w, http.StatusOK, detectResponse{Model: s.cfg.ModelID, Spans: found})
+	body, err := json.Marshal(detectResponse{Model: s.cfg.ModelID, Spans: found})
+	if err != nil {
+		return reply(http.StatusInternalServerError, "internal_error")
+	}
+	if s.beforeWrite != nil {
+		s.beforeWrite()
+	}
+	// The deadline is checked last, right before the answer leaves, so work
+	// that finished late never turns into a 200.
+	if ctx.Err() != nil {
+		return reply(http.StatusGatewayTimeout, "timeout")
+	}
+	writeBody(w, http.StatusOK, body)
 	return http.StatusOK, nTexts, nBytes, len(found)
 }
 
