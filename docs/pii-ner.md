@@ -6,7 +6,7 @@ order: 4
 ---
 # NER detection helper (`voidllm-ner`)
 
-`voidllm-ner` is a small, separate program that loads one ONNX named-entity model and answers detection requests over a Unix socket. It is the model-based detector that sits behind the `/v1/detect` contract. It is not part of the `voidllm` binary and it is not wired into VoidLLM yet; this page describes the helper itself.
+`voidllm-ner` is a small, separate program that loads one ONNX named-entity model and answers detection requests over a Unix socket. It is the model-based detector that sits behind the `/v1/detect` contract. It is not part of the `voidllm` binary. VoidLLM starts it itself in managed mode and uses it as an additional PII detector; see [Use from VoidLLM](#use-from-voidllm). The rest of this page describes the helper itself.
 
 ## What it does
 
@@ -35,6 +35,18 @@ What the helper does to keep that boundary tight:
 
 `/healthz` and `/readyz` need no token, so that a supervisor can probe them. They are reachable only through the socket.
 
+## Use from VoidLLM
+
+With `settings.pii.ner.enabled: true`, VoidLLM runs the helper as a child process (managed mode, no license needed) and adds the model spans to the PII rules. The details, the keys and the limits are in [PII Anonymization](security/pii.md#model-detection-ner-beta) and the [configuration reference](configuration.md#pii-anonymization). What VoidLLM does with the helper:
+
+- It creates a private directory (mode `0700`, owned by the user running VoidLLM) for each helper start, writes a random 256 bit bearer token to a file in it (mode `0600`, created exclusively) and starts the helper with `-socket`, `-token-file`, `-model-dir` and `-kind` (plus `-onnx`, `-ort-dir`, `-workers` and `-threads` when configured). The token never appears in the environment or in arguments.
+- The helper gets an environment that holds `PATH` and nothing else, runs in its own process group, and on Linux is killed by the kernel if VoidLLM dies. On shutdown it gets `SIGTERM`, then `SIGKILL` after 10 seconds, and its directory is removed. The helper also gets `-parent-pid` with the pid of VoidLLM and exits at its first check, and then every 2 seconds, when its parent has another id (this is what protects Unix systems other than Linux, which have no parent death signal).
+- It waits for the `ready <sha256>` line and checks `GET /readyz` before it serves. The helper's standard output and error are never logged or kept. Startup errors are logged as a fixed status code (`model_load_failed`, `ort_unavailable`, `onnx_missing`, `onnx_ambiguous`, `socket_locked`, `socket_dir_invalid`, `token_invalid`).
+- It probes `GET /readyz` every 10 seconds with a 5 second timeout. A helper that exits is restarted with backoff from 1 to 30 seconds; one that stops answering is marked down and restarted after three consecutive failed probes. The `/readyz` of VoidLLM reports that last known state and sends no probe.
+- It asks for the configured labels that the model supports (from `/readyz`), validates every span of every response against the contract below, and fails the request on any violation.
+
+The managed mode makes no network connection; the sidecar and remote modes are not part of this release.
+
 ## Contract
 
 `POST /v1/detect`, `Authorization: Bearer <token>`, `Content-Type: application/json`
@@ -56,7 +68,7 @@ What the helper does to keep that boundary tight:
 - The body limit is six times `-max-total-bytes`, because a text written entirely as `\uXXXX` escapes is six times larger in JSON; `-max-total-bytes` itself applies to the decoded text.
 - Overlapping results of the same type are merged (they are duplicates from overlapping windows). Spans that only touch stay separate, so two adjacent locations are two spans. Spans of different types may overlap.
 - Long texts are split into windows of at most `-chunk-tokens` tokens that overlap by `-overlap-tokens` tokens, classified separately, and merged. The overlap is a guarantee: any entity of at most `-overlap-tokens` tokens lies completely inside at least one window. To keep that true, a word longer than about `(chunk - overlap + 2) / 2` tokens is split at character boundaries (this happens for text without spaces, such as Chinese or Japanese). GLiNER chunks internally.
-- The model id in every response is `<name>@sha256:<hex>`, where the hash covers the ONNX file (and its external weight file when there is one). `GET /readyz` returns the id, the hash, and the supported labels once the model is loaded.
+- The model id in every response is `<name>@sha256:<hex>`, where the hash covers every inference asset: the ONNX file (and its external weight file when there is one), the tokenizer and config files that exist in the model directory (`config.json`, `gliner_config.json`, `special_tokens_map.json`, `tokenizer.json`, `tokenizer_config.json`, sorted by name) and the decoding settings (kind, `-chunk-tokens`, `-overlap-tokens`, `-gliner-threshold`), each part length prefixed. VoidLLM keys its cache with this hash, so a changed tokenizer or label map never serves old results. `GET /readyz` returns the id, the hash, and the supported labels once the model is loaded.
 
 Every span is checked against the contract before it is sent (index in range, `0 <= start < end <= len(text)`, character boundaries, score in `[0, 1]`). A violation is an internal error, never a bad span.
 
@@ -92,7 +104,7 @@ Errors are JSON `{"error": "<code>"}` with a fixed code:
 | `-max-inflight` | 4 per worker | Requests admitted at once (running, or waiting for a free worker); the next one gets `503` immediately |
 | `-timeout` | 30s | Deadline per request: body read, wait for a worker and inference |
 | `-token-file` | | Token file (recommended); the alternative to `VOIDLLM_NER_TOKEN` |
-| `-workdir` | `/` | Working directory |
+| `-parent-pid` | parent at start | Process id of the supervisor. The helper checks at start and every 2 seconds that its parent still has this id and exits at once when it does not (no parent death signal exists outside Linux). VoidLLM passes its own pid |
 
 Exactly one of `VOIDLLM_NER_TOKEN` and `-token-file` must be set.
 

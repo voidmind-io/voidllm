@@ -85,3 +85,70 @@ func TestValidateChunking(t *testing.T) {
 		}
 	}
 }
+
+func TestHashModelCoversEveryInferenceAsset(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("model.onnx", "weights")
+	write("config.json", `{"id2label":{"0":"O"}}`)
+	write("tokenizer.json", "tok")
+	cfg := Config{Dir: dir, Kind: KindTokCls, ChunkTokens: 400, OverlapTokens: 64}
+	onnx := filepath.Join(dir, "model.onnx")
+	base, err := HashModel(cfg, onnx)
+	if err != nil || len(base) != 64 {
+		t.Fatalf("HashModel = %q, %v", base, err)
+	}
+	again, err := HashModel(cfg, onnx)
+	if err != nil || again != base {
+		t.Fatalf("hash is not deterministic: %q vs %q (%v)", again, base, err)
+	}
+	changed := func(name string, mutate func()) {
+		t.Helper()
+		mutate()
+		got, err := HashModel(cfg, onnx)
+		if err != nil || got == base {
+			t.Errorf("%s does not change the model hash (%v)", name, err)
+		}
+	}
+	write("tokenizer.json", "tok2")
+	got, _ := HashModel(cfg, onnx)
+	if got == base {
+		t.Error("the tokenizer does not change the model hash")
+	}
+	write("tokenizer.json", "tok")
+	write("config.json", `{"id2label":{"0":"PER"}}`)
+	if got, _ = HashModel(cfg, onnx); got == base {
+		t.Error("config.json does not change the model hash")
+	}
+	write("config.json", `{"id2label":{"0":"O"}}`)
+	if got, _ = HashModel(cfg, onnx); got != base {
+		t.Fatal("restoring the files does not restore the hash")
+	}
+	write("tokenizer_config.json", "x")
+	if got, _ = HashModel(cfg, onnx); got == base {
+		t.Error("tokenizer_config.json does not change the model hash")
+	}
+	if err := os.Remove(filepath.Join(dir, "tokenizer_config.json")); err != nil {
+		t.Fatal(err)
+	}
+	changed("a different chunk size", func() { cfg.ChunkTokens = 300 })
+	cfg.ChunkTokens = 400
+	changed("a different overlap", func() { cfg.OverlapTokens = 32 })
+	cfg.OverlapTokens = 64
+	// File boundaries are part of the encoding: moving bytes between two files
+	// must not give the same hash.
+	write("config.json", "ab")
+	write("tokenizer.json", "c")
+	h1, _ := HashModel(cfg, onnx)
+	write("config.json", "a")
+	write("tokenizer.json", "bc")
+	h2, _ := HashModel(cfg, onnx)
+	if h1 == h2 {
+		t.Error("the encoding is not length prefixed")
+	}
+}

@@ -363,11 +363,11 @@ func nativePIIFormat(f apiFormat) pii.NativeFormat {
 // anonymizeBody pseudonymizes a request body with the walker of its wire
 // format: chat and the other OpenAI-shaped endpoints share one, the native
 // formats have their own.
-func anonymizeBody(f *pii.Filter, format apiFormat, body []byte) ([]byte, error) {
+func anonymizeBody(ctx context.Context, f *pii.Filter, format apiFormat, body []byte) ([]byte, error) {
 	if format.native() {
-		return f.AnonymizeNative(nativePIIFormat(format), body)
+		return f.AnonymizeNativeContext(ctx, nativePIIFormat(format), body)
 	}
-	return f.AnonymizeJSON(body)
+	return f.AnonymizeJSONContext(ctx, body)
 }
 
 // hintFormat maps an apiFormat to the format of the system hint. The second

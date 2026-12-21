@@ -3,12 +3,14 @@ package model
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 
 	"github.com/voidmind-io/voidllm/ner/internal/labels"
 )
@@ -56,7 +58,7 @@ type Loaded struct {
 	Detector Detector
 	// ID is "<name>@sha256:<hex>" and is reported in every response.
 	ID string
-	// SHA256 is the hex digest of the ONNX file (and its external data).
+	// SHA256 is the hex digest of every inference asset, see HashModel.
 	SHA256 string
 	// Labels are the contract labels the model supports.
 	Labels labels.Set
@@ -131,6 +133,52 @@ func HashONNX(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// assetFiles are the files next to the ONNX file that the loaders read. A
+// change in any of them changes what the model returns.
+var assetFiles = []string{
+	"config.json", "gliner_config.json", "special_tokens_map.json",
+	"tokenizer.json", "tokenizer_config.json",
+}
+
+// HashModel returns the hex SHA-256 that identifies everything that decides
+// what the model returns: the ONNX file and its external weights, the
+// tokenizer and config files that exist in the model directory (sorted by
+// name), and the decoding settings (kind, window and overlap, GLiNER floor).
+// Every part is length prefixed, so bytes cannot move between parts without
+// changing the hash. A cache keyed by this value never serves a result of
+// another tokenizer, label map or window setting.
+func HashModel(cfg Config, onnxPath string) (string, error) {
+	h := sha256.New()
+	part := func(name string, data []byte) {
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(name)))
+		h.Write(n[:])
+		h.Write([]byte(name))
+		binary.BigEndian.PutUint64(n[:], uint64(len(data)))
+		h.Write(n[:])
+		h.Write(data)
+	}
+	weights, err := HashONNX(onnxPath)
+	if err != nil {
+		return "", err
+	}
+	part("onnx", []byte(weights))
+	files := append([]string(nil), assetFiles...)
+	sort.Strings(files)
+	for _, name := range files {
+		data, err := os.ReadFile(filepath.Join(cfg.Dir, name))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return "", fmt.Errorf("read %s: %w", name, err)
+		}
+		part(name, data)
+	}
+	part("settings", []byte(fmt.Sprintf("%s|%d|%d|%g", cfg.Kind, cfg.ChunkTokens, cfg.OverlapTokens, cfg.GLiNERThreshold)))
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 // ValidateChunking checks the window settings of a token-classification
 // model. The overlap must be 0 (no overlap) or at least 2: with an overlap of
 // 1 no entity is guaranteed to lie inside a single window.
@@ -164,7 +212,7 @@ func Open(ctx context.Context, cfg Config) (*Loaded, error) {
 	if err != nil {
 		return nil, err
 	}
-	sum, err := HashONNX(onnxPath)
+	sum, err := HashModel(cfg, onnxPath)
 	if err != nil {
 		return nil, err
 	}

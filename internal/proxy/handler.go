@@ -143,6 +143,15 @@ const attachmentsNotAnonymizableMessage = "attachments cannot be sent while PII 
 // applies to it but the anonymizer rejected the request. Nothing was sent.
 var errPIIAnonymizeFailed = errors.New("pii anonymization failed")
 
+// errPIIDetectorUnavailable marks a deployment skipped because anonymization
+// applies to it and the model based PII detector could not check the request.
+// Nothing was sent.
+var errPIIDetectorUnavailable = errors.New("pii detector unavailable")
+
+// piiDetectorUnavailableMessage is the static client message for
+// errPIIDetectorUnavailable.
+const piiDetectorUnavailableMessage = "PII detection is temporarily unavailable"
+
 // errPIIUnsupported marks a deployment skipped because anonymization applies
 // to it and the request uses a feature that cannot work with it (context
 // compaction). Nothing was sent.
@@ -166,7 +175,8 @@ func routingErrRank(err error) int {
 		errors.Is(err, errBedrockCredentials):
 		// Local failures: nothing was sent upstream.
 		return 1
-	case errors.Is(err, errAttachmentsNotAnonymizable), errors.Is(err, errPIIAnonymizeFailed), errors.Is(err, errPIIUnsupported):
+	case errors.Is(err, errAttachmentsNotAnonymizable), errors.Is(err, errPIIAnonymizeFailed), errors.Is(err, errPIIUnsupported),
+		errors.Is(err, errPIIDetectorUnavailable):
 		return 2
 	}
 	return 3
@@ -564,11 +574,14 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			return nil, errAttachmentsNotAnonymizable
 		}
 		if !anonDone {
-			anonBody, anonErr = anonymizeBody(piiFilter, format, body)
+			anonBody, anonErr = anonymizeBody(c.Context(), piiFilter, format, body)
 			anonDone = true
 			if anonErr == nil && p.PIISystemHint {
 				anonBody = p.withSystemHint(c.Context(), format, anonBody)
 			}
+		}
+		if errors.Is(anonErr, pii.ErrDetectorUnavailable) {
+			return nil, errPIIDetectorUnavailable
 		}
 		if errors.Is(anonErr, pii.ErrNativeUnsupported) {
 			return nil, errPIIUnsupported
@@ -737,6 +750,10 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			if errors.Is(finalErr, errPIIUnsupported) {
 				return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
 					"pii_policy", piiUnsupportedMessage)
+			}
+			if errors.Is(finalErr, errPIIDetectorUnavailable) {
+				return apierror.SendProxy(c, fiber.StatusServiceUnavailable,
+					"pii_detector_unavailable", piiDetectorUnavailableMessage)
 			}
 			if errors.Is(finalErr, errPIIAnonymizeFailed) {
 				return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,

@@ -136,6 +136,7 @@ Prompt and response content is never sent anywhere except to the upstream model 
 
 - **No telemetry, analytics or crash reporting.** The code contains no analytics endpoint. The only VoidMind-operated endpoint contacted by the binary is `license.voidllm.ai`, and only as described above.
 - **No content logging or upload.** Prompts and responses are not stored or sent anywhere except to the provider of the request.
+- **Model based PII detection makes no outbound connection.** With `settings.pii.ner.enabled`, VoidLLM starts the `voidllm-ner` helper as a child process and talks to it over a Unix socket in a private directory. There is no TCP listener, no license heartbeat and no download; the model is read from a local directory. The helper opens no internet socket, and its start environment holds `PATH` only. See [PII Anonymization](pii.md#model-detection-ner-beta) and [NER detection helper](../pii-ner.md).
 - **The web UI loads no external scripts, styles or fonts.**
 
 ## HTTP proxy environment variables

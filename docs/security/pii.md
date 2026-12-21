@@ -10,7 +10,7 @@ VoidLLM can replace personal identifiers in outbound prompts with deterministic 
 
 This is **opt-in and off by default** (`settings.pii.enabled`).
 
-> **Status: early / beta.** The feature is new and still evolving. Detection today is rules (regular expressions with check digits, context words and name rules) plus word lists - there is no NER model, so coverage is finite. A name the rules and lists do not reach is sent in clear text. The zero-knowledge and fail-closed properties described here are implemented and tested, including against live provider endpoints, but the feature has limited production mileage. Treat it as a strong reduction of re-identification risk, not as a completed privacy guarantee, and validate it against your own data before relying on it.
+> **Status: early / beta.** The feature is new and still evolving. Detection is rules (regular expressions with check digits, context words and name rules) plus word lists, and, as an opt-in beta, a name model (see [Model detection](#model-detection-ner-beta)). Without the model, coverage is finite: a name the rules and lists do not reach is sent in clear text. The zero-knowledge and fail-closed properties described here are implemented and tested, including against live provider endpoints, but the feature has limited production mileage. Treat it as a strong reduction of re-identification risk, not as a completed privacy guarantee, and validate it against your own data before relying on it.
 
 ## What changes when you upgrade
 
@@ -174,6 +174,91 @@ The four Wikidata name packs and two place packs come from Wikidata, which is pu
 - Lower case ID card and passport numbers are accepted only after an explicit label such as "Reisepass" or "Personalausweis".
 
 Not detected, by design: free-form facts, diagnoses, street addresses without a postal code, dates of birth, non-German identifier formats other than IBAN and card numbers, and anything else without a pattern or list entry.
+
+## Model detection (NER, beta)
+
+The rules and lists find names by wording and by lists. A model finds names, organizations and places by how they are used in a sentence, so it also catches a name that no list knows and no salutation announces. It is **off by default** and a **beta**. It adds to the rules; it never replaces them.
+
+### Activation
+
+VoidLLM starts the helper `voidllm-ner` itself and talks to it over a private Unix socket. You need the helper binary, the ONNX Runtime library and a model directory; how to build and obtain them is described in [NER detection helper](../pii-ner.md). Models are not part of any image. Then:
+
+```yaml
+settings:
+  pii:
+    enabled: true
+    ner:
+      enabled: true
+      model_dir: /models/distilbert-ner       # required
+      model_file: onnx/model_quantized.onnx   # when the directory holds several .onnx files
+      ort_dir: /opt/onnxruntime/lib           # directory with libonnxruntime.so
+```
+
+Every key is listed in the [configuration reference](../configuration.md#pii-anonymization). VoidLLM refuses to start when the helper cannot start (wrong path, no model, no ONNX Runtime); the log names a fixed status code such as `model_load_failed` or `ort_unavailable`, never the helper's own output. At start it asks the helper which labels its model supports and drops the others from the request: the default labels `PERSON`, `ORG`, `LOCATION` and `ADDRESS` become `PERSON`, `ORG` and `LOCATION` for DistilBERT, which has no address label. The log names the dropped labels.
+
+### What it detects
+
+| Model label | Replaced as | Pseudonym |
+|---|---|---|
+| `PERSON` | `NAME` | `PII_NM_...` |
+| `ORG` | `ORG` | `PII_OR_...` |
+| `LOCATION` | `LOCATION` | `PII_LO_...` |
+| `ADDRESS` | `ADDRESS` | `PII_AD_...` |
+
+Rules always run, and the model spans are added to theirs. Where a model span overlaps a checksum validated or structured identifier (IBAN, card number, phone, email, the German, Swiss and Austrian identifiers), the identifier keeps its type and the model span gives up the overlapping bytes, so an IBAN is never relabeled as a name. Every name the model finds in one text of a request is also replaced, as the exact same word sequence, in every other text of that request; a name the model caught in one message and missed in another would let the provider link the two.
+
+How a request is processed: the request body is walked once to collect every text (chat, `/v1/messages` and `/v1/responses` alike), the texts that were not checked recently go to the helper in one call (large requests are split into at most four concurrent calls), and the body is then anonymized with the rule spans and the model spans. Hops that do not anonymize (for example a private vLLM) never touch the helper.
+
+### Latency
+
+Measured on a desktop CPU with the INT8 DistilBERT model, one request at a time and default workers: about 25 ms for 1 KB of text, about 0.4 s for 10 KB and about 1.4 s for 50 KB. The first request of a conversation pays this for the whole history; later requests do not (see the cache below). The default `timeout` of 2 s covers the whole model call of a request, so a first request with a very long history can exceed it and fails closed (below). Raise `timeout` if your prompts are long. The time is exported as `voidllm_pii_ner_duration_seconds`.
+
+### Cache
+
+A conversation sends its whole history with every request. The cache remembers, per organization, which texts were already checked, so each turn checks only the new messages. Without it every turn would pay for the full history again.
+
+- **What is stored:** for each text, the offsets, types and scores of its spans, nothing else. Never the text.
+- **Key:** an HMAC-SHA256 fingerprint over the organization, the model hash (which covers the ONNX file, the tokenizer and config files and the decoding settings, see [NER detection helper](../pii-ner.md)), the label set (each label length prefixed), the minimum score and the text, with a key derived from the installation key by HKDF under its own purpose string. Organizations never share entries, and a model change or helper restart with another model misses implicitly because the model hash is part of the key.
+- **Where:** memory only, never written to disk, with a TTL (`cache.ttl`, default 10 minutes) and an entry cap (`cache.max_entries`, default 100,000, least recently used first).
+- **Privacy reasoning:** this is a deliberate exception to the rule that VoidLLM keeps no data about content between requests. A fingerprint cannot be reversed into text without the secret, and the spans alone reveal only where an entity sits in a text of unknown content. The cache is lost on restart. Turn it off with `cache.enabled: false` if you do not accept even that; every request then checks all of its texts. Note that pseudonyms are deterministic per organization, so an unchanged history yields identical output on every request and provider prompt caches stay valid either way.
+
+### Fail closed
+
+If the helper is down, too slow, answers with an error, or returns anything that violates the contract, a request that needs anonymization is not forwarded. It gets `503` with code `pii_detector_unavailable` and the fixed message `PII detection is temporarily unavailable`. VoidLLM never falls back to rules only, because that would quietly claim a model was active. Every span the helper returns is validated (index in range, offsets inside the text and on character boundaries, a requested label, a score from `min_score` to 1, a bounded number of spans); one violation fails the whole request. A hop that does not anonymize is served as before. The helper must be up for every request that needs anonymization, even when no text of it is worth sending to the model (for example a single character) and even when every text is in the cache: VoidLLM checks the last known state of the helper first and answers `503` while it is down, so a warm cache never hides an outage.
+
+**This is per hop, not for the whole request.** If a model has a fallback deployment or model with `pii_filter: false`, a request that failed with `pii_detector_unavailable` on an anonymizing hop can still be served by that hop, in clear text, because you allowed unfiltered traffic to that deployment explicitly. Only when no such hop exists does the client see the `503`. If that is not what you want, do not set `pii_filter: false` on a fallback of an anonymizing model.
+
+`/readyz` on both ports reports `503` with `"pii_detector": "down"` while NER is enabled and the helper is not ready, so a load balancer stops sending traffic to an instance that could only answer 503. `/readyz` reports the last known state and sends no probe of its own. A request to the helper that times out or breaks at the transport level makes VoidLLM probe it at once, and a failed probe then marks the helper down, so a hung helper flips to down within one probe timeout (5 s) instead of waiting for three scheduled probes. Requests that would be served from the cache or have no text to send are refused from then on too. A health probe runs every 10 s with a 5 s timeout; the helper is marked down, and restarted if it is still alive, only after three consecutive failed probes, so one slow answer during a large batch does not take it out. A helper that exits is restarted at once with exponential backoff (1 s up to 30 s). Metrics: `voidllm_pii_ner_duration_seconds`, `voidllm_pii_ner_requests_total{result}` (`ok`, `error`, `unavailable`), `voidllm_pii_ner_cache_total{result}` (`hit`, `miss`), `voidllm_pii_ner_helper_restarts_total` and `voidllm_pii_ner_up`. They count and time; they never carry content.
+
+### Common word filter
+
+A model labels some ordinary words as names when they look like one in context. Three narrow rules drop such a `NAME` span, and only where the text can be rewritten. A missed name is worse than a false positive, so each rule is limited to words that are known ordinary words, and each is lifted by name evidence: another detector found something at the span (a salutation or title such as `Herr` or `Frau Dr.`, a rule, the gazetteer), a known given name or family name that is not also an ordinary word stands directly next to the span, or, for a single word, the word itself is such a name.
+
+1. **Everyday words.** A span whose every word is an ordinary word that is also on the name lists (`Bauer`, `Hoffnung`) and whose score is below `common_word_min_score` (default 0.9).
+2. **Context.** A span of one word that is an occupational family name the packs mark as an ordinary word and not a given name (`Schneider`, `Wagner`, `Koch`, `Fischer`, `Becker`), directly after a determiner or after a determiner and one adjective: `der Wagner`, `ein erfahrener Schneider`, `unser neuer Koch`, `the senior Baker`. An unknown name after an article (`dem Quastmeier`, `der Huber`) is never dropped, nor is a word that is also a given name (`meinem Frank`). The determiners are the articles and possessives of German (`der die das den dem des ein eine einen einem einer eines kein unser euer mein dein sein ihr jeder dieser` with their case endings) and English (`the a our your my his her their every each`). An adjective is a lower case word. The words must be separated by blanks only, so a comma or a line break ends the phrase. The English `an`, `this` and `that` are not determiners here: `an` is a German preposition before names (`Rückruf an Wagner`), and `that` and `this` are conjunction-like. `Herr Schneider`, `Anna Schneider` and `Frau Dr. Koch` keep their span.
+3. **Stoplist.** A span of one word that is a greeting or interface word that is never a name (`Sir`, `Madam`, `Regards`, `Hallo`, `Danke`, `Inbox`, about 60 words in all, case-insensitive). The list is the embedded pack `ner-stoplist.txt.gz`; a word that is a given name or a clean family name on the packs (`Mark`, `Ernst`) is never listed. A word followed directly by a comma or a line break, or after a dash, is a vocative or a signature and keeps its span. A span of two or more words is never dropped by the list (`Mark Twain` stays a name).
+
+Text that cannot be rewritten (signed reasoning, object keys) is judged without rules 2 and 3 and without propagated names, so a model hit there is never hidden by a rule that only makes sense for rewritable text. The filter needs the collision marks of the name packs; VoidLLM loads the packs `de-firstnames-large`, `en-firstnames`, `de-surnames` and `en-surnames` and the stoplist for it when NER is on, without adding any detection from them.
+
+### Tuning
+
+The default masks more rather than less: a missed name is worse than a false positive. If the model masks words you do not want masked, you have three settings, all under `settings.pii.ner`:
+
+- **`never_mask`**: a list of words or phrases (at most 1,000 entries of at most 100 characters) that never count as model hits. Matching is case-insensitive and whole-word; a model span that lies inside an occurrence of an entry is dropped, a longer span that merely contains the word is not. It applies to model spans only, never to rule or checksum spans, so an email address or IBAN is masked whatever the list says. It also applies to object keys and signed text, so a key the model reads as a place can be allowed. Example: `never_mask: ["Sir", "Madam", "Rose Garden"]`.
+- **`common_word_min_score`**: raise it (up to 1) so that ordinary words that are also names need a higher model score. See [Common word filter](#common-word-filter).
+- **`context_rule`**: set it to `false` to switch off the determiner context rule (`der Wagner`, `ein erfahrener Schneider`).
+
+The other direction is the existing gazetteer: terms that must **always** be masked (a customer name, a project name) belong in `settings.pii.gazetteer.terms`, where they are masked by the rules whatever the model says. Per-team and per-organization PII settings in the UI are planned for the Pro tier; today these keys are global.
+
+### Limits
+
+- **Beta.** The recall targets are met, the false positives are measured and documented below, and they are controllable through the settings in [Tuning](#tuning). On the synthetic evaluation corpus with DistilBERT INT8 (1,448 samples, 1,595 words in the negative samples), the union of the rules, the large packs and the model finds 94.4 percent of the names by overlap (the rules and packs alone: 93.9 percent). The gain is small on this corpus because the packs already know most of its names; it is larger on names that are neither on a list nor next to a salutation.
+- **False positives.** The goal was at most 5 `NAME` false positives per 1,000 words on the hard negatives. On the synthetic corpus the measurement with the filter at its defaults is 7.5 (12 spans in 1,595 words; rules and packs alone: 0.0; the model without the filter: 16.3), with union recall unchanged at 94.4 percent. The goal is not reached with the defaults, which are conservative on purpose. A higher `common_word_min_score` helps a little: 5.0 at 0.99 and 4.4 at 0.999. What remains: single words that are also given names (`Mark`, `Wolf`, `Bill`, `Hirsch`), two-word spans that no rule drops (`Ernst Lage`, `Frank Feedback`, `Mark All`), `Dr`, and greeting words next to a comma or line break (`Madam,`, `Regards,`). `ORG` and `LOCATION` spans on real places and organizations in running text (`Berlin, Hamburg und München sind große Städte`, `Baker Street`) are correct detections that the corpus counts as negatives; they are not what the goal measures. The rules were narrowed on purpose, because a missed name is worse than a false positive. On public samples the model plus filter gives `NAME` recall (overlap) of 0.91 on GermEval 2014 (rules and packs alone: 0.59; 0.917 without the filter; 1.7 spans per 1k words off the gold names), 0.66 on ai4privacy English and 0.68 on German, 0.55 on gretel German and 0.83 on gretel English; the filter costs at most 0.8 points of recall. Expect over-masking of ordinary words and some missed names; validate on your own text.
+- **Text that cannot be rewritten is checked too.** Signed reasoning (Anthropic `thinking` blocks, Responses `reasoning` summaries and content) and object keys (in chat tool schemas and arguments, and in the native tool payloads `tool_use.input`, serialized `tool_result` content and tool call arguments and outputs) go to the model as well. These texts must reach the provider unchanged, so a model hit in them, after the score threshold and the precedence of structured identifiers, rejects the request with `422`, like a structured identifier there. Only a hit on the text itself counts for a key: a name found in another text is not propagated into it. **Keys that look like places or names reject the request**, so a `LOCATION` hit on a key (a JSON schema property named like a city) rejects too. Function names are checked in the same way.
+- **Chat messages.** Besides content, names, function calls and tool calls, every other string member and every object key inside a message, a content part, a function call, a function object and a custom tool call (`refusal`, `reasoning_content`, `audio`, `annotations`, custom tool call input and any member a provider adds) is scanned. A key that holds PII rejects the request.
+- **Scripts and forms.** Names in languages the model does not know, in all caps, or inside code are found less reliably, and names split by a hyphen or apostrophe may be found only in part.
+- **The helper sees your text in plaintext.** It runs on the same host in the same trust zone as VoidLLM, in its own process group, with a minimal environment, a random per-start token in a `0600` file inside a `0700` directory, no network access of its own, and no logging of content. See [NER detection helper](../pii-ner.md#security-boundary).
+- **One instance.** The cache and the helper are per process.
 
 ## Field coverage
 

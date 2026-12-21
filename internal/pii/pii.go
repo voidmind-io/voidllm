@@ -11,6 +11,7 @@
 package pii
 
 import (
+	"context"
 	"errors"
 	"strings"
 )
@@ -59,6 +60,9 @@ type Detector interface {
 type Engine struct {
 	secret    []byte
 	detectors []Detector
+	// model is the optional model based detector, see WithModel.
+	model     ModelDetector
+	modelOpts ModelOptions
 }
 
 // NewEngine constructs an Engine from a pre-derived pseudonym secret and
@@ -88,6 +92,8 @@ func (e *Engine) NewFilter(orgID string) *Filter {
 		secret:    e.secret,
 		orgID:     orgID,
 		detectors: e.detectors,
+		model:     e.model,
+		modelOpts: e.modelOpts,
 		fwd:       make(map[string]string),
 		rev:       make(map[string]string),
 	}
@@ -113,6 +119,8 @@ type Filter struct {
 	secret    []byte
 	orgID     string
 	detectors []Detector
+	model     ModelDetector
+	modelOpts ModelOptions
 	// fwd maps (type + NUL + NORMALIZED value) to their pseudonyms, ensuring
 	// that semantically equivalent values (e.g. email addresses differing only
 	// in case) always map to the same pseudonym. Using the normalized form as
@@ -146,9 +154,21 @@ type Filter struct {
 // reject the request rather than forward the original body, because a
 // later routing hop may be external and would receive raw PII.
 // Error messages never contain body content or PII values.
+//
+// AnonymizeJSON runs without a deadline of its own; with a model detector
+// configured, use AnonymizeJSONContext so the request context bounds the
+// model call.
 func (f *Filter) AnonymizeJSON(body []byte) ([]byte, error) {
-	out, err := anonymizeWithDetectors(body, f.detectors, func(typ, value string) (string, error) {
-		return f.pseudonymFor(typ, value)
+	return f.AnonymizeJSONContext(context.Background(), body)
+}
+
+// AnonymizeJSONContext is AnonymizeJSON with a context for the model
+// detector. When model detection is configured and unavailable it returns an
+// error that wraps ErrDetectorUnavailable; the caller must not forward the
+// request.
+func (f *Filter) AnonymizeJSONContext(ctx context.Context, body []byte) ([]byte, error) {
+	out, err := f.anonymize(ctx, func(detectors []Detector, _ func() []string) ([]byte, error) {
+		return anonymizeWithDetectors(body, detectors, f.pseudonymFor)
 	})
 	if err != nil {
 		return nil, err

@@ -2,6 +2,7 @@ package pii
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"regexp"
 	"sort"
@@ -49,8 +50,20 @@ var ErrNativeUnsupported = errors.New("pii: request uses a feature that is not s
 //
 // Fail-closed: on any parse, shape or mapping error an error is returned and
 // the caller must not forward the original body to a PII-applying hop.
+//
+// AnonymizeNative runs without a deadline of its own; with a model detector
+// configured, use AnonymizeNativeContext.
 func (f *Filter) AnonymizeNative(format NativeFormat, body []byte) ([]byte, error) {
-	return anonymizeNative(format, body, f.detectors, f.pseudonymFor, f.originals)
+	return f.AnonymizeNativeContext(context.Background(), format, body)
+}
+
+// AnonymizeNativeContext is AnonymizeNative with a context for the model
+// detector. When model detection is configured and unavailable it returns an
+// error that wraps ErrDetectorUnavailable.
+func (f *Filter) AnonymizeNativeContext(ctx context.Context, format NativeFormat, body []byte) ([]byte, error) {
+	return f.anonymize(ctx, func(detectors []Detector, originals func() []string) ([]byte, error) {
+		return anonymizeNative(format, body, detectors, f.pseudonymFor, originals)
+	})
 }
 
 // originals returns every original value that this filter replaced so far.
@@ -163,7 +176,8 @@ func anonymizeNative(format NativeFormat, body []byte, detectors []Detector, rep
 		return nil, errNativeBody
 	}
 
-	w := &nativeWalker{detect: newDetectFunc(detectors, replace), detectors: detectors}
+	fns := newScanFns(detectors, replace)
+	w := &nativeWalker{detect: fns.text, fns: fns, detectors: detectors}
 	var touched bool
 	var err error
 	switch format {
@@ -179,6 +193,11 @@ func anonymizeNative(format NativeFormat, body []byte, detectors []Detector, rep
 			return nil, ErrNativeUnsupported
 		}
 		return nil, errNativeBody
+	}
+	for _, text := range w.verbatim {
+		if hit, err := modelHit(detectors, text); err != nil || hit {
+			return nil, errNativeBody
+		}
 	}
 	if err := checkVerbatim(w.verbatim, originals(), detectors); err != nil {
 		return nil, err
@@ -205,6 +224,8 @@ var anthropicToolTypeRe = regexp.MustCompile(`^(custom|bash_[0-9]{8}|text_editor
 // any unexpected shape.
 type nativeWalker struct {
 	detect func(string) (string, bool, error)
+	// fns are the scanners behind detect, including the key check.
+	fns scanFns
 	// detectors are the detectors behind detect, for the structured-only checks
 	// of object keys and numbers.
 	detectors []Detector
@@ -267,6 +288,9 @@ func (w *nativeWalker) scanJSON(src string, depth int) (string, bool, error) {
 	return mapJSONStrings(src, func(v string, isKey bool) (string, bool, error) {
 		if isKey {
 			if hit, err := structuredHit(w.detectors, v); err != nil || hit {
+				return "", false, errNativeBody
+			}
+			if hit, err := modelKeyHit(w.detectors, v); err != nil || hit {
 				return "", false, errNativeBody
 			}
 			return v, false, nil
@@ -537,7 +561,7 @@ func (w *nativeWalker) name(m map[string]jsonx.RawMessage, key string) error {
 	if !ok || isJSONNullOrAbsent(raw) {
 		return nil
 	}
-	if err := validateFunctionName(raw, w.detect); err != nil {
+	if err := validateFunctionName(raw, w.fns); err != nil {
 		return errNativeBody
 	}
 	return nil

@@ -42,6 +42,10 @@ type Lexicon struct {
 	// reports. They come from the "# type:" header of the last name or place
 	// gazetteer added and default to NAME and CITY.
 	nameType, placeType string
+	// stop holds the lower case words of the NER stoplist: greeting and
+	// interface words that never count as a name on their own. It is only set
+	// by NewCommonWordLexicon.
+	stop map[string]struct{}
 }
 
 // newLexicon returns an empty Lexicon.
