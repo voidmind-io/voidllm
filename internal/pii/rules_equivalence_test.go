@@ -51,7 +51,10 @@ func referenceFind(t *testing.T, opts RulesOptions, text string) []Span {
 	if opts.Checksums {
 		specs = append(specs, checksumSpecs()...)
 	} else {
-		specs = append(specs, legacyIdentifierSpecs(opts.GermanIDs)...)
+		specs = append(specs, legacyIdentifierSpecs()...)
+	}
+	if !opts.GermanIDs {
+		specs = append(specs, legacyTaxIDSpecs()...)
 	}
 	if opts.GermanIDs {
 		specs = append(specs, germanSpecs()...)

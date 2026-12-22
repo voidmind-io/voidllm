@@ -66,7 +66,6 @@ export interface PIIReport {
     coverage_endpoints: string[]
     wildcard_names_reroutable: boolean
     file_uploads_covered: boolean
-    token_id_input_filtered: boolean
     mcp_covered: boolean
   }
   policy: {

@@ -247,6 +247,26 @@ func TestPIIStats_BlockedCounted(t *testing.T) {
 	}
 }
 
+// TestPIIStats_TokenInputCountedAsBlocked checks a refused token id request is
+// counted as blocked and writes no detection counts. It does not run in
+// parallel: the counter is process wide.
+func TestPIIStats_TokenInputCountedAsBlocked(t *testing.T) {
+	rig := newStatsRig(t, globalPolicy(false), []piipolicy.Entry{entry("o1", "", piipolicy.Policy{Enabled: policyBoolPtr(true)}, 1)})
+	key := rig.key(t, "o1", "")
+
+	before := blockedCount(t)
+	status, body := rig.post(t, "/v1/embeddings", `{"model":"ext-model","input":[9906,1917]}`, key)
+	if status != http.StatusBadRequest || errorCode(t, body) != "token_input_not_anonymizable" {
+		t.Fatalf("status = %d body %s, want 400 token_input_not_anonymizable", status, body)
+	}
+	if got := blockedCount(t) - before; got != 1 {
+		t.Errorf("blocked counter rose by %v, want 1", got)
+	}
+	if got := rig.piiCounts(t); len(got) != 0 {
+		t.Errorf("counts = %v, want none", got)
+	}
+}
+
 // blockedCount reads voidllm_pii_requests_total{result="blocked"}.
 func blockedCount(t *testing.T) float64 {
 	t.Helper()

@@ -160,7 +160,10 @@ func scanForDuplicateKeys(dec *json.Decoder) (bool, error) {
 //   - top-level "prompt" (string or array-of-strings)
 //
 // Embeddings:
-//   - top-level "input" (string or array-of-strings; array-of-ints/token-arrays left unchanged)
+//   - top-level "input" (string or array-of-strings)
+//
+// A body with token ids in a field that carries content (see HasTokenInput) is
+// rejected with ErrTokenInput.
 //
 // All request shapes:
 //   - top-level "stop" (string or array-of-strings; each string is
@@ -246,6 +249,10 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 	if err := jsonx.Unmarshal(body, &doc); err != nil || doc == nil {
 		// A JSON null body or a non-object body cannot be scanned: fail-closed.
 		return nil, errors.New("pii: request body could not be processed for anonymization")
+	}
+
+	if docHasTokenInput(doc) {
+		return nil, ErrTokenInput
 	}
 
 	touched := false
@@ -497,150 +504,22 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 		}
 	}
 
-	// ── legacy completion "prompt" field ────────────────────────────────────
-	// /v1/completions carries text in the top-level "prompt" field, which may
-	// be a string, string[], int[], or int[][] (token arrays). String elements
-	// are scanned for PII; non-string elements (token IDs, token-ID arrays) are
-	// PII-free and passed through unchanged. When "prompt" is present but is
-	// neither a string nor an array, its shape is unsupported for a covered
-	// field — reject the request (fail-closed) rather than forwarding unscanned
-	// content. This mirrors the "input" handling for embeddings exactly.
-	if rawPrompt, ok := doc["prompt"]; ok {
-		// Try string prompt first.
-		var promptStr string
-		if err := jsonx.Unmarshal(rawPrompt, &promptStr); err == nil {
-			replaced, did, err := detect(promptStr)
-			if err != nil {
-				return nil, errors.New("pii: request body could not be processed for anonymization")
-			}
-			if did {
-				newJSON, err := jsonx.Marshal(replaced)
-				if err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				doc["prompt"] = jsonx.RawMessage(newJSON)
-				touched = true
-			}
-		} else {
-			// Not a string: try array.
-			var promptArr []jsonx.RawMessage
-			if err2 := jsonx.Unmarshal(rawPrompt, &promptArr); err2 == nil {
-				arrTouched := false
-				for i, elem := range promptArr {
-					// Each element may be a string, an integer (token ID), or an
-					// integer array (token-ID array, int[][]). Scan string elements
-					// for PII; leave integer and integer-array elements untouched.
-					// Fail-closed on any other shape (object, bool, null) — those
-					// are not valid OpenAI prompt element types.
-					var s string
-					if err := jsonx.Unmarshal(elem, &s); err == nil {
-						replaced, did, err := detect(s)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						if did {
-							newJSON, err := jsonx.Marshal(replaced)
-							if err != nil {
-								return nil, errors.New("pii: request body could not be processed for anonymization")
-							}
-							promptArr[i] = jsonx.RawMessage(newJSON)
-							arrTouched = true
-						}
-						continue
-					}
-					// Not a string: must be an integer or an array-of-integers (token IDs).
-					// Validate the element so that objects, bools, floats, and other
-					// unexpected types are rejected (fail-closed).
-					if !isTokenElement(elem, 0) {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					// Valid token-ID element (integer or int[]): leave unchanged.
-				}
-				if arrTouched {
-					newJSON, err := jsonx.Marshal(promptArr)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					doc["prompt"] = jsonx.RawMessage(newJSON)
-					touched = true
-				}
-			} else {
-				// "prompt" is present but is neither a string nor an array:
-				// unsupported shape for a covered field → fail-closed.
-				return nil, errors.New("pii: request body could not be processed for anonymization")
-			}
+	// ── completions "prompt" and embeddings "input" ─────────────────────────
+	// Each is a string or an array of strings. Token ids are rejected above
+	// (see HasTokenInput), and every other shape is rejected here, so nothing
+	// is forwarded unscanned.
+	for _, field := range []string{"prompt", "input"} {
+		raw, ok := doc[field]
+		if !ok {
+			continue
 		}
-	}
-
-	// ── embeddings "input" field ─────────────────────────────────────────────
-	// /v1/embeddings carries text in the top-level "input" field, which may be
-	// a string or an array of strings (or array of token-integer-arrays, which
-	// are left unchanged). When "input" is present but is neither a string nor
-	// an array, its shape is unsupported for the covered field — reject the
-	// request (fail-closed) rather than forwarding unscanned content.
-	if rawInput, ok := doc["input"]; ok {
-		var inputStr string
-		if err := jsonx.Unmarshal(rawInput, &inputStr); err == nil {
-			// String input: scan and replace.
-			replaced, did, err := detect(inputStr)
-			if err != nil {
-				return nil, errors.New("pii: request body could not be processed for anonymization")
-			}
-			if did {
-				newJSON, err := jsonx.Marshal(replaced)
-				if err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				doc["input"] = jsonx.RawMessage(newJSON)
-				touched = true
-			}
-		} else {
-			// Not a string: try array.
-			var inputArr []jsonx.RawMessage
-			if err2 := jsonx.Unmarshal(rawInput, &inputArr); err2 == nil {
-				arrTouched := false
-				for i, elem := range inputArr {
-					// Each element may be a string or an integer array (token array,
-					// int[][]). Scan string elements; leave integer and integer-array
-					// elements untouched. Fail-closed on any other shape (object,
-					// bool, null, float) — those are not valid OpenAI input element types.
-					var s string
-					if err := jsonx.Unmarshal(elem, &s); err == nil {
-						replaced, did, err := detect(s)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						if did {
-							newJSON, err := jsonx.Marshal(replaced)
-							if err != nil {
-								return nil, errors.New("pii: request body could not be processed for anonymization")
-							}
-							inputArr[i] = jsonx.RawMessage(newJSON)
-							arrTouched = true
-						}
-						continue
-					}
-					// Not a string: must be an integer or array-of-integers (token IDs).
-					// Validate the element so that objects, bools, floats, and other
-					// unexpected types are rejected (fail-closed).
-					if !isTokenElement(elem, 0) {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					// Valid token-ID element: leave unchanged.
-				}
-				if arrTouched {
-					newJSON, err := jsonx.Marshal(inputArr)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					doc["input"] = jsonx.RawMessage(newJSON)
-					touched = true
-				}
-			} else {
-				// "input" is present but is neither a string nor an array:
-				// unsupported shape for a covered field → fail-closed.
-				return nil, errors.New("pii: request body could not be processed for anonymization")
-			}
+		scanned, did, err := scanTextOrTexts(raw, detect)
+		if err != nil {
+			return nil, errors.New("pii: request body could not be processed for anonymization")
+		}
+		if did {
+			doc[field] = scanned
+			touched = true
 		}
 	}
 
@@ -1620,63 +1499,61 @@ func isJSONNumberLiteral(raw jsonx.RawMessage) bool {
 	return jsonx.Unmarshal(trimmed, &n) == nil
 }
 
-// isTokenElement reports whether raw is a valid OpenAI token-ID element: either
-// a JSON integer (single token ID) or a JSON array whose every element is itself
-// a valid token-ID element (int[][]). Floats, objects, booleans, null, and
-// strings are not token IDs and cause the function to return false.
-//
-// depth limits recursion to prevent a stack-exhaustion DoS via pathologically
-// nested arrays. When depth > maxScanDepth the function returns false, which
-// causes the caller to fail-closed on that element.
-//
-// This is used to validate non-string elements in the "prompt" and "input"
-// array fields before passing them through unscanned, ensuring that unexpected
-// shapes are rejected (fail-closed) rather than silently forwarded.
-func isTokenElement(raw jsonx.RawMessage, depth int) bool {
-	if depth > maxScanDepth {
-		// Reject pathologically deep arrays to prevent stack exhaustion.
-		return false
+// scanTextOrTexts anonymizes a value that is a string or an array of strings.
+// Each string is scanned on its own. It returns the rewritten value and whether
+// anything changed, and an error for every other shape.
+func scanTextOrTexts(raw jsonx.RawMessage, detect func(string) (string, bool, error)) (jsonx.RawMessage, bool, error) {
+	var text string
+	if jsonx.Unmarshal(raw, &text) == nil {
+		return scanText(raw, text, detect)
 	}
-
-	// A JSON integer: valid single token ID. We require an exact integer
-	// (int64 unmarshal succeeds without loss). Floats/decimals are rejected
-	// because token IDs are always whole numbers; accepting floats would
-	// allow unexpected numeric shapes to pass through unscanned.
-	//
-	// Strategy: unmarshal as int64. If that succeeds, it is an integer.
-	// If the raw bytes contain a decimal point or exponent indicating a
-	// non-integer float, int64 unmarshal will fail, so we check the raw
-	// bytes for those markers before concluding it is not an integer.
-	var n int64
-	if jsonx.Unmarshal(raw, &n) == nil {
-		// Verify raw bytes do not contain a decimal point or exponent —
-		// some JSON libraries round floats to integers on unmarshal.
-		rawStr := string(raw)
-		for _, ch := range rawStr {
-			if ch == '.' || ch == 'e' || ch == 'E' {
-				return false // float-shaped literal, not a token ID
-			}
+	var elements []jsonx.RawMessage
+	if err := jsonx.Unmarshal(raw, &elements); err != nil {
+		return nil, false, err
+	}
+	changed := false
+	for i, element := range elements {
+		var s string
+		if err := jsonx.Unmarshal(element, &s); err != nil {
+			return nil, false, err
 		}
-		return true
-	}
-
-	// An array: every element must itself be a valid token element (int[]).
-	var arr []jsonx.RawMessage
-	if jsonx.Unmarshal(raw, &arr) == nil {
-		for _, elem := range arr {
-			if !isTokenElement(elem, depth+1) {
-				return false
-			}
+		scanned, did, err := scanText(element, s, detect)
+		if err != nil {
+			return nil, false, err
 		}
-		return true
+		if did {
+			elements[i] = scanned
+			changed = true
+		}
 	}
-
-	// Anything else (object, bool, null, string, float) is not a token ID.
-	return false
+	if !changed {
+		return raw, false, nil
+	}
+	out, err := jsonx.Marshal(elements)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
 }
 
-// maxScanDepth is the maximum recursion depth for scanStringLeavesDepth and
-// for isTokenElement. A tools[].function.parameters JSON Schema is unlikely to
+// scanText anonymizes text, which raw encodes, and returns raw itself when
+// nothing was replaced.
+func scanText(raw jsonx.RawMessage, text string, detect func(string) (string, bool, error)) (jsonx.RawMessage, bool, error) {
+	replaced, did, err := detect(text)
+	if err != nil {
+		return nil, false, err
+	}
+	if !did {
+		return raw, false, nil
+	}
+	out, err := jsonx.Marshal(replaced)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
+}
+
+// maxScanDepth is the maximum recursion depth for scanStringLeavesDepth. A tools[].function.parameters JSON Schema is unlikely to
 // exceed a handful of nesting levels; 128 is a generous upper bound that still
 // prevents a malicious or pathologically nested document from causing a
 // goroutine stack overflow.

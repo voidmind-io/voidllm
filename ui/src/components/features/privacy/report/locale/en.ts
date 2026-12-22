@@ -205,17 +205,15 @@ export const en = {
     alwaysOn: 'Always detected where pseudonymization is on',
     alwaysOnItem: (id: string) => lookup(alwaysOn, id, raw),
     formatOnlyNote:
-      'Some detectors only look at the shape of a number. They run where pseudonymization is on and the settings named are off.',
+      'Some detectors only look at the shape of a number. They run where pseudonymization is on and the setting named is off. A level that turns the setting on keeps them if they run at the level above.',
     detector: 'Detector',
-    condition: 'Runs only while off',
+    condition: 'Runs while off',
     state: 'Organization settings',
     formatOnlyItem: (id: string) => lookup(formatOnly, id, raw),
     conditionItem: (families: string[]) => list(families.map(rule)),
     active: 'Running',
     inactive: 'Not running',
     pseudonymizationOff: 'Not running: pseudonymization is off',
-    noTaxIds:
-      'With these settings, no built-in rule detects tax IDs. Custom patterns and term lists may still match some.',
     customPatterns: 'Custom patterns in the server configuration',
     packs: 'Word lists shipped with VoidLLM',
     pack: (id: string) => lookup(packs, id, raw),
@@ -254,9 +252,6 @@ export const en = {
     title: 'Teams with their own policy',
     none: 'No team has its own policy in force. Every team follows the organization settings.',
     note: 'A team policy adds settings on top of the organization policy.',
-    // Known exception: a rule family a team adds replaces the shape-only detectors.
-    shapeException:
-      'Exception: with this, the detectors that only look at the shape of a number stop running for the team, so some numbers may no longer be replaced.',
     truncated: (shown: number, total: number) => `This list shows ${num(shown)} of ${num(total)} teams.`,
     team: 'Team',
     state: 'Pseudonymization',
@@ -391,10 +386,6 @@ export const en = {
       'A model name that matches a wildcard entry can be answered by another entry, through an alias or a more specific name.',
     fileUploads: (covered: boolean) =>
       covered ? 'The server reports that file uploads are covered.' : 'File uploads are not checked.',
-    tokenIds: (filtered: boolean) =>
-      filtered
-        ? 'The server reports that input given as token ids is checked.'
-        : 'Input given as token ids (embeddings and completions) is passed on unchecked.',
     mcp: (covered: boolean) =>
       covered
         ? 'The server reports that tool calls over MCP are covered.'

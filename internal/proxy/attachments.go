@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/voidmind-io/voidllm/internal/jsonx"
+	"github.com/voidmind-io/voidllm/internal/pii"
 )
 
 // attachmentKind classifies a validated multimodal content part.
@@ -46,6 +47,29 @@ var (
 // anonymizer cannot inspect image or document content, so the request must not
 // reach such a destination. No response has been written when it is returned.
 var errAttachmentsNotAnonymizable = errors.New("attachments cannot be anonymized")
+
+// errTokenInputNotAnonymizable marks a deployment skipped because PII
+// anonymization applies to it while the request holds token ids. They can be
+// turned back into text the anonymizer never saw, so the request must not
+// reach such a destination. No response has been written when it is returned.
+var errTokenInputNotAnonymizable = errors.New("token input cannot be anonymized")
+
+// tokenInputNotAnonymizableMessage is the static client message for
+// errTokenInputNotAnonymizable.
+const tokenInputNotAnonymizableMessage = "token id input cannot be anonymized; send text instead of token ids"
+
+// uncheckableContent returns why a request body of format f cannot be
+// anonymized, errAttachmentsNotAnonymizable or errTokenInputNotAnonymizable,
+// and nil when all of its content is text.
+func uncheckableContent(f apiFormat, body []byte) error {
+	if bodyHasAttachments(f, body) {
+		return errAttachmentsNotAnonymizable
+	}
+	if pii.HasTokenInput(body) {
+		return errTokenInputNotAnonymizable
+	}
+	return nil
+}
 
 // attachment is a validated image or PDF content part in provider neutral form.
 // Exactly one of data and url is set.

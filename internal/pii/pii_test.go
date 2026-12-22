@@ -710,47 +710,6 @@ func TestFilter_AnonymizeJSON_CompletionPromptArray(t *testing.T) {
 	}
 }
 
-// TestFilter_AnonymizeJSON_CompletionPromptTokenArray verifies that integer
-// token arrays in the "prompt" field are passed through unchanged. Token IDs
-// are PII-free by definition and must never be rejected or modified.
-func TestFilter_AnonymizeJSON_CompletionPromptTokenArray(t *testing.T) {
-	t.Parallel()
-
-	f := newTestFilter(t)
-
-	// int[] prompt — a flat token-ID array.
-	body := []byte(`{"model":"gpt-3.5-turbo-instruct","prompt":[1234,5678,91011]}`)
-	anonBody, err := f.AnonymizeJSON(body)
-	if err != nil {
-		t.Fatalf("AnonymizeJSON(int[] prompt): unexpected error: %v", err)
-	}
-	if string(anonBody) != string(body) {
-		t.Errorf("AnonymizeJSON(int[] prompt) mutated body: got %q, want %q", anonBody, body)
-	}
-	if f.Touched() {
-		t.Error("Touched() = true after int[] prompt, want false")
-	}
-
-	f2 := newTestFilter(t)
-
-	// Mixed prompt: string elements are scanned, int elements pass through.
-	mixed := []byte(`{"model":"gpt-3.5-turbo-instruct","prompt":["hello alice@example.com",42,99]}`)
-	anonMixed, err := f2.AnonymizeJSON(mixed)
-	if err != nil {
-		t.Fatalf("AnonymizeJSON(mixed prompt): unexpected error: %v", err)
-	}
-	if strings.Contains(string(anonMixed), "alice@example.com") {
-		t.Error("AnonymizeJSON(mixed prompt): string element still contains PII")
-	}
-	// Integer elements must be preserved verbatim.
-	if !strings.Contains(string(anonMixed), "42") || !strings.Contains(string(anonMixed), "99") {
-		t.Errorf("AnonymizeJSON(mixed prompt): integer elements missing: %s", anonMixed)
-	}
-	if !f2.Touched() {
-		t.Error("Touched() = false after PII in mixed prompt string element, want true")
-	}
-}
-
 func TestFilter_AnonymizeJSON_UserField(t *testing.T) {
 	t.Parallel()
 

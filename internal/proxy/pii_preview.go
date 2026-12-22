@@ -418,7 +418,7 @@ func (p *ProxyHandler) piiTargets(keyInfo *auth.KeyInfo, model Model, f apiForma
 	deployments := func(m Model) []Deployment {
 		isBlocked := func(d Deployment) bool { return blocked != nil && blocked(d, m) }
 		if p.Router != nil && len(m.Deployments) > 0 {
-			return dropAttachmentBlocked(&m, isBlocked)
+			return dropBlockedDeployments(&m, isBlocked)
 		}
 		if isBlocked(singleDeployment(m)) {
 			return nil
