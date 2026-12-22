@@ -1399,3 +1399,16 @@ describe('Select', () => {
     })
   })
 })
+
+describe('Select disabled while open', () => {
+  it('closes its portalled menu', async () => {
+    const props = { options, value: '', onChange: vi.fn() }
+    const { rerender } = render(<Select {...props} />)
+    await userEvent.click(screen.getByRole('combobox'))
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+    rerender(<Select {...props} disabled />)
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    rerender(<Select {...props} />)
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+})

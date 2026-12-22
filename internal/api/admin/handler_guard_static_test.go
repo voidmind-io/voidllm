@@ -20,6 +20,7 @@ const apierrorImportPath = "github.com/voidmind-io/voidllm/internal/apierror"
 var guardStaticAllowlist = map[string]bool{
 	"admin.setMCPServerActive":     true,
 	"admin.sendAlertsUnlicensed":   true,
+	"admin.deletePIIPolicy":        true,
 	"app.bodyLimitErrorHandler":    true,
 	"proxy.handleBufferedResponse": true,
 }

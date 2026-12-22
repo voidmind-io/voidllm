@@ -2361,6 +2361,8 @@ func globalPIIPolicy(cfg config.PIIConfig) piipolicy.Global {
 			CommonWordMinScore: commonWord,
 			ContextRule:        cfg.NER.ContextRuleEnabled(),
 		},
+		// The helper starts only with the global feature on.
+		ModelDetection: cfg.IsEnabled() && cfg.NER.Enabled,
 	}
 	if cfg.NER.Enabled {
 		g.NeverMask = cfg.NER.NeverMask

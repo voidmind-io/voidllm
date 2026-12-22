@@ -12,7 +12,7 @@ import { Badge } from '../components/ui/Badge'
 import { PiiPreview } from '../components/features/PiiPreview'
 import TabSwitcher from '../components/ui/TabSwitcher'
 import apiClient from '../api/client'
-import { LOCAL_STORAGE_KEY } from '../lib/constants'
+import { requestToken, sessionToken } from '../lib/session'
 import { cn } from '../lib/utils'
 import {
   ACCEPTED_ATTACHMENT_TYPES,
@@ -435,7 +435,7 @@ export default function PlaygroundPage() {
   const latestEntry = latestUserId !== undefined ? previews[latestUserId] : undefined
   const latestPreview =
     latestEntry !== undefined && latestEntry.kind === 'ok' && latestEntry.model === requestModel &&
-    latestEntry.credential === credentialFingerprint(apiKey.trim() || localStorage.getItem(LOCAL_STORAGE_KEY) || '')
+    latestEntry.credential === credentialFingerprint(apiKey.trim() || sessionToken())
       ? latestEntry
       : null
 
@@ -708,7 +708,8 @@ export default function PlaygroundPage() {
     // Focus after React re-render from state updates above
     requestAnimationFrame(() => textareaRef.current?.focus())
 
-    const token = apiKey.trim() || localStorage.getItem(LOCAL_STORAGE_KEY) || ''
+    const token = apiKey.trim() || requestToken()
+    if (token === null) return
     const startTime = Date.now()
 
     if (piiPreviewOn) {
@@ -870,7 +871,8 @@ export default function PlaygroundPage() {
     input: string | string[],
     signal: AbortSignal,
   ): Promise<number[][]> {
-    const token = apiKey.trim() || localStorage.getItem(LOCAL_STORAGE_KEY) || ''
+    const token = apiKey.trim() || requestToken()
+    if (token === null) throw new Error('Session changed')
     const res = await fetch(EMBEDDINGS_ENDPOINT, {
       method: 'POST',
       headers: {

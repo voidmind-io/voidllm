@@ -78,6 +78,8 @@ export default function LoginPage() {
       const data = (await res.json()) as { token: string; expires_at: string; user: MeResponse }
       storeSession(data.token, data.expires_at)
       clearNextPath()
+      // Start the session from an empty cache.
+      queryClient.clear()
       queryClient.setQueryData(['me'], data.user)
       navigate(safeNextPath(searchParams.get('next')), { replace: true })
     } catch {

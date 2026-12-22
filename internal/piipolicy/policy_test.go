@@ -371,7 +371,7 @@ func TestValidateOrg(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			err := ValidateOrg(tt.g, tt.p)
+			err := ValidateOrg(tt.g, Policy{}, tt.p)
 			if tt.want == "" {
 				if err != nil {
 					t.Fatalf("ValidateOrg: %v", err)
@@ -409,7 +409,7 @@ func TestValidateTeam(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			err := ValidateTeam(orgEff, tt.p)
+			err := ValidateTeam(orgEff, Policy{}, tt.p)
 			if tt.want == "" {
 				if err != nil {
 					t.Fatalf("ValidateTeam: %v", err)
@@ -535,16 +535,16 @@ func TestValidateOrgMergedNeverMaskCap(t *testing.T) {
 	for i := 0; i < 400; i++ {
 		own = append(own, fmt.Sprintf("org%d", i))
 	}
-	if err := ValidateOrg(g, Policy{NeverMask: own}); err != nil {
+	if err := ValidateOrg(g, Policy{}, Policy{NeverMask: own}); err != nil {
 		t.Fatalf("1000 merged entries must pass: %v", err)
 	}
 	own = append(own, "one-too-many")
 	var pe *Error
-	if err := ValidateOrg(g, Policy{NeverMask: own}); !errors.As(err, &pe) || pe.Code != CodeInvalid || pe.Field != "never_mask" {
+	if err := ValidateOrg(g, Policy{}, Policy{NeverMask: own}); !errors.As(err, &pe) || pe.Code != CodeInvalid || pe.Field != "never_mask" {
 		t.Errorf("err = %v, want an invalid never_mask", err)
 	}
 	// Entries the global list already holds do not count twice.
-	if err := ValidateOrg(g, Policy{NeverMask: append(own[:400:400], "GLOBAL1", "global2")}); err != nil {
+	if err := ValidateOrg(g, Policy{}, Policy{NeverMask: append(own[:400:400], "GLOBAL1", "global2")}); err != nil {
 		t.Errorf("duplicates of the global list must not count: %v", err)
 	}
 }

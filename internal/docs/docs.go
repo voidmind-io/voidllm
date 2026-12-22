@@ -5651,7 +5651,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. Term lists are stored encrypted.",
+                "description": "Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. A switch that equals the stored value is accepted even if the global configuration has changed since it was stored; it has no effect while the floor applies. A stale If-Match is answered with 409 before the document is checked against the floor. Term lists are stored encrypted.",
                 "consumes": [
                     "application/json"
                 ],
@@ -5678,6 +5678,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Policy"
                         }
+                    },
+                    {
+                        "type": "string",
+                        "description": "Policy revision from a previous read, quoted or bare, or * (a policy must exist). The write is refused with 409 when the stored policy differs. Without the header the last write wins.",
+                        "name": "If-Match",
+                        "in": "header"
                     }
                 ],
                 "responses": {
@@ -5711,6 +5717,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -5737,11 +5749,23 @@ const docTemplate = `{
                         "name": "org_id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Policy revision from a previous read, quoted or bare, or * (a policy must exist). The write is refused with 409 when the stored policy differs. Without the header the last write wins.",
+                        "name": "If-Match",
+                        "in": "header"
                     }
                 ],
                 "responses": {
                     "204": {
                         "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
                     },
                     "401": {
                         "description": "Unauthorized",
@@ -5757,6 +5781,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
@@ -8444,7 +8474,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy can only tighten: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). it may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. It cannot set never_mask or the context rule.",
+                "description": "Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy can only tighten: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). It may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. A value that equals the stored team value is accepted even if a later organization change has overtaken it; the stricter organization value applies meanwhile. It cannot set never_mask or the context rule. A stale If-Match is answered with 409 before the document is checked against the organization or the stored policy.",
                 "consumes": [
                     "application/json"
                 ],
@@ -8471,6 +8501,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Policy"
                         }
+                    },
+                    {
+                        "type": "string",
+                        "description": "Policy revision from a previous read, quoted or bare, or * (a policy must exist). The write is refused with 409 when the stored policy differs. Without the header the last write wins.",
+                        "name": "If-Match",
+                        "in": "header"
                     }
                 ],
                 "responses": {
@@ -8504,6 +8540,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -8530,11 +8572,23 @@ const docTemplate = `{
                         "name": "team_id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Policy revision from a previous read, quoted or bare, or * (a policy must exist). The write is refused with 409 when the stored policy differs. Without the header the last write wins.",
+                        "name": "If-Match",
+                        "in": "header"
                     }
                 ],
                 "responses": {
                     "204": {
                         "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
                     },
                     "401": {
                         "description": "Unauthorized",
@@ -8550,6 +8604,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
@@ -11784,6 +11844,10 @@ const docTemplate = `{
                             "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View"
                         }
                     ]
+                },
+                "model_detection": {
+                    "description": "ModelDetection reports whether model based name recognition is\nconfigured on this instance, so the sensitivity settings have an effect.",
+                    "type": "boolean"
                 }
             }
         },
@@ -11821,6 +11885,10 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "model_detection": {
+                    "description": "ModelDetection reports whether model based name recognition is\nconfigured on this instance, so the sensitivity settings have an effect.",
+                    "type": "boolean"
+                },
                 "org_id": {
                     "description": "OrgID is the organization the policy belongs to.",
                     "type": "string"
@@ -11832,6 +11900,10 @@ const docTemplate = `{
                             "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Policy"
                         }
                     ]
+                },
+                "revision": {
+                    "description": "Revision is an opaque token for the stored state of this scope, to be\nsent back in the If-Match header of a write. It has a fixed value when no\npolicy is stored.",
+                    "type": "string"
                 },
                 "scope": {
                     "description": "Scope is \"org\" or \"team\".",

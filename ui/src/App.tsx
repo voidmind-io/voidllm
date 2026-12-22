@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClient } from './lib/queryClient'
@@ -25,6 +25,9 @@ import OrgDetailSettingsTab from './pages/OrgDetailSettingsTab'
 import OrgDetailSSOTab from './pages/OrgDetailSSOTab'
 import OrgDetailAlertsTab from './pages/OrgDetailAlertsTab'
 import OrgAlertsTab from './pages/OrgAlertsTab'
+import OrgPrivacyTab from './pages/OrgPrivacyTab'
+import OrgDetailPrivacyTab from './pages/OrgDetailPrivacyTab'
+import TeamPrivacyTab from './pages/TeamPrivacyTab'
 import SSOConfigPage from './pages/SSOConfigPage'
 import ServiceAccountsPage from './pages/ServiceAccountsPage'
 import ModelsLayout from './pages/ModelsLayout'
@@ -45,9 +48,14 @@ import SystemUsersPage from './pages/SystemUsersPage'
 import MCPServersPage from './pages/MCPServersPage'
 import { ToastProvider, useToast } from './hooks/useToast'
 import { Shell } from './components/layout/Shell'
+import { SessionScope } from './components/layout/SessionScope'
 import { LOCAL_STORAGE_KEY, SESSION_EXPIRY_KEY } from './lib/constants'
 import {
+  bindSession,
   clearSession,
+  isSessionCurrent,
+  onSessionChange,
+  sessionToken,
   getSessionExpiryMs,
   isSessionExpired,
   msUntilSessionExpiry,
@@ -68,31 +76,68 @@ function formatMinutes(ms: number): string {
 }
 
 export function RequireAuth() {
-  const token = localStorage.getItem(LOCAL_STORAGE_KEY)
   const [expired, setExpired] = useState(() => isSessionExpired())
   const location = useLocation()
-  const { toast, dismiss } = useToast()
+  const { toast, dismiss, dismissAll } = useToast()
   const [syncTick, setSyncTick] = useState(0)
+  // Counts token changes made by other tabs, to remount the signed-in tree.
+  const [sessionNo, setSessionNo] = useState(() => {
+    // Signing in elsewhere while this tree was not mounted is a change too.
+    if (!isSessionCurrent()) {
+      queryClient.clear()
+      bindSession()
+    }
+    return 0
+  })
+  const token = sessionToken()
+
+  const syncSession = useCallback(() => {
+    if (warningToastId !== null) {
+      dismiss(warningToastId)
+      warningToastId = null
+    }
+    warnedExpiry = null
+    if (!isSessionCurrent()) {
+      // Nothing of the previous session may stay cached or on screen.
+      dismissAll()
+      queryClient.clear()
+      bindSession()
+      setSessionNo((n) => n + 1)
+    }
+    if (!sessionToken()) setExpired(true)
+    setSyncTick((n) => n + 1)
+  }, [dismiss, dismissAll])
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key !== null && e.key !== LOCAL_STORAGE_KEY && e.key !== SESSION_EXPIRY_KEY) return
-      if (warningToastId !== null) {
-        dismiss(warningToastId)
-        warningToastId = null
-      }
-      warnedExpiry = null
-      if (!localStorage.getItem(LOCAL_STORAGE_KEY)) setExpired(true)
-      setSyncTick((n) => n + 1)
+      syncSession()
+    }
+    // Catches a storage event that never arrived, e.g. in a restored page.
+    const reconcile = () => {
+      if (document.visibilityState !== 'hidden' && !isSessionCurrent()) syncSession()
     }
     window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }, [dismiss])
+    window.addEventListener('pageshow', reconcile)
+    document.addEventListener('visibilitychange', reconcile)
+    const unsubscribe = onSessionChange(syncSession)
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener('pageshow', reconcile)
+      document.removeEventListener('visibilitychange', reconcile)
+      unsubscribe()
+    }
+  }, [syncSession])
 
   useEffect(() => {
     if (!token) return
     let timer: number | undefined
     const check = () => {
+      if (!isSessionCurrent()) {
+        // The stored expiry belongs to another session by now.
+        syncSession()
+        return
+      }
       if (isSessionExpired()) {
         clearSession()
         queryClient.clear()
@@ -104,7 +149,7 @@ export function RequireAuth() {
     }
     check()
     return () => window.clearTimeout(timer)
-  }, [token, syncTick])
+  }, [token, syncTick, syncSession])
 
   useEffect(() => {
     if (!token) return
@@ -146,7 +191,11 @@ export function RequireAuth() {
         : `/login?next=${encodeURIComponent(next)}`
     return <Navigate to={target} replace />
   }
-  return <Shell />
+  return (
+    <SessionScope key={sessionNo}>
+      <Shell />
+    </SessionScope>
+  )
 }
 
 /** Sends org admins to the user list and everyone else to the settings tab. */
@@ -175,6 +224,7 @@ export default function App() {
                 <Route path="members" element={<TeamMembersTab />} />
                 <Route path="models" element={<TeamModelsTab />} />
                 <Route path="mcp-access" element={<TeamMCPAccessTab />} />
+                <Route path="privacy" element={<TeamPrivacyTab />} />
                 <Route path="settings" element={<TeamSettingsTab />} />
               </Route>
               <Route path="org" element={<OrganizationPage />}>
@@ -184,6 +234,7 @@ export default function App() {
                 <Route path="models" element={<ModelsAccessTab />} />
                 <Route path="mcp-access" element={<MCPAccessTab />} />
                 <Route path="alerts" element={<OrgAlertsTab />} />
+                <Route path="privacy" element={<OrgPrivacyTab />} />
               </Route>
               <Route path="service-accounts" element={<ServiceAccountsPage />} />
               <Route path="models" element={<ModelsLayout />} />
@@ -205,6 +256,7 @@ export default function App() {
                 <Route path="settings" element={<OrgDetailSettingsTab />} />
                 <Route path="sso" element={<OrgDetailSSOTab />} />
                 <Route path="alerts" element={<OrgDetailAlertsTab />} />
+                <Route path="privacy" element={<OrgDetailPrivacyTab />} />
               </Route>
               <Route path="users" element={<SystemUsersPage />} />
               <Route path="mcp-servers" element={<MCPServersPage />} />

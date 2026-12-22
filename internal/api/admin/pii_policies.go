@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -42,6 +44,13 @@ type piiPolicyResponse struct {
 	Configured bool `json:"configured"`
 	// Version is the policy's write counter, 0 when none is stored.
 	Version int `json:"version"`
+	// Revision is an opaque token for the stored state of this scope, to be
+	// sent back in the If-Match header of a write. It has a fixed value when no
+	// policy is stored.
+	Revision string `json:"revision"`
+	// ModelDetection reports whether model based name recognition is
+	// configured on this instance, so the sensitivity settings have an effect.
+	ModelDetection bool `json:"model_detection"`
 	// UpdatedAt is the time of the last write (UTC).
 	UpdatedAt string `json:"updated_at,omitempty"`
 	// UpdatedBy is the user of the last write.
@@ -65,6 +74,9 @@ type piiEffectiveResponse struct {
 	// Effective is the policy that applies to requests of the scope. Term
 	// lists are shown as counts unless the caller may manage them.
 	Effective piipolicy.View `json:"effective"`
+	// ModelDetection reports whether model based name recognition is
+	// configured on this instance, so the sensitivity settings have an effect.
+	ModelDetection bool `json:"model_detection"`
 }
 
 // piiGlobal returns the global PII configuration, the floor of every policy.
@@ -175,6 +187,90 @@ func idOf(p *db.PIIPolicy) string {
 	return p.ID
 }
 
+// piiRevisionNone is the revision of a scope without a stored policy.
+const piiRevisionNone = "none"
+
+// piiConflictMessage is the message of the 409 pii_policy_conflict.
+const piiConflictMessage = "the PII policy was changed concurrently, reload and retry"
+
+// revisionOf returns the revision of a stored policy, or of no policy. A policy
+// that was deleted and created again has a new id and so a new revision.
+func revisionOf(p *db.PIIPolicy) string {
+	if p == nil {
+		return piiRevisionNone
+	}
+	return p.ID + "." + strconv.Itoa(p.Version)
+}
+
+// piiIfMatch is the parsed If-Match header of a policy write. The zero value
+// means the header is absent.
+type piiIfMatch struct {
+	present bool
+	// anyPolicy is set for "*": some policy must be stored.
+	anyPolicy bool
+	revision  string
+}
+
+// matches reports whether the stored policy (nil for none) satisfies the
+// precondition. An absent header is satisfied by every state.
+func (m piiIfMatch) matches(stored *db.PIIPolicy) bool {
+	switch {
+	case !m.present:
+		return true
+	case m.anyPolicy:
+		return stored != nil
+	}
+	return m.revision == revisionOf(stored)
+}
+
+// parsePIIIfMatch reads the If-Match header: "*", or one revision, quoted as an
+// RFC 9110 entity tag or bare. Weak tags, lists, repeated headers and empty
+// values are rejected, so a precondition is never silently dropped. On failure
+// it writes the 400 and returns false.
+func parsePIIIfMatch(c fiber.Ctx) (piiIfMatch, bool) {
+	values := c.Request().Header.PeekAll(fiber.HeaderIfMatch)
+	if len(values) == 0 {
+		return piiIfMatch{}, true
+	}
+	if len(values) == 1 {
+		v := string(values[0])
+		if v == "*" {
+			return piiIfMatch{present: true, anyPolicy: true}, true
+		}
+		if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+			v = v[1 : len(v)-1]
+		}
+		if validPIIEntityTag(v) {
+			return piiIfMatch{present: true, revision: v}, true
+		}
+	}
+	_ = apierror.Send(c, fiber.StatusBadRequest, "invalid_if_match",
+		"If-Match must be * or a single policy revision")
+	return piiIfMatch{}, false
+}
+
+// validPIIEntityTag reports whether v is a non-empty run of visible ASCII
+// characters without quotes, commas or the weak prefix.
+func validPIIEntityTag(v string) bool {
+	if v == "" || v == "*" || strings.HasPrefix(v, "W/") {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] <= ' ' || v[i] > '~' || v[i] == '"' || v[i] == ',' {
+			return false
+		}
+	}
+	return true
+}
+
+// policyOf returns the document of a stored policy, the zero Policy for none.
+func policyOf(p *db.PIIPolicy) piipolicy.Policy {
+	if p == nil {
+		return piipolicy.Policy{}
+	}
+	return p.Policy
+}
+
 // layerOf returns the merge layer of a stored policy, or nil for none.
 func layerOf(p *db.PIIPolicy) *piipolicy.Layer {
 	if p == nil {
@@ -218,6 +314,8 @@ func (h *Handler) orgPIIResponse(orgID string, stored *db.PIIPolicy) piiPolicyRe
 		Inherited: piipolicy.GlobalEffective(g).View(true),
 		Effective: piipolicy.Merge(g, layer, nil).View(true),
 		LockedBy:  piipolicy.OrgLocks(g),
+
+		ModelDetection: g.ModelDetection,
 	}
 	fillStoredPII(&resp, stored)
 	return resp
@@ -241,6 +339,8 @@ func (h *Handler) teamPIIResponse(orgID, teamID string, orgStored, teamStored *d
 		Inherited: orgEff.View(withOrgTerms),
 		Effective: piipolicy.Merge(g, orgLayer, teamLayer).View(withOrgTerms),
 		LockedBy:  piipolicy.TeamLocks(g, orgEff),
+
+		ModelDetection: g.ModelDetection,
 	}
 	fillStoredPII(&resp, teamStored)
 	return resp
@@ -248,6 +348,7 @@ func (h *Handler) teamPIIResponse(orgID, teamID string, orgStored, teamStored *d
 
 // fillStoredPII copies the stored policy fields into resp.
 func fillStoredPII(resp *piiPolicyResponse, stored *db.PIIPolicy) {
+	resp.Revision = revisionOf(stored)
 	if stored == nil {
 		return
 	}
@@ -306,17 +407,19 @@ func (h *Handler) GetOrgPIIPolicy(c fiber.Ctx) error {
 // PutOrgPIIPolicy handles PUT /api/v1/orgs/:org_id/pii-policy.
 //
 // @Summary      Set organization PII policy
-// @Description  Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. Term lists are stored encrypted.
+// @Description  Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. A switch that equals the stored value is accepted even if the global configuration has changed since it was stored; it has no effect while the floor applies. A stale If-Match is answered with 409 before the document is checked against the floor. Term lists are stored encrypted.
 // @Tags         pii
 // @Accept       json
 // @Produce      json
 // @Param        org_id  path      string            true  "Organization ID"
 // @Param        body    body      piipolicy.Policy  true  "Policy document"
+// @Param        If-Match  header  string  false  "Policy revision from a previous read, quoted or bare, or * (a policy must exist). The write is refused with 409 when the stored policy differs. Without the header the last write wins."
 // @Success      200     {object}  piiPolicyResponse
 // @Failure      400     {object}  swaggerErrorResponse
 // @Failure      401     {object}  swaggerErrorResponse
 // @Failure      403     {object}  swaggerErrorResponse
 // @Failure      404     {object}  swaggerErrorResponse
+// @Failure      409       {object}  swaggerErrorResponse
 // @Failure      500     {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /orgs/{org_id}/pii-policy [put]
@@ -332,12 +435,12 @@ func (h *Handler) PutOrgPIIPolicy(c fiber.Ctx) error {
 	if !h.requireOrgForPII(c, orgID) {
 		return nil
 	}
-	policy, ok := decodePIIPolicy(c)
+	ifMatch, ok := parsePIIIfMatch(c)
 	if !ok {
 		return nil
 	}
-	if err := piipolicy.ValidateOrg(h.piiGlobal(), policy); err != nil {
-		sendPIIPolicyError(c, err)
+	policy, ok := decodePIIPolicy(c)
+	if !ok {
 		return nil
 	}
 	current, curErr := h.storedOrgPIIPolicy(c, orgID)
@@ -345,6 +448,17 @@ func (h *Handler) PutOrgPIIPolicy(c fiber.Ctx) error {
 		h.Log.ErrorContext(c.Context(), "put org pii policy: stored policy", slog.String("org_id", orgID), slog.String("error", curErr.Error()))
 		return apierror.InternalError(c, "failed to load PII policy")
 	}
+	// A stale caller gets the conflict before its document is compared with a
+	// policy it has not seen.
+	if !ifMatch.matches(current) {
+		return apierror.Send(c, fiber.StatusConflict, "pii_policy_conflict", piiConflictMessage)
+	}
+	if err := piipolicy.ValidateOrg(h.piiGlobal(), policyOf(current), policy); err != nil {
+		sendPIIPolicyError(c, err)
+		return nil
+	}
+	// The expected row is the one validated against, and the write compares it
+	// again inside its transaction.
 	stored, err := h.DB.PutPIIPolicy(c.Context(), h.EncryptionKey, db.PutPIIPolicyParams{
 		Scope:           db.PIIScopeOrg,
 		OrgID:           orgID,
@@ -367,10 +481,13 @@ func (h *Handler) PutOrgPIIPolicy(c fiber.Ctx) error {
 // @Description  Removes the PII policy of the organization. Requires the pii_governance license feature. The global configuration applies afterwards.
 // @Tags         pii
 // @Param        org_id  path  string  true  "Organization ID"
+// @Param        If-Match  header  string  false  "Policy revision from a previous read, quoted or bare, or * (a policy must exist). The write is refused with 409 when the stored policy differs. Without the header the last write wins."
 // @Success      204     "No Content"
+// @Failure      400       {object}  swaggerErrorResponse
 // @Failure      401     {object}  swaggerErrorResponse
 // @Failure      403     {object}  swaggerErrorResponse
 // @Failure      404     {object}  swaggerErrorResponse
+// @Failure      409       {object}  swaggerErrorResponse
 // @Failure      500     {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /orgs/{org_id}/pii-policy [delete]
@@ -385,11 +502,47 @@ func (h *Handler) DeleteOrgPIIPolicy(c fiber.Ctx) error {
 	if !h.requireOrgForPII(c, orgID) {
 		return nil
 	}
-	if err := h.DB.DeleteOrgPIIPolicy(c.Context(), orgID); err != nil {
-		if errors.Is(err, db.ErrNotFound) {
+	ifMatch, ok := parsePIIIfMatch(c)
+	if !ok {
+		return nil
+	}
+	return h.deletePIIPolicy(c, ifMatch, "delete org pii policy", orgID,
+		func() (*db.PIIPolicy, error) { return h.storedOrgPIIPolicy(c, orgID) },
+		func(expected *db.PIIPolicyRow) error {
+			return h.DB.DeleteOrgPIIPolicy(c.Context(), orgID, expected)
+		})
+}
+
+// deletePIIPolicy runs a policy delete under the caller's precondition and
+// writes the response. For a specific revision the matched row is passed to
+// remove, so a write in between makes the delete fail. Without the header and
+// with "*" no read is needed: the delete itself reports a missing policy.
+func (h *Handler) deletePIIPolicy(c fiber.Ctx, ifMatch piiIfMatch, op, id string,
+	load func() (*db.PIIPolicy, error), remove func(*db.PIIPolicyRow) error,
+) error {
+	var expected *db.PIIPolicyRow
+	if ifMatch.present && !ifMatch.anyPolicy {
+		current, err := load()
+		if err != nil {
+			h.Log.ErrorContext(c.Context(), op+": stored policy", slog.String("id", id), slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to load PII policy")
+		}
+		if !ifMatch.matches(current) {
+			return apierror.Send(c, fiber.StatusConflict, "pii_policy_conflict", piiConflictMessage)
+		}
+		if current == nil {
 			return apierror.NotFound(c, "PII policy not found")
 		}
-		h.Log.ErrorContext(c.Context(), "delete org pii policy", slog.String("org_id", orgID), slog.String("error", err.Error()))
+		expected = &db.PIIPolicyRow{ID: current.ID, Version: current.Version}
+	}
+	if err := remove(expected); err != nil {
+		switch {
+		case errors.Is(err, db.ErrConflict), errors.Is(err, db.ErrNotFound) && ifMatch.anyPolicy:
+			return apierror.Send(c, fiber.StatusConflict, "pii_policy_conflict", piiConflictMessage)
+		case errors.Is(err, db.ErrNotFound):
+			return apierror.NotFound(c, "PII policy not found")
+		}
+		h.Log.ErrorContext(c.Context(), op, slog.String("id", id), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to delete PII policy")
 	}
 	h.refreshPIIPolicies(c)
@@ -428,7 +581,7 @@ func (h *Handler) GetOrgPIIEffective(c fiber.Ctx) error {
 	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
 		resp.Effective = hideTerms(resp.Effective)
 	}
-	return c.JSON(piiEffectiveResponse{Active: resp.Active, Effective: resp.Effective})
+	return c.JSON(piiEffectiveResponse{Active: resp.Active, Effective: resp.Effective, ModelDetection: resp.ModelDetection})
 }
 
 // hideTerms returns v without its term lists; the counts stay.
@@ -474,17 +627,19 @@ func (h *Handler) GetTeamPIIPolicy(c fiber.Ctx) error {
 // PutTeamPIIPolicy handles PUT /api/v1/teams/:team_id/pii-policy.
 //
 // @Summary      Set team PII policy
-// @Description  Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy can only tighten: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). it may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. It cannot set never_mask or the context rule.
+// @Description  Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy can only tighten: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). It may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. A value that equals the stored team value is accepted even if a later organization change has overtaken it; the stricter organization value applies meanwhile. It cannot set never_mask or the context rule. A stale If-Match is answered with 409 before the document is checked against the organization or the stored policy.
 // @Tags         pii
 // @Accept       json
 // @Produce      json
 // @Param        team_id  path      string            true  "Team ID"
 // @Param        body     body      piipolicy.Policy  true  "Policy document"
+// @Param        If-Match  header  string  false  "Policy revision from a previous read, quoted or bare, or * (a policy must exist). The write is refused with 409 when the stored policy differs. Without the header the last write wins."
 // @Success      200      {object}  piiPolicyResponse
 // @Failure      400      {object}  swaggerErrorResponse
 // @Failure      401      {object}  swaggerErrorResponse
 // @Failure      403      {object}  swaggerErrorResponse
 // @Failure      404      {object}  swaggerErrorResponse
+// @Failure      409       {object}  swaggerErrorResponse
 // @Failure      500      {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /teams/{team_id}/pii-policy [put]
@@ -496,6 +651,10 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 	if !h.requirePIIGovernance(c) {
 		return nil
 	}
+	ifMatch, ok := parsePIIIfMatch(c)
+	if !ok {
+		return nil
+	}
 	policy, ok := decodePIIPolicy(c)
 	if !ok {
 		return nil
@@ -505,15 +664,20 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 		h.Log.ErrorContext(c.Context(), "put team pii policy: org policy", slog.String("team_id", team.ID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to load PII policy")
 	}
-	orgEff := piipolicy.Merge(h.piiGlobal(), layerOf(orgStored), nil)
-	if err := piipolicy.ValidateTeam(orgEff, policy); err != nil {
-		sendPIIPolicyError(c, err)
-		return nil
-	}
 	current, curErr := h.storedTeamPIIPolicy(c, team.ID)
 	if curErr != nil {
 		h.Log.ErrorContext(c.Context(), "put team pii policy: stored policy", slog.String("team_id", team.ID), slog.String("error", curErr.Error()))
 		return apierror.InternalError(c, "failed to load PII policy")
+	}
+	// A stale caller gets the conflict before its document is compared with a
+	// policy it has not seen.
+	if !ifMatch.matches(current) {
+		return apierror.Send(c, fiber.StatusConflict, "pii_policy_conflict", piiConflictMessage)
+	}
+	orgEff := piipolicy.Merge(h.piiGlobal(), layerOf(orgStored), nil)
+	if err := piipolicy.ValidateTeam(orgEff, policyOf(current), policy); err != nil {
+		sendPIIPolicyError(c, err)
+		return nil
 	}
 	if current != nil && !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
 		// Only an org admin loosens: a team admin may replace the stored team
@@ -549,10 +713,13 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 // @Description  Removes the PII policy of the team. Requires the pii_governance license feature and an organization admin, because removing a policy loosens it. The organization policy applies afterwards.
 // @Tags         pii
 // @Param        team_id  path  string  true  "Team ID"
+// @Param        If-Match  header  string  false  "Policy revision from a previous read, quoted or bare, or * (a policy must exist). The write is refused with 409 when the stored policy differs. Without the header the last write wins."
 // @Success      204      "No Content"
+// @Failure      400       {object}  swaggerErrorResponse
 // @Failure      401      {object}  swaggerErrorResponse
 // @Failure      403      {object}  swaggerErrorResponse
 // @Failure      404      {object}  swaggerErrorResponse
+// @Failure      409       {object}  swaggerErrorResponse
 // @Failure      500      {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /teams/{team_id}/pii-policy [delete]
@@ -567,15 +734,15 @@ func (h *Handler) DeleteTeamPIIPolicy(c fiber.Ctx) error {
 	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
 		return apierror.Forbidden(c, "only an organization admin can remove a team PII policy")
 	}
-	if err := h.DB.DeleteTeamPIIPolicy(c.Context(), team.ID); err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			return apierror.NotFound(c, "PII policy not found")
-		}
-		h.Log.ErrorContext(c.Context(), "delete team pii policy", slog.String("team_id", team.ID), slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to delete PII policy")
+	ifMatch, ok := parsePIIIfMatch(c)
+	if !ok {
+		return nil
 	}
-	h.refreshPIIPolicies(c)
-	return c.SendStatus(fiber.StatusNoContent)
+	return h.deletePIIPolicy(c, ifMatch, "delete team pii policy", team.ID,
+		func() (*db.PIIPolicy, error) { return h.storedTeamPIIPolicy(c, team.ID) },
+		func(expected *db.PIIPolicyRow) error {
+			return h.DB.DeleteTeamPIIPolicy(c.Context(), team.ID, expected)
+		})
 }
 
 // GetTeamPIIEffective handles GET /api/v1/teams/:team_id/pii-policy/effective.
@@ -609,7 +776,7 @@ func (h *Handler) GetTeamPIIEffective(c fiber.Ctx) error {
 	}
 	withTerms := auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin)
 	resp := h.teamPIIResponse(team.OrgID, team.ID, orgStored, teamStored, withTerms)
-	return c.JSON(piiEffectiveResponse{Active: resp.Active, Effective: resp.Effective})
+	return c.JSON(piiEffectiveResponse{Active: resp.Active, Effective: resp.Effective, ModelDetection: resp.ModelDetection})
 }
 
 // piiWriteFailure maps a failed policy write to the status, error code and
@@ -618,7 +785,7 @@ func (h *Handler) GetTeamPIIEffective(c fiber.Ctx) error {
 func (h *Handler) piiWriteFailure(c fiber.Ctx, op, id string, err error) (int, string, string) {
 	switch {
 	case errors.Is(err, db.ErrConflict):
-		return fiber.StatusConflict, "pii_policy_conflict", "the PII policy was changed concurrently, reload and retry"
+		return fiber.StatusConflict, "pii_policy_conflict", piiConflictMessage
 	case errors.Is(err, db.ErrForeignKey):
 		return fiber.StatusNotFound, "not_found", "organization or team not found"
 	}

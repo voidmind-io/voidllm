@@ -133,29 +133,36 @@ const MaxMergedNeverMask = 1000
 
 // ValidateOrg checks a normalized org policy against the global floor. When
 // PII is on globally the org cannot turn it off, and cannot turn off a rule
-// family that is on globally. The returned error is an *Error.
-func ValidateOrg(g Global, p Policy) error {
+// family that is on globally. stored is the org policy that the write
+// replaces, the zero Policy when there is none: a switch that equals its
+// stored value is accepted even when the global floor has since overtaken it,
+// because Merge keeps the floor whatever the value says, and dropping it would
+// lose the choice for the time the floor is lifted again. The list limits
+// apply to every write. The returned error is an *Error.
+func ValidateOrg(g Global, stored, p Policy) error {
 	if n := len(appendStrings(append([]string(nil), g.NeverMask...), p.NeverMask)); n > MaxMergedNeverMask {
 		return invalid("never_mask", "at most %d entries together with the global list", MaxMergedNeverMask)
 	}
-	if g.Enabled && p.Enabled != nil && !*p.Enabled {
+	if !g.Enabled {
+		return nil
+	}
+	if p.Enabled != nil && !*p.Enabled && !unchanged(stored.Enabled, p.Enabled) {
 		return floor("enabled", "PII is enabled globally and cannot be turned off")
 	}
-	if g.Enabled && p.Rules != nil {
-		checks := []struct {
-			field  string
-			global bool
-			val    *bool
-		}{
-			{"rules.checksums", g.Rules.Checksums, p.Rules.Checksums},
-			{"rules.german_ids", g.Rules.GermanIDs, p.Rules.GermanIDs},
-			{"rules.names", g.Rules.Names, p.Rules.Names},
-			{"rules.ip_addresses", g.Rules.IPAddresses, p.Rules.IPAddresses},
-		}
-		for _, c := range checks {
-			if c.global && c.val != nil && !*c.val {
-				return floor(c.field, "is enabled globally and cannot be turned off")
-			}
+	was, is := stored.rules(), p.rules()
+	checks := []struct {
+		field    string
+		global   bool
+		was, val *bool
+	}{
+		{"rules.checksums", g.Rules.Checksums, was.Checksums, is.Checksums},
+		{"rules.german_ids", g.Rules.GermanIDs, was.GermanIDs, is.GermanIDs},
+		{"rules.names", g.Rules.Names, was.Names, is.Names},
+		{"rules.ip_addresses", g.Rules.IPAddresses, was.IPAddresses, is.IPAddresses},
+	}
+	for _, c := range checks {
+		if c.global && c.val != nil && !*c.val && !unchanged(c.was, c.val) {
+			return floor(c.field, "is enabled globally and cannot be turned off")
 		}
 	}
 	return nil
@@ -164,43 +171,73 @@ func ValidateOrg(g Global, p Policy) error {
 // ValidateTeam checks a normalized team policy against orgEff, the effective
 // policy of the team's organization (global merged with the org policy). A team
 // can only tighten: it cannot turn anything off, cannot set never_mask or the
-// context rule, and can only lower the score thresholds. The returned error is
-// an *Error.
-func ValidateTeam(orgEff *Effective, p Policy) error {
-	if p.Enabled != nil && !*p.Enabled {
+// context rule, and can only lower the score thresholds. stored is the team
+// policy that the write replaces, the zero Policy when there is none: a switch
+// or threshold that equals its stored value is accepted even when a later
+// organization change has overtaken it, because Merge only takes what
+// tightens. never_mask and the context rule are refused whatever is stored.
+// The returned error is an *Error.
+func ValidateTeam(orgEff *Effective, stored, p Policy) error {
+	if p.Enabled != nil && !*p.Enabled && !unchanged(stored.Enabled, p.Enabled) {
 		return tighten("enabled", "a team policy can only turn PII on")
 	}
-	if p.Rules != nil {
-		off := []struct {
-			field string
-			val   *bool
-		}{
-			{"rules.checksums", p.Rules.Checksums},
-			{"rules.german_ids", p.Rules.GermanIDs},
-			{"rules.names", p.Rules.Names},
-			{"rules.ip_addresses", p.Rules.IPAddresses},
-		}
-		for _, c := range off {
-			if c.val != nil && !*c.val {
-				return tighten(c.field, "a team policy can only turn rules on")
-			}
+	was, is := stored.rules(), p.rules()
+	off := []struct {
+		field    string
+		was, val *bool
+	}{
+		{"rules.checksums", was.Checksums, is.Checksums},
+		{"rules.german_ids", was.GermanIDs, is.GermanIDs},
+		{"rules.names", was.Names, is.Names},
+		{"rules.ip_addresses", was.IPAddresses, is.IPAddresses},
+	}
+	for _, c := range off {
+		if c.val != nil && !*c.val && !unchanged(c.was, c.val) {
+			return tighten(c.field, "a team policy can only turn rules on")
 		}
 	}
 	if len(p.NeverMask) > 0 {
 		return tighten("never_mask", "is reserved for the organization")
 	}
-	if p.NER != nil {
-		if p.NER.ContextRule != nil {
-			return tighten("ner.context_rule", "is reserved for the organization")
-		}
-		if p.NER.MinScore != nil && *p.NER.MinScore > orgEff.NER.MinScore {
-			return tighten("ner.min_score", "must not be above the organization value %g", orgEff.NER.MinScore)
-		}
-		if p.NER.CommonWordMinScore != nil && *p.NER.CommonWordMinScore > orgEff.NER.CommonWordMinScore {
-			return tighten("ner.common_word_min_score", "must not be above the organization value %g", orgEff.NER.CommonWordMinScore)
+	wasNER, isNER := stored.ner(), p.ner()
+	if isNER.ContextRule != nil {
+		return tighten("ner.context_rule", "is reserved for the organization")
+	}
+	thresholds := []struct {
+		field    string
+		org      float64
+		was, val *float64
+	}{
+		{"ner.min_score", orgEff.NER.MinScore, wasNER.MinScore, isNER.MinScore},
+		{"ner.common_word_min_score", orgEff.NER.CommonWordMinScore, wasNER.CommonWordMinScore, isNER.CommonWordMinScore},
+	}
+	for _, c := range thresholds {
+		if c.val != nil && *c.val > c.org && !unchanged(c.was, c.val) {
+			return tighten(c.field, "must not be above the organization value %g", c.org)
 		}
 	}
 	return nil
+}
+
+// unchanged reports whether a submitted field sets exactly the stored value.
+func unchanged[T comparable](stored, next *T) bool {
+	return stored != nil && next != nil && *stored == *next
+}
+
+// rules returns the rule switches of p, all unset when p has none.
+func (p Policy) rules() RulesPolicy {
+	if p.Rules == nil {
+		return RulesPolicy{}
+	}
+	return *p.Rules
+}
+
+// ner returns the model settings of p, all unset when p has none.
+func (p Policy) ner() NERPolicy {
+	if p.NER == nil {
+		return NERPolicy{}
+	}
+	return *p.NER
 }
 
 // ValidateTeamNotLooser checks that next is at least as strict as stored, the
@@ -212,24 +249,19 @@ func ValidateTeamNotLooser(stored, next Policy) error {
 	if isTrue(stored.Enabled) && !isTrue(next.Enabled) {
 		return tighten("enabled", "the stored policy turns PII on; only an organization admin can remove that")
 	}
-	if stored.Rules != nil {
-		kept := RulesPolicy{}
-		if next.Rules != nil {
-			kept = *next.Rules
-		}
-		checks := []struct {
-			field   string
-			was, is *bool
-		}{
-			{"rules.checksums", stored.Rules.Checksums, kept.Checksums},
-			{"rules.german_ids", stored.Rules.GermanIDs, kept.GermanIDs},
-			{"rules.names", stored.Rules.Names, kept.Names},
-			{"rules.ip_addresses", stored.Rules.IPAddresses, kept.IPAddresses},
-		}
-		for _, c := range checks {
-			if isTrue(c.was) && !isTrue(c.is) {
-				return tighten(c.field, "the stored policy turns this rule on; only an organization admin can remove that")
-			}
+	was, kept := stored.rules(), next.rules()
+	checks := []struct {
+		field   string
+		was, is *bool
+	}{
+		{"rules.checksums", was.Checksums, kept.Checksums},
+		{"rules.german_ids", was.GermanIDs, kept.GermanIDs},
+		{"rules.names", was.Names, kept.Names},
+		{"rules.ip_addresses", was.IPAddresses, kept.IPAddresses},
+	}
+	for _, c := range checks {
+		if isTrue(c.was) && !isTrue(c.is) {
+			return tighten(c.field, "the stored policy turns this rule on; only an organization admin can remove that")
 		}
 	}
 	have := make(map[string]struct{}, len(next.AlwaysMask))
@@ -241,17 +273,12 @@ func ValidateTeamNotLooser(stored, next Policy) error {
 			return tighten("always_mask", "an existing term would be removed; only an organization admin can remove terms")
 		}
 	}
-	if stored.NER != nil {
-		var kept NERPolicy
-		if next.NER != nil {
-			kept = *next.NER
-		}
-		if stored.NER.MinScore != nil && (kept.MinScore == nil || *kept.MinScore > *stored.NER.MinScore) {
-			return tighten("ner.min_score", "must not be above the stored value %g", *stored.NER.MinScore)
-		}
-		if stored.NER.CommonWordMinScore != nil && (kept.CommonWordMinScore == nil || *kept.CommonWordMinScore > *stored.NER.CommonWordMinScore) {
-			return tighten("ner.common_word_min_score", "must not be above the stored value %g", *stored.NER.CommonWordMinScore)
-		}
+	wasNER, keptNER := stored.ner(), next.ner()
+	if wasNER.MinScore != nil && (keptNER.MinScore == nil || *keptNER.MinScore > *wasNER.MinScore) {
+		return tighten("ner.min_score", "must not be above the stored value %g", *wasNER.MinScore)
+	}
+	if wasNER.CommonWordMinScore != nil && (keptNER.CommonWordMinScore == nil || *keptNER.CommonWordMinScore > *wasNER.CommonWordMinScore) {
+		return tighten("ner.common_word_min_score", "must not be above the stored value %g", *wasNER.CommonWordMinScore)
 	}
 	return nil
 }

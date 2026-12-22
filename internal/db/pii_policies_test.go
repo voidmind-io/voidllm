@@ -25,7 +25,7 @@ func TestPIIPolicyCRUD(t *testing.T) {
 		if _, err := d.GetOrgPIIPolicy(ctx, key, org.ID); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("Get before Put: err = %v, want ErrNotFound", err)
 		}
-		if err := d.DeleteOrgPIIPolicy(ctx, org.ID); !errors.Is(err, ErrNotFound) {
+		if err := d.DeleteOrgPIIPolicy(ctx, org.ID, nil); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("Delete without policy: err = %v, want ErrNotFound", err)
 		}
 
@@ -77,7 +77,7 @@ func TestPIIPolicyCRUD(t *testing.T) {
 			t.Fatalf("LoadAll = %d policies, err %v", len(all), err)
 		}
 
-		if err := d.DeleteOrgPIIPolicy(ctx, org.ID); err != nil {
+		if err := d.DeleteOrgPIIPolicy(ctx, org.ID, nil); err != nil {
 			t.Fatalf("Delete: %v", err)
 		}
 		if _, err := d.GetOrgPIIPolicy(ctx, key, org.ID); !errors.Is(err, ErrNotFound) {
@@ -307,7 +307,7 @@ func TestPutPIIPolicyOptimisticVersion(t *testing.T) {
 			t.Errorf("the first writer's policy must stay: %+v %v", got, err)
 		}
 		// A delete bumps the version, so a stale writer cannot revive it.
-		if err := d.DeleteOrgPIIPolicy(ctx, org.ID); err != nil {
+		if err := d.DeleteOrgPIIPolicy(ctx, org.ID, nil); err != nil {
 			t.Fatalf("delete: %v", err)
 		}
 		if _, err := put(2, true); !errors.Is(err, ErrConflict) {
@@ -346,7 +346,7 @@ func TestPutPIIPolicyDeleteRecreateConflicts(t *testing.T) {
 		if err != nil || a.Version != 1 {
 			t.Fatalf("create A: %+v %v", a, err)
 		}
-		if err := d.DeleteOrgPIIPolicy(ctx, org.ID); err != nil {
+		if err := d.DeleteOrgPIIPolicy(ctx, org.ID, nil); err != nil {
 			t.Fatalf("delete: %v", err)
 		}
 		b, err := d.PutPIIPolicy(ctx, key, PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, Policy: piipolicy.Policy{Enabled: boolPtr(true), NER: &piipolicy.NERPolicy{MinScore: floatPtr(0.3)}}})
@@ -371,3 +371,44 @@ func TestPutPIIPolicyDeleteRecreateConflicts(t *testing.T) {
 }
 
 func floatPtr(f float64) *float64 { return &f }
+
+func TestDeletePIIPolicyExpectedRow(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "Acme", Slug: "acme-delete-expected"})
+		put := func(prev *PIIPolicy) *PIIPolicy {
+			t.Helper()
+			params := PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID}
+			if prev != nil {
+				params.ExpectedID, params.ExpectedVersion = prev.ID, prev.Version
+			}
+			p, err := d.PutPIIPolicy(ctx, piiTestKey(), params)
+			if err != nil {
+				t.Fatalf("put: %v", err)
+			}
+			return p
+		}
+		first := put(nil)
+		second := put(first)
+		stale := []PIIPolicyRow{
+			{ID: first.ID, Version: first.Version},
+			{ID: "other", Version: second.Version},
+		}
+		for _, row := range stale {
+			if err := d.DeleteOrgPIIPolicy(ctx, org.ID, &row); !errors.Is(err, ErrConflict) {
+				t.Fatalf("delete %+v: err = %v, want ErrConflict", row, err)
+			}
+		}
+		live, err := d.GetOrgPIIPolicy(ctx, piiTestKey(), org.ID)
+		if err != nil || live.ID != second.ID || live.Version != second.Version {
+			t.Fatalf("row changed: %+v, %v", live, err)
+		}
+		row := PIIPolicyRow{ID: second.ID, Version: second.Version}
+		if err := d.DeleteOrgPIIPolicy(ctx, org.ID, &row); err != nil {
+			t.Fatalf("delete expected row: %v", err)
+		}
+		if err := d.DeleteOrgPIIPolicy(ctx, org.ID, &row); !errors.Is(err, ErrConflict) {
+			t.Fatalf("delete gone row: err = %v, want ErrConflict", err)
+		}
+	})
+}

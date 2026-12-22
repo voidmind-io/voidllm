@@ -1,9 +1,10 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Sidebar } from './Sidebar'
+import { onSessionChange } from '../../lib/session'
 import { LOCAL_STORAGE_KEY, SESSION_EXPIRY_KEY } from '../../lib/constants'
 
 const originalLocation = window.location
@@ -78,6 +79,48 @@ describe('Sidebar logout', () => {
     await waitFor(() => expect(window.location.href).toBe('/login'))
     expect(localStorage.getItem(LOCAL_STORAGE_KEY)).toBeNull()
     expect(localStorage.getItem(SESSION_EXPIRY_KEY)).toBeNull()
+  })
+})
+
+describe('Sidebar logout after another tab signed in', () => {
+  it('leaves the new session alone when it replaced this one during the call', async () => {
+    mockFetch(async () => {
+      localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_other')
+      return new Response(null, { status: 204 })
+    })
+    localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_mine')
+    renderSidebar()
+    const before = window.location.href
+    await userEvent.click(screen.getByRole('button', { name: 'Logout' }))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(localStorage.getItem(LOCAL_STORAGE_KEY)).toBe('vl_sk_other')
+    expect(window.location.href).toBe(before)
+  })
+
+  it('switches the page over to the newer session', async () => {
+    const changed = vi.fn()
+    const unsubscribe = onSessionChange(changed)
+    mockFetch(async () => {
+      localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_other')
+      return new Response(null, { status: 204 })
+    })
+    localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_mine')
+    renderSidebar()
+    await userEvent.click(screen.getByRole('button', { name: 'Logout' }))
+    await waitFor(() => expect(changed).toHaveBeenCalled())
+    unsubscribe()
+  })
+
+  it('sends no logout with a token that is not its own', async () => {
+    const fetchMock = mockFetch(async () => new Response(null, { status: 204 }))
+    localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_mine')
+    renderSidebar()
+    await screen.findByText('VoidLLM 0.0.27')
+    localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_other')
+    await userEvent.click(screen.getByRole('button', { name: 'Logout' }))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/auth/logout'))).toBe(false)
+    expect(localStorage.getItem(LOCAL_STORAGE_KEY)).toBe('vl_sk_other')
   })
 })
 

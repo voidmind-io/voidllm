@@ -173,6 +173,10 @@ type Global struct {
 	NER NER
 	// NeverMask is the global never_mask list.
 	NeverMask []string
+	// ModelDetection reports whether model based name recognition is
+	// configured on this instance. It is not part of any policy and does not
+	// report the health of the helper.
+	ModelDetection bool
 }
 
 // Layer is a stored policy together with its version.
