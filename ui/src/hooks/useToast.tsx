@@ -13,6 +13,7 @@ export interface ToastContextValue {
   toast: (opts: Omit<ToastMessage, 'id' | 'duration'> & { duration?: number }) => string
   update: (id: string, opts: Omit<ToastMessage, 'id' | 'duration'> & { duration?: number }) => void
   dismiss: (id: string) => void
+  dismissAll: () => void
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null)
@@ -184,6 +185,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id))
   }, [])
 
+  const dismissAll = useCallback(() => setToasts([]), [])
+
   const toast = useCallback(
     (opts: Omit<ToastMessage, 'id' | 'duration'> & { duration?: number }): string => {
       const id = crypto.randomUUID()
@@ -206,7 +209,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   )
 
   return (
-    <ToastContext.Provider value={{ toast, update, dismiss }}>
+    <ToastContext.Provider value={{ toast, update, dismiss, dismissAll }}>
       {children}
       <ToastContainer toasts={toasts} onDismiss={dismiss} />
     </ToastContext.Provider>

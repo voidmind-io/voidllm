@@ -494,7 +494,7 @@ The dashboard has a **Privacy** tab on the organization (Organization > Privacy,
 - Saving or removing is refused if someone else changed the policy after you loaded it. You can reload and keep your changes; the form names the settings that changed, and you review before saving. Closing or reloading the browser tab with unsaved changes asks first; navigating inside the dashboard does not.
 - The name recognition section says so when model detection is not set up on the instance.
 - The statistics view shows replacement counts by type, by team or model, and per day (no daily chart for 24h). Only counts are stored, never values.
-- A value stored on a setting that a higher level now fixes is kept; the form says that it has no effect, and an organization admin can reset it.
+- A value stored on a setting that a higher level now fixes is kept: a stored On keeps protecting if that level is relaxed later, a stored Off applies again if the lock is lifted. An organization admin can reset it.
 - Without the `pii_governance` feature the tab shows the effective settings read-only and says so if a stored policy exists but is not applied.
 
 ## Statistics

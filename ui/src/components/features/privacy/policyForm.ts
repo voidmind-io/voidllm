@@ -10,6 +10,8 @@ import type {
 
 export const MAX_TERMS = 500
 export const MAX_TERM_LENGTH = 100
+/** Server limit on the never-mask words of all levels together. */
+export const MAX_MERGED_NEVER_MASK = 1000
 
 export const RULES: { key: PIIRuleKey; label: string; help: string }[] = [
   {
@@ -70,6 +72,32 @@ export function parseScore(text: string): number | undefined {
   const t = text.trim().replace(',', '.')
   if (t === '') return undefined
   return /^(\d+(\.\d*)?|\.\d+)$/.test(t) ? Number(t) : NaN
+}
+
+export interface DroppedChange {
+  field: string
+  label: string
+}
+
+/**
+ * Switches to Off that a lock keeps from being saved. draftToPolicy sends the
+ * stored value in their place.
+ */
+export function droppedChanges(
+  draft: Draft,
+  lockedBy: PIIPolicyResponse['locked_by'],
+  stored: PIIPolicy,
+): DroppedChange[] {
+  const fields = [
+    { field: 'enabled', label: 'PII anonymization', mine: draft.enabled, saved: stored.enabled },
+    ...RULES.map(({ key, label }) => ({
+      field: `rules.${key}`,
+      label,
+      mine: draft.rules[key],
+      saved: stored.rules?.[key],
+    })),
+  ]
+  return fields.filter((f) => f.mine === false && f.saved !== false && lockedBy[f.field] !== undefined)
 }
 
 /**
@@ -187,6 +215,9 @@ function rebaseList<T>(before: T[], mine: T[], theirs: T[], same: (a: T, b: T) =
   return [...kept, ...added]
 }
 
+/** True when both inputs mean the same score, e.g. "0,50" and "0.5". */
+export const sameScore = (a: string, b: string) => Object.is(parseScore(a), parseScore(b))
+
 /**
  * Re-applies the user's changes (before to mine) on top of a newer stored policy,
  * so untouched fields follow the other writer and edited fields are kept.
@@ -203,12 +234,10 @@ export function rebaseDraft(before: Draft, mine: Draft, theirs: Draft): Draft {
     rules,
     alwaysMask: rebaseList(before.alwaysMask, mine.alwaysMask, theirs.alwaysMask, sameTerm),
     neverMask: rebaseList(before.neverMask, mine.neverMask, theirs.neverMask, sameWord),
-    minScore: pick(before.minScore, mine.minScore, theirs.minScore),
-    commonWordMinScore: pick(
-      before.commonWordMinScore,
-      mine.commonWordMinScore,
-      theirs.commonWordMinScore,
-    ),
+    minScore: sameScore(before.minScore, mine.minScore) ? theirs.minScore : mine.minScore,
+    commonWordMinScore: sameScore(before.commonWordMinScore, mine.commonWordMinScore)
+      ? theirs.commonWordMinScore
+      : mine.commonWordMinScore,
     contextRule: pick(before.contextRule, mine.contextRule, theirs.contextRule),
   }
 }
@@ -225,10 +254,10 @@ export interface TheirChanges {
 /** Names the fields that differ between the old base and the newly loaded policy. */
 export function describeChanges(before: Draft, mine: Draft, theirs: Draft): TheirChanges {
   const result: TheirChanges = { changed: [], overridden: [], combined: [] }
-  const scalar = <T>(label: string, b: T, m: T, t: T) => {
-    if (b === t) return
+  const scalar = <T>(label: string, b: T, m: T, t: T, same: (x: T, y: T) => boolean = Object.is) => {
+    if (same(b, t)) return
     result.changed.push(label)
-    if (m !== b && m !== t) result.overridden.push(label)
+    if (!same(m, b) && !same(m, t)) result.overridden.push(label)
   }
   const list = <T>(label: string, b: T[], m: T[], t: T[], same: (x: T, y: T) => boolean) => {
     const missing = (from: T[], other: T[]) =>
@@ -245,12 +274,13 @@ export function describeChanges(before: Draft, mine: Draft, theirs: Draft): Thei
   }
   list('Always-mask terms', before.alwaysMask, mine.alwaysMask, theirs.alwaysMask, sameTerm)
   list('Never-mask words', before.neverMask, mine.neverMask, theirs.neverMask, sameWord)
-  scalar('Minimum confidence', before.minScore, mine.minScore, theirs.minScore)
+  scalar('Minimum confidence', before.minScore, mine.minScore, theirs.minScore, sameScore)
   scalar(
     'Confidence for everyday words',
     before.commonWordMinScore,
     mine.commonWordMinScore,
     theirs.commonWordMinScore,
+    sameScore,
   )
   scalar('Context rule', before.contextRule, mine.contextRule, theirs.contextRule)
   return result

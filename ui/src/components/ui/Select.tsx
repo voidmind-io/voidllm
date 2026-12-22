@@ -144,6 +144,10 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
       setMenuPosition(null)
     }, [])
 
+    // The menu is portalled, so disabling the trigger's surroundings does not
+    // reach it. Adjusting state during render closes it at once.
+    if (disabled && isOpen) closeDropdown()
+
     // Stable ref so document listeners always call the latest version
     const closeDropdownRef = useRef(closeDropdown)
     useEffect(() => {

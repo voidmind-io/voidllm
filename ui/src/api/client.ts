@@ -1,5 +1,5 @@
+import { announceSessionChange, clearSession, sessionToken } from '../lib/session'
 import { LOCAL_STORAGE_KEY } from '../lib/constants'
-import { clearSession } from '../lib/session'
 import { queryClient } from '../lib/queryClient'
 import { loginUrlWithNext } from '../lib/nextPath'
 
@@ -26,7 +26,7 @@ export type ApiClientOptions = RequestInit & { timeoutMs?: number | null }
 
 const apiClient = async <T>(endpoint: string, options?: ApiClientOptions): Promise<T> => {
   const { timeoutMs, signal: callerSignal, ...init } = options ?? {}
-  const key = localStorage.getItem(LOCAL_STORAGE_KEY) ?? ''
+  const key = sessionToken()
 
   const timeoutSignal =
     timeoutMs === null ? null : AbortSignal.timeout(timeoutMs ?? DEFAULT_TIMEOUT_MS)
@@ -41,13 +41,15 @@ const apiClient = async <T>(endpoint: string, options?: ApiClientOptions): Promi
       ? new ApiError(0, 'Request timed out')
       : err
 
-  // A response that belongs to another session must neither reach the cache
-  // nor end the new session.
-  const assertSameSession = () => {
-    if ((localStorage.getItem(LOCAL_STORAGE_KEY) ?? '') !== key) {
-      throw new ApiError(0, 'Session changed')
-    }
-  }
+  // Nothing may be sent, cached or reported once storage holds another session.
+  // With a signed-in tree to remount, the call never settles, so no caller of
+  // the old session runs on and shows an error.
+  const sessionChanged = () => (localStorage.getItem(LOCAL_STORAGE_KEY) ?? '') !== key
+  const abandon = (): Promise<never> =>
+    announceSessionChange()
+      ? new Promise<never>(() => {})
+      : Promise.reject(new ApiError(0, 'Session changed'))
+  if (sessionChanged()) return abandon()
 
   let res: Response
   try {
@@ -61,13 +63,14 @@ const apiClient = async <T>(endpoint: string, options?: ApiClientOptions): Promi
       },
     })
   } catch (err) {
+    if (sessionChanged()) return abandon()
     throw wrapAbort(err)
   }
 
-  assertSameSession()
+  if (sessionChanged()) return abandon()
 
   if (res.status === 401) {
-    clearSession()
+    clearSession(key)
     queryClient.clear()
     window.location.href = loginUrlWithNext()
     throw new ApiError(401, 'Session expired')
@@ -81,6 +84,7 @@ const apiClient = async <T>(endpoint: string, options?: ApiClientOptions): Promi
       if (wrapAbort(err) !== err) throw wrapAbort(err)
       error = { error: { message: res.statusText } }
     }
+    if (sessionChanged()) return abandon()
     const body = error as { error?: { message?: string; code?: string; details?: Record<string, string> } }
     throw new ApiError(res.status, body?.error?.message ?? 'Unknown error', body?.error?.code, body?.error?.details)
   }
@@ -96,7 +100,7 @@ const apiClient = async <T>(endpoint: string, options?: ApiClientOptions): Promi
   } catch (err) {
     throw wrapAbort(err)
   }
-  assertSameSession()
+  if (sessionChanged()) return abandon()
   return data
 }
 

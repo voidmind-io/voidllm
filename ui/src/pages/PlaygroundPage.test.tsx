@@ -4,6 +4,8 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import PlaygroundPage from './PlaygroundPage'
+import { sessionToken } from '../lib/session'
+import { LOCAL_STORAGE_KEY } from '../lib/constants'
 
 // ---------------------------------------------------------------------------
 // Types used in mocks (mirror the production types)
@@ -842,5 +844,34 @@ describe('PlaygroundPage - pattern entries', () => {
     renderPlaygroundPage()
     await waitFor(() => expect(getModelSelect()).toHaveTextContent('chat-alpha'))
     expect(screen.queryByRole('textbox', { name: /model id/i })).toBeNull()
+  })
+})
+
+describe('PlaygroundPage session binding', () => {
+  async function send(apiKey?: string) {
+    setupFetchMock([
+      { matcher: (url) => url.includes('/me/available-models'), response: { models: CHAT_MODELS } },
+    ])
+    localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_mine')
+    sessionToken()
+    renderPlaygroundPage()
+    if (apiKey) await userEvent.type(screen.getByPlaceholderText('Session key (default)'), apiKey)
+    await userEvent.type(screen.getByPlaceholderText('Type your message...'), 'private text')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled())
+    localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_other')
+    await userEvent.click(screen.getByRole('button', { name: 'Send message' }))
+    return vi.mocked(fetch).mock.calls.filter((c) => String(c[0]).includes('/chat/completions'))
+  }
+
+  it('does not send the chat with the token of another session', async () => {
+    expect(await send()).toHaveLength(0)
+    localStorage.clear()
+  })
+
+  it('still sends with an API key typed by hand', async () => {
+    const calls = await send('vl_uk_typed')
+    expect(calls).toHaveLength(1)
+    expect((calls[0][1]?.headers as Record<string, string>).Authorization).toBe('Bearer vl_uk_typed')
+    localStorage.clear()
   })
 })

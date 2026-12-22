@@ -16,6 +16,10 @@ export interface TriStateFieldProps {
   allowOff: boolean
   /** Explains why a stored value cannot be changed by this user. */
   keptReason?: string
+  /** The value the server holds, as opposed to an unsaved edit. */
+  storedValue: boolean | undefined
+  /** The edit to Off cannot be saved because the field got locked. */
+  dropped: boolean
   /** Whether this user may remove a value stored on a locked field. */
   canResetLocked: boolean
 }
@@ -33,6 +37,8 @@ export function TriStateField({
   allowOff,
   keptReason,
   canResetLocked,
+  storedValue,
+  dropped,
 }: TriStateFieldProps) {
   const name = useId()
   const helpId = useId()
@@ -65,9 +71,16 @@ export function TriStateField({
           {help}
           {keptReason !== undefined && lockedBy === undefined ? ` ${keptReason}` : ''}
         </p>
-        {lockedBy !== undefined && value !== undefined && (
+        {dropped && lockedBy !== undefined && (
+          <p role="alert" className="mt-1 text-xs text-error">
+            Your change to Off cannot be saved: this setting is now {lockLabel(lockedBy).toLowerCase()}.
+          </p>
+        )}
+        {lockedBy !== undefined && storedValue !== undefined && value !== undefined && (
           <p className="mt-1 text-xs text-warning">
-            A value is stored here ({onOff(value)}) but currently has no effect.{' '}
+            {storedValue
+              ? 'A value is stored here (On). The level above turns it on anyway, but the stored value keeps protecting if that level is relaxed later.'
+              : 'A value is stored here (Off). It has no effect while the lock is in place and applies again if the lock is lifted.'}{' '}
             {canResetLocked && (
               <button
                 type="button"

@@ -1,4 +1,4 @@
-import { LOCAL_STORAGE_KEY } from '../lib/constants'
+import { requestToken } from '../lib/session'
 
 const LOGOUT_TIMEOUT_MS = 3000
 
@@ -8,12 +8,14 @@ const LOGOUT_TIMEOUT_MS = 3000
  * local logout always proceeds.
  */
 export async function logoutRequest(): Promise<void> {
+  const token = requestToken()
+  if (token === null) return
   try {
     await fetch('/api/v1/auth/logout', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${localStorage.getItem(LOCAL_STORAGE_KEY) ?? ''}`,
+        Authorization: `Bearer ${token}`,
       },
       signal: AbortSignal.timeout(LOGOUT_TIMEOUT_MS),
     })

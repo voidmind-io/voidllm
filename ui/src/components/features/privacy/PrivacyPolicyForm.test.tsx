@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -8,7 +8,7 @@ import OrgPrivacyTab from '../../../pages/OrgPrivacyTab'
 import { ToastProvider } from '../../../hooks/useToast'
 import { LOCAL_STORAGE_KEY, SESSION_EXPIRY_KEY } from '../../../lib/constants'
 import type { PIIPolicy, PIIPolicyResponse, PIIPolicyView } from '../../../hooks/usePIIPolicy'
-import { rebaseDraft, draftFromPolicy } from './policyForm'
+import { rebaseDraft, draftFromPolicy, describeChanges } from './policyForm'
 
 const view = (over: Partial<PIIPolicyView> = {}): PIIPolicyView => ({
   enabled: false,
@@ -365,7 +365,7 @@ describe('organization policy form', () => {
     stubFetch({ role: 'org_admin', policy })
     renderAt('/org/privacy')
     await loaded()
-    expect(within(field('Names')).getByText(/stored here \(Off\) but currently has no effect/)).toBeInTheDocument()
+    expect(within(field('Names')).getByText(/stored here \(Off\).*applies again if the lock is lifted/)).toBeInTheDocument()
     await userEvent.click(option('Checksums', /^On$/))
     await userEvent.click(saveButton())
     await waitFor(() => expect(putBody()).toEqual({ rules: { checksums: true, names: false } }))
@@ -410,6 +410,93 @@ describe('organization policy form', () => {
     await userEvent.click(saveButton())
     expect(await screen.findByText(/requires a Pro or Enterprise subscription/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save policy' })).not.toBeInTheDocument()
+  })
+
+  /** The global configuration starts to fix the field while it is being edited. */
+  async function lockNames() {
+    current = { ...current, locked_by: { 'rules.names': 'global' } }
+    await act(() => client.invalidateQueries({ queryKey: ['pii-policy'] }))
+  }
+
+  it('says that an edit to Off cannot be saved once the field is locked', async () => {
+    stubFetch({ role: 'org_admin' })
+    renderAt('/org/privacy')
+    await loaded()
+    await userEvent.click(option('Names', /^Off$/))
+    await lockNames()
+
+    expect(await screen.findByText(/Your change to Off cannot be saved: this setting is now set globally/)).toBeInTheDocument()
+    expect(screen.getByText('Cannot be saved: Names.')).toBeInTheDocument()
+    expect(screen.queryByText(/value is stored here/)).not.toBeInTheDocument()
+    expect(saveButton()).toBeDisabled()
+    expect(unload()).toBe(true)
+  })
+
+  it('does not claim after a merge that a dropped edit was kept', async () => {
+    stubFetch({ role: 'org_admin', policy: response({ configured: true, version: 1, revision: 'p.1' }) })
+    renderAt('/org/privacy')
+    await loaded()
+    await userEvent.click(option('Names', /^Off$/))
+    current = { ...current, locked_by: { 'rules.names': 'global' } }
+    await otherWriter({ rules: { names: true } }, 2)
+    await userEvent.click(await screen.findByRole('button', { name: 'Reload and keep my changes' }))
+
+    expect(await screen.findByText(/Changed by someone else: Names\./)).toBeInTheDocument()
+    expect(screen.queryByText(/Your value is kept for/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Your change to Off cannot be saved/)).toBeInTheDocument()
+  })
+
+  it('says that a stored On still protects if the level above is relaxed', async () => {
+    const policy = response({ configured: true, version: 1, policy: { rules: { names: true } }, locked_by: { 'rules.names': 'global' } })
+    stubFetch({ role: 'org_admin', policy })
+    renderAt('/org/privacy')
+    await loaded()
+    expect(within(field('Names')).getByText(/keeps protecting if that level is relaxed later/)).toBeInTheDocument()
+    expect(within(field('Names')).queryByText(/no effect/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the draft while the license is gone and shows it again', async () => {
+    stubFetch({
+      role: 'org_admin',
+      put: () => {
+        current = { ...current, active: false }
+        return { status: 403, body: { error: { code: 'feature_unavailable', message: 'no' } } }
+      },
+    })
+    renderAt('/org/privacy')
+    await loaded()
+    await userEvent.click(option('Names', /^On$/))
+    await userEvent.click(saveButton())
+    expect(await screen.findByText(/requires a Pro or Enterprise subscription/)).toBeInTheDocument()
+
+    current = { ...current, active: true }
+    await act(() => client.invalidateQueries({ queryKey: ['pii-policy'] }))
+    await loaded()
+    expect(option('Names', /^On$/)).toBeChecked()
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
+  })
+
+  it('closes the type menu when the settings view is hidden', async () => {
+    stubFetch({ role: 'org_admin' })
+    renderAt('/org/privacy')
+    await loaded()
+    await userEvent.click(screen.getByRole('combobox', { name: 'Type' }))
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+    // Keyboard activation: no mouse press outside the menu to close it.
+    fireEvent.click(screen.getByRole('link', { name: 'Statistics' }))
+    await screen.findByText('Nothing was replaced in this period.')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+
+  it('warns when the inherited and own never-mask words may exceed the limit', async () => {
+    const policy = response({ inherited: view({ never_mask_count: 1000 }) })
+    stubFetch({ role: 'org_admin', policy })
+    renderAt('/org/privacy')
+    await loaded()
+    expect(screen.queryByText(/may exceed the limit/)).not.toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('Word to never mask'), 'Sir{Enter}')
+    expect(screen.getByText(/may exceed the limit of 1000.*count once/)).toBeInTheDocument()
+    expect(saveButton()).toBeEnabled()
   })
 
   it('discards edits', async () => {
@@ -647,5 +734,17 @@ describe('rebaseDraft', () => {
     const merged = rebaseDraft(before, mine, theirs)
     expect(merged.enabled).toBe(true)
     expect(merged.alwaysMask.map((t) => t.term)).toEqual(['b', 'd', 'c'])
+  })
+})
+
+describe('score formatting', () => {
+  const draft = (minScore: string) => ({ ...draftFromPolicy({}), minScore })
+
+  it('treats 0,50 and 0.5 as the same value in a merge', () => {
+    const before = draft('0.5')
+    const mine = draft('0,50')
+    const theirs = draft('0.3')
+    expect(rebaseDraft(before, mine, theirs).minScore).toBe('0.3')
+    expect(describeChanges(before, mine, theirs).overridden).toEqual([])
   })
 })

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { cn } from '../../../lib/utils'
 import { useEffectivePIIPolicy, usePIIPolicy } from '../../../hooks/usePIIPolicy'
@@ -70,6 +71,9 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
   const { data, isError, refetch } = usePIIPolicy(scope, id)
   const [searchParams] = useSearchParams()
   const view: View = searchParams.get('view') === 'statistics' ? 'statistics' : 'settings'
+  // Once shown, the form stays mounted so that a license lapse does not drop edits.
+  const [formShown, setFormShown] = useState(false)
+  if (data?.active && !formShown) setFormShown(true)
 
   if (!data) {
     return isError ? (
@@ -82,32 +86,31 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
   return (
     <div className="max-w-3xl space-y-6">
       <ViewSwitcher view={view} />
-      {data.active ? (
-        <>
-          {/* Stays mounted while hidden so that unsaved edits survive. */}
-          <div hidden={view !== 'settings'}>
-            <PrivacyPolicyForm
-              key={`${scope}:${id}`}
-              scope={scope}
-              id={id}
-              data={data}
-              isOrgAdmin={isOrgAdmin}
-              reload={async () => {
-                const result = await refetch()
-                return result.isError ? undefined : result.data
-              }}
-            />
-          </div>
-          {view === 'statistics' && (
-            <PIIStatsSection
-              key={`${scope}:${id}`}
-              scope={scope}
-              id={id}
-              onUnavailable={() => void refetch()}
-            />
-          )}
-        </>
-      ) : (
+      {(data.active || formShown) && (
+        <div hidden={!data.active || view !== 'settings'}>
+          <PrivacyPolicyForm
+            key={`${scope}:${id}`}
+            scope={scope}
+            id={id}
+            data={data}
+            hidden={!data.active || view !== 'settings'}
+            isOrgAdmin={isOrgAdmin}
+            reload={async () => {
+              const result = await refetch()
+              return result.isError ? undefined : result.data
+            }}
+          />
+        </div>
+      )}
+      {data.active && view === 'statistics' && (
+        <PIIStatsSection
+          key={`${scope}:${id}`}
+          scope={scope}
+          id={id}
+          onUnavailable={() => void refetch()}
+        />
+      )}
+      {!data.active && (
         <>
           <Upgrade />
           {view === 'settings' && (

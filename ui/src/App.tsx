@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClient } from './lib/queryClient'
@@ -50,7 +50,11 @@ import { ToastProvider, useToast } from './hooks/useToast'
 import { Shell } from './components/layout/Shell'
 import { LOCAL_STORAGE_KEY, SESSION_EXPIRY_KEY } from './lib/constants'
 import {
+  bindSession,
   clearSession,
+  isSessionCurrent,
+  onSessionChange,
+  sessionToken,
   getSessionExpiryMs,
   isSessionExpired,
   msUntilSessionExpiry,
@@ -71,41 +75,60 @@ function formatMinutes(ms: number): string {
 }
 
 export function RequireAuth() {
-  const token = localStorage.getItem(LOCAL_STORAGE_KEY)
   const [expired, setExpired] = useState(() => isSessionExpired())
   const location = useLocation()
-  const { toast, dismiss } = useToast()
+  const { toast, dismiss, dismissAll } = useToast()
   const [syncTick, setSyncTick] = useState(0)
   // Counts token changes made by other tabs, to remount the signed-in tree.
-  const [sessionNo, setSessionNo] = useState(0)
-  const seenToken = useRef(token)
+  const [sessionNo, setSessionNo] = useState(() => {
+    // Signing in elsewhere while this tree was not mounted is a change too.
+    if (!isSessionCurrent()) {
+      queryClient.clear()
+      bindSession()
+    }
+    return 0
+  })
+  const token = sessionToken()
+
+  const syncSession = useCallback(() => {
+    if (warningToastId !== null) {
+      dismiss(warningToastId)
+      warningToastId = null
+    }
+    warnedExpiry = null
+    if (!isSessionCurrent()) {
+      // Nothing of the previous session may stay cached or on screen.
+      dismissAll()
+      queryClient.clear()
+      bindSession()
+      setSessionNo((n) => n + 1)
+    }
+    if (!sessionToken()) setExpired(true)
+    setSyncTick((n) => n + 1)
+  }, [dismiss, dismissAll])
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key !== null && e.key !== LOCAL_STORAGE_KEY && e.key !== SESSION_EXPIRY_KEY) return
-      if (warningToastId !== null) {
-        dismiss(warningToastId)
-        warningToastId = null
-      }
-      warnedExpiry = null
-      const current = localStorage.getItem(LOCAL_STORAGE_KEY)
-      if (current !== seenToken.current) {
-        // Nothing of the previous session may stay cached or on screen.
-        seenToken.current = current
-        queryClient.clear()
-        setSessionNo((n) => n + 1)
-      }
-      if (!current) setExpired(true)
-      setSyncTick((n) => n + 1)
+      syncSession()
     }
     window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }, [dismiss])
+    const unsubscribe = onSessionChange(syncSession)
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      unsubscribe()
+    }
+  }, [syncSession])
 
   useEffect(() => {
     if (!token) return
     let timer: number | undefined
     const check = () => {
+      if (!isSessionCurrent()) {
+        // The stored expiry belongs to another session by now.
+        syncSession()
+        return
+      }
       if (isSessionExpired()) {
         clearSession()
         queryClient.clear()
@@ -117,7 +140,7 @@ export function RequireAuth() {
     }
     check()
     return () => window.clearTimeout(timer)
-  }, [token, syncTick])
+  }, [token, syncTick, syncSession])
 
   useEffect(() => {
     if (!token) return

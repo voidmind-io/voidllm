@@ -4,7 +4,7 @@ import type { PIIPolicyResponse, PIIScope, PIITermType } from '../../../hooks/us
 import { useDeletePIIPolicy, useSavePIIPolicy } from '../../../hooks/usePIIPolicy'
 import { useToast } from '../../../hooks/useToast'
 import { ApiError } from '../../../api/client'
-import { LOCAL_STORAGE_KEY } from '../../../lib/constants'
+import { isSessionCurrent, sessionToken } from '../../../lib/session'
 import { Button } from '../../ui/Button'
 import { Input } from '../../ui/Input'
 import { Select } from '../../ui/Select'
@@ -15,6 +15,7 @@ import { TriStateField } from './TriStateField'
 import { TermList } from './TermList'
 import { NoModelNotice } from './NoModelNotice'
 import {
+  MAX_MERGED_NEVER_MASK,
   MAX_TERMS,
   MAX_TERM_LENGTH,
   RULES,
@@ -22,6 +23,7 @@ import {
   draftFromPolicy,
   describeChanges,
   draftToPolicy,
+  droppedChanges,
   lockLabel,
   overLimit,
   policyErrorMessage,
@@ -38,6 +40,8 @@ export interface PrivacyPolicyFormProps {
   scope: PIIScope
   id: string
   data: PIIPolicyResponse
+  /** The form is kept mounted but out of sight, so menus must close. */
+  hidden: boolean
   /** Org admins may loosen a stored team policy and remove it. */
   isOrgAdmin: boolean
   /** Fetches the latest stored policy. */
@@ -46,7 +50,7 @@ export interface PrivacyPolicyFormProps {
 
 const KEPT_REASON = 'Only an organization admin can turn this off.'
 
-export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: PrivacyPolicyFormProps) {
+export function PrivacyPolicyForm({ scope, id, data, hidden, isOrgAdmin, reload }: PrivacyPolicyFormProps) {
   const { toast } = useToast()
   const save = useSavePIIPolicy(scope, id)
   const remove = useDeletePIIPolicy(scope, id)
@@ -69,7 +73,9 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
   const serialize = (d: Draft) => JSON.stringify(toPolicy(d))
   const edited = serialize(draft) !== serialize(draftFromPolicy(base.policy))
   const pending = alwaysInput.trim() !== '' || neverInput.trim() !== ''
-  const dirty = edited || pending
+  const dropped = droppedChanges(draft, lockedBy, base.policy)
+  // A dropped switch is still an edit: it must not be replaced or lost unseen.
+  const dirty = edited || pending || dropped.length > 0
 
   function adopt(next: PIIPolicyResponse) {
     setBase(next)
@@ -89,11 +95,11 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
 
   // The session the edits belong to. Once it is over, leaving must not be held
   // up, or the data would stay on screen.
-  const [session] = useState(() => localStorage.getItem(LOCAL_STORAGE_KEY))
+  const [session] = useState(sessionToken)
   useEffect(() => {
     if (!dirty) return
     const warn = (e: BeforeUnloadEvent) => {
-      if (localStorage.getItem(LOCAL_STORAGE_KEY) === session) e.preventDefault()
+      if (isSessionCurrent() && sessionToken() === session) e.preventDefault()
     }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
@@ -110,6 +116,12 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
   const stored = base.policy
   const allowOff = scope === 'org'
   const busy = save.isPending || remove.isPending
+  const inheritedNever = data.inherited.never_mask_count
+  const mergedNeverHigh =
+    scope === 'org' && inheritedNever + draft.neverMask.length > MAX_MERGED_NEVER_MASK
+  const overridden = (theirChanges?.overridden ?? []).filter(
+    (label) => !dropped.some((d) => d.label === label),
+  )
 
   async function reloadKeepingEdits() {
     setReloading(true)
@@ -240,8 +252,7 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
             theirChanges.changed.length === 0
               ? 'No setting differs from the version you started with.'
               : `Changed by someone else: ${theirChanges.changed.join(', ')}.${
-                  theirChanges.overridden.length > 0
-                    ? ` Your value is kept for: ${theirChanges.overridden.join(', ')}.`
+                  overridden.length > 0 ? ` Your value is kept for: ${overridden.join(', ')}.`
                     : ''
                 }${
                   theirChanges.combined.length > 0
@@ -262,6 +273,8 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
           allowOff={allowOff}
           keptReason={locksStored && stored.enabled === true ? KEPT_REASON : undefined}
           canResetLocked={isOrgAdmin}
+          storedValue={stored.enabled}
+          dropped={dropped.some((d) => d.field === 'enabled')}
           onChange={(enabled) => setDraft((d) => ({ ...d, enabled }))}
         />
       </Section>
@@ -278,6 +291,8 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
             allowOff={allowOff}
             keptReason={locksStored && stored.rules?.[key] === true ? KEPT_REASON : undefined}
             canResetLocked={isOrgAdmin}
+            storedValue={stored.rules?.[key]}
+            dropped={dropped.some((d) => d.field === `rules.${key}`)}
             onChange={(value) => setDraft((d) => ({ ...d, rules: { ...d.rules, [key]: value } }))}
           />
         ))}
@@ -310,6 +325,7 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
               label="Type"
               value={alwaysType}
               onChange={(v) => setAlwaysType(v as PIITermType)}
+              disabled={hidden || busy || reloading}
               options={TERM_TYPES}
             />
           </div>
@@ -370,6 +386,12 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
                 Add word
               </Button>
             </div>
+            {mergedNeverHigh && (
+              <p role="status" className="text-sm text-warning">
+                Together with the {inheritedNever} inherited words this list may exceed the limit of{' '}
+                {MAX_MERGED_NEVER_MASK}. Words in both lists count once, so the server decides when you save.
+              </p>
+            )}
             {neverOver && (
               <p role="alert" className="text-sm text-error">{neverOver}</p>
             )}
@@ -418,6 +440,8 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
           lockedBy={lockedBy['ner.context_rule']}
           allowOff
           canResetLocked={isOrgAdmin}
+          storedValue={stored.ner?.context_rule}
+          dropped={false}
           onChange={(contextRule) => setDraft((d) => ({ ...d, contextRule }))}
         />
       </Section>
@@ -429,7 +453,13 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
           </Button>
         )}
         <p role="status" className="text-sm text-warning">
-          {pending ? 'A typed term is not added yet. Add it or clear the field.' : dirty ? 'Unsaved changes' : ''}
+          {pending
+            ? 'A typed term is not added yet. Add it or clear the field.'
+            : dropped.length > 0
+              ? `Cannot be saved: ${dropped.map((d) => d.label).join(', ')}.`
+              : dirty
+                ? 'Unsaved changes'
+                : ''}
         </p>
         <Button variant="secondary" disabled={!dirty || busy} onClick={handleDiscard}>
           Discard
@@ -440,7 +470,7 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
       </div>
 
       <ConfirmDialog
-        open={confirmRemove}
+        open={confirmRemove && !hidden}
         onClose={() => setConfirmRemove(false)}
         title="Remove team policy"
         description={`The team then follows the organization policy only. Its always-mask terms are no longer masked.${dirty ? ' Unsaved changes are discarded.' : ''}`}
