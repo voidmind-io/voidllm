@@ -3,19 +3,29 @@ import { PageHeader } from '../components/ui/PageHeader'
 import { Tabs } from '../components/ui/Tabs'
 import { useOrg } from '../hooks/useOrg'
 import { useMe } from '../hooks/useMe'
+import { LoadError } from '../components/features/privacy/LoadError'
 import type { Tab } from '../components/ui/Tabs'
 
 export default function OrgDetailPage() {
   const { orgId = '' } = useParams<{ orgId: string }>()
 
-  const { data: me } = useMe()
+  const { data: me, isError: meFailed, refetch: refetchMe } = useMe()
   const { data: org } = useOrg(orgId)
 
   if (!orgId) {
     return <Navigate to="/orgs" replace />
   }
 
-  if (me && !me.is_system_admin) {
+  // The tabs below call system-admin endpoints, so wait for the role.
+  if (!me) {
+    return meFailed ? (
+      <LoadError message="Failed to load your account." onRetry={() => void refetchMe()} />
+    ) : (
+      <div aria-label="Loading organization" className="h-48 animate-pulse rounded-xl bg-bg-tertiary" />
+    )
+  }
+
+  if (!me.is_system_admin) {
     return <Navigate to="/" replace />
   }
 

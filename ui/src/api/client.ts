@@ -41,6 +41,14 @@ const apiClient = async <T>(endpoint: string, options?: ApiClientOptions): Promi
       ? new ApiError(0, 'Request timed out')
       : err
 
+  // A response that belongs to another session must neither reach the cache
+  // nor end the new session.
+  const assertSameSession = () => {
+    if ((localStorage.getItem(LOCAL_STORAGE_KEY) ?? '') !== key) {
+      throw new ApiError(0, 'Session changed')
+    }
+  }
+
   let res: Response
   try {
     res = await fetch(`/api/v1${endpoint}`, {
@@ -55,6 +63,8 @@ const apiClient = async <T>(endpoint: string, options?: ApiClientOptions): Promi
   } catch (err) {
     throw wrapAbort(err)
   }
+
+  assertSameSession()
 
   if (res.status === 401) {
     clearSession()
@@ -80,11 +90,14 @@ const apiClient = async <T>(endpoint: string, options?: ApiClientOptions): Promi
     return undefined as T
   }
 
+  let data: T
   try {
-    return (await res.json()) as T
+    data = (await res.json()) as T
   } catch (err) {
     throw wrapAbort(err)
   }
+  assertSameSession()
+  return data
 }
 
 export default apiClient

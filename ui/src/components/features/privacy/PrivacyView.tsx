@@ -1,3 +1,5 @@
+import { Link, useSearchParams } from 'react-router-dom'
+import { cn } from '../../../lib/utils'
 import { useEffectivePIIPolicy, usePIIPolicy } from '../../../hooks/usePIIPolicy'
 import type { PIIScope } from '../../../hooks/usePIIPolicy'
 import { UpgradePrompt } from '../../ui/UpgradePrompt'
@@ -25,6 +27,38 @@ export function PrivacySkeleton() {
   )
 }
 
+type View = 'settings' | 'statistics'
+
+/**
+ * Sub-view links. The view lives in the query string: the shell remounts a page
+ * when its path changes, which would drop unsaved edits.
+ */
+function ViewSwitcher({ view }: { view: View }) {
+  const tabs: { value: View; label: string; search: string }[] = [
+    { value: 'settings', label: 'Settings', search: '' },
+    { value: 'statistics', label: 'Statistics', search: '?view=statistics' },
+  ]
+  return (
+    <nav aria-label="Privacy views" className="flex items-center gap-1 border-b border-border">
+      {tabs.map((tab) => (
+        <Link
+          key={tab.value}
+          to={{ search: tab.search }}
+          aria-current={view === tab.value ? 'page' : undefined}
+          className={cn(
+            '-mb-px px-4 py-2.5 text-sm font-medium transition-colors',
+            view === tab.value
+              ? 'border-b-2 border-accent text-accent'
+              : 'text-text-secondary hover:text-text-primary',
+          )}
+        >
+          {tab.label}
+        </Link>
+      ))}
+    </nav>
+  )
+}
+
 export interface PrivacyManagerProps {
   scope: PIIScope
   id: string
@@ -34,6 +68,8 @@ export interface PrivacyManagerProps {
 /** Policy form and statistics, for org admins (org) and team admins (team). */
 export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
   const { data, isError, refetch } = usePIIPolicy(scope, id)
+  const [searchParams] = useSearchParams()
+  const view: View = searchParams.get('view') === 'statistics' ? 'statistics' : 'settings'
 
   if (!data) {
     return isError ? (
@@ -45,32 +81,47 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
 
   return (
     <div className="max-w-3xl space-y-6">
+      <ViewSwitcher view={view} />
       {data.active ? (
         <>
-          <PrivacyPolicyForm
-            key={`${scope}:${id}`}
-            scope={scope}
-            id={id}
-            data={data}
-            isOrgAdmin={isOrgAdmin}
-            reload={async () => {
-              const result = await refetch()
-              return result.isError ? undefined : result.data
-            }}
-          />
-          <PIIStatsSection key={`stats:${scope}:${id}`} scope={scope} id={id} />
+          {/* Stays mounted while hidden so that unsaved edits survive. */}
+          <div hidden={view !== 'settings'}>
+            <PrivacyPolicyForm
+              key={`${scope}:${id}`}
+              scope={scope}
+              id={id}
+              data={data}
+              isOrgAdmin={isOrgAdmin}
+              reload={async () => {
+                const result = await refetch()
+                return result.isError ? undefined : result.data
+              }}
+            />
+          </div>
+          {view === 'statistics' && (
+            <PIIStatsSection
+              key={`${scope}:${id}`}
+              scope={scope}
+              id={id}
+              onUnavailable={() => void refetch()}
+            />
+          )}
         </>
       ) : (
         <>
           <Upgrade />
-          {data.configured && (
-            <Banner
-              variant="warning"
-              title="A stored policy is not applied"
-              description="This policy is kept but ignored without a license. The global configuration applies."
-            />
+          {view === 'settings' && (
+            <>
+              {data.configured && (
+                <Banner
+                  variant="warning"
+                  title="A stored policy is not applied"
+                  description="This policy is kept but ignored without a license. The global configuration applies."
+                />
+              )}
+              <EffectivePolicy view={data.effective} modelDetection={data.model_detection} />
+            </>
           )}
-          <EffectivePolicy view={data.effective} modelDetection={data.model_detection} />
         </>
       )}
     </div>

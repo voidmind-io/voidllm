@@ -73,22 +73,25 @@ export function parseScore(text: string): number | undefined {
 }
 
 /**
- * Builds the PUT document. Inherited fields are left out. An explicit false on a
- * locked field has no effect and would be rejected, so it is left out too.
+ * Builds the PUT document. Inherited fields are left out. A locked field keeps
+ * its stored value: the server rejects a new false there, and dropping a stored
+ * one would delete a choice the user did not touch.
  */
 export function draftToPolicy(
   draft: Draft,
   scope: PIIScope,
   lockedBy: PIIPolicyResponse['locked_by'],
+  stored: PIIPolicy,
 ): PIIPolicy {
-  const keep = (field: string, value: boolean | undefined): value is boolean =>
-    value !== undefined && (value || lockedBy[field] === undefined)
+  const pick = (field: string, value: boolean | undefined, kept: boolean | undefined) =>
+    value === false && lockedBy[field] !== undefined ? kept : value
   const policy: PIIPolicy = {}
-  if (keep('enabled', draft.enabled)) policy.enabled = draft.enabled
+  const enabled = pick('enabled', draft.enabled, stored.enabled)
+  if (enabled !== undefined) policy.enabled = enabled
   const rules: NonNullable<PIIPolicy['rules']> = {}
   for (const { key } of RULES) {
-    const value = draft.rules[key]
-    if (keep(`rules.${key}`, value)) rules[key] = value
+    const value = pick(`rules.${key}`, draft.rules[key], stored.rules?.[key])
+    if (value !== undefined) rules[key] = value
   }
   if (Object.keys(rules).length > 0) policy.rules = rules
   if (draft.alwaysMask.length > 0) policy.always_mask = draft.alwaysMask
@@ -105,50 +108,71 @@ export function draftToPolicy(
   return policy
 }
 
-export interface ScoreErrors {
+export interface ScoreCheck {
   minScore?: string
   commonWordMinScore?: string
+  /** Set when a stored team value is kept but the organization is stricter. */
+  minScoreHint?: string
+  commonWordMinScoreHint?: string
 }
 
 /**
- * Mirrors the server's score rules. A team may not exceed the organization value,
- * and a team admin may not raise or drop a stored team value.
+ * Mirrors the server's score rules. A team may not exceed the organization
+ * value, except with its unchanged stored value, and a team admin may not raise
+ * or drop a stored team value.
  */
 export function validateScores(
   draft: Draft,
   data: PIIPolicyResponse,
   stored: PIIPolicy,
   isOrgAdmin: boolean,
-): ScoreErrors {
-  const errors: ScoreErrors = {}
-  const check = (text: string, limit: number, kept: number | undefined): string | undefined => {
+): ScoreCheck {
+  const check = (
+    text: string,
+    limit: number,
+    saved: number | undefined,
+  ): { error?: string; hint?: string } => {
+    const kept = data.scope === 'team' && !isOrgAdmin ? saved : undefined
     const value = parseScore(text)
     if (value === undefined) {
-      return kept === undefined ? undefined : 'Only an organization admin can remove this value.'
+      return kept === undefined ? {} : { error: 'Only an organization admin can remove this value.' }
     }
-    if (!(value > 0 && value <= 1)) return 'Enter a number above 0 and at most 1.'
-    if (data.scope === 'team') {
-      if (value > limit) return `A team cannot be above the organization value ${limit}.`
-      if (kept !== undefined && value > kept) {
-        return `Only an organization admin can raise this above ${kept}.`
-      }
+    if (!(value > 0 && value <= 1)) return { error: 'Enter a number above 0 and at most 1.' }
+    if (data.scope !== 'team') return {}
+    if (value > limit) {
+      return value === saved
+        ? { hint: `The stricter organization value ${limit} applies.` }
+        : { error: `A team cannot be above the organization value ${limit}.` }
     }
-    return undefined
+    if (kept !== undefined && value > kept) {
+      return { error: `Only an organization admin can raise this above ${kept}.` }
+    }
+    return {}
   }
-  const keptFrom = (v: number | undefined) =>
-    data.scope === 'team' && !isOrgAdmin ? v : undefined
-  errors.minScore = check(draft.minScore, data.inherited.ner.min_score, keptFrom(stored.ner?.min_score))
-  errors.commonWordMinScore = check(
+  const min = check(draft.minScore, data.inherited.ner.min_score, stored.ner?.min_score)
+  const common = check(
     draft.commonWordMinScore,
     data.inherited.ner.common_word_min_score,
-    keptFrom(stored.ner?.common_word_min_score),
+    stored.ner?.common_word_min_score,
   )
-  const min = parseScore(draft.minScore)
-  const common = parseScore(draft.commonWordMinScore)
-  if (!errors.commonWordMinScore && min !== undefined && common !== undefined && common < min) {
-    errors.commonWordMinScore = 'Must not be below the minimum confidence.'
+  const minValue = parseScore(draft.minScore)
+  const commonValue = parseScore(draft.commonWordMinScore)
+  if (!common.error && minValue !== undefined && commonValue !== undefined && commonValue < minValue) {
+    common.error = 'Must not be below the minimum confidence.'
   }
-  return errors
+  return {
+    minScore: min.error,
+    minScoreHint: min.hint,
+    commonWordMinScore: common.error,
+    commonWordMinScoreHint: common.hint,
+  }
+}
+
+/** Why a term list is too long to save, or undefined. */
+export function overLimit(count: number): string | undefined {
+  const excess = count - MAX_TERMS
+  if (excess <= 0) return undefined
+  return `The list has ${count} entries, at most ${MAX_TERMS} are allowed. Remove ${excess} to save.`
 }
 
 export const sameTerm = (a: PIITerm, b: PIITerm) =>
@@ -194,27 +218,33 @@ export interface TheirChanges {
   changed: string[]
   /** Of those, fields the user also edited, so the user's value stays. */
   overridden: string[]
+  /** Term lists both changed, so the result combines both. */
+  combined: string[]
 }
 
 /** Names the fields that differ between the old base and the newly loaded policy. */
 export function describeChanges(before: Draft, mine: Draft, theirs: Draft): TheirChanges {
-  const result: TheirChanges = { changed: [], overridden: [] }
+  const result: TheirChanges = { changed: [], overridden: [], combined: [] }
   const scalar = <T>(label: string, b: T, m: T, t: T) => {
     if (b === t) return
     result.changed.push(label)
     if (m !== b && m !== t) result.overridden.push(label)
   }
-  const list = <T>(label: string, b: T[], t: T[], same: (x: T, y: T) => boolean) => {
-    const added = t.filter((x) => !b.some((y) => same(x, y))).length
-    const removed = b.filter((x) => !t.some((y) => same(x, y))).length
-    if (added + removed > 0) result.changed.push(`${label} (${added} added, ${removed} removed)`)
+  const list = <T>(label: string, b: T[], m: T[], t: T[], same: (x: T, y: T) => boolean) => {
+    const missing = (from: T[], other: T[]) =>
+      from.filter((x) => !other.some((y) => same(x, y))).length
+    const added = missing(t, b)
+    const removed = missing(b, t)
+    if (added + removed === 0) return
+    result.changed.push(`${label} (${added} added, ${removed} removed)`)
+    if (missing(m, b) + missing(b, m) > 0) result.combined.push(label)
   }
   scalar('PII anonymization', before.enabled, mine.enabled, theirs.enabled)
   for (const { key, label } of RULES) {
     scalar(label, before.rules[key], mine.rules[key], theirs.rules[key])
   }
-  list('Always-mask terms', before.alwaysMask, theirs.alwaysMask, sameTerm)
-  list('Never-mask words', before.neverMask, theirs.neverMask, sameWord)
+  list('Always-mask terms', before.alwaysMask, mine.alwaysMask, theirs.alwaysMask, sameTerm)
+  list('Never-mask words', before.neverMask, mine.neverMask, theirs.neverMask, sameWord)
   scalar('Minimum confidence', before.minScore, mine.minScore, theirs.minScore)
   scalar(
     'Confidence for everyday words',

@@ -80,6 +80,27 @@ describe('LoginPage seeds /me', () => {
   })
 })
 
+describe('LoginPage cache', () => {
+  it('starts the new session from an empty cache', async () => {
+    vi.stubGlobal('fetch', mockFetch())
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(['pii-policy'], { terms: ['previous user'] })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/login']}>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/" element={<div>home page</div>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    await signIn()
+    await screen.findByText('home page')
+    expect(queryClient.getQueryData(['pii-policy'])).toBeUndefined()
+  })
+})
+
 describe('LoginPage return path', () => {
   it('navigates to a safe next after login', async () => {
     vi.stubGlobal('fetch', mockFetch())

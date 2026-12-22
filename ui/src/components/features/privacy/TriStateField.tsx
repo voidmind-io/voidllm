@@ -16,6 +16,8 @@ export interface TriStateFieldProps {
   allowOff: boolean
   /** Explains why a stored value cannot be changed by this user. */
   keptReason?: string
+  /** Whether this user may remove a value stored on a locked field. */
+  canResetLocked: boolean
 }
 
 const onOff = (value: boolean) => (value ? 'On' : 'Off')
@@ -30,6 +32,7 @@ export function TriStateField({
   lockedBy,
   allowOff,
   keptReason,
+  canResetLocked,
 }: TriStateFieldProps) {
   const name = useId()
   const helpId = useId()
@@ -62,6 +65,21 @@ export function TriStateField({
           {help}
           {keptReason !== undefined && lockedBy === undefined ? ` ${keptReason}` : ''}
         </p>
+        {lockedBy !== undefined && value !== undefined && (
+          <p className="mt-1 text-xs text-warning">
+            A value is stored here ({onOff(value)}) but currently has no effect.{' '}
+            {canResetLocked && (
+              <button
+                type="button"
+                onClick={() => onChange(undefined)}
+                aria-label={`Reset ${label} to inherited`}
+                className="rounded text-accent hover:underline focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50"
+              >
+                Reset to inherited
+              </button>
+            )}
+          </p>
+        )}
       </div>
       <div className="inline-flex gap-1 rounded-lg bg-bg-tertiary p-1">
         {options.map(({ text, option }) => (

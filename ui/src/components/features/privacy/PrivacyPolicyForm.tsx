@@ -4,6 +4,7 @@ import type { PIIPolicyResponse, PIIScope, PIITermType } from '../../../hooks/us
 import { useDeletePIIPolicy, useSavePIIPolicy } from '../../../hooks/usePIIPolicy'
 import { useToast } from '../../../hooks/useToast'
 import { ApiError } from '../../../api/client'
+import { LOCAL_STORAGE_KEY } from '../../../lib/constants'
 import { Button } from '../../ui/Button'
 import { Input } from '../../ui/Input'
 import { Select } from '../../ui/Select'
@@ -22,6 +23,7 @@ import {
   describeChanges,
   draftToPolicy,
   lockLabel,
+  overLimit,
   policyErrorMessage,
   rebaseDraft,
   sameTerm,
@@ -63,7 +65,8 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
   const [confirmRemove, setConfirmRemove] = useState(false)
 
   const lockedBy = data.locked_by
-  const serialize = (d: Draft) => JSON.stringify(draftToPolicy(d, scope, lockedBy))
+  const toPolicy = (d: Draft) => draftToPolicy(d, scope, lockedBy, base.policy)
+  const serialize = (d: Draft) => JSON.stringify(toPolicy(d))
   const edited = serialize(draft) !== serialize(draftFromPolicy(base.policy))
   const pending = alwaysInput.trim() !== '' || neverInput.trim() !== ''
   const dirty = edited || pending
@@ -84,15 +87,24 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
   if (newer && !dirty) adopt(data)
   const stale = conflict || (newer && dirty && !save.isPending && !remove.isPending)
 
+  // The session the edits belong to. Once it is over, leaving must not be held
+  // up, or the data would stay on screen.
+  const [session] = useState(() => localStorage.getItem(LOCAL_STORAGE_KEY))
   useEffect(() => {
     if (!dirty) return
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault()
+    const warn = (e: BeforeUnloadEvent) => {
+      if (localStorage.getItem(LOCAL_STORAGE_KEY) === session) e.preventDefault()
+    }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty])
+  }, [dirty, session])
 
   const scoreErrors = validateScores(draft, data, base.policy, isOrgAdmin)
-  const hasErrors = Boolean(scoreErrors.minScore || scoreErrors.commonWordMinScore)
+  const alwaysOver = overLimit(draft.alwaysMask.length)
+  const neverOver = scope === 'org' ? overLimit(draft.neverMask.length) : undefined
+  const hasErrors = Boolean(
+    scoreErrors.minScore || scoreErrors.commonWordMinScore || alwaysOver || neverOver,
+  )
   // Below org admin, what the stored team policy turns on or lists stays.
   const locksStored = scope === 'team' && !isOrgAdmin
   const stored = base.policy
@@ -109,15 +121,16 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
     }
     const before = draftFromPolicy(base.policy)
     const theirs = draftFromPolicy(latest.policy)
+    // The form is disabled while reloading, so draft is current.
     setTheirChanges(describeChanges(before, draft, theirs))
-    setDraft((mine) => rebaseDraft(before, mine, theirs))
+    setDraft(rebaseDraft(before, draft, theirs))
     setBase(latest)
     setConflict(false)
   }
 
   function handleSave() {
     save.mutate(
-      { policy: draftToPolicy(draft, scope, lockedBy), revision: base.revision },
+      { policy: toPolicy(draft), revision: base.revision },
       {
         onSuccess: (saved) => {
           adopt(saved)
@@ -131,6 +144,8 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
             // Refreshes the cache for Discard; the base of the edits stays.
             void reload()
           }
+          // Without the license the refetched policy switches the tab.
+          if (err instanceof ApiError && err.code === 'feature_unavailable') void reload()
           toast({ variant: 'error', message: policyErrorMessage(err) })
         },
       },
@@ -161,6 +176,7 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
           void reloadKeepingEdits()
           return
         }
+        if (err instanceof ApiError && err.code === 'feature_unavailable') void reload()
         toast({ variant: 'error', message: policyErrorMessage(err) })
       },
     })
@@ -202,7 +218,7 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
   const inheritedFrom = scope === 'org' ? 'global configuration' : 'organization'
 
   return (
-    <div className="space-y-6">
+    <fieldset disabled={busy || reloading} className="min-w-0 space-y-6">
       {stale && (
         <div className="space-y-3">
           <Banner
@@ -227,6 +243,10 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
                   theirChanges.overridden.length > 0
                     ? ` Your value is kept for: ${theirChanges.overridden.join(', ')}.`
                     : ''
+                }${
+                  theirChanges.combined.length > 0
+                    ? ` Combined with your changes: ${theirChanges.combined.join(', ')}.`
+                    : ''
                 }`
           }
         />
@@ -241,6 +261,7 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
           lockedBy={lockedBy.enabled}
           allowOff={allowOff}
           keptReason={locksStored && stored.enabled === true ? KEPT_REASON : undefined}
+          canResetLocked={isOrgAdmin}
           onChange={(enabled) => setDraft((d) => ({ ...d, enabled }))}
         />
       </Section>
@@ -256,6 +277,7 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
             lockedBy={lockedBy[`rules.${key}`]}
             allowOff={allowOff}
             keptReason={locksStored && stored.rules?.[key] === true ? KEPT_REASON : undefined}
+            canResetLocked={isOrgAdmin}
             onChange={(value) => setDraft((d) => ({ ...d, rules: { ...d.rules, [key]: value } }))}
           />
         ))}
@@ -295,6 +317,9 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
             Add term
           </Button>
         </div>
+        {alwaysOver && (
+          <p role="alert" className="text-sm text-error">{alwaysOver}</p>
+        )}
         <TermList
           label="Always-mask terms"
           empty="No terms set here."
@@ -345,6 +370,9 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
                 Add word
               </Button>
             </div>
+            {neverOver && (
+              <p role="alert" className="text-sm text-error">{neverOver}</p>
+            )}
             <TermList
               label="Never-mask words"
               empty="No words set here."
@@ -369,7 +397,7 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
             value={draft.minScore}
             onChange={(e) => setDraft((d) => ({ ...d, minScore: e.target.value }))}
             placeholder={`Inherited: ${data.inherited.ner.min_score}`}
-            description={`How sure the model must be, above 0 up to 1. Lower masks more. ${draft.minScore.trim() === '' ? 'Inherited.' : 'Set here.'}`}
+            description={`How sure the model must be, above 0 up to 1. Lower masks more. ${scoreErrors.minScoreHint ?? (draft.minScore.trim() === '' ? 'Inherited.' : 'Set here.')}`}
             error={scoreErrors.minScore}
           />
           <Input
@@ -378,7 +406,7 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
             value={draft.commonWordMinScore}
             onChange={(e) => setDraft((d) => ({ ...d, commonWordMinScore: e.target.value }))}
             placeholder={`Inherited: ${data.inherited.ner.common_word_min_score}`}
-            description={`Names that are also ordinary words are masked only from this confidence. Lower masks more. ${draft.commonWordMinScore.trim() === '' ? 'Inherited.' : 'Set here.'}`}
+            description={`Names that are also ordinary words are masked only from this confidence. Lower masks more. ${scoreErrors.commonWordMinScoreHint ?? (draft.commonWordMinScore.trim() === '' ? 'Inherited.' : 'Set here.')}`}
             error={scoreErrors.commonWordMinScore}
           />
         </div>
@@ -389,6 +417,7 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
           inherited={data.inherited.ner.context_rule}
           lockedBy={lockedBy['ner.context_rule']}
           allowOff
+          canResetLocked={isOrgAdmin}
           onChange={(contextRule) => setDraft((d) => ({ ...d, contextRule }))}
         />
       </Section>
@@ -419,6 +448,6 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
         loading={remove.isPending}
         onConfirm={handleRemove}
       />
-    </div>
+    </fieldset>
   )
 }

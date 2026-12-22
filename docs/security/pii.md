@@ -485,14 +485,15 @@ Routes (see the [OpenAPI spec](../api/swagger.yaml)): `GET`, `PUT` and `DELETE` 
 
 ### Privacy tabs in the UI
 
-The dashboard has a **Privacy** tab on the organization (Organization > Privacy, and the organization page of a system admin) and on each team.
+The dashboard has a **Privacy** tab on the organization (Organization > Privacy, and the organization page of a system admin) and on each team. It has two views, **Settings** (default) and **Statistics** (`?view=statistics`). Unsaved settings are kept while you switch between them.
 
 - Organization admins edit the organization policy, team admins the policy of their team. Each setting is shown as inherited or set here and can be reset to inherited. Settings fixed by a higher level are disabled and marked "Set globally" or "Set by organization". Changes apply when you save.
 - Team members who do not administer the team see the effective settings read-only, with term lists as counts.
 - Only organization admins can remove a team policy.
 - Saving or removing is refused if someone else changed the policy after you loaded it. You can reload and keep your changes; the form names the settings that changed, and you review before saving. Closing or reloading the browser tab with unsaved changes asks first; navigating inside the dashboard does not.
 - The name recognition section says so when model detection is not set up on the instance.
-- The statistics section shows replacement counts by type, by team or model, and per day. Only counts are stored, never values.
+- The statistics view shows replacement counts by type, by team or model, and per day (no daily chart for 24h). Only counts are stored, never values.
+- A value stored on a setting that a higher level now fixes is kept; the form says that it has no effect, and an organization admin can reset it.
 - Without the `pii_governance` feature the tab shows the effective settings read-only and says so if a stored policy exists but is not applied.
 
 ## Statistics

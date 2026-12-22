@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { PIIScope, PIIStatsResponse } from '../../../hooks/usePIIPolicy'
 import { usePIIStats, useTeamNames } from '../../../hooks/usePIIPolicy'
+import { ApiError } from '../../../api/client'
 import { AreaChart } from '../../ui/charts'
 import { StatCard } from '../../ui/StatCard'
 import { Table } from '../../ui/Table'
@@ -66,9 +67,11 @@ const pill = (selected: boolean) =>
 export interface PIIStatsSectionProps {
   scope: PIIScope
   id: string
+  /** Called when the server reports that the license no longer covers statistics. */
+  onUnavailable: () => void
 }
 
-export function PIIStatsSection({ scope, id }: PIIStatsSectionProps) {
+export function PIIStatsSection({ scope, id, onUnavailable }: PIIStatsSectionProps) {
   const [range, setRange] = useState<TimeRange>('30d')
   const [orgGroup, setOrgGroup] = useState<'team' | 'model'>('team')
   const group = scope === 'org' ? orgGroup : 'model'
@@ -76,6 +79,14 @@ export function PIIStatsSection({ scope, id }: PIIStatsSectionProps) {
   const byType = usePIIStats(scope, id, range, 'type')
   const byGroup = usePIIStats(scope, id, range, group)
   const teamNames = useTeamNames(id, scope === 'org')
+
+  const failure = byType.error ?? byGroup.error
+  const unavailable = failure instanceof ApiError && failure.code === 'feature_unavailable'
+  useEffect(() => {
+    if (unavailable) onUnavailable()
+    // The callback is new on every render; only the failure should trigger it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [failure])
 
   const groupLabel = (key: string) => {
     if (group === 'model') return key
@@ -104,7 +115,10 @@ export function PIIStatsSection({ scope, id }: PIIStatsSectionProps) {
     return (
       <>
         <StatCard label="Values replaced" value={formatNumber(byType.data.total)} />
-        <AreaChart data={dailySeries(byType.data)} height={200} formatValue={formatNumber} />
+        {/* One or two days make no useful curve. */}
+        {range !== '24h' && (
+          <AreaChart data={dailySeries(byType.data)} height={200} formatValue={formatNumber} />
+        )}
         <Table<Row>
           columns={columns('Type', (key) => TYPE_LABELS[key] ?? key)}
           data={byType.data.totals}

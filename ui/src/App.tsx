@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClient } from './lib/queryClient'
@@ -76,6 +76,9 @@ export function RequireAuth() {
   const location = useLocation()
   const { toast, dismiss } = useToast()
   const [syncTick, setSyncTick] = useState(0)
+  // Counts token changes made by other tabs, to remount the signed-in tree.
+  const [sessionNo, setSessionNo] = useState(0)
+  const seenToken = useRef(token)
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
@@ -85,7 +88,14 @@ export function RequireAuth() {
         warningToastId = null
       }
       warnedExpiry = null
-      if (!localStorage.getItem(LOCAL_STORAGE_KEY)) setExpired(true)
+      const current = localStorage.getItem(LOCAL_STORAGE_KEY)
+      if (current !== seenToken.current) {
+        // Nothing of the previous session may stay cached or on screen.
+        seenToken.current = current
+        queryClient.clear()
+        setSessionNo((n) => n + 1)
+      }
+      if (!current) setExpired(true)
       setSyncTick((n) => n + 1)
     }
     window.addEventListener('storage', onStorage)
@@ -149,7 +159,7 @@ export function RequireAuth() {
         : `/login?next=${encodeURIComponent(next)}`
     return <Navigate to={target} replace />
   }
-  return <Shell />
+  return <Shell key={sessionNo} />
 }
 
 /** Sends org admins to the user list and everyone else to the settings tab. */
