@@ -280,7 +280,7 @@ describe('report content', () => {
       '7 of 900 models pass unprotected text only to private addresses.',
     )
     expect(document.body.textContent).not.toContain('your own network')
-    expect(summary).toHaveTextContent('2 models cannot be reached by any request and count as neither.')
+    expect(summary).toHaveTextContent('2 models cannot be reached by any request and count as neither protected nor unprotected.')
     expect(part('Protection per model')).toHaveTextContent('shows 1 of 900 models')
   })
 
@@ -449,7 +449,7 @@ describe('report content', () => {
 
   it('says that counts can still arrive', async () => {
     await show()
-    expect(part('What is counted')).toHaveTextContent('can appear in a later export')
+    expect(part('What is counted')).toHaveTextContent('can still be missing and appear in a later export')
   })
 
   it('labels the token counting endpoint', async () => {
@@ -520,6 +520,22 @@ describe('report content', () => {
     expect(part('Summary')).toHaveTextContent('Counts are deleted after 90 days')
     expect(part('Name recognition model')).toHaveTextContent('distil')
     expect(part('Name recognition model')).toHaveTextContent('sha256:abc')
+  })
+
+  it.each([
+    [true, 'Names are only found by rules and word lists.'],
+    [false, 'The name rules are off, so names are found by word lists and term lists only, or not at all'],
+  ])('says without a model how names are found, name rules on: %s', async (value, text) => {
+    const base = report()
+    await show({
+      policy: { ...base.policy, rules: { ...base.policy.rules, names: { value, set_by: 'org' } } },
+    })
+    expect(part('Name recognition model')).toHaveTextContent(text)
+  })
+
+  it('says that a fallback can still receive the text while name recognition is down', async () => {
+    await show()
+    expect(part('What this report does not prove')).toHaveTextContent('can still receive the text unchanged')
   })
 
   it('does not name the model of a custom setup', async () => {
@@ -883,7 +899,7 @@ describe('report language', () => {
       'tool', 'software',
       'voidllm', 'proxy', 'server', 'status', 'team', 'teams', 'name', 'pro', 'enterprise', 'utc', 'csv', 'pdf',
       'ibans', 'mcp', 'alias', 'prompts', 'chat', 'completions', 'embeddings', 'rerank', 'reranking', 'score',
-      'anthropic', 'messages', 'responses', 'token', 'egress', 'dns', 'url', 'reasoning', 'digest',
+      'anthropic', 'messages', 'responses', 'token', 'dns', 'url', 'reasoning', 'digest',
       'zeta', 'zwei', 'drei', 'eins', 'vier', 'fünf', 'sechs', 'alt', 'mostly', 'brand', 'new',
     ]
     const left = [...found].filter((w) => englishWords.has(w) && !shared.includes(w))

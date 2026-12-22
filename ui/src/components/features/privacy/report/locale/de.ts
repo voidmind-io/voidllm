@@ -149,7 +149,7 @@ const storedFields: Record<StoredField, string> = {
 const neverStored: Record<NeverStored, string> = {
   original_values: 'die ersetzten Werte',
   pseudonyms: 'die Pseudonyme, die an ihre Stelle getreten sind',
-  text: 'Prompts oder Antworten',
+  text: 'Prompts (Eingaben an das Modell) oder Antworten',
   positions: 'die Stelle, an der ein Wert in einem Text stand',
   request_ids: 'die Anfrage, aus der eine Zählung stammt',
 }
@@ -368,7 +368,8 @@ export const de: ReportMessages = {
 
   nameModel: {
     title: 'Modell zur Namenserkennung',
-    none: 'Es ist kein Modell zur Erkennung von Namen eingerichtet. Namen werden nur durch Regeln und Wortlisten gefunden.',
+    none: (nameRules: boolean): string =>
+      `Es ist kein Modell zur Erkennung von Namen eingerichtet. ${nameRules ? 'Namen werden nur durch Regeln und Wortlisten gefunden.' : 'Die Namensregeln sind ausgeschaltet. Namen werden daher nur durch Wortlisten und Begriffslisten gefunden, oder gar nicht, wenn es keine gibt.'}`,
     model: 'Modell',
     custom: 'Ein Modell, das die betreibende Stelle dieser Installation bereitstellt',
     unknownSource: (source: string) => `Unbekannte Art von Modell (gemeldet als: ${source})`,
@@ -416,7 +417,7 @@ export const de: ReportMessages = {
         (v) => `Der Server beschreibt die Genauigkeit der Zählungen als: ${v}.`,
       ),
     inFlight:
-      'Anfragen, die bei der Erstellung dieses Berichts noch in Bearbeitung waren, sind noch nicht gezählt und können in einem späteren Export erscheinen.',
+      'Zählungen werden mit Verzögerung gespeichert. Ersetzungen aus Anfragen, die kurz vor der Erstellung dieses Berichts verarbeitet wurden, können daher noch fehlen und in einem späteren Export erscheinen.',
     stored: (fields: string[]) =>
       `Je Zählung gespeichert: ${fields.map((f) => lookup(storedFields, f, raw)).join(', ')}.`,
     retention: (days: number) =>
@@ -447,7 +448,7 @@ export const de: ReportMessages = {
         (v) => `Der Server beschreibt die Grundlage der Empfänger als: ${v}.`,
       ),
     addresses:
-      'Ob privat oder extern, wird nur anhand der Adresse in der konfigurierten URL beurteilt. Ein dahinterliegender Egress-Proxy oder ein interner DNS-Name wird nicht berücksichtigt.',
+      'Ob privat oder extern, wird nur anhand der Adresse in der konfigurierten URL beurteilt. Ein dahinterliegender ausgehender Proxy oder ein interner DNS-Name wird nicht berücksichtigt.',
     endpoints: (paths: string[]) =>
       `Der Status eines Modells bezieht sich auf diese Text-Endpunkte: ${list(paths.map((p) => lookup(endpoints, p, raw)))}. Über andere sagt er nichts aus.`,
     wildcard:
@@ -459,7 +460,7 @@ export const de: ReportMessages = {
         ? 'Der Server meldet, dass Tool-Aufrufe über MCP erfasst sind.'
         : 'Tool-Aufrufe über MCP sind nicht erfasst.',
     running:
-      'Eine eingerichtete Namenserkennung muss nicht gelaufen sein. Anfragen, die sie benötigen, werden abgelehnt, solange sie ausgefallen ist.',
+      'Eine eingerichtete Namenserkennung muss nicht gelaufen sein. Solange sie ausgefallen ist, wird eine Anfrage nicht an Empfänger gesendet, die sie benötigen. Ein Empfänger ohne Pseudonymisierung, zum Beispiel ein Ausweichziel, kann den Text aber weiterhin unverändert erhalten.',
     instance:
       'Er gibt den Stand dieser Serverinstanz wieder. Andere Instanzen können anders konfiguriert sein.',
     legal:

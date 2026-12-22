@@ -396,7 +396,7 @@ function NameRecognition({ report }: { report: PIIReport }) {
   return (
     <Part title={s.title}>
       {!n.configured ? (
-        <Note>{s.none}</Note>
+        <Note>{s.none(report.policy.rules.names.value)}</Note>
       ) : (
         <div className="report-keep space-y-3">
           <Facts items={facts} />

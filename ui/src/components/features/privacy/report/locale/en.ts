@@ -206,7 +206,7 @@ export const en = {
     privateOnly: (n: number, total: number) =>
       `${num(n)} of ${count(total, 'model')} ${n === 1 ? 'passes' : 'pass'} unprotected text only to private addresses.`,
     notReachable: (n: number) =>
-      `${count(n, 'model')} cannot be reached by any request and ${n === 1 ? 'counts' : 'count'} as neither.`,
+      `${count(n, 'model')} cannot be reached by any request and ${n === 1 ? 'counts' : 'count'} as neither protected nor unprotected.`,
     replaced: (n: number, partial: boolean) =>
       `${count(n, 'value was', 'values were')} replaced by pseudonyms in the period${partial ? ', as far as the counts are still stored' : ''}.`,
     emptyPeriod:
@@ -327,7 +327,8 @@ export const en = {
 
   nameModel: {
     title: 'Name recognition model',
-    none: 'No model for recognizing names is set up. Names are only found by rules and word lists.',
+    none: (nameRules: boolean) =>
+      `No model for recognizing names is set up. ${nameRules ? 'Names are only found by rules and word lists.' : 'The name rules are off, so names are found by word lists and term lists only, or not at all if there are none.'}`,
     model: 'Model',
     custom: 'A model provided by the operator of this installation',
     unknownSource: (source: string) => `Unknown kind of model (reported as: ${source})`,
@@ -372,7 +373,7 @@ export const en = {
         (v) => `The server describes the accuracy of the counts as: ${v}.`,
       ),
     inFlight:
-      'Requests still being processed when this report was made are not counted yet and can appear in a later export.',
+      'Counts are written with a delay, so replacements from requests processed shortly before this report was made can still be missing and appear in a later export.',
     stored: (fields: string[]) =>
       `Stored per count: ${fields.map((f) => lookup(storedFields, f, raw)).join(', ')}.`,
     retention: (days: number) =>
@@ -413,7 +414,7 @@ export const en = {
         ? 'The server reports that tool calls over MCP are covered.'
         : 'Tool calls over MCP are not covered.',
     running:
-      'Name recognition that is set up may not have been running. Requests that need it are refused while it is down.',
+      'Name recognition that is set up may not have been running. While it is down, a request is not sent to a destination that needs it, but a destination without pseudonymization, for example a fallback, can still receive the text unchanged.',
     instance: 'It reflects this server instance. Other instances can be configured differently.',
     legal:
       'It is not a certificate and no legal assessment. The software is designed to support GDPR compliance work.',
