@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect } from 'vitest'
 import { PiiPreview } from './PiiPreview'
@@ -57,5 +57,36 @@ describe('PiiPreview', () => {
   it('renders a coverage warning', () => {
     render(<PiiPreview text={text} replacements={reps} warning="PII partial: 1 of the possible targets" />)
     expect(screen.getByText('PII partial: 1 of the possible targets')).toBeInTheDocument()
+  })
+
+  it('renders the tooltip through a body portal with fixed positioning and reveals it on focus', async () => {
+    render(
+      <div data-testid="host">
+        <PiiPreview text={text} replacements={reps} />
+      </div>,
+    )
+    const mark = screen.getAllByTestId('pii-highlight')[0]
+    const tip = document.getElementById(mark.getAttribute('aria-describedby') ?? '') as HTMLElement
+    expect(tip.parentElement).toBe(document.body)
+    expect(screen.getByTestId('host')).not.toContainElement(tip)
+    expect(tip.style.position).toBe('fixed')
+    expect(tip.className).toContain('invisible')
+    mark.focus()
+    await waitFor(() => expect(tip.className).not.toContain('invisible'))
+    mark.blur()
+    await waitFor(() => expect(tip.className).toContain('invisible'))
+  })
+
+  it('lets long pseudonyms and originals wrap', () => {
+    const long = 'PII_EM_' + 'a'.repeat(120)
+    render(
+      <PiiPreview
+        text={`mail ${long}`}
+        replacements={[{ pseudonym: long, type: 'EMAIL', original: 'x'.repeat(100) + '@example.com' }]}
+      />,
+    )
+    expect(screen.getByTestId('pii-preview').className).toContain('overflow-wrap:anywhere')
+    expect(screen.getByTestId('pii-preview').className).toContain('min-w-0')
+    expect(screen.getByTestId('pii-highlight').className).toContain('overflow-wrap:anywhere')
   })
 })
