@@ -578,12 +578,12 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// PII policies: a failed load stops startup, because running without a
 	// stored policy would silently drop the protection an org turned on.
 	piiPolicies := proxy.NewPIIPolicyCache(globalPIIPolicy(cfg.Settings.PII))
-	piiEntries, err := database.LoadPIIPolicyEntries(ctx, encKey)
-	if err != nil {
+	if err := piiPolicies.Reload(ctx, func(ctx context.Context) (piipolicy.Snapshot, error) {
+		return database.LoadPIIPolicySnapshot(ctx, encKey)
+	}); err != nil {
 		redisCancel()
 		return nil, fmt.Errorf("load pii policies: %w", err)
 	}
-	piiPolicies.Load(piiEntries)
 
 	aliasCache := proxy.NewAliasCache()
 	orgAliases, teamAliases, err := database.LoadAllModelAliases(ctx)
@@ -695,8 +695,8 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				log.LogAttrs(context.Background(), slog.LevelDebug, "redis: alias cache reloaded")
 			case voidredis.ChannelPII:
 				// Reload the PII policy cache from the database.
-				loadErr := piiPolicies.Reload(context.Background(), func(ctx context.Context) ([]piipolicy.Entry, error) {
-					return database.LoadPIIPolicyEntries(ctx, encKey)
+				loadErr := piiPolicies.Reload(context.Background(), func(ctx context.Context) (piipolicy.Snapshot, error) {
+					return database.LoadPIIPolicySnapshot(ctx, encKey)
 				})
 				if loadErr != nil {
 					log.LogAttrs(context.Background(), slog.LevelError,
@@ -1628,8 +1628,8 @@ func (a *Application) Start() error {
 		startTicker(a.cfg.Cache.ModelTTL, func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			err := a.piiPolicies.Reload(ctx, func(ctx context.Context) ([]piipolicy.Entry, error) {
-				return a.database.LoadPIIPolicyEntries(ctx, a.encKey)
+			err := a.piiPolicies.Reload(ctx, func(ctx context.Context) (piipolicy.Snapshot, error) {
+				return a.database.LoadPIIPolicySnapshot(ctx, a.encKey)
 			})
 			if err != nil {
 				a.log.LogAttrs(context.Background(), slog.LevelError, "pii policy cache refresh failed",

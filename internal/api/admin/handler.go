@@ -72,17 +72,20 @@ type Handler struct {
 	KeyCache      *cache.Cache[string, auth.KeyInfo]
 	// KeyReloader coalesces full key cache reloads. When nil, handlers reload
 	// the cache directly with auth.LoadKeysIntoCache.
-	KeyReloader       *auth.Reloader
-	Registry          *proxy.Registry
-	AccessCache       *proxy.ModelAccessCache  // in-memory model access cache; nil disables refresh
-	AliasCache        *proxy.AliasCache        // in-memory model alias cache; nil disables refresh
-	PIIPolicies       *proxy.PIIPolicyCache    // in-memory PII policy cache; nil disables refresh and means PII is off globally
-	MCPServerCache    *proxy.MCPServerCache    // in-memory MCP server cache; nil falls back to DB
-	MCPAccessCache    *proxy.MCPAccessCache    // in-memory MCP access cache; nil falls back to DB
-	MCPTransportCache *proxy.MCPTransportCache // persistent transport + decrypted token cache; nil disables
-	Redis             *voidredis.Client        // nil when Redis is not configured
-	AuditLogger       *audit.Logger            // nil when audit logging is disabled
-	License           *license.Holder          // thread-safe license holder; Load() never returns nil
+	KeyReloader *auth.Reloader
+	Registry    *proxy.Registry
+	AccessCache *proxy.ModelAccessCache // in-memory model access cache; nil disables refresh
+	AliasCache  *proxy.AliasCache       // in-memory model alias cache; nil disables refresh
+	// OnPIIPolicyRefresh, when set, runs at the start of every PII policy
+	// cache refresh. It is a test seam, like AfterMCPCacheRefresh.
+	OnPIIPolicyRefresh func()
+	PIIPolicies        *proxy.PIIPolicyCache    // in-memory PII policy cache; nil disables refresh and means PII is off globally
+	MCPServerCache     *proxy.MCPServerCache    // in-memory MCP server cache; nil falls back to DB
+	MCPAccessCache     *proxy.MCPAccessCache    // in-memory MCP access cache; nil falls back to DB
+	MCPTransportCache  *proxy.MCPTransportCache // persistent transport + decrypted token cache; nil disables
+	Redis              *voidredis.Client        // nil when Redis is not configured
+	AuditLogger        *audit.Logger            // nil when audit logging is disabled
+	License            *license.Holder          // thread-safe license holder; Load() never returns nil
 	// LicenseExpiry reports whether the running process saw its license expire.
 	// Nil is treated as "not expired".
 	LicenseExpiry *license.ExpiryState

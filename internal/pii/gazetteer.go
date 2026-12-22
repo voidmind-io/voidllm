@@ -138,6 +138,34 @@ func exactCaseAbbreviation(term string) bool {
 	return hasUpper
 }
 
+// foldWith folds s for matching under opts: simple case folding when
+// FullyCaseInsensitive is set, the per-rune lower casing otherwise. Both keep
+// one output rune per input rune.
+func foldWith(opts GazetteerOptions, s string) string {
+	if opts.FullyCaseInsensitive {
+		return foldSimple(s)
+	}
+	return foldRunes(s)
+}
+
+// foldSimple maps every rune to the smallest member of its simple case
+// folding orbit, so that all case variants of a letter, including final sigma
+// and the long s, fold to the same rune. It keeps one output rune per input
+// rune.
+func foldSimple(s string) string {
+	runes := []rune(s)
+	for i, r := range runes {
+		low := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < low {
+				low = f
+			}
+		}
+		runes[i] = low
+	}
+	return string(runes)
+}
+
 // foldRunes lowercases s one rune at a time using unicode.ToLower, guaranteeing
 // a strict 1:1 rune correspondence between the input and output strings.
 // Both the dictionary term normalization and the scan-text folding in Find use
@@ -207,7 +235,7 @@ func NewGazetteerDetector(gazes []Gazetteer, opts GazetteerOptions) (*GazetteerD
 			}
 			norm := raw
 			if opts.CaseInsensitive {
-				norm = foldRunes(raw)
+				norm = foldWith(opts, raw)
 			}
 			exact := ""
 			if opts.CaseInsensitive && !opts.FullyCaseInsensitive && exactCaseAbbreviation(raw) {
@@ -265,9 +293,10 @@ func (d *GazetteerDetector) Find(text string) ([]Span, error) {
 	return mergeSpans(spans, lexSpans), nil
 }
 
-// mergeSpans combines two span lists into one list without overlaps. Spans
-// that overlap become one span over their union, typed like the leftmost (the
-// longest on a tie), so no byte of any input span is left unmasked.
+// mergeSpans combines two span lists into one list without overlaps: the
+// leftmost span wins, ties go to the longest. It joins term matches with the
+// word-level spans of the name lexicon and keeps the behavior of the name
+// detection; only overlapping term matches are merged to a union (findTerms).
 func mergeSpans(a, b []Span) []Span {
 	all := make([]Span, 0, len(a)+len(b))
 	all = append(all, a...)
@@ -279,14 +308,13 @@ func mergeSpans(a, b []Span) []Span {
 		return all[i].End > all[j].End
 	})
 	out := all[:0]
+	cursor := 0
 	for _, s := range all {
-		if n := len(out); n > 0 && s.Start < out[n-1].End {
-			if s.End > out[n-1].End {
-				out[n-1].End = s.End
-			}
+		if s.Start < cursor {
 			continue
 		}
 		out = append(out, s)
+		cursor = s.End
 	}
 	return out
 }
@@ -311,7 +339,7 @@ func (d *GazetteerDetector) findTerms(text string) ([]Span, error) {
 	origRunes := []rune(text)
 	scanRunes := origRunes
 	if d.opts.CaseInsensitive {
-		scanRunes = []rune(foldRunes(text))
+		scanRunes = []rune(foldWith(d.opts, text))
 	}
 
 	// Build a rune-index → byte-offset mapping so matches can be converted

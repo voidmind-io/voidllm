@@ -49,6 +49,7 @@ func (l *lockedBuffer) String() string {
 }
 
 type piiFixture struct {
+	handler  *admin.Handler
 	keyCache *cache.Cache[string, auth.KeyInfo]
 	app      *fiber.App
 	database *db.DB
@@ -113,7 +114,7 @@ func newPIIFixtureWith(t *testing.T, name string, licensed bool, global piipolic
 	app := fiber.New()
 	admin.RegisterRoutes(app, handler, keyCache, testHMACSecret, nil)
 
-	f := &piiFixture{keyCache: keyCache, app: app, database: database, cache: piiCache, logs: logs}
+	f := &piiFixture{handler: handler, keyCache: keyCache, app: app, database: database, cache: piiCache, logs: logs}
 	f.org = mustCreateOrg(t, database, "Acme", "acme-"+name)
 	f.other = mustCreateOrg(t, database, "Other", "other-"+name)
 	f.team = mustCreateTeam(t, database, f.org.ID, "Team", "team-"+name)
@@ -383,8 +384,8 @@ func TestPIIPolicy_Unlicensed(t *testing.T) {
 			t.Errorf("%s %s: status = %d body %s, want 403 feature_unavailable", c.method, c.path, status, raw)
 		}
 	}
-	if n, err := f.database.LoadPIIPolicyEntries(context.Background(), piiTestKey); err != nil || len(n) != 0 {
-		t.Errorf("an unlicensed write stored %d policies (err %v)", len(n), err)
+	if n, err := f.database.LoadPIIPolicySnapshot(context.Background(), piiTestKey); err != nil || len(n.Entries) != 0 {
+		t.Errorf("an unlicensed write stored %d policies (err %v)", len(n.Entries), err)
 	}
 
 	// A policy stored earlier (before the license lapsed) stays readable and
@@ -396,11 +397,11 @@ func TestPIIPolicy_Unlicensed(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed policy: %v", err)
 	}
-	entries, err := f.database.LoadPIIPolicyEntries(ctx, piiTestKey)
+	entries, err := f.database.LoadPIIPolicySnapshot(ctx, piiTestKey)
 	if err != nil {
 		t.Fatalf("load entries: %v", err)
 	}
-	f.cache.Load(entries)
+	f.cache.Load(entries.Entries)
 	if f.cache.Resolve(f.org.ID, "", false).Enabled {
 		t.Error("the proxy must ignore stored policies without the license")
 	}
@@ -575,9 +576,9 @@ func TestPIIPolicy_DeletedTeamPolicyDoesNotLeak(t *testing.T) {
 	if err := f.database.DeleteTeam(context.Background(), f.team.ID); err != nil {
 		t.Fatalf("DeleteTeam: %v", err)
 	}
-	entries, err := f.database.LoadPIIPolicyEntries(context.Background(), piiTestKey)
-	if err != nil || len(entries) != 0 {
-		t.Errorf("entries = %d, err %v; the policy of a deleted team must not load", len(entries), err)
+	entries, err := f.database.LoadPIIPolicySnapshot(context.Background(), piiTestKey)
+	if err != nil || len(entries.Entries) != 0 {
+		t.Errorf("entries = %d, err %v; the policy of a deleted team must not load", len(entries.Entries), err)
 	}
 	if status, _, _ := f.call(t, "GET", f.teamPath(f.team, ""), f.orgAdmin, nil); status != http.StatusNotFound {
 		t.Errorf("deleted team: status = %d, want 404", status)
@@ -693,7 +694,7 @@ func TestPIIPolicy_DeleteOrgAndTeamRefreshCache(t *testing.T) {
 		t.Fatalf("delete team: %d %s", status, raw)
 	}
 	if f.cache.Resolve(f.org.ID, f.team2.ID, true).Rules.IPAddresses {
-		t.Error("deleting a team must drop its policy from the cache")
+		t.Errorf("deleting a team must drop its policy from the cache: %s", f.logs.String())
 	}
 	if status, _, raw := f.call(t, "DELETE", "/api/v1/orgs/"+f.org.ID, f.sysAdmin, nil); status != 204 {
 		t.Fatalf("delete org: %d %s", status, raw)
@@ -792,4 +793,74 @@ func TestPIIPolicy_FailedLocalReloadStillPublishes(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Error("no invalidate:pii message was published")
+}
+
+// TestPIIPolicy_ConflictOnLostUpdate checks that a write that loses the
+// optimistic check is a 409 with its own code, not a 500 or a 404.
+func TestPIIPolicy_ConflictOnLostUpdate(t *testing.T) {
+	t.Parallel()
+	f := newPIIFixture(t, "pii-conflict", true, false)
+	for _, path := range []string{f.orgPath(""), f.teamPath(f.team, "")} {
+		if status, _, raw := f.call(t, "PUT", path, f.orgAdmin, map[string]any{"enabled": true}); status != 200 {
+			t.Fatalf("seed %s: %d %s", path, status, raw)
+		}
+	}
+	// The update silently skips the row, as it does when another writer
+	// changed it after this one read the version.
+	if _, err := f.database.SQL().ExecContext(context.Background(),
+		"CREATE TRIGGER skip_pii_update BEFORE UPDATE ON pii_policies BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+		t.Fatalf("trigger: %v", err)
+	}
+	for _, path := range []string{f.orgPath(""), f.teamPath(f.team, "")} {
+		status, out, raw := f.call(t, "PUT", path, f.orgAdmin, map[string]any{"enabled": true})
+		if status != 409 || piiErrorCode(out) != "pii_policy_conflict" {
+			t.Errorf("PUT %s = %d %s, want 409 pii_policy_conflict", path, status, raw)
+		}
+	}
+}
+
+// TestPIIPolicy_DeletedTeamKeysGoBeforePolicyRefresh checks the order in
+// DeleteTeam: the keys of the team are evicted before the policy cache is
+// refreshed, and they no longer authenticate afterwards.
+func TestPIIPolicy_DeletedTeamKeysGoBeforePolicyRefresh(t *testing.T) {
+	t.Parallel()
+	f := newPIIFixture(t, "pii-team-order", true, false)
+	if status, _, raw := f.call(t, "PUT", f.teamPath(f.team2, ""), f.orgAdmin, map[string]any{"enabled": true}); status != 200 {
+		t.Fatalf("put: %d %s", status, raw)
+	}
+
+	plaintext, err := keygen.Generate(keygen.KeyTypeTeam)
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	hash := keygen.Hash(plaintext, testHMACSecret)
+	teamID := f.team2.ID
+	if _, err := f.database.CreateAPIKey(context.Background(), db.CreateAPIKeyParams{
+		KeyHash: hash, KeyHint: keygen.Hint(plaintext), KeyType: keygen.KeyTypeTeam, Name: "team-key",
+		OrgID: f.org.ID, TeamID: &teamID, CreatedBy: f.teamMemberID,
+	}); err != nil {
+		t.Fatalf("CreateAPIKey: %v", err)
+	}
+	f.keyCache.Set(hash, auth.KeyInfo{ID: "tk", KeyType: keygen.KeyTypeTeam, Role: auth.RoleMember, OrgID: f.org.ID, TeamID: teamID})
+	if status, _, raw := f.call(t, "GET", f.orgPath("/effective"), plaintext, nil); status != 200 {
+		t.Fatalf("the team key must work before the delete: %d %s", status, raw)
+	}
+
+	var keyStillCached, refreshed bool
+	f.handler.OnPIIPolicyRefresh = func() {
+		refreshed = true
+		_, keyStillCached = f.keyCache.Get(hash)
+	}
+	if status, _, raw := f.call(t, "DELETE", "/api/v1/orgs/"+f.org.ID+"/teams/"+teamID, f.orgAdmin, nil); status != 204 {
+		t.Fatalf("delete team: %d %s", status, raw)
+	}
+	if !refreshed {
+		t.Fatal("the policy cache was not refreshed")
+	}
+	if keyStillCached {
+		t.Error("the policy cache was refreshed while a key of the deleted team was still cached")
+	}
+	if status, _, raw := f.call(t, "GET", f.orgPath("/effective"), plaintext, nil); status != 401 {
+		t.Errorf("a key of a deleted team = %d %s, want 401", status, raw)
+	}
 }

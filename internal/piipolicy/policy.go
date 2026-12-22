@@ -192,6 +192,27 @@ type Entry struct {
 	Layer
 }
 
+// Snapshot is the set of stored policies as of one read, with the high-water
+// mark of the database state it was read from.
+type Snapshot struct {
+	// Entries are the live policies.
+	Entries []Entry
+	// Version is the sum of the versions of every policy row ever written,
+	// soft-deleted ones included. Each write raises it.
+	Version int64
+}
+
+// NotOlderThan reports whether s was read at or after the state of o. A higher
+// Version is newer. With equal Versions only a deleted organization or team can
+// differ, and that removes entries, so the snapshot with fewer entries is the
+// newer one; equal snapshots are interchangeable.
+func (s Snapshot) NotOlderThan(o Snapshot) bool {
+	if s.Version != o.Version {
+		return s.Version > o.Version
+	}
+	return len(s.Entries) <= len(o.Entries)
+}
+
 // Effective is the policy that applies to a request: global, then org, then
 // team merged. It is immutable once built.
 type Effective struct {

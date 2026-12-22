@@ -532,3 +532,99 @@ func TestCompiledPolicyCacheEvictsLeastRecentlyUsed(t *testing.T) {
 		t.Error("the recently used policy was evicted")
 	}
 }
+
+// TestNameDetectorUnchanged pins the output of the built-in name detection for
+// adjacent and overlapping names, as it was before the policy work.
+func TestNameDetectorUnchanged(t *testing.T) {
+	t.Parallel()
+	d, err := NewNameDetector(nil)
+	if err != nil {
+		t.Fatalf("NewNameDetector: %v", err)
+	}
+	tests := []struct {
+		text string
+		want []string
+	}{
+		{"Herr Thomas Berger und Anna Maria Schmidt sowie Frau Dr. Eva Berger-Klein",
+			[]string{"Thomas Berger", "Anna Maria Schmidt", "Eva Berger-Klein"}},
+		{"Thomas Berger Anna Schmidt", []string{"Thomas Berger", "Anna Schmidt"}},
+		{"Sehr geehrter Herr Okonkwo, Frau Anna Schmidt-Meier", []string{"Okonkwo", "Anna Schmidt-Meier"}},
+	}
+	for _, tt := range tests {
+		spans, err := d.Find(tt.text)
+		if err != nil {
+			t.Fatalf("Find: %v", err)
+		}
+		var got []string
+		for _, s := range spans {
+			if s.Type != "NAME" {
+				t.Errorf("type = %s, want NAME", s.Type)
+			}
+			got = append(got, tt.text[s.Start:s.End])
+		}
+		if strings.Join(got, "|") != strings.Join(tt.want, "|") {
+			t.Errorf("%q: spans = %q, want %q", tt.text, got, tt.want)
+		}
+	}
+}
+
+// TestMergeSpansKeepsLeftmostWins pins the join of term matches and lexicon
+// spans: only term matches among themselves are merged to a union.
+func TestMergeSpansKeepsLeftmostWins(t *testing.T) {
+	t.Parallel()
+	got := mergeSpans(
+		[]Span{{Start: 0, End: 10, Type: "ORG"}},
+		[]Span{{Start: 6, End: 16, Type: "NAME"}, {Start: 20, End: 24, Type: "NAME"}},
+	)
+	want := []Span{{Start: 0, End: 10, Type: "ORG"}, {Start: 20, End: 24, Type: "NAME"}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("mergeSpans = %v, want %v", got, want)
+	}
+}
+
+// TestPolicyTermOverlappingStructuredSpan: a policy term that overlaps a
+// checksum-validated span leaks no character, and the structured type wins as
+// it does for any two detectors.
+func TestPolicyTermOverlappingStructuredSpan(t *testing.T) {
+	t.Parallel()
+	e := policyTestEngine(t)
+	pol := piipolicy.Merge(policyTestGlobal(), &piipolicy.Layer{Policy: piipolicy.Policy{
+		AlwaysMask: []piipolicy.Term{{Term: "Kunde 4111", Type: piipolicy.TypeCustom}},
+	}, Version: 1}, nil)
+	f, err := e.NewFilterWithPolicy("o", pol)
+	if err != nil {
+		t.Fatalf("NewFilterWithPolicy: %v", err)
+	}
+	text := "Zahlung von Kunde 4111 1111 1111 1111 erfolgt"
+	out := anonymizeText(t, f, text)
+	for _, leak := range []string{"Kunde", "4111", "1111"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("%q leaked: %s", leak, out)
+		}
+	}
+	reps := f.Replacements()
+	if len(reps) != 1 || reps[0].Type != "CREDIT_CARD" || reps[0].Original != "Kunde 4111 1111 1111 1111" {
+		t.Errorf("replacements = %+v, want one CREDIT_CARD over the union", reps)
+	}
+}
+
+func TestPolicyTermsFoldUnicodeCase(t *testing.T) {
+	t.Parallel()
+	e := policyTestEngine(t)
+	pol := piipolicy.Merge(policyTestGlobal(), &piipolicy.Layer{Policy: piipolicy.Policy{
+		AlwaysMask: []piipolicy.Term{{Term: "ΟΔΥΣΣΕΑΣ", Type: piipolicy.TypeName}, {Term: "Straße Ünal", Type: piipolicy.TypeLocation}},
+	}, Version: 1}, nil)
+	f, err := e.NewFilterWithPolicy("o", pol)
+	if err != nil {
+		t.Fatalf("NewFilterWithPolicy: %v", err)
+	}
+	out := anonymizeText(t, f, "οδυσσεας, οδυσσεασ, ΟΔΥΣΣΕΑΣ und Ὀδυσσέας sowie straße ünal")
+	for _, leak := range []string{"οδυσσεας", "οδυσσεασ", "ΟΔΥΣΣΕΑΣ", "ünal"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("%q leaked: %s", leak, out)
+		}
+	}
+	if n := strings.Count(out, "PII_"); n != 4 {
+		t.Errorf("%d replacements, want 4 (three sigma forms and the place): %s", n, out)
+	}
+}

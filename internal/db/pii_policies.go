@@ -70,6 +70,10 @@ type PutPIIPolicyParams struct {
 	Policy piipolicy.Policy
 	// UpdatedBy is the user making the write; empty stores NULL.
 	UpdatedBy string
+	// ExpectedVersion is the version of the stored policy the caller validated
+	// the write against; 0 means the caller saw none. A write whose
+	// expectation no longer holds fails with ErrConflict.
+	ExpectedVersion int
 }
 
 // piiTermsAAD is the additional authenticated data of an encrypted term list:
@@ -128,7 +132,10 @@ func scanPIIPolicy(sc interface{ Scan(dest ...any) error }, encKey []byte) (*PII
 
 // PutPIIPolicy creates the policy of a scope or replaces the live one and
 // returns the stored row. A replacement keeps the row, increments its version
-// and re-encrypts the term lists. The settings column never holds terms.
+// and re-encrypts the term lists. The settings column never holds terms. The
+// write is optimistic: it applies only if the stored version is
+// params.ExpectedVersion (0 for none), otherwise it returns ErrConflict, as it
+// does when a concurrent create wins the unique index.
 // encKey must be a 32-byte AES-256 key.
 func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolicyParams) (*PIIPolicy, error) {
 	if err := checkPIIScope(params.Scope, params.TeamID); err != nil {
@@ -143,13 +150,18 @@ func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolic
 		updatedBy = params.UpdatedBy
 	}
 	now := FormatTimestamp(time.Now())
-	var id string
+	var stored *PIIPolicy
 	err = d.WithTx(ctx, func(tx Querier) error {
+		var id string
+		var version int
 		q := d.newQueryArgs()
-		sel := "SELECT id FROM pii_policies WHERE " + piiScopeWhere(q, params.Scope, params.OrgID, params.TeamID)
-		scanErr := tx.QueryRowContext(ctx, sel, q.args...).Scan(&id)
+		sel := "SELECT id, version FROM pii_policies WHERE " + piiScopeWhere(q, params.Scope, params.OrgID, params.TeamID)
+		scanErr := tx.QueryRowContext(ctx, sel, q.args...).Scan(&id, &version)
 		switch {
 		case scanErr == nil:
+			if version != params.ExpectedVersion {
+				return ErrConflict
+			}
 			enc, encErr := encodePIITerms(params.Policy, encKey, id)
 			if encErr != nil {
 				return encErr
@@ -159,7 +171,7 @@ func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolic
 				", terms_encrypted = " + u.bind(nullableString(enc)) +
 				", version = version + 1, updated_at = " + u.bind(now) +
 				", updated_by = " + u.bind(updatedBy) +
-				" WHERE id = " + u.bind(id) + " AND deleted_at IS NULL"
+				" WHERE id = " + u.bind(id) + " AND version = " + u.bind(params.ExpectedVersion) + " AND deleted_at IS NULL"
 			res, execErr := tx.ExecContext(ctx, query, u.args...)
 			if execErr != nil {
 				return translateError(execErr)
@@ -173,8 +185,11 @@ func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolic
 			if n == 0 {
 				return ErrConflict
 			}
-			return nil
+			return d.readPIIPolicyTx(ctx, tx, encKey, id, &stored)
 		case errors.Is(scanErr, sql.ErrNoRows):
+			if params.ExpectedVersion != 0 {
+				return ErrConflict
+			}
 			newID, idErr := uuid.NewV7()
 			if idErr != nil {
 				return fmt.Errorf("generate id: %w", idErr)
@@ -195,7 +210,7 @@ func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolic
 			if _, execErr := tx.ExecContext(ctx, query, i.args...); execErr != nil {
 				return translateError(execErr)
 			}
-			return nil
+			return d.readPIIPolicyTx(ctx, tx, encKey, id, &stored)
 		default:
 			return scanErr
 		}
@@ -203,7 +218,20 @@ func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolic
 	if err != nil {
 		return nil, fmt.Errorf("PutPIIPolicy: %w", err)
 	}
-	return d.getPIIPolicyByID(ctx, encKey, id)
+	return stored, nil
+}
+
+// readPIIPolicyTx reads the live policy id inside the write transaction, so
+// the row that is returned is the row that was committed.
+func (d *DB) readPIIPolicyTx(ctx context.Context, tx Querier, encKey []byte, id string, out **PIIPolicy) error {
+	q := d.newQueryArgs()
+	query := "SELECT " + piiPolicyColumns + " FROM pii_policies WHERE id = " + q.bind(id) + " AND deleted_at IS NULL"
+	p, err := scanPIIPolicy(tx.QueryRowContext(ctx, query, q.args...), encKey)
+	if err != nil {
+		return translateError(err)
+	}
+	*out = p
+	return nil
 }
 
 // nullableString turns a nil *string into an untyped nil for a NULL column.
@@ -238,17 +266,6 @@ func piiScopeWhere(q *queryArgs, scope, orgID, teamID string) string {
 		return "scope = 'team' AND team_id = " + q.bind(teamID) + " AND deleted_at IS NULL"
 	}
 	return "scope = 'org' AND org_id = " + q.bind(orgID) + " AND deleted_at IS NULL"
-}
-
-// getPIIPolicyByID returns a live policy by id.
-func (d *DB) getPIIPolicyByID(ctx context.Context, encKey []byte, id string) (*PIIPolicy, error) {
-	q := d.newQueryArgs()
-	query := "SELECT " + piiPolicyColumns + " FROM pii_policies WHERE id = " + q.bind(id) + " AND deleted_at IS NULL"
-	p, err := scanPIIPolicy(d.sql.QueryRowContext(ctx, query, q.args...), encKey)
-	if err != nil {
-		return nil, fmt.Errorf("getPIIPolicyByID %s: %w", id, translateError(err))
-	}
-	return p, nil
 }
 
 // GetOrgPIIPolicy returns the live org-scope policy of an organization, or
@@ -292,7 +309,7 @@ func (d *DB) deletePIIPolicy(ctx context.Context, op, scope, orgID, teamID strin
 	now := FormatTimestamp(time.Now())
 	q := d.newQueryArgs()
 	query := "UPDATE pii_policies SET deleted_at = " + q.bind(now) + ", updated_at = " + q.bind(now) +
-		" WHERE " + piiScopeWhere(q, scope, orgID, teamID)
+		", version = version + 1 WHERE " + piiScopeWhere(q, scope, orgID, teamID)
 	res, err := d.sql.ExecContext(ctx, query, q.args...)
 	if err != nil {
 		return fmt.Errorf("%s: %w", op, translateError(err))
@@ -307,46 +324,62 @@ func (d *DB) deletePIIPolicy(ctx context.Context, op, scope, orgID, teamID strin
 	return nil
 }
 
-// LoadAllPIIPolicies returns every live policy whose organization (and team,
-// for a team policy) is live, with term lists decrypted. It feeds the proxy's
-// policy cache. A row that cannot be decrypted fails the whole load so the
-// caller keeps its previous cache instead of dropping a policy silently.
-func (d *DB) LoadAllPIIPolicies(ctx context.Context, encKey []byte) (out []PIIPolicy, err error) {
+// LoadPIIPolicySnapshot returns every live policy whose organization (and
+// team, for a team policy) is live, with term lists decrypted, together with a
+// high-water mark read in the same transaction. It feeds the proxy's policy
+// cache. A row that cannot be decrypted fails the whole load so the caller
+// keeps its previous cache instead of dropping a policy silently.
+//
+// The mark is the sum of the versions of all policy rows, soft-deleted ones
+// included. Every create, replace and delete raises it, so a snapshot with a
+// higher mark was read after the writes of one with a lower mark. Deleting an
+// organization or team lowers the number of live entries without raising the
+// sum, which is why the entry count breaks ties (see piipolicy.Snapshot).
+func (d *DB) LoadPIIPolicySnapshot(ctx context.Context, encKey []byte) (snap piipolicy.Snapshot, err error) {
+	opts := &sql.TxOptions{ReadOnly: true}
+	if _, ok := d.dialect.(PostgresDialect); ok {
+		// Two statements must see one state; SQLite's single connection
+		// already does.
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	tx, err := d.sql.BeginTx(ctx, opts)
+	if err != nil {
+		return piipolicy.Snapshot{}, fmt.Errorf("LoadPIIPolicySnapshot begin: %w", err)
+	}
+	defer func() { err = errors.Join(err, rollbackIgnoringDone(tx)) }()
+
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(version), 0) FROM pii_policies").Scan(&snap.Version); err != nil {
+		return piipolicy.Snapshot{}, fmt.Errorf("LoadPIIPolicySnapshot mark: %w", err)
+	}
 	query := "SELECT p.id, p.scope, p.org_id, p.team_id, p.policy, p.terms_encrypted, p.version, p.created_at, p.updated_at, p.updated_by" +
 		" FROM pii_policies p" +
 		" JOIN organizations o ON o.id = p.org_id AND o.deleted_at IS NULL" +
 		" LEFT JOIN teams t ON t.id = p.team_id" +
 		" WHERE p.deleted_at IS NULL AND (p.scope = 'org' OR t.deleted_at IS NULL)" +
 		" ORDER BY p.id ASC"
-	rows, queryErr := d.sql.QueryContext(ctx, query)
-	if queryErr != nil {
-		return nil, fmt.Errorf("LoadAllPIIPolicies query: %w", queryErr)
+	rows, err := tx.QueryContext(ctx, query)
+	if err != nil {
+		return piipolicy.Snapshot{}, fmt.Errorf("LoadPIIPolicySnapshot query: %w", err)
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
-
 	for rows.Next() {
 		p, scanErr := scanPIIPolicy(rows, encKey)
 		if scanErr != nil {
-			return nil, fmt.Errorf("LoadAllPIIPolicies scan: %w", scanErr)
+			return piipolicy.Snapshot{}, fmt.Errorf("LoadPIIPolicySnapshot scan: %w", scanErr)
 		}
-		out = append(out, *p)
+		snap.Entries = append(snap.Entries, p.Entry())
 	}
 	if rowsErr := rows.Err(); rowsErr != nil {
-		return nil, fmt.Errorf("LoadAllPIIPolicies rows: %w", rowsErr)
+		return piipolicy.Snapshot{}, fmt.Errorf("LoadPIIPolicySnapshot rows: %w", rowsErr)
 	}
-	return out, nil
+	return snap, nil
 }
 
-// LoadPIIPolicyEntries loads every live policy as cache entries, see
-// LoadAllPIIPolicies.
-func (d *DB) LoadPIIPolicyEntries(ctx context.Context, encKey []byte) ([]piipolicy.Entry, error) {
-	policies, err := d.LoadAllPIIPolicies(ctx, encKey)
-	if err != nil {
-		return nil, err
+// rollbackIgnoringDone ends a read-only transaction. A transaction that is
+// already finished is not an error.
+func rollbackIgnoringDone(tx *sql.Tx) error {
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		return err
 	}
-	out := make([]piipolicy.Entry, len(policies))
-	for i, p := range policies {
-		out[i] = p.Entry()
-	}
-	return out, nil
+	return nil
 }

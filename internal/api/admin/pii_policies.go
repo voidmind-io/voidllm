@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -17,6 +18,9 @@ import (
 	"github.com/voidmind-io/voidllm/internal/piipolicy"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
 )
+
+// piiPublishTimeout bounds the Redis publish of a policy invalidation.
+const piiPublishTimeout = 2 * time.Second
 
 // piiPolicyUnlicensedMessage is the message of the 403 that PII policy writes
 // get without the pii_governance feature.
@@ -132,8 +136,11 @@ func (h *Handler) refreshPIIPolicies(c fiber.Ctx) {
 	if h.PIIPolicies == nil {
 		return
 	}
-	err := h.PIIPolicies.Reload(c.Context(), func(ctx context.Context) ([]piipolicy.Entry, error) {
-		return h.DB.LoadPIIPolicyEntries(ctx, h.EncryptionKey)
+	if h.OnPIIPolicyRefresh != nil {
+		h.OnPIIPolicyRefresh()
+	}
+	err := h.PIIPolicies.Reload(c.Context(), func(ctx context.Context) (piipolicy.Snapshot, error) {
+		return h.DB.LoadPIIPolicySnapshot(ctx, h.EncryptionKey)
 	})
 	if err != nil {
 		h.Log.ErrorContext(c.Context(), "refresh pii policy cache", slog.String("error", err.Error()))
@@ -141,11 +148,23 @@ func (h *Handler) refreshPIIPolicies(c fiber.Ctx) {
 	if h.Redis == nil {
 		return
 	}
-	if err := h.Redis.PublishInvalidation(c.Context(), voidredis.ChannelPII, "reload"); err != nil {
-		h.Log.LogAttrs(c.Context(), slog.LevelWarn, "redis: publish pii invalidation failed",
+	// The publish gets its own context: the write is committed, so peers must
+	// hear about it even when the client has gone away.
+	pubCtx, cancel := context.WithTimeout(context.Background(), piiPublishTimeout)
+	defer cancel()
+	if err := h.Redis.PublishInvalidation(pubCtx, voidredis.ChannelPII, "reload"); err != nil {
+		h.Log.LogAttrs(pubCtx, slog.LevelWarn, "redis: publish pii invalidation failed",
 			slog.String("error", err.Error()),
 		)
 	}
+}
+
+// versionOf returns the version of a stored policy, 0 for none.
+func versionOf(p *db.PIIPolicy) int {
+	if p == nil {
+		return 0
+	}
+	return p.Version
 }
 
 // layerOf returns the merge layer of a stored policy, or nil for none.
@@ -359,15 +378,21 @@ func (h *Handler) PutOrgPIIPolicy(c fiber.Ctx) error {
 		sendPIIPolicyError(c, err)
 		return nil
 	}
+	current, curErr := h.storedOrgPIIPolicy(c, orgID)
+	if curErr != nil {
+		h.Log.ErrorContext(c.Context(), "put org pii policy: stored policy", slog.String("org_id", orgID), slog.String("error", curErr.Error()))
+		return apierror.InternalError(c, "failed to load PII policy")
+	}
 	stored, err := h.DB.PutPIIPolicy(c.Context(), h.EncryptionKey, db.PutPIIPolicyParams{
-		Scope:     db.PIIScopeOrg,
-		OrgID:     orgID,
-		Policy:    policy,
-		UpdatedBy: keyInfo.UserID,
+		Scope:           db.PIIScopeOrg,
+		OrgID:           orgID,
+		Policy:          policy,
+		UpdatedBy:       keyInfo.UserID,
+		ExpectedVersion: versionOf(current),
 	})
 	if err != nil {
-		status, msg := h.piiWriteFailure(c, "put org pii policy", orgID, err)
-		return apierror.Send(c, status, "pii_policy_write_failed", msg)
+		status, code, msg := h.piiWriteFailure(c, "put org pii policy", orgID, err)
+		return apierror.Send(c, status, code, msg)
 	}
 	h.refreshPIIPolicies(c)
 	return c.JSON(h.orgPIIResponse(orgID, stored))
@@ -522,31 +547,32 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 		sendPIIPolicyError(c, err)
 		return nil
 	}
-	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
+	current, curErr := h.storedTeamPIIPolicy(c, team.ID)
+	if curErr != nil {
+		h.Log.ErrorContext(c.Context(), "put team pii policy: stored policy", slog.String("team_id", team.ID), slog.String("error", curErr.Error()))
+		return apierror.InternalError(c, "failed to load PII policy")
+	}
+	if current != nil && !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
 		// Only an org admin loosens: a team admin may replace the stored team
 		// policy only with one that is at least as strict.
-		current, curErr := h.storedTeamPIIPolicy(c, team.ID)
-		if curErr != nil {
-			h.Log.ErrorContext(c.Context(), "put team pii policy: stored policy", slog.String("team_id", team.ID), slog.String("error", curErr.Error()))
-			return apierror.InternalError(c, "failed to load PII policy")
-		}
-		if current != nil {
-			if err := piipolicy.ValidateTeamNotLooser(current.Policy, policy); err != nil {
-				sendPIIPolicyError(c, err)
-				return nil
-			}
+		if err := piipolicy.ValidateTeamNotLooser(current.Policy, policy); err != nil {
+			sendPIIPolicyError(c, err)
+			return nil
 		}
 	}
+	// The write applies only while the stored version is the one validated
+	// against; a concurrent change makes it a 409 instead of a lost update.
 	stored, err := h.DB.PutPIIPolicy(c.Context(), h.EncryptionKey, db.PutPIIPolicyParams{
-		Scope:     db.PIIScopeTeam,
-		OrgID:     team.OrgID,
-		TeamID:    team.ID,
-		Policy:    policy,
-		UpdatedBy: keyInfo.UserID,
+		Scope:           db.PIIScopeTeam,
+		OrgID:           team.OrgID,
+		TeamID:          team.ID,
+		Policy:          policy,
+		UpdatedBy:       keyInfo.UserID,
+		ExpectedVersion: versionOf(current),
 	})
 	if err != nil {
-		status, msg := h.piiWriteFailure(c, "put team pii policy", team.ID, err)
-		return apierror.Send(c, status, "pii_policy_write_failed", msg)
+		status, code, msg := h.piiWriteFailure(c, "put team pii policy", team.ID, err)
+		return apierror.Send(c, status, code, msg)
 	}
 	h.refreshPIIPolicies(c)
 	withOrgTerms := auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin)
@@ -622,15 +648,16 @@ func (h *Handler) GetTeamPIIEffective(c fiber.Ctx) error {
 	return c.JSON(piiEffectiveResponse{Active: resp.Active, Effective: resp.Effective})
 }
 
-// piiWriteFailure maps a failed policy write to the status and message of the
-// response and logs unexpected failures.
-func (h *Handler) piiWriteFailure(c fiber.Ctx, op, id string, err error) (int, string) {
+// piiWriteFailure maps a failed policy write to the status, error code and
+// message of the response and logs unexpected failures. A lost optimistic
+// check (the policy changed after the caller read it) is a 409.
+func (h *Handler) piiWriteFailure(c fiber.Ctx, op, id string, err error) (int, string, string) {
 	switch {
 	case errors.Is(err, db.ErrConflict):
-		return fiber.StatusConflict, "the PII policy was changed concurrently, retry"
+		return fiber.StatusConflict, "pii_policy_conflict", "the PII policy was changed concurrently, reload and retry"
 	case errors.Is(err, db.ErrForeignKey):
-		return fiber.StatusNotFound, "organization or team not found"
+		return fiber.StatusNotFound, "not_found", "organization or team not found"
 	}
 	h.Log.ErrorContext(c.Context(), op, slog.String("id", id), slog.String("error", err.Error()))
-	return fiber.StatusInternalServerError, "failed to save PII policy"
+	return fiber.StatusInternalServerError, "pii_policy_write_failed", "failed to save PII policy"
 }

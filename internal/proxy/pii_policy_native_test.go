@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -194,42 +193,84 @@ func TestNewPIIFilter_ErrorReturnsNoFilter(t *testing.T) {
 	}
 }
 
-// TestPIIPolicyCache_ReloadDropsStaleSnapshot checks that a reload whose read
-// began earlier cannot replace the state of a later one.
-func TestPIIPolicyCache_ReloadDropsStaleSnapshot(t *testing.T) {
+// TestPIIPolicyCache_ReloadOrderedByDatabaseMark checks the install order is
+// decided by the state each snapshot was read at, not by who started first:
+// reader A starts first but reads after the commit, reader B reads before it
+// and installs first; A's newer snapshot must win. A stale snapshot that
+// arrives later must not replace it.
+func TestPIIPolicyCache_ReloadOrderedByDatabaseMark(t *testing.T) {
 	t.Parallel()
 	c := NewPIIPolicyCache(globalPolicy(false))
-	on := []piipolicy.Entry{entry("o1", "", piipolicy.Policy{Enabled: policyBoolPtr(true)}, 2)}
-	off := []piipolicy.Entry{entry("o1", "", piipolicy.Policy{}, 1)}
+	on := piipolicy.Snapshot{Version: 2, Entries: []piipolicy.Entry{entry("o1", "", piipolicy.Policy{Enabled: policyBoolPtr(true)}, 2)}}
+	off := piipolicy.Snapshot{Version: 1, Entries: []piipolicy.Entry{entry("o1", "", piipolicy.Policy{}, 1)}}
 
-	release := make(chan struct{})
-	done := make(chan error, 1)
+	aReady := make(chan struct{})
+	bDone := make(chan struct{})
+	aDone := make(chan error, 1)
 	go func() {
-		done <- c.Reload(context.Background(), func(context.Context) ([]piipolicy.Entry, error) {
-			<-release // a slow reader that saw the older state
-			return off, nil
+		aDone <- c.Reload(context.Background(), func(context.Context) (piipolicy.Snapshot, error) {
+			close(aReady)
+			<-bDone // A read after the commit but installs last
+			return on, nil
 		})
 	}()
-	// Wait until the slow reload has taken its sequence number.
-	for c.seq.Load() == 0 {
-		runtime.Gosched()
+	<-aReady // A started first
+	if err := c.Reload(context.Background(), func(context.Context) (piipolicy.Snapshot, error) { return off, nil }); err != nil {
+		t.Fatalf("B: %v", err)
 	}
-	if err := c.Reload(context.Background(), func(context.Context) ([]piipolicy.Entry, error) { return on, nil }); err != nil {
-		t.Fatalf("fast reload: %v", err)
+	if c.Resolve("o1", "", true).Enabled {
+		t.Fatal("B installed the state it read")
 	}
-	close(release)
-	if err := <-done; err != nil {
-		t.Fatalf("slow reload: %v", err)
+	close(bDone)
+	if err := <-aDone; err != nil {
+		t.Fatalf("A: %v", err)
 	}
 	if !c.Resolve("o1", "", true).Enabled {
-		t.Error("the older snapshot replaced the newer one")
+		t.Error("the newer snapshot of reader A must win")
+	}
+
+	if err := c.Reload(context.Background(), func(context.Context) (piipolicy.Snapshot, error) { return off, nil }); err != nil {
+		t.Fatalf("stale: %v", err)
+	}
+	if !c.Resolve("o1", "", true).Enabled {
+		t.Error("an older snapshot replaced a newer one")
+	}
+	if err := c.Reload(context.Background(), func(context.Context) (piipolicy.Snapshot, error) { return on, nil }); err != nil {
+		t.Fatalf("equal: %v", err)
+	}
+	if !c.Resolve("o1", "", true).Enabled {
+		t.Error("an equal snapshot is idempotent")
 	}
 
 	failing := errors.New("db down")
-	if err := c.Reload(context.Background(), func(context.Context) ([]piipolicy.Entry, error) { return nil, failing }); !errors.Is(err, failing) {
+	if err := c.Reload(context.Background(), func(context.Context) (piipolicy.Snapshot, error) { return piipolicy.Snapshot{}, failing }); !errors.Is(err, failing) {
 		t.Errorf("err = %v, want the fetch error", err)
 	}
 	if !c.Resolve("o1", "", true).Enabled {
 		t.Error("a failed reload must keep the installed snapshot")
+	}
+}
+
+// TestPIIPolicyCache_EqualMarkDeletedOwnerWins covers the one change the
+// version sum cannot see: deleting an org or team removes entries.
+func TestPIIPolicyCache_EqualMarkDeletedOwnerWins(t *testing.T) {
+	t.Parallel()
+	c := NewPIIPolicyCache(globalPolicy(false))
+	both := piipolicy.Snapshot{Version: 5, Entries: []piipolicy.Entry{
+		entry("o1", "", piipolicy.Policy{Enabled: policyBoolPtr(true)}, 3),
+		entry("o2", "", piipolicy.Policy{Enabled: policyBoolPtr(true)}, 2),
+	}}
+	one := piipolicy.Snapshot{Version: 5, Entries: both.Entries[:1]}
+	fetch := func(s piipolicy.Snapshot) func(context.Context) (piipolicy.Snapshot, error) {
+		return func(context.Context) (piipolicy.Snapshot, error) { return s, nil }
+	}
+	if err := c.Reload(context.Background(), fetch(one)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Reload(context.Background(), fetch(both)); err != nil {
+		t.Fatal(err)
+	}
+	if c.Resolve("o2", "", true).Enabled {
+		t.Error("a snapshot from before the owner was deleted replaced the newer one")
 	}
 }
