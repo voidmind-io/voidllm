@@ -104,8 +104,16 @@ func checkVerbatim(texts []string, originals []string, detectors []Detector) err
 	return nil
 }
 
+// allFinder is implemented by detectors that merge overlapping matches into one
+// span with one type. FindAll returns the matches before that, so that a
+// refusal decided by type cannot be lost to a match it overlaps.
+type allFinder interface {
+	FindAll(text string) ([]Span, error)
+}
+
 // structuredSpans returns the spans that the structured-identifier detectors
-// (every detector that is not name based, see IsNameBased) find in text.
+// (every detector that is not name based, see IsNameBased) find in text. Spans
+// can overlap, see allFinder.
 // Canonical pseudonyms are blanked out first, so a pseudonym issued by this
 // proxy never triggers one.
 func structuredSpans(detectors []Detector, text string) ([]Span, error) {
@@ -115,7 +123,11 @@ func structuredSpans(detectors []Detector, text string) ([]Span, error) {
 		if IsNameBased(d) {
 			continue
 		}
-		found, err := d.Find(scrubbed)
+		find := d.Find
+		if all, ok := d.(allFinder); ok {
+			find = all.FindAll
+		}
+		found, err := find(scrubbed)
 		if err != nil {
 			return nil, err
 		}
@@ -287,11 +299,8 @@ const minNumberDigits = 7
 func (w *nativeWalker) scanJSON(src string, depth int) (string, bool, error) {
 	return mapJSONStrings(src, func(v string, isKey bool) (string, bool, error) {
 		if isKey {
-			if hit, err := structuredHit(w.detectors, v); err != nil || hit {
-				return "", false, errNativeBody
-			}
-			if hit, err := modelKeyHit(w.detectors, v); err != nil || hit {
-				return "", false, errNativeBody
+			if err := w.key(v); err != nil {
+				return "", false, err
 			}
 			return v, false, nil
 		}
@@ -643,7 +652,7 @@ func (w *nativeWalker) messagesRequest(doc map[string]jsonx.RawMessage) (bool, e
 				return false, errNativeBody
 			}
 		default:
-			did, err = field(doc, k, w.leaves)
+			did, err = w.unknownField(doc, k)
 		}
 		if err != nil {
 			return false, err
@@ -910,7 +919,7 @@ func (w *nativeWalker) responsesRequest(doc map[string]jsonx.RawMessage) (bool, 
 				return false, errNativeBody
 			}
 		default:
-			did, err = field(doc, k, w.leaves)
+			did, err = w.unknownField(doc, k)
 		}
 		if err != nil {
 			return false, err
@@ -918,6 +927,29 @@ func (w *nativeWalker) responsesRequest(doc map[string]jsonx.RawMessage) (bool, 
 		changed = changed || did
 	}
 	return changed, nil
+}
+
+// unknownField scans a top-level field without dedicated handling. Its name is
+// judged like a nested one, unless it is a documented parameter.
+func (w *nativeWalker) unknownField(doc map[string]jsonx.RawMessage, k string) (bool, error) {
+	if !requestParameters[k] {
+		if err := w.key(k); err != nil {
+			return false, err
+		}
+	}
+	return field(doc, k, w.leaves)
+}
+
+// key refuses an object key that holds a structured identifier or a name the
+// model finds in it, because a key cannot be rewritten.
+func (w *nativeWalker) key(k string) error {
+	if hit, err := structuredHit(w.detectors, k); err != nil || hit {
+		return errNativeBody
+	}
+	if hit, err := modelKeyHit(w.detectors, k); err != nil || hit {
+		return errNativeBody
+	}
+	return nil
 }
 
 // responsesInput walks input: a string or an array of items.

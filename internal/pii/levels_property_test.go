@@ -2,6 +2,7 @@ package pii
 
 import (
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,6 +21,8 @@ var levelFragments = []string{
 	"181/815/08155", "HH AB 1234", "T22000129", "65170839J003", "A123456789", "756.9217.0769.85",
 	"+49 30 12345678", "030/1234567", "(212) 555-1234", "0170 12345678901",
 	"192.168.100.200", "2001:db8::1", "10115", "DE123456789", "a@b.example",
+	// A license plate an IP address overlaps.
+	"Kennzeichen B AB 2001:db8::1",
 }
 
 // levelCorpus returns texts that hold every fragment on its own and random
@@ -28,7 +31,7 @@ func levelCorpus() []string {
 	texts := append([]string(nil), levelFragments...)
 	rng := rand.New(rand.NewPCG(1, 2))
 	separators := []string{" ", " ", "", ": ", "/", "-", "."}
-	for range 250 {
+	for range 120 {
 		var b strings.Builder
 		for range 2 + rng.IntN(4) {
 			b.WriteString(levelFragments[rng.IntN(len(levelFragments))])
@@ -60,64 +63,105 @@ func maskedBytes(t *testing.T, detectors []Detector, texts []string) [][]bool {
 	return out
 }
 
+// levelResult is what one family selection does with the corpus: the bytes it
+// masks and, per text, what a check of verbatim text or of a number refuses.
+type levelResult struct {
+	masked [][]bool
+	// text is a structured hit other than an IP address, card a payment card
+	// number and number any hit, which refuses a number under a cued key.
+	text, card, number []bool
+}
+
+// runLevel builds the rules detector of opts and runs it over texts.
+func runLevel(t *testing.T, opts RulesOptions, texts []string) levelResult {
+	t.Helper()
+	rules, err := NewRulesDetector(opts)
+	if err != nil {
+		t.Fatalf("NewRulesDetector: %v", err)
+	}
+	r := levelResult{masked: maskedBytes(t, []Detector{rules}, texts)}
+	for _, text := range texts {
+		spans, err := structuredSpans([]Detector{rules}, text)
+		if err != nil {
+			t.Fatalf("structuredSpans: %v", err)
+		}
+		has := func(match func(string) bool) bool {
+			return slices.ContainsFunc(spans, func(s Span) bool { return match(s.Type) })
+		}
+		r.text = append(r.text, has(func(typ string) bool { return typ != "IP_ADDRESS" }))
+		r.card = append(r.card, has(func(typ string) bool { return typ == "CREDIT_CARD" }))
+		r.number = append(r.number, len(spans) > 0)
+	}
+	return r
+}
+
 // TestPolicyLevelsOnlyAddMatches checks, for every combination of families at
 // the global, organization and team level, that everything a level masks is
-// masked by the level below it. The one exception is an organization policy
-// while PII is off globally, which replaces the global defaults.
+// masked by the level below it, and that everything it refuses is refused
+// there. The one exception is an organization policy while PII is off globally,
+// which replaces the global defaults.
 func TestPolicyLevelsOnlyAddMatches(t *testing.T) {
 	t.Parallel()
 
 	texts := levelCorpus()
-	masked := map[Families][][]bool{}
-	coverage := func(e *piipolicy.Effective) [][]bool {
-		f := Families{
-			Checksums: e.Rules.Checksums, GermanIDs: e.Rules.GermanIDs, Names: e.Rules.Names,
+	names, err := NewNameDetector(nil)
+	if err != nil {
+		t.Fatalf("NewNameDetector: %v", err)
+	}
+	// Name rules only ever add matches and take no part in a refusal, so they
+	// run once and the rules detector once per selection without them.
+	named := maskedBytes(t, []Detector{names}, texts)
+	results := map[RulesOptions]levelResult{}
+	optionsOf := func(e *piipolicy.Effective) RulesOptions {
+		return RulesOptions{
+			Checksums: e.Rules.Checksums, GermanIDs: e.Rules.GermanIDs,
 			IPAddresses: e.Rules.IPAddresses, Inherited: e.Inherited,
 		}
-		if m, ok := masked[f]; ok {
-			return m
+	}
+	result := func(opts RulesOptions) levelResult {
+		r, ok := results[opts]
+		if !ok {
+			r = runLevel(t, opts, texts)
+			results[opts] = r
 		}
-		rules, err := NewRulesDetector(RulesOptions{
-			Checksums: f.Checksums, GermanIDs: f.GermanIDs, IPAddresses: f.IPAddresses, Inherited: f.Inherited,
-		})
-		if err != nil {
-			t.Fatalf("NewRulesDetector: %v", err)
-		}
-		detectors := []Detector{rules}
-		if f.Names {
-			names, err := NewNameDetector(nil)
-			if err != nil {
-				t.Fatalf("NewNameDetector: %v", err)
-			}
-			detectors = append(detectors, names)
-		}
-		masked[f] = maskedBytes(t, detectors, texts)
-		return masked[f]
+		return r
 	}
 
-	type pair struct{ parent, child Families }
-	checked := map[pair]bool{}
-	familiesOf := func(e *piipolicy.Effective) Families {
-		return Families{
-			Checksums: e.Rules.Checksums, GermanIDs: e.Rules.GermanIDs, Names: e.Rules.Names,
-			IPAddresses: e.Rules.IPAddresses, Inherited: e.Inherited,
-		}
+	type level struct {
+		rules RulesOptions
+		names bool
 	}
-	check := func(level string, parent, child *piipolicy.Effective) {
-		p := pair{familiesOf(parent), familiesOf(child)}
+	type pair struct{ parent, child level }
+	checked := map[pair]bool{}
+	check := func(name string, parent, child *piipolicy.Effective) {
+		p := pair{level{optionsOf(parent), parent.Rules.Names}, level{optionsOf(child), child.Rules.Names}}
 		if checked[p] {
 			return
 		}
 		checked[p] = true
-		above, below := coverage(parent), coverage(child)
-		for i := range texts {
-			for k := range above[i] {
-				if above[i][k] && !below[i][k] {
-					t.Errorf("%s level: parent %+v, child %+v: byte %d of %q is no longer masked",
-						level, p.parent, p.child, k, texts[i])
+		above, below := result(p.parent.rules), result(p.child.rules)
+		fail := func(what, text string) {
+			t.Errorf("%s level: parent %+v, child %+v: %s of %q is lost", name, p.parent, p.child, what, text)
+		}
+		for i, text := range texts {
+			for k := range text {
+				masked := above.masked[i][k] || p.parent.names && named[i][k]
+				if masked && !below.masked[i][k] && (!p.child.names || !named[i][k]) {
+					fail("a masked byte", text)
 					return
 				}
 			}
+			switch {
+			case above.text[i] && !below.text[i]:
+				fail("the refusal of verbatim text", text)
+			case above.card[i] && !below.card[i]:
+				fail("the refusal of a number", text)
+			case above.number[i] && !below.number[i]:
+				fail("the refusal of a number under a cued key", text)
+			default:
+				continue
+			}
+			return
 		}
 	}
 

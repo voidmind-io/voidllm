@@ -168,6 +168,50 @@ var errPIIUnsupported = errors.New("request feature unsupported with pii anonymi
 // piiUnsupportedMessage is the static client message for errPIIUnsupported.
 const piiUnsupportedMessage = "context compaction is not supported while PII anonymization is active for this model"
 
+// anonymizeRefusal returns the outcome of a hop whose body the anonymizer did
+// not produce, or nil when err is nil.
+func anonymizeRefusal(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, pii.ErrDetectorUnavailable):
+		return errPIIDetectorUnavailable
+	case errors.Is(err, pii.ErrNativeUnsupported):
+		return errPIIUnsupported
+	case errors.Is(err, pii.ErrTokenInput):
+		return errTokenInputNotAnonymizable
+	}
+	return errPIIAnonymizeFailed
+}
+
+// refusalAnswer is the response to a request PII anonymization keeps from
+// every destination.
+type refusalAnswer struct {
+	status  int
+	code    string
+	message string
+	// blocked reports whether the refusal counts as blocked by PII policy.
+	blocked bool
+}
+
+// piiRefusal returns the answer for err. ok is false when err is not a PII
+// outcome. The live route and the preview share it.
+func piiRefusal(err error) (answer refusalAnswer, ok bool) {
+	switch {
+	case errors.Is(err, errPIIUnsupported):
+		return refusalAnswer{fiber.StatusUnprocessableEntity, "pii_policy", piiUnsupportedMessage, true}, true
+	case errors.Is(err, errPIIDetectorUnavailable):
+		return refusalAnswer{fiber.StatusServiceUnavailable, "pii_detector_unavailable", piiDetectorUnavailableMessage, true}, true
+	case errors.Is(err, errPIIAnonymizeFailed):
+		return refusalAnswer{fiber.StatusUnprocessableEntity, "pii_policy", "request rejected by PII policy", true}, true
+	case errors.Is(err, errAttachmentsNotAnonymizable):
+		return refusalAnswer{fiber.StatusBadRequest, "attachments_not_anonymizable", attachmentsNotAnonymizableMessage, false}, true
+	case errors.Is(err, errTokenInputNotAnonymizable):
+		return refusalAnswer{fiber.StatusBadRequest, "token_input_not_anonymizable", tokenInputNotAnonymizableMessage, true}, true
+	}
+	return refusalAnswer{}, false
+}
+
 // errUpstreamFailed records that an upstream answered a hop with a retryable
 // failure whose response was discarded to continue the fallback chain.
 var errUpstreamFailed = errors.New("upstream failed")
@@ -535,11 +579,12 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// a Deployment is passed as the first argument. We capture currentModel
 	// by reference so the closure always sees the active hop's model.
 	//
-	// When anonymization applies but the request carries content the
-	// anonymizer cannot inspect (attachments such as images and PDFs, or token
-	// ids in place of text), the hop is refused: the original must not be sent
-	// and the anonymized body would not protect it. The scan runs at most once
-	// and only when anonymization would apply.
+	// When anonymization applies but the request holds something the
+	// anonymizer cannot inspect or judge (see uncheckableContent), the hop is
+	// refused: the original must not be sent and the anonymized body would not
+	// protect it. The check runs at most once, only when anonymization would
+	// apply, and always on the body as the client sent it, because the model
+	// rewrite of a fallback hop would drop repeated keys.
 	//
 	// Anonymization itself runs lazily, on the first hop that needs it and
 	// after that check, so a request with such content is never
@@ -547,6 +592,9 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// that require anonymization: a non-anonymizing fallback is still tried.
 	// Fail-closed: a hop that requires anonymization never receives the
 	// original body, whatever the reason anonymization is unavailable.
+	clientBody := body
+	// anonDropped names the drop_params anonBody was built without.
+	var anonDropped string
 	var (
 		contentScanned bool
 		contentErr     error
@@ -569,7 +617,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			return nil
 		}
 		if !contentScanned {
-			contentErr = uncheckableContent(format, body)
+			contentErr = uncheckableContent(format, clientBody)
 			contentScanned = true
 		}
 		return contentErr
@@ -581,21 +629,18 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		if err := contentBlocked(dep); err != nil {
 			return nil, err
 		}
-		if !anonDone {
-			anonBody, anonErr = anonymizeBody(c.Context(), piiFilter, format, body)
-			anonDone = true
+		// Parameters this target drops are not sent, so they take no part in
+		// whether the body can be anonymized. A fallback model that drops
+		// others needs its own body.
+		if dropped := strings.Join(currentModel.DropParams, ","); piiSetupErr == nil && (!anonDone || dropped != anonDropped) {
+			anonBody, anonErr = anonymizeBody(c.Context(), piiFilter, format, withoutParams(body, currentModel.DropParams))
+			anonDone, anonDropped = true, dropped
 			if anonErr == nil && p.PIISystemHint {
 				anonBody = p.withSystemHint(c.Context(), format, anonBody)
 			}
 		}
-		if errors.Is(anonErr, pii.ErrDetectorUnavailable) {
-			return nil, errPIIDetectorUnavailable
-		}
-		if errors.Is(anonErr, pii.ErrNativeUnsupported) {
-			return nil, errPIIUnsupported
-		}
-		if anonErr != nil {
-			return nil, errPIIAnonymizeFailed
+		if err := anonymizeRefusal(anonErr); err != nil {
+			return nil, err
 		}
 		return anonBody, nil
 	}
@@ -765,29 +810,11 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 				return apierror.SendProxy(c, fiber.StatusBadRequest,
 					"bad_request", "endpoint not supported for this model")
 			}
-			if errors.Is(finalErr, errPIIUnsupported) {
-				recordPIIBlocked()
-				return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
-					"pii_policy", piiUnsupportedMessage)
-			}
-			if errors.Is(finalErr, errPIIDetectorUnavailable) {
-				recordPIIBlocked()
-				return apierror.SendProxy(c, fiber.StatusServiceUnavailable,
-					"pii_detector_unavailable", piiDetectorUnavailableMessage)
-			}
-			if errors.Is(finalErr, errPIIAnonymizeFailed) {
-				recordPIIBlocked()
-				return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
-					"pii_policy", "request rejected by PII policy")
-			}
-			if errors.Is(finalErr, errAttachmentsNotAnonymizable) {
-				return apierror.SendProxy(c, fiber.StatusBadRequest,
-					"attachments_not_anonymizable", attachmentsNotAnonymizableMessage)
-			}
-			if errors.Is(finalErr, errTokenInputNotAnonymizable) {
-				recordPIIBlocked()
-				return apierror.SendProxy(c, fiber.StatusBadRequest,
-					"token_input_not_anonymizable", tokenInputNotAnonymizableMessage)
+			if answer, ok := piiRefusal(finalErr); ok {
+				if answer.blocked {
+					recordPIIBlocked()
+				}
+				return apierror.SendProxy(c, answer.status, answer.code, answer.message)
 			}
 			if errors.Is(finalErr, errBedrockCredentials) {
 				return apierror.SendProxy(c, fiber.StatusBadGateway, "upstream_unavailable", bedrockCredentialsMessage)
@@ -899,12 +926,13 @@ func (p *ProxyHandler) tryModel(
 	// the model has no multi-deployment configuration, synthesize a single
 	// candidate from the model's own fields so the retry loop is uniform.
 	var candidates []Deployment
+	// blockedErr is why deployments were left out for this request's content.
+	var blockedErr error
 	if p.Router != nil && len(model.Deployments) > 0 {
 		// Drop deployments that must not serve this request's content before
 		// the router orders them and applies MaxRetries, so blocked
 		// deployments cannot crowd out eligible ones. A model left with none
 		// sends nothing.
-		var blockedErr error
 		kept := dropBlockedDeployments(&model, func(d Deployment) bool {
 			err := contentBlocked(d)
 			if err != nil {
@@ -935,6 +963,9 @@ func (p *ProxyHandler) tryModel(
 		// for the client and never decides eligibility.
 		lastErr, skipErr, reportErr error
 	)
+	// A deployment left out for its content is a policy skip, also when the
+	// remaining ones turn out to be unavailable: the next model may serve it.
+	skipErr = blockedErr
 
 	for i, d := range candidates {
 		depKey := deploymentKey(model.Name, d.Name)
@@ -3153,6 +3184,30 @@ func mutateRequestBody(body []byte, canonicalModel string, injectUsage bool, dro
 		return out
 	}
 	return body
+}
+
+// withoutParams returns body without the top-level members names, and body
+// itself when it has none of them or is not a JSON object.
+func withoutParams(body []byte, names []string) []byte {
+	if len(names) == 0 {
+		return body
+	}
+	var doc map[string]jsonx.RawMessage
+	if jsonx.Unmarshal(body, &doc) != nil {
+		return body
+	}
+	before := len(doc)
+	for _, name := range names {
+		delete(doc, name)
+	}
+	if len(doc) == before {
+		return body
+	}
+	out, err := jsonx.Marshal(doc)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 // isFallbackEligible reports whether a failure on one model should trigger a

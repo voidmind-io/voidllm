@@ -1,17 +1,10 @@
 package pii
 
-import (
-	"bytes"
-	"errors"
-	"strings"
+import "strings"
 
-	"github.com/voidmind-io/voidllm/internal/jsonx"
-)
-
-// ErrTokenInput is returned when a request holds token ids where text is
-// expected. Token ids can be turned back into the text they encode, and the
-// detectors cannot read them, so such a request is never anonymized.
-var ErrTokenInput = errors.New("pii: token ids cannot be anonymized")
+// promptEmbedsField is the field and content part type vLLM takes prompt
+// embeddings under, a serialized tensor in place of text.
+const promptEmbedsField = "prompt_embeds"
 
 // tokenInputFields lists the top-level request fields that carry content and
 // could hold it as token ids: the embeddings "input", the completions
@@ -23,56 +16,97 @@ var tokenInputFields = []string{
 	"tokens", "token_ids", "prompt_token_ids", "input_ids",
 }
 
+// nestedContentFields lists further top-level fields whose objects can hold
+// token ids under one of tokenIDNames.
+var nestedContentFields = []string{"items", "messages", "kv_transfer_params"}
+
+// tokenIDNames are the member names that hold token ids wherever they appear in
+// a content field.
+var tokenIDNames = []string{"token_ids", "prompt_token_ids", "input_ids"}
+
 // maxTokenInputDepth bounds the array nesting followed while looking for token
 // ids. A deeper value counts as holding them.
 const maxTokenInputDepth = 8
 
-// HasTokenInput reports whether a request body holds token ids in a field of
-// tokenInputFields: an array with a number in it, at any array depth. It
-// reports false for a body that is not a JSON object, which the anonymizer
-// rejects itself.
-func HasTokenInput(body []byte) bool {
-	var doc map[string]jsonx.RawMessage
-	if jsonx.Unmarshal(body, &doc) != nil {
-		return false
-	}
-	return docHasTokenInput(doc)
-}
-
-// docHasTokenInput is HasTokenInput on a parsed body. Field names are compared
-// case-insensitively, because some upstreams decode them that way.
-func docHasTokenInput(doc map[string]jsonx.RawMessage) bool {
-	for key, value := range doc {
-		for _, field := range tokenInputFields {
-			if strings.EqualFold(key, field) && arrayHoldsNumber(value, 0) {
-				return true
-			}
+// HasTokenInput reports whether the body holds token ids or prompt embeddings:
+// an array with a number in it in one of tokenInputFields, or a prompt_embeds
+// field. With nested set, objects inside content fields are searched for
+// tokenIDNames and prompt embeddings too, which only the OpenAI shaped formats
+// accept. Field names are compared case-insensitively, because some upstreams
+// decode them that way.
+func (d *Document) HasTokenInput(nested bool) bool {
+	root := &d.Root
+	for i, key := range root.Keys {
+		value := &root.Values[i]
+		content := foldIn(key, tokenInputFields)
+		if content && value.holdsNumber(0) {
+			return true
+		}
+		if strings.EqualFold(key, promptEmbedsField) && !value.empty() {
+			return true
+		}
+		if nested && (content || foldIn(key, nestedContentFields)) && value.hidesTokens() {
+			return true
 		}
 	}
 	return false
 }
 
-// arrayHoldsNumber reports whether raw is an array that holds a number,
-// directly or in nested arrays. Objects are not descended into. A value that
-// cannot be checked counts as holding one.
-func arrayHoldsNumber(raw jsonx.RawMessage, depth int) bool {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '[' {
+// foldIn reports whether name equals one of names, ignoring letter case.
+func foldIn(name string, names []string) bool {
+	for _, n := range names {
+		if strings.EqualFold(name, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// empty reports whether n is null, "" or [], which stand for an unset field.
+func (n *Node) empty() bool {
+	switch n.Kind {
+	case NodeNull:
+		return true
+	case NodeString:
+		return n.Text == ""
+	case NodeArray:
+		return len(n.Values) == 0
+	}
+	return false
+}
+
+// holdsNumber reports whether n is an array that holds a number, directly or in
+// nested arrays. Objects are not descended into.
+func (n *Node) holdsNumber(depth int) bool {
+	if n.Kind != NodeArray {
 		return false
 	}
 	if depth >= maxTokenInputDepth {
 		return true
 	}
-	var elements []jsonx.RawMessage
-	if jsonx.Unmarshal(trimmed, &elements) != nil {
-		return true
-	}
-	for _, element := range elements {
-		e := bytes.TrimSpace(element)
-		if len(e) == 0 {
-			continue
+	for i := range n.Values {
+		if n.Values[i].Kind == NodeNumber || n.Values[i].holdsNumber(depth+1) {
+			return true
 		}
-		if e[0] == '-' || (e[0] >= '0' && e[0] <= '9') || arrayHoldsNumber(e, depth+1) {
+	}
+	return false
+}
+
+// hidesTokens reports whether an object in n, at any depth, holds token ids
+// under one of tokenIDNames or holds prompt embeddings.
+func (n *Node) hidesTokens() bool {
+	for i := range n.Values {
+		value := &n.Values[i]
+		if n.Kind == NodeObject {
+			key := n.Keys[i]
+			switch {
+			case foldIn(key, tokenIDNames) && value.holdsNumber(0),
+				strings.EqualFold(key, promptEmbedsField) && !value.empty(),
+				strings.EqualFold(key, "type") && value.Kind == NodeString && value.Text == promptEmbedsField:
+				return true
+			}
+		}
+		if value.hidesTokens() {
 			return true
 		}
 	}

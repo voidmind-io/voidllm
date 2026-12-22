@@ -1,10 +1,7 @@
 package proxy
 
 import (
-	"bytes"
-	stdjson "encoding/json"
 	"errors"
-	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -49,24 +46,31 @@ var (
 var errAttachmentsNotAnonymizable = errors.New("attachments cannot be anonymized")
 
 // errTokenInputNotAnonymizable marks a deployment skipped because PII
-// anonymization applies to it while the request holds token ids. They can be
-// turned back into text the anonymizer never saw, so the request must not
-// reach such a destination. No response has been written when it is returned.
+// anonymization applies to it while the request holds token ids or prompt
+// embeddings. They can be turned back into text the anonymizer never saw, so
+// the request must not reach such a destination. No response has been written
+// when it is returned.
 var errTokenInputNotAnonymizable = errors.New("token input cannot be anonymized")
 
 // tokenInputNotAnonymizableMessage is the static client message for
 // errTokenInputNotAnonymizable.
-const tokenInputNotAnonymizableMessage = "token id input cannot be anonymized; send text instead of token ids"
+const tokenInputNotAnonymizableMessage = "token ids and prompt embeddings cannot be anonymized; send text instead of token ids"
 
 // uncheckableContent returns why a request body of format f cannot be
-// anonymized, errAttachmentsNotAnonymizable or errTokenInputNotAnonymizable,
-// and nil when all of its content is text.
+// anonymized, or nil: errAttachmentsNotAnonymizable for media,
+// errTokenInputNotAnonymizable for token ids and errPIIAnonymizeFailed for
+// repeated keys. The body is parsed once for all of them. It fails closed: a
+// body that cannot be parsed counts as carrying attachments.
 func uncheckableContent(f apiFormat, body []byte) error {
-	if bodyHasAttachments(f, body) {
+	doc, err := pii.ParseDocument(body)
+	switch {
+	case err != nil || hasMedia(f, &doc.Root):
 		return errAttachmentsNotAnonymizable
-	}
-	if pii.HasTokenInput(body) {
+	// Only the OpenAI shaped endpoints take token ids inside objects.
+	case doc.HasTokenInput(!f.native()):
 		return errTokenInputNotAnonymizable
+	case doc.DuplicateKeys:
+		return errPIIAnonymizeFailed
 	}
 	return nil
 }
@@ -241,110 +245,6 @@ func (a attachment) toAnthropicBlock() anthropicContentBlock {
 		blockType = "document"
 	}
 	return anthropicContentBlock{Type: blockType, Source: src, docName: a.filename}
-}
-
-// chatBodyHasAttachments reports whether a chat completions request body holds
-// a non-text content part (image_url, input_image, file, audio or any other
-// media type) in any message. The body is always parsed, because a byte scan
-// for type names is bypassed by JSON unicode escapes. Keys are read with the
-// same exact-match semantics as the PII anonymizer, never with case-insensitive
-// struct decoding. It fails closed: a body, message or part that cannot be
-// parsed, an object holding a duplicate or case-variant spelling of a key that
-// matters ("messages", "content", "type"), or a "type" that is not a string
-// counts as carrying attachments. Callers only run it for hops where
-// anonymization applies.
-func chatBodyHasAttachments(body []byte) bool {
-	doc, suspicious, err := scanObject(body, "messages")
-	if err != nil || suspicious {
-		return true
-	}
-	rawMessages, ok := doc["messages"]
-	if !ok {
-		return false
-	}
-	var messages []stdjson.RawMessage
-	if jsonx.Unmarshal(rawMessages, &messages) != nil {
-		return true
-	}
-	for _, rawMsg := range messages {
-		msg, suspicious, err := scanObject(rawMsg, "content")
-		if err != nil || suspicious {
-			return true
-		}
-		content := bytes.TrimSpace(msg["content"])
-		if len(content) == 0 || content[0] != '[' {
-			continue
-		}
-		var parts []stdjson.RawMessage
-		if jsonx.Unmarshal(content, &parts) != nil {
-			return true
-		}
-		for _, rawPart := range parts {
-			part, suspicious, err := scanObject(rawPart, "type")
-			if err != nil || suspicious {
-				return true
-			}
-			var typ string
-			if jsonx.Unmarshal(part["type"], &typ) != nil || typ != "text" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// errMalformedObject is the fixed error scanObject returns for malformed JSON;
-// decoder errors can quote input bytes and are never propagated.
-var errMalformedObject = errors.New("malformed JSON object")
-
-// scanObject reads the members of the JSON object raw with exact key matching.
-// suspicious is true when a key listed in watch occurs more than once, or when
-// any key equals a watched key case-insensitively without being identical to
-// it. err is non-nil when raw is not a JSON object.
-func scanObject(raw []byte, watch ...string) (fields map[string]stdjson.RawMessage, suspicious bool, err error) {
-	dec := stdjson.NewDecoder(bytes.NewReader(raw))
-	tok, err := dec.Token()
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil, false, io.EOF
-		}
-		return nil, false, errMalformedObject
-	}
-	if d, ok := tok.(stdjson.Delim); !ok || d != '{' {
-		return nil, false, errors.New("not an object")
-	}
-	fields = make(map[string]stdjson.RawMessage)
-	for dec.More() {
-		keyTok, err := dec.Token()
-		if err != nil {
-			return nil, false, errMalformedObject
-		}
-		key, ok := keyTok.(string)
-		if !ok {
-			return nil, false, errors.New("bad key")
-		}
-		var val stdjson.RawMessage
-		if err := dec.Decode(&val); err != nil {
-			return nil, false, errMalformedObject
-		}
-		for _, w := range watch {
-			if strings.EqualFold(key, w) && key != w {
-				suspicious = true
-			}
-		}
-		if _, dup := fields[key]; dup {
-			for _, w := range watch {
-				if key == w {
-					suspicious = true
-				}
-			}
-		}
-		fields[key] = val
-	}
-	if _, err := dec.Token(); err != nil {
-		return nil, false, errMalformedObject
-	}
-	return fields, suspicious, nil
 }
 
 // bedrockDocNamer assigns Converse document names. Bedrock restricts names to

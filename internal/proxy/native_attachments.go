@@ -1,10 +1,10 @@
 package proxy
 
 import (
-	"bytes"
-	stdjson "encoding/json"
+	"slices"
+	"strings"
 
-	"github.com/voidmind-io/voidllm/internal/jsonx"
+	"github.com/voidmind-io/voidllm/internal/pii"
 )
 
 // nativeMediaTypes lists the content block, part and item types of the native
@@ -24,113 +24,199 @@ var nativeMediaTypes = map[string]bool{
 	"computer_call_output": true,
 }
 
+// scoreContentFields are the rerank and score request fields that take text or,
+// for vLLM, an object with a "content" list of parts.
+var scoreContentFields = []string{"query", "queries", "documents", "data_1", "data_2", "text_1", "text_2", "items"}
+
+// scoreMediaParts are the part types, and the member names that stand for one,
+// that carry media in such a list.
+var scoreMediaParts = []string{
+	"image_url", "video_url", "audio_url", "input_audio", "file",
+	"image_embeds", "audio_embeds", "video_embeds",
+}
+
 // maxAttachmentScanDepth bounds the nesting followed while looking for media in
 // tool results.
 const maxAttachmentScanDepth = 8
 
-// bodyHasAttachments reports whether a request body of format f holds media
-// that cannot be anonymized. Chat bodies are checked by chatBodyHasAttachments,
-// the native formats by the block walkers below. Like chatBodyHasAttachments it
-// fails closed: a body that cannot be parsed counts as carrying attachments.
-func bodyHasAttachments(f apiFormat, body []byte) bool {
+// hasMedia reports whether a request body of format f holds media that cannot
+// be anonymized. Keys are read with the same exact-match semantics as the PII
+// anonymizer. It fails closed: a message, block or part of an unexpected shape,
+// an ambiguous key that matters, or a "type" that is not a string counts as
+// media.
+func hasMedia(f apiFormat, root *pii.Node) bool {
+	if root.Kind != pii.NodeObject {
+		return true
+	}
 	switch f {
 	case formatMessages:
-		return messagesBodyHasAttachments(body)
+		return messagesHaveMedia(root)
 	case formatResponses:
-		return responsesBodyHasAttachments(body)
+		return responsesHaveMedia(root)
 	}
-	return chatBodyHasAttachments(body)
+	return chatHasMedia(root) || scoreHasMedia(root)
 }
 
-// messagesBodyHasAttachments reports whether an Anthropic Messages request holds
-// an image or document block in its system prompt or messages, including blocks
-// nested in tool results.
-func messagesBodyHasAttachments(body []byte) bool {
-	doc, suspicious, err := scanObject(body, "messages", "system")
-	if err != nil || suspicious {
-		return true
+// messageList returns the elements of the "messages" member. ok is false when
+// the member is neither a list nor unset.
+func messageList(root *pii.Node) (messages []pii.Node, ok bool) {
+	m := root.Member("messages")
+	if m == nil || m.Kind == pii.NodeNull {
+		return nil, true
 	}
-	if raw, ok := doc["system"]; ok && contentHasMedia(raw, 0) {
-		return true
+	if m.Kind != pii.NodeArray {
+		return nil, false
 	}
-	rawMessages, ok := doc["messages"]
-	if !ok {
-		return false
-	}
-	var messages []stdjson.RawMessage
-	if jsonx.Unmarshal(rawMessages, &messages) != nil {
-		return true
-	}
-	for _, rawMsg := range messages {
-		msg, suspicious, err := scanObject(rawMsg, "content")
-		if err != nil || suspicious {
-			return true
-		}
-		if contentHasMedia(msg["content"], 0) {
-			return true
-		}
-	}
-	return false
+	return m.Values, true
 }
 
-// responsesBodyHasAttachments reports whether an OpenAI Responses request holds
-// an image, file, audio or screenshot item or part in its input.
-func responsesBodyHasAttachments(body []byte) bool {
-	doc, suspicious, err := scanObject(body, "input")
-	if err != nil || suspicious {
+// chatHasMedia reports whether an OpenAI shaped request holds a content part
+// other than text in any message.
+func chatHasMedia(root *pii.Node) bool {
+	messages, ok := messageList(root)
+	if !ok || root.Ambiguous("messages") {
 		return true
 	}
-	raw := bytes.TrimSpace(doc["input"])
-	if len(raw) == 0 || raw[0] != '[' {
-		return false
-	}
-	var items []stdjson.RawMessage
-	if jsonx.Unmarshal(raw, &items) != nil {
-		return true
-	}
-	for _, rawItem := range items {
-		item, suspicious, err := scanObject(rawItem, "type", "content", "output")
-		if err != nil || suspicious {
+	for i := range messages {
+		msg := &messages[i]
+		if msg.Kind != pii.NodeObject || msg.Ambiguous("content") {
 			return true
 		}
-		if rawType, ok := item["type"]; ok {
-			var typ string
-			if jsonx.Unmarshal(rawType, &typ) != nil || nativeMediaTypes[typ] {
+		content := msg.Member("content")
+		if content == nil || content.Kind != pii.NodeArray {
+			continue
+		}
+		for j := range content.Values {
+			part := &content.Values[j]
+			if part.Kind != pii.NodeObject || part.Ambiguous("type") {
+				return true
+			}
+			typ := part.Member("type")
+			if typ == nil || typ.Kind != pii.NodeString || typ.Text != "text" {
 				return true
 			}
 		}
-		if contentHasMedia(item["content"], 0) || contentHasMedia(item["output"], 0) {
+	}
+	return false
+}
+
+// scoreHasMedia reports whether a rerank or score request holds a media part.
+// Other objects, such as documents with metadata, do not count.
+func scoreHasMedia(root *pii.Node) bool {
+	for i, key := range root.Keys {
+		if slices.ContainsFunc(scoreContentFields, func(f string) bool { return strings.EqualFold(f, key) }) &&
+			holdsMediaPart(&root.Values[i]) {
 			return true
 		}
 	}
 	return false
 }
 
-// contentHasMedia reports whether raw, a content value that is a string, absent
-// or an array of blocks, holds a media block at any depth up to
-// maxAttachmentScanDepth. A value that cannot be parsed counts as media.
-func contentHasMedia(raw stdjson.RawMessage, depth int) bool {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '[' {
+// holdsMediaPart reports whether v, one input of a rerank or score request or a
+// list of them, has a "content" list with a media part.
+func holdsMediaPart(v *pii.Node) bool {
+	if v.Kind == pii.NodeArray {
+		for i := range v.Values {
+			if holdsMediaPart(&v.Values[i]) {
+				return true
+			}
+		}
+		return false
+	}
+	for i, key := range v.Keys {
+		content := &v.Values[i]
+		if !strings.EqualFold(key, "content") || content.Kind != pii.NodeArray {
+			continue
+		}
+		for j := range content.Values {
+			part := &content.Values[j]
+			for k, name := range part.Keys {
+				if slices.Contains(scoreMediaParts, strings.ToLower(name)) {
+					return true
+				}
+				typ := &part.Values[k]
+				if strings.EqualFold(name, "type") && slices.Contains(scoreMediaParts, typ.Text) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// messagesHaveMedia reports whether an Anthropic Messages request holds an
+// image or document block in its system prompt or messages, including blocks
+// nested in tool results.
+func messagesHaveMedia(root *pii.Node) bool {
+	messages, ok := messageList(root)
+	if !ok || root.Ambiguous("messages", "system") || contentHasMedia(root.Member("system"), 0) {
+		return true
+	}
+	for i := range messages {
+		msg := &messages[i]
+		if msg.Kind != pii.NodeObject || msg.Ambiguous("content") || contentHasMedia(msg.Member("content"), 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// responsesHaveMedia reports whether an OpenAI Responses request holds an
+// image, file, audio or screenshot item or part in its input.
+func responsesHaveMedia(root *pii.Node) bool {
+	if root.Ambiguous("input") {
+		return true
+	}
+	input := root.Member("input")
+	if input == nil || input.Kind != pii.NodeArray {
+		return false
+	}
+	for i := range input.Values {
+		item := &input.Values[i]
+		if item.Kind != pii.NodeObject || item.Ambiguous("type", "content", "output") {
+			return true
+		}
+		if typ := item.Member("type"); typ != nil && isMediaType(typ) {
+			return true
+		}
+		if contentHasMedia(item.Member("content"), 0) || contentHasMedia(item.Member("output"), 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// isMediaType reports whether the "type" value typ names media or is not a
+// string at all. null stands for no type.
+func isMediaType(typ *pii.Node) bool {
+	switch typ.Kind {
+	case pii.NodeNull:
+		return false
+	case pii.NodeString:
+		return nativeMediaTypes[typ.Text]
+	}
+	return true
+}
+
+// contentHasMedia reports whether v, a content value that is a string, unset
+// (nil) or a list of blocks, holds a media block at any depth up to
+// maxAttachmentScanDepth.
+func contentHasMedia(v *pii.Node, depth int) bool {
+	if v == nil || v.Kind != pii.NodeArray {
 		return false
 	}
 	if depth >= maxAttachmentScanDepth {
 		return true
 	}
-	var blocks []stdjson.RawMessage
-	if jsonx.Unmarshal(trimmed, &blocks) != nil {
-		return true
-	}
-	for _, rawBlock := range blocks {
-		block, suspicious, err := scanObject(rawBlock, "type", "content")
-		if err != nil || suspicious {
+	for i := range v.Values {
+		block := &v.Values[i]
+		if block.Kind != pii.NodeObject || block.Ambiguous("type", "content") {
 			return true
 		}
-		var typ string
-		if jsonx.Unmarshal(block["type"], &typ) != nil || nativeMediaTypes[typ] {
+		if typ := block.Member("type"); typ == nil || isMediaType(typ) {
 			return true
 		}
-		if contentHasMedia(block["content"], depth+1) {
+		if contentHasMedia(block.Member("content"), depth+1) {
 			return true
 		}
 	}

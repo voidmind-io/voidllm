@@ -113,8 +113,8 @@ func TestChatBodyHasAttachments(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := chatBodyHasAttachments([]byte(tc.body)); got != tc.want {
-				t.Errorf("chatBodyHasAttachments = %v, want %v", got, tc.want)
+			if got := uncheckableContent(formatChat, []byte(tc.body)) == errAttachmentsNotAnonymizable; got != tc.want {
+				t.Errorf("attachments = %v, want %v", got, tc.want)
 			}
 		})
 	}

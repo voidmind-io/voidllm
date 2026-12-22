@@ -40,10 +40,14 @@ func TestTokenInputIsRejected(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := HasTokenInput([]byte(tc.body)); got != tc.want {
+			doc, err := ParseDocument([]byte(tc.body))
+			if err != nil {
+				t.Fatalf("ParseDocument: %v", err)
+			}
+			if got := doc.HasTokenInput(true); got != tc.want {
 				t.Errorf("HasTokenInput = %v, want %v", got, tc.want)
 			}
-			_, err := newTestFilter(t).AnonymizeJSON([]byte(tc.body))
+			_, err = newTestFilter(t).AnonymizeJSON([]byte(tc.body))
 			if got := errors.Is(err, ErrTokenInput); got != tc.want {
 				t.Errorf("AnonymizeJSON error = %v, want ErrTokenInput: %v", err, tc.want)
 			}

@@ -179,8 +179,30 @@ type candidate struct {
 
 // Find returns the non-overlapping spans of all recognizers. When matches
 // overlap, the higher confidence wins, then a cue word hit, then the longer
-// match, then the earlier recognizer. It never returns an error.
+// match, then the earlier recognizer. The matches of several family selections
+// are merged into their union. It never returns an error.
 func (d *RulesDetector) Find(text string) ([]Span, error) {
+	spans, err := d.FindAll(text)
+	if err != nil || d.layers == 1 {
+		return spans, err
+	}
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].Start != spans[j].Start {
+			return spans[i].Start < spans[j].Start
+		}
+		if spans[i].End != spans[j].End {
+			return spans[i].End > spans[j].End
+		}
+		return spans[i].Type < spans[j].Type
+	})
+	return deOverlap(spans), nil
+}
+
+// FindAll returns the matches of every family selection, resolved within each
+// selection but not merged across them, so spans of different selections can
+// overlap. What a selection matches here keeps its type. It never returns an
+// error.
+func (d *RulesDetector) FindAll(text string) ([]Span, error) {
 	var cands []candidate
 	sc := newScanState(text)
 	for _, g := range d.groups {
@@ -218,7 +240,7 @@ func (d *RulesDetector) Find(text string) ([]Span, error) {
 }
 
 // resolveLayers resolves the candidates of every family selection on their own
-// and returns the union of the results.
+// and returns the results one after the other.
 func (d *RulesDetector) resolveLayers(cands []candidate, textLen int) []Span {
 	var spans []Span
 	own := make([]candidate, 0, len(cands))
@@ -235,16 +257,7 @@ func (d *RulesDetector) resolveLayers(cands []candidate, textLen int) []Span {
 		}
 		spans = append(spans, resolveCandidates(absorbOverlaps(own), textLen)...)
 	}
-	sort.Slice(spans, func(i, j int) bool {
-		if spans[i].Start != spans[j].Start {
-			return spans[i].Start < spans[j].Start
-		}
-		if spans[i].End != spans[j].End {
-			return spans[i].End > spans[j].End
-		}
-		return spans[i].Type < spans[j].Type
-	})
-	return deOverlap(spans)
+	return spans
 }
 
 // absorbOverlaps widens every candidate that grows to the union of itself and

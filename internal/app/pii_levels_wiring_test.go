@@ -85,3 +85,29 @@ func TestPIIWiring_LowerLevelNeverUnmasks(t *testing.T) {
 		})
 	}
 }
+
+// TestPIIWiring_LowerLevelNeverTurnsARefusalIntoForwarding sends reasoning the
+// proxy can only forward verbatim or refuse. A team that adds IP detection must
+// not get it forwarded, although the IP address overlaps the license plate the
+// organization level matches.
+func TestPIIWiring_LowerLevelNeverTurnsARefusalIntoForwarding(t *testing.T) {
+	t.Parallel()
+
+	yes := true
+	addIPs := piipolicy.Entry{OrgID: "org-1", TeamID: "team-1", Layer: piipolicy.Layer{
+		Policy: piipolicy.Policy{Rules: &piipolicy.RulesPolicy{IPAddresses: &yes}}, Version: 1,
+	}}
+	body := `{"model":"test-model","input":[{"type":"reasoning","summary":[{"type":"summary_text","text":"Kennzeichen B AB 2001:db8::1"}]}]}`
+	for name, entries := range map[string][]piipolicy.Entry{"organization": nil, "team": {addIPs}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			a, up := newPIIPolicyApp(t, config.PIIConfig{Enabled: &yes}, entries, true)
+			key := issueTunnelTestKey(t, a, auth.KeyInfo{ID: "key-r", OrgID: "org-1", TeamID: "team-1", Role: "member"})
+			status, _, resp := previewRequest(t, a.proxyApp, "/v1/responses", key, body)
+			if status != http.StatusUnprocessableEntity || up.last() != "" {
+				t.Errorf("status = %d body %s, upstream %q, want 422 and nothing sent", status, resp, up.last())
+			}
+		})
+	}
+}

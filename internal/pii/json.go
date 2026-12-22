@@ -2,7 +2,6 @@ package pii
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"regexp"
 	"sort"
@@ -57,85 +56,35 @@ var exemptTopLevelFields = map[string]bool{
 	"model": true,
 }
 
-// hasDuplicateKeys reports whether body contains a JSON object (at any level of
-// nesting) that has at least one duplicated key. It uses encoding/json's
-// token-streaming decoder (stdlib, no CGO). Duplicate keys are rejected because
-// JSON decoders that retain the first value rather than the last (or vice-versa)
-// can disagree on the effective content, enabling smuggling attacks where PII
-// appears in a first-occurrence key that the map-based scanner does not see but
-// the upstream LLM does.
-//
-// Returns (true, nil) when a duplicate is found, (false, nil) on a clean
-// document, and (false, err) when the token stream is malformed (the caller
-// should treat this as fail-closed regardless).
-func hasDuplicateKeys(body []byte) (bool, error) {
-	dec := json.NewDecoder(strings.NewReader(string(body)))
-	return scanForDuplicateKeys(dec)
+// requestParameters are the documented top-level parameter names of the request
+// shapes that have no dedicated handling. Their values are scanned like any
+// other field.
+var requestParameters = map[string]bool{
+	"best_of": true, "context_management": true, "dimensions": true, "echo": true,
+	"encoding_format": true, "frequency_penalty": true, "include": true, "instructions": true,
+	"logprobs": true, "max_completion_tokens": true, "max_output_tokens": true, "max_tokens": true,
+	"metadata": true, "modalities": true, "n": true, "parallel_tool_calls": true, "prediction": true,
+	"presence_penalty": true, "reasoning": true, "reasoning_effort": true, "response_format": true,
+	"return_documents": true, "seed": true, "service_tier": true, "stop_sequences": true,
+	"store": true, "stream": true, "stream_options": true, "suffix": true, "temperature": true,
+	"text": true, "thinking": true, "top_k": true, "top_logprobs": true, "top_n": true, "top_p": true,
+	"truncation": true, "verbosity": true, "web_search_options": true,
+	"audio": true, "background": true, "cache_control": true, "container": true,
+	"max_tool_calls": true, "output_config": true, "prompt_cache_key": true,
+	"prompt_cache_retention": true, "safety_identifier": true,
 }
 
-// scanForDuplicateKeys reads tokens from dec to walk a single JSON value and
-// returns true on the first duplicate object key found at any nesting depth.
-// It is called recursively for nested objects and array elements.
-func scanForDuplicateKeys(dec *json.Decoder) (bool, error) {
-	tok, err := dec.Token()
+// hasDuplicateKeys reports whether body holds a JSON object, at any depth,
+// that repeats a key. Decoders that keep the first value and decoders that keep
+// the last disagree about such a body, so PII could sit in the value the
+// scanner does not see while the upstream reads it. A malformed body is an
+// error, which the caller treats as fail-closed as well.
+func hasDuplicateKeys(body []byte) (bool, error) {
+	doc, err := ParseDocument(body)
 	if err != nil {
 		return false, err
 	}
-
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		// Scalar value (string, number, bool, null): no keys to check.
-		return false, nil
-	}
-
-	switch delim {
-	case '{':
-		seen := make(map[string]struct{})
-		for dec.More() {
-			// Read the key token.
-			keyTok, err := dec.Token()
-			if err != nil {
-				return false, err
-			}
-			key, ok := keyTok.(string)
-			if !ok {
-				return false, errors.New("expected string key in JSON object")
-			}
-			if _, exists := seen[key]; exists {
-				return true, nil
-			}
-			seen[key] = struct{}{}
-			// Recurse into the value.
-			dup, err := scanForDuplicateKeys(dec)
-			if err != nil {
-				return false, err
-			}
-			if dup {
-				return true, nil
-			}
-		}
-		// Consume the closing '}'.
-		if _, err := dec.Token(); err != nil {
-			return false, err
-		}
-
-	case '[':
-		for dec.More() {
-			dup, err := scanForDuplicateKeys(dec)
-			if err != nil {
-				return false, err
-			}
-			if dup {
-				return true, nil
-			}
-		}
-		// Consume the closing ']'.
-		if _, err := dec.Token(); err != nil {
-			return false, err
-		}
-	}
-
-	return false, nil
+	return doc.DuplicateKeys, nil
 }
 
 // anonymizeWithDetectors replaces PII in all PII-bearing string fields of an
@@ -162,7 +111,7 @@ func scanForDuplicateKeys(dec *json.Decoder) (bool, error) {
 // Embeddings:
 //   - top-level "input" (string or array-of-strings)
 //
-// A body with token ids in a field that carries content (see HasTokenInput) is
+// A body with token ids in a field that carries content (see Document.HasTokenInput) is
 // rejected with ErrTokenInput.
 //
 // All request shapes:
@@ -241,17 +190,17 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 	// earlier duplicate that the scanner does not see. Fail-closed here eliminates
 	// the window; the !touched original-return path is also safe because dup-key
 	// bodies are rejected before reaching it.
-	if dup, dupErr := hasDuplicateKeys(body); dupErr != nil || dup {
+	parsed, err := ParseDocument(body)
+	if err != nil || parsed.DuplicateKeys {
 		return nil, errors.New("pii: request body could not be processed for anonymization")
 	}
-
 	var doc map[string]jsonx.RawMessage
 	if err := jsonx.Unmarshal(body, &doc); err != nil || doc == nil {
 		// A JSON null body or a non-object body cannot be scanned: fail-closed.
 		return nil, errors.New("pii: request body could not be processed for anonymization")
 	}
 
-	if docHasTokenInput(doc) {
+	if parsed.HasTokenInput(true) {
 		return nil, ErrTokenInput
 	}
 
@@ -506,7 +455,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 
 	// ── completions "prompt" and embeddings "input" ─────────────────────────
 	// Each is a string or an array of strings. Token ids are rejected above
-	// (see HasTokenInput), and every other shape is rejected here, so nothing
+	// (see Document.HasTokenInput), and every other shape is rejected here, so nothing
 	// is forwarded unscanned.
 	for _, field := range []string{"prompt", "input"} {
 		raw, ok := doc[field]
@@ -1265,6 +1214,15 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 	}
 	sort.Strings(unknownKeys)
 	for _, key := range unknownKeys {
+		// A key cannot be rewritten: PII in one refuses the request, as it
+		// does for nested keys. The parameter names every client sends are
+		// not judged, so that a word list cannot refuse all requests.
+		if !requestParameters[key] {
+			hit, err := fns.key(key)
+			if err != nil || hit {
+				return nil, errors.New("pii: request body could not be processed for anonymization")
+			}
+		}
 		raw := doc[key]
 		scanned, did, err := scanStringLeaves(raw, fns)
 		if err != nil {
