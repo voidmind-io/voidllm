@@ -2115,6 +2115,55 @@ definitions:
         description: Version is the policy's write counter, 0 when none is stored.
         type: integer
     type: object
+  internal_api_admin.piiStatsDay:
+    properties:
+      count:
+        description: Count is the number of PII values replaced.
+        type: integer
+      day:
+        description: Day is the UTC date, YYYY-MM-DD.
+        type: string
+      type:
+        description: Type is the PII type.
+        type: string
+    type: object
+  internal_api_admin.piiStatsResponse:
+    properties:
+      daily:
+        description: Daily holds the counts per UTC day and type, for charts.
+        items:
+          $ref: '#/definitions/internal_api_admin.piiStatsDay'
+        type: array
+      from:
+        description: From is the start of the range (RFC3339, UTC), floored to the
+          hour.
+        type: string
+      group_by:
+        description: 'GroupBy is the grouping of Totals: type, team or model.'
+        type: string
+      to:
+        description: To is the exclusive end of the range (RFC3339, UTC).
+        type: string
+      total:
+        description: Total is the sum of all counts in the range.
+        type: integer
+      totals:
+        description: Totals holds the counts per group, largest first.
+        items:
+          $ref: '#/definitions/internal_api_admin.piiStatsTotal'
+        type: array
+    type: object
+  internal_api_admin.piiStatsTotal:
+    properties:
+      count:
+        description: Count is the number of PII values replaced.
+        type: integer
+      key:
+        description: |-
+          Key is the group: a PII type, a team id (empty for requests without a
+          team) or a model name, depending on group_by.
+        type: string
+    type: object
   internal_api_admin.priceSuggestion:
     properties:
       current:
@@ -7047,6 +7096,70 @@ paths:
       summary: Get effective organization PII policy
       tags:
       - pii
+  /orgs/{org_id}/pii/stats:
+    get:
+      description: 'Returns how many PII values were replaced in the organization''s
+        requests, grouped by type, team or model, plus a per-day series per type.
+        Counts only: the values themselves are never stored. The range defaults to
+        the last 30 days and is limited to 400 days. Requires the pii_governance license
+        feature.'
+      parameters:
+      - description: Organization ID
+        in: path
+        name: org_id
+        required: true
+        type: string
+      - description: 'Start of the range (RFC3339), default 30 days before to. Floored
+          to the hour: the bucket containing from counts'
+        in: query
+        name: from
+        type: string
+      - description: Exclusive end of the range (RFC3339), default now. The bucket
+          containing to counts only if to is past its start
+        in: query
+        name: to
+        type: string
+      - default: type
+        description: 'Grouping of totals: type, team or model'
+        enum:
+        - type
+        - team
+        - model
+        in: query
+        name: group_by
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.piiStatsResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Get organization PII statistics
+      tags:
+      - pii
   /orgs/{org_id}/service-accounts:
     get:
       description: Returns a cursor-paginated list of service accounts. Members only
@@ -8841,6 +8954,68 @@ paths:
       security:
       - BearerAuth: []
       summary: Get effective team PII policy
+      tags:
+      - pii
+  /teams/{team_id}/pii/stats:
+    get:
+      description: 'Returns how many PII values were replaced in the team''s requests,
+        grouped by type or model, plus a per-day series per type. Counts only: the
+        values themselves are never stored. The range defaults to the last 30 days
+        and is limited to 400 days. Requires the pii_governance license feature.'
+      parameters:
+      - description: Team ID
+        in: path
+        name: team_id
+        required: true
+        type: string
+      - description: 'Start of the range (RFC3339), default 30 days before to. Floored
+          to the hour: the bucket containing from counts'
+        in: query
+        name: from
+        type: string
+      - description: Exclusive end of the range (RFC3339), default now. The bucket
+          containing to counts only if to is past its start
+        in: query
+        name: to
+        type: string
+      - default: type
+        description: 'Grouping of totals: type or model'
+        enum:
+        - type
+        - model
+        in: query
+        name: group_by
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.piiStatsResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Get team PII statistics
       tags:
       - pii
   /usage:

@@ -29,6 +29,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/pii"
 	"github.com/voidmind-io/voidllm/internal/usage"
 )
 
@@ -74,7 +75,7 @@ func loggedCostEstimate(t *testing.T, pricing config.PricingConfig, ui UsageInfo
 	keyInfo := &auth.KeyInfo{ID: "cost-key", KeyType: "user_key", OrgID: "cost-org"}
 	model := Model{Name: "cost-model", Pricing: pricing}
 
-	h.logUsageEvent(keyInfo, model, ui, 100, nil, 200, "req-cost", model.Name)
+	h.logUsageEvent(keyInfo, model, ui, 100, nil, 200, "req-cost", model.Name, pii.TypeCounts{})
 
 	// Stop() drains and flushes synchronously before returning.
 	ul.Stop()
@@ -252,7 +253,7 @@ func TestLogUsageEvent_NilKeyInfoNoOp(t *testing.T) {
 	h.UsageLogger = ul
 
 	model := Model{Name: "cost-model", Pricing: config.PricingConfig{InputPer1M: 10, OutputPer1M: 30}}
-	h.logUsageEvent(nil, model, UsageInfo{PromptTokens: 100, CompletionTokens: 50, TotalTokens: 150}, 10, nil, 200, "req-nil", model.Name)
+	h.logUsageEvent(nil, model, UsageInfo{PromptTokens: 100, CompletionTokens: 50, TotalTokens: 150}, 10, nil, 200, "req-nil", model.Name, pii.TypeCounts{})
 
 	ul.Stop()
 

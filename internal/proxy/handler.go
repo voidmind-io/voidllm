@@ -598,6 +598,16 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		return anonBody, nil
 	}
 
+	// onBuilt receives the final body of every request about to be sent, after
+	// drop_params and the adapter. For a hop that anonymizes it counts the
+	// pseudonyms in that body, so only what is forwarded is counted. The last
+	// request built is the one that answered.
+	onBuilt := func(dep Deployment, final []byte) {
+		if piiFilter != nil && shouldAnonymize(dep, currentModel) {
+			piiFilter.RecordForwarded(final)
+		}
+	}
+
 	// Per-model timeout overrides the global stream duration limit when set.
 	// Recomputed on each iteration in case the fallback model has a different timeout.
 	effectiveStreamDur := p.effectiveStreamDuration(c, maxStreamDur, currentModel)
@@ -633,7 +643,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		// effective provider. This is the fix for VULN-001: the body selection
 		// must happen inside the deployment loop, not at the loop's call site.
 		var reportErr error
-		resp, cancelUpstream, adapter, usedDep, lastErr, lastStatus, reportErr, tryErr = p.tryModel(c, currentModel, pickBody, attachmentBlocked, envelope, maxRespBody)
+		resp, cancelUpstream, adapter, usedDep, lastErr, lastStatus, reportErr, tryErr = p.tryModel(c, currentModel, pickBody, attachmentBlocked, envelope, maxRespBody, onBuilt)
 		finalErr = mergeRoutingErr(finalErr, reportErr)
 		if tryErr != nil {
 			// tryModel wrote an error response to c (errResponseSent) or
@@ -754,14 +764,17 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 					"bad_request", "endpoint not supported for this model")
 			}
 			if errors.Is(finalErr, errPIIUnsupported) {
+				recordPIIBlocked()
 				return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
 					"pii_policy", piiUnsupportedMessage)
 			}
 			if errors.Is(finalErr, errPIIDetectorUnavailable) {
+				recordPIIBlocked()
 				return apierror.SendProxy(c, fiber.StatusServiceUnavailable,
 					"pii_detector_unavailable", piiDetectorUnavailableMessage)
 			}
 			if errors.Is(finalErr, errPIIAnonymizeFailed) {
+				recordPIIBlocked()
 				return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
 					"pii_policy", "request rejected by PII policy")
 			}
@@ -785,6 +798,12 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// holds no pseudonyms of an earlier, failed attempt.
 	if piiFilter != nil && !shouldAnonymize(usedDep, currentModel) {
 		piiFilter = nil
+	}
+	// Statistics follow the same rule: the counts describe the final body of the
+	// hop that answered (see onBuilt). A hop that answered without
+	// anonymization contributes nothing.
+	if piiFilter != nil {
+		recordPIIForwarded(piiFilter.Counts())
 	}
 
 	if isStreamingResponse(resp, adapter) {
@@ -832,6 +851,9 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 // response body before failing over to the next candidate, so a stalling or
 // endlessly streaming upstream cannot block failover indefinitely.
 //
+// onBuilt receives the final body of each request just before it is sent, with
+// the deployment it is for.
+//
 // Return values:
 //   - resp: the upstream response, or nil if all candidates failed.
 //   - cancel: the cancel func for the upstream request context. Non-nil only
@@ -853,6 +875,7 @@ func (p *ProxyHandler) tryModel(
 	attachmentBlocked func(dep Deployment) bool,
 	envelope requestEnvelope,
 	maxRespBody int,
+	onBuilt func(dep Deployment, final []byte),
 ) (*http.Response, context.CancelFunc, Adapter, Deployment, error, int, error, error) {
 	// Drop deployments that cannot serve this endpoint before the router
 	// orders them and applies its retry limit, so an incompatible deployment
@@ -967,7 +990,7 @@ func (p *ProxyHandler) tryModel(
 		}
 
 		var buildErr error
-		req, cancelUpstream, currentAdapter, buildErr = p.buildUpstreamRequest(c, m, effectiveBody, envelope)
+		req, cancelUpstream, currentAdapter, buildErr = p.buildUpstreamRequest(c, m, effectiveBody, envelope, func(final []byte) { onBuilt(d, final) })
 		if buildErr != nil {
 			if errors.Is(buildErr, errBedrockCredentials) {
 				// Credential failure is an availability failure of this
@@ -1507,10 +1530,11 @@ func (p *ProxyHandler) resolveModel(c fiber.Ctx, keyInfo *auth.KeyInfo, modelNam
 // buildUpstreamRequest constructs the outbound HTTP request for the upstream
 // provider. It validates the path, selects and applies the provider adapter,
 // transforms the body, builds the URL, creates the request with a dedicated
-// context, and sets all required headers. It returns the ready-to-send request,
+// context, and sets all required headers. onBody, when non-nil, receives the
+// final request body (after drop_params and the adapter) before it is sent. It returns the ready-to-send request,
 // a cancel function for its context, the adapter (needed later for response
 // transformation), or an API error response and error for Handle to propagate.
-func (p *ProxyHandler) buildUpstreamRequest(c fiber.Ctx, model Model, body []byte, envelope requestEnvelope) (*http.Request, context.CancelFunc, Adapter, error) {
+func (p *ProxyHandler) buildUpstreamRequest(c fiber.Ctx, model Model, body []byte, envelope requestEnvelope, onBody func([]byte)) (*http.Request, context.CancelFunc, Adapter, error) {
 	upstreamPath := path.Clean(strings.TrimPrefix(c.Path(), "/v1/"))
 
 	if !isAllowedPath(upstreamPath) {
@@ -1597,6 +1621,10 @@ func (p *ProxyHandler) buildUpstreamRequest(c fiber.Ctx, model Model, body []byt
 			}
 			return nil, nil, nil, errResponseSent
 		}
+	}
+
+	if onBody != nil {
+		onBody(modifiedBody)
 	}
 
 	var upstreamURL string
@@ -2557,7 +2585,13 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			if streamIncomplete {
 				eventStatusCode = http.StatusBadGateway
 			}
-			p.logUsageEvent(keyInfo, servedModel(model, usedDep), streamUI, durationMS, ttftMS, eventStatusCode, requestID, requestedModelName)
+			// Stored PII counts cover requests whose upstream answered 2xx and
+			// whose stream completed.
+			piiCounts := filter.Counts()
+			if streamIncomplete || respStatusCode < 200 || respStatusCode >= 300 {
+				piiCounts = pii.TypeCounts{}
+			}
+			p.logUsageEvent(keyInfo, servedModel(model, usedDep), streamUI, durationMS, ttftMS, eventStatusCode, requestID, requestedModelName, piiCounts)
 		}
 
 		metrics.ProxyDurationSeconds.WithLabelValues(model.Name, "true").Observe(time.Since(startTime).Seconds())
@@ -2717,7 +2751,11 @@ func (p *ProxyHandler) handleBufferedResponse(c fiber.Ctx, resp *http.Response, 
 				)
 			}
 		}
-		p.logUsageEvent(keyInfo, servedModel(model, usedDep), ui, durationMS, &ttftMS, resp.StatusCode, requestID, requestedModelName)
+		p.logUsageEvent(keyInfo, servedModel(model, usedDep), ui, durationMS, &ttftMS, resp.StatusCode, requestID, requestedModelName, filter.Counts())
+	} else if p.UsageLogger != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		// count_tokens writes no usage event, but an anonymized request is still
+		// a forwarded one: its PII counts are stored on their own.
+		p.logPIICounts(keyInfo, servedModel(model, usedDep), filter.Counts())
 	}
 
 	metrics.ProxyDurationSeconds.WithLabelValues(model.Name, "false").Observe(time.Since(startTime).Seconds())
@@ -2732,11 +2770,13 @@ func (p *ProxyHandler) handleBufferedResponse(c fiber.Ctx, resp *http.Response, 
 // requestID is the per-request trace ID from the request ID middleware; it must
 // be captured from the Fiber context before Handle returns because the context
 // is recycled by fasthttp after the handler exits.
+// piiCounts is the number of PII values replaced in the forwarded body, per type;
+// zero when anonymization did not apply to the hop that answered.
 // requestedModelName is the canonical name the client originally asked for; equal
 // to model.ConcreteID() when no fallback occurred. Usage events record the
 // concrete model id (the requested id for a pattern entry); metrics keep the
 // entry name so label cardinality stays bounded.
-func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui UsageInfo, durationMS int, ttftMS *int, statusCode int, requestID string, requestedModelName string) {
+func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui UsageInfo, durationMS int, ttftMS *int, statusCode int, requestID string, requestedModelName string, piiCounts pii.TypeCounts) {
 	if keyInfo == nil {
 		return
 	}
@@ -2787,6 +2827,7 @@ func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui Usag
 		ServiceAccountID:   keyInfo.ServiceAccountID,
 		ModelName:          model.ConcreteID(),
 		RequestedModelName: requestedModelName,
+		PIIModelName:       model.Name,
 		PromptTokens:       ui.PromptTokens,
 		CompletionTokens:   ui.CompletionTokens,
 		TotalTokens:        ui.TotalTokens,
@@ -2799,12 +2840,28 @@ func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui Usag
 		StatusCode:         statusCode,
 		RequestID:          requestID,
 		TokenRateScopes:    scopeLimitsFromKeyInfo(keyInfo).TokenRateScopes(scopesFromKeyInfo(keyInfo)),
+		PIICounts:          piiCounts,
 	})
 
 	metrics.TokensTotal.WithLabelValues(model.Name, "prompt").Add(float64(ui.PromptTokens))
 	metrics.TokensTotal.WithLabelValues(model.Name, "completion").Add(float64(ui.CompletionTokens))
 	metrics.TokensTotal.WithLabelValues(model.Name, "cached_read").Add(float64(ui.CachedReadTokens))
 	metrics.TokensTotal.WithLabelValues(model.Name, "cache_write").Add(float64(ui.CacheWriteTokens))
+}
+
+// logPIICounts enqueues the PII counts of a request that has no usage event.
+// It is a no-op without keyInfo or without counts.
+func (p *ProxyHandler) logPIICounts(keyInfo *auth.KeyInfo, model Model, counts pii.TypeCounts) {
+	if keyInfo == nil || counts.Total() == 0 {
+		return
+	}
+	p.UsageLogger.Log(usage.Event{
+		OrgID:        keyInfo.OrgID,
+		TeamID:       keyInfo.TeamID,
+		PIIModelName: model.Name,
+		PIICounts:    counts,
+		PIIOnly:      true,
+	})
 }
 
 // servedModel returns m with the provider of the deployment that served the

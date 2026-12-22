@@ -154,6 +154,9 @@ type Filter struct {
 	// itself JSON (tool call arguments) so a restored value containing quotes or
 	// backslashes cannot break the surrounding JSON.
 	argsReplacer *strings.Replacer
+	// counts is the number of replaced values in the body that was forwarded,
+	// per statistics category. It holds numbers only; see RecordForwarded.
+	counts TypeCounts
 }
 
 // AnonymizeJSON replaces PII found in PII-bearing fields of an

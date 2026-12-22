@@ -249,6 +249,7 @@ These are registered in `internal/api/admin/routes.go`. Most of them are in the 
 - Org SSO: `/api/v1/orgs/:org_id/sso` and `/sso/test`, plus `GET /api/v1/settings/sso` for the global configuration.
 - Budget alerts (Pro): `GET` and `POST /api/v1/orgs/:org_id/budget-alerts`, `PATCH` and `DELETE /api/v1/orgs/:org_id/budget-alerts/:id`, `POST .../:id/test` and `GET /api/v1/orgs/:org_id/budget-alerts/events`. See the [Budget Alerts guide](../guides/budget-alerts.md).
 - PII policies (Pro): `GET`, `PUT` and `DELETE` on `/api/v1/orgs/:org_id/pii-policy` and `/api/v1/teams/:team_id/pii-policy`, and `GET` on `.../pii-policy/effective`. See [Per-organization and per-team policies](../security/pii.md#per-organization-and-per-team-policies-pro).
+- PII statistics (Pro): `GET /api/v1/orgs/:org_id/pii/stats` (org admin) and `GET /api/v1/teams/:team_id/pii/stats` (team admin), with `from`, `to` and `group_by`. Counts only. See [Statistics](../security/pii.md#statistics).
 - License: `GET /api/v1/license` and `PUT /api/v1/settings/license`.
 - `GET /api/v1/system/update-check` for the cached update status, open to any authenticated key.
 

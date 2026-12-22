@@ -5828,6 +5828,94 @@ const docTemplate = `{
                 }
             }
         },
+        "/orgs/{org_id}/pii/stats": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns how many PII values were replaced in the organization's requests, grouped by type, team or model, plus a per-day series per type. Counts only: the values themselves are never stored. The range defaults to the last 30 days and is limited to 400 days. Requires the pii_governance license feature.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pii"
+                ],
+                "summary": "Get organization PII statistics",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Organization ID",
+                        "name": "org_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Start of the range (RFC3339), default 30 days before to. Floored to the hour: the bucket containing from counts",
+                        "name": "from",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Exclusive end of the range (RFC3339), default now. The bucket containing to counts only if to is past its start",
+                        "name": "to",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "type",
+                            "team",
+                            "model"
+                        ],
+                        "type": "string",
+                        "default": "type",
+                        "description": "Grouping of totals: type, team or model",
+                        "name": "group_by",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.piiStatsResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/orgs/{org_id}/service-accounts": {
             "get": {
                 "security": [
@@ -8492,6 +8580,93 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.piiEffectiveResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/teams/{team_id}/pii/stats": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns how many PII values were replaced in the team's requests, grouped by type or model, plus a per-day series per type. Counts only: the values themselves are never stored. The range defaults to the last 30 days and is limited to 400 days. Requires the pii_governance license feature.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pii"
+                ],
+                "summary": "Get team PII statistics",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Team ID",
+                        "name": "team_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Start of the range (RFC3339), default 30 days before to. Floored to the hour: the bucket containing from counts",
+                        "name": "from",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Exclusive end of the range (RFC3339), default now. The bucket containing to counts only if to is past its start",
+                        "name": "to",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "type",
+                            "model"
+                        ],
+                        "type": "string",
+                        "default": "type",
+                        "description": "Grouping of totals: type or model",
+                        "name": "group_by",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.piiStatsResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
                     },
                     "401": {
@@ -11641,6 +11816,71 @@ const docTemplate = `{
                 "version": {
                     "description": "Version is the policy's write counter, 0 when none is stored.",
                     "type": "integer"
+                }
+            }
+        },
+        "internal_api_admin.piiStatsDay": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "description": "Count is the number of PII values replaced.",
+                    "type": "integer"
+                },
+                "day": {
+                    "description": "Day is the UTC date, YYYY-MM-DD.",
+                    "type": "string"
+                },
+                "type": {
+                    "description": "Type is the PII type.",
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.piiStatsResponse": {
+            "type": "object",
+            "properties": {
+                "daily": {
+                    "description": "Daily holds the counts per UTC day and type, for charts.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_api_admin.piiStatsDay"
+                    }
+                },
+                "from": {
+                    "description": "From is the start of the range (RFC3339, UTC), floored to the hour.",
+                    "type": "string"
+                },
+                "group_by": {
+                    "description": "GroupBy is the grouping of Totals: type, team or model.",
+                    "type": "string"
+                },
+                "to": {
+                    "description": "To is the exclusive end of the range (RFC3339, UTC).",
+                    "type": "string"
+                },
+                "total": {
+                    "description": "Total is the sum of all counts in the range.",
+                    "type": "integer"
+                },
+                "totals": {
+                    "description": "Totals holds the counts per group, largest first.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_api_admin.piiStatsTotal"
+                    }
+                }
+            }
+        },
+        "internal_api_admin.piiStatsTotal": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "description": "Count is the number of PII values replaced.",
+                    "type": "integer"
+                },
+                "key": {
+                    "description": "Key is the group: a PII type, a team id (empty for requests without a\nteam) or a model name, depending on group_by.",
+                    "type": "string"
                 }
             }
         },
