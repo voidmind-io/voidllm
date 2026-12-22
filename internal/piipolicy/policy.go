@@ -204,7 +204,7 @@ type NER struct {
 // Global is the PII configuration of voidllm.yaml, the floor of every
 // effective policy.
 type Global struct {
-	// Enabled reports whether PII anonymization is on globally.
+	// Enabled reports whether the PII filter is on globally.
 	Enabled bool
 	// Rules is the global rule family selection.
 	Rules Rules

@@ -4,13 +4,13 @@ description: "Opt-in identifier pseudonymization for outbound prompts - what it 
 section: security
 order: 3
 ---
-# PII Pseudonymization
-
 <a id="pii-anonymization"></a>
+
+# PII Pseudonymization
 
 VoidLLM can replace personal identifiers in outbound prompts with deterministic pseudonyms before the request reaches an external provider, and restore the original values in the response. The provider never sees the real identifier; your client sees its own data unchanged.
 
-This is **pseudonymization, not anonymization**, as the GDPR uses the terms (Art. 4(5)). The mapping between pseudonyms and original values exists only in the memory of the VoidLLM process while the request is handled; it is not stored. The pseudonyms are derived with a secret of your installation, so whoever holds that secret can check whether a known value belongs to a pseudonym, and the text around a pseudonym can still point to a person. Pseudonymized data can therefore still be personal data, and the rules for personal data can still apply to what the provider receives.
+This is **pseudonymization, not anonymization**, as the GDPR uses the terms (Art. 4(5)). The mapping between pseudonyms and original values exists only in the memory of the VoidLLM process while the request is handled; it is not stored. The pseudonyms are derived from a secret of your installation, the organization id, the type and the value, so whoever has the secret together with the organization id and the type can check whether a known value belongs to a pseudonym, and the text around a pseudonym can still point to a person. Pseudonymized data can therefore still be personal data, and the rules for personal data can still apply to what the provider receives.
 
 This is **opt-in and off by default** (`settings.pii.enabled`).
 
@@ -38,7 +38,7 @@ settings:
       names: false
 ```
 
-- **Check what is active.** At startup the log has one line, `pii filter enabled`, with the flags `checksums`, `german_ids`, `names`, `ip_addresses`, `system_hint` and the number of custom patterns. It never contains any content.
+- **Check what is active.** At startup the log has one line, `pii filter enabled`, with the flags `checksums`, `german_ids`, `names`, `ip_addresses`, `system_hint` and the number of custom patterns. It never contains any content. Earlier versions logged `pii anonymization enabled`; adjust log filters or alerts that match on that text.
 - The word lists (`gazetteer.packs`) are unchanged and stay opt-in by name.
 
 > **Read the [limits](#what-it-does-not-protect) section before enabling this.** Identifier pseudonymization is frequently misunderstood, and the wrong mental model creates false confidence.
@@ -220,7 +220,7 @@ Each catalog model is a signed OCI artifact on `ghcr.io/voidmind-io/models/<id>`
 
 The digest is the trust anchor and is part of the signed VoidLLM binary, so VoidLLM needs no signature library for this. The cosign signature of the artifact is for you: see [Verify a model](#verify-a-model).
 
-The helper starts after the model is verified. While the model downloads, `/readyz` reports `"pii_detector": "down"` and requests that need the PII filter are refused with `503`, the same fail-closed behavior as a helper that is down. A registry error is retried with a delay that starts at 30 s and doubles up to 10 minutes; a failed integrity check is not retried and leaves the detector down until you fix the cause and restart. A catalog model whose digest is not pinned in the running build cannot be downloaded: VoidLLM refuses to start and names `model_dir` as the alternative.
+The helper starts after the model is verified. While the model downloads, `/readyz` reports `"pii_detector": "down"` and no request is sent to a destination the PII filter applies to, the same fail-closed behavior as a helper that is down: a destination without the filter, for example a fallback, can still serve the request with the text unchanged, otherwise the answer is `503`. A registry error is retried with a delay that starts at 30 s and doubles up to 10 minutes; a failed integrity check is not retried and leaves the detector down until you fix the cause and restart. A catalog model whose digest is not pinned in the running build cannot be downloaded: VoidLLM refuses to start and names `model_dir` as the alternative.
 
 #### Cache, mirror and offline use
 
@@ -270,7 +270,7 @@ A conversation sends its whole history with every request. The cache remembers, 
 
 ### Fail closed
 
-If the helper is down, too slow, answers with an error, or returns anything that violates the contract, a request that needs the PII filter is not forwarded. It gets `503` with code `pii_detector_unavailable` and the fixed message `PII detection is temporarily unavailable`. VoidLLM never falls back to rules only, because that would quietly claim a model was active. Every span the helper returns is validated (index in range, offsets inside the text and on character boundaries, a requested label, a score from `min_score` to 1, a bounded number of spans); one violation fails the whole request. A hop without the PII filter is served as before. The helper must be up for every request that needs the filter, even when no text of it is worth sending to the model (for example a single character) and even when every text is in the cache: VoidLLM checks the last known state of the helper first and answers `503` while it is down, so a warm cache never hides an outage.
+If the helper is down, too slow, answers with an error, or returns anything that violates the contract, a request is not sent to a destination the PII filter applies to. If no destination without the filter can serve it, it gets `503` with code `pii_detector_unavailable` and the fixed message `PII detection is temporarily unavailable`. VoidLLM never falls back to rules only, because that would quietly claim a model was active. Every span the helper returns is validated (index in range, offsets inside the text and on character boundaries, a requested label, a score from `min_score` to 1, a bounded number of spans); one violation fails the whole request. A hop without the PII filter is served as before. The helper must be up for every request that needs the filter, even when no text of it is worth sending to the model (for example a single character) and even when every text is in the cache: VoidLLM checks the last known state of the helper first and answers `503` while it is down, so a warm cache never hides an outage.
 
 **This is per hop, not for the whole request.** If a model has a fallback deployment or model with `pii_filter: false`, a request that failed with `pii_detector_unavailable` on a filtered hop can still be served by that hop, in clear text, because you allowed unfiltered traffic to that deployment explicitly. Only when no such hop exists does the client see the `503`. If that is not what you want, do not set `pii_filter: false` on a fallback of a filtered model.
 
@@ -576,7 +576,7 @@ Lists are limited to 500 entries and carry a `truncated` flag; totals count ever
 - File uploads are not covered (`limits.file_uploads_covered`). Token id input is never sent to a destination the PII filter applies to (see [Per-model behavior](#per-model-behavior)).
 - `all` means the PII filter applies to every target. It does not cover what detection misses, reasoning blocks that pass through unchanged, or a provider's own handling of the data.
 - It covers LLM proxy requests only, not MCP tool calls (`limits.mcp_covered`).
-- "Configured" name recognition does not mean the helper was running. Requests that need it are refused while it is down, see `/readyz`.
+- "Configured" name recognition does not mean the helper was running. While it is down (see `/readyz`), a request is not sent to a destination that needs it, but a destination without the filter, for example a fallback, can still receive the text unchanged.
 - It reflects this instance's configuration. Instances with a different `voidllm.yaml` can behave differently.
 
 ## Playground preview
