@@ -103,7 +103,7 @@ func (h *Handler) SetOrgMCPAccess(c fiber.Ctx) error {
 // GetTeamMCPAccess handles GET /api/v1/orgs/:org_id/teams/:team_id/mcp-access.
 // Returns the list of MCP server IDs allowed for the team.
 // An empty list means the team inherits the org's MCP allowlist (no further restriction).
-// Team admins may only access teams they are a member of.
+// Only an administrator of the team (or an org admin) may access it.
 //
 // @Summary      Get team MCP access
 // @Description  Returns the list of MCP server IDs in the team's allowlist. An empty list means the team inherits from parent scope (no further restriction).
@@ -119,27 +119,10 @@ func (h *Handler) SetOrgMCPAccess(c fiber.Ctx) error {
 // @Security     BearerAuth
 // @Router       /orgs/{org_id}/teams/{team_id}/mcp-access [get]
 func (h *Handler) GetTeamMCPAccess(c fiber.Ctx) error {
-	orgID := c.Params("org_id")
 	teamID := c.Params("team_id")
 
-	keyInfo, ok := requireOrgAccess(c, orgID)
-	if !ok {
+	if _, _, ok := h.requireTeamAdmin(c, teamID); !ok {
 		return nil
-	}
-
-	if err := h.requireTeamBelongsToOrg(c, teamID, orgID); err != nil {
-		return handled(err)
-	}
-
-	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
-		isMember, err := h.DB.IsTeamMember(c.Context(), keyInfo.UserID, teamID)
-		if err != nil {
-			h.Log.ErrorContext(c.Context(), "get team mcp access: check membership", slog.String("error", err.Error()))
-			return apierror.InternalError(c, "failed to verify team membership")
-		}
-		if !isMember {
-			return apierror.NotFound(c, "team not found")
-		}
 	}
 
 	servers, err := h.DB.GetTeamMCPAccess(c.Context(), teamID)
@@ -158,7 +141,7 @@ func (h *Handler) GetTeamMCPAccess(c fiber.Ctx) error {
 // Replaces the team's MCP server allowlist atomically.
 // All requested servers must be present in the org's allowlist (if the org has one configured).
 // An empty servers array clears the list — the team inherits from parent scope (no further restriction).
-// Team admins may only manage access for teams they are a member of.
+// Only an administrator of the team (or an org admin) may manage it.
 //
 // @Summary      Set team MCP access
 // @Description  Atomically replaces the team's MCP server allowlist. All servers must be allowed at the org level. Pass an empty array to inherit from parent scope (no further restriction).
@@ -180,24 +163,8 @@ func (h *Handler) SetTeamMCPAccess(c fiber.Ctx) error {
 	orgID := c.Params("org_id")
 	teamID := c.Params("team_id")
 
-	keyInfo, ok := requireOrgAccess(c, orgID)
-	if !ok {
+	if _, _, ok := h.requireTeamAdmin(c, teamID); !ok {
 		return nil
-	}
-
-	if err := h.requireTeamBelongsToOrg(c, teamID, orgID); err != nil {
-		return handled(err)
-	}
-
-	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
-		isMember, err := h.DB.IsTeamMember(c.Context(), keyInfo.UserID, teamID)
-		if err != nil {
-			h.Log.ErrorContext(c.Context(), "set team mcp access: check membership", slog.String("error", err.Error()))
-			return apierror.InternalError(c, "failed to verify team membership")
-		}
-		if !isMember {
-			return apierror.NotFound(c, "team not found")
-		}
 	}
 
 	var req mcpAccessRequest

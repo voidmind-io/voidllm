@@ -225,10 +225,11 @@ func TestBudgetStatus_RoleScoping(t *testing.T) {
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	f := newBudgetFixture(t, "BudgetScoping", true, now, nil)
 
+	mustCreateTeamMembership(t, f.database, f.team1.ID, f.userA.ID, auth.RoleTeamAdmin)
 	orgAdmin := f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleOrgAdmin, ID: "oa"})
-	teamAdmin := f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleTeamAdmin, ID: "ta", UserID: f.userA.ID, TeamID: f.team1.ID})
+	teamAdmin := f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, ID: "ta", UserID: f.userA.ID, TeamID: f.team1.ID})
 	member := f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, ID: "mb", UserID: f.userB.ID})
-	sessionAdmin := f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeSession, Role: auth.RoleTeamAdmin, ID: "sa", UserID: f.userA.ID})
+	sessionAdmin := f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeSession, Role: auth.RoleMember, ID: "sa", UserID: f.userA.ID})
 
 	tests := []struct {
 		name  string
@@ -253,8 +254,8 @@ func TestBudgetStatus_RoleScoping(t *testing.T) {
 			want: []string{"key:keyB", "user:" + f.userB.Email},
 		},
 		{
-			name: "team admin session without team context sees only own", token: sessionAdmin, count: 2,
-			want: []string{"key:keyA", "user:Alice"},
+			name: "team admin session without team context sees the administered team", token: sessionAdmin, count: 4,
+			want: []string{"key:keyA", "key:teamkey1", "team:team1", "user:Alice"},
 		},
 	}
 	for _, tt := range tests {

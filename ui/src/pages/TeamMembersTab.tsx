@@ -22,7 +22,8 @@ import type { TeamMembershipResponse } from '../hooks/useTeamMembers'
 import type { OrgMembershipResponse } from '../hooks/useOrgMembers'
 import { useToast } from '../hooks/useToast'
 import apiClient from '../api/client'
-import { isOrgAdmin as hasOrgAdminRole } from '../lib/roles'
+import { ApiError } from '../api/client'
+import { isOrgAdmin as hasOrgAdminRole, isTeamAdminOf } from '../lib/roles'
 
 // ---------------------------------------------------------------------------
 // Role constants
@@ -47,6 +48,20 @@ function roleLabel(role: string): string {
     member: 'Member',
   }
   return labels[role] ?? role
+}
+
+/** Maps team membership API errors to clear, user-facing messages. */
+function membershipErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) {
+    if (err.code === 'last_team_admin') {
+      return 'A team needs at least one team admin. Promote another member first.'
+    }
+    if (err.status === 400) {
+      return err.message || 'Only members of this organization can be added to a team.'
+    }
+    return err.message
+  }
+  return err instanceof Error ? err.message : fallback
 }
 
 function isAdminRole(role: string): boolean {
@@ -200,7 +215,7 @@ function AddMemberDialog({
         onError: (err) => {
           toast({
             variant: 'error',
-            message: err instanceof Error ? err.message : 'Failed to add member',
+            message: membershipErrorMessage(err, 'Failed to add member'),
           })
         },
       },
@@ -259,8 +274,7 @@ export default function TeamMembersTab() {
   const { teamId = '' } = useParams<{ teamId: string }>()
   const { data: me } = useMe()
   const orgId = me?.org_id ?? ''
-  const canManage =
-    hasOrgAdminRole(me) || me?.role === 'team_admin'
+  const canManage = isTeamAdminOf(me, teamId)
 
   const [cursor, setCursor] = useState<string | undefined>()
   const [prevCursors, setPrevCursors] = useState<string[]>([])
@@ -364,7 +378,7 @@ export default function TeamMembersTab() {
         onError: (err) => {
           toast({
             variant: 'error',
-            message: err instanceof Error ? err.message : 'Failed to update role',
+            message: membershipErrorMessage(err, 'Failed to update role'),
           })
           setPendingRoleChange(null)
         },
@@ -382,7 +396,7 @@ export default function TeamMembersTab() {
       onError: (err) => {
         toast({
           variant: 'error',
-          message: err instanceof Error ? err.message : 'Failed to remove member',
+          message: membershipErrorMessage(err, 'Failed to remove member'),
         })
         setRemoveMembershipId(null)
       },

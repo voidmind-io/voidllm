@@ -154,7 +154,7 @@ func TestRotateAPIKey_TeamKeyCallerScope(t *testing.T) {
 
 	countKeys := func(t *testing.T) int {
 		t.Helper()
-		keys, err := database.ListAPIKeys(ctx, org.ID, "", "", "", 100, true)
+		keys, err := database.ListAPIKeys(ctx, org.ID, "", nil, "", 100, true)
 		if err != nil {
 			t.Fatalf("ListAPIKeys: %v", err)
 		}
@@ -206,9 +206,11 @@ func TestRotateAPIKey_TeamKeyCallerScope(t *testing.T) {
 		}
 	})
 
-	t.Run("team_admin user_key caller with team context rotates own team's team_key", func(t *testing.T) {
+	t.Run("per-team admin user_key caller rotates own team's team_key", func(t *testing.T) {
+		mustCreateMembership(t, database, org.ID, adminUser.ID, auth.RoleMember)
+		mustCreateTeamMembership(t, database, teamA.ID, adminUser.ID, auth.RoleTeamAdmin)
 		userCaller := addTestKeyInfo(t, keyCache, auth.KeyInfo{
-			ID: "rot-scope-team-admin-user", KeyType: keygen.KeyTypeUser, Role: auth.RoleTeamAdmin,
+			ID: "rot-scope-team-admin-user", KeyType: keygen.KeyTypeUser, Role: auth.RoleMember,
 			OrgID: org.ID, TeamID: teamA.ID, UserID: adminUser.ID,
 		})
 		target := mustCreateTeamKeyDirect(t, database, org.ID, teamA.ID, adminUser.ID, 0)

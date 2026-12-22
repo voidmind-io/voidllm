@@ -79,21 +79,21 @@ func checkPersonalMCPServerAccess(c fiber.Ctx, server *db.MCPServer, ki *auth.Ke
 // metadata (GET /mcp-servers/:server_id). It equals
 // checkMCPServerReadPermission except that an org admin may also read the
 // metadata of a personal server in their org.
-func checkMCPServerMetadataPermission(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
+func (h *Handler) checkMCPServerMetadataPermission(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
 	if server.OwnerUserID != nil {
 		return checkPersonalMCPServerAccess(c, server, ki, true)
 	}
-	return checkMCPServerReadPermission(c, server, ki)
+	return h.checkMCPServerReadPermission(c, server, ki)
 }
 
 // checkMCPServerDeletePermission authorizes deleting a server. It equals
 // checkMCPServerScopePermission except that an org admin may also delete a
 // personal server in their org (offboarding).
-func checkMCPServerDeletePermission(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
+func (h *Handler) checkMCPServerDeletePermission(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
 	if server.OwnerUserID != nil {
 		return checkPersonalMCPServerAccess(c, server, ki, true)
 	}
-	return checkMCPServerScopePermission(c, server, ki)
+	return h.checkMCPServerScopePermission(c, server, ki)
 }
 
 // requireMCPUserKey returns the caller's KeyInfo when it belongs to a user.

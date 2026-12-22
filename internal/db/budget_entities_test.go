@@ -26,7 +26,7 @@ func TestBudgetEntityLists(t *testing.T) {
 		}
 		mustCreateTeam(t, d, CreateTeamParams{OrgID: other.ID, Name: "foreign", Slug: "foreign", DailyTokenLimit: 1})
 
-		teams, err := d.ListTeamsWithBudgets(ctx, org.ID, "", 0)
+		teams, err := d.ListTeamsWithBudgets(ctx, org.ID, nil, 0)
 		if err != nil {
 			t.Fatalf("ListTeamsWithBudgets: %v", err)
 		}
@@ -38,11 +38,11 @@ func TestBudgetEntityLists(t *testing.T) {
 			t.Errorf("teams = %v, want %s and %s", got, tokTeam.ID, costTeam.ID)
 		}
 
-		oneTeam, err := d.ListTeamsWithBudgets(ctx, org.ID, costTeam.ID, 0)
+		oneTeam, err := d.ListTeamsWithBudgets(ctx, org.ID, []string{costTeam.ID}, 0)
 		if err != nil || len(oneTeam) != 1 || oneTeam[0].ID != costTeam.ID {
 			t.Errorf("team-filtered ListTeamsWithBudgets = %+v, %v", oneTeam, err)
 		}
-		capped, err := d.ListTeamsWithBudgets(ctx, org.ID, "", 1)
+		capped, err := d.ListTeamsWithBudgets(ctx, org.ID, nil, 1)
 		if err != nil || len(capped) != 1 {
 			t.Errorf("limited ListTeamsWithBudgets = %d rows, %v, want 1", len(capped), err)
 		}
@@ -165,11 +165,26 @@ func TestBudgetEntityLists(t *testing.T) {
 		if got := ids(KeyBudgetFilter{UserID: u1.ID}); len(got) != 2 || !got[k1.ID] || !got[k2.ID] {
 			t.Errorf("user u1 keys = %v", got)
 		}
-		if got := ids(KeyBudgetFilter{TeamID: tokTeam.ID}); len(got) != 1 || !got[tk.ID] {
+		if got := ids(KeyBudgetFilter{TeamIDs: []string{tokTeam.ID}}); len(got) != 1 || !got[tk.ID] {
 			t.Errorf("team keys = %v, want only the team key", got)
 		}
-		if got := ids(KeyBudgetFilter{UserID: u1.ID, TeamID: tokTeam.ID}); len(got) != 3 {
+		if got := ids(KeyBudgetFilter{UserID: u1.ID, TeamIDs: []string{tokTeam.ID}}); len(got) != 3 {
 			t.Errorf("user+team keys = %v, want 3", got)
+		}
+
+		// The caller's own keys are listed whatever their team: here a key of
+		// no team and keys of tokTeam, while only costTeam is requested.
+		np := testKeyParams(org.ID, u1.ID, "", u1.ID)
+		np.Name = "noteam"
+		np.TeamID = nil
+		np.KeyHash = keygen.Hash("noteam", testHMACSecret)
+		np.DailyTokenLimit = 3
+		nk := mustCreateAPIKey(t, d, np)
+		if got := ids(KeyBudgetFilter{UserID: u1.ID, TeamIDs: []string{costTeam.ID}}); len(got) != 3 || !got[k1.ID] || !got[k2.ID] || !got[nk.ID] {
+			t.Errorf("own keys with an unrelated team filter = %v, want k1, k2 and the team-less key", got)
+		}
+		if got := ids(KeyBudgetFilter{TeamIDs: []string{tokTeam.ID, costTeam.ID}}); len(got) != 1 || !got[tk.ID] {
+			t.Errorf("team keys of two teams = %v, want only the team key", got)
 		}
 		if got := ids(KeyBudgetFilter{}); len(got) != 0 {
 			t.Errorf("empty filter keys = %v, want none", got)

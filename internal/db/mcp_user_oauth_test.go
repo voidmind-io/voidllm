@@ -233,7 +233,7 @@ func TestMCPUserToken_RemovedWithMembershipUserAndOrg(t *testing.T) {
 		}
 		for _, m := range mems {
 			if m.UserID == f.owner.ID {
-				if err := d.DeleteOrgMembership(ctx, m.ID); err != nil {
+				if _, err := d.DeleteOrgMembership(ctx, m.ID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -555,7 +555,7 @@ func TestMCPCleanupPaths_ConcurrentMembershipRemovalsDoNotDeadlock(t *testing.T)
 			}
 			errs := make(chan error, len(memberships))
 			for _, id := range memberships {
-				go func() { errs <- d.DeleteOrgMembership(ctx, id) }()
+				go func() { _, err := d.DeleteOrgMembership(ctx, id); errs <- err }()
 			}
 			for range memberships {
 				if err := <-errs; err != nil {

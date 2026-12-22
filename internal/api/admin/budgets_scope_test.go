@@ -49,15 +49,18 @@ func (f *budgetFixture) record() *recordingCounter {
 	return rc
 }
 
-func TestBudgetStatus_TeamlessTeamAdminSeesNoTeamScope(t *testing.T) {
+// TestBudgetStatus_SessionTeamAdminSeesAdministeredTeams checks that a session
+// key, which carries no team context, still sees the teams its user
+// administers by team membership.
+func TestBudgetStatus_SessionTeamAdminSeesAdministeredTeams(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	f := newBudgetFixture(t, "BudgetSessionTeam", true, now, nil)
 	mustCreateTeamMembership(t, f.database, f.team1.ID, f.userA.ID, auth.RoleTeamAdmin)
 
-	token := f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeSession, Role: auth.RoleTeamAdmin, ID: "sess", UserID: f.userA.ID})
+	token := f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeSession, Role: auth.RoleMember, ID: "sess", UserID: f.userA.ID})
 	got := f.status(t, token)
-	want := []string{"key:keyA", "user:Alice"}
+	want := []string{"key:keyA", "key:teamkey1", "team:team1", "user:Alice"}
 	if labels := scopeLabels(got.Budgets); !equalStrings(labels, want) {
 		t.Errorf("scopes = %v, want %v", labels, want)
 	}
@@ -122,7 +125,7 @@ func TestBudgetStatus_OrgsAreIsolated(t *testing.T) {
 
 	callers := map[string]string{
 		"org admin":  f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleOrgAdmin, ID: "oa"}),
-		"team admin": f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleTeamAdmin, ID: "ta", UserID: f.userA.ID, TeamID: f.team1.ID}),
+		"team admin": f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, ID: "ta", UserID: f.userA.ID, TeamID: f.team1.ID}),
 	}
 	for name, token := range callers {
 		got := f.status(t, token)

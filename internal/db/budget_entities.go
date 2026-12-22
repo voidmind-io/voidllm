@@ -29,16 +29,16 @@ type UserBudget struct {
 
 // ListTeamsWithBudgets returns the active teams of an org that have a non-zero
 // daily or monthly token or cost limit, newest first (IDs are time-sortable).
-// A non-empty teamID restricts the result to that team. A limit above zero
+// A non-empty teamIDs restricts the result to those teams. A limit above zero
 // caps the number of rows; zero means no cap.
-func (d *DB) ListTeamsWithBudgets(ctx context.Context, orgID, teamID string, limit int) ([]Team, error) {
+func (d *DB) ListTeamsWithBudgets(ctx context.Context, orgID string, teamIDs []string, limit int) ([]Team, error) {
 	q := d.newQueryArgs()
 	query := "SELECT " + teamSelectColumns + " FROM teams" +
 		" WHERE org_id = " + q.bind(orgID) +
 		" AND deleted_at IS NULL" +
 		" AND (daily_token_limit > 0 OR monthly_token_limit > 0 OR daily_cost_limit > 0 OR monthly_cost_limit > 0)"
-	if teamID != "" {
-		query += " AND id = " + q.bind(teamID)
+	if len(teamIDs) > 0 {
+		query += " AND id IN (" + q.bindAll(teamIDs) + ")"
 	}
 	query += " ORDER BY id DESC"
 	query += d.budgetLimitClause(q, limit)
@@ -113,20 +113,20 @@ func (d *DB) ListUserBudgets(ctx context.Context, orgID, userID string, limit in
 
 // KeyBudgetFilter selects which limited keys ListKeysWithBudgets returns.
 type KeyBudgetFilter struct {
-	// All returns every limited key of the org and ignores UserID and TeamID.
+	// All returns every limited key of the org and ignores UserID and TeamIDs.
 	All bool
 	// UserID selects the keys owned by this user.
 	UserID string
-	// TeamID selects the team keys (key type team_key) of this team.
-	TeamID string
+	// TeamIDs selects the team keys (key type team_key) of these teams.
+	TeamIDs []string
 	// Limit caps the number of rows when above zero; zero means no cap.
 	Limit int
 }
 
 // ListKeysWithBudgets returns the active, non-session API keys of an org that
 // have a non-zero daily or monthly token or cost limit, newest first (IDs are
-// time-sortable). Unless f.All is set, only keys matching f.UserID or f.TeamID
-// are returned; a filter with neither returns no keys.
+// time-sortable). Unless f.All is set, only keys owned by f.UserID (whatever
+// their team) or team keys of f.TeamIDs are returned; a filter with neither returns no keys.
 func (d *DB) ListKeysWithBudgets(ctx context.Context, orgID string, f KeyBudgetFilter) ([]APIKey, error) {
 	q := d.newQueryArgs()
 	query := "SELECT " + apiKeySelectColumns + " FROM api_keys" +
@@ -138,8 +138,8 @@ func (d *DB) ListKeysWithBudgets(ctx context.Context, orgID string, f KeyBudgetF
 		if f.UserID != "" {
 			owners = append(owners, "user_id = "+q.bind(f.UserID))
 		}
-		if f.TeamID != "" {
-			owners = append(owners, "(key_type = 'team_key' AND team_id = "+q.bind(f.TeamID)+")")
+		if len(f.TeamIDs) > 0 {
+			owners = append(owners, "(key_type = 'team_key' AND team_id IN ("+q.bindAll(f.TeamIDs)+"))")
 		}
 		if len(owners) == 0 {
 			return nil, nil

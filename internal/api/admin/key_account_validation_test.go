@@ -37,7 +37,7 @@ func newKAVWorld(t *testing.T, name string) *kavWorld {
 	outsider := mustCreateUser(t, database, "kav-out-"+name+"@example.com", "Outsider")
 	mustCreateMembership(t, database, org.ID, admin.ID, auth.RoleOrgAdmin)
 	mustCreateMembership(t, database, org.ID, member.ID, auth.RoleMember)
-	mustCreateMembership(t, database, org.ID, tadmin.ID, auth.RoleTeamAdmin)
+	mustCreateMembership(t, database, org.ID, tadmin.ID, auth.RoleMember)
 	mustCreateMembership(t, database, org.ID, outsider.ID, auth.RoleMember)
 	mustCreateTeamMembership(t, database, team.ID, member.ID, auth.RoleMember)
 	mustCreateTeamMembership(t, database, team.ID, tadmin.ID, auth.RoleTeamAdmin)
@@ -51,7 +51,7 @@ func newKAVWorld(t *testing.T, name string) *kavWorld {
 		userA:         member,
 		adminKey:      userKey(auth.RoleOrgAdmin, admin.ID),
 		memberKey:     userKey(auth.RoleMember, member.ID),
-		tAdminKey:     userKey(auth.RoleTeamAdmin, tadmin.ID),
+		tAdminKey:     userKey(auth.RoleMember, tadmin.ID),
 		outsider:      userKey(auth.RoleMember, outsider.ID),
 		keyCache:      keyCache,
 	}

@@ -67,13 +67,16 @@ func newCredBindingFixture(t *testing.T, dsn string) *credBindingFixture {
 	if err != nil {
 		t.Fatalf("create team: %v", err)
 	}
+	ta := mustCreateUser(t, database, "binding-ta@example.com", "TA")
+	mustCreateMembership(t, database, org.ID, ta.ID, auth.RoleMember)
+	mustCreateTeamMembership(t, database, team.ID, ta.ID, auth.RoleTeamAdmin)
 	return &credBindingFixture{
 		app:       app,
 		database:  database,
 		org:       org,
 		team:      team,
 		orgAdmin:  credKey(t, keyCache, auth.KeyInfo{ID: "oa", Role: auth.RoleOrgAdmin, OrgID: org.ID, UserID: "u-oa"}),
-		teamAdmin: credKey(t, keyCache, auth.KeyInfo{ID: "ta", Role: auth.RoleTeamAdmin, OrgID: org.ID, TeamID: team.ID, UserID: "u-ta"}),
+		teamAdmin: credKey(t, keyCache, auth.KeyInfo{ID: "ta", Role: auth.RoleMember, OrgID: org.ID, TeamID: team.ID, UserID: ta.ID}),
 		sysAdmin:  credKey(t, keyCache, auth.KeyInfo{ID: "sa", Role: auth.RoleSystemAdmin, OrgID: org.ID, UserID: "u-sa"}),
 		original:  newMCPRecorder(t),
 		other:     newMCPRecorder(t),

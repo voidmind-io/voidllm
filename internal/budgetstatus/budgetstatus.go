@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math"
 	"math/bits"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -101,7 +102,7 @@ type Store interface {
 	// GetOrg returns an active organization or db.ErrNotFound.
 	GetOrg(ctx context.Context, id string) (*db.Org, error)
 	// ListTeamsWithBudgets lists the teams with a limit.
-	ListTeamsWithBudgets(ctx context.Context, orgID, teamID string, limit int) ([]db.Team, error)
+	ListTeamsWithBudgets(ctx context.Context, orgID string, teamIDs []string, limit int) ([]db.Team, error)
 	// ListUserBudgets lists the memberships with a limit.
 	ListUserBudgets(ctx context.Context, orgID, userID string, limit int) ([]db.UserBudget, error)
 	// ListKeysWithBudgets lists the keys with a limit.
@@ -110,12 +111,12 @@ type Store interface {
 
 // Visibility selects which scopes of an org LoadSubjects returns.
 type Visibility struct {
-	// All returns the org, all its teams, users and keys and ignores TeamID
+	// All returns the org, all its teams, users and keys and ignores TeamIDs
 	// and UserID.
 	All bool
-	// TeamID restricts the result to this team and the team keys of it. Empty
-	// means no team scope.
-	TeamID string
+	// TeamIDs restricts the result to these teams and the team keys of them.
+	// Empty means no team scope.
+	TeamIDs []string
 	// UserID restricts the result to this user and the keys owned by them.
 	// Empty means no user scope.
 	UserID string
@@ -125,16 +126,20 @@ type Visibility struct {
 }
 
 // LoadSubjects loads the scopes of orgID with a non-zero limit that v selects,
-// newest first within each kind.
+// newest first within each kind. An unrestricted view lists the org, teams,
+// users and keys. A restricted view lists the caller's own user and keys
+// first, then the administered teams and their team keys, so that when v.Limit
+// cuts the result the caller's own budgets are never the ones dropped. Teams
+// are read with one query for all administered teams, and so are their keys.
 func LoadSubjects(ctx context.Context, store Store, orgID string, v Visibility) ([]Subject, error) {
-	teamID := ""
+	var teamIDs []string
 	userID := ""
 	if !v.All {
-		teamID = v.TeamID
+		teamIDs = v.TeamIDs
 		userID = v.UserID
 	}
 
-	var subjects []Subject
+	var orgPart, teamPart, userPart, ownKeyPart, teamKeyPart []Subject
 
 	if v.All {
 		org, err := store.GetOrg(ctx, orgID)
@@ -142,7 +147,7 @@ func LoadSubjects(ctx context.Context, store Store, orgID string, v Visibility) 
 			return nil, err
 		}
 		if err == nil {
-			subjects = append(subjects, Subject{
+			orgPart = append(orgPart, Subject{
 				Scope: "org", ID: org.ID, Name: org.Name, AlertName: org.Name, DedupeID: org.ID, CounterKey: ratelimit.OrgScope(org.ID),
 				DailyTokens: org.DailyTokenLimit, MonthlyTokens: org.MonthlyTokenLimit,
 				DailyCost: org.DailyCostLimit, MonthlyCost: org.MonthlyCostLimit,
@@ -150,13 +155,16 @@ func LoadSubjects(ctx context.Context, store Store, orgID string, v Visibility) 
 		}
 	}
 
-	if v.All || teamID != "" {
-		teams, err := store.ListTeamsWithBudgets(ctx, orgID, teamID, v.Limit)
+	if v.All || len(teamIDs) > 0 {
+		// An empty team list would mean every team, so teams are only read for
+		// an unrestricted view or concrete teams.
+		teams, err := store.ListTeamsWithBudgets(ctx, orgID, teamIDs, v.Limit)
 		if err != nil {
 			return nil, err
 		}
+		sort.SliceStable(teams, func(i, j int) bool { return teams[i].ID > teams[j].ID })
 		for _, t := range teams {
-			subjects = append(subjects, Subject{
+			teamPart = append(teamPart, Subject{
 				Scope: "team", ID: t.ID, Name: t.Name, AlertName: t.Name, DedupeID: t.ID, CounterKey: ratelimit.TeamScope(t.ID),
 				DailyTokens: t.DailyTokenLimit, MonthlyTokens: t.MonthlyTokenLimit,
 				DailyCost: t.DailyCostLimit, MonthlyCost: t.MonthlyCostLimit,
@@ -176,7 +184,7 @@ func LoadSubjects(ctx context.Context, store Store, orgID string, v Visibility) 
 			if name == "" {
 				name = u.Email
 			}
-			subjects = append(subjects, Subject{
+			userPart = append(userPart, Subject{
 				Scope: "user", ID: u.UserID, Name: name, AlertName: userAlertName(u), DedupeID: u.UserID, CounterKey: ratelimit.UserScope(orgID, u.UserID),
 				DailyTokens: u.DailyTokenLimit, MonthlyTokens: u.MonthlyTokenLimit,
 				DailyCost: u.DailyCostLimit, MonthlyCost: u.MonthlyCostLimit,
@@ -184,25 +192,72 @@ func LoadSubjects(ctx context.Context, store Store, orgID string, v Visibility) 
 		}
 	}
 
-	keys, err := store.ListKeysWithBudgets(ctx, orgID, db.KeyBudgetFilter{
-		All: v.All, UserID: userID, TeamID: teamID, Limit: v.Limit,
-	})
-	if err != nil {
-		return nil, err
+	if v.All {
+		keys, err := store.ListKeysWithBudgets(ctx, orgID, db.KeyBudgetFilter{All: true, Limit: v.Limit})
+		if err != nil {
+			return nil, err
+		}
+		ownKeyPart = keySubjects(keys)
+	} else {
+		if userID != "" {
+			keys, err := store.ListKeysWithBudgets(ctx, orgID, db.KeyBudgetFilter{UserID: userID, Limit: v.Limit})
+			if err != nil {
+				return nil, err
+			}
+			ownKeyPart = keySubjects(keys)
+		}
+		if len(teamIDs) > 0 {
+			keys, err := store.ListKeysWithBudgets(ctx, orgID, db.KeyBudgetFilter{TeamIDs: teamIDs, Limit: v.Limit})
+			if err != nil {
+				return nil, err
+			}
+			teamKeyPart = keySubjects(keys)
+		}
 	}
+
+	var subjects []Subject
+	if v.All {
+		subjects = concatSubjects(orgPart, teamPart, userPart, ownKeyPart)
+	} else {
+		subjects = concatSubjects(userPart, ownKeyPart, teamPart, teamKeyPart)
+	}
+	if v.Limit > 0 && len(subjects) > v.Limit {
+		subjects = subjects[:v.Limit]
+	}
+	return subjects, nil
+}
+
+// concatSubjects joins the parts in order, dropping a subject that an earlier
+// part already holds (a key can be both the caller's own and a team key).
+func concatSubjects(parts ...[]Subject) []Subject {
+	var out []Subject
+	seen := make(map[string]bool)
+	for _, part := range parts {
+		for _, s := range part {
+			id := s.Scope + ":" + s.ID
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// keySubjects converts limited keys to subjects.
+func keySubjects(keys []db.APIKey) []Subject {
+	out := make([]Subject, 0, len(keys))
 	for i := range keys {
 		k := &keys[i]
-		subjects = append(subjects, Subject{
+		out = append(out, Subject{
 			Scope: "key", ID: k.ID, Name: k.Name, AlertName: k.Name, DedupeID: budgetKeyID(k),
 			CounterKey:  ratelimit.KeyScope(budgetKeyID(k)),
 			DailyTokens: k.DailyTokenLimit, MonthlyTokens: k.MonthlyTokenLimit,
 			DailyCost: k.DailyCostLimit, MonthlyCost: k.MonthlyCostLimit,
 		})
 	}
-	if v.Limit > 0 && len(subjects) > v.Limit {
-		subjects = subjects[:v.Limit]
-	}
-	return subjects, nil
+	return out
 }
 
 // userAlertName returns the name of a user in alerts: the display name, else

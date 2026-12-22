@@ -62,6 +62,15 @@ func (d *DB) GetHourlyUsageTotals(ctx context.Context, filter UsageFilter, since
 		args = append(args, filter.TeamID)
 		argN++
 	}
+	if len(filter.TeamIDs) > 0 {
+		placeholders := make([]string, len(filter.TeamIDs))
+		for i, id := range filter.TeamIDs {
+			placeholders[i] = p(argN)
+			args = append(args, id)
+			argN++
+		}
+		conditions = append(conditions, "team_id IN ("+strings.Join(placeholders, ", ")+")")
+	}
 	if filter.UserID != "" {
 		conditions = append(conditions, "user_id = "+p(argN))
 		args = append(args, filter.UserID)

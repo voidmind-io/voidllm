@@ -345,7 +345,7 @@ func TestPersonalServersEndWithMembershipAndUser(t *testing.T) {
 		if ownerMembership == "" {
 			t.Fatal("owner membership not found")
 		}
-		if err := d.DeleteOrgMembership(ctx, ownerMembership); err != nil {
+		if _, err := d.DeleteOrgMembership(ctx, ownerMembership); err != nil {
 			t.Fatalf("DeleteOrgMembership: %v", err)
 		}
 		got := activePersonalAliases(t, d, f.org.ID)
@@ -397,7 +397,7 @@ func TestPersonalServerCreateRacesMembershipRemoval(t *testing.T) {
 			}
 		}()
 		time.Sleep(5 * time.Millisecond)
-		_ = d.DeleteOrgMembership(ctx, membershipID)
+		_, _ = d.DeleteOrgMembership(ctx, membershipID)
 		<-done
 
 		if got := activePersonalAliases(t, d, f.org.ID); len(got) != 0 {

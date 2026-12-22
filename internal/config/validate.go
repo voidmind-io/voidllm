@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -609,13 +610,22 @@ func (c *Config) validate() error {
 	}
 
 	// --- settings.sso.default_role ---
-	if c.Settings.SSO.Enabled {
-		switch c.Settings.SSO.DefaultRole {
-		case "member", "team_admin":
-			// allowed for SSO auto-provisioning
-		default:
-			errs = append(errs, fmt.Errorf("sso.default_role must be 'member' or 'team_admin', got %q", c.Settings.SSO.DefaultRole))
-		}
+	// team_admin is no longer an org-level role: team admin rights come from the
+	// team membership. Older configs that still name it keep working and
+	// provision members.
+	if c.Settings.SSO.DefaultRole == "team_admin" {
+		slog.Warn("config: settings.sso.default_role team_admin is no longer an organization role; provisioning members instead",
+			slog.String("setting", "settings.sso.default_role"),
+		)
+		c.Settings.SSO.DefaultRole = "member"
+	}
+	if !c.Settings.SSO.Enabled && c.Settings.SSO.DefaultRole != "member" {
+		slog.Warn("config: settings.sso.default_role must be 'member'; it will be rejected once SSO is enabled",
+			slog.String("setting", "settings.sso.default_role"),
+		)
+	}
+	if c.Settings.SSO.Enabled && c.Settings.SSO.DefaultRole != "member" {
+		errs = append(errs, fmt.Errorf("settings.sso.default_role must be 'member'; legacy 'team_admin' is mapped to member; set org_admin per org via the SSO API (got %q)", c.Settings.SSO.DefaultRole))
 	}
 
 	// --- logging.level ---

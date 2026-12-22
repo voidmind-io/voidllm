@@ -1210,7 +1210,7 @@ func TestCreateUser_OrgAdminCannotAssignOrgAdminRole(t *testing.T) {
 		}
 	})
 
-	t.Run("org_admin sets role=team_admin returns 201", func(t *testing.T) {
+	t.Run("org_admin sets role=team_admin returns 400", func(t *testing.T) {
 		t.Parallel()
 
 		app, database, keyCache := setupTestApp(t, "file:TestCreateUser_OrgAdminRoleTeamAdmin201?mode=memory&cache=private")
@@ -1233,9 +1233,9 @@ func TestCreateUser_OrgAdminCannotAssignOrgAdminRole(t *testing.T) {
 		}
 		defer resp.Body.Close()
 
-		if resp.StatusCode != fiber.StatusCreated {
+		if resp.StatusCode != fiber.StatusBadRequest {
 			body, _ := io.ReadAll(resp.Body)
-			t.Errorf("status = %d, want 201; body: %s", resp.StatusCode, body)
+			t.Errorf("status = %d, want 400; body: %s", resp.StatusCode, body)
 		}
 	})
 

@@ -87,14 +87,14 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	api.Post("/orgs/:org_id/teams", auth.RequireRole(auth.RoleOrgAdmin), handler.CreateTeam)
 	api.Get("/orgs/:org_id/teams", auth.RequireRole(auth.RoleMember), handler.ListTeams)
 	api.Get("/orgs/:org_id/teams/:team_id", auth.RequireRole(auth.RoleMember), handler.GetTeam)
-	api.Patch("/orgs/:org_id/teams/:team_id", auth.RequireRole(auth.RoleTeamAdmin), handler.UpdateTeam)
+	api.Patch("/orgs/:org_id/teams/:team_id", auth.RequireRole(auth.RoleMember), handler.UpdateTeam)
 	api.Delete("/orgs/:org_id/teams/:team_id", auth.RequireRole(auth.RoleOrgAdmin), handler.DeleteTeam)
 
 	// Team Memberships
-	api.Post("/orgs/:org_id/teams/:team_id/members", auth.RequireRole(auth.RoleTeamAdmin), handler.CreateTeamMembership)
-	api.Get("/orgs/:org_id/teams/:team_id/members", auth.RequireRole(auth.RoleTeamAdmin), handler.ListTeamMemberships)
-	api.Patch("/orgs/:org_id/teams/:team_id/members/:membership_id", auth.RequireRole(auth.RoleTeamAdmin), handler.UpdateTeamMembership)
-	api.Delete("/orgs/:org_id/teams/:team_id/members/:membership_id", auth.RequireRole(auth.RoleTeamAdmin), handler.DeleteTeamMembership)
+	api.Post("/orgs/:org_id/teams/:team_id/members", auth.RequireRole(auth.RoleMember), handler.CreateTeamMembership)
+	api.Get("/orgs/:org_id/teams/:team_id/members", auth.RequireRole(auth.RoleMember), handler.ListTeamMemberships)
+	api.Patch("/orgs/:org_id/teams/:team_id/members/:membership_id", auth.RequireRole(auth.RoleMember), handler.UpdateTeamMembership)
+	api.Delete("/orgs/:org_id/teams/:team_id/members/:membership_id", auth.RequireRole(auth.RoleMember), handler.DeleteTeamMembership)
 
 	// Service Accounts
 	api.Post("/orgs/:org_id/service-accounts", auth.RequireRole(auth.RoleMember), handler.CreateServiceAccount)
@@ -146,16 +146,16 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	// Model Access Control
 	api.Get("/orgs/:org_id/model-access", auth.RequireRole(auth.RoleOrgAdmin), handler.GetOrgModelAccess)
 	api.Put("/orgs/:org_id/model-access", auth.RequireRole(auth.RoleOrgAdmin), handler.SetOrgModelAccess)
-	api.Get("/orgs/:org_id/teams/:team_id/model-access", auth.RequireRole(auth.RoleTeamAdmin), handler.GetTeamModelAccess)
-	api.Put("/orgs/:org_id/teams/:team_id/model-access", auth.RequireRole(auth.RoleTeamAdmin), handler.SetTeamModelAccess)
+	api.Get("/orgs/:org_id/teams/:team_id/model-access", auth.RequireRole(auth.RoleMember), handler.GetTeamModelAccess)
+	api.Put("/orgs/:org_id/teams/:team_id/model-access", auth.RequireRole(auth.RoleMember), handler.SetTeamModelAccess)
 	api.Get("/orgs/:org_id/keys/:key_id/model-access", auth.RequireRole(auth.RoleOrgAdmin), handler.GetKeyModelAccess)
 	api.Put("/orgs/:org_id/keys/:key_id/model-access", auth.RequireRole(auth.RoleOrgAdmin), handler.SetKeyModelAccess)
 
 	// MCP Access Control
 	api.Get("/orgs/:org_id/mcp-access", auth.RequireRole(auth.RoleOrgAdmin), handler.GetOrgMCPAccess)
 	api.Put("/orgs/:org_id/mcp-access", auth.RequireRole(auth.RoleOrgAdmin), handler.SetOrgMCPAccess)
-	api.Get("/orgs/:org_id/teams/:team_id/mcp-access", auth.RequireRole(auth.RoleTeamAdmin), handler.GetTeamMCPAccess)
-	api.Put("/orgs/:org_id/teams/:team_id/mcp-access", auth.RequireRole(auth.RoleTeamAdmin), handler.SetTeamMCPAccess)
+	api.Get("/orgs/:org_id/teams/:team_id/mcp-access", auth.RequireRole(auth.RoleMember), handler.GetTeamMCPAccess)
+	api.Put("/orgs/:org_id/teams/:team_id/mcp-access", auth.RequireRole(auth.RoleMember), handler.SetTeamMCPAccess)
 	api.Get("/orgs/:org_id/keys/:key_id/mcp-access", auth.RequireRole(auth.RoleOrgAdmin), handler.GetKeyMCPAccess)
 	api.Put("/orgs/:org_id/keys/:key_id/mcp-access", auth.RequireRole(auth.RoleOrgAdmin), handler.SetKeyMCPAccess)
 	api.Get("/orgs/:org_id/available-mcp-servers", auth.RequireRole(auth.RoleOrgAdmin), handler.ListAvailableGlobalMCPServers)
@@ -189,19 +189,19 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	// org boundary. The static "events" path cannot collide with the :id routes
 	// because they use different methods.
 	// PII governance: per-org and per-team PII policies. Writes need the
-	// pii_governance license feature. The team routes check team membership in
-	// the handler.
+	// pii_governance license feature. The team routes check the caller's role in
+	// the team in the handler.
 	api.Get("/orgs/:org_id/pii-policy", auth.RequireRole(auth.RoleOrgAdmin), handler.GetOrgPIIPolicy)
 	api.Put("/orgs/:org_id/pii-policy", auth.RequireRole(auth.RoleOrgAdmin), handler.PutOrgPIIPolicy)
 	api.Delete("/orgs/:org_id/pii-policy", auth.RequireRole(auth.RoleOrgAdmin), handler.DeleteOrgPIIPolicy)
 	api.Get("/orgs/:org_id/pii-policy/effective", auth.RequireRole(auth.RoleMember), handler.GetOrgPIIEffective)
-	api.Get("/teams/:team_id/pii-policy", auth.RequireRole(auth.RoleTeamAdmin), handler.GetTeamPIIPolicy)
-	api.Put("/teams/:team_id/pii-policy", auth.RequireRole(auth.RoleTeamAdmin), handler.PutTeamPIIPolicy)
-	api.Delete("/teams/:team_id/pii-policy", auth.RequireRole(auth.RoleTeamAdmin), handler.DeleteTeamPIIPolicy)
+	api.Get("/teams/:team_id/pii-policy", auth.RequireRole(auth.RoleMember), handler.GetTeamPIIPolicy)
+	api.Put("/teams/:team_id/pii-policy", auth.RequireRole(auth.RoleMember), handler.PutTeamPIIPolicy)
+	api.Delete("/teams/:team_id/pii-policy", auth.RequireRole(auth.RoleMember), handler.DeleteTeamPIIPolicy)
 	api.Get("/teams/:team_id/pii-policy/effective", auth.RequireRole(auth.RoleMember), handler.GetTeamPIIEffective)
 	// PII statistics: counts only, Pro (pii_governance).
 	api.Get("/orgs/:org_id/pii/stats", auth.RequireRole(auth.RoleOrgAdmin), handler.GetOrgPIIStats)
-	api.Get("/teams/:team_id/pii/stats", auth.RequireRole(auth.RoleTeamAdmin), handler.GetTeamPIIStats)
+	api.Get("/teams/:team_id/pii/stats", auth.RequireRole(auth.RoleMember), handler.GetTeamPIIStats)
 
 	api.Get("/orgs/:org_id/budget-alerts", auth.RequireRole(auth.RoleOrgAdmin), handler.ListBudgetAlertChannels)
 	api.Post("/orgs/:org_id/budget-alerts", auth.RequireRole(auth.RoleOrgAdmin), handler.CreateBudgetAlertChannel)
@@ -263,7 +263,7 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	api.Get("/orgs/:org_id/mcp-servers/personal", auth.RequireRole(auth.RoleOrgAdmin), handler.ListOrgPersonalMCPServers)
 
 	// Team-scoped MCP Servers.
-	api.Post("/orgs/:org_id/teams/:team_id/mcp-servers", auth.RequireRole(auth.RoleTeamAdmin), handler.CreateTeamMCPServer)
+	api.Post("/orgs/:org_id/teams/:team_id/mcp-servers", auth.RequireRole(auth.RoleMember), handler.CreateTeamMCPServer)
 	api.Get("/orgs/:org_id/teams/:team_id/mcp-servers", auth.RequireRole(auth.RoleMember), handler.ListTeamMCPServers)
 
 	// Per-user OAuth sign-in for MCP servers with auth type oauth_user.

@@ -25,6 +25,10 @@ var ErrDestinationChanged = errors.New("server destination changed")
 // longer has them. Nothing is written.
 var ErrServerChanged = errors.New("server changed")
 
+// ErrLastTeamAdmin is returned when a team membership change would leave a team
+// without any team_admin. Nothing is written.
+var ErrLastTeamAdmin = errors.New("last team admin")
+
 // ErrNoPassword is returned when a user has no password hash (SSO-only account).
 var ErrNoPassword = errors.New("no password")
 

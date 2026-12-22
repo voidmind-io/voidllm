@@ -178,15 +178,15 @@ func (h *Handler) CreateUser(c fiber.Ctx) error {
 		membershipRole = auth.RoleMember
 	}
 	switch membershipRole {
-	case auth.RoleMember, auth.RoleTeamAdmin:
-		// valid membership roles for all callers
+	case auth.RoleMember:
+		// valid membership role for all callers
 	case auth.RoleOrgAdmin:
 		// only system admins may grant the org_admin membership role
 		if !auth.HasRole(keyInfo.Role, auth.RoleSystemAdmin) {
 			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "only system admins may assign the org_admin role")
 		}
 	default:
-		return apierror.BadRequest(c, "role must be one of: member, team_admin, org_admin")
+		return apierror.BadRequest(c, "role must be one of: member, org_admin")
 	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)

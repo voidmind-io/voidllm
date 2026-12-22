@@ -18,6 +18,16 @@ import (
 // addTestKeyWithTeam generates a user_key-typed cache entry scoped to both a
 // team and a user, for exercising team_admin authorization paths that depend
 // on TeamID.
+// personKeyRole is the role a cached person key carries: team_admin is a
+// per-team role read from the team membership, so after the 0037 migration the
+// key of a team admin has the org role member.
+func personKeyRole(role string) string {
+	if role == auth.RoleTeamAdmin {
+		return auth.RoleMember
+	}
+	return role
+}
+
 func addTestKeyWithTeam(t *testing.T, keyCache *cache.Cache[string, auth.KeyInfo], role, orgID, teamID, userID string) string {
 	t.Helper()
 
@@ -32,7 +42,7 @@ func addTestKeyWithTeam(t *testing.T, keyCache *cache.Cache[string, auth.KeyInfo
 	keyCache.Set(hash, auth.KeyInfo{
 		ID:      "test-key-id-" + role + "-team",
 		KeyType: keygen.KeyTypeSession,
-		Role:    role,
+		Role:    personKeyRole(role),
 		OrgID:   orgID,
 		TeamID:  teamID,
 		UserID:  userID,
@@ -233,7 +243,9 @@ func TestUpdateAPIKey_LimitAuthorization(t *testing.T) {
 			name: "team_admin changes team_key of own team forbidden",
 			setup: func(t *testing.T, database *db.DB, org *db.Org, team, _ *db.Team, owner, _, caller *db.User, keyCache *cache.Cache[string, auth.KeyInfo]) updateLimitTestEnv {
 				t.Helper()
-				callerKey := addTestKeyWithTeam(t, keyCache, auth.RoleTeamAdmin, org.ID, team.ID, caller.ID)
+				mustCreateMembership(t, database, org.ID, caller.ID, auth.RoleMember)
+				mustCreateTeamMembership(t, database, team.ID, caller.ID, auth.RoleTeamAdmin)
+				callerKey := addTestKeyWithTeam(t, keyCache, auth.RoleMember, org.ID, team.ID, caller.ID)
 				target := mustCreateTeamKeyDirect(t, database, org.ID, team.ID, caller.ID, originalRPM)
 				return updateLimitTestEnv{database: database, callerKey: callerKey, targetKey: target}
 			},

@@ -2102,7 +2102,7 @@ func listKeysForCaller(ctx context.Context, database *db.DB, orgID, role string,
 			return nil, fmt.Errorf("list keys: forbidden: insufficient scope for role %q", role)
 		}
 	}
-	keys, err := database.ListAPIKeys(ctx, orgID, userID, "", "", 200, false)
+	keys, err := database.ListAPIKeys(ctx, orgID, userID, nil, "", 200, false)
 	if err != nil {
 		return nil, fmt.Errorf("list api keys: %w", err)
 	}

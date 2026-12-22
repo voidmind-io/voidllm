@@ -13,7 +13,7 @@ import (
 
 func countKeys(t *testing.T, database *db.DB, orgID string) int {
 	t.Helper()
-	keys, err := database.ListAPIKeys(context.Background(), orgID, "", "", "", 1000, true)
+	keys, err := database.ListAPIKeys(context.Background(), orgID, "", nil, "", 1000, true)
 	if err != nil {
 		t.Fatalf("list keys: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestCreateAPIKey_SelfIssuedKeyInheritsIssuerScope(t *testing.T) {
 
 func latestKey(t *testing.T, database *db.DB, orgID, name string) *db.APIKey {
 	t.Helper()
-	keys, err := database.ListAPIKeys(context.Background(), orgID, "", "", "", 1000, false)
+	keys, err := database.ListAPIKeys(context.Background(), orgID, "", nil, "", 1000, false)
 	if err != nil {
 		t.Fatalf("list keys: %v", err)
 	}

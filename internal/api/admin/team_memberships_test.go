@@ -10,7 +10,9 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/auth"
+	"github.com/voidmind-io/voidllm/internal/cache"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
 // mustCreateTeamMembership creates a team membership directly in the DB for test setup.
@@ -25,6 +27,43 @@ func mustCreateTeamMembership(t *testing.T, database *db.DB, teamID, userID, rol
 		t.Fatalf("mustCreateTeamMembership(team=%q, user=%q): %v", teamID, userID, err)
 	}
 	return m
+}
+
+// promoteToTeamAdmin makes an existing team member a team admin of the team.
+func promoteToTeamAdmin(t *testing.T, database *db.DB, teamID, userID string) {
+	t.Helper()
+	ms, err := database.ListTeamMemberships(context.Background(), teamID, "", 100)
+	if err != nil {
+		t.Fatalf("promoteToTeamAdmin: list: %v", err)
+	}
+	role := auth.RoleTeamAdmin
+	for _, m := range ms {
+		if m.UserID != userID {
+			continue
+		}
+		if _, err := database.UpdateTeamMembership(context.Background(), m.ID, db.UpdateTeamMembershipParams{Role: &role}); err != nil {
+			t.Fatalf("promoteToTeamAdmin: update: %v", err)
+		}
+		return
+	}
+	mustCreateTeamMembership(t, database, teamID, userID, auth.RoleTeamAdmin)
+}
+
+// teamCallerKey returns the key a test caller with the given role uses on a
+// team route. A plain member is a real user who belongs to the org and to the
+// team as a member, because the role of a person on team routes comes from
+// the team membership. Every other role uses a cache-only key, as addTestKey.
+func teamCallerKey(t *testing.T, database *db.DB, keyCache *cache.Cache[string, auth.KeyInfo], role, keyOrgID, orgID, teamID, tag string) string {
+	t.Helper()
+	if role != auth.RoleMember {
+		return addTestKey(t, keyCache, role, keyOrgID)
+	}
+	u := mustCreateUser(t, database, "caller-"+tag+"@example.com", "Caller")
+	mustCreateMembership(t, database, orgID, u.ID, auth.RoleMember)
+	mustCreateTeamMembership(t, database, teamID, u.ID, auth.RoleMember)
+	return addTestKeyInfo(t, keyCache, auth.KeyInfo{
+		KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, OrgID: keyOrgID, UserID: u.ID,
+	})
 }
 
 // teamMemberURL returns the base URL for team members within a given org and team.
@@ -115,8 +154,9 @@ func TestCreateTeamMembership(t *testing.T) {
 			org := mustCreateOrg(t, database, "TM Test Org", "tmem-test-"+strings.ReplaceAll(tc.name, " ", "-"))
 			team := mustCreateTeam(t, database, org.ID, "TM Test Team", "tmem-team-"+strings.ReplaceAll(tc.name, " ", "-"))
 			user := mustCreateUser(t, database, "tmem-"+strings.ReplaceAll(tc.name, " ", "-")+"@example.com", "Test User")
+			mustCreateMembership(t, database, org.ID, user.ID, auth.RoleMember)
 
-			testKey := addTestKey(t, keyCache, tc.role, tc.keyOrgID(org.ID))
+			testKey := teamCallerKey(t, database, keyCache, tc.role, tc.keyOrgID(org.ID), org.ID, team.ID, "create")
 
 			req := httptest.NewRequest("POST", teamMemberURL(org.ID, team.ID),
 				bodyJSON(t, tc.body(user.ID)))
@@ -177,6 +217,7 @@ func TestCreateTeamMembership_Duplicate(t *testing.T) {
 	org := mustCreateOrg(t, database, "Dup TM Org", "dup-tmem-org")
 	team := mustCreateTeam(t, database, org.ID, "Dup Team", "dup-tmem-team")
 	user := mustCreateUser(t, database, "dup-tmem@example.com", "Dup User")
+	mustCreateMembership(t, database, org.ID, user.ID, auth.RoleMember)
 	mustCreateTeamMembership(t, database, team.ID, user.ID, "member")
 
 	req := httptest.NewRequest("POST", teamMemberURL(org.ID, team.ID),
@@ -235,6 +276,7 @@ func TestCreateTeamMembership_ResponseFields(t *testing.T) {
 	org := mustCreateOrg(t, database, "Fields TM Org", "fields-tmem-org")
 	team := mustCreateTeam(t, database, org.ID, "Fields Team", "fields-tmem-team")
 	user := mustCreateUser(t, database, "fields-tmem@example.com", "Fields User")
+	mustCreateMembership(t, database, org.ID, user.ID, auth.RoleMember)
 
 	req := httptest.NewRequest("POST", teamMemberURL(org.ID, team.ID),
 		bodyJSON(t, map[string]any{"user_id": user.ID, "role": "member"}))
@@ -377,7 +419,7 @@ func TestUpdateTeamMembership(t *testing.T) {
 			user := mustCreateUser(t, database, "upd-tmem-"+strings.ReplaceAll(tc.name, " ", "-")+"@example.com", "U")
 			m := mustCreateTeamMembership(t, database, team.ID, user.ID, "member")
 
-			testKey := addTestKey(t, keyCache, tc.role, tc.keyOrgID(org.ID))
+			testKey := teamCallerKey(t, database, keyCache, tc.role, tc.keyOrgID(org.ID), org.ID, team.ID, "update")
 
 			req := httptest.NewRequest("PATCH",
 				teamMemberItemURL(org.ID, team.ID, m.ID),
@@ -484,7 +526,7 @@ func TestDeleteTeamMembership(t *testing.T) {
 			user := mustCreateUser(t, database, "del-tmem-"+strings.ReplaceAll(tc.name, " ", "-")+"@example.com", "D")
 			m := mustCreateTeamMembership(t, database, team.ID, user.ID, "member")
 
-			testKey := addTestKey(t, keyCache, tc.role, tc.keyOrgID(org.ID))
+			testKey := teamCallerKey(t, database, keyCache, tc.role, tc.keyOrgID(org.ID), org.ID, team.ID, "delete")
 
 			req := httptest.NewRequest("DELETE",
 				teamMemberItemURL(org.ID, team.ID, m.ID), nil)

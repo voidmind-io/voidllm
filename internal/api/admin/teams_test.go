@@ -418,7 +418,7 @@ func TestUpdateTeam(t *testing.T) {
 			if tc.sameOrg {
 				keyOrgID = org.ID
 			}
-			testKey := addTestKey(t, keyCache, tc.role, keyOrgID)
+			testKey := teamCallerKey(t, database, keyCache, tc.role, keyOrgID, org.ID, team.ID, "update-team")
 
 			req := httptest.NewRequest("PATCH", teamItemURL(org.ID, team.ID), bodyJSON(t, tc.body))
 			req.Header.Set("Content-Type", "application/json")

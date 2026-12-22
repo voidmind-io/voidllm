@@ -376,7 +376,8 @@ func TestCostLimits_TeamAdminCannotChangeTeamCostLimits(t *testing.T) {
 	if _, err := f.database.UpdateTeam(ctx, f.team.ID, db.UpdateTeamParams{DailyCostLimit: ptrMicros(5_000_000)}); err != nil {
 		t.Fatalf("seed team limit: %v", err)
 	}
-	teamAdmin := addTestKeyWithTeam(t, f.keyCache, auth.RoleTeamAdmin, f.org.ID, f.team.ID, f.user.ID)
+	promoteToTeamAdmin(t, f.database, f.team.ID, f.user.ID)
+	teamAdmin := addTestKeyWithTeam(t, f.keyCache, auth.RoleMember, f.org.ID, f.team.ID, f.user.ID)
 
 	status, body := f.call(t, "PATCH", f.teamPath(), teamAdmin, map[string]any{"daily_cost_limit": "50"})
 	if status != fiber.StatusForbidden {

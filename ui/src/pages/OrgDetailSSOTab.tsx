@@ -27,7 +27,6 @@ import {
 
 const DEFAULT_ROLE_OPTIONS = [
   { value: 'member', label: 'Member' },
-  { value: 'team_admin', label: 'Team Admin' },
 ]
 
 const DEFAULT_REDIRECT_URL = `${window.location.origin}/api/v1/auth/oidc/callback`

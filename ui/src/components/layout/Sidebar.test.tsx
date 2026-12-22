@@ -8,7 +8,7 @@ import { LOCAL_STORAGE_KEY, SESSION_EXPIRY_KEY } from '../../lib/constants'
 
 const originalLocation = window.location
 
-function mockFetch(logout: () => Promise<Response>) {
+function mockFetch(logout: () => Promise<Response>, me: Record<string, unknown> = {}) {
   const fn = vi.fn(async (url: string) => {
     if (url.endsWith('/auth/logout')) return logout()
     if (url.endsWith('/system/update-check')) {
@@ -25,7 +25,7 @@ function mockFetch(logout: () => Promise<Response>) {
       return new Response(JSON.stringify({ plan: 'free', features: [] }), { status: 200 })
     }
     return new Response(
-      JSON.stringify({ id: 'u1', email: 'a@example.com', display_name: 'A', role: 'member', is_system_admin: false }),
+      JSON.stringify({ id: 'u1', email: 'a@example.com', display_name: 'A', role: 'member', is_system_admin: false, ...me }),
       { status: 200 },
     )
   })
@@ -94,5 +94,35 @@ describe('Sidebar version', () => {
     renderSidebar()
     await screen.findByText('VoidLLM 0.0.27')
     expect(screen.queryByText('Cost Reports')).not.toBeInTheDocument()
+  })
+})
+
+describe('Sidebar Teams entry', () => {
+  const noop = async () => new Response(null, { status: 204 })
+
+  it('is hidden for plain members', async () => {
+    mockFetch(noop, { teams: [{ team_id: 't1', name: 'One', role: 'member' }] })
+    renderSidebar()
+    await screen.findByText('VoidLLM 0.0.27')
+    expect(screen.queryByText('Teams')).not.toBeInTheDocument()
+  })
+
+  it('is hidden for a legacy org-level team_admin without team admin entries', async () => {
+    mockFetch(noop, { role: 'team_admin', teams: [] })
+    renderSidebar()
+    await screen.findByText('VoidLLM 0.0.27')
+    expect(screen.queryByText('Teams')).not.toBeInTheDocument()
+  })
+
+  it('is shown for a team admin of any team', async () => {
+    mockFetch(noop, { teams: [{ team_id: 't1', name: 'One', role: 'team_admin' }] })
+    renderSidebar()
+    expect(await screen.findByText('Teams')).toBeInTheDocument()
+  })
+
+  it('is shown for org admins', async () => {
+    mockFetch(noop, { role: 'org_admin' })
+    renderSidebar()
+    expect(await screen.findByText('Teams')).toBeInTheDocument()
   })
 })

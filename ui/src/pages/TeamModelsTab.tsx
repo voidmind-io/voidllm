@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useParams } from 'react-router-dom'
 import { useMe } from '../hooks/useMe'
+import { isTeamAdminOf } from '../lib/roles'
 import { useModels } from '../hooks/useModels'
 import { useTeamModelAccess, useSetTeamModelAccess } from '../hooks/useTeamModelAccess'
 import { Badge } from '../components/ui/Badge'
@@ -16,6 +17,7 @@ export default function TeamModelsTab() {
   const { teamId = '' } = useParams<{ teamId: string }>()
   const { data: me } = useMe()
   const orgId = me?.org_id ?? ''
+  const canEdit = isTeamAdminOf(me, teamId)
 
   const { data: models, isLoading: modelsLoading } = useModels()
   const { data: access, isLoading: accessLoading } = useTeamModelAccess(orgId, teamId)
@@ -177,6 +179,7 @@ export default function TeamModelsTab() {
                       type="checkbox"
                       checked={isSelected}
                       onChange={() => toggleModel(model.name)}
+                      disabled={!canEdit}
                       className="accent-accent h-4 w-4 shrink-0 cursor-pointer"
                     />
                     <span className="font-mono text-sm text-text-primary flex-1">
@@ -195,7 +198,7 @@ export default function TeamModelsTab() {
         <Button
           onClick={handleSave}
           loading={setAccess.isPending}
-          disabled={!isDirty || !orgId || !teamId}
+          disabled={!canEdit || !isDirty || !orgId || !teamId}
         >
           Save Changes
         </Button>

@@ -347,7 +347,7 @@ func TestDeleteOrgMembership(t *testing.T) {
 			d := openMigratedDB(t)
 
 			id := tc.setup(t, d)
-			err := d.DeleteOrgMembership(context.Background(), id)
+			_, err := d.DeleteOrgMembership(context.Background(), id)
 
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("DeleteOrgMembership() error = %v, wantErr %v", err, tc.wantErr)

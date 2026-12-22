@@ -2,8 +2,6 @@ package db
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"time"
 )
@@ -103,25 +101,4 @@ func (d *DB) CountUserKeys(ctx context.Context, orgID, userID string) (int, erro
 		return 0, fmt.Errorf("CountUserKeys org %s user %s: %w", orgID, userID, translateError(err))
 	}
 	return count, nil
-}
-
-// GetUserTeamID returns the ID of the first team a user belongs to within an org.
-// Returns an empty string with no error when the user has no team membership.
-func (d *DB) GetUserTeamID(ctx context.Context, orgID, userID string) (string, error) {
-	p := d.dialect.Placeholder
-	query := "SELECT t.id FROM teams t" +
-		" JOIN team_memberships tm ON tm.team_id = t.id" +
-		" WHERE t.org_id = " + p(1) +
-		" AND tm.user_id = " + p(2) +
-		" AND t.deleted_at IS NULL ORDER BY t.created_at LIMIT 1"
-
-	var teamID string
-	err := d.sql.QueryRowContext(ctx, query, orgID, userID).Scan(&teamID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
-		}
-		return "", fmt.Errorf("GetUserTeamID org %s user %s: %w", orgID, userID, translateError(err))
-	}
-	return teamID, nil
 }

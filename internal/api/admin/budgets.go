@@ -1,6 +1,8 @@
 package admin
 
 import (
+	"context"
+	"fmt"
 	"log/slog"
 	"sort"
 	"time"
@@ -61,7 +63,7 @@ type budgetStatusResponse struct {
 // read from the same counters that enforce the budgets.
 //
 // @Summary      Get budget status
-// @Description  Returns the current daily and monthly usage of the token and cost budgets visible to the caller. org_admin and above see the org, its teams, users and keys with limits; team_admin sees their team, its keys and their own user and keys; members see only their own. Usage windows are UTC days and months.
+// @Description  Returns the current daily and monthly usage of the token and cost budgets visible to the caller. org_admin and above see the org, its teams, users and keys with limits; team admins see the teams they administer, their keys and their own user and keys; members see only their own. Usage windows are UTC days and months.
 // @Tags         budgets
 // @Produce      json
 // @Success      200  {object}  budgetStatusResponse
@@ -77,7 +79,15 @@ func (h *Handler) BudgetStatus(c fiber.Ctx) error {
 	}
 	ctx := c.Context()
 
-	subjects, err := budgetstatus.LoadSubjects(ctx, h.DB, keyInfo.OrgID, budgetVisibility(keyInfo))
+	visibility, err := h.budgetVisibility(ctx, keyInfo)
+	if err != nil {
+		h.Log.LogAttrs(ctx, slog.LevelError, "budget status: resolve visibility",
+			slog.String("org_id", keyInfo.OrgID),
+			slog.String("error", err.Error()),
+		)
+		return apierror.InternalError(c, "failed to load budget status")
+	}
+	subjects, err := budgetstatus.LoadSubjects(ctx, h.DB, keyInfo.OrgID, visibility)
 	if err != nil {
 		h.Log.LogAttrs(ctx, slog.LevelError, "budget status: load limits",
 			slog.String("org_id", keyInfo.OrgID),
@@ -119,21 +129,29 @@ func (h *Handler) BudgetStatus(c fiber.Ctx) error {
 	return c.JSON(resp)
 }
 
-// budgetVisibility maps the caller's role to the scopes they may see:
-// org_admin and above see the whole org, team_admin their team, its team keys
-// and their own user and keys, members only their own user and keys. Team
-// scope applies only when the caller's key carries a team.
-func budgetVisibility(caller *auth.KeyInfo) budgetstatus.Visibility {
+// budgetVisibility maps the caller to the scopes they may see: org_admin and
+// above see the whole org; a person sees the teams they administer by their
+// team_memberships role, the team keys of those teams and their own user and
+// keys; a team-scoped machine key sees its own team and its team keys; members
+// see only their own user and keys. A storage failure is returned as an error.
+func (h *Handler) budgetVisibility(ctx context.Context, caller *auth.KeyInfo) (budgetstatus.Visibility, error) {
 	v := budgetstatus.Visibility{Limit: maxBudgetSubjects}
 	if auth.HasRole(caller.Role, auth.RoleOrgAdmin) {
 		v.All = true
-		return v
-	}
-	if auth.HasRole(caller.Role, auth.RoleTeamAdmin) {
-		v.TeamID = caller.TeamID
+		return v, nil
 	}
 	v.UserID = caller.UserID
-	return v
+	switch {
+	case caller.UserID != "":
+		teamIDs, err := h.adminTeamIDs(ctx, caller, caller.OrgID)
+		if err != nil {
+			return budgetstatus.Visibility{}, fmt.Errorf("list admin teams: %w", err)
+		}
+		v.TeamIDs = teamIDs
+	case auth.HasRole(caller.Role, auth.RoleTeamAdmin) && caller.TeamID != "":
+		v.TeamIDs = []string{caller.TeamID}
+	}
+	return v, nil
 }
 
 // budgetNow returns the current time in UTC from the configured clock.

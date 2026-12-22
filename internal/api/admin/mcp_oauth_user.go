@@ -430,7 +430,7 @@ func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to get MCP server")
 	}
 	ki := auth.KeyInfoFromCtx(c)
-	if permErr := checkMCPServerScopePermission(c, server, ki); permErr != nil {
+	if permErr := h.checkMCPServerScopePermission(c, server, ki); permErr != nil {
 		return handled(permErr)
 	}
 	if server.AuthType != mcp.AuthTypeOAuthUser {

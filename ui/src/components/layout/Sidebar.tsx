@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { NavLink, Link } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { useMe } from '../../hooks/useMe'
+import { adminsAnyTeam } from '../../lib/roles'
 import { useLicense } from '../../hooks/useLicense'
 import { useUpdateCheck } from '../../hooks/useUpdateCheck'
 import { clearSession } from '../../lib/session'
@@ -18,6 +19,8 @@ interface NavItem {
   icon: React.ReactNode
   locked?: boolean
   minRole?: string
+  /** Also visible to users who administer at least one team. */
+  orTeamAdmin?: boolean
   end?: boolean
 }
 
@@ -29,7 +32,7 @@ interface NavGroup {
 
 const roleLevel: Record<string, number> = {
   member: 0,
-  team_admin: 1,
+  team_admin: 0,
   org_admin: 2,
   system_admin: 3,
 }
@@ -202,7 +205,7 @@ function buildNavigation(hasFeature: (f: string) => boolean): NavGroup[] {
       label: 'Manage',
       items: [
         { label: 'Keys', path: '/keys', icon: <IconKey /> },
-        { label: 'Teams', path: '/teams', icon: <IconUsers />, minRole: 'team_admin', end: false },
+        { label: 'Teams', path: '/teams', icon: <IconUsers />, minRole: 'org_admin', orTeamAdmin: true, end: false },
         { label: 'Service Accounts', path: '/service-accounts', icon: <IconBot /> },
         { label: 'MCP Servers', path: '/mcp-servers', icon: <IconPlug /> },
       ],
@@ -267,6 +270,7 @@ export function Sidebar() {
   const queryClient = useQueryClient()
 
   const userRole = data?.role ?? 'member'
+  const teamAdmin = adminsAnyTeam(data)
   // Treat loading state as unlocked to avoid flicker — page-level guards enforce the real check
   const hasFeature = (f: string): boolean => !license ? true : license.features.includes(f)
 
@@ -276,11 +280,11 @@ export function Sidebar() {
       .filter(group => hasMinRole(userRole, group.minRole))
       .map(group => ({
         ...group,
-        items: group.items.filter(item => hasMinRole(userRole, item.minRole)),
+        items: group.items.filter(item => (item.orTeamAdmin && teamAdmin) || hasMinRole(userRole, item.minRole)),
       }))
       .filter(group => group.items.length > 0)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userRole, license])
+  }, [userRole, teamAdmin, license])
 
   return (
     <aside

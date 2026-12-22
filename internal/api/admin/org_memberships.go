@@ -427,7 +427,8 @@ func (h *Handler) DeleteOrgMembership(c fiber.Ctx) error {
 		return apierror.Send(c, status, "forbidden", msg)
 	}
 
-	if err := h.DB.DeleteOrgMembership(c.Context(), membershipID); err != nil {
+	revoked, err := h.DB.DeleteOrgMembership(c.Context(), membershipID)
+	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "org membership not found")
 		}
@@ -448,6 +449,16 @@ func (h *Handler) DeleteOrgMembership(c fiber.Ctx) error {
 	// role and limits until the next reload. The membership was already
 	// deleted above; a failure here is logged only and never fails the
 	// request.
+	// The team-bound keys revoked with the membership are soft-deleted already
+	// and no longer listed below. Evict exactly those hashes first, locally and
+	// on peers, so a failed reload cannot leave them usable from a stale cache.
+	for _, keyHash := range revoked {
+		h.KeyCache.Delete(keyHash)
+	}
+	if h.Redis != nil && len(revoked) > 0 {
+		go h.publishKeyInvalidations("delete org membership", revoked)
+	}
+
 	hashes, err := h.DB.ListActiveKeyHashesByUserInOrg(c.Context(), existing.UserID, orgID)
 	if err != nil {
 		h.Log.ErrorContext(c.Context(), "delete org membership: list key hashes for cache eviction", slog.String("error", err.Error()))
