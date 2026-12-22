@@ -5851,6 +5851,158 @@
                 }
             }
         },
+        "/orgs/{org_id}/pii/report": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the effective PII policy of the organization, what team policies add, which targets of each model anonymize (fallbacks included), the detection counts of the period and the configured name recognition model. It holds no terms, values or addresses. The range follows the statistics endpoints. Requires the pii_governance license feature.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pii"
+                ],
+                "summary": "Get the data protection report",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Organization ID",
+                        "name": "org_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Start of the range (RFC3339), default 30 days before to, floored to the hour",
+                        "name": "from",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Exclusive end of the range (RFC3339), default now",
+                        "name": "to",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.piiReportResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/orgs/{org_id}/pii/report.csv": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the detection counts of the period per UTC day, team, model and type as UTF-8 CSV with a byte order mark. Values that a spreadsheet would read as a formula start with an apostrophe. A period with more than 100000 rows is refused with 400 report_too_large. Requires the pii_governance license feature.",
+                "produces": [
+                    "text/csv"
+                ],
+                "tags": [
+                    "pii"
+                ],
+                "summary": "Export PII detection counts as CSV",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Organization ID",
+                        "name": "org_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Start of the range (RFC3339), default 30 days before to, floored to the hour",
+                        "name": "from",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Exclusive end of the range (RFC3339), default now",
+                        "name": "to",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "day,team,model,type,count",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/orgs/{org_id}/pii/stats": {
             "get": {
                 "security": [
@@ -11917,6 +12069,402 @@
                 "version": {
                     "description": "Version is the policy's write counter, 0 when none is stored.",
                     "type": "integer"
+                }
+            }
+        },
+        "internal_api_admin.piiReportCounting": {
+            "type": "object",
+            "properties": {
+                "model_basis": {
+                    "type": "string"
+                },
+                "never_stored": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "period_exceeds_retention": {
+                    "type": "boolean"
+                },
+                "repeats_counted": {
+                    "type": "boolean"
+                },
+                "requests": {
+                    "type": "string"
+                },
+                "retention_days": {
+                    "type": "integer"
+                },
+                "stored_fields": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "time_bucket": {
+                    "type": "string"
+                },
+                "unit": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.piiReportDetections": {
+            "type": "object",
+            "properties": {
+                "by_model": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_api_admin.piiReportModelCount"
+                    }
+                },
+                "by_team": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_api_admin.piiReportTeamCount"
+                    }
+                },
+                "by_type": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_api_admin.piiReportTypeCount"
+                    }
+                },
+                "models_truncated": {
+                    "type": "boolean"
+                },
+                "teams_truncated": {
+                    "type": "boolean"
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_api_admin.piiReportModel": {
+            "type": "object",
+            "properties": {
+                "coverage": {
+                    "description": "Coverage and Reason apply to requests under the organization policy.",
+                    "type": "string"
+                },
+                "coverage_if_enabled": {
+                    "description": "CoverageIfEnabled and ReasonIfEnabled apply where anonymization is on,\nfor example to a team that turns it on itself.",
+                    "type": "string"
+                },
+                "fallback_models": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "pattern": {
+                    "type": "boolean"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "reason_if_enabled": {
+                    "type": "string"
+                },
+                "targets": {
+                    "type": "integer"
+                },
+                "type": {
+                    "type": "string"
+                },
+                "unprotected": {
+                    "description": "Unprotected is true when at least one possible target receives the text\nunchanged.",
+                    "type": "boolean"
+                },
+                "unprotected_reasons": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "unprotected_targets": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_api_admin.piiReportModelCount": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer"
+                },
+                "model": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.piiReportModels": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_api_admin.piiReportModel"
+                    }
+                },
+                "total": {
+                    "description": "Total and Unprotected count every model, also those cut from Items.",
+                    "type": "integer"
+                },
+                "truncated": {
+                    "type": "boolean"
+                },
+                "unprotected": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_api_admin.piiReportNER": {
+            "type": "object",
+            "properties": {
+                "common_word_min_score": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportScore"
+                },
+                "context_rule": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportSwitch"
+                },
+                "min_score": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportScore"
+                }
+            }
+        },
+        "internal_api_admin.piiReportNameRecognition": {
+            "type": "object",
+            "properties": {
+                "configured": {
+                    "type": "boolean"
+                },
+                "digest": {
+                    "type": "string"
+                },
+                "model_id": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.piiReportOrg": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.piiReportPeriod": {
+            "type": "object",
+            "properties": {
+                "from": {
+                    "type": "string"
+                },
+                "to": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.piiReportPolicy": {
+            "type": "object",
+            "properties": {
+                "always_mask_count": {
+                    "type": "integer"
+                },
+                "configured": {
+                    "description": "Configured reports whether the organization has a stored policy.",
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportSwitch"
+                },
+                "ner": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportNER"
+                },
+                "never_mask_count": {
+                    "type": "integer"
+                },
+                "rules": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportRules"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_api_admin.piiReportResponse": {
+            "type": "object",
+            "properties": {
+                "counting": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportCounting"
+                },
+                "detections": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportDetections"
+                },
+                "generated_at": {
+                    "type": "string"
+                },
+                "models": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportModels"
+                },
+                "name_recognition": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportNameRecognition"
+                },
+                "org": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportOrg"
+                },
+                "period": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportPeriod"
+                },
+                "policy": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportPolicy"
+                },
+                "teams": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportTeams"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.piiReportRules": {
+            "type": "object",
+            "properties": {
+                "checksums": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportSwitch"
+                },
+                "german_ids": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportSwitch"
+                },
+                "ip_addresses": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportSwitch"
+                },
+                "names": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportSwitch"
+                }
+            }
+        },
+        "internal_api_admin.piiReportScore": {
+            "type": "object",
+            "properties": {
+                "set_by": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "number"
+                }
+            }
+        },
+        "internal_api_admin.piiReportSwitch": {
+            "type": "object",
+            "properties": {
+                "locked_by": {
+                    "description": "LockedBy is \"global\" when the organization cannot lower the value.",
+                    "type": "string"
+                },
+                "set_by": {
+                    "description": "SetBy is the level the value comes from: global or org.",
+                    "type": "string"
+                },
+                "value": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "internal_api_admin.piiReportTeam": {
+            "type": "object",
+            "properties": {
+                "always_mask_added": {
+                    "description": "AlwaysMaskAdded is the number of terms the team adds.",
+                    "type": "integer"
+                },
+                "common_word_min_score": {
+                    "type": "number"
+                },
+                "enabled": {
+                    "description": "Enabled reports whether anonymization applies to the team.",
+                    "type": "boolean"
+                },
+                "enables_pii": {
+                    "description": "EnablesPII is true when only the team policy turns anonymization on.",
+                    "type": "boolean"
+                },
+                "enables_rules": {
+                    "description": "EnablesRules are the rule families only the team turns on.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "min_score": {
+                    "description": "MinScore and CommonWordMinScore are set when the team lowers them.",
+                    "type": "number"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "team_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.piiReportTeamCount": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer"
+                },
+                "deleted": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "team_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.piiReportTeams": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_api_admin.piiReportTeam"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "truncated": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "internal_api_admin.piiReportTypeCount": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer"
+                },
+                "type": {
+                    "type": "string"
                 }
             }
         },

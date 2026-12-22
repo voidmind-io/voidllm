@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/crypto/hkdf"
 
+	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/api/health"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/pii"
@@ -99,6 +100,24 @@ func nerModelCacheDir(cfg config.PIINERConfig, db config.DatabaseConfig) (string
 		return filepath.Join(dir, "ner-models"), nil
 	}
 	return ner.DefaultCacheDir()
+}
+
+// piiNameModel identifies the configured name recognition model for the data
+// protection report: a catalog model by id and pinned digest, a local model
+// directory only as custom, never by its path.
+func piiNameModel(cfg config.PIIConfig) admin.PIINameModel {
+	if !cfg.NER.Enabled {
+		return admin.PIINameModel{}
+	}
+	if cfg.NER.ModelDir != "" {
+		return admin.PIINameModel{Source: admin.PIINameModelCustom}
+	}
+	m, err := ner.LookupModel(cfg.NER.Model)
+	if err != nil {
+		// startPIINER refuses to start on an unknown id.
+		return admin.PIINameModel{Source: admin.PIINameModelCatalog}
+	}
+	return admin.PIINameModel{Source: admin.PIINameModelCatalog, ID: m.ID, Digest: m.Digest}
 }
 
 // startPIINER starts the managed NER helper and adds model detection to

@@ -137,6 +137,24 @@ func piiPreviewNoneReason(targets []piiTarget) string {
 	return reason
 }
 
+// piiCoverageOf classifies the targets of a request: how many of them
+// anonymize it (all, partial or none), why (see PIIPreviewResponse.Reason) and
+// how many receive the text unchanged. targets must not be empty.
+func piiCoverageOf(targets []piiTarget) (coverage, reason string, unfiltered int) {
+	for _, t := range targets {
+		if !piiAppliesTo(t.dep, t.model) {
+			unfiltered++
+		}
+	}
+	switch unfiltered {
+	case 0:
+		return PIIPreviewCoverageAll, PIIPreviewReasonOK, 0
+	case len(targets):
+		return PIIPreviewCoverageNone, piiPreviewNoneReason(targets), unfiltered
+	}
+	return PIIPreviewCoveragePartial, PIIPreviewReasonPartial, unfiltered
+}
+
 // PIIPreview shows what the provider would receive for a chat request without
 // calling it: model, access rules and limits are resolved like Handle does, the
 // PII decision is the per-hop one for every deployment it can reach, and the
@@ -217,15 +235,10 @@ func (p *ProxyHandler) PIIPreview(c fiber.Ctx) error {
 		return err
 	}
 
-	applying := 0
-	for _, t := range targets {
-		if piiAppliesTo(t.dep, t.model) {
-			applying++
-		}
-	}
-	if applying == 0 {
-		resp := newPIIPreviewResponse(false, piiPreviewNoneReason(targets))
-		resp.Coverage = PIIPreviewCoverageNone
+	coverage, reason, unfiltered := piiCoverageOf(targets)
+	if coverage == PIIPreviewCoverageNone {
+		resp := newPIIPreviewResponse(false, reason)
+		resp.Coverage = coverage
 		return c.JSON(resp)
 	}
 
@@ -245,12 +258,10 @@ func (p *ProxyHandler) PIIPreview(c fiber.Ctx) error {
 			"pii_policy", "request rejected by PII policy")
 	}
 
-	resp := newPIIPreviewResponse(true, PIIPreviewReasonOK)
-	resp.Coverage = PIIPreviewCoverageAll
-	if applying < len(targets) {
-		resp.Reason = PIIPreviewReasonPartial
-		resp.Coverage = PIIPreviewCoveragePartial
-		resp.UnfilteredTargets = len(targets) - applying
+	resp := newPIIPreviewResponse(true, reason)
+	resp.Coverage = coverage
+	if coverage == PIIPreviewCoveragePartial {
+		resp.UnfilteredTargets = unfiltered
 	}
 	resp.Messages = messages
 	resp.Replacements, resp.Truncated = piiPreviewReplacements(filter.Replacements(), messages)
@@ -386,52 +397,37 @@ type piiTarget struct {
 	model Model
 }
 
-// previewTargets collects every deployment the request could reach: all
-// deployments of the model and of each model of its fallback chain, walked with
-// the same access rules and depth limit as Handle. Deployments that anonymization
-// would refuse because of attachments are left out, as the proxy never sends to
-// them; this follows the same attachment rule as the chat route, which refuses
-// anonymizing deployments for such requests. When nothing is left, or the model cannot serve chat, the error response has been written and
-// errResponseSent is returned.
-func (p *ProxyHandler) previewTargets(c fiber.Ctx, keyInfo *auth.KeyInfo, model Model, body []byte) ([]piiTarget, error) {
-	var hasAttachments, scanned bool
-	blocked := func(dep Deployment, m Model) bool {
-		if !piiAppliesTo(dep, m) {
-			return false
-		}
-		if !scanned {
-			hasAttachments = bodyHasAttachments(formatChat, body)
-			scanned = true
-		}
-		return hasAttachments
-	}
+// piiTargets collects every deployment a request for model on the endpoint
+// upstreamPath of format f could reach: all deployments of the model that
+// serve the endpoint and of each model of its fallback chain, walked with the
+// same access rules and depth limit as Handle. Deployments for which blocked
+// reports true are left out; a nil blocked keeps all. A model that cannot
+// serve the endpoint itself contributes no target, its fallbacks still do.
+func (p *ProxyHandler) piiTargets(keyInfo *auth.KeyInfo, model Model, f apiFormat, upstreamPath string, blocked func(Deployment, Model) bool) []piiTarget {
 	// deployments lists the deployments of m the proxy would use.
 	deployments := func(m Model) []Deployment {
+		isBlocked := func(d Deployment) bool { return blocked != nil && blocked(d, m) }
 		if p.Router != nil && len(m.Deployments) > 0 {
-			return dropAttachmentBlocked(&m, func(d Deployment) bool { return blocked(d, m) })
+			return dropAttachmentBlocked(&m, isBlocked)
 		}
-		if blocked(singleDeployment(m), m) {
+		if isBlocked(singleDeployment(m)) {
 			return nil
 		}
 		return []Deployment{singleDeployment(m)}
 	}
 
-	usable, block := p.endpointUsableModel(model, formatChat, piiPreviewPath)
-	if block != nativeUsable {
-		return nil, sendPreviewError(c, fiber.StatusBadRequest,
-			"bad_request", "endpoint not supported for this model")
-	}
-	model = usable
-
 	var targets []piiTarget
-	for _, d := range deployments(model) {
-		targets = append(targets, piiTarget{dep: d, model: model})
+	if usable, block := p.endpointUsableModel(model, f, upstreamPath); block == nativeUsable {
+		model = usable
+		for _, d := range deployments(model) {
+			targets = append(targets, piiTarget{dep: d, model: model})
+		}
 	}
 
 	visited := map[string]bool{model.Name: true}
 	current := model.Name
 	for depth := 0; depth < p.FallbackMaxDepth; depth++ {
-		next, ok := p.nextFallback(current, visited, formatChat, piiPreviewPath, keyInfo)
+		next, ok := p.nextFallback(current, visited, f, upstreamPath, keyInfo)
 		if !ok {
 			break
 		}
@@ -445,7 +441,34 @@ func (p *ProxyHandler) previewTargets(c fiber.Ctx, keyInfo *auth.KeyInfo, model 
 			targets = append(targets, piiTarget{dep: d, model: next})
 		}
 	}
+	return targets
+}
 
+// previewTargets collects every deployment the previewed chat request could
+// reach (see piiTargets). Deployments that anonymization would refuse because
+// of attachments are left out, as the proxy never sends to them; this follows
+// the same attachment rule as the chat route, which refuses anonymizing
+// deployments for such requests. When nothing is left, or the model cannot
+// serve chat, the error response has been written and errResponseSent is
+// returned.
+func (p *ProxyHandler) previewTargets(c fiber.Ctx, keyInfo *auth.KeyInfo, model Model, body []byte) ([]piiTarget, error) {
+	var hasAttachments, scanned bool
+	blocked := func(dep Deployment, m Model) bool {
+		if !piiAppliesTo(dep, m) {
+			return false
+		}
+		if !scanned {
+			hasAttachments = bodyHasAttachments(formatChat, body)
+			scanned = true
+		}
+		return hasAttachments
+	}
+
+	if _, block := p.endpointUsableModel(model, formatChat, piiPreviewPath); block != nativeUsable {
+		return nil, sendPreviewError(c, fiber.StatusBadRequest,
+			"bad_request", "endpoint not supported for this model")
+	}
+	targets := p.piiTargets(keyInfo, model, formatChat, piiPreviewPath, blocked)
 	if len(targets) == 0 {
 		return nil, sendPreviewError(c, fiber.StatusBadRequest,
 			"attachments_not_anonymizable", attachmentsNotAnonymizableMessage)

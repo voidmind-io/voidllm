@@ -2152,6 +2152,276 @@ definitions:
         description: Version is the policy's write counter, 0 when none is stored.
         type: integer
     type: object
+  internal_api_admin.piiReportCounting:
+    properties:
+      model_basis:
+        type: string
+      never_stored:
+        items:
+          type: string
+        type: array
+      period_exceeds_retention:
+        type: boolean
+      repeats_counted:
+        type: boolean
+      requests:
+        type: string
+      retention_days:
+        type: integer
+      stored_fields:
+        items:
+          type: string
+        type: array
+      time_bucket:
+        type: string
+      unit:
+        type: string
+    type: object
+  internal_api_admin.piiReportDetections:
+    properties:
+      by_model:
+        items:
+          $ref: '#/definitions/internal_api_admin.piiReportModelCount'
+        type: array
+      by_team:
+        items:
+          $ref: '#/definitions/internal_api_admin.piiReportTeamCount'
+        type: array
+      by_type:
+        items:
+          $ref: '#/definitions/internal_api_admin.piiReportTypeCount'
+        type: array
+      models_truncated:
+        type: boolean
+      teams_truncated:
+        type: boolean
+      total:
+        type: integer
+    type: object
+  internal_api_admin.piiReportModel:
+    properties:
+      coverage:
+        description: Coverage and Reason apply to requests under the organization
+          policy.
+        type: string
+      coverage_if_enabled:
+        description: |-
+          CoverageIfEnabled and ReasonIfEnabled apply where anonymization is on,
+          for example to a team that turns it on itself.
+        type: string
+      fallback_models:
+        items:
+          type: string
+        type: array
+      name:
+        type: string
+      pattern:
+        type: boolean
+      reason:
+        type: string
+      reason_if_enabled:
+        type: string
+      targets:
+        type: integer
+      type:
+        type: string
+      unprotected:
+        description: |-
+          Unprotected is true when at least one possible target receives the text
+          unchanged.
+        type: boolean
+      unprotected_reasons:
+        items:
+          type: string
+        type: array
+      unprotected_targets:
+        type: integer
+    type: object
+  internal_api_admin.piiReportModelCount:
+    properties:
+      count:
+        type: integer
+      model:
+        type: string
+    type: object
+  internal_api_admin.piiReportModels:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/internal_api_admin.piiReportModel'
+        type: array
+      total:
+        description: Total and Unprotected count every model, also those cut from
+          Items.
+        type: integer
+      truncated:
+        type: boolean
+      unprotected:
+        type: integer
+    type: object
+  internal_api_admin.piiReportNER:
+    properties:
+      common_word_min_score:
+        $ref: '#/definitions/internal_api_admin.piiReportScore'
+      context_rule:
+        $ref: '#/definitions/internal_api_admin.piiReportSwitch'
+      min_score:
+        $ref: '#/definitions/internal_api_admin.piiReportScore'
+    type: object
+  internal_api_admin.piiReportNameRecognition:
+    properties:
+      configured:
+        type: boolean
+      digest:
+        type: string
+      model_id:
+        type: string
+      source:
+        type: string
+    type: object
+  internal_api_admin.piiReportOrg:
+    properties:
+      id:
+        type: string
+      name:
+        type: string
+    type: object
+  internal_api_admin.piiReportPeriod:
+    properties:
+      from:
+        type: string
+      to:
+        type: string
+    type: object
+  internal_api_admin.piiReportPolicy:
+    properties:
+      always_mask_count:
+        type: integer
+      configured:
+        description: Configured reports whether the organization has a stored policy.
+        type: boolean
+      enabled:
+        $ref: '#/definitions/internal_api_admin.piiReportSwitch'
+      ner:
+        $ref: '#/definitions/internal_api_admin.piiReportNER'
+      never_mask_count:
+        type: integer
+      rules:
+        $ref: '#/definitions/internal_api_admin.piiReportRules'
+      updated_at:
+        type: string
+      version:
+        type: integer
+    type: object
+  internal_api_admin.piiReportResponse:
+    properties:
+      counting:
+        $ref: '#/definitions/internal_api_admin.piiReportCounting'
+      detections:
+        $ref: '#/definitions/internal_api_admin.piiReportDetections'
+      generated_at:
+        type: string
+      models:
+        $ref: '#/definitions/internal_api_admin.piiReportModels'
+      name_recognition:
+        $ref: '#/definitions/internal_api_admin.piiReportNameRecognition'
+      org:
+        $ref: '#/definitions/internal_api_admin.piiReportOrg'
+      period:
+        $ref: '#/definitions/internal_api_admin.piiReportPeriod'
+      policy:
+        $ref: '#/definitions/internal_api_admin.piiReportPolicy'
+      teams:
+        $ref: '#/definitions/internal_api_admin.piiReportTeams'
+      version:
+        type: string
+    type: object
+  internal_api_admin.piiReportRules:
+    properties:
+      checksums:
+        $ref: '#/definitions/internal_api_admin.piiReportSwitch'
+      german_ids:
+        $ref: '#/definitions/internal_api_admin.piiReportSwitch'
+      ip_addresses:
+        $ref: '#/definitions/internal_api_admin.piiReportSwitch'
+      names:
+        $ref: '#/definitions/internal_api_admin.piiReportSwitch'
+    type: object
+  internal_api_admin.piiReportScore:
+    properties:
+      set_by:
+        type: string
+      value:
+        type: number
+    type: object
+  internal_api_admin.piiReportSwitch:
+    properties:
+      locked_by:
+        description: LockedBy is "global" when the organization cannot lower the value.
+        type: string
+      set_by:
+        description: 'SetBy is the level the value comes from: global or org.'
+        type: string
+      value:
+        type: boolean
+    type: object
+  internal_api_admin.piiReportTeam:
+    properties:
+      always_mask_added:
+        description: AlwaysMaskAdded is the number of terms the team adds.
+        type: integer
+      common_word_min_score:
+        type: number
+      enabled:
+        description: Enabled reports whether anonymization applies to the team.
+        type: boolean
+      enables_pii:
+        description: EnablesPII is true when only the team policy turns anonymization
+          on.
+        type: boolean
+      enables_rules:
+        description: EnablesRules are the rule families only the team turns on.
+        items:
+          type: string
+        type: array
+      min_score:
+        description: MinScore and CommonWordMinScore are set when the team lowers
+          them.
+        type: number
+      name:
+        type: string
+      team_id:
+        type: string
+    type: object
+  internal_api_admin.piiReportTeamCount:
+    properties:
+      count:
+        type: integer
+      deleted:
+        type: boolean
+      name:
+        type: string
+      team_id:
+        type: string
+    type: object
+  internal_api_admin.piiReportTeams:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/internal_api_admin.piiReportTeam'
+        type: array
+      total:
+        type: integer
+      truncated:
+        type: boolean
+    type: object
+  internal_api_admin.piiReportTypeCount:
+    properties:
+      count:
+        type: integer
+      type:
+        type: string
+    type: object
   internal_api_admin.piiStatsDay:
     properties:
       count:
@@ -7159,6 +7429,114 @@ paths:
       security:
       - BearerAuth: []
       summary: Get effective organization PII policy
+      tags:
+      - pii
+  /orgs/{org_id}/pii/report:
+    get:
+      description: Returns the effective PII policy of the organization, what team
+        policies add, which targets of each model anonymize (fallbacks included),
+        the detection counts of the period and the configured name recognition model.
+        It holds no terms, values or addresses. The range follows the statistics endpoints.
+        Requires the pii_governance license feature.
+      parameters:
+      - description: Organization ID
+        in: path
+        name: org_id
+        required: true
+        type: string
+      - description: Start of the range (RFC3339), default 30 days before to, floored
+          to the hour
+        in: query
+        name: from
+        type: string
+      - description: Exclusive end of the range (RFC3339), default now
+        in: query
+        name: to
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.piiReportResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Get the data protection report
+      tags:
+      - pii
+  /orgs/{org_id}/pii/report.csv:
+    get:
+      description: Returns the detection counts of the period per UTC day, team, model
+        and type as UTF-8 CSV with a byte order mark. Values that a spreadsheet would
+        read as a formula start with an apostrophe. A period with more than 100000
+        rows is refused with 400 report_too_large. Requires the pii_governance license
+        feature.
+      parameters:
+      - description: Organization ID
+        in: path
+        name: org_id
+        required: true
+        type: string
+      - description: Start of the range (RFC3339), default 30 days before to, floored
+          to the hour
+        in: query
+        name: from
+        type: string
+      - description: Exclusive end of the range (RFC3339), default now
+        in: query
+        name: to
+        type: string
+      produces:
+      - text/csv
+      responses:
+        "200":
+          description: day,team,model,type,count
+          schema:
+            type: string
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Export PII detection counts as CSV
       tags:
       - pii
   /orgs/{org_id}/pii/stats:

@@ -201,6 +201,8 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	api.Get("/teams/:team_id/pii-policy/effective", auth.RequireRole(auth.RoleMember), handler.GetTeamPIIEffective)
 	// PII statistics: counts only, Pro (pii_governance).
 	api.Get("/orgs/:org_id/pii/stats", auth.RequireRole(auth.RoleOrgAdmin), handler.GetOrgPIIStats)
+	api.Get("/orgs/:org_id/pii/report", auth.RequireRole(auth.RoleOrgAdmin), handler.GetOrgPIIReport)
+	api.Get("/orgs/:org_id/pii/report.csv", auth.RequireRole(auth.RoleOrgAdmin), handler.GetOrgPIIReportCSV)
 	api.Get("/teams/:team_id/pii/stats", auth.RequireRole(auth.RoleMember), handler.GetTeamPIIStats)
 
 	api.Get("/orgs/:org_id/budget-alerts", auth.RequireRole(auth.RoleOrgAdmin), handler.ListBudgetAlertChannels)
