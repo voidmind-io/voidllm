@@ -593,3 +593,49 @@ func TestValidateTeamNotLooser(t *testing.T) {
 		t.Errorf("an empty stored policy allows anything: %v", err)
 	}
 }
+
+// TestTermIdentityUsesSimpleFold: terms are the same exactly when the matcher
+// treats them as the same.
+func TestTermIdentityUsesSimpleFold(t *testing.T) {
+	t.Parallel()
+	g := globalOn()
+
+	// Final sigma, sigma and capital sigma are one term.
+	merged := Merge(g, &Layer{Policy: Policy{AlwaysMask: []Term{{Term: "ΟΔΥΣΣΕΑΣ", Type: TypeName}}}}, &Layer{Policy: Policy{AlwaysMask: []Term{{Term: "οδυσσεας", Type: TypeName}, {Term: "οδυσσεασ", Type: TypeName}}}})
+	if len(merged.AlwaysMask) != 1 {
+		t.Errorf("sigma forms must merge to one term: %+v", merged.AlwaysMask)
+	}
+	norm, err := Normalize(Policy{AlwaysMask: []Term{{Term: "ΟΔΥΣΣΕΑΣ", Type: TypeName}, {Term: "οδυσσεας", Type: TypeName}, {Term: "οδυσσεασ", Type: "name"}}})
+	if err != nil || len(norm.AlwaysMask) != 1 {
+		t.Errorf("Normalize must de-duplicate fold-equivalent terms: %+v %v", norm.AlwaysMask, err)
+	}
+
+	// The fingerprint ignores fold-equivalent spelling ...
+	a := Merge(g, &Layer{Policy: Policy{AlwaysMask: []Term{{Term: "ΟΔΥΣΣΕΑΣ", Type: TypeName}}}}, nil)
+	b := Merge(g, &Layer{Policy: Policy{AlwaysMask: []Term{{Term: "οδυσσεας", Type: TypeName}}}}, nil)
+	if a.Fingerprint() != b.Fingerprint() {
+		t.Error("fold-equivalent terms must share a fingerprint")
+	}
+	// ... and tells apart terms that do not match the same text.
+	dotted := Merge(g, &Layer{Policy: Policy{AlwaysMask: []Term{{Term: "İzmir", Type: TypeLocation}}}}, nil)
+	plain := Merge(g, &Layer{Policy: Policy{AlwaysMask: []Term{{Term: "izmir", Type: TypeLocation}}}}, nil)
+	if dotted.Fingerprint() == plain.Fingerprint() {
+		t.Error("İzmir and izmir do not fold together and must not share a fingerprint")
+	}
+	if got := Merge(g, &Layer{Policy: Policy{AlwaysMask: []Term{{Term: "İzmir", Type: TypeLocation}, {Term: "izmir", Type: TypeLocation}}}}, nil); len(got.AlwaysMask) != 2 {
+		t.Errorf("İzmir and izmir stay two terms: %+v", got.AlwaysMask)
+	}
+
+	// Tighten-only: a fold-equivalent respelling keeps the term, a swap for a
+	// non-equivalent one does not.
+	stored := Policy{AlwaysMask: []Term{{Term: "ΟΔΥΣΣΕΑΣ", Type: TypeName}, {Term: "İzmir", Type: TypeLocation}}}
+	if err := ValidateTeamNotLooser(stored, Policy{AlwaysMask: []Term{{Term: "οδυσσεας", Type: TypeName}, {Term: "İZMİR", Type: TypeLocation}}}); err == nil {
+		t.Error("İZMİR does not fold to İzmir, so the term was swapped and must be rejected")
+	}
+	if err := ValidateTeamNotLooser(stored, Policy{AlwaysMask: []Term{{Term: "οδυσσεασ", Type: TypeName}, {Term: "iZMIR", Type: TypeLocation}}}); err == nil {
+		t.Error("izmir does not fold to İzmir, so the term was swapped and must be rejected")
+	}
+	if err := ValidateTeamNotLooser(stored, Policy{AlwaysMask: []Term{{Term: "οδυσσεασ", Type: TypeName}, {Term: "İzmir", Type: TypeLocation}}}); err != nil {
+		t.Errorf("a fold-equivalent respelling keeps the term: %v", err)
+	}
+}

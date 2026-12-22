@@ -35,7 +35,7 @@ const maxCompiledPolicies = 1024
 // fully case-insensitive). It is part of the compiled-policy cache key, so a
 // change of those rules can never reuse a detector compiled under the old
 // ones.
-const policyMatchSemantics = "ci-whole-word-v1"
+const policyMatchSemantics = "ci-whole-word-v2"
 
 // policyFamilies holds the state that builds detectors for a family selection
 // and caches what is compiled per policy.

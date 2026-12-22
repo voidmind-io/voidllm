@@ -74,6 +74,10 @@ type PutPIIPolicyParams struct {
 	// the write against; 0 means the caller saw none. A write whose
 	// expectation no longer holds fails with ErrConflict.
 	ExpectedVersion int
+	// ExpectedID is the id of the stored policy the caller validated against,
+	// empty when it saw none. The write applies only to that exact row: a
+	// policy that was deleted and created again has a new id.
+	ExpectedID string
 }
 
 // piiTermsAAD is the additional authenticated data of an encrypted term list:
@@ -159,7 +163,7 @@ func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolic
 		scanErr := tx.QueryRowContext(ctx, sel, q.args...).Scan(&id, &version)
 		switch {
 		case scanErr == nil:
-			if version != params.ExpectedVersion {
+			if id != params.ExpectedID || version != params.ExpectedVersion {
 				return ErrConflict
 			}
 			enc, encErr := encodePIITerms(params.Policy, encKey, id)
@@ -187,7 +191,7 @@ func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolic
 			}
 			return d.readPIIPolicyTx(ctx, tx, encKey, id, &stored)
 		case errors.Is(scanErr, sql.ErrNoRows):
-			if params.ExpectedVersion != 0 {
+			if params.ExpectedVersion != 0 || params.ExpectedID != "" {
 				return ErrConflict
 			}
 			newID, idErr := uuid.NewV7()

@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Limits of a policy document.
@@ -384,7 +385,28 @@ func appendStrings(dst, add []string) []string {
 }
 
 // termKey is the identity of an always_mask term.
-func termKey(t Term) string { return t.Type + "\x00" + strings.ToLower(t.Term) }
+func termKey(t Term) string { return t.Type + "\x00" + Fold(t.Term) }
+
+// Fold maps every rune of s to the smallest member of its simple case folding
+// orbit, so that all case variants of a letter, including final sigma and the
+// long s, fold to the same rune. It keeps one output rune per input rune. It is
+// the one canonical form of an always_mask term: the policy matcher scans with
+// it, and term identity (merging, de-duplication, the tighten-only check and
+// the policy fingerprint) compares with it, so two terms are the same exactly
+// when they match the same text.
+func Fold(s string) string {
+	runes := []rune(s)
+	for i, r := range runes {
+		low := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < low {
+				low = f
+			}
+		}
+		runes[i] = low
+	}
+	return string(runes)
+}
 
 // fingerprintOf hashes the behavior-relevant content of e. Terms are sorted so
 // their order does not matter.

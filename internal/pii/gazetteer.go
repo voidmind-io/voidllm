@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"embed"
 	"fmt"
+	"github.com/voidmind-io/voidllm/internal/piipolicy"
 	"io"
 	"io/fs"
 	"os"
@@ -143,27 +144,9 @@ func exactCaseAbbreviation(term string) bool {
 // one output rune per input rune.
 func foldWith(opts GazetteerOptions, s string) string {
 	if opts.FullyCaseInsensitive {
-		return foldSimple(s)
+		return piipolicy.Fold(s)
 	}
 	return foldRunes(s)
-}
-
-// foldSimple maps every rune to the smallest member of its simple case
-// folding orbit, so that all case variants of a letter, including final sigma
-// and the long s, fold to the same rune. It keeps one output rune per input
-// rune.
-func foldSimple(s string) string {
-	runes := []rune(s)
-	for i, r := range runes {
-		low := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			if f < low {
-				low = f
-			}
-		}
-		runes[i] = low
-	}
-	return string(runes)
 }
 
 // foldRunes lowercases s one rune at a time using unicode.ToLower, guaranteeing

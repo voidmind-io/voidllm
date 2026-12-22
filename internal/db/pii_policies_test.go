@@ -49,7 +49,7 @@ func TestPIIPolicyCRUD(t *testing.T) {
 		}
 
 		pol.AlwaysMask = append(pol.AlwaysMask, piipolicy.Term{Term: "Bremen", Type: piipolicy.TypeLocation})
-		upd, err := d.PutPIIPolicy(ctx, key, PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, Policy: pol, ExpectedVersion: got.Version})
+		upd, err := d.PutPIIPolicy(ctx, key, PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, Policy: pol, ExpectedVersion: got.Version, ExpectedID: got.ID})
 		if err != nil {
 			t.Fatalf("second Put: %v", err)
 		}
@@ -164,10 +164,10 @@ func TestPIIPolicyNoTermsStoresNull(t *testing.T) {
 			t.Errorf("terms_encrypted = %q, want NULL", *enc)
 		}
 		// Dropping the terms of an existing policy clears the column.
-		if _, err := d.PutPIIPolicy(ctx, piiTestKey(), PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, ExpectedVersion: 1, Policy: piipolicy.Policy{AlwaysMask: []piipolicy.Term{{Term: "x", Type: "NAME"}}}}); err != nil {
+		if _, err := d.PutPIIPolicy(ctx, piiTestKey(), PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, ExpectedVersion: 1, ExpectedID: liveID(t, d, org.ID), Policy: piipolicy.Policy{AlwaysMask: []piipolicy.Term{{Term: "x", Type: "NAME"}}}}); err != nil {
 			t.Fatalf("Put with terms: %v", err)
 		}
-		if _, err := d.PutPIIPolicy(ctx, piiTestKey(), PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, ExpectedVersion: 2, Policy: piipolicy.Policy{}}); err != nil {
+		if _, err := d.PutPIIPolicy(ctx, piiTestKey(), PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, ExpectedVersion: 2, ExpectedID: liveID(t, d, org.ID), Policy: piipolicy.Policy{}}); err != nil {
 			t.Fatalf("Put without terms: %v", err)
 		}
 		q = d.newQueryArgs()
@@ -261,7 +261,7 @@ func TestPutPIIPolicyConcurrentSoftDeleteIsConflict(t *testing.T) {
 	if _, err := d.sql.ExecContext(ctx, "CREATE TRIGGER skip_pii_update BEFORE UPDATE ON pii_policies BEGIN SELECT RAISE(IGNORE); END"); err != nil {
 		t.Fatalf("trigger: %v", err)
 	}
-	_, err := d.PutPIIPolicy(ctx, piiTestKey(), PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, ExpectedVersion: 1, Policy: piipolicy.Policy{Enabled: boolPtr(false)}})
+	_, err := d.PutPIIPolicy(ctx, piiTestKey(), PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, ExpectedVersion: 1, ExpectedID: liveID(t, d, org.ID), Policy: piipolicy.Policy{Enabled: boolPtr(false)}})
 	if !errors.Is(err, ErrConflict) {
 		t.Errorf("err = %v, want ErrConflict", err)
 	}
@@ -276,8 +276,12 @@ func TestPutPIIPolicyOptimisticVersion(t *testing.T) {
 		key := piiTestKey()
 		org := mustCreateOrg(t, d, CreateOrgParams{Name: "Org", Slug: "pii-opt"})
 		put := func(expected int, enabled bool) (*PIIPolicy, error) {
+			id := ""
+			if expected != 0 {
+				id = liveID(t, d, org.ID)
+			}
 			return d.PutPIIPolicy(ctx, key, PutPIIPolicyParams{
-				Scope: PIIScopeOrg, OrgID: org.ID, ExpectedVersion: expected, Policy: piipolicy.Policy{Enabled: boolPtr(enabled)},
+				Scope: PIIScopeOrg, OrgID: org.ID, ExpectedVersion: expected, ExpectedID: id, Policy: piipolicy.Policy{Enabled: boolPtr(enabled)},
 			})
 		}
 		if _, err := put(1, true); !errors.Is(err, ErrConflict) {
@@ -315,3 +319,55 @@ func TestPutPIIPolicyOptimisticVersion(t *testing.T) {
 		}
 	})
 }
+
+// liveID returns the id of the live org policy, "" when there is none.
+func liveID(t *testing.T, d *DB, orgID string) string {
+	t.Helper()
+	p, err := d.GetOrgPIIPolicy(context.Background(), piiTestKey(), orgID)
+	if errors.Is(err, ErrNotFound) {
+		return ""
+	}
+	if err != nil {
+		t.Fatalf("GetOrgPIIPolicy: %v", err)
+	}
+	return p.ID
+}
+
+// TestPutPIIPolicyDeleteRecreateConflicts: a writer validated against row A
+// (version 1); A is deleted and B is created (also version 1). The writer's
+// PUT must not match B.
+func TestPutPIIPolicyDeleteRecreateConflicts(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		key := piiTestKey()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "Org", Slug: "pii-recreate"})
+		a, err := d.PutPIIPolicy(ctx, key, PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, Policy: piipolicy.Policy{Enabled: boolPtr(true)}})
+		if err != nil || a.Version != 1 {
+			t.Fatalf("create A: %+v %v", a, err)
+		}
+		if err := d.DeleteOrgPIIPolicy(ctx, org.ID); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+		b, err := d.PutPIIPolicy(ctx, key, PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, Policy: piipolicy.Policy{Enabled: boolPtr(true), NER: &piipolicy.NERPolicy{MinScore: floatPtr(0.3)}}})
+		if err != nil || b.Version != 1 || b.ID == a.ID {
+			t.Fatalf("create B: %+v %v", b, err)
+		}
+		_, err = d.PutPIIPolicy(ctx, key, PutPIIPolicyParams{
+			Scope: PIIScopeOrg, OrgID: org.ID, ExpectedID: a.ID, ExpectedVersion: 1, Policy: piipolicy.Policy{},
+		})
+		if !errors.Is(err, ErrConflict) {
+			t.Fatalf("a write validated against A must not apply to B: err = %v", err)
+		}
+		got, err := d.GetOrgPIIPolicy(ctx, key, org.ID)
+		if err != nil || got.ID != b.ID || got.Policy.NER == nil {
+			t.Errorf("B must be untouched: %+v %v", got, err)
+		}
+		// A writer that saw no policy conflicts with a live row.
+		if _, err := d.PutPIIPolicy(ctx, key, PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, Policy: piipolicy.Policy{}}); !errors.Is(err, ErrConflict) {
+			t.Errorf("a writer that saw none: err = %v, want ErrConflict", err)
+		}
+	})
+}
+
+func floatPtr(f float64) *float64 { return &f }

@@ -628,3 +628,52 @@ func TestPolicyTermsFoldUnicodeCase(t *testing.T) {
 		t.Errorf("%d replacements, want 4 (three sigma forms and the place): %s", n, out)
 	}
 }
+
+// TestFoldEquivalentPoliciesShareCompiledEntry: two policies whose terms differ
+// only by fold-equivalent case share one compiled entry and cover the same
+// text; terms that do not fold together stay apart, in identity and matching.
+func TestFoldEquivalentPoliciesShareCompiledEntry(t *testing.T) {
+	t.Parallel()
+	e := policyTestEngine(t)
+	g := policyTestGlobal()
+	mk := func(term string) *piipolicy.Effective {
+		return piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{AlwaysMask: []piipolicy.Term{{Term: term, Type: piipolicy.TypeName}}}, Version: 1}, nil)
+	}
+	ca, err := e.compiledFor(mk("ΟΔΥΣΣΕΑΣ"))
+	if err != nil {
+		t.Fatalf("compiledFor: %v", err)
+	}
+	cb, err := e.compiledFor(mk("οδυσσεας"))
+	if err != nil {
+		t.Fatalf("compiledFor: %v", err)
+	}
+	if ca != cb {
+		t.Error("fold-equivalent terms must share a compiled entry")
+	}
+	if policyMatchSemantics != "ci-whole-word-v2" {
+		t.Errorf("cache tag = %q", policyMatchSemantics)
+	}
+	text := "οδυσσεας, οδυσσεασ und ΟΔΥΣΣΕΑΣ"
+	for _, term := range []string{"ΟΔΥΣΣΕΑΣ", "οδυσσεας"} {
+		f, err := e.NewFilterWithPolicy("o", mk(term))
+		if err != nil {
+			t.Fatalf("NewFilterWithPolicy: %v", err)
+		}
+		if n := strings.Count(anonymizeText(t, f, text), "PII_"); n != 3 {
+			t.Errorf("term %q covers %d of 3 spellings", term, n)
+		}
+	}
+
+	// İ and i do not fold together: identity and matching agree.
+	dotted, plain := mk("İzmir"), mk("izmir")
+	if dotted.Fingerprint() == plain.Fingerprint() {
+		t.Fatal("İzmir and izmir must have different identities")
+	}
+	f, err := e.NewFilterWithPolicy("o", dotted)
+	if err != nil {
+		t.Fatalf("NewFilterWithPolicy: %v", err)
+	}
+	if out := anonymizeText(t, f, "in izmir und İzmir"); strings.Count(out, "PII_") != 1 || !strings.Contains(out, "izmir") {
+		t.Errorf("only İzmir is covered by the dotted term: %s", out)
+	}
+}

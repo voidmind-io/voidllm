@@ -167,6 +167,14 @@ func versionOf(p *db.PIIPolicy) int {
 	return p.Version
 }
 
+// idOf returns the id of a stored policy, empty for none.
+func idOf(p *db.PIIPolicy) string {
+	if p == nil {
+		return ""
+	}
+	return p.ID
+}
+
 // layerOf returns the merge layer of a stored policy, or nil for none.
 func layerOf(p *db.PIIPolicy) *piipolicy.Layer {
 	if p == nil {
@@ -389,6 +397,7 @@ func (h *Handler) PutOrgPIIPolicy(c fiber.Ctx) error {
 		Policy:          policy,
 		UpdatedBy:       keyInfo.UserID,
 		ExpectedVersion: versionOf(current),
+		ExpectedID:      idOf(current),
 	})
 	if err != nil {
 		status, code, msg := h.piiWriteFailure(c, "put org pii policy", orgID, err)
@@ -569,6 +578,7 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 		Policy:          policy,
 		UpdatedBy:       keyInfo.UserID,
 		ExpectedVersion: versionOf(current),
+		ExpectedID:      idOf(current),
 	})
 	if err != nil {
 		status, code, msg := h.piiWriteFailure(c, "put team pii policy", team.ID, err)
