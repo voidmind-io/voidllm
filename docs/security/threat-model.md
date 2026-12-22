@@ -102,7 +102,7 @@ Rate limits, token budgets and caches are held in memory per process. Running se
 - **Storage is not encrypted by VoidLLM as a whole.** Only secrets (upstream keys, MCP credentials) are encrypted at the field level. Use disk or database encryption if you need it at rest for everything else.
 - **TLS:** VoidLLM can serve TLS on the admin port. For the proxy port, terminate TLS at a reverse proxy. See [Hardening](hardening.md).
 - **Development mode** (`--dev`, `VOIDLLM_DEV`) enables permissive CORS, debug logging and pprof on localhost. It is not for production.
-- **PII pseudonymization** is opt-in and beta. It does not protect everything. See [PII Anonymization](pii.md).
+- **PII pseudonymization** is opt-in and beta. It does not protect everything. See [PII Pseudonymization](pii.md).
 - **Enterprise features at startup:** audit logs, SSO and OpenTelemetry are enabled based on the license at startup. After a license expires, they stay active until the next restart.
 - **No external penetration test or formal certification** has been performed. See the [questionnaire answers](../enterprise/security-questionnaire.md).
 

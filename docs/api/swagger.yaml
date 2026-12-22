@@ -111,7 +111,7 @@ definitions:
           $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Term'
         type: array
       enabled:
-        description: Enabled switches PII anonymization on. It can only turn it on.
+        description: Enabled switches the PII filter on. It can only turn it on.
         type: boolean
       ner:
         allOf:
@@ -180,7 +180,7 @@ definitions:
         description: AlwaysMaskCount is the number of always_mask terms.
         type: integer
       enabled:
-        description: Enabled reports whether PII anonymization applies.
+        description: Enabled reports whether the PII filter applies.
         type: boolean
       ner:
         allOf:
@@ -710,7 +710,7 @@ definitions:
         type: string
       pii_filter:
         description: |-
-          PIIFilter explicitly enables or disables PII anonymization for requests
+          PIIFilter explicitly enables or disables the PII filter for requests
           routed to this deployment. Omit to inherit from the model or network default.
         type: boolean
       priority:
@@ -894,9 +894,9 @@ definitions:
         type: number
       pii_filter:
         description: |-
-          PIIFilter explicitly enables or disables PII anonymization for requests
+          PIIFilter explicitly enables or disables the PII filter for requests
           routed to this model. When omitted the network-level default is used.
-          Pass true to force anonymization on, false to force it off.
+          Pass true to force the filter on, false to force it off.
         type: boolean
       probe_model:
         description: |-
@@ -1138,9 +1138,9 @@ definitions:
         type: string
       pii_filter:
         description: |-
-          PIIFilter is the per-deployment PII anonymization override. Nil means
+          PIIFilter is the per-deployment PII filter override. Nil means
           inherit from the model-level or network-level default; true forces
-          anonymization on; false forces it off.
+          the filter on; false forces it off.
         type: boolean
       priority:
         type: integer
@@ -1749,8 +1749,8 @@ definitions:
         type: number
       pii_filter:
         description: |-
-          PIIFilter is the per-model PII anonymization override. Nil means the
-          network-level default is used; true forces anonymization on; false off.
+          PIIFilter is the per-model PII filter override. Nil means the
+          network-level default is used; true forces the filter on; false off.
         type: boolean
       probe_model:
         description: |-
@@ -2261,7 +2261,7 @@ definitions:
         type: string
       coverage_if_enabled:
         description: |-
-          CoverageIfEnabled and ReasonIfEnabled apply where anonymization is on,
+          CoverageIfEnabled and ReasonIfEnabled apply where the PII filter is on,
           for example to a team that turns it on itself.
         type: string
       fallback_models:
@@ -2454,10 +2454,10 @@ definitions:
       common_word_min_score:
         type: number
       enabled:
-        description: Enabled reports whether anonymization applies to the team.
+        description: Enabled reports whether the PII filter applies to the team.
         type: boolean
       enables_pii:
-        description: EnablesPII is true when only the team policy turns anonymization
+        description: EnablesPII is true when only the team policy turns the PII filter
           on.
         type: boolean
       enables_rules:
@@ -3139,8 +3139,8 @@ definitions:
         type: string
       pii_filter:
         description: |-
-          PIIFilter, when non-nil, replaces the PII anonymization override for
-          this deployment. Pass true to force anonymization on, false to force it off.
+          PIIFilter, when non-nil, replaces the PII filter override for
+          this deployment. Pass true to force the filter on, false to force it off.
           Omit the field entirely to leave the existing setting unchanged.
         type: boolean
       priority:
@@ -3276,8 +3276,8 @@ definitions:
         type: number
       pii_filter:
         description: |-
-          PIIFilter, when non-nil, replaces the PII anonymization override for this
-          model. Pass true to force anonymization on, false to force it off, or
+          PIIFilter, when non-nil, replaces the PII filter override for this
+          model. Pass true to force the filter on, false to force it off, or
           omit the field entirely to leave the existing setting unchanged.
           Send the JSON key with a null value to clear the override and revert to
           the network-level default (NULL in the DB).
@@ -3567,19 +3567,20 @@ definitions:
   internal_proxy.PIIPreviewResponse:
     properties:
       applies:
-        description: Applies is true when at least one possible target anonymizes
-          the request.
+        description: Applies is true when the PII filter applies to at least one possible
+          target.
         type: boolean
       coverage:
         description: |-
-          Coverage tells how many of the possible targets (every deployment of the
-          model and of its fallback chain) anonymize: all, partial or none.
+          Coverage tells to how many of the possible targets (every deployment of
+          the model and of its fallback chain) the PII filter applies: all, partial
+          or none.
         example: all
         type: string
       messages:
         description: |-
           Messages holds the request messages in order with pseudonyms. It is empty
-          when anonymization does not apply.
+          when the filter does not apply.
         items:
           $ref: '#/definitions/internal_proxy.PIIPreviewMessage'
         type: array
@@ -3593,7 +3594,7 @@ definitions:
       replacements:
         description: |-
           Replacements lists the values replaced in Messages, in order of first
-          occurrence. It is empty when anonymization does not apply.
+          occurrence. It is empty when the filter does not apply.
         items:
           $ref: '#/definitions/internal_proxy.PIIPreviewReplacement'
         type: array
@@ -7520,10 +7521,10 @@ paths:
   /orgs/{org_id}/pii/report:
     get:
       description: Returns the PII policy this instance enforces for the organization,
-        what team policies add, which targets of each model anonymize (fallbacks included),
-        the detection counts of the period and the configured name recognition model.
-        It holds no terms, values or addresses. The range follows the statistics endpoints.
-        Requires the pii_governance license feature.
+        what team policies add, which targets of each model the PII filter applies
+        to (fallbacks included), the detection counts of the period and the configured
+        name recognition model. It holds no terms, values or addresses. The range
+        follows the statistics endpoints. Requires the pii_governance license feature.
       parameters:
       - description: Organization ID
         in: path
@@ -9113,7 +9114,7 @@ paths:
             $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_apierror.SwaggerResponse'
       security:
       - BearerAuth: []
-      summary: Preview PII anonymization
+      summary: Preview PII pseudonymization
       tags:
       - playground
   /pricing/catalog/info:

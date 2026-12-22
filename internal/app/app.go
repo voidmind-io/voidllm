@@ -2317,7 +2317,7 @@ func buildPIIEngine(encKey []byte, cfg config.PIIConfig, log *slog.Logger) (*pii
 
 	if cfg.IsEnabled() {
 		log.LogAttrs(context.Background(), slog.LevelInfo,
-			"pii anonymization enabled",
+			"pii filter enabled",
 			slog.Bool("checksums", global.Checksums),
 			slog.Bool("german_ids", global.GermanIDs),
 			slog.Bool("names", global.Names),

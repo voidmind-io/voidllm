@@ -308,7 +308,7 @@ export function PrivacyPolicyForm({ scope, id, data, hidden, isOrgAdmin, reload 
 
       <Section title="Protection">
         <TriStateField
-          label="PII anonymization"
+          label="PII filter"
           help="Replaces personal identifiers with pseudonyms before a request leaves for the provider."
           value={draft.enabled}
           inherited={data.inherited.enabled}

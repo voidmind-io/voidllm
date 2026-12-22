@@ -184,11 +184,11 @@ describe('PlaygroundPage - PII preview', () => {
   })
 
   it('shows other preview errors without crashing', async () => {
-    setup({ status: 400, body: { error: { code: 'attachments_not_anonymizable', message: 'Attachments cannot be anonymized' } } })
+    setup({ status: 400, body: { error: { code: 'attachments_not_anonymizable', message: 'attachments cannot be sent while the PII filter is active for this model' } } })
     await ready()
     await userEvent.click(toggle())
     await send('hello')
-    expect(await screen.findByText(/Preview unavailable: Attachments cannot be anonymized/)).toBeInTheDocument()
+    expect(await screen.findByText(/Preview unavailable: attachments cannot be sent while the PII filter is active for this model/)).toBeInTheDocument()
     expect(await screen.findByText('real answer')).toBeInTheDocument()
   })
   it('uses the generic line when the chat failed with a different 503 code', async () => {

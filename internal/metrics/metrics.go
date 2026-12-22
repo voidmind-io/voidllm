@@ -339,7 +339,7 @@ var PIIDetectionsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 var PIIRequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "voidllm",
 	Name:      "pii_requests_total",
-	Help:      "Requests under PII anonymization by result.",
+	Help:      "Requests the PII filter applied to, by result.",
 }, []string{"result"})
 
 // PIIRollupFailuresTotal counts batches of PII detection counts that could not

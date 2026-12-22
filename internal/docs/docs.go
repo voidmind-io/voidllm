@@ -5865,7 +5865,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the PII policy this instance enforces for the organization, what team policies add, which targets of each model anonymize (fallbacks included), the detection counts of the period and the configured name recognition model. It holds no terms, values or addresses. The range follows the statistics endpoints. Requires the pii_governance license feature.",
+                "description": "Returns the PII policy this instance enforces for the organization, what team policies add, which targets of each model the PII filter applies to (fallbacks included), the detection counts of the period and the configured name recognition model. It holds no terms, values or addresses. The range follows the statistics endpoints. Requires the pii_governance license feature.",
                 "produces": [
                     "application/json"
                 ],
@@ -8173,7 +8173,7 @@ const docTemplate = `{
                 "tags": [
                     "playground"
                 ],
-                "summary": "Preview PII anonymization",
+                "summary": "Preview PII pseudonymization",
                 "parameters": [
                     {
                         "description": "Chat completion request with model and messages",
@@ -9521,7 +9521,7 @@ const docTemplate = `{
                     }
                 },
                 "enabled": {
-                    "description": "Enabled switches PII anonymization on. It can only turn it on.",
+                    "description": "Enabled switches the PII filter on. It can only turn it on.",
                     "type": "boolean"
                 },
                 "ner": {
@@ -9619,7 +9619,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "enabled": {
-                    "description": "Enabled reports whether PII anonymization applies.",
+                    "description": "Enabled reports whether the PII filter applies.",
                     "type": "boolean"
                 },
                 "ner": {
@@ -10314,7 +10314,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "pii_filter": {
-                    "description": "PIIFilter explicitly enables or disables PII anonymization for requests\nrouted to this deployment. Omit to inherit from the model or network default.",
+                    "description": "PIIFilter explicitly enables or disables the PII filter for requests\nrouted to this deployment. Omit to inherit from the model or network default.",
                     "type": "boolean"
                 },
                 "priority": {
@@ -10518,7 +10518,7 @@ const docTemplate = `{
                     "type": "number"
                 },
                 "pii_filter": {
-                    "description": "PIIFilter explicitly enables or disables PII anonymization for requests\nrouted to this model. When omitted the network-level default is used.\nPass true to force anonymization on, false to force it off.",
+                    "description": "PIIFilter explicitly enables or disables the PII filter for requests\nrouted to this model. When omitted the network-level default is used.\nPass true to force the filter on, false to force it off.",
                     "type": "boolean"
                 },
                 "probe_model": {
@@ -10810,7 +10810,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "pii_filter": {
-                    "description": "PIIFilter is the per-deployment PII anonymization override. Nil means\ninherit from the model-level or network-level default; true forces\nanonymization on; false forces it off.",
+                    "description": "PIIFilter is the per-deployment PII filter override. Nil means\ninherit from the model-level or network-level default; true forces\nthe filter on; false forces it off.",
                     "type": "boolean"
                 },
                 "priority": {
@@ -11528,7 +11528,7 @@ const docTemplate = `{
                     "type": "number"
                 },
                 "pii_filter": {
-                    "description": "PIIFilter is the per-model PII anonymization override. Nil means the\nnetwork-level default is used; true forces anonymization on; false off.",
+                    "description": "PIIFilter is the per-model PII filter override. Nil means the\nnetwork-level default is used; true forces the filter on; false off.",
                     "type": "boolean"
                 },
                 "probe_model": {
@@ -12237,7 +12237,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "coverage_if_enabled": {
-                    "description": "CoverageIfEnabled and ReasonIfEnabled apply where anonymization is on,\nfor example to a team that turns it on itself.",
+                    "description": "CoverageIfEnabled and ReasonIfEnabled apply where the PII filter is on,\nfor example to a team that turns it on itself.",
                     "type": "string"
                 },
                 "fallback_models": {
@@ -12514,11 +12514,11 @@ const docTemplate = `{
                     "type": "number"
                 },
                 "enabled": {
-                    "description": "Enabled reports whether anonymization applies to the team.",
+                    "description": "Enabled reports whether the PII filter applies to the team.",
                     "type": "boolean"
                 },
                 "enables_pii": {
-                    "description": "EnablesPII is true when only the team policy turns anonymization on.",
+                    "description": "EnablesPII is true when only the team policy turns the PII filter on.",
                     "type": "boolean"
                 },
                 "enables_rules": {
@@ -13419,7 +13419,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "pii_filter": {
-                    "description": "PIIFilter, when non-nil, replaces the PII anonymization override for\nthis deployment. Pass true to force anonymization on, false to force it off.\nOmit the field entirely to leave the existing setting unchanged.",
+                    "description": "PIIFilter, when non-nil, replaces the PII filter override for\nthis deployment. Pass true to force the filter on, false to force it off.\nOmit the field entirely to leave the existing setting unchanged.",
                     "type": "boolean"
                 },
                 "priority": {
@@ -13573,7 +13573,7 @@ const docTemplate = `{
                     "type": "number"
                 },
                 "pii_filter": {
-                    "description": "PIIFilter, when non-nil, replaces the PII anonymization override for this\nmodel. Pass true to force anonymization on, false to force it off, or\nomit the field entirely to leave the existing setting unchanged.\nSend the JSON key with a null value to clear the override and revert to\nthe network-level default (NULL in the DB).",
+                    "description": "PIIFilter, when non-nil, replaces the PII filter override for this\nmodel. Pass true to force the filter on, false to force it off, or\nomit the field entirely to leave the existing setting unchanged.\nSend the JSON key with a null value to clear the override and revert to\nthe network-level default (NULL in the DB).",
                     "type": "boolean"
                 },
                 "probe_model": {
@@ -13928,16 +13928,16 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "applies": {
-                    "description": "Applies is true when at least one possible target anonymizes the request.",
+                    "description": "Applies is true when the PII filter applies to at least one possible target.",
                     "type": "boolean"
                 },
                 "coverage": {
-                    "description": "Coverage tells how many of the possible targets (every deployment of the\nmodel and of its fallback chain) anonymize: all, partial or none.",
+                    "description": "Coverage tells to how many of the possible targets (every deployment of\nthe model and of its fallback chain) the PII filter applies: all, partial\nor none.",
                     "type": "string",
                     "example": "all"
                 },
                 "messages": {
-                    "description": "Messages holds the request messages in order with pseudonyms. It is empty\nwhen anonymization does not apply.",
+                    "description": "Messages holds the request messages in order with pseudonyms. It is empty\nwhen the filter does not apply.",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/internal_proxy.PIIPreviewMessage"
@@ -13949,7 +13949,7 @@ const docTemplate = `{
                     "example": "ok"
                 },
                 "replacements": {
-                    "description": "Replacements lists the values replaced in Messages, in order of first\noccurrence. It is empty when anonymization does not apply.",
+                    "description": "Replacements lists the values replaced in Messages, in order of first\noccurrence. It is empty when the filter does not apply.",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/internal_proxy.PIIPreviewReplacement"

@@ -351,9 +351,11 @@ No Bedrock message text is forwarded, logged, or embedded in the response. The u
 
 The chat health probe sends a Converse request with a single user message and `maxTokens: 1`, so each probe is a real, billable model invocation (one output token). Models-list and embeddings probes do not apply to Bedrock. Keep this in mind when you set a short health check interval.
 
-### PII anonymization
+<a id="pii-anonymization"></a>
 
-Bedrock endpoints are public hosts, so when [PII anonymization](../security/pii.md) is enabled they are treated as external providers and requests are pseudonymized by default. The decision is made from the endpoint host without a DNS lookup: named hosts (including PrivateLink `vpce-...` names) count as public, only literal private IP addresses and `localhost` count as private.
+### PII pseudonymization
+
+Bedrock endpoints are public hosts, so when [PII pseudonymization](../security/pii.md) is enabled they are treated as external providers and requests are pseudonymized by default. The decision is made from the endpoint host without a DNS lookup: named hosts (including PrivateLink `vpce-...` names) count as public, only literal private IP addresses and `localhost` count as private.
 
 ## Google Gemini
 

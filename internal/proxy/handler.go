@@ -145,7 +145,7 @@ var errResponseSent = errors.New("response sent")
 
 // attachmentsNotAnonymizableMessage is the static client message returned when
 // every candidate would anonymize a request that carries attachments.
-const attachmentsNotAnonymizableMessage = "attachments cannot be sent while PII anonymization is active for this model"
+const attachmentsNotAnonymizableMessage = "attachments cannot be sent while the PII filter is active for this model"
 
 // errPIIAnonymizeFailed marks a deployment skipped because anonymization
 // applies to it but the anonymizer rejected the request. Nothing was sent.
@@ -166,7 +166,7 @@ const piiDetectorUnavailableMessage = "PII detection is temporarily unavailable"
 var errPIIUnsupported = errors.New("request feature unsupported with pii anonymization")
 
 // piiUnsupportedMessage is the static client message for errPIIUnsupported.
-const piiUnsupportedMessage = "context compaction is not supported while PII anonymization is active for this model"
+const piiUnsupportedMessage = "context compaction is not supported while the PII filter is active for this model"
 
 // anonymizeRefusal returns the outcome of a hop whose body the anonymizer did
 // not produce, or nil when err is nil.
@@ -783,7 +783,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		if anonBody != nil {
 			newAnonBody, anonBerr := rewriteModelInBody(anonBody, next.UpstreamID())
 			if anonBerr != nil {
-				p.Log.LogAttrs(c.Context(), slog.LevelWarn, "fallback: cannot rewrite anonymized request body; stopping chain",
+				p.Log.LogAttrs(c.Context(), slog.LevelWarn, "fallback: cannot rewrite pseudonymized request body; stopping chain",
 					slog.String("from", currentModel.Name),
 					slog.String("to", next.Name),
 					slog.String("error", "body_rewrite_failed"),
