@@ -258,10 +258,12 @@ func (d *DB) UpdateOrgMembership(ctx context.Context, id string, params UpdateOr
 // DeleteOrgMembership permanently removes an org membership by its ID, together
 // with the user's team memberships in teams of that org and the user's active
 // user keys bound to those teams, all in one transaction. The last-admin rule
-// is not enforced here: only org admins remove org memberships. It returns
-// ErrNotFound if no matching record exists.
-func (d *DB) DeleteOrgMembership(ctx context.Context, id string) error {
+// is not enforced here: only org admins remove org memberships. It returns the
+// key hashes of the revoked team-bound keys for cache eviction, or ErrNotFound
+// if no matching record exists.
+func (d *DB) DeleteOrgMembership(ctx context.Context, id string) ([]string, error) {
 	p := d.dialect.Placeholder
+	var revoked []string
 	err := d.WithTx(ctx, func(q Querier) error {
 		var orgID, userID string
 		if err := q.QueryRowContext(ctx,
@@ -281,17 +283,19 @@ func (d *DB) DeleteOrgMembership(ctx context.Context, id string) error {
 			return ErrNotFound
 		}
 
-		if err := d.removeTeamMembershipsInOrg(ctx, q, userID, orgID); err != nil {
+		hashes, err := d.removeTeamMembershipsInOrg(ctx, q, userID, orgID)
+		if err != nil {
 			return err
 		}
+		revoked = hashes
 
 		// The member's personal MCP servers in this org end with the membership.
 		return d.deletePersonalMCPServers(ctx, q, userID, orgID)
 	})
 	if err != nil {
-		return fmt.Errorf("DeleteOrgMembership %s: %w", id, err)
+		return nil, fmt.Errorf("DeleteOrgMembership %s: %w", id, err)
 	}
-	return nil
+	return revoked, nil
 }
 
 // scanOrgMembership scans a single org_memberships row returned by QueryRowContext.
@@ -341,44 +345,48 @@ func (d *DB) SummarizeOrgMemberships(ctx context.Context, orgID string) (*OrgMem
 
 // removeTeamMembershipsInOrg deletes the team memberships of userID in the
 // teams of orgID and soft-deletes the user's active user keys bound to those
-// teams, using q. The teams are locked in ID order first, so the removal
-// serializes with other changes to their admins.
-func (d *DB) removeTeamMembershipsInOrg(ctx context.Context, q Querier, userID, orgID string) error {
+// teams, using q, and returns the key hashes of the revoked keys. The teams are
+// locked in ID order first, so the removal serializes with other changes to
+// their admins.
+func (d *DB) removeTeamMembershipsInOrg(ctx context.Context, q Querier, userID, orgID string) ([]string, error) {
 	p := d.dialect.Placeholder
 	rows, err := q.QueryContext(ctx,
 		"SELECT tm.team_id FROM team_memberships tm JOIN teams t ON t.id = tm.team_id"+
 			" WHERE tm.user_id = "+p(1)+" AND t.org_id = "+p(2)+" ORDER BY tm.team_id",
 		userID, orgID)
 	if err != nil {
-		return fmt.Errorf("list team memberships in org: %w", translateError(err))
+		return nil, fmt.Errorf("list team memberships in org: %w", translateError(err))
 	}
 	var teamIDs []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			_ = rows.Close()
-			return fmt.Errorf("scan team membership: %w", err)
+			return nil, fmt.Errorf("scan team membership: %w", err)
 		}
 		teamIDs = append(teamIDs, id)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return fmt.Errorf("iterate team memberships: %w", err)
+		return nil, fmt.Errorf("iterate team memberships: %w", err)
 	}
 	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close team memberships: %w", err)
+		return nil, fmt.Errorf("close team memberships: %w", err)
 	}
+	var hashes []string
 	for _, teamID := range teamIDs {
 		if err := d.lockTeam(ctx, q, teamID); err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := q.ExecContext(ctx,
 			"DELETE FROM team_memberships WHERE user_id = "+p(1)+" AND team_id = "+p(2), userID, teamID); err != nil {
-			return fmt.Errorf("delete team membership: %w", translateError(err))
+			return nil, fmt.Errorf("delete team membership: %w", translateError(err))
 		}
-		if _, err := d.revokeTeamKeysOfUser(ctx, q, userID, teamID); err != nil {
-			return err
+		h, err := d.revokeTeamKeysOfUser(ctx, q, userID, teamID)
+		if err != nil {
+			return nil, err
 		}
+		hashes = append(hashes, h...)
 	}
-	return nil
+	return hashes, nil
 }

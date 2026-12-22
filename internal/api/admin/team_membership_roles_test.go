@@ -9,12 +9,15 @@ import (
 	"log/slog"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/cache"
+	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
@@ -531,5 +534,93 @@ func TestTeamBoundKeyCannotManageOwnersOtherKeys(t *testing.T) {
 	})
 	if status, raw := w.do(t, "PATCH", keyItemURL(w.org.ID, otherTeam.ID), unboundCaller, map[string]any{"name": "ok"}); status != http.StatusOK {
 		t.Errorf("unbound key patches another own key: status = %d, want 200; body %s", status, raw)
+	}
+}
+
+// TestDeleteOrgMembership_RevokedTeamKeyRejectedWhenReloadFails checks that the
+// team-bound keys revoked with an org membership are evicted by hash before the
+// general reload, so a failing reload cannot leave them usable.
+func TestDeleteOrgMembership_RevokedTeamKeyRejectedWhenReloadFails(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, err := db.Open(ctx, config.DatabaseConfig{
+		Driver: "sqlite", DSN: "file:RevokedReload?mode=memory&cache=private",
+		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("open DB: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	if err := migrateTestDB(ctx, database.SQL()); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	// A reloader on a closed database: every reload fails.
+	broken, err := db.Open(ctx, config.DatabaseConfig{
+		Driver: "sqlite", DSN: "file:RevokedReloadBroken?mode=memory&cache=private",
+		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("open broken DB: %v", err)
+	}
+	if err := broken.Close(); err != nil {
+		t.Fatalf("close broken DB: %v", err)
+	}
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	keyCache := cache.New[string, auth.KeyInfo]()
+	handler := &admin.Handler{
+		Resolver: noLookupResolver{}, DB: database, HMACSecret: testHMACSecret, KeyCache: keyCache,
+		License: license.NewHolder(license.Verify("", true)), Log: log,
+		KeyReloader: auth.NewReloader(broken, keyCache, log),
+	}
+	t.Cleanup(handler.KeyReloader.Stop)
+	app := fiber.New()
+	admin.RegisterRoutes(app, handler, keyCache, testHMACSecret, nil)
+
+	org := mustCreateOrg(t, database, "O", "revoked-reload")
+	team := mustCreateTeam(t, database, org.ID, "T", "revoked-reload-t")
+	boss := mustCreateUser(t, database, "rr-boss@example.com", "Boss")
+	mustCreateOrgMembership(t, database, org.ID, boss.ID, auth.RoleOrgAdmin)
+	member := mustCreateUser(t, database, "rr-member@example.com", "Member")
+	mustCreateOrgMembership(t, database, org.ID, member.ID, auth.RoleMember)
+	mustCreateTeamMembership(t, database, team.ID, member.ID, auth.RoleMember)
+
+	plain := func(userID string, teamID *string) string {
+		key, err := keygen.Generate(keygen.KeyTypeUser)
+		if err != nil {
+			t.Fatalf("generate: %v", err)
+		}
+		if _, err := database.CreateAPIKey(ctx, db.CreateAPIKeyParams{
+			KeyHash: keygen.Hash(key, testHMACSecret), KeyHint: keygen.Hint(key), KeyType: keygen.KeyTypeUser,
+			Name: "k", OrgID: org.ID, UserID: &userID, TeamID: teamID, CreatedBy: userID,
+		}); err != nil {
+			t.Fatalf("CreateAPIKey: %v", err)
+		}
+		return key
+	}
+	adminKey := plain(boss.ID, nil)
+	boundKey := plain(member.ID, &team.ID)
+	if err := auth.LoadKeysIntoCache(ctx, database, keyCache, log); err != nil {
+		t.Fatalf("load keys: %v", err)
+	}
+	if status, raw := doJSONBody(t, app, "GET", "/api/v1/me", boundKey, nil); status != http.StatusOK {
+		t.Fatalf("the bound key must work before the removal: status = %d; body %s", status, raw)
+	}
+
+	memberships, err := database.ListOrgMemberships(ctx, org.ID, "", 100)
+	if err != nil {
+		t.Fatalf("ListOrgMemberships: %v", err)
+	}
+	var id string
+	for _, m := range memberships {
+		if m.UserID == member.ID {
+			id = m.ID
+		}
+	}
+	if status, raw := doJSONBody(t, app, "DELETE", "/api/v1/orgs/"+org.ID+"/members/"+id, adminKey, nil); status != http.StatusNoContent {
+		t.Fatalf("delete org membership: status = %d; body %s", status, raw)
+	}
+	if status, raw := doJSONBody(t, app, "GET", "/api/v1/me", boundKey, nil); status != http.StatusUnauthorized {
+		t.Errorf("revoked team-bound key after a failed reload: status = %d, want 401; body %s", status, raw)
 	}
 }
