@@ -564,6 +564,21 @@ describe('team policy form', () => {
     )
   })
 
+  it('does not bring the removal confirmation back after a license lapse', async () => {
+    stubFetch({ role: 'org_admin', policy: stored })
+    renderAt('/teams/t1/privacy')
+    await loaded()
+    await userEvent.click(screen.getByRole('button', { name: 'Remove team policy' }))
+
+    current = { ...current, active: false }
+    await act(() => client.invalidateQueries({ queryKey: ['pii-policy'] }))
+    expect(await screen.findByText(/requires a Pro or Enterprise subscription/)).toBeInTheDocument()
+    current = { ...current, active: true }
+    await act(() => client.invalidateQueries({ queryKey: ['pii-policy'] }))
+    await loaded()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
   it('reloads instead of removing when the policy changed meanwhile', async () => {
     stubFetch({
       role: 'org_admin',

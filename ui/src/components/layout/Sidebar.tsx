@@ -5,7 +5,7 @@ import { useMe } from '../../hooks/useMe'
 import { adminsAnyTeam } from '../../lib/roles'
 import { useLicense } from '../../hooks/useLicense'
 import { useUpdateCheck } from '../../hooks/useUpdateCheck'
-import { clearSession, sessionToken } from '../../lib/session'
+import { announceSessionChange, clearSession, sessionToken } from '../../lib/session'
 import { logoutRequest } from '../../api/auth'
 
 function formatRole(role?: string): string {
@@ -383,8 +383,12 @@ export function Sidebar() {
             onClick={() => {
               const own = sessionToken()
               void logoutRequest().finally(() => {
-                // Another tab may have signed in meanwhile; its session stays.
-                if (!clearSession(own)) return
+                // Another tab may have signed in meanwhile; its session stays
+                // and this page switches over to it.
+                if (!clearSession(own)) {
+                  announceSessionChange()
+                  return
+                }
                 queryClient.clear()
                 window.location.href = '/login'
               })

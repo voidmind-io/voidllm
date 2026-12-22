@@ -1,6 +1,7 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import ReactDOM from 'react-dom'
 import { cn } from '../lib/utils'
+import { captureSession, SESSION_ENDED_MESSAGE } from '../lib/session'
 
 export interface ToastMessage {
   id: string
@@ -189,6 +190,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
   const toast = useCallback(
     (opts: Omit<ToastMessage, 'id' | 'duration'> & { duration?: number }): string => {
+      // A dropped request of another session is nothing to report.
+      if (opts.message === SESSION_ENDED_MESSAGE) return ''
       const id = crypto.randomUUID()
       const duration = opts.duration ?? DEFAULT_DURATION[opts.variant]
       setToasts((prev) => {
@@ -214,6 +217,29 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       <ToastContainer toasts={toasts} onDismiss={dismiss} />
     </ToastContext.Provider>
   )
+}
+
+/**
+ * Toasts of a signed-in tree. Once its session has ended, its handlers that are
+ * still running can no longer show anything.
+ */
+export function SessionToasts({ children }: { children: React.ReactNode }) {
+  const { toast, update, dismiss, dismissAll } = useToast()
+  const [ended] = useState(captureSession)
+
+  const value = useMemo<ToastContextValue>(
+    () => ({
+      toast: (opts) => (ended() ? '' : toast(opts)),
+      update: (id, opts) => {
+        if (!ended()) update(id, opts)
+      },
+      dismiss,
+      dismissAll,
+    }),
+    [ended, toast, update, dismiss, dismissAll],
+  )
+
+  return <ToastContext.Provider value={value}>{children}</ToastContext.Provider>
 }
 
 // ---------------------------------------------------------------------------

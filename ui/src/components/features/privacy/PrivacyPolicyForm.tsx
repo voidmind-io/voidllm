@@ -68,6 +68,9 @@ export function PrivacyPolicyForm({ scope, id, data, hidden, isOrgAdmin, reload 
   const [reloading, setReloading] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
 
+  // A confirmation must not come back by itself when the form is shown again.
+  if (hidden && confirmRemove) setConfirmRemove(false)
+
   const lockedBy = data.locked_by
   const toPolicy = (d: Draft) => draftToPolicy(d, scope, lockedBy, base.policy)
   const serialize = (d: Draft) => JSON.stringify(toPolicy(d))
@@ -470,7 +473,7 @@ export function PrivacyPolicyForm({ scope, id, data, hidden, isOrgAdmin, reload 
       </div>
 
       <ConfirmDialog
-        open={confirmRemove && !hidden}
+        open={confirmRemove}
         onClose={() => setConfirmRemove(false)}
         title="Remove team policy"
         description={`The team then follows the organization policy only. Its always-mask terms are no longer masked.${dirty ? ' Unsaved changes are discarded.' : ''}`}

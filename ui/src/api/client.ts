@@ -1,4 +1,4 @@
-import { announceSessionChange, clearSession, sessionToken } from '../lib/session'
+import { announceSessionChange, clearSession, SessionEndedError, sessionToken } from '../lib/session'
 import { LOCAL_STORAGE_KEY } from '../lib/constants'
 import { queryClient } from '../lib/queryClient'
 import { loginUrlWithNext } from '../lib/nextPath'
@@ -21,6 +21,8 @@ export class ApiError extends Error {
   }
 }
 
+export { SessionEndedError }
+
 /** Request options; timeoutMs defaults to 15s, null disables the timeout. */
 export type ApiClientOptions = RequestInit & { timeoutMs?: number | null }
 
@@ -41,14 +43,12 @@ const apiClient = async <T>(endpoint: string, options?: ApiClientOptions): Promi
       ? new ApiError(0, 'Request timed out')
       : err
 
-  // Nothing may be sent, cached or reported once storage holds another session.
-  // With a signed-in tree to remount, the call never settles, so no caller of
-  // the old session runs on and shows an error.
+  // Nothing may be sent or cached once storage holds another session.
   const sessionChanged = () => (localStorage.getItem(LOCAL_STORAGE_KEY) ?? '') !== key
-  const abandon = (): Promise<never> =>
+  const abandon = (): Promise<never> => {
     announceSessionChange()
-      ? new Promise<never>(() => {})
-      : Promise.reject(new ApiError(0, 'Session changed'))
+    return Promise.reject(new SessionEndedError())
+  }
   if (sessionChanged()) return abandon()
 
   let res: Response

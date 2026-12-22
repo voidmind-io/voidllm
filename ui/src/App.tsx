@@ -48,6 +48,7 @@ import SystemUsersPage from './pages/SystemUsersPage'
 import MCPServersPage from './pages/MCPServersPage'
 import { ToastProvider, useToast } from './hooks/useToast'
 import { Shell } from './components/layout/Shell'
+import { SessionScope } from './components/layout/SessionScope'
 import { LOCAL_STORAGE_KEY, SESSION_EXPIRY_KEY } from './lib/constants'
 import {
   bindSession,
@@ -112,10 +113,18 @@ export function RequireAuth() {
       if (e.key !== null && e.key !== LOCAL_STORAGE_KEY && e.key !== SESSION_EXPIRY_KEY) return
       syncSession()
     }
+    // Catches a storage event that never arrived, e.g. in a restored page.
+    const reconcile = () => {
+      if (document.visibilityState !== 'hidden' && !isSessionCurrent()) syncSession()
+    }
     window.addEventListener('storage', onStorage)
+    window.addEventListener('pageshow', reconcile)
+    document.addEventListener('visibilitychange', reconcile)
     const unsubscribe = onSessionChange(syncSession)
     return () => {
       window.removeEventListener('storage', onStorage)
+      window.removeEventListener('pageshow', reconcile)
+      document.removeEventListener('visibilitychange', reconcile)
       unsubscribe()
     }
   }, [syncSession])
@@ -182,7 +191,11 @@ export function RequireAuth() {
         : `/login?next=${encodeURIComponent(next)}`
     return <Navigate to={target} replace />
   }
-  return <Shell key={sessionNo} />
+  return (
+    <SessionScope key={sessionNo}>
+      <Shell />
+    </SessionScope>
+  )
 }
 
 /** Sends org admins to the user list and everyone else to the settings tab. */

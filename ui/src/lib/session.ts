@@ -7,6 +7,27 @@ const MAX_TIMEOUT_MS = 2_147_483_647
 // stored one at any time, so requests must not read it from storage.
 let bound: string | null = null
 const listeners = new Set<() => void>()
+// Counts every change of the binding made by this page.
+let epoch = 0
+
+export const SESSION_ENDED_MESSAGE = 'Your session changed. Nothing was sent.'
+
+/** A request or write that belongs to a session this page no longer has. */
+export class SessionEndedError extends Error {
+  constructor() {
+    super(SESSION_ENDED_MESSAGE)
+    this.name = 'SessionEndedError'
+  }
+}
+
+/**
+ * Captures the current session. The returned check is true once it has been
+ * replaced or removed, and stays true for this capture.
+ */
+export function captureSession(): () => boolean {
+  const owner = epoch
+  return () => epoch !== owner || !isSessionCurrent()
+}
 
 const storedToken = () => localStorage.getItem(LOCAL_STORAGE_KEY) ?? ''
 
@@ -19,6 +40,7 @@ export function sessionToken(): string {
 /** Adopts the stored token. Only call together with dropping all cached data. */
 export function bindSession(): void {
   bound = storedToken()
+  epoch++
 }
 
 /** Forgets the binding, so that tests start like a fresh page load. */
@@ -39,11 +61,9 @@ export function onSessionChange(listener: () => void): () => void {
   }
 }
 
-/** Tells the signed-in tree to check the session. False when none is mounted. */
-export function announceSessionChange(): boolean {
-  if (listeners.size === 0) return false
+/** Tells the signed-in tree, if one is mounted, to check the session. */
+export function announceSessionChange(): void {
   queueMicrotask(() => listeners.forEach((listener) => listener()))
-  return true
 }
 
 /** The token to send with a request, or null when the request must not be sent. */
@@ -62,6 +82,7 @@ export function storeSession(token: string, expiresAt?: string): void {
     localStorage.removeItem(SESSION_EXPIRY_KEY)
   }
   bound = token
+  epoch++
 }
 
 /**
@@ -74,6 +95,7 @@ export function clearSession(owner: string = sessionToken()): boolean {
   localStorage.removeItem(LOCAL_STORAGE_KEY)
   localStorage.removeItem(SESSION_EXPIRY_KEY)
   bound = ''
+  epoch++
   return true
 }
 
