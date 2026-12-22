@@ -263,6 +263,14 @@ func validPIIEntityTag(v string) bool {
 	return true
 }
 
+// policyOf returns the document of a stored policy, the zero Policy for none.
+func policyOf(p *db.PIIPolicy) piipolicy.Policy {
+	if p == nil {
+		return piipolicy.Policy{}
+	}
+	return p.Policy
+}
+
 // layerOf returns the merge layer of a stored policy, or nil for none.
 func layerOf(p *db.PIIPolicy) *piipolicy.Layer {
 	if p == nil {
@@ -399,7 +407,7 @@ func (h *Handler) GetOrgPIIPolicy(c fiber.Ctx) error {
 // PutOrgPIIPolicy handles PUT /api/v1/orgs/:org_id/pii-policy.
 //
 // @Summary      Set organization PII policy
-// @Description  Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. Term lists are stored encrypted.
+// @Description  Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. A switch that equals the stored value is accepted even if the global configuration has changed since it was stored; it has no effect while the floor applies. A stale If-Match is answered with 409 before the document is checked against the floor. Term lists are stored encrypted.
 // @Tags         pii
 // @Accept       json
 // @Produce      json
@@ -435,20 +443,22 @@ func (h *Handler) PutOrgPIIPolicy(c fiber.Ctx) error {
 	if !ok {
 		return nil
 	}
-	if err := piipolicy.ValidateOrg(h.piiGlobal(), policy); err != nil {
-		sendPIIPolicyError(c, err)
-		return nil
-	}
 	current, curErr := h.storedOrgPIIPolicy(c, orgID)
 	if curErr != nil {
 		h.Log.ErrorContext(c.Context(), "put org pii policy: stored policy", slog.String("org_id", orgID), slog.String("error", curErr.Error()))
 		return apierror.InternalError(c, "failed to load PII policy")
 	}
+	// A stale caller gets the conflict before its document is compared with a
+	// policy it has not seen.
 	if !ifMatch.matches(current) {
 		return apierror.Send(c, fiber.StatusConflict, "pii_policy_conflict", piiConflictMessage)
 	}
-	// The expected row is the one the precondition matched, and the write
-	// compares it again inside its transaction.
+	if err := piipolicy.ValidateOrg(h.piiGlobal(), policyOf(current), policy); err != nil {
+		sendPIIPolicyError(c, err)
+		return nil
+	}
+	// The expected row is the one validated against, and the write compares it
+	// again inside its transaction.
 	stored, err := h.DB.PutPIIPolicy(c.Context(), h.EncryptionKey, db.PutPIIPolicyParams{
 		Scope:           db.PIIScopeOrg,
 		OrgID:           orgID,
@@ -617,7 +627,7 @@ func (h *Handler) GetTeamPIIPolicy(c fiber.Ctx) error {
 // PutTeamPIIPolicy handles PUT /api/v1/teams/:team_id/pii-policy.
 //
 // @Summary      Set team PII policy
-// @Description  Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy can only tighten: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). It may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. It cannot set never_mask or the context rule.
+// @Description  Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy can only tighten: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). It may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. A value that equals the stored team value is accepted even if a later organization change has overtaken it; the stricter organization value applies meanwhile. It cannot set never_mask or the context rule. A stale If-Match is answered with 409 before the document is checked against the organization or the stored policy.
 // @Tags         pii
 // @Accept       json
 // @Produce      json
@@ -654,11 +664,6 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 		h.Log.ErrorContext(c.Context(), "put team pii policy: org policy", slog.String("team_id", team.ID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to load PII policy")
 	}
-	orgEff := piipolicy.Merge(h.piiGlobal(), layerOf(orgStored), nil)
-	if err := piipolicy.ValidateTeam(orgEff, policy); err != nil {
-		sendPIIPolicyError(c, err)
-		return nil
-	}
 	current, curErr := h.storedTeamPIIPolicy(c, team.ID)
 	if curErr != nil {
 		h.Log.ErrorContext(c.Context(), "put team pii policy: stored policy", slog.String("team_id", team.ID), slog.String("error", curErr.Error()))
@@ -668,6 +673,11 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 	// policy it has not seen.
 	if !ifMatch.matches(current) {
 		return apierror.Send(c, fiber.StatusConflict, "pii_policy_conflict", piiConflictMessage)
+	}
+	orgEff := piipolicy.Merge(h.piiGlobal(), layerOf(orgStored), nil)
+	if err := piipolicy.ValidateTeam(orgEff, policyOf(current), policy); err != nil {
+		sendPIIPolicyError(c, err)
+		return nil
 	}
 	if current != nil && !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
 		// Only an org admin loosens: a team admin may replace the stored team

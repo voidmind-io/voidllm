@@ -1,6 +1,7 @@
 package admin_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,6 +9,9 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+
+	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/piipolicy"
 )
 
 // callIfMatch is call with If-Match header lines; each value is one line.
@@ -208,5 +212,88 @@ func TestPIIPolicy_ModelDetection(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPIIPolicy_TeamValueOvertakenByOrg(t *testing.T) {
+	t.Parallel()
+	f := newPIIFixture(t, "pii-overtaken-team", true, true)
+	org, team := f.orgPath(""), f.teamPath(f.team, "")
+	ner := func(min, common float64) map[string]any {
+		return map[string]any{"min_score": min, "common_word_min_score": common}
+	}
+	f.mustPut(t, org, map[string]any{"ner": ner(0.7, 0.9)})
+	old := f.mustPut(t, team, map[string]any{"ner": ner(0.6123456789012345, 0.8)})
+	f.mustPut(t, org, map[string]any{"ner": ner(0.5, 0.7)})
+
+	terms := []map[string]any{{"term": "Projekt Falke", "type": "CUSTOM"}}
+	edit := map[string]any{"ner": ner(0.6123456789012345, 0.8), "always_mask": terms}
+	status, m, raw := f.call(t, "PUT", team, f.teamAdmin, edit)
+	if status != http.StatusOK {
+		t.Fatalf("edit keeping overtaken values: %d %s", status, raw)
+	}
+	eff, _ := m["effective"].(map[string]any)
+	got, _ := eff["ner"].(map[string]any)
+	if got["min_score"] != 0.5 || got["common_word_min_score"] != 0.7 {
+		t.Errorf("effective ner = %v, want the organization values", got)
+	}
+	rev, _ := m["revision"].(string)
+
+	changed := map[string]any{"ner": ner(0.55, 0.8), "always_mask": terms}
+	for _, token := range []string{f.teamAdmin, f.orgAdmin} {
+		if status, m, _ := f.callIfMatch(t, "PUT", team, token, changed, rev); status != http.StatusBadRequest || piiErrorCode(m) != "pii_policy_tighten_only" {
+			t.Errorf("changed value above the organization: %d %v", status, m)
+		}
+		// A stale revision wins over both parent-relative rejections.
+		if status, m, _ := f.callIfMatch(t, "PUT", team, token, changed, old); status != http.StatusConflict || piiErrorCode(m) != "pii_policy_conflict" {
+			t.Errorf("stale revision: %d %v, want 409", status, m)
+		}
+	}
+
+	// Relaxing the organization brings the stored values back into effect.
+	f.mustPut(t, org, map[string]any{"ner": ner(0.7, 0.9)})
+	_, m, raw = f.call(t, "GET", f.teamPath(f.team, "/effective"), f.orgAdmin, nil)
+	eff, _ = m["effective"].(map[string]any)
+	got, _ = eff["ner"].(map[string]any)
+	if got["min_score"] != 0.6123456789012345 || got["common_word_min_score"] != 0.8 {
+		t.Errorf("after relaxing: %s", raw)
+	}
+}
+
+func TestPIIPolicy_OrgValueOvertakenByGlobal(t *testing.T) {
+	t.Parallel()
+	f := newPIIFixture(t, "pii-overtaken-org", true, true)
+	path := f.orgPath("")
+	// Stored while the global floor did not exist yet.
+	overtaken := map[string]any{"enabled": false, "rules": map[string]any{"names": false}}
+	no := false
+	if _, err := f.database.PutPIIPolicy(context.Background(), piiTestKey, db.PutPIIPolicyParams{
+		Scope: db.PIIScopeOrg, OrgID: f.org.ID,
+		Policy: piipolicy.Policy{Enabled: &no, Rules: &piipolicy.RulesPolicy{Names: &no}},
+	}); err != nil {
+		t.Fatalf("store policy: %v", err)
+	}
+	rev, _ := f.revision(t, path)
+	edit := map[string]any{"enabled": false, "rules": map[string]any{"names": false}, "never_mask": []string{"Acme"}}
+	next := f.mustPut(t, path, edit, rev)
+	_, m, raw := f.call(t, "GET", path+"/effective", f.orgAdmin, nil)
+	eff, _ := m["effective"].(map[string]any)
+	rules, _ := eff["rules"].(map[string]any)
+	if eff["enabled"] != true || rules["names"] != true {
+		t.Errorf("stored off lowered the floor: %s", raw)
+	}
+
+	added := map[string]any{"enabled": false, "rules": map[string]any{"names": false, "checksums": false}}
+	if status, m, _ := f.callIfMatch(t, "PUT", path, f.orgAdmin, added, next); status != http.StatusBadRequest || piiErrorCode(m) != "pii_policy_floor" {
+		t.Errorf("new value below the floor: %d %v", status, m)
+	}
+	if status, m, _ := f.callIfMatch(t, "PUT", path, f.orgAdmin, added, rev); status != http.StatusConflict {
+		t.Errorf("stale revision: %d %v, want 409", status, m)
+	}
+
+	// Once dropped, the value counts as new again.
+	f.mustPut(t, path, map[string]any{})
+	if status, m, _ := f.callIfMatch(t, "PUT", path, f.orgAdmin, overtaken); status != http.StatusBadRequest || piiErrorCode(m) != "pii_policy_floor" {
+		t.Errorf("value that is no longer stored: %d %v", status, m)
 	}
 }
