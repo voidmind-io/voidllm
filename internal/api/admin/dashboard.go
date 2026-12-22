@@ -125,19 +125,18 @@ func (h *Handler) DashboardStats(c fiber.Ctx) error {
 				)
 				return apierror.InternalError(c, "failed to load dashboard stats")
 			}
-
-			members, err := h.DB.CountTeamMembers(ctx, teamID)
-			if err != nil {
-				h.Log.LogAttrs(ctx, slog.LevelError, "dashboard: count team members",
-					slog.String("team_id", teamID),
-					slog.String("error", err.Error()),
-				)
-				return apierror.InternalError(c, "failed to load dashboard stats")
-			}
-
 			resp.ActiveKeys += keys
-			resp.TotalMembers += members
 		}
+
+		members, err := h.DB.CountDistinctTeamMembers(ctx, teamIDs)
+		if err != nil {
+			h.Log.LogAttrs(ctx, slog.LevelError, "dashboard: count team members",
+				slog.String("org_id", orgID),
+				slog.String("error", err.Error()),
+			)
+			return apierror.InternalError(c, "failed to load dashboard stats")
+		}
+		resp.TotalMembers = members
 
 	case keyInfo.UserID == "" && keyInfo.Role == auth.RoleTeamAdmin:
 		// Team-scoped machine key without a team association: return an empty
@@ -203,7 +202,7 @@ func (h *Handler) dashboardTeamIDs(ctx context.Context, keyInfo *auth.KeyInfo) (
 		return nil, nil
 	}
 	if keyInfo.UserID != "" {
-		ids, err := h.DB.ListAdminTeamIDs(ctx, keyInfo.UserID, keyInfo.OrgID)
+		ids, err := h.adminTeamIDs(ctx, keyInfo, keyInfo.OrgID)
 		if err != nil {
 			return nil, fmt.Errorf("list admin teams: %w", err)
 		}

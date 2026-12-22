@@ -620,7 +620,7 @@ func (c *Config) validate() error {
 		c.Settings.SSO.DefaultRole = "member"
 	}
 	if c.Settings.SSO.Enabled && c.Settings.SSO.DefaultRole != "member" {
-		errs = append(errs, fmt.Errorf("sso.default_role must be 'member', got %q", c.Settings.SSO.DefaultRole))
+		errs = append(errs, fmt.Errorf("settings.sso.default_role must be 'member'; legacy 'team_admin' is mapped to member; set org_admin per org via the SSO API (got %q)", c.Settings.SSO.DefaultRole))
 	}
 
 	// --- logging.level ---

@@ -31,7 +31,7 @@ func addTestKeyWithUser(t *testing.T, keyCache *cache.Cache[string, auth.KeyInfo
 	keyCache.Set(hash, auth.KeyInfo{
 		ID:      "test-key-id-" + role + "-user",
 		KeyType: keygen.KeyTypeSession,
-		Role:    role,
+		Role:    personKeyRole(role),
 		OrgID:   orgID,
 		UserID:  userID,
 		Name:    "test key " + role,

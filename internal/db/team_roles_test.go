@@ -53,11 +53,11 @@ func TestTeamRoleQueries(t *testing.T) {
 			t.Errorf("ListAdminTeamIDs = %v, want %v (member roles, deleted and foreign teams excluded)", ids, want)
 		}
 
-		if n, err := d.CountTeamAdmins(ctx, a.ID); err != nil || n != 2 {
-			t.Errorf("CountTeamAdmins(a) = %d, %v, want 2", n, err)
+		if n, err := d.CountDistinctTeamMembers(ctx, []string{a.ID, b.ID}); err != nil || n != 2 {
+			t.Errorf("CountDistinctTeamMembers(a, b) = %d, %v, want 2 (u and v, u counted once)", n, err)
 		}
-		if n, err := d.CountTeamAdmins(ctx, b.ID); err != nil || n != 0 {
-			t.Errorf("CountTeamAdmins(b) = %d, %v, want 0", n, err)
+		if n, err := d.CountDistinctTeamMembers(ctx, nil); err != nil || n != 0 {
+			t.Errorf("CountDistinctTeamMembers(none) = %d, %v, want 0", n, err)
 		}
 
 		roles, err := d.ListUserTeamRoles(ctx, u.ID, org.ID)

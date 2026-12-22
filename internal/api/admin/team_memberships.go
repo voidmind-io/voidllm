@@ -232,16 +232,14 @@ func (h *Handler) UpdateTeamMembership(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "role must be \"team_admin\" or \"member\"")
 	}
 
-	if req.Role != nil && existing.Role == auth.RoleTeamAdmin && *req.Role != auth.RoleTeamAdmin {
-		if err := h.requireAnotherTeamAdmin(c, keyInfo, team.ID); err != nil {
-			return handled(err)
-		}
-	}
-
 	m, err := h.DB.UpdateTeamMembership(c.Context(), membershipID, db.UpdateTeamMembershipParams{
-		Role: req.Role,
+		Role:          req.Role,
+		KeepLastAdmin: !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin),
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrLastTeamAdmin) {
+			return apierror.Send(c, fiber.StatusConflict, "last_team_admin", lastTeamAdminMessage)
+		}
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "team membership not found")
 		}
@@ -294,17 +292,15 @@ func (h *Handler) DeleteTeamMembership(c fiber.Ctx) error {
 		return apierror.NotFound(c, "team membership not found")
 	}
 
-	if existing.Role == auth.RoleTeamAdmin {
-		if err := h.requireAnotherTeamAdmin(c, keyInfo, team.ID); err != nil {
-			return handled(err)
-		}
-	}
-
 	// Delete the membership and revoke the removed user's keys bound to this
 	// team in one transaction, so a member can never lose the membership yet
 	// keep a key carrying the team's limits and access.
-	hashes, err := h.DB.DeleteTeamMembershipAndRevokeKeys(c.Context(), membershipID, existing.UserID, team.ID)
+	hashes, err := h.DB.DeleteTeamMembershipAndRevokeKeys(c.Context(), membershipID, existing.UserID, team.ID,
+		!auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin))
 	if err != nil {
+		if errors.Is(err, db.ErrLastTeamAdmin) {
+			return apierror.Send(c, fiber.StatusConflict, "last_team_admin", lastTeamAdminMessage)
+		}
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "team membership not found")
 		}
@@ -321,24 +317,4 @@ func (h *Handler) DeleteTeamMembership(c fiber.Ctx) error {
 	h.refreshKeyCaches(c.Context(), "delete team membership", auth.KeyInvalidationReload)
 
 	return c.SendStatus(fiber.StatusNoContent)
-}
-
-// requireAnotherTeamAdmin is called before a team admin membership of the team
-// is demoted or removed. Org admins and above may always proceed. Everyone else
-// needs the team to keep at least one other team admin; otherwise a 409 with
-// the code last_team_admin is written. On failure the response has been
-// written and the returned error is non-nil.
-func (h *Handler) requireAnotherTeamAdmin(c fiber.Ctx, keyInfo *auth.KeyInfo, teamID string) error {
-	if auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
-		return nil
-	}
-	n, err := h.DB.CountTeamAdmins(c.Context(), teamID)
-	if err != nil {
-		h.Log.ErrorContext(c.Context(), "count team admins", slog.String("team_id", teamID), slog.String("error", err.Error()))
-		return responseWritten(apierror.InternalError(c, "failed to verify team admins"))
-	}
-	if n <= 1 {
-		return responseWritten(apierror.Send(c, fiber.StatusConflict, "last_team_admin", lastTeamAdminMessage))
-	}
-	return nil
 }

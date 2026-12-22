@@ -125,7 +125,7 @@ func TestBudgetStatus_OrgsAreIsolated(t *testing.T) {
 
 	callers := map[string]string{
 		"org admin":  f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleOrgAdmin, ID: "oa"}),
-		"team admin": f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleTeamAdmin, ID: "ta", UserID: f.userA.ID, TeamID: f.team1.ID}),
+		"team admin": f.caller(t, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, ID: "ta", UserID: f.userA.ID, TeamID: f.team1.ID}),
 	}
 	for name, token := range callers {
 		got := f.status(t, token)

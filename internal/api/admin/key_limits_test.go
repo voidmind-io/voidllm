@@ -18,6 +18,16 @@ import (
 // addTestKeyWithTeam generates a user_key-typed cache entry scoped to both a
 // team and a user, for exercising team_admin authorization paths that depend
 // on TeamID.
+// personKeyRole is the role a cached person key carries: team_admin is a
+// per-team role read from the team membership, so after the 0037 migration the
+// key of a team admin has the org role member.
+func personKeyRole(role string) string {
+	if role == auth.RoleTeamAdmin {
+		return auth.RoleMember
+	}
+	return role
+}
+
 func addTestKeyWithTeam(t *testing.T, keyCache *cache.Cache[string, auth.KeyInfo], role, orgID, teamID, userID string) string {
 	t.Helper()
 
@@ -32,7 +42,7 @@ func addTestKeyWithTeam(t *testing.T, keyCache *cache.Cache[string, auth.KeyInfo
 	keyCache.Set(hash, auth.KeyInfo{
 		ID:      "test-key-id-" + role + "-team",
 		KeyType: keygen.KeyTypeSession,
-		Role:    role,
+		Role:    personKeyRole(role),
 		OrgID:   orgID,
 		TeamID:  teamID,
 		UserID:  userID,

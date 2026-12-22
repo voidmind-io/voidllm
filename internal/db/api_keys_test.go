@@ -1034,14 +1034,14 @@ func TestDeleteTeamMembershipAndRevokeKeys(t *testing.T) {
 		bound := mk("vl_uk_delmem0001", &team.ID)
 		kept := mk("vl_uk_delmem0002", &other.ID)
 
-		if _, err := d.DeleteTeamMembershipAndRevokeKeys(ctx, "no-such-membership", u1.ID, team.ID); !errors.Is(err, ErrNotFound) {
+		if _, err := d.DeleteTeamMembershipAndRevokeKeys(ctx, "no-such-membership", u1.ID, team.ID, false); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("unknown membership err = %v, want ErrNotFound", err)
 		}
 		if ok, _ := d.IsTeamMember(ctx, u1.ID, team.ID); !ok {
 			t.Fatal("membership must be untouched after a failed delete")
 		}
 
-		hashes, err := d.DeleteTeamMembershipAndRevokeKeys(ctx, m.ID, u1.ID, team.ID)
+		hashes, err := d.DeleteTeamMembershipAndRevokeKeys(ctx, m.ID, u1.ID, team.ID, false)
 		if err != nil {
 			t.Fatalf("DeleteTeamMembershipAndRevokeKeys: %v", err)
 		}

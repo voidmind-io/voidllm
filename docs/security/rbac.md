@@ -33,7 +33,8 @@ A team admin may, in their own team only:
   change their role between `team_admin` and `member`, and remove them. A team
   admin can promote a member of the team to team admin;
 - manage the team's model and MCP access, its MCP servers and its PII policy
-  (loosening or removing a team PII policy needs an org admin);
+  (loosening or removing a team PII policy needs an org admin). Reading the
+  team's model access and MCP access also requires team admin, as before;
 - see and rotate the team's team keys, and see the team in the dashboard and
   budget status.
 
@@ -57,9 +58,18 @@ converts it: each person who held it becomes `team_admin` in every team of
 that organization they already belong to, and their organization role becomes
 `member`. Nobody loses rights they could use. Teams they are added to later
 need an explicit team admin role. The migration cannot be reversed
-automatically. New users and the organization SSO default role accept only
-`org_admin` and `member`; a `default_role: team_admin` in the SSO config is
-still read, treated as `member`, and logged as a warning at startup.
+automatically.
+
+Existing `team_admin` entries on team memberships become effective after the
+upgrade, including ones that were dormant because the person's organization
+role was `member`. Review the team admins of every team before upgrading. When
+someone leaves a team or is demoted, rotate the team keys they had access to:
+a team key is a shared credential and keeps working for whoever holds it.
+
+New users and the per-organization SSO default role (set via the SSO API)
+accept only `org_admin` and `member`. The YAML `settings.sso.default_role`
+accepts only `member`; a legacy `team_admin` there is still read, treated as
+`member`, and logged as a warning at startup.
 
 ## Key Types
 

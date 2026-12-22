@@ -33,6 +33,10 @@ type CreateTeamMembershipParams struct {
 // A nil pointer means the field is not changed.
 type UpdateTeamMembershipParams struct {
 	Role *string
+	// KeepLastAdmin makes the update fail with ErrLastTeamAdmin when it would
+	// demote the only team_admin of the team. The check runs in the same
+	// transaction as the write, under a lock on the team.
+	KeepLastAdmin bool
 }
 
 // CreateTeamMembership inserts a new team membership and returns the persisted record.
@@ -159,6 +163,11 @@ func (d *DB) UpdateTeamMembership(ctx context.Context, id string, params UpdateT
 
 	var m *TeamMembership
 	err := d.WithTx(ctx, func(q Querier) error {
+		if params.KeepLastAdmin && *params.Role != "team_admin" {
+			if guardErr := d.guardLastTeamAdmin(ctx, q, id); guardErr != nil {
+				return guardErr
+			}
+		}
 		result, execErr := q.ExecContext(ctx, updateQuery, args...)
 		if execErr != nil {
 			return translateError(execErr)
@@ -259,17 +268,45 @@ func (d *DB) ListAdminTeamIDs(ctx context.Context, userID, orgID string) ([]stri
 	return ids, nil
 }
 
-// CountTeamAdmins returns the number of team_admin memberships of a team.
-func (d *DB) CountTeamAdmins(ctx context.Context, teamID string) (int, error) {
-	var n int
-	err := d.sql.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM team_memberships WHERE team_id = "+d.dialect.Placeholder(1)+
-			" AND role = 'team_admin'",
-		teamID).Scan(&n)
-	if err != nil {
-		return 0, fmt.Errorf("CountTeamAdmins team %s: %w", teamID, translateError(err))
+// guardLastTeamAdmin fails with ErrLastTeamAdmin when the membership id is a
+// team_admin membership and the only one of its team. It must run inside the
+// transaction of the change it protects: it locks the team row (PostgreSQL;
+// SQLite's single writer already serializes transactions) so two concurrent
+// changes cannot both see a second admin, then reads the membership and counts
+// the team's admins under that lock. It returns ErrNotFound when the
+// membership does not exist.
+func (d *DB) guardLastTeamAdmin(ctx context.Context, q Querier, membershipID string) error {
+	p := d.dialect.Placeholder
+	var teamID string
+	if err := q.QueryRowContext(ctx,
+		"SELECT team_id FROM team_memberships WHERE id = "+p(1), membershipID).Scan(&teamID); err != nil {
+		return fmt.Errorf("guard last team admin: %w", translateError(err))
 	}
-	return n, nil
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		var locked string
+		if err := q.QueryRowContext(ctx,
+			"SELECT id FROM teams WHERE id = "+p(1)+" FOR UPDATE", teamID).Scan(&locked); err != nil {
+			return fmt.Errorf("guard last team admin: lock team: %w", translateError(err))
+		}
+	}
+	var role string
+	if err := q.QueryRowContext(ctx,
+		"SELECT role FROM team_memberships WHERE id = "+p(1), membershipID).Scan(&role); err != nil {
+		return fmt.Errorf("guard last team admin: %w", translateError(err))
+	}
+	if role != "team_admin" {
+		return nil
+	}
+	var admins int
+	if err := q.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM team_memberships WHERE team_id = "+p(1)+" AND role = 'team_admin'",
+		teamID).Scan(&admins); err != nil {
+		return fmt.Errorf("guard last team admin: count: %w", translateError(err))
+	}
+	if admins <= 1 {
+		return ErrLastTeamAdmin
+	}
+	return nil
 }
 
 // UserTeamRole is a team of a user together with the user's role in it.
@@ -306,4 +343,20 @@ func (d *DB) ListUserTeamRoles(ctx context.Context, userID, orgID string) ([]Use
 		return nil, fmt.Errorf("ListUserTeamRoles rows: %w", err)
 	}
 	return out, nil
+}
+
+// CountDistinctTeamMembers returns the number of distinct users who belong to
+// at least one of the given teams. It returns 0 for an empty list.
+func (d *DB) CountDistinctTeamMembers(ctx context.Context, teamIDs []string) (int, error) {
+	if len(teamIDs) == 0 {
+		return 0, nil
+	}
+	q := d.newQueryArgs()
+	var n int
+	if err := d.sql.QueryRowContext(ctx,
+		"SELECT COUNT(DISTINCT user_id) FROM team_memberships WHERE team_id IN ("+q.bindAll(teamIDs)+")",
+		q.args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("CountDistinctTeamMembers: %w", translateError(err))
+	}
+	return n, nil
 }

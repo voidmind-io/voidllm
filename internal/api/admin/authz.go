@@ -130,7 +130,7 @@ func (h *Handler) teamRoleFor(c fiber.Ctx, keyInfo *auth.KeyInfo, teamID string)
 		_ = apierror.InternalError(c, "failed to verify team membership")
 		return "", nil, false
 	}
-	if memberRole == auth.RoleTeamAdmin {
+	if memberRole == auth.RoleTeamAdmin && keyBoundTo(keyInfo, team.ID) {
 		return auth.RoleTeamAdmin, team, true
 	}
 	return auth.RoleMember, team, true
@@ -184,11 +184,42 @@ func (h *Handler) teamCaller(c fiber.Ctx) (*auth.KeyInfo, bool) {
 	return keyInfo, true
 }
 
+// keyBoundTo reports whether a person's key may act on team teamID: a key
+// bound to a team (a user key with a team_id) acts for that team only, a
+// session key (no team) acts for every team of its user.
+func keyBoundTo(keyInfo *auth.KeyInfo, teamID string) bool {
+	return keyInfo.TeamID == "" || keyInfo.TeamID == teamID
+}
+
+// adminTeamIDs returns the IDs of the teams of orgID the key's user
+// administers by team membership, narrowed to the key's own team when the key
+// is bound to one. It returns nil for keys without a user.
+func (h *Handler) adminTeamIDs(ctx context.Context, keyInfo *auth.KeyInfo, orgID string) ([]string, error) {
+	if keyInfo.UserID == "" {
+		return nil, nil
+	}
+	ids, err := h.DB.ListAdminTeamIDs(ctx, keyInfo.UserID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	if keyInfo.TeamID == "" {
+		return ids, nil
+	}
+	var bound []string
+	for _, id := range ids {
+		if id == keyInfo.TeamID {
+			bound = append(bound, id)
+		}
+	}
+	return bound, nil
+}
+
 // administersTeam reports whether a user, session or user-bound key holds the
-// team_admin role in team teamID by team membership. It is false for keys
-// without a user. It does not consider org-level roles.
+// team_admin role in team teamID by team membership and is allowed to act on
+// that team (see keyBoundTo). It is false for keys without a user. It does not
+// consider org-level roles.
 func (h *Handler) administersTeam(ctx context.Context, keyInfo *auth.KeyInfo, teamID string) (bool, error) {
-	if keyInfo.UserID == "" || teamID == "" {
+	if keyInfo.UserID == "" || teamID == "" || !keyBoundTo(keyInfo, teamID) {
 		return false, nil
 	}
 	role, err := h.DB.GetTeamMemberRole(ctx, keyInfo.UserID, teamID)

@@ -561,11 +561,19 @@ func (d *DB) RevokeTeamKeysOfUser(ctx context.Context, userID, teamID string) ([
 // id and soft-deletes the member's active user keys bound to that team in a
 // single transaction, so the membership and the keys can never be out of step.
 // It returns the key hashes of the revoked keys for cache eviction, or
-// ErrNotFound when the membership does not exist (nothing is changed).
-func (d *DB) DeleteTeamMembershipAndRevokeKeys(ctx context.Context, id, userID, teamID string) ([]string, error) {
+// ErrNotFound when the membership does not exist (nothing is changed). With
+// keepLastAdmin set it returns ErrLastTeamAdmin, changing nothing, when the
+// membership is the only team_admin of its team; that check shares the
+// transaction of the delete.
+func (d *DB) DeleteTeamMembershipAndRevokeKeys(ctx context.Context, id, userID, teamID string, keepLastAdmin bool) ([]string, error) {
 	p := d.dialect.Placeholder
 	var hashes []string
 	err := d.WithTx(ctx, func(q Querier) error {
+		if keepLastAdmin {
+			if guardErr := d.guardLastTeamAdmin(ctx, q, id); guardErr != nil {
+				return guardErr
+			}
+		}
 		result, err := q.ExecContext(ctx, "DELETE FROM team_memberships WHERE id = "+p(1), id)
 		if err != nil {
 			return fmt.Errorf("delete membership: %w", translateError(err))

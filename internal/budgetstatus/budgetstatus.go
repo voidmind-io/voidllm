@@ -102,7 +102,7 @@ type Store interface {
 	// GetOrg returns an active organization or db.ErrNotFound.
 	GetOrg(ctx context.Context, id string) (*db.Org, error)
 	// ListTeamsWithBudgets lists the teams with a limit.
-	ListTeamsWithBudgets(ctx context.Context, orgID, teamID string, limit int) ([]db.Team, error)
+	ListTeamsWithBudgets(ctx context.Context, orgID string, teamIDs []string, limit int) ([]db.Team, error)
 	// ListUserBudgets lists the memberships with a limit.
 	ListUserBudgets(ctx context.Context, orgID, userID string, limit int) ([]db.UserBudget, error)
 	// ListKeysWithBudgets lists the keys with a limit.
@@ -152,19 +152,14 @@ func LoadSubjects(ctx context.Context, store Store, orgID string, v Visibility) 
 	}
 
 	var teams []db.Team
-	if v.All {
-		all, err := store.ListTeamsWithBudgets(ctx, orgID, "", v.Limit)
+	if v.All || len(teamIDs) > 0 {
+		// An empty team list would mean every team, so teams are only read for
+		// an unrestricted view or concrete teams.
+		got, err := store.ListTeamsWithBudgets(ctx, orgID, teamIDs, v.Limit)
 		if err != nil {
 			return nil, err
 		}
-		teams = all
-	}
-	for _, teamID := range teamIDs {
-		got, err := store.ListTeamsWithBudgets(ctx, orgID, teamID, v.Limit)
-		if err != nil {
-			return nil, err
-		}
-		teams = append(teams, got...)
+		teams = got
 	}
 	sort.SliceStable(teams, func(i, j int) bool { return teams[i].ID > teams[j].ID })
 	for _, t := range teams {
@@ -214,38 +209,13 @@ func LoadSubjects(ctx context.Context, store Store, orgID string, v Visibility) 
 	return subjects, nil
 }
 
-// loadBudgetKeys reads the limited keys v selects: every key for an
-// unrestricted view, otherwise the keys of userID plus the team keys of each
-// team in teamIDs, newest first without duplicates.
+// loadBudgetKeys reads the limited keys v selects in one query: every key for
+// an unrestricted view, otherwise the keys of userID plus the team keys of
+// teamIDs, newest first and capped by v.Limit as a whole.
 func loadBudgetKeys(ctx context.Context, store Store, orgID string, v Visibility, userID string, teamIDs []string) ([]db.APIKey, error) {
-	filters := []db.KeyBudgetFilter{{All: v.All, UserID: userID, Limit: v.Limit}}
-	if len(teamIDs) > 0 {
-		filters = filters[:0]
-		for i, teamID := range teamIDs {
-			f := db.KeyBudgetFilter{TeamID: teamID, Limit: v.Limit}
-			if i == 0 {
-				f.UserID = userID
-			}
-			filters = append(filters, f)
-		}
-	}
-	var keys []db.APIKey
-	seen := make(map[string]bool)
-	for _, f := range filters {
-		got, err := store.ListKeysWithBudgets(ctx, orgID, f)
-		if err != nil {
-			return nil, err
-		}
-		for _, k := range got {
-			if seen[k.ID] {
-				continue
-			}
-			seen[k.ID] = true
-			keys = append(keys, k)
-		}
-	}
-	sort.SliceStable(keys, func(i, j int) bool { return keys[i].ID > keys[j].ID })
-	return keys, nil
+	return store.ListKeysWithBudgets(ctx, orgID, db.KeyBudgetFilter{
+		All: v.All, UserID: userID, TeamIDs: teamIDs, Limit: v.Limit,
+	})
 }
 
 // userAlertName returns the name of a user in alerts: the display name, else

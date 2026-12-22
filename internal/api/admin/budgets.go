@@ -143,7 +143,7 @@ func (h *Handler) budgetVisibility(ctx context.Context, caller *auth.KeyInfo) (b
 	v.UserID = caller.UserID
 	switch {
 	case caller.UserID != "":
-		teamIDs, err := h.DB.ListAdminTeamIDs(ctx, caller.UserID, caller.OrgID)
+		teamIDs, err := h.adminTeamIDs(ctx, caller, caller.OrgID)
 		if err != nil {
 			return budgetstatus.Visibility{}, fmt.Errorf("list admin teams: %w", err)
 		}

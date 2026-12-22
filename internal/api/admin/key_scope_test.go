@@ -59,10 +59,10 @@ func newKeyScopeWorld(t *testing.T, name string) *keyScopeWorld {
 				KeyType: keygen.KeyTypeSA, Role: auth.RoleTeamAdmin, OrgID: org.ID, TeamID: team.ID, ServiceAccountID: sa.ID,
 			}),
 			"team_admin_user_key": addTestKeyInfo(t, keyCache, auth.KeyInfo{
-				KeyType: keygen.KeyTypeUser, Role: auth.RoleTeamAdmin, OrgID: org.ID, TeamID: team.ID, UserID: a.ID,
+				KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, OrgID: org.ID, TeamID: team.ID, UserID: a.ID,
 			}),
 			"team_admin_session_key": addTestKeyInfo(t, keyCache, auth.KeyInfo{
-				KeyType: keygen.KeyTypeSession, Role: auth.RoleTeamAdmin, OrgID: org.ID, UserID: a.ID,
+				KeyType: keygen.KeyTypeSession, Role: auth.RoleMember, OrgID: org.ID, UserID: a.ID,
 			}),
 			"member_user_key": addTestKeyInfo(t, keyCache, auth.KeyInfo{
 				KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, OrgID: org.ID, TeamID: team.ID, UserID: m.ID,
@@ -77,6 +77,8 @@ func newKeyScopeWorld(t *testing.T, name string) *keyScopeWorld {
 		"other_user": mustCreateAPIKeyDirect(t, database, org.ID, &team.ID, &b.ID, b.ID, 0),
 		"team_key":   mustCreateTeamKeyDirect(t, database, org.ID, team.ID, admin.ID, 0),
 		"other_team": mustCreateTeamKeyDirect(t, database, org.ID, otherTeam.ID, admin.ID, 0),
+		// Personal key of the plain team member m, who is the member_user_key caller.
+		"member_own": mustCreateAPIKeyDirect(t, database, org.ID, &team.ID, &m.ID, m.ID, 0),
 	}
 	return w
 }
@@ -88,8 +90,8 @@ var keyScopeVisible = map[string]map[string]bool{
 	"team_sa_key":            {"team_key": true},
 	"team_admin_user_key":    {"own": true, "team_key": true},
 	"team_admin_session_key": {"own": true, "team_key": true},
-	"member_user_key":        {},
-	"org_admin":              {"own": true, "other_user": true, "team_key": true, "other_team": true},
+	"member_user_key":        {"member_own": true},
+	"org_admin":              {"own": true, "other_user": true, "team_key": true, "other_team": true, "member_own": true},
 }
 
 func (w *keyScopeWorld) do(t *testing.T, method, url, key string, body any) (int, string) {
@@ -114,7 +116,16 @@ func (w *keyScopeWorld) do(t *testing.T, method, url, key string, body any) (int
 }
 
 var keyScopeCallerNames = []string{"team_key", "team_sa_key", "team_admin_user_key", "team_admin_session_key", "member_user_key", "org_admin"}
-var keyScopeTargetNames = []string{"own", "other_user", "team_key", "other_team"}
+var keyScopeTargetNames = []string{"own", "other_user", "team_key", "other_team", "member_own"}
+
+// keyScopeOwnTarget is the target key each caller owns, the only one a caller
+// below org_admin may delete.
+func keyScopeOwnTarget(caller string) string {
+	if caller == "member_user_key" {
+		return "member_own"
+	}
+	return "own"
+}
 
 func TestKeyScopeMatrix_GetUpdate(t *testing.T) {
 	t.Parallel()
@@ -205,7 +216,7 @@ func TestKeyScopeMatrix_RotateDelete(t *testing.T) {
 					allowed := visible
 					if op == "delete" && caller != "org_admin" {
 						// Deletion below org_admin is limited to keys the caller owns.
-						allowed = target == "own" && visible
+						allowed = target == keyScopeOwnTarget(caller) && visible
 					}
 
 					var status int

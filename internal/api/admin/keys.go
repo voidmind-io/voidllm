@@ -828,7 +828,7 @@ func (h *Handler) ListAPIKeys(c fiber.Ctx) error {
 		// A person sees their own keys plus the team keys of the teams they
 		// administer by their team_memberships role.
 		filterUserID = keyInfo.UserID
-		adminTeams, err := h.DB.ListAdminTeamIDs(c.Context(), keyInfo.UserID, orgID)
+		adminTeams, err := h.adminTeamIDs(c.Context(), keyInfo, orgID)
 		if err != nil {
 			h.Log.ErrorContext(c.Context(), "list api keys: list admin teams", slog.String("error", err.Error()))
 			return apierror.InternalError(c, "failed to list api keys")

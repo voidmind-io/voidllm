@@ -334,6 +334,8 @@ func TestMCPServerScope_PerTeamAdmin(t *testing.T) {
 		want int // 0 means allowed
 	}{
 		{"per-team admin of the server's team", user(w.adminX.ID), 0},
+		{"admin of the team with a key bound to another team", &auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, OrgID: w.org.ID, UserID: w.adminX.ID, TeamID: w.teamY.ID}, 403},
+		{"admin of the team with a key bound to that team", &auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, OrgID: w.org.ID, UserID: w.adminX.ID, TeamID: w.teamX.ID}, 0},
 		{"plain team member", user(memberX.ID), 403},
 		{"user outside the team", user(w.target.ID), 403},
 		{"team key of the same team", &auth.KeyInfo{KeyType: keygen.KeyTypeTeam, Role: auth.RoleTeamAdmin, OrgID: w.org.ID, TeamID: w.teamX.ID}, 0},
@@ -386,9 +388,9 @@ func TestTeamAdmin_ScopesAcrossAdministeredTeams(t *testing.T) {
 	if err := json.Unmarshal(raw, &stats); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	// Team keys of X and Y; memberships are counted per team.
-	if stats.Scope != "team" || stats.ActiveKeys != 2 || stats.TotalMembers != 3 {
-		t.Errorf("dashboard = %+v, want scope team, 2 team keys, 3 memberships", stats)
+	// Team keys of X and Y; members are distinct users: adminX (in both) and target.
+	if stats.Scope != "team" || stats.ActiveKeys != 2 || stats.TotalMembers != 2 {
+		t.Errorf("dashboard = %+v, want scope team, 2 team keys, 2 distinct members", stats)
 	}
 
 	status, raw = w.do(t, "GET", keysURL(w.org.ID), w.adminXKey, nil)
@@ -418,6 +420,21 @@ func TestTeamAdmin_ScopesAcrossAdministeredTeams(t *testing.T) {
 	if status != http.StatusNotFound {
 		t.Errorf("GET key of another team: status = %d, want 404; body %s", status, raw)
 	}
+	// A key bound to one team does not carry the owner's admin rights on the
+	// other team: keys of team Y stay invisible and unrotatable through it.
+	boundToX := addTestKeyInfo(t, w.keyCache, auth.KeyInfo{
+		KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, ID: "bound-x", OrgID: w.org.ID, UserID: w.adminX.ID, TeamID: w.teamX.ID,
+	})
+	if status, raw = w.do(t, "GET", keyItemURL(w.org.ID, keyY.ID), boundToX, nil); status != http.StatusNotFound {
+		t.Errorf("team-bound key reads a team key of another team: status = %d, want 404; body %s", status, raw)
+	}
+	if status, raw = w.do(t, "POST", rotateKeyURL(w.org.ID, keyY.ID), boundToX, nil); status != http.StatusNotFound {
+		t.Errorf("team-bound key rotates a team key of another team: status = %d, want 404; body %s", status, raw)
+	}
+	if status, raw = w.do(t, "GET", keyItemURL(w.org.ID, keyX.ID), boundToX, nil); status != http.StatusOK {
+		t.Errorf("team-bound key reads a team key of its own team: status = %d, want 200; body %s", status, raw)
+	}
+
 	status, raw = w.do(t, "GET", keyItemURL(w.org.ID, keyY.ID), w.adminXKey, nil)
 	if status != http.StatusOK {
 		t.Errorf("GET team key of the second administered team: status = %d, want 200; body %s", status, raw)

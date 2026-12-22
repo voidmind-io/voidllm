@@ -149,7 +149,7 @@ type subjectStore struct {
 func (s subjectStore) GetOrg(context.Context, string) (*db.Org, error) {
 	return nil, db.ErrNotFound
 }
-func (s subjectStore) ListTeamsWithBudgets(context.Context, string, string, int) ([]db.Team, error) {
+func (s subjectStore) ListTeamsWithBudgets(context.Context, string, []string, int) ([]db.Team, error) {
 	return nil, nil
 }
 func (s subjectStore) ListUserBudgets(context.Context, string, string, int) ([]db.UserBudget, error) {
@@ -185,5 +185,51 @@ func TestLoadSubjectsAlertIdentity(t *testing.T) {
 	}
 	if k := byID["k-plain"]; k.DedupeID != "k-plain" {
 		t.Errorf("plain key = %+v", k)
+	}
+}
+
+// callStore counts the lookups LoadSubjects makes and records their filters.
+type callStore struct {
+	subjectStore
+	teamCalls [][]string
+	keyCalls  []db.KeyBudgetFilter
+}
+
+func (s *callStore) ListTeamsWithBudgets(_ context.Context, _ string, teamIDs []string, _ int) ([]db.Team, error) {
+	s.teamCalls = append(s.teamCalls, teamIDs)
+	return nil, nil
+}
+
+func (s *callStore) ListKeysWithBudgets(_ context.Context, _ string, f db.KeyBudgetFilter) ([]db.APIKey, error) {
+	s.keyCalls = append(s.keyCalls, f)
+	return nil, nil
+}
+
+// TestLoadSubjectsOneQueryForAllTeams checks that several administered teams
+// are read with one team query and one key query, so the overall cap applies
+// to the whole result and not per team.
+func TestLoadSubjectsOneQueryForAllTeams(t *testing.T) {
+	t.Parallel()
+	store := &callStore{}
+	v := Visibility{TeamIDs: []string{"t1", "t2", "t3"}, UserID: "u1", Limit: 500}
+	if _, err := LoadSubjects(context.Background(), store, "org", v); err != nil {
+		t.Fatalf("LoadSubjects: %v", err)
+	}
+	if len(store.teamCalls) != 1 || len(store.teamCalls[0]) != 3 {
+		t.Errorf("team lookups = %v, want one call with 3 teams", store.teamCalls)
+	}
+	if len(store.keyCalls) != 1 {
+		t.Fatalf("key lookups = %d, want 1", len(store.keyCalls))
+	}
+	if f := store.keyCalls[0]; len(f.TeamIDs) != 3 || f.UserID != "u1" || f.Limit != 500 {
+		t.Errorf("key filter = %+v, want 3 teams, user u1 and the overall cap", f)
+	}
+
+	store = &callStore{}
+	if _, err := LoadSubjects(context.Background(), store, "org", Visibility{UserID: "u1", Limit: 500}); err != nil {
+		t.Fatalf("LoadSubjects: %v", err)
+	}
+	if len(store.teamCalls) != 0 {
+		t.Errorf("a caller without teams must not read teams, got %v", store.teamCalls)
 	}
 }
