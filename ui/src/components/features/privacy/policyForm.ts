@@ -300,8 +300,6 @@ export function termError(term: string, count: number, duplicate: boolean): stri
 export function policyErrorMessage(err: unknown): string {
   if (!(err instanceof ApiError)) return 'Failed to save the privacy policy.'
   switch (err.code) {
-    case 'pii_policy_conflict':
-      return 'Someone else saved this policy in the meantime. Your changes were not saved.'
     case 'pii_policy_floor':
       return `This would go below the global configuration. ${err.message}`
     case 'pii_policy_tighten_only':

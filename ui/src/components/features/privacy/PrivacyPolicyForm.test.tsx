@@ -499,6 +499,61 @@ describe('organization policy form', () => {
     expect(saveButton()).toBeEnabled()
   })
 
+  it('announces a conflict in the form, in view, without a toast', async () => {
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    stubFetch({
+      role: 'org_admin',
+      put: () => ({ status: 409, body: { error: { code: 'pii_policy_conflict', message: 'changed' } } }),
+    })
+    renderAt('/org/privacy')
+    await loaded()
+    await userEvent.click(option('Names', /^On$/))
+    await userEvent.click(saveButton())
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Someone else saved this policy')
+    expect(screen.queryByRole('button', { name: 'Dismiss notification' })).not.toBeInTheDocument()
+    expect(scroll).toHaveBeenCalledTimes(1)
+    await userEvent.click(saveButton())
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(2))
+    delete (Element.prototype as Partial<Element>).scrollIntoView
+  })
+
+  const rejected = () => ({
+    status: 400,
+    body: { error: { code: 'pii_policy_invalid', message: 'bad' } },
+  })
+  const errorToast = () => screen.queryByText(/The policy is not valid/)
+
+  async function saveAndFail() {
+    stubFetch({ role: 'org_admin', put: rejected })
+    renderAt('/org/privacy')
+    await loaded()
+    await userEvent.click(option('Names', /^On$/))
+    await userEvent.click(saveButton())
+    expect(await screen.findByText(/The policy is not valid/)).toBeInTheDocument()
+  }
+
+  it('dismisses its error toast when the user edits again', async () => {
+    await saveAndFail()
+    await userEvent.click(option('Checksums', /^On$/))
+    expect(errorToast()).not.toBeInTheDocument()
+  })
+
+  it('replaces its error toast on the next save', async () => {
+    await saveAndFail()
+    await userEvent.click(saveButton())
+    await waitFor(() => expect(requests.filter((r) => r.method === 'PUT')).toHaveLength(2))
+    expect(await screen.findAllByText(/The policy is not valid/)).toHaveLength(1)
+  })
+
+  it('dismisses its error toast on reload', async () => {
+    await saveAndFail()
+    await otherWriter({ rules: { ip_addresses: true } }, 2)
+    await userEvent.click(await screen.findByRole('button', { name: 'Reload and keep my changes' }))
+    await waitFor(() => expect(errorToast()).not.toBeInTheDocument())
+  })
+
   it('discards edits', async () => {
     stubFetch({ role: 'org_admin' })
     renderAt('/org/privacy')
@@ -591,7 +646,8 @@ describe('team policy form', () => {
     current = { ...current, version: 4, revision: 'p.4', policy: { rules: { names: true, checksums: true } } }
     await userEvent.click(screen.getByRole('button', { name: 'Remove policy' }))
 
-    expect(await screen.findByText(/It was not removed/)).toBeInTheDocument()
+    expect(await screen.findByText(/The team policy was not removed/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Dismiss notification' })).not.toBeInTheDocument()
     await waitFor(() => expect(option('Checksums', /^On$/)).toBeChecked())
     expect(screen.getByText(/Changed by someone else: Checksums/)).toBeInTheDocument()
   })

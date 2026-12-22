@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import type { PIIPolicyResponse, PIIScope, PIITermType } from '../../../hooks/usePIIPolicy'
 import { useDeletePIIPolicy, useSavePIIPolicy } from '../../../hooks/usePIIPolicy'
@@ -51,7 +51,7 @@ export interface PrivacyPolicyFormProps {
 const KEPT_REASON = 'Only an organization admin can turn this off.'
 
 export function PrivacyPolicyForm({ scope, id, data, hidden, isOrgAdmin, reload }: PrivacyPolicyFormProps) {
-  const { toast } = useToast()
+  const { toast, dismiss } = useToast()
   const save = useSavePIIPolicy(scope, id)
   const remove = useDeletePIIPolicy(scope, id)
 
@@ -67,6 +67,32 @@ export function PrivacyPolicyForm({ scope, id, data, hidden, isOrgAdmin, reload 
   const [theirChanges, setTheirChanges] = useState<TheirChanges>()
   const [reloading, setReloading] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
+  const [notRemoved, setNotRemoved] = useState(false)
+  // Counts refused writes, to bring the notice into view each time.
+  const [conflicts, setConflicts] = useState(0)
+  const noticeRef = useRef<HTMLDivElement>(null)
+  const errorToasts = useRef<string[]>([])
+
+  const showError = (message: string) => {
+    errorToasts.current.push(toast({ variant: 'error', message }))
+  }
+  // Error toasts stay until closed and may cover the buttons, so the next
+  // action of the user takes them away.
+  const dismissErrors = useCallback(() => {
+    errorToasts.current.forEach(dismiss)
+    errorToasts.current = []
+  }, [dismiss])
+  useEffect(() => dismissErrors(), [draft, alwaysInput, neverInput, alwaysType, dismissErrors])
+
+  useEffect(() => {
+    if (conflicts > 0) noticeRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [conflicts])
+
+  function noteConflict() {
+    setConflict(true)
+    setTheirChanges(undefined)
+    setConflicts((n) => n + 1)
+  }
 
   // A confirmation must not come back by itself when the form is shown again.
   if (hidden && confirmRemove) setConfirmRemove(false)
@@ -127,11 +153,12 @@ export function PrivacyPolicyForm({ scope, id, data, hidden, isOrgAdmin, reload 
   )
 
   async function reloadKeepingEdits() {
+    dismissErrors()
     setReloading(true)
     const latest = await reload()
     setReloading(false)
     if (!latest) {
-      toast({ variant: 'error', message: 'Failed to load the latest policy. Your changes are kept.' })
+      showError('Failed to load the latest policy. Your changes are kept.')
       return
     }
     const before = draftFromPolicy(base.policy)
@@ -144,6 +171,8 @@ export function PrivacyPolicyForm({ scope, id, data, hidden, isOrgAdmin, reload 
   }
 
   function handleSave() {
+    dismissErrors()
+    setNotRemoved(false)
     save.mutate(
       { policy: toPolicy(draft), revision: base.revision },
       {
@@ -154,25 +183,30 @@ export function PrivacyPolicyForm({ scope, id, data, hidden, isOrgAdmin, reload 
         },
         onError: (err) => {
           if (err instanceof ApiError && err.code === 'pii_policy_conflict') {
-            setConflict(true)
-            setTheirChanges(undefined)
+            // The notice in the form says it; a toast would cover the buttons.
+            noteConflict()
             // Refreshes the cache for Discard; the base of the edits stays.
             void reload()
+            return
           }
           // Without the license the refetched policy switches the tab.
           if (err instanceof ApiError && err.code === 'feature_unavailable') void reload()
-          toast({ variant: 'error', message: policyErrorMessage(err) })
+          showError(policyErrorMessage(err))
         },
       },
     )
   }
 
   function handleDiscard() {
+    dismissErrors()
+    setNotRemoved(false)
     adopt(data)
     setTheirChanges(undefined)
   }
 
   function handleRemove() {
+    dismissErrors()
+    setNotRemoved(false)
     remove.mutate(base.revision, {
       onSuccess: async () => {
         setConfirmRemove(false)
@@ -184,15 +218,13 @@ export function PrivacyPolicyForm({ scope, id, data, hidden, isOrgAdmin, reload 
       onError: (err) => {
         setConfirmRemove(false)
         if (err instanceof ApiError && err.code === 'pii_policy_conflict') {
-          toast({
-            variant: 'error',
-            message: 'Someone else saved this policy in the meantime. It was not removed.',
-          })
+          noteConflict()
+          setNotRemoved(true)
           void reloadKeepingEdits()
           return
         }
         if (err instanceof ApiError && err.code === 'feature_unavailable') void reload()
-        toast({ variant: 'error', message: policyErrorMessage(err) })
+        showError(policyErrorMessage(err))
       },
     })
   }
@@ -234,36 +266,44 @@ export function PrivacyPolicyForm({ scope, id, data, hidden, isOrgAdmin, reload 
 
   return (
     <fieldset disabled={busy || reloading} className="min-w-0 space-y-6">
-      {stale && (
-        <div className="space-y-3">
-          <Banner
-            variant="warning"
-            title="Someone else saved this policy"
-            description="Your changes are still here and have not been saved. Reload to apply them on top of the latest version, then review and save."
-          />
-          <Button variant="secondary" size="sm" loading={reloading} onClick={() => void reloadKeepingEdits()}>
-            Reload and keep my changes
-          </Button>
+      {(stale || theirChanges) && (
+        <div key={conflicts} ref={noticeRef} role="alert" className="space-y-3">
+          {stale && (
+            <div className="space-y-3">
+              <Banner
+                variant="warning"
+                title="Someone else saved this policy"
+                description="Your changes are still here and have not been saved. Reload to apply them on top of the latest version, then review and save."
+              />
+              <Button variant="secondary" size="sm" loading={reloading} onClick={() => void reloadKeepingEdits()}>
+                Reload and keep my changes
+              </Button>
+            </div>
+          )}
+          {!stale && theirChanges && (
+            <Banner
+              variant="info"
+              title={
+                notRemoved
+                  ? 'The team policy was not removed. Someone else had changed it; the latest version is loaded.'
+                  : 'Latest version loaded. Review before you save.'
+              }
+              description={
+                theirChanges.changed.length === 0
+                  ? 'No setting differs from the version you started with.'
+                  : `Changed by someone else: ${theirChanges.changed.join(', ')}.${
+                      overridden.length > 0
+                        ? ` Your value is kept for: ${overridden.join(', ')}.`
+                        : ''
+                    }${
+                      theirChanges.combined.length > 0
+                        ? ` Combined with your changes: ${theirChanges.combined.join(', ')}.`
+                        : ''
+                    }`
+              }
+            />
+          )}
         </div>
-      )}
-
-      {!stale && theirChanges && (
-        <Banner
-          variant="info"
-          title="Latest version loaded. Review before you save."
-          description={
-            theirChanges.changed.length === 0
-              ? 'No setting differs from the version you started with.'
-              : `Changed by someone else: ${theirChanges.changed.join(', ')}.${
-                  overridden.length > 0 ? ` Your value is kept for: ${overridden.join(', ')}.`
-                    : ''
-                }${
-                  theirChanges.combined.length > 0
-                    ? ` Combined with your changes: ${theirChanges.combined.join(', ')}.`
-                    : ''
-                }`
-          }
-        />
       )}
 
       <Section title="Protection">
