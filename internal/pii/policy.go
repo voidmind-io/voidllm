@@ -19,6 +19,9 @@ type Families struct {
 	Names bool
 	// IPAddresses enables IP address detection.
 	IPAddresses bool
+	// Inherited holds the selections of the policy levels above, whose matches
+	// are reported too.
+	Inherited piipolicy.RuleSets
 }
 
 // DetectorBuilder builds the complete detector list for a family selection:
@@ -124,6 +127,7 @@ func (e *Engine) compiledFor(p *piipolicy.Effective) (*compiledPolicy, error) {
 		GermanIDs:   p.Rules.GermanIDs,
 		Names:       p.Rules.Names,
 		IPAddresses: p.Rules.IPAddresses,
+		Inherited:   p.Inherited,
 	})
 	if err != nil {
 		return nil, err

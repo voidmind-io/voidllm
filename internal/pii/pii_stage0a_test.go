@@ -13,8 +13,6 @@ package pii
 import (
 	"strings"
 	"testing"
-
-	"github.com/voidmind-io/voidllm/internal/jsonx"
 )
 
 // ── 1. Duplicate-key fail-closed (#3) ─────────────────────────────────────────
@@ -182,35 +180,7 @@ func TestAnonymizeJSON_NoDuplicateKey_Passthrough(t *testing.T) {
 	}
 }
 
-// ── 2. Token-element validation (#6) ──────────────────────────────────────────
-
-// TestIsTokenElement_FloatRejected verifies that float-shaped JSON values are
-// not considered valid token elements and cause fail-closed behavior.
-func TestIsTokenElement_FloatRejected(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		raw  string
-	}{
-		{name: "simple float 1.5", raw: "1.5"},
-		{name: "zero-decimal 1.0", raw: "1.0"},
-		{name: "negative float", raw: "-3.14"},
-		{name: "scientific notation", raw: "1e5"},
-		{name: "scientific notation uppercase", raw: "2E3"},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := isTokenElement(jsonx.RawMessage(tc.raw), 0)
-			if got {
-				t.Errorf("isTokenElement(%q) = true, want false (floats must be rejected)", tc.raw)
-			}
-		})
-	}
-}
+// ── 2. Number shapes in prompt and input (#6) ──────────────────────────────────────────
 
 // TestAnonymizeJSON_FloatInPromptArray_FailClosed verifies that a float element
 // in the "prompt" array causes AnonymizeJSON to fail-closed.
@@ -276,33 +246,6 @@ func TestAnonymizeJSON_FloatInInputArray_FailClosed(t *testing.T) {
 	}
 }
 
-// TestIsTokenElement_PathologicalDepth verifies that isTokenElement does not
-// stack-overflow on a deeply nested array and instead returns false (which
-// causes the caller to fail-closed) once the depth limit is exceeded.
-func TestIsTokenElement_PathologicalDepth(t *testing.T) {
-	t.Parallel()
-
-	// Build a 200-level deep array: [[[...[1]...]]] with 200 opening brackets.
-	// This exceeds maxScanDepth (128), so isTokenElement must return false
-	// rather than recursing into a stack overflow.
-	const depth = 200
-	var sb strings.Builder
-	for i := 0; i < depth; i++ {
-		sb.WriteByte('[')
-	}
-	sb.WriteByte('1')
-	for i := 0; i < depth; i++ {
-		sb.WriteByte(']')
-	}
-	deepArray := jsonx.RawMessage(sb.String())
-
-	// isTokenElement must return false (reject) rather than crash.
-	got := isTokenElement(deepArray, 0)
-	if got {
-		t.Error("isTokenElement(200-deep array) = true, want false (must reject beyond maxScanDepth)")
-	}
-}
-
 // TestAnonymizeJSON_PathologicalDepth_NoStackOverflow verifies that
 // AnonymizeJSON does not panic or stack-overflow on a pathologically deep
 // array in the "input" field. It must either return an error (fail-closed)
@@ -328,81 +271,6 @@ func TestAnonymizeJSON_PathologicalDepth_NoStackOverflow(t *testing.T) {
 	// an error (fail-closed) or succeed. Either is acceptable; what is NOT
 	// acceptable is a crash.
 	_, _ = f.AnonymizeJSON([]byte(sb.String()))
-}
-
-// TestIsTokenElement_ValidIntegers verifies that valid JSON integers are
-// accepted as token elements.
-func TestIsTokenElement_ValidIntegers(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		raw  string
-	}{
-		{name: "zero", raw: "0"},
-		{name: "positive", raw: "42"},
-		{name: "large", raw: "100000"},
-		{name: "negative", raw: "-1"},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := isTokenElement(jsonx.RawMessage(tc.raw), 0)
-			if !got {
-				t.Errorf("isTokenElement(%q) = false, want true (valid integer token ID)", tc.raw)
-			}
-		})
-	}
-}
-
-// TestAnonymizeJSON_IntTokenArrays_Passthrough verifies that int[] and int[][]
-// token arrays in prompt and input are accepted without error and returned unchanged.
-func TestAnonymizeJSON_IntTokenArrays_Passthrough(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		body string
-	}{
-		{
-			name: "prompt int[] flat",
-			body: `{"model":"gpt-3.5","prompt":[1,2,3]}`,
-		},
-		{
-			name: "prompt int[][] nested",
-			body: `{"model":"gpt-3.5","prompt":[[1,2],[3,4]]}`,
-		},
-		{
-			name: "input int[] flat",
-			body: `{"model":"text-emb","input":[1,2,3,100,200]}`,
-		},
-		{
-			name: "input int[][] nested",
-			body: `{"model":"text-emb","input":[[1,2],[3,4]]}`,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			f := newTestFilter(t)
-			out, err := f.AnonymizeJSON([]byte(tc.body))
-			if err != nil {
-				t.Errorf("[%s] unexpected error for int token array: %v", tc.name, err)
-				return
-			}
-			if f.Touched() {
-				t.Errorf("[%s] Touched() = true for int token array, want false", tc.name)
-			}
-			// The output must be identical to the input (no-op round-trip).
-			if string(out) != tc.body {
-				t.Errorf("[%s] body was mutated:\n got: %s\nwant: %s", tc.name, out, tc.body)
-			}
-		})
-	}
 }
 
 // ── 3. Malformed array-element fail-closed (#2) ───────────────────────────────

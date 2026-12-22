@@ -148,3 +148,17 @@ func BenchmarkAllPacksDense2KB(b *testing.B) {
 func BenchmarkAllPacksDense20KB(b *testing.B) {
 	benchDetector(b, defaultsPipeline(b, largePacks...), benchText(benchDense, 20480))
 }
+
+// BenchmarkFilterChat10KB anonymizes a chat completions body of about 10 KB
+// with the default rule families.
+func BenchmarkFilterChat10KB(b *testing.B) {
+	body := []byte(`{"model":"m","messages":[{"role":"user","content":"` + benchText(benchDense, 10240) + `"}]}`)
+	engine := NewEngine([]byte("bench-secret-bench-secret-bench!"), []Detector{defaultsPipeline(b)})
+	b.SetBytes(int64(len(body)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := engine.NewFilter("org").AnonymizeJSON(body); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

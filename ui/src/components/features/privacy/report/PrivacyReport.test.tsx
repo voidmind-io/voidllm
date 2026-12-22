@@ -53,7 +53,7 @@ function report(over: Partial<PIIReport> = {}): PIIReport {
       always_on: ['email', 'phone', 'iban_de_compact'],
       format_only: [
         { id: 'card_digit_run', active_when_off: ['checksums'] },
-        { id: 'tax_id_digit_run', active_when_off: ['checksums', 'german_ids'] },
+        { id: 'tax_id_digit_run', active_when_off: ['german_ids'] },
       ],
       active_format_only: [],
       custom_patterns_count: 0,
@@ -66,7 +66,6 @@ function report(over: Partial<PIIReport> = {}): PIIReport {
       coverage_endpoints: ['chat/completions', 'embeddings'],
       wildcard_names_reroutable: true,
       file_uploads_covered: false,
-      token_id_input_filtered: false,
       mcp_covered: false,
     },
     policy: {
@@ -413,21 +412,11 @@ describe('report content', () => {
     const [card, tax] = within(detected).getAllByRole('row').slice(1)
     expect(card).toHaveTextContent('13 to 19 digits')
     expect(card).toHaveTextContent('Running')
-    expect(tax).toHaveTextContent('Checksum-verified IBANs and payment cards and German, Swiss and Austrian identifiers')
+    expect(tax).toHaveTextContent('German, Swiss and Austrian identifiers')
     expect(tax).toHaveTextContent('Not running')
     expect(detected).toHaveTextContent('Custom patterns in the server configuration4')
     expect(detected).toHaveTextContent('German, Austrian and Swiss family names and new-pack')
     expect(detected).toHaveTextContent('Your own word lists2')
-  })
-
-  it('says that tax IDs are not detected with checksums alone', async () => {
-    const base = report()
-    await show({
-      policy: { ...base.policy, rules: { ...base.policy.rules, german_ids: { value: false, set_by: 'org' } } },
-    })
-    expect(part('What is detected besides the settings above')).toHaveTextContent(
-      'no built-in rule detects tax IDs. Custom patterns and term lists may still match some.',
-    )
   })
 
   it('says how private and external are judged, with or without a field from the server', async () => {
@@ -435,31 +424,6 @@ describe('report content', () => {
     expect(part('What this report does not prove')).toHaveTextContent(
       'An egress proxy behind it or an internal DNS name is not considered.',
     )
-  })
-
-  const team = (enables_rules: string[]) => ({
-    total: 1,
-    enabling_pii: 0,
-    truncated: false,
-    items: [{ team_id: 't1', name: 'Legal', enabled: true, enables_pii: false, enables_rules, always_mask_added: 0 }],
-  })
-
-  it.each(['checksums', 'german_ids'])('names the exception where a team adds %s', async (family) => {
-    const base = report()
-    const off = { value: false, set_by: 'org' } as const
-    await show({
-      policy: { ...base.policy, rules: { ...base.policy.rules, checksums: off, german_ids: off } },
-      detectors: { ...base.detectors, active_format_only: ['card_digit_run', 'tax_id_digit_run'] },
-      teams: team([family]),
-    })
-    const teams = part('Teams with their own policy')
-    expect(teams).toHaveTextContent('Exception: with this, the detectors that only look at the shape')
-    expect(teams).not.toHaveTextContent('never')
-  })
-
-  it('names no exception where nothing is replaced', async () => {
-    await show({ teams: team(['checksums']) })
-    expect(part('Teams with their own policy')).not.toHaveTextContent('Exception')
   })
 
   it('shows no detector as running while pseudonymization is off', async () => {
@@ -506,7 +470,6 @@ describe('report content', () => {
       'chat completions and embeddings',
       'through an alias or a more specific name',
       'File uploads are not checked.',
-      'token ids',
       'Tool calls over MCP are not covered.',
     ]) {
       expect(limits).toHaveTextContent(line)

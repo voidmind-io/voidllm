@@ -319,7 +319,7 @@ func TestPIIReport_DetectorsAndLimits(t *testing.T) {
 	}{
 		{"both on", true, true, []string{}},
 		{"checksums off", false, true, []string{"card_digit_run"}},
-		{"german off", true, false, []string{}},
+		{"german off", true, false, []string{"tax_id_digit_run"}},
 		{"both off", false, false, []string{"card_digit_run", "tax_id_digit_run"}},
 	} {
 		global := piiGlobalConfig(true)
@@ -364,12 +364,30 @@ func TestPIIReport_DetectorsAndLimits(t *testing.T) {
 		limits := reportSection(t, f, "limits")
 		if limits["counts"] != "best_effort" || limits["targets_basis"] != "configured_targets" ||
 			limits["wildcard_names_reroutable"] != true || limits["file_uploads_covered"] != false ||
-			limits["token_id_input_filtered"] != false || limits["mcp_covered"] != false ||
+			limits["mcp_covered"] != false ||
 			!slices.Equal(stringsOf(limits["coverage_endpoints"]), proxy.PIICoverageEndpoints()) ||
 			!slices.Contains(proxy.PIICoverageEndpoints(), "messages/count_tokens") ||
 			limits["private_target_basis"] != "literal_base_url_address" {
 			t.Errorf("limits = %v", limits)
 		}
+	}
+}
+
+// An organization that turns a family on keeps the format-only detectors the
+// global level has active.
+func TestPIIReport_FormatOnlyStaysActiveBelowALevelWithoutTheFamily(t *testing.T) {
+	t.Parallel()
+	global := piiGlobalConfig(true)
+	global.Rules = piipolicy.Rules{}
+	f, _ := newReportFixture(t, "pii-report-detectors-inherited", global)
+	yes := true
+	storeReportPolicy(t, f, db.PIIScopeOrg, "", piipolicy.Policy{
+		Rules: &piipolicy.RulesPolicy{Checksums: &yes, GermanIDs: &yes},
+	})
+
+	got := stringsOf(reportSection(t, f, "detectors")["active_format_only"])
+	if want := []string{"card_digit_run", "tax_id_digit_run"}; !slices.Equal(got, want) {
+		t.Errorf("active = %v, want %v", got, want)
 	}
 }
 

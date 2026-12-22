@@ -237,7 +237,7 @@ func (p *ProxyHandler) PIIPreview(c fiber.Ctx) error {
 		return c.JSON(resp)
 	}
 
-	targets, err := p.previewTargets(c, keyInfo, model, body)
+	targets, found, err := p.previewTargets(c, keyInfo, model, body)
 	if err != nil {
 		if errors.Is(err, errResponseSent) {
 			return nil
@@ -252,14 +252,12 @@ func (p *ProxyHandler) PIIPreview(c fiber.Ctx) error {
 		return c.JSON(resp)
 	}
 
-	anon, err := anonymizeBody(c.Context(), filter, formatChat, body)
+	anon, err := p.anonymizeBody(c, filter, found, body)
 	if err != nil {
-		if errors.Is(err, pii.ErrDetectorUnavailable) {
-			return apierror.SendProxy(c, fiber.StatusServiceUnavailable,
-				"pii_detector_unavailable", piiDetectorUnavailableMessage)
+		if err := sendPreviewRefusal(c, anonymizeRefusal(err)); !errors.Is(err, errResponseSent) {
+			return err
 		}
-		return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
-			"pii_policy", "request rejected by PII policy")
+		return nil
 	}
 
 	messages, err := piiPreviewMessages(anon)
@@ -418,7 +416,7 @@ func (p *ProxyHandler) piiTargets(keyInfo *auth.KeyInfo, model Model, f apiForma
 	deployments := func(m Model) []Deployment {
 		isBlocked := func(d Deployment) bool { return blocked != nil && blocked(d, m) }
 		if p.Router != nil && len(m.Deployments) > 0 {
-			return dropAttachmentBlocked(&m, isBlocked)
+			return dropBlockedDeployments(&m, isBlocked)
 		}
 		if isBlocked(singleDeployment(m)) {
 			return nil
@@ -456,34 +454,48 @@ func (p *ProxyHandler) piiTargets(keyInfo *auth.KeyInfo, model Model, f apiForma
 
 // previewTargets collects every deployment the previewed chat request could
 // reach (see piiTargets). Deployments that anonymization would refuse because
-// of attachments are left out, as the proxy never sends to them; this follows
-// the same attachment rule as the chat route, which refuses anonymizing
-// deployments for such requests. When nothing is left, or the model cannot
-// serve chat, the error response has been written and errResponseSent is
-// returned.
-func (p *ProxyHandler) previewTargets(c fiber.Ctx, keyInfo *auth.KeyInfo, model Model, body []byte) ([]piiTarget, error) {
-	var hasAttachments, scanned bool
+// of the request's content are left out, as the proxy never sends to them; this
+// follows the same check as the live route (see uncheckableContent), whose
+// findings are returned for anonymizing the body. When nothing is left, or the
+// model cannot serve chat, the error response has been written and
+// errResponseSent is returned.
+func (p *ProxyHandler) previewTargets(c fiber.Ctx, keyInfo *auth.KeyInfo, model Model, body []byte) ([]piiTarget, pii.Inspection, error) {
+	var (
+		scanned    bool
+		found      pii.Inspection
+		contentErr error
+	)
 	blocked := func(dep Deployment, m Model) bool {
 		if !piiAppliesTo(dep, m) {
 			return false
 		}
 		if !scanned {
-			hasAttachments = bodyHasAttachments(formatChat, body)
+			found, contentErr = uncheckableContent(pii.ShapeOpenAI, body)
 			scanned = true
 		}
-		return hasAttachments
+		return contentErr != nil
 	}
 
 	if _, block := p.endpointUsableModel(model, formatChat, piiPreviewPath); block != nativeUsable {
-		return nil, sendPreviewError(c, fiber.StatusBadRequest,
+		return nil, found, sendPreviewError(c, fiber.StatusBadRequest,
 			"bad_request", "endpoint not supported for this model")
 	}
 	targets := p.piiTargets(keyInfo, model, formatChat, piiPreviewPath, blocked)
-	if len(targets) == 0 {
-		return nil, sendPreviewError(c, fiber.StatusBadRequest,
-			"attachments_not_anonymizable", attachmentsNotAnonymizableMessage)
+	if len(targets) == 0 && contentErr != nil {
+		return nil, found, sendPreviewRefusal(c, contentErr)
 	}
-	return targets, nil
+	return targets, found, nil
+}
+
+// sendPreviewRefusal answers a preview with the response the live route gives
+// for err, without counting it. Like sendPreviewError it returns
+// errResponseSent once the response is written.
+func sendPreviewRefusal(c fiber.Ctx, err error) error {
+	answer, ok := piiRefusal(err)
+	if !ok {
+		answer, _ = piiRefusal(errPIIAnonymizeFailed)
+	}
+	return sendPreviewError(c, answer.status, answer.code, answer.message)
 }
 
 // sendPreviewError writes an error response and returns errResponseSent, or

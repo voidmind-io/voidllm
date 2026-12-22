@@ -2287,6 +2287,7 @@ func buildPIIEngine(encKey []byte, cfg config.PIIConfig, log *slog.Logger) (*pii
 			Checksums:   f.Checksums,
 			GermanIDs:   f.GermanIDs,
 			IPAddresses: f.IPAddresses,
+			Inherited:   f.Inherited,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("build rules detector: %w", err)

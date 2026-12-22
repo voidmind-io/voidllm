@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -43,6 +44,19 @@ func referenceExpr(t *testing.T, p specPattern) string {
 	return ""
 }
 
+// referenceRegexps holds the compiled reference expressions, which are the
+// same for every text.
+var referenceRegexps sync.Map
+
+// referenceRegexp compiles expr once.
+func referenceRegexp(expr string) *regexp.Regexp {
+	if re, ok := referenceRegexps.Load(expr); ok {
+		return re.(*regexp.Regexp)
+	}
+	re, _ := referenceRegexps.LoadOrStore(expr, regexp.MustCompile(expr))
+	return re.(*regexp.Regexp)
+}
+
 // referenceFind runs every recognizer naively over the whole text.
 func referenceFind(t *testing.T, opts RulesOptions, text string) []Span {
 	t.Helper()
@@ -51,7 +65,10 @@ func referenceFind(t *testing.T, opts RulesOptions, text string) []Span {
 	if opts.Checksums {
 		specs = append(specs, checksumSpecs()...)
 	} else {
-		specs = append(specs, legacyIdentifierSpecs(opts.GermanIDs)...)
+		specs = append(specs, legacyIdentifierSpecs()...)
+	}
+	if !opts.GermanIDs {
+		specs = append(specs, legacyTaxIDSpecs()...)
 	}
 	if opts.GermanIDs {
 		specs = append(specs, germanSpecs()...)
@@ -60,7 +77,7 @@ func referenceFind(t *testing.T, opts RulesOptions, text string) []Span {
 	for i, sp := range specs {
 		rec := sp.recognizer()
 		for _, p := range sp.patterns {
-			re := regexp.MustCompile(referenceExpr(t, p))
+			re := referenceRegexp(referenceExpr(t, p))
 			var locs [][]int
 			if p.scan == scanAnchored {
 				// The phone scan deliberately skips zeros inside a word or

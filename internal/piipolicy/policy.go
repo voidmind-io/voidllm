@@ -6,7 +6,9 @@
 // organization can lower, and a team policy can only add protection on top of
 // the organization it belongs to. Because the effective policy is always
 // recomputed from the three layers, a team policy can never become looser than
-// its organization, even when the organization changes later.
+// its organization, even when the organization changes later. That holds for
+// what is masked too, not only for the switches: a level that turns a family on
+// keeps what the levels above already matched.
 //
 // Policies may contain customer names (the term lists). Nothing in this
 // package logs a term.
@@ -151,6 +153,43 @@ type Rules struct {
 	IPAddresses bool `json:"ip_addresses"`
 }
 
+// RuleSets is a set of the rule family selections that decide which numbers
+// and addresses are matched: checksums, german_ids and ip_addresses. Names do
+// not take part, because turning them on only adds matches.
+type RuleSets uint8
+
+// ruleSetBit returns the bit of the selection of r.
+func ruleSetBit(r Rules) RuleSets {
+	n := 0
+	if r.Checksums {
+		n |= 1
+	}
+	if r.GermanIDs {
+		n |= 2
+	}
+	if r.IPAddresses {
+		n |= 4
+	}
+	return 1 << n
+}
+
+// With returns s with the selection of r added.
+func (s RuleSets) With(r Rules) RuleSets { return s | ruleSetBit(r) }
+
+// Without returns s without the selection of r.
+func (s RuleSets) Without(r Rules) RuleSets { return s &^ ruleSetBit(r) }
+
+// List returns the selections of s in a fixed order, with Names unset.
+func (s RuleSets) List() []Rules {
+	var out []Rules
+	for n := range 8 {
+		if s&(1<<n) != 0 {
+			out = append(out, Rules{Checksums: n&1 != 0, GermanIDs: n&2 != 0, IPAddresses: n&4 != 0})
+		}
+	}
+	return out
+}
+
 // NER holds the model detection thresholds in force.
 type NER struct {
 	// MinScore is the minimum model score of a span.
@@ -225,6 +264,12 @@ type Effective struct {
 	Enabled bool
 	// Rules is the set of rule families in force.
 	Rules Rules
+	// Inherited holds the selections of the levels above that differ from
+	// Rules. What any of them matches stays masked: a level that turns a
+	// family on only ever adds to what was masked before, although a validated
+	// recognizer alone would accept fewer values than the format-only one it
+	// stands in for.
+	Inherited RuleSets
 	// AlwaysMask is the union of the org and team always_mask terms.
 	AlwaysMask []Term
 	// NeverMask is the union of the global and org never_mask terms.
@@ -255,7 +300,9 @@ func GlobalEffective(g Global) *Effective {
 
 // Merge computes the effective policy: g, then org, then team. A nil layer is
 // skipped. The result is monotonic: nothing a layer sets can lower what a
-// layer above it requires.
+// layer above it requires, and no family a layer turns on stops a match of the
+// levels above (see Effective.Inherited). While PII is off globally the global
+// selection is only a default an organization policy replaces, not a floor.
 func Merge(g Global, org, team *Layer) *Effective {
 	e := &Effective{
 		Enabled:   g.Enabled,
@@ -265,15 +312,20 @@ func Merge(g Global, org, team *Layer) *Effective {
 		Scope:     ScopeGlobal,
 	}
 	if org != nil {
+		if g.Enabled {
+			e.Inherited = e.Inherited.With(g.Rules)
+		}
 		applyOrg(e, g.Enabled, g.Rules, org.Policy)
 		e.Scope = ScopeOrg
 		e.OrgVersion = org.Version
 	}
 	if team != nil {
+		e.Inherited = e.Inherited.With(e.Rules)
 		applyTeam(e, team.Policy)
 		e.Scope = ScopeTeam
 		e.TeamVersion = team.Version
 	}
+	e.Inherited = e.Inherited.Without(e.Rules)
 	if e.NER.CommonWordMinScore < e.NER.MinScore {
 		e.NER.CommonWordMinScore = e.NER.MinScore
 	}
@@ -433,6 +485,7 @@ func fingerprintOf(e *Effective) string {
 	flag(e.Rules.GermanIDs)
 	flag(e.Rules.Names)
 	flag(e.Rules.IPAddresses)
+	field(strconv.Itoa(int(e.Inherited)))
 	field(strconv.FormatFloat(e.NER.MinScore, 'g', -1, 64))
 	field(strconv.FormatFloat(e.NER.CommonWordMinScore, 'g', -1, 64))
 	flag(e.NER.ContextRule)
@@ -480,6 +533,10 @@ type View struct {
 	OrgVersion int `json:"org_version"`
 	// TeamVersion is the version of the team policy, 0 when there is none.
 	TeamVersion int `json:"team_version"`
+	// CardDigitRuns and TaxIDDigitRuns report whether the detectors that match
+	// card and tax numbers by their shape alone run.
+	CardDigitRuns  bool `json:"-"`
+	TaxIDDigitRuns bool `json:"-"`
 }
 
 // View renders e. Term lists are included only when withTerms is true.
@@ -493,6 +550,10 @@ func (e *Effective) View(withTerms bool) View {
 		Scope:           e.Scope,
 		OrgVersion:      e.OrgVersion,
 		TeamVersion:     e.TeamVersion,
+	}
+	for _, r := range append(e.Inherited.List(), e.Rules) {
+		v.CardDigitRuns = v.CardDigitRuns || !r.Checksums
+		v.TaxIDDigitRuns = v.TaxIDDigitRuns || !r.GermanIDs
 	}
 	if withTerms {
 		v.AlwaysMask = append([]Term(nil), e.AlwaysMask...)

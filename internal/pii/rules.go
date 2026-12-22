@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/voidmind-io/voidllm/internal/piipolicy"
 )
 
 // ruleMinScore is the lowest confidence at which a candidate becomes a span.
@@ -47,6 +49,9 @@ type RulesOptions struct {
 	GermanIDs bool
 	// IPAddresses enables IPv4 and IPv6 address detection.
 	IPAddresses bool
+	// Inherited holds further selections of these three families whose matches
+	// are reported as well, those of the policy levels above.
+	Inherited piipolicy.RuleSets
 }
 
 // emailExpr matches an email address.
@@ -74,6 +79,8 @@ type recognizer struct {
 	// overlap resolved in favor of the longer span never loses the part of
 	// the other one that sticks out.
 	grows bool
+	// layers has one bit per family selection the recognizer belongs to.
+	layers uint16
 }
 
 // RulesDetector finds structured identifiers (EMAIL, PHONE, IBAN, CREDIT_CARD,
@@ -83,29 +90,63 @@ type recognizer struct {
 type RulesDetector struct {
 	recs   []recognizer
 	groups []*scanGroup
-	ips    bool
+	// layers is the number of family selections. Overlaps are resolved within
+	// one selection, and the results of all of them are merged, so that a
+	// recognizer of one selection never removes a match of another.
+	layers int
+	// ipLayers has one bit per selection that detects IP addresses.
+	ipLayers uint16
 }
 
-// NewRulesDetector builds a RulesDetector for opts. It returns an error when
-// an internal expression fails to compile.
+// NewRulesDetector builds a RulesDetector for opts. It reports what the
+// selected families match, together with everything each selection of
+// opts.Inherited matches. It returns an error when an internal expression
+// fails to compile.
 func NewRulesDetector(opts RulesOptions) (*RulesDetector, error) {
+	layers := append([]piipolicy.Rules{{
+		Checksums: opts.Checksums, GermanIDs: opts.GermanIDs, IPAddresses: opts.IPAddresses,
+	}}, opts.Inherited.List()...)
+	mask := func(has func(piipolicy.Rules) bool) uint16 {
+		var m uint16
+		for i, r := range layers {
+			if has(r) {
+				m |= 1 << i
+			}
+		}
+		return m
+	}
 	var specs []recSpec
-	specs = append(specs, baseSpecs()...)
-	if opts.Checksums {
-		specs = append(specs, checksumSpecs()...)
-	} else {
-		specs = append(specs, legacyIdentifierSpecs(opts.GermanIDs)...)
+	add := func(m uint16, more []recSpec) {
+		if m == 0 {
+			return
+		}
+		for _, sp := range more {
+			sp.layers = m
+			specs = append(specs, sp)
+		}
 	}
-	if opts.GermanIDs {
-		specs = append(specs, germanSpecs()...)
-		specs = append(specs, dachSpecs()...)
+	add(mask(func(piipolicy.Rules) bool { return true }), baseSpecs())
+	add(mask(func(r piipolicy.Rules) bool { return r.Checksums }), checksumSpecs())
+	add(mask(func(r piipolicy.Rules) bool { return !r.Checksums }), legacyIdentifierSpecs())
+	withoutGermanIDs := mask(func(r piipolicy.Rules) bool { return !r.GermanIDs })
+	add(withoutGermanIDs, legacyTaxIDSpecs())
+	withGermanIDs := mask(func(r piipolicy.Rules) bool { return r.GermanIDs })
+	add(withGermanIDs, germanSpecs())
+	add(withGermanIDs, dachSpecs())
+
+	d, err := newRulesDetectorFromSpecs(specs)
+	if err != nil {
+		return nil, err
 	}
-	return newRulesDetectorFromSpecs(specs, opts.IPAddresses)
+	d.layers = len(layers)
+	d.ipLayers = mask(func(r piipolicy.Rules) bool { return r.IPAddresses })
+	return d, nil
 }
 
-// newRulesDetectorFromSpecs compiles specs into a RulesDetector.
-func newRulesDetectorFromSpecs(specs []recSpec, ips bool) (*RulesDetector, error) {
-	d := &RulesDetector{ips: ips}
+// newRulesDetectorFromSpecs compiles specs into a RulesDetector with one
+// family selection.
+func newRulesDetectorFromSpecs(specs []recSpec) (*RulesDetector, error) {
+	d := &RulesDetector{layers: 1}
 	byKey := make(map[string]*scanGroup)
 	for i, sp := range specs {
 		d.recs = append(d.recs, sp.recognizer())
@@ -138,8 +179,30 @@ type candidate struct {
 
 // Find returns the non-overlapping spans of all recognizers. When matches
 // overlap, the higher confidence wins, then a cue word hit, then the longer
-// match, then the earlier recognizer. It never returns an error.
+// match, then the earlier recognizer. The matches of several family selections
+// are merged into their union. It never returns an error.
 func (d *RulesDetector) Find(text string) ([]Span, error) {
+	spans, err := d.FindAll(text)
+	if err != nil || d.layers == 1 {
+		return spans, err
+	}
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].Start != spans[j].Start {
+			return spans[i].Start < spans[j].Start
+		}
+		if spans[i].End != spans[j].End {
+			return spans[i].End > spans[j].End
+		}
+		return spans[i].Type < spans[j].Type
+	})
+	return deOverlap(spans), nil
+}
+
+// FindAll returns the matches of every family selection, resolved within each
+// selection but not merged across them, so spans of different selections can
+// overlap. What a selection matches here keeps its type. It never returns an
+// error.
+func (d *RulesDetector) FindAll(text string) ([]Span, error) {
 	var cands []candidate
 	sc := newScanState(text)
 	for _, g := range d.groups {
@@ -164,14 +227,37 @@ func (d *RulesDetector) Find(text string) ([]Span, error) {
 			return reported
 		})
 	}
-	if d.ips {
+	if d.ipLayers != 0 {
 		cands = appendIPCandidates(cands, text, len(d.recs), sc)
 	}
 	if len(cands) == 0 {
 		return nil, nil
 	}
-	cands = absorbOverlaps(cands)
-	return resolveCandidates(cands, len(text)), nil
+	if d.layers == 1 {
+		return resolveCandidates(absorbOverlaps(cands), len(text)), nil
+	}
+	return d.resolveLayers(cands, len(text)), nil
+}
+
+// resolveLayers resolves the candidates of every family selection on their own
+// and returns the results one after the other.
+func (d *RulesDetector) resolveLayers(cands []candidate, textLen int) []Span {
+	var spans []Span
+	own := make([]candidate, 0, len(cands))
+	for layer := range d.layers {
+		own = own[:0]
+		for _, c := range cands {
+			layers := d.ipLayers
+			if c.order < len(d.recs) {
+				layers = d.recs[c.order].layers
+			}
+			if layers&(1<<layer) != 0 {
+				own = append(own, c)
+			}
+		}
+		spans = append(spans, resolveCandidates(absorbOverlaps(own), textLen)...)
+	}
+	return spans
 }
 
 // absorbOverlaps widens every candidate that grows to the union of itself and
@@ -462,6 +548,7 @@ type recSpec struct {
 	// contextAfter also accepts a cue word in the two words after the match.
 	contextAfter bool
 	grows        bool
+	layers       uint16
 }
 
 // recognizer returns the runtime form of the spec without its patterns.
@@ -476,6 +563,7 @@ func (s recSpec) recognizer() recognizer {
 
 		contextAfter: s.contextAfter,
 		grows:        s.grows,
+		layers:       s.layers,
 	}
 	if rec.passScore == 0 {
 		rec.passScore = 1
@@ -564,20 +652,22 @@ var phoneCues = []string{
 	"rufnummer", "whatsapp", "sms", "contact", "kontakt", "anrufen", "reach",
 }
 
-// legacyIdentifierSpecs returns the format-only IBAN, CREDIT_CARD and TAX_ID
-// patterns of DefaultPatterns. When germanIDs is true, TAX_ID is handled by
-// the validated recognizer in germanSpecs instead.
-func legacyIdentifierSpecs(germanIDs bool) []recSpec {
-	specs := []recSpec{
+// legacyIdentifierSpecs returns the format-only IBAN and CREDIT_CARD patterns
+// of DefaultPatterns, which run without the checksums family.
+func legacyIdentifierSpecs() []recSpec {
+	return []recSpec{
 		{typ: "IBAN", patterns: []specPattern{{expr: `DE\d{20}\b`, score: 1, scan: scanWhole, guard: startsWord}}},
 		{typ: "CREDIT_CARD", patterns: []specPattern{{score: 1, scan: scanDigitRun, runMin: 13, runMax: 19}}},
 	}
-	if !germanIDs {
-		specs = append(specs, recSpec{typ: "TAX_ID", patterns: []specPattern{{
-			score: 1, scan: scanDigitRun, runMin: 11, runMax: 11, guard: leadingDigitNonZero,
-		}}})
-	}
-	return specs
+}
+
+// legacyTaxIDSpecs returns the format-only TAX_ID pattern of DefaultPatterns,
+// which runs without the german_ids family. With that family germanSpecs holds
+// the validated recognizer.
+func legacyTaxIDSpecs() []recSpec {
+	return []recSpec{{typ: "TAX_ID", patterns: []specPattern{{
+		score: 1, scan: scanDigitRun, runMin: 11, runMax: 11, guard: leadingDigitNonZero,
+	}}}}
 }
 
 // checksumSpecs returns the IBAN and credit card recognizers with check digit

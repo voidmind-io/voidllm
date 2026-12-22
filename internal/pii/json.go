@@ -2,7 +2,6 @@ package pii
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"regexp"
 	"sort"
@@ -57,85 +56,39 @@ var exemptTopLevelFields = map[string]bool{
 	"model": true,
 }
 
-// hasDuplicateKeys reports whether body contains a JSON object (at any level of
-// nesting) that has at least one duplicated key. It uses encoding/json's
-// token-streaming decoder (stdlib, no CGO). Duplicate keys are rejected because
-// JSON decoders that retain the first value rather than the last (or vice-versa)
-// can disagree on the effective content, enabling smuggling attacks where PII
-// appears in a first-occurrence key that the map-based scanner does not see but
-// the upstream LLM does.
-//
-// Returns (true, nil) when a duplicate is found, (false, nil) on a clean
-// document, and (false, err) when the token stream is malformed (the caller
-// should treat this as fail-closed regardless).
-func hasDuplicateKeys(body []byte) (bool, error) {
-	dec := json.NewDecoder(strings.NewReader(string(body)))
-	return scanForDuplicateKeys(dec)
+// requestParameters are the documented top-level parameter names of the request
+// shapes that have no dedicated handling. Their values are scanned like any
+// other field.
+var requestParameters = map[string]bool{
+	"best_of": true, "context_management": true, "dimensions": true, "echo": true,
+	"encoding_format": true, "frequency_penalty": true, "include": true, "instructions": true,
+	"logprobs": true, "max_completion_tokens": true, "max_output_tokens": true, "max_tokens": true,
+	"metadata": true, "modalities": true, "n": true, "parallel_tool_calls": true, "prediction": true,
+	"presence_penalty": true, "reasoning": true, "reasoning_effort": true, "response_format": true,
+	"return_documents": true, "seed": true, "service_tier": true, "stop_sequences": true,
+	"store": true, "stream": true, "stream_options": true, "suffix": true, "temperature": true,
+	"text": true, "thinking": true, "top_k": true, "top_logprobs": true, "top_n": true, "top_p": true,
+	"truncation": true, "verbosity": true, "web_search_options": true,
+	"audio": true, "background": true, "cache_control": true, "container": true,
+	"max_tool_calls": true, "output_config": true, "prompt_cache_key": true,
+	"prompt_cache_retention": true, "safety_identifier": true,
+	// Content fields. Their values are scanned or checked like any other.
+	"input": true, "prompt": true, "instruction": true, "query": true, "queries": true,
+	"documents": true, "texts": true, "text_1": true, "text_2": true, "data_1": true,
+	"data_2": true, "items": true,
 }
 
-// scanForDuplicateKeys reads tokens from dec to walk a single JSON value and
-// returns true on the first duplicate object key found at any nesting depth.
-// It is called recursively for nested objects and array elements.
-func scanForDuplicateKeys(dec *json.Decoder) (bool, error) {
-	tok, err := dec.Token()
+// hasDuplicateKeys reports whether body holds a JSON object, at any depth,
+// that repeats a key. Decoders that keep the first value and decoders that keep
+// the last disagree about such a body, so PII could sit in the value the
+// scanner does not see while the upstream reads it. A malformed body is an
+// error, which the caller treats as fail-closed as well.
+func hasDuplicateKeys(body []byte) (bool, error) {
+	found, err := Inspect(ShapeOpenAI, body)
 	if err != nil {
 		return false, err
 	}
-
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		// Scalar value (string, number, bool, null): no keys to check.
-		return false, nil
-	}
-
-	switch delim {
-	case '{':
-		seen := make(map[string]struct{})
-		for dec.More() {
-			// Read the key token.
-			keyTok, err := dec.Token()
-			if err != nil {
-				return false, err
-			}
-			key, ok := keyTok.(string)
-			if !ok {
-				return false, errors.New("expected string key in JSON object")
-			}
-			if _, exists := seen[key]; exists {
-				return true, nil
-			}
-			seen[key] = struct{}{}
-			// Recurse into the value.
-			dup, err := scanForDuplicateKeys(dec)
-			if err != nil {
-				return false, err
-			}
-			if dup {
-				return true, nil
-			}
-		}
-		// Consume the closing '}'.
-		if _, err := dec.Token(); err != nil {
-			return false, err
-		}
-
-	case '[':
-		for dec.More() {
-			dup, err := scanForDuplicateKeys(dec)
-			if err != nil {
-				return false, err
-			}
-			if dup {
-				return true, nil
-			}
-		}
-		// Consume the closing ']'.
-		if _, err := dec.Token(); err != nil {
-			return false, err
-		}
-	}
-
-	return false, nil
+	return found.DuplicateKeys, nil
 }
 
 // anonymizeWithDetectors replaces PII in all PII-bearing string fields of an
@@ -160,7 +113,10 @@ func scanForDuplicateKeys(dec *json.Decoder) (bool, error) {
 //   - top-level "prompt" (string or array-of-strings)
 //
 // Embeddings:
-//   - top-level "input" (string or array-of-strings; array-of-ints/token-arrays left unchanged)
+//   - top-level "input" (string or array-of-strings)
+//
+// A body with token ids in a field that carries content (see Document.HasTokenInput) is
+// rejected with ErrTokenInput.
 //
 // All request shapes:
 //   - top-level "stop" (string or array-of-strings; each string is
@@ -227,7 +183,18 @@ func scanForDuplicateKeys(dec *json.Decoder) (bool, error) {
 // re-serialized, or replace returns an error. Error messages never contain
 // body content or PII values.
 func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ, value string) (string, error)) ([]byte, error) {
-	fns := newScanFns(detectors, replace)
+	var refused refusedName
+	out, err := anonymizeFields(body, detectors, replace, &refused)
+	if err != nil && refused.set {
+		return nil, refused.locate(body)
+	}
+	return out, err
+}
+
+// anonymizeFields is anonymizeWithDetectors, which also tells a refusal over a
+// field name apart from the others through refused.
+func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value string) (string, error), refused *refusedName) ([]byte, error) {
+	fns := newScanFns(detectors, replace, refused)
 	detect := fns.text
 
 	// Fix #3: reject any body that contains duplicate JSON object keys anywhere
@@ -238,10 +205,6 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 	// earlier duplicate that the scanner does not see. Fail-closed here eliminates
 	// the window; the !touched original-return path is also safe because dup-key
 	// bodies are rejected before reaching it.
-	if dup, dupErr := hasDuplicateKeys(body); dupErr != nil || dup {
-		return nil, errors.New("pii: request body could not be processed for anonymization")
-	}
-
 	var doc map[string]jsonx.RawMessage
 	if err := jsonx.Unmarshal(body, &doc); err != nil || doc == nil {
 		// A JSON null body or a non-object body cannot be scanned: fail-closed.
@@ -497,150 +460,22 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 		}
 	}
 
-	// ── legacy completion "prompt" field ────────────────────────────────────
-	// /v1/completions carries text in the top-level "prompt" field, which may
-	// be a string, string[], int[], or int[][] (token arrays). String elements
-	// are scanned for PII; non-string elements (token IDs, token-ID arrays) are
-	// PII-free and passed through unchanged. When "prompt" is present but is
-	// neither a string nor an array, its shape is unsupported for a covered
-	// field — reject the request (fail-closed) rather than forwarding unscanned
-	// content. This mirrors the "input" handling for embeddings exactly.
-	if rawPrompt, ok := doc["prompt"]; ok {
-		// Try string prompt first.
-		var promptStr string
-		if err := jsonx.Unmarshal(rawPrompt, &promptStr); err == nil {
-			replaced, did, err := detect(promptStr)
-			if err != nil {
-				return nil, errors.New("pii: request body could not be processed for anonymization")
-			}
-			if did {
-				newJSON, err := jsonx.Marshal(replaced)
-				if err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				doc["prompt"] = jsonx.RawMessage(newJSON)
-				touched = true
-			}
-		} else {
-			// Not a string: try array.
-			var promptArr []jsonx.RawMessage
-			if err2 := jsonx.Unmarshal(rawPrompt, &promptArr); err2 == nil {
-				arrTouched := false
-				for i, elem := range promptArr {
-					// Each element may be a string, an integer (token ID), or an
-					// integer array (token-ID array, int[][]). Scan string elements
-					// for PII; leave integer and integer-array elements untouched.
-					// Fail-closed on any other shape (object, bool, null) — those
-					// are not valid OpenAI prompt element types.
-					var s string
-					if err := jsonx.Unmarshal(elem, &s); err == nil {
-						replaced, did, err := detect(s)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						if did {
-							newJSON, err := jsonx.Marshal(replaced)
-							if err != nil {
-								return nil, errors.New("pii: request body could not be processed for anonymization")
-							}
-							promptArr[i] = jsonx.RawMessage(newJSON)
-							arrTouched = true
-						}
-						continue
-					}
-					// Not a string: must be an integer or an array-of-integers (token IDs).
-					// Validate the element so that objects, bools, floats, and other
-					// unexpected types are rejected (fail-closed).
-					if !isTokenElement(elem, 0) {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					// Valid token-ID element (integer or int[]): leave unchanged.
-				}
-				if arrTouched {
-					newJSON, err := jsonx.Marshal(promptArr)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					doc["prompt"] = jsonx.RawMessage(newJSON)
-					touched = true
-				}
-			} else {
-				// "prompt" is present but is neither a string nor an array:
-				// unsupported shape for a covered field → fail-closed.
-				return nil, errors.New("pii: request body could not be processed for anonymization")
-			}
+	// ── completions "prompt" and embeddings "input" ─────────────────────────
+	// Each is a string or an array of strings. Token ids are rejected above
+	// (see Document.HasTokenInput), and every other shape is rejected here, so nothing
+	// is forwarded unscanned.
+	for _, field := range []string{"prompt", "input"} {
+		raw, ok := doc[field]
+		if !ok {
+			continue
 		}
-	}
-
-	// ── embeddings "input" field ─────────────────────────────────────────────
-	// /v1/embeddings carries text in the top-level "input" field, which may be
-	// a string or an array of strings (or array of token-integer-arrays, which
-	// are left unchanged). When "input" is present but is neither a string nor
-	// an array, its shape is unsupported for the covered field — reject the
-	// request (fail-closed) rather than forwarding unscanned content.
-	if rawInput, ok := doc["input"]; ok {
-		var inputStr string
-		if err := jsonx.Unmarshal(rawInput, &inputStr); err == nil {
-			// String input: scan and replace.
-			replaced, did, err := detect(inputStr)
-			if err != nil {
-				return nil, errors.New("pii: request body could not be processed for anonymization")
-			}
-			if did {
-				newJSON, err := jsonx.Marshal(replaced)
-				if err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				doc["input"] = jsonx.RawMessage(newJSON)
-				touched = true
-			}
-		} else {
-			// Not a string: try array.
-			var inputArr []jsonx.RawMessage
-			if err2 := jsonx.Unmarshal(rawInput, &inputArr); err2 == nil {
-				arrTouched := false
-				for i, elem := range inputArr {
-					// Each element may be a string or an integer array (token array,
-					// int[][]). Scan string elements; leave integer and integer-array
-					// elements untouched. Fail-closed on any other shape (object,
-					// bool, null, float) — those are not valid OpenAI input element types.
-					var s string
-					if err := jsonx.Unmarshal(elem, &s); err == nil {
-						replaced, did, err := detect(s)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						if did {
-							newJSON, err := jsonx.Marshal(replaced)
-							if err != nil {
-								return nil, errors.New("pii: request body could not be processed for anonymization")
-							}
-							inputArr[i] = jsonx.RawMessage(newJSON)
-							arrTouched = true
-						}
-						continue
-					}
-					// Not a string: must be an integer or array-of-integers (token IDs).
-					// Validate the element so that objects, bools, floats, and other
-					// unexpected types are rejected (fail-closed).
-					if !isTokenElement(elem, 0) {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					// Valid token-ID element: leave unchanged.
-				}
-				if arrTouched {
-					newJSON, err := jsonx.Marshal(inputArr)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					doc["input"] = jsonx.RawMessage(newJSON)
-					touched = true
-				}
-			} else {
-				// "input" is present but is neither a string nor an array:
-				// unsupported shape for a covered field → fail-closed.
-				return nil, errors.New("pii: request body could not be processed for anonymization")
-			}
+		scanned, did, err := scanTextOrTexts(raw, detect)
+		if err != nil {
+			return nil, errors.New("pii: request body could not be processed for anonymization")
+		}
+		if did {
+			doc[field] = scanned
+			touched = true
 		}
 	}
 
@@ -1386,6 +1221,15 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 	}
 	sort.Strings(unknownKeys)
 	for _, key := range unknownKeys {
+		// A key cannot be rewritten: PII in one refuses the request, as it
+		// does for nested keys. The parameter names every client sends are
+		// not judged, so that a word list cannot refuse all requests.
+		if !requestParameters[key] {
+			hit, err := fns.fieldName(key)
+			if err != nil || hit {
+				return nil, errors.New("pii: request body could not be processed for anonymization")
+			}
+		}
 		raw := doc[key]
 		scanned, did, err := scanStringLeaves(raw, fns)
 		if err != nil {
@@ -1620,63 +1464,61 @@ func isJSONNumberLiteral(raw jsonx.RawMessage) bool {
 	return jsonx.Unmarshal(trimmed, &n) == nil
 }
 
-// isTokenElement reports whether raw is a valid OpenAI token-ID element: either
-// a JSON integer (single token ID) or a JSON array whose every element is itself
-// a valid token-ID element (int[][]). Floats, objects, booleans, null, and
-// strings are not token IDs and cause the function to return false.
-//
-// depth limits recursion to prevent a stack-exhaustion DoS via pathologically
-// nested arrays. When depth > maxScanDepth the function returns false, which
-// causes the caller to fail-closed on that element.
-//
-// This is used to validate non-string elements in the "prompt" and "input"
-// array fields before passing them through unscanned, ensuring that unexpected
-// shapes are rejected (fail-closed) rather than silently forwarded.
-func isTokenElement(raw jsonx.RawMessage, depth int) bool {
-	if depth > maxScanDepth {
-		// Reject pathologically deep arrays to prevent stack exhaustion.
-		return false
+// scanTextOrTexts anonymizes a value that is a string or an array of strings.
+// Each string is scanned on its own. It returns the rewritten value and whether
+// anything changed, and an error for every other shape.
+func scanTextOrTexts(raw jsonx.RawMessage, detect func(string) (string, bool, error)) (jsonx.RawMessage, bool, error) {
+	var text string
+	if jsonx.Unmarshal(raw, &text) == nil {
+		return scanText(raw, text, detect)
 	}
-
-	// A JSON integer: valid single token ID. We require an exact integer
-	// (int64 unmarshal succeeds without loss). Floats/decimals are rejected
-	// because token IDs are always whole numbers; accepting floats would
-	// allow unexpected numeric shapes to pass through unscanned.
-	//
-	// Strategy: unmarshal as int64. If that succeeds, it is an integer.
-	// If the raw bytes contain a decimal point or exponent indicating a
-	// non-integer float, int64 unmarshal will fail, so we check the raw
-	// bytes for those markers before concluding it is not an integer.
-	var n int64
-	if jsonx.Unmarshal(raw, &n) == nil {
-		// Verify raw bytes do not contain a decimal point or exponent —
-		// some JSON libraries round floats to integers on unmarshal.
-		rawStr := string(raw)
-		for _, ch := range rawStr {
-			if ch == '.' || ch == 'e' || ch == 'E' {
-				return false // float-shaped literal, not a token ID
-			}
+	var elements []jsonx.RawMessage
+	if err := jsonx.Unmarshal(raw, &elements); err != nil {
+		return nil, false, err
+	}
+	changed := false
+	for i, element := range elements {
+		var s string
+		if err := jsonx.Unmarshal(element, &s); err != nil {
+			return nil, false, err
 		}
-		return true
-	}
-
-	// An array: every element must itself be a valid token element (int[]).
-	var arr []jsonx.RawMessage
-	if jsonx.Unmarshal(raw, &arr) == nil {
-		for _, elem := range arr {
-			if !isTokenElement(elem, depth+1) {
-				return false
-			}
+		scanned, did, err := scanText(element, s, detect)
+		if err != nil {
+			return nil, false, err
 		}
-		return true
+		if did {
+			elements[i] = scanned
+			changed = true
+		}
 	}
-
-	// Anything else (object, bool, null, string, float) is not a token ID.
-	return false
+	if !changed {
+		return raw, false, nil
+	}
+	out, err := jsonx.Marshal(elements)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
 }
 
-// maxScanDepth is the maximum recursion depth for scanStringLeavesDepth and
-// for isTokenElement. A tools[].function.parameters JSON Schema is unlikely to
+// scanText anonymizes text, which raw encodes, and returns raw itself when
+// nothing was replaced.
+func scanText(raw jsonx.RawMessage, text string, detect func(string) (string, bool, error)) (jsonx.RawMessage, bool, error) {
+	replaced, did, err := detect(text)
+	if err != nil {
+		return nil, false, err
+	}
+	if !did {
+		return raw, false, nil
+	}
+	out, err := jsonx.Marshal(replaced)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
+}
+
+// maxScanDepth is the maximum recursion depth for scanStringLeavesDepth. A tools[].function.parameters JSON Schema is unlikely to
 // exceed a handful of nesting levels; 128 is a generous upper bound that still
 // prevents a malicious or pathologically nested document from causing a
 // goroutine stack overflow.
@@ -1749,7 +1591,7 @@ func scanStringLeavesDepth(raw jsonx.RawMessage, fns scanFns, depth int) (jsonx.
 			v := obj[k]
 			// Scan the key for PII. If the key contains PII, fail-closed:
 			// rewriting a structural key would corrupt the schema.
-			keyHasPII, err := fns.key(k)
+			keyHasPII, err := fns.fieldName(k)
 			if err != nil {
 				return nil, false, err
 			}
@@ -1828,7 +1670,7 @@ func scanRemainingFields(obj map[string]jsonx.RawMessage, handled map[string]boo
 	changed := false
 	for _, k := range keys {
 		// The key itself cannot be rewritten: a hit rejects the request.
-		keyHit, err := fns.key(k)
+		keyHit, err := fns.fieldName(k)
 		if err != nil {
 			return false, err
 		}
@@ -1910,6 +1752,17 @@ func scanCustomToolCall(call map[string]jsonx.RawMessage, fns scanFns) (bool, er
 type scanFns struct {
 	text func(string) (string, bool, error)
 	key  func(string) (bool, error)
+	// refused records the field names that fieldName finds PII in.
+	refused *refusedName
+}
+
+// fieldName is key for the name of a field, which it records when refused.
+func (f scanFns) fieldName(k string) (bool, error) {
+	hit, err := f.key(k)
+	if hit {
+		f.refused.record(k)
+	}
+	return hit, err
 }
 
 // keyFinder is implemented by detectors that treat object keys differently
@@ -1921,9 +1774,10 @@ type keyFinder interface {
 }
 
 // newScanFns returns the scanners for one request.
-func newScanFns(detectors []Detector, replace func(typ, value string) (string, error)) scanFns {
+func newScanFns(detectors []Detector, replace func(typ, value string) (string, error), refused *refusedName) scanFns {
 	return scanFns{
-		text: newDetectFunc(detectors, replace),
+		refused: refused,
+		text:    newDetectFunc(detectors, replace),
 		key: func(k string) (bool, error) {
 			for _, d := range detectors {
 				var found []Span

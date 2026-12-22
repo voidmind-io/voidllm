@@ -204,13 +204,44 @@ func (f *Filter) AnonymizeJSON(body []byte) ([]byte, error) {
 // error that wraps ErrDetectorUnavailable; the caller must not forward the
 // request.
 func (f *Filter) AnonymizeJSONContext(ctx context.Context, body []byte) ([]byte, error) {
-	out, err := f.anonymize(ctx, func(detectors []Detector, _ func() []string) ([]byte, error) {
-		return anonymizeWithDetectors(body, detectors, f.pseudonymFor)
-	})
+	found, err := Inspect(ShapeOpenAI, body)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("pii: request body could not be processed for anonymization")
 	}
-	return out, nil
+	return f.AnonymizeInspected(ctx, found, body)
+}
+
+// AnonymizeInspected anonymizes a body that Inspect has read, in the format of
+// found.Shape, without reading it for the same facts again. found must
+// describe body, or a copy of it that differs only in the value of "model". It
+// follows the contracts of AnonymizeJSONContext and, for the native shapes, of
+// AnonymizeNativeContext.
+func (f *Filter) AnonymizeInspected(ctx context.Context, found Inspection, body []byte) ([]byte, error) {
+	var walk walker
+	switch found.Shape {
+	case ShapeMessages, ShapeResponses:
+		format := NativeMessages
+		if found.Shape == ShapeResponses {
+			format = NativeResponses
+		}
+		if found.DuplicateKeys {
+			return nil, errNativeBody
+		}
+		walk = func(detectors []Detector, originals func() []string) ([]byte, error) {
+			return anonymizeNative(format, body, detectors, f.pseudonymFor, originals)
+		}
+	default:
+		if found.DuplicateKeys {
+			return nil, errors.New("pii: request body could not be processed for anonymization")
+		}
+		if found.TokenInput {
+			return nil, ErrTokenInput
+		}
+		walk = func(detectors []Detector, _ func() []string) ([]byte, error) {
+			return anonymizeWithDetectors(body, detectors, f.pseudonymFor)
+		}
+	}
+	return f.anonymize(ctx, walk)
 }
 
 // Restore replaces all known pseudonyms in text with their original

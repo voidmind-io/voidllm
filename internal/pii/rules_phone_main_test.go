@@ -27,11 +27,11 @@ func phoneSpans(t *testing.T, d *RulesDetector, text string) []Span {
 func phoneDetectors(t *testing.T) (main, all *RulesDetector) {
 	t.Helper()
 	specs := baseSpecs()
-	main, err := newRulesDetectorFromSpecs(specs[1:2], false)
+	main, err := newRulesDetectorFromSpecs(specs[1:2])
 	if err != nil {
 		t.Fatalf("main phone detector: %v", err)
 	}
-	all, err = newRulesDetectorFromSpecs(specs[1:], false)
+	all, err = newRulesDetectorFromSpecs(specs[1:])
 	if err != nil {
 		t.Fatalf("phone detector: %v", err)
 	}

@@ -80,8 +80,7 @@ type PIINameModel struct {
 	Digest string
 }
 
-// Values of the format-only detectors that switching rule families off leaves
-// or brings back.
+// Values of the detectors the report names outside the rule families.
 const (
 	piiDetectorEmail       = "email"
 	piiDetectorPhone       = "phone"
@@ -167,8 +166,9 @@ type piiReportPolicy struct {
 	UpdatedAt  string `json:"updated_at,omitempty"`
 }
 
-// piiReportFormatOnly is a detector that matches a format without any check
-// and runs only while all the named rule families are off.
+// piiReportFormatOnly is a detector that matches a format without any check.
+// It runs while the named rule families are off, and keeps running at a level
+// that turns them on below a level where they are off.
 type piiReportFormatOnly struct {
 	ID            string   `json:"id"`
 	ActiveWhenOff []string `json:"active_when_off"`
@@ -195,7 +195,6 @@ type piiReportLimits struct {
 	CoverageEndpoints       []string `json:"coverage_endpoints"`
 	WildcardNamesReroutable bool     `json:"wildcard_names_reroutable"`
 	FileUploadsCovered      bool     `json:"file_uploads_covered"`
-	TokenIDInputFiltered    bool     `json:"token_id_input_filtered"`
 	MCPCovered              bool     `json:"mcp_covered"`
 }
 
@@ -453,25 +452,25 @@ func piiPoliciesMatch(enforced proxy.PIIEnforcement, stored db.OrgPIIPolicies) b
 
 // piiReportDetectorsOf describes the detectors outside the rule families. It
 // follows the rules detector: a German IBAN without spaces is always reported,
-// the digit runs of card and tax numbers only without their checks. Nothing is
-// active while anonymization is off.
+// the digit runs of card and tax numbers only as piipolicy.View says. Nothing
+// is active while anonymization is off.
 func piiReportDetectorsOf(orgEff piipolicy.View, inv pii.Inventory) piiReportDetectors {
 	out := piiReportDetectors{
 		AlwaysOn: []string{piiDetectorEmail, piiDetectorPhone, piiDetectorIBANFormat},
 		FormatOnly: []piiReportFormatOnly{
 			{ID: piiDetectorCardDigits, ActiveWhenOff: []string{piiFamilyChecksums}},
-			{ID: piiDetectorTaxIDDigits, ActiveWhenOff: []string{piiFamilyChecksums, piiFamilyGermanIDs}},
+			{ID: piiDetectorTaxIDDigits, ActiveWhenOff: []string{piiFamilyGermanIDs}},
 		},
 		ActiveFormatOnly: []string{},
 		CustomPatterns:   inv.CustomPatterns,
 		WordListPacks:    append([]string{}, inv.WordListPacks...),
 		CustomWordLists:  inv.CustomWordLists,
 	}
-	if orgEff.Enabled && !orgEff.Rules.Checksums {
+	if orgEff.Enabled && orgEff.CardDigitRuns {
 		out.ActiveFormatOnly = append(out.ActiveFormatOnly, piiDetectorCardDigits)
-		if !orgEff.Rules.GermanIDs {
-			out.ActiveFormatOnly = append(out.ActiveFormatOnly, piiDetectorTaxIDDigits)
-		}
+	}
+	if orgEff.Enabled && orgEff.TaxIDDigitRuns {
+		out.ActiveFormatOnly = append(out.ActiveFormatOnly, piiDetectorTaxIDDigits)
 	}
 	return out
 }
@@ -492,7 +491,6 @@ func piiReportLimitsValue() piiReportLimits {
 		// entry also matches.
 		WildcardNamesReroutable: true,
 		FileUploadsCovered:      false,
-		TokenIDInputFiltered:    false,
 		MCPCovered:              false,
 	}
 }

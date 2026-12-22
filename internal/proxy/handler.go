@@ -168,6 +168,63 @@ var errPIIUnsupported = errors.New("request feature unsupported with pii anonymi
 // piiUnsupportedMessage is the static client message for errPIIUnsupported.
 const piiUnsupportedMessage = "context compaction is not supported while PII anonymization is active for this model"
 
+// anonymizeRefusal returns the outcome of a hop whose body the anonymizer did
+// not produce, or nil when err is nil.
+func anonymizeRefusal(err error) error {
+	var fieldName *pii.FieldNameError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &fieldName):
+		return errPIIFieldName
+	case errors.Is(err, pii.ErrDetectorUnavailable):
+		return errPIIDetectorUnavailable
+	case errors.Is(err, pii.ErrNativeUnsupported):
+		return errPIIUnsupported
+	case errors.Is(err, pii.ErrTokenInput):
+		return errTokenInputNotAnonymizable
+	}
+	return errPIIAnonymizeFailed
+}
+
+// refusalAnswer is the response to a request PII anonymization keeps from
+// every destination.
+type refusalAnswer struct {
+	status  int
+	code    string
+	message string
+	// blocked reports whether the refusal counts as blocked by PII policy.
+	blocked bool
+}
+
+// piiRefusal returns the answer for err. ok is false when err is not a PII
+// outcome. The live route and the preview share it.
+func piiRefusal(err error) (answer refusalAnswer, ok bool) {
+	switch {
+	case errors.Is(err, errPIIUnsupported):
+		return refusalAnswer{fiber.StatusUnprocessableEntity, "pii_policy", piiUnsupportedMessage, true}, true
+	case errors.Is(err, errPIIDetectorUnavailable):
+		return refusalAnswer{fiber.StatusServiceUnavailable, "pii_detector_unavailable", piiDetectorUnavailableMessage, true}, true
+	case errors.Is(err, errPIIFieldName):
+		return refusalAnswer{fiber.StatusUnprocessableEntity, "pii_policy", piiFieldNameMessage, true}, true
+	case errors.Is(err, errPIIAnonymizeFailed):
+		return refusalAnswer{fiber.StatusUnprocessableEntity, "pii_policy", "request rejected by PII policy", true}, true
+	case errors.Is(err, errAttachmentsNotAnonymizable):
+		return refusalAnswer{fiber.StatusBadRequest, "attachments_not_anonymizable", attachmentsNotAnonymizableMessage, false}, true
+	case errors.Is(err, errTokenInputNotAnonymizable):
+		return refusalAnswer{fiber.StatusBadRequest, "token_input_not_anonymizable", tokenInputNotAnonymizableMessage, true}, true
+	}
+	return refusalAnswer{}, false
+}
+
+// errPIIFieldName marks a deployment skipped because anonymization applies to
+// it and a field name of the request holds personal data, which cannot be
+// rewritten. Nothing was sent.
+var errPIIFieldName = errors.New("pii in a field name")
+
+// piiFieldNameMessage is the static client message for errPIIFieldName.
+const piiFieldNameMessage = "request rejected by PII policy: a field name was refused"
+
 // errUpstreamFailed records that an upstream answered a hop with a retryable
 // failure whose response was discarded to continue the fallback chain.
 var errUpstreamFailed = errors.New("upstream failed")
@@ -183,18 +240,19 @@ func routingErrRank(err error) int {
 		errors.Is(err, errBedrockCredentials):
 		// Local failures: nothing was sent upstream.
 		return 1
-	case errors.Is(err, errAttachmentsNotAnonymizable), errors.Is(err, errPIIAnonymizeFailed), errors.Is(err, errPIIUnsupported),
+	case errors.Is(err, errAttachmentsNotAnonymizable), errors.Is(err, errTokenInputNotAnonymizable),
+		errors.Is(err, errPIIAnonymizeFailed), errors.Is(err, errPIIFieldName), errors.Is(err, errPIIUnsupported),
 		errors.Is(err, errPIIDetectorUnavailable):
 		return 2
 	}
 	return 3
 }
 
-// dropAttachmentBlocked removes from m.Deployments (on the caller's copy) the
+// dropBlockedDeployments removes from m.Deployments (on the caller's copy) the
 // deployments for which blocked reports true and returns the remaining ones.
 // A nil blocked keeps everything. When something was removed, m gets its own
 // routing class so round-robin state is not shared with the unfiltered set.
-func dropAttachmentBlocked(m *Model, blocked func(Deployment) bool) []Deployment {
+func dropBlockedDeployments(m *Model, blocked func(Deployment) bool) []Deployment {
 	if blocked == nil {
 		return m.Deployments
 	}
@@ -205,10 +263,17 @@ func dropAttachmentBlocked(m *Model, blocked func(Deployment) bool) []Deployment
 		}
 	}
 	if len(kept) < len(m.Deployments) {
-		m.RoutingClass += "#attach"
+		m.RoutingClass += "#blocked"
 		m.Deployments = kept
 	}
 	return kept
+}
+
+// excludesContent reports whether err says that a destination was left out
+// because of what the request holds, not because of the destination's state.
+func excludesContent(err error) bool {
+	return errors.Is(err, errAttachmentsNotAnonymizable) || errors.Is(err, errTokenInputNotAnonymizable) ||
+		errors.Is(err, errPIIAnonymizeFailed) || errors.Is(err, errPIIFieldName) || errors.Is(err, errPIIUnsupported)
 }
 
 // mergeRoutingErr returns the more informative of old and next. On equal rank
@@ -535,22 +600,26 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// a Deployment is passed as the first argument. We capture currentModel
 	// by reference so the closure always sees the active hop's model.
 	//
-	// When anonymization applies but the request carries attachments (images,
-	// PDFs), the hop is refused with errAttachmentsNotAnonymizable: the
-	// anonymizer cannot inspect file content, so the original must not be sent
-	// and the anonymized body would not protect it. The attachment scan runs
-	// at most once and only when anonymization would apply.
+	// When anonymization applies but the request holds something the
+	// anonymizer cannot inspect or judge (see uncheckableContent), the hop is
+	// refused: the original must not be sent and the anonymized body would not
+	// protect it. The check runs at most once, only when anonymization would
+	// apply, and always on the body as the client sent it, because the model
+	// rewrite of a fallback hop would drop repeated keys.
 	//
 	// Anonymization itself runs lazily, on the first hop that needs it and
-	// after the attachment check, so a request with attachments is never
+	// after that check, so a request with such content is never
 	// anonymized for nothing and an anonymizer failure only blocks the hops
 	// that require anonymization: a non-anonymizing fallback is still tried.
 	// Fail-closed: a hop that requires anonymization never receives the
 	// original body, whatever the reason anonymization is unavailable.
+	clientBody := body
 	var (
-		attachmentsScanned, hasAttachments bool
-		anonDone                           bool
-		anonErr                            error
+		contentScanned bool
+		content        pii.Inspection
+		contentErr     error
+		anonDone       bool
+		anonErr        error
 	)
 	// piiActive is true when anonymization applies to the request. It stays
 	// true when the filter could not be set up: the policy could not be
@@ -560,40 +629,35 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	if piiSetupErr != nil {
 		anonDone, anonErr = true, piiSetupErr
 	}
-	// attachmentBlocked reports whether dep must not serve the request: PII
-	// anonymization applies to it and the request carries attachments.
-	attachmentBlocked := func(dep Deployment) bool {
+	// contentBlocked returns why dep must not serve the request: PII
+	// anonymization applies to it and the request holds content that cannot be
+	// anonymized. It returns nil when dep may serve it.
+	contentBlocked := func(dep Deployment) error {
 		if !piiActive || !shouldAnonymize(dep, currentModel) {
-			return false
+			return nil
 		}
-		if !attachmentsScanned {
-			hasAttachments = bodyHasAttachments(format, body)
-			attachmentsScanned = true
+		if !contentScanned {
+			content, contentErr = uncheckableContent(bodyShape(format), clientBody)
+			contentScanned = true
 		}
-		return hasAttachments
+		return contentErr
 	}
 	pickBody := func(dep Deployment) ([]byte, error) {
 		if !piiActive || !shouldAnonymize(dep, currentModel) {
 			return body, nil
 		}
-		if attachmentBlocked(dep) {
-			return nil, errAttachmentsNotAnonymizable
+		if err := contentBlocked(dep); err != nil {
+			return nil, err
 		}
 		if !anonDone {
-			anonBody, anonErr = anonymizeBody(c.Context(), piiFilter, format, body)
+			anonBody, anonErr = p.anonymizeBody(c, piiFilter, content, body)
 			anonDone = true
 			if anonErr == nil && p.PIISystemHint {
 				anonBody = p.withSystemHint(c.Context(), format, anonBody)
 			}
 		}
-		if errors.Is(anonErr, pii.ErrDetectorUnavailable) {
-			return nil, errPIIDetectorUnavailable
-		}
-		if errors.Is(anonErr, pii.ErrNativeUnsupported) {
-			return nil, errPIIUnsupported
-		}
-		if anonErr != nil {
-			return nil, errPIIAnonymizeFailed
+		if err := anonymizeRefusal(anonErr); err != nil {
+			return nil, err
 		}
 		return anonBody, nil
 	}
@@ -627,6 +691,9 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		// finalErr is the most informative error across the whole chain (see
 		// mergeRoutingErr); it decides the response when nothing is served.
 		finalErr error
+		// unavailable is set when a destination that could have served the
+		// request's content was left out for its state.
+		unavailable bool
 	)
 
 	// Chain wall time is bounded by the sum of per-model Timeout values
@@ -643,7 +710,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		// effective provider. This is the fix for VULN-001: the body selection
 		// must happen inside the deployment loop, not at the loop's call site.
 		var reportErr error
-		resp, cancelUpstream, adapter, usedDep, lastErr, lastStatus, reportErr, tryErr = p.tryModel(c, currentModel, pickBody, attachmentBlocked, envelope, maxRespBody, onBuilt)
+		resp, cancelUpstream, adapter, usedDep, lastErr, lastStatus, reportErr, tryErr = p.tryModel(c, currentModel, pickBody, contentBlocked, envelope, maxRespBody, onBuilt, &unavailable)
 		finalErr = mergeRoutingErr(finalErr, reportErr)
 		if tryErr != nil {
 			// tryModel wrote an error response to c (errResponseSent) or
@@ -758,29 +825,22 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 
 	// All candidates (and fallback chain) exhausted without a usable response.
 	if resp == nil {
+		// A content refusal is the answer only when every path was left out
+		// for the content. Otherwise the request could be served once the
+		// unavailable destination is back, whatever else is configured.
+		if unavailable && excludesContent(finalErr) {
+			finalErr = nil
+		}
 		if finalErr != nil {
 			if errors.Is(finalErr, errNativeIncompatible) || errors.Is(finalErr, errEndpointUnsupported) {
 				return apierror.SendProxy(c, fiber.StatusBadRequest,
 					"bad_request", "endpoint not supported for this model")
 			}
-			if errors.Is(finalErr, errPIIUnsupported) {
-				recordPIIBlocked()
-				return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
-					"pii_policy", piiUnsupportedMessage)
-			}
-			if errors.Is(finalErr, errPIIDetectorUnavailable) {
-				recordPIIBlocked()
-				return apierror.SendProxy(c, fiber.StatusServiceUnavailable,
-					"pii_detector_unavailable", piiDetectorUnavailableMessage)
-			}
-			if errors.Is(finalErr, errPIIAnonymizeFailed) {
-				recordPIIBlocked()
-				return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
-					"pii_policy", "request rejected by PII policy")
-			}
-			if errors.Is(finalErr, errAttachmentsNotAnonymizable) {
-				return apierror.SendProxy(c, fiber.StatusBadRequest,
-					"attachments_not_anonymizable", attachmentsNotAnonymizableMessage)
+			if answer, ok := piiRefusal(finalErr); ok {
+				if answer.blocked {
+					recordPIIBlocked()
+				}
+				return apierror.SendProxy(c, answer.status, answer.code, answer.message)
 			}
 			if errors.Is(finalErr, errBedrockCredentials) {
 				return apierror.SendProxy(c, fiber.StatusBadGateway, "upstream_unavailable", bedrockCredentialsMessage)
@@ -852,7 +912,8 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 // endlessly streaming upstream cannot block failover indefinitely.
 //
 // onBuilt receives the final body of each request just before it is sent, with
-// the deployment it is for.
+// the deployment it is for. unavailable is set when a deployment the content
+// check let through was left out for its state.
 //
 // Return values:
 //   - resp: the upstream response, or nil if all candidates failed.
@@ -872,10 +933,11 @@ func (p *ProxyHandler) tryModel(
 	c fiber.Ctx,
 	model Model,
 	pickBody func(dep Deployment) ([]byte, error),
-	attachmentBlocked func(dep Deployment) bool,
+	contentBlocked func(dep Deployment) error,
 	envelope requestEnvelope,
 	maxRespBody int,
 	onBuilt func(dep Deployment, final []byte),
+	unavailable *bool,
 ) (*http.Response, context.CancelFunc, Adapter, Deployment, error, int, error, error) {
 	// Drop deployments that cannot serve this endpoint before the router
 	// orders them and applies its retry limit, so an incompatible deployment
@@ -892,20 +954,37 @@ func (p *ProxyHandler) tryModel(
 	// the model has no multi-deployment configuration, synthesize a single
 	// candidate from the model's own fields so the retry loop is uniform.
 	var candidates []Deployment
+	// blockedErr is why deployments were left out for this request's content.
+	var blockedErr error
 	if p.Router != nil && len(model.Deployments) > 0 {
-		// Drop deployments that must not serve a request with attachments
-		// before the router orders them and applies MaxRetries, so blocked
+		// Drop deployments that must not serve this request's content before
+		// the router orders them and applies MaxRetries, so blocked
 		// deployments cannot crowd out eligible ones. A model left with none
 		// sends nothing.
-		if kept := dropAttachmentBlocked(&model, attachmentBlocked); len(kept) == 0 {
-			return nil, nil, nil, Deployment{}, errAttachmentsNotAnonymizable, 0, errAttachmentsNotAnonymizable, nil
+		kept := dropBlockedDeployments(&model, func(d Deployment) bool {
+			err := contentBlocked(d)
+			if err != nil {
+				blockedErr = err
+			}
+			return err != nil
+		})
+		if len(kept) == 0 {
+			return nil, nil, nil, Deployment{}, blockedErr, 0, blockedErr, nil
 		}
 		candidates = p.Router.Pick(model)
+		if len(candidates) == 0 {
+			*unavailable = true
+		}
 	} else {
 		// Synthesize a single deployment from the model's own fields so
 		// single-deployment models receive the same PII decision as
-		// multi-deployment models.
-		candidates = []Deployment{singleDeployment(model)}
+		// multi-deployment models. Like above, content comes before the
+		// deployment's state.
+		single := singleDeployment(model)
+		if err := contentBlocked(single); err != nil {
+			return nil, nil, nil, Deployment{}, err, 0, err, nil
+		}
+		candidates = []Deployment{single}
 	}
 
 	var (
@@ -920,6 +999,9 @@ func (p *ProxyHandler) tryModel(
 		// for the client and never decides eligibility.
 		lastErr, skipErr, reportErr error
 	)
+	// A deployment left out for its content is a policy skip, also when the
+	// remaining ones turn out to be unavailable: the next model may serve it.
+	skipErr = blockedErr
 
 	for i, d := range candidates {
 		depKey := deploymentKey(model.Name, d.Name)
@@ -936,6 +1018,7 @@ func (p *ProxyHandler) tryModel(
 			breaker = p.CircuitBreakers.Get(depKey)
 			if !breaker.Allow() {
 				metrics.CircuitBreakerRejectionsTotal.WithLabelValues(depKey).Inc()
+				*unavailable = true
 				// Continue to the next candidate; if this is the only one,
 				// the loop exits and we return the service-unavailable error
 				// below.
@@ -981,8 +1064,8 @@ func (p *ProxyHandler) tryModel(
 		// not the model-level BaseURL which may differ.
 		effectiveBody, pickErr := pickBody(d)
 		if pickErr != nil {
-			// Anonymization applies to this deployment but the request carries
-			// attachments. Nothing was sent: skip it like an incompatible
+			// Anonymization applies to this deployment but cannot be done for
+			// this request. Nothing was sent: skip it like an incompatible
 			// candidate; the deferred release settles any breaker reservation.
 			skipErr = pickErr
 			reportErr = mergeRoutingErr(reportErr, pickErr)

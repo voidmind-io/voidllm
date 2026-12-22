@@ -176,7 +176,6 @@ function Detectors({ report }: { report: PIIReport }) {
         data={detectors.format_only}
         keyExtractor={(r) => r.id}
       />
-      {policy.rules.checksums.value && !policy.rules.german_ids.value && <Attention>{d.noTaxIds}</Attention>}
       <Facts
         items={[
           [d.customPatterns, d.number(detectors.custom_patterns_count)],
@@ -278,23 +277,11 @@ function Models({ report }: { report: PIIReport }) {
   )
 }
 
-/** True when a rule family the team adds stops a detector that runs for the organization. */
-function stopsShapeDetectors(team: PIIReportTeam, report: PIIReport): boolean {
-  const { active_format_only, format_only } = report.detectors
-  return (
-    report.policy.enabled.value &&
-    format_only.some(
-      (d) => active_format_only.includes(d.id) && d.active_when_off.some((f) => team.enables_rules.includes(f)),
-    )
-  )
-}
-
-function additions(team: PIIReportTeam, report: PIIReport): string[] {
+function additions(team: PIIReportTeam): string[] {
   const s = t.teams
   const out: string[] = []
   if (team.enables_pii) out.push(s.turnsOn)
   out.push(...team.enables_rules.map(s.alsoDetects))
-  if (stopsShapeDetectors(team, report)) out.push(s.shapeException)
   if (team.min_score !== undefined) out.push(s.minScore(team.min_score))
   if (team.common_word_min_score !== undefined) out.push(s.commonWordMinScore(team.common_word_min_score))
   if (team.always_mask_added > 0) out.push(s.alwaysMask(team.always_mask_added))
@@ -318,7 +305,7 @@ function Teams({ report }: { report: PIIReport }) {
               { ...text<PIIReportTeam>('team', s.team, t.teamName), width: 'w-2/5' },
               text('enabled', s.state, (row) => (row.enabled ? t.settings.on : t.settings.off)),
               text('adds', s.adds, (row) => {
-                const lines = additions(row, report)
+                const lines = additions(row)
                 if (lines.length === 0) return s.nothing
                 return lines.map((line) => <p key={line}>{line}</p>)
               }),
@@ -438,7 +425,6 @@ function Method({ report }: { report: PIIReport }) {
             t.limits.endpoints(l.coverage_endpoints),
             ...(l.wildcard_names_reroutable ? [t.limits.wildcard] : []),
             t.limits.fileUploads(l.file_uploads_covered),
-            t.limits.tokenIds(l.token_id_input_filtered),
             t.limits.mcp(l.mcp_covered),
             t.limits.running,
             t.limits.instance,

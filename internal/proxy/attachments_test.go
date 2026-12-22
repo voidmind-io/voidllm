@@ -3,6 +3,7 @@ package proxy
 import (
 	"encoding/json"
 	"errors"
+	"github.com/voidmind-io/voidllm/internal/pii"
 	"strings"
 	"testing"
 )
@@ -113,8 +114,8 @@ func TestChatBodyHasAttachments(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := chatBodyHasAttachments([]byte(tc.body)); got != tc.want {
-				t.Errorf("chatBodyHasAttachments = %v, want %v", got, tc.want)
+			if got := hasAttachments([]byte(tc.body)); got != tc.want {
+				t.Errorf("attachments = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -381,4 +382,10 @@ func TestGeminiAttachments(t *testing.T) {
 			}
 		})
 	}
+}
+
+// hasAttachments reports whether body is refused as carrying attachments.
+func hasAttachments(body []byte) bool {
+	_, err := uncheckableContent(pii.ShapeOpenAI, body)
+	return errors.Is(err, errAttachmentsNotAnonymizable)
 }

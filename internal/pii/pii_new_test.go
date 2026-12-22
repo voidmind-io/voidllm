@@ -63,40 +63,6 @@ func TestAnonymizeJSON_EmbeddingsInput_ArrayOfStrings(t *testing.T) {
 	}
 }
 
-func TestAnonymizeJSON_EmbeddingsInput_ArrayOfInts(t *testing.T) {
-	t.Parallel()
-
-	// Token-IDs: integers, must pass through unchanged.
-	f := newTestFilter(t)
-	body := []byte(`{"model":"text-embedding-3-small","input":[1,2,3,100,200]}`)
-	out, err := f.AnonymizeJSON(body)
-	if err != nil {
-		t.Fatalf("AnonymizeJSON: unexpected error for int-array input: %v", err)
-	}
-	// No PII touched.
-	if f.Touched() {
-		t.Error("Touched() = true for int-array input, want false")
-	}
-	// Output JSON must contain the integers untouched.
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(out, &doc); err != nil {
-		t.Fatalf("output is not valid JSON: %v", err)
-	}
-	var arr []int
-	if err := json.Unmarshal(doc["input"], &arr); err != nil {
-		t.Fatalf("input field is not an int array: %v", err)
-	}
-	want := []int{1, 2, 3, 100, 200}
-	if len(arr) != len(want) {
-		t.Fatalf("input array length = %d, want %d", len(arr), len(want))
-	}
-	for i, v := range arr {
-		if v != want[i] {
-			t.Errorf("input[%d] = %d, want %d", i, v, want[i])
-		}
-	}
-}
-
 func TestAnonymizeJSON_EmbeddingsInput_UnexpectedShape_FailClosed(t *testing.T) {
 	t.Parallel()
 
@@ -604,57 +570,6 @@ func TestAnonymizeJSON_Tools_EmptyArray_NoError(t *testing.T) {
 	}
 }
 
-// TestAnonymizeJSON_EmbeddingsInput_ArrayMixed verifies that a mixed array
-// (strings interspersed with integers) anonymizes only string elements and
-// leaves integer elements untouched. This exercises the per-element type
-// check in the array code path.
-func TestAnonymizeJSON_EmbeddingsInput_ArrayMixed(t *testing.T) {
-	t.Parallel()
-
-	// Arrays of integers in the embeddings API encode token IDs; if the
-	// API allows arrays of arrays (each being a token array), those are also
-	// left untouched. Here we test a flat array where some elements are
-	// strings containing PII and others are integers.
-	f := newTestFilter(t)
-	// Note: while mixing strings and ints in one array is unusual in the
-	// real OpenAI API, the code handles it element-by-element.
-	body := []byte(`{"model":"text-embedding-3-small","input":["send to bob@mixed.example",42,"also cc@mixed.example"]}`)
-	out, err := f.AnonymizeJSON(body)
-	if err != nil {
-		t.Fatalf("AnonymizeJSON: unexpected error: %v", err)
-	}
-	if strings.Contains(string(out), "bob@mixed.example") {
-		t.Error("first string element still contains PII email")
-	}
-	if strings.Contains(string(out), "cc@mixed.example") {
-		t.Error("third string element still contains PII email")
-	}
-	if !f.Touched() {
-		t.Error("Touched() = false after PII in mixed array, want true")
-	}
-
-	// Integer element must survive the round-trip.
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(out, &doc); err != nil {
-		t.Fatalf("output is not valid JSON: %v", err)
-	}
-	var arr []json.RawMessage
-	if err := json.Unmarshal(doc["input"], &arr); err != nil {
-		t.Fatalf("input is not an array: %v", err)
-	}
-	if len(arr) != 3 {
-		t.Fatalf("input array length = %d, want 3", len(arr))
-	}
-	// Second element must still be integer 42.
-	var v int
-	if err := json.Unmarshal(arr[1], &v); err != nil {
-		t.Fatalf("arr[1] is not an integer after round-trip: %v (raw: %s)", err, arr[1])
-	}
-	if v != 42 {
-		t.Errorf("arr[1] = %d, want 42", v)
-	}
-}
-
 // ── Error sentinel test ───────────────────────────────────────────────────────
 
 // TestAnonymizeJSON_FailClosed_ErrorIsSentinel verifies that all fail-closed
@@ -705,109 +620,6 @@ func TestAnonymizeJSON_FailClosed_AllShapes(t *testing.T) {
 			// Verify the error is non-nil (errors.Is(err, nil) == false).
 			if errors.Is(err, nil) {
 				t.Errorf("[%s] errors.Is(err, nil) is true; expected a real error", tc.name)
-			}
-		})
-	}
-}
-
-// ── FIX 1: token-array passthrough ───────────────────────────────────────────
-
-// TestAnonymizeJSON_PromptTokenArraysPassThrough verifies that valid token-ID
-// arrays (int[], int[][]) in the "prompt" field pass through without error and
-// without modification, while object and bool elements are rejected.
-func TestAnonymizeJSON_PromptTokenArraysPassThrough(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		body    string
-		wantErr bool
-	}{
-		{
-			name:    "int[] token array",
-			body:    `{"model":"gpt-3.5","prompt":[100,200,300]}`,
-			wantErr: false,
-		},
-		{
-			name:    "int[][] token array",
-			body:    `{"model":"gpt-3.5","prompt":[[1,2,3],[4,5,6]]}`,
-			wantErr: false,
-		},
-		{
-			name:    "mixed string and int",
-			body:    `{"model":"gpt-3.5","prompt":["hello",42]}`,
-			wantErr: false,
-		},
-		{
-			name:    "object element",
-			body:    `{"model":"gpt-3.5","prompt":[{"key":"val"}]}`,
-			wantErr: true,
-		},
-		{
-			name:    "bool element",
-			body:    `{"model":"gpt-3.5","prompt":[true]}`,
-			wantErr: true,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			f := newTestFilter(t)
-			_, err := f.AnonymizeJSON([]byte(tc.body))
-			if tc.wantErr && err == nil {
-				t.Errorf("[%s] expected error, got nil", tc.name)
-			}
-			if !tc.wantErr && err != nil {
-				t.Errorf("[%s] unexpected error: %v", tc.name, err)
-			}
-		})
-	}
-}
-
-// TestAnonymizeJSON_InputTokenArraysPassThrough verifies the same for "input".
-func TestAnonymizeJSON_InputTokenArraysPassThrough(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		body    string
-		wantErr bool
-	}{
-		{
-			name:    "int[] token array",
-			body:    `{"model":"text-emb","input":[1,2,3,100]}`,
-			wantErr: false,
-		},
-		{
-			name:    "int[][] token array",
-			body:    `{"model":"text-emb","input":[[1,2],[3,4]]}`,
-			wantErr: false,
-		},
-		{
-			name:    "object element",
-			body:    `{"model":"text-emb","input":[{"x":1}]}`,
-			wantErr: true,
-		},
-		{
-			name:    "bool element",
-			body:    `{"model":"text-emb","input":[false]}`,
-			wantErr: true,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			f := newTestFilter(t)
-			_, err := f.AnonymizeJSON([]byte(tc.body))
-			if tc.wantErr && err == nil {
-				t.Errorf("[%s] expected error, got nil", tc.name)
-			}
-			if !tc.wantErr && err != nil {
-				t.Errorf("[%s] unexpected error: %v", tc.name, err)
 			}
 		})
 	}
