@@ -92,7 +92,7 @@ const alwaysOn: Record<string, string> = {
 
 const formatOnly: Record<string, string> = {
   card_digit_run: 'Every run of 13 to 19 digits counts as a payment card number, without any check',
-  tax_id_digit_run: 'Every 11 digit number that does not start with 0 counts as a tax ID, without any check',
+  tax_id_digit_run: '11 digit numbers standing on their own that do not start with 0 count as tax IDs, without any check',
 }
 
 const dateErrors: Record<'from' | 'to', Partial<Record<DateError, string>>> = {
@@ -137,8 +137,8 @@ export const en = {
   attention: 'Please note:',
 
   mismatch: {
-    title: 'Warning: stored and enforced policies differ.',
-    text: 'The policies stored in the database are not the ones this server instance is enforcing, for example because reloading them failed. This report describes what is enforced. Restart or reload the instance and generate the report again.',
+    title: 'Warning: stored policies differ or could not be read.',
+    text: 'The policies stored in the database differ from the ones this server instance is enforcing, or they could not be read. This report shows what is enforced. Check the server log, then generate the report again.',
   },
 
   head: {

@@ -282,10 +282,11 @@ describe('report content', () => {
     expect(part('Protection per model')).toHaveTextContent('shows 1 of 900 models')
   })
 
-  it('warns at the very top when stored and enforced policies differ', async () => {
+  it('warns at the very top when stored policies differ or could not be read', async () => {
     const { container } = await show({ stored_policies_match: false })
     const first = container.querySelector('article')!.firstElementChild!
-    expect(first).toHaveTextContent('Warning: stored and enforced policies differ.')
+    expect(first).toHaveTextContent('Warning: stored policies differ or could not be read.')
+    expect(first).toHaveTextContent('This report shows what is enforced. Check the server log')
     expect(first.closest('[class*="print:hidden"]')).toBeNull()
   })
 
@@ -469,7 +470,7 @@ describe('report content', () => {
     })
     const rows = within(part('What is detected besides the settings above')).getAllByRole('row').slice(1)
     for (const row of rows) expect(row).toHaveTextContent('Not running: pseudonymization is off')
-    expect(rows[1]).toHaveTextContent('that does not start with 0')
+    expect(rows[1]).toHaveTextContent('that do not start with 0')
   })
 
   it('shows an unknown model source as unknown', async () => {

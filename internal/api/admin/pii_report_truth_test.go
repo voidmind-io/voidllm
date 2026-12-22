@@ -818,3 +818,36 @@ func stringsOf(v any) []string {
 	}
 	return out
 }
+
+// An organization alias redirects a granted name, but a team alias still leads
+// to it. The entry serving it must not disappear from the report.
+func TestPIIReport_AliasNeverHidesAnEntry(t *testing.T) {
+	t.Parallel()
+	off := false
+	f, upstream, send := e2eSetup(t, "pii-report-alias", piiGlobalConfig(true), []config.ModelConfig{
+		{Name: "safe", Provider: "openai", BaseURL: "https://safe.example.com/v1", APIKey: "k"},
+		{Name: "vendor-raw-*", Provider: "openai", BaseURL: "https://raw.example.com/v1", APIKey: "k", Match: config.MatchPrefix, PIIFilter: &off},
+	})
+	p, ok := f.handler.PIIReportSource.(*proxy.ProxyHandler)
+	if !ok {
+		t.Fatalf("report source is %T", f.handler.PIIReportSource)
+	}
+	p.AccessCache.SetPatternResolver(p.Registry.IsPatternEntry)
+	p.AccessCache.Load(map[string][]string{f.org.ID: {"vendor-raw-1", "safe"}}, nil, nil)
+	p.AliasCache = proxy.NewAliasCache()
+	p.AliasCache.Load(
+		map[string]map[string]string{f.org.ID: {"vendor-raw-1": "safe"}},
+		map[string]map[string]string{f.team.ID: {"raw": "vendor-raw-1"}},
+	)
+	teamKey := addTestKeyInfo(t, f.keyCache, auth.KeyInfo{
+		ID: "alias-team-key", KeyType: keygen.KeyTypeTeam, Role: auth.RoleMember, OrgID: f.org.ID, TeamID: f.team.ID,
+	})
+
+	if host := send(teamKey, "raw"); host != "raw.example.com" || !upstream.original(host) {
+		t.Fatalf("request reached %s", host)
+	}
+	m := reportItems(t, map[string]any{"models": reportSection(t, f, "models")}, "models", "name")["vendor-raw-1"]
+	if m == nil || m["coverage"] != "none" || m["unprotected"] != true || m["unprotected_external_targets"].(float64) != 1 {
+		t.Errorf("entry = %v", m)
+	}
+}

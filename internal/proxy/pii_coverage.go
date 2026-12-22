@@ -135,9 +135,11 @@ func (p *ProxyHandler) PIIModelCoverage(orgID string) []PIIModelCoverage {
 // the available entries and concrete grants, and every further wildcard entry
 // that some allowed model id resolves to. An allowlist that holds only a
 // broader wildcard does not name such a narrower entry, yet grants the ids it
-// serves.
+// serves. Scoped aliases are ignored: they may add a way to a name, such as a
+// team alias pointing to one an organization alias redirects, and never remove
+// it from the report.
 func (p *ProxyHandler) reachableEntries(orgID string) []AvailableModel {
-	available := availableEntries(p.Registry, p.AccessCache, p.AliasCache, orgID, "", "")
+	available := availableEntries(p.Registry, p.AccessCache, nil, orgID, "", "")
 	if p.AccessCache == nil {
 		return available
 	}
