@@ -370,3 +370,43 @@ func TestValidateKey_TrialWithMultiInstance(t *testing.T) {
 		}
 	}
 }
+
+// TestVerify_PlanClaimNormalization checks the plan reported for signed keys
+// with differently written plan claims. It mutates embeddedPublicKey, so it
+// must not run in parallel.
+func TestVerify_PlanClaimNormalization(t *testing.T) {
+	pub, priv := newTestKeypair(t)
+	withTestPublicKey(t, pub)
+
+	tests := []struct {
+		name string
+		plan string
+		want string
+	}{
+		{"padded upper case", " PRO ", PlanPro},
+		{"mixed case", "Pro", PlanPro},
+		{"empty or missing", "", PlanEnterprise},
+		{"unknown", "gold", PlanEnterprise},
+		{"enterprise", "enterprise", PlanEnterprise},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			key := signTestJWT(t, priv, LicenseClaims{
+				RegisteredClaims: jwt.RegisteredClaims{
+					ExpiresAt: jwt.NewNumericDate(time.Now().UTC().Add(time.Hour)),
+					Issuer:    "voidllm.ai",
+				},
+				Plan:     tt.plan,
+				MaxOrgs:  -1,
+				MaxTeams: -1,
+			})
+			lic := Verify(key, false)
+			if lic.Edition() != EditionEnterprise {
+				t.Fatalf("Edition = %q, want enterprise", lic.Edition())
+			}
+			if got := lic.Plan(); got != tt.want {
+				t.Errorf("Plan = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

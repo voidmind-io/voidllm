@@ -37,7 +37,7 @@ function pad(n: number): string {
 
 /**
  * Describes the time left until expiresAt: "expires in N days" from one day on,
- * "expires today at HH:MM" (local time) under 24 hours, "expires in N minutes"
+ * "expires today at HH:MM" or "expires tomorrow at HH:MM" (local time, by calendar date) under 24 hours, "expires in N minutes"
  * under one hour and "expired" once the time has passed.
  */
 export function formatTimeLeft(expiresAt: string, now: Date = new Date()): string {
@@ -49,7 +49,11 @@ export function formatTimeLeft(expiresAt: string, now: Date = new Date()): strin
     return `expires in ${days} ${days === 1 ? 'day' : 'days'}`
   }
   if (left >= MS_HOUR) {
-    return `expires today at ${pad(expiry.getHours())}:${pad(expiry.getMinutes())}`
+    const sameDay =
+      expiry.getFullYear() === now.getFullYear() &&
+      expiry.getMonth() === now.getMonth() &&
+      expiry.getDate() === now.getDate()
+    return `expires ${sameDay ? 'today' : 'tomorrow'} at ${pad(expiry.getHours())}:${pad(expiry.getMinutes())}`
   }
   const minutes = Math.max(1, Math.ceil(left / MS_MINUTE))
   return `expires in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`

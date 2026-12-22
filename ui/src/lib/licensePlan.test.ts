@@ -24,6 +24,7 @@ describe('planLabel', () => {
 
   it('marks trials', () => {
     expect(planLabel('enterprise', true)).toBe('Enterprise (Trial)')
+    expect(planLabel('pro', true)).toBe('Pro (Trial)')
   })
 })
 
@@ -39,7 +40,18 @@ describe('formatTimeLeft', () => {
   })
 
   it('shows the local clock time under 24 hours', () => {
-    expect(formatTimeLeft(at(23 * H), now)).toBe('expires today at 09:00')
+    expect(formatTimeLeft(at(23 * H), now)).toBe('expires tomorrow at 09:00')
+    expect(formatTimeLeft(at(5 * H), now)).toBe('expires today at 15:00')
+  })
+
+  it('says tomorrow when the expiry crosses local midnight', () => {
+    const late = new Date(2026, 11, 22, 23, 0, 0)
+    expect(formatTimeLeft(new Date(late.getTime() + 3 * H).toISOString(), late)).toBe('expires tomorrow at 02:00')
+  })
+
+  it('switches between minutes and clock time at one hour', () => {
+    expect(formatTimeLeft(at(H), now)).toBe('expires today at 11:00')
+    expect(formatTimeLeft(at(H - 1), now)).toBe('expires in 60 minutes')
   })
 
   it('counts minutes under one hour', () => {

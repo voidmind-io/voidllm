@@ -10,6 +10,7 @@ import { StatCard } from '../components/ui/StatCard'
 import { useMe } from '../hooks/useMe'
 import { useLicense, useActivateLicense } from '../hooks/useLicense'
 import type { LicenseInfo } from '../hooks/useLicense'
+import { useLicenseClock } from '../hooks/useLicenseClock'
 import { useUpdateCheck } from '../hooks/useUpdateCheck'
 import { useToast } from '../hooks/useToast'
 import { formatDate } from '../lib/utils'
@@ -163,6 +164,7 @@ function FeatureRow({ label, enabled }: { label: string; enabled: boolean }) {
 
 interface CurrentPlanPanelProps {
   license: LicenseInfo
+  now: Date
   licenseKey: string
   onLicenseKeyChange: (v: string) => void
   onActivate: () => void
@@ -172,6 +174,7 @@ interface CurrentPlanPanelProps {
 
 function CurrentPlanPanel({
   license,
+  now,
   licenseKey,
   onLicenseKeyChange,
   onActivate,
@@ -181,6 +184,8 @@ function CurrentPlanPanel({
   const plan = licensePlan(license)
   const label = planLabel(plan, license.trial === true)
   const isCommunity = plan === 'community'
+  const timeLeft = license.expires_at != null ? formatTimeLeft(license.expires_at, now) : null
+  const active = license.valid && timeLeft !== 'expired'
 
   return (
     <div className="rounded-lg border border-border bg-bg-secondary p-6">
@@ -188,13 +193,13 @@ function CurrentPlanPanel({
       <div className="flex items-center gap-3 mb-1">
         <h2 className="text-lg font-semibold text-text-primary">Current Plan</h2>
         <Badge variant={planBadgeVariant(plan)}>{label}</Badge>
-        <Badge variant={statusBadgeVariant(license.valid ? 'active' : 'expired')}>{statusLabel(license.valid ? 'active' : 'expired')}</Badge>
+        <Badge variant={statusBadgeVariant(active ? 'active' : 'expired')}>{statusLabel(active ? 'active' : 'expired')}</Badge>
       </div>
 
       {/* Expiry */}
       {license.expires_at != null && (
         <p className="text-xs text-text-tertiary mb-4">
-          License {formatTimeLeft(license.expires_at)} ({formatDate(license.expires_at)})
+          License {timeLeft} ({formatDate(license.expires_at)})
         </p>
       )}
 
@@ -307,10 +312,10 @@ function LinkButton({ href, variant, children }: LinkButtonProps) {
 // LicenseStatusBanners
 // ---------------------------------------------------------------------------
 
-function LicenseStatusBanners({ license }: { license: LicenseInfo }) {
+function LicenseStatusBanners({ license, now }: { license: LicenseInfo; now: Date }) {
   return (
     <>
-      <LicenseLifecycleBanner license={license} />
+      <LicenseLifecycleBanner license={license} now={now} />
       <RedisBanner license={license} />
     </>
   )
@@ -351,7 +356,7 @@ function RedisBanner({ license }: { license: LicenseInfo }) {
   )
 }
 
-function LicenseLifecycleBanner({ license }: { license: LicenseInfo }) {
+function LicenseLifecycleBanner({ license, now }: { license: LicenseInfo; now: Date }) {
   if (license.expired === true) {
     return (
       <div className="mb-6">
@@ -371,13 +376,13 @@ function LicenseLifecycleBanner({ license }: { license: LicenseInfo }) {
       </div>
     )
   }
-  if (license.trial === true && license.valid && license.expires_at != null) {
+  if (license.trial === true && license.valid && license.expires_at != null && formatTimeLeft(license.expires_at, now) !== 'expired') {
     return (
       <div className="mb-6 flex items-center gap-3">
         <div className="flex-1">
           <Banner
             variant="info"
-            title={`${planLabel(licensePlan(license))} trial ${formatTimeLeft(license.expires_at)}`}
+            title={`${planLabel(licensePlan(license))} trial ${formatTimeLeft(license.expires_at, now)}`}
           />
         </div>
         <a
@@ -451,12 +456,14 @@ export default function LicensePage() {
   const [activateError, setActivateError] = useState<string | null>(null)
   const activateLicense = useActivateLicense()
   const { toast } = useToast()
+  const now = useLicenseClock(license?.expires_at)
 
   if (me && !me.is_system_admin) {
     return <Navigate to="/" replace />
   }
 
   const plan = license != null ? licensePlan(license) : 'community'
+  const active = license != null && license.valid && !(license.expires_at != null && formatTimeLeft(license.expires_at, now) === 'expired')
   const isCommunity = plan === 'community'
   const isPro = plan === 'pro'
 
@@ -485,7 +492,7 @@ export default function LicensePage() {
         description="Manage your VoidLLM license"
       />
 
-      {license != null && <LicenseStatusBanners license={license} />}
+      {license != null && <LicenseStatusBanners license={license} now={now} />}
 
       {/* Stat row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
@@ -499,9 +506,9 @@ export default function LicensePage() {
           />
           <StatCard
             label="Status"
-            value={statusLabel(license.valid ? 'active' : 'expired')}
+            value={statusLabel(active ? 'active' : 'expired')}
             icon={<IconCheckCircle />}
-            iconColor={license.valid ? 'green' : 'red'}
+            iconColor={active ? 'green' : 'red'}
           />
           <StatCard
             label="Expires"
@@ -527,6 +534,7 @@ export default function LicensePage() {
           ) : (
             <CurrentPlanPanel
               license={license}
+              now={now}
               licenseKey={licenseKey}
               onLicenseKeyChange={setLicenseKey}
               onActivate={handleActivate}

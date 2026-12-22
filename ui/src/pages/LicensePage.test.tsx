@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -268,5 +268,43 @@ describe('LicensePage plan display', () => {
     renderPage()
     expect((await screen.findAllByText('Enterprise (Trial)')).length).toBeGreaterThan(0)
     expect(screen.getByText('Enterprise trial expires in 3 days')).toBeInTheDocument()
+  })
+})
+
+describe('LicensePage expiry clock', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    localStorage.clear()
+  })
+
+  it('flips to Expired and refetches when the expiry passes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let licenseCalls = 0
+    const expiresAt = new Date(Date.now() + 50 * 1000).toISOString()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      let body: unknown = {}
+      if (url.endsWith('/api/v1/me')) body = ME_ADMIN
+      else if (url.endsWith('/api/v1/license')) {
+        licenseCalls += 1
+        body = { ...COMMUNITY, edition: 'enterprise', plan: 'pro', expires_at: expiresAt, max_orgs: -1, max_teams: -1 }
+      }
+      return { ok: true, status: 200, statusText: 'OK', json: () => Promise.resolve(body) }
+    }))
+    renderPage()
+    expect(await screen.findByText(/License expires in 1 minute/)).toBeInTheDocument()
+    expect(screen.getAllByText('Active').length).toBeGreaterThan(0)
+    const before = licenseCalls
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(55 * 1000)
+    })
+
+    expect(await screen.findByText(/License expired/)).toBeInTheDocument()
+    expect(screen.queryByText('Active')).not.toBeInTheDocument()
+    expect(screen.getAllByText('Expired').length).toBeGreaterThan(0)
+    expect(licenseCalls).toBeGreaterThan(before)
+    vi.useRealTimers()
   })
 })
