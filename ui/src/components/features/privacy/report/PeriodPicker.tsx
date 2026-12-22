@@ -3,7 +3,7 @@ import { REPORT_PRESETS, validateDates } from '../../../../lib/reportPeriod'
 import type { DateErrors, ReportPeriod } from '../../../../lib/reportPeriod'
 import { Button } from '../../../ui/Button'
 import { Input } from '../../../ui/Input'
-import { t } from './locale'
+import { useReportLanguage } from './locale'
 
 export interface PeriodPickerProps {
   /** The dates and preset of the URL, valid or not. */
@@ -14,6 +14,7 @@ export interface PeriodPickerProps {
 
 /** Presets and a free range of UTC days. Remount it when the URL changes. */
 export function PeriodPicker({ params, period, onChange }: PeriodPickerProps) {
+  const t = useReportLanguage()
   const [from, setFrom] = useState(params.get('from') ?? '')
   const [to, setTo] = useState(params.get('to') ?? '')
   // A URL with unusable dates says why right away.
@@ -32,7 +33,7 @@ export function PeriodPicker({ params, period, onChange }: PeriodPickerProps) {
   }
 
   return (
-    <div className="mb-6 space-y-3 print:hidden">
+    <div className="space-y-3">
       <div role="group" aria-label={t.picker.label} className="flex flex-wrap gap-2">
         {REPORT_PRESETS.map((range) => {
           const selected = period?.kind === 'preset' && period.range === range

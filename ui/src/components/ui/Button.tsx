@@ -7,15 +7,17 @@ export interface ButtonProps
   variant?: 'primary' | 'secondary' | 'destructive' | 'ghost'
   size?: 'sm' | 'md' | 'lg'
   loading?: boolean
+  /** Name of the loading indicator for screen readers. */
+  loadingLabel?: string
   fullWidth?: boolean
   icon?: React.ReactNode
 }
 
-function LoadingSpinner() {
+function LoadingSpinner({ label }: { label: string }) {
   return (
     <span
       role="status"
-      aria-label="Loading"
+      aria-label={label}
       className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent"
     />
   )
@@ -48,6 +50,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       variant = 'primary',
       size = 'md',
       loading = false,
+      loadingLabel = 'Loading',
       disabled = false,
       fullWidth = false,
       icon,
@@ -77,7 +80,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         )}
         {...rest}
       >
-        {loading ? <LoadingSpinner /> : icon != null ? <span className="shrink-0">{icon}</span> : null}
+        {loading ? <LoadingSpinner label={loadingLabel} /> : icon != null ? <span className="shrink-0">{icon}</span> : null}
         {children}
       </button>
     )

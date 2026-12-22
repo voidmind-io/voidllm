@@ -3,6 +3,8 @@ import { PageHeader } from './PageHeader'
 export interface UpgradePromptProps {
   title: string
   description: string
+  headline?: string
+  linkLabel?: string
 }
 
 function LockIcon() {
@@ -24,7 +26,12 @@ function LockIcon() {
   )
 }
 
-export function UpgradePrompt({ title, description }: UpgradePromptProps) {
+export function UpgradePrompt({
+  title,
+  description,
+  headline = 'This feature requires a Pro or Enterprise subscription',
+  linkLabel = 'Learn More',
+}: UpgradePromptProps) {
   return (
     <>
       <PageHeader title={title} />
@@ -32,7 +39,7 @@ export function UpgradePrompt({ title, description }: UpgradePromptProps) {
         <div className="mx-auto max-w-md">
           <LockIcon />
           <h2 className="text-lg font-semibold text-text-primary mb-2">
-            This feature requires a Pro or Enterprise subscription
+            {headline}
           </h2>
           <p className="text-sm text-text-secondary mb-6">{description}</p>
           <div className="flex items-center justify-center gap-3">
@@ -42,7 +49,7 @@ export function UpgradePrompt({ title, description }: UpgradePromptProps) {
               rel="noopener noreferrer"
               className="text-sm text-accent hover:underline"
             >
-              Learn More →
+              {linkLabel} →
             </a>
           </div>
         </div>

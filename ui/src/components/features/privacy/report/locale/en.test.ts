@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { t } from '.'
+import { en as t } from './en'
 
 describe('report texts', () => {
   it('formats numbers, dates and plurals', () => {

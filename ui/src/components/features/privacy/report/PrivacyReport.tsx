@@ -6,16 +6,19 @@ import type { PIIReport } from '../../../../hooks/usePIIReport'
 import { useToast } from '../../../../hooks/useToast'
 import { saveBlob } from '../../../../lib/export'
 import { parsePeriod } from '../../../../lib/reportPeriod'
+import { SESSION_ENDED_MESSAGE } from '../../../../lib/session'
 import { Button } from '../../../ui/Button'
 import { PageHeader } from '../../../ui/PageHeader'
 import { UpgradePrompt } from '../../../ui/UpgradePrompt'
 import { LoadError } from '../LoadError'
-import { t } from './locale'
+import { LanguageSwitch } from './LanguageSwitch'
+import { LANGUAGE_PARAM, ReportTexts, useReportLanguage } from './locale'
+import type { Language, ReportMessages } from './locale'
 import { PeriodPicker } from './PeriodPicker'
 import { ReportDocument } from './ReportDocument'
 
 /** The browser uses the page title as the file name of a PDF. */
-function useDocumentTitle(report: PIIReport | undefined) {
+function useDocumentTitle(report: PIIReport | undefined, t: ReportMessages) {
   useEffect(() => {
     if (!report) return
     const previous = document.title
@@ -26,7 +29,7 @@ function useDocumentTitle(report: PIIReport | undefined) {
     return () => {
       document.title = previous
     }
-  }, [report])
+  }, [report, t])
 }
 
 export interface PrivacyReportProps {
@@ -39,15 +42,33 @@ export interface PrivacyReportProps {
 export function PrivacyReport({ orgId, backTo }: PrivacyReportProps) {
   const [params, setParams] = useSearchParams()
   const period = parsePeriod(params)
+  const t = useReportLanguage()
+  const chosen = params.get(LANGUAGE_PARAM)
+  // The period picker starts over when the dates change, not with the language.
+  const dates = new URLSearchParams(params)
+  dates.delete(LANGUAGE_PARAM)
   const { data, error, refetch } = usePIIReport(orgId, period)
   const download = useDownloadPIIReportCSV(orgId)
   const { toast } = useToast()
-  useDocumentTitle(data)
+  useDocumentTitle(data, t)
 
   if (error instanceof ApiError && error.code === 'feature_unavailable') {
     return (
-      <UpgradePrompt title={t.page.title} description={t.page.upgrade} />
+      <div lang={t.lang}>
+        <UpgradePrompt
+          title={t.page.title}
+          description={t.page.upgrade}
+          headline={t.page.upgradeHeadline}
+          linkLabel={t.page.learnMore}
+        />
+      </div>
     )
+  }
+
+  function chooseLanguage(language: Language) {
+    const next = new URLSearchParams(params)
+    next.set(LANGUAGE_PARAM, language)
+    setParams(next, { replace: true })
   }
 
   function downloadCSV(range: PIIReport['period']) {
@@ -62,7 +83,10 @@ export function PrivacyReport({ orgId, backTo }: PrivacyReportProps) {
           message:
             err instanceof ApiError && err.code === 'report_too_large'
               ? t.page.csvTooLarge
-              : err.message,
+              : // The toasts recognize and drop the end of a session by its message.
+                err.message === SESSION_ENDED_MESSAGE
+                ? err.message
+                : t.page.csvFailed(err.message),
         }),
     })
   }
@@ -70,7 +94,11 @@ export function PrivacyReport({ orgId, backTo }: PrivacyReportProps) {
   function body() {
     if (period === null) return null
     if (data) return <ReportDocument report={data} />
-    if (error) return <LoadError message={t.page.loadFailed} onRetry={() => void refetch()} />
+    if (error) {
+      return (
+        <LoadError message={t.page.loadFailed} retryLabel={t.page.retry} onRetry={() => void refetch()} />
+      )
+    }
     return (
       <div aria-label={t.page.loading} className="space-y-6">
         <div className="h-32 animate-pulse rounded-xl bg-bg-tertiary" />
@@ -82,7 +110,7 @@ export function PrivacyReport({ orgId, backTo }: PrivacyReportProps) {
   const shown = period === null ? undefined : data
 
   return (
-    <div className="max-w-4xl print:max-w-none">
+    <div lang={t.lang} className="max-w-4xl print:max-w-none">
       <div className="print:hidden">
         <Link to={backTo} className="mb-3 inline-block text-sm text-accent hover:underline">
           {t.page.back}
@@ -100,6 +128,7 @@ export function PrivacyReport({ orgId, backTo }: PrivacyReportProps) {
                 className="whitespace-nowrap"
                 disabled={!shown}
                 loading={download.isPending}
+                loadingLabel={t.page.busy}
                 onClick={() => shown && downloadCSV(shown.period)}
               >
                 {t.page.csv}
@@ -108,13 +137,16 @@ export function PrivacyReport({ orgId, backTo }: PrivacyReportProps) {
           }
         />
       </div>
-      <PeriodPicker
-        key={params.toString()}
-        params={params}
-        period={period}
-        onChange={(query) => setParams(query)}
-      />
-      {body()}
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-3 print:hidden">
+        <PeriodPicker
+          key={dates.toString()}
+          params={params}
+          period={period}
+          onChange={(query) => setParams(chosen === null ? query : { ...query, [LANGUAGE_PARAM]: chosen })}
+        />
+        <LanguageSwitch language={t.lang} onChange={chooseLanguage} />
+      </div>
+      <ReportTexts value={t}>{body()}</ReportTexts>
     </div>
   )
 }
