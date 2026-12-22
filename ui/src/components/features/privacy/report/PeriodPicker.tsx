@@ -3,6 +3,7 @@ import { REPORT_PRESETS, validateDates } from '../../../../lib/reportPeriod'
 import type { DateErrors, ReportPeriod } from '../../../../lib/reportPeriod'
 import { Button } from '../../../ui/Button'
 import { Input } from '../../../ui/Input'
+import { t } from './locale'
 
 export interface PeriodPickerProps {
   /** The dates and preset of the URL, valid or not. */
@@ -32,8 +33,8 @@ export function PeriodPicker({ params, period, onChange }: PeriodPickerProps) {
 
   return (
     <div className="mb-6 space-y-3 print:hidden">
-      <div role="group" aria-label="Period" className="flex flex-wrap gap-2">
-        {REPORT_PRESETS.map(({ range, label }) => {
+      <div role="group" aria-label={t.picker.label} className="flex flex-wrap gap-2">
+        {REPORT_PRESETS.map((range) => {
           const selected = period?.kind === 'preset' && period.range === range
           return (
             <Button
@@ -43,7 +44,7 @@ export function PeriodPicker({ params, period, onChange }: PeriodPickerProps) {
               aria-pressed={selected}
               onClick={() => onChange({ range })}
             >
-              {label}
+              {t.picker.presets[range]}
             </Button>
           )
         })}
@@ -52,9 +53,9 @@ export function PeriodPicker({ params, period, onChange }: PeriodPickerProps) {
         <div className="w-36">
           <Input
             type="date"
-            label="From (UTC)"
+            label={t.picker.from}
             value={from}
-            error={errors.from}
+            error={errors.from && t.picker.error('from', errors.from)}
             onChange={(e) => setFrom(e.target.value)}
             onKeyDown={onEnter}
           />
@@ -62,20 +63,20 @@ export function PeriodPicker({ params, period, onChange }: PeriodPickerProps) {
         <div className="w-36">
           <Input
             type="date"
-            label="To (UTC, included)"
+            label={t.picker.to}
             value={to}
-            error={errors.to}
+            error={errors.to && t.picker.error('to', errors.to)}
             onChange={(e) => setTo(e.target.value)}
             onKeyDown={onEnter}
           />
         </div>
         <Button variant="secondary" className="mt-6.5" onClick={apply}>
-          Show period
+          {t.picker.apply}
         </Button>
       </div>
       {period === null && !params.has('from') && !params.has('to') && (
         <p role="alert" className="text-sm text-error">
-          The address names an unknown period. Choose one above.
+          {t.picker.unknown}
         </p>
       )}
     </div>

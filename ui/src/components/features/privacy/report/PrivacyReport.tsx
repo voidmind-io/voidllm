@@ -10,17 +10,19 @@ import { Button } from '../../../ui/Button'
 import { PageHeader } from '../../../ui/PageHeader'
 import { UpgradePrompt } from '../../../ui/UpgradePrompt'
 import { LoadError } from '../LoadError'
+import { t } from './locale'
 import { PeriodPicker } from './PeriodPicker'
 import { ReportDocument } from './ReportDocument'
-
-const TITLE = 'Data protection report'
 
 /** The browser uses the page title as the file name of a PDF. */
 function useDocumentTitle(report: PIIReport | undefined) {
   useEffect(() => {
     if (!report) return
     const previous = document.title
-    document.title = `${TITLE} - ${report.org.name} - ${report.period.from.slice(0, 10)} to ${report.period.to.slice(0, 10)}`
+    const { from, to } = report.period
+    // The end of the period is exclusive; the title names the last day it includes.
+    const last = new Date(Math.max(Date.parse(to) - 1, Date.parse(from))).toISOString()
+    document.title = t.page.documentTitle(report.org.name, from.slice(0, 10), last.slice(0, 10))
     return () => {
       document.title = previous
     }
@@ -44,7 +46,7 @@ export function PrivacyReport({ orgId, backTo }: PrivacyReportProps) {
 
   if (error instanceof ApiError && error.code === 'feature_unavailable') {
     return (
-      <UpgradePrompt title={TITLE} description="The data protection report requires a Pro or Enterprise license." />
+      <UpgradePrompt title={t.page.title} description={t.page.upgrade} />
     )
   }
 
@@ -52,14 +54,14 @@ export function PrivacyReport({ orgId, backTo }: PrivacyReportProps) {
     download.mutate(range, {
       onSuccess: ({ blob, filename }) => {
         saveBlob(blob, filename ?? 'pii-detections.csv')
-        toast({ variant: 'success', message: 'CSV downloaded.' })
+        toast({ variant: 'success', message: t.page.csvDone })
       },
       onError: (err) =>
         toast({
           variant: 'error',
           message:
             err instanceof ApiError && err.code === 'report_too_large'
-              ? 'This period has too many rows for one CSV file. Choose a shorter period and try again.'
+              ? t.page.csvTooLarge
               : err.message,
         }),
     })
@@ -68,9 +70,9 @@ export function PrivacyReport({ orgId, backTo }: PrivacyReportProps) {
   function body() {
     if (period === null) return null
     if (data) return <ReportDocument report={data} />
-    if (error) return <LoadError message="Failed to load the report." onRetry={() => void refetch()} />
+    if (error) return <LoadError message={t.page.loadFailed} onRetry={() => void refetch()} />
     return (
-      <div aria-label="Loading report" className="space-y-6">
+      <div aria-label={t.page.loading} className="space-y-6">
         <div className="h-32 animate-pulse rounded-xl bg-bg-tertiary" />
         <div className="h-64 animate-pulse rounded-xl bg-bg-tertiary" />
       </div>
@@ -83,15 +85,15 @@ export function PrivacyReport({ orgId, backTo }: PrivacyReportProps) {
     <div className="max-w-4xl print:max-w-none">
       <div className="print:hidden">
         <Link to={backTo} className="mb-3 inline-block text-sm text-accent hover:underline">
-          Back to privacy statistics
+          {t.page.back}
         </Link>
         <PageHeader
-          title={TITLE}
-          description="For a data protection officer or auditor. Save it as a PDF from the print dialog."
+          title={t.page.title}
+          description={t.page.description}
           actions={
             <div className="flex flex-col gap-2 lg:flex-row lg:gap-3">
               <Button className="whitespace-nowrap" disabled={!shown} onClick={() => window.print()}>
-                Print / Save as PDF
+                {t.page.print}
               </Button>
               <Button
                 variant="secondary"
@@ -100,7 +102,7 @@ export function PrivacyReport({ orgId, backTo }: PrivacyReportProps) {
                 loading={download.isPending}
                 onClick={() => shown && downloadCSV(shown.period)}
               >
-                Download CSV
+                {t.page.csv}
               </Button>
             </div>
           }

@@ -8,10 +8,7 @@ export type ReportPeriod =
   | { kind: 'preset'; range: ReportPreset }
   | { kind: 'custom'; from: string; to: string }
 
-export const REPORT_PRESETS: { range: ReportPreset; label: string }[] = [
-  { range: '30d', label: 'Last 30 days' },
-  { range: '90d', label: 'Last 90 days' },
-]
+export const REPORT_PRESETS: ReportPreset[] = ['30d', '90d']
 
 /** Largest range the server accepts. */
 export const MAX_REPORT_DAYS = 400
@@ -19,9 +16,12 @@ export const MAX_REPORT_DAYS = 400
 const DAY_MS = 86_400_000
 const PRESET_DAYS: Record<ReportPreset, number> = { '30d': 30, '90d': 90 }
 
+/** Why a date field cannot be used. The report's texts word it. */
+export type DateError = 'required' | 'future' | 'before_start' | 'too_long'
+
 export interface DateErrors {
-  from?: string
-  to?: string
+  from?: DateError
+  to?: DateError
 }
 
 /** Midnight UTC of a YYYY-MM-DD day in epoch ms, or null for anything else. */
@@ -32,19 +32,19 @@ function dayStart(day: string): number | null {
   return Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== day ? null : ms
 }
 
-/** Messages for the two date fields; empty when the range can be requested. */
+/** Errors of the two date fields; empty when the range can be requested. */
 export function validateDates(from: string, to: string, now: number = Date.now()): DateErrors {
   const errors: DateErrors = {}
   const start = dayStart(from)
   const last = dayStart(to)
-  if (start === null) errors.from = 'Enter a start date.'
-  else if (start > now) errors.from = 'The start date cannot be in the future.'
-  if (last === null) errors.to = 'Enter an end date.'
-  else if (last > now) errors.to = 'The end date cannot be in the future.'
+  if (start === null) errors.from = 'required'
+  else if (start > now) errors.from = 'future'
+  if (last === null) errors.to = 'required'
+  else if (last > now) errors.to = 'future'
   if (errors.from !== undefined || errors.to !== undefined || start === null || last === null) return errors
-  if (start > last) errors.to = 'The end date must not be before the start date.'
+  if (start > last) errors.to = 'before_start'
   else if (Math.min(last + DAY_MS, now) - start > MAX_REPORT_DAYS * DAY_MS) {
-    errors.to = `The period must not be longer than ${MAX_REPORT_DAYS} days.`
+    errors.to = 'too_long'
   }
   return errors
 }

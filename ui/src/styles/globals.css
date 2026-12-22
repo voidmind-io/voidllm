@@ -116,6 +116,7 @@ body {
 
   .print-report tr,
   .print-report li,
+  .print-report section > p,
   .report-keep {
     break-inside: avoid;
   }

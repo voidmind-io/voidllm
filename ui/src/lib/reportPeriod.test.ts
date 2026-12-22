@@ -6,12 +6,12 @@ const parse = (query: string) => parsePeriod(new URLSearchParams(query), now)
 
 describe('validateDates', () => {
   it.each([
-    ['', '', { from: 'Enter a start date.', to: 'Enter an end date.' }],
-    ['2026-02-30', '2026-03-01', { from: 'Enter a start date.' }],
-    ['2027-01-01', '2026-12-01', { from: 'The start date cannot be in the future.' }],
-    ['2026-12-01', '2026-12-23', { to: 'The end date cannot be in the future.' }],
-    ['2026-12-02', '2026-12-01', { to: 'The end date must not be before the start date.' }],
-    ['2025-01-01', '2026-02-05', { to: 'The period must not be longer than 400 days.' }],
+    ['', '', { from: 'required', to: 'required' }],
+    ['2026-02-30', '2026-03-01', { from: 'required' }],
+    ['2027-01-01', '2026-12-01', { from: 'future' }],
+    ['2026-12-01', '2026-12-23', { to: 'future' }],
+    ['2026-12-02', '2026-12-01', { to: 'before_start' }],
+    ['2025-01-01', '2026-02-05', { to: 'too_long' }],
   ])('rejects %s to %s', (from, to, errors) => {
     expect(validateDates(from, to, now)).toEqual(errors)
   })

@@ -1,26 +1,9 @@
 import type { ReactNode } from 'react'
 import type { PIIReport, PIIReportModel, PIIReportSwitch, PIIReportTeam } from '../../../../hooks/usePIIReport'
-import { cn, formatNumber } from '../../../../lib/utils'
+import { cn } from '../../../../lib/utils'
 import { Table } from '../../../ui/Table'
 import type { Column } from '../../../ui/Table'
-import { TYPE_LABELS } from '../typeLabels'
-import {
-  byExposure,
-  coverageLabel,
-  modelBasisText,
-  neverStoredText,
-  reasonText,
-  requestsText,
-  ruleLabel,
-  setByText,
-  storedFieldText,
-  teamName,
-  timeBucketText,
-  unitText,
-  utcTime,
-} from './reportText'
-
-const plural = (n: number, one: string, many = `${one}s`) => `${formatNumber(n)} ${n === 1 ? one : many}`
+import { t } from './locale'
 
 function Part({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -35,16 +18,24 @@ const Note = ({ children }: { children: ReactNode }) => (
   <p className="text-sm text-text-secondary">{children}</p>
 )
 
+const Bullets = ({ items, keep = true }: { items: ReactNode[]; keep?: boolean }) => (
+  <ul className={cn('list-disc space-y-1 pl-5 text-sm text-text-primary wrap-anywhere', keep && 'report-keep')}>
+    {items.map((item, i) => (
+      <li key={i}>{item}</li>
+    ))}
+  </ul>
+)
+
 /** A statement the reader must not miss. The border and label carry it in grayscale. */
-const Attention = ({ children }: { children: ReactNode }) => (
+const Attention = ({ label = t.attention, children }: { label?: string; children: ReactNode }) => (
   <p className="report-keep rounded-md border-2 border-warning/60 px-3 py-2 text-sm text-text-primary">
-    <strong>Please note:</strong> {children}
+    <strong>{label}</strong> {children}
   </p>
 )
 
 function Facts({ items }: { items: [string, ReactNode][] }) {
   return (
-    <dl className="grid grid-cols-[minmax(8rem,auto)_1fr] gap-x-4 gap-y-1 text-sm">
+    <dl className="grid grid-cols-[minmax(8rem,auto)_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
       {items.map(([term, value]) => (
         <div key={term} className="contents">
           <dt className="text-text-tertiary">{term}</dt>
@@ -61,41 +52,39 @@ const text = <T,>(key: string, header: string, render: (row: T) => ReactNode): C
   render: (row) => <div className="text-text-primary wrap-anywhere">{render(row)}</div>,
 })
 
-const count = <T extends { count: number }>(): Column<T> => ({
+const replacements = <T extends { count: number }>(): Column<T> => ({
   key: 'count',
-  header: 'Replacements',
+  header: t.counts.replacements,
   align: 'right',
-  render: (row) => <span className="text-text-primary">{formatNumber(row.count)}</span>,
+  render: (row) => <span className="text-text-primary">{t.format.number(row.count)}</span>,
 })
+
+const emptyPeriod = (report: PIIReport) => Date.parse(report.period.from) >= Date.parse(report.period.to)
 
 function Summary({ report }: { report: PIIReport }) {
   const { policy, models, detections, teams, counting } = report
-  const enabling = teams.items.filter((t) => t.enables_pii).length
+  const s = t.summary
   const protection = policy.enabled.value
-    ? 'Anonymization is on for the organization.'
-    : enabling === 0
-      ? 'Anonymization is off for the organization. Text is forwarded to the models unchanged.'
-      : `Anonymization is off for the organization. ${teams.truncated ? 'At least ' : ''}${plural(enabling, 'team turns', 'teams turn')} it on for ${enabling === 1 ? 'its' : 'their'} own requests.`
-  const exposure =
-    models.total === 0
-      ? 'No models are available to this organization.'
-      : `${formatNumber(models.unprotected)} of ${plural(models.total, 'model')} may receive unprotected text.`
+    ? s.on
+    : teams.enabling_pii === 0
+      ? s.off
+      : s.offWithTeams(teams.enabling_pii)
+  const lines = [protection]
+  if (models.total === 0) lines.push(s.noModels)
+  else {
+    lines.push(
+      s.external(models.unprotected_external, models.total),
+      s.privateOnly(models.unprotected_private_only, models.total),
+    )
+    if (models.not_reachable > 0) lines.push(s.notReachable(models.not_reachable))
+  }
+  lines.push(
+    emptyPeriod(report) ? s.emptyPeriod : s.replaced(detections.total, counting.period_exceeds_retention),
+  )
   return (
-    <Part title="Summary">
-      <ul className="report-keep list-disc space-y-1 pl-5 text-sm text-text-primary">
-        <li>{protection}</li>
-        <li>{exposure}</li>
-        <li>
-          {plural(detections.total, 'value was', 'values were')} replaced by pseudonyms in the period
-          {counting.period_exceeds_retention ? ', as far as the counts are still stored' : ''}.
-        </li>
-      </ul>
-      {counting.period_exceeds_retention && (
-        <Attention>
-          The period starts before the oldest counts that are kept. Counts are deleted after{' '}
-          {plural(counting.retention_days, 'day')}, so the numbers below do not cover the whole period.
-        </Attention>
-      )}
+    <Part title={s.title}>
+      <Bullets items={lines} />
+      {counting.period_exceeds_retention && <Attention>{s.beyondRetention(counting.retention_days)}</Attention>}
     </Part>
   )
 }
@@ -108,96 +97,138 @@ interface SettingRow {
 
 function Settings({ report }: { report: PIIReport }) {
   const { policy, name_recognition } = report
-  const source = (s: PIIReportSwitch) =>
-    s.locked_by === 'global'
-      ? 'Server configuration (the organization cannot switch it off)'
-      : setByText(s.set_by)
-  const onOff = (setting: string, s: PIIReportSwitch): SettingRow => ({
+  const s = t.settings
+  const source = (v: PIIReportSwitch) => (v.locked_by === 'global' ? s.locked : s.setBy(v.set_by))
+  const onOff = (setting: string, v: PIIReportSwitch): SettingRow => ({
     setting,
-    value: s.value ? 'On' : 'Off',
-    source: source(s),
+    value: v.value ? s.on : s.off,
+    source: source(v),
   })
+  const idleExemptions = !policy.never_mask_active && policy.never_mask_count > 0
   const rows: SettingRow[] = [
-    onOff('Anonymization', policy.enabled),
+    onOff(s.pseudonymization, policy.enabled),
     ...(['checksums', 'german_ids', 'names', 'ip_addresses'] as const).map((key) =>
-      onOff(ruleLabel(key), policy.rules[key]),
+      onOff(s.rule(key), policy.rules[key]),
     ),
     {
-      setting: 'Name recognition: minimum confidence',
-      value: String(policy.ner.min_score.value),
-      source: setByText(policy.ner.min_score.set_by),
+      setting: s.minScore,
+      value: t.format.number(policy.ner.min_score.value),
+      source: s.setBy(policy.ner.min_score.set_by),
     },
     {
-      setting: 'Name recognition: confidence for everyday words',
-      value: String(policy.ner.common_word_min_score.value),
-      source: setByText(policy.ner.common_word_min_score.set_by),
+      setting: s.commonWordMinScore,
+      value: t.format.number(policy.ner.common_word_min_score.value),
+      source: s.setBy(policy.ner.common_word_min_score.set_by),
     },
-    onOff('Name recognition: context rule', policy.ner.context_rule),
-    { setting: 'Terms that are always replaced', value: formatNumber(policy.always_mask_count), source: '' },
-    { setting: 'Words that names never cover', value: formatNumber(policy.never_mask_count), source: '' },
+    onOff(s.contextRule, policy.ner.context_rule),
+    { setting: s.alwaysMask, value: t.format.number(policy.always_mask_count), source: '' },
+    {
+      setting: s.neverMask,
+      value: idleExemptions ? s.noEffect(policy.never_mask_count) : t.format.number(policy.never_mask_count),
+      source: '',
+    },
   ]
   return (
-    <Part title="Effective settings">
-      <Note>
-        The settings that apply to the organization at the time this report was generated. When
-        anonymization is on, email addresses, phone numbers and German IBANs are always detected. The
-        lists of terms are shown as numbers only.
-      </Note>
+    <Part title={s.title}>
+      <Note>{s.note}</Note>
       <Table<SettingRow>
         compact
         columns={[
-          text('setting', 'Setting', (r) => r.setting),
-          text('value', 'Value', (r) => r.value),
-          text('source', 'Set by', (r) => r.source),
+          text('setting', s.setting, (r) => r.setting),
+          text('value', s.value, (r) => r.value),
+          text('source', s.source, (r) => r.source),
         ]}
         data={rows}
         keyExtractor={(r) => r.setting}
       />
       <Note>
-        {policy.configured
-          ? `Organization policy version ${policy.version}${policy.updated_at ? `, last changed ${utcTime(policy.updated_at)}` : ''}.`
-          : 'The organization has no policy of its own, so the server configuration applies.'}
-        {!name_recognition.configured &&
-          ' Name recognition by a model is not set up, so its three settings have no effect.'}
+        {policy.configured ? s.version(policy.version, policy.updated_at) : s.noPolicy}
+        {!name_recognition.configured && ` ${s.noModel}`}
+        {idleExemptions && ` ${s.neverMaskNote}`}
       </Note>
     </Part>
   )
 }
 
-function Status({ coverage }: { coverage: PIIReportModel['coverage'] }) {
+type FormatOnly = PIIReport['detectors']['format_only'][number]
+
+function Detectors({ report }: { report: PIIReport }) {
+  const { detectors, policy } = report
+  const d = t.detectors
+  return (
+    <Part title={d.title}>
+      <Note>{d.alwaysOn}:</Note>
+      <Bullets items={detectors.always_on.map(d.alwaysOnItem)} />
+      <Note>{d.formatOnlyNote}</Note>
+      <Table<FormatOnly>
+        compact
+        columns={[
+          { ...text<FormatOnly>('detector', d.detector, (r) => d.formatOnlyItem(r.id)), width: 'w-2/5' },
+          {
+            ...text<FormatOnly>('condition', d.condition, (r) => d.conditionItem(r.active_when_off)),
+            width: 'w-2/5',
+          },
+          text('state', d.state, (r) =>
+            detectors.active_format_only.includes(r.id) ? <strong>{d.active}</strong> : d.inactive,
+          ),
+        ]}
+        data={detectors.format_only}
+        keyExtractor={(r) => r.id}
+      />
+      {policy.rules.checksums.value && !policy.rules.german_ids.value && <Attention>{d.noTaxIds}</Attention>}
+      <Facts
+        items={[
+          [d.customPatterns, d.number(detectors.custom_patterns_count)],
+          [d.packs, detectors.word_list_packs.length === 0 ? d.none : d.listOf(detectors.word_list_packs.map(d.pack))],
+          [d.customLists, d.number(detectors.custom_word_lists_count)],
+        ]}
+      />
+    </Part>
+  )
+}
+
+function Status({ coverage }: { coverage: string }) {
   return (
     <span
       className={cn(
-        'inline-block whitespace-nowrap rounded-md border px-2 py-0.5 text-xs',
-        coverage === 'all' && 'border-success/50 text-success',
+        'inline-block rounded-md border px-2 py-0.5 text-xs',
+        // Only the one known protected state looks protected.
+        coverage === 'all' && 'whitespace-nowrap border-success/50 text-success',
         coverage === 'partial' && 'border-2 border-warning font-bold text-warning',
         coverage === 'none' && 'border-2 border-error font-bold text-error',
+        !['all', 'partial', 'none'].includes(coverage) && 'border-dashed border-border text-text-primary',
       )}
     >
-      {coverageLabel(coverage)}
+      {t.models.coverage(coverage)}
     </span>
   )
 }
 
+/** The words for a state and its reason. "ok" only goes with full coverage. */
+const reasonOf = (coverage: string, reason: string) =>
+  reason === 'ok' && coverage !== 'all' ? t.models.unknownReason(reason) : t.models.reason(reason)
+
 function Explanation({ model, orgEnabled }: { model: PIIReportModel; orgEnabled: boolean }) {
+  const m = t.models
   // For a single shared reason the sentence above already says it all.
-  const reasons = model.unprotected_reasons.filter((r) => r !== model.reason)
+  const others = model.unprotected_reasons.filter((r) => r !== model.reason)
   return (
     <>
-      <p>{reasonText(model.reason)}</p>
-      {reasons.map((r) => (
-        <p key={r}>{reasonText(r)}</p>
+      <p>{reasonOf(model.coverage, model.reason)}</p>
+      {others.map((r) => (
+        <p key={r}>{m.reason(r)}</p>
       ))}
       {model.unprotected_targets > 0 && (
-        <p>
-          {formatNumber(model.unprotected_targets)} of {plural(model.targets, 'destination')} receive
-          {model.unprotected_targets === 1 ? 's' : ''} the text unchanged.
-        </p>
+        <>
+          {model.coverage !== 'none' && <p>{m.unchanged(model.unprotected_targets, model.targets)}</p>}
+          <p>{m.where(model.unprotected_external_targets, model.unprotected_private_targets)}</p>
+        </>
       )}
-      {!orgEnabled && (
+      {!orgEnabled && model.coverage !== 'not_reachable' && (
         <p>
-          Where a team turns anonymization on: {coverageLabel(model.coverage_if_enabled)}.
-          {model.coverage_if_enabled !== 'all' && ` ${reasonText(model.reason_if_enabled)}`}
+          {m.ifTeam(model.coverage_if_enabled)}
+          {model.coverage_if_enabled !== 'all' &&
+            ` ${reasonOf(model.coverage_if_enabled, model.reason_if_enabled)}`}
         </p>
       )}
     </>
@@ -206,94 +237,81 @@ function Explanation({ model, orgEnabled }: { model: PIIReportModel; orgEnabled:
 
 function Models({ report }: { report: PIIReport }) {
   const { models, policy } = report
+  const m = t.models
   return (
-    <Part title="Protection per model">
-      <Note>
-        A destination is a server or provider that a request to the model can reach, fallbacks
-        included. Models that are not or only partly anonymized are listed first. Anonymized means
-        that the text is checked before it is sent, not that every personal value is found.
-      </Note>
-      {models.truncated && (
-        <Attention>
-          This list shows {formatNumber(models.items.length)} of {formatNumber(models.total)} models.
-          The number of models with unprotected destinations in the summary covers all of them.
-        </Attention>
-      )}
+    <Part title={m.title}>
+      <Note>{m.note}</Note>
+      {models.truncated && <Attention>{m.truncated(models.items.length, models.total)}</Attention>}
       <Table<PIIReportModel>
         compact
-        emptyMessage="No models are available to this organization."
+        emptyMessage={m.empty}
         columns={[
           {
-            ...text<PIIReportModel>('name', 'Model', (m) => (
+            ...text<PIIReportModel>('name', m.model, (row) => (
               <>
-                <p className="font-medium">{m.name}</p>
+                <p className="font-medium">{row.name}</p>
                 <p className="text-xs text-text-tertiary">
-                  {m.type}
-                  {m.pattern && ', wildcard: every model name that matches this pattern'}
+                  {row.type}
+                  {row.pattern && `, ${m.wildcard}`}
                 </p>
-                {m.fallback_models.length > 0 && (
-                  <p className="text-xs text-text-tertiary">Falls back to: {m.fallback_models.join(', ')}</p>
+                {row.fallback_models.length > 0 && (
+                  <p className="text-xs text-text-tertiary">{m.fallbacks(row.fallback_models)}</p>
                 )}
               </>
             )),
-            width: 'w-1/4',
+            width: 'w-[30%]',
           },
-          { key: 'status', header: 'Status', render: (m) => <Status coverage={m.coverage} /> },
+          { key: 'status', header: m.status, render: (row) => <Status coverage={row.coverage} /> },
           {
-            ...text<PIIReportModel>('why', 'Explanation', (m) => (
-              <Explanation model={m} orgEnabled={policy.enabled.value} />
+            ...text<PIIReportModel>('why', m.explanation, (row) => (
+              <Explanation model={row} orgEnabled={policy.enabled.value} />
             )),
-            width: 'w-1/2',
+            width: 'w-[45%]',
           },
         ]}
-        data={[...models.items].sort(byExposure)}
-        keyExtractor={(m) => m.name}
+        // The server orders by exposure.
+        data={models.items}
+        keyExtractor={(row) => row.name}
       />
     </Part>
   )
 }
 
 function additions(team: PIIReportTeam): string[] {
+  const s = t.teams
   const out: string[] = []
-  if (team.enables_pii) out.push('Turns anonymization on')
-  for (const rule of team.enables_rules) out.push(`Also detects: ${ruleLabel(rule)}`)
-  if (team.min_score !== undefined) out.push(`Name recognition from confidence ${team.min_score}`)
-  if (team.common_word_min_score !== undefined) {
-    out.push(`Everyday words as names from confidence ${team.common_word_min_score}`)
-  }
-  if (team.always_mask_added > 0) {
-    out.push(plural(team.always_mask_added, 'additional term is', 'additional terms are') + ' always replaced')
-  }
+  if (team.enables_pii) out.push(s.turnsOn)
+  out.push(...team.enables_rules.map(s.alsoDetects))
+  if (team.min_score !== undefined) out.push(s.minScore(team.min_score))
+  if (team.common_word_min_score !== undefined) out.push(s.commonWordMinScore(team.common_word_min_score))
+  if (team.always_mask_added > 0) out.push(s.alwaysMask(team.always_mask_added))
   return out
 }
 
 function Teams({ report }: { report: PIIReport }) {
   const { teams } = report
+  const s = t.teams
   return (
-    <Part title="Teams with their own policy">
+    <Part title={s.title}>
       {teams.total === 0 ? (
-        <Note>No team has its own policy. Every team follows the organization settings.</Note>
+        <Note>{s.none}</Note>
       ) : (
         <>
-          <Note>A team can only be stricter than the organization, never more lenient.</Note>
-          {teams.truncated && (
-            <Attention>
-              This list shows {formatNumber(teams.items.length)} of {formatNumber(teams.total)} teams.
-            </Attention>
-          )}
+          <Note>{s.note}</Note>
+          {teams.truncated && <Attention>{s.truncated(teams.items.length, teams.total)}</Attention>}
           <Table<PIIReportTeam>
             compact
             columns={[
-              { ...text<PIIReportTeam>('team', 'Team', teamName), width: 'w-2/5' },
-              text('enabled', 'Anonymization', (t) => (t.enabled ? 'On' : 'Off')),
-              text('adds', 'Adds to the organization settings', (t) => {
-                const list = additions(t)
-                if (list.length === 0) return 'Nothing'
-                return list.map((line) => <p key={line}>{line}</p>)
+              { ...text<PIIReportTeam>('team', s.team, t.teamName), width: 'w-2/5' },
+              text('enabled', s.state, (row) => (row.enabled ? t.settings.on : t.settings.off)),
+              text('adds', s.adds, (row) => {
+                const lines = additions(row)
+                if (lines.length === 0) return s.nothing
+                return lines.map((line) => <p key={line}>{line}</p>)
               }),
             ]}
             data={teams.items}
-            keyExtractor={(t) => t.team_id}
+            keyExtractor={(row) => row.team_id}
           />
         </>
       )}
@@ -307,36 +325,36 @@ type ModelRow = PIIReport['detections']['by_model'][number]
 
 function Counts({ report }: { report: PIIReport }) {
   const d = report.detections
+  const s = t.counts
   return (
-    <Part title="Replaced values">
-      {d.total === 0 ? (
-        <Note>
-          No values were replaced in this period. This does not show that no personal data was sent.
-        </Note>
+    <Part title={s.title}>
+      {emptyPeriod(report) ? (
+        <Note>{t.summary.emptyPeriod}</Note>
+      ) : d.total === 0 ? (
+        <Note>{s.none}</Note>
       ) : (
         <>
-          <Note>{plural(d.total, 'replacement')} in total.</Note>
+          <Note>{s.total(d.total)}</Note>
           <Table<TypeRow>
             compact
-            columns={[text('type', 'Type of value', (r) => TYPE_LABELS[r.type] ?? r.type), count()]}
+            columns={[text('type', s.type, (r) => s.typeName(r.type)), replacements()]}
             data={d.by_type}
             keyExtractor={(r) => r.type}
           />
-          {d.teams_truncated && (
-            <Attention>Only the {formatNumber(d.by_team.length)} teams with the most replacements are listed.</Attention>
-          )}
+          {d.teams_truncated && <Attention>{s.teamsTruncated(d.by_team.length)}</Attention>}
           <Table<TeamRow>
             compact
-            columns={[text('team', 'Team', (r) => `${teamName(r)}${r.deleted ? ' (deleted)' : ''}`), count()]}
+            columns={[
+              text('team', s.team, (r) => (r.deleted ? s.deleted(t.teamName(r)) : t.teamName(r))),
+              replacements(),
+            ]}
             data={d.by_team}
             keyExtractor={(r) => r.team_id}
           />
-          {d.models_truncated && (
-            <Attention>Only the {formatNumber(d.by_model.length)} models with the most replacements are listed.</Attention>
-          )}
+          {d.models_truncated && <Attention>{s.modelsTruncated(d.by_model.length)}</Attention>}
           <Table<ModelRow>
             compact
-            columns={[text('model', 'Model', (r) => r.model), count()]}
+            columns={[text('model', s.model, (r) => r.model), replacements()]}
             data={d.by_model}
             keyExtractor={(r) => r.model}
           />
@@ -348,24 +366,17 @@ function Counts({ report }: { report: PIIReport }) {
 
 function NameRecognition({ report }: { report: PIIReport }) {
   const n = report.name_recognition
+  const s = t.nameModel
+  const facts: [string, ReactNode][] = [[s.model, n.source === 'custom' ? s.custom : (n.model_id ?? s.unnamed)]]
+  if (n.digest) facts.push([s.digest, <span className="font-mono text-xs">{n.digest}</span>])
   return (
-    <Part title="Name recognition model">
+    <Part title={s.title}>
       {!n.configured ? (
-        <Note>
-          No model for recognizing names is set up. Names are only found by rules and word lists.
-        </Note>
+        <Note>{s.none}</Note>
       ) : (
         <div className="report-keep space-y-3">
-          <Facts
-            items={[
-              [
-                'Model',
-                n.source === 'custom' ? 'A model provided by the operator of this installation' : (n.model_id ?? ''),
-              ],
-              ...(n.digest ? ([['Digest', <span className="font-mono text-xs">{n.digest}</span>]] as [string, ReactNode][]) : []),
-            ]}
-          />
-          <Note>This says that the model is set up, not that it was running during the period.</Note>
+          <Facts items={facts} />
+          <Note>{s.note}</Note>
         </div>
       )}
     </Part>
@@ -374,59 +385,44 @@ function NameRecognition({ report }: { report: PIIReport }) {
 
 function Method({ report }: { report: PIIReport }) {
   const c = report.counting
+  const l = report.limits
+  const s = t.counted
   return (
     <>
-      <Part title="What is counted">
-        <ul className="report-keep list-disc space-y-1 pl-5 text-sm text-text-primary">
-          <li>{unitText(c.unit)}</li>
-          <li>
-            {c.repeats_counted
-              ? 'A value that occurs several times, or is sent again, is counted each time.'
-              : 'A repeated value is counted once.'}
-          </li>
-          <li>{requestsText(c.requests)}</li>
-          <li>{timeBucketText(c.time_bucket)}</li>
-          <li>{modelBasisText(c.model_basis)}</li>
-          <li>Stored per count: {c.stored_fields.map(storedFieldText).join(', ')}.</li>
-          <li>
-            {c.retention_days === 0
-              ? 'Counts are kept without a time limit.'
-              : `Counts are deleted after ${plural(c.retention_days, 'day')}.`}
-          </li>
-        </ul>
+      <Part title={s.title}>
+        <Bullets
+          items={[
+            s.unit(c.unit),
+            s.repeats(c.repeats_counted),
+            s.requests(c.requests),
+            s.bucket(c.time_bucket),
+            s.basis(c.model_basis),
+            s.accuracy(l.counts),
+            s.stored(c.stored_fields),
+            s.retention(c.retention_days),
+          ]}
+        />
       </Part>
-      <Part title="What is never stored">
-        <ul className="report-keep list-disc space-y-1 pl-5 text-sm text-text-primary">
-          {c.never_stored.map((value) => (
-            <li key={value}>{neverStoredText(value)}</li>
-          ))}
-        </ul>
+      <Part title={t.neverStored.title}>
+        <Bullets items={c.never_stored.map(t.neverStored.item)} />
       </Part>
-      <Part title="What this report does not prove">
-        <ul className="report-keep list-disc space-y-1 pl-5 text-sm text-text-primary">
-          <li>
-            It describes the configuration when it was generated, not at the time of the requests in the
-            period. Policies, models and licenses may have changed in between.
-          </li>
-          <li>
-            A count shows that values were replaced, not that every value was found. Zero replacements do
-            not mean that no personal data was sent.
-          </li>
-          <li>
-            Anonymized does not cover what detection misses, reasoning blocks that pass through
-            unchanged, or how a provider handles the data.
-          </li>
-          <li>It covers requests to language models through this proxy only, not tool calls over MCP.</li>
-          <li>
-            Name recognition that is set up may not have been running. Requests that need it are refused
-            while it is down.
-          </li>
-          <li>It reflects this installation. Other installations can be configured differently.</li>
-          <li>
-            It is not a certificate and no legal assessment. The software is designed to support GDPR
-            compliance work.
-          </li>
-        </ul>
+      <Part title={t.limits.title}>
+        <Bullets
+          items={[
+            t.limits.time,
+            t.limits.detection,
+            t.limits.pseudonymized,
+            t.limits.targets(l.targets_basis),
+            t.limits.endpoints(l.coverage_endpoints),
+            ...(l.wildcard_names_reroutable ? [t.limits.wildcard] : []),
+            t.limits.fileUploads(l.file_uploads_covered),
+            t.limits.tokenIds(l.token_id_input_filtered),
+            t.limits.mcp(l.mcp_covered),
+            t.limits.running,
+            t.limits.instance,
+            t.limits.legal,
+          ]}
+        />
       </Part>
     </>
   )
@@ -434,26 +430,27 @@ function Method({ report }: { report: PIIReport }) {
 
 /** The report as it is read on screen and on paper. It holds no terms or values. */
 export function ReportDocument({ report }: { report: PIIReport }) {
+  const h = t.head
   return (
     <article className="print-report space-y-8 rounded-xl border border-border bg-bg-secondary p-6 print:border-0 print:p-0">
+      {!report.stored_policies_match && (
+        <Attention label={t.mismatch.title}>{t.mismatch.text}</Attention>
+      )}
       <header className="space-y-3">
-        <h2 className="text-xl font-bold text-text-primary">Data protection report</h2>
-        <Note>
-          VoidLLM is a proxy between applications and language models. It can replace personal data in
-          requests with pseudonyms before they are sent, and put the original values back into the
-          answer. This report shows how that is set up for one organization and what was replaced.
-        </Note>
+        <h2 className="text-xl font-bold text-text-primary">{h.title}</h2>
+        <Note>{h.intro}</Note>
         <Facts
           items={[
-            ['Organization', report.org.name],
-            ['Period', `${utcTime(report.period.from)} up to ${utcTime(report.period.to)}`],
-            ['Generated', utcTime(report.generated_at)],
-            ['VoidLLM version', report.version],
+            [h.organization, report.org.name],
+            [h.period, h.range(report.period.from, report.period.to)],
+            [h.generated, t.format.time(report.generated_at)],
+            [h.version, report.version],
           ]}
         />
       </header>
       <Summary report={report} />
       <Settings report={report} />
+      <Detectors report={report} />
       <Models report={report} />
       <Teams report={report} />
       <Counts report={report} />

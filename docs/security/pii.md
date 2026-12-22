@@ -517,6 +517,8 @@ VoidLLM counts how many values it replaced, never which ones. The counts are col
 
 `GET /api/v1/orgs/:org_id/pii/report?from=&to=` collects, for one organization and period, what a data protection review usually asks about. It needs an org admin of the organization or a system admin, and the `pii_governance` feature. It is designed to support GDPR compliance work. It is not a certificate and no legal assessment.
 
+**In the dashboard.** Open Privacy, choose Statistics and then "Data protection report" (org admins in their organization, system admins in the organization detail page). The period is part of the address: the last 30 or 90 days, or a range of UTC days up to 400 days. "Print / Save as PDF" opens the print dialog of the browser with a black on white layout for A4 and Letter, and "Download CSV" saves the export of the period shown. Because VoidLLM can restore the replaced values, the dashboard report calls this pseudonymization.
+
 **Period.** The report covers whole UTC hours and ends at the latest with the start of the current hour, so the counts of a printed report and of a later export of the same period agree. An end inside an hour is rounded up to the hour. `period` returns what was actually covered. The statistics endpoints keep including the running hour.
 
 **Policies in force.** The policy, team and model sections are built from the policies the proxy of the answering instance holds in memory, which are the ones it enforces. `stored_policies_match` is `false` when the database holds something else, for example after a failed reload. Each instance answers for itself.

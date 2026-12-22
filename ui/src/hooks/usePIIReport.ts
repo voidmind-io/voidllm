@@ -25,7 +25,8 @@ export interface PIIReportTeam {
   always_mask_added: number
 }
 
-export type PIICoverage = 'all' | 'partial' | 'none'
+/** A newer server may send further values, so none may be assumed to mean protection. */
+export type PIICoverage = 'all' | 'partial' | 'none' | 'not_reachable' | (string & {})
 
 export interface PIIReportModel {
   name: string
@@ -36,6 +37,8 @@ export interface PIIReportModel {
   unprotected: boolean
   targets: number
   unprotected_targets: number
+  unprotected_private_targets: number
+  unprotected_external_targets: number
   unprotected_reasons: string[]
   fallback_models: string[]
   coverage_if_enabled: PIICoverage
@@ -47,6 +50,25 @@ export interface PIIReport {
   period: { from: string; to: string }
   generated_at: string
   version: string
+  /** False when the database holds other policies than the instance enforces. */
+  stored_policies_match: boolean
+  detectors: {
+    always_on: string[]
+    format_only: { id: string; active_when_off: string[] }[]
+    active_format_only: string[]
+    custom_patterns_count: number
+    word_list_packs: string[]
+    custom_word_lists_count: number
+  }
+  limits: {
+    counts: string
+    targets_basis: string
+    coverage_endpoints: string[]
+    wildcard_names_reroutable: boolean
+    file_uploads_covered: boolean
+    token_id_input_filtered: boolean
+    mcp_covered: boolean
+  }
   policy: {
     enabled: PIIReportSwitch
     rules: Record<'checksums' | 'german_ids' | 'names' | 'ip_addresses', PIIReportSwitch>
@@ -57,12 +79,21 @@ export interface PIIReport {
     }
     always_mask_count: number
     never_mask_count: number
+    never_mask_active: boolean
     configured: boolean
     version: number
     updated_at?: string
   }
-  teams: { total: number; truncated: boolean; items: PIIReportTeam[] }
-  models: { total: number; unprotected: number; truncated: boolean; items: PIIReportModel[] }
+  teams: { total: number; enabling_pii: number; truncated: boolean; items: PIIReportTeam[] }
+  models: {
+    total: number
+    unprotected: number
+    unprotected_external: number
+    unprotected_private_only: number
+    not_reachable: number
+    truncated: boolean
+    items: PIIReportModel[]
+  }
   detections: {
     total: number
     by_type: { type: string; count: number }[]

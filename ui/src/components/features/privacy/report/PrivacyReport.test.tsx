@@ -22,10 +22,23 @@ const model = (over: Partial<PIIReportModel> = {}): PIIReportModel => ({
   unprotected: false,
   targets: 1,
   unprotected_targets: 0,
+  unprotected_private_targets: 0,
+  unprotected_external_targets: 0,
   unprotected_reasons: [],
   fallback_models: [],
   coverage_if_enabled: 'all',
   reason_if_enabled: 'ok',
+  ...over,
+})
+
+const models = (items: PIIReportModel[], over: Partial<PIIReport['models']> = {}): PIIReport['models'] => ({
+  total: items.length,
+  unprotected: 0,
+  unprotected_external: 0,
+  unprotected_private_only: 0,
+  not_reachable: 0,
+  truncated: false,
+  items,
   ...over,
 })
 
@@ -35,6 +48,27 @@ function report(over: Partial<PIIReport> = {}): PIIReport {
     period: { from: '2026-11-01T00:00:00Z', to: '2026-12-01T00:00:00Z' },
     generated_at: '2026-12-22T10:30:00Z',
     version: '1.0.0',
+    stored_policies_match: true,
+    detectors: {
+      always_on: ['email', 'phone', 'iban_de_compact'],
+      format_only: [
+        { id: 'card_digit_run', active_when_off: ['checksums'] },
+        { id: 'tax_id_digit_run', active_when_off: ['checksums', 'german_ids'] },
+      ],
+      active_format_only: [],
+      custom_patterns_count: 0,
+      word_list_packs: [],
+      custom_word_lists_count: 0,
+    },
+    limits: {
+      counts: 'best_effort',
+      targets_basis: 'configured_targets',
+      coverage_endpoints: ['chat/completions', 'embeddings'],
+      wildcard_names_reroutable: true,
+      file_uploads_covered: false,
+      token_id_input_filtered: false,
+      mcp_covered: false,
+    },
     policy: {
       enabled: { value: true, set_by: 'global', locked_by: 'global' },
       rules: { checksums: on, german_ids: on, names: on, ip_addresses: { value: false, set_by: 'org' } },
@@ -45,12 +79,13 @@ function report(over: Partial<PIIReport> = {}): PIIReport {
       },
       always_mask_count: 3,
       never_mask_count: 1,
+      never_mask_active: true,
       configured: true,
       version: 4,
       updated_at: '2026-10-05T08:00:00Z',
     },
-    teams: { total: 0, truncated: false, items: [] },
-    models: { total: 1, unprotected: 0, truncated: false, items: [model()] },
+    teams: { total: 0, enabling_pii: 0, truncated: false, items: [] },
+    models: models([model()]),
     detections: {
       total: 0,
       by_type: [],
@@ -185,16 +220,22 @@ afterEach(() => {
 })
 
 describe('report content', () => {
-  it('shows head, summary, settings and method', async () => {
-    stubFetch()
-    renderAt('/org/privacy/report?range=30d')
+  const show = async (over: Partial<PIIReport> = {}) => {
+    stubFetch({ report: () => ({ status: 200, body: report(over) }) })
+    const view = renderAt('/org/privacy/report?range=30d')
     await loaded()
+    return view
+  }
+
+  it('shows head, summary, settings and method', async () => {
+    await show()
 
     expect(screen.getByText('Acme')).toBeInTheDocument()
-    expect(screen.getByText('2026-11-01 00:00 UTC up to 2026-12-01 00:00 UTC')).toBeInTheDocument()
+    expect(
+      screen.getByText('2026-11-01 00:00 UTC up to 2026-12-01 00:00 UTC, in whole hours'),
+    ).toBeInTheDocument()
     expect(screen.getByText('2026-12-22 10:30 UTC')).toBeInTheDocument()
-    expect(screen.getByText('Anonymization is on for the organization.')).toBeInTheDocument()
-    expect(screen.getByText('0 of 1 model may receive unprotected text.')).toBeInTheDocument()
+    expect(screen.getByText('Pseudonymization is on for the organization.')).toBeInTheDocument()
     expect(screen.getByText('0 values were replaced by pseudonyms in the period.')).toBeInTheDocument()
 
     const settings = within(part('Effective settings'))
@@ -203,17 +244,52 @@ describe('report content', () => {
     expect(settings.getByText(/Name recognition by a model is not set up/)).toBeInTheDocument()
     expect(within(part('Teams with their own policy')).getByText(/No team has its own policy/)).toBeInTheDocument()
     expect(within(part('Replaced values')).getByText(/No values were replaced/)).toBeInTheDocument()
-    expect(within(part('What is counted')).getByText(/kept without a time limit/)).toBeInTheDocument()
-    expect(within(part('What is never stored')).getByText('prompts or responses')).toBeInTheDocument()
-    expect(part('What this report does not prove')).toHaveTextContent('designed to support GDPR compliance')
-    expect(document.body.textContent).not.toContain('GDPR-compliant')
-    expect(screen.queryByText(/Please note/)).not.toBeInTheDocument()
-    expect(document.title).toBe('Data protection report - Acme - 2026-11-01 to 2026-12-01')
+    expect(part('What is counted')).toHaveTextContent('kept without a time limit')
+    expect(part('What is never stored')).toHaveTextContent('prompts or responses')
+    expect(screen.queryByText(/Please note|Warning/)).not.toBeInTheDocument()
   })
 
-  it('lists exposed models first and explains every state in words', async () => {
+  it('speaks of pseudonymization only and makes no compliance claim', async () => {
+    await show()
+    expect(document.body.textContent).not.toMatch(/anonymi[sz]/i)
+    expect(document.body.textContent).not.toContain('GDPR-compliant')
+    expect(part('What this report does not prove')).toHaveTextContent('designed to support GDPR compliance')
+  })
+
+  it('titles the PDF with the last included day', async () => {
+    await show()
+    expect(document.title).toBe('Data protection report - Acme - 2026-11-01 to 2026-11-30')
+  })
+
+  it('separates external from private exposure with the totals of the server', async () => {
+    await show({
+      models: models([model()], {
+        total: 900,
+        unprotected: 12,
+        unprotected_external: 5,
+        unprotected_private_only: 7,
+        not_reachable: 2,
+        truncated: true,
+      }),
+    })
+    const summary = part('Summary')
+    expect(summary).toHaveTextContent('5 of 900 models can send unprotected text to an external provider.')
+    expect(summary).toHaveTextContent(
+      '7 of 900 models pass unprotected text only to private destinations inside your own network.',
+    )
+    expect(summary).toHaveTextContent('2 models cannot be reached by any request and count as neither.')
+    expect(part('Protection per model')).toHaveTextContent('shows 1 of 900 models')
+  })
+
+  it('warns at the very top when stored and enforced policies differ', async () => {
+    const { container } = await show({ stored_policies_match: false })
+    const first = container.querySelector('article')!.firstElementChild!
+    expect(first).toHaveTextContent('Warning: stored and enforced policies differ.')
+    expect(first.closest('[class*="print:hidden"]')).toBeNull()
+  })
+
+  it('keeps the server order and explains every state without claiming more', async () => {
     const items = [
-      model({ name: 'safe' }),
       model({
         name: 'mixed',
         coverage: 'partial',
@@ -221,6 +297,7 @@ describe('report content', () => {
         unprotected: true,
         targets: 3,
         unprotected_targets: 1,
+        unprotected_external_targets: 1,
         unprotected_reasons: ['pii_filter_off'],
         fallback_models: ['backup'],
       }),
@@ -231,124 +308,175 @@ describe('report content', () => {
         reason: 'model_private',
         unprotected: true,
         unprotected_targets: 1,
+        unprotected_private_targets: 1,
         unprotected_reasons: ['model_private'],
       }),
-      model({
-        name: 'both',
-        coverage: 'none',
-        reason: 'mixed_off',
-        unprotected: true,
-        targets: 2,
-        unprotected_targets: 2,
-        unprotected_reasons: ['model_private', 'pii_disabled'],
-      }),
+      model({ name: 'ghost/*', coverage: 'not_reachable', reason: 'no_target', targets: 0 }),
+      model({ name: 'future', coverage: 'mostly', reason: 'ok' }),
+      model({ name: 'odd', coverage: 'none', reason: 'brand_new' }),
+      model({ name: 'safe' }),
     ]
-    stubFetch({
-      report: () => ({ status: 200, body: report({ models: { total: 900, unprotected: 3, truncated: true, items } }) }),
-    })
-    renderAt('/org/privacy/report')
-    await loaded()
+    await show({ models: models(items) })
 
-    const models = within(part('Protection per model'))
-    const rows = models.getAllByRole('row').slice(1)
-    expect(rows.map((r) => r.querySelector('p')?.textContent)).toEqual(['vendor/*', 'both', 'mixed', 'safe'])
-    expect(rows[0]).toHaveTextContent('Not anonymized')
-    expect(rows[0]).toHaveTextContent('wildcard')
-    expect(rows[0]).toHaveTextContent('Private destination')
-    expect(rows[1]).toHaveTextContent('for different reasons')
-    expect(rows[1]).toHaveTextContent('Anonymization is switched off.')
-    expect(rows[2]).toHaveTextContent('Partly anonymized')
-    expect(rows[2]).toHaveTextContent('1 of 3 destinations receives the text unchanged.')
-    expect(rows[2]).toHaveTextContent('Falls back to: backup')
-    expect(rows[2]).toHaveTextContent('switched off for this destination')
-    expect(rows[3]).toHaveTextContent('Every destination that can receive a request anonymizes the text.')
-    expect(models.getByText(/shows 4 of 900 models/)).toBeInTheDocument()
-    expect(screen.getByText('3 of 900 models may receive unprotected text.')).toBeInTheDocument()
+    const table = within(part('Protection per model'))
+    const rows = table.getAllByRole('row').slice(1)
+    expect(rows.map((r) => r.querySelector('p')?.textContent)).toEqual([
+      'mixed',
+      'vendor/*',
+      'ghost/*',
+      'future',
+      'odd',
+      'safe',
+    ])
+    expect(rows[0]).toHaveTextContent('Partly pseudonymized')
+    expect(rows[0]).toHaveTextContent('1 of 3 destinations receives the text unchanged.')
+    expect(rows[0]).toHaveTextContent('Unprotected destination: 1 external.')
+    expect(rows[0]).toHaveTextContent('Falls back to: backup')
+    expect(rows[1]).toHaveTextContent('Not pseudonymized')
+    expect(rows[1]).toHaveTextContent('wildcard')
+    expect(rows[1]).toHaveTextContent('Unprotected destination: 1 private.')
+    expect(rows[1]).not.toHaveTextContent('1 of 1')
+    expect(rows[2]).toHaveTextContent('Not reachable')
+    expect(rows[2]).toHaveTextContent('neither as protected nor as unprotected')
+    expect(rows[3]).toHaveTextContent('Unknown state (mostly)')
+    expect(rows[3]).not.toHaveTextContent('replaces the values')
+    expect(rows[3].textContent).not.toContain('Pseudonymized')
+    expect(rows[4]).toHaveTextContent('does not know (brand_new)')
+    expect(rows[5]).toHaveTextContent('VoidLLM replaces the values by pseudonyms before it sends the text')
   })
 
-  it('says who turns it on when the organization has it off, and what would then apply', async () => {
-    stubFetch({
-      report: () => ({
-        status: 200,
-        body: report({
-          policy: { ...report().policy, enabled: { value: false, set_by: 'global' }, configured: false },
-          teams: {
-            total: 2,
-            truncated: false,
-            items: [
-              {
-                team_id: 't1',
-                name: 'Legal',
-                enabled: true,
-                enables_pii: true,
-                enables_rules: ['ip_addresses'],
-                min_score: 0.3,
-                common_word_min_score: 0.7,
-                always_mask_added: 2,
-              },
-              { team_id: 't2', name: 'Ops', enabled: false, enables_pii: false, enables_rules: [], always_mask_added: 0 },
-            ],
+  it('takes the number of teams turning it on from the server', async () => {
+    await show({
+      policy: { ...report().policy, enabled: { value: false, set_by: 'global' }, configured: false },
+      teams: {
+        total: 800,
+        enabling_pii: 600,
+        truncated: true,
+        items: [
+          {
+            team_id: 't1',
+            name: 'Legal',
+            enabled: true,
+            enables_pii: true,
+            enables_rules: ['ip_addresses'],
+            min_score: 0.3,
+            common_word_min_score: 0.7,
+            always_mask_added: 2,
           },
-          models: {
-            total: 1,
-            unprotected: 1,
-            truncated: false,
-            items: [
-              model({
-                coverage: 'none',
-                reason: 'pii_disabled',
-                unprotected: true,
-                unprotected_targets: 1,
-                unprotected_reasons: ['pii_disabled'],
-                coverage_if_enabled: 'partial',
-                reason_if_enabled: 'partial',
-              }),
-            ],
-          },
+          { team_id: 't2', name: 'Ops', enabled: false, enables_pii: false, enables_rules: [], always_mask_added: 0 },
+        ],
+      },
+      models: models([
+        model({
+          coverage: 'none',
+          reason: 'pii_disabled',
+          unprotected: true,
+          unprotected_targets: 1,
+          unprotected_external_targets: 1,
+          unprotected_reasons: ['pii_disabled'],
+          coverage_if_enabled: 'partial',
+          reason_if_enabled: 'partial',
         }),
-      }),
+      ]),
     })
-    renderAt('/org/privacy/report')
-    await loaded()
 
-    expect(
-      screen.getByText('Anonymization is off for the organization. 1 team turns it on for its own requests.'),
-    ).toBeInTheDocument()
-    expect(part('Protection per model')).toHaveTextContent('Where a team turns anonymization on: Partly anonymized.')
+    expect(part('Summary')).toHaveTextContent('600 teams turn it on for their own requests.')
+    expect(part('Protection per model')).toHaveTextContent(
+      'Where a team turns pseudonymization on: Partly pseudonymized.',
+    )
     const teams = part('Teams with their own policy')
-    expect(teams).toHaveTextContent('Turns anonymization on')
+    expect(teams).toHaveTextContent('shows 2 of 800 teams')
+    expect(teams).toHaveTextContent('Turns pseudonymization on')
     expect(teams).toHaveTextContent('Also detects: IP addresses')
     expect(teams).toHaveTextContent('from confidence 0.3')
     expect(teams).toHaveTextContent('2 additional terms are always replaced')
     expect(teams).toHaveTextContent('Nothing')
-    expect(screen.getByText(/has no policy of its own/)).toBeInTheDocument()
+    expect(screen.getByText(/No organization policy is in force/)).toBeInTheDocument()
+  })
+
+  it('lists the detectors, their conditions and the word lists', async () => {
+    const base = report()
+    await show({
+      policy: { ...base.policy, rules: { ...base.policy.rules, checksums: { value: false, set_by: 'org' } } },
+      detectors: {
+        ...base.detectors,
+        active_format_only: ['card_digit_run'],
+        custom_patterns_count: 4,
+        word_list_packs: ['de-surnames', 'new-pack'],
+        custom_word_lists_count: 2,
+      },
+    })
+    const detected = part('What is detected besides the settings above')
+    expect(detected).toHaveTextContent('German IBANs written without spaces')
+    const [card, tax] = within(detected).getAllByRole('row').slice(1)
+    expect(card).toHaveTextContent('13 to 19 digits')
+    expect(card).toHaveTextContent('Running')
+    expect(tax).toHaveTextContent('Checksum-verified IBANs and payment cards and German, Swiss and Austrian identifiers')
+    expect(tax).toHaveTextContent('Not running')
+    expect(detected).toHaveTextContent('Custom patterns in the server configuration4')
+    expect(detected).toHaveTextContent('German, Austrian and Swiss family names and new-pack')
+    expect(detected).toHaveTextContent('Your own word lists2')
+  })
+
+  it('says that tax IDs are not detected with checksums alone', async () => {
+    const base = report()
+    await show({
+      policy: { ...base.policy, rules: { ...base.policy.rules, german_ids: { value: false, set_by: 'org' } } },
+    })
+    expect(part('What is detected besides the settings above')).toHaveTextContent('tax IDs are not detected at all')
+  })
+
+  it('says when the exempted words change nothing', async () => {
+    await show({ policy: { ...report().policy, never_mask_active: false } })
+    const settings = part('Effective settings')
+    expect(settings).toHaveTextContent('Words exempted from the name recognition model')
+    expect(settings).toHaveTextContent('1 (no effect at present)')
+    expect(settings).toHaveTextContent('At present they change nothing.')
+  })
+
+  it('states every limit', async () => {
+    await show()
+    const limits = part('What this report does not prove')
+    for (const line of [
+      'not a record of where a single request went',
+      'chat completions and embeddings',
+      'through an alias or a more specific name',
+      'File uploads are not checked.',
+      'token ids',
+      'Tool calls over MCP are not covered.',
+    ]) {
+      expect(limits).toHaveTextContent(line)
+    }
+    expect(part('What is counted')).toHaveTextContent('best effort')
+    expect(part('What is counted')).toHaveTextContent('The running hour is not part of a report.')
+  })
+
+  it('says that a period is empty', async () => {
+    await show({ period: { from: '2026-12-22T00:00:00Z', to: '2026-12-22T00:00:00Z' } })
+    expect(part('Summary')).toHaveTextContent('The period is empty')
+    expect(part('Replaced values')).toHaveTextContent('The period is empty')
+    expect(part('Summary')).not.toHaveTextContent('0 values were replaced')
+    expect(document.title).toBe('Data protection report - Acme - 2026-12-22 to 2026-12-22')
   })
 
   it('shows counts, deleted and missing teams, truncation, retention and the model digest', async () => {
-    const long = 'a-very-long-model-name-'.repeat(10)
+    const long = 'x'.repeat(200)
     const base = report()
-    stubFetch({
-      report: () => ({
-        status: 200,
-        body: report({
-          detections: {
-            total: 1234,
-            by_type: [{ type: 'EMAIL', count: 1000 }, { type: 'NEW_KIND', count: 234 }],
-            by_team: [
-              { team_id: 't9', name: 'Old', deleted: true, count: 1000 },
-              { team_id: '', name: '', deleted: false, count: 234 },
-            ],
-            by_model: [{ model: long, count: 1234 }],
-            teams_truncated: true,
-            models_truncated: true,
-          },
-          name_recognition: { configured: true, source: 'catalog', model_id: 'distil', digest: 'sha256:abc' },
-          counting: { ...base.counting, retention_days: 90, period_exceeds_retention: true },
-        }),
-      }),
+    await show({
+      detections: {
+        total: 1234,
+        by_type: [{ type: 'EMAIL', count: 1000 }, { type: 'NEW_KIND', count: 234 }],
+        by_team: [
+          { team_id: 't9', name: 'Old', deleted: true, count: 1000 },
+          { team_id: '', name: '', deleted: false, count: 234 },
+        ],
+        by_model: [{ model: long, count: 1234 }],
+        teams_truncated: true,
+        models_truncated: true,
+      },
+      name_recognition: { configured: true, source: 'catalog', model_id: 'distil', digest: 'sha256:abc' },
+      counting: { ...base.counting, retention_days: 90, period_exceeds_retention: true },
     })
-    renderAt('/org/privacy/report')
-    await loaded()
 
     const counts = part('Replaced values')
     expect(counts).toHaveTextContent('1,234 replacements in total.')
@@ -356,7 +484,8 @@ describe('report content', () => {
     expect(counts).toHaveTextContent('NEW_KIND')
     expect(counts).toHaveTextContent('Old (deleted)')
     expect(counts).toHaveTextContent('No team')
-    expect(counts).toHaveTextContent(long)
+    // An unbroken name may wrap anywhere, also on paper.
+    expect(within(counts).getByText(long)).toHaveClass('wrap-anywhere')
     expect(within(counts).getAllByText(/Please note/)).toHaveLength(2)
     expect(part('Summary')).toHaveTextContent('Counts are deleted after 90 days')
     expect(part('Name recognition model')).toHaveTextContent('distil')
@@ -364,20 +493,14 @@ describe('report content', () => {
   })
 
   it('does not name the model of a custom setup', async () => {
-    stubFetch({
-      report: () => ({ status: 200, body: report({ name_recognition: { configured: true, source: 'custom' } }) }),
-    })
-    renderAt('/org/privacy/report')
-    await loaded()
+    await show({ name_recognition: { configured: true, source: 'custom' } })
     expect(part('Name recognition model')).toHaveTextContent('provided by the operator')
   })
 
   it('never asks for or shows term lists', async () => {
     const leaky = report() as PIIReport & { policy: { always_mask?: unknown } }
     leaky.policy.always_mask = [{ term: 'Zanzibar Secret', type: 'NAME' }]
-    stubFetch({ report: () => ({ status: 200, body: leaky }) })
-    renderAt('/org/privacy/report')
-    await loaded()
+    await show(leaky)
     expect(document.body.textContent).not.toContain('Zanzibar')
     expect(requests.some((r) => r.url.includes('pii-policy'))).toBe(false)
   })
