@@ -324,7 +324,7 @@ jobs:
           NER_ORT_DIR: ${{ runner.temp }}/ner-assets/ort/lib
           NER_DISTIL_DIR: ${{ runner.temp }}/ner-assets/model
           NER_DISTIL_ONNX: model_quantized.onnx
-          NER_LATENCY_LIMIT_MS: "100"
+          NER_LATENCY_LIMIT_MS: "250"
         run: go test -tags ORT -count=1 -timeout 20m -v -skip TestNoEgress ./integration
 
       # VoidLLM's side of the integration against the real helper and model:

@@ -33,9 +33,26 @@ const postgresTestDSNEnv = "VOIDLLM_TEST_POSTGRES_DSN"
 // fully migrated PostgreSQL schema on the server addressed by that DSN.
 func forEachDialect(t *testing.T, fn func(t *testing.T, d *db.DB)) {
 	t.Helper()
+	runDialects(t, true, fn)
+}
+
+// forEachDialectSerial is forEachDialect with the dialects run one after the
+// other. A test that is not itself parallel and asserts exact deltas of the
+// process-wide metrics needs it: parallel tests only run after every serial
+// one has finished, so nothing else moves the counters meanwhile.
+func forEachDialectSerial(t *testing.T, fn func(t *testing.T, d *db.DB)) {
+	t.Helper()
+	runDialects(t, false, fn)
+}
+
+// runDialects runs fn once per configured dialect.
+func runDialects(t *testing.T, parallel bool, fn func(t *testing.T, d *db.DB)) {
+	t.Helper()
 
 	t.Run("sqlite", func(t *testing.T) {
-		t.Parallel()
+		if parallel {
+			t.Parallel()
+		}
 		dsn := "file:" + sanitizeDSNName(t.Name()) + "?mode=memory&cache=private"
 		fn(t, openTestDB(t, dsn))
 	})
@@ -46,7 +63,9 @@ func forEachDialect(t *testing.T, fn func(t *testing.T, d *db.DB)) {
 	}
 
 	t.Run("postgres", func(t *testing.T) {
-		t.Parallel()
+		if parallel {
+			t.Parallel()
+		}
 		fn(t, openMigratedPostgresDB(t, dsn))
 	})
 }

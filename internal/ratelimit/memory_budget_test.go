@@ -545,9 +545,9 @@ func TestMemoryBudgetCounter_ConcurrentAddAndCheck(t *testing.T) {
 // clock jumps from the last second of March to the first second of April, so
 // both the daily and the monthly window roll over under contention. Every
 // Add that was stamped with the new window must be counted in it, exactly.
+// It is not parallel: its busy goroutines would starve the tests whose Redis
+// calls have deadlines.
 func TestMemoryBudgetCounter_RolloverLosesNoIncrements(t *testing.T) {
-	t.Parallel()
-
 	const (
 		rounds     = 300
 		goroutines = 16
@@ -619,9 +619,9 @@ func TestMemoryBudgetCounter_RolloverLosesNoIncrements(t *testing.T) {
 // concurrent Adds that arrive right after a month rollover, when every entry
 // is stale and eligible for eviction. No Add may end up in an entry that was
 // evicted.
+// It is not parallel: its busy goroutines would starve the tests whose Redis
+// calls have deadlines.
 func TestMemoryBudgetCounter_EvictStaleLosesNoIncrements(t *testing.T) {
-	t.Parallel()
-
 	const (
 		rounds     = 200
 		goroutines = 8

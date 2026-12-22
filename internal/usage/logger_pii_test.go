@@ -95,7 +95,7 @@ func TestFlush_PIIOnlyEvent(t *testing.T) {
 // rolls back the events nor usage_hourly, is logged and counted, and later
 // flushes work again.
 func TestFlush_PIIRollupFailureKeepsUsage(t *testing.T) {
-	forEachDialect(t, func(t *testing.T, d *db.DB) {
+	forEachDialectSerial(t, func(t *testing.T, d *db.DB) {
 		l := newTestLogger(d, defaultCfg())
 		ev := makeEvent()
 		ev.CreatedAt = time.Now().UTC()

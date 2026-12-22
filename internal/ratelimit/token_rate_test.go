@@ -421,14 +421,20 @@ func TestTokenRate_RedisOutageDegradesToLocalCounters(t *testing.T) {
 		t.Fatalf("first check during outage: %v", err)
 	}
 
-	// Later requests do not wait on Redis: 200 checks and adds are quick.
-	start := time.Now()
+	// Later requests do not go to Redis at all, even once it answers again:
+	// the backoff has not passed on the checker's clock.
+	restartRedis(t, mr, client)
+	mr.SetTime(tpmNow)
+	// From here on Redis is up: a slow machine must not degrade the checker
+	// again.
+	rc.callTimeout = 10 * time.Second
+	before := mr.CommandCount()
 	for i := 0; i < 100; i++ {
 		_ = rc.CheckTokenRate(tpmScopes, l)
 		rc.AddTokens(tpmScopes, mask, 1)
 	}
-	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
-		t.Errorf("200 calls while degraded took %v, want no Redis wait", elapsed)
+	if got := mr.CommandCount(); got != before {
+		t.Errorf("redis saw %d commands for 200 calls while degraded, want 0", got-before)
 	}
 
 	// Enforcement continues locally: 100 tokens were added.
@@ -444,10 +450,8 @@ func TestTokenRate_RedisOutageDegradesToLocalCounters(t *testing.T) {
 		t.Errorf("WARN lines = %d, want exactly 1 for the outage\n%s", n, logs.buf.String())
 	}
 
-	// Redis comes back; after the backoff one request probes it and the
-	// checker returns to Redis with a single recovery log.
-	restartRedis(t, mr, client)
-	mr.SetTime(tpmNow)
+	// After the backoff one request probes Redis and the checker returns to
+	// it with a single recovery log.
 	clock.Add(degradedBackoff + time.Second)
 	next := clock.Now()
 	if err := rc.CheckTokenRate(tpmScopes, l); err != nil {
@@ -530,6 +534,8 @@ func TestRedisOutage_TPMOnlyKeyLogsOneWarnAndNoFalseRecovery(t *testing.T) {
 
 	// Recovery is only reported after a Redis call succeeded.
 	restartRedis(t, mr, client)
+	// A slow machine must not fail the probe now that Redis is up.
+	rc.callTimeout = 10 * time.Second
 	mr.SetTime(clock.Now())
 	clock.Add(degradedBackoff)
 	if err := rc.CheckRate(tpmScopes, l); err != nil {

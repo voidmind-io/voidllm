@@ -644,14 +644,14 @@ func TestUserToolCache_SnapshotHonoursExpiry(t *testing.T) {
 	t.Parallel()
 	c := mcp.NewUserToolCache(func(context.Context, string, string) (*mcp.ToolListing, error) {
 		return &mcp.ToolListing{Tools: []mcp.Tool{{Name: "t"}}}, nil
-	}, 40*time.Millisecond, 0)
+	}, time.Hour, 0)
 	if _, err := c.GetTools(context.Background(), "s", "u"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := c.Snapshot("s", "u"); !ok || c.ToolCount("s", "u") != 1 {
 		t.Fatal("a fresh entry is not served")
 	}
-	time.Sleep(80 * time.Millisecond)
+	mcp.AgeUserToolEntriesForTest(c, time.Hour)
 	if _, ok := c.Snapshot("s", "u"); ok || c.ToolCount("s", "u") != 0 {
 		t.Error("an expired entry is still served")
 	}
