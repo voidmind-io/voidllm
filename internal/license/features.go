@@ -36,6 +36,10 @@ const (
 	// Redis state (distributed rate limits, shared budgets, cache
 	// invalidation).
 	FeatureMultiInstance = "multi_instance"
+
+	// FeaturePIIGovernance enables per-organization and per-team PII
+	// policies that change at runtime. Pro and Enterprise licenses carry it.
+	FeaturePIIGovernance = "pii_governance"
 )
 
 // CommunityMaxOrgs is the maximum number of organizations permitted on the
@@ -103,5 +107,6 @@ func AllFeatures() []string {
 		FeatureCostReports,
 		FeatureFallbackChains,
 		FeatureMultiInstance,
+		FeaturePIIGovernance,
 	}
 }

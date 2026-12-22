@@ -5588,6 +5588,246 @@ const docTemplate = `{
                 }
             }
         },
+        "/orgs/{org_id}/pii-policy": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the stored PII policy of the organization, the global settings it inherits, the effective result and which fields are locked by the global configuration. Without the pii_governance license feature the policy is shown read-only and active is false.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pii"
+                ],
+                "summary": "Get organization PII policy",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Organization ID",
+                        "name": "org_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.piiPolicyResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Replaces the PII policy of the organization. Requires the pii_governance license feature. The global configuration is a floor: an organization cannot turn PII off, or a rule family off, when it is on globally. Term lists are stored encrypted.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pii"
+                ],
+                "summary": "Set organization PII policy",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Organization ID",
+                        "name": "org_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Policy document",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Policy"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.piiPolicyResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Removes the PII policy of the organization. Requires the pii_governance license feature. The global configuration applies afterwards.",
+                "tags": [
+                    "pii"
+                ],
+                "summary": "Delete organization PII policy",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Organization ID",
+                        "name": "org_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/orgs/{org_id}/pii-policy/effective": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the PII policy that applies to the organization: global settings merged with the organization policy. Members see term lists as counts only.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pii"
+                ],
+                "summary": "Get effective organization PII policy",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Organization ID",
+                        "name": "org_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.piiEffectiveResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/orgs/{org_id}/service-accounts": {
             "get": {
                 "security": [
@@ -8041,6 +8281,246 @@ const docTemplate = `{
                 }
             }
         },
+        "/teams/{team_id}/pii-policy": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the stored PII policy of the team, what it inherits from the global configuration and the organization, the effective result and which fields are locked. Term lists owned by the organization are shown as counts unless the caller is an organization admin. Without the pii_governance license feature the policy is shown read-only and active is false.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pii"
+                ],
+                "summary": "Get team PII policy",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Team ID",
+                        "name": "team_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.piiPolicyResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy can only tighten: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). it may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. It cannot set never_mask or the context rule.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pii"
+                ],
+                "summary": "Set team PII policy",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Team ID",
+                        "name": "team_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Policy document",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Policy"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.piiPolicyResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Removes the PII policy of the team. Requires the pii_governance license feature and an organization admin, because removing a policy loosens it. The organization policy applies afterwards.",
+                "tags": [
+                    "pii"
+                ],
+                "summary": "Delete team PII policy",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Team ID",
+                        "name": "team_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/teams/{team_id}/pii-policy/effective": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the PII policy that applies to requests of the team: global settings merged with the organization and team policies. Term lists are shown as counts only, except to organization admins.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pii"
+                ],
+                "summary": "Get effective team PII policy",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Team ID",
+                        "name": "team_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.piiEffectiveResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/usage": {
             "get": {
                 "security": [
@@ -8593,6 +9073,193 @@ const docTemplate = `{
                 },
                 "tool_count": {
                     "description": "ToolCount is the number of tools reported by the server during the most\nrecent successful tools/list probe. Zero when no probe has succeeded yet.",
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_voidmind-io_voidllm_internal_piipolicy.NER": {
+            "type": "object",
+            "properties": {
+                "common_word_min_score": {
+                    "description": "CommonWordMinScore is the score from which a name made of everyday\nwords is kept.",
+                    "type": "number"
+                },
+                "context_rule": {
+                    "description": "ContextRule reports whether the determiner context rule is on.",
+                    "type": "boolean"
+                },
+                "min_score": {
+                    "description": "MinScore is the minimum model score of a span.",
+                    "type": "number"
+                }
+            }
+        },
+        "github_com_voidmind-io_voidllm_internal_piipolicy.NERPolicy": {
+            "type": "object",
+            "properties": {
+                "common_word_min_score": {
+                    "description": "CommonWordMinScore is the score from which a name made of everyday words\nis kept, in (0, 1].",
+                    "type": "number"
+                },
+                "context_rule": {
+                    "description": "ContextRule switches the determiner context rule. Organization only.",
+                    "type": "boolean"
+                },
+                "min_score": {
+                    "description": "MinScore is the minimum model score of a span, in (0, 1]. A lower value\nmeans higher sensitivity.",
+                    "type": "number"
+                }
+            }
+        },
+        "github_com_voidmind-io_voidllm_internal_piipolicy.Policy": {
+            "type": "object",
+            "properties": {
+                "always_mask": {
+                    "description": "AlwaysMask lists terms that are always masked. Additive across levels.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Term"
+                    }
+                },
+                "enabled": {
+                    "description": "Enabled switches PII anonymization on. It can only turn it on.",
+                    "type": "boolean"
+                },
+                "ner": {
+                    "description": "NER tunes the model based detection.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.NERPolicy"
+                        }
+                    ]
+                },
+                "never_mask": {
+                    "description": "NeverMask lists words that model and name hits never cover. Organization\nonly.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "rules": {
+                    "description": "Rules switches the rule families.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.RulesPolicy"
+                        }
+                    ]
+                }
+            }
+        },
+        "github_com_voidmind-io_voidllm_internal_piipolicy.Rules": {
+            "type": "object",
+            "properties": {
+                "checksums": {
+                    "description": "Checksums is the validated identifier family.",
+                    "type": "boolean"
+                },
+                "german_ids": {
+                    "description": "GermanIDs is the German, Swiss and Austrian identifier family.",
+                    "type": "boolean"
+                },
+                "ip_addresses": {
+                    "description": "IPAddresses is the IP address family.",
+                    "type": "boolean"
+                },
+                "names": {
+                    "description": "Names is the name rule family.",
+                    "type": "boolean"
+                }
+            }
+        },
+        "github_com_voidmind-io_voidllm_internal_piipolicy.RulesPolicy": {
+            "type": "object",
+            "properties": {
+                "checksums": {
+                    "description": "Checksums switches the validated identifiers (IBAN, card numbers).",
+                    "type": "boolean"
+                },
+                "german_ids": {
+                    "description": "GermanIDs switches the German, Swiss and Austrian identifiers.",
+                    "type": "boolean"
+                },
+                "ip_addresses": {
+                    "description": "IPAddresses switches IP address detection.",
+                    "type": "boolean"
+                },
+                "names": {
+                    "description": "Names switches the name rules.",
+                    "type": "boolean"
+                }
+            }
+        },
+        "github_com_voidmind-io_voidllm_internal_piipolicy.Term": {
+            "type": "object",
+            "properties": {
+                "term": {
+                    "description": "Term is the word or phrase, matched case-insensitively as a whole word.",
+                    "type": "string"
+                },
+                "type": {
+                    "description": "Type is NAME, ORG, LOCATION or CUSTOM.",
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_voidmind-io_voidllm_internal_piipolicy.View": {
+            "type": "object",
+            "properties": {
+                "always_mask": {
+                    "description": "AlwaysMask lists the always_mask terms; omitted for non-admins.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Term"
+                    }
+                },
+                "always_mask_count": {
+                    "description": "AlwaysMaskCount is the number of always_mask terms.",
+                    "type": "integer"
+                },
+                "enabled": {
+                    "description": "Enabled reports whether PII anonymization applies.",
+                    "type": "boolean"
+                },
+                "ner": {
+                    "description": "NER holds the model thresholds in force.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.NER"
+                        }
+                    ]
+                },
+                "never_mask": {
+                    "description": "NeverMask lists the never_mask terms; omitted for non-admins.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "never_mask_count": {
+                    "description": "NeverMaskCount is the number of never_mask terms.",
+                    "type": "integer"
+                },
+                "org_version": {
+                    "description": "OrgVersion is the version of the org policy, 0 when there is none.",
+                    "type": "integer"
+                },
+                "rules": {
+                    "description": "Rules is the set of rule families in force.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Rules"
+                        }
+                    ]
+                },
+                "scope": {
+                    "description": "Scope is the most specific layer that applies.",
+                    "type": "string"
+                },
+                "team_version": {
+                    "description": "TeamVersion is the version of the team policy, 0 when there is none.",
                     "type": "integer"
                 }
             }
@@ -10889,6 +11556,91 @@ const docTemplate = `{
                 },
                 "owner_user_id": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.piiEffectiveResponse": {
+            "type": "object",
+            "properties": {
+                "active": {
+                    "description": "Active reports whether the proxy enforces stored policies.",
+                    "type": "boolean"
+                },
+                "effective": {
+                    "description": "Effective is the policy that applies to requests of the scope. Term\nlists are shown as counts unless the caller may manage them.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View"
+                        }
+                    ]
+                }
+            }
+        },
+        "internal_api_admin.piiPolicyResponse": {
+            "type": "object",
+            "properties": {
+                "active": {
+                    "description": "Active reports whether the proxy enforces stored policies. It is false\nwithout the pii_governance license feature: the stored policy is kept\nand shown read-only, but the global configuration applies.",
+                    "type": "boolean"
+                },
+                "configured": {
+                    "description": "Configured reports whether a policy is stored for this scope.",
+                    "type": "boolean"
+                },
+                "effective": {
+                    "description": "Effective is the policy that applies to requests of this scope.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View"
+                        }
+                    ]
+                },
+                "inherited": {
+                    "description": "Inherited is the effective policy of the level above: the global\nconfiguration for an org, global merged with the org policy for a team.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View"
+                        }
+                    ]
+                },
+                "locked_by": {
+                    "description": "LockedBy maps a field path to the level that fixes it (\"global\" or\n\"org\"), so a client can show which settings this scope cannot change.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "org_id": {
+                    "description": "OrgID is the organization the policy belongs to.",
+                    "type": "string"
+                },
+                "policy": {
+                    "description": "Policy is the stored policy document of this scope.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Policy"
+                        }
+                    ]
+                },
+                "scope": {
+                    "description": "Scope is \"org\" or \"team\".",
+                    "type": "string"
+                },
+                "team_id": {
+                    "description": "TeamID is set for a team policy.",
+                    "type": "string"
+                },
+                "updated_at": {
+                    "description": "UpdatedAt is the time of the last write (UTC).",
+                    "type": "string"
+                },
+                "updated_by": {
+                    "description": "UpdatedBy is the user of the last write.",
+                    "type": "string"
+                },
+                "version": {
+                    "description": "Version is the policy's write counter, 0 when none is stored.",
+                    "type": "integer"
                 }
             }
         },

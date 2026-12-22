@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"embed"
 	"fmt"
+	"github.com/voidmind-io/voidllm/internal/piipolicy"
 	"io"
 	"io/fs"
 	"os"
@@ -84,6 +85,10 @@ type GazetteerOptions struct {
 	// terms alike, so an operator who writes a short name in all caps
 	// ("LI") gets exact-case matching for it.
 	CaseInsensitive bool
+	// FullyCaseInsensitive turns off the exact-case rule for short all-caps
+	// terms, so every term matches in any case. It is for operator and policy
+	// terms; the shipped packs keep the rule they were designed with.
+	FullyCaseInsensitive bool
 }
 
 // GazetteerDetector finds PII spans using a set of gazetteer term lists.
@@ -132,6 +137,16 @@ func exactCaseAbbreviation(term string) bool {
 		}
 	}
 	return hasUpper
+}
+
+// foldWith folds s for matching under opts: simple case folding when
+// FullyCaseInsensitive is set, the per-rune lower casing otherwise. Both keep
+// one output rune per input rune.
+func foldWith(opts GazetteerOptions, s string) string {
+	if opts.FullyCaseInsensitive {
+		return piipolicy.Fold(s)
+	}
+	return foldRunes(s)
 }
 
 // foldRunes lowercases s one rune at a time using unicode.ToLower, guaranteeing
@@ -203,10 +218,10 @@ func NewGazetteerDetector(gazes []Gazetteer, opts GazetteerOptions) (*GazetteerD
 			}
 			norm := raw
 			if opts.CaseInsensitive {
-				norm = foldRunes(raw)
+				norm = foldWith(opts, raw)
 			}
 			exact := ""
-			if opts.CaseInsensitive && exactCaseAbbreviation(raw) {
+			if opts.CaseInsensitive && !opts.FullyCaseInsensitive && exactCaseAbbreviation(raw) {
 				exact = raw
 			}
 			k := termKey{norm: norm, exact: exact, typ: g.Type}
@@ -262,7 +277,9 @@ func (d *GazetteerDetector) Find(text string) ([]Span, error) {
 }
 
 // mergeSpans combines two span lists into one list without overlaps: the
-// leftmost span wins, ties go to the longest.
+// leftmost span wins, ties go to the longest. It joins term matches with the
+// word-level spans of the name lexicon and keeps the behavior of the name
+// detection; only overlapping term matches are merged to a union (findTerms).
 func mergeSpans(a, b []Span) []Span {
 	all := make([]Span, 0, len(a)+len(b))
 	all = append(all, a...)
@@ -305,7 +322,7 @@ func (d *GazetteerDetector) findTerms(text string) ([]Span, error) {
 	origRunes := []rune(text)
 	scanRunes := origRunes
 	if d.opts.CaseInsensitive {
-		scanRunes = []rune(foldRunes(text))
+		scanRunes = []rune(foldWith(d.opts, text))
 	}
 
 	// Build a rune-index → byte-offset mapping so matches can be converted
@@ -386,11 +403,18 @@ func (d *GazetteerDetector) findTerms(text string) ([]Span, error) {
 		return a.endRune > b.endRune
 	})
 
-	// Greedy non-overlapping selection, advancing cursor past each accepted match.
+	// Leftmost-longest selection. A match that overlaps the previous one
+	// extends it to the union, so no character of any matched term is left
+	// unmasked (a term that begins inside another one would otherwise be
+	// dropped together with its tail).
 	result := make([]Span, 0, len(filtered))
 	cursor := 0
 	for _, m := range filtered {
 		if m.startRune < cursor {
+			if m.endRune > cursor {
+				result[len(result)-1].End = runeByteStart[m.endRune]
+				cursor = m.endRune
+			}
 			continue
 		}
 		result = append(result, Span{

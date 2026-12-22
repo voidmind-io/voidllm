@@ -545,5 +545,16 @@ func (h *Handler) DeleteTeam(c fiber.Ctx) error {
 		go h.publishKeyInvalidations("delete team", hashes)
 	}
 
+	// The PII policy cache is refreshed only after the keys of the team are
+	// evicted and the eviction is published. A key that can still authenticate
+	// therefore still resolves the team's own policy until it is gone: the
+	// team policy never drops out under a key that is still accepted on this
+	// instance. On a peer the key eviction and the policy invalidation travel
+	// on separate channels, so a short window remains there in which a key of
+	// the deleted team resolves to the organization policy; the key is
+	// rejected as soon as the eviction arrives, and auth.Cacheable refuses it
+	// on every later reload.
+	h.refreshPIIPolicies(c)
+
 	return c.SendStatus(fiber.StatusNoContent)
 }

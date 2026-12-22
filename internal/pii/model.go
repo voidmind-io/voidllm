@@ -29,6 +29,15 @@ type ModelDetector interface {
 	Detect(ctx context.Context, orgID string, texts []string) ([][]ner.Span, error)
 }
 
+// ScopedModelDetector is a ModelDetector that takes per-call options: the
+// minimum score and the cache scope of the PII policy a request runs under.
+// ner.Service implements it.
+type ScopedModelDetector interface {
+	ModelDetector
+	// DetectWith is Detect under the given options.
+	DetectWith(ctx context.Context, orgID string, opts ner.DetectOptions, texts []string) ([][]ner.Span, error)
+}
+
 // ModelOptions tunes how model spans are merged with the rule based ones.
 type ModelOptions struct {
 	// Lexicon holds the collision data for the common word filter. A nil
@@ -296,7 +305,7 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 			send = append(send, t)
 		}
 	}
-	res, err := f.model.Detect(ctx, f.orgID, send)
+	res, err := f.detect(ctx, send)
 	if err != nil {
 		return nil, err
 	}
@@ -377,6 +386,17 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 	return &modelDetector{byText: byText, strict: strict, propagated: propagated}, nil
 }
 
+// detect runs the model on texts, with the per-request options of a policy
+// filter when the detector accepts them.
+func (f *Filter) detect(ctx context.Context, texts []string) ([][]ner.Span, error) {
+	if f.detectOpts != nil {
+		if sm, ok := f.model.(ScopedModelDetector); ok {
+			return sm.DetectWith(ctx, f.orgID, *f.detectOpts, texts)
+		}
+	}
+	return f.model.Detect(ctx, f.orgID, texts)
+}
+
 // minPropagatedRunes is the shortest name that is looked for in the other
 // texts of a request.
 const minPropagatedRunes = 3
@@ -395,6 +415,9 @@ func (f *Filter) filterModel(text string, spans []ner.Span, strict bool) ([]Span
 	for _, s := range spans {
 		if s.Start < 0 || s.Start >= s.End || s.End > len(text) {
 			return nil, fmt.Errorf("%w: %w", ErrDetectorUnavailable, errModelSpans)
+		}
+		if f.minScore > 0 && s.Score < f.minScore {
+			continue
 		}
 		if coveredBy(never, s.Start, s.End) {
 			continue

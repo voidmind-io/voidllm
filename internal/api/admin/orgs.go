@@ -492,6 +492,7 @@ func (h *Handler) DeleteOrg(c fiber.Ctx) error {
 	// The org's personal MCP servers were removed with it; evict them.
 	h.refreshMCPCaches(c.Context())
 	h.refreshKeyCaches(c.Context(), "delete org", auth.KeyInvalidationOrgPrefix+id)
+	h.refreshPIIPolicies(c)
 
 	return c.SendStatus(fiber.StatusNoContent)
 }

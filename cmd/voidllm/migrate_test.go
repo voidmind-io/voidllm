@@ -213,6 +213,8 @@ func seedTable(t *testing.T, sqlDB *sql.DB, table string, minimal bool) {
 			args[i] = "2026-01-02 03:04:05.123456+00"
 		case c.name == "kind":
 			args[i] = "webhook"
+		case table == "pii_policies" && c.name == "scope":
+			args[i] = "team"
 		case strings.HasSuffix(c.name, "_at"):
 			args[i] = "2026-01-02T03:04:05Z"
 		case strings.Contains(strings.ToUpper(c.typ), "INT"):

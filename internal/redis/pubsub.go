@@ -32,6 +32,10 @@ const (
 	// ChannelAliases is published when any model alias changes.
 	// Subscribers should reload the full alias cache from the database.
 	ChannelAliases = "invalidate:aliases"
+
+	// ChannelPII is published when an org or team PII policy changes.
+	// Subscribers should reload the full policy cache from the database.
+	ChannelPII = "invalidate:pii"
 )
 
 // PublishInvalidation sends a cache invalidation message to the given channel.
@@ -41,7 +45,7 @@ func (c *Client) PublishInvalidation(ctx context.Context, channel, payload strin
 	return c.rdb.Publish(ctx, c.keyPrefix+channel, payload).Err()
 }
 
-// SubscribeInvalidations blocks, receiving messages from all four invalidation
+// SubscribeInvalidations blocks, receiving messages from all invalidation
 // channels, and calls handler for each message received. The channel argument
 // passed to handler has the key prefix stripped so callers can compare against
 // the Channel* constants directly. The function returns when ctx is canceled,
@@ -52,6 +56,7 @@ func (c *Client) SubscribeInvalidations(ctx context.Context, log *slog.Logger, h
 		c.keyPrefix + ChannelModels,
 		c.keyPrefix + ChannelAccess,
 		c.keyPrefix + ChannelAliases,
+		c.keyPrefix + ChannelPII,
 	}
 
 	sub := c.rdb.Subscribe(ctx, channels...)

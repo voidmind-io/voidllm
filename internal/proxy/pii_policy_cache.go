@@ -1,0 +1,126 @@
+package proxy
+
+import (
+	"context"
+	"sync"
+
+	"github.com/voidmind-io/voidllm/internal/piipolicy"
+)
+
+// teamPolicy is the resolved policy of one team and the org it belongs to.
+type teamPolicy struct {
+	orgID string
+	eff   *piipolicy.Effective
+}
+
+// PIIPolicyCache holds the effective PII policy of every org and team that has
+// a stored policy, so the proxy resolves a request's policy without a database
+// query. Effective policies are computed on Load, never per request. A key's
+// org or team without a stored policy resolves to the global policy.
+type PIIPolicyCache struct {
+	global    piipolicy.Global
+	globalEff *piipolicy.Effective
+
+	mu sync.RWMutex
+	// mark is the database mark of the installed snapshot; marked is false
+	// until a snapshot that carries one was installed.
+	mark   piipolicy.Snapshot
+	marked bool
+	orgs   map[string]*piipolicy.Effective
+	team   map[string]teamPolicy
+}
+
+// NewPIIPolicyCache returns a cache that resolves everything to the global
+// policy until Load is called.
+func NewPIIPolicyCache(global piipolicy.Global) *PIIPolicyCache {
+	return &PIIPolicyCache{
+		global:    global,
+		globalEff: piipolicy.GlobalEffective(global),
+		orgs:      make(map[string]*piipolicy.Effective),
+		team:      make(map[string]teamPolicy),
+	}
+}
+
+// Global returns the global policy, the floor of every effective policy.
+func (c *PIIPolicyCache) Global() piipolicy.Global { return c.global }
+
+// Load installs entries unconditionally. It is for callers that hold the
+// state themselves (tests); reloads from the database use Reload.
+func (c *PIIPolicyCache) Load(entries []piipolicy.Entry) {
+	c.install(piipolicy.Snapshot{Entries: entries}, false)
+}
+
+// Reload reads a snapshot and installs it unless it is older than the one
+// installed. The snapshot carries the database mark it was read at, so the
+// order of the reads decides nothing: a slow reader that read after a commit
+// still wins over a fast one that read before it. A fetch error leaves the
+// cache as it is and is returned.
+func (c *PIIPolicyCache) Reload(ctx context.Context, fetch func(context.Context) (piipolicy.Snapshot, error)) error {
+	snap, err := fetch(ctx)
+	if err != nil {
+		return err
+	}
+	c.install(snap, true)
+	return nil
+}
+
+// install recomputes every effective policy from the snapshot and swaps them
+// in. A snapshot that carries a mark must not be older than the installed one.
+func (c *PIIPolicyCache) install(snap piipolicy.Snapshot, marked bool) {
+	entries := snap.Entries
+	orgLayers := make(map[string]*piipolicy.Layer)
+	for _, e := range entries {
+		if e.TeamID == "" {
+			layer := e.Layer
+			orgLayers[e.OrgID] = &layer
+		}
+	}
+	orgs := make(map[string]*piipolicy.Effective, len(orgLayers))
+	for orgID, layer := range orgLayers {
+		orgs[orgID] = piipolicy.Merge(c.global, layer, nil)
+	}
+	teams := make(map[string]teamPolicy)
+	for _, e := range entries {
+		if e.TeamID == "" {
+			continue
+		}
+		layer := e.Layer
+		teams[e.TeamID] = teamPolicy{orgID: e.OrgID, eff: piipolicy.Merge(c.global, orgLayers[e.OrgID], &layer)}
+	}
+
+	c.mu.Lock()
+	if !marked || !c.marked || snap.NotOlderThan(c.mark) {
+		c.mark, c.marked = snap, marked
+		c.orgs = orgs
+		c.team = teams
+	}
+	c.mu.Unlock()
+}
+
+// Resolve returns the effective policy for a key of orgID acting for teamID
+// (empty for a key without a team). When licensed is false stored policies are
+// ignored and the global policy applies; they stay in the cache untouched. The
+// result is shared and must not be modified.
+func (c *PIIPolicyCache) Resolve(orgID, teamID string, licensed bool) *piipolicy.Effective {
+	if !licensed {
+		return c.globalEff
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if teamID != "" {
+		if t, ok := c.team[teamID]; ok && t.orgID == orgID {
+			return t.eff
+		}
+	}
+	if eff, ok := c.orgs[orgID]; ok {
+		return eff
+	}
+	return c.globalEff
+}
+
+// Len returns the number of cached org and team policies.
+func (c *PIIPolicyCache) Len() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return len(c.orgs) + len(c.team)
+}

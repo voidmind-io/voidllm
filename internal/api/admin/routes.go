@@ -188,6 +188,18 @@ func RegisterRoutes(app *fiber.App, handler *Handler, keyCache *cache.Cache[stri
 	// Budget alert channels — org_admin and above; the handlers also enforce the
 	// org boundary. The static "events" path cannot collide with the :id routes
 	// because they use different methods.
+	// PII governance: per-org and per-team PII policies. Writes need the
+	// pii_governance license feature. The team routes check team membership in
+	// the handler.
+	api.Get("/orgs/:org_id/pii-policy", auth.RequireRole(auth.RoleOrgAdmin), handler.GetOrgPIIPolicy)
+	api.Put("/orgs/:org_id/pii-policy", auth.RequireRole(auth.RoleOrgAdmin), handler.PutOrgPIIPolicy)
+	api.Delete("/orgs/:org_id/pii-policy", auth.RequireRole(auth.RoleOrgAdmin), handler.DeleteOrgPIIPolicy)
+	api.Get("/orgs/:org_id/pii-policy/effective", auth.RequireRole(auth.RoleMember), handler.GetOrgPIIEffective)
+	api.Get("/teams/:team_id/pii-policy", auth.RequireRole(auth.RoleTeamAdmin), handler.GetTeamPIIPolicy)
+	api.Put("/teams/:team_id/pii-policy", auth.RequireRole(auth.RoleTeamAdmin), handler.PutTeamPIIPolicy)
+	api.Delete("/teams/:team_id/pii-policy", auth.RequireRole(auth.RoleTeamAdmin), handler.DeleteTeamPIIPolicy)
+	api.Get("/teams/:team_id/pii-policy/effective", auth.RequireRole(auth.RoleMember), handler.GetTeamPIIEffective)
+
 	api.Get("/orgs/:org_id/budget-alerts", auth.RequireRole(auth.RoleOrgAdmin), handler.ListBudgetAlertChannels)
 	api.Post("/orgs/:org_id/budget-alerts", auth.RequireRole(auth.RoleOrgAdmin), handler.CreateBudgetAlertChannel)
 	api.Get("/orgs/:org_id/budget-alerts/events", auth.RequireRole(auth.RoleOrgAdmin), handler.ListBudgetAlertEvents)

@@ -14,6 +14,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"github.com/voidmind-io/voidllm/internal/pii/ner"
 )
 
 // maxPIIMappings is the maximum number of unique PII-to-pseudonym mappings
@@ -63,6 +65,9 @@ type Engine struct {
 	// model is the optional model based detector, see WithModel.
 	model     ModelDetector
 	modelOpts ModelOptions
+	// families and the fields below serve per-policy filters, see
+	// NewFilterWithPolicy.
+	families policyFamilies
 }
 
 // NewEngine constructs an Engine from a pre-derived pseudonym secret and
@@ -121,6 +126,12 @@ type Filter struct {
 	detectors []Detector
 	model     ModelDetector
 	modelOpts ModelOptions
+	// detectOpts, when set, carries the per-request model options of a policy
+	// filter: the minimum score and the cache scope.
+	detectOpts *ner.DetectOptions
+	// minScore, when above zero, drops model spans below it. It enforces the
+	// policy threshold for detectors that cannot take per-call options.
+	minScore float64
 	// fwd maps (type + NUL + NORMALIZED value) to their pseudonyms, ensuring
 	// that semantically equivalent values (e.g. email addresses differing only
 	// in case) always map to the same pseudonym. Using the normalized form as

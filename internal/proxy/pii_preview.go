@@ -194,7 +194,16 @@ func (p *ProxyHandler) PIIPreview(c fiber.Ctx) error {
 		return err
 	}
 
-	if p.PIIEngine == nil {
+	var filter *pii.Filter
+	if p.PIIEngine != nil {
+		var filterErr error
+		filter, filterErr = p.newPIIFilter(keyInfo)
+		if filterErr != nil {
+			return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
+				"pii_policy", "request rejected by PII policy")
+		}
+	}
+	if filter == nil {
 		resp := newPIIPreviewResponse(false, PIIPreviewReasonDisabled)
 		resp.Coverage = PIIPreviewCoverageNone
 		return c.JSON(resp)
@@ -220,11 +229,6 @@ func (p *ProxyHandler) PIIPreview(c fiber.Ctx) error {
 		return c.JSON(resp)
 	}
 
-	orgID := ""
-	if keyInfo != nil {
-		orgID = keyInfo.OrgID
-	}
-	filter := p.PIIEngine.NewFilter(orgID)
 	anon, err := anonymizeBody(c.Context(), filter, formatChat, body)
 	if err != nil {
 		if errors.Is(err, pii.ErrDetectorUnavailable) {

@@ -71,6 +71,145 @@ definitions:
           recent successful tools/list probe. Zero when no probe has succeeded yet.
         type: integer
     type: object
+  github_com_voidmind-io_voidllm_internal_piipolicy.NER:
+    properties:
+      common_word_min_score:
+        description: |-
+          CommonWordMinScore is the score from which a name made of everyday
+          words is kept.
+        type: number
+      context_rule:
+        description: ContextRule reports whether the determiner context rule is on.
+        type: boolean
+      min_score:
+        description: MinScore is the minimum model score of a span.
+        type: number
+    type: object
+  github_com_voidmind-io_voidllm_internal_piipolicy.NERPolicy:
+    properties:
+      common_word_min_score:
+        description: |-
+          CommonWordMinScore is the score from which a name made of everyday words
+          is kept, in (0, 1].
+        type: number
+      context_rule:
+        description: ContextRule switches the determiner context rule. Organization
+          only.
+        type: boolean
+      min_score:
+        description: |-
+          MinScore is the minimum model score of a span, in (0, 1]. A lower value
+          means higher sensitivity.
+        type: number
+    type: object
+  github_com_voidmind-io_voidllm_internal_piipolicy.Policy:
+    properties:
+      always_mask:
+        description: AlwaysMask lists terms that are always masked. Additive across
+          levels.
+        items:
+          $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Term'
+        type: array
+      enabled:
+        description: Enabled switches PII anonymization on. It can only turn it on.
+        type: boolean
+      ner:
+        allOf:
+        - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.NERPolicy'
+        description: NER tunes the model based detection.
+      never_mask:
+        description: |-
+          NeverMask lists words that model and name hits never cover. Organization
+          only.
+        items:
+          type: string
+        type: array
+      rules:
+        allOf:
+        - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.RulesPolicy'
+        description: Rules switches the rule families.
+    type: object
+  github_com_voidmind-io_voidllm_internal_piipolicy.Rules:
+    properties:
+      checksums:
+        description: Checksums is the validated identifier family.
+        type: boolean
+      german_ids:
+        description: GermanIDs is the German, Swiss and Austrian identifier family.
+        type: boolean
+      ip_addresses:
+        description: IPAddresses is the IP address family.
+        type: boolean
+      names:
+        description: Names is the name rule family.
+        type: boolean
+    type: object
+  github_com_voidmind-io_voidllm_internal_piipolicy.RulesPolicy:
+    properties:
+      checksums:
+        description: Checksums switches the validated identifiers (IBAN, card numbers).
+        type: boolean
+      german_ids:
+        description: GermanIDs switches the German, Swiss and Austrian identifiers.
+        type: boolean
+      ip_addresses:
+        description: IPAddresses switches IP address detection.
+        type: boolean
+      names:
+        description: Names switches the name rules.
+        type: boolean
+    type: object
+  github_com_voidmind-io_voidllm_internal_piipolicy.Term:
+    properties:
+      term:
+        description: Term is the word or phrase, matched case-insensitively as a whole
+          word.
+        type: string
+      type:
+        description: Type is NAME, ORG, LOCATION or CUSTOM.
+        type: string
+    type: object
+  github_com_voidmind-io_voidllm_internal_piipolicy.View:
+    properties:
+      always_mask:
+        description: AlwaysMask lists the always_mask terms; omitted for non-admins.
+        items:
+          $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Term'
+        type: array
+      always_mask_count:
+        description: AlwaysMaskCount is the number of always_mask terms.
+        type: integer
+      enabled:
+        description: Enabled reports whether PII anonymization applies.
+        type: boolean
+      ner:
+        allOf:
+        - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.NER'
+        description: NER holds the model thresholds in force.
+      never_mask:
+        description: NeverMask lists the never_mask terms; omitted for non-admins.
+        items:
+          type: string
+        type: array
+      never_mask_count:
+        description: NeverMaskCount is the number of never_mask terms.
+        type: integer
+      org_version:
+        description: OrgVersion is the version of the org policy, 0 when there is
+          none.
+        type: integer
+      rules:
+        allOf:
+        - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Rules'
+        description: Rules is the set of rule families in force.
+      scope:
+        description: Scope is the most specific layer that applies.
+        type: string
+      team_version:
+        description: TeamVersion is the version of the team policy, 0 when there is
+          none.
+        type: integer
+    type: object
   github_com_voidmind-io_voidllm_internal_proxy.AvailableModel:
     properties:
       examples:
@@ -1912,6 +2051,69 @@ definitions:
         type: string
       owner_user_id:
         type: string
+    type: object
+  internal_api_admin.piiEffectiveResponse:
+    properties:
+      active:
+        description: Active reports whether the proxy enforces stored policies.
+        type: boolean
+      effective:
+        allOf:
+        - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View'
+        description: |-
+          Effective is the policy that applies to requests of the scope. Term
+          lists are shown as counts unless the caller may manage them.
+    type: object
+  internal_api_admin.piiPolicyResponse:
+    properties:
+      active:
+        description: |-
+          Active reports whether the proxy enforces stored policies. It is false
+          without the pii_governance license feature: the stored policy is kept
+          and shown read-only, but the global configuration applies.
+        type: boolean
+      configured:
+        description: Configured reports whether a policy is stored for this scope.
+        type: boolean
+      effective:
+        allOf:
+        - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View'
+        description: Effective is the policy that applies to requests of this scope.
+      inherited:
+        allOf:
+        - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.View'
+        description: |-
+          Inherited is the effective policy of the level above: the global
+          configuration for an org, global merged with the org policy for a team.
+      locked_by:
+        additionalProperties:
+          type: string
+        description: |-
+          LockedBy maps a field path to the level that fixes it ("global" or
+          "org"), so a client can show which settings this scope cannot change.
+        type: object
+      org_id:
+        description: OrgID is the organization the policy belongs to.
+        type: string
+      policy:
+        allOf:
+        - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Policy'
+        description: Policy is the stored policy document of this scope.
+      scope:
+        description: Scope is "org" or "team".
+        type: string
+      team_id:
+        description: TeamID is set for a team policy.
+        type: string
+      updated_at:
+        description: UpdatedAt is the time of the last write (UTC).
+        type: string
+      updated_by:
+        description: UpdatedBy is the user of the last write.
+        type: string
+      version:
+        description: Version is the policy's write counter, 0 when none is stored.
+        type: integer
     type: object
   internal_api_admin.priceSuggestion:
     properties:
@@ -6682,6 +6884,169 @@ paths:
       summary: Delete an org model alias
       tags:
       - model-aliases
+  /orgs/{org_id}/pii-policy:
+    delete:
+      description: Removes the PII policy of the organization. Requires the pii_governance
+        license feature. The global configuration applies afterwards.
+      parameters:
+      - description: Organization ID
+        in: path
+        name: org_id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Delete organization PII policy
+      tags:
+      - pii
+    get:
+      description: Returns the stored PII policy of the organization, the global settings
+        it inherits, the effective result and which fields are locked by the global
+        configuration. Without the pii_governance license feature the policy is shown
+        read-only and active is false.
+      parameters:
+      - description: Organization ID
+        in: path
+        name: org_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.piiPolicyResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Get organization PII policy
+      tags:
+      - pii
+    put:
+      consumes:
+      - application/json
+      description: 'Replaces the PII policy of the organization. Requires the pii_governance
+        license feature. The global configuration is a floor: an organization cannot
+        turn PII off, or a rule family off, when it is on globally. Term lists are
+        stored encrypted.'
+      parameters:
+      - description: Organization ID
+        in: path
+        name: org_id
+        required: true
+        type: string
+      - description: Policy document
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Policy'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.piiPolicyResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Set organization PII policy
+      tags:
+      - pii
+  /orgs/{org_id}/pii-policy/effective:
+    get:
+      description: 'Returns the PII policy that applies to the organization: global
+        settings merged with the organization policy. Members see term lists as counts
+        only.'
+      parameters:
+      - description: Organization ID
+        in: path
+        name: org_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.piiEffectiveResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Get effective organization PII policy
+      tags:
+      - pii
   /orgs/{org_id}/service-accounts:
     get:
       description: Returns a cursor-paginated list of service accounts. Members only
@@ -8311,6 +8676,173 @@ paths:
       summary: Get global SSO configuration
       tags:
       - sso
+  /teams/{team_id}/pii-policy:
+    delete:
+      description: Removes the PII policy of the team. Requires the pii_governance
+        license feature and an organization admin, because removing a policy loosens
+        it. The organization policy applies afterwards.
+      parameters:
+      - description: Team ID
+        in: path
+        name: team_id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Delete team PII policy
+      tags:
+      - pii
+    get:
+      description: Returns the stored PII policy of the team, what it inherits from
+        the global configuration and the organization, the effective result and which
+        fields are locked. Term lists owned by the organization are shown as counts
+        unless the caller is an organization admin. Without the pii_governance license
+        feature the policy is shown read-only and active is false.
+      parameters:
+      - description: Team ID
+        in: path
+        name: team_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.piiPolicyResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Get team PII policy
+      tags:
+      - pii
+    put:
+      consumes:
+      - application/json
+      description: 'Replaces the PII policy of the team. Requires the pii_governance
+        license feature. A team policy can only tighten: a team admin may replace
+        the stored policy only with one that is at least as strict (organization admins
+        may loosen it). it may turn PII and rules on, add always-mask terms and lower
+        the NER thresholds to at most the organization value. It cannot set never_mask
+        or the context rule.'
+      parameters:
+      - description: Team ID
+        in: path
+        name: team_id
+        required: true
+        type: string
+      - description: Policy document
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Policy'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.piiPolicyResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Set team PII policy
+      tags:
+      - pii
+  /teams/{team_id}/pii-policy/effective:
+    get:
+      description: 'Returns the PII policy that applies to requests of the team: global
+        settings merged with the organization and team policies. Term lists are shown
+        as counts only, except to organization admins.'
+      parameters:
+      - description: Team ID
+        in: path
+        name: team_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api_admin.piiEffectiveResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Get effective team PII policy
+      tags:
+      - pii
   /usage:
     get:
       description: Returns aggregated usage metrics across all organizations over
