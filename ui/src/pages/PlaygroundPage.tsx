@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { isPatternName, patternPrefix, validateConcreteId } from '../lib/modelPattern'
 import { useQuery } from '@tanstack/react-query'
 import { PageHeader } from '../components/ui/PageHeader'
@@ -8,6 +8,8 @@ import { Textarea } from '../components/ui/Textarea'
 import { Select } from '../components/ui/Select'
 import type { SelectOption } from '../components/ui/Select'
 import { Toggle } from '../components/ui/Toggle'
+import { Badge } from '../components/ui/Badge'
+import { PiiPreview } from '../components/features/PiiPreview'
 import TabSwitcher from '../components/ui/TabSwitcher'
 import apiClient from '../api/client'
 import { LOCAL_STORAGE_KEY } from '../lib/constants'
@@ -25,6 +27,18 @@ import {
   requestBodySize,
 } from '../lib/attachments'
 import type { Attachment } from '../lib/attachments'
+import {
+  PII_PREVIEW_ENDPOINT,
+  PII_PREVIEW_STORAGE_KEY,
+} from '../lib/piiPreview'
+import { PII_PREVIEW_RATE_LIMITED, credentialFingerprint, effectiveCoverage, piiBadgeFor, piiInfoLine, piiPartialText } from '../lib/piiPreview'
+import type {
+  PiiPreviewCoverage,
+  PiiPreviewError,
+  PiiPreviewReason,
+  PiiPreviewResponse,
+  PiiReplacement,
+} from '../lib/piiPreview'
 
 interface AvailableModel {
   name: string
@@ -45,6 +59,21 @@ interface ChatMessage {
   // In-memory only - never persisted to any storage.
   attachments?: Attachment[]
 }
+
+type PreviewEntry =
+  | {
+      kind: 'ok'
+      model: string
+      credential: string
+      applies: boolean
+      reason: PiiPreviewReason
+      coverage: PiiPreviewCoverage
+      unfilteredTargets: number
+      text: string
+      replacements: PiiReplacement[]
+      truncated: boolean
+    }
+  | { kind: 'error'; model: string; credential: string; error: PiiPreviewError }
 
 interface UsageInfo {
   prompt_tokens: number
@@ -216,6 +245,41 @@ function ConfigLabel({ htmlFor, children }: { htmlFor?: string; children: React.
   )
 }
 
+function PreviewBlock({ entry, chatErrorCode }: { entry: PreviewEntry; chatErrorCode: string | null }) {
+  if (entry.kind === 'error') {
+    const { error } = entry
+    let text: string
+    if (error.status === 503 && chatErrorCode === 'pii_detector_unavailable') {
+      text = 'PII detection unavailable, nothing was sent to the provider'
+    } else if (error.code === PII_PREVIEW_RATE_LIMITED) {
+      text = 'Preview paused: too many previews, try again in a minute'
+    } else {
+      text = `Preview unavailable: ${error.message}`
+    }
+    return (
+      <p className="max-w-[80%] text-xs text-text-tertiary" role="status">
+        {text}
+      </p>
+    )
+  }
+  const coverage = effectiveCoverage(entry)
+  if (!entry.applies) {
+    return (
+      <p className="max-w-[80%] text-xs text-text-tertiary" role="status">
+        {piiInfoLine(entry.reason)}
+      </p>
+    )
+  }
+  return (
+    <PiiPreview
+      text={entry.text}
+      replacements={entry.replacements}
+      truncated={entry.truncated}
+      warning={coverage === 'partial' ? piiPartialText(entry.unfilteredTargets) : undefined}
+    />
+  )
+}
+
 // ---------------------------------------------------------------------------
 // Build a user-facing error message from a failed fetch Response.
 //
@@ -229,6 +293,10 @@ function asNonEmptyString(value: unknown): string | null {
 }
 
 async function errorMessageFromResponse(res: Response): Promise<string> {
+  return (await errorInfoFromResponse(res)).message
+}
+
+async function errorInfoFromResponse(res: Response): Promise<{ message: string; code: string | null }> {
   const text = await res.text().catch(() => '')
   let parsed: unknown = null
   try {
@@ -241,7 +309,10 @@ async function errorMessageFromResponse(res: Response): Promise<string> {
     asNonEmptyString((parsed as { error?: { message?: unknown } } | null)?.error?.message) ??
     asNonEmptyString((parsed as { message?: unknown } | null)?.message) ??
     textFallback
-  return raw.length > 200 ? raw.slice(0, 200) + '...' : raw
+  return {
+    message: raw.length > 200 ? raw.slice(0, 200) + '...' : raw,
+    code: asNonEmptyString((parsed as { error?: { code?: unknown } } | null)?.error?.code),
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -279,6 +350,11 @@ export default function PlaygroundPage() {
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [dragActive, setDragActive] = useState(false)
   const [preparing, setPreparing] = useState(0)
+  const [piiPreviewOn, setPiiPreviewOn] = useState(
+    () => localStorage.getItem(PII_PREVIEW_STORAGE_KEY) === 'true',
+  )
+  const [previews, setPreviews] = useState<Record<string, PreviewEntry>>({})
+  const [chatErrorCodes, setChatErrorCodes] = useState<Record<string, string>>({})
 
   // Embedding state
   const [embedInput, setEmbedInput] = useState('')
@@ -353,6 +429,16 @@ export default function PlaygroundPage() {
   const modelReady = effectiveModel !== '' && (!isPatternModel || (concreteId.trim() !== '' && concreteIdError === null))
   const requestModel = isPatternModel ? concreteId.trim() : effectiveModel
 
+  // The badge reflects the latest user message only, and only while the
+  // model it was previewed for is still selected.
+  const latestUserId = [...chatHistory].reverse().find((m) => m.role === 'user')?.id
+  const latestEntry = latestUserId !== undefined ? previews[latestUserId] : undefined
+  const latestPreview =
+    latestEntry !== undefined && latestEntry.kind === 'ok' && latestEntry.model === requestModel &&
+    latestEntry.credential === credentialFingerprint(apiKey.trim() || localStorage.getItem(LOCAL_STORAGE_KEY) || '')
+      ? latestEntry
+      : null
+
   const modelOptions: SelectOption[] = tabModels.map((m) => ({
     value: m.name,
     label: m.name,
@@ -391,9 +477,94 @@ export default function PlaygroundPage() {
       setLoading(false)
       invalidatePreparation()
       setChatHistory([])
+      setPreviews({})
+      setChatErrorCodes({})
       setAttachments([])
       attachmentsRef.current = []
       setLastUsage(null)
+    }
+  }
+
+  function handlePiiPreviewChange(on: boolean) {
+    setPiiPreviewOn(on)
+    localStorage.setItem(PII_PREVIEW_STORAGE_KEY, String(on))
+  }
+
+  function markFailed(id: string, code: string | null = null) {
+    setChatErrorCodes((prev) => ({ ...prev, [id]: code ?? 'unknown' }))
+  }
+
+  // Fire-and-forget: runs in parallel with the real request and never
+  // affects it. Failures are stored per message and rendered separately.
+  async function runPiiPreview(
+    messageId: string,
+    body: string,
+    messageIndex: number,
+    token: string,
+    signal: AbortSignal,
+    previewModel: string,
+  ) {
+    const credential = credentialFingerprint(token)
+    try {
+      const res = await fetch(PII_PREVIEW_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body,
+        signal,
+      })
+      if (!res.ok) {
+        const text = await res.text().catch(() => '')
+        let code = 'unknown'
+        let message = ''
+        try {
+          const parsed = JSON.parse(text) as { error?: { code?: unknown; message?: unknown } }
+          code = asNonEmptyString(parsed?.error?.code) ?? code
+          message = asNonEmptyString(parsed?.error?.message) ?? ''
+        } catch {
+          // non-JSON body
+        }
+        const error: PiiPreviewError = {
+          status: res.status,
+          code,
+          message: message || text.trim().slice(0, 200) || `HTTP ${res.status}`,
+        }
+        if (signal.aborted) return
+        setPreviews((prev) => ({ ...prev, [messageId]: { kind: 'error', model: previewModel, credential, error } }))
+        return
+      }
+      const data = (await res.json()) as PiiPreviewResponse
+      if (signal.aborted) return
+      const text = data.messages?.[messageIndex]?.text ?? ''
+      setPreviews((prev) => ({
+        ...prev,
+        [messageId]: {
+          kind: 'ok',
+          model: previewModel,
+          credential,
+          applies: data.applies,
+          reason: data.reason,
+          coverage: data.coverage,
+          unfilteredTargets: data.unfiltered_targets ?? 0,
+          text,
+          replacements: data.replacements ?? [],
+          truncated: data.truncated === true,
+        },
+      }))
+    } catch (err) {
+      if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return
+      const message = err instanceof Error ? err.message : 'Request failed'
+      setPreviews((prev) => ({
+        ...prev,
+        [messageId]: {
+          kind: 'error',
+          model: previewModel,
+          credential,
+          error: { status: 0, code: 'network', message: message.slice(0, 200) },
+        },
+      }))
     }
   }
 
@@ -523,6 +694,12 @@ export default function PlaygroundPage() {
 
     invalidatePreparation()
     setChatHistory(newHistory)
+    // Drop preview state for messages that rolled out of the capped history.
+    const keptIds = new Set(newHistory.map((m) => m.id))
+    const prune = <T,>(prev: Record<string, T>): Record<string, T> =>
+      Object.fromEntries(Object.entries(prev).filter(([k]) => keptIds.has(k)))
+    setPreviews(prune)
+    setChatErrorCodes(prune)
     setMessage('')
     setAttachments([])
     attachmentsRef.current = []
@@ -533,6 +710,10 @@ export default function PlaygroundPage() {
 
     const token = apiKey.trim() || localStorage.getItem(LOCAL_STORAGE_KEY) || ''
     const startTime = Date.now()
+
+    if (piiPreviewOn) {
+      void runPiiPreview(userMessage.id, requestBody, messages.length - 1, token, controller.signal, requestModel)
+    }
 
     try {
       const res = await fetch(CHAT_ENDPOINT, {
@@ -549,14 +730,16 @@ export default function PlaygroundPage() {
         // Show error instead of logging out — the 401 may come from an
         // upstream provider (no API key configured for the model), not
         // from the proxy rejecting our session.
+        markFailed(userMessage.id)
         setError('Authentication failed. Check that the model has a valid upstream API key configured.')
         return
       }
 
       if (!res.ok) {
-        const msg = await errorMessageFromResponse(res)
+        const info = await errorInfoFromResponse(res)
         if (controller.signal.aborted) return
-        setError(msg)
+        markFailed(userMessage.id, res.status === 503 ? info.code : null)
+        setError(info.message)
         return
       }
 
@@ -675,6 +858,7 @@ export default function PlaygroundPage() {
       if (controller.signal.aborted) return
       if (err instanceof DOMException && err.name === 'AbortError') return
       const raw = err instanceof Error ? err.message : 'Request failed'
+      markFailed(userMessage.id)
       setError(raw.length > 200 ? raw.slice(0, 200) + '...' : raw)
     } finally {
       // A cleared or superseded request must not reset loading for a newer one
@@ -861,6 +1045,17 @@ export default function PlaygroundPage() {
                   />
                 </div>
 
+                {/* PII preview toggle */}
+                <div className="flex items-center justify-between gap-3">
+                  <ConfigLabel>Show what the provider sees</ConfigLabel>
+                  <Toggle
+                    aria-label="Show what the provider sees"
+                    checked={piiPreviewOn}
+                    onChange={handlePiiPreviewChange}
+                    size="sm"
+                  />
+                </div>
+
                 {/* System prompt */}
                 <div>
                   <ConfigLabel>System prompt</ConfigLabel>
@@ -1009,6 +1204,14 @@ export default function PlaygroundPage() {
                   No model selected
                 </span>
               )}
+              {!isEmbedding && piiPreviewOn && latestPreview !== null && (
+                <Badge
+                  variant={piiBadgeFor(latestPreview).variant}
+                  title={piiBadgeFor(latestPreview).title}
+                >
+                  {piiBadgeFor(latestPreview).text}
+                </Badge>
+              )}
               {!isEmbedding && (
                 <div className="flex items-center gap-1.5">
                   <span className="relative flex h-2 w-2">
@@ -1047,52 +1250,58 @@ export default function PlaygroundPage() {
                 )}
 
                 {chatHistory.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={cn(
-                      'flex gap-3',
-                      msg.role === 'user' ? 'justify-end' : 'justify-start',
-                    )}
-                  >
-                    {msg.role === 'assistant' && (
-                      <div className="shrink-0 w-8 h-8 rounded-lg bg-bg-tertiary border border-border flex items-center justify-center mt-0.5">
-                        <svg
-                          className="h-4 w-4 text-accent"
-                          fill="none"
-                          viewBox="0 0 24 24"
-                          stroke="currentColor"
-                          strokeWidth={1.75}
-                          aria-hidden="true"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            d="M9.75 3.104v5.714a2.25 2.25 0 01-.659 1.591L5 14.5M9.75 3.104c-.251.023-.501.05-.75.082m.75-.082a24.301 24.301 0 014.5 0m0 0v5.714c0 .597.237 1.17.659 1.591L19.8 15.3M14.25 3.104c.251.023.501.05.75.082M19.8 15.3l-1.57.393A9.065 9.065 0 0112 15a9.065 9.065 0 00-6.23-.693L5 14.5m14.8.8l1.402 1.402c1 1 .03 2.798-1.402 2.798H4.2c-1.432 0-2.402-1.799-1.402-2.798L4.2 15.3"
-                          />
-                        </svg>
-                      </div>
-                    )}
-
+                  <Fragment key={msg.id}>
                     <div
                       className={cn(
-                        'px-5 py-4 text-sm leading-relaxed max-w-[80%]',
-                        msg.role === 'user'
-                          ? 'bg-accent/10 border border-accent/20 rounded-2xl rounded-tr-sm text-text-primary'
-                          : 'bg-bg-secondary border border-border rounded-2xl rounded-tl-sm text-text-primary',
+                        'flex gap-3',
+                        msg.role === 'user' ? 'justify-end' : 'justify-start',
                       )}
                     >
-                      {msg.role === 'user' ? (
-                        <>
-                          {msg.attachments && msg.attachments.length > 0 && (
-                            <MessageAttachments attachments={msg.attachments} />
-                          )}
-                          {msg.content && <p className="whitespace-pre-wrap">{msg.content}</p>}
-                        </>
-                      ) : (
-                        <AssistantMessageContent content={msg.content} />
+                      {msg.role === 'assistant' && (
+                        <div className="shrink-0 w-8 h-8 rounded-lg bg-bg-tertiary border border-border flex items-center justify-center mt-0.5">
+                          <svg
+                            className="h-4 w-4 text-accent"
+                            fill="none"
+                            viewBox="0 0 24 24"
+                            stroke="currentColor"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M9.75 3.104v5.714a2.25 2.25 0 01-.659 1.591L5 14.5M9.75 3.104c-.251.023-.501.05-.75.082m.75-.082a24.301 24.301 0 014.5 0m0 0v5.714c0 .597.237 1.17.659 1.591L19.8 15.3M14.25 3.104c.251.023.501.05.75.082M19.8 15.3l-1.57.393A9.065 9.065 0 0112 15a9.065 9.065 0 00-6.23-.693L5 14.5m14.8.8l1.402 1.402c1 1 .03 2.798-1.402 2.798H4.2c-1.432 0-2.402-1.799-1.402-2.798L4.2 15.3"
+                            />
+                          </svg>
+                        </div>
                       )}
+
+                      <div
+                        className={cn(
+                          'px-5 py-4 text-sm leading-relaxed max-w-[80%]',
+                          msg.role === 'user'
+                            ? 'bg-accent/10 border border-accent/20 rounded-2xl rounded-tr-sm text-text-primary'
+                            : 'bg-bg-secondary border border-border rounded-2xl rounded-tl-sm text-text-primary',
+                        )}
+                      >
+                        {msg.role === 'user' ? (
+                          <>
+                            {msg.attachments && msg.attachments.length > 0 && (
+                              <MessageAttachments attachments={msg.attachments} />
+                            )}
+                            {msg.content && <p className="whitespace-pre-wrap">{msg.content}</p>}
+                          </>
+                        ) : (
+                          <AssistantMessageContent content={msg.content} />
+                        )}
+                      </div>
                     </div>
-                  </div>
+                    {msg.role === 'user' && piiPreviewOn && previews[msg.id] !== undefined && (
+                      <div className="flex justify-end">
+                        <PreviewBlock entry={previews[msg.id]} chatErrorCode={chatErrorCodes[msg.id] ?? null} />
+                      </div>
+                    )}
+                  </Fragment>
                 ))}
 
                 {/* Non-streaming loading indicator */}

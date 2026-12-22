@@ -25,6 +25,10 @@ import (
 // same-origin playground tunnel. See playgroundTunnel for details.
 const playgroundTunnelPrefix = "/api/v1/playground/"
 
+// playgroundPIIPreviewPath is the route of the PII preview. It is registered
+// before the tunnel catch-all so the tunnel never forwards it to the proxy.
+const playgroundPIIPreviewPath = playgroundTunnelPrefix + "pii-preview"
+
 // maxAdminTunnelTimeout bounds how far setupRoutes may raise the admin app's
 // ReadTimeout/WriteTimeout to accommodate the playground tunnel's streaming
 // completions in dual-port mode.
@@ -384,6 +388,7 @@ func (a *Application) setupRoutes() {
 		// Playground tunnel: registered unconditionally on the app that serves
 		// the SPA so the UI can use one URL regardless of single/dual-port mode.
 		// Must be registered before the SPA catch-all.
+		a.proxyApp.Post(playgroundPIIPreviewPath, auth.Middleware(a.keyCache, a.hmacSecret), a.proxyHandler.PIIPreview)
 		a.proxyApp.All(playgroundTunnelPrefix+"*", auth.Middleware(a.keyCache, a.hmacSecret), a.playgroundTunnel())
 
 		// Swagger UI is served after API routes but before the SPA catch-all.
@@ -481,6 +486,7 @@ func (a *Application) setupRoutes() {
 	// app; /v1/* itself is deliberately NOT mounted here (see setupRoutes
 	// single-port branch and package docs). Must be registered before the SPA
 	// catch-all.
+	a.adminApp.Post(playgroundPIIPreviewPath, auth.Middleware(a.keyCache, a.hmacSecret), a.proxyHandler.PIIPreview)
 	a.adminApp.All(playgroundTunnelPrefix+"*", auth.Middleware(a.keyCache, a.hmacSecret), a.playgroundTunnel())
 
 	// Swagger UI is served after API routes but before the SPA catch-all.

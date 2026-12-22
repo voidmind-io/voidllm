@@ -251,6 +251,30 @@ These are registered in `internal/api/admin/routes.go`. Most of them are in the 
 - License: `GET /api/v1/license` and `PUT /api/v1/settings/license`.
 - `GET /api/v1/system/update-check` for the cached update status, open to any authenticated key.
 
+### Playground PII preview
+
+`POST /api/v1/playground/pii-preview` shows what the provider would receive for a chat request, without calling it. The body is the chat completion body the Playground would send (`model`, `messages`). It needs the same authentication (session or API key), rate limits and model access as the Playground and is not available on `/v1/*`. See [Playground preview](../security/pii.md#playground-preview).
+
+Response `200`:
+
+```json
+{
+  "applies": true,
+  "reason": "ok",
+  "coverage": "partial",
+  "unfiltered_targets": 1,
+  "messages": [{"role": "user", "text": "Mail PII_EM_0123456789abcdef01234567"}],
+  "replacements": [{"pseudonym": "PII_EM_0123456789abcdef01234567", "type": "EMAIL", "original": "jane@example.com"}]
+}
+```
+
+- `coverage` says how many of the possible targets anonymize: `all`, `partial` or `none`. The targets are every deployment of the model and of the models in its fallback chain, resolved with the key's model access. `applies` is true when at least one target anonymizes. `unfiltered_targets` is only present for `partial` and counts the targets that receive the text unchanged (no names).
+- `reason` follows `coverage`: `ok` for `all`, `partial` for `partial`, and for `none` the reason the targets share (`pii_disabled`, `model_private` or `pii_filter_off`) or `mixed_off` when they differ. When `applies` is false, `messages` and `replacements` are empty.
+- `messages` has one entry per request message. `tool_calls` arguments (and custom tool inputs) follow the content, one per line; the legacy `function_call` field is not shown. `truncated: true` appears when more than 1000 replacements were found.
+- Previews have their own limit of 60 per minute and key (in-memory, per process, over clock-aligned minutes, with a bound on the number of keys counted per minute), answered with `429` `preview_rate_limited` and a `Retry-After` header. They do not use up the request, token or budget limits.
+
+Other errors use the proxy's codes, for example `model_access_denied`, `pii_detector_unavailable` (503) and `pii_policy` (422). Responses are sent with `Cache-Control: no-store`.
+
 ### Public routes
 
 These need no API key:

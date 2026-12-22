@@ -253,3 +253,29 @@ func (f *Filter) pseudonymFor(typ, value string) (string, error) {
 	f.rev[p] = value
 	return p, nil
 }
+
+// Replacement describes one value this filter has replaced: the pseudonym that
+// went out, the detector type of the value, and the original text of its first
+// occurrence in the request.
+type Replacement struct {
+	// Pseudonym is the token that replaced the value in the outbound body.
+	Pseudonym string
+	// Type is the PII category label of the value, for example "EMAIL".
+	Type string
+	// Original is the first-seen original form of the value.
+	Original string
+}
+
+// Replacements returns a snapshot of every replacement this filter has issued
+// so far, in no particular order. The result holds copies; changing it does not
+// affect the filter. It exists for the playground preview, which shows the
+// requesting caller the values of their own request. The originals must never
+// be logged or stored.
+func (f *Filter) Replacements() []Replacement {
+	out := make([]Replacement, 0, len(f.fwd))
+	for key, pseudo := range f.fwd {
+		typ, _, _ := strings.Cut(key, "\x00")
+		out = append(out, Replacement{Pseudonym: pseudo, Type: typ, Original: f.rev[pseudo]})
+	}
+	return out
+}

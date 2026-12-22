@@ -7634,6 +7634,93 @@ const docTemplate = `{
                 }
             }
         },
+        "/playground/pii-preview": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the chat messages as the provider would receive them, with pseudonyms, and the list of replaced values. Nothing is sent upstream and nothing is stored. Session or key authentication, same limits and model access as the playground.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "playground"
+                ],
+                "summary": "Preview PII anonymization",
+                "parameters": [
+                    {
+                        "description": "Chat completion request with model and messages",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_proxy.PIIPreviewRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_proxy.PIIPreviewResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_apierror.SwaggerResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_apierror.SwaggerResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_apierror.SwaggerResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_apierror.SwaggerResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_apierror.SwaggerResponse"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_apierror.SwaggerResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_apierror.SwaggerResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_apierror.SwaggerResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/pricing/catalog/info": {
             "get": {
                 "security": [
@@ -8435,6 +8522,14 @@ const docTemplate = `{
                 "message": {
                     "type": "string",
                     "example": "resource not found"
+                }
+            }
+        },
+        "github_com_voidmind-io_voidllm_internal_apierror.SwaggerResponse": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "$ref": "#/definitions/github_com_voidmind-io_voidllm_internal_apierror.SwaggerDetail"
                 }
             }
         },
@@ -11993,6 +12088,113 @@ const docTemplate = `{
                 },
                 "total": {
                     "description": "Total is the number of users in scope.",
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_proxy.PIIPreviewMessage": {
+            "type": "object",
+            "properties": {
+                "role": {
+                    "description": "Role is the message role as sent by the caller.",
+                    "type": "string",
+                    "example": "user"
+                },
+                "text": {
+                    "description": "Text is the message text with PII replaced by pseudonyms. For array\ncontent the text parts are joined with a newline; other parts are\nskipped.",
+                    "type": "string"
+                }
+            }
+        },
+        "internal_proxy.PIIPreviewReplacement": {
+            "type": "object",
+            "properties": {
+                "original": {
+                    "description": "Original is the first-seen original form of the value.",
+                    "type": "string",
+                    "example": "jane@example.com"
+                },
+                "pseudonym": {
+                    "description": "Pseudonym is the token that replaces the value.",
+                    "type": "string",
+                    "example": "PII_EM_0123456789abcdef01234567"
+                },
+                "type": {
+                    "description": "Type is the PII category of the value.",
+                    "type": "string",
+                    "example": "EMAIL"
+                }
+            }
+        },
+        "internal_proxy.PIIPreviewRequest": {
+            "type": "object",
+            "properties": {
+                "messages": {
+                    "description": "Messages are the chat messages.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_proxy.PIIPreviewRequestMessage"
+                    }
+                },
+                "model": {
+                    "description": "Model is the model or alias the playground would call.",
+                    "type": "string",
+                    "example": "gpt-4o"
+                }
+            }
+        },
+        "internal_proxy.PIIPreviewRequestMessage": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "description": "Content is a string or an array of content parts.",
+                    "type": "string",
+                    "example": "Mail jane@example.com"
+                },
+                "role": {
+                    "description": "Role is the message role.",
+                    "type": "string",
+                    "example": "user"
+                }
+            }
+        },
+        "internal_proxy.PIIPreviewResponse": {
+            "type": "object",
+            "properties": {
+                "applies": {
+                    "description": "Applies is true when at least one possible target anonymizes the request.",
+                    "type": "boolean"
+                },
+                "coverage": {
+                    "description": "Coverage tells how many of the possible targets (every deployment of the\nmodel and of its fallback chain) anonymize: all, partial or none.",
+                    "type": "string",
+                    "example": "all"
+                },
+                "messages": {
+                    "description": "Messages holds the request messages in order with pseudonyms. It is empty\nwhen anonymization does not apply.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_proxy.PIIPreviewMessage"
+                    }
+                },
+                "reason": {
+                    "description": "Reason follows Coverage: ok for all, partial for partial, and for none\nthe common reason of the targets (pii_disabled, model_private or\npii_filter_off), or mixed_off when they differ.",
+                    "type": "string",
+                    "example": "ok"
+                },
+                "replacements": {
+                    "description": "Replacements lists the values replaced in Messages, in order of first\noccurrence. It is empty when anonymization does not apply.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_proxy.PIIPreviewReplacement"
+                    }
+                },
+                "truncated": {
+                    "description": "Truncated is true when more replacements were found than are listed.",
+                    "type": "boolean"
+                },
+                "unfiltered_targets": {
+                    "description": "UnfilteredTargets is the number of targets that receive the text\nunchanged. It is only present when Coverage is partial.",
                     "type": "integer"
                 }
             }
