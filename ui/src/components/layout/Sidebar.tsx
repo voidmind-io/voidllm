@@ -289,7 +289,7 @@ export function Sidebar() {
   return (
     <aside
       aria-label="Main navigation"
-      className="w-[260px] bg-bg-secondary border-r border-white/5 flex flex-col fixed h-screen z-50"
+      className="w-[260px] bg-bg-secondary border-r border-white/5 flex flex-col fixed h-screen z-50 print:hidden"
     >
       {/* Logo */}
       <div className="px-4 py-4 border-b border-white/5 shrink-0">

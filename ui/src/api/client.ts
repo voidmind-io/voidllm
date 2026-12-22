@@ -26,7 +26,15 @@ export { SessionEndedError }
 /** Request options; timeoutMs defaults to 15s, null disables the timeout. */
 export type ApiClientOptions = RequestInit & { timeoutMs?: number | null }
 
-const apiClient = async <T>(endpoint: string, options?: ApiClientOptions): Promise<T> => {
+/**
+ * Sends one request with the session of this page and hands the OK response to
+ * read. Nothing is returned once the session has changed.
+ */
+const request = async <T>(
+  endpoint: string,
+  options: ApiClientOptions | undefined,
+  read: (res: Response) => Promise<T>,
+): Promise<T> => {
   const { timeoutMs, signal: callerSignal, ...init } = options ?? {}
   const key = sessionToken()
 
@@ -89,19 +97,34 @@ const apiClient = async <T>(endpoint: string, options?: ApiClientOptions): Promi
     throw new ApiError(res.status, body?.error?.message ?? 'Unknown error', body?.error?.code, body?.error?.details)
   }
 
-  if (res.status === 204) {
-    // DELETE endpoints return no body. Callers must use apiClient<void>().
-    return undefined as T
-  }
-
   let data: T
   try {
-    data = (await res.json()) as T
+    data = await read(res)
   } catch (err) {
     throw wrapAbort(err)
   }
   if (sessionChanged()) return abandon()
   return data
 }
+
+const apiClient = <T>(endpoint: string, options?: ApiClientOptions): Promise<T> =>
+  request(endpoint, options, async (res) => {
+    // DELETE endpoints return no body. Callers must use apiClient<void>().
+    if (res.status === 204) return undefined as T
+    return (await res.json()) as T
+  })
+
+/** A file sent by the server, with the name it chose. */
+export interface Download {
+  blob: Blob
+  filename: string | undefined
+}
+
+/** Fetches a file with the same session rules as every other request. */
+export const apiDownload = (endpoint: string, options?: ApiClientOptions): Promise<Download> =>
+  request(endpoint, options, async (res) => ({
+    blob: await res.blob(),
+    filename: /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1],
+  }))
 
 export default apiClient

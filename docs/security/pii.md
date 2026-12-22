@@ -517,6 +517,8 @@ VoidLLM counts how many values it replaced, never which ones. The counts are col
 
 `GET /api/v1/orgs/:org_id/pii/report?from=&to=` collects, for one organization and period, what a data protection review usually asks about. It needs an org admin of the organization or a system admin, and the `pii_governance` feature. It is designed to support GDPR compliance work. It is not a certificate and no legal assessment.
 
+**In the dashboard.** Open Privacy, choose Statistics and then "Data protection report" (org admins in their organization, system admins in the organization detail page). The period is part of the address: the last 30 or 90 days, or a range of UTC days up to 400 days. "Print / Save as PDF" opens the print dialog of the browser with a black on white layout for A4 and Letter, and "Download CSV" saves the export of the period shown.
+
 **What it contains.**
 
 - The organization, the period, the time of generation and the VoidLLM version.

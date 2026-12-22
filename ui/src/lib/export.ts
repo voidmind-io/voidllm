@@ -10,15 +10,19 @@ function sanitizeCSVCell(value: unknown): string {
   return s
 }
 
-/** Trigger a file download in the browser. */
-function downloadFile(content: string, filename: string, mimeType: string) {
-  const blob = new Blob([content], { type: mimeType })
+/** Offers a blob as a file download and releases its object URL. */
+export function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
   a.download = filename
   a.click()
   URL.revokeObjectURL(url)
+}
+
+/** Trigger a file download in the browser. */
+function downloadFile(content: string, filename: string, mimeType: string) {
+  saveBlob(new Blob([content], { type: mimeType }), filename)
 }
 
 /** Export data as CSV or JSON. */

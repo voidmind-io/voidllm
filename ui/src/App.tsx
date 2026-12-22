@@ -28,6 +28,8 @@ import OrgAlertsTab from './pages/OrgAlertsTab'
 import OrgPrivacyTab from './pages/OrgPrivacyTab'
 import OrgDetailPrivacyTab from './pages/OrgDetailPrivacyTab'
 import TeamPrivacyTab from './pages/TeamPrivacyTab'
+import OrgPrivacyReportPage from './pages/OrgPrivacyReportPage'
+import OrgDetailPrivacyReportPage from './pages/OrgDetailPrivacyReportPage'
 import SSOConfigPage from './pages/SSOConfigPage'
 import ServiceAccountsPage from './pages/ServiceAccountsPage'
 import ModelsLayout from './pages/ModelsLayout'
@@ -236,6 +238,7 @@ export default function App() {
                 <Route path="alerts" element={<OrgAlertsTab />} />
                 <Route path="privacy" element={<OrgPrivacyTab />} />
               </Route>
+              <Route path="org/privacy/report" element={<OrgPrivacyReportPage />} />
               <Route path="service-accounts" element={<ServiceAccountsPage />} />
               <Route path="models" element={<ModelsLayout />} />
               <Route path="usage" element={<UsageLayout />}>
@@ -258,6 +261,7 @@ export default function App() {
                 <Route path="alerts" element={<OrgDetailAlertsTab />} />
                 <Route path="privacy" element={<OrgDetailPrivacyTab />} />
               </Route>
+              <Route path="orgs/:orgId/privacy/report" element={<OrgDetailPrivacyReportPage />} />
               <Route path="users" element={<SystemUsersPage />} />
               <Route path="mcp-servers" element={<MCPServersPage />} />
               <Route path="*" element={<NotFoundPage />} />
