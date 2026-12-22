@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -152,16 +152,17 @@ describe('LicensePage banners and pricing', () => {
     localStorage.clear()
   })
 
-  it('shows the trial banner with days left and a pricing link', async () => {
+  it('shows the trial banner with time left and a pricing link', async () => {
     setupFetch({
       ...COMMUNITY,
       edition: 'enterprise',
       trial: true,
-      days_left: 12,
-      expires_at: '2030-01-01T00:00:00Z',
+      plan: 'enterprise',
+      days_left: 0,
+      expires_at: new Date(Date.now() + 12 * 24 * 60 * 60 * 1000 + 60 * 60 * 1000).toISOString(),
     })
     renderPage()
-    expect(await screen.findByText('Enterprise trial: 12 days left')).toBeInTheDocument()
+    expect(await screen.findByText('Enterprise trial expires in 12 days')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'View pricing' })).toHaveAttribute('href', 'https://voidllm.ai/#pricing')
     expect(screen.queryByText('Try Enterprise free for 30 days')).not.toBeInTheDocument()
   })
@@ -227,5 +228,83 @@ describe('LicensePage version stat', () => {
     expect(await screen.findByText('Version')).toBeInTheDocument()
     expect(await screen.findByText('1.2.3')).toBeInTheDocument()
     expect(screen.queryByText('Plan')).not.toBeInTheDocument()
+  })
+})
+
+describe('LicensePage plan display', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  })
+
+  const future = (ms: number) => new Date(Date.now() + ms).toISOString()
+  const DAY = 24 * 60 * 60 * 1000
+
+  it('shows Pro for an enterprise-edition license with plan pro', async () => {
+    setupFetch({ ...COMMUNITY, edition: 'enterprise', plan: 'pro', features: ['cost_reports'], max_orgs: -1, max_teams: -1 })
+    renderPage()
+    expect(await screen.findAllByText('Pro')).not.toHaveLength(0)
+    expect(screen.getByText('Upgrade to Enterprise')).toBeInTheDocument()
+  })
+
+  it('shows Enterprise for plan enterprise without upgrade cards', async () => {
+    setupFetch({ ...COMMUNITY, edition: 'enterprise', plan: 'enterprise', max_orgs: -1, max_teams: -1 })
+    renderPage()
+    expect((await screen.findAllByText('Enterprise')).length).toBeGreaterThan(0)
+    expect(screen.queryByText('Upgrade to Enterprise')).not.toBeInTheDocument()
+  })
+
+  it('labels a trial and words the remaining time from expires_at', async () => {
+    setupFetch({
+      ...COMMUNITY,
+      edition: 'enterprise',
+      plan: 'enterprise',
+      trial: true,
+      days_left: 0,
+      expires_at: future(3 * DAY + 60 * 60 * 1000),
+      max_orgs: -1,
+      max_teams: -1,
+    })
+    renderPage()
+    expect((await screen.findAllByText('Enterprise (Trial)')).length).toBeGreaterThan(0)
+    expect(screen.getByText('Enterprise trial expires in 3 days')).toBeInTheDocument()
+  })
+})
+
+describe('LicensePage expiry clock', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    localStorage.clear()
+  })
+
+  it('flips to Expired and refetches when the expiry passes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let licenseCalls = 0
+    const expiresAt = new Date(Date.now() + 50 * 1000).toISOString()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      let body: unknown = {}
+      if (url.endsWith('/api/v1/me')) body = ME_ADMIN
+      else if (url.endsWith('/api/v1/license')) {
+        licenseCalls += 1
+        body = { ...COMMUNITY, edition: 'enterprise', plan: 'pro', expires_at: expiresAt, max_orgs: -1, max_teams: -1 }
+      }
+      return { ok: true, status: 200, statusText: 'OK', json: () => Promise.resolve(body) }
+    }))
+    renderPage()
+    expect(await screen.findByText(/License expires in 1 minute/)).toBeInTheDocument()
+    expect(screen.getAllByText('Active').length).toBeGreaterThan(0)
+    const before = licenseCalls
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(55 * 1000)
+    })
+
+    expect(await screen.findByText(/License expired/)).toBeInTheDocument()
+    expect(screen.queryByText('Active')).not.toBeInTheDocument()
+    expect(screen.getAllByText('Expired').length).toBeGreaterThan(0)
+    expect(licenseCalls).toBeGreaterThan(before)
+    vi.useRealTimers()
   })
 })

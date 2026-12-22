@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -183,6 +184,7 @@ func validateKey(key, instanceID string, enforceBinding bool) (License, error) {
 		maxOrgs:     maxOrgs,
 		maxTeams:    maxTeams,
 		customerID:  claims.CustomerID,
+		plan:        strings.ToLower(strings.TrimSpace(claims.Plan)),
 		trial:       claims.Trial,
 		id:          claims.ID,
 	}

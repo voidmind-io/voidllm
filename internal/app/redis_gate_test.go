@@ -22,6 +22,7 @@ type featureLicense struct {
 }
 
 func (l featureLicense) Edition() license.Edition { return l.edition }
+func (l featureLicense) Plan() string             { return string(l.edition) }
 func (l featureLicense) Valid() bool              { return true }
 func (l featureLicense) ExpiresAt() time.Time     { return time.Time{} }
 func (l featureLicense) HasFeature(f string) bool { return l.features[f] }

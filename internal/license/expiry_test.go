@@ -213,3 +213,33 @@ func TestHeartbeatManager_NilSafe(t *testing.T) {
 	}
 	m.Stop()
 }
+
+func TestLicensePlan(t *testing.T) {
+	future := time.Now().Add(time.Hour)
+	with := func(plan string, exp time.Time, trial bool) License {
+		l := newExpiringLicense(exp, trial)
+		l.plan = plan
+		return l
+	}
+	tests := []struct {
+		name string
+		lic  License
+		want string
+	}{
+		{"pro", with("pro", future, false), PlanPro},
+		{"enterprise", with("enterprise", future, false), PlanEnterprise},
+		{"trial", with("enterprise", future, true), PlanEnterprise},
+		{"empty claim falls back to enterprise", with("", future, false), PlanEnterprise},
+		{"unknown claim falls back to enterprise", with("gold", future, false), PlanEnterprise},
+		{"expired pro reports community", with("pro", time.Now().Add(-time.Second), false), PlanCommunity},
+		{"community", communityLicense{}, PlanCommunity},
+		{"dev", devLicense{}, PlanDev},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.lic.Plan(); got != tt.want {
+				t.Errorf("Plan = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

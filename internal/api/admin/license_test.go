@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/cache"
@@ -380,5 +381,155 @@ func TestGetLicense_InstanceID(t *testing.T) {
 	}
 	if got := get(t, auth.RoleMember); got != "" {
 		t.Errorf("member got instance_id %q, want empty", got)
+	}
+}
+
+// TestGetLicense_Plan verifies that GET /license reports the plan claim and
+// the trial flag while keeping edition "enterprise" for Pro licenses.
+//
+// This test MUST NOT run in parallel because it mutates the license package's
+// embedded public key via licensetest.WithTestPublicKey.
+func TestGetLicense_Plan(t *testing.T) {
+	pub, priv := licensetest.NewTestKeypair(t)
+	licensetest.WithTestPublicKey(t, pub)
+
+	tests := []struct {
+		name        string
+		plan        string
+		trial       bool
+		noKey       bool
+		wantEdition string
+		wantPlan    string
+		wantTrial   bool
+	}{
+		{name: "pro", plan: "pro", wantEdition: "enterprise", wantPlan: "pro"},
+		{name: "enterprise", plan: "enterprise", wantEdition: "enterprise", wantPlan: "enterprise"},
+		{name: "trial", plan: "enterprise", trial: true, wantEdition: "enterprise", wantPlan: "enterprise", wantTrial: true},
+		{name: "community", noKey: true, wantEdition: "community", wantPlan: "community"},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dsn := fmt.Sprintf("file:TestGetLicense_Plan_%d_%d?mode=memory&cache=private", i, time.Now().UnixNano())
+			app, holder, keyCache := setupLicenseTestApp(t, dsn, nil)
+			if !tt.noKey {
+				claims := licensetest.NewEnterpriseClaims([]string{license.FeatureAuditLogs})
+				claims.Plan = tt.plan
+				claims.Trial = tt.trial
+				lic, err := license.ValidateKey(licensetest.SignTestJWT(t, priv, claims))
+				if err != nil {
+					t.Fatalf("ValidateKey: %v", err)
+				}
+				holder.Store(lic)
+			}
+
+			token := addTestKey(t, keyCache, auth.RoleSystemAdmin, "org-plan-"+tt.name)
+			req := httptest.NewRequest("GET", "/api/v1/license", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+			if err != nil {
+				t.Fatalf("app.Test: %v", err)
+			}
+			t.Cleanup(func() { _ = resp.Body.Close() })
+			var body struct {
+				Edition string `json:"edition"`
+				Plan    string `json:"plan"`
+				Trial   bool   `json:"trial"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if body.Edition != tt.wantEdition || body.Plan != tt.wantPlan || body.Trial != tt.wantTrial {
+				t.Errorf("edition/plan/trial = %q/%q/%v, want %q/%q/%v",
+					body.Edition, body.Plan, body.Trial, tt.wantEdition, tt.wantPlan, tt.wantTrial)
+			}
+		})
+	}
+}
+
+// TestSetLicense_ReportsProPlan verifies that PUT /settings/license reports
+// plan "pro" for a Pro key.
+//
+// This test MUST NOT run in parallel because it mutates the license package's
+// embedded public key via licensetest.WithTestPublicKey.
+func TestSetLicense_ReportsProPlan(t *testing.T) {
+	pub, priv := licensetest.NewTestKeypair(t)
+	licensetest.WithTestPublicKey(t, pub)
+
+	claims := licensetest.NewEnterpriseClaims([]string{license.FeatureCostReports})
+	claims.Plan = "pro"
+	jwtKey := licensetest.SignTestJWT(t, priv, claims)
+
+	app, _, keyCache := setupLicenseTestApp(t, "file:TestSetLicense_ReportsProPlan?mode=memory&cache=private", nil)
+	token := addTestKey(t, keyCache, auth.RoleSystemAdmin, "org-set-plan")
+
+	req := httptest.NewRequest("PUT", "/api/v1/settings/license", bodyJSON(t, map[string]string{"key": jwtKey}))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != fiber.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d, want 200; body: %s", resp.StatusCode, raw)
+	}
+	var body struct {
+		License struct {
+			Plan string `json:"plan"`
+		} `json:"license"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.License.Plan != "pro" {
+		t.Errorf("license.plan = %q, want pro", body.License.Plan)
+	}
+}
+
+// TestGetLicense_ExpiredPlan verifies that GET /license reports an expired
+// Pro license as invalid community while keeping its expiry time.
+//
+// This test MUST NOT run in parallel because it mutates the license package's
+// embedded public key via licensetest.WithTestPublicKey.
+func TestGetLicense_ExpiredPlan(t *testing.T) {
+	pub, priv := licensetest.NewTestKeypair(t)
+	licensetest.WithTestPublicKey(t, pub)
+
+	claims := licensetest.NewEnterpriseClaims([]string{license.FeatureCostReports})
+	claims.Plan = "pro"
+	claims.ExpiresAt = jwt.NewNumericDate(time.Now().UTC().Add(time.Second))
+	lic, err := license.ValidateKey(licensetest.SignTestJWT(t, priv, claims))
+	if err != nil {
+		t.Fatalf("ValidateKey: %v", err)
+	}
+
+	app, holder, keyCache := setupLicenseTestApp(t, "file:TestGetLicense_ExpiredPlan?mode=memory&cache=private", nil)
+	holder.Store(lic)
+	time.Sleep(1500 * time.Millisecond)
+
+	token := addTestKey(t, keyCache, auth.RoleSystemAdmin, "org-expired-plan")
+	req := httptest.NewRequest("GET", "/api/v1/license", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body struct {
+		Edition   string     `json:"edition"`
+		Plan      string     `json:"plan"`
+		Valid     bool       `json:"valid"`
+		ExpiresAt *time.Time `json:"expires_at"`
+		DaysLeft  *int       `json:"days_left"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.Edition != "community" || body.Plan != "community" || body.Valid {
+		t.Errorf("edition/plan/valid = %q/%q/%v, want community/community/false", body.Edition, body.Plan, body.Valid)
+	}
+	if body.ExpiresAt == nil || body.DaysLeft == nil || *body.DaysLeft != 0 {
+		t.Errorf("expires_at/days_left = %v/%v, want set and 0", body.ExpiresAt, body.DaysLeft)
 	}
 }
