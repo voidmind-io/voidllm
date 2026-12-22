@@ -648,3 +648,25 @@ type HostResolverForTest = hostResolver
 
 // ProxyDialAddr exposes proxyDialAddr for white-box testing.
 var ProxyDialAddr = proxyDialAddr
+
+// EndWindow ends the throttle window now, as its timer would, so that a test
+// decides when a window closes instead of racing it.
+func (lt *listenThrottle) EndWindow() {
+	lt.mu.Lock()
+	if lt.timer != nil {
+		lt.timer.Stop()
+	}
+	lt.mu.Unlock()
+	lt.onWindowEnd()
+}
+
+// AgeUserToolEntriesForTest makes every entry of c look d older, so that a
+// test passes an entry's expiry without depending on how fast it runs.
+func AgeUserToolEntriesForTest(c *UserToolCache, d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, el := range c.entries {
+		e := el.Value.(*userToolEntry)
+		e.fetchedAt = e.fetchedAt.Add(-d)
+	}
+}

@@ -248,16 +248,14 @@ func TestPIINER_HelperDownFailsClosed(t *testing.T) {
 
 func TestPIINER_SlowHelperFailsClosed(t *testing.T) {
 	h := startNER(t, 300*time.Millisecond, nil)
-	h.model.SetMode(t, "slow:2s")
+	// The helper answers far later than app.Test waits, so a response at all
+	// shows that the detector deadline bounded the request.
+	h.model.SetMode(t, "slow:10m")
 	upstream, calls, _ := echoUpstream(t)
 	app := testApp(t, nerHandler(t, h, piiRegistryExternal(t, upstream.URL)))
 
-	begin := time.Now()
 	status, body := doChat(t, app, "Hallo, ich bin Frieda Quast.")
 	requireUnavailable(t, status, body)
-	if time.Since(begin) > 1500*time.Millisecond {
-		t.Errorf("the deadline did not bound the request: %v", time.Since(begin))
-	}
 	if calls.Load() != 0 {
 		t.Error("SECURITY: a request reached the upstream after a detector timeout")
 	}

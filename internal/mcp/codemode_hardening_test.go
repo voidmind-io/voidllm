@@ -107,21 +107,33 @@ func TestExecute_TimeLimit(t *testing.T) {
 	}
 }
 
+// cancelOnToolCall returns parameters that run code with one tool, tools.s.t,
+// whose call cancels the caller's context. The cancellation so happens at a
+// known point of the script, however long the setup of the run took.
+func cancelOnToolCall(code string, cancel context.CancelFunc) mcp.ExecuteParams {
+	return mcp.ExecuteParams{
+		Code:        code,
+		ServerTools: map[string][]mcp.Tool{"s": {{Name: "t"}}},
+		CallTool: func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
+			cancel()
+			return json.RawMessage(`{"content":[{"type":"text","text":"1"}]}`), nil
+		},
+	}
+}
+
 func TestExecute_CallerCancelStopsRun(t *testing.T) {
 	t.Parallel()
 	exec, pool := newLimitedExecutor(t, 2, 30*time.Second)
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	start := time.Now()
-	res, err := exec.Execute(ctx, mcp.ExecuteParams{Code: "while (true) {}"})
+	res, err := exec.Execute(ctx, cancelOnToolCall("await tools.s.t({}); while (true) {}", cancel))
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if time.Since(start) > 5*time.Second {
-		t.Errorf("cancel took %v", time.Since(start))
-	}
-	if res.Error == "" {
-		t.Error("expected an error after cancellation")
+	// A run that only the time limit stopped would be classified as a
+	// timeout.
+	if res.Error == "" || res.ErrorKind != mcp.ErrorKindNone {
+		t.Errorf("error=%q kind=%q, want a cancellation", res.Error, res.ErrorKind)
 	}
 	assertHealthy(t, exec)
 	if pool.Available() != 2 {
@@ -542,13 +554,10 @@ func TestExecute_TimedOutRunKeepsItsLogs(t *testing.T) {
 func TestExecute_CallerCancelIsReportedAsCanceled(t *testing.T) {
 	t.Parallel()
 	exec, pool := newLimitedExecutor(t, 2, 30*time.Second)
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// Make the context a plain cancellation rather than a deadline.
-	cctx, ccancel := context.WithCancel(ctx)
-	defer ccancel()
-	time.AfterFunc(300*time.Millisecond, ccancel)
-	res, err := exec.Execute(cctx, mcp.ExecuteParams{Code: "console.log('a'); await new Promise(() => {})"})
+	res, err := exec.Execute(ctx, cancelOnToolCall(
+		"console.log('a'); await tools.s.t({}); await new Promise(() => {})", cancel))
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}

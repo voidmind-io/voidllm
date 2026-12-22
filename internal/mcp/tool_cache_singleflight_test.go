@@ -556,7 +556,7 @@ func TestToolCache_GetTools_LeaderCtxCanceled_SecondCallerWithLiveCtxStillGetsRe
 
 // TestToolCache_GetTools_OwnCtxDeadlineExceeded_ReturnsPromptly_FetchContinues
 // is the single-caller counterpart of the test above: a caller whose OWN
-// context has a short deadline must get ctx.Err() back (wrapped) once that
+// context has a deadline must get ctx.Err() back (wrapped) once that
 // deadline passes, without waiting for the shared fetch — which, since it
 // runs detached from any one caller's context (see sharedFetch's own doc),
 // keeps running to completion regardless. A second, independent GetTools
@@ -577,8 +577,7 @@ func TestToolCache_GetTools_OwnCtxDeadlineExceeded_ReturnsPromptly_FetchContinue
 	}
 	cache := mcp.NewToolCache(fetcher, time.Hour)
 
-	shortCtx, shortCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer shortCancel()
+	shortCtx := newManualContext()
 
 	type result struct {
 		got []mcp.Tool
@@ -591,6 +590,7 @@ func TestToolCache_GetTools_OwnCtxDeadlineExceeded_ReturnsPromptly_FetchContinue
 	}()
 
 	recvWithin(t, started, 30*time.Second, "started") // the fetch has started and is now blocked
+	shortCtx.end(context.DeadlineExceeded)
 
 	select {
 	case res := <-done:
@@ -600,8 +600,8 @@ func TestToolCache_GetTools_OwnCtxDeadlineExceeded_ReturnsPromptly_FetchContinue
 		if !errors.Is(res.err, context.DeadlineExceeded) {
 			t.Errorf("error = %v, want it to wrap context.DeadlineExceeded", res.err)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("GetTools did not return promptly after its own deadline elapsed")
+	case <-time.After(30 * time.Second):
+		t.Fatal("GetTools did not return after its own deadline elapsed")
 	}
 
 	close(release) // let the still-running fetch complete

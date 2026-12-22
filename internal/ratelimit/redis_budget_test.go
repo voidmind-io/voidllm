@@ -8,10 +8,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/alicebob/miniredis/v2/server"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/voidmind-io/voidllm/internal/metrics"
@@ -67,6 +69,21 @@ func newRedisBudgetEnv(t *testing.T) *redisBudgetEnv {
 func (e *redisBudgetEnv) setTime(now time.Time) {
 	e.clock.Set(now)
 	e.mr.SetTime(now)
+}
+
+// countDataCommands starts counting the commands Redis receives, leaving out
+// those a client sends on its own to set a connection up (HELLO, CLIENT). The
+// client may open a new connection at any time, which says nothing about what
+// the counter wrote. It returns the current count.
+func (e *redisBudgetEnv) countDataCommands() func() int {
+	var n atomic.Int64
+	e.mr.Server().SetPreHook(func(_ *server.Peer, cmd string, _ ...string) bool {
+		if !strings.EqualFold(cmd, "HELLO") && !strings.EqualFold(cmd, "CLIENT") {
+			n.Add(1)
+		}
+		return false
+	})
+	return func() int { return int(n.Load()) }
 }
 
 // redisTestUsageFlush is the usage logger flush interval the test counters
@@ -438,34 +455,35 @@ func TestRedisBudgetCounter_NoRedisCallsWithoutLimits(t *testing.T) {
 func TestRedisBudgetCounter_FlushBatches(t *testing.T) {
 	env := newRedisBudgetEnv(t)
 	c, _ := env.counter(t, &fakeUsageSeeder{})
+	commands := env.countDataCommands()
 	s := Scopes{KeyID: "k", OrgID: "o"}
 
 	for range 1000 {
 		addTokens(c, s, 2)
 	}
-	before := env.mr.CommandCount()
+	before := commands()
 	flushNow(c)
 	// Key and org, day and month: four counters, each one HSET + EXPIREAT,
 	// in one MULTI/EXEC transaction.
-	if got := env.mr.CommandCount() - before; got != 10 {
+	if got := commands() - before; got != 10 {
 		t.Errorf("flush after 1000 Adds sent %d commands, want 10", got)
 	}
 	if got := env.field(t, env.key("tok", redisTestDay, "org:o"), c); got != 2000 {
 		t.Errorf("org daily = %d, want 2000", got)
 	}
 
-	before = env.mr.CommandCount()
+	before = commands()
 	flushNow(c)
-	if got := env.mr.CommandCount() - before; got != 0 {
+	if got := commands() - before; got != 0 {
 		t.Errorf("flush without changes sent %d commands, want 0", got)
 	}
 
 	// Only the scopes that changed are written.
 	addTokens(c, Scopes{KeyID: "k2", OrgID: "o"}, 1)
 	addTokens(c, Scopes{KeyID: "k2", OrgID: "o"}, 1)
-	before = env.mr.CommandCount()
+	before = commands()
 	flushNow(c)
-	if got := env.mr.CommandCount() - before; got != 10 {
+	if got := commands() - before; got != 10 {
 		t.Errorf("flush after a change to two scopes sent %d commands, want 10", got)
 	}
 	if got := env.field(t, env.key("tok", redisTestMonth, "org:o"), c); got != 2002 {

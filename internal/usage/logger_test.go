@@ -90,7 +90,9 @@ func countRows(t *testing.T, d *db.DB) int {
 func waitForRows(t *testing.T, d *db.DB, want int) {
 	t.Helper()
 
-	deadline := time.Now().Add(2 * time.Second)
+	// The deadline only ends a hung test; it says nothing about how fast a
+	// flush has to be.
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if countRows(t, d) >= want {
 			return
@@ -497,18 +499,9 @@ func TestLog_TimerFlush(t *testing.T) {
 
 	l.Log(makeEvent())
 
-	// Wait up to 500ms for the 50ms timer to fire and flush the event.
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if countRows(t, d) == 1 {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	if got := countRows(t, d); got != 1 {
-		t.Errorf("usage_events row count after timer flush = %d, want 1", got)
-	}
+	// Only the timer can flush here: the batch is far from full and Stop has
+	// not been called.
+	waitForRows(t, d, 1)
 }
 
 // TestLog_DropOnFull verifies that when the buffer is full and dropOnFull is
@@ -543,7 +536,7 @@ func TestLog_DropOnFull(t *testing.T) {
 	select {
 	case <-dropDone:
 		// good: returned without blocking
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(30 * time.Second):
 		t.Fatal("Log() blocked on full buffer with dropOnFull=true")
 	}
 

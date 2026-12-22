@@ -133,8 +133,10 @@ func TestRuntimePool_MultipleAcquireReleaseCycles(t *testing.T) {
 
 // ---- Acquire blocks with cancelled context -----------------------------------
 
-func TestRuntimePool_AcquireBlocks_ContextCancelled(t *testing.T) {
-	t.Parallel()
+// assertAcquireBlocksUntil verifies that Acquire on a drained pool waits until
+// its context ends and then returns the context's error.
+func assertAcquireBlocksUntil(t *testing.T, ctxErr error) {
+	t.Helper()
 
 	pool, err := mcp.NewRuntimePool(1, 32, 5*time.Second)
 	if err != nil {
@@ -149,62 +151,36 @@ func TestRuntimePool_AcquireBlocks_ContextCancelled(t *testing.T) {
 	}
 	defer pool.Release(rt, true)
 
-	// Now the pool is empty; a second acquire should block.
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-
-	start := time.Now()
-	_, err = pool.Acquire(ctx)
-	elapsed := time.Since(start)
-
-	if err == nil {
-		t.Fatal("Acquire expected to return ctx.Err(), got nil")
-	}
-	if err != context.DeadlineExceeded {
-		t.Errorf("Acquire err = %v, want %v", err, context.DeadlineExceeded)
-	}
-	// Should have blocked for at least some of the timeout.
-	if elapsed < 10*time.Millisecond {
-		t.Errorf("Acquire returned too quickly (%v), should have blocked", elapsed)
-	}
-}
-
-func TestRuntimePool_AcquireBlocks_ContextCancelledManually(t *testing.T) {
-	t.Parallel()
-
-	pool, err := mcp.NewRuntimePool(1, 32, 5*time.Second)
-	if err != nil {
-		t.Fatalf("NewRuntimePool: %v", err)
-	}
-	defer pool.Close()
-
-	// Drain pool.
-	rt, err := pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer pool.Release(rt, true)
-
-	ctx, cancel := context.WithCancel(context.Background())
-
+	ctx := newManualContext()
 	done := make(chan error, 1)
 	go func() {
 		_, err := pool.Acquire(ctx)
 		done <- err
 	}()
 
-	// Cancel shortly after starting the goroutine.
-	time.Sleep(10 * time.Millisecond)
-	cancel()
-
+	// Acquire is waiting on the context, which has not ended: it must not
+	// have returned.
+	<-ctx.observed
 	select {
 	case err := <-done:
-		if err != context.Canceled {
-			t.Errorf("Acquire err = %v, want %v", err, context.Canceled)
-		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("Acquire did not return after context cancel")
+		t.Fatalf("Acquire returned %v before the context ended, should have blocked", err)
+	default:
 	}
+
+	ctx.end(ctxErr)
+	if err := <-done; err != ctxErr {
+		t.Errorf("Acquire err = %v, want %v", err, ctxErr)
+	}
+}
+
+func TestRuntimePool_AcquireBlocks_ContextCancelled(t *testing.T) {
+	t.Parallel()
+	assertAcquireBlocksUntil(t, context.DeadlineExceeded)
+}
+
+func TestRuntimePool_AcquireBlocks_ContextCancelledManually(t *testing.T) {
+	t.Parallel()
+	assertAcquireBlocksUntil(t, context.Canceled)
 }
 
 // ---- Concurrent acquire/release ----------------------------------------------
