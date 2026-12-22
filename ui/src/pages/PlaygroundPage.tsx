@@ -1240,7 +1240,7 @@ export default function PlaygroundPage() {
           {!isEmbedding && (
             <>
               {/* Chat messages — scrollable */}
-              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-5 space-y-5">
+              <div data-chat-scroll className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 py-5 space-y-5">
                 {chatHistory.length === 0 && !loading && (
                   <div className="flex items-center justify-center py-20">
                     <p className="text-sm text-text-tertiary">
@@ -1278,7 +1278,7 @@ export default function PlaygroundPage() {
 
                       <div
                         className={cn(
-                          'px-5 py-4 text-sm leading-relaxed max-w-[80%]',
+                          'min-w-0 px-5 py-4 text-sm leading-relaxed max-w-[80%] [overflow-wrap:anywhere]',
                           msg.role === 'user'
                             ? 'bg-accent/10 border border-accent/20 rounded-2xl rounded-tr-sm text-text-primary'
                             : 'bg-bg-secondary border border-border rounded-2xl rounded-tl-sm text-text-primary',
@@ -1297,7 +1297,7 @@ export default function PlaygroundPage() {
                       </div>
                     </div>
                     {msg.role === 'user' && piiPreviewOn && previews[msg.id] !== undefined && (
-                      <div className="flex justify-end">
+                      <div className="flex min-w-0 justify-end">
                         <PreviewBlock entry={previews[msg.id]} chatErrorCode={chatErrorCodes[msg.id] ?? null} />
                       </div>
                     )}
