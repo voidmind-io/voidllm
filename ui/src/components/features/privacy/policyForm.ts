@@ -89,7 +89,7 @@ export function droppedChanges(
   stored: PIIPolicy,
 ): DroppedChange[] {
   const fields = [
-    { field: 'enabled', label: 'PII anonymization', mine: draft.enabled, saved: stored.enabled },
+    { field: 'enabled', label: 'PII filter', mine: draft.enabled, saved: stored.enabled },
     ...RULES.map(({ key, label }) => ({
       field: `rules.${key}`,
       label,
@@ -268,7 +268,7 @@ export function describeChanges(before: Draft, mine: Draft, theirs: Draft): Thei
     result.changed.push(`${label} (${added} added, ${removed} removed)`)
     if (missing(m, b) + missing(b, m) > 0) result.combined.push(label)
   }
-  scalar('PII anonymization', before.enabled, mine.enabled, theirs.enabled)
+  scalar('PII filter', before.enabled, mine.enabled, theirs.enabled)
   for (const { key, label } of RULES) {
     scalar(label, before.rules[key], mine.rules[key], theirs.rules[key])
   }

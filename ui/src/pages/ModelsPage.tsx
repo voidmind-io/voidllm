@@ -185,17 +185,17 @@ const PII_FILTER_OPTIONS = [
   {
     value: 'default',
     label: 'Default (network-based)',
-    description: 'Private endpoints pass through; public endpoints are anonymized.',
+    description: 'Private endpoints pass through; for public endpoints, detected PII is replaced by pseudonyms.',
   },
   {
     value: 'true',
-    label: 'Always anonymize',
-    description: 'PII is stripped from every request to this model.',
+    label: 'Always filter',
+    description: 'Detected PII is replaced by pseudonyms in every request to this model.',
   },
   {
     value: 'false',
     label: 'Never (trusted endpoint)',
-    description: 'No anonymization — use only for private, trusted endpoints.',
+    description: 'PII is sent unchanged. Use only for private, trusted endpoints.',
   },
 ]
 
@@ -2015,7 +2015,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
                 disabled={isPending}
               />
               <p className="text-xs text-text-tertiary mt-1">
-                Controls PII anonymization for requests to this model. Default applies network-based rules.
+                Controls the PII filter for requests to this model. Default applies network-based rules.
               </p>
             </div>
             <FunctionalProbeField value={functionalProbe} onChange={setFunctionalProbe} disabled={isPending} />
@@ -2506,7 +2506,7 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
             disabled={updateModel.isPending}
           />
           <p className="text-xs text-text-tertiary mt-1">
-            Controls PII anonymization for requests to this model. Default applies network-based rules.
+            Controls the PII filter for requests to this model. Default applies network-based rules.
           </p>
         </div>
         <FunctionalProbeField value={functionalProbe} onChange={setFunctionalProbe} disabled={updateModel.isPending} />

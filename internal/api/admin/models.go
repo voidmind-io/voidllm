@@ -80,9 +80,9 @@ type createModelRequest struct {
 	// this model are unavailable. Requires an Enterprise license with the
 	// fallback_chains feature. Leave empty to disable fallback.
 	FallbackModelName string `json:"fallback_model_name,omitempty"`
-	// PIIFilter explicitly enables or disables PII anonymization for requests
+	// PIIFilter explicitly enables or disables the PII filter for requests
 	// routed to this model. When omitted the network-level default is used.
-	// Pass true to force anonymization on, false to force it off.
+	// Pass true to force the filter on, false to force it off.
 	PIIFilter *bool `json:"pii_filter,omitempty"`
 	// FunctionalProbe controls functional health probes (real, billable
 	// requests) for this model. Omit to follow the global health check
@@ -149,8 +149,8 @@ type updateModelRequest struct {
 	// pointer to an empty string to clear the fallback. Requires Enterprise
 	// license with the fallback_chains feature when setting a non-empty value.
 	FallbackModelName *string `json:"fallback_model_name"`
-	// PIIFilter, when non-nil, replaces the PII anonymization override for this
-	// model. Pass true to force anonymization on, false to force it off, or
+	// PIIFilter, when non-nil, replaces the PII filter override for this
+	// model. Pass true to force the filter on, false to force it off, or
 	// omit the field entirely to leave the existing setting unchanged.
 	// Send the JSON key with a null value to clear the override and revert to
 	// the network-level default (NULL in the DB).
@@ -244,8 +244,8 @@ type modelResponse struct {
 	// FallbackModelName is the name of the fallback model, or empty when none
 	// is configured.
 	FallbackModelName string `json:"fallback_model_name,omitempty"`
-	// PIIFilter is the per-model PII anonymization override. Nil means the
-	// network-level default is used; true forces anonymization on; false off.
+	// PIIFilter is the per-model PII filter override. Nil means the
+	// network-level default is used; true forces the filter on; false off.
 	PIIFilter *bool `json:"pii_filter,omitempty"`
 	// FunctionalProbe is the per-model functional health probe override. Nil
 	// follows the global setting; true probes; false never probes.

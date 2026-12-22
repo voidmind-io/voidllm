@@ -10,6 +10,9 @@ import { ToastProvider } from '../../../../hooks/useToast'
 import { LOCAL_STORAGE_KEY } from '../../../../lib/constants'
 import { resetSessionBinding } from '../../../../lib/session'
 import type { PIIReport, PIIReportModel } from '../../../../hooks/usePIIReport'
+import { messages } from './locale'
+import { ENDPOINTS } from './locale/keys'
+import { TYPE_LABELS } from '../typeLabels'
 
 const on = { value: true, set_by: 'global' } as const
 
@@ -277,7 +280,7 @@ describe('report content', () => {
       '7 of 900 models pass unprotected text only to private addresses.',
     )
     expect(document.body.textContent).not.toContain('your own network')
-    expect(summary).toHaveTextContent('2 models cannot be reached by any request and count as neither.')
+    expect(summary).toHaveTextContent('2 models cannot be reached by any request and count as neither protected nor unprotected.')
     expect(part('Protection per model')).toHaveTextContent('shows 1 of 900 models')
   })
 
@@ -446,7 +449,7 @@ describe('report content', () => {
 
   it('says that counts can still arrive', async () => {
     await show()
-    expect(part('What is counted')).toHaveTextContent('can appear in a later export')
+    expect(part('What is counted')).toHaveTextContent('can still be missing and appear in a later export')
   })
 
   it('labels the token counting endpoint', async () => {
@@ -517,6 +520,22 @@ describe('report content', () => {
     expect(part('Summary')).toHaveTextContent('Counts are deleted after 90 days')
     expect(part('Name recognition model')).toHaveTextContent('distil')
     expect(part('Name recognition model')).toHaveTextContent('sha256:abc')
+  })
+
+  it.each([
+    [true, 'Names are only found by rules and word lists.'],
+    [false, 'The name rules are off, so names are found by word lists and term lists only, or not at all'],
+  ])('says without a model how names are found, name rules on: %s', async (value, text) => {
+    const base = report()
+    await show({
+      policy: { ...base.policy, rules: { ...base.policy.rules, names: { value, set_by: 'org' } } },
+    })
+    expect(part('Name recognition model')).toHaveTextContent(text)
+  })
+
+  it('says that a fallback can still receive the text while name recognition is down', async () => {
+    await show()
+    expect(part('What this report does not prove')).toHaveTextContent('can still receive the text unchanged')
   })
 
   it('does not name the model of a custom setup', async () => {
@@ -686,5 +705,239 @@ describe('print and CSV', () => {
     await userEvent.click(csvButton())
     await waitFor(() => expect(csvButton()).toBeEnabled())
     expect(requests).toHaveLength(before)
+  })
+})
+
+/** A report that shows every part with all the fixed wording it can have. */
+function everything(): PIIReport {
+  const base = report()
+  const open = {
+    unprotected: true,
+    unprotected_targets: 1,
+  }
+  return report({
+    org: { id: 'org-1', name: 'Zeta' },
+    stored_policies_match: false,
+    policy: { ...base.policy, enabled: { value: false, set_by: 'global' }, never_mask_active: false },
+    detectors: {
+      ...base.detectors,
+      custom_patterns_count: 1234,
+      word_list_packs: ['company-forms', 'de-places', 'en-places'],
+      custom_word_lists_count: 2,
+    },
+    teams: {
+      total: 18432,
+      enabling_pii: 2,
+      truncated: true,
+      items: [
+        {
+          team_id: 't1',
+          name: 'Zwei',
+          enabled: true,
+          enables_pii: true,
+          enables_rules: ['ip_addresses'],
+          min_score: 0.85,
+          common_word_min_score: 0.7,
+          always_mask_added: 2,
+        },
+        { team_id: 't2', name: 'Drei', enabled: false, enables_pii: false, enables_rules: [], always_mask_added: 0 },
+      ],
+    },
+    models: models(
+      [
+        model({
+          ...open,
+          name: 'eins',
+          coverage: 'partial',
+          reason: 'partial',
+          targets: 3,
+          unprotected_external_targets: 1,
+          unprotected_reasons: ['pii_filter_off', 'model_private'],
+          fallback_models: ['zwei'],
+          coverage_if_enabled: 'partial',
+          reason_if_enabled: 'mixed_off',
+        }),
+        model({
+          ...open,
+          name: 'drei/*',
+          type: 'audio_transcription',
+          pattern: true,
+          coverage: 'none',
+          reason: 'pii_disabled',
+          unprotected_private_targets: 1,
+          unprotected_reasons: ['pii_disabled'],
+        }),
+        model({ name: 'vier', coverage: 'not_reachable', reason: 'no_target', targets: 0 }),
+        model({ name: 'fünf', type: 'tts', coverage: 'mostly', reason: 'brand_new' }),
+        model({ name: 'sechs', type: 'embedding' }),
+      ],
+      { total: 18432, unprotected_external: 1, unprotected_private_only: 1, not_reachable: 1, truncated: true },
+    ),
+    detections: {
+      total: 18432,
+      by_type: Object.keys(TYPE_LABELS).map((type) => ({ type, count: 1 })),
+      by_team: [
+        { team_id: 't9', name: 'Alt', deleted: true, count: 1 },
+        { team_id: '', name: '', deleted: false, count: 1 },
+        { team_id: 't8', name: '', deleted: false, count: 1 },
+      ],
+      by_model: [{ model: 'eins', count: 18432 }],
+      teams_truncated: true,
+      models_truncated: true,
+    },
+    limits: { ...base.limits, coverage_endpoints: [...ENDPOINTS] },
+    name_recognition: { configured: true, source: 'custom' },
+    counting: { ...base.counting, retention_days: 90, period_exceeds_retention: true },
+  })
+}
+
+describe('report language', () => {
+  const prefer = (language: string) => vi.spyOn(navigator, 'languages', 'get').mockReturnValue([language])
+  const show = async (path: string, data: PIIReport = report()) => {
+    stubFetch({ report: () => ({ status: 200, body: data }) })
+    const view = renderAt(path)
+    await screen.findByRole('article')
+    return view
+  }
+  const article = () => screen.getByRole('article')
+
+  it.each([
+    ['de-DE', 'de', 'Zusammenfassung'],
+    ['de', 'de', 'Zusammenfassung'],
+    ['en-GB', 'en', 'Summary'],
+    ['fr-FR', 'en', 'Summary'],
+  ])('follows a browser that prefers %s', async (preferred, lang, heading) => {
+    prefer(preferred)
+    await show('/org/privacy/report')
+    expect(article()).toHaveAttribute('lang', lang)
+    expect(screen.getByRole('heading', { name: heading })).toBeInTheDocument()
+    expect(location()).toBe('/org/privacy/report')
+  })
+
+  it.each([
+    ['en-US', 'de', 'de'],
+    ['de-DE', 'en', 'en'],
+    ['de-DE', 'fr', 'de'],
+  ])('with a browser in %s reads lang=%s from the address', async (preferred, param, lang) => {
+    prefer(preferred)
+    await show(`/org/privacy/report?lang=${param}`)
+    expect(article()).toHaveAttribute('lang', lang)
+  })
+
+  it('switches, keeps the choice in the address and asks the server nothing anew', async () => {
+    await show('/org/privacy/report?range=90d')
+    const sent = reportRequests().length
+
+    await userEvent.click(screen.getByRole('button', { name: 'Deutsch' }))
+    expect(location()).toBe('/org/privacy/report?range=90d&lang=de')
+    expect(article()).toHaveAttribute('lang', 'de')
+    expect(screen.getByRole('button', { name: 'Deutsch' })).toHaveAttribute('aria-pressed', 'true')
+    expect(reportRequests()).toHaveLength(sent)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Letzte 30 Tage' }))
+    await screen.findByRole('article')
+    expect(location()).toBe('/org/privacy/report?range=30d&lang=de')
+
+    await userEvent.click(screen.getByRole('button', { name: 'English' }))
+    expect(location()).toBe('/org/privacy/report?range=30d&lang=en')
+    expect(article()).toHaveAttribute('lang', 'en')
+  })
+
+  it('keeps typed dates over a switch and words their errors anew', async () => {
+    stubFetch()
+    renderAt('/org/privacy/report?from=2024-01-01&to=2026-01-01')
+    expect(await screen.findByText('The period must not be longer than 400 days.')).toBeInTheDocument()
+    await userEvent.clear(screen.getByLabelText('From (UTC)'))
+    await userEvent.type(screen.getByLabelText('From (UTC)'), '2025-02-03')
+    await userEvent.click(screen.getByRole('button', { name: 'Deutsch' }))
+    expect(screen.getByLabelText('Von (UTC)')).toHaveValue('2025-02-03')
+    expect(screen.getByText('Der Zeitraum darf höchstens 400 Tage umfassen.')).toBeInTheDocument()
+  })
+
+  it('keeps the switch out of print', async () => {
+    await show('/org/privacy/report')
+    expect(screen.getByRole('group', { name: 'Report language' }).closest('[class*="print:hidden"]')).not.toBeNull()
+  })
+
+  it('formats numbers, dates and the PDF title in German', async () => {
+    await show('/org/privacy/report?lang=de', everything())
+    const text = article().textContent
+    expect(text).toContain('01.11.2026, 00:00 UTC bis 01.12.2026, 00:00 UTC, in vollen Stunden')
+    expect(text).toContain('22.12.2026, 10:30 UTC')
+    expect(text).toContain('18.432 Ersetzungen insgesamt.')
+    expect(text).toContain('Namenserkennung ab Konfidenz 0,85')
+    expect(text).toContain('1.234')
+    expect(document.title).toBe('Datenschutzbericht - Zeta - 01.11.2026 bis 30.11.2026')
+  })
+
+  it('leaves no English on the German page', async () => {
+    // Word by word of each text node: adjacent elements must not run into one word.
+    const words = () => {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+      const found = new Set<string>()
+      while (walker.nextNode()) {
+        for (const word of walker.currentNode.textContent?.match(/\p{L}{3,}/gu) ?? []) found.add(word.toLowerCase())
+      }
+      return found
+    }
+
+    const english = await show('/org/privacy/report?lang=en', everything())
+    screen.getByTestId('location').textContent = ''
+    const englishWords = words()
+    english.unmount()
+
+    await show('/org/privacy/report?lang=de', everything())
+    screen.getByTestId('location').textContent = ''
+    const found = words()
+    // The switch names each language in itself, and the address holds `lang=de`.
+    found.delete('english')
+
+    // Words that are the same in German, names of products and interfaces, and the data of the fixture.
+    const shared = [
+      // Also German words.
+      'deutsch', 'was', 'version', 'text', 'private', 'installation', 'pseudonym', 'last', 'export', 'uploads',
+      'tool', 'software',
+      'voidllm', 'proxy', 'server', 'status', 'team', 'teams', 'name', 'pro', 'enterprise', 'utc', 'csv', 'pdf',
+      'ibans', 'mcp', 'alias', 'prompts', 'chat', 'completions', 'embeddings', 'rerank', 'reranking', 'score',
+      'anthropic', 'messages', 'responses', 'token', 'dns', 'url', 'reasoning', 'digest',
+      'zeta', 'zwei', 'drei', 'eins', 'vier', 'fünf', 'sechs', 'alt', 'mostly', 'brand', 'new',
+    ]
+    const left = [...found].filter((w) => englishWords.has(w) && !shared.includes(w))
+    expect(left).toEqual([])
+    // Neither the English short form nor a claim of compliance or of anonymity.
+    const german = document.body.textContent!
+    expect(german).not.toMatch(/\bPII\b|anonym|konform|compliant|—/i)
+    expect(german).toContain('soll die Einhaltung der DSGVO unterstützen')
+  })
+
+  it('words the states, the download and its failures in German', async () => {
+    let fail = true
+    stubFetch({
+      report: () => (fail ? { status: 500, body: {} } : { status: 200, body: report() }),
+      csv: () => ({ status: 500, body: { error: { code: 'internal', message: 'server said no' } } }),
+    })
+    renderAt('/org/privacy/report?lang=de')
+    expect(screen.getByLabelText('Bericht wird geladen')).toBeInTheDocument()
+    expect(await screen.findByText('Der Bericht konnte nicht geladen werden.')).toBeInTheDocument()
+    fail = false
+    await userEvent.click(screen.getByRole('button', { name: 'Erneut versuchen' }))
+    await screen.findByRole('article')
+    await userEvent.click(screen.getByRole('button', { name: 'CSV herunterladen' }))
+    expect(await screen.findByText('Die CSV-Datei konnte nicht heruntergeladen werden.')).toBeInTheDocument()
+    expect(screen.queryByText(/server said no/)).not.toBeInTheDocument()
+  })
+
+  it('words the upgrade prompt in German', async () => {
+    stubFetch({
+      report: () => ({ status: 403, body: { error: { code: 'feature_unavailable', message: 'requires Pro' } } }),
+    })
+    renderAt('/org/privacy/report?lang=de')
+    expect(await screen.findByText('Diese Funktion erfordert eine Pro- oder Enterprise-Lizenz')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Mehr erfahren →' })).toBeInTheDocument()
+  })
+
+  it('has the same languages as the switch', () => {
+    expect(Object.keys(messages)).toEqual(['en', 'de'])
+    for (const [language, texts] of Object.entries(messages)) expect(texts.lang).toBe(language)
   })
 })

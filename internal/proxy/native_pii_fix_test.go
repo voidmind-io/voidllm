@@ -77,7 +77,7 @@ func TestNativePII_CompactionIsRejectedWithClearMessage(t *testing.T) {
 	status, _, body := rig.do(t, http.MethodPost, "/v1/messages",
 		`{"model":"native-model","messages":[{"role":"user","content":"hi"}],"context_management":{"edits":[{"type":"compact_20260112"}]}}`,
 		map[string]string{"x-api-key": rig.key})
-	if status != http.StatusUnprocessableEntity || !strings.Contains(body, "context compaction is not supported while PII anonymization is active") {
+	if status != http.StatusUnprocessableEntity || !strings.Contains(body, "context compaction is not supported while the PII filter is active") {
 		t.Errorf("status = %d, body = %s", status, body)
 	}
 	if spy.calls.Load() != 0 {

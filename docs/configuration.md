@@ -654,9 +654,11 @@ settings:
     catalog_refresh: false
 ```
 
-### PII anonymization
+<a id="pii-anonymization"></a>
 
-Opt-in pseudonymization of personal identifiers in outbound prompts. Off by default. What it protects and what it does not is described in [PII Anonymization](security/pii.md); this section lists every key.
+### PII pseudonymization
+
+Opt-in pseudonymization of personal identifiers in outbound prompts. Off by default. What it protects and what it does not is described in [PII Pseudonymization](security/pii.md); this section lists every key.
 
 ```yaml
 settings:
@@ -718,20 +720,20 @@ settings:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `settings.pii.enabled` | `false` | Turns anonymization on. Applies to external destinations by default, see the per-model `pii_filter` override. |
-| `settings.pii.action` | `pseudonymize` | Anonymization strategy. Only `pseudonymize` exists. |
+| `settings.pii.enabled` | `false` | Turns the PII filter on. Applies to external destinations by default, see the per-model `pii_filter` override. |
+| `settings.pii.action` | `pseudonymize` | What happens to detected values. Only `pseudonymize` exists. |
 | `settings.pii.rules.checksums` | `true` | IBAN detection for all countries with mod 97 check (spaced and compact), Luhn check for card numbers. Off restores the earlier format-only matching of German IBANs and 13-19 digit numbers. An organization or team that turns it on keeps that matching. |
 | `settings.pii.rules.german_ids` | `true` | Tax number, pension insurance number, license plate, ID card, passport, postal code, commercial register, VAT ID, doctor and practice numbers, health insurance number, driving license; check digit for the 11 digit tax ID. Weak patterns need a cue word. Off, 11 digit numbers that do not start with 0 count as tax IDs without a check digit; an organization or team that turns it on keeps that matching. |
 | `settings.pii.rules.names` | `true` | Name rules: salutation or title plus name, known given name plus capitalized word, cue phrases (`mein Name ist`, `Name:`, `my name is`), names in email local parts. |
 | `settings.pii.rules.ip_addresses` | `false` | IPv4 and IPv6 addresses. |
-| `settings.pii.system_hint` | `true` | Inserts a fixed note (about 270 tokens with Claude's tokenizer, other tokenizers differ) into the system prompt of every anonymizing request that explains the placeholders to the model. On by default, so existing PII deployments get it after an upgrade; enabling it invalidates a cached prompt prefix once. See [PII anonymization](security/pii.md#system-hint). |
+| `settings.pii.system_hint` | `true` | Inserts a fixed note (about 270 tokens with Claude's tokenizer, other tokenizers differ) into the system prompt of every filtered request that explains the placeholders to the model. On by default, so existing PII deployments get it after an upgrade; enabling it invalidates a cached prompt prefix once. See [PII pseudonymization](security/pii.md#system-hint). |
 | `settings.pii.patterns[]` | none | Custom `type` and `regexp` pairs. Both are required. |
 | `settings.pii.gazetteer.enabled` | `false` | Turns the term lists on. |
 | `settings.pii.gazetteer.packs[]` | none | Embedded packs: `company-forms`, `de-cities`, `de-firstnames` (small, curated) and `de-firstnames-large`, `en-firstnames`, `de-surnames`, `en-surnames`, `de-places`, `en-places` (generated from Wikidata, CC0, collision filtered; unpacked only when selected). |
-| `settings.pii.gazetteer.dirs[]` | none | Directories of `*.txt` term files. The file format, including the optional `# role:` and `# match:` headers, is described in [PII Anonymization](security/pii.md#extending-the-lists). |
+| `settings.pii.gazetteer.dirs[]` | none | Directories of `*.txt` term files. The file format, including the optional `# role:` and `# match:` headers, is described in [PII Pseudonymization](security/pii.md#extending-the-lists). |
 | `settings.pii.gazetteer.terms[]` | none | Inline term sets with a required `type` and a list of `values`. |
 | `settings.pii.gazetteer.options.case_insensitive` | `true` | Case folding for the term lists. The word-level packs always require a capitalized word. |
-| `settings.pii.ner.enabled` | `false` | Starts the `voidllm-ner` helper and adds model detection of names, organizations and places to the rules (beta). Requires `settings.pii.enabled`. With `model_dir`, VoidLLM does not start when the helper cannot start. With a catalog `model` the download and the helper start run in the background. A request that needs anonymization is rejected with `503` while the helper is unavailable (this includes the time of the first download), and `/readyz` reports not ready. |
+| `settings.pii.ner.enabled` | `false` | Starts the `voidllm-ner` helper and adds model detection of names, organizations and places to the rules (beta). Requires `settings.pii.enabled`. With `model_dir`, VoidLLM does not start when the helper cannot start. With a catalog `model` the download and the helper start run in the background. While the helper is unavailable (this includes the time of the first download), no request is sent to a destination the PII filter applies to: a destination without the filter, for example a fallback, can still serve it with the text unchanged, otherwise the answer is `503`, and `/readyz` reports not ready. |
 | `settings.pii.ner.binary` | `voidllm-ner` | The helper executable, a path or a name on `PATH`. |
 | `settings.pii.ner.model` | `distilbert-multilingual-ner-int8` | Id of a vetted model from the built-in catalog (`distilbert-multilingual-ner-int8`, `gliner-multi-pii-v1`). Downloaded once as a signed OCI artifact, by pinned digest, and verified at every start. Exclusive with `model_dir`; the default applies only when `model_dir` is unset. See [Model detection](security/pii.md#model-detection-ner-beta). |
 | `settings.pii.ner.model_cache_dir` | empty | Absolute directory for downloaded models, created with mode `0700`. Empty: the directory in `VOIDLLM_SETTINGS_PII_NER_MODEL_CACHE_DIR` if set (the `-ner` image sets it to `/data/ner-models`), else `ner-models` next to the SQLite file, otherwise `voidllm/ner-models` in the user cache directory. Only with `model`. |

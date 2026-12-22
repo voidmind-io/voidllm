@@ -37,7 +37,7 @@ What the helper does to keep that boundary tight:
 
 ## Use from VoidLLM
 
-With `settings.pii.ner.enabled: true`, VoidLLM runs the helper as a child process (managed mode, no license needed) and adds the model spans to the PII rules. The details, the keys and the limits are in [PII Anonymization](security/pii.md#model-detection-ner-beta) and the [configuration reference](configuration.md#pii-anonymization). What VoidLLM does with the helper:
+With `settings.pii.ner.enabled: true`, VoidLLM runs the helper as a child process (managed mode, no license needed) and adds the model spans to the PII rules. The details, the keys and the limits are in [PII Pseudonymization](security/pii.md#model-detection-ner-beta) and the [configuration reference](configuration.md#pii-pseudonymization). What VoidLLM does with the helper:
 
 - It creates a private directory (mode `0700`, owned by the user running VoidLLM) for each helper start, writes a random 256 bit bearer token to a file in it (mode `0600`, created exclusively) and starts the helper with `-socket`, `-token-file`, `-model-dir` and `-kind` (plus `-onnx`, `-ort-dir`, `-workers` and `-threads` when configured). The token never appears in the environment or in arguments.
 - The helper gets an environment that holds `PATH` and nothing else, runs in its own process group, and on Linux is killed by the kernel if VoidLLM dies. On shutdown it gets `SIGTERM`, then `SIGKILL` after 10 seconds, and its directory is removed. The helper also gets `-parent-pid` with the pid of VoidLLM and exits at its first check, and then every 2 seconds, when its parent has another id (this is what protects Unix systems other than Linux, which have no parent death signal).
@@ -68,7 +68,7 @@ settings:
 
 - **Download.** On first activation the model is fetched from the signed OCI artifact `ghcr.io/voidmind-io/models/<id>` by its pinned manifest digest, with the standard library HTTP client (it honors `HTTPS_PROXY` and `NO_PROXY`). Every blob is verified against its digest and against the SHA-256 and size in the catalog; file names come from the catalog only. The files go to a temporary directory in the cache and are renamed into `<cache>/<id>@sha256-<digest>/` in one step, so an aborted download leaves nothing behind.
 - **Cache.** `model_cache_dir` (default: `ner-models` next to the SQLite file, else in the user cache directory, mode `0700`). The files are hashed again at every start (about 60 ms for DistilBERT, about 0.8 s for the 1.16 GB GLiNER file, warm cache); a changed, missing or extra file means the model is fetched again.
-- **Until the model is ready** the helper is not started, `/readyz` reports `pii_detector: down`, and requests that need anonymization fail closed with `503`.
+- **Until the model is ready** the helper is not started, `/readyz` reports `pii_detector: down`, and no request is sent to a destination the PII filter applies to. A destination without the filter, for example a fallback, can still receive the text unchanged; if there is none, the answer is `503`.
 - **Mirror.** `registry: harbor.example.com` replaces `ghcr.io`; the repository path and digest stay the same.
 - **Offline.** On a host with access run `voidllm ner pull --model <id> --dir <path>`, copy `<path>` to the offline host and set `model_cache_dir` to it. `--registry <host>` uses a mirror. The command prints the model directory and verifies it exactly as the server does.
 - **Limits of the hash check.** The helper hashes the model files before and after it loads them, not the exact bytes the backend reads; this is acceptable because VoidLLM refuses cache directories with group- or world-writable ancestors.
@@ -83,7 +83,7 @@ cosign verify \
   ghcr.io/voidmind-io/models/<id>@sha256:<digest from internal/pii/ner/catalog.json>
 ```
 
-See [PII Anonymization](security/pii.md#model-detection-ner-beta) for the full description and [Supply Chain](security/supply-chain.md#ner-models) for how the artifacts are built and signed.
+See [PII Pseudonymization](security/pii.md#model-detection-ner-beta) for the full description and [Supply Chain](security/supply-chain.md#ner-models) for how the artifacts are built and signed.
 
 ## Container image
 

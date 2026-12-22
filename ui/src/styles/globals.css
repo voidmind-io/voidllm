@@ -62,6 +62,11 @@ body {
   background-clip: text;
 }
 
+/* German words are long: hyphenate them in the report, also in table cells. */
+.print-report:lang(de) {
+  hyphens: auto;
+}
+
 /*
  * Printing a report: black on white, whatever the browser does with background
  * colours. The theme is swapped, so every component in the report follows.

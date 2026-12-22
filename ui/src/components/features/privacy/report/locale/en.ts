@@ -1,6 +1,20 @@
 import { shortenId } from '../../../../../lib/utils'
 import type { DateError } from '../../../../../lib/reportPeriod'
 import { TYPE_LABELS } from '../../typeLabels'
+import { lookup, raw } from './keys'
+import type {
+  AlwaysOn,
+  Coverage,
+  Endpoint,
+  FormatOnlyId,
+  Language,
+  NeverStored,
+  Pack,
+  Reason,
+  RuleId,
+  SetBy,
+  StoredField,
+} from './keys'
 
 /*
  * Every text of the data protection report page in English, with its number,
@@ -17,18 +31,13 @@ const num = (n: number) => numberFormat.format(n)
 const count = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`
 const list = (items: string[]) => new Intl.ListFormat('en-US').format(items)
 
-const lookup = (labels: Record<string, string>, value: string, unknown: (value: string) => string) =>
-  Object.hasOwn(labels, value) ? labels[value] : unknown(value)
-
-const raw = (value: string) => value
-
 /** "2026-12-22 14:03 UTC", independent of the reader's time zone. */
 function time(iso: string): string {
   const date = new Date(iso)
   return Number.isNaN(date.getTime()) ? iso : `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`
 }
 
-const rules: Record<string, string> = {
+const rules: Record<RuleId, string> = {
   checksums: 'Checksum-verified IBANs and payment cards',
   german_ids: 'German, Swiss and Austrian identifiers',
   names: 'Person names found by rules',
@@ -36,7 +45,7 @@ const rules: Record<string, string> = {
 }
 const rule = (id: string) => lookup(rules, id, raw)
 
-const coverages: Record<string, string> = {
+const coverages: Record<Coverage, string> = {
   all: 'Pseudonymized',
   partial: 'Partly pseudonymized',
   none: 'Not pseudonymized',
@@ -44,7 +53,7 @@ const coverages: Record<string, string> = {
 }
 const coverage = (value: string) => lookup(coverages, value, (v) => `Unknown state (${v})`)
 
-const reasons: Record<string, string> = {
+const reasons: Record<Reason, string> = {
   ok: 'VoidLLM replaces the values by pseudonyms before it sends the text, for every destination a request can reach.',
   partial: 'For some destinations VoidLLM sends the text unchanged.',
   pii_disabled: 'Pseudonymization is switched off.',
@@ -59,7 +68,7 @@ const unknownReason = (value: string) =>
   `The server reports a reason this dashboard version does not know (${value}). Do not read this as protection.`
 const reason = (value: string) => lookup(reasons, value, unknownReason)
 
-const endpoints: Record<string, string> = {
+const endpoints: Record<Endpoint, string> = {
   'chat/completions': 'chat completions',
   completions: 'completions',
   embeddings: 'embeddings',
@@ -72,7 +81,7 @@ const endpoints: Record<string, string> = {
   responses: 'Responses',
 }
 
-const packs: Record<string, string> = {
+const packs: Record<Pack, string> = {
   'company-forms': 'Legal forms of companies',
   'de-cities': 'Major German cities',
   'de-firstnames': 'Common German given names',
@@ -84,18 +93,43 @@ const packs: Record<string, string> = {
   'en-places': 'Places (English names)',
 }
 
-const alwaysOn: Record<string, string> = {
+const alwaysOn: Record<AlwaysOn, string> = {
   email: 'Email addresses',
   phone: 'Phone numbers',
   iban_de_compact: 'German IBANs written without spaces',
 }
 
-const formatOnly: Record<string, string> = {
+const formatOnly: Record<FormatOnlyId, string> = {
   card_digit_run: 'Every run of 13 to 19 digits counts as a payment card number, without any check',
   tax_id_digit_run: '11 digit numbers standing on their own that do not start with 0 count as tax IDs, without any check',
 }
 
-const dateErrors: Record<'from' | 'to', Partial<Record<DateError, string>>> = {
+const setBy: Record<SetBy, string> = {
+  global: 'Server configuration',
+  org: 'Organization policy',
+}
+
+const storedFields: Record<StoredField, string> = {
+  org_id: 'organization',
+  team_id: 'team',
+  model: 'model',
+  type: 'type of value',
+  hour: 'hour (UTC)',
+  count: 'number of replacements',
+}
+
+const neverStored: Record<NeverStored, string> = {
+  original_values: 'the replaced values',
+  pseudonyms: 'the pseudonyms that replaced them',
+  text: 'prompts or responses',
+  positions: 'where in a text a value stood',
+  request_ids: 'which request a count came from',
+}
+
+const dateErrors: {
+  from: Record<'required' | 'future', string>
+  to: Record<DateError, string>
+} = {
   from: { required: 'Enter a start date.', future: 'The start date cannot be in the future.' },
   to: {
     required: 'Enter an end date.',
@@ -106,6 +140,8 @@ const dateErrors: Record<'from' | 'to', Partial<Record<DateError, string>>> = {
 }
 
 export const en = {
+  lang: 'en' as Language,
+
   format: { number: num, time },
 
   page: {
@@ -120,6 +156,12 @@ export const en = {
     loading: 'Loading report',
     loadFailed: 'Failed to load the report.',
     accountFailed: 'Failed to load your account.',
+    retry: 'Retry',
+    busy: 'Loading',
+    csvFailed: (detail: string) => detail,
+    upgradeHeadline: 'This feature requires a Pro or Enterprise subscription',
+    learnMore: 'Learn More',
+    language: 'Report language',
     documentTitle: (org: string, from: string, lastDay: string) =>
       `Data protection report - ${org} - ${from} to ${lastDay}`,
   },
@@ -131,7 +173,7 @@ export const en = {
     to: 'To (UTC, included)',
     apply: 'Show period',
     unknown: 'The address names an unknown period. Choose one above.',
-    error: (field: 'from' | 'to', code: DateError) => dateErrors[field][code] ?? code,
+    error: (field: 'from' | 'to', code: DateError) => lookup(dateErrors[field], code, raw),
   },
 
   attention: 'Please note:',
@@ -164,7 +206,7 @@ export const en = {
     privateOnly: (n: number, total: number) =>
       `${num(n)} of ${count(total, 'model')} ${n === 1 ? 'passes' : 'pass'} unprotected text only to private addresses.`,
     notReachable: (n: number) =>
-      `${count(n, 'model')} cannot be reached by any request and ${n === 1 ? 'counts' : 'count'} as neither.`,
+      `${count(n, 'model')} cannot be reached by any request and ${n === 1 ? 'counts' : 'count'} as neither protected nor unprotected.`,
     replaced: (n: number, partial: boolean) =>
       `${count(n, 'value was', 'values were')} replaced by pseudonyms in the period${partial ? ', as far as the counts are still stored' : ''}.`,
     emptyPeriod:
@@ -191,8 +233,7 @@ export const en = {
     noEffect: (n: number) => `${num(n)} (no effect at present)`,
     neverMaskNote:
       'The exempted words only apply to what the name recognition model finds. At present they change nothing.',
-    setBy: (value: string) =>
-      lookup({ global: 'Server configuration', org: 'Organization policy' }, value, raw),
+    setBy: (value: string) => lookup(setBy, value, raw),
     locked: 'Server configuration (the organization cannot switch it off)',
     version: (version: number, updatedAt?: string) =>
       `Organization policy version ${version}${updatedAt ? `, last changed ${time(updatedAt)}` : ''}.`,
@@ -230,6 +271,7 @@ export const en = {
       `This list shows ${num(shown)} of ${num(total)} models. The numbers in the summary cover all of them.`,
     empty: 'No models are available to this organization.',
     model: 'Model',
+    type: raw,
     status: 'Status',
     explanation: 'Explanation',
     wildcard: 'wildcard: every model name that matches this pattern',
@@ -285,7 +327,8 @@ export const en = {
 
   nameModel: {
     title: 'Name recognition model',
-    none: 'No model for recognizing names is set up. Names are only found by rules and word lists.',
+    none: (nameRules: boolean) =>
+      `No model for recognizing names is set up. ${nameRules ? 'Names are only found by rules and word lists.' : 'The name rules are off, so names are found by word lists and term lists only, or not at all if there are none.'}`,
     model: 'Model',
     custom: 'A model provided by the operator of this installation',
     unknownSource: (source: string) => `Unknown kind of model (reported as: ${source})`,
@@ -298,7 +341,7 @@ export const en = {
     title: 'What is counted',
     unit: (value: string) =>
       lookup({ replaced_values: 'Each value that was replaced by a pseudonym.' }, value, raw),
-    repeats: (counted: boolean) =>
+    repeats: (counted: boolean): string =>
       counted
         ? 'A value that occurs several times, or is sent again, is counted each time.'
         : 'A repeated value is counted once.',
@@ -330,36 +373,18 @@ export const en = {
         (v) => `The server describes the accuracy of the counts as: ${v}.`,
       ),
     inFlight:
-      'Requests still being processed when this report was made are not counted yet and can appear in a later export.',
-    stored: (fields: string[]) => {
-      const names: Record<string, string> = {
-        org_id: 'organization',
-        team_id: 'team',
-        model: 'model',
-        type: 'type of value',
-        hour: 'hour (UTC)',
-        count: 'number of replacements',
-      }
-      return `Stored per count: ${fields.map((f) => lookup(names, f, raw)).join(', ')}.`
-    },
+      'Counts are written with a delay, so replacements from requests processed shortly before this report was made can still be missing and appear in a later export.',
+    stored: (fields: string[]) =>
+      `Stored per count: ${fields.map((f) => lookup(storedFields, f, raw)).join(', ')}.`,
     retention: (days: number) =>
-      days === 0 ? 'Counts are kept without a time limit.' : `Counts are deleted after ${count(days, 'day')}.`,
+      days === 0
+        ? 'Retention: counts are kept without a time limit.'
+        : `Retention: counts are deleted after ${count(days, 'day')}.`,
   },
 
   neverStored: {
     title: 'What is never stored',
-    item: (value: string) =>
-      lookup(
-        {
-          original_values: 'the replaced values',
-          pseudonyms: 'the pseudonyms that replaced them',
-          text: 'prompts or responses',
-          positions: 'where in a text a value stood',
-          request_ids: 'which request a count came from',
-        },
-        value,
-        raw,
-      ),
+    item: (value: string) => lookup(neverStored, value, raw),
   },
 
   limits: {
@@ -384,14 +409,14 @@ export const en = {
       `The status of a model covers these text endpoints: ${list(paths.map((p) => lookup(endpoints, p, raw)))}. It says nothing about others.`,
     wildcard:
       'A model name that matches a wildcard entry can be answered by another entry, through an alias or a more specific name.',
-    fileUploads: (covered: boolean) =>
+    fileUploads: (covered: boolean): string =>
       covered ? 'The server reports that file uploads are covered.' : 'File uploads are not checked.',
-    mcp: (covered: boolean) =>
+    mcp: (covered: boolean): string =>
       covered
         ? 'The server reports that tool calls over MCP are covered.'
         : 'Tool calls over MCP are not covered.',
     running:
-      'Name recognition that is set up may not have been running. Requests that need it are refused while it is down.',
+      'Name recognition that is set up may not have been running. While it is down, a request is not sent to a destination that needs it, but a destination without pseudonymization, for example a fallback, can still receive the text unchanged.',
     instance: 'It reflects this server instance. Other instances can be configured differently.',
     legal:
       'It is not a certificate and no legal assessment. The software is designed to support GDPR compliance work.',

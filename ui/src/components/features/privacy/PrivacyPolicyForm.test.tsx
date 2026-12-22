@@ -686,8 +686,8 @@ describe('team policy form', () => {
     stubFetch({ teamRole: 'team_admin', policy })
     renderAt('/teams/t1/privacy')
     await loaded()
-    expect(option('PII anonymization', /^On$/)).toBeDisabled()
-    expect(within(field('PII anonymization')).getByText('Set by organization')).toBeInTheDocument()
+    expect(option('PII filter', /^On$/)).toBeDisabled()
+    expect(within(field('PII filter')).getByText('Set by organization')).toBeInTheDocument()
   })
 })
 

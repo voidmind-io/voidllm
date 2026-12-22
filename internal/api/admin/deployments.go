@@ -39,7 +39,7 @@ type createDeploymentRequest struct {
 	BedrockRoleARN string `json:"bedrock_role_arn"`
 	Weight         int    `json:"weight"`
 	Priority       int    `json:"priority"`
-	// PIIFilter explicitly enables or disables PII anonymization for requests
+	// PIIFilter explicitly enables or disables the PII filter for requests
 	// routed to this deployment. Omit to inherit from the model or network default.
 	PIIFilter *bool `json:"pii_filter,omitempty"`
 	// FunctionalProbe overrides the model-level functional health probe flag.
@@ -72,8 +72,8 @@ type updateDeploymentRequest struct {
 	BedrockRoleARN *string `json:"bedrock_role_arn"`
 	Weight         *int    `json:"weight"`
 	Priority       *int    `json:"priority"`
-	// PIIFilter, when non-nil, replaces the PII anonymization override for
-	// this deployment. Pass true to force anonymization on, false to force it off.
+	// PIIFilter, when non-nil, replaces the PII filter override for
+	// this deployment. Pass true to force the filter on, false to force it off.
 	// Omit the field entirely to leave the existing setting unchanged.
 	PIIFilter *bool `json:"pii_filter"`
 	// FunctionalProbe, when non-nil, replaces the functional health probe
@@ -107,9 +107,9 @@ type deploymentResponse struct {
 	Weight         int    `json:"weight"`
 	Priority       int    `json:"priority"`
 	IsActive       bool   `json:"is_active"`
-	// PIIFilter is the per-deployment PII anonymization override. Nil means
+	// PIIFilter is the per-deployment PII filter override. Nil means
 	// inherit from the model-level or network-level default; true forces
-	// anonymization on; false forces it off.
+	// the filter on; false forces it off.
 	PIIFilter *bool `json:"pii_filter,omitempty"`
 	// FunctionalProbe is the per-deployment functional health probe override.
 	// Nil inherits from the model; true probes; false never probes.

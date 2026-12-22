@@ -92,7 +92,7 @@ type NERPolicy struct {
 // Policy is the PII policy document of one organization or team. Every field
 // is optional, so an unset field differs from an explicit false.
 type Policy struct {
-	// Enabled switches PII anonymization on. It can only turn it on.
+	// Enabled switches the PII filter on. It can only turn it on.
 	Enabled *bool `json:"enabled,omitempty"`
 	// Rules switches the rule families.
 	Rules *RulesPolicy `json:"rules,omitempty"`
@@ -204,7 +204,7 @@ type NER struct {
 // Global is the PII configuration of voidllm.yaml, the floor of every
 // effective policy.
 type Global struct {
-	// Enabled reports whether PII anonymization is on globally.
+	// Enabled reports whether the PII filter is on globally.
 	Enabled bool
 	// Rules is the global rule family selection.
 	Rules Rules
@@ -260,7 +260,7 @@ func (s Snapshot) NotOlderThan(o Snapshot) bool {
 // Effective is the policy that applies to a request: global, then org, then
 // team merged. It is immutable once built.
 type Effective struct {
-	// Enabled reports whether PII anonymization applies.
+	// Enabled reports whether the PII filter applies.
 	Enabled bool
 	// Rules is the set of rule families in force.
 	Rules Rules
@@ -513,7 +513,7 @@ func fingerprintOf(e *Effective) string {
 // View is the JSON form of an effective policy. The term lists are included
 // only for callers who may read them; everyone else gets the counts.
 type View struct {
-	// Enabled reports whether PII anonymization applies.
+	// Enabled reports whether the PII filter applies.
 	Enabled bool `json:"enabled"`
 	// Rules is the set of rule families in force.
 	Rules Rules `json:"rules"`

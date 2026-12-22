@@ -3,7 +3,8 @@ import type { PIIReport, PIIReportModel, PIIReportSwitch, PIIReportTeam } from '
 import { cn } from '../../../../lib/utils'
 import { Table } from '../../../ui/Table'
 import type { Column } from '../../../ui/Table'
-import { t } from './locale'
+import { useReportTexts } from './locale'
+import type { ReportMessages } from './locale'
 
 function Part({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -27,11 +28,14 @@ const Bullets = ({ items, keep = true }: { items: ReactNode[]; keep?: boolean })
 )
 
 /** A statement the reader must not miss. The border and label carry it in grayscale. */
-const Attention = ({ label = t.attention, children }: { label?: string; children: ReactNode }) => (
-  <p className="report-keep rounded-md border-2 border-warning/60 px-3 py-2 text-sm text-text-primary">
-    <strong>{label}</strong> {children}
-  </p>
-)
+function Attention({ label, children }: { label?: string; children: ReactNode }) {
+  const t = useReportTexts()
+  return (
+    <p className="report-keep rounded-md border-2 border-warning/60 px-3 py-2 text-sm text-text-primary">
+      <strong>{label ?? t.attention}</strong> {children}
+    </p>
+  )
+}
 
 function Facts({ items }: { items: [string, ReactNode][] }) {
   return (
@@ -52,16 +56,18 @@ const text = <T,>(key: string, header: string, render: (row: T) => ReactNode): C
   render: (row) => <div className="text-text-primary wrap-anywhere">{render(row)}</div>,
 })
 
-const replacements = <T extends { count: number }>(): Column<T> => ({
+const replacements = <T extends { count: number }>(t: ReportMessages): Column<T> => ({
   key: 'count',
   header: t.counts.replacements,
   align: 'right',
+  width: 'whitespace-nowrap',
   render: (row) => <span className="text-text-primary">{t.format.number(row.count)}</span>,
 })
 
 const emptyPeriod = (report: PIIReport) => Date.parse(report.period.from) >= Date.parse(report.period.to)
 
 function Summary({ report }: { report: PIIReport }) {
+  const t = useReportTexts()
   const { policy, models, detections, teams, counting } = report
   const s = t.summary
   const protection = policy.enabled.value
@@ -96,6 +102,7 @@ interface SettingRow {
 }
 
 function Settings({ report }: { report: PIIReport }) {
+  const t = useReportTexts()
   const { policy, name_recognition } = report
   const s = t.settings
   const source = (v: PIIReportSwitch) => (v.locked_by === 'global' ? s.locked : s.setBy(v.set_by))
@@ -153,6 +160,7 @@ function Settings({ report }: { report: PIIReport }) {
 type FormatOnly = PIIReport['detectors']['format_only'][number]
 
 function Detectors({ report }: { report: PIIReport }) {
+  const t = useReportTexts()
   const { detectors, policy } = report
   const d = t.detectors
   return (
@@ -188,6 +196,7 @@ function Detectors({ report }: { report: PIIReport }) {
 }
 
 function Status({ coverage }: { coverage: string }) {
+  const t = useReportTexts()
   return (
     <span
       className={cn(
@@ -205,16 +214,17 @@ function Status({ coverage }: { coverage: string }) {
 }
 
 /** The words for a state and its reason. "ok" only goes with full coverage. */
-const reasonOf = (coverage: string, reason: string) =>
+const reasonOf = (t: ReportMessages, coverage: string, reason: string) =>
   reason === 'ok' && coverage !== 'all' ? t.models.unknownReason(reason) : t.models.reason(reason)
 
 function Explanation({ model, orgEnabled }: { model: PIIReportModel; orgEnabled: boolean }) {
+  const t = useReportTexts()
   const m = t.models
   // For a single shared reason the sentence above already says it all.
   const others = model.unprotected_reasons.filter((r) => r !== model.reason)
   return (
     <>
-      <p>{reasonOf(model.coverage, model.reason)}</p>
+      <p>{reasonOf(t, model.coverage, model.reason)}</p>
       {others.map((r) => (
         <p key={r}>{m.reason(r)}</p>
       ))}
@@ -228,7 +238,7 @@ function Explanation({ model, orgEnabled }: { model: PIIReportModel; orgEnabled:
         <p>
           {m.ifTeam(model.coverage_if_enabled)}
           {model.coverage_if_enabled !== 'all' &&
-            ` ${reasonOf(model.coverage_if_enabled, model.reason_if_enabled)}`}
+            ` ${reasonOf(t, model.coverage_if_enabled, model.reason_if_enabled)}`}
         </p>
       )}
     </>
@@ -236,6 +246,7 @@ function Explanation({ model, orgEnabled }: { model: PIIReportModel; orgEnabled:
 }
 
 function Models({ report }: { report: PIIReport }) {
+  const t = useReportTexts()
   const { models, policy } = report
   const m = t.models
   return (
@@ -251,7 +262,7 @@ function Models({ report }: { report: PIIReport }) {
               <>
                 <p className="font-medium">{row.name}</p>
                 <p className="text-xs text-text-tertiary">
-                  {row.type}
+                  {m.type(row.type)}
                   {row.pattern && `, ${m.wildcard}`}
                 </p>
                 {row.fallback_models.length > 0 && (
@@ -277,7 +288,7 @@ function Models({ report }: { report: PIIReport }) {
   )
 }
 
-function additions(team: PIIReportTeam): string[] {
+function additions(t: ReportMessages, team: PIIReportTeam): string[] {
   const s = t.teams
   const out: string[] = []
   if (team.enables_pii) out.push(s.turnsOn)
@@ -289,6 +300,7 @@ function additions(team: PIIReportTeam): string[] {
 }
 
 function Teams({ report }: { report: PIIReport }) {
+  const t = useReportTexts()
   const { teams } = report
   const s = t.teams
   return (
@@ -303,9 +315,12 @@ function Teams({ report }: { report: PIIReport }) {
             compact
             columns={[
               { ...text<PIIReportTeam>('team', s.team, t.teamName), width: 'w-2/5' },
-              text('enabled', s.state, (row) => (row.enabled ? t.settings.on : t.settings.off)),
+              {
+                ...text<PIIReportTeam>('enabled', s.state, (row) => (row.enabled ? t.settings.on : t.settings.off)),
+                width: 'whitespace-nowrap',
+              },
               text('adds', s.adds, (row) => {
-                const lines = additions(row)
+                const lines = additions(t, row)
                 if (lines.length === 0) return s.nothing
                 return lines.map((line) => <p key={line}>{line}</p>)
               }),
@@ -324,6 +339,7 @@ type TeamRow = PIIReport['detections']['by_team'][number]
 type ModelRow = PIIReport['detections']['by_model'][number]
 
 function Counts({ report }: { report: PIIReport }) {
+  const t = useReportTexts()
   const d = report.detections
   const s = t.counts
   return (
@@ -337,7 +353,7 @@ function Counts({ report }: { report: PIIReport }) {
           <Note>{s.total(d.total)}</Note>
           <Table<TypeRow>
             compact
-            columns={[text('type', s.type, (r) => s.typeName(r.type)), replacements()]}
+            columns={[text('type', s.type, (r) => s.typeName(r.type)), replacements(t)]}
             data={d.by_type}
             keyExtractor={(r) => r.type}
           />
@@ -346,7 +362,7 @@ function Counts({ report }: { report: PIIReport }) {
             compact
             columns={[
               text('team', s.team, (r) => (r.deleted ? s.deleted(t.teamName(r)) : t.teamName(r))),
-              replacements(),
+              replacements(t),
             ]}
             data={d.by_team}
             keyExtractor={(r) => r.team_id}
@@ -354,7 +370,7 @@ function Counts({ report }: { report: PIIReport }) {
           {d.models_truncated && <Attention>{s.modelsTruncated(d.by_model.length)}</Attention>}
           <Table<ModelRow>
             compact
-            columns={[text('model', s.model, (r) => r.model), replacements()]}
+            columns={[text('model', s.model, (r) => r.model), replacements(t)]}
             data={d.by_model}
             keyExtractor={(r) => r.model}
           />
@@ -365,6 +381,7 @@ function Counts({ report }: { report: PIIReport }) {
 }
 
 function NameRecognition({ report }: { report: PIIReport }) {
+  const t = useReportTexts()
   const n = report.name_recognition
   const s = t.nameModel
   // Only a known kind of source is described by what the server says about it.
@@ -379,7 +396,7 @@ function NameRecognition({ report }: { report: PIIReport }) {
   return (
     <Part title={s.title}>
       {!n.configured ? (
-        <Note>{s.none}</Note>
+        <Note>{s.none(report.policy.rules.names.value)}</Note>
       ) : (
         <div className="report-keep space-y-3">
           <Facts items={facts} />
@@ -391,6 +408,7 @@ function NameRecognition({ report }: { report: PIIReport }) {
 }
 
 function Method({ report }: { report: PIIReport }) {
+  const t = useReportTexts()
   const c = report.counting
   const l = report.limits
   const s = t.counted
@@ -438,9 +456,10 @@ function Method({ report }: { report: PIIReport }) {
 
 /** The report as it is read on screen and on paper. It holds no terms or values. */
 export function ReportDocument({ report }: { report: PIIReport }) {
+  const t = useReportTexts()
   const h = t.head
   return (
-    <article className="print-report space-y-8 rounded-xl border border-border bg-bg-secondary p-6 print:border-0 print:p-0">
+    <article lang={t.lang} className="print-report space-y-8 rounded-xl border border-border bg-bg-secondary p-6 print:border-0 print:p-0">
       {!report.stored_policies_match && (
         <Attention label={t.mismatch.title}>{t.mismatch.text}</Attention>
       )}

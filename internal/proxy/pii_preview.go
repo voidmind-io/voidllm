@@ -98,23 +98,24 @@ type PIIPreviewReplacement struct {
 
 // PIIPreviewResponse is the answer of the PII preview endpoint.
 type PIIPreviewResponse struct {
-	// Applies is true when at least one possible target anonymizes the request.
+	// Applies is true when the PII filter applies to at least one possible target.
 	Applies bool `json:"applies"`
 	// Reason follows Coverage: ok for all, partial for partial, and for none
 	// the common reason of the targets (pii_disabled, model_private or
 	// pii_filter_off), or mixed_off when they differ.
 	Reason string `json:"reason" example:"ok"`
-	// Coverage tells how many of the possible targets (every deployment of the
-	// model and of its fallback chain) anonymize: all, partial or none.
+	// Coverage tells to how many of the possible targets (every deployment of
+	// the model and of its fallback chain) the PII filter applies: all, partial
+	// or none.
 	Coverage string `json:"coverage" example:"all"`
 	// UnfilteredTargets is the number of targets that receive the text
 	// unchanged. It is only present when Coverage is partial.
 	UnfilteredTargets int `json:"unfiltered_targets,omitempty"`
 	// Messages holds the request messages in order with pseudonyms. It is empty
-	// when anonymization does not apply.
+	// when the filter does not apply.
 	Messages []PIIPreviewMessage `json:"messages"`
 	// Replacements lists the values replaced in Messages, in order of first
-	// occurrence. It is empty when anonymization does not apply.
+	// occurrence. It is empty when the filter does not apply.
 	Replacements []PIIPreviewReplacement `json:"replacements"`
 	// Truncated is true when more replacements were found than are listed.
 	Truncated bool `json:"truncated,omitempty"`
@@ -175,7 +176,7 @@ func piiCoverageOf(targets []piiTarget) (coverage, reason string, unfiltered int
 // codes and static messages. The handler must only be mounted on the
 // authenticated playground routes.
 //
-// @Summary      Preview PII anonymization
+// @Summary      Preview PII pseudonymization
 // @Description  Returns the chat messages as the provider would receive them, with pseudonyms, and the list of replaced values. Nothing is sent upstream and nothing is stored. Session or key authentication, same limits and model access as the playground.
 // @Tags         playground
 // @Accept       json

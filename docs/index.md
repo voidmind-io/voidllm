@@ -46,7 +46,7 @@ Privacy-first LLM proxy and AI gateway. Self-hosted, single binary, sub-500us ov
 
 - [RBAC](security/rbac.md) - roles, permissions, access control hierarchy
 - [Privacy](security/privacy.md) - zero-knowledge architecture, GDPR
-- [PII Anonymization](security/pii.md) - opt-in identifier pseudonymization (early/beta)
+- [PII Pseudonymization](security/pii.md) - opt-in identifier pseudonymization (early/beta)
 - [Hardening](security/hardening.md) - security checklist, TLS, network policies
 - [Supply Chain](security/supply-chain.md) - image signatures, SBOM, provenance, disclosure
 - [Network Egress](security/network-egress.md) - every outbound connection, what is sent, how to disable it

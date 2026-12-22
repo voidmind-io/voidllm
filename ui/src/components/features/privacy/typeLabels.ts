@@ -1,5 +1,5 @@
 /** Names of the statistics categories of replaced values. */
-export const TYPE_LABELS: Record<string, string> = {
+const labels = {
   NAME: 'Person names',
   ORG: 'Organizations',
   LOCATION: 'Locations',
@@ -13,3 +13,7 @@ export const TYPE_LABELS: Record<string, string> = {
   CUSTOM: 'Custom terms',
   OTHER: 'Other',
 }
+
+export type TypeId = keyof typeof labels
+
+export const TYPE_LABELS: Record<string, string> = labels

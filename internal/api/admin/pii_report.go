@@ -202,9 +202,9 @@ type piiReportLimits struct {
 type piiReportTeam struct {
 	TeamID string `json:"team_id"`
 	Name   string `json:"name"`
-	// Enabled reports whether anonymization applies to the team.
+	// Enabled reports whether the PII filter applies to the team.
 	Enabled bool `json:"enabled"`
-	// EnablesPII is true when only the team policy turns anonymization on.
+	// EnablesPII is true when only the team policy turns the PII filter on.
 	EnablesPII bool `json:"enables_pii"`
 	// EnablesRules are the rule families only the team turns on.
 	EnablesRules []string `json:"enables_rules"`
@@ -242,7 +242,7 @@ type piiReportModel struct {
 	UnprotectedExternal int      `json:"unprotected_external_targets"`
 	UnprotectedReasons  []string `json:"unprotected_reasons"`
 	FallbackModels      []string `json:"fallback_models"`
-	// CoverageIfEnabled and ReasonIfEnabled apply where anonymization is on,
+	// CoverageIfEnabled and ReasonIfEnabled apply where the PII filter is on,
 	// for example to a team that turns it on itself.
 	CoverageIfEnabled string `json:"coverage_if_enabled"`
 	ReasonIfEnabled   string `json:"reason_if_enabled"`
@@ -364,7 +364,7 @@ func (h *Handler) piiReportRequest(c fiber.Ctx) (org *db.Org, f db.PIIUsageFilte
 // GetOrgPIIReport handles GET /api/v1/orgs/:org_id/pii/report.
 //
 // @Summary      Get the data protection report
-// @Description  Returns the PII policy this instance enforces for the organization, what team policies add, which targets of each model anonymize (fallbacks included), the detection counts of the period and the configured name recognition model. It holds no terms, values or addresses. The range follows the statistics endpoints. Requires the pii_governance license feature.
+// @Description  Returns the PII policy this instance enforces for the organization, what team policies add, which targets of each model the PII filter applies to (fallbacks included), the detection counts of the period and the configured name recognition model. It holds no terms, values or addresses. The range follows the statistics endpoints. Requires the pii_governance license feature.
 // @Tags         pii
 // @Produce      json
 // @Param        org_id  path      string  true   "Organization ID"

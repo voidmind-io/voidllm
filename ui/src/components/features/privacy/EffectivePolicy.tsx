@@ -11,7 +11,7 @@ const onOff = (value: boolean) => (
 /** Read-only view of the policy that applies to requests. Term lists show as counts. */
 export function EffectivePolicy({ view, modelDetection }: { view: PIIPolicyView; modelDetection: boolean }) {
   const rows: [string, React.ReactNode][] = [
-    ['PII anonymization', onOff(view.enabled)],
+    ['PII filter', onOff(view.enabled)],
     ...RULES.map(({ key, label }): [string, React.ReactNode] => [label, onOff(view.rules[key])]),
     ['Always-mask terms', view.always_mask_count],
     ['Never-mask words', view.never_mask_count],

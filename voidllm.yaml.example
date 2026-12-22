@@ -132,11 +132,11 @@ models:
     pricing:
       input_per_1m:  0.50
       output_per_1m: 1.50
-    # pii_filter: false              # Explicit override: never anonymize for this model.
-    #                                # Default (absent): public destinations anonymize,
+    # pii_filter: false              # Explicit override: never apply the PII filter to this model.
+    #                                # Default (absent): public destinations are filtered,
     #                                # private/loopback destinations pass through as-is.
-    #                                # pii_filter: true  forces anonymization even on private URLs.
-    #                                # pii_filter: false disables anonymization even on public URLs.
+    #                                # pii_filter: true  forces the PII filter even on private URLs.
+    #                                # pii_filter: false disables the PII filter even on public URLs.
     #                                # WARNING: pii_filter: false sends prompt content (including any
     #                                # PII) to this upstream IN CLEARTEXT, even for public endpoints.
     #                                # This is a deliberate opt-out for upstreams you trust; only set
@@ -365,7 +365,7 @@ settings:
   #   default_role: "member"
   #   auto_provision: true
 
-  # PII anonymization - replace PII in outbound prompts with pseudonyms.
+  # PII pseudonymization - replace PII in outbound prompts with pseudonyms.
   # Pseudonyms are restored in the response; no PII is ever persisted or logged.
   # Applies only to external providers (openai, anthropic, azure, bedrock, gemini, vertex).
   # Disabled by default. Only "pseudonymize" is supported as action.

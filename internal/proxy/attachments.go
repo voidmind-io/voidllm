@@ -54,7 +54,7 @@ var errTokenInputNotAnonymizable = errors.New("token input cannot be anonymized"
 
 // tokenInputNotAnonymizableMessage is the static client message for
 // errTokenInputNotAnonymizable.
-const tokenInputNotAnonymizableMessage = "token ids and prompt embeddings cannot be anonymized; send text instead of token ids"
+const tokenInputNotAnonymizableMessage = "token ids and prompt embeddings cannot be checked by the PII filter; send text instead of token ids"
 
 // uncheckableContent reads a request body of the given shape once and returns
 // what it found, and why the body cannot be anonymized or nil:
