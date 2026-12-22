@@ -17,6 +17,7 @@ export default function OrganizationPage() {
           { label: 'Models', path: '/org/models' },
           { label: 'MCP Servers', path: '/org/mcp-access' },
           { label: 'Alerts', path: '/org/alerts' },
+          { label: 'Privacy', path: '/org/privacy' },
         ]
       : []),
     { label: 'Settings', path: '/org/settings' },

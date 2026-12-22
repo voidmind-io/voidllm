@@ -287,7 +287,7 @@ The default masks more rather than less: a missed name is worse than a false pos
 - **`common_word_min_score`**: raise it (up to 1) so that ordinary words that are also names need a higher model score. See [Common word filter](#common-word-filter).
 - **`context_rule`**: set it to `false` to switch off the determiner context rule (`der Wagner`, `ein erfahrener Schneider`).
 
-The other direction is the existing gazetteer: terms that must **always** be masked (a customer name, a project name) belong in `settings.pii.gazetteer.terms`, where they are masked by the rules whatever the model says. Per-team and per-organization PII settings in the UI are planned for the Pro tier; today these keys are global.
+The other direction is the existing gazetteer: terms that must **always** be masked (a customer name, a project name) belong in `settings.pii.gazetteer.terms`, where they are masked by the rules whatever the model says. Organizations and teams can override the thresholds and the context rule, and organizations `never_mask`, in the [Privacy tabs](#privacy-tabs-in-the-ui) (Pro).
 
 ### Limits
 
@@ -481,6 +481,16 @@ With the `pii_governance` license feature, organization admins and team admins c
 - **Without the feature** writes return `403` `feature_unavailable` ("requires a Pro license"). Stored policies are kept but ignored by the proxy and the preview, so the global configuration applies; reading them still works and reports `active: false`.
 
 Routes (see the [OpenAPI spec](../api/swagger.yaml)): `GET`, `PUT` and `DELETE` on `/api/v1/orgs/:org_id/pii-policy` (org admin) and `/api/v1/teams/:team_id/pii-policy` (team admin of that team or above), and `GET` on `.../pii-policy/effective` (any member). Responses carry the stored policy, the inherited values, the effective result and `locked_by`, which names the level (`global` or `org`) that fixes a field.
+
+### Privacy tabs in the UI
+
+The dashboard has a **Privacy** tab on the organization (Organization > Privacy, and the organization page of a system admin) and on each team.
+
+- Organization admins edit the organization policy, team admins the policy of their team. Each setting is shown as inherited or set here and can be reset to inherited. Settings fixed by a higher level are disabled and marked "Set globally" or "Set by organization". Changes apply when you save.
+- Team members who do not administer the team see the effective settings read-only, with term lists as counts.
+- Only organization admins can remove a team policy.
+- The statistics section shows replacement counts by type, by team or model, and per day. Only counts are stored, never values.
+- Without the `pii_governance` feature the tab shows the effective settings read-only and says so if a stored policy exists but is not applied.
 
 ## Statistics
 

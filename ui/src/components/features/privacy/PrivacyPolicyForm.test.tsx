@@ -1,0 +1,363 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import TeamPrivacyTab from '../../../pages/TeamPrivacyTab'
+import OrgPrivacyTab from '../../../pages/OrgPrivacyTab'
+import { ToastProvider } from '../../../hooks/useToast'
+import { LOCAL_STORAGE_KEY, SESSION_EXPIRY_KEY } from '../../../lib/constants'
+import type { PIIPolicy, PIIPolicyResponse, PIIPolicyView } from '../../../hooks/usePIIPolicy'
+import { rebaseDraft, draftFromPolicy } from './policyForm'
+
+const view = (over: Partial<PIIPolicyView> = {}): PIIPolicyView => ({
+  enabled: false,
+  rules: { checksums: false, german_ids: false, names: false, ip_addresses: false },
+  always_mask_count: 0,
+  never_mask_count: 0,
+  ner: { min_score: 0.5, common_word_min_score: 0.9, context_rule: true },
+  ...over,
+})
+
+const response = (over: Partial<PIIPolicyResponse> = {}): PIIPolicyResponse => ({
+  scope: 'org',
+  active: true,
+  configured: false,
+  version: 0,
+  policy: {},
+  inherited: view(),
+  effective: view(),
+  locked_by: {},
+  ...over,
+})
+
+const teamResponse = (over: Partial<PIIPolicyResponse> = {}) =>
+  response({ scope: 'team', locked_by: { never_mask: 'org', 'ner.context_rule': 'org' }, ...over })
+
+const stats = {
+  from: '2026-12-01T00:00:00Z',
+  to: '2026-12-03T12:00:00Z',
+  group_by: 'type',
+  total: 7,
+  totals: [{ key: 'EMAIL', count: 7 }],
+  daily: [{ day: '2026-12-02', type: 'EMAIL', count: 7 }],
+}
+
+interface Stub {
+  role?: string
+  teamRole?: 'team_admin' | 'member'
+  policy?: PIIPolicyResponse
+  /** Overrides the answer of a PUT. */
+  put?: () => { status: number; body: unknown }
+  stats?: unknown
+}
+
+let requests: { method: string; url: string; body?: PIIPolicy }[] = []
+let current: PIIPolicyResponse
+
+function stubFetch({ role = 'member', teamRole = 'member', policy = response(), put, stats: s }: Stub) {
+  current = policy
+  requests = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      requests.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+      let status = 200
+      let body: unknown = {}
+      if (url.endsWith('/me')) {
+        body = {
+          id: 'u1',
+          role,
+          org_id: 'org-1',
+          is_system_admin: false,
+          teams: [{ team_id: 't1', name: 'T', role: teamRole }],
+        }
+      } else if (url.includes('/pii/stats')) {
+        body = s ?? { ...stats, total: 0, totals: [], daily: [] }
+      } else if (url.endsWith('/effective')) {
+        body = { active: current.active, effective: current.effective }
+      } else if (url.endsWith('/pii-policy')) {
+        if (method === 'PUT') {
+          if (put) ({ status, body } = put())
+          else {
+            current = { ...current, configured: true, version: current.version + 1, policy: requests.at(-1)!.body! }
+            body = current
+          }
+        } else if (method === 'DELETE') {
+          current = { ...current, configured: false, version: 0, policy: {} }
+          status = 204
+        } else body = current
+      } else if (url.includes('/teams')) {
+        body = { data: [], has_more: false }
+      }
+      return { ok: status < 300, status, statusText: '', json: () => Promise.resolve(body) }
+    }),
+  )
+}
+
+function renderAt(path: string) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <ToastProvider>
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route path="/teams/:teamId/privacy" element={<TeamPrivacyTab />} />
+            <Route path="/org/privacy" element={<OrgPrivacyTab />} />
+          </Routes>
+        </MemoryRouter>
+      </ToastProvider>
+    </QueryClientProvider>,
+  )
+}
+
+const field = (name: string) => screen.getByRole('group', { name })
+const option = (name: string, label: RegExp) => within(field(name)).getByRole('radio', { name: label })
+const saveButton = () => screen.getByRole('button', { name: 'Save policy' })
+const putBody = () => requests.find((r) => r.method === 'PUT')?.body
+const loaded = () => screen.findByRole('button', { name: 'Save policy' })
+
+beforeEach(() => {
+  localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_x')
+  localStorage.setItem(SESSION_EXPIRY_KEY, '2099-01-01T00:00:00Z')
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  localStorage.clear()
+})
+
+describe('organization policy form', () => {
+  it('sends only what is set here and keeps false distinct from unset', async () => {
+    stubFetch({ role: 'org_admin' })
+    renderAt('/org/privacy')
+    await loaded()
+    expect(saveButton()).toBeDisabled()
+
+    await userEvent.click(option('Names', /^Off$/))
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
+    await userEvent.click(saveButton())
+
+    await waitFor(() => expect(putBody()).toEqual({ rules: { names: false } }))
+  })
+
+  it('resets a stored value to inherited by leaving it out', async () => {
+    const policy = response({ configured: true, version: 1, policy: { enabled: true, rules: { names: false } } })
+    stubFetch({ role: 'org_admin', policy })
+    renderAt('/org/privacy')
+    await loaded()
+    expect(option('Names', /^Off$/)).toBeChecked()
+
+    await userEvent.click(option('Names', /^Inherited/))
+    await userEvent.click(saveButton())
+
+    await waitFor(() => expect(putBody()).toEqual({ enabled: true }))
+  })
+
+  it('disables fields locked by the global configuration', async () => {
+    const policy = response({ locked_by: { enabled: 'global', 'rules.names': 'global' } })
+    stubFetch({ role: 'org_admin', policy })
+    renderAt('/org/privacy')
+    await loaded()
+    expect(option('Names', /^Off$/)).toBeDisabled()
+    expect(within(field('Names')).getByText('Set globally')).toBeInTheDocument()
+    expect(option('Checksums', /^Off$/)).toBeEnabled()
+  })
+
+  it('adds and removes terms and can set never_mask', async () => {
+    stubFetch({ role: 'org_admin' })
+    renderAt('/org/privacy')
+    await loaded()
+
+    const term = screen.getByLabelText('Term to always mask')
+    await userEvent.type(term, 'Acme')
+    expect(saveButton()).toBeDisabled()
+    await userEvent.type(term, '{Enter}')
+    await userEvent.type(screen.getByLabelText('Word to never mask'), 'Sir{Enter}')
+    await userEvent.type(screen.getByLabelText('Word to never mask'), 'sir{Enter}')
+    expect(screen.getByText('This term is already in the list.')).toBeInTheDocument()
+    await userEvent.clear(screen.getByLabelText('Word to never mask'))
+    await userEvent.click(saveButton())
+
+    await waitFor(() =>
+      expect(putBody()).toEqual({ always_mask: [{ term: 'Acme', type: 'NAME' }], never_mask: ['Sir'] }),
+    )
+    expect(await screen.findByRole('button', { name: 'Remove Acme' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Acme' }))
+    expect(screen.queryByRole('button', { name: 'Remove Acme' })).not.toBeInTheDocument()
+    expect(Object.values(localStorage).join()).not.toContain('Acme')
+  })
+
+  it('keeps edits after a 409 and re-applies them on the newer version', async () => {
+    const policy = response({ configured: true, version: 1, policy: { rules: { checksums: true } } })
+    stubFetch({
+      role: 'org_admin',
+      policy,
+      put: () => ({ status: 409, body: { error: { code: 'pii_policy_conflict', message: 'changed' } } }),
+    })
+    renderAt('/org/privacy')
+    await loaded()
+    await userEvent.click(option('Names', /^On$/))
+    await userEvent.click(saveButton())
+
+    expect(await screen.findByText('Someone else saved this policy')).toBeInTheDocument()
+    expect(option('Names', /^On$/)).toBeChecked()
+
+    current = { ...current, version: 2, policy: { rules: { checksums: true, ip_addresses: true } } }
+    await userEvent.click(screen.getByRole('button', { name: 'Reload and keep my changes' }))
+
+    await waitFor(() => expect(option('IP addresses', /^On$/)).toBeChecked())
+    expect(option('Names', /^On$/)).toBeChecked()
+    expect(screen.queryByText('Someone else saved this policy')).not.toBeInTheDocument()
+  })
+
+  it('explains a floor rejection', async () => {
+    stubFetch({
+      role: 'org_admin',
+      put: () => ({ status: 400, body: { error: { code: 'pii_policy_floor', message: 'rules.names: is on' } } }),
+    })
+    renderAt('/org/privacy')
+    await loaded()
+    await userEvent.click(option('Names', /^Off$/))
+    await userEvent.click(saveButton())
+    expect(await screen.findByText(/below the global configuration/)).toBeInTheDocument()
+  })
+
+  it('discards edits', async () => {
+    stubFetch({ role: 'org_admin' })
+    renderAt('/org/privacy')
+    await loaded()
+    await userEvent.click(option('Names', /^On$/))
+    await userEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(option('Names', /^Inherited/)).toBeChecked()
+    expect(saveButton()).toBeDisabled()
+  })
+})
+
+describe('team policy form', () => {
+  const stored = teamResponse({
+    configured: true,
+    version: 3,
+    policy: { rules: { names: true }, always_mask: [{ term: 'Falcon', type: 'CUSTOM' }], ner: { min_score: 0.4 } },
+  })
+
+  it('offers no way to turn things off and keeps stored protection for a team admin', async () => {
+    stubFetch({ teamRole: 'team_admin', policy: stored })
+    renderAt('/teams/t1/privacy')
+    await loaded()
+
+    expect(within(field('Checksums')).queryByRole('radio', { name: 'Off' })).not.toBeInTheDocument()
+    expect(option('Names', /^Inherited/)).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Remove Falcon' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove team policy' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Word to never mask')).not.toBeInTheDocument()
+    expect(option('Context rule', /^On$/)).toBeDisabled()
+
+    const min = screen.getByLabelText('Minimum confidence (min_score)')
+    await userEvent.clear(min)
+    await userEvent.type(min, '0.45')
+    expect(screen.getByText('Only an organization admin can raise this above 0.4.')).toBeInTheDocument()
+    expect(saveButton()).toBeDisabled()
+    await userEvent.clear(min)
+    await userEvent.type(min, '0.3')
+    await userEvent.click(saveButton())
+    await waitFor(() =>
+      expect(putBody()).toEqual({
+        rules: { names: true },
+        always_mask: [{ term: 'Falcon', type: 'CUSTOM' }],
+        ner: { min_score: 0.3 },
+      }),
+    )
+  })
+
+  it('lets an org admin loosen and remove the team policy after confirming', async () => {
+    stubFetch({ role: 'org_admin', policy: stored })
+    renderAt('/teams/t1/privacy')
+    await loaded()
+    expect(option('Names', /^Inherited/)).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Remove Falcon' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove team policy' }))
+    expect(requests.some((r) => r.method === 'DELETE')).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: 'Remove policy' }))
+
+    await waitFor(() => expect(requests.some((r) => r.method === 'DELETE')).toBe(true))
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Remove Falcon' })).not.toBeInTheDocument(),
+    )
+  })
+
+  it('marks fields set by the organization', async () => {
+    const policy = teamResponse({
+      inherited: view({ enabled: true }),
+      locked_by: { enabled: 'org', never_mask: 'org', 'ner.context_rule': 'org' },
+    })
+    stubFetch({ teamRole: 'team_admin', policy })
+    renderAt('/teams/t1/privacy')
+    await loaded()
+    expect(option('PII anonymization', /^On$/)).toBeDisabled()
+    expect(within(field('PII anonymization')).getByText('Set by organization')).toBeInTheDocument()
+  })
+})
+
+describe('read-only and unlicensed views', () => {
+  it('shows a member the effective policy without forbidden requests', async () => {
+    stubFetch({ policy: teamResponse({ effective: view({ enabled: true, always_mask_count: 4 }) }) })
+    renderAt('/teams/t1/privacy')
+    expect(await screen.findByText('Effective settings')).toBeInTheDocument()
+    expect(screen.getByText('4')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save policy' })).not.toBeInTheDocument()
+    expect(requests.filter((r) => r.url.includes('pii')).map((r) => r.url)).toEqual([
+      '/api/v1/teams/t1/pii-policy/effective',
+    ])
+  })
+
+  it('shows the upgrade prompt and that a stored policy is not applied', async () => {
+    stubFetch({ role: 'org_admin', policy: response({ active: false, configured: true, version: 1 }) })
+    renderAt('/org/privacy')
+    expect(await screen.findByText(/requires a Pro or Enterprise subscription/)).toBeInTheDocument()
+    expect(screen.getByText('A stored policy is not applied')).toBeInTheDocument()
+    expect(screen.getByText('Effective settings')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save policy' })).not.toBeInTheDocument()
+    expect(requests.some((r) => r.url.includes('/pii/stats'))).toBe(false)
+  })
+})
+
+describe('statistics', () => {
+  it('shows an empty state', async () => {
+    stubFetch({ role: 'org_admin' })
+    renderAt('/org/privacy')
+    expect(await screen.findByText('Nothing was replaced in this period.')).toBeInTheDocument()
+    expect(screen.getByText(/never the detected values/)).toBeInTheDocument()
+  })
+
+  it('shows totals and queries the chosen period', async () => {
+    stubFetch({ role: 'org_admin', stats })
+    renderAt('/org/privacy')
+    expect(await screen.findByText('Values replaced')).toBeInTheDocument()
+    expect(screen.getAllByText('Email addresses').length).toBeGreaterThan(0)
+    await userEvent.click(screen.getByRole('button', { name: '7d' }))
+    await waitFor(() => {
+      const last = requests.filter((r) => r.url.includes('group_by=type')).at(-1)!
+      const query = new URL(last.url, 'http://x').searchParams
+      const days = (Date.parse(query.get('to')!) - Date.parse(query.get('from')!)) / 86_400_000
+      expect(days).toBeCloseTo(7)
+    })
+  })
+})
+
+describe('rebaseDraft', () => {
+  it('keeps my edits and takes their untouched changes', () => {
+    const before = draftFromPolicy({ always_mask: [{ term: 'a', type: 'ORG' }, { term: 'b', type: 'ORG' }] })
+    const mine = { ...before, alwaysMask: [{ term: 'b', type: 'ORG' as const }, { term: 'c', type: 'ORG' as const }] }
+    const theirs = draftFromPolicy({
+      enabled: true,
+      always_mask: [{ term: 'a', type: 'ORG' }, { term: 'b', type: 'ORG' }, { term: 'd', type: 'ORG' }],
+    })
+    const merged = rebaseDraft(before, mine, theirs)
+    expect(merged.enabled).toBe(true)
+    expect(merged.alwaysMask.map((t) => t.term)).toEqual(['b', 'd', 'c'])
+  })
+})

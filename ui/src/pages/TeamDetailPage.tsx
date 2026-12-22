@@ -20,6 +20,7 @@ export default function TeamDetailPage() {
     { label: 'Members', path: `/teams/${teamId}/members` },
     { label: 'Models', path: `/teams/${teamId}/models` },
     { label: 'MCP Servers', path: `/teams/${teamId}/mcp-access` },
+    { label: 'Privacy', path: `/teams/${teamId}/privacy` },
     { label: 'Settings', path: `/teams/${teamId}/settings` },
   ]
 
