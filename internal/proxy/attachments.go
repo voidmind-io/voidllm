@@ -56,23 +56,22 @@ var errTokenInputNotAnonymizable = errors.New("token input cannot be anonymized"
 // errTokenInputNotAnonymizable.
 const tokenInputNotAnonymizableMessage = "token ids and prompt embeddings cannot be anonymized; send text instead of token ids"
 
-// uncheckableContent returns why a request body of format f cannot be
-// anonymized, or nil: errAttachmentsNotAnonymizable for media,
-// errTokenInputNotAnonymizable for token ids and errPIIAnonymizeFailed for
-// repeated keys. The body is parsed once for all of them. It fails closed: a
+// uncheckableContent reads a request body of the given shape once and returns
+// what it found, and why the body cannot be anonymized or nil:
+// errAttachmentsNotAnonymizable for media, errTokenInputNotAnonymizable for
+// token ids and errPIIAnonymizeFailed for repeated keys. It fails closed: a
 // body that cannot be parsed counts as carrying attachments.
-func uncheckableContent(f apiFormat, body []byte) error {
-	doc, err := pii.ParseDocument(body)
+func uncheckableContent(shape pii.Shape, body []byte) (pii.Inspection, error) {
+	found, err := pii.Inspect(shape, body)
 	switch {
-	case err != nil || hasMedia(f, &doc.Root):
-		return errAttachmentsNotAnonymizable
-	// Only the OpenAI shaped endpoints take token ids inside objects.
-	case doc.HasTokenInput(!f.native()):
-		return errTokenInputNotAnonymizable
-	case doc.DuplicateKeys:
-		return errPIIAnonymizeFailed
+	case err != nil || found.Media:
+		return found, errAttachmentsNotAnonymizable
+	case found.TokenInput:
+		return found, errTokenInputNotAnonymizable
+	case found.DuplicateKeys:
+		return found, errPIIAnonymizeFailed
 	}
-	return nil
+	return found, nil
 }
 
 // attachment is a validated image or PDF content part in provider neutral form.

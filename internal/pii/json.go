@@ -72,6 +72,10 @@ var requestParameters = map[string]bool{
 	"audio": true, "background": true, "cache_control": true, "container": true,
 	"max_tool_calls": true, "output_config": true, "prompt_cache_key": true,
 	"prompt_cache_retention": true, "safety_identifier": true,
+	// Content fields. Their values are scanned or checked like any other.
+	"input": true, "prompt": true, "instruction": true, "query": true, "queries": true,
+	"documents": true, "texts": true, "text_1": true, "text_2": true, "data_1": true,
+	"data_2": true, "items": true,
 }
 
 // hasDuplicateKeys reports whether body holds a JSON object, at any depth,
@@ -80,11 +84,11 @@ var requestParameters = map[string]bool{
 // scanner does not see while the upstream reads it. A malformed body is an
 // error, which the caller treats as fail-closed as well.
 func hasDuplicateKeys(body []byte) (bool, error) {
-	doc, err := ParseDocument(body)
+	found, err := Inspect(ShapeOpenAI, body)
 	if err != nil {
 		return false, err
 	}
-	return doc.DuplicateKeys, nil
+	return found.DuplicateKeys, nil
 }
 
 // anonymizeWithDetectors replaces PII in all PII-bearing string fields of an
@@ -179,7 +183,18 @@ func hasDuplicateKeys(body []byte) (bool, error) {
 // re-serialized, or replace returns an error. Error messages never contain
 // body content or PII values.
 func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ, value string) (string, error)) ([]byte, error) {
-	fns := newScanFns(detectors, replace)
+	var refused refusedName
+	out, err := anonymizeFields(body, detectors, replace, &refused)
+	if err != nil && refused.set {
+		return nil, refused.locate(body)
+	}
+	return out, err
+}
+
+// anonymizeFields is anonymizeWithDetectors, which also tells a refusal over a
+// field name apart from the others through refused.
+func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value string) (string, error), refused *refusedName) ([]byte, error) {
+	fns := newScanFns(detectors, replace, refused)
 	detect := fns.text
 
 	// Fix #3: reject any body that contains duplicate JSON object keys anywhere
@@ -190,18 +205,10 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 	// earlier duplicate that the scanner does not see. Fail-closed here eliminates
 	// the window; the !touched original-return path is also safe because dup-key
 	// bodies are rejected before reaching it.
-	parsed, err := ParseDocument(body)
-	if err != nil || parsed.DuplicateKeys {
-		return nil, errors.New("pii: request body could not be processed for anonymization")
-	}
 	var doc map[string]jsonx.RawMessage
 	if err := jsonx.Unmarshal(body, &doc); err != nil || doc == nil {
 		// A JSON null body or a non-object body cannot be scanned: fail-closed.
 		return nil, errors.New("pii: request body could not be processed for anonymization")
-	}
-
-	if parsed.HasTokenInput(true) {
-		return nil, ErrTokenInput
 	}
 
 	touched := false
@@ -1218,7 +1225,7 @@ func anonymizeWithDetectors(body []byte, detectors []Detector, replace func(typ,
 		// does for nested keys. The parameter names every client sends are
 		// not judged, so that a word list cannot refuse all requests.
 		if !requestParameters[key] {
-			hit, err := fns.key(key)
+			hit, err := fns.fieldName(key)
 			if err != nil || hit {
 				return nil, errors.New("pii: request body could not be processed for anonymization")
 			}
@@ -1584,7 +1591,7 @@ func scanStringLeavesDepth(raw jsonx.RawMessage, fns scanFns, depth int) (jsonx.
 			v := obj[k]
 			// Scan the key for PII. If the key contains PII, fail-closed:
 			// rewriting a structural key would corrupt the schema.
-			keyHasPII, err := fns.key(k)
+			keyHasPII, err := fns.fieldName(k)
 			if err != nil {
 				return nil, false, err
 			}
@@ -1663,7 +1670,7 @@ func scanRemainingFields(obj map[string]jsonx.RawMessage, handled map[string]boo
 	changed := false
 	for _, k := range keys {
 		// The key itself cannot be rewritten: a hit rejects the request.
-		keyHit, err := fns.key(k)
+		keyHit, err := fns.fieldName(k)
 		if err != nil {
 			return false, err
 		}
@@ -1745,6 +1752,17 @@ func scanCustomToolCall(call map[string]jsonx.RawMessage, fns scanFns) (bool, er
 type scanFns struct {
 	text func(string) (string, bool, error)
 	key  func(string) (bool, error)
+	// refused records the field names that fieldName finds PII in.
+	refused *refusedName
+}
+
+// fieldName is key for the name of a field, which it records when refused.
+func (f scanFns) fieldName(k string) (bool, error) {
+	hit, err := f.key(k)
+	if hit {
+		f.refused.record(k)
+	}
+	return hit, err
 }
 
 // keyFinder is implemented by detectors that treat object keys differently
@@ -1756,9 +1774,10 @@ type keyFinder interface {
 }
 
 // newScanFns returns the scanners for one request.
-func newScanFns(detectors []Detector, replace func(typ, value string) (string, error)) scanFns {
+func newScanFns(detectors []Detector, replace func(typ, value string) (string, error), refused *refusedName) scanFns {
 	return scanFns{
-		text: newDetectFunc(detectors, replace),
+		refused: refused,
+		text:    newDetectFunc(detectors, replace),
 		key: func(k string) (bool, error) {
 			for _, d := range detectors {
 				var found []Span

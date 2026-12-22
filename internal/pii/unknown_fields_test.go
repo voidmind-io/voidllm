@@ -8,6 +8,7 @@ package pii
 // pii, and the fixed errAnonymizeMsg for fail-closed assertions.
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -526,8 +527,12 @@ func TestFilter_AnonymizeJSON_UnknownFieldPIIInObjectKey_FailClosed(t *testing.T
 	if err == nil {
 		t.Fatal("expected fail-closed error for PII in an unknown field's object key, got nil")
 	}
-	if err.Error() != errAnonymizeMsg {
-		t.Errorf("error = %q, want static message %q", err.Error(), errAnonymizeMsg)
+	var refused *FieldNameError
+	if !errors.As(err, &refused) || refused.Location() != "nested field under top-level field #3" {
+		t.Errorf("error = %v, want a refused field name under the third field", err)
+	}
+	if strings.Contains(err.Error(), "alice") {
+		t.Errorf("error names the field: %q", err)
 	}
 }
 

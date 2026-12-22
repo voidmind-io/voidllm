@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestParseDocument(t *testing.T) {
+func TestInspectDocument(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -29,7 +29,7 @@ func TestParseDocument(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			doc, err := ParseDocument([]byte(tc.body))
+			found, err := Inspect(ShapeOpenAI, []byte(tc.body))
 			if tc.fails {
 				if err == nil {
 					t.Error("no error")
@@ -37,10 +37,10 @@ func TestParseDocument(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("ParseDocument: %v", err)
+				t.Fatalf("Inspect: %v", err)
 			}
-			if doc.DuplicateKeys != tc.duplicate {
-				t.Errorf("DuplicateKeys = %v, want %v", doc.DuplicateKeys, tc.duplicate)
+			if found.DuplicateKeys != tc.duplicate {
+				t.Errorf("DuplicateKeys = %v, want %v", found.DuplicateKeys, tc.duplicate)
 			}
 		})
 	}

@@ -9,6 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gofiber/fiber/v3"
+
+	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 	"github.com/voidmind-io/voidllm/internal/pii"
@@ -360,14 +363,35 @@ func nativePIIFormat(f apiFormat) pii.NativeFormat {
 	return pii.NativeResponses
 }
 
-// anonymizeBody pseudonymizes a request body with the walker of its wire
-// format: chat and the other OpenAI-shaped endpoints share one, the native
-// formats have their own.
-func anonymizeBody(ctx context.Context, f *pii.Filter, format apiFormat, body []byte) ([]byte, error) {
-	if format.native() {
-		return f.AnonymizeNativeContext(ctx, nativePIIFormat(format), body)
+// anonymizeBody pseudonymizes a request body that uncheckableContent has
+// read, without reading it for the same facts again, and logs a refusal over a
+// field name.
+func (p *ProxyHandler) anonymizeBody(c fiber.Ctx, f *pii.Filter, found pii.Inspection, body []byte) ([]byte, error) {
+	out, err := f.AnonymizeInspected(c.Context(), found, body)
+	var refused *pii.FieldNameError
+	if errors.As(err, &refused) {
+		// The name can be personal data itself, so only its place is logged.
+		p.Log.LogAttrs(c.Context(), slog.LevelWarn, "pii: request refused",
+			slog.String("reason", "a field name holds personal data"),
+			slog.String("position", refused.Location()),
+			slog.String("request_id", apierror.RequestIDFromCtx(c)),
+		)
 	}
-	return f.AnonymizeJSONContext(ctx, body)
+	return out, err
+}
+
+// bodyShape returns how a request on upstreamPath of format f is read for
+// content that cannot be anonymized.
+func bodyShape(f apiFormat, upstreamPath string) pii.Shape {
+	switch {
+	case f == formatMessages:
+		return pii.ShapeMessages
+	case f == formatResponses:
+		return pii.ShapeResponses
+	case upstreamPath == "rerank" || upstreamPath == "score":
+		return pii.ShapeScore
+	}
+	return pii.ShapeOpenAI
 }
 
 // hintFormat maps an apiFormat to the format of the system hint. The second

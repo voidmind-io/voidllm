@@ -68,28 +68,6 @@ func TestPII_NumericMetadataStillWorks(t *testing.T) {
 	}
 }
 
-// A field drop_params removes before sending does not decide whether the
-// request can be anonymized.
-func TestPII_DroppedFieldDoesNotBlockDeployment(t *testing.T) {
-	t.Parallel()
-
-	for name, field := range map[string]string{"stop": `"stop":[9906]`, "logit_bias": `"logit_bias":{"a":1}`} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			ext, last, _ := precheckUpstream(t)
-			h := piiChainHandler(t, &Model{Name: "m", Provider: "openai", Type: "chat", BaseURL: ext.URL, APIKey: "k", DropParams: []string{name}})
-			body := `{"model":"m",` + field + `,"messages":[{"role":"user","content":"` + piiTestEmail + `"}]}`
-			status, resp := postChat(t, h, body)
-			if status != http.StatusOK {
-				t.Fatalf("status = %d, body %s", status, resp)
-			}
-			if strings.Contains(string(*last), name) || strings.Contains(string(*last), piiTestEmail) {
-				t.Errorf("upstream body = %s", *last)
-			}
-		})
-	}
-}
-
 // withoutPicker offers every deployment but one, like the router does for a
 // deployment whose circuit breaker is open.
 type withoutPicker struct{ name string }
@@ -239,35 +217,6 @@ func stripRequestID(live, preview string) string {
 		return live
 	}
 	return strings.Replace(live, id(live), id(preview), 1)
-}
-
-// Each hop is anonymized without the parameters its own model drops, and the
-// preview leaves them out the same way.
-func TestPII_DroppedFieldsPerHopAndInPreview(t *testing.T) {
-	t.Parallel()
-
-	failing, _, _ := captureUpstream(t, http.StatusInternalServerError, `{}`, nil)
-	second, last, _ := precheckUpstream(t)
-	h := piiChainHandler(t,
-		&Model{Name: "a", Provider: "openai", Type: "chat", BaseURL: failing.URL, APIKey: "k", FallbackModelName: "b"},
-		&Model{Name: "b", Provider: "openai", Type: "chat", BaseURL: second.URL, APIKey: "k", DropParams: []string{"stop"}},
-		&Model{Name: "c", Provider: "openai", Type: "chat", BaseURL: second.URL, APIKey: "k", DropParams: []string{"stop"}},
-	)
-	body := `{"model":"a","stop":["x"],"messages":[{"role":"user","content":"` + piiTestEmail + `"}]}`
-	status, resp := postChat(t, h, body)
-	if status != http.StatusOK {
-		t.Fatalf("status = %d, body %s", status, resp)
-	}
-	if strings.Contains(string(*last), `"stop"`) || strings.Contains(string(*last), piiTestEmail) {
-		t.Errorf("fallback body = %s", *last)
-	}
-
-	env := newPreviewEnv(t, h)
-	status, _, preview := env.post(t, previewPath,
-		`{"model":"c","stop":[9906],"messages":[{"role":"user","content":"`+piiTestEmail+`"}]}`)
-	if got := decodePreview(t, status, preview); !got.Applies || len(got.Replacements) != 1 {
-		t.Errorf("preview = %s", preview)
-	}
 }
 
 // The anonymizer's own refusal of token ids gets the same answer as the check

@@ -61,9 +61,17 @@ func (f *Filter) AnonymizeNative(format NativeFormat, body []byte) ([]byte, erro
 // detector. When model detection is configured and unavailable it returns an
 // error that wraps ErrDetectorUnavailable.
 func (f *Filter) AnonymizeNativeContext(ctx context.Context, format NativeFormat, body []byte) ([]byte, error) {
-	return f.anonymize(ctx, func(detectors []Detector, originals func() []string) ([]byte, error) {
-		return anonymizeNative(format, body, detectors, f.pseudonymFor, originals)
-	})
+	shape := ShapeMessages
+	if format == NativeResponses {
+		shape = ShapeResponses
+	} else if format != NativeMessages {
+		return nil, errNativeBody
+	}
+	found, err := Inspect(shape, body)
+	if err != nil {
+		return nil, errNativeBody
+	}
+	return f.AnonymizeInspected(ctx, found, body)
 }
 
 // originals returns every original value that this filter replaced so far.
@@ -180,15 +188,23 @@ func numberHit(detectors []Detector, key, lit string) (bool, error) {
 // consulted after the whole body was walked, to check the text that is
 // forwarded verbatim.
 func anonymizeNative(format NativeFormat, body []byte, detectors []Detector, replace func(typ, value string) (string, error), originals func() []string) ([]byte, error) {
-	if dup, err := hasDuplicateKeys(body); err != nil || dup {
-		return nil, errNativeBody
+	var refused refusedName
+	out, err := anonymizeNativeFields(format, body, detectors, replace, originals, &refused)
+	if err != nil && refused.set {
+		return nil, refused.locate(body)
 	}
+	return out, err
+}
+
+// anonymizeNativeFields is anonymizeNative, which also tells a refusal over a
+// field name apart from the others through refused.
+func anonymizeNativeFields(format NativeFormat, body []byte, detectors []Detector, replace func(typ, value string) (string, error), originals func() []string, refused *refusedName) ([]byte, error) {
 	var doc map[string]jsonx.RawMessage
 	if err := jsonx.Unmarshal(body, &doc); err != nil || doc == nil {
 		return nil, errNativeBody
 	}
 
-	fns := newScanFns(detectors, replace)
+	fns := newScanFns(detectors, replace, refused)
 	w := &nativeWalker{detect: fns.text, fns: fns, detectors: detectors}
 	var touched bool
 	var err error
@@ -943,10 +959,16 @@ func (w *nativeWalker) unknownField(doc map[string]jsonx.RawMessage, k string) (
 // key refuses an object key that holds a structured identifier or a name the
 // model finds in it, because a key cannot be rewritten.
 func (w *nativeWalker) key(k string) error {
-	if hit, err := structuredHit(w.detectors, k); err != nil || hit {
+	structured, err := structuredHit(w.detectors, k)
+	if err != nil {
 		return errNativeBody
 	}
-	if hit, err := modelKeyHit(w.detectors, k); err != nil || hit {
+	named, err := modelKeyHit(w.detectors, k)
+	if err != nil {
+		return errNativeBody
+	}
+	if structured || named {
+		w.fns.refused.record(k)
 		return errNativeBody
 	}
 	return nil
