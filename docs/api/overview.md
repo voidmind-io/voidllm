@@ -250,6 +250,7 @@ These are registered in `internal/api/admin/routes.go`. Most of them are in the 
 - Budget alerts (Pro): `GET` and `POST /api/v1/orgs/:org_id/budget-alerts`, `PATCH` and `DELETE /api/v1/orgs/:org_id/budget-alerts/:id`, `POST .../:id/test` and `GET /api/v1/orgs/:org_id/budget-alerts/events`. See the [Budget Alerts guide](../guides/budget-alerts.md).
 - PII policies (Pro): `GET`, `PUT` and `DELETE` on `/api/v1/orgs/:org_id/pii-policy` and `/api/v1/teams/:team_id/pii-policy`, and `GET` on `.../pii-policy/effective`. `PUT` and `DELETE` accept `If-Match` with the `revision` of a previous read and answer `409 pii_policy_conflict` when the policy changed; without it the last write wins. Responses also carry `model_detection`. See [Per-organization and per-team policies](../security/pii.md#per-organization-and-per-team-policies-pro).
 - PII statistics (Pro): `GET /api/v1/orgs/:org_id/pii/stats` (org admin) and `GET /api/v1/teams/:team_id/pii/stats` (team admin), with `from`, `to` and `group_by`. Counts only. See [Statistics](../security/pii.md#statistics).
+- PII data protection report (Pro): `GET /api/v1/orgs/:org_id/pii/report` and `.../report.csv` (org admin), with `from` and `to`. See [Data protection report](#data-protection-report).
 - License: `GET /api/v1/license` and `PUT /api/v1/settings/license`.
 - `GET /api/v1/system/update-check` for the cached update status, open to any authenticated key.
 
@@ -276,6 +277,12 @@ Response `200`:
 - Previews have their own limit of 60 per minute and key (in-memory, per process, over clock-aligned minutes, with a bound on the number of keys counted per minute), answered with `429` `preview_rate_limited` and a `Retry-After` header. They do not use up the request, token or budget limits.
 
 Other errors use the proxy's codes, for example `model_access_denied`, `pii_detector_unavailable` (503) and `pii_policy` (422). Responses are sent with `Cache-Control: no-store`.
+
+### Data protection report
+
+`GET /api/v1/orgs/:org_id/pii/report?from=&to=` (org admin of that organization, or system admin; license feature `pii_governance`) returns one JSON document for a period. `GET /api/v1/orgs/:org_id/pii/report.csv` exports the counts of the same period as `day,team_id,team,team_deleted,model,type,count`. `from` and `to` follow the [statistics](../security/pii.md#statistics) rules: RFC3339, default the last 30 days, at most 400 days, half-open on hour buckets. Unlike the statistics, both report formats end at the latest with the start of the current UTC hour, round an end inside an hour up, and `period` returns what was covered. Both answers carry `Cache-Control: no-store`. Errors: `400 bad_request` (range), `403 forbidden` or `feature_unavailable`, `404 not_found`, and for the CSV `400 report_too_large` when the period holds more than 100000 rows.
+
+The document has the fields `org`, `period`, `generated_at`, `version`, `stored_policies_match`, `policy`, `detectors`, `teams`, `models`, `detections`, `name_recognition`, `counting` and `limits`. It describes the policies the answering instance enforces. Term lists appear only as counts, for every caller. An organization may set the name recognition thresholds (`ner.min_score`, `ner.common_word_min_score`) less sensitive than the global configuration: the global floor covers PII on/off and the rule families, not these thresholds. See [Data protection report](../security/pii.md#data-protection-report-pro).
 
 ### Public routes
 

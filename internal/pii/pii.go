@@ -68,7 +68,30 @@ type Engine struct {
 	// families and the fields below serve per-policy filters, see
 	// NewFilterWithPolicy.
 	families policyFamilies
+	// inventory describes the detectors, see WithInventory.
+	inventory Inventory
 }
+
+// Inventory describes the detectors of an engine that no rule family switches.
+// It holds counts and shipped pack ids only, never a pattern, term or path.
+type Inventory struct {
+	// CustomPatterns is the number of configured patterns.
+	CustomPatterns int
+	// WordListPacks are the ids of the shipped word lists, sorted.
+	WordListPacks []string
+	// CustomWordLists is the number of the operator's own word lists.
+	CustomWordLists int
+}
+
+// WithInventory records what the detectors given to the engine were built
+// from. Call it once, before the engine serves requests.
+func (e *Engine) WithInventory(inv Inventory) *Engine {
+	e.inventory = inv
+	return e
+}
+
+// Inventory returns the description set by WithInventory.
+func (e *Engine) Inventory() Inventory { return e.inventory }
 
 // NewEngine constructs an Engine from a pre-derived pseudonym secret and
 // a list of detectors. The secret should be derived from the installation

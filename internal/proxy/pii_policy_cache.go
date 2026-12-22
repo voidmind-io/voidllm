@@ -7,10 +7,12 @@ import (
 	"github.com/voidmind-io/voidllm/internal/piipolicy"
 )
 
-// teamPolicy is the resolved policy of one team and the org it belongs to.
+// teamPolicy is the resolved policy of one team, the org it belongs to and
+// the stored policy it was built from.
 type teamPolicy struct {
 	orgID string
 	eff   *piipolicy.Effective
+	layer piipolicy.Layer
 }
 
 // PIIPolicyCache holds the effective PII policy of every org and team that has
@@ -28,6 +30,8 @@ type PIIPolicyCache struct {
 	marked bool
 	orgs   map[string]*piipolicy.Effective
 	team   map[string]teamPolicy
+	// orgLayers are the stored organization policies orgs was built from.
+	orgLayers map[string]*piipolicy.Layer
 }
 
 // NewPIIPolicyCache returns a cache that resolves everything to the global
@@ -85,7 +89,7 @@ func (c *PIIPolicyCache) install(snap piipolicy.Snapshot, marked bool) {
 			continue
 		}
 		layer := e.Layer
-		teams[e.TeamID] = teamPolicy{orgID: e.OrgID, eff: piipolicy.Merge(c.global, orgLayers[e.OrgID], &layer)}
+		teams[e.TeamID] = teamPolicy{orgID: e.OrgID, eff: piipolicy.Merge(c.global, orgLayers[e.OrgID], &layer), layer: e.Layer}
 	}
 
 	c.mu.Lock()
@@ -93,6 +97,7 @@ func (c *PIIPolicyCache) install(snap piipolicy.Snapshot, marked bool) {
 		c.mark, c.marked = snap, marked
 		c.orgs = orgs
 		c.team = teams
+		c.orgLayers = orgLayers
 	}
 	c.mu.Unlock()
 }
@@ -116,6 +121,58 @@ func (c *PIIPolicyCache) Resolve(orgID, teamID string, licensed bool) *piipolicy
 		return eff
 	}
 	return c.globalEff
+}
+
+// PIIAppliedPolicy is one stored policy as the proxy enforces it, without its
+// term lists.
+type PIIAppliedPolicy struct {
+	// Settings is the policy document without term lists.
+	Settings piipolicy.Policy
+	// Version is the policy's write counter.
+	Version int
+	// Effective is what applies to requests of the policy's scope, with term
+	// counts only.
+	Effective piipolicy.View
+
+	// fingerprint identifies the effective policy, terms included.
+	fingerprint string
+}
+
+// applied strips a layer and its effective policy of their terms.
+func applied(layer piipolicy.Layer, eff *piipolicy.Effective) PIIAppliedPolicy {
+	return PIIAppliedPolicy{
+		Settings:    layer.Policy.Settings(),
+		Version:     layer.Version,
+		Effective:   eff.View(false),
+		fingerprint: eff.Fingerprint(),
+	}
+}
+
+// Enforcement returns the policies in force for orgID, without any term. Its
+// Detectors are not set.
+func (c *PIIPolicyCache) Enforcement(orgID string) PIIEnforcement {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	global := c.global
+	stripped := c.global
+	stripped.NeverMask = nil
+	out := PIIEnforcement{
+		Global:       stripped,
+		OrgEffective: c.globalEff.View(false),
+		Teams:        make(map[string]PIIAppliedPolicy),
+		global:       &global,
+	}
+	if layer, ok := c.orgLayers[orgID]; ok {
+		org := applied(*layer, c.orgs[orgID])
+		out.Org, out.OrgEffective = &org, org.Effective
+	}
+	for teamID, t := range c.team {
+		if t.orgID == orgID {
+			out.Teams[teamID] = applied(t.layer, t.eff)
+		}
+	}
+	return out
 }
 
 // Len returns the number of cached org and team policies.

@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import type { PIIScope, PIIStatsResponse } from '../../../hooks/usePIIPolicy'
 import { usePIIStats, useTeamNames } from '../../../hooks/usePIIPolicy'
 import { ApiError } from '../../../api/client'
+import { Button } from '../../ui/Button'
 import { AreaChart } from '../../ui/charts'
 import { StatCard } from '../../ui/StatCard'
 import { Table } from '../../ui/Table'
@@ -9,24 +11,10 @@ import type { Column } from '../../ui/Table'
 import { cn, formatNumber, shortenId } from '../../../lib/utils'
 import { Section } from './Section'
 import { LoadError } from './LoadError'
+import { TYPE_LABELS } from './typeLabels'
 
 const TIME_RANGES = ['24h', '7d', '30d', '90d'] as const
 type TimeRange = (typeof TIME_RANGES)[number]
-
-const TYPE_LABELS: Record<string, string> = {
-  NAME: 'Person names',
-  ORG: 'Organizations',
-  LOCATION: 'Locations',
-  EMAIL: 'Email addresses',
-  PHONE: 'Phone numbers',
-  IBAN: 'IBANs',
-  CREDIT_CARD: 'Payment cards',
-  TAX_ID: 'Tax IDs',
-  IP_ADDRESS: 'IP addresses',
-  NATIONAL_ID: 'National IDs',
-  CUSTOM: 'Custom terms',
-  OTHER: 'Other',
-}
 
 type Row = PIIStatsResponse['totals'][number]
 
@@ -72,6 +60,7 @@ export interface PIIStatsSectionProps {
 }
 
 export function PIIStatsSection({ scope, id, onUnavailable }: PIIStatsSectionProps) {
+  const navigate = useNavigate()
   const [range, setRange] = useState<TimeRange>('30d')
   const [orgGroup, setOrgGroup] = useState<'team' | 'model'>('team')
   const group = scope === 'org' ? orgGroup : 'model'
@@ -161,6 +150,13 @@ export function PIIStatsSection({ scope, id, onUnavailable }: PIIStatsSectionPro
         ))}
       </div>
       {body()}
+      {scope === 'org' && (
+        <div>
+          <Button variant="secondary" size="sm" onClick={() => void navigate('report?range=30d')}>
+            Data protection report
+          </Button>
+        </div>
+      )}
     </Section>
   )
 }

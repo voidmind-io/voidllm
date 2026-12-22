@@ -80,5 +80,10 @@ func LoadGazetteerDetector(cfg config.PIIGazetteerConfig) (*GazetteerDetector, e
 		CaseInsensitive: cfg.Options.IsCaseInsensitive(),
 	}
 
-	return NewGazetteerDetector(gazes, opts)
+	d, err := NewGazetteerDetector(gazes, opts)
+	if err != nil {
+		return nil, err
+	}
+	d.customLists = len(gazes) - len(cfg.Packs)
+	return d, nil
 }

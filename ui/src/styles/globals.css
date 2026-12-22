@@ -61,3 +61,70 @@ body {
   -webkit-text-fill-color: transparent;
   background-clip: text;
 }
+
+/*
+ * Printing a report: black on white, whatever the browser does with background
+ * colours. The theme is swapped, so every component in the report follows.
+ */
+@media print {
+  @page {
+    margin: 16mm 14mm;
+  }
+
+  :root:has(.print-report) {
+    color-scheme: light;
+    --color-bg-primary: #ffffff;
+    --color-bg-secondary: #ffffff;
+    --color-bg-tertiary: #ffffff;
+    --color-text-primary: #000000;
+    --color-text-secondary: #000000;
+    --color-text-tertiary: #333333;
+    --color-accent: #000000;
+    --color-success: #000000;
+    --color-warning: #000000;
+    --color-error: #000000;
+    --color-border: #999999;
+  }
+
+  :root:has(.print-report) body {
+    min-height: 0;
+    background: #ffffff;
+  }
+
+  /* A scroll container would cut a long table instead of breaking it over pages. */
+  .print-report div:has(> table) {
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .print-report table {
+    width: 100%;
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .print-report thead {
+    display: table-header-group;
+    border-bottom: 2px solid #000000;
+  }
+
+  .print-report th,
+  .print-report td {
+    padding-inline: 4px;
+    vertical-align: top;
+  }
+
+  .print-report tr,
+  .print-report li,
+  .print-report section > p,
+  .report-keep {
+    break-inside: avoid;
+  }
+
+  /* Keeps a heading and its introduction with what they introduce. */
+  .print-report section > p,
+  .print-report h2,
+  .print-report h3 {
+    break-after: avoid;
+  }
+}

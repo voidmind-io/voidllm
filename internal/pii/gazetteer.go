@@ -106,7 +106,14 @@ type GazetteerDetector struct {
 	opts    GazetteerOptions
 	// lex holds the word-level role gazetteers. It is never nil.
 	lex *Lexicon
+	// customLists is the number of word lists that are not shipped packs.
+	customLists int
 }
+
+// CustomLists returns the number of the operator's own word lists the
+// detector was loaded with: one per file of the configured directories and
+// one per inline term group.
+func (d *GazetteerDetector) CustomLists() int { return d.customLists }
 
 // Lexicon returns the word-level lexicon built from the role gazetteers. The
 // name rules use it as evidence. It is empty when no role gazetteer is loaded.

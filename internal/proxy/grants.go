@@ -58,34 +58,45 @@ func ListAvailableModels(reg *Registry, access *ModelAccessCache, aliases *Alias
 	if reg == nil {
 		return []AvailableModel{}
 	}
-	grants := ConcreteGrants(reg, access, aliases, orgID, teamID, keyID)
-	own := make(map[string]struct{}, len(grants))
-	for _, g := range grants {
-		own[g.ConcreteID()] = struct{}{}
-	}
+	models := availableEntries(reg, access, aliases, orgID, teamID, keyID)
 
+	// Entries listed by their own name are not repeated as examples.
+	listed := make(map[string]struct{}, len(models))
+	for _, m := range models {
+		listed[m.Name] = struct{}{}
+	}
 	expanded := reg.ExpandAll(catalog)
+	for i := range models {
+		if !models[i].Pattern {
+			continue
+		}
+		for _, x := range expanded[models[i].Name] {
+			if _, ok := listed[x.ID]; ok {
+				continue
+			}
+			if aliases.Shadows(orgID, teamID, x.ID) {
+				continue
+			}
+			if access == nil || access.Check(orgID, teamID, keyID, x.ID, models[i].Name) {
+				models[i].Examples = append(models[i].Examples, x.ID)
+			}
+		}
+	}
+	return models
+}
+
+// availableEntries is ListAvailableModels without the pattern examples, for
+// callers that need the models but not the catalog expansion. reg must not be
+// nil.
+func availableEntries(reg *Registry, access *ModelAccessCache, aliases *AliasCache, orgID, teamID, keyID string) []AvailableModel {
+	grants := ConcreteGrants(reg, access, aliases, orgID, teamID, keyID)
 	allModels := reg.ListInfo()
 	models := make([]AvailableModel, 0, len(allModels)+len(grants))
 	for _, m := range allModels {
 		if access != nil && !access.Check(orgID, teamID, keyID, m.Name, m.Name) {
 			continue
 		}
-		entry := AvailableModel{Name: m.Name, Type: typeOrChat(m.Type), Pattern: m.Pattern}
-		if m.Pattern {
-			for _, x := range expanded[m.Name] {
-				if _, listed := own[x.ID]; listed {
-					continue
-				}
-				if aliases.Shadows(orgID, teamID, x.ID) {
-					continue
-				}
-				if access == nil || access.Check(orgID, teamID, keyID, x.ID, m.Name) {
-					entry.Examples = append(entry.Examples, x.ID)
-				}
-			}
-		}
-		models = append(models, entry)
+		models = append(models, AvailableModel{Name: m.Name, Type: typeOrChat(m.Type), Pattern: m.Pattern})
 	}
 	for _, g := range grants {
 		models = append(models, AvailableModel{Name: g.ConcreteID(), Type: typeOrChat(g.Type)})

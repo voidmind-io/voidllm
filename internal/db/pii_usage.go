@@ -118,11 +118,7 @@ func (d *DB) PIIUsageStats(ctx context.Context, f PIIUsageFilter, group PIIUsage
 	default:
 		return nil, nil, fmt.Errorf("pii usage stats: unknown grouping %q", string(group))
 	}
-	opts := &sql.TxOptions{ReadOnly: true}
-	if _, ok := d.dialect.(PostgresDialect); ok {
-		opts.Isolation = sql.LevelRepeatableRead
-	}
-	tx, err := d.sql.BeginTx(ctx, opts)
+	tx, err := d.beginPIIRead(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("pii usage stats: begin: %w", err)
 	}
@@ -142,6 +138,17 @@ func (d *DB) PIIUsageStats(ctx context.Context, f PIIUsageFilter, group PIIUsage
 		return nil, nil, err
 	}
 	return totals, daily, nil
+}
+
+// beginPIIRead starts a read-only transaction whose statements all see one
+// state (repeatable read on PostgreSQL; SQLite's single connection already
+// does).
+func (d *DB) beginPIIRead(ctx context.Context) (*sql.Tx, error) {
+	opts := &sql.TxOptions{ReadOnly: true}
+	if _, ok := d.dialect.(PostgresDialect); ok {
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	return d.sql.BeginTx(ctx, opts)
 }
 
 // scanPIIUsageTotals runs the grouped totals query on q.
