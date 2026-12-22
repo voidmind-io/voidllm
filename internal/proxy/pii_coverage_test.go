@@ -53,3 +53,25 @@ func TestPIIModelCoverage_NoRegistry(t *testing.T) {
 		t.Errorf("coverage = %v", got)
 	}
 }
+
+// Without a target nothing is claimed to be anonymized.
+func TestPIICoverageOf_NoTarget(t *testing.T) {
+	t.Parallel()
+	coverage, reason, unfiltered := piiCoverageOf(nil)
+	if coverage != PIIPreviewCoverageNotReachable || reason != PIIPreviewReasonNoTarget || unfiltered != 0 {
+		t.Errorf("got %s %s %d", coverage, reason, unfiltered)
+	}
+}
+
+// The listing for the report does not expand wildcard entries.
+func TestAvailableEntries_NoExamples(t *testing.T) {
+	t.Parallel()
+	reg, err := NewRegistry([]config.ModelConfig{{Name: "claude-*", Provider: "anthropic", Match: config.MatchPrefix}})
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	got := availableEntries(reg, nil, nil, "org", "", "")
+	if len(got) != 1 || got[0].Examples != nil || !got[0].Pattern {
+		t.Errorf("entries = %+v", got)
+	}
+}

@@ -5865,7 +5865,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the effective PII policy of the organization, what team policies add, which targets of each model anonymize (fallbacks included), the detection counts of the period and the configured name recognition model. It holds no terms, values or addresses. The range follows the statistics endpoints. Requires the pii_governance license feature.",
+                "description": "Returns the PII policy this instance enforces for the organization, what team policies add, which targets of each model anonymize (fallbacks included), the detection counts of the period and the configured name recognition model. It holds no terms, values or addresses. The range follows the statistics endpoints. Requires the pii_governance license feature.",
                 "produces": [
                     "application/json"
                 ],
@@ -5889,7 +5889,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Exclusive end of the range (RFC3339), default now",
+                        "description": "Exclusive end of the range (RFC3339), default now. Rounded up to the hour and never later than the start of the current UTC hour",
                         "name": "to",
                         "in": "query"
                     }
@@ -5965,14 +5965,14 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Exclusive end of the range (RFC3339), default now",
+                        "description": "Exclusive end of the range (RFC3339), default now. Rounded up to the hour and never later than the start of the current UTC hour",
                         "name": "to",
                         "in": "query"
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "day,team,model,type,count",
+                        "description": "day,team_id,team,team_deleted,model,type,count",
                         "schema": {
                             "type": "string"
                         }
@@ -12149,6 +12149,86 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_api_admin.piiReportDetectors": {
+            "type": "object",
+            "properties": {
+                "active_format_only": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "always_on": {
+                    "description": "AlwaysOn run whatever the rule families are.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "custom_patterns_count": {
+                    "type": "integer"
+                },
+                "custom_word_lists_count": {
+                    "type": "integer"
+                },
+                "format_only": {
+                    "description": "FormatOnly lists what comes on when families are off, and\nActiveFormatOnly the ones active under the organization policy.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_api_admin.piiReportFormatOnly"
+                    }
+                },
+                "word_list_packs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "internal_api_admin.piiReportFormatOnly": {
+            "type": "object",
+            "properties": {
+                "active_when_off": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "id": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_admin.piiReportLimits": {
+            "type": "object",
+            "properties": {
+                "counts": {
+                    "type": "string"
+                },
+                "coverage_endpoints": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "file_uploads_covered": {
+                    "type": "boolean"
+                },
+                "mcp_covered": {
+                    "type": "boolean"
+                },
+                "targets_basis": {
+                    "type": "string"
+                },
+                "token_id_input_filtered": {
+                    "type": "boolean"
+                },
+                "wildcard_names_reroutable": {
+                    "type": "boolean"
+                }
+            }
+        },
         "internal_api_admin.piiReportModel": {
             "type": "object",
             "properties": {
@@ -12188,6 +12268,13 @@ const docTemplate = `{
                     "description": "Unprotected is true when at least one possible target receives the text\nunchanged.",
                     "type": "boolean"
                 },
+                "unprotected_external_targets": {
+                    "type": "integer"
+                },
+                "unprotected_private_targets": {
+                    "description": "The unprotected targets split by whether the destination is private.",
+                    "type": "integer"
+                },
                 "unprotected_reasons": {
                     "type": "array",
                     "items": {
@@ -12219,14 +12306,23 @@ const docTemplate = `{
                         "$ref": "#/definitions/internal_api_admin.piiReportModel"
                     }
                 },
+                "not_reachable": {
+                    "type": "integer"
+                },
                 "total": {
-                    "description": "Total and Unprotected count every model, also those cut from Items.",
+                    "description": "The counts cover every model, also those cut from Items. Unprotected is\nthe sum of UnprotectedExternal and UnprotectedPrivateOnly.",
                     "type": "integer"
                 },
                 "truncated": {
                     "type": "boolean"
                 },
                 "unprotected": {
+                    "type": "integer"
+                },
+                "unprotected_external": {
+                    "type": "integer"
+                },
+                "unprotected_private_only": {
                     "type": "integer"
                 }
             }
@@ -12291,7 +12387,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "configured": {
-                    "description": "Configured reports whether the organization has a stored policy.",
+                    "description": "Configured reports whether an organization policy is in force.",
                     "type": "boolean"
                 },
                 "enabled": {
@@ -12299,6 +12395,10 @@ const docTemplate = `{
                 },
                 "ner": {
                     "$ref": "#/definitions/internal_api_admin.piiReportNER"
+                },
+                "never_mask_active": {
+                    "description": "NeverMaskActive reports whether the never_mask list currently changes\nanything: it only applies to model hits.",
+                    "type": "boolean"
                 },
                 "never_mask_count": {
                     "type": "integer"
@@ -12323,8 +12423,14 @@ const docTemplate = `{
                 "detections": {
                     "$ref": "#/definitions/internal_api_admin.piiReportDetections"
                 },
+                "detectors": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportDetectors"
+                },
                 "generated_at": {
                     "type": "string"
+                },
+                "limits": {
+                    "$ref": "#/definitions/internal_api_admin.piiReportLimits"
                 },
                 "models": {
                     "$ref": "#/definitions/internal_api_admin.piiReportModels"
@@ -12340,6 +12446,10 @@ const docTemplate = `{
                 },
                 "policy": {
                     "$ref": "#/definitions/internal_api_admin.piiReportPolicy"
+                },
+                "stored_policies_match": {
+                    "description": "StoredPoliciesMatch is false when the stored policies differ from those\nthis instance enforces, which the report describes.",
+                    "type": "boolean"
                 },
                 "teams": {
                     "$ref": "#/definitions/internal_api_admin.piiReportTeams"
@@ -12450,6 +12560,9 @@ const docTemplate = `{
         "internal_api_admin.piiReportTeams": {
             "type": "object",
             "properties": {
+                "enabling_pii": {
+                    "type": "integer"
+                },
                 "items": {
                     "type": "array",
                     "items": {
@@ -12457,6 +12570,7 @@ const docTemplate = `{
                     }
                 },
                 "total": {
+                    "description": "Total and EnablingPII count every team policy, also those cut from\nItems.",
                     "type": "integer"
                 },
                 "truncated": {

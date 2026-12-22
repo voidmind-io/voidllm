@@ -80,9 +80,9 @@ type Handler struct {
 	// cache refresh. It is a test seam, like AfterMCPCacheRefresh.
 	OnPIIPolicyRefresh func()
 	PIIPolicies        *proxy.PIIPolicyCache // in-memory PII policy cache; nil disables refresh and means PII is off globally
-	// PIICoverage reports per model which targets anonymize, for the data
-	// protection report. Nil makes the report fail.
-	PIICoverage PIICoverageSource
+	// PIIReportSource reports what the proxy of this instance enforces, for
+	// the data protection report. Nil makes the report fail.
+	PIIReportSource PIIReportSource
 	// PIINameModel identifies the configured name recognition model. It is
 	// only reported when model detection is configured.
 	PIINameModel PIINameModel

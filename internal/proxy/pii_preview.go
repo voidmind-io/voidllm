@@ -32,6 +32,9 @@ const (
 	PIIPreviewReasonMixedOff = "mixed_off"
 	// PIIPreviewReasonPartial means only some targets anonymize.
 	PIIPreviewReasonPartial = "partial"
+	// PIIPreviewReasonNoTarget means no request can reach any target. Only the
+	// data protection report uses it; a preview of such a model is refused.
+	PIIPreviewReasonNoTarget = "no_target"
 )
 
 // Coverage values of the PII preview: how many of the possible targets of a
@@ -43,6 +46,9 @@ const (
 	PIIPreviewCoveragePartial = "partial"
 	// PIIPreviewCoverageNone means no target anonymizes.
 	PIIPreviewCoverageNone = "none"
+	// PIIPreviewCoverageNotReachable means there is no target at all, so
+	// nothing is either protected or exposed.
+	PIIPreviewCoverageNotReachable = "not_reachable"
 )
 
 // maxPIIPreviewReplacements caps the replacements one preview returns.
@@ -139,8 +145,12 @@ func piiPreviewNoneReason(targets []piiTarget) string {
 
 // piiCoverageOf classifies the targets of a request: how many of them
 // anonymize it (all, partial or none), why (see PIIPreviewResponse.Reason) and
-// how many receive the text unchanged. targets must not be empty.
+// how many receive the text unchanged. Without any target nothing anonymizes
+// and nothing is claimed: the coverage is not_reachable.
 func piiCoverageOf(targets []piiTarget) (coverage, reason string, unfiltered int) {
+	if len(targets) == 0 {
+		return PIIPreviewCoverageNotReachable, PIIPreviewReasonNoTarget, 0
+	}
 	for _, t := range targets {
 		if !piiAppliesTo(t.dep, t.model) {
 			unfiltered++

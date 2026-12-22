@@ -2198,6 +2198,61 @@ definitions:
       total:
         type: integer
     type: object
+  internal_api_admin.piiReportDetectors:
+    properties:
+      active_format_only:
+        items:
+          type: string
+        type: array
+      always_on:
+        description: AlwaysOn run whatever the rule families are.
+        items:
+          type: string
+        type: array
+      custom_patterns_count:
+        type: integer
+      custom_word_lists_count:
+        type: integer
+      format_only:
+        description: |-
+          FormatOnly lists what comes on when families are off, and
+          ActiveFormatOnly the ones active under the organization policy.
+        items:
+          $ref: '#/definitions/internal_api_admin.piiReportFormatOnly'
+        type: array
+      word_list_packs:
+        items:
+          type: string
+        type: array
+    type: object
+  internal_api_admin.piiReportFormatOnly:
+    properties:
+      active_when_off:
+        items:
+          type: string
+        type: array
+      id:
+        type: string
+    type: object
+  internal_api_admin.piiReportLimits:
+    properties:
+      counts:
+        type: string
+      coverage_endpoints:
+        items:
+          type: string
+        type: array
+      file_uploads_covered:
+        type: boolean
+      mcp_covered:
+        type: boolean
+      targets_basis:
+        type: string
+      token_id_input_filtered:
+        type: boolean
+      wildcard_names_reroutable:
+        type: boolean
+    type: object
   internal_api_admin.piiReportModel:
     properties:
       coverage:
@@ -2230,6 +2285,11 @@ definitions:
           Unprotected is true when at least one possible target receives the text
           unchanged.
         type: boolean
+      unprotected_external_targets:
+        type: integer
+      unprotected_private_targets:
+        description: The unprotected targets split by whether the destination is private.
+        type: integer
       unprotected_reasons:
         items:
           type: string
@@ -2250,13 +2310,20 @@ definitions:
         items:
           $ref: '#/definitions/internal_api_admin.piiReportModel'
         type: array
+      not_reachable:
+        type: integer
       total:
-        description: Total and Unprotected count every model, also those cut from
-          Items.
+        description: |-
+          The counts cover every model, also those cut from Items. Unprotected is
+          the sum of UnprotectedExternal and UnprotectedPrivateOnly.
         type: integer
       truncated:
         type: boolean
       unprotected:
+        type: integer
+      unprotected_external:
+        type: integer
+      unprotected_private_only:
         type: integer
     type: object
   internal_api_admin.piiReportNER:
@@ -2298,12 +2365,17 @@ definitions:
       always_mask_count:
         type: integer
       configured:
-        description: Configured reports whether the organization has a stored policy.
+        description: Configured reports whether an organization policy is in force.
         type: boolean
       enabled:
         $ref: '#/definitions/internal_api_admin.piiReportSwitch'
       ner:
         $ref: '#/definitions/internal_api_admin.piiReportNER'
+      never_mask_active:
+        description: |-
+          NeverMaskActive reports whether the never_mask list currently changes
+          anything: it only applies to model hits.
+        type: boolean
       never_mask_count:
         type: integer
       rules:
@@ -2319,8 +2391,12 @@ definitions:
         $ref: '#/definitions/internal_api_admin.piiReportCounting'
       detections:
         $ref: '#/definitions/internal_api_admin.piiReportDetections'
+      detectors:
+        $ref: '#/definitions/internal_api_admin.piiReportDetectors'
       generated_at:
         type: string
+      limits:
+        $ref: '#/definitions/internal_api_admin.piiReportLimits'
       models:
         $ref: '#/definitions/internal_api_admin.piiReportModels'
       name_recognition:
@@ -2331,6 +2407,11 @@ definitions:
         $ref: '#/definitions/internal_api_admin.piiReportPeriod'
       policy:
         $ref: '#/definitions/internal_api_admin.piiReportPolicy'
+      stored_policies_match:
+        description: |-
+          StoredPoliciesMatch is false when the stored policies differ from those
+          this instance enforces, which the report describes.
+        type: boolean
       teams:
         $ref: '#/definitions/internal_api_admin.piiReportTeams'
       version:
@@ -2406,11 +2487,16 @@ definitions:
     type: object
   internal_api_admin.piiReportTeams:
     properties:
+      enabling_pii:
+        type: integer
       items:
         items:
           $ref: '#/definitions/internal_api_admin.piiReportTeam'
         type: array
       total:
+        description: |-
+          Total and EnablingPII count every team policy, also those cut from
+          Items.
         type: integer
       truncated:
         type: boolean
@@ -7433,8 +7519,8 @@ paths:
       - pii
   /orgs/{org_id}/pii/report:
     get:
-      description: Returns the effective PII policy of the organization, what team
-        policies add, which targets of each model anonymize (fallbacks included),
+      description: Returns the PII policy this instance enforces for the organization,
+        what team policies add, which targets of each model anonymize (fallbacks included),
         the detection counts of the period and the configured name recognition model.
         It holds no terms, values or addresses. The range follows the statistics endpoints.
         Requires the pii_governance license feature.
@@ -7449,7 +7535,8 @@ paths:
         in: query
         name: from
         type: string
-      - description: Exclusive end of the range (RFC3339), default now
+      - description: Exclusive end of the range (RFC3339), default now. Rounded up
+          to the hour and never later than the start of the current UTC hour
         in: query
         name: to
         type: string
@@ -7503,7 +7590,8 @@ paths:
         in: query
         name: from
         type: string
-      - description: Exclusive end of the range (RFC3339), default now
+      - description: Exclusive end of the range (RFC3339), default now. Rounded up
+          to the hour and never later than the start of the current UTC hour
         in: query
         name: to
         type: string
@@ -7511,7 +7599,7 @@ paths:
       - text/csv
       responses:
         "200":
-          description: day,team,model,type,count
+          description: day,team_id,team,team_deleted,model,type,count
           schema:
             type: string
         "400":

@@ -2,10 +2,12 @@ package admin
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/csv"
 	"errors"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +17,7 @@ import (
 	apihealth "github.com/voidmind-io/voidllm/internal/api/health"
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/pii"
 	"github.com/voidmind-io/voidllm/internal/piipolicy"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 )
@@ -41,9 +44,10 @@ const (
 	PIINameModelCustom = "custom"
 )
 
-// PIICoverageSource reports which targets of each model anonymize requests. It
-// is implemented by *proxy.ProxyHandler.
-type PIICoverageSource interface {
+// PIIReportSource reports what the proxy enforces and which targets of each
+// model anonymize requests. It is implemented by *proxy.ProxyHandler.
+type PIIReportSource interface {
+	PIIEnforcement(orgID string) (proxy.PIIEnforcement, bool)
 	PIIModelCoverage(orgID string) []proxy.PIIModelCoverage
 }
 
@@ -58,19 +62,43 @@ type PIINameModel struct {
 	Digest string
 }
 
+// Values of the format-only detectors that switching rule families off leaves
+// or brings back.
+const (
+	piiDetectorEmail       = "email"
+	piiDetectorPhone       = "phone"
+	piiDetectorIBANFormat  = "iban_de_compact"
+	piiDetectorCardDigits  = "card_digit_run"
+	piiDetectorTaxIDDigits = "tax_id_digit_run"
+	piiFamilyChecksums     = "checksums"
+	piiFamilyGermanIDs     = "german_ids"
+)
+
+// piiCoverageEndpoints are the upstream paths whose targets the model coverage
+// is the union of.
+var piiCoverageEndpoints = []string{
+	"chat/completions", "completions", "embeddings", "rerank", "score",
+	"images/generations", "audio/speech", "messages", "responses",
+}
+
 // piiReportResponse is the body of the data protection report. It holds
 // settings, coverage and counts, never terms, values or addresses.
 type piiReportResponse struct {
-	Org             piiReportOrg             `json:"org"`
-	Period          piiReportPeriod          `json:"period"`
-	GeneratedAt     string                   `json:"generated_at"`
-	Version         string                   `json:"version"`
-	Policy          piiReportPolicy          `json:"policy"`
-	Teams           piiReportTeams           `json:"teams"`
-	Models          piiReportModels          `json:"models"`
-	Detections      piiReportDetections      `json:"detections"`
-	NameRecognition piiReportNameRecognition `json:"name_recognition"`
-	Counting        piiReportCounting        `json:"counting"`
+	Org         piiReportOrg    `json:"org"`
+	Period      piiReportPeriod `json:"period"`
+	GeneratedAt string          `json:"generated_at"`
+	Version     string          `json:"version"`
+	// StoredPoliciesMatch is false when the stored policies differ from those
+	// this instance enforces, which the report describes.
+	StoredPoliciesMatch bool                     `json:"stored_policies_match"`
+	Policy              piiReportPolicy          `json:"policy"`
+	Detectors           piiReportDetectors       `json:"detectors"`
+	Limits              piiReportLimits          `json:"limits"`
+	Teams               piiReportTeams           `json:"teams"`
+	Models              piiReportModels          `json:"models"`
+	Detections          piiReportDetections      `json:"detections"`
+	NameRecognition     piiReportNameRecognition `json:"name_recognition"`
+	Counting            piiReportCounting        `json:"counting"`
 }
 
 type piiReportOrg struct {
@@ -119,10 +147,44 @@ type piiReportPolicy struct {
 	NER             piiReportNER    `json:"ner"`
 	AlwaysMaskCount int             `json:"always_mask_count"`
 	NeverMaskCount  int             `json:"never_mask_count"`
-	// Configured reports whether the organization has a stored policy.
+	// NeverMaskActive reports whether the never_mask list currently changes
+	// anything: it only applies to model hits.
+	NeverMaskActive bool `json:"never_mask_active"`
+	// Configured reports whether an organization policy is in force.
 	Configured bool   `json:"configured"`
 	Version    int    `json:"version"`
 	UpdatedAt  string `json:"updated_at,omitempty"`
+}
+
+// piiReportFormatOnly is a detector that matches a format without any check
+// and runs only while all the named rule families are off.
+type piiReportFormatOnly struct {
+	ID            string   `json:"id"`
+	ActiveWhenOff []string `json:"active_when_off"`
+}
+
+// piiReportDetectors are the detectors outside the four rule families.
+type piiReportDetectors struct {
+	// AlwaysOn run whatever the rule families are.
+	AlwaysOn []string `json:"always_on"`
+	// FormatOnly lists what comes on when families are off, and
+	// ActiveFormatOnly the ones active under the organization policy.
+	FormatOnly       []piiReportFormatOnly `json:"format_only"`
+	ActiveFormatOnly []string              `json:"active_format_only"`
+	CustomPatterns   int                   `json:"custom_patterns_count"`
+	WordListPacks    []string              `json:"word_list_packs"`
+	CustomWordLists  int                   `json:"custom_word_lists_count"`
+}
+
+// piiReportLimits states in stable values what the report does not cover.
+type piiReportLimits struct {
+	Counts                  string   `json:"counts"`
+	TargetsBasis            string   `json:"targets_basis"`
+	CoverageEndpoints       []string `json:"coverage_endpoints"`
+	WildcardNamesReroutable bool     `json:"wildcard_names_reroutable"`
+	FileUploadsCovered      bool     `json:"file_uploads_covered"`
+	TokenIDInputFiltered    bool     `json:"token_id_input_filtered"`
+	MCPCovered              bool     `json:"mcp_covered"`
 }
 
 // piiReportTeam is what one team policy adds to the organization policy.
@@ -143,9 +205,12 @@ type piiReportTeam struct {
 }
 
 type piiReportTeams struct {
-	Total     int             `json:"total"`
-	Truncated bool            `json:"truncated"`
-	Items     []piiReportTeam `json:"items"`
+	// Total and EnablingPII count every team policy, also those cut from
+	// Items.
+	Total       int             `json:"total"`
+	EnablingPII int             `json:"enabling_pii"`
+	Truncated   bool            `json:"truncated"`
+	Items       []piiReportTeam `json:"items"`
 }
 
 // piiReportModel is the protection of requests to one model.
@@ -158,11 +223,14 @@ type piiReportModel struct {
 	Reason   string `json:"reason"`
 	// Unprotected is true when at least one possible target receives the text
 	// unchanged.
-	Unprotected        bool     `json:"unprotected"`
-	Targets            int      `json:"targets"`
-	UnprotectedTargets int      `json:"unprotected_targets"`
-	UnprotectedReasons []string `json:"unprotected_reasons"`
-	FallbackModels     []string `json:"fallback_models"`
+	Unprotected        bool `json:"unprotected"`
+	Targets            int  `json:"targets"`
+	UnprotectedTargets int  `json:"unprotected_targets"`
+	// The unprotected targets split by whether the destination is private.
+	UnprotectedPrivate  int      `json:"unprotected_private_targets"`
+	UnprotectedExternal int      `json:"unprotected_external_targets"`
+	UnprotectedReasons  []string `json:"unprotected_reasons"`
+	FallbackModels      []string `json:"fallback_models"`
 	// CoverageIfEnabled and ReasonIfEnabled apply where anonymization is on,
 	// for example to a team that turns it on itself.
 	CoverageIfEnabled string `json:"coverage_if_enabled"`
@@ -170,11 +238,15 @@ type piiReportModel struct {
 }
 
 type piiReportModels struct {
-	// Total and Unprotected count every model, also those cut from Items.
-	Total       int              `json:"total"`
-	Unprotected int              `json:"unprotected"`
-	Truncated   bool             `json:"truncated"`
-	Items       []piiReportModel `json:"items"`
+	// The counts cover every model, also those cut from Items. Unprotected is
+	// the sum of UnprotectedExternal and UnprotectedPrivateOnly.
+	Total                  int              `json:"total"`
+	Unprotected            int              `json:"unprotected"`
+	UnprotectedExternal    int              `json:"unprotected_external"`
+	UnprotectedPrivateOnly int              `json:"unprotected_private_only"`
+	NotReachable           int              `json:"not_reachable"`
+	Truncated              bool             `json:"truncated"`
+	Items                  []piiReportModel `json:"items"`
 }
 
 type piiReportTypeCount struct {
@@ -224,6 +296,25 @@ type piiReportCounting struct {
 	BeyondRetention bool     `json:"period_exceeds_retention"`
 }
 
+// piiReportRange turns a requested range into the period a report covers:
+// whole UTC hours, ending at the latest with the start of the current hour, so
+// the counts of a period no longer grow. A range that lies in the current hour
+// is empty.
+func piiReportRange(from, to, now time.Time) (time.Time, time.Time) {
+	end := to.UTC().Truncate(time.Hour)
+	if end.Before(to) {
+		end = end.Add(time.Hour)
+	}
+	if current := now.UTC().Truncate(time.Hour); end.After(current) {
+		end = current
+	}
+	start := from.UTC().Truncate(time.Hour)
+	if start.After(end) {
+		start = end
+	}
+	return start, end
+}
+
 // piiReportRequest runs the checks both report endpoints share: organization
 // admin, license, existing organization and a valid range. On failure the
 // response has been written and ok is false.
@@ -250,18 +341,19 @@ func (h *Handler) piiReportRequest(c fiber.Ctx) (org *db.Org, f db.PIIUsageFilte
 	if !ok {
 		return nil, f, false
 	}
+	from, to = piiReportRange(from, to, time.Now())
 	return org, db.PIIUsageFilter{OrgID: orgID, From: from, To: to}, true
 }
 
 // GetOrgPIIReport handles GET /api/v1/orgs/:org_id/pii/report.
 //
 // @Summary      Get the data protection report
-// @Description  Returns the effective PII policy of the organization, what team policies add, which targets of each model anonymize (fallbacks included), the detection counts of the period and the configured name recognition model. It holds no terms, values or addresses. The range follows the statistics endpoints. Requires the pii_governance license feature.
+// @Description  Returns the PII policy this instance enforces for the organization, what team policies add, which targets of each model anonymize (fallbacks included), the detection counts of the period and the configured name recognition model. It holds no terms, values or addresses. The range follows the statistics endpoints. Requires the pii_governance license feature.
 // @Tags         pii
 // @Produce      json
 // @Param        org_id  path      string  true   "Organization ID"
 // @Param        from    query     string  false  "Start of the range (RFC3339), default 30 days before to, floored to the hour"
-// @Param        to      query     string  false  "Exclusive end of the range (RFC3339), default now"
+// @Param        to      query     string  false  "Exclusive end of the range (RFC3339), default now. Rounded up to the hour and never later than the start of the current UTC hour"
 // @Success      200     {object}  piiReportResponse
 // @Failure      400     {object}  swaggerErrorResponse
 // @Failure      401     {object}  swaggerErrorResponse
@@ -275,43 +367,127 @@ func (h *Handler) GetOrgPIIReport(c fiber.Ctx) error {
 	if !ok {
 		return nil
 	}
-	if h.PIICoverage == nil {
-		h.Log.ErrorContext(c.Context(), "pii report: no coverage source", slog.String("org_id", org.ID))
+	if h.PIIReportSource == nil {
+		h.Log.ErrorContext(c.Context(), "pii report: no source", slog.String("org_id", org.ID))
 		return apierror.InternalError(c, "failed to build PII report")
 	}
-	policies, err := h.DB.ListOrgPIIPolicies(c.Context(), h.EncryptionKey, org.ID)
+	enforced, ok := h.PIIReportSource.PIIEnforcement(org.ID)
+	if !ok {
+		h.Log.ErrorContext(c.Context(), "pii report: proxy has no pii engine", slog.String("org_id", org.ID))
+		return apierror.InternalError(c, "failed to build PII report")
+	}
+	stored, err := h.DB.ListOrgPIIPolicies(c.Context(), h.EncryptionKey, org.ID)
 	if err != nil {
 		h.Log.ErrorContext(c.Context(), "pii report: policies", slog.String("org_id", org.ID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to load PII policy")
 	}
-	counts, err := h.DB.PIIUsageReport(c.Context(), f)
+	labels, err := h.DB.TeamLabels(c.Context(), org.ID)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "pii report: teams", slog.String("org_id", org.ID), slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to load teams")
+	}
+	counts, err := h.DB.PIIUsageReport(c.Context(), f, piiReportMaxItems)
 	if err != nil {
 		h.Log.ErrorContext(c.Context(), "pii report: counts", slog.String("org_id", org.ID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to load PII statistics")
 	}
 
-	g := h.piiGlobal()
-	orgEff := piipolicy.Merge(g, layerOf(policies.Org), nil)
+	g := enforced.Global
+	orgEff := piipolicy.Merge(g, enforced.Org, nil)
+	teams := piiReportTeamsOf(enforced, orgEff, labels)
 	now := time.Now().UTC()
-	from := f.From.UTC().Truncate(time.Hour)
+	policy := piiReportPolicyOf(g, orgEff, enforced.Org)
+	if stored.Org != nil && enforced.Org != nil && stored.Org.Version == enforced.Org.Version {
+		policy.UpdatedAt = stored.Org.UpdatedAt
+	}
+	policy.NeverMaskActive = g.ModelDetection && policy.NeverMaskCount > 0 && (orgEff.Enabled || teams.EnablingPII > 0)
 	return c.JSON(piiReportResponse{
-		Org:             piiReportOrg{ID: org.ID, Name: org.Name},
-		Period:          piiReportPeriod{From: from.Format(time.RFC3339), To: f.To.UTC().Format(time.RFC3339)},
-		GeneratedAt:     now.Format(time.RFC3339),
-		Version:         apihealth.Version,
-		Policy:          piiReportPolicyOf(g, orgEff, policies.Org),
-		Teams:           piiReportTeamsOf(g, orgEff, policies),
-		Models:          piiReportModelsOf(h.PIICoverage.PIIModelCoverage(org.ID), orgEff.Enabled),
-		Detections:      piiReportDetectionsOf(counts),
-		NameRecognition: h.piiReportNameRecognition(g),
-		Counting:        h.piiReportCounting(from, now),
+		Org:                 piiReportOrg{ID: org.ID, Name: org.Name},
+		Period:              piiReportPeriod{From: f.From.Format(time.RFC3339), To: f.To.Format(time.RFC3339)},
+		GeneratedAt:         now.Format(time.RFC3339),
+		Version:             apihealth.Version,
+		StoredPoliciesMatch: piiPoliciesMatch(enforced, stored),
+		Policy:              policy,
+		Detectors:           piiReportDetectorsOf(orgEff, enforced.Detectors),
+		Limits:              piiReportLimitsValue(),
+		Teams:               teams,
+		Models:              piiReportModelsOf(h.PIIReportSource.PIIModelCoverage(org.ID), orgEff.Enabled),
+		Detections:          piiReportDetectionsOf(counts),
+		NameRecognition:     h.piiReportNameRecognition(g),
+		Counting:            h.piiReportCounting(f.From, now),
 	})
 }
 
+// piiPoliciesMatch reports whether the stored policies are the ones in force:
+// the same scopes, at the same versions, with the same effect.
+func piiPoliciesMatch(enforced proxy.PIIEnforcement, stored db.OrgPIIPolicies) bool {
+	same := func(a *piipolicy.Layer, b *db.PIIPolicy) bool {
+		return (a == nil) == (b == nil) && (a == nil || a.Version == b.Version)
+	}
+	g := enforced.Global
+	storedOrg := layerOf(stored.Org)
+	if !same(enforced.Org, stored.Org) || len(enforced.Teams) != len(stored.Teams) ||
+		piipolicy.Merge(g, enforced.Org, nil).Fingerprint() != piipolicy.Merge(g, storedOrg, nil).Fingerprint() {
+		return false
+	}
+	for teamID, layer := range enforced.Teams {
+		p, ok := stored.Teams[teamID]
+		if !ok || !same(&layer, p) ||
+			piipolicy.Merge(g, enforced.Org, &layer).Fingerprint() != piipolicy.Merge(g, storedOrg, layerOf(p)).Fingerprint() {
+			return false
+		}
+	}
+	return true
+}
+
+// piiReportDetectorsOf describes the detectors outside the rule families. It
+// follows the rules detector: a German IBAN without spaces is always reported,
+// the digit runs of card and tax numbers only without their checks.
+func piiReportDetectorsOf(orgEff *piipolicy.Effective, inv pii.Inventory) piiReportDetectors {
+	out := piiReportDetectors{
+		AlwaysOn: []string{piiDetectorEmail, piiDetectorPhone, piiDetectorIBANFormat},
+		FormatOnly: []piiReportFormatOnly{
+			{ID: piiDetectorCardDigits, ActiveWhenOff: []string{piiFamilyChecksums}},
+			{ID: piiDetectorTaxIDDigits, ActiveWhenOff: []string{piiFamilyChecksums, piiFamilyGermanIDs}},
+		},
+		ActiveFormatOnly: []string{},
+		CustomPatterns:   inv.CustomPatterns,
+		WordListPacks:    append([]string{}, inv.WordListPacks...),
+		CustomWordLists:  inv.CustomWordLists,
+	}
+	if !orgEff.Rules.Checksums {
+		out.ActiveFormatOnly = append(out.ActiveFormatOnly, piiDetectorCardDigits)
+		if !orgEff.Rules.GermanIDs {
+			out.ActiveFormatOnly = append(out.ActiveFormatOnly, piiDetectorTaxIDDigits)
+		}
+	}
+	return out
+}
+
+// piiReportLimitsValue returns the fixed limits of the report.
+func piiReportLimitsValue() piiReportLimits {
+	return piiReportLimits{
+		// Usage events that are dropped under load take their counts with
+		// them.
+		Counts:            "best_effort",
+		TargetsBasis:      "configured_targets",
+		CoverageEndpoints: piiCoverageEndpoints,
+		// An alias or a more specific entry can answer a name a wildcard
+		// entry also matches.
+		WildcardNamesReroutable: true,
+		FileUploadsCovered:      false,
+		TokenIDInputFiltered:    false,
+		MCPCovered:              false,
+	}
+}
+
 // piiReportPolicyOf renders the effective organization policy and the level
-// each value comes from. stored may be nil.
-func piiReportPolicyOf(g piipolicy.Global, eff *piipolicy.Effective, stored *db.PIIPolicy) piiReportPolicy {
-	p := policyOf(stored)
+// each value comes from. org may be nil.
+func piiReportPolicyOf(g piipolicy.Global, eff *piipolicy.Effective, org *piipolicy.Layer) piiReportPolicy {
+	var p piipolicy.Policy
+	if org != nil {
+		p = org.Policy
+	}
 	var rules piipolicy.RulesPolicy
 	if p.Rules != nil {
 		rules = *p.Rules
@@ -328,8 +504,8 @@ func piiReportPolicyOf(g piipolicy.Global, eff *piipolicy.Effective, stored *db.
 		}
 		return s
 	}
-	score := func(value, global float64, own *float64) piiReportScore {
-		if own != nil || value != global {
+	score := func(value float64, own *float64) piiReportScore {
+		if own != nil {
 			return piiReportScore{Value: value, SetBy: piiSetByOrg}
 		}
 		return piiReportScore{Value: value, SetBy: piiSetByGlobal}
@@ -343,38 +519,36 @@ func piiReportPolicyOf(g piipolicy.Global, eff *piipolicy.Effective, stored *db.
 			IPAddresses: sw(eff.Rules.IPAddresses, rules.IPAddresses, "rules.ip_addresses"),
 		},
 		NER: piiReportNER{
-			MinScore:           score(eff.NER.MinScore, g.NER.MinScore, ner.MinScore),
-			CommonWordMinScore: score(eff.NER.CommonWordMinScore, g.NER.CommonWordMinScore, ner.CommonWordMinScore),
+			MinScore:           score(eff.NER.MinScore, ner.MinScore),
+			CommonWordMinScore: score(eff.NER.CommonWordMinScore, ner.CommonWordMinScore),
 			ContextRule:        sw(eff.NER.ContextRule, ner.ContextRule, "ner.context_rule"),
 		},
 		AlwaysMaskCount: len(eff.AlwaysMask),
 		NeverMaskCount:  len(eff.NeverMask),
 	}
-	if stored != nil {
+	if org != nil {
 		out.Configured = true
-		out.Version = stored.Version
-		out.UpdatedAt = stored.UpdatedAt
+		out.Version = org.Version
 	}
 	return out
 }
 
-// piiReportTeamsOf renders what each team policy adds to the organization.
-func piiReportTeamsOf(g piipolicy.Global, orgEff *piipolicy.Effective, policies db.OrgPIIPolicies) piiReportTeams {
-	out := piiReportTeams{Total: len(policies.Teams), Items: []piiReportTeam{}}
-	teams := policies.Teams
-	if len(teams) > piiReportMaxItems {
-		teams, out.Truncated = teams[:piiReportMaxItems], true
-	}
-	orgLayer := layerOf(policies.Org)
-	for _, t := range teams {
-		eff := piipolicy.Merge(g, orgLayer, layerOf(&t.PIIPolicy))
+// piiReportTeamsOf renders what each team policy in force adds to the
+// organization, teams that turn anonymization on first.
+func piiReportTeamsOf(enforced proxy.PIIEnforcement, orgEff *piipolicy.Effective, labels map[string]db.TeamLabel) piiReportTeams {
+	out := piiReportTeams{Total: len(enforced.Teams), Items: []piiReportTeam{}}
+	for teamID, layer := range enforced.Teams {
+		eff := piipolicy.Merge(enforced.Global, enforced.Org, &layer)
 		item := piiReportTeam{
-			TeamID:          t.TeamID,
-			Name:            t.TeamName,
+			TeamID:          teamID,
+			Name:            labels[teamID].Name,
 			Enabled:         eff.Enabled,
 			EnablesPII:      eff.Enabled && !orgEff.Enabled,
 			EnablesRules:    []string{},
 			AlwaysMaskAdded: len(eff.AlwaysMask) - len(orgEff.AlwaysMask),
+		}
+		if item.EnablesPII {
+			out.EnablingPII++
 		}
 		for _, r := range []struct {
 			name      string
@@ -397,42 +571,84 @@ func piiReportTeamsOf(g piipolicy.Global, orgEff *piipolicy.Effective, policies 
 		}
 		out.Items = append(out.Items, item)
 	}
+	slices.SortFunc(out.Items, func(a, b piiReportTeam) int {
+		if a.EnablesPII != b.EnablesPII {
+			if a.EnablesPII {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.TeamID, b.TeamID))
+	})
+	if len(out.Items) > piiReportMaxItems {
+		out.Items, out.Truncated = out.Items[:piiReportMaxItems], true
+	}
 	return out
 }
 
+// piiReportExposure ranks a model for the report: external exposure first,
+// then private only, then not reachable, then protected.
+func piiReportExposure(m piiReportModel) int {
+	switch {
+	case m.UnprotectedExternal > 0:
+		return 0
+	case m.UnprotectedPrivate > 0:
+		return 1
+	case m.Coverage == proxy.PIIPreviewCoverageNotReachable:
+		return 2
+	}
+	return 3
+}
+
 // piiReportModelsOf applies the organization's on/off state to the coverage of
-// its models. With anonymization off every target receives the text unchanged.
+// its models and orders them by exposure. With anonymization off every target
+// receives the text unchanged; a model without a target stays not reachable.
 func piiReportModelsOf(coverage []proxy.PIIModelCoverage, enabled bool) piiReportModels {
-	out := piiReportModels{Total: len(coverage), Items: []piiReportModel{}}
+	out := piiReportModels{Total: len(coverage)}
+	items := make([]piiReportModel, 0, len(coverage))
 	for _, m := range coverage {
 		item := piiReportModel{
-			Name:               m.Name,
-			Type:               m.Type,
-			Pattern:            m.Pattern,
-			Coverage:           m.Coverage,
-			Reason:             m.Reason,
-			Targets:            m.Targets,
-			UnprotectedTargets: m.UnfilteredTargets,
-			UnprotectedReasons: m.UnfilteredReasons,
-			FallbackModels:     m.FallbackModels,
-			CoverageIfEnabled:  m.Coverage,
-			ReasonIfEnabled:    m.Reason,
+			Name:                m.Name,
+			Type:                m.Type,
+			Pattern:             m.Pattern,
+			Coverage:            m.Coverage,
+			Reason:              m.Reason,
+			Targets:             m.Targets,
+			UnprotectedTargets:  m.UnfilteredTargets,
+			UnprotectedPrivate:  m.UnfilteredPrivate,
+			UnprotectedExternal: m.UnfilteredTargets - m.UnfilteredPrivate,
+			UnprotectedReasons:  m.UnfilteredReasons,
+			FallbackModels:      m.FallbackModels,
+			CoverageIfEnabled:   m.Coverage,
+			ReasonIfEnabled:     m.Reason,
 		}
-		if !enabled {
+		if !enabled && m.Targets > 0 {
 			item.Coverage = proxy.PIIPreviewCoverageNone
 			item.Reason = proxy.PIIPreviewReasonDisabled
 			item.UnprotectedTargets = m.Targets
+			item.UnprotectedPrivate = m.PrivateTargets
+			item.UnprotectedExternal = m.Targets - m.PrivateTargets
 			item.UnprotectedReasons = []string{proxy.PIIPreviewReasonDisabled}
 		}
 		item.Unprotected = item.UnprotectedTargets > 0
-		if item.Unprotected {
-			out.Unprotected++
+		switch {
+		case item.UnprotectedExternal > 0:
+			out.UnprotectedExternal++
+		case item.Unprotected:
+			out.UnprotectedPrivateOnly++
+		case item.Coverage == proxy.PIIPreviewCoverageNotReachable:
+			out.NotReachable++
 		}
-		if len(out.Items) < piiReportMaxItems {
-			out.Items = append(out.Items, item)
-		}
+		items = append(items, item)
 	}
-	out.Truncated = len(coverage) > len(out.Items)
+	out.Unprotected = out.UnprotectedExternal + out.UnprotectedPrivateOnly
+	slices.SortFunc(items, func(a, b piiReportModel) int {
+		return cmp.Or(cmp.Compare(piiReportExposure(a), piiReportExposure(b)), cmp.Compare(a.Name, b.Name))
+	})
+	if len(items) > piiReportMaxItems {
+		items, out.Truncated = items[:piiReportMaxItems], true
+	}
+	out.Items = items
 	return out
 }
 
@@ -440,25 +656,20 @@ func piiReportModelsOf(coverage []proxy.PIIModelCoverage, enabled bool) piiRepor
 // types, whose number is fixed, so it is complete when other lists are cut.
 func piiReportDetectionsOf(s db.PIIUsageSummary) piiReportDetections {
 	out := piiReportDetections{
-		ByType:  make([]piiReportTypeCount, 0, len(s.Types)),
-		ByTeam:  []piiReportTeamCount{},
-		ByModel: []piiReportModelCount{},
+		ByType:          make([]piiReportTypeCount, 0, len(s.Types)),
+		ByTeam:          []piiReportTeamCount{},
+		ByModel:         []piiReportModelCount{},
+		TeamsTruncated:  s.TeamsTruncated,
+		ModelsTruncated: s.ModelsTruncated,
 	}
 	for _, t := range s.Types {
 		out.ByType = append(out.ByType, piiReportTypeCount{Type: t.Key, Count: t.Count})
 		out.Total += t.Count
 	}
-	teams, models := s.Teams, s.Models
-	if len(teams) > piiReportMaxItems {
-		teams, out.TeamsTruncated = teams[:piiReportMaxItems], true
-	}
-	if len(models) > piiReportMaxItems {
-		models, out.ModelsTruncated = models[:piiReportMaxItems], true
-	}
-	for _, t := range teams {
+	for _, t := range s.Teams {
 		out.ByTeam = append(out.ByTeam, piiReportTeamCount{TeamID: t.TeamID, Name: t.Name, Deleted: t.Deleted, Count: t.Count})
 	}
-	for _, m := range models {
+	for _, m := range s.Models {
 		out.ByModel = append(out.ByModel, piiReportModelCount{Model: m.Key, Count: m.Count})
 	}
 	return out
@@ -513,8 +724,8 @@ func csvCell(s string) string {
 // @Produce      text/csv
 // @Param        org_id  path      string  true   "Organization ID"
 // @Param        from    query     string  false  "Start of the range (RFC3339), default 30 days before to, floored to the hour"
-// @Param        to      query     string  false  "Exclusive end of the range (RFC3339), default now"
-// @Success      200     {string}  string  "day,team,model,type,count"
+// @Param        to      query     string  false  "Exclusive end of the range (RFC3339), default now. Rounded up to the hour and never later than the start of the current UTC hour"
+// @Success      200     {string}  string  "day,team_id,team,team_deleted,model,type,count"
 // @Failure      400     {object}  swaggerErrorResponse
 // @Failure      401     {object}  swaggerErrorResponse
 // @Failure      403     {object}  swaggerErrorResponse
@@ -541,16 +752,13 @@ func (h *Handler) GetOrgPIIReportCSV(c fiber.Ctx) error {
 	// The byte order mark makes spreadsheets read the file as UTF-8.
 	buf.WriteString("\uFEFF")
 	w := csv.NewWriter(&buf)
-	if err := w.Write([]string{"day", "team", "model", "type", "count"}); err != nil {
+	if err := w.Write([]string{"day", "team_id", "team", "team_deleted", "model", "type", "count"}); err != nil {
 		h.Log.ErrorContext(c.Context(), "pii report csv: write", slog.String("org_id", org.ID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to write CSV")
 	}
 	for _, r := range rows {
-		team := r.TeamName
-		if team == "" {
-			team = r.TeamID
-		}
-		record := []string{r.Day, csvCell(team), csvCell(r.Model), csvCell(r.PIIType), strconv.FormatInt(r.Count, 10)}
+		record := []string{r.Day, csvCell(r.TeamID), csvCell(r.TeamName), strconv.FormatBool(r.TeamDeleted),
+			csvCell(r.Model), csvCell(r.PIIType), strconv.FormatInt(r.Count, 10)}
 		if err := w.Write(record); err != nil {
 			h.Log.ErrorContext(c.Context(), "pii report csv: write", slog.String("org_id", org.ID), slog.String("error", err.Error()))
 			return apierror.InternalError(c, "failed to write CSV")
@@ -562,7 +770,13 @@ func (h *Handler) GetOrgPIIReportCSV(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to write CSV")
 	}
 
-	name := "pii-detections_" + f.From.UTC().Format(time.DateOnly) + "_" + f.To.UTC().Format(time.DateOnly) + ".csv"
+	// The filename names the last day that has data in it; the period end is
+	// exclusive.
+	last := f.From
+	if f.To.After(f.From) {
+		last = f.To.Add(-time.Nanosecond)
+	}
+	name := "pii-detections_" + f.From.Format(time.DateOnly) + "_" + last.Format(time.DateOnly) + ".csv"
 	c.Set(fiber.HeaderContentType, "text/csv; charset=utf-8")
 	c.Set(fiber.HeaderContentDisposition, "attachment; filename=\""+name+"\"")
 	return c.Send(buf.Bytes())

@@ -7,10 +7,12 @@ import (
 	"github.com/voidmind-io/voidllm/internal/piipolicy"
 )
 
-// teamPolicy is the resolved policy of one team and the org it belongs to.
+// teamPolicy is the resolved policy of one team, the org it belongs to and
+// the stored policy it was built from.
 type teamPolicy struct {
 	orgID string
 	eff   *piipolicy.Effective
+	layer piipolicy.Layer
 }
 
 // PIIPolicyCache holds the effective PII policy of every org and team that has
@@ -28,6 +30,8 @@ type PIIPolicyCache struct {
 	marked bool
 	orgs   map[string]*piipolicy.Effective
 	team   map[string]teamPolicy
+	// orgLayers are the stored organization policies orgs was built from.
+	orgLayers map[string]*piipolicy.Layer
 }
 
 // NewPIIPolicyCache returns a cache that resolves everything to the global
@@ -85,7 +89,7 @@ func (c *PIIPolicyCache) install(snap piipolicy.Snapshot, marked bool) {
 			continue
 		}
 		layer := e.Layer
-		teams[e.TeamID] = teamPolicy{orgID: e.OrgID, eff: piipolicy.Merge(c.global, orgLayers[e.OrgID], &layer)}
+		teams[e.TeamID] = teamPolicy{orgID: e.OrgID, eff: piipolicy.Merge(c.global, orgLayers[e.OrgID], &layer), layer: e.Layer}
 	}
 
 	c.mu.Lock()
@@ -93,6 +97,7 @@ func (c *PIIPolicyCache) install(snap piipolicy.Snapshot, marked bool) {
 		c.mark, c.marked = snap, marked
 		c.orgs = orgs
 		c.team = teams
+		c.orgLayers = orgLayers
 	}
 	c.mu.Unlock()
 }
@@ -116,6 +121,25 @@ func (c *PIIPolicyCache) Resolve(orgID, teamID string, licensed bool) *piipolicy
 		return eff
 	}
 	return c.globalEff
+}
+
+// Layers returns the policies in force for orgID: the organization policy, nil
+// for none, and the team policies by team id. The policy documents are shared
+// and must not be modified.
+func (c *PIIPolicyCache) Layers(orgID string) (org *piipolicy.Layer, teams map[string]piipolicy.Layer) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	teams = make(map[string]piipolicy.Layer)
+	for teamID, t := range c.team {
+		if t.orgID == orgID {
+			teams[teamID] = t.layer
+		}
+	}
+	if l, ok := c.orgLayers[orgID]; ok {
+		layer := *l
+		org = &layer
+	}
+	return org, teams
 }
 
 // Len returns the number of cached org and team policies.

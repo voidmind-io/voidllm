@@ -40,7 +40,7 @@ func TestPIIUsageReportAndRows(t *testing.T) {
 		}
 		f := PIIUsageFilter{OrgID: org.ID, From: now.AddDate(0, 0, -7), To: now}
 
-		sum, err := d.PIIUsageReport(ctx, f)
+		sum, err := d.PIIUsageReport(ctx, f, 10)
 		if err != nil {
 			t.Fatalf("report: %v", err)
 		}
@@ -59,6 +59,24 @@ func TestPIIUsageReportAndRows(t *testing.T) {
 			t.Errorf("models = %+v", sum.Models)
 		}
 
+		if sum.TeamsTruncated || sum.ModelsTruncated {
+			t.Errorf("truncated without need: %+v", sum)
+		}
+		limited, err := d.PIIUsageReport(ctx, f, 1)
+		if err != nil {
+			t.Fatalf("limited report: %v", err)
+		}
+		if len(limited.Teams) != 1 || len(limited.Models) != 1 || !limited.TeamsTruncated || !limited.ModelsTruncated || len(limited.Types) != 3 {
+			t.Errorf("limited = %+v", limited)
+		}
+		labels, err := d.TeamLabels(ctx, org.ID)
+		if err != nil {
+			t.Fatalf("labels: %v", err)
+		}
+		if labels[live.ID] != (TeamLabel{Name: "Live"}) || labels[gone.ID] != (TeamLabel{Name: "Gone", Deleted: true}) {
+			t.Errorf("labels = %+v", labels)
+		}
+
 		rows, truncated, err := d.PIIUsageRows(ctx, f, 100)
 		if err != nil || truncated {
 			t.Fatalf("rows: %v truncated %v", err, truncated)
@@ -70,7 +88,7 @@ func TestPIIUsageReportAndRows(t *testing.T) {
 				t.Errorf("rows not ordered by day: %+v", rows)
 			}
 		}
-		if total != 13 || rows[0].TeamName != "Gone" || rows[0].Model != "m2" || rows[0].Day != now.Add(-50*time.Hour).Format(time.DateOnly) {
+		if total != 13 || rows[0].TeamName != "Gone" || !rows[0].TeamDeleted || rows[len(rows)-1].TeamDeleted || rows[0].Model != "m2" || rows[0].Day != now.Add(-50*time.Hour).Format(time.DateOnly) {
 			t.Errorf("rows = %+v", rows)
 		}
 		cut, truncated, err := d.PIIUsageRows(ctx, f, 1)
@@ -99,6 +117,7 @@ func TestListOrgPIIPolicies(t *testing.T) {
 		}
 		put(PIIScopeOrg, "", piipolicy.Policy{AlwaysMask: []piipolicy.Term{{Term: "Secret", Type: piipolicy.TypeCustom}}})
 		var deletedID string
+		var kept []string
 		for _, name := range []string{"Beta", "Alpha", "Deleted"} {
 			team, err := d.CreateTeam(ctx, CreateTeamParams{OrgID: org.ID, Name: name, Slug: "list-" + name})
 			if err != nil {
@@ -106,6 +125,9 @@ func TestListOrgPIIPolicies(t *testing.T) {
 			}
 			put(PIIScopeTeam, team.ID, piipolicy.Policy{Enabled: &on})
 			deletedID = team.ID
+			if name != "Deleted" {
+				kept = append(kept, team.ID)
+			}
 		}
 		if err := d.DeleteTeam(ctx, deletedID); err != nil {
 			t.Fatalf("delete team: %v", err)
@@ -117,7 +139,7 @@ func TestListOrgPIIPolicies(t *testing.T) {
 		if got.Org == nil || len(got.Org.Policy.AlwaysMask) != 1 {
 			t.Errorf("org = %+v", got.Org)
 		}
-		if len(got.Teams) != 2 || got.Teams[0].TeamName != "Alpha" || got.Teams[1].TeamName != "Beta" {
+		if len(got.Teams) != 2 || got.Teams[kept[0]] == nil || got.Teams[kept[1]] == nil {
 			t.Errorf("teams = %+v", got.Teams)
 		}
 		if _, err := d.ListOrgPIIPolicies(ctx, []byte("wrong-key-wrong-key-wrong-key-32"), org.ID); err == nil || errors.Is(err, ErrNotFound) {

@@ -13,6 +13,7 @@ import (
 	"net/http/pprof"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -890,7 +891,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		AccessCache:        accessCache,
 		AliasCache:         aliasCache,
 		PIIPolicies:        piiPolicies,
-		PIICoverage:        proxyHandler,
+		PIIReportSource:    proxyHandler,
 		PIINameModel:       piiNameModel(cfg.Settings.PII),
 		UsageRetention:     cfg.Settings.Retention.UsageEvents,
 		MCPServerCache:     mcpServerCache,
@@ -2237,6 +2238,7 @@ func buildPIIEngine(encKey []byte, cfg config.PIIConfig, log *slog.Logger) (*pii
 		gaz      *pii.GazetteerDetector
 		lexicon  *pii.Lexicon
 		patterns = len(cfg.Patterns)
+		inv      pii.Inventory
 	)
 	if cfg.IsEnabled() {
 		// Custom patterns from config.
@@ -2250,6 +2252,7 @@ func buildPIIEngine(encKey []byte, cfg config.PIIConfig, log *slog.Logger) (*pii
 				return nil, fmt.Errorf("compile detector patterns: %w", customErr)
 			}
 			custom = d
+			inv.CustomPatterns = patterns
 		}
 
 		// When the gazetteer sub-system is also enabled, build it. The gazetteer
@@ -2262,6 +2265,8 @@ func buildPIIEngine(encKey []byte, cfg config.PIIConfig, log *slog.Logger) (*pii
 			}
 			gaz = d
 			lexicon = d.Lexicon()
+			inv.WordListPacks = slices.Compact(slices.Sorted(slices.Values(cfg.Gazetteer.Packs)))
+			inv.CustomWordLists = d.CustomLists()
 			log.LogAttrs(context.Background(), slog.LevelInfo,
 				"pii gazetteer detector enabled",
 				slog.Int("packs", len(cfg.Gazetteer.Packs)),
@@ -2320,7 +2325,7 @@ func buildPIIEngine(encKey []byte, cfg config.PIIConfig, log *slog.Logger) (*pii
 			slog.Int("custom_patterns", patterns),
 		)
 	}
-	return pii.NewEngine(piiSecret, detectors).WithFamilies(global, build), nil
+	return pii.NewEngine(piiSecret, detectors).WithFamilies(global, build).WithInventory(inv), nil
 }
 
 // piiFamilies returns the rule family selection of the PII configuration.

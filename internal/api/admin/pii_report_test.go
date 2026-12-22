@@ -73,7 +73,7 @@ func newReportFixture(t *testing.T, name string, global piipolicy.Global) (*piiF
 	p.PIIEngine = pii.NewEngine([]byte("report-test-secret-32-bytes-0000"), nil)
 	p.PIIPolicies = f.cache
 	p.License = f.handler.License
-	f.handler.PIICoverage = p
+	f.handler.PIIReportSource = p
 	return f, p
 }
 
@@ -131,6 +131,18 @@ func storeReportPolicy(t *testing.T, f *piiFixture, scope, teamID string, p piip
 		Scope: scope, OrgID: f.org.ID, TeamID: teamID, Policy: p,
 	}); err != nil {
 		t.Fatalf("put policy: %v", err)
+	}
+	reloadReportPolicies(t, f)
+}
+
+// reloadReportPolicies brings the proxy's policy cache up to the database, as
+// the policy handlers do after a write.
+func reloadReportPolicies(t *testing.T, f *piiFixture) {
+	t.Helper()
+	if err := f.cache.Reload(context.Background(), func(ctx context.Context) (piipolicy.Snapshot, error) {
+		return f.database.LoadPIIPolicySnapshot(ctx, piiTestKey)
+	}); err != nil {
+		t.Fatalf("reload policies: %v", err)
 	}
 }
 
@@ -280,12 +292,32 @@ func TestPIIReport_CoverageMatchesPreview(t *testing.T) {
 			t.Errorf("%s: preview %v/%v, report %v/%v", name, got["coverage"], got["reason"], m["coverage"], m["reason"])
 		}
 	}
+	for name, split := range map[string][2]float64{
+		"public": {0, 0}, "private": {1, 0}, "public-to-private": {1, 0},
+		"private-to-public": {1, 0}, "mixed": {1, 0}, "filter-off": {0, 1},
+	} {
+		m := models[name]
+		if m["unprotected_private_targets"] != split[0] || m["unprotected_external_targets"] != split[1] {
+			t.Errorf("%s split = %v/%v, want %v", name, m["unprotected_private_targets"], m["unprotected_external_targets"], split)
+		}
+	}
 	if fb := models["public-to-private"]["fallback_models"].([]any); len(fb) != 1 || fb[0] != "private" {
 		t.Errorf("fallback_models = %v", fb)
 	}
 	summary := body["models"].(map[string]any)
 	if summary["total"].(float64) != 7 || summary["unprotected"].(float64) != 5 || summary["truncated"] != false {
 		t.Errorf("summary = total %v unprotected %v truncated %v", summary["total"], summary["unprotected"], summary["truncated"])
+	}
+	if summary["unprotected_external"].(float64) != 1 || summary["unprotected_private_only"].(float64) != 4 || summary["not_reachable"].(float64) != 0 {
+		t.Errorf("summary split = %v", summary)
+	}
+	var order []string
+	for _, e := range summary["items"].([]any) {
+		order = append(order, e.(map[string]any)["name"].(string))
+	}
+	want := []string{"filter-off", "mixed", "private", "private-to-public", "public-to-private", "claude-*", "public"}
+	if !slices.Equal(order, want) {
+		t.Errorf("order = %v, want %v", order, want)
 	}
 }
 
@@ -330,7 +362,7 @@ func TestPIIReport_PIIOffAndEmpty(t *testing.T) {
 		t.Errorf("name recognition configured")
 	}
 	_, _, csvRaw := f.rawGet(t, f.csvPath(""), f.orgAdmin)
-	if strings.TrimPrefix(csvRaw, "\uFEFF") != "day,team,model,type,count\n" {
+	if strings.TrimPrefix(csvRaw, "\uFEFF") != "day,team_id,team,team_deleted,model,type,count\n" {
 		t.Errorf("empty csv = %q", csvRaw)
 	}
 }
@@ -344,6 +376,7 @@ func TestPIIReport_CountsMatchStatsAndDeletedTeam(t *testing.T) {
 	if err := f.database.DeleteTeam(context.Background(), f.team2.ID); err != nil {
 		t.Fatalf("delete team: %v", err)
 	}
+	reloadReportPolicies(t, f)
 
 	_, body, raw := f.call(t, "GET", f.reportPath(""), f.orgAdmin, nil)
 	det := body["detections"].(map[string]any)
@@ -415,13 +448,13 @@ func TestPIIReport_CSVContentAndInjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse csv: %v", err)
 	}
-	if !slices.Equal(records[0], []string{"day", "team", "model", "type", "count"}) || len(records) != len(names)+1 {
+	if !slices.Equal(records[0], []string{"day", "team_id", "team", "team_deleted", "model", "type", "count"}) || len(records) != len(names)+1 {
 		t.Fatalf("records = %q", records)
 	}
 	teams := map[string]bool{}
 	for _, r := range records[1:] {
-		teams[r[1]] = true
-		if r[0] != now.Add(-time.Hour).Format(time.DateOnly) || r[2] != "'=model" || r[3] != "EMAIL" || r[4] != "2" {
+		teams[r[2]] = true
+		if r[0] != now.Add(-time.Hour).Format(time.DateOnly) || r[1] == "" || r[3] != "false" || r[4] != "'=model" || r[5] != "EMAIL" || r[6] != "2" {
 			t.Errorf("record = %q", r)
 		}
 	}
