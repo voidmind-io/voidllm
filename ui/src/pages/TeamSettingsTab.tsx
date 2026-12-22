@@ -9,7 +9,7 @@ import { useToast } from '../hooks/useToast'
 import { useCostLimitsAvailable } from '../hooks/useCostLimitsAvailable'
 import { CostLimitFields } from '../components/features/CostLimitFields'
 import { parseLimitInput, effectiveMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
-import { isOrgAdmin as hasOrgAdminRole } from '../lib/roles'
+import { isTeamAdminOf } from '../lib/roles'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -316,8 +316,7 @@ export default function TeamSettingsTab() {
   const { teamId = '' } = useParams<{ teamId: string }>()
   const { data: me } = useMe()
   const orgId = me?.org_id ?? ''
-  const canEdit =
-    hasOrgAdminRole(me) || me?.role === 'team_admin'
+  const canEdit = isTeamAdminOf(me, teamId)
 
   return <TeamSettingsCard orgId={orgId} teamId={teamId} canEdit={canEdit} />
 }

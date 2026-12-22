@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useParams } from 'react-router-dom'
 import { useMe } from '../hooks/useMe'
+import { isTeamAdminOf } from '../lib/roles'
 import { useTeamMCPAccess, useSetTeamMCPAccess, useOrgMCPAccess, useAvailableGlobalMCPServers } from '../hooks/useMCPAccess'
 import { Button } from '../components/ui/Button'
 import { StatCard } from '../components/ui/StatCard'
@@ -11,6 +12,7 @@ export default function TeamMCPAccessTab() {
   const { teamId = '' } = useParams<{ teamId: string }>()
   const { data: me } = useMe()
   const orgId = me?.org_id ?? ''
+  const canEdit = isTeamAdminOf(me, teamId)
 
   const { data: availableServers, isLoading: serversLoading } = useAvailableGlobalMCPServers(orgId)
   const { data: orgAccess, isLoading: orgAccessLoading } = useOrgMCPAccess(orgId)
@@ -164,6 +166,7 @@ export default function TeamMCPAccessTab() {
                         type="checkbox"
                         checked={isSelected}
                         onChange={() => toggleServer(server.id)}
+                        disabled={!canEdit}
                         className="accent-accent h-4 w-4 shrink-0 cursor-pointer"
                       />
                       <span className="text-sm text-text-primary flex-1 font-medium">
@@ -184,7 +187,7 @@ export default function TeamMCPAccessTab() {
         <Button
           onClick={handleSave}
           loading={setAccess.isPending}
-          disabled={!isDirty || !orgId || !teamId || orgHasNoServers}
+          disabled={!canEdit || !isDirty || !orgId || !teamId || orgHasNoServers}
         >
           Save Changes
         </Button>

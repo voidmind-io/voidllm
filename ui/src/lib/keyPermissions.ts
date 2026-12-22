@@ -1,19 +1,18 @@
 import type { APIKeyResponse } from '../hooks/useAPIKeys'
 import type { MeResponse } from '../hooks/useMe'
-import { isOrgAdmin } from './roles'
+import { isOrgAdmin, isTeamAdminOf } from './roles'
 
-type KeyActor = Pick<MeResponse, 'id' | 'role' | 'is_system_admin'>
+type KeyActor = Pick<MeResponse, 'id' | 'role' | 'is_system_admin' | 'teams'>
 type KeySubject = Pick<APIKeyResponse, 'user_id' | 'team_id' | 'key_type'>
 
 function isOwnKey(me: KeyActor, key: KeySubject): boolean {
   return key.user_id !== null && key.user_id === me.id
 }
 
-// The backend also requires a team_admin's own team for team keys. The /me
-// response carries no team membership, so the UI cannot check it and shows the
-// action for any team key; the backend's answer still surfaces as a toast.
+// Team keys can be managed by the team admins of the key's own team. The
+// per-team role comes from the teams list on /me; the backend re-checks it.
 function isTeamKeyForTeamAdmin(me: KeyActor, key: KeySubject): boolean {
-  return me.role === 'team_admin' && key.key_type === 'team_key' && !!key.team_id
+  return key.key_type === 'team_key' && !!key.team_id && isTeamAdminOf(me, key.team_id)
 }
 
 /** Whether the user should be offered the edit action for the key. */

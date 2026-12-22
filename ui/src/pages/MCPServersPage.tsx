@@ -50,7 +50,7 @@ import { useTeams } from '../hooks/useTeams'
 import { useToast } from '../hooks/useToast'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import apiClient from '../api/client'
-import { isOrgAdmin as hasOrgAdminRole } from '../lib/roles'
+import { isOrgAdmin as hasOrgAdminRole, isTeamAdminOf, adminsAnyTeam } from '../lib/roles'
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -366,7 +366,11 @@ function CreateMCPServerDialog({
   const queryClient = useQueryClient()
   const { toast } = useToast()
 
-  const teamOptions = teams?.data?.map((t) => ({ value: t.id, label: t.name })) ?? []
+  const { data: meForTeams } = useMe()
+  const teamOptions =
+    teams?.data
+      ?.filter((t) => isTeamAdminOf(meForTeams, t.id))
+      .map((t) => ({ value: t.id, label: t.name })) ?? []
 
   const [isPendingShared, setIsPending] = useState(false)
   const createPersonal = useCreatePersonalMCPServer()
@@ -1527,7 +1531,7 @@ export default function MCPServersPage() {
   const orgId = me?.org_id ?? ''
   const isSystemAdmin = me?.is_system_admin === true
   const isOrgAdmin = hasOrgAdminRole(me)
-  const isTeamAdmin = me?.role === 'team_admin' || isOrgAdmin
+  const isTeamAdmin = isOrgAdmin || adminsAnyTeam(me)
   const personalEnabled = me?.mcp_personal_servers_enabled === true
   const canCreate = isTeamAdmin || (personalEnabled && orgId !== '')
 
@@ -1537,7 +1541,7 @@ export default function MCPServersPage() {
     return (
       (row.scope === 'global' && isSystemAdmin) ||
       (row.scope === 'org' && isOrgAdmin) ||
-      (row.scope === 'team' && isTeamAdmin) ||
+      (row.scope === 'team' && !!row.team_id && isTeamAdminOf(me, row.team_id)) ||
       (row.scope === 'user' && row.owner_user_id !== undefined && row.owner_user_id === me?.id)
     )
   }

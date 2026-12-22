@@ -2,7 +2,18 @@ import { describe, it, expect } from 'vitest'
 import { canEditKey, canRotateKey, canRevokeKey } from './keyPermissions'
 
 const member = { id: 'u1', role: 'member', is_system_admin: false }
-const teamAdmin = { id: 'u2', role: 'team_admin', is_system_admin: false }
+const teamAdmin = {
+  id: 'u2',
+  role: 'member',
+  is_system_admin: false,
+  teams: [{ team_id: 't1', name: 'T1', role: 'team_admin' as const }],
+}
+const memberOfT1 = {
+  id: 'u5',
+  role: 'member',
+  is_system_admin: false,
+  teams: [{ team_id: 't1', name: 'T1', role: 'member' as const }],
+}
 const orgAdmin = { id: 'u3', role: 'org_admin', is_system_admin: false }
 const sysAdmin = { id: 'u4', role: 'system_admin', is_system_admin: true }
 
@@ -45,6 +56,14 @@ describe('keyPermissions', () => {
     expect(canRevokeKey(teamAdmin, teamKey)).toBe(false)
     expect(canEditKey(teamAdmin, otherKey)).toBe(false)
     expect(canRotateKey(teamAdmin, saKey)).toBe(false)
+  })
+
+  it('limits team key actions to the team of the key', () => {
+    const otherTeamKey = { user_id: null, team_id: 't2', key_type: 'team_key' }
+    expect(canEditKey(teamAdmin, otherTeamKey)).toBe(false)
+    expect(canRotateKey(teamAdmin, otherTeamKey)).toBe(false)
+    expect(canEditKey(memberOfT1, teamKey)).toBe(false)
+    expect(canRotateKey(memberOfT1, teamKey)).toBe(false)
   })
 
   it('lets team admins manage their own keys fully', () => {
