@@ -5853,13 +5853,13 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Start of the range (RFC3339), default 30 days before to",
+                        "description": "Start of the range (RFC3339), default 30 days before to. Floored to the hour: the bucket containing from counts",
                         "name": "from",
                         "in": "query"
                     },
                     {
                         "type": "string",
-                        "description": "End of the range (RFC3339), default now",
+                        "description": "Exclusive end of the range (RFC3339), default now. The bucket containing to counts only if to is past its start",
                         "name": "to",
                         "in": "query"
                     },
@@ -8634,13 +8634,13 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Start of the range (RFC3339), default 30 days before to",
+                        "description": "Start of the range (RFC3339), default 30 days before to. Floored to the hour: the bucket containing from counts",
                         "name": "from",
                         "in": "query"
                     },
                     {
                         "type": "string",
-                        "description": "End of the range (RFC3339), default now",
+                        "description": "Exclusive end of the range (RFC3339), default now. The bucket containing to counts only if to is past its start",
                         "name": "to",
                         "in": "query"
                     },
@@ -11847,7 +11847,7 @@ const docTemplate = `{
                     }
                 },
                 "from": {
-                    "description": "From is the start of the range (RFC3339, UTC), hour granularity.",
+                    "description": "From is the start of the range (RFC3339, UTC), floored to the hour.",
                     "type": "string"
                 },
                 "group_by": {
@@ -11855,7 +11855,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "to": {
-                    "description": "To is the end of the range (RFC3339, UTC), hour granularity.",
+                    "description": "To is the exclusive end of the range (RFC3339, UTC).",
                     "type": "string"
                 },
                 "total": {

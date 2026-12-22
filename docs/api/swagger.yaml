@@ -2135,13 +2135,14 @@ definitions:
           $ref: '#/definitions/internal_api_admin.piiStatsDay'
         type: array
       from:
-        description: From is the start of the range (RFC3339, UTC), hour granularity.
+        description: From is the start of the range (RFC3339, UTC), floored to the
+          hour.
         type: string
       group_by:
         description: 'GroupBy is the grouping of Totals: type, team or model.'
         type: string
       to:
-        description: To is the end of the range (RFC3339, UTC), hour granularity.
+        description: To is the exclusive end of the range (RFC3339, UTC).
         type: string
       total:
         description: Total is the sum of all counts in the range.
@@ -7108,11 +7109,13 @@ paths:
         name: org_id
         required: true
         type: string
-      - description: Start of the range (RFC3339), default 30 days before to
+      - description: 'Start of the range (RFC3339), default 30 days before to. Floored
+          to the hour: the bucket containing from counts'
         in: query
         name: from
         type: string
-      - description: End of the range (RFC3339), default now
+      - description: Exclusive end of the range (RFC3339), default now. The bucket
+          containing to counts only if to is past its start
         in: query
         name: to
         type: string
@@ -8965,11 +8968,13 @@ paths:
         name: team_id
         required: true
         type: string
-      - description: Start of the range (RFC3339), default 30 days before to
+      - description: 'Start of the range (RFC3339), default 30 days before to. Floored
+          to the hour: the bucket containing from counts'
         in: query
         name: from
         type: string
-      - description: End of the range (RFC3339), default now
+      - description: Exclusive end of the range (RFC3339), default now. The bucket
+          containing to counts only if to is past its start
         in: query
         name: to
         type: string

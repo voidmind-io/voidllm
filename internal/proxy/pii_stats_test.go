@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
@@ -39,7 +40,7 @@ func newStatsRig(t *testing.T, global piipolicy.Global, entries []piipolicy.Entr
 	database := openCostFormulaDB(t)
 	logs := &bytes.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	ul := usage.NewLogger(database, config.UsageConfig{BufferSize: 16, FlushInterval: time.Hour}, log, nil)
+	ul := usage.NewLogger(database, config.UsageConfig{BufferSize: 16, FlushInterval: 20 * time.Millisecond}, log, nil)
 	ul.Start()
 	rig.h.UsageLogger = ul
 	rig.h.Log = log
@@ -71,10 +72,21 @@ func (r *statsRig) piiCounts(t *testing.T) map[string]int {
 	return out
 }
 
-// dumpTable returns every cell of a table as one string.
+// dumpTable returns every cell of a known table as one string.
 func dumpTable(t *testing.T, d *sql.DB, table string) string {
 	t.Helper()
-	rows, err := d.QueryContext(context.Background(), "SELECT * FROM "+table)
+	var query string
+	switch table {
+	case "pii_usage_hourly":
+		query = "SELECT * FROM pii_usage_hourly"
+	case "usage_events":
+		query = "SELECT * FROM usage_events"
+	case "usage_hourly":
+		query = "SELECT * FROM usage_hourly"
+	default:
+		t.Fatalf("dumpTable: unknown table %q", table)
+	}
+	rows, err := d.QueryContext(context.Background(), query)
 	if err != nil {
 		t.Fatalf("dump %s: %v", table, err)
 	}
@@ -239,4 +251,209 @@ func TestPIIStats_BlockedCounted(t *testing.T) {
 func blockedCount(t *testing.T) float64 {
 	t.Helper()
 	return testutil.ToFloat64(metrics.PIIRequestsTotal.WithLabelValues("blocked"))
+}
+
+// post sends body to path with key and returns the status and response body.
+func (r *statsRig) post(t *testing.T, path, body, key string) (int, string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := r.app.Test(req, testTimeout)
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+// useModels replaces the registry of the rig with entries built from cfgs.
+func (r *statsRig) useModels(t *testing.T, cfgs ...config.ModelConfig) {
+	t.Helper()
+	reg, err := NewRegistry(cfgs)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	r.h.Registry = reg
+}
+
+// upstreamServer answers every request with status, content type and body.
+func upstreamServer(t *testing.T, status int, contentType, body string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", contentType)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+const (
+	sseChunk = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n" +
+		"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+		"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n"
+	sseDone = "data: [DONE]\n\n"
+)
+
+func piiTrue() *bool { v := true; return &v }
+
+func chatModelCfg(name, url string) config.ModelConfig {
+	return config.ModelConfig{Name: name, Provider: "openai", BaseURL: url, PIIFilter: piiTrue()}
+}
+
+func piiOrgPolicy() []piipolicy.Entry {
+	return []piipolicy.Entry{entry("o1", "", piipolicy.Policy{Enabled: policyBoolPtr(true)}, 1)}
+}
+
+func metricDelta(vec *prometheus.CounterVec, label string) func() float64 {
+	before := testutil.ToFloat64(vec.WithLabelValues(label))
+	return func() float64 { return testutil.ToFloat64(vec.WithLabelValues(label)) - before }
+}
+
+// TestPIIStats_WildcardModelStoredByEntryName checks the requested model id of
+// a wildcard entry never reaches pii_usage_hourly or the stats groups.
+func TestPIIStats_WildcardModelStoredByEntryName(t *testing.T) {
+	rig := newStatsRig(t, globalPolicy(false), piiOrgPolicy())
+	srv := upstreamServer(t, 200, "application/json", okChatResponse)
+	cfg := chatModelCfg("gpt-*", srv.URL)
+	cfg.Match = "prefix"
+	rig.useModels(t, cfg)
+
+	const requested = "gpt-leak@example.com"
+	status, body := rig.post(t, "/v1/chat/completions", chatBody(requested, "mail "+piiTestEmail), rig.key(t, "o1", ""))
+	if status != 200 {
+		t.Fatalf("status = %d: %s", status, body)
+	}
+	rig.logger.Stop()
+	dump := dumpTable(t, rig.database.SQL(), "pii_usage_hourly")
+	if strings.Contains(dump, "leak") || !strings.Contains(dump, "gpt-*") {
+		t.Errorf("pii_usage_hourly = %q, want the entry name and no requested id", dump)
+	}
+	totals, _, err := rig.database.PIIUsageStats(context.Background(),
+		db.PIIUsageFilter{OrgID: "o1", From: time.Now().Add(-time.Hour), To: time.Now().Add(time.Hour)}, db.PIIGroupModel)
+	if err != nil || len(totals) != 1 || totals[0].Key != "gpt-*" {
+		t.Errorf("model groups = %+v, %v", totals, err)
+	}
+}
+
+// TestPIIStats_StoredCountsRule pins which responses store counts: 2xx and
+// complete only. Prometheus counts every forwarded request.
+func TestPIIStats_StoredCountsRule(t *testing.T) {
+	const content = "mail " + piiTestEmail + " and " + piiTestEmail
+	tests := []struct {
+		name       string
+		status     int
+		ctype      string
+		body       string
+		stream     bool
+		path       string
+		cfg        func(url string) config.ModelConfig
+		reqBody    string
+		wantStored int
+	}{
+		{name: "buffered 2xx", status: 200, ctype: "application/json", body: okChatResponse, wantStored: 2},
+		{name: "buffered 5xx", status: 500, ctype: "application/json", body: `{"error":"x"}`, wantStored: 0},
+		{name: "streaming 2xx", status: 200, ctype: "text/event-stream", body: sseChunk + sseDone, stream: true, wantStored: 2},
+		{name: "streaming truncated", status: 200, ctype: "text/event-stream", body: sseChunk, stream: true, wantStored: 0},
+		{name: "streaming 5xx", status: 500, ctype: "text/event-stream", body: sseChunk + sseDone, stream: true, wantStored: 0},
+		{
+			name: "count_tokens 2xx", status: 200, ctype: "application/json", body: `{"input_tokens":5}`, wantStored: 2,
+			path: "/v1/messages/count_tokens",
+			cfg: func(url string) config.ModelConfig {
+				return config.ModelConfig{Name: "ext-model", Provider: "anthropic", BaseURL: url, PIIFilter: piiTrue()}
+			},
+			reqBody: `{"model":"ext-model","messages":[{"role":"user","content":"` + content + `"}]}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newStatsRig(t, globalPolicy(false), piiOrgPolicy())
+			srv := upstreamServer(t, tc.status, tc.ctype, tc.body)
+			cfg := chatModelCfg("ext-model", srv.URL)
+			if tc.cfg != nil {
+				cfg = tc.cfg(srv.URL)
+			}
+			rig.useModels(t, cfg)
+			path, reqBody := tc.path, tc.reqBody
+			if path == "" {
+				path = "/v1/chat/completions"
+				reqBody = fmt.Sprintf(`{"model":"ext-model","stream":%t,"messages":[{"role":"user","content":%q}]}`, tc.stream, content)
+			}
+			masked := metricDelta(metrics.PIIRequestsTotal, "masked")
+			detections := metricDelta(metrics.PIIDetectionsTotal, "EMAIL")
+
+			rig.post(t, path, reqBody, rig.key(t, "o1", ""))
+			if tc.stream {
+				// The stream writer logs after the response ended.
+				rig.waitForUsageEvent(t)
+			}
+
+			if got := rig.piiCounts(t)["EMAIL"]; got != tc.wantStored {
+				t.Errorf("stored EMAIL = %d, want %d", got, tc.wantStored)
+			}
+			if masked() != 1 || detections() != 2 {
+				t.Errorf("prometheus masked %v detections %v, want 1 and 2 (every forwarded request)", masked(), detections())
+			}
+		})
+	}
+}
+
+// TestPIIStats_CleanRequest checks a forwarded request with nothing to replace
+// counts as clean and stores nothing.
+func TestPIIStats_CleanRequest(t *testing.T) {
+	rig := newStatsRig(t, globalPolicy(false), piiOrgPolicy())
+	clean := metricDelta(metrics.PIIRequestsTotal, "clean")
+	masked := metricDelta(metrics.PIIRequestsTotal, "masked")
+
+	rig.send(t, rig.key(t, "o1", ""), "hello there")
+
+	if clean() != 1 || masked() != 0 {
+		t.Errorf("clean %v masked %v, want 1 and 0", clean(), masked())
+	}
+	if got := rig.piiCounts(t); len(got) != 0 {
+		t.Errorf("stored counts = %v, want none", got)
+	}
+}
+
+// TestPIIStats_DroppedParamNotCounted checks a detection that only sits in a
+// field removed by drop_params after anonymization is not counted.
+func TestPIIStats_DroppedParamNotCounted(t *testing.T) {
+	rig := newStatsRig(t, globalPolicy(false), piiOrgPolicy())
+	srv := upstreamServer(t, 200, "application/json", okChatResponse)
+	cfg := chatModelCfg("ext-model", srv.URL)
+	cfg.DropParams = []string{"stop"}
+	rig.useModels(t, cfg)
+	masked := metricDelta(metrics.PIIRequestsTotal, "masked")
+	clean := metricDelta(metrics.PIIRequestsTotal, "clean")
+
+	body := fmt.Sprintf(`{"model":"ext-model","stop":[%q],"messages":[{"role":"user","content":"hello"}]}`, piiTestEmail)
+	if status, resp := rig.post(t, "/v1/chat/completions", body, rig.key(t, "o1", "")); status != 200 {
+		t.Fatalf("status = %d: %s", status, resp)
+	}
+	if masked() != 0 || clean() != 1 {
+		t.Errorf("masked %v clean %v, want 0 and 1", masked(), clean())
+	}
+	if got := rig.piiCounts(t); len(got) != 0 {
+		t.Errorf("stored counts = %v, want none", got)
+	}
+}
+
+// waitForUsageEvent waits until a usage event of the request has been stored.
+func (r *statsRig) waitForUsageEvent(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var n int
+		if err := r.database.SQL().QueryRowContext(context.Background(), "SELECT COUNT(*) FROM usage_events").Scan(&n); err != nil {
+			t.Fatalf("count usage_events: %v", err)
+		}
+		if n > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("no usage event was stored")
 }

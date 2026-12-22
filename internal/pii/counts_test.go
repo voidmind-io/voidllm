@@ -3,6 +3,8 @@ package pii
 import (
 	"reflect"
 	"testing"
+
+	"github.com/voidmind-io/voidllm/internal/jsonx"
 )
 
 func TestFilterCounts(t *testing.T) {
@@ -19,9 +21,14 @@ func TestFilterCounts(t *testing.T) {
 	body := `{"model":"m","messages":[` +
 		`{"role":"user","content":"mail Jane@Example.com and jane@example.com or bob@example.org"},` +
 		`{"role":"user","content":"iban DE89370400440532013000 again jane@example.com"}]}`
-	if _, err := f.AnonymizeJSON([]byte(body)); err != nil {
+	out, err := f.AnonymizeJSON([]byte(body))
+	if err != nil {
 		t.Fatalf("AnonymizeJSON: %v", err)
 	}
+	if got := f.Counts(); got.Total() != 0 {
+		t.Fatalf("counts before RecordForwarded = %v, want none", got)
+	}
+	f.RecordForwarded(out)
 	got := f.Counts()
 	if got[TypeEmail] != 4 {
 		t.Errorf("email count = %d, want 4 (repeats counted)", got[TypeEmail])
@@ -46,9 +53,11 @@ func TestFilterCountsClean(t *testing.T) {
 		t.Fatalf("NewRegexDetector: %v", err)
 	}
 	f := NewEngine([]byte("counts-test-secret-0123456789abc"), []Detector{d}).NewFilter("org-1")
-	if _, err := f.AnonymizeJSON([]byte(`{"model":"m","messages":[{"role":"user","content":"hello"}]}`)); err != nil {
+	out, err := f.AnonymizeJSON([]byte(`{"model":"m","messages":[{"role":"user","content":"hello"}]}`))
+	if err != nil {
 		t.Fatalf("AnonymizeJSON: %v", err)
 	}
+	f.RecordForwarded(out)
 	if got := f.Counts(); got.Total() != 0 {
 		t.Errorf("counts = %v, want none", got)
 	}
@@ -75,5 +84,42 @@ func TestClassifyType(t *testing.T) {
 	}
 	if _, ok := ParseType("nope"); ok {
 		t.Error("ParseType accepted an unknown label")
+	}
+}
+
+// TestFilterRecordForwardedIgnoresDroppedFields checks that only pseudonyms in
+// the forwarded body count: a field removed after anonymizing does not.
+func TestFilterRecordForwardedIgnoresDroppedFields(t *testing.T) {
+	t.Parallel()
+
+	d, err := NewRegexDetector(DefaultPatterns())
+	if err != nil {
+		t.Fatalf("NewRegexDetector: %v", err)
+	}
+	f := NewEngine([]byte("counts-test-secret-0123456789abc"), []Detector{d}).NewFilter("org-1")
+	out, err := f.AnonymizeJSON([]byte(`{"model":"m","stop":["a@example.com"],"messages":[{"role":"user","content":"b@example.com"}]}`))
+	if err != nil {
+		t.Fatalf("AnonymizeJSON: %v", err)
+	}
+	var doc map[string]jsonx.RawMessage
+	if err := jsonx.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	f.RecordForwarded(out)
+	if got := f.Counts()[TypeEmail]; got != 2 {
+		t.Fatalf("with stop: %d, want 2", got)
+	}
+	delete(doc, "stop")
+	trimmed, err := jsonx.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	f.RecordForwarded(trimmed)
+	if got := f.Counts()[TypeEmail]; got != 1 {
+		t.Errorf("without stop: %d, want 1", got)
+	}
+	f.RecordForwarded([]byte(`{"model":"m"}`))
+	if got := f.Counts().Total(); got != 0 {
+		t.Errorf("empty body: %d, want 0", got)
 	}
 }

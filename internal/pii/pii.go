@@ -154,8 +154,8 @@ type Filter struct {
 	// itself JSON (tool call arguments) so a restored value containing quotes or
 	// backslashes cannot break the surrounding JSON.
 	argsReplacer *strings.Replacer
-	// counts is the number of replaced spans per statistics category. It holds
-	// numbers only and is never derived from rev or fwd.
+	// counts is the number of replaced values in the body that was forwarded,
+	// per statistics category. It holds numbers only; see RecordForwarded.
 	counts TypeCounts
 }
 
@@ -255,7 +255,6 @@ func (f *Filter) pseudonymFor(typ, value string) (string, error) {
 	norm := normalizeValue(typ, value)
 	key := typ + "\x00" + norm
 	if p, ok := f.fwd[key]; ok {
-		f.counts[classifyType(typ)]++
 		return p, nil
 	}
 	if len(f.fwd) >= maxPIIMappings {
@@ -266,7 +265,6 @@ func (f *Filter) pseudonymFor(typ, value string) (string, error) {
 	// Set rev only on first occurrence: subsequent case variants of the same
 	// canonical value reuse the fwd entry (above) and never reach here.
 	f.rev[p] = value
-	f.counts[classifyType(typ)]++
 	return p, nil
 }
 

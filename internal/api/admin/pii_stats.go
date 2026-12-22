@@ -39,9 +39,9 @@ type piiStatsDay struct {
 // piiStatsResponse is the body of the PII statistics endpoints. It holds
 // counts only; the proxy never stores the detected values.
 type piiStatsResponse struct {
-	// From is the start of the range (RFC3339, UTC), hour granularity.
+	// From is the start of the range (RFC3339, UTC), floored to the hour.
 	From string `json:"from"`
-	// To is the end of the range (RFC3339, UTC), hour granularity.
+	// To is the exclusive end of the range (RFC3339, UTC).
 	To string `json:"to"`
 	// GroupBy is the grouping of Totals: type, team or model.
 	GroupBy string `json:"group_by"`
@@ -107,21 +107,15 @@ func piiStatsGroup(c fiber.Ctx, allowTeam bool) (db.PIIUsageGroup, bool) {
 // loadPIIStats runs a statistics query for the filter. On a database error it
 // writes the 500 and returns false.
 func (h *Handler) loadPIIStats(c fiber.Ctx, f db.PIIUsageFilter, group db.PIIUsageGroup) (piiStatsResponse, bool) {
-	totals, err := h.DB.PIIUsageTotals(c.Context(), f, group)
+	totals, daily, err := h.DB.PIIUsageStats(c.Context(), f, group)
 	if err != nil {
-		h.Log.ErrorContext(c.Context(), "pii stats: totals", slog.String("org_id", f.OrgID), slog.String("error", err.Error()))
-		_ = apierror.InternalError(c, "failed to load PII statistics")
-		return piiStatsResponse{}, false
-	}
-	daily, err := h.DB.PIIUsageDaily(c.Context(), f)
-	if err != nil {
-		h.Log.ErrorContext(c.Context(), "pii stats: daily", slog.String("org_id", f.OrgID), slog.String("error", err.Error()))
+		h.Log.ErrorContext(c.Context(), "pii stats", slog.String("org_id", f.OrgID), slog.String("error", err.Error()))
 		_ = apierror.InternalError(c, "failed to load PII statistics")
 		return piiStatsResponse{}, false
 	}
 	resp := piiStatsResponse{
 		From:    f.From.UTC().Truncate(time.Hour).Format(time.RFC3339),
-		To:      f.To.UTC().Truncate(time.Hour).Format(time.RFC3339),
+		To:      f.To.UTC().Format(time.RFC3339),
 		GroupBy: string(group),
 		Totals:  make([]piiStatsTotal, 0, len(totals)),
 		Daily:   make([]piiStatsDay, 0, len(daily)),
@@ -143,8 +137,8 @@ func (h *Handler) loadPIIStats(c fiber.Ctx, f db.PIIUsageFilter, group db.PIIUsa
 // @Tags         pii
 // @Produce      json
 // @Param        org_id    path      string  true   "Organization ID"
-// @Param        from      query     string  false  "Start of the range (RFC3339), default 30 days before to"
-// @Param        to        query     string  false  "End of the range (RFC3339), default now"
+// @Param        from      query     string  false  "Start of the range (RFC3339), default 30 days before to. Floored to the hour: the bucket containing from counts"
+// @Param        to        query     string  false  "Exclusive end of the range (RFC3339), default now. The bucket containing to counts only if to is past its start"
 // @Param        group_by  query     string  false  "Grouping of totals: type, team or model"  Enums(type, team, model)  default(type)
 // @Success      200       {object}  piiStatsResponse
 // @Failure      400       {object}  swaggerErrorResponse
@@ -187,8 +181,8 @@ func (h *Handler) GetOrgPIIStats(c fiber.Ctx) error {
 // @Tags         pii
 // @Produce      json
 // @Param        team_id   path      string  true   "Team ID"
-// @Param        from      query     string  false  "Start of the range (RFC3339), default 30 days before to"
-// @Param        to        query     string  false  "End of the range (RFC3339), default now"
+// @Param        from      query     string  false  "Start of the range (RFC3339), default 30 days before to. Floored to the hour: the bucket containing from counts"
+// @Param        to        query     string  false  "Exclusive end of the range (RFC3339), default now. The bucket containing to counts only if to is past its start"
 // @Param        group_by  query     string  false  "Grouping of totals: type or model"  Enums(type, model)  default(type)
 // @Success      200       {object}  piiStatsResponse
 // @Failure      400       {object}  swaggerErrorResponse

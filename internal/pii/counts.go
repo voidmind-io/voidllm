@@ -1,5 +1,10 @@
 package pii
 
+import (
+	"bytes"
+	"strings"
+)
+
 // Type is one of a fixed, small set of PII categories used for statistics.
 // Detector labels are open ended (gazetteer packs and policy terms can carry
 // any label), so statistics group them into this bounded set. That bounds the
@@ -115,14 +120,45 @@ func (c TypeCounts) Total() int {
 	return n
 }
 
-// Counts returns how many values this filter has replaced so far, per
-// category. Every replaced span counts, including repeats of the same value.
-// It is kept apart from the replacement maps, so it holds no original text and
-// no pseudonym; Replacements never feeds it.
-//
-// A filter anonymizes the request once and the proxy reuses that result for
-// every hop, so the counts describe the one body that was forwarded. Callers
-// read them only after a successful anonymization. A nil filter has no counts.
+// RecordForwarded counts the values of this filter in body, the request body
+// that is sent upstream, and keeps the result for Counts. Every occurrence of an
+// issued pseudonym counts, including repeats of the same value. Counting the
+// forwarded body, not the replacements made while anonymizing, means a field
+// that is dropped or rewritten afterwards (drop_params, adapters) does not
+// count. Each call replaces the previous result, so the last hop built is the
+// one that counts. It reads the pseudonym map for the type only; no original is
+// kept or touched.
+func (f *Filter) RecordForwarded(body []byte) {
+	f.counts = TypeCounts{}
+	if len(f.fwd) == 0 {
+		return
+	}
+	types := make(map[string]Type, len(f.fwd))
+	for key, pseudo := range f.fwd {
+		label, _, _ := strings.Cut(key, "\x00")
+		types[pseudo] = classifyType(label)
+	}
+	for pos := 0; pos < len(body); {
+		i := bytes.Index(body[pos:], []byte(pseudonymMarker))
+		if i < 0 {
+			return
+		}
+		start := pos + i
+		end := start + pseudonymLen
+		if end <= len(body) {
+			if t, ok := types[string(body[start:end])]; ok {
+				f.counts[t]++
+				pos = end
+				continue
+			}
+		}
+		pos = start + len(pseudonymMarker)
+	}
+}
+
+// Counts returns the per-category counts of the last RecordForwarded call. It
+// is kept apart from the replacement maps and holds no original text and no
+// pseudonym; Replacements never feeds it. A nil filter has no counts.
 func (f *Filter) Counts() TypeCounts {
 	if f == nil {
 		return TypeCounts{}

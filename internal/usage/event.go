@@ -68,6 +68,15 @@ type Event struct {
 	// tokens-per-minute limit; the usage logger counts the request's tokens
 	// (cached prompt-cache reads excluded) into exactly those. It is not stored.
 	TokenRateScopes ratelimit.ScopeMask
+	// PIIModelName is the configured name of the model entry the request
+	// resolved to, as opposed to ModelName, which for a wildcard entry is the
+	// requested ID verbatim. pii_usage_hourly groups by it, so no
+	// request-controlled text reaches the PII statistics.
+	PIIModelName string
+	// PIIOnly marks an event that carries PII counts and nothing else, for
+	// requests that have no usage event (count_tokens). It is not stored in
+	// usage_events or usage_hourly and does not count against budgets or rates.
+	PIIOnly bool
 	// PIICounts is the number of PII values replaced in the request body that
 	// was forwarded, per category. It holds counts only and is zero when PII
 	// anonymization did not apply. It is written to pii_usage_hourly and is not

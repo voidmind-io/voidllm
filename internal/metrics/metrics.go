@@ -342,6 +342,15 @@ var PIIRequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help:      "Requests under PII anonymization by result.",
 }, []string{"result"})
 
+// PIIRollupFailuresTotal counts batches of PII detection counts that could not
+// be written to pii_usage_hourly. The usage tables are not affected; the
+// statistics lack those counts.
+var PIIRollupFailuresTotal = promauto.NewCounter(prometheus.CounterOpts{
+	Namespace: "voidllm",
+	Name:      "pii_rollup_failures_total",
+	Help:      "PII detection count batches not written to pii_usage_hourly.",
+})
+
 // Code Mode metrics
 
 // CodeModeExecutionsTotal counts Code Mode script executions by outcome.

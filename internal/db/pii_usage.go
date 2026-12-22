@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -42,8 +44,11 @@ func (d *DB) UpsertPIIUsageHourlyQ(ctx context.Context, q Querier, r PIIUsageRol
 }
 
 // PIIUsageFilter selects the buckets of a statistics query. OrgID is required;
-// TeamID limits the result to one team. Both bounds are inclusive and are
-// applied at hour granularity.
+// TeamID limits the result to one team. The range is half-open on hour
+// buckets: a bucket counts when it starts at or after From floored to the hour
+// and strictly before To, so the bucket that contains To counts only when To is
+// past its start, and two ranges that meet on an hour boundary never share a
+// bucket.
 type PIIUsageFilter struct {
 	OrgID  string
 	TeamID string
@@ -51,16 +56,16 @@ type PIIUsageFilter struct {
 	To     time.Time
 }
 
-// PIIUsageGroup is one value of the grouping column of PIIUsageTotals.
+// PIIUsageGroup is one value of the grouping column of PIIUsageStats.
 type PIIUsageGroup string
 
-// The supported groupings of PIIUsageTotals.
+// The supported groupings of PIIUsageStats.
 const (
 	// PIIGroupType groups by PII category.
 	PIIGroupType PIIUsageGroup = "type"
 	// PIIGroupTeam groups by team; the key is empty for requests without a team.
 	PIIGroupTeam PIIUsageGroup = "team"
-	// PIIGroupModel groups by the model that served the requests.
+	// PIIGroupModel groups by the configured model entry that served the requests.
 	PIIGroupModel PIIUsageGroup = "model"
 )
 
@@ -87,9 +92,9 @@ func (d *DB) piiUsageWhere(f PIIUsageFilter) (string, []any) {
 	conds := []string{
 		"org_id = " + p(1),
 		"bucket_hour >= " + p(2),
-		"bucket_hour <= " + p(3),
+		"bucket_hour < " + p(3),
 	}
-	args := []any{f.OrgID, FormatTimestamp(f.From.UTC().Truncate(time.Hour)), FormatTimestamp(f.To.UTC().Truncate(time.Hour))}
+	args := []any{f.OrgID, FormatTimestamp(f.From.UTC().Truncate(time.Hour)), FormatTimestamp(f.To)}
 	if f.TeamID != "" {
 		conds = append(conds, "team_id = "+p(4))
 		args = append(args, f.TeamID)
@@ -97,9 +102,11 @@ func (d *DB) piiUsageWhere(f PIIUsageFilter) (string, []any) {
 	return strings.Join(conds, " AND "), args
 }
 
-// PIIUsageTotals returns the detection counts in the range of f, summed per
-// group, largest first.
-func (d *DB) PIIUsageTotals(ctx context.Context, f PIIUsageFilter, group PIIUsageGroup) ([]PIIUsageTotal, error) {
+// PIIUsageStats returns the detection counts in the range of f: summed per
+// group, largest first, and per UTC day and category, oldest day first. Both
+// are read in one read-only transaction (repeatable read on PostgreSQL), so
+// they describe the same state and sum to the same total.
+func (d *DB) PIIUsageStats(ctx context.Context, f PIIUsageFilter, group PIIUsageGroup) (totals []PIIUsageTotal, daily []PIIUsageDay, err error) {
 	var column string
 	switch group {
 	case PIIGroupType:
@@ -109,17 +116,42 @@ func (d *DB) PIIUsageTotals(ctx context.Context, f PIIUsageFilter, group PIIUsag
 	case PIIGroupModel:
 		column = "model_name"
 	default:
-		return nil, fmt.Errorf("pii usage totals: unknown grouping %q", string(group))
+		return nil, nil, fmt.Errorf("pii usage stats: unknown grouping %q", string(group))
 	}
+	opts := &sql.TxOptions{ReadOnly: true}
+	if _, ok := d.dialect.(PostgresDialect); ok {
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	tx, err := d.sql.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, nil, fmt.Errorf("pii usage stats: begin: %w", err)
+	}
+	defer func() { err = errors.Join(err, rollbackIgnoringDone(tx)) }()
+
 	where, args := d.piiUsageWhere(f)
-	query := "SELECT " + column + ", SUM(detection_count) FROM pii_usage_hourly WHERE " + where +
-		" GROUP BY " + column + " ORDER BY SUM(detection_count) DESC, " + column + " ASC"
-	rows, err := d.sql.QueryContext(ctx, query, args...)
+	totals, err = scanPIIUsageTotals(ctx, tx,
+		"SELECT "+column+", SUM(detection_count) FROM pii_usage_hourly WHERE "+where+
+			" GROUP BY "+column+" ORDER BY SUM(detection_count) DESC, "+column+" ASC", args)
+	if err != nil {
+		return nil, nil, err
+	}
+	daily, err = scanPIIUsageDaily(ctx, tx,
+		"SELECT substr(bucket_hour, 1, 10), pii_type, SUM(detection_count) FROM pii_usage_hourly WHERE "+where+
+			" GROUP BY substr(bucket_hour, 1, 10), pii_type ORDER BY substr(bucket_hour, 1, 10) ASC, pii_type ASC", args)
+	if err != nil {
+		return nil, nil, err
+	}
+	return totals, daily, nil
+}
+
+// scanPIIUsageTotals runs the grouped totals query on q.
+func scanPIIUsageTotals(ctx context.Context, q Querier, query string, args []any) (out []PIIUsageTotal, err error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("pii usage totals: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	out := []PIIUsageTotal{}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	out = []PIIUsageTotal{}
 	for rows.Next() {
 		var t PIIUsageTotal
 		if err := rows.Scan(&t.Key, &t.Count); err != nil {
@@ -133,18 +165,14 @@ func (d *DB) PIIUsageTotals(ctx context.Context, f PIIUsageFilter, group PIIUsag
 	return out, nil
 }
 
-// PIIUsageDaily returns the detection counts in the range of f per UTC day and
-// category, oldest day first.
-func (d *DB) PIIUsageDaily(ctx context.Context, f PIIUsageFilter) ([]PIIUsageDay, error) {
-	where, args := d.piiUsageWhere(f)
-	query := "SELECT substr(bucket_hour, 1, 10), pii_type, SUM(detection_count) FROM pii_usage_hourly WHERE " + where +
-		" GROUP BY substr(bucket_hour, 1, 10), pii_type ORDER BY substr(bucket_hour, 1, 10) ASC, pii_type ASC"
-	rows, err := d.sql.QueryContext(ctx, query, args...)
+// scanPIIUsageDaily runs the per-day query on q.
+func scanPIIUsageDaily(ctx context.Context, q Querier, query string, args []any) (out []PIIUsageDay, err error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("pii usage daily: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	out := []PIIUsageDay{}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	out = []PIIUsageDay{}
 	for rows.Next() {
 		var day PIIUsageDay
 		if err := rows.Scan(&day.Day, &day.PIIType, &day.Count); err != nil {

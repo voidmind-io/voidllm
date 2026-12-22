@@ -202,3 +202,36 @@ func TestPIIStats_Team(t *testing.T) {
 		t.Error("response mentions another org")
 	}
 }
+
+func TestPIIStats_DeletedTeamIs404(t *testing.T) {
+	t.Parallel()
+	f := newPIIFixture(t, "pii-stats-deleted-team", true, false)
+	seedPIIStats(t, f)
+	if err := f.database.DeleteTeam(context.Background(), f.team.ID); err != nil {
+		t.Fatalf("DeleteTeam: %v", err)
+	}
+	for name, token := range map[string]string{"team admin": f.teamAdmin, "org admin": f.orgAdmin} {
+		if status, _, raw := f.call(t, "GET", f.teamStatsPath(f.team, ""), token, nil); status != 404 {
+			t.Errorf("%s: status = %d, want 404: %s", name, status, raw)
+		}
+	}
+}
+
+// TestPIIStats_TotalMatchesDaily checks the totals and the daily series come
+// from one consistent read.
+func TestPIIStats_TotalMatchesDaily(t *testing.T) {
+	t.Parallel()
+	f := newPIIFixture(t, "pii-stats-consistent", true, false)
+	seedPIIStats(t, f)
+	_, body, raw := f.call(t, "GET", f.statsPath("?group_by=model"), f.orgAdmin, nil)
+	var sum float64
+	daily, _ := body["daily"].([]any)
+	for _, e := range daily {
+		m, _ := e.(map[string]any)
+		n, _ := m["count"].(float64)
+		sum += n
+	}
+	if total, _ := body["total"].(float64); total != sum || total == 0 {
+		t.Errorf("total = %v, daily sum = %v: %s", total, sum, raw)
+	}
+}
