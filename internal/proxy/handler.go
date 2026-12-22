@@ -637,7 +637,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			return nil
 		}
 		if !contentScanned {
-			content, contentErr = uncheckableContent(bodyShape(format, upstreamPath), clientBody)
+			content, contentErr = uncheckableContent(bodyShape(format), clientBody)
 			contentScanned = true
 		}
 		return contentErr

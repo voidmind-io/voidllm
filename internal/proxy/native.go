@@ -380,16 +380,14 @@ func (p *ProxyHandler) anonymizeBody(c fiber.Ctx, f *pii.Filter, found pii.Inspe
 	return out, err
 }
 
-// bodyShape returns how a request on upstreamPath of format f is read for
-// content that cannot be anonymized.
-func bodyShape(f apiFormat, upstreamPath string) pii.Shape {
-	switch {
-	case f == formatMessages:
+// bodyShape returns how a request of format f is read for content that cannot
+// be anonymized.
+func bodyShape(f apiFormat) pii.Shape {
+	switch f {
+	case formatMessages:
 		return pii.ShapeMessages
-	case f == formatResponses:
+	case formatResponses:
 		return pii.ShapeResponses
-	case upstreamPath == "rerank" || upstreamPath == "score":
-		return pii.ShapeScore
 	}
 	return pii.ShapeOpenAI
 }

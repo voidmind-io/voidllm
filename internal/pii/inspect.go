@@ -20,12 +20,9 @@ var ErrTokenInput = errors.New("pii: token ids cannot be anonymized")
 type Shape uint8
 
 const (
-	// ShapeOpenAI is a chat completions, completions, embeddings or other
-	// OpenAI shaped request.
+	// ShapeOpenAI is a chat completions, completions, embeddings, rerank,
+	// score or other OpenAI shaped request.
 	ShapeOpenAI Shape = iota
-	// ShapeScore is a rerank or score request, whose queries and documents can
-	// hold media parts.
-	ShapeScore
 	// ShapeMessages is an Anthropic Messages request.
 	ShapeMessages
 	// ShapeResponses is an OpenAI Responses request.
@@ -49,7 +46,8 @@ type Inspection struct {
 	DuplicateKeys bool
 }
 
-// scoreFields are the content fields of rerank and score requests.
+// scoreFields are the content fields of rerank and score requests, which
+// other OpenAI shaped requests can carry as well.
 var scoreFields = []string{
 	"query", "queries", "documents", "texts", "text_1", "text_2", "data_1", "data_2", "items",
 }
@@ -69,10 +67,6 @@ var tokenFields = append(slices.Clone(contentFields), append([]string{"tokens"},
 // nestedContentFields are further top-level fields whose objects can hold token
 // ids under one of tokenIDNames.
 var nestedContentFields = []string{"messages", "kv_transfer_params"}
-
-// toolFields hold tool declarations and calls, whose member names are chosen by
-// the tool's author and say nothing about token ids.
-var toolFields = []string{"tools", "tool_calls", "tool_choice", "functions", "function_call"}
 
 // promptEmbedsField is the field and content part type vLLM takes prompt
 // embeddings under, a serialized tensor in place of text.
@@ -134,7 +128,7 @@ func Inspect(shape Shape, body []byte) (Inspection, error) {
 }
 
 // role says which rules apply to a value. A value can have several.
-type role uint16
+type role uint32
 
 const (
 	roleRoot         role = 1 << iota
@@ -150,6 +144,10 @@ const (
 	roleScoreContent      // the "content" list of such an input
 	roleScorePart         // one part of it
 	roleHidden            // a value of a content field, searched for token ids
+	roleToolCalls         // the "tool_calls" list of a message
+	roleToolCall          // one tool call
+	roleFunction          // a called function, whose "arguments" are tool data
+	roleCustom            // a called custom tool, whose "input" is tool data
 )
 
 // The watched member names whose repetition or case variant is ambiguous, by
@@ -254,7 +252,7 @@ func (in *inspector) start(v value) (roles role, depth int) {
 		case shape == ShapeResponses && key == "input" && v.kind == kindArray:
 			roles |= roleItems
 		}
-		if shape == ShapeScore && foldIn(key, contentFields) {
+		if !shape.native() && foldIn(key, contentFields) {
 			roles |= roleScore
 		}
 		if !shape.native() && (foldIn(key, tokenFields) || foldIn(key, nestedContentFields)) {
@@ -268,6 +266,15 @@ func (in *inspector) start(v value) (roles role, depth int) {
 		} else {
 			roles |= roleParts
 		}
+	}
+	switch {
+	case p.roles&roleMessage != 0 && key == "tool_calls" && v.kind == kindArray:
+		roles |= roleToolCalls
+	case p.roles&roleMessage != 0 && key == "function_call" && v.kind == kindObject,
+		p.roles&roleToolCall != 0 && key == "function" && v.kind == kindObject:
+		roles |= roleFunction
+	case p.roles&roleToolCall != 0 && key == "custom" && v.kind == kindObject:
+		roles |= roleCustom
 	}
 	if p.roles&rolePart != 0 && key == "type" {
 		p.typed, p.textType = true, v.kind == kindString && v.text == "text"
@@ -298,7 +305,11 @@ func (in *inspector) start(v value) (roles role, depth int) {
 		if strings.EqualFold(key, "type") && v.kind == kindString && v.text == promptEmbedsField {
 			in.found.TokenInput = true
 		}
-		if !foldIn(key, toolFields) {
+		// The member names inside a call's arguments are chosen by the tool's
+		// author and say nothing about token ids. Tool declarations are
+		// top-level fields, which are not searched at all.
+		toolData := p.roles&roleFunction != 0 && key == "arguments" || p.roles&roleCustom != 0 && key == "input"
+		if !toolData {
 			roles |= roleHidden
 		}
 	}
@@ -322,6 +333,9 @@ func (in *inspector) element(p *frame, v value) role {
 		}
 	}
 	roles |= p.roles & (roleScore | roleHidden)
+	if p.roles&roleToolCalls != 0 && v.kind == kindObject {
+		roles |= roleToolCall
+	}
 	if p.roles&roleScoreContent != 0 && v.kind == kindObject {
 		roles |= roleScorePart
 	}

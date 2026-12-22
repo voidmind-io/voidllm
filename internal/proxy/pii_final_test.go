@@ -84,19 +84,30 @@ func TestPII_ContentFieldNamesAreNotJudged(t *testing.T) {
 	}
 }
 
-// Member names chosen by the author of a tool are not token ids.
-func TestPII_ToolDataIsNotTokenInput(t *testing.T) {
+// A field that is merely named like a tool field hides nothing.
+func TestPII_ToolNamedDocumentFieldHidesNothing(t *testing.T) {
 	t.Parallel()
 
-	ext, _, _ := precheckUpstream(t)
-	body := `{"model":"ext-model","messages":[{"role":"developer","content":"hi","tools":[{"type":"function","function":{"name":"f","parameters":{"examples":[{"input_ids":[1,2]}]}}}]}]}`
-	status, resp := postChat(t, piiHandler(t, piiRegistryExternal(t, ext.URL)), body)
-	if status != http.StatusOK {
-		t.Errorf("status = %d, body %s", status, resp)
+	for name, body := range map[string]string{
+		"token ids":     `{"model":"ext-model","query":"q","documents":[{"tools":{"input_ids":[9906]}}]}`,
+		"prompt embeds": `{"model":"ext-model","query":"q","documents":[{"tool_calls":[{"prompt_embeds":"UEsDBAAA"}]}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ext, _, calls := precheckUpstream(t)
+			status, resp := postProxy(t, piiHandler(t, piiRegistryExternal(t, ext.URL)), "score", body)
+			if status != http.StatusBadRequest || errorCode(t, resp) != "token_input_not_anonymizable" {
+				t.Errorf("status = %d body %s", status, resp)
+			}
+			if atomic.LoadInt32(calls) != 0 {
+				t.Error("upstream was called")
+			}
+		})
 	}
 }
 
-// Media parts are looked for in rerank and score requests only.
+// Media parts count in the content fields of every OpenAI shaped request, and
+// only as parts of a content list.
 func TestPII_ScoreMediaCheck(t *testing.T) {
 	t.Parallel()
 
@@ -110,7 +121,10 @@ func TestPII_ScoreMediaCheck(t *testing.T) {
 		{"texts", "score", `{"model":"ext-model","texts":` + upper + `}`, http.StatusBadRequest},
 		{"items", "score", `{"model":"ext-model","items":` + image + `}`, http.StatusBadRequest},
 		{"token ids in items", "rerank", `{"model":"ext-model","items":[9906]}`, http.StatusBadRequest},
-		{"other endpoint", "chat/completions", `{"model":"ext-model","messages":[{"role":"user","content":"hi"}],"documents":` + image + `}`, http.StatusOK},
+		{"chat", "chat/completions", `{"model":"ext-model","messages":[{"role":"user","content":"hi"}],"documents":` + image + `}`, http.StatusBadRequest},
+		{"completions", "completions", `{"model":"ext-model","prompt":"hi","documents":` + image + `}`, http.StatusBadRequest},
+		{"media member without type", "chat/completions", `{"model":"ext-model","messages":[],"documents":[{"content":[{"image_url":{"url":"x"}}]}]}`, http.StatusBadRequest},
+		{"metadata", "chat/completions", `{"model":"ext-model","messages":[{"role":"user","content":"hi"}],"query":{"type":"image_url","image_url":"a","content":"b"}}`, http.StatusOK},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
