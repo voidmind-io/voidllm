@@ -382,3 +382,65 @@ func TestGetLicense_InstanceID(t *testing.T) {
 		t.Errorf("member got instance_id %q, want empty", got)
 	}
 }
+
+// TestGetLicense_Plan verifies that GET /license reports the plan claim and
+// the trial flag while keeping edition "enterprise" for Pro licenses.
+//
+// This test MUST NOT run in parallel because it mutates the license package's
+// embedded public key via licensetest.WithTestPublicKey.
+func TestGetLicense_Plan(t *testing.T) {
+	pub, priv := licensetest.NewTestKeypair(t)
+	licensetest.WithTestPublicKey(t, pub)
+
+	tests := []struct {
+		name        string
+		plan        string
+		trial       bool
+		noKey       bool
+		wantEdition string
+		wantPlan    string
+		wantTrial   bool
+	}{
+		{name: "pro", plan: "pro", wantEdition: "enterprise", wantPlan: "pro"},
+		{name: "enterprise", plan: "enterprise", wantEdition: "enterprise", wantPlan: "enterprise"},
+		{name: "trial", plan: "enterprise", trial: true, wantEdition: "enterprise", wantPlan: "enterprise", wantTrial: true},
+		{name: "community", noKey: true, wantEdition: "community", wantPlan: "community"},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dsn := fmt.Sprintf("file:TestGetLicense_Plan_%d_%d?mode=memory&cache=private", i, time.Now().UnixNano())
+			app, holder, keyCache := setupLicenseTestApp(t, dsn, nil)
+			if !tt.noKey {
+				claims := licensetest.NewEnterpriseClaims([]string{license.FeatureAuditLogs})
+				claims.Plan = tt.plan
+				claims.Trial = tt.trial
+				lic, err := license.ValidateKey(licensetest.SignTestJWT(t, priv, claims))
+				if err != nil {
+					t.Fatalf("ValidateKey: %v", err)
+				}
+				holder.Store(lic)
+			}
+
+			token := addTestKey(t, keyCache, auth.RoleSystemAdmin, "org-plan-"+tt.name)
+			req := httptest.NewRequest("GET", "/api/v1/license", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+			if err != nil {
+				t.Fatalf("app.Test: %v", err)
+			}
+			t.Cleanup(func() { _ = resp.Body.Close() })
+			var body struct {
+				Edition string `json:"edition"`
+				Plan    string `json:"plan"`
+				Trial   bool   `json:"trial"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if body.Edition != tt.wantEdition || body.Plan != tt.wantPlan || body.Trial != tt.wantTrial {
+				t.Errorf("edition/plan/trial = %q/%q/%v, want %q/%q/%v",
+					body.Edition, body.Plan, body.Trial, tt.wantEdition, tt.wantPlan, tt.wantTrial)
+			}
+		})
+	}
+}

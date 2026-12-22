@@ -43,6 +43,10 @@ type licenseDetail struct {
 type licenseResponse struct {
 	// Edition is the product tier: "community", "enterprise", or "dev".
 	Edition string `json:"edition"`
+	// Plan is the customer-facing tier: "community", "pro", "enterprise", or
+	// "dev". Pro licenses report edition "enterprise", so clients should use
+	// Plan to tell the tiers apart.
+	Plan string `json:"plan"`
 	// Valid reports whether the license is currently active.
 	Valid bool `json:"valid"`
 	// Features lists the enterprise feature names enabled by this license.
@@ -210,7 +214,7 @@ func (h *Handler) SetLicense(c fiber.Ctx) error {
 	)
 
 	detail := licenseDetail{
-		Plan:     string(lic.Edition()),
+		Plan:     lic.Plan(),
 		Features: lic.Features(),
 	}
 	if !lic.ExpiresAt().IsZero() {
@@ -240,6 +244,7 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 
 	resp := licenseResponse{
 		Edition:          string(lic.Edition()),
+		Plan:             lic.Plan(),
 		Valid:            lic.Valid(),
 		Features:         lic.Features(),
 		MaxOrgs:          lic.MaxOrgs(),

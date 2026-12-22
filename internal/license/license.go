@@ -17,12 +17,33 @@ const (
 	EditionDev Edition = "dev"
 )
 
+// Plan names reported by License.Plan.
+const (
+	// PlanCommunity is the plan of an installation without a valid license.
+	PlanCommunity = "community"
+
+	// PlanPro is the plan of a paid Pro license.
+	PlanPro = "pro"
+
+	// PlanEnterprise is the plan of an Enterprise or trial license.
+	PlanEnterprise = "enterprise"
+
+	// PlanDev is the plan of the in-process development license.
+	PlanDev = "dev"
+)
+
 // License describes the capabilities and constraints of a VoidLLM installation.
 // Every method is safe to call concurrently. Verify always returns a non-nil
 // License; callers never need to nil-check the return value.
 type License interface {
 	// Edition returns the product tier.
 	Edition() Edition
+
+	// Plan returns the customer-facing tier: "community", "pro", "enterprise"
+	// or "dev". Pro licenses carry the enterprise edition, so Plan is what
+	// distinguishes them. It follows Edition, so an expired license reports
+	// "community".
+	Plan() string
 
 	// Valid reports whether the license is currently active. A community
 	// license is always valid. An enterprise license is valid until its
@@ -58,6 +79,7 @@ type License interface {
 type communityLicense struct{}
 
 func (communityLicense) Edition() Edition       { return EditionCommunity }
+func (communityLicense) Plan() string           { return PlanCommunity }
 func (communityLicense) Valid() bool            { return true }
 func (communityLicense) ExpiresAt() time.Time   { return time.Time{} }
 func (communityLicense) HasFeature(string) bool { return false }
@@ -74,6 +96,7 @@ type enterpriseLicense struct {
 	maxOrgs     int
 	maxTeams    int
 	customerID  string
+	plan        string
 	trial       bool
 	id          string
 }
@@ -85,6 +108,19 @@ func (l *enterpriseLicense) Edition() Edition {
 		return EditionCommunity
 	}
 	return EditionEnterprise
+}
+
+// Plan returns the normalized plan claim ("pro" or "enterprise"). An empty or
+// unknown claim maps to "enterprise", the edition of every paid license. An
+// expired license reports "community".
+func (l *enterpriseLicense) Plan() string {
+	if !l.Valid() {
+		return PlanCommunity
+	}
+	if l.plan == PlanPro {
+		return PlanPro
+	}
+	return PlanEnterprise
 }
 
 func (l *enterpriseLicense) ExpiresAt() time.Time { return l.expiresAt }
@@ -147,6 +183,7 @@ func (l *enterpriseLicense) CustomerID() string { return l.customerID }
 type devLicense struct{}
 
 func (devLicense) Edition() Edition     { return EditionDev }
+func (devLicense) Plan() string         { return PlanDev }
 func (devLicense) Valid() bool          { return true }
 func (devLicense) ExpiresAt() time.Time { return time.Time{} }
 

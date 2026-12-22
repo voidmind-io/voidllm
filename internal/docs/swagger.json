@@ -9867,6 +9867,10 @@
                     "description": "MaxTeams is the maximum permitted team count across all organizations.\n-1 means unlimited.",
                     "type": "integer"
                 },
+                "plan": {
+                    "description": "Plan is the customer-facing tier: \"community\", \"pro\", \"enterprise\", or\n\"dev\". Pro licenses report edition \"enterprise\", so clients should use\nPlan to tell the tiers apart.",
+                    "type": "string"
+                },
                 "redis_active": {
                     "description": "RedisActive is true when this instance is connected to Redis. It is\ndecided at startup.",
                     "type": "boolean"

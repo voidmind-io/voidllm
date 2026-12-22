@@ -2,7 +2,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import apiClient from '../api/client'
 
 export interface LicenseInfo {
-  edition: string        // "community", "pro", "enterprise"
+  edition: string        // "community", "enterprise", "dev" (Pro keys carry "enterprise")
+  plan?: string          // "community", "pro", "enterprise", "dev"; use this for the tier
   valid: boolean         // true if license is currently active
   features: string[]     // ["audit_logs", "otel_tracing", ...]
   entitled_features?: string[] // features the license grants, including plan-implied ones; prefer over features
@@ -13,7 +14,7 @@ export interface LicenseInfo {
   instance_id?: string   // anonymous instance ID, used to link trial requests to this instance
   fallback_max_depth: number // 0 = fallback disabled
   trial?: boolean            // true if the active license is a trial
-  days_left?: number         // whole days remaining on a trial
+  days_left?: number         // whole days remaining (rounded; derive display text from expires_at)
   expired?: boolean          // true if a license has expired
   expired_trial?: boolean    // true if the expired license was a trial
   restart_required?: boolean // true if a restart is needed to finish a license change
