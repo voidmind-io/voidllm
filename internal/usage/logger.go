@@ -14,6 +14,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/metrics"
 	"github.com/voidmind-io/voidllm/internal/money"
+	"github.com/voidmind-io/voidllm/internal/pii"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
 )
 
@@ -21,6 +22,16 @@ import (
 type rollupKey struct {
 	KeyID      string
 	ModelName  string
+	BucketHour string
+}
+
+// piiRollupKey identifies a unique (org, team, model, type, hour) bucket of
+// PII detection counts.
+type piiRollupKey struct {
+	OrgID      string
+	TeamID     string
+	ModelName  string
+	PIIType    string
 	BucketHour string
 }
 
@@ -243,7 +254,8 @@ func truncateForStorage(s string) string {
 // NOTHING, so a retry after an ambiguous commit cannot duplicate events. A
 // rollup that could not be written is logged at error level and counted in
 // UsageRollupFailuresTotal; usage_hourly then lacks that batch while
-// usage_events is complete. Only when the events cannot be stored either is
+// usage_events is complete. The PII detection counts of the batch (pii_usage_hourly)
+// share the rollup transaction and fate. Only when the events cannot be stored either is
 // the batch dropped and counted in UsageEventsDroppedTotal.
 func (l *Logger) flush(events []Event) error {
 	ctx := context.Background()
@@ -263,9 +275,26 @@ func (l *Logger) flush(events []Event) error {
 	// hour boundary is bucketed by when it actually happened rather than by
 	// how long it sat in the flush buffer.
 	rollups := make(map[rollupKey]*db.HourlyRollup)
+	piiRollups := make(map[piiRollupKey]*db.PIIUsageRollup)
 
 	for _, ev := range events {
 		bucketHour := db.FormatTimestamp(ev.CreatedAt.Truncate(time.Hour))
+		for t, n := range ev.PIICounts {
+			if n <= 0 {
+				continue
+			}
+			label := pii.Type(t).String()
+			pk := piiRollupKey{OrgID: ev.OrgID, TeamID: ev.TeamID, ModelName: ev.ModelName, PIIType: label, BucketHour: bucketHour}
+			pr, ok := piiRollups[pk]
+			if !ok {
+				pr = &db.PIIUsageRollup{
+					OrgID: ev.OrgID, TeamID: ev.TeamID, ModelName: ev.ModelName,
+					PIIType: label, BucketHour: bucketHour,
+				}
+				piiRollups[pk] = pr
+			}
+			pr.DetectionCount += n
+		}
 		key := rollupKey{KeyID: ev.KeyID, ModelName: ev.ModelName, BucketHour: bucketHour}
 		r, exists := rollups[key]
 		if !exists {
@@ -309,6 +338,20 @@ func (l *Logger) flush(events []Event) error {
 		)
 	})
 
+	piiKeys := make([]piiRollupKey, 0, len(piiRollups))
+	for k := range piiRollups {
+		piiKeys = append(piiKeys, k)
+	}
+	slices.SortFunc(piiKeys, func(a, b piiRollupKey) int {
+		return cmp.Or(
+			cmp.Compare(a.BucketHour, b.BucketHour),
+			cmp.Compare(a.OrgID, b.OrgID),
+			cmp.Compare(a.TeamID, b.TeamID),
+			cmp.Compare(a.ModelName, b.ModelName),
+			cmp.Compare(a.PIIType, b.PIIType),
+		)
+	})
+
 	err := l.database.WithTx(ctx, func(q db.Querier) error {
 		if err := l.insertEvents(ctx, q, events, ids); err != nil {
 			return err
@@ -317,6 +360,11 @@ func (l *Logger) flush(events []Event) error {
 			if err := l.database.UpsertUsageHourlyQ(ctx, q, *rollups[k]); err != nil {
 				return fmt.Errorf("usage flush: upsert hourly rollup (key %s, model %s, hour %s): %w",
 					k.KeyID, k.ModelName, k.BucketHour, err)
+			}
+		}
+		for _, k := range piiKeys {
+			if err := l.database.UpsertPIIUsageHourlyQ(ctx, q, *piiRollups[k]); err != nil {
+				return fmt.Errorf("usage flush: upsert pii rollup (type %s, hour %s): %w", k.PIIType, k.BucketHour, err)
 			}
 		}
 		return nil

@@ -323,6 +323,25 @@ var PIINERUp = promauto.NewGauge(prometheus.GaugeOpts{
 	Help:      "1 when the managed NER helper is ready, 0 otherwise.",
 })
 
+// PIIDetectionsTotal counts the PII values replaced in forwarded requests by
+// category. It has no org, team or model label, so its cardinality is bounded
+// by the fixed set of categories. It holds counts only.
+var PIIDetectionsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "voidllm",
+	Name:      "pii_detections_total",
+	Help:      "PII values replaced in forwarded requests by type.",
+}, []string{"type"})
+
+// PIIRequestsTotal counts requests that PII anonymization applied to by
+// result: masked (forwarded with at least one value replaced), clean
+// (forwarded with nothing to replace) or blocked (refused by the PII policy
+// with a 422 or 503).
+var PIIRequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "voidllm",
+	Name:      "pii_requests_total",
+	Help:      "Requests under PII anonymization by result.",
+}, []string{"result"})
+
 // Code Mode metrics
 
 // CodeModeExecutionsTotal counts Code Mode script executions by outcome.

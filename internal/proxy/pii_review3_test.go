@@ -32,6 +32,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/pii"
 	"github.com/voidmind-io/voidllm/internal/usage"
 )
 
@@ -329,7 +330,7 @@ func TestPII_Review3_TruncatedStream_UsageStatus(t *testing.T) {
 	if streamIncomplete {
 		eventStatusCode = http.StatusBadGateway
 	}
-	h.logUsageEvent(keyInfo, model, ui, 120, nil, eventStatusCode, "req-trunc-1", model.Name)
+	h.logUsageEvent(keyInfo, model, ui, 120, nil, eventStatusCode, "req-trunc-1", model.Name, pii.TypeCounts{})
 
 	// Verify the event was enqueued in the logger's buffer.
 	if h.UsageLogger.BufferLen() == 0 {
@@ -343,7 +344,7 @@ func TestPII_Review3_TruncatedStream_UsageStatus(t *testing.T) {
 		eventStatusCode = http.StatusBadGateway
 	}
 	before := h.UsageLogger.BufferLen()
-	h.logUsageEvent(keyInfo, model, ui, 120, nil, eventStatusCode, "req-trunc-2", model.Name)
+	h.logUsageEvent(keyInfo, model, ui, 120, nil, eventStatusCode, "req-trunc-2", model.Name, pii.TypeCounts{})
 	after := h.UsageLogger.BufferLen()
 	if after != before+1 {
 		t.Fatalf("FIX 4: expected buffer to grow by 1 for complete stream; before=%d after=%d", before, after)

@@ -6,6 +6,7 @@ package usage
 import (
 	"time"
 
+	"github.com/voidmind-io/voidllm/internal/pii"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
 )
 
@@ -67,6 +68,11 @@ type Event struct {
 	// tokens-per-minute limit; the usage logger counts the request's tokens
 	// (cached prompt-cache reads excluded) into exactly those. It is not stored.
 	TokenRateScopes ratelimit.ScopeMask
+	// PIICounts is the number of PII values replaced in the request body that
+	// was forwarded, per category. It holds counts only and is zero when PII
+	// anonymization did not apply. It is written to pii_usage_hourly and is not
+	// part of usage_events.
+	PIICounts pii.TypeCounts
 	// CreatedAt is the wall-clock time the request completed, used both as
 	// the stored created_at value and as the basis for the hourly rollup
 	// bucket. Callers do not need to set it — Logger.Log stamps it with the

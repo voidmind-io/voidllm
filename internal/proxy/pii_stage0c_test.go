@@ -35,6 +35,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/circuitbreaker"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/pii"
 	"github.com/voidmind-io/voidllm/internal/usage"
 )
 
@@ -632,7 +633,7 @@ func TestPII_Stage0c_StreamIncomplete_StatusBadGateway(t *testing.T) {
 	if streamIncomplete {
 		eventStatusCode = http.StatusBadGateway
 	}
-	h.logUsageEvent(keyInfo, model, ui, 100, nil, eventStatusCode, "req-stage0c-1", model.Name)
+	h.logUsageEvent(keyInfo, model, ui, 100, nil, eventStatusCode, "req-stage0c-1", model.Name, pii.TypeCounts{})
 
 	if h.UsageLogger.BufferLen() == 0 {
 		t.Fatal("no event in usage logger buffer after logUsageEvent for aborted stream")
@@ -645,7 +646,7 @@ func TestPII_Stage0c_StreamIncomplete_StatusBadGateway(t *testing.T) {
 	if streamIncomplete {
 		eventStatusCode = http.StatusBadGateway
 	}
-	h.logUsageEvent(keyInfo, model, ui, 100, nil, eventStatusCode, "req-stage0c-2", model.Name)
+	h.logUsageEvent(keyInfo, model, ui, 100, nil, eventStatusCode, "req-stage0c-2", model.Name, pii.TypeCounts{})
 	after := h.UsageLogger.BufferLen()
 	if after != before+1 {
 		t.Errorf("buffer did not grow by 1 for complete stream: before=%d after=%d", before, after)

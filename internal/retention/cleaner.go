@@ -122,6 +122,8 @@ func (c *Cleaner) Stop() {
 func (c *Cleaner) runOnce(ctx context.Context) {
 	if c.cfg.UsageEvents > 0 {
 		c.runTable(ctx, "usage_events", "created_at", c.cfg.UsageEvents)
+		// PII detection counts follow the usage retention.
+		c.runTable(ctx, "pii_usage_hourly", "bucket_hour", c.cfg.UsageEvents)
 	}
 	if c.cfg.AuditLogs > 0 {
 		c.runTable(ctx, "audit_logs", "timestamp", c.cfg.AuditLogs)
@@ -170,6 +172,11 @@ func (c *Cleaner) deleteStatement(table, tsColumn string) string {
 	// would. Wrapping the column in datetime() or a timestamptz cast
 	// would force a full scan per batch.
 	predicate := tsColumn + " < " + ph
+	// pii_usage_hourly has no id column; its rows are one per hour and type,
+	// so a single statement per pass is small enough.
+	if table == "pii_usage_hourly" {
+		return "DELETE FROM pii_usage_hourly WHERE " + predicate
+	}
 	// Alerts that are still waiting for delivery are never purged, however old.
 	if table == "budget_alert_events" {
 		predicate += " AND status <> 'pending'"

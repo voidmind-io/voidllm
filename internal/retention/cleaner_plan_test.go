@@ -25,6 +25,7 @@ func TestDeleteStatement_UsesTimestampIndex(t *testing.T) {
 		{"usage_events", "created_at", "idx_usage_events_created_at"},
 		{"audit_logs", "timestamp", "idx_audit_logs_timestamp"},
 		{"budget_alert_events", "window_start", "idx_budget_alert_events_window_start"},
+		{"pii_usage_hourly", "bucket_hour", "idx_pii_usage_hourly_hour"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.table, func(t *testing.T) {

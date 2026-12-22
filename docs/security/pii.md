@@ -482,6 +482,22 @@ With the `pii_governance` license feature, organization admins and team admins c
 
 Routes (see the [OpenAPI spec](../api/swagger.yaml)): `GET`, `PUT` and `DELETE` on `/api/v1/orgs/:org_id/pii-policy` (org admin) and `/api/v1/teams/:team_id/pii-policy` (team admin of that team or above), and `GET` on `.../pii-policy/effective` (any member). Responses carry the stored policy, the inherited values, the effective result and `locked_by`, which names the level (`global` or `org`) that fixes a field.
 
+## Statistics
+
+VoidLLM counts how many values it replaced, never which ones. The counts are collected in every edition, with or without a license, so the history exists from the first day; only reading them through the API needs the `pii_governance` feature (Pro).
+
+**What is counted.** Every replaced span of a request that was forwarded in anonymized form, including repeats of the same value (an email that appears three times counts three). Counts are grouped into a fixed set of types: `NAME`, `ORG`, `LOCATION`, `EMAIL`, `PHONE`, `IBAN`, `CREDIT_CARD`, `TAX_ID`, `IP_ADDRESS`, `NATIONAL_ID`, `CUSTOM` (always-mask terms) and `OTHER` (every other detector label). Detector labels from gazetteer packs and policy terms are mapped into this set, so the number of types stays bounded.
+
+**Which requests.** Anonymization runs once per request and every hop that needs it is sent that one body. The counts are the counts of that body, recorded once per request, however many hops were tried. They are recorded only when the hop that answered received the anonymized body: when a fallback to a private model answers with the original, nothing is counted for the request. Like the usage log, the stored statistics cover requests that completed with a 2xx status; a request that failed upstream does not appear.
+
+**Where they are stored.** Hourly rows in `pii_usage_hourly` (organization, team, model, type, hour, count), written in the same transaction as `usage_hourly` and removed by the usage retention (`settings.retention.usage_events`).
+
+**What is never stored.** No original value, no pseudonym, no text, no position and no request identifier. The counts live apart from the mapping that restores responses, so the originals never feed the statistics. The same holds for logs and metrics. A test sends known values through the proxy and checks that the statistics, the usage events, the logs and the metrics output contain none of them.
+
+**Prometheus.** `voidllm_pii_detections_total{type}` counts replaced values by type, and `voidllm_pii_requests_total{result}` counts requests under anonymization: `masked` (forwarded with at least one replacement), `clean` (forwarded with nothing to replace) and `blocked` (refused with `422` or `503` by the PII policy). These counters see every forwarded request, whatever the upstream status. They carry no organization, team or model label.
+
+**API (Pro).** `GET /api/v1/orgs/:org_id/pii/stats` (org admin of that organization, or system admin) and `GET /api/v1/teams/:team_id/pii/stats` (team admin of that team or above). Query parameters: `from` and `to` (RFC3339, default the last 30 days, at most 400 days apart) and `group_by` (`type`, `team` or `model` for organizations, `type` or `model` for teams; default `type`). The answer holds `total`, `totals` as `[{key, count}]` and `daily` as `[{day, type, count}]` for charts. The key of a team group is empty for requests of keys without a team. Without the feature the call returns `403` `feature_unavailable`.
+
 ## Playground preview
 
 The Playground can show what the provider would receive. The dashboard calls `POST /api/v1/playground/pii-preview` with the chat body, and the endpoint answers with the messages after anonymization and the list of replaced values (pseudonym, type, original), so the UI can highlight them and show the pseudonym on hover.

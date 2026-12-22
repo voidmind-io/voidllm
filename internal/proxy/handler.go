@@ -754,14 +754,17 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 					"bad_request", "endpoint not supported for this model")
 			}
 			if errors.Is(finalErr, errPIIUnsupported) {
+				recordPIIBlocked()
 				return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
 					"pii_policy", piiUnsupportedMessage)
 			}
 			if errors.Is(finalErr, errPIIDetectorUnavailable) {
+				recordPIIBlocked()
 				return apierror.SendProxy(c, fiber.StatusServiceUnavailable,
 					"pii_detector_unavailable", piiDetectorUnavailableMessage)
 			}
 			if errors.Is(finalErr, errPIIAnonymizeFailed) {
+				recordPIIBlocked()
 				return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
 					"pii_policy", "request rejected by PII policy")
 			}
@@ -785,6 +788,13 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// holds no pseudonyms of an earlier, failed attempt.
 	if piiFilter != nil && !shouldAnonymize(usedDep, currentModel) {
 		piiFilter = nil
+	}
+	// Statistics follow the same rule: anonymization runs once per request and
+	// every anonymizing hop is sent that one body, so the counts describe the
+	// body of the hop that answered. A hop that answered without anonymization
+	// contributes nothing.
+	if piiFilter != nil {
+		recordPIIForwarded(piiFilter.Counts())
 	}
 
 	if isStreamingResponse(resp, adapter) {
@@ -2557,7 +2567,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			if streamIncomplete {
 				eventStatusCode = http.StatusBadGateway
 			}
-			p.logUsageEvent(keyInfo, servedModel(model, usedDep), streamUI, durationMS, ttftMS, eventStatusCode, requestID, requestedModelName)
+			p.logUsageEvent(keyInfo, servedModel(model, usedDep), streamUI, durationMS, ttftMS, eventStatusCode, requestID, requestedModelName, filter.Counts())
 		}
 
 		metrics.ProxyDurationSeconds.WithLabelValues(model.Name, "true").Observe(time.Since(startTime).Seconds())
@@ -2717,7 +2727,7 @@ func (p *ProxyHandler) handleBufferedResponse(c fiber.Ctx, resp *http.Response, 
 				)
 			}
 		}
-		p.logUsageEvent(keyInfo, servedModel(model, usedDep), ui, durationMS, &ttftMS, resp.StatusCode, requestID, requestedModelName)
+		p.logUsageEvent(keyInfo, servedModel(model, usedDep), ui, durationMS, &ttftMS, resp.StatusCode, requestID, requestedModelName, filter.Counts())
 	}
 
 	metrics.ProxyDurationSeconds.WithLabelValues(model.Name, "false").Observe(time.Since(startTime).Seconds())
@@ -2732,11 +2742,13 @@ func (p *ProxyHandler) handleBufferedResponse(c fiber.Ctx, resp *http.Response, 
 // requestID is the per-request trace ID from the request ID middleware; it must
 // be captured from the Fiber context before Handle returns because the context
 // is recycled by fasthttp after the handler exits.
+// piiCounts is the number of PII values replaced in the forwarded body, per type;
+// zero when anonymization did not apply to the hop that answered.
 // requestedModelName is the canonical name the client originally asked for; equal
 // to model.ConcreteID() when no fallback occurred. Usage events record the
 // concrete model id (the requested id for a pattern entry); metrics keep the
 // entry name so label cardinality stays bounded.
-func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui UsageInfo, durationMS int, ttftMS *int, statusCode int, requestID string, requestedModelName string) {
+func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui UsageInfo, durationMS int, ttftMS *int, statusCode int, requestID string, requestedModelName string, piiCounts pii.TypeCounts) {
 	if keyInfo == nil {
 		return
 	}
@@ -2799,6 +2811,7 @@ func (p *ProxyHandler) logUsageEvent(keyInfo *auth.KeyInfo, model Model, ui Usag
 		StatusCode:         statusCode,
 		RequestID:          requestID,
 		TokenRateScopes:    scopeLimitsFromKeyInfo(keyInfo).TokenRateScopes(scopesFromKeyInfo(keyInfo)),
+		PIICounts:          piiCounts,
 	})
 
 	metrics.TokensTotal.WithLabelValues(model.Name, "prompt").Add(float64(ui.PromptTokens))

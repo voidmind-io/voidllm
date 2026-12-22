@@ -833,3 +833,27 @@ func TestRunOnce_BudgetAlertEventsKeepPendingRows(t *testing.T) {
 		t.Errorf("remaining row = %q, %v, want only the pending one", status, err)
 	}
 }
+
+// TestRunOnce_PurgesPIIUsageHourly verifies that PII detection counts follow
+// the usage retention: old hourly buckets go, fresh ones stay.
+func TestRunOnce_PurgesPIIUsageHourly(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDB(t)
+	now := time.Now().UTC().Truncate(time.Hour)
+	for _, age := range []time.Duration{72 * time.Hour, 48 * time.Hour, time.Hour} {
+		_, err := database.SQL().ExecContext(context.Background(),
+			"INSERT INTO pii_usage_hourly (org_id, team_id, model_name, pii_type, bucket_hour, detection_count) VALUES (?, '', 'm', 'EMAIL', ?, 3)",
+			"org-1", db.FormatTimestamp(now.Add(-age)))
+		if err != nil {
+			t.Fatalf("seed pii_usage_hourly: %v", err)
+		}
+	}
+
+	c := newTestCleaner(database, config.RetentionConfig{UsageEvents: 24 * time.Hour})
+	c.runOnce(context.Background())
+
+	if got := countTableRows(t, database, "pii_usage_hourly"); got != 1 {
+		t.Errorf("pii_usage_hourly count = %d, want 1", got)
+	}
+}
