@@ -60,9 +60,17 @@ func NewCache(secret []byte, opts CacheOptions) *Cache {
 	}
 }
 
-// Key returns the fingerprint of text for the given context. Every field is
-// length prefixed, so no two different inputs share an encoding.
+// Key returns the fingerprint of text for the given context, outside any
+// policy scope. See KeyScoped.
 func (c *Cache) Key(orgID, modelSHA string, labels []string, minScore float64, text string) [sha256.Size]byte {
+	return c.KeyScoped(orgID, "", modelSHA, labels, minScore, text)
+}
+
+// KeyScoped returns the fingerprint of text for the given context. scope is
+// the fingerprint of the PII policy the request runs under, so spans cached
+// for one policy are never served to another. Every field is length prefixed,
+// so no two different inputs share an encoding.
+func (c *Cache) KeyScoped(orgID, scope, modelSHA string, labels []string, minScore float64, text string) [sha256.Size]byte {
 	c.mu.Lock()
 	mac := hmac.New(sha256.New, c.secret)
 	c.mu.Unlock()
@@ -73,6 +81,7 @@ func (c *Cache) Key(orgID, modelSHA string, labels []string, minScore float64, t
 		mac.Write([]byte(s))
 	}
 	field(orgID)
+	field(scope)
 	field(modelSHA)
 	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(labels)))
 	mac.Write(lenBuf[:])

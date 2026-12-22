@@ -43,6 +43,7 @@ import (
 	voidotel "github.com/voidmind-io/voidllm/internal/otel"
 	"github.com/voidmind-io/voidllm/internal/pii"
 	"github.com/voidmind-io/voidllm/internal/pii/ner"
+	"github.com/voidmind-io/voidllm/internal/piipolicy"
 	"github.com/voidmind-io/voidllm/internal/pricing"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
@@ -78,6 +79,7 @@ type Application struct {
 	keyCache          *cache.Cache[string, auth.KeyInfo]
 	keyReloader       *auth.Reloader
 	accessCache       *proxy.ModelAccessCache
+	piiPolicies       *proxy.PIIPolicyCache
 	aliasCache        *proxy.AliasCache
 	mcpServerCache    *proxy.MCPServerCache
 	mcpAccessCache    *proxy.MCPAccessCache
@@ -573,6 +575,16 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	}
 	accessCache.Load(orgA, teamA, keyA)
 
+	// PII policies: a failed load stops startup, because running without a
+	// stored policy would silently drop the protection an org turned on.
+	piiPolicies := proxy.NewPIIPolicyCache(globalPIIPolicy(cfg.Settings.PII))
+	piiEntries, err := database.LoadPIIPolicyEntries(ctx, encKey)
+	if err != nil {
+		redisCancel()
+		return nil, fmt.Errorf("load pii policies: %w", err)
+	}
+	piiPolicies.Load(piiEntries)
+
 	aliasCache := proxy.NewAliasCache()
 	orgAliases, teamAliases, err := database.LoadAllModelAliases(ctx)
 	if err != nil {
@@ -681,6 +693,18 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				}
 				aliasCache.Load(orgAl, teamAl)
 				log.LogAttrs(context.Background(), slog.LevelDebug, "redis: alias cache reloaded")
+			case voidredis.ChannelPII:
+				// Reload the PII policy cache from the database.
+				entries, loadErr := database.LoadPIIPolicyEntries(context.Background(), encKey)
+				if loadErr != nil {
+					log.LogAttrs(context.Background(), slog.LevelError,
+						"redis: reload pii policy cache failed",
+						slog.String("error", loadErr.Error()),
+					)
+					return
+				}
+				piiPolicies.Load(entries)
+				log.LogAttrs(context.Background(), slog.LevelDebug, "redis: pii policy cache reloaded")
 			}
 		})
 	}
@@ -829,23 +853,28 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	proxyHandler.MaxStreamDuration = cfg.Server.Proxy.MaxStreamDuration
 	proxyHandler.FallbackMaxDepth = cfg.Settings.FallbackMaxDepth
 
-	if cfg.Settings.PII.IsEnabled() {
-		piiEngine, piiErr := buildPIIEngine(encKey, cfg.Settings.PII, log)
-		if piiErr != nil {
-			redisCancel()
-			return nil, fmt.Errorf("pii engine: %w", piiErr)
-		}
-		if cfg.Settings.PII.NER.Enabled {
-			svc, nerErr := startPIINER(ctx, encKey, cfg.Settings.PII, cfg.Database, piiEngine, log)
-			if nerErr != nil {
-				redisCancel()
-				return nil, fmt.Errorf("pii ner: %w", nerErr)
-			}
-			nerService = svc
-		}
-		proxyHandler.PIIEngine = piiEngine
-		proxyHandler.PIISystemHint = cfg.Settings.PII.SystemHintEnabled()
+	// The engine exists whether or not PII is enabled globally, so an org or
+	// team policy can turn it on. Which requests are anonymized is decided per
+	// request from the effective policy of the key's org and team; with
+	// nothing configured and no policy stored, none are.
+	piiEngine, piiErr := buildPIIEngine(encKey, cfg.Settings.PII, log)
+	if piiErr != nil {
+		redisCancel()
+		return nil, fmt.Errorf("pii engine: %w", piiErr)
 	}
+	// The model based detection starts only with the global feature: a policy
+	// cannot start the helper. Policies reach it only when it runs.
+	if cfg.Settings.PII.IsEnabled() && cfg.Settings.PII.NER.Enabled {
+		svc, nerErr := startPIINER(ctx, encKey, cfg.Settings.PII, cfg.Database, piiEngine, log)
+		if nerErr != nil {
+			redisCancel()
+			return nil, fmt.Errorf("pii ner: %w", nerErr)
+		}
+		nerService = svc
+	}
+	proxyHandler.PIIEngine = piiEngine
+	proxyHandler.PIIPolicies = piiPolicies
+	proxyHandler.PIISystemHint = cfg.Settings.PII.SystemHintEnabled()
 
 	loginThrottle := auth.NewLoginThrottle()
 
@@ -859,6 +888,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		Registry:           registry,
 		AccessCache:        accessCache,
 		AliasCache:         aliasCache,
+		PIIPolicies:        piiPolicies,
 		MCPServerCache:     mcpServerCache,
 		MCPAccessCache:     mcpAccessCache,
 		MCPTransportCache:  mcpTransportCache,
@@ -1483,6 +1513,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		keyCache:              keyCache,
 		keyReloader:           keyReloader,
 		accessCache:           accessCache,
+		piiPolicies:           piiPolicies,
 		aliasCache:            aliasCache,
 		mcpServerCache:        mcpServerCache,
 		mcpAccessCache:        mcpAccessCache,
@@ -1592,6 +1623,18 @@ func (a *Application) Start() error {
 				return
 			}
 			a.accessCache.Load(orgA, teamA, keyA)
+		}),
+		startTicker(a.cfg.Cache.ModelTTL, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			entries, err := a.database.LoadPIIPolicyEntries(ctx, a.encKey)
+			if err != nil {
+				a.log.LogAttrs(context.Background(), slog.LevelError, "pii policy cache refresh failed",
+					slog.String("error", err.Error()),
+				)
+				return
+			}
+			a.piiPolicies.Load(entries)
 		}),
 		startTicker(a.cfg.Cache.AliasTTL, func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -2162,6 +2205,14 @@ func (a *Application) cleanup(ctx context.Context) {
 // from the key-hashing HMAC secret ("voidllm-hmac-key") and preventing cross-
 // subsystem secret reuse.
 //
+// The engine is built whether or not PII is enabled globally, so an
+// organization or team policy can turn it on at runtime. While PII is disabled
+// globally the custom patterns and the gazetteer of the configuration are not
+// loaded (they belong to a feature that is off); the engine then serves the
+// built-in rule families only. The engine's detectors follow the global rule
+// families; the builder it carries serves the other family selections that
+// policies ask for.
+//
 // Returns an error on any failure (HKDF error, bad custom regexp). The caller
 // must treat an error as a startup failure — running without a functional PII
 // engine when PII is enabled would silently drop the anonymization guarantee.
@@ -2177,71 +2228,140 @@ func buildPIIEngine(encKey []byte, cfg config.PIIConfig, log *slog.Logger) (*pii
 	// Zero the local copy once the engine has taken its own internal copy.
 	defer crypto.ZeroKey(piiSecret)
 
-	// Built-in structured identifiers: email, phone, IBAN, credit card and
-	// tax ID, plus the optional validated and German recognizers.
-	rules, err := pii.NewRulesDetector(pii.RulesOptions{
-		Checksums:   cfg.Rules.ChecksumsEnabled(),
-		GermanIDs:   cfg.Rules.GermanIDsEnabled(),
-		IPAddresses: cfg.Rules.IPAddressesEnabled(),
-	})
+	var (
+		custom   pii.Detector
+		gaz      *pii.GazetteerDetector
+		lexicon  *pii.Lexicon
+		patterns = len(cfg.Patterns)
+	)
+	if cfg.IsEnabled() {
+		// Custom patterns from config.
+		if patterns > 0 {
+			list := make([]pii.Pattern, 0, patterns)
+			for _, cp := range cfg.Patterns {
+				list = append(list, pii.Pattern{Type: cp.Type, Regexp: cp.Regexp})
+			}
+			d, customErr := pii.NewRegexDetector(list)
+			if customErr != nil {
+				return nil, fmt.Errorf("compile detector patterns: %w", customErr)
+			}
+			custom = d
+		}
+
+		// When the gazetteer sub-system is also enabled, build it. The gazetteer
+		// detector is built at startup and adds zero overhead when disabled (it
+		// is simply not constructed and not appended to the slice).
+		if cfg.Gazetteer.IsEnabled() {
+			d, gazErr := pii.LoadGazetteerDetector(cfg.Gazetteer)
+			if gazErr != nil {
+				return nil, fmt.Errorf("build gazetteer detector: %w", gazErr)
+			}
+			gaz = d
+			lexicon = d.Lexicon()
+			log.LogAttrs(context.Background(), slog.LevelInfo,
+				"pii gazetteer detector enabled",
+				slog.Int("packs", len(cfg.Gazetteer.Packs)),
+				slog.Int("dirs", len(cfg.Gazetteer.Dirs)),
+				slog.Int("inline_term_groups", len(cfg.Gazetteer.Terms)),
+			)
+		}
+	}
+
+	// build assembles the detector list for a rule family selection: the
+	// built-in structured identifiers (email, phone, IBAN, credit card and tax
+	// ID, plus the optional validated and German recognizers), then the custom
+	// patterns and the gazetteer, then the name rules. Name rules run after the
+	// gazetteer so they can use its word lists as evidence. They never report a
+	// capitalized word without an anchor.
+	build := func(f pii.Families) ([]pii.Detector, error) {
+		rules, err := pii.NewRulesDetector(pii.RulesOptions{
+			Checksums:   f.Checksums,
+			GermanIDs:   f.GermanIDs,
+			IPAddresses: f.IPAddresses,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("build rules detector: %w", err)
+		}
+		detectors := []pii.Detector{rules}
+		if custom != nil {
+			detectors = append(detectors, custom)
+		}
+		if gaz != nil {
+			detectors = append(detectors, gaz)
+		}
+		if f.Names {
+			names, namesErr := pii.NewNameDetector(lexicon)
+			if namesErr != nil {
+				return nil, fmt.Errorf("build name detector: %w", namesErr)
+			}
+			detectors = append(detectors, names)
+		}
+		return detectors, nil
+	}
+
+	global := piiFamilies(cfg)
+	detectors, err := build(global)
 	if err != nil {
-		return nil, fmt.Errorf("build rules detector: %w", err)
-	}
-	detectors := []pii.Detector{rules}
-
-	// Custom patterns from config.
-	if len(cfg.Patterns) > 0 {
-		patterns := make([]pii.Pattern, 0, len(cfg.Patterns))
-		for _, cp := range cfg.Patterns {
-			patterns = append(patterns, pii.Pattern{Type: cp.Type, Regexp: cp.Regexp})
-		}
-		custom, customErr := pii.NewRegexDetector(patterns)
-		if customErr != nil {
-			return nil, fmt.Errorf("compile detector patterns: %w", customErr)
-		}
-		detectors = append(detectors, custom)
+		return nil, err
 	}
 
-	var lexicon *pii.Lexicon
-
-	// When the gazetteer sub-system is also enabled, build and append it.
-	// The gazetteer detector is built at startup and adds zero overhead when
-	// disabled (it is simply not constructed and not appended to the slice).
-	if cfg.Gazetteer.IsEnabled() {
-		gazDetector, gazErr := pii.LoadGazetteerDetector(cfg.Gazetteer)
-		if gazErr != nil {
-			return nil, fmt.Errorf("build gazetteer detector: %w", gazErr)
-		}
-		detectors = append(detectors, gazDetector)
-		lexicon = gazDetector.Lexicon()
+	if cfg.IsEnabled() {
 		log.LogAttrs(context.Background(), slog.LevelInfo,
-			"pii gazetteer detector enabled",
-			slog.Int("packs", len(cfg.Gazetteer.Packs)),
-			slog.Int("dirs", len(cfg.Gazetteer.Dirs)),
-			slog.Int("inline_term_groups", len(cfg.Gazetteer.Terms)),
+			"pii anonymization enabled",
+			slog.Bool("checksums", global.Checksums),
+			slog.Bool("german_ids", global.GermanIDs),
+			slog.Bool("names", global.Names),
+			slog.Bool("ip_addresses", global.IPAddresses),
+			slog.Bool("system_hint", cfg.SystemHintEnabled()),
+			slog.Int("custom_patterns", patterns),
 		)
 	}
+	return pii.NewEngine(piiSecret, detectors).WithFamilies(global, build), nil
+}
 
-	// Name rules run after the gazetteer so they can use its word lists as
-	// evidence. They never report a capitalized word without an anchor.
-	if cfg.Rules.NamesEnabled() {
-		names, namesErr := pii.NewNameDetector(lexicon)
-		if namesErr != nil {
-			return nil, fmt.Errorf("build name detector: %w", namesErr)
-		}
-		detectors = append(detectors, names)
+// piiFamilies returns the rule family selection of the PII configuration.
+func piiFamilies(cfg config.PIIConfig) pii.Families {
+	return pii.Families{
+		Checksums:   cfg.Rules.ChecksumsEnabled(),
+		GermanIDs:   cfg.Rules.GermanIDsEnabled(),
+		Names:       cfg.Rules.NamesEnabled(),
+		IPAddresses: cfg.Rules.IPAddressesEnabled(),
 	}
+}
 
-	log.LogAttrs(context.Background(), slog.LevelInfo,
-		"pii anonymization enabled",
-		slog.Bool("checksums", cfg.Rules.ChecksumsEnabled()),
-		slog.Bool("german_ids", cfg.Rules.GermanIDsEnabled()),
-		slog.Bool("names", cfg.Rules.NamesEnabled()),
-		slog.Bool("ip_addresses", cfg.Rules.IPAddressesEnabled()),
-		slog.Bool("system_hint", cfg.SystemHintEnabled()),
-		slog.Int("custom_patterns", len(cfg.Patterns)),
-	)
-	return pii.NewEngine(piiSecret, detectors), nil
+// Defaults of the NER thresholds, used when the configuration leaves them
+// unset (they are only filled in for an enabled helper).
+const (
+	defaultPIINERMinScore           = 0.5
+	defaultPIINERCommonWordMinScore = 0.9
+)
+
+// globalPIIPolicy returns the global PII configuration as the floor of the
+// org and team policies.
+func globalPIIPolicy(cfg config.PIIConfig) piipolicy.Global {
+	minScore := cfg.NER.MinScore
+	if minScore <= 0 {
+		minScore = defaultPIINERMinScore
+	}
+	commonWord := cfg.NER.CommonWordMinScore
+	if commonWord <= 0 {
+		commonWord = defaultPIINERCommonWordMinScore
+	}
+	return piipolicy.Global{
+		Enabled: cfg.IsEnabled(),
+		Rules: piipolicy.Rules{
+			Checksums:   cfg.Rules.ChecksumsEnabled(),
+			GermanIDs:   cfg.Rules.GermanIDsEnabled(),
+			Names:       cfg.Rules.NamesEnabled(),
+			IPAddresses: cfg.Rules.IPAddressesEnabled(),
+		},
+		NER: piipolicy.NER{
+			MinScore:           minScore,
+			CommonWordMinScore: commonWord,
+			ContextRule:        cfg.NER.ContextRuleEnabled(),
+		},
+		NeverMask: cfg.NER.NeverMask,
+	}
 }
 
 // evictStaleThrottles removes expired entries of the login throttle and of the

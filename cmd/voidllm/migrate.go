@@ -54,9 +54,11 @@ var migrationOrder = []string{
 	"mcp_oauth_clients",
 	"budget_alert_channels",
 	"budget_alert_events",
+	"pii_policies",
 	"audit_logs",
 	"usage_events",
 	"usage_hourly",
+	"pii_usage_hourly",
 	"mcp_tool_calls",
 }
 

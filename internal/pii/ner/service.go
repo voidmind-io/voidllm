@@ -99,14 +99,31 @@ func (s *Service) Close(ctx context.Context) error {
 	return errors.Join(loadErr, s.sup.Stop(stopCtx))
 }
 
+// DetectOptions tunes one Detect call to the policy of the request.
+type DetectOptions struct {
+	// MinScore replaces the configured minimum span score for this call when
+	// it is greater than zero. It may be lower or higher than the configured
+	// value.
+	MinScore float64
+	// Scope is the fingerprint of the PII policy the request runs under. It is
+	// part of the cache key, so spans never cross policies.
+	Scope string
+}
+
 // Detect returns the model spans of every text, one slice per text, in the
-// order of texts. Texts of the same organization that were checked before are
-// served from the cache. Any failure, including an invalid helper response,
-// returns an error that wraps ErrUnavailable: the caller must not forward the
-// request. The error never contains text.
+// order of texts, under the configured settings. See DetectWith.
 func (s *Service) Detect(ctx context.Context, orgID string, texts []string) ([][]Span, error) {
+	return s.DetectWith(ctx, orgID, DetectOptions{}, texts)
+}
+
+// DetectWith returns the model spans of every text, one slice per text, in the
+// order of texts. Texts of the same organization and policy scope that were
+// checked before are served from the cache. Any failure, including an invalid
+// helper response, returns an error that wraps ErrUnavailable: the caller must
+// not forward the request. The error never contains text.
+func (s *Service) DetectWith(ctx context.Context, orgID string, opts DetectOptions, texts []string) ([][]Span, error) {
 	start := time.Now()
-	out, result, err := s.detect(ctx, orgID, texts)
+	out, result, err := s.detect(ctx, orgID, opts, texts)
 	metrics.PIINERDurationSeconds.Observe(time.Since(start).Seconds())
 	metrics.PIINERRequestsTotal.WithLabelValues(result).Inc()
 	if err != nil {
@@ -116,7 +133,7 @@ func (s *Service) Detect(ctx context.Context, orgID string, texts []string) ([][
 }
 
 // detect does the work of Detect and names the metrics result.
-func (s *Service) detect(ctx context.Context, orgID string, texts []string) ([][]Span, string, error) {
+func (s *Service) detect(ctx context.Context, orgID string, opts DetectOptions, texts []string) ([][]Span, string, error) {
 	// The helper must be up before anything is served, a full cache hit and
 	// an empty request included: with the helper down, a request that needs
 	// anonymization must fail, not pass on cached state.
@@ -126,6 +143,10 @@ func (s *Service) detect(ctx context.Context, orgID string, texts []string) ([][
 	}
 	if len(texts) == 0 {
 		return nil, metricsResultOK, nil
+	}
+	minScore := client.minScore
+	if opts.MinScore > 0 {
+		minScore = opts.MinScore
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.opts.Timeout)
 	defer cancel()
@@ -151,7 +172,7 @@ func (s *Service) detect(ctx context.Context, orgID string, texts []string) ([][
 	var misses []*slot
 	for _, sl := range order {
 		if c := s.opts.Cache; c != nil {
-			sl.key = c.Key(orgID, sha, client.labels, client.minScore, sl.text)
+			sl.key = c.KeyScoped(orgID, opts.Scope, sha, client.labels, minScore, sl.text)
 			if spans, hit := c.Get(sl.key); hit {
 				metrics.PIINERCacheTotal.WithLabelValues(cacheResultHit).Inc()
 				for _, i := range sl.idx {
@@ -171,7 +192,7 @@ func (s *Service) detect(ctx context.Context, orgID string, texts []string) ([][
 	for i, m := range misses {
 		missTexts[i] = m.text
 	}
-	spans, err := s.callBatches(ctx, client, sha, missTexts)
+	spans, err := s.callBatches(ctx, client, sha, minScore, missTexts)
 	if err != nil {
 		result := metricsResultError
 		if errors.Is(err, errTransport) {
@@ -215,11 +236,11 @@ func splitBatches(texts []string) []batchRange {
 
 // callBatches sends texts to the helper in concurrent calls and returns the
 // spans in text order. The first failure cancels the other calls.
-func (s *Service) callBatches(ctx context.Context, client *Client, sha string, texts []string) ([][]Span, error) {
+func (s *Service) callBatches(ctx context.Context, client *Client, sha string, minScore float64, texts []string) ([][]Span, error) {
 	ranges := splitBatches(texts)
 	out := make([][]Span, len(texts))
 	if len(ranges) == 1 {
-		spans, err := callOne(ctx, client, sha, texts)
+		spans, err := callOne(ctx, client, sha, minScore, texts)
 		if err != nil {
 			return nil, err
 		}
@@ -242,7 +263,7 @@ func (s *Service) callBatches(ctx context.Context, client *Client, sha string, t
 				<-sem
 				wg.Done()
 			}()
-			spans, err := callOne(ctx, client, sha, texts[r.from:r.to])
+			spans, err := callOne(ctx, client, sha, minScore, texts[r.from:r.to])
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -264,8 +285,8 @@ func (s *Service) callBatches(ctx context.Context, client *Client, sha string, t
 
 // callOne sends one batch and checks that the helper answered for the model
 // that was loaded when it became ready.
-func callOne(ctx context.Context, client *Client, sha string, texts []string) ([][]Span, error) {
-	model, spans, err := client.detect(ctx, texts)
+func callOne(ctx context.Context, client *Client, sha string, minScore float64, texts []string) ([][]Span, error) {
+	model, spans, err := client.detect(ctx, minScore, texts)
 	if err != nil {
 		return nil, err
 	}

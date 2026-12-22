@@ -81,10 +81,10 @@ func (c *Client) close() {
 	c.http.CloseIdleConnections()
 }
 
-// detect sends one batch and returns the validated spans per text and the
-// model id the helper reported.
-func (c *Client) detect(ctx context.Context, texts []string) (string, [][]Span, error) {
-	body, err := json.Marshal(detectRequest{Texts: texts, Labels: c.labels, MinScore: c.minScore})
+// detect sends one batch asking for spans from minScore and returns the
+// validated spans per text and the model id the helper reported.
+func (c *Client) detect(ctx context.Context, minScore float64, texts []string) (string, [][]Span, error) {
+	body, err := json.Marshal(detectRequest{Texts: texts, Labels: c.labels, MinScore: minScore})
 	if err != nil {
 		return "", nil, fmt.Errorf("encode detect request: %w", err)
 	}
@@ -116,7 +116,7 @@ func (c *Client) detect(ctx context.Context, texts []string) (string, [][]Span, 
 	if dr.Spans == nil {
 		return "", nil, fmt.Errorf("%w: spans field missing", errInvalidResponse)
 	}
-	spans, err := validateSpans(texts, *dr.Spans, c.allowed, c.minScore)
+	spans, err := validateSpans(texts, *dr.Spans, c.allowed, minScore)
 	if err != nil {
 		return "", nil, err
 	}

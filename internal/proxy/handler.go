@@ -79,6 +79,11 @@ type ProxyHandler struct {
 	// bodies and restores original values in responses. A nil value
 	// disables PII anonymization entirely with zero overhead on the hot path.
 	PIIEngine *pii.Engine
+	// PIIPolicies resolves the effective PII policy of a request from its
+	// key's org and team. With it set, requests are anonymized only where the
+	// effective policy enables PII. Nil means PII applies to every request
+	// whenever PIIEngine is set.
+	PIIPolicies *PIIPolicyCache
 	// PIISystemHint enables the fixed system prompt note that explains PII
 	// placeholders to the model on every anonymizing hop. It has no effect
 	// without PIIEngine.
@@ -510,19 +515,9 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// is rejected with 422.
 	var piiFilter *pii.Filter
 	var anonBody []byte // anonymized body; set lazily by pickBody
+	var piiSetupErr error
 	if p.PIIEngine != nil {
-		// OrgID is always non-empty for authenticated requests because the auth
-		// middleware (internal/auth) validates the API key and rejects requests
-		// with no matching key. The only path with a nil keyInfo is test code or
-		// an unauthenticated bypass — neither is possible on the production hot
-		// path (auth middleware is always wired before Handle). If keyInfo is nil
-		// here, orgID defaults to "" which still produces valid pseudonyms scoped
-		// to the empty-string tenant; anonymization is still applied.
-		orgID := ""
-		if keyInfo != nil {
-			orgID = keyInfo.OrgID
-		}
-		piiFilter = p.PIIEngine.NewFilter(orgID)
+		piiFilter, piiSetupErr = p.newPIIFilter(keyInfo)
 	}
 
 	// shouldAnonymize reports whether PII anonymization must be applied for the
@@ -557,6 +552,11 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		anonDone                           bool
 		anonErr                            error
 	)
+	if piiSetupErr != nil {
+		// The effective policy could not be compiled. Every hop that requires
+		// anonymization is refused, never served from the original body.
+		anonDone, anonErr = true, piiSetupErr
+	}
 	// attachmentBlocked reports whether dep must not serve the request: PII
 	// anonymization applies to it and the request carries attachments.
 	attachmentBlocked := func(dep Deployment) bool {
@@ -3186,4 +3186,39 @@ func transportErrText(err error) string {
 		return "request timeout"
 	}
 	return "upstream transport error"
+}
+
+// newPIIFilter returns the PII filter of a request: the effective policy of
+// the key's org and team applied through the engine. It returns a nil filter
+// when the policy does not enable PII for the request, so nothing is
+// anonymized. Without a policy cache every request is filtered with the
+// engine's global settings. Stored policies count only while the license has
+// FeaturePIIGovernance; without it the global policy applies.
+//
+// When the policy cannot be compiled the error is returned together with a
+// global filter that the caller must not use to anonymize: the request must be
+// refused on every hop that requires anonymization.
+func (p *ProxyHandler) newPIIFilter(keyInfo *auth.KeyInfo) (*pii.Filter, error) {
+	// OrgID is always non-empty for authenticated requests because the auth
+	// middleware (internal/auth) validates the API key and rejects requests
+	// with no matching key. The only path with a nil keyInfo is test code or
+	// an unauthenticated bypass: orgID then defaults to "", which still
+	// produces valid pseudonyms scoped to the empty-string tenant.
+	orgID, teamID := "", ""
+	if keyInfo != nil {
+		orgID, teamID = keyInfo.OrgID, keyInfo.TeamID
+	}
+	if p.PIIPolicies == nil {
+		return p.PIIEngine.NewFilter(orgID), nil
+	}
+	licensed := p.License != nil && p.License.Load().HasFeature(license.FeaturePIIGovernance)
+	eff := p.PIIPolicies.Resolve(orgID, teamID, licensed)
+	if !eff.Enabled {
+		return nil, nil
+	}
+	f, err := p.PIIEngine.NewFilterWithPolicy(orgID, eff)
+	if err != nil {
+		return p.PIIEngine.NewFilter(orgID), err
+	}
+	return f, nil
 }

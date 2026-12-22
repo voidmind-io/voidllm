@@ -76,6 +76,7 @@ type Handler struct {
 	Registry          *proxy.Registry
 	AccessCache       *proxy.ModelAccessCache  // in-memory model access cache; nil disables refresh
 	AliasCache        *proxy.AliasCache        // in-memory model alias cache; nil disables refresh
+	PIIPolicies       *proxy.PIIPolicyCache    // in-memory PII policy cache; nil disables refresh and means PII is off globally
 	MCPServerCache    *proxy.MCPServerCache    // in-memory MCP server cache; nil falls back to DB
 	MCPAccessCache    *proxy.MCPAccessCache    // in-memory MCP access cache; nil falls back to DB
 	MCPTransportCache *proxy.MCPTransportCache // persistent transport + decrypted token cache; nil disables

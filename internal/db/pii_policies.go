@@ -1,0 +1,342 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/voidmind-io/voidllm/internal/jsonx"
+	"github.com/voidmind-io/voidllm/internal/piipolicy"
+	"github.com/voidmind-io/voidllm/pkg/crypto"
+)
+
+// PII policy scopes stored in pii_policies.scope.
+const (
+	// PIIScopeOrg marks the org-wide policy of an organization.
+	PIIScopeOrg = "org"
+	// PIIScopeTeam marks the policy of one team.
+	PIIScopeTeam = "team"
+)
+
+// piiPolicyColumns is the ordered column list of every pii_policies SELECT; it
+// must match scanPIIPolicy.
+const piiPolicyColumns = "id, scope, org_id, team_id, policy, terms_encrypted, version, created_at, updated_at, updated_by"
+
+// PIIPolicy is a stored PII policy with its term lists decrypted.
+type PIIPolicy struct {
+	// ID is the UUIDv7 primary key.
+	ID string
+	// Scope is PIIScopeOrg or PIIScopeTeam.
+	Scope string
+	// OrgID is the owning organization.
+	OrgID string
+	// TeamID is the team of a team-scope policy, empty for an org policy.
+	TeamID string
+	// Policy is the policy document, term lists included.
+	Policy piipolicy.Policy
+	// Version is incremented on every write.
+	Version int
+	// CreatedAt is the creation time (UTC).
+	CreatedAt string
+	// UpdatedAt is the last write time (UTC).
+	UpdatedAt string
+	// UpdatedBy is the user that made the last write, empty when unknown.
+	UpdatedBy string
+}
+
+// Entry returns the policy as the cache entry the proxy resolves requests
+// from.
+func (p PIIPolicy) Entry() piipolicy.Entry {
+	return piipolicy.Entry{
+		OrgID:  p.OrgID,
+		TeamID: p.TeamID,
+		Layer:  piipolicy.Layer{Policy: p.Policy, Version: p.Version},
+	}
+}
+
+// PutPIIPolicyParams holds one policy write.
+type PutPIIPolicyParams struct {
+	// Scope is PIIScopeOrg or PIIScopeTeam.
+	Scope string
+	// OrgID is the owning organization.
+	OrgID string
+	// TeamID is required for PIIScopeTeam and must be empty for PIIScopeOrg.
+	TeamID string
+	// Policy is the validated policy document, term lists included.
+	Policy piipolicy.Policy
+	// UpdatedBy is the user making the write; empty stores NULL.
+	UpdatedBy string
+}
+
+// piiTermsAAD is the additional authenticated data of an encrypted term list:
+// it binds the ciphertext to its policy row.
+func piiTermsAAD(id string) []byte { return []byte("pii_policy:" + id) }
+
+// encodePIITerms encrypts the term lists of p for the row id. It returns nil
+// when p has no terms.
+func encodePIITerms(p piipolicy.Policy, encKey []byte, id string) (*string, error) {
+	terms := p.Terms()
+	if len(terms.AlwaysMask) == 0 && len(terms.NeverMask) == 0 {
+		return nil, nil
+	}
+	raw, err := jsonx.Marshal(terms)
+	if err != nil {
+		return nil, errors.New("encode terms")
+	}
+	enc, err := crypto.EncryptString(string(raw), encKey, piiTermsAAD(id))
+	if err != nil {
+		return nil, fmt.Errorf("encrypt terms: %w", err)
+	}
+	return &enc, nil
+}
+
+// scanPIIPolicy scans one row selected with piiPolicyColumns and decrypts the
+// term lists.
+func scanPIIPolicy(sc interface{ Scan(dest ...any) error }, encKey []byte) (*PIIPolicy, error) {
+	var (
+		p                PIIPolicy
+		teamID, termsEnc sql.NullString
+		updatedBy        sql.NullString
+		settings         string
+	)
+	if err := sc.Scan(&p.ID, &p.Scope, &p.OrgID, &teamID, &settings, &termsEnc, &p.Version,
+		&p.CreatedAt, &p.UpdatedAt, &updatedBy); err != nil {
+		return nil, err
+	}
+	p.TeamID = teamID.String
+	p.UpdatedBy = updatedBy.String
+	if err := jsonx.Unmarshal([]byte(settings), &p.Policy); err != nil {
+		return nil, fmt.Errorf("decode policy %s: malformed JSON", p.ID)
+	}
+	if termsEnc.Valid && termsEnc.String != "" {
+		plain, err := crypto.DecryptString(termsEnc.String, encKey, piiTermsAAD(p.ID))
+		if err != nil {
+			return nil, fmt.Errorf("decrypt terms of policy %s: %w", p.ID, err)
+		}
+		var terms piipolicy.TermLists
+		if err := jsonx.Unmarshal([]byte(plain), &terms); err != nil {
+			return nil, fmt.Errorf("decode terms of policy %s: malformed JSON", p.ID)
+		}
+		p.Policy = p.Policy.WithTerms(terms)
+	}
+	return &p, nil
+}
+
+// PutPIIPolicy creates the policy of a scope or replaces the live one and
+// returns the stored row. A replacement keeps the row, increments its version
+// and re-encrypts the term lists. The settings column never holds terms.
+// encKey must be a 32-byte AES-256 key.
+func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolicyParams) (*PIIPolicy, error) {
+	if err := checkPIIScope(params.Scope, params.TeamID); err != nil {
+		return nil, fmt.Errorf("PutPIIPolicy: %w", err)
+	}
+	raw, err := jsonx.Marshal(params.Policy.Settings())
+	if err != nil {
+		return nil, errors.New("PutPIIPolicy: encode policy")
+	}
+	var updatedBy any
+	if params.UpdatedBy != "" {
+		updatedBy = params.UpdatedBy
+	}
+	now := FormatTimestamp(time.Now())
+	var id string
+	err = d.WithTx(ctx, func(tx Querier) error {
+		q := d.newQueryArgs()
+		sel := "SELECT id FROM pii_policies WHERE " + piiScopeWhere(q, params.Scope, params.OrgID, params.TeamID)
+		scanErr := tx.QueryRowContext(ctx, sel, q.args...).Scan(&id)
+		switch {
+		case scanErr == nil:
+			enc, encErr := encodePIITerms(params.Policy, encKey, id)
+			if encErr != nil {
+				return encErr
+			}
+			u := d.newQueryArgs()
+			query := "UPDATE pii_policies SET policy = " + u.bind(string(raw)) +
+				", terms_encrypted = " + u.bind(nullableString(enc)) +
+				", version = version + 1, updated_at = " + u.bind(now) +
+				", updated_by = " + u.bind(updatedBy) +
+				" WHERE id = " + u.bind(id) + " AND deleted_at IS NULL"
+			if _, execErr := tx.ExecContext(ctx, query, u.args...); execErr != nil {
+				return translateError(execErr)
+			}
+			return nil
+		case errors.Is(scanErr, sql.ErrNoRows):
+			newID, idErr := uuid.NewV7()
+			if idErr != nil {
+				return fmt.Errorf("generate id: %w", idErr)
+			}
+			id = newID.String()
+			enc, encErr := encodePIITerms(params.Policy, encKey, id)
+			if encErr != nil {
+				return encErr
+			}
+			var teamID any
+			if params.TeamID != "" {
+				teamID = params.TeamID
+			}
+			i := d.newQueryArgs()
+			query := "INSERT INTO pii_policies (id, scope, org_id, team_id, policy, terms_encrypted, version, created_at, updated_at, updated_by) VALUES (" +
+				i.bind(id) + ", " + i.bind(params.Scope) + ", " + i.bind(params.OrgID) + ", " + i.bind(teamID) + ", " +
+				i.bind(string(raw)) + ", " + i.bind(nullableString(enc)) + ", 1, " + i.bind(now) + ", " + i.bind(now) + ", " + i.bind(updatedBy) + ")"
+			if _, execErr := tx.ExecContext(ctx, query, i.args...); execErr != nil {
+				return translateError(execErr)
+			}
+			return nil
+		default:
+			return scanErr
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("PutPIIPolicy: %w", err)
+	}
+	return d.getPIIPolicyByID(ctx, encKey, id)
+}
+
+// nullableString turns a nil *string into an untyped nil for a NULL column.
+func nullableString(s *string) any {
+	if s == nil {
+		return nil
+	}
+	return *s
+}
+
+// checkPIIScope validates the scope and team id combination of a write.
+func checkPIIScope(scope, teamID string) error {
+	switch scope {
+	case PIIScopeOrg:
+		if teamID != "" {
+			return errors.New("an org policy has no team")
+		}
+	case PIIScopeTeam:
+		if teamID == "" {
+			return errors.New("a team policy needs a team")
+		}
+	default:
+		return fmt.Errorf("unknown scope %q", scope)
+	}
+	return nil
+}
+
+// piiScopeWhere builds the WHERE clause that selects the live policy of a
+// scope.
+func piiScopeWhere(q *queryArgs, scope, orgID, teamID string) string {
+	if scope == PIIScopeTeam {
+		return "scope = 'team' AND team_id = " + q.bind(teamID) + " AND deleted_at IS NULL"
+	}
+	return "scope = 'org' AND org_id = " + q.bind(orgID) + " AND deleted_at IS NULL"
+}
+
+// getPIIPolicyByID returns a live policy by id.
+func (d *DB) getPIIPolicyByID(ctx context.Context, encKey []byte, id string) (*PIIPolicy, error) {
+	q := d.newQueryArgs()
+	query := "SELECT " + piiPolicyColumns + " FROM pii_policies WHERE id = " + q.bind(id) + " AND deleted_at IS NULL"
+	p, err := scanPIIPolicy(d.sql.QueryRowContext(ctx, query, q.args...), encKey)
+	if err != nil {
+		return nil, fmt.Errorf("getPIIPolicyByID %s: %w", id, translateError(err))
+	}
+	return p, nil
+}
+
+// GetOrgPIIPolicy returns the live org-scope policy of an organization, or
+// ErrNotFound when it has none.
+func (d *DB) GetOrgPIIPolicy(ctx context.Context, encKey []byte, orgID string) (*PIIPolicy, error) {
+	q := d.newQueryArgs()
+	query := "SELECT " + piiPolicyColumns + " FROM pii_policies WHERE " + piiScopeWhere(q, PIIScopeOrg, orgID, "")
+	p, err := scanPIIPolicy(d.sql.QueryRowContext(ctx, query, q.args...), encKey)
+	if err != nil {
+		return nil, fmt.Errorf("GetOrgPIIPolicy %s: %w", orgID, translateError(err))
+	}
+	return p, nil
+}
+
+// GetTeamPIIPolicy returns the live policy of a team, or ErrNotFound when it
+// has none.
+func (d *DB) GetTeamPIIPolicy(ctx context.Context, encKey []byte, teamID string) (*PIIPolicy, error) {
+	q := d.newQueryArgs()
+	query := "SELECT " + piiPolicyColumns + " FROM pii_policies WHERE " + piiScopeWhere(q, PIIScopeTeam, "", teamID)
+	p, err := scanPIIPolicy(d.sql.QueryRowContext(ctx, query, q.args...), encKey)
+	if err != nil {
+		return nil, fmt.Errorf("GetTeamPIIPolicy %s: %w", teamID, translateError(err))
+	}
+	return p, nil
+}
+
+// DeleteOrgPIIPolicy soft-deletes the org-scope policy of an organization. It
+// returns ErrNotFound when there is none.
+func (d *DB) DeleteOrgPIIPolicy(ctx context.Context, orgID string) error {
+	return d.deletePIIPolicy(ctx, "DeleteOrgPIIPolicy "+orgID, PIIScopeOrg, orgID, "")
+}
+
+// DeleteTeamPIIPolicy soft-deletes the policy of a team. It returns
+// ErrNotFound when there is none.
+func (d *DB) DeleteTeamPIIPolicy(ctx context.Context, teamID string) error {
+	return d.deletePIIPolicy(ctx, "DeleteTeamPIIPolicy "+teamID, PIIScopeTeam, "", teamID)
+}
+
+// deletePIIPolicy soft-deletes the live policy of a scope.
+func (d *DB) deletePIIPolicy(ctx context.Context, op, scope, orgID, teamID string) error {
+	now := FormatTimestamp(time.Now())
+	q := d.newQueryArgs()
+	query := "UPDATE pii_policies SET deleted_at = " + q.bind(now) + ", updated_at = " + q.bind(now) +
+		" WHERE " + piiScopeWhere(q, scope, orgID, teamID)
+	res, err := d.sql.ExecContext(ctx, query, q.args...)
+	if err != nil {
+		return fmt.Errorf("%s: %w", op, translateError(err))
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("%s: rows affected: %w", op, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("%s: %w", op, ErrNotFound)
+	}
+	return nil
+}
+
+// LoadAllPIIPolicies returns every live policy whose organization (and team,
+// for a team policy) is live, with term lists decrypted. It feeds the proxy's
+// policy cache. A row that cannot be decrypted fails the whole load so the
+// caller keeps its previous cache instead of dropping a policy silently.
+func (d *DB) LoadAllPIIPolicies(ctx context.Context, encKey []byte) (out []PIIPolicy, err error) {
+	query := "SELECT p.id, p.scope, p.org_id, p.team_id, p.policy, p.terms_encrypted, p.version, p.created_at, p.updated_at, p.updated_by" +
+		" FROM pii_policies p" +
+		" JOIN organizations o ON o.id = p.org_id AND o.deleted_at IS NULL" +
+		" LEFT JOIN teams t ON t.id = p.team_id" +
+		" WHERE p.deleted_at IS NULL AND (p.scope = 'org' OR t.deleted_at IS NULL)" +
+		" ORDER BY p.id ASC"
+	rows, queryErr := d.sql.QueryContext(ctx, query)
+	if queryErr != nil {
+		return nil, fmt.Errorf("LoadAllPIIPolicies query: %w", queryErr)
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+
+	for rows.Next() {
+		p, scanErr := scanPIIPolicy(rows, encKey)
+		if scanErr != nil {
+			return nil, fmt.Errorf("LoadAllPIIPolicies scan: %w", scanErr)
+		}
+		out = append(out, *p)
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return nil, fmt.Errorf("LoadAllPIIPolicies rows: %w", rowsErr)
+	}
+	return out, nil
+}
+
+// LoadPIIPolicyEntries loads every live policy as cache entries, see
+// LoadAllPIIPolicies.
+func (d *DB) LoadPIIPolicyEntries(ctx context.Context, encKey []byte) ([]piipolicy.Entry, error) {
+	policies, err := d.LoadAllPIIPolicies(ctx, encKey)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]piipolicy.Entry, len(policies))
+	for i, p := range policies {
+		out[i] = p.Entry()
+	}
+	return out, nil
+}

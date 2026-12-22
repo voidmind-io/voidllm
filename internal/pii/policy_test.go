@@ -1,0 +1,417 @@
+package pii
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/voidmind-io/voidllm/internal/pii/ner"
+	"github.com/voidmind-io/voidllm/internal/piipolicy"
+)
+
+var policyTestSecret = []byte("policy-test-secret-32-bytes-long")
+
+func policyBool(b bool) *bool { return &b }
+
+func policyFloat(f float64) *float64 { return &f }
+
+// policyTestBuilder builds the detector list for a family selection like the
+// application does, without custom patterns or gazetteer.
+func policyTestBuilder(t *testing.T) DetectorBuilder {
+	t.Helper()
+	return func(f Families) ([]Detector, error) {
+		rules, err := NewRulesDetector(RulesOptions{Checksums: f.Checksums, GermanIDs: f.GermanIDs, IPAddresses: f.IPAddresses})
+		if err != nil {
+			return nil, err
+		}
+		out := []Detector{rules}
+		if f.Names {
+			names, err := NewNameDetector(nil)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, names)
+		}
+		return out, nil
+	}
+}
+
+func policyTestGlobal() piipolicy.Global {
+	return piipolicy.Global{
+		Enabled: true,
+		Rules:   piipolicy.Rules{Checksums: true, GermanIDs: true, Names: true},
+		NER:     piipolicy.NER{MinScore: 0.5, CommonWordMinScore: 0.9, ContextRule: true},
+	}
+}
+
+func policyTestEngine(t *testing.T) *Engine {
+	t.Helper()
+	g := Families{Checksums: true, GermanIDs: true, Names: true}
+	build := policyTestBuilder(t)
+	dets, err := build(g)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	return NewEngine(policyTestSecret, dets).WithFamilies(g, build)
+}
+
+func anonymizeText(t *testing.T, f *Filter, text string) string {
+	t.Helper()
+	body := `{"model":"m","messages":[{"role":"user","content":` + quoteJSON(text) + `}]}`
+	out, err := f.AnonymizeJSON([]byte(body))
+	if err != nil {
+		t.Fatalf("AnonymizeJSON: %v", err)
+	}
+	return string(out)
+}
+
+func quoteJSON(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}
+
+func TestNewFilterWithPolicy_RuleFamilies(t *testing.T) {
+	t.Parallel()
+	e := policyTestEngine(t)
+	g := policyTestGlobal()
+	text := "Server 10.20.30.40 und Mail hans@example.com"
+
+	global, err := e.NewFilterWithPolicy("org", piipolicy.GlobalEffective(g))
+	if err != nil {
+		t.Fatalf("NewFilterWithPolicy: %v", err)
+	}
+	out := anonymizeText(t, global, text)
+	if !strings.Contains(out, "10.20.30.40") || strings.Contains(out, "hans@example.com") {
+		t.Errorf("global policy output = %s", out)
+	}
+
+	org := piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{Rules: &piipolicy.RulesPolicy{IPAddresses: policyBool(true)}}, Version: 1}, nil)
+	f, err := e.NewFilterWithPolicy("org", org)
+	if err != nil {
+		t.Fatalf("NewFilterWithPolicy: %v", err)
+	}
+	out = anonymizeText(t, f, text)
+	if strings.Contains(out, "10.20.30.40") || strings.Contains(out, "hans@example.com") {
+		t.Errorf("org policy with IP rule must mask both: %s", out)
+	}
+
+	// The global filter is unaffected by the policy filter that was built.
+	if again := anonymizeText(t, e.NewFilter("org"), text); !strings.Contains(again, "10.20.30.40") {
+		t.Errorf("NewFilter changed after a policy filter was built: %s", again)
+	}
+}
+
+func TestNewFilterWithPolicy_NamesRuleOff(t *testing.T) {
+	t.Parallel()
+	e := policyTestEngine(t)
+	g := policyTestGlobal()
+	g.Enabled = false // org may choose families freely while PII is off globally
+	text := "Sehr geehrter Herr Dr. Thomas Berger, bitte melden Sie sich."
+
+	on := piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{Enabled: policyBool(true)}}, nil)
+	off := piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{Enabled: policyBool(true), Rules: &piipolicy.RulesPolicy{Names: policyBool(false)}}}, nil)
+
+	fOn, err := e.NewFilterWithPolicy("o", on)
+	if err != nil {
+		t.Fatalf("on: %v", err)
+	}
+	if out := anonymizeText(t, fOn, text); strings.Contains(out, "Berger") {
+		t.Errorf("names rule on must mask the name: %s", out)
+	}
+	fOff, err := e.NewFilterWithPolicy("o", off)
+	if err != nil {
+		t.Fatalf("off: %v", err)
+	}
+	if out := anonymizeText(t, fOff, text); !strings.Contains(out, "Berger") {
+		t.Errorf("names rule off must leave the name: %s", out)
+	}
+}
+
+func TestNewFilterWithPolicy_AlwaysMask(t *testing.T) {
+	t.Parallel()
+	e := policyTestEngine(t)
+	g := policyTestGlobal()
+	pol := piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{AlwaysMask: []piipolicy.Term{
+		{Term: "Projekt Falke", Type: piipolicy.TypeCustom},
+		{Term: "Bad Zwischenahn", Type: piipolicy.TypeLocation},
+	}}, Version: 1}, nil)
+	text := "Wir planen projekt falke in Bad Zwischenahn. Projekt Falkensee ist etwas anderes."
+
+	f, err := e.NewFilterWithPolicy("o", pol)
+	if err != nil {
+		t.Fatalf("NewFilterWithPolicy: %v", err)
+	}
+	out := anonymizeText(t, f, text)
+	if strings.Contains(out, "projekt falke ") || strings.Contains(out, "Zwischenahn") {
+		t.Errorf("always_mask terms leaked: %s", out)
+	}
+	if !strings.Contains(out, "Projekt Falkensee") {
+		t.Errorf("a longer word must not match as a whole word: %s", out)
+	}
+	restored := string(f.Restore([]byte(out)))
+	if !strings.Contains(restored, "projekt falke in Bad Zwischenahn") {
+		t.Errorf("restore = %s", restored)
+	}
+	if plain := anonymizeText(t, e.NewFilter("o"), text); !strings.Contains(plain, "Zwischenahn") {
+		t.Errorf("the global filter must not know the policy terms: %s", plain)
+	}
+}
+
+func TestNewFilterWithPolicy_NilPolicyIsGlobal(t *testing.T) {
+	t.Parallel()
+	e := policyTestEngine(t)
+	f, err := e.NewFilterWithPolicy("o", nil)
+	if err != nil {
+		t.Fatalf("NewFilterWithPolicy: %v", err)
+	}
+	if out := anonymizeText(t, f, "mail a@b.de"); strings.Contains(out, "a@b.de") {
+		t.Errorf("nil policy must behave like NewFilter: %s", out)
+	}
+}
+
+func TestCompiledPolicyIsCached(t *testing.T) {
+	t.Parallel()
+	e := policyTestEngine(t)
+	g := policyTestGlobal()
+	terms := []piipolicy.Term{{Term: "Falke", Type: piipolicy.TypeCustom}}
+	a := piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{AlwaysMask: terms}, Version: 1}, nil)
+	b := piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{AlwaysMask: terms}, Version: 7}, nil)
+	c := piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{AlwaysMask: []piipolicy.Term{{Term: "Adler", Type: piipolicy.TypeCustom}}}}, nil)
+
+	ca, err := e.compiledFor(a)
+	if err != nil {
+		t.Fatalf("compiledFor a: %v", err)
+	}
+	cb, err := e.compiledFor(b)
+	if err != nil {
+		t.Fatalf("compiledFor b: %v", err)
+	}
+	cc, err := e.compiledFor(c)
+	if err != nil {
+		t.Fatalf("compiledFor c: %v", err)
+	}
+	if ca != cb {
+		t.Error("equal policy content must reuse the compiled gazetteer")
+	}
+	if ca == cc {
+		t.Error("different terms must not share a compiled policy")
+	}
+
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if got, err := e.compiledFor(a); err != nil || got != ca {
+				t.Errorf("concurrent compiledFor = %p, %v", got, err)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// scopedFake is a ModelDetector that implements ScopedModelDetector and
+// records the options of each call.
+type scopedFake struct {
+	mu    sync.Mutex
+	spans func(text string) []ner.Span
+	opts  []ner.DetectOptions
+	plain int
+}
+
+func (s *scopedFake) Detect(_ context.Context, _ string, texts []string) ([][]ner.Span, error) {
+	s.mu.Lock()
+	s.plain++
+	s.mu.Unlock()
+	return s.run(texts), nil
+}
+
+func (s *scopedFake) DetectWith(_ context.Context, _ string, opts ner.DetectOptions, texts []string) ([][]ner.Span, error) {
+	s.mu.Lock()
+	s.opts = append(s.opts, opts)
+	s.mu.Unlock()
+	return s.run(texts), nil
+}
+
+func (s *scopedFake) run(texts []string) [][]ner.Span {
+	out := make([][]ner.Span, len(texts))
+	for i, t := range texts {
+		out[i] = s.spans(t)
+	}
+	return out
+}
+
+// plainFake is a ModelDetector without per-call options.
+type plainFake struct{ spans func(text string) []ner.Span }
+
+func (p plainFake) Detect(_ context.Context, _ string, texts []string) ([][]ner.Span, error) {
+	out := make([][]ner.Span, len(texts))
+	for i, t := range texts {
+		out[i] = p.spans(t)
+	}
+	return out, nil
+}
+
+func orgSpanner(word string, score float64) func(string) []ner.Span {
+	return func(text string) []ner.Span {
+		at := strings.Index(text, word)
+		if at < 0 {
+			return nil
+		}
+		return []ner.Span{{Start: at, End: at + len(word), Type: "ORG", Score: score}}
+	}
+}
+
+func TestNewFilterWithPolicy_ModelThresholdAndScope(t *testing.T) {
+	t.Parallel()
+	g := policyTestGlobal()
+	text := "Das Gespraech mit Zeppelin war lang."
+
+	fake := &scopedFake{spans: orgSpanner("Zeppelin", 0.6)}
+	e := policyTestEngine(t).WithModel(fake, ModelOptions{})
+
+	low := piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{NER: &piipolicy.NERPolicy{MinScore: policyFloat(0.4)}}}, nil)
+	high := piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{NER: &piipolicy.NERPolicy{MinScore: policyFloat(0.8)}}}, nil)
+
+	fLow, err := e.NewFilterWithPolicy("o", low)
+	if err != nil {
+		t.Fatalf("low: %v", err)
+	}
+	if out := anonymizeText(t, fLow, text); strings.Contains(out, "Zeppelin") {
+		t.Errorf("span with score 0.6 must be kept at min_score 0.4: %s", out)
+	}
+	fHigh, err := e.NewFilterWithPolicy("o", high)
+	if err != nil {
+		t.Fatalf("high: %v", err)
+	}
+	if out := anonymizeText(t, fHigh, text); !strings.Contains(out, "Zeppelin") {
+		t.Errorf("span with score 0.6 must be dropped at min_score 0.8: %s", out)
+	}
+
+	if len(fake.opts) != 2 {
+		t.Fatalf("scoped calls = %d, want 2", len(fake.opts))
+	}
+	if fake.opts[0].MinScore != 0.4 || fake.opts[1].MinScore != 0.8 {
+		t.Errorf("min scores passed = %v, %v", fake.opts[0].MinScore, fake.opts[1].MinScore)
+	}
+	if fake.opts[0].Scope == "" || fake.opts[0].Scope == fake.opts[1].Scope {
+		t.Errorf("cache scopes must differ per policy: %q vs %q", fake.opts[0].Scope, fake.opts[1].Scope)
+	}
+	if fake.opts[0].Scope != low.Fingerprint() {
+		t.Error("the cache scope must be the policy fingerprint")
+	}
+	if fake.plain != 0 {
+		t.Errorf("policy filters must use the scoped call, plain calls = %d", fake.plain)
+	}
+}
+
+func TestNewFilterWithPolicy_ThresholdWithPlainDetector(t *testing.T) {
+	t.Parallel()
+	g := policyTestGlobal()
+	text := "Das Gespraech mit Zeppelin war lang."
+	e := policyTestEngine(t).WithModel(plainFake{spans: orgSpanner("Zeppelin", 0.6)}, ModelOptions{})
+	high := piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{NER: &piipolicy.NERPolicy{MinScore: policyFloat(0.8)}}}, nil)
+	f, err := e.NewFilterWithPolicy("o", high)
+	if err != nil {
+		t.Fatalf("NewFilterWithPolicy: %v", err)
+	}
+	if out := anonymizeText(t, f, text); !strings.Contains(out, "Zeppelin") {
+		t.Errorf("a detector without options must still honor the threshold: %s", out)
+	}
+	if out := anonymizeText(t, e.NewFilter("o"), text); strings.Contains(out, "Zeppelin") {
+		t.Errorf("the global filter keeps its own behavior: %s", out)
+	}
+}
+
+func TestNewFilterWithPolicy_NeverMask(t *testing.T) {
+	t.Parallel()
+	g := policyTestGlobal()
+	text := "Das Gespraech mit Zeppelin und Rheinmetall war lang."
+	spans := func(t string) []ner.Span {
+		var out []ner.Span
+		for _, w := range []string{"Zeppelin", "Rheinmetall"} {
+			if at := strings.Index(t, w); at >= 0 {
+				out = append(out, ner.Span{Start: at, End: at + len(w), Type: "ORG", Score: 0.9})
+			}
+		}
+		return out
+	}
+	e := policyTestEngine(t).WithModel(plainFake{spans: spans}, ModelOptions{})
+	pol := piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{NeverMask: []string{"zeppelin"}}}, nil)
+	f, err := e.NewFilterWithPolicy("o", pol)
+	if err != nil {
+		t.Fatalf("NewFilterWithPolicy: %v", err)
+	}
+	out := anonymizeText(t, f, text)
+	if !strings.Contains(out, "Zeppelin") || strings.Contains(out, "Rheinmetall") {
+		t.Errorf("never_mask must only exempt its term: %s", out)
+	}
+}
+
+func TestNewFilterWithPolicy_NeverMaskDoesNotExemptChecksumHits(t *testing.T) {
+	t.Parallel()
+	e := policyTestEngine(t)
+	pol := piipolicy.Merge(policyTestGlobal(), &piipolicy.Layer{Policy: piipolicy.Policy{NeverMask: []string{"hans@example.com"}}}, nil)
+	f, err := e.NewFilterWithPolicy("o", pol)
+	if err != nil {
+		t.Fatalf("NewFilterWithPolicy: %v", err)
+	}
+	if out := anonymizeText(t, f, "Mail hans@example.com"); strings.Contains(out, "hans@example.com") {
+		t.Errorf("structured hits are never exempt: %s", out)
+	}
+}
+
+func TestNewFilterWithPolicy_ContextRuleAndCommonWordScore(t *testing.T) {
+	t.Parallel()
+	g := policyTestGlobal()
+	lex, err := NewCommonWordLexicon()
+	if err != nil {
+		t.Fatalf("lexicon: %v", err)
+	}
+	// "Koch" is a family name that is also an ordinary word.
+	text := "Der Koch kam heute spaet."
+	spans := func(t string) []ner.Span {
+		at := strings.Index(t, "Koch")
+		if at < 0 {
+			return nil
+		}
+		return []ner.Span{{Start: at, End: at + 4, Type: "NAME", Score: 0.7}}
+	}
+	e := policyTestEngine(t).WithModel(plainFake{spans: spans}, ModelOptions{Lexicon: lex, CommonWordMinScore: 0.9})
+
+	withRule := piipolicy.Merge(g, nil, nil)
+	f, err := e.NewFilterWithPolicy("o", withRule)
+	if err != nil {
+		t.Fatalf("with rule: %v", err)
+	}
+	if out := anonymizeText(t, f, text); !strings.Contains(out, "Koch") {
+		t.Errorf("with the context rule on, a common noun after a determiner is kept clear: %s", out)
+	}
+
+	lowScore := piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{NER: &piipolicy.NERPolicy{ContextRule: policyBool(false), CommonWordMinScore: policyFloat(0.6)}}}, nil)
+	f, err = e.NewFilterWithPolicy("o", lowScore)
+	if err != nil {
+		t.Fatalf("low score: %v", err)
+	}
+	if out := anonymizeText(t, f, text); strings.Contains(out, "Koch") {
+		t.Errorf("with the context rule off and a lower common word score the name is masked: %s", out)
+	}
+}
+
+// TestNewFilterWithPolicy_BuilderFailure checks that a policy whose detectors
+// cannot be built is refused instead of served with the wrong detectors.
+func TestNewFilterWithPolicy_BuilderFailure(t *testing.T) {
+	t.Parallel()
+	g := Families{Checksums: true}
+	rules, err := NewRulesDetector(RulesOptions{Checksums: true})
+	if err != nil {
+		t.Fatalf("rules: %v", err)
+	}
+	e := NewEngine(policyTestSecret, []Detector{rules}).WithFamilies(g, func(Families) ([]Detector, error) {
+		return nil, context.DeadlineExceeded
+	})
+	pol := piipolicy.Merge(policyTestGlobal(), &piipolicy.Layer{Policy: piipolicy.Policy{Rules: &piipolicy.RulesPolicy{Names: policyBool(true)}}}, nil)
+	if _, err := e.NewFilterWithPolicy("o", pol); err == nil {
+		t.Error("a policy whose detectors cannot be built must be refused")
+	}
+}
