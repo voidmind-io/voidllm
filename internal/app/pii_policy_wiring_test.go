@@ -175,3 +175,17 @@ func TestPIIWiring_NERKnobsIgnoredWhileNEROff(t *testing.T) {
 		t.Errorf("ner.never_mask must not reach the policy while NER is off: %v", g.NeverMask)
 	}
 }
+
+// TestGlobalPIIPolicy_ModelDetection follows the start condition of the helper.
+func TestGlobalPIIPolicy_ModelDetection(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ pii, ner, want bool }{
+		{true, true, true}, {true, false, false}, {false, true, false}, {false, false, false},
+	} {
+		cfg := config.PIIConfig{Enabled: boolPtr(tt.pii)}
+		cfg.NER.Enabled = tt.ner
+		if got := globalPIIPolicy(cfg).ModelDetection; got != tt.want {
+			t.Errorf("pii=%v ner=%v: ModelDetection = %v, want %v", tt.pii, tt.ner, got, tt.want)
+		}
+	}
+}

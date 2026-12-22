@@ -2084,6 +2084,11 @@ definitions:
         description: |-
           Effective is the policy that applies to requests of the scope. Term
           lists are shown as counts unless the caller may manage them.
+      model_detection:
+        description: |-
+          ModelDetection reports whether model based name recognition is
+          configured on this instance, so the sensitivity settings have an effect.
+        type: boolean
     type: object
   internal_api_admin.piiPolicyResponse:
     properties:
@@ -2113,6 +2118,11 @@ definitions:
           LockedBy maps a field path to the level that fixes it ("global" or
           "org"), so a client can show which settings this scope cannot change.
         type: object
+      model_detection:
+        description: |-
+          ModelDetection reports whether model based name recognition is
+          configured on this instance, so the sensitivity settings have an effect.
+        type: boolean
       org_id:
         description: OrgID is the organization the policy belongs to.
         type: string
@@ -2120,6 +2130,12 @@ definitions:
         allOf:
         - $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Policy'
         description: Policy is the stored policy document of this scope.
+      revision:
+        description: |-
+          Revision is an opaque token for the stored state of this scope, to be
+          sent back in the If-Match header of a write. It has a fixed value when no
+          policy is stored.
+        type: string
       scope:
         description: Scope is "org" or "team".
         type: string
@@ -6965,9 +6981,19 @@ paths:
         name: org_id
         required: true
         type: string
+      - description: Policy revision from a previous read, quoted or bare, or * (a
+          policy must exist). The write is refused with 409 when the stored policy
+          differs. Without the header the last write wins.
+        in: header
+        name: If-Match
+        type: string
       responses:
         "204":
           description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "401":
           description: Unauthorized
           schema:
@@ -6978,6 +7004,10 @@ paths:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "500":
@@ -7047,6 +7077,12 @@ paths:
         required: true
         schema:
           $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Policy'
+      - description: Policy revision from a previous read, quoted or bare, or * (a
+          policy must exist). The write is refused with 409 when the stored policy
+          differs. Without the header the last write wins.
+        in: header
+        name: If-Match
+        type: string
       produces:
       - application/json
       responses:
@@ -7068,6 +7104,10 @@ paths:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "500":
@@ -8834,9 +8874,19 @@ paths:
         name: team_id
         required: true
         type: string
+      - description: Policy revision from a previous read, quoted or bare, or * (a
+          policy must exist). The write is refused with 409 when the stored policy
+          differs. Without the header the last write wins.
+        in: header
+        name: If-Match
+        type: string
       responses:
         "204":
           description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "401":
           description: Unauthorized
           schema:
@@ -8847,6 +8897,10 @@ paths:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "500":
@@ -8904,7 +8958,7 @@ paths:
       description: 'Replaces the PII policy of the team. Requires the pii_governance
         license feature. A team policy can only tighten: a team admin may replace
         the stored policy only with one that is at least as strict (organization admins
-        may loosen it). it may turn PII and rules on, add always-mask terms and lower
+        may loosen it). It may turn PII and rules on, add always-mask terms and lower
         the NER thresholds to at most the organization value. It cannot set never_mask
         or the context rule.'
       parameters:
@@ -8919,6 +8973,12 @@ paths:
         required: true
         schema:
           $ref: '#/definitions/github_com_voidmind-io_voidllm_internal_piipolicy.Policy'
+      - description: Policy revision from a previous read, quoted or bare, or * (a
+          policy must exist). The write is refused with 409 when the stored policy
+          differs. Without the header the last write wins.
+        in: header
+        name: If-Match
+        type: string
       produces:
       - application/json
       responses:
@@ -8940,6 +9000,10 @@ paths:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "500":

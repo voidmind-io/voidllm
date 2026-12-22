@@ -80,6 +80,15 @@ type PutPIIPolicyParams struct {
 	ExpectedID string
 }
 
+// PIIPolicyRow identifies one stored policy row at one version. A conditional
+// delete applies only to exactly that row and version.
+type PIIPolicyRow struct {
+	// ID is the id of the policy row.
+	ID string
+	// Version is the version of the row.
+	Version int
+}
+
 // piiTermsAAD is the additional authenticated data of an encrypted term list:
 // it binds the ciphertext to its policy row.
 func piiTermsAAD(id string) []byte { return []byte("pii_policy:" + id) }
@@ -296,24 +305,32 @@ func (d *DB) GetTeamPIIPolicy(ctx context.Context, encKey []byte, teamID string)
 	return p, nil
 }
 
-// DeleteOrgPIIPolicy soft-deletes the org-scope policy of an organization. It
-// returns ErrNotFound when there is none.
-func (d *DB) DeleteOrgPIIPolicy(ctx context.Context, orgID string) error {
-	return d.deletePIIPolicy(ctx, "DeleteOrgPIIPolicy "+orgID, PIIScopeOrg, orgID, "")
+// DeleteOrgPIIPolicy soft-deletes the org-scope policy of an organization. With
+// a nil expected it deletes whatever policy is live and returns ErrNotFound
+// when there is none. Otherwise it deletes only the expected row at the
+// expected version and returns ErrConflict when that is no longer live.
+func (d *DB) DeleteOrgPIIPolicy(ctx context.Context, orgID string, expected *PIIPolicyRow) error {
+	return d.deletePIIPolicy(ctx, "DeleteOrgPIIPolicy "+orgID, PIIScopeOrg, orgID, "", expected)
 }
 
-// DeleteTeamPIIPolicy soft-deletes the policy of a team. It returns
-// ErrNotFound when there is none.
-func (d *DB) DeleteTeamPIIPolicy(ctx context.Context, teamID string) error {
-	return d.deletePIIPolicy(ctx, "DeleteTeamPIIPolicy "+teamID, PIIScopeTeam, "", teamID)
+// DeleteTeamPIIPolicy soft-deletes the policy of a team. With a nil expected it
+// deletes whatever policy is live and returns ErrNotFound when there is none.
+// Otherwise it deletes only the expected row at the expected version and
+// returns ErrConflict when that is no longer live.
+func (d *DB) DeleteTeamPIIPolicy(ctx context.Context, teamID string, expected *PIIPolicyRow) error {
+	return d.deletePIIPolicy(ctx, "DeleteTeamPIIPolicy "+teamID, PIIScopeTeam, "", teamID, expected)
 }
 
-// deletePIIPolicy soft-deletes the live policy of a scope.
-func (d *DB) deletePIIPolicy(ctx context.Context, op, scope, orgID, teamID string) error {
+// deletePIIPolicy soft-deletes the live policy of a scope. The expectation is
+// part of the UPDATE, so the comparison and the delete are one statement.
+func (d *DB) deletePIIPolicy(ctx context.Context, op, scope, orgID, teamID string, expected *PIIPolicyRow) error {
 	now := FormatTimestamp(time.Now())
 	q := d.newQueryArgs()
 	query := "UPDATE pii_policies SET deleted_at = " + q.bind(now) + ", updated_at = " + q.bind(now) +
 		", version = version + 1 WHERE " + piiScopeWhere(q, scope, orgID, teamID)
+	if expected != nil {
+		query += " AND id = " + q.bind(expected.ID) + " AND version = " + q.bind(expected.Version)
+	}
 	res, err := d.sql.ExecContext(ctx, query, q.args...)
 	if err != nil {
 		return fmt.Errorf("%s: %w", op, translateError(err))
@@ -323,6 +340,9 @@ func (d *DB) deletePIIPolicy(ctx context.Context, op, scope, orgID, teamID strin
 		return fmt.Errorf("%s: rows affected: %w", op, err)
 	}
 	if n == 0 {
+		if expected != nil {
+			return fmt.Errorf("%s: %w", op, ErrConflict)
+		}
 		return fmt.Errorf("%s: %w", op, ErrNotFound)
 	}
 	return nil
