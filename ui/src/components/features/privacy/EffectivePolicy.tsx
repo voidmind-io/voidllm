@@ -1,6 +1,7 @@
 import type { PIIPolicyView } from '../../../hooks/usePIIPolicy'
 import { Badge } from '../../ui/Badge'
 import { Section } from './Section'
+import { NoModelNotice } from './NoModelNotice'
 import { RULES } from './policyForm'
 
 const onOff = (value: boolean) => (
@@ -8,7 +9,7 @@ const onOff = (value: boolean) => (
 )
 
 /** Read-only view of the policy that applies to requests. Term lists show as counts. */
-export function EffectivePolicy({ view }: { view: PIIPolicyView }) {
+export function EffectivePolicy({ view, modelDetection }: { view: PIIPolicyView; modelDetection: boolean }) {
   const rows: [string, React.ReactNode][] = [
     ['PII anonymization', onOff(view.enabled)],
     ...RULES.map(({ key, label }): [string, React.ReactNode] => [label, onOff(view.rules[key])]),
@@ -20,6 +21,7 @@ export function EffectivePolicy({ view }: { view: PIIPolicyView }) {
   ]
   return (
     <Section title="Effective settings" description="What applies to requests right now.">
+      {!modelDetection && <NoModelNotice />}
       <dl className="divide-y divide-border">
         {rows.map(([term, value]) => (
           <div key={term} className="flex items-center justify-between gap-4 py-2">

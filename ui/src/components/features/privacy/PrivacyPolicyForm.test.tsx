@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -24,6 +24,8 @@ const response = (over: Partial<PIIPolicyResponse> = {}): PIIPolicyResponse => (
   active: true,
   configured: false,
   version: 0,
+  revision: 'none',
+  model_detection: true,
   policy: {},
   inherited: view(),
   effective: view(),
@@ -49,13 +51,15 @@ interface Stub {
   policy?: PIIPolicyResponse
   /** Overrides the answer of a PUT. */
   put?: () => { status: number; body: unknown }
+  /** Overrides the answer of a DELETE. */
+  del?: () => { status: number; body: unknown }
   stats?: unknown
 }
 
-let requests: { method: string; url: string; body?: PIIPolicy }[] = []
+let requests: { method: string; url: string; body?: PIIPolicy; ifMatch?: string }[] = []
 let current: PIIPolicyResponse
 
-function stubFetch({ role = 'member', teamRole = 'member', policy = response(), put, stats: s }: Stub) {
+function stubFetch({ role = 'member', teamRole = 'member', policy = response(), put, del, stats: s }: Stub) {
   current = policy
   requests = []
   vi.stubGlobal(
@@ -63,7 +67,8 @@ function stubFetch({ role = 'member', teamRole = 'member', policy = response(), 
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       const method = init?.method ?? 'GET'
-      requests.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+      const ifMatch = (init?.headers as Record<string, string> | undefined)?.['If-Match']
+      requests.push({ method, url, ifMatch, body: init?.body ? JSON.parse(String(init.body)) : undefined })
       let status = 200
       let body: unknown = {}
       if (url.endsWith('/me')) {
@@ -77,17 +82,26 @@ function stubFetch({ role = 'member', teamRole = 'member', policy = response(), 
       } else if (url.includes('/pii/stats')) {
         body = s ?? { ...stats, total: 0, totals: [], daily: [] }
       } else if (url.endsWith('/effective')) {
-        body = { active: current.active, effective: current.effective }
+        body = { active: current.active, model_detection: current.model_detection, effective: current.effective }
       } else if (url.endsWith('/pii-policy')) {
         if (method === 'PUT') {
           if (put) ({ status, body } = put())
           else {
-            current = { ...current, configured: true, version: current.version + 1, policy: requests.at(-1)!.body! }
+            current = {
+              ...current,
+              configured: true,
+              version: current.version + 1,
+              revision: `p.${current.version + 1}`,
+              policy: requests.at(-1)!.body!,
+            }
             body = current
           }
         } else if (method === 'DELETE') {
-          current = { ...current, configured: false, version: 0, policy: {} }
-          status = 204
+          if (del) ({ status, body } = del())
+          else {
+            current = { ...current, configured: false, version: 0, revision: 'none', policy: {} }
+            status = 204
+          }
         } else body = current
       } else if (url.includes('/teams')) {
         body = { data: [], has_more: false }
@@ -97,8 +111,11 @@ function stubFetch({ role = 'member', teamRole = 'member', policy = response(), 
   )
 }
 
+let client: QueryClient
+
 function renderAt(path: string) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client = queryClient
   return render(
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
@@ -118,6 +135,17 @@ const option = (name: string, label: RegExp) => within(field(name)).getByRole('r
 const saveButton = () => screen.getByRole('button', { name: 'Save policy' })
 const putBody = () => requests.find((r) => r.method === 'PUT')?.body
 const loaded = () => screen.findByRole('button', { name: 'Save policy' })
+const sent = (method: string) => requests.filter((r) => r.method === method).map((r) => r.ifMatch)
+/** Another writer stores a new version, and a background refetch brings it in. */
+async function otherWriter(policy: PIIPolicy, version: number) {
+  current = { ...current, configured: true, version, revision: `p.${version}`, policy }
+  await act(() => client.invalidateQueries({ queryKey: ['pii-policy'] }))
+}
+function unload() {
+  const event = new Event('beforeunload', { cancelable: true })
+  window.dispatchEvent(event)
+  return event.defaultPrevented
+}
 
 beforeEach(() => {
   localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_x')
@@ -190,8 +218,42 @@ describe('organization policy form', () => {
     expect(Object.values(localStorage).join()).not.toContain('Acme')
   })
 
-  it('keeps edits after a 409 and re-applies them on the newer version', async () => {
-    const policy = response({ configured: true, version: 1, policy: { rules: { checksums: true } } })
+  it('keeps edits after a 409 and saves on the reloaded revision', async () => {
+    const policy = response({ configured: true, version: 1, revision: 'p.1', policy: { rules: { checksums: true } } })
+    let reject = true
+    stubFetch({
+      role: 'org_admin',
+      policy,
+      put: () => {
+        if (reject) {
+          return { status: 409, body: { error: { code: 'pii_policy_conflict', message: 'changed' } } }
+        }
+        return { status: 200, body: current }
+      },
+    })
+    renderAt('/org/privacy')
+    await loaded()
+    await userEvent.click(option('Names', /^On$/))
+    current = { ...current, version: 2, revision: 'p.2', policy: { rules: { checksums: true, ip_addresses: true } } }
+    await userEvent.click(saveButton())
+
+    expect(await screen.findByText('Someone else saved this policy')).toBeInTheDocument()
+    expect(option('Names', /^On$/)).toBeChecked()
+    expect(sent('PUT')).toEqual(['"p.1"'])
+
+    await userEvent.click(screen.getByRole('button', { name: 'Reload and keep my changes' }))
+    expect(await screen.findByText('Changed by someone else: IP addresses.')).toBeInTheDocument()
+    expect(option('IP addresses', /^On$/)).toBeChecked()
+    expect(option('Names', /^On$/)).toBeChecked()
+    expect(screen.queryByText('Someone else saved this policy')).not.toBeInTheDocument()
+
+    reject = false
+    await userEvent.click(saveButton())
+    await waitFor(() => expect(sent('PUT')).toEqual(['"p.1"', '"p.2"']))
+  })
+
+  it('keeps the base revision when a refetch arrives during editing', async () => {
+    const policy = response({ configured: true, version: 1, revision: 'p.1' })
     stubFetch({
       role: 'org_admin',
       policy,
@@ -200,17 +262,53 @@ describe('organization policy form', () => {
     renderAt('/org/privacy')
     await loaded()
     await userEvent.click(option('Names', /^On$/))
-    await userEvent.click(saveButton())
+    await otherWriter({ rules: { names: false } }, 2)
 
     expect(await screen.findByText('Someone else saved this policy')).toBeInTheDocument()
-    expect(option('Names', /^On$/)).toBeChecked()
+    await userEvent.click(saveButton())
+    await waitFor(() => expect(sent('PUT')).toEqual(['"p.1"']))
 
-    current = { ...current, version: 2, policy: { rules: { checksums: true, ip_addresses: true } } }
     await userEvent.click(screen.getByRole('button', { name: 'Reload and keep my changes' }))
+    expect(await screen.findByText(/Your value is kept for: Names\./)).toBeInTheDocument()
+  })
 
-    await waitFor(() => expect(option('IP addresses', /^On$/)).toBeChecked())
-    expect(option('Names', /^On$/)).toBeChecked()
-    expect(screen.queryByText('Someone else saved this policy')).not.toBeInTheDocument()
+  it('takes over a refetched policy while nothing is edited', async () => {
+    stubFetch({ role: 'org_admin' })
+    renderAt('/org/privacy')
+    await loaded()
+    await otherWriter({ rules: { names: true } }, 4)
+
+    await waitFor(() => expect(option('Names', /^On$/)).toBeChecked())
+    await userEvent.click(option('Checksums', /^On$/))
+    await userEvent.click(saveButton())
+    await waitFor(() => expect(sent('PUT')).toEqual(['"p.4"']))
+  })
+
+  it('warns about leaving only while there are unsaved changes', async () => {
+    stubFetch({ role: 'org_admin' })
+    renderAt('/org/privacy')
+    await loaded()
+    expect(unload()).toBe(false)
+    await userEvent.click(option('Names', /^On$/))
+    expect(unload()).toBe(true)
+    await userEvent.click(saveButton())
+    expect(await screen.findByText('Privacy policy saved')).toBeInTheDocument()
+    expect(sent('PUT')).toEqual(['"none"'])
+    expect(unload()).toBe(false)
+  })
+
+  it('says when model detection is not set up', async () => {
+    stubFetch({ role: 'org_admin', policy: response({ model_detection: false }) })
+    renderAt('/org/privacy')
+    await loaded()
+    expect(screen.getByText('The name recognition settings currently have no effect.')).toBeInTheDocument()
+  })
+
+  it('says nothing about model detection when it is set up', async () => {
+    stubFetch({ role: 'org_admin' })
+    renderAt('/org/privacy')
+    await loaded()
+    expect(screen.queryByText(/have no effect/)).not.toBeInTheDocument()
   })
 
   it('explains a floor rejection', async () => {
@@ -240,6 +338,7 @@ describe('team policy form', () => {
   const stored = teamResponse({
     configured: true,
     version: 3,
+    revision: 'p.3',
     policy: { rules: { names: true }, always_mask: [{ term: 'Falcon', type: 'CUSTOM' }], ner: { min_score: 0.4 } },
   })
 
@@ -283,10 +382,27 @@ describe('team policy form', () => {
     expect(requests.some((r) => r.method === 'DELETE')).toBe(false)
     await userEvent.click(screen.getByRole('button', { name: 'Remove policy' }))
 
-    await waitFor(() => expect(requests.some((r) => r.method === 'DELETE')).toBe(true))
+    await waitFor(() => expect(sent('DELETE')).toEqual(['"p.3"']))
     await waitFor(() =>
       expect(screen.queryByRole('button', { name: 'Remove Falcon' })).not.toBeInTheDocument(),
     )
+  })
+
+  it('reloads instead of removing when the policy changed meanwhile', async () => {
+    stubFetch({
+      role: 'org_admin',
+      policy: stored,
+      del: () => ({ status: 409, body: { error: { code: 'pii_policy_conflict', message: 'changed' } } }),
+    })
+    renderAt('/teams/t1/privacy')
+    await loaded()
+    await userEvent.click(screen.getByRole('button', { name: 'Remove team policy' }))
+    current = { ...current, version: 4, revision: 'p.4', policy: { rules: { names: true, checksums: true } } }
+    await userEvent.click(screen.getByRole('button', { name: 'Remove policy' }))
+
+    expect(await screen.findByText(/It was not removed/)).toBeInTheDocument()
+    await waitFor(() => expect(option('Checksums', /^On$/)).toBeChecked())
+    expect(screen.getByText(/Changed by someone else: Checksums/)).toBeInTheDocument()
   })
 
   it('marks fields set by the organization', async () => {

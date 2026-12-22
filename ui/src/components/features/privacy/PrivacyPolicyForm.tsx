@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import type { PIIPolicyResponse, PIIScope, PIITermType } from '../../../hooks/usePIIPolicy'
 import { useDeletePIIPolicy, useSavePIIPolicy } from '../../../hooks/usePIIPolicy'
@@ -12,12 +12,14 @@ import { ConfirmDialog } from '../../ui/Dialog'
 import { Section } from './Section'
 import { TriStateField } from './TriStateField'
 import { TermList } from './TermList'
+import { NoModelNotice } from './NoModelNotice'
 import {
   MAX_TERMS,
   MAX_TERM_LENGTH,
   RULES,
   TERM_TYPES,
   draftFromPolicy,
+  describeChanges,
   draftToPolicy,
   lockLabel,
   policyErrorMessage,
@@ -27,6 +29,7 @@ import {
   termError,
   validateScores,
   type Draft,
+  type TheirChanges,
 } from './policyForm'
 
 export interface PrivacyPolicyFormProps {
@@ -40,8 +43,6 @@ export interface PrivacyPolicyFormProps {
 }
 
 const KEPT_REASON = 'Only an organization admin can turn this off.'
-
-const snapshotKey = (data: PIIPolicyResponse) => `${data.version}|${data.updated_at ?? ''}`
 
 export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: PrivacyPolicyFormProps) {
   const { toast } = useToast()
@@ -57,6 +58,7 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
   const [neverInput, setNeverInput] = useState('')
   const [neverError, setNeverError] = useState<string>()
   const [conflict, setConflict] = useState(false)
+  const [theirChanges, setTheirChanges] = useState<TheirChanges>()
   const [reloading, setReloading] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
 
@@ -76,12 +78,18 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
     setConflict(false)
   }
 
-  // A newer stored policy replaces an untouched form. With edits it is flagged.
-  const newer = snapshotKey(data) !== snapshotKey(base)
-  if (newer && !pending && (!edited || serialize(draft) === serialize(draftFromPolicy(data.policy)))) {
-    adopt(data)
-  }
-  const stale = conflict || (newer && dirty && !save.isPending)
+  // A newer stored policy replaces an untouched form. With edits the base, and
+  // with it the revision sent on save, stays until the user reloads.
+  const newer = data.revision !== base.revision
+  if (newer && !dirty) adopt(data)
+  const stale = conflict || (newer && dirty && !save.isPending && !remove.isPending)
+
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault()
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
 
   const scoreErrors = validateScores(draft, data, base.policy, isOrgAdmin)
   const hasErrors = Boolean(scoreErrors.minScore || scoreErrors.commonWordMinScore)
@@ -99,36 +107,60 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
       toast({ variant: 'error', message: 'Failed to load the latest policy. Your changes are kept.' })
       return
     }
-    setDraft((mine) =>
-      rebaseDraft(draftFromPolicy(base.policy), mine, draftFromPolicy(latest.policy)),
-    )
+    const before = draftFromPolicy(base.policy)
+    const theirs = draftFromPolicy(latest.policy)
+    setTheirChanges(describeChanges(before, draft, theirs))
+    setDraft((mine) => rebaseDraft(before, mine, theirs))
     setBase(latest)
     setConflict(false)
   }
 
   function handleSave() {
-    save.mutate(draftToPolicy(draft, scope, lockedBy), {
-      onSuccess: (saved) => {
-        adopt(saved)
-        toast({ variant: 'success', message: 'Privacy policy saved' })
+    save.mutate(
+      { policy: draftToPolicy(draft, scope, lockedBy), revision: base.revision },
+      {
+        onSuccess: (saved) => {
+          adopt(saved)
+          setTheirChanges(undefined)
+          toast({ variant: 'success', message: 'Privacy policy saved' })
+        },
+        onError: (err) => {
+          if (err instanceof ApiError && err.code === 'pii_policy_conflict') {
+            setConflict(true)
+            setTheirChanges(undefined)
+            // Refreshes the cache for Discard; the base of the edits stays.
+            void reload()
+          }
+          toast({ variant: 'error', message: policyErrorMessage(err) })
+        },
       },
-      onError: (err) => {
-        if (err instanceof ApiError && err.code === 'pii_policy_conflict') setConflict(true)
-        toast({ variant: 'error', message: policyErrorMessage(err) })
-      },
-    })
+    )
+  }
+
+  function handleDiscard() {
+    adopt(data)
+    setTheirChanges(undefined)
   }
 
   function handleRemove() {
-    remove.mutate(undefined, {
+    remove.mutate(base.revision, {
       onSuccess: async () => {
         setConfirmRemove(false)
         const latest = await reload()
         if (latest) adopt(latest)
+        setTheirChanges(undefined)
         toast({ variant: 'success', message: 'Team policy removed' })
       },
       onError: (err) => {
         setConfirmRemove(false)
+        if (err instanceof ApiError && err.code === 'pii_policy_conflict') {
+          toast({
+            variant: 'error',
+            message: 'Someone else saved this policy in the meantime. It was not removed.',
+          })
+          void reloadKeepingEdits()
+          return
+        }
         toast({ variant: 'error', message: policyErrorMessage(err) })
       },
     })
@@ -182,6 +214,22 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
             Reload and keep my changes
           </Button>
         </div>
+      )}
+
+      {!stale && theirChanges && (
+        <Banner
+          variant="info"
+          title="Latest version loaded. Review before you save."
+          description={
+            theirChanges.changed.length === 0
+              ? 'No setting differs from the version you started with.'
+              : `Changed by someone else: ${theirChanges.changed.join(', ')}.${
+                  theirChanges.overridden.length > 0
+                    ? ` Your value is kept for: ${theirChanges.overridden.join(', ')}.`
+                    : ''
+                }`
+          }
+        />
       )}
 
       <Section title="Protection">
@@ -293,7 +341,7 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
                   spellCheck={false}
                 />
               </div>
-              <Button variant="secondary" className="mt-7" onClick={addNever}>
+              <Button variant="secondary" className="sm:mt-7" onClick={addNever}>
                 Add word
               </Button>
             </div>
@@ -311,8 +359,9 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
 
       <Section
         title="Name recognition"
-        description="Tunes the model that finds names, organizations and places. It only has an effect when model detection is configured on the server. Leave a field empty to inherit."
+        description="Tunes the model that finds names, organizations and places. Leave a field empty to inherit."
       >
+        {!data.model_detection && <NoModelNotice />}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Input
             label="Minimum confidence (min_score)"
@@ -353,7 +402,7 @@ export function PrivacyPolicyForm({ scope, id, data, isOrgAdmin, reload }: Priva
         <p role="status" className="text-sm text-warning">
           {pending ? 'A typed term is not added yet. Add it or clear the field.' : dirty ? 'Unsaved changes' : ''}
         </p>
-        <Button variant="secondary" disabled={!dirty || busy} onClick={() => adopt(data)}>
+        <Button variant="secondary" disabled={!dirty || busy} onClick={handleDiscard}>
           Discard
         </Button>
         <Button loading={save.isPending} disabled={!edited || pending || hasErrors || busy} onClick={handleSave}>

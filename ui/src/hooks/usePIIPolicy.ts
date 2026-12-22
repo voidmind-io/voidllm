@@ -42,6 +42,10 @@ export interface PIIPolicyResponse {
   active: boolean
   configured: boolean
   version: number
+  /** Opaque token of the stored state, sent back in If-Match on writes. */
+  revision: string
+  /** Whether model based name recognition is set up on this instance. */
+  model_detection: boolean
   updated_at?: string
   updated_by?: string
   policy: PIIPolicy
@@ -53,6 +57,7 @@ export interface PIIPolicyResponse {
 
 export interface PIIEffectiveResponse {
   active: boolean
+  model_detection: boolean
   effective: PIIPolicyView
 }
 
@@ -89,13 +94,16 @@ export function useEffectivePIIPolicy(scope: PIIScope, id: string) {
   })
 }
 
-/** Replaces the whole policy document. */
+const ifMatch = (revision: string) => ({ 'If-Match': `"${revision}"` })
+
+/** Replaces the whole policy document, if it is still at the given revision. */
 export function useSavePIIPolicy(scope: PIIScope, id: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (policy: PIIPolicy) =>
+    mutationFn: ({ policy, revision }: { policy: PIIPolicy; revision: string }) =>
       apiClient<PIIPolicyResponse>(`${scopePath(scope, id)}/pii-policy`, {
         method: 'PUT',
+        headers: ifMatch(revision),
         body: JSON.stringify(policy),
       }),
     onSuccess: (saved) => {
@@ -109,7 +117,11 @@ export function useSavePIIPolicy(scope: PIIScope, id: string) {
 export function useDeletePIIPolicy(scope: PIIScope, id: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: () => apiClient<void>(`${scopePath(scope, id)}/pii-policy`, { method: 'DELETE' }),
+    mutationFn: (revision: string) =>
+      apiClient<void>(`${scopePath(scope, id)}/pii-policy`, {
+        method: 'DELETE',
+        headers: ifMatch(revision),
+      }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['pii-policy'] }),
   })
 }

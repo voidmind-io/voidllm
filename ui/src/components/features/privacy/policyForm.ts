@@ -189,6 +189,43 @@ export function rebaseDraft(before: Draft, mine: Draft, theirs: Draft): Draft {
   }
 }
 
+export interface TheirChanges {
+  /** Fields another writer changed. Never contains terms. */
+  changed: string[]
+  /** Of those, fields the user also edited, so the user's value stays. */
+  overridden: string[]
+}
+
+/** Names the fields that differ between the old base and the newly loaded policy. */
+export function describeChanges(before: Draft, mine: Draft, theirs: Draft): TheirChanges {
+  const result: TheirChanges = { changed: [], overridden: [] }
+  const scalar = <T>(label: string, b: T, m: T, t: T) => {
+    if (b === t) return
+    result.changed.push(label)
+    if (m !== b && m !== t) result.overridden.push(label)
+  }
+  const list = <T>(label: string, b: T[], t: T[], same: (x: T, y: T) => boolean) => {
+    const added = t.filter((x) => !b.some((y) => same(x, y))).length
+    const removed = b.filter((x) => !t.some((y) => same(x, y))).length
+    if (added + removed > 0) result.changed.push(`${label} (${added} added, ${removed} removed)`)
+  }
+  scalar('PII anonymization', before.enabled, mine.enabled, theirs.enabled)
+  for (const { key, label } of RULES) {
+    scalar(label, before.rules[key], mine.rules[key], theirs.rules[key])
+  }
+  list('Always-mask terms', before.alwaysMask, theirs.alwaysMask, sameTerm)
+  list('Never-mask words', before.neverMask, theirs.neverMask, sameWord)
+  scalar('Minimum confidence', before.minScore, mine.minScore, theirs.minScore)
+  scalar(
+    'Confidence for everyday words',
+    before.commonWordMinScore,
+    mine.commonWordMinScore,
+    theirs.commonWordMinScore,
+  )
+  scalar('Context rule', before.contextRule, mine.contextRule, theirs.contextRule)
+  return result
+}
+
 /** Why a term cannot be added, or undefined. The message never echoes the term. */
 export function termError(term: string, count: number, duplicate: boolean): string | undefined {
   if (term === '') return 'Enter a term.'

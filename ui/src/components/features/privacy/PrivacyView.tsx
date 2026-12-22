@@ -70,7 +70,7 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
               description="This policy is kept but ignored without a license. The global configuration applies."
             />
           )}
-          <EffectivePolicy view={data.effective} />
+          <EffectivePolicy view={data.effective} modelDetection={data.model_detection} />
         </>
       )}
     </div>
@@ -92,7 +92,7 @@ export function PrivacyReadOnly({ scope, id }: { scope: PIIScope; id: string }) 
   return (
     <div className="max-w-3xl space-y-6">
       {!data.active && <Upgrade />}
-      <EffectivePolicy view={data.effective} />
+      <EffectivePolicy view={data.effective} modelDetection={data.model_detection} />
     </div>
   )
 }

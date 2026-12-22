@@ -13,7 +13,7 @@ export interface TabsProps {
 
 export function Tabs({ tabs }: TabsProps) {
   return (
-    <div className="inline-flex gap-1 rounded-lg bg-bg-tertiary p-1 mb-6">
+    <div className="inline-flex flex-wrap gap-1 rounded-lg bg-bg-tertiary p-1 mb-6">
       {tabs.map(tab => (
         <NavLink
           key={tab.path}
