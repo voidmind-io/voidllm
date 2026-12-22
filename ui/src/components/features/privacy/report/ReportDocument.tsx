@@ -168,9 +168,10 @@ function Detectors({ report }: { report: PIIReport }) {
             ...text<FormatOnly>('condition', d.condition, (r) => d.conditionItem(r.active_when_off)),
             width: 'w-2/5',
           },
-          text('state', d.state, (r) =>
-            detectors.active_format_only.includes(r.id) ? <strong>{d.active}</strong> : d.inactive,
-          ),
+          text('state', d.state, (r) => {
+            if (!policy.enabled.value) return d.pseudonymizationOff
+            return detectors.active_format_only.includes(r.id) ? <strong>{d.active}</strong> : d.inactive
+          }),
         ]}
         data={detectors.format_only}
         keyExtractor={(r) => r.id}
@@ -277,11 +278,23 @@ function Models({ report }: { report: PIIReport }) {
   )
 }
 
-function additions(team: PIIReportTeam): string[] {
+/** True when a rule family the team adds stops a detector that runs for the organization. */
+function stopsShapeDetectors(team: PIIReportTeam, report: PIIReport): boolean {
+  const { active_format_only, format_only } = report.detectors
+  return (
+    report.policy.enabled.value &&
+    format_only.some(
+      (d) => active_format_only.includes(d.id) && d.active_when_off.some((f) => team.enables_rules.includes(f)),
+    )
+  )
+}
+
+function additions(team: PIIReportTeam, report: PIIReport): string[] {
   const s = t.teams
   const out: string[] = []
   if (team.enables_pii) out.push(s.turnsOn)
   out.push(...team.enables_rules.map(s.alsoDetects))
+  if (stopsShapeDetectors(team, report)) out.push(s.shapeException)
   if (team.min_score !== undefined) out.push(s.minScore(team.min_score))
   if (team.common_word_min_score !== undefined) out.push(s.commonWordMinScore(team.common_word_min_score))
   if (team.always_mask_added > 0) out.push(s.alwaysMask(team.always_mask_added))
@@ -305,7 +318,7 @@ function Teams({ report }: { report: PIIReport }) {
               { ...text<PIIReportTeam>('team', s.team, t.teamName), width: 'w-2/5' },
               text('enabled', s.state, (row) => (row.enabled ? t.settings.on : t.settings.off)),
               text('adds', s.adds, (row) => {
-                const lines = additions(row)
+                const lines = additions(row, report)
                 if (lines.length === 0) return s.nothing
                 return lines.map((line) => <p key={line}>{line}</p>)
               }),
@@ -367,8 +380,15 @@ function Counts({ report }: { report: PIIReport }) {
 function NameRecognition({ report }: { report: PIIReport }) {
   const n = report.name_recognition
   const s = t.nameModel
-  const facts: [string, ReactNode][] = [[s.model, n.source === 'custom' ? s.custom : (n.model_id ?? s.unnamed)]]
-  if (n.digest) facts.push([s.digest, <span className="font-mono text-xs">{n.digest}</span>])
+  // Only a known kind of source is described by what the server says about it.
+  const catalog = n.source === 'catalog'
+  const model = catalog
+    ? (n.model_id ?? s.unnamed)
+    : n.source === 'custom'
+      ? s.custom
+      : s.unknownSource(n.source ?? '-')
+  const facts: [string, ReactNode][] = [[s.model, model]]
+  if (catalog && n.digest) facts.push([s.digest, <span className="font-mono text-xs">{n.digest}</span>])
   return (
     <Part title={s.title}>
       {!n.configured ? (
@@ -398,6 +418,7 @@ function Method({ report }: { report: PIIReport }) {
             s.bucket(c.time_bucket),
             s.basis(c.model_basis),
             s.accuracy(l.counts),
+            s.inFlight,
             s.stored(c.stored_fields),
             s.retention(c.retention_days),
           ]}
@@ -413,6 +434,7 @@ function Method({ report }: { report: PIIReport }) {
             t.limits.detection,
             t.limits.pseudonymized,
             t.limits.targets(l.targets_basis),
+            t.limits.addresses,
             t.limits.endpoints(l.coverage_endpoints),
             ...(l.wildcard_names_reroutable ? [t.limits.wildcard] : []),
             t.limits.fileUploads(l.file_uploads_covered),

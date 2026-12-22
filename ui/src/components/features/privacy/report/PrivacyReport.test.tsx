@@ -275,8 +275,9 @@ describe('report content', () => {
     const summary = part('Summary')
     expect(summary).toHaveTextContent('5 of 900 models can send unprotected text to an external provider.')
     expect(summary).toHaveTextContent(
-      '7 of 900 models pass unprotected text only to private destinations inside your own network.',
+      '7 of 900 models pass unprotected text only to private addresses.',
     )
+    expect(document.body.textContent).not.toContain('your own network')
     expect(summary).toHaveTextContent('2 models cannot be reached by any request and count as neither.')
     expect(part('Protection per model')).toHaveTextContent('shows 1 of 900 models')
   })
@@ -334,7 +335,7 @@ describe('report content', () => {
     expect(rows[0]).toHaveTextContent('Falls back to: backup')
     expect(rows[1]).toHaveTextContent('Not pseudonymized')
     expect(rows[1]).toHaveTextContent('wildcard')
-    expect(rows[1]).toHaveTextContent('Unprotected destination: 1 private.')
+    expect(rows[1]).toHaveTextContent('Unprotected destination: 1 at a private address.')
     expect(rows[1]).not.toHaveTextContent('1 of 1')
     expect(rows[2]).toHaveTextContent('Not reachable')
     expect(rows[2]).toHaveTextContent('neither as protected nor as unprotected')
@@ -423,7 +424,69 @@ describe('report content', () => {
     await show({
       policy: { ...base.policy, rules: { ...base.policy.rules, german_ids: { value: false, set_by: 'org' } } },
     })
-    expect(part('What is detected besides the settings above')).toHaveTextContent('tax IDs are not detected at all')
+    expect(part('What is detected besides the settings above')).toHaveTextContent(
+      'no built-in rule detects tax IDs. Custom patterns and term lists may still match some.',
+    )
+  })
+
+  it('says how private and external are judged, with or without a field from the server', async () => {
+    await show()
+    expect(part('What this report does not prove')).toHaveTextContent(
+      'An egress proxy behind it or an internal DNS name is not considered.',
+    )
+  })
+
+  const team = (enables_rules: string[]) => ({
+    total: 1,
+    enabling_pii: 0,
+    truncated: false,
+    items: [{ team_id: 't1', name: 'Legal', enabled: true, enables_pii: false, enables_rules, always_mask_added: 0 }],
+  })
+
+  it.each(['checksums', 'german_ids'])('names the exception where a team adds %s', async (family) => {
+    const base = report()
+    const off = { value: false, set_by: 'org' } as const
+    await show({
+      policy: { ...base.policy, rules: { ...base.policy.rules, checksums: off, german_ids: off } },
+      detectors: { ...base.detectors, active_format_only: ['card_digit_run', 'tax_id_digit_run'] },
+      teams: team([family]),
+    })
+    const teams = part('Teams with their own policy')
+    expect(teams).toHaveTextContent('Exception: with this, the detectors that only look at the shape')
+    expect(teams).not.toHaveTextContent('never')
+  })
+
+  it('names no exception where nothing is replaced', async () => {
+    await show({ teams: team(['checksums']) })
+    expect(part('Teams with their own policy')).not.toHaveTextContent('Exception')
+  })
+
+  it('shows no detector as running while pseudonymization is off', async () => {
+    const base = report()
+    await show({
+      policy: { ...base.policy, enabled: { value: false, set_by: 'global' } },
+      detectors: { ...base.detectors, active_format_only: ['card_digit_run', 'tax_id_digit_run'] },
+    })
+    const rows = within(part('What is detected besides the settings above')).getAllByRole('row').slice(1)
+    for (const row of rows) expect(row).toHaveTextContent('Not running: pseudonymization is off')
+    expect(rows[1]).toHaveTextContent('that does not start with 0')
+  })
+
+  it('shows an unknown model source as unknown', async () => {
+    await show({ name_recognition: { configured: true, source: 'remote', model_id: 'abc', digest: 'sha256:abc' } })
+    const model = part('Name recognition model')
+    expect(model).toHaveTextContent('Unknown kind of model (reported as: remote)')
+    expect(model).not.toHaveTextContent('abc')
+  })
+
+  it('says that counts can still arrive', async () => {
+    await show()
+    expect(part('What is counted')).toHaveTextContent('can appear in a later export')
+  })
+
+  it('labels the token counting endpoint', async () => {
+    await show({ limits: { ...report().limits, coverage_endpoints: ['messages/count_tokens'] } })
+    expect(part('What this report does not prove')).toHaveTextContent('Anthropic token counting')
   })
 
   it('says when the exempted words change nothing', async () => {

@@ -49,7 +49,7 @@ const reasons: Record<string, string> = {
   partial: 'For some destinations VoidLLM sends the text unchanged.',
   pii_disabled: 'Pseudonymization is switched off.',
   model_private:
-    'Private destination: VoidLLM does not pseudonymize there unless the server configuration turns it on.',
+    'Private address: VoidLLM does not pseudonymize for it unless the server configuration turns it on.',
   pii_filter_off: 'Pseudonymization is switched off for this destination in the server configuration.',
   mixed_off: 'VoidLLM pseudonymizes for none of the destinations, for different reasons.',
   no_target:
@@ -68,6 +68,7 @@ const endpoints: Record<string, string> = {
   'images/generations': 'image generation',
   'audio/speech': 'speech',
   messages: 'Anthropic Messages',
+  'messages/count_tokens': 'Anthropic token counting',
   responses: 'Responses',
 }
 
@@ -91,7 +92,7 @@ const alwaysOn: Record<string, string> = {
 
 const formatOnly: Record<string, string> = {
   card_digit_run: 'Every run of 13 to 19 digits counts as a payment card number, without any check',
-  tax_id_digit_run: 'Every 11 digit number counts as a tax ID, without any check',
+  tax_id_digit_run: 'Every 11 digit number that does not start with 0 counts as a tax ID, without any check',
 }
 
 const dateErrors: Record<'from' | 'to', Partial<Record<DateError, string>>> = {
@@ -161,7 +162,7 @@ export const en = {
     external: (n: number, total: number) =>
       `${num(n)} of ${count(total, 'model')} can send unprotected text to an external provider.`,
     privateOnly: (n: number, total: number) =>
-      `${num(n)} of ${count(total, 'model')} ${n === 1 ? 'passes' : 'pass'} unprotected text only to private destinations inside your own network.`,
+      `${num(n)} of ${count(total, 'model')} ${n === 1 ? 'passes' : 'pass'} unprotected text only to private addresses.`,
     notReachable: (n: number) =>
       `${count(n, 'model')} cannot be reached by any request and ${n === 1 ? 'counts' : 'count'} as neither.`,
     replaced: (n: number, partial: boolean) =>
@@ -204,7 +205,7 @@ export const en = {
     alwaysOn: 'Always detected where pseudonymization is on',
     alwaysOnItem: (id: string) => lookup(alwaysOn, id, raw),
     formatOnlyNote:
-      'Some detectors only look at the shape of a number. They run while the settings named are off.',
+      'Some detectors only look at the shape of a number. They run where pseudonymization is on and the settings named are off.',
     detector: 'Detector',
     condition: 'Runs only while off',
     state: 'Organization settings',
@@ -212,7 +213,9 @@ export const en = {
     conditionItem: (families: string[]) => list(families.map(rule)),
     active: 'Running',
     inactive: 'Not running',
-    noTaxIds: 'With these settings, tax IDs are not detected at all.',
+    pseudonymizationOff: 'Not running: pseudonymization is off',
+    noTaxIds:
+      'With these settings, no built-in rule detects tax IDs. Custom patterns and term lists may still match some.',
     customPatterns: 'Custom patterns in the server configuration',
     packs: 'Word lists shipped with VoidLLM',
     pack: (id: string) => lookup(packs, id, raw),
@@ -224,7 +227,7 @@ export const en = {
 
   models: {
     title: 'Protection per model',
-    note: 'A destination is a configured server or provider that a request to the model can reach, fallbacks included. Models that can send unprotected text to an external provider are listed first, then those that do so only inside your network, then those no request can reach. Pseudonymized means that VoidLLM checks the text and replaces what it detects, not that every personal value is found.',
+    note: 'A destination is a configured server or provider that a request to the model can reach, fallbacks included. Models that can send unprotected text to an external provider are listed first, then those that do so only to private addresses, then those no request can reach. Pseudonymized means that VoidLLM checks the text and replaces what it detects, not that every personal value is found.',
     truncated: (shown: number, total: number) =>
       `This list shows ${num(shown)} of ${num(total)} models. The numbers in the summary cover all of them.`,
     empty: 'No models are available to this organization.',
@@ -241,7 +244,7 @@ export const en = {
     where: (external: number, internal: number) => {
       const parts: string[] = []
       if (external > 0) parts.push(`${num(external)} external`)
-      if (internal > 0) parts.push(`${num(internal)} private`)
+      if (internal > 0) parts.push(`${num(internal)} at ${internal === 1 ? 'a private address' : 'private addresses'}`)
       return `Unprotected ${external + internal === 1 ? 'destination' : 'destinations'}: ${parts.join(', ')}.`
     },
     ifTeam: (value: string) => `Where a team turns pseudonymization on: ${coverage(value)}.`,
@@ -250,7 +253,10 @@ export const en = {
   teams: {
     title: 'Teams with their own policy',
     none: 'No team has its own policy in force. Every team follows the organization settings.',
-    note: 'A team can only be stricter than the organization, never more lenient.',
+    note: 'A team policy adds settings on top of the organization policy.',
+    // Known exception: a rule family a team adds replaces the shape-only detectors.
+    shapeException:
+      'Exception: with this, the detectors that only look at the shape of a number stop running for the team, so some numbers may no longer be replaced.',
     truncated: (shown: number, total: number) => `This list shows ${num(shown)} of ${num(total)} teams.`,
     team: 'Team',
     state: 'Pseudonymization',
@@ -287,6 +293,7 @@ export const en = {
     none: 'No model for recognizing names is set up. Names are only found by rules and word lists.',
     model: 'Model',
     custom: 'A model provided by the operator of this installation',
+    unknownSource: (source: string) => `Unknown kind of model (reported as: ${source})`,
     unnamed: 'Not named by the server',
     digest: 'Digest',
     note: 'This says that the model is set up, not that it was running during the period.',
@@ -327,6 +334,8 @@ export const en = {
         value,
         (v) => `The server describes the accuracy of the counts as: ${v}.`,
       ),
+    inFlight:
+      'Requests still being processed when this report was made are not counted yet and can appear in a later export.',
     stored: (fields: string[]) => {
       const names: Record<string, string> = {
         org_id: 'organization',
@@ -374,6 +383,8 @@ export const en = {
         basis,
         (v) => `The server describes the basis of the destinations as: ${v}.`,
       ),
+    addresses:
+      'Private or external is judged only by the address in the configured URL. An egress proxy behind it or an internal DNS name is not considered.',
     endpoints: (paths: string[]) =>
       `The status of a model covers these text endpoints: ${list(paths.map((p) => lookup(endpoints, p, raw)))}. It says nothing about others.`,
     wildcard:

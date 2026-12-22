@@ -104,7 +104,7 @@ export interface PIIReport {
   }
   name_recognition: {
     configured: boolean
-    source?: 'catalog' | 'custom'
+    source?: 'catalog' | 'custom' | (string & {})
     model_id?: string
     digest?: string
   }
