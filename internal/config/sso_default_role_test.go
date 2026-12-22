@@ -13,20 +13,22 @@ import (
 // mapped to member and is reported by a startup warning, while unknown values
 // are rejected once SSO is enabled.
 func TestSSODefaultRole(t *testing.T) {
+	const legacyWarn = "no longer an organization role"
 	// Not parallel: the test swaps the default slog logger to capture the warning.
 	tests := []struct {
 		name     string
 		sso      string
 		wantRole string
-		wantWarn bool
+		wantWarn string
 		wantErr  bool
 	}{
-		{"unset defaults to member", "  sso:\n    enabled: false\n", "member", false, false},
-		{"member", "  sso:\n    enabled: true\n    issuer: https://idp.example.com\n    client_id: id\n    client_secret: secret\n    redirect_url: https://app.example.com/cb\n    default_role: member\n", "member", false, false},
-		{"team_admin maps to member with a warning", "  sso:\n    enabled: true\n    issuer: https://idp.example.com\n    client_id: id\n    client_secret: secret\n    redirect_url: https://app.example.com/cb\n    default_role: team_admin\n", "member", true, false},
-		{"team_admin with sso disabled still maps", "  sso:\n    enabled: false\n    default_role: team_admin\n", "member", true, false},
-		{"org_admin is rejected in YAML", "  sso:\n    enabled: true\n    issuer: https://idp.example.com\n    client_id: id\n    client_secret: secret\n    redirect_url: https://app.example.com/cb\n    default_role: org_admin\n", "", false, true},
-		{"unknown role is rejected", "  sso:\n    enabled: true\n    issuer: https://idp.example.com\n    client_id: id\n    client_secret: secret\n    redirect_url: https://app.example.com/cb\n    default_role: owner\n", "", false, true},
+		{"unset defaults to member", "  sso:\n    enabled: false\n", "member", "", false},
+		{"member", "  sso:\n    enabled: true\n    issuer: https://idp.example.com\n    client_id: id\n    client_secret: secret\n    redirect_url: https://app.example.com/cb\n    default_role: member\n", "member", "", false},
+		{"team_admin maps to member with a warning", "  sso:\n    enabled: true\n    issuer: https://idp.example.com\n    client_id: id\n    client_secret: secret\n    redirect_url: https://app.example.com/cb\n    default_role: team_admin\n", "member", legacyWarn, false},
+		{"team_admin with sso disabled still maps", "  sso:\n    enabled: false\n    default_role: team_admin\n", "member", legacyWarn, false},
+		{"org_admin is rejected in YAML", "  sso:\n    enabled: true\n    issuer: https://idp.example.com\n    client_id: id\n    client_secret: secret\n    redirect_url: https://app.example.com/cb\n    default_role: org_admin\n", "", "", true},
+		{"non-member role with sso disabled warns", "  sso:\n    enabled: false\n    default_role: org_admin\n", "org_admin", "rejected once SSO is enabled", false},
+		{"unknown role is rejected", "  sso:\n    enabled: true\n    issuer: https://idp.example.com\n    client_id: id\n    client_secret: secret\n    redirect_url: https://app.example.com/cb\n    default_role: owner\n", "", "", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -49,8 +51,11 @@ func TestSSODefaultRole(t *testing.T) {
 			if cfg.Settings.SSO.DefaultRole != tc.wantRole {
 				t.Errorf("DefaultRole = %q, want %q", cfg.Settings.SSO.DefaultRole, tc.wantRole)
 			}
-			if warned := strings.Contains(logs.String(), "no longer an organization role"); warned != tc.wantWarn {
-				t.Errorf("warning logged = %v, want %v; logs: %s", warned, tc.wantWarn, logs.String())
+			if tc.wantWarn == "" && logs.Len() != 0 {
+				t.Errorf("unexpected log output: %s", logs.String())
+			}
+			if tc.wantWarn != "" && !strings.Contains(logs.String(), tc.wantWarn) {
+				t.Errorf("warning %q not logged; logs: %s", tc.wantWarn, logs.String())
 			}
 		})
 	}

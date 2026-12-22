@@ -113,7 +113,7 @@ func (d *DB) ListUserBudgets(ctx context.Context, orgID, userID string, limit in
 
 // KeyBudgetFilter selects which limited keys ListKeysWithBudgets returns.
 type KeyBudgetFilter struct {
-	// All returns every limited key of the org and ignores UserID and TeamID.
+	// All returns every limited key of the org and ignores UserID and TeamIDs.
 	All bool
 	// UserID selects the keys owned by this user.
 	UserID string

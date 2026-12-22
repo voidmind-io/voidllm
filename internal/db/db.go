@@ -15,6 +15,10 @@ import (
 type DB struct {
 	sql     *sql.DB
 	dialect Dialect
+	// guardWindowHook, when set by a test, runs inside the last-admin guard
+	// right after the admin count and before the write, so a test can force
+	// concurrent changes to overlap there.
+	guardWindowHook func()
 }
 
 // Open opens and configures a database connection from cfg.

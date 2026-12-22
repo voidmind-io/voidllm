@@ -184,9 +184,10 @@ func (h *Handler) teamCaller(c fiber.Ctx) (*auth.KeyInfo, bool) {
 	return keyInfo, true
 }
 
-// keyBoundTo reports whether a person's key may act on team teamID: a key
-// bound to a team (a user key with a team_id) acts for that team only, a
-// session key (no team) acts for every team of its user.
+// keyBoundTo reports whether a person's key administers team teamID: a key
+// bound to a team administers that team only; member-level reads follow the
+// owner's memberships. A session key (no team) administers every team its user
+// does.
 func keyBoundTo(keyInfo *auth.KeyInfo, teamID string) bool {
 	return keyInfo.TeamID == "" || keyInfo.TeamID == teamID
 }

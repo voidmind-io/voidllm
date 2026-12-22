@@ -569,10 +569,8 @@ func (d *DB) DeleteTeamMembershipAndRevokeKeys(ctx context.Context, id, userID, 
 	p := d.dialect.Placeholder
 	var hashes []string
 	err := d.WithTx(ctx, func(q Querier) error {
-		if keepLastAdmin {
-			if guardErr := d.guardLastTeamAdmin(ctx, q, id); guardErr != nil {
-				return guardErr
-			}
+		if guardErr := d.guardLastTeamAdmin(ctx, q, id, keepLastAdmin); guardErr != nil {
+			return guardErr
 		}
 		result, err := q.ExecContext(ctx, "DELETE FROM team_memberships WHERE id = "+p(1), id)
 		if err != nil {

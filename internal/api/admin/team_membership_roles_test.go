@@ -3,6 +3,7 @@ package admin_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -438,5 +439,97 @@ func TestTeamAdmin_ScopesAcrossAdministeredTeams(t *testing.T) {
 	status, raw = w.do(t, "GET", keyItemURL(w.org.ID, keyY.ID), w.adminXKey, nil)
 	if status != http.StatusOK {
 		t.Errorf("GET team key of the second administered team: status = %d, want 200; body %s", status, raw)
+	}
+}
+
+// TestDeleteOrgMembership_RemovesTeamMemberships checks that leaving an org
+// takes the user's team memberships and team-bound keys of that org along, so a
+// phantom admin does not satisfy the last-admin rule and no team role comes
+// back when the user is added to the org again.
+func TestDeleteOrgMembership_RemovesTeamMemberships(t *testing.T) {
+	t.Parallel()
+	w := newTeamRoleWorld(t, "orgleave")
+	ctx := context.Background()
+	second := w.target
+	mustCreateTeamMembership(t, w.database, w.teamX.ID, second.ID, auth.RoleTeamAdmin)
+	bound := mustCreateAPIKeyDirect(t, w.database, w.org.ID, &w.teamX.ID, &second.ID, second.ID, 0)
+
+	orgMembers, err := w.database.ListOrgMemberships(ctx, w.org.ID, "", 100)
+	if err != nil {
+		t.Fatalf("ListOrgMemberships: %v", err)
+	}
+	var orgMembershipID string
+	for _, m := range orgMembers {
+		if m.UserID == second.ID {
+			orgMembershipID = m.ID
+		}
+	}
+	status, raw := w.do(t, "DELETE", "/api/v1/orgs/"+w.org.ID+"/members/"+orgMembershipID, w.orgAdminKey, nil)
+	if status != http.StatusNoContent {
+		t.Fatalf("delete org membership: status = %d; body %s", status, raw)
+	}
+
+	if _, err := w.database.GetTeamMemberRole(ctx, second.ID, w.teamX.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("team membership after leaving the org: error = %v, want ErrNotFound", err)
+	}
+	if got, err := w.database.GetAPIKey(ctx, bound.ID); err == nil && got.DeletedAt == nil {
+		t.Error("the team-bound key of the removed member is still active")
+	}
+	own := w.membershipID(t, w.teamX.ID, w.adminX.ID)
+	status, raw = w.do(t, "PATCH", teamMemberItemURL(w.org.ID, w.teamX.ID, own), w.adminXKey, map[string]any{"role": "member"})
+	if status != http.StatusConflict {
+		t.Errorf("the remaining admin demotes itself: status = %d, want 409 (a phantom admin must not count); body %s", status, raw)
+	}
+
+	mustCreateMembership(t, w.database, w.org.ID, second.ID, auth.RoleMember)
+	if _, err := w.database.GetTeamMemberRole(ctx, second.ID, w.teamX.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("team role after re-adding to the org: error = %v, want ErrNotFound", err)
+	}
+}
+
+// TestTeamBoundKeyCannotManageOwnersOtherKeys checks that a user key bound to a
+// team manages only itself and keys with the same binding: the owner's unbound
+// keys and keys of other teams stay out of reach for rotate, update and delete.
+func TestTeamBoundKeyCannotManageOwnersOtherKeys(t *testing.T) {
+	t.Parallel()
+	w := newTeamRoleWorld(t, "bindescape")
+	owner := w.adminX
+	mustCreateTeamMembership(t, w.database, w.teamY.ID, owner.ID, auth.RoleMember)
+	unbound := mustCreateAPIKeyDirect(t, w.database, w.org.ID, nil, &owner.ID, owner.ID, 0)
+	otherTeam := mustCreateAPIKeyDirect(t, w.database, w.org.ID, &w.teamY.ID, &owner.ID, owner.ID, 0)
+	sameTeam := mustCreateAPIKeyDirect(t, w.database, w.org.ID, &w.teamX.ID, &owner.ID, owner.ID, 0)
+
+	boundToX := func() string {
+		return addTestKeyInfo(t, w.keyCache, auth.KeyInfo{
+			KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, ID: "bound-x", OrgID: w.org.ID, UserID: owner.ID, TeamID: w.teamX.ID,
+		})
+	}
+	for name, target := range map[string]*db.APIKey{"unbound key": unbound, "key of another team": otherTeam} {
+		if status, raw := w.do(t, "POST", rotateKeyURL(w.org.ID, target.ID), boundToX(), nil); status != http.StatusNotFound && status != http.StatusForbidden {
+			t.Errorf("rotate %s: status = %d, want 403 or 404; body %s", name, status, raw)
+		}
+		if status, raw := w.do(t, "PATCH", keyItemURL(w.org.ID, target.ID), boundToX(), map[string]any{"name": "moved"}); status != http.StatusNotFound && status != http.StatusForbidden {
+			t.Errorf("patch %s: status = %d, want 403 or 404; body %s", name, status, raw)
+		}
+		if status, raw := w.do(t, "DELETE", keyItemURL(w.org.ID, target.ID), boundToX(), nil); status != http.StatusNotFound && status != http.StatusForbidden {
+			t.Errorf("delete %s: status = %d, want 403 or 404; body %s", name, status, raw)
+		}
+		got, err := w.database.GetAPIKey(context.Background(), target.ID)
+		if err != nil || got.DeletedAt != nil || got.Name != target.Name || got.ExpiresAt != nil {
+			t.Errorf("%s changed: err=%v key=%+v", name, err, got)
+		}
+	}
+	if status, raw := w.do(t, "PATCH", keyItemURL(w.org.ID, sameTeam.ID), boundToX(), map[string]any{"name": "renamed"}); status != http.StatusOK {
+		t.Errorf("patch a key with the same binding: status = %d, want 200; body %s", status, raw)
+	}
+	if status, raw := w.do(t, "POST", rotateKeyURL(w.org.ID, sameTeam.ID), boundToX(), nil); status != http.StatusOK {
+		t.Errorf("rotate a key with the same binding: status = %d, want 200; body %s", status, raw)
+	}
+	// Unbound keys of the owner keep their rights over all of the owner's keys.
+	unboundCaller := addTestKeyInfo(t, w.keyCache, auth.KeyInfo{
+		KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, ID: "unbound-caller", OrgID: w.org.ID, UserID: owner.ID,
+	})
+	if status, raw := w.do(t, "PATCH", keyItemURL(w.org.ID, otherTeam.ID), unboundCaller, map[string]any{"name": "ok"}); status != http.StatusOK {
+		t.Errorf("unbound key patches another own key: status = %d, want 200; body %s", status, raw)
 	}
 }

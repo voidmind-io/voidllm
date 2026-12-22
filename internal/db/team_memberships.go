@@ -163,8 +163,8 @@ func (d *DB) UpdateTeamMembership(ctx context.Context, id string, params UpdateT
 
 	var m *TeamMembership
 	err := d.WithTx(ctx, func(q Querier) error {
-		if params.KeepLastAdmin && *params.Role != "team_admin" {
-			if guardErr := d.guardLastTeamAdmin(ctx, q, id); guardErr != nil {
+		if *params.Role != "team_admin" {
+			if guardErr := d.guardLastTeamAdmin(ctx, q, id, params.KeepLastAdmin); guardErr != nil {
 				return guardErr
 			}
 		}
@@ -268,26 +268,40 @@ func (d *DB) ListAdminTeamIDs(ctx context.Context, userID, orgID string) ([]stri
 	return ids, nil
 }
 
-// guardLastTeamAdmin fails with ErrLastTeamAdmin when the membership id is a
-// team_admin membership and the only one of its team. It must run inside the
-// transaction of the change it protects: it locks the team row (PostgreSQL;
-// SQLite's single writer already serializes transactions) so two concurrent
-// changes cannot both see a second admin, then reads the membership and counts
-// the team's admins under that lock. It returns ErrNotFound when the
-// membership does not exist.
-func (d *DB) guardLastTeamAdmin(ctx context.Context, q Querier, membershipID string) error {
+// lockTeam takes a row lock on the team (PostgreSQL; SQLite's single writer
+// already serializes transactions) so changes to the team's admin memberships
+// run one after another. Every write that can remove a team_admin takes it,
+// guarded or not.
+func (d *DB) lockTeam(ctx context.Context, q Querier, teamID string) error {
+	if _, isPostgres := d.dialect.(PostgresDialect); !isPostgres {
+		return nil
+	}
+	var locked string
+	if err := q.QueryRowContext(ctx,
+		"SELECT id FROM teams WHERE id = "+d.dialect.Placeholder(1)+" FOR UPDATE", teamID).Scan(&locked); err != nil {
+		return fmt.Errorf("lock team %s: %w", teamID, translateError(err))
+	}
+	return nil
+}
+
+// guardLastTeamAdmin runs before a write that may demote or remove the
+// membership id. It always takes the team lock, so guarded and unguarded
+// (org admin) writes serialize. When enforce is set it fails with
+// ErrLastTeamAdmin if the membership is a team_admin one and the only one of
+// its team. It must run inside the transaction of the write it protects.
+// It returns ErrNotFound when the membership does not exist.
+func (d *DB) guardLastTeamAdmin(ctx context.Context, q Querier, membershipID string, enforce bool) error {
 	p := d.dialect.Placeholder
 	var teamID string
 	if err := q.QueryRowContext(ctx,
 		"SELECT team_id FROM team_memberships WHERE id = "+p(1), membershipID).Scan(&teamID); err != nil {
 		return fmt.Errorf("guard last team admin: %w", translateError(err))
 	}
-	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
-		var locked string
-		if err := q.QueryRowContext(ctx,
-			"SELECT id FROM teams WHERE id = "+p(1)+" FOR UPDATE", teamID).Scan(&locked); err != nil {
-			return fmt.Errorf("guard last team admin: lock team: %w", translateError(err))
-		}
+	if err := d.lockTeam(ctx, q, teamID); err != nil {
+		return err
+	}
+	if !enforce {
+		return nil
 	}
 	var role string
 	if err := q.QueryRowContext(ctx,
@@ -302,6 +316,9 @@ func (d *DB) guardLastTeamAdmin(ctx context.Context, q Querier, membershipID str
 		"SELECT COUNT(*) FROM team_memberships WHERE team_id = "+p(1)+" AND role = 'team_admin'",
 		teamID).Scan(&admins); err != nil {
 		return fmt.Errorf("guard last team admin: count: %w", translateError(err))
+	}
+	if d.guardWindowHook != nil {
+		d.guardWindowHook()
 	}
 	if admins <= 1 {
 		return ErrLastTeamAdmin

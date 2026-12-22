@@ -52,12 +52,23 @@ func (e *matrixEnv) filler(team *db.Team) string {
 	return mustCreateTeamMembership(e.t, e.f.database, team.ID, u.ID, auth.RoleMember).ID
 }
 
+// newOrgUser creates a user who belongs to the org and no team.
+func (e *matrixEnv) newOrgUser() *db.User {
+	e.t.Helper()
+	e.nextID++
+	u := mustCreateUser(e.t, e.f.database, fmt.Sprintf("matrix-new-%d@example.com", e.nextID), "New")
+	mustCreateOrgMembership(e.t, e.f.database, e.f.org.ID, u.ID, auth.RoleMember)
+	return u
+}
+
 // teamRoute is one team-scoped route the matrix covers.
 type teamRoute struct {
 	name   string
 	method string
 	path   func(e *matrixEnv, team *db.Team) string
 	body   any
+	// bodyFn, when set, builds the body per request instead of body.
+	bodyFn func(e *matrixEnv, team *db.Team) any
 	// ok is the status an authorized caller gets.
 	ok int
 	// memberReads is true for read routes a plain team member may use.
@@ -89,15 +100,24 @@ func teamRoutes() []teamRoute {
 	}
 	return []teamRoute{
 		{name: "PATCH team", method: "PATCH", path: orgTeam(""), body: map[string]any{"name": "Renamed"}, ok: 200},
-		{name: "POST members", method: "POST", path: orgTeam("/members"), body: map[string]any{"user_id": "nobody", "role": "member"}, ok: 400},
+		{name: "POST members", method: "POST", path: orgTeam("/members"), ok: 201, bodyFn: func(e *matrixEnv, _ *db.Team) any {
+			return map[string]any{"user_id": e.newOrgUser().ID, "role": "member"}
+		}},
 		{name: "GET members", method: "GET", path: orgTeam("/members"), ok: 200},
 		{name: "PATCH member", method: "PATCH", path: member, body: map[string]any{"role": "member"}, ok: 200},
+		{name: "PATCH member promote", method: "PATCH", path: member, body: map[string]any{"role": "team_admin"}, ok: 200},
 		{name: "DELETE member", method: "DELETE", path: member, ok: 204},
 		{name: "GET model-access", method: "GET", path: orgTeam("/model-access"), ok: 200},
 		{name: "PUT model-access", method: "PUT", path: orgTeam("/model-access"), body: map[string]any{"models": []string{}}, ok: 200},
 		{name: "GET mcp-access", method: "GET", path: orgTeam("/mcp-access"), ok: 200},
 		{name: "PUT mcp-access", method: "PUT", path: orgTeam("/mcp-access"), body: map[string]any{"servers": []string{}}, ok: 200},
-		{name: "POST mcp-servers", method: "POST", path: orgTeam("/mcp-servers"), body: map[string]any{}, ok: 400},
+		{name: "POST mcp-servers", method: "POST", path: orgTeam("/mcp-servers"), ok: 201, bodyFn: func(e *matrixEnv, _ *db.Team) any {
+			e.nextID++
+			return map[string]any{
+				"name": fmt.Sprintf("Matrix %d", e.nextID), "alias": fmt.Sprintf("matrix-%d", e.nextID),
+				"url": "https://mcp.example.com/mcp", "auth_type": "none",
+			}
+		}},
 		{name: "GET mcp-servers", method: "GET", path: orgTeam("/mcp-servers"), ok: 200, memberReads: true},
 		{name: "GET pii-policy", method: "GET", path: teamOnly("/pii-policy"), ok: 200},
 		{name: "PUT pii-policy", method: "PUT", path: teamOnly("/pii-policy"), body: map[string]any{"enabled": true}, ok: 200},
@@ -214,7 +234,12 @@ func TestTeamRoleMatrix(t *testing.T) {
 				team  *db.Team
 				want  string
 			}{{"X", teamX, wantX}, {"Y", teamY, wantY}} {
-				status, raw := doJSONBody(t, f.app, r.method, r.path(env, tc.team), c.token(), r.body)
+				path := r.path(env, tc.team)
+				body := r.body
+				if r.bodyFn != nil {
+					body = r.bodyFn(env, tc.team)
+				}
+				status, raw := doJSONBody(t, f.app, r.method, path, c.token(), body)
 				if got := teamOutcome(status, string(raw), r.ok); got != tc.want {
 					t.Errorf("%s: %s on %s = %s (status %d, %s), want %s", c.name, r.name, tc.label, got, status, raw, tc.want)
 				}

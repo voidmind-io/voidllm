@@ -248,12 +248,27 @@ func canSetKeyLimits(caller *auth.KeyInfo, key *db.APIKey) bool {
 // caller's team_id. The team keys a person sees through their team admin role
 // are decided by Handler.callerSeesKey.
 func apiKeyVisibleToCallerKey(key *db.APIKey, caller *auth.KeyInfo) bool {
-	if caller.UserID != "" && key.UserID != nil && *key.UserID == caller.UserID {
+	if callerOwnsKey(caller, key) {
 		return true
 	}
 	return caller.UserID == "" && auth.HasRole(caller.Role, auth.RoleTeamAdmin) &&
 		key.KeyType == keygen.KeyTypeTeam &&
 		caller.TeamID != "" && key.TeamID != nil && *key.TeamID == caller.TeamID
+}
+
+// callerOwnsKey reports whether key belongs to the caller's user and the caller
+// may manage it. A user key bound to a team manages only itself and keys with
+// the same team binding, so rotation, update and delete cannot move the owner's
+// unbound keys or keys of other teams under it. Session keys, unbound user keys
+// and org admins manage all keys of their user.
+func callerOwnsKey(caller *auth.KeyInfo, key *db.APIKey) bool {
+	if caller.UserID == "" || key.UserID == nil || *key.UserID != caller.UserID {
+		return false
+	}
+	if caller.TeamID == "" || auth.HasRole(caller.Role, auth.RoleOrgAdmin) {
+		return true
+	}
+	return key.TeamID != nil && *key.TeamID == caller.TeamID
 }
 
 // callerSeesKey reports whether key is within the visible scope of a caller
@@ -289,7 +304,7 @@ func (h *Handler) callerSeesKey(c fiber.Ctx, key *db.APIKey, caller *auth.KeyInf
 // keys are never rotatable below org_admin, even when they carry the caller's
 // team_id.
 func canRotateAPIKey(caller *auth.KeyInfo, key *db.APIKey) bool {
-	if caller.UserID != "" && key.UserID != nil && *key.UserID == caller.UserID {
+	if callerOwnsKey(caller, key) {
 		return true
 	}
 	if auth.HasRole(caller.Role, auth.RoleOrgAdmin) {
@@ -1492,7 +1507,7 @@ func (h *Handler) DeleteAPIKey(c fiber.Ctx) error {
 	}
 
 	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
-		if apiKey.UserID == nil || *apiKey.UserID != keyInfo.UserID {
+		if !callerOwnsKey(keyInfo, apiKey) {
 			return apierror.Send(c, fiber.StatusForbidden, "forbidden", "you can only delete your own keys")
 		}
 	}

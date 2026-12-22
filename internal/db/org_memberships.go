@@ -255,8 +255,11 @@ func (d *DB) UpdateOrgMembership(ctx context.Context, id string, params UpdateOr
 	return m, nil
 }
 
-// DeleteOrgMembership permanently removes an org membership by its ID.
-// It returns ErrNotFound if no matching record exists.
+// DeleteOrgMembership permanently removes an org membership by its ID, together
+// with the user's team memberships in teams of that org and the user's active
+// user keys bound to those teams, all in one transaction. The last-admin rule
+// is not enforced here: only org admins remove org memberships. It returns
+// ErrNotFound if no matching record exists.
 func (d *DB) DeleteOrgMembership(ctx context.Context, id string) error {
 	p := d.dialect.Placeholder
 	err := d.WithTx(ctx, func(q Querier) error {
@@ -276,6 +279,10 @@ func (d *DB) DeleteOrgMembership(ctx context.Context, id string) error {
 		}
 		if n == 0 {
 			return ErrNotFound
+		}
+
+		if err := d.removeTeamMembershipsInOrg(ctx, q, userID, orgID); err != nil {
+			return err
 		}
 
 		// The member's personal MCP servers in this org end with the membership.
@@ -330,4 +337,48 @@ func (d *DB) SummarizeOrgMemberships(ctx context.Context, orgID string) (*OrgMem
 		return nil, fmt.Errorf("SummarizeOrgMemberships: %w", err)
 	}
 	return &s, nil
+}
+
+// removeTeamMembershipsInOrg deletes the team memberships of userID in the
+// teams of orgID and soft-deletes the user's active user keys bound to those
+// teams, using q. The teams are locked in ID order first, so the removal
+// serializes with other changes to their admins.
+func (d *DB) removeTeamMembershipsInOrg(ctx context.Context, q Querier, userID, orgID string) error {
+	p := d.dialect.Placeholder
+	rows, err := q.QueryContext(ctx,
+		"SELECT tm.team_id FROM team_memberships tm JOIN teams t ON t.id = tm.team_id"+
+			" WHERE tm.user_id = "+p(1)+" AND t.org_id = "+p(2)+" ORDER BY tm.team_id",
+		userID, orgID)
+	if err != nil {
+		return fmt.Errorf("list team memberships in org: %w", translateError(err))
+	}
+	var teamIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan team membership: %w", err)
+		}
+		teamIDs = append(teamIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate team memberships: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close team memberships: %w", err)
+	}
+	for _, teamID := range teamIDs {
+		if err := d.lockTeam(ctx, q, teamID); err != nil {
+			return err
+		}
+		if _, err := q.ExecContext(ctx,
+			"DELETE FROM team_memberships WHERE user_id = "+p(1)+" AND team_id = "+p(2), userID, teamID); err != nil {
+			return fmt.Errorf("delete team membership: %w", translateError(err))
+		}
+		if _, err := d.revokeTeamKeysOfUser(ctx, q, userID, teamID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

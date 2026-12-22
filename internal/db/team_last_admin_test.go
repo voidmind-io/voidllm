@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestGuardedTeamAdminChangesKeepOneAdmin demotes (or removes) both admins of a
@@ -23,6 +24,28 @@ func TestGuardedTeamAdminChangesKeepOneAdmin(t *testing.T) {
 				for _, email := range []string{"la-a-" + op + "@example.com", "la-b-" + op + "@example.com"} {
 					u := mustCreateUser(t, d, CreateUserParams{Email: email, DisplayName: email})
 					ms = append(ms, mustCreateTeamMembership(t, d, CreateTeamMembershipParams{TeamID: team.ID, UserID: u.ID, Role: "team_admin"}))
+				}
+
+				// Hold each change inside the guard window until both are there,
+				// or give up after a moment: without serialization both see two
+				// admins and both succeed; with it the second one only enters
+				// after the first committed.
+				var (
+					mu      sync.Mutex
+					arrived int
+					both    = make(chan struct{})
+				)
+				d.guardWindowHook = func() {
+					mu.Lock()
+					arrived++
+					if arrived == len(ms) {
+						close(both)
+					}
+					mu.Unlock()
+					select {
+					case <-both:
+					case <-time.After(400 * time.Millisecond):
+					}
 				}
 
 				member := "member"
@@ -94,6 +117,56 @@ func TestGuardedTeamAdminChangesOnlyProtectAdmins(t *testing.T) {
 		}
 		if _, err := d.DeleteTeamMembershipAndRevokeKeys(ctx, "missing", adm.ID, team.ID, true); !errors.Is(err, ErrNotFound) {
 			t.Errorf("guarded delete of a missing membership: error = %v, want ErrNotFound", err)
+		}
+	})
+}
+
+// TestUnguardedTeamAdminChangeTakesTheTeamLock checks on PostgreSQL that an org
+// admin's demotion, which skips the last-admin rule, still waits for the team
+// lock, so it serializes with guarded changes. SQLite has one writer and no
+// row locks, so only PostgreSQL runs it.
+func TestUnguardedTeamAdminChangeTakesTheTeamLock(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		if _, ok := d.dialect.(PostgresDialect); !ok {
+			t.Skip("row locks exist on PostgreSQL only")
+		}
+		ctx := context.Background()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "O", Slug: "lock-o"})
+		team := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "T", Slug: "lock-t"})
+		u := mustCreateUser(t, d, CreateUserParams{Email: "lock-u@example.com", DisplayName: "U"})
+		m := mustCreateTeamMembership(t, d, CreateTeamMembershipParams{TeamID: team.ID, UserID: u.ID, Role: "team_admin"})
+
+		tx, err := d.sql.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if err := d.lockTeam(ctx, tx, team.ID); err != nil {
+			t.Fatalf("lock: %v", err)
+		}
+
+		member := "member"
+		done := make(chan error, 1)
+		go func() {
+			_, err := d.UpdateTeamMembership(ctx, m.ID, UpdateTeamMembershipParams{Role: &member})
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			t.Fatalf("unguarded demotion finished while the team was locked: %v", err)
+		case <-time.After(400 * time.Millisecond):
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("unguarded demotion after unlock: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("unguarded demotion did not finish after the lock was released")
 		}
 	})
 }

@@ -2,6 +2,7 @@ package budgetstatus
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -206,8 +207,8 @@ func (s *callStore) ListKeysWithBudgets(_ context.Context, _ string, f db.KeyBud
 }
 
 // TestLoadSubjectsOneQueryForAllTeams checks that several administered teams
-// are read with one team query and one key query, so the overall cap applies
-// to the whole result and not per team.
+// are read with one team query and one team-key query, plus one query for the
+// caller's own keys, so the cap never applies per team.
 func TestLoadSubjectsOneQueryForAllTeams(t *testing.T) {
 	t.Parallel()
 	store := &callStore{}
@@ -218,11 +219,15 @@ func TestLoadSubjectsOneQueryForAllTeams(t *testing.T) {
 	if len(store.teamCalls) != 1 || len(store.teamCalls[0]) != 3 {
 		t.Errorf("team lookups = %v, want one call with 3 teams", store.teamCalls)
 	}
-	if len(store.keyCalls) != 1 {
-		t.Fatalf("key lookups = %d, want 1", len(store.keyCalls))
+	if len(store.keyCalls) != 2 {
+		t.Fatalf("key lookups = %d, want 2 (own keys, team keys)", len(store.keyCalls))
 	}
-	if f := store.keyCalls[0]; len(f.TeamIDs) != 3 || f.UserID != "u1" || f.Limit != 500 {
-		t.Errorf("key filter = %+v, want 3 teams, user u1 and the overall cap", f)
+	own, team := store.keyCalls[0], store.keyCalls[1]
+	if own.UserID != "u1" || len(own.TeamIDs) != 0 || own.Limit != 500 {
+		t.Errorf("own key filter = %+v, want user u1 without teams and the cap", own)
+	}
+	if team.UserID != "" || len(team.TeamIDs) != 3 || team.Limit != 500 {
+		t.Errorf("team key filter = %+v, want 3 teams without a user and the cap", team)
 	}
 
 	store = &callStore{}
@@ -231,5 +236,51 @@ func TestLoadSubjectsOneQueryForAllTeams(t *testing.T) {
 	}
 	if len(store.teamCalls) != 0 {
 		t.Errorf("a caller without teams must not read teams, got %v", store.teamCalls)
+	}
+}
+
+// capStore returns many teams and team keys next to a few own keys.
+type capStore struct{ subjectStore }
+
+func (capStore) ListTeamsWithBudgets(_ context.Context, _ string, _ []string, _ int) ([]db.Team, error) {
+	var teams []db.Team
+	for i := range 10 {
+		teams = append(teams, db.Team{ID: fmt.Sprintf("team-%02d", i), Name: "t", DailyTokenLimit: 1})
+	}
+	return teams, nil
+}
+
+func (capStore) ListKeysWithBudgets(_ context.Context, _ string, f db.KeyBudgetFilter) ([]db.APIKey, error) {
+	if f.UserID != "" {
+		return []db.APIKey{{ID: "own-1", Name: "own1", DailyTokenLimit: 1}, {ID: "own-2", Name: "own2", DailyTokenLimit: 1}}, nil
+	}
+	var keys []db.APIKey
+	for i := range 10 {
+		keys = append(keys, db.APIKey{ID: fmt.Sprintf("tk-%02d", i), Name: "tk", DailyTokenLimit: 1})
+	}
+	return keys, nil
+}
+
+// TestLoadSubjectsCapKeepsOwnBudgets checks that with more team subjects than
+// the cap, the caller's own user and keys are still included.
+func TestLoadSubjectsCapKeepsOwnBudgets(t *testing.T) {
+	t.Parallel()
+	store := capStore{subjectStore{users: []db.UserBudget{{UserID: "u1", Email: "u@example.com", DailyTokenLimit: 1}}}}
+	v := Visibility{TeamIDs: []string{"t1"}, UserID: "u1", Limit: 6}
+	subjects, err := LoadSubjects(context.Background(), store, "org", v)
+	if err != nil {
+		t.Fatalf("LoadSubjects: %v", err)
+	}
+	if len(subjects) != 6 {
+		t.Fatalf("subjects = %d, want the cap of 6", len(subjects))
+	}
+	got := map[string]bool{}
+	for _, s := range subjects {
+		got[s.Scope+":"+s.ID] = true
+	}
+	for _, want := range []string{"user:u1", "key:own-1", "key:own-2"} {
+		if !got[want] {
+			t.Errorf("own subject %s dropped by the cap: %v", want, got)
+		}
 	}
 }
