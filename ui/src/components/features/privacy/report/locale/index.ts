@@ -15,16 +15,26 @@ export const messages: Record<Language, ReportMessages> = { en, de }
 /** Query parameter that keeps a chosen language. */
 export const LANGUAGE_PARAM = 'lang'
 
-/** The language of the URL, or else the one the browser prefers. */
-export function reportLanguage(param: string | null, preferred: string): Language {
-  const chosen = LANGUAGES.find((language) => language === param)
-  return chosen ?? (preferred.toLowerCase().startsWith('de') ? 'de' : 'en')
+const supported = (tag: string) => LANGUAGES.find((language) => language === tag.toLowerCase())
+
+/**
+ * The language of the URL, or else the first of the browser's preferred
+ * languages that the report is written in, or else English.
+ */
+export function reportLanguage(param: string | null, preferred: readonly string[]): Language {
+  const chosen = supported(param ?? '')
+  if (chosen) return chosen
+  for (const tag of preferred) {
+    const language = supported(tag.split('-')[0])
+    if (language) return language
+  }
+  return 'en'
 }
 
 /** The texts of the report page in the language of its address. */
 export function useReportLanguage(): ReportMessages {
   const [params] = useSearchParams()
-  return messages[reportLanguage(params.get(LANGUAGE_PARAM), navigator.languages[0] ?? navigator.language)]
+  return messages[reportLanguage(params.get(LANGUAGE_PARAM), navigator.languages)]
 }
 
 /** Hands the texts down to the parts of the report. */

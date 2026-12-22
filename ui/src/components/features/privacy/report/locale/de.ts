@@ -193,7 +193,7 @@ export const de: ReportMessages = {
     busy: 'Wird geladen',
     // The server words its errors in English only.
     csvFailed: () => 'Die CSV-Datei konnte nicht heruntergeladen werden.',
-    upgradeHeadline: 'Diese Funktion erfordert ein Pro- oder Enterprise-Abonnement',
+    upgradeHeadline: 'Diese Funktion erfordert eine Pro- oder Enterprise-Lizenz',
     learnMore: 'Mehr erfahren',
     language: 'Sprache des Berichts',
     documentTitle: (org: string, from: string, lastDay: string) =>
@@ -233,7 +233,7 @@ export const de: ReportMessages = {
     on: 'Die Pseudonymisierung ist für die Organisation eingeschaltet.',
     off: 'Die Pseudonymisierung ist für die Organisation ausgeschaltet. VoidLLM sendet Text unverändert an die Modelle.',
     offWithTeams: (teams: number) =>
-      `Die Pseudonymisierung ist für die Organisation ausgeschaltet. ${count(teams, 'Team schaltet sie für die eigenen Anfragen ein', 'Teams schalten sie für ihre eigenen Anfragen ein')}.`,
+      `Die Pseudonymisierung ist für die Organisation ausgeschaltet. ${count(teams, 'Team schaltet sie für seine eigenen Anfragen ein', 'Teams schalten sie für ihre eigenen Anfragen ein')}.`,
     noModels: 'Dieser Organisation stehen keine Modelle zur Verfügung.',
     external: (n: number, total: number) =>
       `${num(n)} von ${count(total, 'Modell', 'Modellen')} ${n === 1 ? 'kann' : 'können'} ungeschützten Text an einen externen Anbieter senden.`,
@@ -309,7 +309,7 @@ export const de: ReportMessages = {
     type: (value: string) => lookup(modelTypes, value, raw),
     status: 'Status',
     explanation: 'Erläuterung',
-    wildcard: 'Platzhalter: jeder Modellname, der zu diesem Muster passt',
+    wildcard: 'Platzhaltereintrag: jeder Modellname, der zu diesem Muster passt',
     fallbacks: (names: string[]) => `Weicht aus auf: ${names.join(', ')}`,
     coverage,
     reason,
@@ -402,7 +402,7 @@ export const de: ReportMessages = {
       lookup(
         {
           configured_model_entry:
-            'Gezählt wird unter dem konfigurierten Modelleintrag, bei einem Platzhaltermodell unter dem Muster.',
+            'Gezählt wird unter dem konfigurierten Modelleintrag, bei einem Platzhaltereintrag unter dem Muster.',
         },
         value,
         raw,
@@ -435,7 +435,7 @@ export const de: ReportMessages = {
     title: 'Was dieser Bericht nicht belegt',
     time: 'Er beschreibt die Konfiguration zum Zeitpunkt seiner Erstellung, nicht zum Zeitpunkt der Anfragen im Zeitraum. Richtlinien, Modelle und Lizenzen können sich dazwischen geändert haben.',
     detection:
-      'Eine Zählung zeigt, dass Werte ersetzt wurden, nicht, dass jeder Wert gefunden wurde. Null Ersetzungen bedeuten nicht, dass keine personenbezogenen Daten gesendet wurden.',
+      'Eine Zählung zeigt, dass Werte ersetzt wurden, nicht, dass jeder Wert gefunden wurde. Auch wenn nichts ersetzt wurde, können personenbezogene Daten gesendet worden sein.',
     pseudonymized:
       'Der Status „Pseudonymisiert“ umfasst nicht, was die Erkennung übersieht, Reasoning-Blöcke, die unverändert durchgereicht werden, oder den Umgang eines Anbieters mit den Daten.',
     targets: (basis: string) =>

@@ -932,7 +932,7 @@ describe('report language', () => {
       report: () => ({ status: 403, body: { error: { code: 'feature_unavailable', message: 'requires Pro' } } }),
     })
     renderAt('/org/privacy/report?lang=de')
-    expect(await screen.findByText(/erfordert ein Pro- oder Enterprise-Abonnement/)).toBeInTheDocument()
+    expect(await screen.findByText('Diese Funktion erfordert eine Pro- oder Enterprise-Lizenz')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Mehr erfahren →' })).toBeInTheDocument()
   })
 

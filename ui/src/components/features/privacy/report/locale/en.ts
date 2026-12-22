@@ -377,7 +377,9 @@ export const en = {
     stored: (fields: string[]) =>
       `Stored per count: ${fields.map((f) => lookup(storedFields, f, raw)).join(', ')}.`,
     retention: (days: number) =>
-      days === 0 ? 'Counts are kept without a time limit.' : `Counts are deleted after ${count(days, 'day')}.`,
+      days === 0
+        ? 'Retention: counts are kept without a time limit.'
+        : `Retention: counts are deleted after ${count(days, 'day')}.`,
   },
 
   neverStored: {

@@ -32,7 +32,6 @@ describe.each(LANGUAGES)('report texts in %s', (language) => {
     for (const v of PACKS) expect(t.detectors.pack(v)).not.toBe(v)
     for (const v of ALWAYS_ON) expect(t.detectors.alwaysOnItem(v)).not.toBe(v)
     for (const v of FORMAT_ONLY) expect(t.detectors.formatOnlyItem(v)).not.toBe(v)
-    for (const v of MODEL_TYPES) expect(t.models.type(v)).toBeTruthy()
     for (const v of Object.keys(TYPE_LABELS)) expect(t.counts.typeName(v)).not.toBe(v === 'IBAN' ? '' : v)
     for (const v of SET_BY) expect(t.settings.setBy(v)).not.toBe(v)
     for (const v of STORED_FIELDS) expect(t.counted.stored([v])).not.toContain('_')
@@ -51,6 +50,16 @@ describe.each(LANGUAGES)('report texts in %s', (language) => {
 })
 
 describe('German report texts', () => {
+  it('translates the model types and passes none through as it is', () => {
+    // The same word in both languages: only its spelling as a noun differs.
+    const sameWord = ['chat', 'reranking']
+    for (const v of MODEL_TYPES) {
+      expect(de.models.type(v)).not.toBe(v)
+      expect(de.models.type(v).toLowerCase() === v).toBe(sameWord.includes(v))
+    }
+    expect(de.models.type('new_kind')).toBe('new_kind')
+  })
+
   it('formats numbers, dates and plurals', () => {
     expect(de.format.number(18432)).toBe('18.432')
     expect(de.format.number(0.85)).toBe('0,85')
@@ -82,13 +91,20 @@ describe('German report texts', () => {
 })
 
 describe('language of the report', () => {
-  it('takes the address first and then the browser', () => {
-    expect(reportLanguage(null, 'de-AT')).toBe('de')
-    expect(reportLanguage(null, 'DE')).toBe('de')
-    expect(reportLanguage(null, 'en-US')).toBe('en')
-    expect(reportLanguage(null, '')).toBe('en')
-    expect(reportLanguage('en', 'de-DE')).toBe('en')
-    expect(reportLanguage('de', 'en-US')).toBe('de')
-    expect(reportLanguage('xx', 'de-DE')).toBe('de')
+  it('takes the address first, in any case', () => {
+    expect(reportLanguage('en', ['de-DE'])).toBe('en')
+    expect(reportLanguage('de', ['en-US'])).toBe('de')
+    expect(reportLanguage('DE', ['en-US'])).toBe('de')
+    expect(reportLanguage('En', ['de-DE'])).toBe('en')
+    expect(reportLanguage('xx', ['de-DE'])).toBe('de')
+  })
+
+  it('takes the first preferred language of the browser that it is written in', () => {
+    expect(reportLanguage(null, ['de-AT'])).toBe('de')
+    expect(reportLanguage(null, ['DE'])).toBe('de')
+    expect(reportLanguage(null, ['fr', 'de', 'en'])).toBe('de')
+    expect(reportLanguage(null, ['fr-CH', 'en-GB', 'de'])).toBe('en')
+    expect(reportLanguage(null, ['fr', 'it'])).toBe('en')
+    expect(reportLanguage(null, [])).toBe('en')
   })
 })
