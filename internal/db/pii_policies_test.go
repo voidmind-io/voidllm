@@ -242,3 +242,24 @@ func TestMigration0036_DownThenUp(t *testing.T) {
 		}
 	})
 }
+
+// TestPutPIIPolicyConcurrentSoftDeleteIsConflict simulates a soft delete that
+// lands between the select and the update: the update then touches no row and
+// the write must report ErrConflict, not succeed silently. SQLite only: the
+// trigger makes the update skip the row, as a concurrent delete would.
+func TestPutPIIPolicyConcurrentSoftDeleteIsConflict(t *testing.T) {
+	t.Parallel()
+	d := openMigratedDB(t)
+	ctx := context.Background()
+	org := mustCreateOrg(t, d, CreateOrgParams{Name: "Org", Slug: "pii-race"})
+	if _, err := d.PutPIIPolicy(ctx, piiTestKey(), PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, Policy: piipolicy.Policy{Enabled: boolPtr(true)}}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if _, err := d.sql.ExecContext(ctx, "CREATE TRIGGER skip_pii_update BEFORE UPDATE ON pii_policies BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+		t.Fatalf("trigger: %v", err)
+	}
+	_, err := d.PutPIIPolicy(ctx, piiTestKey(), PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, Policy: piipolicy.Policy{Enabled: boolPtr(false)}})
+	if !errors.Is(err, ErrConflict) {
+		t.Errorf("err = %v, want ErrConflict", err)
+	}
+}

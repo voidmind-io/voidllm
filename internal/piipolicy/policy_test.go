@@ -2,6 +2,7 @@ package piipolicy
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -473,5 +474,122 @@ func TestViewCountsOnly(t *testing.T) {
 	full := e.View(true)
 	if len(full.AlwaysMask) != 1 || len(full.NeverMask) != 1 {
 		t.Errorf("full view = %+v", full)
+	}
+}
+
+// TestMergeOrgFalseThenTeamTurnsOn: with PII off globally, an org that says
+// enabled=false does not block a team from turning PII on for itself.
+func TestMergeOrgFalseThenTeamTurnsOn(t *testing.T) {
+	t.Parallel()
+	org := &Layer{Policy: Policy{Enabled: ptr(false)}, Version: 1}
+	if Merge(globalOff(), org, nil).Enabled {
+		t.Fatal("org false while global is off must stay off")
+	}
+	team := &Layer{Policy: Policy{Enabled: ptr(true)}, Version: 1}
+	e := Merge(globalOff(), org, team)
+	if !e.Enabled || e.Scope != ScopeTeam {
+		t.Errorf("the team must be able to turn PII on: %+v", e)
+	}
+}
+
+// TestMergeMonotonicAllFamilies sweeps every rule family: a team layer never
+// turns off what the org-effective policy has on, and never raises the score.
+func TestMergeMonotonicAllFamilies(t *testing.T) {
+	t.Parallel()
+	g := globalOff()
+	vals := []*bool{nil, ptr(true), ptr(false)}
+	pick := func(i int) *RulesPolicy {
+		return &RulesPolicy{Checksums: vals[i%3], GermanIDs: vals[(i/3)%3], Names: vals[(i/9)%3], IPAddresses: vals[(i/27)%3]}
+	}
+	for oi := 0; oi < 81; oi++ {
+		org := &Layer{Policy: Policy{Enabled: ptr(true), Rules: pick(oi)}, Version: 1}
+		orgEff := Merge(g, org, nil)
+		for ti := 0; ti < 81; ti++ {
+			team := &Layer{Policy: Policy{Rules: pick(ti)}, Version: 1}
+			e := Merge(g, org, team)
+			checks := []struct {
+				name     string
+				org, eff bool
+			}{
+				{"checksums", orgEff.Rules.Checksums, e.Rules.Checksums},
+				{"german_ids", orgEff.Rules.GermanIDs, e.Rules.GermanIDs},
+				{"names", orgEff.Rules.Names, e.Rules.Names},
+				{"ip_addresses", orgEff.Rules.IPAddresses, e.Rules.IPAddresses},
+			}
+			for _, c := range checks {
+				if c.org && !c.eff {
+					t.Fatalf("team %d turned %s off for org %d", ti, c.name, oi)
+				}
+			}
+		}
+	}
+}
+
+func TestValidateOrgMergedNeverMaskCap(t *testing.T) {
+	t.Parallel()
+	g := globalOn()
+	for i := 0; i < 600; i++ {
+		g.NeverMask = append(g.NeverMask, fmt.Sprintf("global%d", i))
+	}
+	var own []string
+	for i := 0; i < 400; i++ {
+		own = append(own, fmt.Sprintf("org%d", i))
+	}
+	if err := ValidateOrg(g, Policy{NeverMask: own}); err != nil {
+		t.Fatalf("1000 merged entries must pass: %v", err)
+	}
+	own = append(own, "one-too-many")
+	var pe *Error
+	if err := ValidateOrg(g, Policy{NeverMask: own}); !errors.As(err, &pe) || pe.Code != CodeInvalid || pe.Field != "never_mask" {
+		t.Errorf("err = %v, want an invalid never_mask", err)
+	}
+	// Entries the global list already holds do not count twice.
+	if err := ValidateOrg(g, Policy{NeverMask: append(own[:400:400], "GLOBAL1", "global2")}); err != nil {
+		t.Errorf("duplicates of the global list must not count: %v", err)
+	}
+}
+
+func TestValidateTeamNotLooser(t *testing.T) {
+	t.Parallel()
+	stored := Policy{
+		Enabled:    ptr(true),
+		Rules:      &RulesPolicy{IPAddresses: ptr(true)},
+		AlwaysMask: []Term{{Term: "Falke", Type: TypeCustom}},
+		NER:        &NERPolicy{MinScore: ptr(0.4)},
+	}
+	tests := []struct {
+		name string
+		next Policy
+		want string
+	}{
+		{"identical", stored, ""},
+		{"stricter", Policy{Enabled: ptr(true), Rules: &RulesPolicy{IPAddresses: ptr(true), Names: ptr(true)},
+			AlwaysMask: []Term{{Term: "falke", Type: TypeCustom}, {Term: "Adler", Type: TypeName}}, NER: &NERPolicy{MinScore: ptr(0.3)}}, ""},
+		{"enabled removed", Policy{Rules: stored.Rules, AlwaysMask: stored.AlwaysMask, NER: stored.NER}, "enabled"},
+		{"enabled false", Policy{Enabled: ptr(false), Rules: stored.Rules, AlwaysMask: stored.AlwaysMask, NER: stored.NER}, "enabled"},
+		{"rule removed", Policy{Enabled: ptr(true), AlwaysMask: stored.AlwaysMask, NER: stored.NER}, "rules.ip_addresses"},
+		{"term removed", Policy{Enabled: ptr(true), Rules: stored.Rules, NER: stored.NER}, "always_mask"},
+		{"term type changed", Policy{Enabled: ptr(true), Rules: stored.Rules, AlwaysMask: []Term{{Term: "Falke", Type: TypeName}}, NER: stored.NER}, "always_mask"},
+		{"threshold raised", Policy{Enabled: ptr(true), Rules: stored.Rules, AlwaysMask: stored.AlwaysMask, NER: &NERPolicy{MinScore: ptr(0.5)}}, "ner.min_score"},
+		{"threshold dropped", Policy{Enabled: ptr(true), Rules: stored.Rules, AlwaysMask: stored.AlwaysMask}, "ner.min_score"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := ValidateTeamNotLooser(stored, tt.next)
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("err = %v", err)
+				}
+				return
+			}
+			var pe *Error
+			if !errors.As(err, &pe) || pe.Code != CodeTightenOnly || pe.Field != tt.want {
+				t.Fatalf("err = %v, want tighten-only on %s", err, tt.want)
+			}
+		})
+	}
+	if err := ValidateTeamNotLooser(Policy{}, Policy{}); err != nil {
+		t.Errorf("an empty stored policy allows anything: %v", err)
 	}
 }

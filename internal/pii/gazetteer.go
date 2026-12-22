@@ -84,6 +84,10 @@ type GazetteerOptions struct {
 	// terms alike, so an operator who writes a short name in all caps
 	// ("LI") gets exact-case matching for it.
 	CaseInsensitive bool
+	// FullyCaseInsensitive turns off the exact-case rule for short all-caps
+	// terms, so every term matches in any case. It is for operator and policy
+	// terms; the shipped packs keep the rule they were designed with.
+	FullyCaseInsensitive bool
 }
 
 // GazetteerDetector finds PII spans using a set of gazetteer term lists.
@@ -206,7 +210,7 @@ func NewGazetteerDetector(gazes []Gazetteer, opts GazetteerOptions) (*GazetteerD
 				norm = foldRunes(raw)
 			}
 			exact := ""
-			if opts.CaseInsensitive && exactCaseAbbreviation(raw) {
+			if opts.CaseInsensitive && !opts.FullyCaseInsensitive && exactCaseAbbreviation(raw) {
 				exact = raw
 			}
 			k := termKey{norm: norm, exact: exact, typ: g.Type}
@@ -261,8 +265,9 @@ func (d *GazetteerDetector) Find(text string) ([]Span, error) {
 	return mergeSpans(spans, lexSpans), nil
 }
 
-// mergeSpans combines two span lists into one list without overlaps: the
-// leftmost span wins, ties go to the longest.
+// mergeSpans combines two span lists into one list without overlaps. Spans
+// that overlap become one span over their union, typed like the leftmost (the
+// longest on a tie), so no byte of any input span is left unmasked.
 func mergeSpans(a, b []Span) []Span {
 	all := make([]Span, 0, len(a)+len(b))
 	all = append(all, a...)
@@ -274,13 +279,14 @@ func mergeSpans(a, b []Span) []Span {
 		return all[i].End > all[j].End
 	})
 	out := all[:0]
-	cursor := 0
 	for _, s := range all {
-		if s.Start < cursor {
+		if n := len(out); n > 0 && s.Start < out[n-1].End {
+			if s.End > out[n-1].End {
+				out[n-1].End = s.End
+			}
 			continue
 		}
 		out = append(out, s)
-		cursor = s.End
 	}
 	return out
 }
@@ -386,11 +392,18 @@ func (d *GazetteerDetector) findTerms(text string) ([]Span, error) {
 		return a.endRune > b.endRune
 	})
 
-	// Greedy non-overlapping selection, advancing cursor past each accepted match.
+	// Leftmost-longest selection. A match that overlaps the previous one
+	// extends it to the union, so no character of any matched term is left
+	// unmasked (a term that begins inside another one would otherwise be
+	// dropped together with its tail).
 	result := make([]Span, 0, len(filtered))
 	cursor := 0
 	for _, m := range filtered {
 		if m.startRune < cursor {
+			if m.endRune > cursor {
+				result[len(result)-1].End = runeByteStart[m.endRune]
+				cursor = m.endRune
+			}
 			continue
 		}
 		result = append(result, Span{

@@ -552,15 +552,18 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		anonDone                           bool
 		anonErr                            error
 	)
+	// piiActive is true when anonymization applies to the request. It stays
+	// true when the filter could not be set up: the policy could not be
+	// compiled, so every hop that requires anonymization is refused, never
+	// served from the original body.
+	piiActive := piiFilter != nil || piiSetupErr != nil
 	if piiSetupErr != nil {
-		// The effective policy could not be compiled. Every hop that requires
-		// anonymization is refused, never served from the original body.
 		anonDone, anonErr = true, piiSetupErr
 	}
 	// attachmentBlocked reports whether dep must not serve the request: PII
 	// anonymization applies to it and the request carries attachments.
 	attachmentBlocked := func(dep Deployment) bool {
-		if piiFilter == nil || !shouldAnonymize(dep, currentModel) {
+		if !piiActive || !shouldAnonymize(dep, currentModel) {
 			return false
 		}
 		if !attachmentsScanned {
@@ -570,7 +573,7 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		return hasAttachments
 	}
 	pickBody := func(dep Deployment) ([]byte, error) {
-		if piiFilter == nil || !shouldAnonymize(dep, currentModel) {
+		if !piiActive || !shouldAnonymize(dep, currentModel) {
 			return body, nil
 		}
 		if attachmentBlocked(dep) {
@@ -3195,9 +3198,8 @@ func transportErrText(err error) string {
 // engine's global settings. Stored policies count only while the license has
 // FeaturePIIGovernance; without it the global policy applies.
 //
-// When the policy cannot be compiled the error is returned together with a
-// global filter that the caller must not use to anonymize: the request must be
-// refused on every hop that requires anonymization.
+// When the policy cannot be compiled the error is returned with a nil filter:
+// the request must be refused on every hop that requires anonymization.
 func (p *ProxyHandler) newPIIFilter(keyInfo *auth.KeyInfo) (*pii.Filter, error) {
 	// OrgID is always non-empty for authenticated requests because the auth
 	// middleware (internal/auth) validates the API key and rejects requests
@@ -3218,7 +3220,7 @@ func (p *ProxyHandler) newPIIFilter(keyInfo *auth.KeyInfo) (*pii.Filter, error) 
 	}
 	f, err := p.PIIEngine.NewFilterWithPolicy(orgID, eff)
 	if err != nil {
-		return p.PIIEngine.NewFilter(orgID), err
+		return nil, err
 	}
 	return f, nil
 }

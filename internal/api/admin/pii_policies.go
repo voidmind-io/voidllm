@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -93,11 +94,12 @@ func (h *Handler) requirePIIGovernance(c fiber.Ctx) bool {
 func decodePIIPolicy(c fiber.Ctx) (piipolicy.Policy, bool) {
 	dec := jsonx.NewDecoder(bytes.NewReader(c.Body()))
 	dec.DisallowUnknownFields()
-	var p piipolicy.Policy
-	if err := dec.Decode(&p); err != nil {
+	var doc *piipolicy.Policy
+	if err := dec.Decode(&doc); err != nil || doc == nil {
 		_ = apierror.Send(c, fiber.StatusBadRequest, piipolicy.CodeInvalid, "invalid policy document")
 		return piipolicy.Policy{}, false
 	}
+	p := *doc
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		_ = apierror.Send(c, fiber.StatusBadRequest, piipolicy.CodeInvalid, "invalid policy document")
 		return piipolicy.Policy{}, false
@@ -122,18 +124,20 @@ func sendPIIPolicyError(c fiber.Ctx, err error) {
 }
 
 // refreshPIIPolicies reloads every stored policy into the proxy's policy
-// cache. A nil cache is a no-op. A failure is logged and otherwise ignored:
-// the write already succeeded and the periodic reload retries.
+// cache and tells the other instances to do the same. A nil cache is a no-op.
+// A failed local reload is logged and does not stop the invalidation: the write
+// is committed, so peers must hear about it, and the periodic reload retries
+// the local cache.
 func (h *Handler) refreshPIIPolicies(c fiber.Ctx) {
 	if h.PIIPolicies == nil {
 		return
 	}
-	entries, err := h.DB.LoadPIIPolicyEntries(c.Context(), h.EncryptionKey)
+	err := h.PIIPolicies.Reload(c.Context(), func(ctx context.Context) ([]piipolicy.Entry, error) {
+		return h.DB.LoadPIIPolicyEntries(ctx, h.EncryptionKey)
+	})
 	if err != nil {
 		h.Log.ErrorContext(c.Context(), "refresh pii policy cache", slog.String("error", err.Error()))
-		return
 	}
-	h.PIIPolicies.Load(entries)
 	if h.Redis == nil {
 		return
 	}
@@ -390,6 +394,9 @@ func (h *Handler) DeleteOrgPIIPolicy(c fiber.Ctx) error {
 	if !h.requirePIIGovernance(c) {
 		return nil
 	}
+	if !h.requireOrgForPII(c, orgID) {
+		return nil
+	}
 	if err := h.DB.DeleteOrgPIIPolicy(c.Context(), orgID); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "PII policy not found")
@@ -479,7 +486,7 @@ func (h *Handler) GetTeamPIIPolicy(c fiber.Ctx) error {
 // PutTeamPIIPolicy handles PUT /api/v1/teams/:team_id/pii-policy.
 //
 // @Summary      Set team PII policy
-// @Description  Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy can only tighten: it may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. It cannot set never_mask or the context rule.
+// @Description  Replaces the PII policy of the team. Requires the pii_governance license feature. A team policy can only tighten: a team admin may replace the stored policy only with one that is at least as strict (organization admins may loosen it). it may turn PII and rules on, add always-mask terms and lower the NER thresholds to at most the organization value. It cannot set never_mask or the context rule.
 // @Tags         pii
 // @Accept       json
 // @Produce      json
@@ -515,6 +522,21 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 		sendPIIPolicyError(c, err)
 		return nil
 	}
+	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
+		// Only an org admin loosens: a team admin may replace the stored team
+		// policy only with one that is at least as strict.
+		current, curErr := h.storedTeamPIIPolicy(c, team.ID)
+		if curErr != nil {
+			h.Log.ErrorContext(c.Context(), "put team pii policy: stored policy", slog.String("team_id", team.ID), slog.String("error", curErr.Error()))
+			return apierror.InternalError(c, "failed to load PII policy")
+		}
+		if current != nil {
+			if err := piipolicy.ValidateTeamNotLooser(current.Policy, policy); err != nil {
+				sendPIIPolicyError(c, err)
+				return nil
+			}
+		}
+	}
 	stored, err := h.DB.PutPIIPolicy(c.Context(), h.EncryptionKey, db.PutPIIPolicyParams{
 		Scope:     db.PIIScopeTeam,
 		OrgID:     team.OrgID,
@@ -534,7 +556,7 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 // DeleteTeamPIIPolicy handles DELETE /api/v1/teams/:team_id/pii-policy.
 //
 // @Summary      Delete team PII policy
-// @Description  Removes the PII policy of the team. Requires the pii_governance license feature. The organization policy applies afterwards.
+// @Description  Removes the PII policy of the team. Requires the pii_governance license feature and an organization admin, because removing a policy loosens it. The organization policy applies afterwards.
 // @Tags         pii
 // @Param        team_id  path  string  true  "Team ID"
 // @Success      204      "No Content"
@@ -545,12 +567,15 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 // @Security     BearerAuth
 // @Router       /teams/{team_id}/pii-policy [delete]
 func (h *Handler) DeleteTeamPIIPolicy(c fiber.Ctx) error {
-	_, team, ok := h.requirePIITeam(c, true)
+	keyInfo, team, ok := h.requirePIITeam(c, true)
 	if !ok {
 		return nil
 	}
 	if !h.requirePIIGovernance(c) {
 		return nil
+	}
+	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
+		return apierror.Forbidden(c, "only an organization admin can remove a team PII policy")
 	}
 	if err := h.DB.DeleteTeamPIIPolicy(c.Context(), team.ID); err != nil {
 		if errors.Is(err, db.ErrNotFound) {

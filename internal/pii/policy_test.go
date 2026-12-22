@@ -2,6 +2,7 @@ package pii
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -413,5 +414,121 @@ func TestNewFilterWithPolicy_BuilderFailure(t *testing.T) {
 	pol := piipolicy.Merge(policyTestGlobal(), &piipolicy.Layer{Policy: piipolicy.Policy{Rules: &piipolicy.RulesPolicy{Names: policyBool(true)}}}, nil)
 	if _, err := e.NewFilterWithPolicy("o", pol); err == nil {
 		t.Error("a policy whose detectors cannot be built must be refused")
+	}
+}
+
+func TestGazetteer_OverlappingTermsMergeToUnion(t *testing.T) {
+	t.Parallel()
+	g := []Gazetteer{
+		{Name: "a", Type: "ORG", Terms: []string{"Project Cedar", "Gamma Delta"}},
+		{Name: "b", Type: "NAME", Terms: []string{"Secret Project", "Alpha Beta", "Beta Gamma"}},
+	}
+	d, err := NewGazetteerDetector(g, GazetteerOptions{CaseInsensitive: true})
+	if err != nil {
+		t.Fatalf("NewGazetteerDetector: %v", err)
+	}
+	tests := []struct {
+		name, text, want string
+	}{
+		{"two overlapping terms", "see Secret Project Cedar now", "Secret Project Cedar"},
+		{"three-way chain", "x Alpha Beta Gamma Delta y", "Alpha Beta Gamma Delta"},
+		{"contained term adds nothing", "a Secret Project b", "Secret Project"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spans, err := d.Find(tt.text)
+			if err != nil {
+				t.Fatalf("Find: %v", err)
+			}
+			if len(spans) != 1 || tt.text[spans[0].Start:spans[0].End] != tt.want {
+				t.Fatalf("spans = %+v on %q, want one span over %q", spans, tt.text, tt.want)
+			}
+		})
+	}
+}
+
+// TestNewFilterWithPolicy_OverlappingOrgAndTeamTerms is the leak the union
+// fixes: an org term and a team term that overlap must mask every character.
+func TestNewFilterWithPolicy_OverlappingOrgAndTeamTerms(t *testing.T) {
+	t.Parallel()
+	e := policyTestEngine(t)
+	org := &piipolicy.Layer{Policy: piipolicy.Policy{AlwaysMask: []piipolicy.Term{{Term: "Project Cedar", Type: piipolicy.TypeCustom}}}, Version: 1}
+	team := &piipolicy.Layer{Policy: piipolicy.Policy{AlwaysMask: []piipolicy.Term{{Term: "Secret Project", Type: piipolicy.TypeCustom}}}, Version: 1}
+	f, err := e.NewFilterWithPolicy("o", piipolicy.Merge(policyTestGlobal(), org, team))
+	if err != nil {
+		t.Fatalf("NewFilterWithPolicy: %v", err)
+	}
+	text := "Status of Secret Project Cedar please"
+	out := anonymizeText(t, f, text)
+	for _, leak := range []string{"Cedar", "Secret", "Project"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("%q leaked: %s", leak, out)
+		}
+	}
+	if got := string(f.Restore([]byte(out))); !strings.Contains(got, text) {
+		t.Errorf("restore = %s", got)
+	}
+}
+
+func TestNewFilterWithPolicy_TermsAreFullyCaseInsensitive(t *testing.T) {
+	t.Parallel()
+	e := policyTestEngine(t)
+	g := policyTestGlobal()
+	mk := func(term string) *piipolicy.Effective {
+		return piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{AlwaysMask: []piipolicy.Term{{Term: term, Type: piipolicy.TypeOrg}}}, Version: 1}, nil)
+	}
+	for _, term := range []string{"AG", "ag", "Ag"} {
+		f, err := e.NewFilterWithPolicy("o"+term, mk(term))
+		if err != nil {
+			t.Fatalf("NewFilterWithPolicy(%q): %v", term, err)
+		}
+		out := anonymizeText(t, f, "Die ag und die AG und die Ag")
+		if strings.Contains(out, " ag ") || strings.Contains(out, " AG ") || strings.HasSuffix(strings.TrimSpace(out), "Ag\"}]}") {
+			t.Errorf("term %q: a casing was missed: %s", term, out)
+		}
+		if n := strings.Count(out, "PII_"); n != 3 {
+			t.Errorf("term %q: %d replacements, want 3: %s", term, n, out)
+		}
+	}
+	// The compiled-policy key carries the matching semantics.
+	if _, err := e.compiledFor(mk("AG")); err != nil {
+		t.Fatalf("compiledFor: %v", err)
+	}
+	for key := range e.families.compiled {
+		if !strings.HasPrefix(key, policyMatchSemantics+":") {
+			t.Errorf("cache key %q lacks the matching semantics", key)
+		}
+	}
+}
+
+func TestCompiledPolicyCacheEvictsLeastRecentlyUsed(t *testing.T) {
+	t.Parallel()
+	e := policyTestEngine(t)
+	e.families.limit = 4
+	g := policyTestGlobal()
+	mk := func(i int) *piipolicy.Effective {
+		term := fmt.Sprintf("Kunde%03d", i)
+		return piipolicy.Merge(g, &piipolicy.Layer{Policy: piipolicy.Policy{AlwaysMask: []piipolicy.Term{{Term: term, Type: piipolicy.TypeCustom}}}, Version: 1}, nil)
+	}
+	for i := 0; i < 40; i++ {
+		f, err := e.NewFilterWithPolicy("o", mk(i))
+		if err != nil {
+			t.Fatalf("policy %d: %v", i, err)
+		}
+		text := fmt.Sprintf("hello Kunde%03d and Kunde%03d", i, (i+39)%40)
+		out := anonymizeText(t, f, text)
+		if strings.Contains(out, fmt.Sprintf("Kunde%03d", i)) || !strings.Contains(out, fmt.Sprintf("Kunde%03d", (i+39)%40)) {
+			t.Fatalf("policy %d masks the wrong terms: %s", i, out)
+		}
+		// Keep policy 0 hot: it must survive the eviction of colder ones.
+		if _, err := e.compiledFor(mk(0)); err != nil {
+			t.Fatalf("compiledFor 0: %v", err)
+		}
+	}
+	if n := len(e.families.compiled); n != 4 || e.families.lru.Len() != 4 {
+		t.Errorf("cache holds %d entries (list %d), want exactly the limit 4", n, e.families.lru.Len())
+	}
+	if _, ok := e.families.compiled[policyMatchSemantics+":"+mk(0).Fingerprint()]; !ok {
+		t.Error("the recently used policy was evicted")
 	}
 }

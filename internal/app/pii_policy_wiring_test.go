@@ -149,10 +149,29 @@ func TestGlobalPIIPolicy(t *testing.T) {
 	}
 	cfg := config.PIIConfig{Enabled: boolPtr(true)}
 	cfg.NER.MinScore = 0.6
+	cfg.NER.Enabled = true
 	cfg.NER.NeverMask = []string{"Schneider"}
 	cfg.Rules.IPAddresses = boolPtr(true)
 	g = globalPIIPolicy(cfg)
 	if !g.Enabled || g.NER.MinScore != 0.6 || len(g.NeverMask) != 1 || !g.Rules.IPAddresses {
 		t.Errorf("configured global policy = %+v", g)
+	}
+}
+
+// TestPIIWiring_NERKnobsIgnoredWhileNEROff is the regression for installs
+// that carry settings.pii.ner.* values without enabling NER: they were ignored
+// before and must not block or change requests now.
+func TestPIIWiring_NERKnobsIgnoredWhileNEROff(t *testing.T) {
+	t.Parallel()
+	cfg := config.PIIConfig{Enabled: boolPtr(true), Action: "pseudonymize"}
+	cfg.NER.NeverMask = []string{""} // invalid, but NER is off
+	cfg.NER.MinScore = 5
+	a, up := newPIIPolicyApp(t, cfg, nil, true)
+	piiPolicyRequest(t, a)
+	if strings.Contains(up.last(), piiPolicyEmail) {
+		t.Errorf("global PII is on, the email must be masked: %s", up.last())
+	}
+	if g := globalPIIPolicy(cfg); len(g.NeverMask) != 0 {
+		t.Errorf("ner.never_mask must not reach the policy while NER is off: %v", g.NeverMask)
 	}
 }

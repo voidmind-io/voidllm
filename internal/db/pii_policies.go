@@ -160,8 +160,18 @@ func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolic
 				", version = version + 1, updated_at = " + u.bind(now) +
 				", updated_by = " + u.bind(updatedBy) +
 				" WHERE id = " + u.bind(id) + " AND deleted_at IS NULL"
-			if _, execErr := tx.ExecContext(ctx, query, u.args...); execErr != nil {
+			res, execErr := tx.ExecContext(ctx, query, u.args...)
+			if execErr != nil {
 				return translateError(execErr)
+			}
+			// A concurrent soft delete between the select and the update
+			// leaves nothing to update: report it as a conflict.
+			n, rowsErr := res.RowsAffected()
+			if rowsErr != nil {
+				return fmt.Errorf("rows affected: %w", rowsErr)
+			}
+			if n == 0 {
+				return ErrConflict
 			}
 			return nil
 		case errors.Is(scanErr, sql.ErrNoRows):

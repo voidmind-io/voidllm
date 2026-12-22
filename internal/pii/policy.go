@@ -1,6 +1,7 @@
 package pii
 
 import (
+	"container/list"
 	"fmt"
 	"sync"
 
@@ -26,10 +27,15 @@ type Families struct {
 // distinct family selection; the Engine caches the result.
 type DetectorBuilder func(Families) ([]Detector, error)
 
-// maxCompiledPolicies bounds the per-policy cache. Policy content changes only
-// on admin writes, so the bound is reached only by a very large number of
-// distinct policies; the cache is then dropped and rebuilt on demand.
+// maxCompiledPolicies bounds the per-policy cache. The least recently used
+// entry is evicted at the bound and rebuilt on demand.
 const maxCompiledPolicies = 1024
+
+// policyMatchSemantics tags the matching rules of policy terms (whole word,
+// fully case-insensitive). It is part of the compiled-policy cache key, so a
+// change of those rules can never reuse a detector compiled under the old
+// ones.
+const policyMatchSemantics = "ci-whole-word-v1"
 
 // policyFamilies holds the state that builds detectors for a family selection
 // and caches what is compiled per policy.
@@ -37,9 +43,17 @@ type policyFamilies struct {
 	global Families
 	build  DetectorBuilder
 
-	mu       sync.RWMutex
+	mu       sync.Mutex
 	byFamily map[Families][]Detector
-	compiled map[string]*compiledPolicy
+	compiled map[string]*list.Element
+	lru      *list.List
+	limit    int
+}
+
+// compiledEntry is one element of the compiled-policy LRU list.
+type compiledEntry struct {
+	key string
+	cp  *compiledPolicy
 }
 
 // compiledPolicy is everything a policy filter needs that is expensive to
@@ -94,21 +108,16 @@ func (e *Engine) NewFilterWithPolicy(orgID string, p *piipolicy.Effective) (*Fil
 }
 
 // compiledFor returns the compiled form of p, building and caching it on the
-// first use of its content.
+// first use of its content. The cache key encodes the matching semantics next
+// to the policy fingerprint.
 func (e *Engine) compiledFor(p *piipolicy.Effective) (*compiledPolicy, error) {
 	pf := &e.families
-	key := p.Fingerprint()
-	pf.mu.RLock()
-	cp, ok := pf.compiled[key]
-	pf.mu.RUnlock()
-	if ok {
-		return cp, nil
-	}
-
+	key := policyMatchSemantics + ":" + p.Fingerprint()
 	pf.mu.Lock()
 	defer pf.mu.Unlock()
-	if cp, ok := pf.compiled[key]; ok {
-		return cp, nil
+	if el, ok := pf.compiled[key]; ok {
+		pf.lru.MoveToFront(el)
+		return el.Value.(*compiledEntry).cp, nil
 	}
 	base, err := e.detectorsForFamilies(Families{
 		Checksums:   p.Rules.Checksums,
@@ -129,20 +138,35 @@ func (e *Engine) compiledFor(p *piipolicy.Effective) (*compiledPolicy, error) {
 		detectors = append(detectors, base...)
 		detectors = append(detectors, extra)
 	}
-	never, err := NewNeverMask(p.NeverMask)
-	if err != nil {
-		return nil, fmt.Errorf("pii: policy never_mask: %w", err)
+	// never_mask only applies to model spans, so without a model detector it
+	// is neither compiled nor applied.
+	var never *NeverMask
+	if e.model != nil {
+		never, err = NewNeverMask(p.NeverMask)
+		if err != nil {
+			return nil, fmt.Errorf("pii: policy never_mask: %w", err)
+		}
 	}
-	cp = &compiledPolicy{detectors: detectors, never: never}
-	if pf.compiled == nil || len(pf.compiled) >= maxCompiledPolicies {
-		pf.compiled = make(map[string]*compiledPolicy)
+	cp := &compiledPolicy{detectors: detectors, never: never}
+	if pf.compiled == nil {
+		pf.compiled = make(map[string]*list.Element)
+		pf.lru = list.New()
 	}
-	pf.compiled[key] = cp
+	limit := pf.limit
+	if limit <= 0 {
+		limit = maxCompiledPolicies
+	}
+	pf.compiled[key] = pf.lru.PushFront(&compiledEntry{key: key, cp: cp})
+	for pf.lru.Len() > limit {
+		oldest := pf.lru.Back()
+		pf.lru.Remove(oldest)
+		delete(pf.compiled, oldest.Value.(*compiledEntry).key)
+	}
 	return cp, nil
 }
 
 // detectorsForFamilies returns the detector list for a family selection. The
-// caller holds e.families.mu for writing.
+// caller holds e.families.mu.
 func (e *Engine) detectorsForFamilies(fam Families) ([]Detector, error) {
 	pf := &e.families
 	if pf.build == nil || fam == pf.global {
@@ -177,7 +201,7 @@ func newPolicyGazetteer(terms []piipolicy.Term) (*GazetteerDetector, error) {
 	for _, typ := range order {
 		gazes = append(gazes, Gazetteer{Name: "policy-" + typ, Type: typ, Terms: byType[typ]})
 	}
-	d, err := NewGazetteerDetector(gazes, GazetteerOptions{CaseInsensitive: true})
+	d, err := NewGazetteerDetector(gazes, GazetteerOptions{CaseInsensitive: true, FullyCaseInsensitive: true})
 	if err != nil {
 		return nil, fmt.Errorf("pii: compile policy terms: %w", err)
 	}

@@ -3,6 +3,7 @@ package admin_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/voidmind-io/voidllm/internal/api/admin"
@@ -22,6 +24,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/piipolicy"
 	"github.com/voidmind-io/voidllm/internal/proxy"
+	voidredis "github.com/voidmind-io/voidllm/internal/redis"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
@@ -46,6 +49,7 @@ func (l *lockedBuffer) String() string {
 }
 
 type piiFixture struct {
+	keyCache *cache.Cache[string, auth.KeyInfo]
 	app      *fiber.App
 	database *db.DB
 	cache    *proxy.PIIPolicyCache
@@ -76,6 +80,13 @@ func piiGlobalConfig(enabled bool) piipolicy.Global {
 
 func newPIIFixture(t *testing.T, name string, licensed, globalOn bool) *piiFixture {
 	t.Helper()
+	return newPIIFixtureWith(t, name, licensed, piiGlobalConfig(globalOn), nil)
+}
+
+// newPIIFixtureWith builds a fixture with an explicit global configuration and
+// an optional Redis client.
+func newPIIFixtureWith(t *testing.T, name string, licensed bool, global piipolicy.Global, redis *voidredis.Client) *piiFixture {
+	t.Helper()
 	ctx := context.Background()
 	database, err := db.Open(ctx, config.DatabaseConfig{
 		Driver: "sqlite", DSN: "file:" + name + "?mode=memory&cache=private",
@@ -90,18 +101,19 @@ func newPIIFixture(t *testing.T, name string, licensed, globalOn bool) *piiFixtu
 	}
 	logs := &lockedBuffer{}
 	keyCache := cache.New[string, auth.KeyInfo]()
-	piiCache := proxy.NewPIIPolicyCache(piiGlobalConfig(globalOn))
+	piiCache := proxy.NewPIIPolicyCache(global)
 	handler := &admin.Handler{
 		Resolver: noLookupResolver{},
 		DB:       database, HMACSecret: testHMACSecret, KeyCache: keyCache, EncryptionKey: piiTestKey,
 		License:     license.NewHolder(license.Verify("", licensed)),
 		PIIPolicies: piiCache,
+		Redis:       redis,
 		Log:         slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
 	app := fiber.New()
 	admin.RegisterRoutes(app, handler, keyCache, testHMACSecret, nil)
 
-	f := &piiFixture{app: app, database: database, cache: piiCache, logs: logs}
+	f := &piiFixture{keyCache: keyCache, app: app, database: database, cache: piiCache, logs: logs}
 	f.org = mustCreateOrg(t, database, "Acme", "acme-"+name)
 	f.other = mustCreateOrg(t, database, "Other", "other-"+name)
 	f.team = mustCreateTeam(t, database, f.org.ID, "Team", "team-"+name)
@@ -249,7 +261,8 @@ func TestPIIPolicy_TeamRBAC(t *testing.T) {
 		{"team admin writes", func() string { return f.teamAdmin }, "PUT", "", 200},
 		{"org admin writes", func() string { return f.orgAdmin }, "PUT", "", 200},
 		{"system admin writes", func() string { return f.sysAdmin }, "PUT", "", 200},
-		{"team admin deletes", func() string { return f.teamAdmin }, "DELETE", "", 204},
+		{"team admin cannot delete", func() string { return f.teamAdmin }, "DELETE", "", 403},
+		{"org admin deletes", func() string { return f.orgAdmin }, "DELETE", "", 204},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -335,6 +348,9 @@ func TestPIIPolicy_TeamTightenOnly(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// Start from no stored policy: a team admin may only tighten the
+			// one in place (see TestPIIPolicy_TeamAdminCannotLoosen).
+			f.call(t, "DELETE", f.teamPath(f.team, ""), f.orgAdmin, nil)
 			status, out, raw := f.call(t, "PUT", f.teamPath(f.team, ""), f.teamAdmin, tt.body)
 			if tt.wantCode == "" {
 				if status != 200 {
@@ -566,4 +582,214 @@ func TestPIIPolicy_DeletedTeamPolicyDoesNotLeak(t *testing.T) {
 	if status, _, _ := f.call(t, "GET", f.teamPath(f.team, ""), f.orgAdmin, nil); status != http.StatusNotFound {
 		t.Errorf("deleted team: status = %d, want 404", status)
 	}
+}
+
+func TestPIIPolicy_NullBodyRejected(t *testing.T) {
+	t.Parallel()
+	f := newPIIFixture(t, "pii-null", true, false)
+	for _, path := range []string{f.orgPath(""), f.teamPath(f.team, "")} {
+		token := f.orgAdmin
+		status, out, raw := f.call(t, "PUT", path, token, "null")
+		if status != 400 || piiErrorCode(out) != "pii_policy_invalid" {
+			t.Errorf("PUT null on %s = %d %s, want 400 pii_policy_invalid", path, status, raw)
+		}
+	}
+	if _, err := f.database.GetOrgPIIPolicy(context.Background(), piiTestKey, f.org.ID); err == nil {
+		t.Error("a null body must not store a policy")
+	}
+}
+
+func TestPIIPolicy_MergedNeverMaskCap(t *testing.T) {
+	t.Parallel()
+	g := piiGlobalConfig(false)
+	for i := 0; i < 600; i++ {
+		g.NeverMask = append(g.NeverMask, fmt.Sprintf("global%d", i))
+	}
+	f := newPIIFixtureWith(t, "pii-cap", true, g, nil)
+	own := make([]string, 0, 401)
+	for i := 0; i < 400; i++ {
+		own = append(own, fmt.Sprintf("org%d", i))
+	}
+	if status, _, raw := f.call(t, "PUT", f.orgPath(""), f.orgAdmin, map[string]any{"never_mask": own}); status != 200 {
+		t.Fatalf("1000 merged entries: %d %s", status, raw)
+	}
+	own = append(own, "one-too-many")
+	status, out, raw := f.call(t, "PUT", f.orgPath(""), f.orgAdmin, map[string]any{"never_mask": own})
+	if status != 400 || piiErrorCode(out) != "pii_policy_invalid" {
+		t.Errorf("1001 merged entries: %d %s, want 400 pii_policy_invalid", status, raw)
+	}
+}
+
+// TestPIIPolicy_TeamAdminCannotLoosen covers the rule that only org admins
+// loosen: a team admin may replace a stored team policy only with one that is
+// at least as strict, and cannot delete it.
+func TestPIIPolicy_TeamAdminCannotLoosen(t *testing.T) {
+	t.Parallel()
+	f := newPIIFixture(t, "pii-loosen", true, false)
+	strict := map[string]any{
+		"enabled":     true,
+		"rules":       map[string]any{"ip_addresses": true},
+		"always_mask": []map[string]any{{"term": "Projekt Falke", "type": "CUSTOM"}},
+		"ner":         map[string]any{"min_score": 0.4},
+	}
+	// A team admin may create a policy when none is stored.
+	if status, _, raw := f.call(t, "PUT", f.teamPath(f.team, ""), f.teamAdmin, strict); status != 200 {
+		t.Fatalf("first PUT: %d %s", status, raw)
+	}
+	tests := []struct {
+		name string
+		body map[string]any
+		want int
+	}{
+		{"empty replacement", map[string]any{}, 400},
+		{"enabled removed", map[string]any{"rules": strict["rules"], "always_mask": strict["always_mask"], "ner": strict["ner"]}, 400},
+		{"term removed", map[string]any{"enabled": true, "rules": strict["rules"], "ner": strict["ner"]}, 400},
+		{"rule removed", map[string]any{"enabled": true, "always_mask": strict["always_mask"], "ner": strict["ner"]}, 400},
+		{"threshold raised", map[string]any{"enabled": true, "rules": strict["rules"], "always_mask": strict["always_mask"], "ner": map[string]any{"min_score": 0.45}}, 400},
+		{"superset", map[string]any{"enabled": true, "rules": map[string]any{"ip_addresses": true, "names": true},
+			"always_mask": []map[string]any{{"term": "Projekt Falke", "type": "CUSTOM"}, {"term": "Adler", "type": "NAME"}},
+			"ner":         map[string]any{"min_score": 0.3}}, 200},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, out, raw := f.call(t, "PUT", f.teamPath(f.team, ""), f.teamAdmin, tt.body)
+			if status != tt.want {
+				t.Fatalf("status = %d, want %d: %s", status, tt.want, raw)
+			}
+			if tt.want == 400 && piiErrorCode(out) != "pii_policy_tighten_only" {
+				t.Errorf("code = %q, want pii_policy_tighten_only", piiErrorCode(out))
+			}
+		})
+	}
+	if status, _, raw := f.call(t, "DELETE", f.teamPath(f.team, ""), f.teamAdmin, nil); status != 403 {
+		t.Errorf("team admin DELETE = %d %s, want 403", status, raw)
+	}
+	if _, err := f.database.GetTeamPIIPolicy(context.Background(), piiTestKey, f.team.ID); err != nil {
+		t.Errorf("the policy must survive: %v", err)
+	}
+	// Org admins loosen freely.
+	if status, _, raw := f.call(t, "PUT", f.teamPath(f.team, ""), f.orgAdmin, map[string]any{}); status != 200 {
+		t.Errorf("org admin loosening PUT = %d %s, want 200", status, raw)
+	}
+	if status, _, raw := f.call(t, "DELETE", f.teamPath(f.team, ""), f.orgAdmin, nil); status != 204 {
+		t.Errorf("org admin DELETE = %d %s, want 204", status, raw)
+	}
+}
+
+func TestPIIPolicy_DeleteOrgAndTeamRefreshCache(t *testing.T) {
+	t.Parallel()
+	f := newPIIFixture(t, "pii-delete-refresh", true, false)
+	if status, _, raw := f.call(t, "PUT", f.orgPath(""), f.orgAdmin, map[string]any{"enabled": true}); status != 200 {
+		t.Fatalf("org put: %d %s", status, raw)
+	}
+	if status, _, raw := f.call(t, "PUT", f.teamPath(f.team2, ""), f.orgAdmin, map[string]any{"rules": map[string]any{"ip_addresses": true}}); status != 200 {
+		t.Fatalf("team put: %d %s", status, raw)
+	}
+	if !f.cache.Resolve(f.org.ID, f.team2.ID, true).Rules.IPAddresses {
+		t.Fatal("team policy must be cached")
+	}
+	status, _, raw := f.call(t, "DELETE", "/api/v1/orgs/"+f.org.ID+"/teams/"+f.team2.ID, f.orgAdmin, nil)
+	if status != 204 {
+		t.Fatalf("delete team: %d %s", status, raw)
+	}
+	if f.cache.Resolve(f.org.ID, f.team2.ID, true).Rules.IPAddresses {
+		t.Error("deleting a team must drop its policy from the cache")
+	}
+	if status, _, raw := f.call(t, "DELETE", "/api/v1/orgs/"+f.org.ID, f.sysAdmin, nil); status != 204 {
+		t.Fatalf("delete org: %d %s", status, raw)
+	}
+	if f.cache.Resolve(f.org.ID, "", true).Enabled {
+		t.Error("deleting an org must drop its policy from the cache")
+	}
+}
+
+func TestPIIPolicy_DeletePolicyOfDeletedOrg(t *testing.T) {
+	t.Parallel()
+	f := newPIIFixture(t, "pii-deleted-org", true, false)
+	if status, _, raw := f.call(t, "PUT", f.orgPath(""), f.sysAdmin, map[string]any{"enabled": true}); status != 200 {
+		t.Fatalf("put: %d %s", status, raw)
+	}
+	if err := f.database.DeleteOrg(context.Background(), f.org.ID); err != nil {
+		t.Fatalf("DeleteOrg: %v", err)
+	}
+	if status, _, raw := f.call(t, "DELETE", f.orgPath(""), f.sysAdmin, nil); status != 404 {
+		t.Errorf("DELETE on a deleted org = %d %s, want 404", status, raw)
+	}
+}
+
+// TestPIIPolicy_MixedRoleTeamAdmin documents the app-wide semantics: a caller
+// whose org role is team_admin and who is a plain member of the target team
+// passes the team checks, because the team check is membership plus the
+// caller's org-level role.
+func TestPIIPolicy_MixedRoleTeamAdmin(t *testing.T) {
+	t.Parallel()
+	f := newPIIFixture(t, "pii-mixed", true, false)
+	u := mustCreateUser(t, f.database, "mixed-"+f.team.ID+"@example.com", "Mixed")
+	mustCreateOrgMembership(t, f.database, f.org.ID, u.ID, auth.RoleTeamAdmin)
+	mustCreateTeamMembership(t, f.database, f.team.ID, u.ID, auth.RoleMember)
+	token := addTestKeyInfo(t, f.keyCache, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleTeamAdmin, ID: "mixed", OrgID: f.org.ID, UserID: u.ID})
+	if status, _, raw := f.call(t, "PUT", f.teamPath(f.team, ""), token, map[string]any{"enabled": true}); status != 200 {
+		t.Errorf("PUT = %d %s; the team-level role in the team does not matter, the org-level role does", status, raw)
+	}
+	if status, _, raw := f.call(t, "PUT", f.teamPath(f.team2, ""), token, map[string]any{"enabled": true}); status != 404 {
+		t.Errorf("PUT on a team the caller is not in = %d %s, want 404", status, raw)
+	}
+}
+
+// TestPIIPolicy_FailedLocalReloadStillPublishes checks that peers hear about a
+// committed write even when the local cache cannot be reloaded.
+func TestPIIPolicy_FailedLocalReloadStillPublishes(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mr := miniredis.RunT(t)
+	pub, err := voidredis.New("redis://"+mr.Addr(), "t:")
+	if err != nil {
+		t.Fatalf("redis: %v", err)
+	}
+	t.Cleanup(func() { _ = pub.Close() })
+	rec, err := voidredis.New("redis://"+mr.Addr(), "t:")
+	if err != nil {
+		t.Fatalf("redis: %v", err)
+	}
+	t.Cleanup(func() { _ = rec.Close() })
+	var (
+		mu   sync.Mutex
+		seen int
+	)
+	go rec.SubscribeInvalidations(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), func(channel, _ string) {
+		if channel == voidredis.ChannelPII {
+			mu.Lock()
+			seen++
+			mu.Unlock()
+		}
+	})
+
+	f := newPIIFixtureWith(t, "pii-publish", true, piiGlobalConfig(false), pub)
+	// A row that cannot be decrypted makes every reload fail.
+	if _, err := f.database.SQL().ExecContext(ctx,
+		"INSERT INTO pii_policies (id, scope, org_id, policy, terms_encrypted, version) VALUES ('bad', 'org', '"+f.other.ID+"', '{}', 'not-ciphertext', 1)"); err != nil {
+		t.Fatalf("seed bad row: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	ch := "t:" + voidredis.ChannelPII
+	for mr.PubSubNumSub(ch)[ch] == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if status, _, raw := f.call(t, "PUT", f.orgPath(""), f.orgAdmin, map[string]any{"enabled": true}); status != 200 {
+		t.Fatalf("put: %d %s", status, raw)
+	}
+	if !strings.Contains(f.logs.String(), "refresh pii policy cache") {
+		t.Error("the local reload failure must be logged")
+	}
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := seen
+		mu.Unlock()
+		if n > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Error("no invalidate:pii message was published")
 }

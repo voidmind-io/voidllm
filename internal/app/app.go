@@ -695,7 +695,9 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				log.LogAttrs(context.Background(), slog.LevelDebug, "redis: alias cache reloaded")
 			case voidredis.ChannelPII:
 				// Reload the PII policy cache from the database.
-				entries, loadErr := database.LoadPIIPolicyEntries(context.Background(), encKey)
+				loadErr := piiPolicies.Reload(context.Background(), func(ctx context.Context) ([]piipolicy.Entry, error) {
+					return database.LoadPIIPolicyEntries(ctx, encKey)
+				})
 				if loadErr != nil {
 					log.LogAttrs(context.Background(), slog.LevelError,
 						"redis: reload pii policy cache failed",
@@ -703,7 +705,6 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 					)
 					return
 				}
-				piiPolicies.Load(entries)
 				log.LogAttrs(context.Background(), slog.LevelDebug, "redis: pii policy cache reloaded")
 			}
 		})
@@ -1627,14 +1628,14 @@ func (a *Application) Start() error {
 		startTicker(a.cfg.Cache.ModelTTL, func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			entries, err := a.database.LoadPIIPolicyEntries(ctx, a.encKey)
+			err := a.piiPolicies.Reload(ctx, func(ctx context.Context) ([]piipolicy.Entry, error) {
+				return a.database.LoadPIIPolicyEntries(ctx, a.encKey)
+			})
 			if err != nil {
 				a.log.LogAttrs(context.Background(), slog.LevelError, "pii policy cache refresh failed",
 					slog.String("error", err.Error()),
 				)
-				return
 			}
-			a.piiPolicies.Load(entries)
 		}),
 		startTicker(a.cfg.Cache.AliasTTL, func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -2347,7 +2348,7 @@ func globalPIIPolicy(cfg config.PIIConfig) piipolicy.Global {
 	if commonWord <= 0 {
 		commonWord = defaultPIINERCommonWordMinScore
 	}
-	return piipolicy.Global{
+	g := piipolicy.Global{
 		Enabled: cfg.IsEnabled(),
 		Rules: piipolicy.Rules{
 			Checksums:   cfg.Rules.ChecksumsEnabled(),
@@ -2360,8 +2361,11 @@ func globalPIIPolicy(cfg config.PIIConfig) piipolicy.Global {
 			CommonWordMinScore: commonWord,
 			ContextRule:        cfg.NER.ContextRuleEnabled(),
 		},
-		NeverMask: cfg.NER.NeverMask,
 	}
+	if cfg.NER.Enabled {
+		g.NeverMask = cfg.NER.NeverMask
+	}
+	return g
 }
 
 // evictStaleThrottles removes expired entries of the login throttle and of the

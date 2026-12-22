@@ -527,6 +527,7 @@ func (h *Handler) DeleteTeam(c fiber.Ctx) error {
 		h.Log.ErrorContext(c.Context(), "delete team", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to delete team")
 	}
+	h.refreshPIIPolicies(c)
 
 	// Evict every cached key acting for this team (team keys, team-bound
 	// user keys and keys of team-bound service accounts) so they stop authenticating
