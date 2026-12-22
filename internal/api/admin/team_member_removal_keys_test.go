@@ -97,7 +97,7 @@ func TestDeleteTeamMembership_RevokesTeamBoundKeys(t *testing.T) {
 	}
 	check("after removal")
 
-	all, err := database.ListAPIKeys(ctx, org.ID, "", "", "", 100, true)
+	all, err := database.ListAPIKeys(ctx, org.ID, "", nil, "", 100, true)
 	if err != nil {
 		t.Fatalf("ListAPIKeys: %v", err)
 	}

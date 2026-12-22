@@ -233,7 +233,9 @@ func TestUpdateAPIKey_LimitAuthorization(t *testing.T) {
 			name: "team_admin changes team_key of own team forbidden",
 			setup: func(t *testing.T, database *db.DB, org *db.Org, team, _ *db.Team, owner, _, caller *db.User, keyCache *cache.Cache[string, auth.KeyInfo]) updateLimitTestEnv {
 				t.Helper()
-				callerKey := addTestKeyWithTeam(t, keyCache, auth.RoleTeamAdmin, org.ID, team.ID, caller.ID)
+				mustCreateMembership(t, database, org.ID, caller.ID, auth.RoleMember)
+				mustCreateTeamMembership(t, database, team.ID, caller.ID, auth.RoleTeamAdmin)
+				callerKey := addTestKeyWithTeam(t, keyCache, auth.RoleMember, org.ID, team.ID, caller.ID)
 				target := mustCreateTeamKeyDirect(t, database, org.ID, team.ID, caller.ID, originalRPM)
 				return updateLimitTestEnv{database: database, callerKey: callerKey, targetKey: target}
 			},

@@ -273,52 +273,6 @@ func (h *Handler) requireOrgForPII(c fiber.Ctx, orgID string) bool {
 	return true
 }
 
-// requirePIITeam resolves the team of the request and checks the caller may
-// reach it: a member of its org (or a system admin), and for callers below
-// org_admin a member of the team. Anything else is a 404, so the existence of
-// a team of another org is not revealed. When admin is true the caller must be
-// at least team_admin. On failure the response has been written.
-func (h *Handler) requirePIITeam(c fiber.Ctx, admin bool) (*auth.KeyInfo, *db.Team, bool) {
-	keyInfo := auth.KeyInfoFromCtx(c)
-	if keyInfo == nil {
-		_ = apierror.Unauthorized(c, "missing authentication")
-		return nil, nil, false
-	}
-	teamID := c.Params("team_id")
-	team, err := h.DB.GetTeam(c.Context(), teamID)
-	if err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			_ = apierror.NotFound(c, "team not found")
-			return nil, nil, false
-		}
-		h.Log.ErrorContext(c.Context(), "pii policy: get team", slog.String("team_id", teamID), slog.String("error", err.Error()))
-		_ = apierror.InternalError(c, "failed to load team")
-		return nil, nil, false
-	}
-	isSystemAdmin := auth.HasRole(keyInfo.Role, auth.RoleSystemAdmin)
-	if !isSystemAdmin && keyInfo.OrgID != team.OrgID {
-		_ = apierror.NotFound(c, "team not found")
-		return nil, nil, false
-	}
-	if admin && !auth.HasRole(keyInfo.Role, auth.RoleTeamAdmin) {
-		_ = apierror.Forbidden(c, "insufficient permissions")
-		return nil, nil, false
-	}
-	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
-		isMember, memberErr := h.DB.IsTeamMember(c.Context(), keyInfo.UserID, teamID)
-		if memberErr != nil {
-			h.Log.ErrorContext(c.Context(), "pii policy: check team membership", slog.String("error", memberErr.Error()))
-			_ = apierror.InternalError(c, "failed to verify team membership")
-			return nil, nil, false
-		}
-		if !isMember {
-			_ = apierror.NotFound(c, "team not found")
-			return nil, nil, false
-		}
-	}
-	return keyInfo, team, true
-}
-
 // GetOrgPIIPolicy handles GET /api/v1/orgs/:org_id/pii-policy.
 //
 // @Summary      Get organization PII policy
@@ -499,7 +453,7 @@ func hideTerms(v piipolicy.View) piipolicy.View {
 // @Security     BearerAuth
 // @Router       /teams/{team_id}/pii-policy [get]
 func (h *Handler) GetTeamPIIPolicy(c fiber.Ctx) error {
-	keyInfo, team, ok := h.requirePIITeam(c, true)
+	keyInfo, team, ok := h.requireTeamAdmin(c, c.Params("team_id"))
 	if !ok {
 		return nil
 	}
@@ -535,7 +489,7 @@ func (h *Handler) GetTeamPIIPolicy(c fiber.Ctx) error {
 // @Security     BearerAuth
 // @Router       /teams/{team_id}/pii-policy [put]
 func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
-	keyInfo, team, ok := h.requirePIITeam(c, true)
+	keyInfo, team, ok := h.requireTeamAdmin(c, c.Params("team_id"))
 	if !ok {
 		return nil
 	}
@@ -603,7 +557,7 @@ func (h *Handler) PutTeamPIIPolicy(c fiber.Ctx) error {
 // @Security     BearerAuth
 // @Router       /teams/{team_id}/pii-policy [delete]
 func (h *Handler) DeleteTeamPIIPolicy(c fiber.Ctx) error {
-	keyInfo, team, ok := h.requirePIITeam(c, true)
+	keyInfo, team, ok := h.requireTeamAdmin(c, c.Params("team_id"))
 	if !ok {
 		return nil
 	}
@@ -639,7 +593,7 @@ func (h *Handler) DeleteTeamPIIPolicy(c fiber.Ctx) error {
 // @Security     BearerAuth
 // @Router       /teams/{team_id}/pii-policy/effective [get]
 func (h *Handler) GetTeamPIIEffective(c fiber.Ctx) error {
-	keyInfo, team, ok := h.requirePIITeam(c, false)
+	keyInfo, team, _, ok := h.requireTeamMember(c, c.Params("team_id"))
 	if !ok {
 		return nil
 	}

@@ -1601,6 +1601,27 @@ definitions:
         type: string
       role:
         type: string
+      teams:
+        description: |-
+          Teams lists the teams of the caller's organization the caller belongs to
+          with the caller's role in each (team_admin or member). It is the source
+          of per-team rights: Role is the organization role only. Empty when the
+          caller belongs to no team.
+        items:
+          $ref: '#/definitions/internal_api_admin.meTeam'
+        type: array
+    type: object
+  internal_api_admin.meTeam:
+    properties:
+      name:
+        description: Name is the display name of the team.
+        type: string
+      role:
+        description: 'Role is the caller''s role in the team: team_admin or member.'
+        type: string
+      team_id:
+        description: TeamID is the ID of the team.
+        type: string
     type: object
   internal_api_admin.modelAccessRequest:
     properties:
@@ -3389,9 +3410,9 @@ paths:
     get:
       description: Returns the current daily and monthly usage of the token and cost
         budgets visible to the caller. org_admin and above see the org, its teams,
-        users and keys with limits; team_admin sees their team, its keys and their
-        own user and keys; members see only their own. Usage windows are UTC days
-        and months.
+        users and keys with limits; team admins see the teams they administer, their
+        keys and their own user and keys; members see only their own. Usage windows
+        are UTC days and months.
       produces:
       - application/json
       responses:
@@ -4434,7 +4455,8 @@ paths:
     get:
       description: Returns the profile of the user associated with the current session
         key, including whether the key's organization allows personal MCP servers
-        (mcp_personal_servers_enabled, false when the key has no organization).
+        (mcp_personal_servers_enabled, false when the key has no organization) and
+        the teams of the organization the user belongs to with the role in each (teams).
       produces:
       - application/json
       responses:
@@ -8059,7 +8081,8 @@ paths:
       consumes:
       - application/json
       description: Adds a user to the team with the specified role (team_admin or
-        member).
+        member). The user must be a member of the team's organization (400 otherwise).
+        Requires a team admin of the team or an org admin.
       parameters:
       - description: Organization ID
         in: path
@@ -8116,6 +8139,7 @@ paths:
   /orgs/{org_id}/teams/{team_id}/members/{membership_id}:
     delete:
       description: Removes a user from the team by deleting their membership record.
+        Below org admin the last team admin of the team cannot be removed (409).
       parameters:
       - description: Organization ID
         in: path
@@ -8149,6 +8173,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "500":
           description: Internal Server Error
           schema:
@@ -8161,7 +8189,9 @@ paths:
     patch:
       consumes:
       - application/json
-      description: Changes the role of a team membership (team_admin or member).
+      description: Changes the role of a team membership (team_admin or member). A
+        team admin may promote members of the team. Below org admin the last team
+        admin of the team cannot be demoted (409).
       parameters:
       - description: Organization ID
         in: path
@@ -8205,6 +8235,10 @@ paths:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "500":

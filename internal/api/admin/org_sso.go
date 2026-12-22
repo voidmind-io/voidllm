@@ -15,6 +15,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/voidmind-io/voidllm/internal/apierror"
+	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 	"github.com/voidmind-io/voidllm/internal/mcp"
@@ -250,8 +251,8 @@ func (h *Handler) UpsertOrgSSOConfig(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "invalid request body")
 	}
 
-	if req.DefaultRole != "member" && req.DefaultRole != "team_admin" {
-		return apierror.BadRequest(c, "default_role must be \"member\" or \"team_admin\"")
+	if req.DefaultRole != auth.RoleMember && req.DefaultRole != auth.RoleOrgAdmin {
+		return apierror.BadRequest(c, "default_role must be \"member\" or \"org_admin\"")
 	}
 
 	// Determine the encrypted secret to store.

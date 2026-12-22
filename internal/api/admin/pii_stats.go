@@ -193,7 +193,7 @@ func (h *Handler) GetOrgPIIStats(c fiber.Ctx) error {
 // @Security     BearerAuth
 // @Router       /teams/{team_id}/pii/stats [get]
 func (h *Handler) GetTeamPIIStats(c fiber.Ctx) error {
-	_, team, ok := h.requirePIITeam(c, true)
+	_, team, ok := h.requireTeamAdmin(c, c.Params("team_id"))
 	if !ok {
 		return nil
 	}

@@ -5,19 +5,13 @@ import (
 	"net/http/httptest"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/voidmind-io/voidllm/internal/auth"
+	"github.com/voidmind-io/voidllm/internal/db"
 )
 
 // ErrResponseWritten exposes the unexported errResponseWritten sentinel to the
 // admin_test package.
 var ErrResponseWritten = errResponseWritten
-
-// CheckMCPServerReadPermission exposes checkMCPServerReadPermission to the
-// admin_test package.
-var CheckMCPServerReadPermission = checkMCPServerReadPermission
-
-// CheckMCPServerScopePermission exposes checkMCPServerScopePermission to the
-// admin_test package.
-var CheckMCPServerScopePermission = checkMCPServerScopePermission
 
 // GuardHelpers bundles the response-writing validation helpers of a Handler so
 // the admin_test package can call them directly.
@@ -61,6 +55,16 @@ func (g GuardHelpers) RequireSubsetOfOrgMCPServers(c fiber.Ctx, orgID string, id
 // RequireSubsetOfKeyEffectiveMCPServers calls requireSubsetOfKeyEffectiveMCPServers.
 func (g GuardHelpers) RequireSubsetOfKeyEffectiveMCPServers(c fiber.Ctx, orgID, keyID string, ids []string) error {
 	return g.H.requireSubsetOfKeyEffectiveMCPServers(c, orgID, keyID, ids)
+}
+
+// CheckMCPServerReadPermission calls checkMCPServerReadPermission.
+func (g GuardHelpers) CheckMCPServerReadPermission(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
+	return g.H.checkMCPServerReadPermission(c, server, ki)
+}
+
+// CheckMCPServerScopePermission calls checkMCPServerScopePermission.
+func (g GuardHelpers) CheckMCPServerScopePermission(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
+	return g.H.checkMCPServerScopePermission(c, server, ki)
 }
 
 // RunInCtx runs fn inside a Fiber handler and returns the helper's error, the

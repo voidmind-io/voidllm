@@ -1,6 +1,8 @@
 package admin
 
 import (
+	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -49,8 +51,9 @@ type dashboardStatsResponse struct {
 // @Security     BearerAuth
 // @Router       /dashboard/stats [get]
 //   - system_admin / org_admin: org-wide counts and usage.
-//   - team_admin: team-scoped counts and usage; returns empty team stats when
-//     the caller has no team association.
+//   - team admin (of one or more teams): counts and usage over the teams the
+//     caller administers; a team-scoped machine key sees its own team, and one
+//     without a team gets empty team stats.
 //   - member: per-user key count and usage.
 func (h *Handler) DashboardStats(c fiber.Ctx) error {
 	keyInfo := auth.KeyInfoFromCtx(c)
@@ -64,6 +67,15 @@ func (h *Handler) DashboardStats(c fiber.Ctx) error {
 	filter := db.UsageFilter{OrgID: orgID}
 
 	var resp dashboardStatsResponse
+
+	teamIDs, err := h.dashboardTeamIDs(ctx, keyInfo)
+	if err != nil {
+		h.Log.LogAttrs(ctx, slog.LevelError, "dashboard: list admin teams",
+			slog.String("org_id", orgID),
+			slog.String("error", err.Error()),
+		)
+		return apierror.InternalError(c, "failed to load dashboard stats")
+	}
 
 	switch {
 	case keyInfo.Role == auth.RoleSystemAdmin || keyInfo.Role == auth.RoleOrgAdmin:
@@ -100,26 +112,11 @@ func (h *Handler) DashboardStats(c fiber.Ctx) error {
 		resp.TotalTeams = teams
 		resp.TotalMembers = members
 
-	case keyInfo.Role == auth.RoleTeamAdmin:
-		teamID := keyInfo.TeamID
-		if teamID == "" {
-			// Session-based key — resolve the user's team from the membership table.
-			var lookupErr error
-			teamID, lookupErr = h.DB.GetUserTeamID(ctx, orgID, keyInfo.UserID)
-			if lookupErr != nil {
-				h.Log.LogAttrs(ctx, slog.LevelError, "dashboard: get user team",
-					slog.String("org_id", orgID),
-					slog.String("user_id", keyInfo.UserID),
-					slog.String("error", lookupErr.Error()),
-				)
-				return apierror.InternalError(c, "failed to load dashboard stats")
-			}
-		}
+	case len(teamIDs) > 0:
+		resp.Scope = "team"
+		filter.TeamIDs = teamIDs
 
-		if teamID != "" {
-			resp.Scope = "team"
-			filter.TeamID = teamID
-
+		for _, teamID := range teamIDs {
 			keys, err := h.DB.CountTeamKeys(ctx, teamID)
 			if err != nil {
 				h.Log.LogAttrs(ctx, slog.LevelError, "dashboard: count team keys",
@@ -138,13 +135,15 @@ func (h *Handler) DashboardStats(c fiber.Ctx) error {
 				return apierror.InternalError(c, "failed to load dashboard stats")
 			}
 
-			resp.ActiveKeys = keys
-			resp.TotalMembers = members
-		} else {
-			// team_admin with no team association — return empty scoped response.
-			resp.Scope = "team"
-			return c.JSON(resp)
+			resp.ActiveKeys += keys
+			resp.TotalMembers += members
 		}
+
+	case keyInfo.UserID == "" && keyInfo.Role == auth.RoleTeamAdmin:
+		// Team-scoped machine key without a team association: return an empty
+		// scoped response.
+		resp.Scope = "team"
+		return c.JSON(resp)
 
 	default: // RoleMember
 		resp.Scope = "user"
@@ -193,4 +192,25 @@ func (h *Handler) DashboardStats(c fiber.Ctx) error {
 	}
 
 	return c.JSON(resp)
+}
+
+// dashboardTeamIDs returns the teams the dashboard of a caller below org_admin
+// is scoped to: the teams a person administers by their team_memberships role,
+// or the own team of a team-scoped machine key. It returns nil for org admins
+// and above and for callers who administer no team.
+func (h *Handler) dashboardTeamIDs(ctx context.Context, keyInfo *auth.KeyInfo) ([]string, error) {
+	if auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
+		return nil, nil
+	}
+	if keyInfo.UserID != "" {
+		ids, err := h.DB.ListAdminTeamIDs(ctx, keyInfo.UserID, keyInfo.OrgID)
+		if err != nil {
+			return nil, fmt.Errorf("list admin teams: %w", err)
+		}
+		return ids, nil
+	}
+	if auth.HasRole(keyInfo.Role, auth.RoleTeamAdmin) && keyInfo.TeamID != "" {
+		return []string{keyInfo.TeamID}, nil
+	}
+	return nil, nil
 }

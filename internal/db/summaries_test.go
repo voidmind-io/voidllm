@@ -73,20 +73,22 @@ func TestSummarizeAPIKeys(t *testing.T) {
 
 		tests := []struct {
 			name           string
-			userID, teamID string
+			userID         string
+			teamIDs        []string
 			includeDeleted bool
 			want           APIKeysSummary
 		}{
-			{"whole org", "", "", false, APIKeysSummary{Total: 14, Active: 12, ExpiringSoon: 2}},
-			{"user filter", u1.ID, "", false, APIKeysSummary{Total: 9, Active: 9, ExpiringSoon: 0}},
-			{"team filter without user is team keys only", "", team.ID, false, APIKeysSummary{Total: 1, Active: 1, ExpiringSoon: 0}},
-			{"team filter with user adds own keys of the team", u1.ID, team.ID, false, APIKeysSummary{Total: 4, Active: 4, ExpiringSoon: 0}},
-			{"team filter never exposes another user's keys", u2.ID, team.ID, false, APIKeysSummary{Total: 3, Active: 1, ExpiringSoon: 0}},
-			{"include deleted", "", "", true, APIKeysSummary{Total: 15, Active: 12, ExpiringSoon: 2}},
+			{"whole org", "", nil, false, APIKeysSummary{Total: 14, Active: 12, ExpiringSoon: 2}},
+			{"user filter", u1.ID, nil, false, APIKeysSummary{Total: 9, Active: 9, ExpiringSoon: 0}},
+			{"team filter without user is team keys only", "", []string{team.ID}, false, APIKeysSummary{Total: 1, Active: 1, ExpiringSoon: 0}},
+			{"team filter with user adds all own keys", u1.ID, []string{team.ID}, false, APIKeysSummary{Total: 10, Active: 10, ExpiringSoon: 0}},
+			{"team filter never exposes another user's keys", u2.ID, []string{team.ID}, false, APIKeysSummary{Total: 5, Active: 3, ExpiringSoon: 2}},
+			{"empty team list falls back to the user", u1.ID, []string{}, false, APIKeysSummary{Total: 9, Active: 9, ExpiringSoon: 0}},
+			{"include deleted", "", nil, true, APIKeysSummary{Total: 15, Active: 12, ExpiringSoon: 2}},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				got, err := d.SummarizeAPIKeys(ctx, org.ID, tt.userID, tt.teamID, tt.includeDeleted)
+				got, err := d.SummarizeAPIKeys(ctx, org.ID, tt.userID, tt.teamIDs, tt.includeDeleted)
 				if err != nil {
 					t.Fatalf("SummarizeAPIKeys: %v", err)
 				}
@@ -98,7 +100,7 @@ func TestSummarizeAPIKeys(t *testing.T) {
 				var all []APIKey
 				cursor := ""
 				for {
-					page, err := d.ListAPIKeys(ctx, org.ID, tt.userID, tt.teamID, cursor, summaryPageSize, tt.includeDeleted)
+					page, err := d.ListAPIKeys(ctx, org.ID, tt.userID, tt.teamIDs, cursor, summaryPageSize, tt.includeDeleted)
 					if err != nil {
 						t.Fatalf("ListAPIKeys: %v", err)
 					}

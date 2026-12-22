@@ -214,3 +214,96 @@ func scanTeamMembership(row *sql.Row) (*TeamMembership, error) {
 	}
 	return &m, nil
 }
+
+// GetTeamMemberRole returns the role of a user in a team. It returns
+// ErrNotFound when the user holds no membership in the team.
+func (d *DB) GetTeamMemberRole(ctx context.Context, userID, teamID string) (string, error) {
+	p := d.dialect.Placeholder
+	var role string
+	err := d.sql.QueryRowContext(ctx,
+		"SELECT role FROM team_memberships WHERE user_id = "+p(1)+" AND team_id = "+p(2),
+		userID, teamID).Scan(&role)
+	if err != nil {
+		return "", fmt.Errorf("GetTeamMemberRole user %s team %s: %w", userID, teamID, translateError(err))
+	}
+	return role, nil
+}
+
+// ListAdminTeamIDs returns the IDs of the active teams of orgID in which the
+// user holds the team_admin role, ordered by team ID.
+func (d *DB) ListAdminTeamIDs(ctx context.Context, userID, orgID string) ([]string, error) {
+	p := d.dialect.Placeholder
+	rows, err := d.sql.QueryContext(ctx,
+		"SELECT t.id FROM teams t"+
+			" JOIN team_memberships tm ON tm.team_id = t.id"+
+			" WHERE tm.user_id = "+p(1)+" AND t.org_id = "+p(2)+
+			" AND tm.role = 'team_admin' AND t.deleted_at IS NULL"+
+			" ORDER BY t.id ASC",
+		userID, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("ListAdminTeamIDs query: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("ListAdminTeamIDs scan: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ListAdminTeamIDs rows: %w", err)
+	}
+	return ids, nil
+}
+
+// CountTeamAdmins returns the number of team_admin memberships of a team.
+func (d *DB) CountTeamAdmins(ctx context.Context, teamID string) (int, error) {
+	var n int
+	err := d.sql.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM team_memberships WHERE team_id = "+d.dialect.Placeholder(1)+
+			" AND role = 'team_admin'",
+		teamID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("CountTeamAdmins team %s: %w", teamID, translateError(err))
+	}
+	return n, nil
+}
+
+// UserTeamRole is a team of a user together with the user's role in it.
+type UserTeamRole struct {
+	TeamID string
+	Name   string
+	Role   string
+}
+
+// ListUserTeamRoles returns the active teams of orgID the user belongs to with
+// the user's role in each, ordered by team ID.
+func (d *DB) ListUserTeamRoles(ctx context.Context, userID, orgID string) ([]UserTeamRole, error) {
+	p := d.dialect.Placeholder
+	rows, err := d.sql.QueryContext(ctx,
+		"SELECT t.id, t.name, tm.role FROM teams t"+
+			" JOIN team_memberships tm ON tm.team_id = t.id"+
+			" WHERE tm.user_id = "+p(1)+" AND t.org_id = "+p(2)+
+			" AND t.deleted_at IS NULL ORDER BY t.id ASC",
+		userID, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("ListUserTeamRoles query: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []UserTeamRole
+	for rows.Next() {
+		var r UserTeamRole
+		if err := rows.Scan(&r.TeamID, &r.Name, &r.Role); err != nil {
+			return nil, fmt.Errorf("ListUserTeamRoles scan: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ListUserTeamRoles rows: %w", err)
+	}
+	return out, nil
+}

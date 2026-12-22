@@ -84,10 +84,7 @@ func TestSetKeyAccess_ScopeNarrowingAndMachineRules(t *testing.T) {
 	if got, _ := w.database.GetKeyModelAccess(ctx, otherKey.ID); len(got) != 0 {
 		t.Errorf("another member's allowlist was changed: %v", got)
 	}
-	teamAdmin := addTestKeyInfo(t, w.keyCache, auth.KeyInfo{
-		KeyType: keygen.KeyTypeUser, Role: auth.RoleTeamAdmin, OrgID: w.org.ID, TeamID: w.team.ID, UserID: w.userA.ID,
-	})
-	if status, body := doApp(t, app, "PUT", url(teamKey, "model-access"), teamAdmin, models(testModelName)); status != http.StatusOK {
+	if status, body := doApp(t, app, "PUT", url(teamKey, "model-access"), w.tAdminKey, models(testModelName)); status != http.StatusOK {
 		t.Errorf("team admin on own team key: status = %d, want 200; body: %s", status, body)
 	}
 

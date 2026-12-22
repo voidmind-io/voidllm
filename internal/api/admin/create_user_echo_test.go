@@ -28,7 +28,7 @@ func TestCreateUser_OrgEchoMatrix(t *testing.T) {
 	}{
 		{"default role is member", &orgAdmin, org.ID, "", http.StatusCreated, auth.RoleMember},
 		{"explicit member", &orgAdmin, org.ID, "member", http.StatusCreated, auth.RoleMember},
-		{"team admin", &orgAdmin, org.ID, "team_admin", http.StatusCreated, auth.RoleTeamAdmin},
+		{"team admin is no org role", &orgAdmin, org.ID, "team_admin", http.StatusBadRequest, ""},
 		{"system admin grants org admin", &sysAdmin, org.ID, "org_admin", http.StatusCreated, auth.RoleOrgAdmin},
 		{"system admin may use any org", &sysAdmin, other.ID, "member", http.StatusCreated, auth.RoleMember},
 		{"org admin cannot grant org admin", &orgAdmin, org.ID, "org_admin", http.StatusForbidden, ""},

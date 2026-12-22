@@ -108,7 +108,7 @@ func (w *uscWorld) countUserKeys(t *testing.T, userID string) int {
 	t.Helper()
 	n := 0
 	for _, org := range []string{w.orgID, w.org2ID} {
-		keys, err := w.database.ListAPIKeys(context.Background(), org, "", "", "", 500, true)
+		keys, err := w.database.ListAPIKeys(context.Background(), org, "", nil, "", 500, true)
 		if err != nil {
 			t.Fatalf("ListAPIKeys: %v", err)
 		}
@@ -462,7 +462,7 @@ func TestUserScopeAuthz_BootstrapShape(t *testing.T) {
 		t.Errorf("login with the original password status = %d, want 200", got)
 	}
 
-	before, err := database.ListAPIKeys(context.Background(), org.ID, "", "", "", 100, true)
+	before, err := database.ListAPIKeys(context.Background(), org.ID, "", nil, "", 100, true)
 	if err != nil {
 		t.Fatalf("ListAPIKeys: %v", err)
 	}
@@ -475,7 +475,7 @@ func TestUserScopeAuthz_BootstrapShape(t *testing.T) {
 	if strings.Contains(body, keygen.PrefixUser) || strings.Contains(body, `"key"`) {
 		t.Errorf("refused response carries key material: %s", body)
 	}
-	after, err := database.ListAPIKeys(context.Background(), org.ID, "", "", "", 100, true)
+	after, err := database.ListAPIKeys(context.Background(), org.ID, "", nil, "", 100, true)
 	if err != nil {
 		t.Fatalf("ListAPIKeys: %v", err)
 	}

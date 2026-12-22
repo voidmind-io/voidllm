@@ -28,6 +28,10 @@ type updateTeamMembershipRequest struct {
 	Role *string `json:"role"`
 }
 
+// lastTeamAdminMessage is the error text returned when a change would leave a
+// team without a team admin.
+const lastTeamAdminMessage = "a team must keep at least one team admin; ask an org admin to make this change"
+
 // teamMembershipResponse is the JSON representation of a team membership returned by the API.
 type teamMembershipResponse struct {
 	ID        string `json:"id"`
@@ -56,10 +60,11 @@ func teamMembershipToResponse(m *db.TeamMembership) teamMembershipResponse {
 }
 
 // CreateTeamMembership handles POST /api/v1/orgs/:org_id/teams/:team_id/members.
-// System admins and org admins of the target org may add members to the team.
+// System admins, org admins of the target org and team admins of the team may
+// add members to the team. The user must already be a member of the team's org.
 //
 // @Summary      Add a team member
-// @Description  Adds a user to the team with the specified role (team_admin or member).
+// @Description  Adds a user to the team with the specified role (team_admin or member). The user must be a member of the team's organization (400 otherwise). Requires a team admin of the team or an org admin.
 // @Tags         team-members
 // @Accept       json
 // @Produce      json
@@ -76,7 +81,7 @@ func teamMembershipToResponse(m *db.TeamMembership) teamMembershipResponse {
 // @Security     BearerAuth
 // @Router       /orgs/{org_id}/teams/{team_id}/members [post]
 func (h *Handler) CreateTeamMembership(c fiber.Ctx) error {
-	_, team, ok := h.requireTeamAccess(c)
+	_, team, ok := h.requireTeamAdmin(c, c.Params("team_id"))
 	if !ok {
 		return nil
 	}
@@ -95,6 +100,14 @@ func (h *Handler) CreateTeamMembership(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "role must be \"team_admin\" or \"member\"")
 	}
 
+	if _, err := h.DB.GetOrgMembershipRole(c.Context(), req.UserID, team.OrgID); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return apierror.BadRequest(c, "user is not a member of the team's organization")
+		}
+		h.Log.ErrorContext(c.Context(), "create team membership: check org membership", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to verify organization membership")
+	}
+
 	m, err := h.DB.CreateTeamMembership(c.Context(), db.CreateTeamMembershipParams{
 		TeamID: team.ID,
 		UserID: req.UserID,
@@ -108,11 +121,14 @@ func (h *Handler) CreateTeamMembership(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to create team membership")
 	}
 
+	h.refreshKeyCaches(c.Context(), "create team membership", auth.KeyInvalidationReload)
+
 	return c.Status(fiber.StatusCreated).JSON(teamMembershipToResponse(m))
 }
 
 // ListTeamMemberships handles GET /api/v1/orgs/:org_id/teams/:team_id/members.
-// System admins and org admins of the target org may list team memberships.
+// System admins, org admins of the target org and team admins of the team may
+// list team memberships.
 //
 // @Summary      List team members
 // @Description  Returns a cursor-paginated list of team memberships.
@@ -131,7 +147,7 @@ func (h *Handler) CreateTeamMembership(c fiber.Ctx) error {
 // @Security     BearerAuth
 // @Router       /orgs/{org_id}/teams/{team_id}/members [get]
 func (h *Handler) ListTeamMemberships(c fiber.Ctx) error {
-	_, team, ok := h.requireTeamAccess(c)
+	_, team, ok := h.requireTeamAdmin(c, c.Params("team_id"))
 	if !ok {
 		return nil
 	}
@@ -166,10 +182,12 @@ func (h *Handler) ListTeamMemberships(c fiber.Ctx) error {
 }
 
 // UpdateTeamMembership handles PATCH /api/v1/orgs/:org_id/teams/:team_id/members/:membership_id.
-// System admins and org admins of the target org may update team membership roles.
+// System admins, org admins of the target org and team admins of the team may
+// update team membership roles. Below org admin, the last team admin of a team
+// cannot be demoted.
 //
 // @Summary      Update a team membership
-// @Description  Changes the role of a team membership (team_admin or member).
+// @Description  Changes the role of a team membership (team_admin or member). A team admin may promote members of the team. Below org admin the last team admin of the team cannot be demoted (409).
 // @Tags         team-members
 // @Accept       json
 // @Produce      json
@@ -182,13 +200,14 @@ func (h *Handler) ListTeamMemberships(c fiber.Ctx) error {
 // @Failure      401            {object}  swaggerErrorResponse
 // @Failure      403            {object}  swaggerErrorResponse
 // @Failure      404            {object}  swaggerErrorResponse
+// @Failure      409            {object}  swaggerErrorResponse
 // @Failure      500            {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /orgs/{org_id}/teams/{team_id}/members/{membership_id} [patch]
 func (h *Handler) UpdateTeamMembership(c fiber.Ctx) error {
 	membershipID := c.Params("membership_id")
 
-	_, team, ok := h.requireTeamAccess(c)
+	keyInfo, team, ok := h.requireTeamAdmin(c, c.Params("team_id"))
 	if !ok {
 		return nil
 	}
@@ -213,6 +232,12 @@ func (h *Handler) UpdateTeamMembership(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "role must be \"team_admin\" or \"member\"")
 	}
 
+	if req.Role != nil && existing.Role == auth.RoleTeamAdmin && *req.Role != auth.RoleTeamAdmin {
+		if err := h.requireAnotherTeamAdmin(c, keyInfo, team.ID); err != nil {
+			return handled(err)
+		}
+	}
+
 	m, err := h.DB.UpdateTeamMembership(c.Context(), membershipID, db.UpdateTeamMembershipParams{
 		Role: req.Role,
 	})
@@ -223,14 +248,19 @@ func (h *Handler) UpdateTeamMembership(c fiber.Ctx) error {
 		h.Log.ErrorContext(c.Context(), "update team membership", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to update team membership")
 	}
+
+	h.refreshKeyCaches(c.Context(), "update team membership", auth.KeyInvalidationReload)
+
 	return c.JSON(teamMembershipToResponse(m))
 }
 
 // DeleteTeamMembership handles DELETE /api/v1/orgs/:org_id/teams/:team_id/members/:membership_id.
-// System admins and org admins of the target org may remove members from the team.
+// System admins, org admins of the target org and team admins of the team may
+// remove members from the team. Below org admin, the last team admin of a team
+// cannot be removed.
 //
 // @Summary      Remove a team member
-// @Description  Removes a user from the team by deleting their membership record.
+// @Description  Removes a user from the team by deleting their membership record. Below org admin the last team admin of the team cannot be removed (409).
 // @Tags         team-members
 // @Produce      json
 // @Param        org_id         path  string  true  "Organization ID"
@@ -240,13 +270,14 @@ func (h *Handler) UpdateTeamMembership(c fiber.Ctx) error {
 // @Failure      401            {object}  swaggerErrorResponse
 // @Failure      403            {object}  swaggerErrorResponse
 // @Failure      404            {object}  swaggerErrorResponse
+// @Failure      409            {object}  swaggerErrorResponse
 // @Failure      500            {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /orgs/{org_id}/teams/{team_id}/members/{membership_id} [delete]
 func (h *Handler) DeleteTeamMembership(c fiber.Ctx) error {
 	membershipID := c.Params("membership_id")
 
-	_, team, ok := h.requireTeamAccess(c)
+	keyInfo, team, ok := h.requireTeamAdmin(c, c.Params("team_id"))
 	if !ok {
 		return nil
 	}
@@ -261,6 +292,12 @@ func (h *Handler) DeleteTeamMembership(c fiber.Ctx) error {
 	}
 	if existing.TeamID != team.ID {
 		return apierror.NotFound(c, "team membership not found")
+	}
+
+	if existing.Role == auth.RoleTeamAdmin {
+		if err := h.requireAnotherTeamAdmin(c, keyInfo, team.ID); err != nil {
+			return handled(err)
+		}
 	}
 
 	// Delete the membership and revoke the removed user's keys bound to this
@@ -284,4 +321,24 @@ func (h *Handler) DeleteTeamMembership(c fiber.Ctx) error {
 	h.refreshKeyCaches(c.Context(), "delete team membership", auth.KeyInvalidationReload)
 
 	return c.SendStatus(fiber.StatusNoContent)
+}
+
+// requireAnotherTeamAdmin is called before a team admin membership of the team
+// is demoted or removed. Org admins and above may always proceed. Everyone else
+// needs the team to keep at least one other team admin; otherwise a 409 with
+// the code last_team_admin is written. On failure the response has been
+// written and the returned error is non-nil.
+func (h *Handler) requireAnotherTeamAdmin(c fiber.Ctx, keyInfo *auth.KeyInfo, teamID string) error {
+	if auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
+		return nil
+	}
+	n, err := h.DB.CountTeamAdmins(c.Context(), teamID)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "count team admins", slog.String("team_id", teamID), slog.String("error", err.Error()))
+		return responseWritten(apierror.InternalError(c, "failed to verify team admins"))
+	}
+	if n <= 1 {
+		return responseWritten(apierror.Send(c, fiber.StatusConflict, "last_team_admin", lastTeamAdminMessage))
+	}
+	return nil
 }

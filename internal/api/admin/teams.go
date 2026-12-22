@@ -228,7 +228,7 @@ func (h *Handler) CreateTeam(c fiber.Ctx) error {
 
 // GetTeam handles GET /api/v1/orgs/:org_id/teams/:team_id.
 // System admins and org admins may fetch any team in the org.
-// Team admins may only fetch teams they are a member of.
+// Other callers may only fetch teams they are a member of.
 // Returns 404 if the team belongs to a different org or the caller lacks access.
 //
 // @Summary      Get a team
@@ -245,11 +245,9 @@ func (h *Handler) CreateTeam(c fiber.Ctx) error {
 // @Security     BearerAuth
 // @Router       /orgs/{org_id}/teams/{team_id} [get]
 func (h *Handler) GetTeam(c fiber.Ctx) error {
-	orgID := c.Params("org_id")
 	teamID := c.Params("team_id")
 
-	keyInfo, ok := requireOrgAccess(c, orgID)
-	if !ok {
+	if _, _, _, ok := h.requireTeamMember(c, teamID); !ok {
 		return nil
 	}
 
@@ -259,21 +257,6 @@ func (h *Handler) GetTeam(c fiber.Ctx) error {
 			h.Log.ErrorContext(c.Context(), "get team with counts", slog.String("error", err.Error()))
 		}
 		return apierror.NotFound(c, "team not found")
-	}
-	if team.OrgID != orgID {
-		return apierror.NotFound(c, "team not found")
-	}
-
-	// Team admins may only view teams they belong to.
-	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
-		isMember, err := h.DB.IsTeamMember(c.Context(), keyInfo.UserID, teamID)
-		if err != nil {
-			h.Log.ErrorContext(c.Context(), "get team: check membership", slog.String("error", err.Error()))
-			return apierror.InternalError(c, "failed to verify team membership")
-		}
-		if !isMember {
-			return apierror.NotFound(c, "team not found")
-		}
 	}
 
 	return c.JSON(teamWithCountsToResponse(team))
@@ -431,7 +414,7 @@ func teamUpdateParams(callerRole string, current *db.Team, req *updateTeamReques
 // @Security     BearerAuth
 // @Router       /orgs/{org_id}/teams/{team_id} [patch]
 func (h *Handler) UpdateTeam(c fiber.Ctx) error {
-	keyInfo, existing, ok := h.requireTeamAccess(c)
+	keyInfo, existing, ok := h.requireTeamAdmin(c, c.Params("team_id"))
 	if !ok {
 		return nil
 	}
@@ -512,7 +495,7 @@ func (h *Handler) UpdateTeam(c fiber.Ctx) error {
 // @Security     BearerAuth
 // @Router       /orgs/{org_id}/teams/{team_id} [delete]
 func (h *Handler) DeleteTeam(c fiber.Ctx) error {
-	_, team, ok := h.requireTeamAccess(c)
+	_, team, ok := h.requireTeamAdmin(c, c.Params("team_id"))
 	if !ok {
 		return nil
 	}

@@ -162,16 +162,16 @@ func TestGuardHelpers_ReturnErrorWhenResponseWritten(t *testing.T) {
 		{"requireSubsetOfKeyEffectiveMCPServers missing key", func(c fiber.Ctx) error {
 			return g.RequireSubsetOfKeyEffectiveMCPServers(c, orgA.ID, missing, []string{global.ID})
 		}, 404},
-		{"checkMCPServerReadPermission nil key", func(c fiber.Ctx) error { return admin.CheckMCPServerReadPermission(c, global, nil) }, 401},
-		{"checkMCPServerReadPermission member global", func(c fiber.Ctx) error { return admin.CheckMCPServerReadPermission(c, global, member) }, 403},
-		{"checkMCPServerReadPermission foreign org", func(c fiber.Ctx) error { return admin.CheckMCPServerReadPermission(c, scopedA, orgAdminB) }, 403},
-		{"checkMCPServerReadPermission ok", func(c fiber.Ctx) error { return admin.CheckMCPServerReadPermission(c, scopedA, member) }, 0},
-		{"checkMCPServerScopePermission nil key", func(c fiber.Ctx) error { return admin.CheckMCPServerScopePermission(c, global, nil) }, 403},
-		{"checkMCPServerScopePermission member global", func(c fiber.Ctx) error { return admin.CheckMCPServerScopePermission(c, global, member) }, 403},
-		{"checkMCPServerScopePermission member org-scoped", func(c fiber.Ctx) error { return admin.CheckMCPServerScopePermission(c, scopedA, member) }, 403},
-		{"checkMCPServerScopePermission foreign org admin", func(c fiber.Ctx) error { return admin.CheckMCPServerScopePermission(c, scopedA, orgAdminB) }, 403},
-		{"checkMCPServerScopePermission org admin ok", func(c fiber.Ctx) error { return admin.CheckMCPServerScopePermission(c, scopedA, orgAdminA) }, 0},
-		{"checkMCPServerScopePermission system admin ok", func(c fiber.Ctx) error { return admin.CheckMCPServerScopePermission(c, global, sysAdmin) }, 0},
+		{"checkMCPServerReadPermission nil key", func(c fiber.Ctx) error { return g.CheckMCPServerReadPermission(c, global, nil) }, 401},
+		{"checkMCPServerReadPermission member global", func(c fiber.Ctx) error { return g.CheckMCPServerReadPermission(c, global, member) }, 403},
+		{"checkMCPServerReadPermission foreign org", func(c fiber.Ctx) error { return g.CheckMCPServerReadPermission(c, scopedA, orgAdminB) }, 403},
+		{"checkMCPServerReadPermission ok", func(c fiber.Ctx) error { return g.CheckMCPServerReadPermission(c, scopedA, member) }, 0},
+		{"checkMCPServerScopePermission nil key", func(c fiber.Ctx) error { return g.CheckMCPServerScopePermission(c, global, nil) }, 403},
+		{"checkMCPServerScopePermission member global", func(c fiber.Ctx) error { return g.CheckMCPServerScopePermission(c, global, member) }, 403},
+		{"checkMCPServerScopePermission member org-scoped", func(c fiber.Ctx) error { return g.CheckMCPServerScopePermission(c, scopedA, member) }, 403},
+		{"checkMCPServerScopePermission foreign org admin", func(c fiber.Ctx) error { return g.CheckMCPServerScopePermission(c, scopedA, orgAdminB) }, 403},
+		{"checkMCPServerScopePermission org admin ok", func(c fiber.Ctx) error { return g.CheckMCPServerScopePermission(c, scopedA, orgAdminA) }, 0},
+		{"checkMCPServerScopePermission system admin ok", func(c fiber.Ctx) error { return g.CheckMCPServerScopePermission(c, global, sysAdmin) }, 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

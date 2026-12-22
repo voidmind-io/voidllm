@@ -346,7 +346,7 @@ func TestListAPIKeys_ByOrgID(t *testing.T) {
 		CreatedBy: user.ID,
 	})
 
-	keys, err := d.ListAPIKeys(ctx, org1.ID, "", "", "", 100, false)
+	keys, err := d.ListAPIKeys(ctx, org1.ID, "", nil, "", 100, false)
 	if err != nil {
 		t.Fatalf("ListAPIKeys() error = %v", err)
 	}
@@ -383,7 +383,7 @@ func TestListAPIKeys_Pagination(t *testing.T) {
 		})
 	}
 
-	page1, err := d.ListAPIKeys(ctx, org.ID, "", "", "", 2, false)
+	page1, err := d.ListAPIKeys(ctx, org.ID, "", nil, "", 2, false)
 	if err != nil {
 		t.Fatalf("page1 error = %v", err)
 	}
@@ -391,7 +391,7 @@ func TestListAPIKeys_Pagination(t *testing.T) {
 		t.Fatalf("page1 len = %d, want 2", len(page1))
 	}
 
-	page2, err := d.ListAPIKeys(ctx, org.ID, "", "", page1[len(page1)-1].ID, 2, false)
+	page2, err := d.ListAPIKeys(ctx, org.ID, "", nil, page1[len(page1)-1].ID, 2, false)
 	if err != nil {
 		t.Fatalf("page2 error = %v", err)
 	}
@@ -399,7 +399,7 @@ func TestListAPIKeys_Pagination(t *testing.T) {
 		t.Fatalf("page2 len = %d, want 2", len(page2))
 	}
 
-	page3, err := d.ListAPIKeys(ctx, org.ID, "", "", page2[len(page2)-1].ID, 2, false)
+	page3, err := d.ListAPIKeys(ctx, org.ID, "", nil, page2[len(page2)-1].ID, 2, false)
 	if err != nil {
 		t.Fatalf("page3 error = %v", err)
 	}
@@ -441,7 +441,7 @@ func TestListAPIKeys_IncludeDeleted(t *testing.T) {
 	}
 
 	// Without includeDeleted: only live.
-	active, err := d.ListAPIKeys(ctx, org.ID, "", "", "", 100, false)
+	active, err := d.ListAPIKeys(ctx, org.ID, "", nil, "", 100, false)
 	if err != nil {
 		t.Fatalf("ListAPIKeys(false) error = %v", err)
 	}
@@ -450,7 +450,7 @@ func TestListAPIKeys_IncludeDeleted(t *testing.T) {
 	}
 
 	// With includeDeleted: both.
-	all, err := d.ListAPIKeys(ctx, org.ID, "", "", "", 100, true)
+	all, err := d.ListAPIKeys(ctx, org.ID, "", nil, "", 100, true)
 	if err != nil {
 		t.Fatalf("ListAPIKeys(true) error = %v", err)
 	}
@@ -985,7 +985,7 @@ func TestRevokeTeamKeysOfUser(t *testing.T) {
 		if len(hashes) != 2 || !got[target1.KeyHash] || !got[target2.KeyHash] {
 			t.Errorf("hashes = %v, want exactly the hashes of the two active team-bound keys", hashes)
 		}
-		all, err := d.ListAPIKeys(ctx, org.ID, "", "", "", 100, true)
+		all, err := d.ListAPIKeys(ctx, org.ID, "", nil, "", 100, true)
 		if err != nil {
 			t.Fatalf("ListAPIKeys: %v", err)
 		}

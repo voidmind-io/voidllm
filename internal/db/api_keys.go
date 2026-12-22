@@ -186,12 +186,12 @@ func (d *DB) GetAPIKey(ctx context.Context, id string) (*APIKey, error) {
 // cursor is an exclusive lower bound on ID for keyset pagination; pass "" to start from the beginning.
 // limit controls the maximum number of records returned.
 // includeDeleted controls whether soft-deleted keys are included.
-// userID alone restricts the list to that user's keys. teamID selects a team
-// scope: the team's team keys plus, when userID is also set, that user's own
-// keys of the team. An empty string means the filter is not applied.
-func (d *DB) ListAPIKeys(ctx context.Context, orgID, userID, teamID, cursor string, limit int, includeDeleted bool) ([]APIKey, error) {
+// userID alone restricts the list to that user's keys. teamIDs selects a team
+// scope: the team keys of those teams plus, when userID is also set, all of
+// that user's own keys. Empty means the filter is not applied.
+func (d *DB) ListAPIKeys(ctx context.Context, orgID, userID string, teamIDs []string, cursor string, limit int, includeDeleted bool) ([]APIKey, error) {
 	q := d.newQueryArgs()
-	conditions := apiKeyScopeConditions(q, orgID, userID, teamID, includeDeleted)
+	conditions := apiKeyScopeConditions(q, orgID, userID, teamIDs, includeDeleted)
 	if cursor != "" {
 		conditions = append(conditions, "id > "+q.bind(cursor))
 	}
@@ -916,7 +916,7 @@ func scanAPIKey(row *sql.Row) (*APIKey, error) {
 // apiKeyScopeConditions returns the WHERE conditions that decide which keys a
 // list call sees. It is shared by ListAPIKeys and SummarizeAPIKeys so the list
 // and its summary can never diverge.
-func apiKeyScopeConditions(q *queryArgs, orgID, userID, teamID string, includeDeleted bool) []string {
+func apiKeyScopeConditions(q *queryArgs, orgID, userID string, teamIDs []string, includeDeleted bool) []string {
 	conditions := []string{
 		"org_id = " + q.bind(orgID),
 		// Session keys are internal (login tokens) - never expose them in the API list.
@@ -926,16 +926,15 @@ func apiKeyScopeConditions(q *queryArgs, orgID, userID, teamID string, includeDe
 		conditions = append(conditions, "deleted_at IS NULL")
 	}
 	switch {
-	case teamID != "" && userID != "":
-		// Team scope: the team's own keys plus the caller's own keys of that
-		// team. Another user's personal key is never in scope.
+	case len(teamIDs) > 0 && userID != "":
+		// Team scope: the team keys of the given teams plus the caller's own
+		// keys. Another user's personal key is never in scope.
 		conditions = append(conditions,
-			"team_id = "+q.bind(teamID),
-			"(key_type = 'team_key' OR user_id = "+q.bind(userID)+")")
-	case teamID != "":
+			"((key_type = 'team_key' AND team_id IN ("+q.bindAll(teamIDs)+")) OR user_id = "+q.bind(userID)+")")
+	case len(teamIDs) > 0:
 		// Team scope without a user identity (machine caller): team keys only.
 		conditions = append(conditions,
-			"team_id = "+q.bind(teamID),
+			"team_id IN ("+q.bindAll(teamIDs)+")",
 			"key_type = 'team_key'")
 	case userID != "":
 		conditions = append(conditions, "user_id = "+q.bind(userID))
@@ -958,7 +957,7 @@ const apiKeyExpiringSoonWindow = 7 * 24 * time.Hour
 
 // SummarizeAPIKeys aggregates the keys that ListAPIKeys would return for the
 // same arguments across all pages.
-func (d *DB) SummarizeAPIKeys(ctx context.Context, orgID, userID, teamID string, includeDeleted bool) (*APIKeysSummary, error) {
+func (d *DB) SummarizeAPIKeys(ctx context.Context, orgID, userID string, teamIDs []string, includeDeleted bool) (*APIKeysSummary, error) {
 	q := d.newQueryArgs()
 	now := time.Now()
 	nowTS := FormatTimestamp(now)
@@ -967,7 +966,7 @@ func (d *DB) SummarizeAPIKeys(ctx context.Context, orgID, userID, teamID string,
 		"COALESCE(SUM(CASE WHEN deleted_at IS NULL AND (expires_at IS NULL OR expires_at > " + q.bind(nowTS) + ") THEN 1 ELSE 0 END), 0), " +
 		"COALESCE(SUM(CASE WHEN deleted_at IS NULL AND expires_at IS NOT NULL AND expires_at > " + q.bind(nowTS) +
 		" AND expires_at <= " + q.bind(FormatTimestamp(now.Add(apiKeyExpiringSoonWindow))) + " THEN 1 ELSE 0 END), 0)" +
-		" FROM api_keys WHERE " + strings.Join(apiKeyScopeConditions(q, orgID, userID, teamID, includeDeleted), " AND ")
+		" FROM api_keys WHERE " + strings.Join(apiKeyScopeConditions(q, orgID, userID, teamIDs, includeDeleted), " AND ")
 
 	var s APIKeysSummary
 	if err := d.sql.QueryRowContext(ctx, query, q.args...).Scan(&s.Total, &s.Active, &s.ExpiringSoon); err != nil {

@@ -70,6 +70,35 @@ type meResponse struct {
 	// organization allows members to create personal MCP servers. Populated
 	// by GET /me and the login response; false when the key has no organization.
 	MCPPersonalServersEnabled bool `json:"mcp_personal_servers_enabled"`
+	// Teams lists the teams of the caller's organization the caller belongs to
+	// with the caller's role in each (team_admin or member). It is the source
+	// of per-team rights: Role is the organization role only. Empty when the
+	// caller belongs to no team.
+	Teams []meTeam `json:"teams"`
+}
+
+// meTeam is a team of the caller together with the caller's role in it.
+type meTeam struct {
+	// TeamID is the ID of the team.
+	TeamID string `json:"team_id"`
+	// Name is the display name of the team.
+	Name string `json:"name"`
+	// Role is the caller's role in the team: team_admin or member.
+	Role string `json:"role"`
+}
+
+// meTeams returns the teams of orgID that userID belongs to with the user's
+// role in each. The result is never nil.
+func (h *Handler) meTeams(ctx context.Context, userID, orgID string) ([]meTeam, error) {
+	rows, err := h.DB.ListUserTeamRoles(ctx, userID, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("list user teams: %w", err)
+	}
+	teams := make([]meTeam, len(rows))
+	for i, r := range rows {
+		teams[i] = meTeam{TeamID: r.TeamID, Name: r.Name, Role: r.Role}
+	}
+	return teams, nil
 }
 
 // loginResponse is the JSON body returned on successful authentication.
@@ -279,6 +308,13 @@ func (h *Handler) Login(c fiber.Ctx) error {
 		personalEnabled = false
 	}
 
+	teams, err := h.meTeams(ctx, userID, orgID)
+	if err != nil {
+		h.Log.LogAttrs(ctx, slog.LevelWarn, "login: list teams for profile, defaulting to none",
+			slog.String("error", err.Error()))
+		teams = []meTeam{}
+	}
+
 	return c.Status(fiber.StatusOK).JSON(loginResponse{
 		Token:     key,
 		ExpiresAt: expiresAtStr,
@@ -292,6 +328,7 @@ func (h *Handler) Login(c fiber.Ctx) error {
 			Currency:      h.Currency,
 
 			MCPPersonalServersEnabled: personalEnabled,
+			Teams:                     teams,
 		},
 	})
 }
@@ -546,7 +583,7 @@ func (h *Handler) orgPersonalMCPEnabled(ctx context.Context, orgID string) (bool
 // Me returns the authenticated user's profile.
 //
 // @Summary      Get authenticated user profile
-// @Description  Returns the profile of the user associated with the current session key, including whether the key's organization allows personal MCP servers (mcp_personal_servers_enabled, false when the key has no organization).
+// @Description  Returns the profile of the user associated with the current session key, including whether the key's organization allows personal MCP servers (mcp_personal_servers_enabled, false when the key has no organization) and the teams of the organization the user belongs to with the role in each (teams).
 // @Tags         auth
 // @Produce      json
 // @Success      200  {object}  meResponse
@@ -577,6 +614,11 @@ func (h *Handler) Me(c fiber.Ctx) error {
 		h.Log.ErrorContext(c.Context(), "me: get org", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to retrieve user profile")
 	}
+	teams, err := h.meTeams(c.Context(), keyInfo.UserID, keyInfo.OrgID)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "me: list teams", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to retrieve user profile")
+	}
 	return c.JSON(meResponse{
 		ID:                        user.ID,
 		Email:                     user.Email,
@@ -586,5 +628,6 @@ func (h *Handler) Me(c fiber.Ctx) error {
 		IsSystemAdmin:             user.IsSystemAdmin,
 		Currency:                  h.Currency,
 		MCPPersonalServersEnabled: personalEnabled,
+		Teams:                     teams,
 	})
 }

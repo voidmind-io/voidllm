@@ -152,6 +152,9 @@ type UsageFilter struct {
 	OrgID string
 	// TeamID limits results to events belonging to this team. Optional.
 	TeamID string
+	// TeamIDs limits results to events belonging to any of these teams. It is
+	// honored by GetHourlyUsageTotals only. Optional.
+	TeamIDs []string
 	// UserID limits results to events belonging to this user. Optional.
 	UserID string
 	// KeyID limits results to events recorded for a specific API key. Optional.

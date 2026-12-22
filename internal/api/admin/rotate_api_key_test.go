@@ -1066,7 +1066,7 @@ func TestRotateAPIKey_TeamBoundKeyOfNonMemberIsRefused(t *testing.T) {
 	ok := mustCreateAPIKeyDirect(t, database, org.ID, &team.ID, &member.ID, member.ID, 0)
 
 	count := func() int {
-		keys, err := database.ListAPIKeys(ctx, org.ID, "", "", "", 100, true)
+		keys, err := database.ListAPIKeys(ctx, org.ID, "", nil, "", 100, true)
 		if err != nil {
 			t.Fatalf("ListAPIKeys: %v", err)
 		}

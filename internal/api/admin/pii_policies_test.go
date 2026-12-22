@@ -122,7 +122,12 @@ func newPIIFixtureWith(t *testing.T, name string, licensed bool, global piipolic
 
 	user := func(email, role string, team *db.Team) *db.User {
 		u := mustCreateUser(t, database, email+"-"+name, email)
-		mustCreateOrgMembership(t, database, f.org.ID, u.ID, role)
+		// Team admin is a per-team role: at org level the person is a member.
+		orgRole := role
+		if role == auth.RoleTeamAdmin {
+			orgRole = auth.RoleMember
+		}
+		mustCreateOrgMembership(t, database, f.org.ID, u.ID, orgRole)
 		if team != nil {
 			mustCreateTeamMembership(t, database, team.ID, u.ID, role)
 		}
@@ -140,8 +145,8 @@ func newPIIFixtureWith(t *testing.T, name string, licensed bool, global piipolic
 	}
 	f.orgAdmin = k(auth.RoleOrgAdmin, f.org.ID, "", "oa")
 	f.foreignAdmin = k(auth.RoleOrgAdmin, f.other.ID, "", "fa")
-	f.teamAdmin = k(auth.RoleTeamAdmin, f.org.ID, ta.ID, "ta")
-	f.teamAdminElse = k(auth.RoleTeamAdmin, f.org.ID, tae.ID, "tae")
+	f.teamAdmin = k(auth.RoleMember, f.org.ID, ta.ID, "ta")
+	f.teamAdminElse = k(auth.RoleMember, f.org.ID, tae.ID, "tae")
 	f.member = k(auth.RoleMember, f.org.ID, mem.ID, "mem")
 	f.memberOutside = k(auth.RoleMember, f.org.ID, out.ID, "out")
 	return f
@@ -718,10 +723,10 @@ func TestPIIPolicy_DeletePolicyOfDeletedOrg(t *testing.T) {
 	}
 }
 
-// TestPIIPolicy_MixedRoleTeamAdmin documents the app-wide semantics: a caller
-// whose org role is team_admin and who is a plain member of the target team
-// passes the team checks, because the team check is membership plus the
-// caller's org-level role.
+// TestPIIPolicy_MixedRoleTeamAdmin documents the per-team semantics: only the
+// role in team_memberships counts. A leftover org-level team_admin role grants
+// nothing on a team where the caller is a plain member, and a per-team
+// team_admin gets rights for that team only.
 func TestPIIPolicy_MixedRoleTeamAdmin(t *testing.T) {
 	t.Parallel()
 	f := newPIIFixture(t, "pii-mixed", true, false)
@@ -729,11 +734,22 @@ func TestPIIPolicy_MixedRoleTeamAdmin(t *testing.T) {
 	mustCreateOrgMembership(t, f.database, f.org.ID, u.ID, auth.RoleTeamAdmin)
 	mustCreateTeamMembership(t, f.database, f.team.ID, u.ID, auth.RoleMember)
 	token := addTestKeyInfo(t, f.keyCache, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleTeamAdmin, ID: "mixed", OrgID: f.org.ID, UserID: u.ID})
-	if status, _, raw := f.call(t, "PUT", f.teamPath(f.team, ""), token, map[string]any{"enabled": true}); status != 200 {
-		t.Errorf("PUT = %d %s; the team-level role in the team does not matter, the org-level role does", status, raw)
+	if status, _, raw := f.call(t, "PUT", f.teamPath(f.team, ""), token, map[string]any{"enabled": true}); status != 403 {
+		t.Errorf("PUT as plain team member with an org-level team_admin role = %d %s, want 403", status, raw)
 	}
 	if status, _, raw := f.call(t, "PUT", f.teamPath(f.team2, ""), token, map[string]any{"enabled": true}); status != 404 {
 		t.Errorf("PUT on a team the caller is not in = %d %s, want 404", status, raw)
+	}
+
+	admin := mustCreateUser(t, f.database, "perteam-"+f.team.ID+"@example.com", "PerTeam")
+	mustCreateOrgMembership(t, f.database, f.org.ID, admin.ID, auth.RoleMember)
+	mustCreateTeamMembership(t, f.database, f.team.ID, admin.ID, auth.RoleTeamAdmin)
+	adminToken := addTestKeyInfo(t, f.keyCache, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, ID: "perteam", OrgID: f.org.ID, UserID: admin.ID})
+	if status, _, raw := f.call(t, "PUT", f.teamPath(f.team, ""), adminToken, map[string]any{"enabled": true}); status != 200 {
+		t.Errorf("PUT as per-team team_admin = %d %s, want 200", status, raw)
+	}
+	if status, _, raw := f.call(t, "PUT", f.teamPath(f.team2, ""), adminToken, map[string]any{"enabled": true}); status != 404 {
+		t.Errorf("PUT on another team of the org = %d %s, want 404", status, raw)
 	}
 }
 

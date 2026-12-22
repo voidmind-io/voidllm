@@ -81,48 +81,124 @@ func requireOrgAdmin(c fiber.Ctx, orgID string) (*auth.KeyInfo, bool) {
 	return keyInfo, true
 }
 
-// requireTeamAccess checks that the caller belongs to the org and verifies the
-// team (from URL param team_id) belongs to the org (from URL param org_id).
-// For callers below org_admin level, an additional membership check is performed
-// to ensure they are a member of the requested team.
-// Returns keyInfo, the verified team, and ok. If !ok, the response has been written.
-func (h *Handler) requireTeamAccess(c fiber.Ctx) (*auth.KeyInfo, *db.Team, bool) {
-	orgID := c.Params("org_id")
-	teamID := c.Params("team_id")
+// teamRoleFor resolves the team teamID and the standing of the caller in it.
+// The returned role is auth.RoleTeamAdmin for a caller who administers the
+// team and auth.RoleMember for a plain team member. Administering means a
+// system admin, an org admin of the team's org (including an org-level service
+// account), or a user whose team_memberships role in that team is team_admin.
+// Only the per-team role counts: the role of the key itself never makes a user
+// a team admin.
+//
+// Everything else is a 404 so the existence of a team is not revealed: an
+// unknown team, a team of another org, a user without a membership in the team
+// and any key without a user (a team key or a team-bound service account).
+// When the route carries an org_id parameter the team must belong to that org.
+// On failure the response has been written and ok is false.
+func (h *Handler) teamRoleFor(c fiber.Ctx, keyInfo *auth.KeyInfo, teamID string) (role string, team *db.Team, ok bool) {
+	team, err := h.DB.GetTeam(c.Context(), teamID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			_ = apierror.NotFound(c, "team not found")
+			return "", nil, false
+		}
+		h.Log.ErrorContext(c.Context(), "team role: get team", slog.String("team_id", teamID), slog.String("error", err.Error()))
+		_ = apierror.InternalError(c, "failed to load team")
+		return "", nil, false
+	}
+	if orgID := c.Params("org_id"); orgID != "" && team.OrgID != orgID {
+		_ = apierror.NotFound(c, "team not found")
+		return "", nil, false
+	}
+	if !auth.HasRole(keyInfo.Role, auth.RoleSystemAdmin) && keyInfo.OrgID != team.OrgID {
+		_ = apierror.NotFound(c, "team not found")
+		return "", nil, false
+	}
+	if auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
+		return auth.RoleTeamAdmin, team, true
+	}
+	if keyInfo.UserID == "" {
+		_ = apierror.NotFound(c, "team not found")
+		return "", nil, false
+	}
+	memberRole, err := h.DB.GetTeamMemberRole(c.Context(), keyInfo.UserID, team.ID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			_ = apierror.NotFound(c, "team not found")
+			return "", nil, false
+		}
+		h.Log.ErrorContext(c.Context(), "team role: get membership role", slog.String("team_id", team.ID), slog.String("error", err.Error()))
+		_ = apierror.InternalError(c, "failed to verify team membership")
+		return "", nil, false
+	}
+	if memberRole == auth.RoleTeamAdmin {
+		return auth.RoleTeamAdmin, team, true
+	}
+	return auth.RoleMember, team, true
+}
 
-	keyInfo, ok := requireOrgAccess(c, orgID)
+// requireTeamMember checks that the caller may reach the team teamID at all:
+// as an administrator of it (see teamRoleFor) or as a plain member. When the
+// route carries an org_id parameter the caller must also belong to that org.
+// It returns the caller's KeyInfo, the team and the caller's role in it
+// (auth.RoleTeamAdmin or auth.RoleMember). On failure the response has been
+// written and ok is false.
+func (h *Handler) requireTeamMember(c fiber.Ctx, teamID string) (*auth.KeyInfo, *db.Team, string, bool) {
+	keyInfo, ok := h.teamCaller(c)
+	if !ok {
+		return nil, nil, "", false
+	}
+	role, team, ok := h.teamRoleFor(c, keyInfo, teamID)
+	if !ok {
+		return nil, nil, "", false
+	}
+	return keyInfo, team, role, true
+}
+
+// requireTeamAdmin is requireTeamMember for routes that need an administrator
+// of the team: a plain team member gets a 403. It returns the caller's KeyInfo
+// and the team. On failure the response has been written and ok is false.
+func (h *Handler) requireTeamAdmin(c fiber.Ctx, teamID string) (*auth.KeyInfo, *db.Team, bool) {
+	keyInfo, team, role, ok := h.requireTeamMember(c, teamID)
 	if !ok {
 		return nil, nil, false
 	}
-
-	team, err := h.DB.GetTeam(c.Context(), teamID)
-	if err != nil {
-		if !errors.Is(err, db.ErrNotFound) {
-			h.Log.ErrorContext(c.Context(), "requireTeamAccess: get team", slog.String("error", err.Error()))
-		}
-		_ = apierror.NotFound(c, "team not found")
+	if role != auth.RoleTeamAdmin {
+		_ = apierror.Forbidden(c, "insufficient permissions")
 		return nil, nil, false
 	}
-	if team.OrgID != orgID {
-		_ = apierror.NotFound(c, "team not found")
-		return nil, nil, false
-	}
-
-	// Callers below org_admin must be members of the team.
-	if !auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
-		isMember, memberErr := h.DB.IsTeamMember(c.Context(), keyInfo.UserID, teamID)
-		if memberErr != nil {
-			h.Log.ErrorContext(c.Context(), "requireTeamAccess: check membership", slog.String("error", memberErr.Error()))
-			_ = apierror.InternalError(c, "failed to verify team membership")
-			return nil, nil, false
-		}
-		if !isMember {
-			_ = apierror.NotFound(c, "team not found")
-			return nil, nil, false
-		}
-	}
-
 	return keyInfo, team, true
+}
+
+// teamCaller returns the KeyInfo of the request. When the route has an org_id
+// parameter it applies requireOrgAccess, otherwise it only requires an
+// authenticated caller. On failure the response has been written.
+func (h *Handler) teamCaller(c fiber.Ctx) (*auth.KeyInfo, bool) {
+	if orgID := c.Params("org_id"); orgID != "" {
+		return requireOrgAccess(c, orgID)
+	}
+	keyInfo := auth.KeyInfoFromCtx(c)
+	if keyInfo == nil {
+		_ = apierror.Send(c, fiber.StatusUnauthorized, "unauthorized", "missing authentication")
+		return nil, false
+	}
+	return keyInfo, true
+}
+
+// administersTeam reports whether a user, session or user-bound key holds the
+// team_admin role in team teamID by team membership. It is false for keys
+// without a user. It does not consider org-level roles.
+func (h *Handler) administersTeam(ctx context.Context, keyInfo *auth.KeyInfo, teamID string) (bool, error) {
+	if keyInfo.UserID == "" || teamID == "" {
+		return false, nil
+	}
+	role, err := h.DB.GetTeamMemberRole(ctx, keyInfo.UserID, teamID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return role == auth.RoleTeamAdmin, nil
 }
 
 // canActOnUser decides whether caller may act on another user's credentials in

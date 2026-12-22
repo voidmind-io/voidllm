@@ -152,10 +152,10 @@ func TestCreateUser_EchoesMembership(t *testing.T) {
 	t.Parallel()
 	app, database, keyCache := setupTestApp(t, "file:create_user_echo?mode=memory&cache=private")
 	org := mustCreateOrg(t, database, "Acme", "acme-user-echo")
-	orgAdmin := addTestKey(t, keyCache, auth.RoleOrgAdmin, org.ID)
+	orgAdmin := addTestKey(t, keyCache, auth.RoleSystemAdmin, org.ID)
 
 	status, raw := patCall(t, app, "POST", "/api/v1/users", orgAdmin,
-		fmt.Sprintf(`{"email":"echo@example.com","display_name":"Echo","password":"correct-horse","org_id":%q,"role":"team_admin"}`, org.ID))
+		fmt.Sprintf(`{"email":"echo@example.com","display_name":"Echo","password":"correct-horse","org_id":%q,"role":"org_admin"}`, org.ID))
 	if status != http.StatusCreated {
 		t.Fatalf("status = %d, body %s", status, raw)
 	}
@@ -163,8 +163,8 @@ func TestCreateUser_EchoesMembership(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["org_id"] != org.ID || got["org_role"] != "team_admin" {
-		t.Errorf("org_id/org_role = %v/%v, want %s/team_admin", got["org_id"], got["org_role"], org.ID)
+	if got["org_id"] != org.ID || got["org_role"] != "org_admin" {
+		t.Errorf("org_id/org_role = %v/%v, want %s/org_admin", got["org_id"], got["org_role"], org.ID)
 	}
 	if got["email"] != "echo@example.com" || got["id"] == "" {
 		t.Errorf("user fields missing: %v", got)

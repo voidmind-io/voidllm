@@ -41,6 +41,11 @@ func newKeyScopeWorld(t *testing.T, name string) *keyScopeWorld {
 	mustCreateMembership(t, database, org.ID, admin.ID, auth.RoleOrgAdmin)
 	mustCreateTeamMembership(t, database, team.ID, a.ID, auth.RoleTeamAdmin)
 	mustCreateTeamMembership(t, database, team.ID, b.ID, auth.RoleMember)
+	// Plain team member: the team_admin role of the cached key is irrelevant,
+	// only the team_memberships role of the user counts.
+	m := mustCreateUser(t, database, "ks-m-"+name+"@example.com", "M")
+	mustCreateMembership(t, database, org.ID, m.ID, auth.RoleMember)
+	mustCreateTeamMembership(t, database, team.ID, m.ID, auth.RoleMember)
 
 	sa := mustCreateServiceAccountHTTP(t, database, org.ID, admin.ID, "TeamSA", &team.ID)
 
@@ -60,7 +65,7 @@ func newKeyScopeWorld(t *testing.T, name string) *keyScopeWorld {
 				KeyType: keygen.KeyTypeSession, Role: auth.RoleTeamAdmin, OrgID: org.ID, UserID: a.ID,
 			}),
 			"member_user_key": addTestKeyInfo(t, keyCache, auth.KeyInfo{
-				KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, OrgID: org.ID, TeamID: team.ID, UserID: a.ID,
+				KeyType: keygen.KeyTypeUser, Role: auth.RoleMember, OrgID: org.ID, TeamID: team.ID, UserID: m.ID,
 			}),
 			"org_admin": addTestKeyInfo(t, keyCache, auth.KeyInfo{
 				KeyType: keygen.KeyTypeUser, Role: auth.RoleOrgAdmin, OrgID: org.ID, UserID: admin.ID,
@@ -82,8 +87,8 @@ var keyScopeVisible = map[string]map[string]bool{
 	"team_key":               {"team_key": true},
 	"team_sa_key":            {"team_key": true},
 	"team_admin_user_key":    {"own": true, "team_key": true},
-	"team_admin_session_key": {"own": true},
-	"member_user_key":        {"own": true},
+	"team_admin_session_key": {"own": true, "team_key": true},
+	"member_user_key":        {},
 	"org_admin":              {"own": true, "other_user": true, "team_key": true, "other_team": true},
 }
 
@@ -173,9 +178,6 @@ func TestKeyScopeMatrix_ListAndSummary(t *testing.T) {
 				// The list is team-scoped for team callers, so a target is listed when
 				// it is visible and belongs to the team (or the caller is org_admin).
 				want := keyScopeVisible[caller][target]
-				if caller == "member_user_key" {
-					want = target == "own"
-				}
 				if ids[w.targets[target].ID] != want {
 					t.Errorf("target %s listed = %v, want %v", target, ids[w.targets[target].ID], want)
 				}

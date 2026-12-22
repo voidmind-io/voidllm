@@ -85,7 +85,7 @@ func TestListSummary(t *testing.T) {
 	for i := range 24 { // more than the default page size of 20
 		mustCreateTeam(t, database, org.ID, fmt.Sprintf("Filler %d", i), fmt.Sprintf("sum-filler-%d", i))
 	}
-	if _, err := database.CreateTeamMembership(ctx, db.CreateTeamMembershipParams{TeamID: team.ID, UserID: u2.ID, Role: auth.RoleMember}); err != nil {
+	if _, err := database.CreateTeamMembership(ctx, db.CreateTeamMembershipParams{TeamID: team.ID, UserID: u2.ID, Role: auth.RoleTeamAdmin}); err != nil {
 		t.Fatalf("CreateTeamMembership: %v", err)
 	}
 
@@ -115,7 +115,7 @@ func TestListSummary(t *testing.T) {
 	sysKey := addTestKey(t, keyCache, auth.RoleSystemAdmin, "")
 	orgAdmin := addScopedTestKey(t, keyCache, auth.RoleOrgAdmin, org.ID, u1.ID, "")
 	member := addScopedTestKey(t, keyCache, auth.RoleMember, org.ID, u2.ID, "")
-	teamAdmin := addScopedTestKey(t, keyCache, auth.RoleTeamAdmin, org.ID, u2.ID, team.ID)
+	teamAdmin := addScopedTestKey(t, keyCache, auth.RoleMember, org.ID, u2.ID, team.ID)
 
 	orgBase := "/api/v1/orgs/" + org.ID
 	tests := []struct {
@@ -132,7 +132,7 @@ func TestListSummary(t *testing.T) {
 		{"keys absent without flag", orgBase + "/keys", orgAdmin, nil},
 		{"keys org admin spans pages", orgBase + "/keys?summary=true&limit=5", orgAdmin, map[string]float64{"total": 24, "active": 24, "expiring_soon": 1}},
 		{"keys member sees own only", orgBase + "/keys?summary=true", member, map[string]float64{"total": 2, "active": 2, "expiring_soon": 1}},
-		{"keys team admin team scope", orgBase + "/keys?summary=true", teamAdmin, map[string]float64{"total": 1, "active": 1, "expiring_soon": 0}},
+		{"keys team admin sees own keys and administered team keys", orgBase + "/keys?summary=true", teamAdmin, map[string]float64{"total": 2, "active": 2, "expiring_soon": 1}},
 		{"service accounts absent without flag", orgBase + "/service-accounts", orgAdmin, nil},
 		{"service accounts org admin", orgBase + "/service-accounts?summary=true&limit=2", orgAdmin, map[string]float64{"total": 4, "org_scoped": 3, "team_scoped": 1}},
 		{"service accounts member created_by", orgBase + "/service-accounts?summary=true", member, map[string]float64{"total": 1, "org_scoped": 0, "team_scoped": 1}},

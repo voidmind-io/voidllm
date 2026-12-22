@@ -14,18 +14,60 @@ VoidLLM uses a hierarchical access control model: Organization -> Team -> User -
 |---|---|---|
 | `system_admin` | All orgs | Everything. Create orgs, manage all users, access all data. |
 | `org_admin` | Their org | Manage teams, users, keys, models, settings within their org. |
-| `team_admin` | Their teams | Manage team members, team keys. Can't create teams or manage org settings. |
+| `team_admin` | One team | Manage that team: members, model and MCP access, MCP servers, PII policy, team keys. Can't create teams or manage org settings. |
 | `member` | Their scope | Use keys, view own usage. No admin capabilities. |
 
 Roles are hierarchical: `system_admin` > `org_admin` > `team_admin` > `member`. A higher role can do everything a lower role can.
+
+### Organization roles and team roles
+
+A person has an **organization role** (`org_admin` or `member`, set on the
+org membership) and, separately, a **role in each team** they belong to
+(`team_admin` or `member`, set on the team membership).
+
+`team_admin` is a per-team role only. Being team admin of team A gives no
+rights on team B, and the organization role never makes anyone a team admin.
+A team admin may, in their own team only:
+
+- add members (the user must already belong to the team's organization),
+  change their role between `team_admin` and `member`, and remove them. A team
+  admin can promote a member of the team to team admin;
+- manage the team's model and MCP access, its MCP servers and its PII policy
+  (loosening or removing a team PII policy needs an org admin);
+- see and rotate the team's team keys, and see the team in the dashboard and
+  budget status.
+
+A team always keeps at least one team admin: below org admin, the last team
+admin of a team cannot be demoted or removed (409, code `last_team_admin`). An
+org admin can still make that change.
+
+`GET /api/v1/me` returns `teams`, the teams of the caller's organization with
+the caller's role in each, which is how clients learn the per-team rights.
+
+Machine credentials are unchanged. Team keys and team-bound service accounts
+keep their narrow rights (rotating team keys and managing the MCP servers of
+their own team) and do not manage teams, members or policies through the admin
+API. An org-level service account acts as an org admin.
+
+### Upgrading
+
+Earlier versions allowed the organization role `team_admin`, which counted in
+every team the person belonged to. Migration `0037_team_admin_per_team`
+converts it: each person who held it becomes `team_admin` in every team of
+that organization they already belong to, and their organization role becomes
+`member`. Nobody loses rights they could use. Teams they are added to later
+need an explicit team admin role. The migration cannot be reversed
+automatically. New users and the organization SSO default role accept only
+`org_admin` and `member`; a `default_role: team_admin` in the SSO config is
+still read, treated as `member`, and logged as a warning at startup.
 
 ## Key Types
 
 | Prefix | Type | Scoped to | Created by |
 |---|---|---|---|
 | `vl_uk_` | User key | User's org | org_admin or self |
-| `vl_tk_` | Team key | Specific team | team_admin |
-| `vl_sa_` | Service account | Org or team | org_admin or team_admin |
+| `vl_tk_` | Team key | Specific team | team admin of that team |
+| `vl_sa_` | Service account | Org or team | org_admin or team admin |
 | `vl_sk_` | Session key | Login session (24h TTL) | System (on login) |
 
 ## Limits Inheritance
@@ -200,9 +242,10 @@ team-level, and org-level limits apply to it. Handing a team key to someone
 gives them the full team budget; there is no way to restrict a team key to a
 single member's allowance.
 
-**Key visibility below org admin.** Team admins and team-scoped keys (team keys
-and team-bound service account keys) see the team keys of their team and their
-own keys only, never another member's personal keys. Org admins see all keys in
+**Key visibility below org admin.** Team admins see the team keys of the teams
+they administer and their own keys. Team-scoped keys (team keys and team-bound
+service account keys) see the team keys of their own team and their own keys.
+Nobody below org admin sees another member's personal keys. Org admins see all keys in
 their org. Removing a member from a team revokes that member's keys bound to
 that team; their other keys are unaffected. A key bound to a team only
 authenticates while its owner is a member of that team and the team exists;
