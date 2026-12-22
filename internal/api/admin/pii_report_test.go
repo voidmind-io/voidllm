@@ -3,6 +3,7 @@ package admin_test
 import (
 	"context"
 	"encoding/csv"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -469,23 +470,43 @@ func TestPIIReport_CSVContentAndInjection(t *testing.T) {
 	}
 }
 
-func TestPIIReport_CSVTooLarge(t *testing.T) {
+// The CSV is refused, not cut, one row above the bound, and the lists of the
+// report are cut one entry above theirs.
+func TestPIIReport_Bounds(t *testing.T) {
 	t.Parallel()
-	f, _ := newReportFixture(t, "pii-report-large", piiGlobalConfig(true))
+	const rowCap, listCap = 3, 2
+	f, _ := newReportFixture(t, "pii-report-bounds", piiGlobalConfig(true))
+	f.handler.SetPIIReportCaps(listCap, rowCap)
 	bucket := db.FormatTimestamp(time.Now().UTC().Truncate(time.Hour).Add(-time.Hour))
-	if _, err := f.database.SQL().ExecContext(context.Background(),
-		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 100001) "+
-			"INSERT INTO pii_usage_hourly (org_id, team_id, model_name, pii_type, bucket_hour, detection_count) "+
-			"SELECT ?, '', 'm' || i, 'EMAIL', ?, 1 FROM n", f.org.ID, bucket); err != nil {
-		t.Fatalf("seed: %v", err)
+	added := 0
+	// addUpTo adds rows, each of its own model and team, until n exist.
+	addUpTo := func(n int) {
+		t.Helper()
+		for ; added < n; added++ {
+			if err := f.database.UpsertPIIUsageHourlyQ(context.Background(), f.database.SQL(), db.PIIUsageRollup{
+				OrgID: f.org.ID, TeamID: fmt.Sprintf("team-%d", added), ModelName: fmt.Sprintf("m%d", added),
+				PIIType: "EMAIL", BucketHour: bucket, DetectionCount: 1,
+			}); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+		}
 	}
-	status, body, raw := f.call(t, "GET", f.csvPath(""), f.orgAdmin, nil)
-	if status != 400 || piiErrorCode(body) != "report_too_large" {
-		t.Errorf("status = %d: %.200s", status, raw)
-	}
-	status, body, _ = f.call(t, "GET", f.reportPath(""), f.orgAdmin, nil)
-	det, _ := body["detections"].(map[string]any)
-	if status != 200 || det["models_truncated"] != true || det["total"].(float64) != 100001 || len(det["by_model"].([]any)) != 500 {
-		t.Errorf("report: status = %d truncated = %v total = %v", status, det["models_truncated"], det["total"])
+
+	for _, rows := range []int{listCap, listCap + 1, rowCap, rowCap + 1} {
+		addUpTo(rows)
+		det := reportSection(t, f, "detections")
+		cut := rows > listCap
+		if det["models_truncated"] != cut || det["teams_truncated"] != cut || det["total"].(float64) != float64(rows) ||
+			len(det["by_model"].([]any)) != min(rows, listCap) || len(det["by_team"].([]any)) != min(rows, listCap) {
+			t.Errorf("%d rows: detections = %v", rows, det)
+		}
+		status, _, raw := f.rawGet(t, f.csvPath(""), f.orgAdmin)
+		if rows > rowCap {
+			if status != 400 || !strings.Contains(raw, `"report_too_large"`) {
+				t.Errorf("%d rows: status = %d: %s", rows, status, raw)
+			}
+		} else if status != 200 || strings.Count(raw, "\n") != rows+1 {
+			t.Errorf("%d rows: status = %d: %s", rows, status, raw)
+		}
 	}
 }

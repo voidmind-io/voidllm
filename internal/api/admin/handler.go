@@ -86,6 +86,12 @@ type Handler struct {
 	// PIINameModel identifies the configured name recognition model. It is
 	// only reported when model detection is configured.
 	PIINameModel PIINameModel
+	// piiReportItemCap, piiReportRowCap and piiReportClock replace the list
+	// bound, the CSV row bound and the clock of the data protection report in
+	// tests. Zero values select the defaults.
+	piiReportItemCap int
+	piiReportRowCap  int
+	piiReportClock   func() time.Time
 	// UsageRetention is settings.retention.usage_events, which also purges the
 	// PII detection counts. Zero keeps them forever.
 	UsageRetention    time.Duration

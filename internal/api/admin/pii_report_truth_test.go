@@ -81,9 +81,11 @@ func TestPIIReport_NotReachableModel(t *testing.T) {
 // The most exposed models and the teams that turn PII on survive the cut.
 func TestPIIReport_CutKeepsTheExposed(t *testing.T) {
 	t.Parallel()
+	const listCap, entries = 4, 6
 	f := newPIIFixture(t, "pii-report-cut", true, false)
-	coverage := make([]proxy.PIIModelCoverage, 0, 600)
-	for i := range 597 {
+	f.handler.SetPIIReportCaps(listCap, 0)
+	coverage := make([]proxy.PIIModelCoverage, 0, entries)
+	for i := range entries - 3 {
 		coverage = append(coverage, proxy.PIIModelCoverage{
 			Name: fmt.Sprintf("a%04d", i), Coverage: "all", Reason: "ok", Targets: 1,
 		})
@@ -98,7 +100,7 @@ func TestPIIReport_CutKeepsTheExposed(t *testing.T) {
 	enabled := piipolicy.GlobalEffective(piiGlobalConfig(true)).View(false)
 	disabled := piipolicy.GlobalEffective(global).View(false)
 	teams := map[string]proxy.PIIAppliedPolicy{}
-	for i := range 600 {
+	for i := range entries {
 		teams[fmt.Sprintf("team-%04d", i)] = proxy.PIIAppliedPolicy{Version: 1, Effective: disabled}
 	}
 	f.handler.PIIReportSource = fakeReportSource{
@@ -115,10 +117,10 @@ func TestPIIReport_CutKeepsTheExposed(t *testing.T) {
 	for _, e := range items[:3] {
 		head = append(head, e.(map[string]any)["name"].(string))
 	}
-	if !slices.Equal(head, []string{"z-external", "z-private", "z-unreachable"}) || len(items) != 500 || models["truncated"] != true {
+	if !slices.Equal(head, []string{"z-external", "z-private", "z-unreachable"}) || len(items) != listCap || models["truncated"] != true {
 		t.Errorf("models head = %v, %d items", head, len(items))
 	}
-	if models["total"].(float64) != 600 || models["unprotected_external"].(float64) != 1 ||
+	if models["total"].(float64) != entries || models["unprotected_external"].(float64) != 1 ||
 		models["unprotected_private_only"].(float64) != 1 || models["not_reachable"].(float64) != 1 {
 		t.Errorf("models summary = %v %v %v %v", models["total"], models["unprotected_external"], models["unprotected_private_only"], models["not_reachable"])
 	}
@@ -130,8 +132,8 @@ func TestPIIReport_CutKeepsTheExposed(t *testing.T) {
 	}
 	section := reportSection(t, f, "teams")
 	list := section["items"].([]any)
-	if list[0].(map[string]any)["team_id"] != "team-9999" || len(list) != 500 || section["truncated"] != true ||
-		section["total"].(float64) != 601 || section["enabling_pii"].(float64) != 1 {
+	if list[0].(map[string]any)["team_id"] != "team-9999" || len(list) != listCap || section["truncated"] != true ||
+		section["total"].(float64) != entries+1 || section["enabling_pii"].(float64) != 1 {
 		t.Errorf("teams = first %v total %v enabling %v", list[0], section["total"], section["enabling_pii"])
 	}
 }
@@ -210,7 +212,10 @@ func TestPIIReport_Range(t *testing.T) {
 func TestPIIReport_ClosedPeriod(t *testing.T) {
 	t.Parallel()
 	f, _ := newReportFixture(t, "pii-report-closed", piiGlobalConfig(true))
-	current := time.Now().UTC().Truncate(time.Hour)
+	// The report clock stands in a past hour, so the running hour cannot
+	// change under the test.
+	current := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	f.handler.SetPIIReportClock(func() time.Time { return current.Add(25 * time.Minute) })
 	for bucket, count := range map[time.Time]int{current: 100, current.Add(-time.Hour): 1} {
 		if err := f.database.UpsertPIIUsageHourlyQ(context.Background(), f.database.SQL(), db.PIIUsageRollup{
 			OrgID: f.org.ID, ModelName: "public", PIIType: "EMAIL",

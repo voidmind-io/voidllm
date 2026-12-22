@@ -30,6 +30,24 @@ const (
 	piiReportCSVMaxRows = 100_000
 )
 
+// piiReportMaxList returns the bound of every list of the report.
+func (h *Handler) piiReportMaxList() int {
+	return cmp.Or(h.piiReportItemCap, piiReportMaxItems)
+}
+
+// piiReportMaxRows returns the largest CSV export.
+func (h *Handler) piiReportMaxRows() int {
+	return cmp.Or(h.piiReportRowCap, piiReportCSVMaxRows)
+}
+
+// piiReportNow returns the time a report is made at.
+func (h *Handler) piiReportNow() time.Time {
+	if h.piiReportClock != nil {
+		return h.piiReportClock()
+	}
+	return time.Now()
+}
+
 // Sources of an effective policy value in the report.
 const (
 	piiSetByGlobal = "global"
@@ -337,7 +355,7 @@ func (h *Handler) piiReportRequest(c fiber.Ctx) (org *db.Org, f db.PIIUsageFilte
 	}
 	// The length is checked on the normalized period, so the bounds a report
 	// returns are always accepted again.
-	from, to = piiReportRange(from, to, time.Now())
+	from, to = piiReportRange(from, to, h.piiReportNow())
 	if !checkPIIRangeLength(c, from, to) {
 		return nil, f, false
 	}
@@ -392,7 +410,7 @@ func (h *Handler) GetOrgPIIReport(c fiber.Ctx) error {
 		h.Log.ErrorContext(c.Context(), "pii report: teams", slog.String("org_id", org.ID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to load teams")
 	}
-	counts, err := h.DB.PIIUsageReport(c.Context(), f, piiReportMaxItems)
+	counts, err := h.DB.PIIUsageReport(c.Context(), f, h.piiReportMaxList())
 	if err != nil {
 		h.Log.ErrorContext(c.Context(), "pii report: counts", slog.String("org_id", org.ID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to load PII statistics")
@@ -400,8 +418,8 @@ func (h *Handler) GetOrgPIIReport(c fiber.Ctx) error {
 
 	g := enforced.Global
 	orgEff := enforced.OrgEffective
-	teams := piiReportTeamsOf(enforced, labels)
-	now := time.Now().UTC()
+	teams := piiReportTeamsOf(enforced, labels, h.piiReportMaxList())
+	now := h.piiReportNow().UTC()
 	policy := piiReportPolicyOf(g, orgEff, enforced.Org)
 	if stored.Org != nil && enforced.Org != nil && stored.Org.Version == enforced.Org.Version {
 		policy.UpdatedAt = stored.Org.UpdatedAt
@@ -417,7 +435,7 @@ func (h *Handler) GetOrgPIIReport(c fiber.Ctx) error {
 		Detectors:           piiReportDetectorsOf(orgEff, enforced.Detectors),
 		Limits:              piiReportLimitsValue(),
 		Teams:               teams,
-		Models:              piiReportModelsOf(h.PIIReportSource.PIIModelCoverage(org.ID), orgEff.Enabled),
+		Models:              piiReportModelsOf(h.PIIReportSource.PIIModelCoverage(org.ID), orgEff.Enabled, h.piiReportMaxList()),
 		Detections:          piiReportDetectionsOf(counts),
 		NameRecognition:     h.piiReportNameRecognition(g),
 		Counting:            h.piiReportCounting(f.From, now),
@@ -533,7 +551,7 @@ func piiReportPolicyOf(g piipolicy.Global, eff piipolicy.View, org *proxy.PIIApp
 
 // piiReportTeamsOf renders what each team policy in force adds to the
 // organization, teams that turn anonymization on first.
-func piiReportTeamsOf(enforced proxy.PIIEnforcement, labels map[string]db.TeamLabel) piiReportTeams {
+func piiReportTeamsOf(enforced proxy.PIIEnforcement, labels map[string]db.TeamLabel, limit int) piiReportTeams {
 	out := piiReportTeams{Total: len(enforced.Teams), Items: []piiReportTeam{}}
 	orgEff := enforced.OrgEffective
 	for teamID, team := range enforced.Teams {
@@ -579,8 +597,8 @@ func piiReportTeamsOf(enforced proxy.PIIEnforcement, labels map[string]db.TeamLa
 		}
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.TeamID, b.TeamID))
 	})
-	if len(out.Items) > piiReportMaxItems {
-		out.Items, out.Truncated = out.Items[:piiReportMaxItems], true
+	if len(out.Items) > limit {
+		out.Items, out.Truncated = out.Items[:limit], true
 	}
 	return out
 }
@@ -602,7 +620,7 @@ func piiReportExposure(m piiReportModel) int {
 // piiReportModelsOf applies the organization's on/off state to the coverage of
 // its models and orders them by exposure. With anonymization off every target
 // receives the text unchanged; a model without a target stays not reachable.
-func piiReportModelsOf(coverage []proxy.PIIModelCoverage, enabled bool) piiReportModels {
+func piiReportModelsOf(coverage []proxy.PIIModelCoverage, enabled bool, limit int) piiReportModels {
 	out := piiReportModels{Total: len(coverage)}
 	items := make([]piiReportModel, 0, len(coverage))
 	for _, m := range coverage {
@@ -644,8 +662,8 @@ func piiReportModelsOf(coverage []proxy.PIIModelCoverage, enabled bool) piiRepor
 	slices.SortFunc(items, func(a, b piiReportModel) int {
 		return cmp.Or(cmp.Compare(piiReportExposure(a), piiReportExposure(b)), cmp.Compare(a.Name, b.Name))
 	})
-	if len(items) > piiReportMaxItems {
-		items, out.Truncated = items[:piiReportMaxItems], true
+	if len(items) > limit {
+		items, out.Truncated = items[:limit], true
 	}
 	out.Items = items
 	return out
@@ -737,7 +755,7 @@ func (h *Handler) GetOrgPIIReportCSV(c fiber.Ctx) error {
 	if !ok {
 		return nil
 	}
-	rows, truncated, err := h.DB.PIIUsageRows(c.Context(), f, piiReportCSVMaxRows)
+	rows, truncated, err := h.DB.PIIUsageRows(c.Context(), f, h.piiReportMaxRows())
 	if err != nil {
 		h.Log.ErrorContext(c.Context(), "pii report csv", slog.String("org_id", org.ID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to load PII statistics")
