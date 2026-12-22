@@ -199,14 +199,15 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 
 	// Fix #3: reject any body that contains duplicate JSON object keys anywhere
 	// in the document (recursive, all nesting levels). A body with duplicate keys
-	// can be parsed differently by different JSON implementations — the map-based
-	// scan below sees only the last value for each key, while some upstream servers
+	// can be parsed differently by different JSON implementations: the
+	// scan below reads only the last value for each key, while some upstream servers
 	// retain the first. This creates a smuggling window where PII appears in an
 	// earlier duplicate that the scanner does not see. Fail-closed here eliminates
 	// the window; the !touched original-return path is also safe because dup-key
 	// bodies are rejected before reaching it.
-	var doc map[string]jsonx.RawMessage
-	if err := jsonx.Unmarshal(body, &doc); err != nil || doc == nil {
+	root, valid := requestDocument(body)
+	doc, ok := asObject(root)
+	if !valid || !ok {
 		// A JSON null body or a non-object body cannot be scanned: fail-closed.
 		return nil, errors.New("pii: request body could not be processed for anonymization")
 	}
@@ -216,9 +217,9 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	// ── top-level "user" field ──────────────────────────────────────────────
 	// Fail-closed: when "user" is present but is not a string, reject rather
 	// than silently forwarding unscanned content (e.g. an object or array).
-	if rawUser, ok := doc["user"]; ok {
-		var userStr string
-		if err := jsonx.Unmarshal(rawUser, &userStr); err != nil {
+	if rawUser, ok := doc.get("user"); ok {
+		userStr, ok := decodeString(rawUser)
+		if !ok {
 			return nil, errors.New("pii: request body could not be processed for anonymization")
 		}
 		replaced, did, err := detect(userStr)
@@ -230,7 +231,7 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 			if err != nil {
 				return nil, errors.New("pii: request body could not be processed for anonymization")
 			}
-			doc["user"] = jsonx.RawMessage(newJSON)
+			doc.set("user", newJSON)
 			touched = true
 		}
 	}
@@ -244,71 +245,41 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	// "stop" has no token-array variant — and is rejected fail-closed. Each
 	// string is pseudonymized independently; array elements are never
 	// concatenated.
-	if rawStop, ok := doc["stop"]; ok {
+	if rawStop, ok := doc.get("stop"); ok {
 		if !bytes.Equal(bytes.TrimSpace(rawStop), []byte("null")) {
-			var stopStr string
-			if err := jsonx.Unmarshal(rawStop, &stopStr); err == nil {
-				replaced, did, err := detect(stopStr)
-				if err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				if did {
-					newJSON, err := jsonx.Marshal(replaced)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
+			var (
+				scanned jsonx.RawMessage
+				did     bool
+				err     error
+			)
+			if isArray(rawStop) {
+				scanned, did, err = rewriteArray(rawStop, func(elem jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+					// "stop" has no token-ID array variant like "prompt" and
+					// "input", and null does not count as a string: every
+					// element that is not a string is rejected fail-closed.
+					if elem[0] != '"' {
+						return nil, false, errNotScannable
 					}
-					doc["stop"] = jsonx.RawMessage(newJSON)
-					touched = true
-				}
+					text, ok := decodeString(elem)
+					if !ok {
+						return nil, false, errNotScannable
+					}
+					return scanText(elem, text, detect)
+				})
 			} else {
-				// Not a string: try array of strings.
-				var stopArr []jsonx.RawMessage
-				if err2 := jsonx.Unmarshal(rawStop, &stopArr); err2 == nil {
-					arrTouched := false
-					for i, elem := range stopArr {
-						// Check the raw token explicitly rather than unmarshaling
-						// straight into a string: unmarshaling a JSON null element
-						// into a non-pointer string silently zeroes it to "" instead
-						// of erroring, which would let a null element pass through
-						// as if it were an (empty) string. Requiring the token to
-						// start with '"' rejects null and every other non-string
-						// element (number, object, array, bool) fail-closed.
-						trimmed := bytes.TrimSpace(elem)
-						if len(trimmed) == 0 || trimmed[0] != '"' {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						var s string
-						if err := jsonx.Unmarshal(elem, &s); err != nil {
-							// Non-string element: "stop" has no token-ID array variant
-							// like "prompt"/"input" — unsupported shape → fail-closed.
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						replaced, did, err := detect(s)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						if did {
-							newJSON, err := jsonx.Marshal(replaced)
-							if err != nil {
-								return nil, errors.New("pii: request body could not be processed for anonymization")
-							}
-							stopArr[i] = jsonx.RawMessage(newJSON)
-							arrTouched = true
-						}
-					}
-					if arrTouched {
-						newJSON, err := jsonx.Marshal(stopArr)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						doc["stop"] = jsonx.RawMessage(newJSON)
-						touched = true
-					}
-				} else {
-					// "stop" is present but is neither a string, an array, nor null:
-					// unsupported shape for a covered field → fail-closed.
+				// Neither a string, an array, nor null is an unsupported shape.
+				stopStr, ok := decodeString(rawStop)
+				if !ok {
 					return nil, errors.New("pii: request body could not be processed for anonymization")
 				}
+				scanned, did, err = scanText(rawStop, stopStr, detect)
+			}
+			if err != nil {
+				return nil, errors.New("pii: request body could not be processed for anonymization")
+			}
+			if did {
+				doc.set("stop", scanned)
+				touched = true
 			}
 		}
 	}
@@ -325,14 +296,14 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	// phone number through this field instead. Any shape that is not an
 	// object of such keys mapped to JSON numbers is rejected fail-closed
 	// rather than scanned or forwarded.
-	if rawLogitBias, ok := doc["logit_bias"]; ok {
+	if rawLogitBias, ok := doc.get("logit_bias"); ok {
 		if !bytes.Equal(bytes.TrimSpace(rawLogitBias), []byte("null")) {
-			var logitBias map[string]jsonx.RawMessage
-			if err := jsonx.Unmarshal(rawLogitBias, &logitBias); err != nil || logitBias == nil {
+			logitBias, ok := asObject(rawLogitBias)
+			if !ok {
 				return nil, errors.New("pii: request body could not be processed for anonymization")
 			}
-			for key, val := range logitBias {
-				if !isLogitBiasTokenIDKey(key) || !isJSONNumberLiteral(val) {
+			for i := range logitBias.members {
+				if !isLogitBiasTokenIDKey(string(logitBias.name(i))) || !isJSONNumberLiteral(logitBias.value(i)) {
 					return nil, errors.New("pii: request body could not be processed for anonymization")
 				}
 			}
@@ -353,58 +324,37 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	// "type" and any sibling of "function") is potential free text and is
 	// scanned normally via scanStringLeaves. Any other shape (number, bool,
 	// array) is rejected fail-closed.
-	if rawToolChoice, ok := doc["tool_choice"]; ok {
-		if !bytes.Equal(bytes.TrimSpace(rawToolChoice), []byte("null")) {
-			var toolChoiceStr string
-			if err := jsonx.Unmarshal(rawToolChoice, &toolChoiceStr); err == nil {
-				replaced, did, err := detect(toolChoiceStr)
+	if rawToolChoice, ok := doc.get("tool_choice"); ok {
+		if !bytes.Equal(rawToolChoice, []byte("null")) {
+			if toolChoiceStr, ok := decodeString(rawToolChoice); ok {
+				scanned, did, err := scanText(rawToolChoice, toolChoiceStr, detect)
 				if err != nil {
 					return nil, errors.New("pii: request body could not be processed for anonymization")
 				}
 				if did {
-					newJSON, err := jsonx.Marshal(replaced)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					doc["tool_choice"] = jsonx.RawMessage(newJSON)
+					doc.set("tool_choice", scanned)
 					touched = true
 				}
 			} else {
-				var toolChoice map[string]jsonx.RawMessage
-				if err2 := jsonx.Unmarshal(rawToolChoice, &toolChoice); err2 != nil || toolChoice == nil {
+				toolChoice, ok := asObject(rawToolChoice)
+				if !ok {
 					// Neither a string, an object, nor null: unsupported shape → fail-closed.
 					return nil, errors.New("pii: request body could not be processed for anonymization")
 				}
 
-				tcTouched := false
-				tcKeys := make([]string, 0, len(toolChoice))
-				for k := range toolChoice {
-					tcKeys = append(tcKeys, k)
-				}
-				sort.Strings(tcKeys)
-
-				for _, k := range tcKeys {
-					if k == "function" {
-						continue
-					}
-					scanned, did, err := scanStringLeaves(toolChoice[k], fns)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					if did {
-						toolChoice[k] = scanned
-						tcTouched = true
-					}
+				tcTouched, err := scanLeavesExcept(toolChoice, fns, "function")
+				if err != nil {
+					return nil, errors.New("pii: request body could not be processed for anonymization")
 				}
 
-				if rawFn, hasFn := toolChoice["function"]; hasFn {
-					var fn map[string]jsonx.RawMessage
-					if err := jsonx.Unmarshal(rawFn, &fn); err != nil || fn == nil {
+				if rawFn, hasFn := toolChoice.get("function"); hasFn {
+					fn, ok := asObject(rawFn)
+					if !ok {
 						// tool_choice.function present but not an object (or is JSON null): unsupported shape.
 						return nil, errors.New("pii: request body could not be processed for anonymization")
 					}
 
-					if rawName, hasName := fn["name"]; hasName {
+					if rawName, hasName := fn.get("name"); hasName {
 						// "name" present but not a string, or a valid-charset name
 						// that a detector flags as PII, is rejected fail-closed by
 						// validateFunctionName. JSON null unmarshals into an empty
@@ -417,43 +367,27 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 						// Valid name: left untouched, never passed to detect.
 					}
 
-					fnTouched := false
-					fnKeys := make([]string, 0, len(fn))
-					for k := range fn {
-						if k == "name" {
-							continue
-						}
-						fnKeys = append(fnKeys, k)
-					}
-					sort.Strings(fnKeys)
-
-					for _, k := range fnKeys {
-						scanned, did, err := scanStringLeaves(fn[k], fns)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						if did {
-							fn[k] = scanned
-							fnTouched = true
-						}
+					fnTouched, err := scanLeavesExcept(fn, fns, "name")
+					if err != nil {
+						return nil, errors.New("pii: request body could not be processed for anonymization")
 					}
 
 					if fnTouched {
-						newFnJSON, err := jsonx.Marshal(fn)
+						newFnJSON, err := fn.encode()
 						if err != nil {
 							return nil, errors.New("pii: request body could not be processed for anonymization")
 						}
-						toolChoice["function"] = jsonx.RawMessage(newFnJSON)
+						toolChoice.set("function", newFnJSON)
 						tcTouched = true
 					}
 				}
 
 				if tcTouched {
-					newTCJSON, err := jsonx.Marshal(toolChoice)
+					newTCJSON, err := toolChoice.encode()
 					if err != nil {
 						return nil, errors.New("pii: request body could not be processed for anonymization")
 					}
-					doc["tool_choice"] = jsonx.RawMessage(newTCJSON)
+					doc.set("tool_choice", newTCJSON)
 					touched = true
 				}
 			}
@@ -465,7 +399,7 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	// (see Document.HasTokenInput), and every other shape is rejected here, so nothing
 	// is forwarded unscanned.
 	for _, field := range []string{"prompt", "input"} {
-		raw, ok := doc[field]
+		raw, ok := doc.get(field)
 		if !ok {
 			continue
 		}
@@ -474,7 +408,7 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 			return nil, errors.New("pii: request body could not be processed for anonymization")
 		}
 		if did {
-			doc[field] = scanned
+			doc.set(field, scanned)
 			touched = true
 		}
 	}
@@ -491,148 +425,19 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	// "function" (handled above) — such as "metadata", "custom", or any
 	// sibling carried by a non-function tool type — is likewise scanned with
 	// scanStringLeaves. "tools" present but not an array → fail-closed.
-	if rawTools, ok := doc["tools"]; ok {
-		var tools []jsonx.RawMessage
-		if err := jsonx.Unmarshal(rawTools, &tools); err != nil || tools == nil {
+	if rawTools, ok := doc.get("tools"); ok {
+		if !isArray(rawTools) {
 			// "tools" is present but not an array (or is JSON null): unsupported shape.
 			return nil, errors.New("pii: request body could not be processed for anonymization")
 		}
-		toolsTouched := false
-		for i, rawTool := range tools {
-			var tool map[string]jsonx.RawMessage
-			if err := jsonx.Unmarshal(rawTool, &tool); err != nil || tool == nil {
-				// tools[] element is not a JSON object (or is JSON null): unsupported shape → fail-closed.
-				return nil, errors.New("pii: request body could not be processed for anonymization")
-			}
-			toolTouched := false
-
-			if rawFn, hasFn := tool["function"]; hasFn {
-				var fn map[string]jsonx.RawMessage
-				if err := jsonx.Unmarshal(rawFn, &fn); err != nil || fn == nil {
-					// tools[].function is not a JSON object (or is JSON null): unsupported shape → fail-closed.
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				fnTouched := false
-
-				// tools[].function.name
-				// Validated against the shared function-name policy (charset +
-				// detector) and left untouched when valid — a declared tool name
-				// must reach the upstream byte-identical so a later tool_call can
-				// reference it. JSON null keeps this location's prior behavior
-				// (this field was previously unvalidated and passed through
-				// unchanged): it is left as-is rather than validated or rejected.
-				if rawName, hasName := fn["name"]; hasName {
-					if !bytes.Equal(bytes.TrimSpace(rawName), []byte("null")) {
-						if err := validateFunctionName(rawName, fns); err != nil {
-							return nil, err
-						}
-					}
-				}
-
-				// tools[].function.description
-				// Fail-closed: when "description" is present but is not a string,
-				// reject rather than silently forwarding unscanned content.
-				if rawDesc, hasDesc := fn["description"]; hasDesc {
-					var desc string
-					if err := jsonx.Unmarshal(rawDesc, &desc); err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					replaced, did, err := detect(desc)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					if did {
-						newJSON, err := jsonx.Marshal(replaced)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						fn["description"] = jsonx.RawMessage(newJSON)
-						fnTouched = true
-					}
-				}
-
-				// tools[].function.parameters: scan string leaf values only.
-				if rawParams, hasParams := fn["parameters"]; hasParams {
-					scanned, paramsTouched, err := scanStringLeaves(rawParams, fns)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					if paramsTouched {
-						fn["parameters"] = scanned
-						fnTouched = true
-					}
-				}
-
-				// tools[].function: every other key is potential free text and
-				// is scanned with scanStringLeaves. Keys are collected and
-				// sorted before iterating for deterministic processing order
-				// (see anonymizeWithDetectors' unknown-field scan loop).
-				fnKeys := make([]string, 0, len(fn))
-				for k := range fn {
-					if k == "name" || k == "description" || k == "parameters" {
-						continue
-					}
-					fnKeys = append(fnKeys, k)
-				}
-				sort.Strings(fnKeys)
-				for _, k := range fnKeys {
-					scanned, did, err := scanStringLeaves(fn[k], fns)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					if did {
-						fn[k] = scanned
-						fnTouched = true
-					}
-				}
-
-				if fnTouched {
-					newFnJSON, err := jsonx.Marshal(fn)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					tool["function"] = jsonx.RawMessage(newFnJSON)
-					toolTouched = true
-				}
-			}
-
-			// tools[]: every key other than "type" and "function" is potential
-			// free text (e.g. "metadata", "custom", or a sibling carried by a
-			// non-function tool type) and is scanned with scanStringLeaves.
-			toolKeys := make([]string, 0, len(tool))
-			for k := range tool {
-				if k == "type" || k == "function" {
-					continue
-				}
-				toolKeys = append(toolKeys, k)
-			}
-			sort.Strings(toolKeys)
-			for _, k := range toolKeys {
-				scanned, did, err := scanStringLeaves(tool[k], fns)
-				if err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				if did {
-					tool[k] = scanned
-					toolTouched = true
-				}
-			}
-
-			if toolTouched {
-				newToolJSON, err := jsonx.Marshal(tool)
-				if err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				tools[i] = jsonx.RawMessage(newToolJSON)
-				toolsTouched = true
-			}
+		newTools, toolsTouched, err := rewriteArray(rawTools, func(rawTool jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+			return scanTool(rawTool, fns)
+		})
+		if err != nil {
+			return nil, err
 		}
 		if toolsTouched {
-			newToolsJSON, err := jsonx.Marshal(tools)
-			if err != nil {
-				return nil, errors.New("pii: request body could not be processed for anonymization")
-			}
-			doc["tools"] = jsonx.RawMessage(newToolsJSON)
+			doc.set("tools", newTools)
 			touched = true
 		}
 	}
@@ -648,102 +453,32 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	// scanStringLeaves, exactly like tools[].function's sibling keys.
 	// "functions" present but not an array (or JSON null): unsupported shape
 	// → fail-closed.
-	if rawFunctions, ok := doc["functions"]; ok {
-		var functions []jsonx.RawMessage
-		if err := jsonx.Unmarshal(rawFunctions, &functions); err != nil || functions == nil {
+	if rawFunctions, ok := doc.get("functions"); ok {
+		if !isArray(rawFunctions) {
 			return nil, errors.New("pii: request body could not be processed for anonymization")
 		}
-		functionsTouched := false
-		for i, rawFn := range functions {
-			var fn map[string]jsonx.RawMessage
-			if err := jsonx.Unmarshal(rawFn, &fn); err != nil || fn == nil {
-				// functions[] element is not a JSON object (or is JSON null): unsupported shape → fail-closed.
-				return nil, errors.New("pii: request body could not be processed for anonymization")
+		newFunctions, functionsTouched, err := rewriteArray(rawFunctions, func(rawFn jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+			// functions[] element that is not a JSON object (or is JSON null):
+			// unsupported shape → fail-closed.
+			fn, ok := asObject(rawFn)
+			if !ok {
+				return nil, false, errNotScannable
 			}
-			fnTouched := false
-
-			// functions[].name
-			// JSON null keeps this location's prior behavior: before this
+			// A null "name" keeps this location's prior behavior: before this
 			// field was moved out of the default unknown-field scan, a null
 			// "name" was a scalar leaf left untouched by scanStringLeaves.
-			if rawName, hasName := fn["name"]; hasName {
-				if !bytes.Equal(bytes.TrimSpace(rawName), []byte("null")) {
-					if err := validateFunctionName(rawName, fns); err != nil {
-						return nil, err
-					}
-				}
+			fnTouched, err := scanFunctionDeclaration(fn, fns)
+			if err != nil || !fnTouched {
+				return rawFn, false, err
 			}
-
-			// functions[].description
-			if rawDesc, hasDesc := fn["description"]; hasDesc {
-				var desc string
-				if err := jsonx.Unmarshal(rawDesc, &desc); err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				replaced, did, err := detect(desc)
-				if err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				if did {
-					newJSON, err := jsonx.Marshal(replaced)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					fn["description"] = jsonx.RawMessage(newJSON)
-					fnTouched = true
-				}
-			}
-
-			// functions[].parameters: scan string leaf values only.
-			if rawParams, hasParams := fn["parameters"]; hasParams {
-				scanned, paramsTouched, err := scanStringLeaves(rawParams, fns)
-				if err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				if paramsTouched {
-					fn["parameters"] = scanned
-					fnTouched = true
-				}
-			}
-
-			// functions[]: every other key is potential free text and is
-			// scanned with scanStringLeaves. Keys are collected and sorted
-			// before iterating for deterministic processing order (see
-			// anonymizeWithDetectors' unknown-field scan loop).
-			fnKeys := make([]string, 0, len(fn))
-			for k := range fn {
-				if k == "name" || k == "description" || k == "parameters" {
-					continue
-				}
-				fnKeys = append(fnKeys, k)
-			}
-			sort.Strings(fnKeys)
-			for _, k := range fnKeys {
-				scanned, did, err := scanStringLeaves(fn[k], fns)
-				if err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				if did {
-					fn[k] = scanned
-					fnTouched = true
-				}
-			}
-
-			if fnTouched {
-				newFnJSON, err := jsonx.Marshal(fn)
-				if err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				functions[i] = jsonx.RawMessage(newFnJSON)
-				functionsTouched = true
-			}
+			out, err := fn.encode()
+			return out, true, err
+		})
+		if err != nil {
+			return nil, err
 		}
 		if functionsTouched {
-			newFunctionsJSON, err := jsonx.Marshal(functions)
-			if err != nil {
-				return nil, errors.New("pii: request body could not be processed for anonymization")
-			}
-			doc["functions"] = jsonx.RawMessage(newFunctionsJSON)
+			doc.set("functions", newFunctions)
 			touched = true
 		}
 	}
@@ -758,48 +493,27 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	// "name" gets the shared function-name policy and every other string
 	// leaf in the object is scanned normally via scanStringLeaves. Any other
 	// shape is rejected fail-closed.
-	if rawFunctionCall, ok := doc["function_call"]; ok {
-		if !bytes.Equal(bytes.TrimSpace(rawFunctionCall), []byte("null")) {
-			var fcStr string
-			if err := jsonx.Unmarshal(rawFunctionCall, &fcStr); err == nil {
-				replaced, did, err := detect(fcStr)
+	if rawFunctionCall, ok := doc.get("function_call"); ok {
+		if !bytes.Equal(rawFunctionCall, []byte("null")) {
+			if fcStr, ok := decodeString(rawFunctionCall); ok {
+				scanned, did, err := scanText(rawFunctionCall, fcStr, detect)
 				if err != nil {
 					return nil, errors.New("pii: request body could not be processed for anonymization")
 				}
 				if did {
-					newJSON, err := jsonx.Marshal(replaced)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					doc["function_call"] = jsonx.RawMessage(newJSON)
+					doc.set("function_call", scanned)
 					touched = true
 				}
 			} else {
-				var fc map[string]jsonx.RawMessage
-				if err2 := jsonx.Unmarshal(rawFunctionCall, &fc); err2 != nil || fc == nil {
+				fc, ok := asObject(rawFunctionCall)
+				if !ok {
 					// Neither a string, an object, nor null: unsupported shape → fail-closed.
 					return nil, errors.New("pii: request body could not be processed for anonymization")
 				}
 
-				fcTouched := false
-				fcKeys := make([]string, 0, len(fc))
-				for k := range fc {
-					if k == "name" {
-						continue
-					}
-					fcKeys = append(fcKeys, k)
-				}
-				sort.Strings(fcKeys)
-
-				for _, k := range fcKeys {
-					scanned, did, err := scanStringLeaves(fc[k], fns)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					if did {
-						fc[k] = scanned
-						fcTouched = true
-					}
+				fcTouched, err := scanLeavesExcept(fc, fns, "name")
+				if err != nil {
+					return nil, errors.New("pii: request body could not be processed for anonymization")
 				}
 
 				// function_call.name
@@ -807,8 +521,8 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 				// field was moved out of the default unknown-field scan, a
 				// null "name" was a scalar leaf left untouched by
 				// scanStringLeaves.
-				if rawName, hasName := fc["name"]; hasName {
-					if !bytes.Equal(bytes.TrimSpace(rawName), []byte("null")) {
+				if rawName, hasName := fc.get("name"); hasName {
+					if !bytes.Equal(rawName, []byte("null")) {
 						if err := validateFunctionName(rawName, fns); err != nil {
 							return nil, err
 						}
@@ -816,11 +530,11 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 				}
 
 				if fcTouched {
-					newFCJSON, err := jsonx.Marshal(fc)
+					newFCJSON, err := fc.encode()
 					if err != nil {
 						return nil, errors.New("pii: request body could not be processed for anonymization")
 					}
-					doc["function_call"] = jsonx.RawMessage(newFCJSON)
+					doc.set("function_call", newFCJSON)
 					touched = true
 				}
 			}
@@ -828,371 +542,20 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	}
 
 	// ── messages array ───────────────────────────────────────────────────────
-	rawMessages, hasMessages := doc["messages"]
-	if hasMessages {
-		var messages []jsonx.RawMessage
-		if err := jsonx.Unmarshal(rawMessages, &messages); err != nil || messages == nil {
+	if rawMessages, hasMessages := doc.get("messages"); hasMessages {
+		if !isArray(rawMessages) {
 			// "messages" is present but not an array (or is JSON null): unsupported shape.
 			return nil, errors.New("pii: request body could not be processed for anonymization")
 		}
-
-		for i, rawMsg := range messages {
-			var msg map[string]jsonx.RawMessage
-			if err := jsonx.Unmarshal(rawMsg, &msg); err != nil || msg == nil {
-				// messages[] element is not a JSON object (or is JSON null): unsupported shape → fail-closed.
-				return nil, errors.New("pii: request body could not be processed for anonymization")
-			}
-			msgTouched := false
-
-			// messages[].name
-			// Fail-closed: when "name" is present but is not a string, reject
-			// rather than silently forwarding unscanned content.
-			if rawName, ok := msg["name"]; ok {
-				var name string
-				if err := jsonx.Unmarshal(rawName, &name); err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				replaced, did, err := detect(name)
-				if err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				if did {
-					newJSON, err := jsonx.Marshal(replaced)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					msg["name"] = jsonx.RawMessage(newJSON)
-					msgTouched = true
-				}
-			}
-
-			// messages[].content (string or array-of-parts).
-			// Fail-closed: when "content" is present but is neither a string
-			// nor an array, the shape is unsupported for a covered field — reject.
-			if rawContent, ok := msg["content"]; ok {
-				// JSON null is the legitimate "no text content" shape used by
-				// assistant messages that carry only tool_calls (OpenAI spec).
-				// There is nothing to scan; tool_calls on the same message are
-				// handled separately below. Skip content scanning entirely —
-				// do NOT set msgTouched, do NOT 422.
-				if !bytes.Equal(bytes.TrimSpace([]byte(rawContent)), []byte("null")) {
-					var strContent string
-					if err := jsonx.Unmarshal(rawContent, &strContent); err == nil {
-						// String content path.
-						replaced, did, err := detect(strContent)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						if did {
-							newJSON, err := jsonx.Marshal(replaced)
-							if err != nil {
-								return nil, errors.New("pii: request body could not be processed for anonymization")
-							}
-							msg["content"] = jsonx.RawMessage(newJSON)
-							msgTouched = true
-						}
-					} else {
-						// Array content (multi-modal parts) path.
-						var parts []jsonx.RawMessage
-						if err := jsonx.Unmarshal(rawContent, &parts); err == nil && parts != nil {
-							partsTouched := false
-							for j, rawPart := range parts {
-								var part map[string]jsonx.RawMessage
-								if err := jsonx.Unmarshal(rawPart, &part); err != nil || part == nil {
-									// content array element is not a JSON object (or is JSON null) → fail-closed.
-									return nil, errors.New("pii: request body could not be processed for anonymization")
-								}
-								rawType, hasType := part["type"]
-								if !hasType {
-									// content array element has no "type" field → fail-closed:
-									// we cannot determine whether it carries text that needs scanning.
-									return nil, errors.New("pii: request body could not be processed for anonymization")
-								}
-								var partType string
-								if err := jsonx.Unmarshal(rawType, &partType); err != nil {
-									// "type" field is not a string → fail-closed.
-									return nil, errors.New("pii: request body could not be processed for anonymization")
-								}
-								if partType == "text" {
-									// Every other member and key of the text part.
-									partExtras, err := scanRemainingFields(part, map[string]bool{"type": true, "text": true}, fns)
-									if err != nil {
-										return nil, errors.New("pii: request body could not be processed for anonymization")
-									}
-									if partExtras {
-										newPartJSON, err := jsonx.Marshal(part)
-										if err != nil {
-											return nil, errors.New("pii: request body could not be processed for anonymization")
-										}
-										parts[j] = jsonx.RawMessage(newPartJSON)
-										partsTouched = true
-									}
-									// Text part: scan and replace PII in the "text" field.
-									rawText, hasText := part["text"]
-									if !hasText {
-										// text part without a "text" field — nothing to scan; skip.
-										continue
-									}
-									var textVal string
-									if err := jsonx.Unmarshal(rawText, &textVal); err != nil {
-										// "text" field is not a string → fail-closed.
-										return nil, errors.New("pii: request body could not be processed for anonymization")
-									}
-									replaced, did, err := detect(textVal)
-									if err != nil {
-										return nil, errors.New("pii: request body could not be processed for anonymization")
-									}
-									if did {
-										newJSON, err := jsonx.Marshal(replaced)
-										if err != nil {
-											return nil, errors.New("pii: request body could not be processed for anonymization")
-										}
-										part["text"] = jsonx.RawMessage(newJSON)
-										newPartJSON, err := jsonx.Marshal(part)
-										if err != nil {
-											return nil, errors.New("pii: request body could not be processed for anonymization")
-										}
-										parts[j] = jsonx.RawMessage(newPartJSON)
-										partsTouched = true
-									}
-								} else if knownContentPartTypes[partType] {
-									// Known non-text part (image_url, input_audio, file, etc.):
-									// carries no scannable text, pass through unchanged.
-									continue
-								} else {
-									// Unknown type: we cannot determine whether this part carries
-									// text that needs scanning → fail-closed (conservative).
-									return nil, errors.New("pii: request body could not be processed for anonymization")
-								}
-							}
-							if partsTouched {
-								newPartsJSON, err := jsonx.Marshal(parts)
-								if err != nil {
-									return nil, errors.New("pii: request body could not be processed for anonymization")
-								}
-								msg["content"] = jsonx.RawMessage(newPartsJSON)
-								msgTouched = true
-							}
-						} else {
-							// "content" is present but is neither a string nor an array:
-							// unsupported shape for a covered field → fail-closed.
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-					}
-				}
-			}
-
-			// messages[].function_call.arguments (legacy function call).
-			// Fail-closed: when "function_call" is present but not an object, or
-			// "arguments" is present but not a string → reject.
-			if rawFC, ok := msg["function_call"]; ok {
-				var fc map[string]jsonx.RawMessage
-				if err := jsonx.Unmarshal(rawFC, &fc); err != nil || fc == nil {
-					// "function_call" present but not an object (or is JSON null): unsupported shape.
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-
-				// messages[].function_call.name
-				// Same shared function-name policy as the other three
-				// locations: validated and left untouched when valid. JSON
-				// null keeps this location's prior behavior (previously
-				// unvalidated and passed through unchanged).
-				if rawName, ok := fc["name"]; ok {
-					if !bytes.Equal(bytes.TrimSpace(rawName), []byte("null")) {
-						if err := validateFunctionName(rawName, fns); err != nil {
-							return nil, err
-						}
-					}
-				}
-
-				// Every other member and key of the legacy function call.
-				fcExtras, err := scanRemainingFields(fc, map[string]bool{"name": true, "arguments": true}, fns)
-				if err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				if fcExtras {
-					newFC, err := jsonx.Marshal(fc)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					msg["function_call"] = jsonx.RawMessage(newFC)
-					msgTouched = true
-				}
-
-				if rawArgs, ok := fc["arguments"]; ok {
-					var args string
-					if err := jsonx.Unmarshal(rawArgs, &args); err != nil {
-						// "arguments" present but not a string: unsupported shape.
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					replaced, did, err := detect(args)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					if did {
-						newJSON, err := jsonx.Marshal(replaced)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						fc["arguments"] = jsonx.RawMessage(newJSON)
-						newFCJSON, err := jsonx.Marshal(fc)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						msg["function_call"] = jsonx.RawMessage(newFCJSON)
-						msgTouched = true
-					}
-				}
-			}
-
-			// messages[].tool_calls[].function.arguments.
-			// Fail-closed: when "tool_calls" is present but not an array → reject.
-			// When an element is not an object, or "arguments" is not a string → reject.
-			if rawTC, ok := msg["tool_calls"]; ok {
-				var toolCalls []jsonx.RawMessage
-				if err := jsonx.Unmarshal(rawTC, &toolCalls); err != nil || toolCalls == nil {
-					// "tool_calls" present but not an array (or is JSON null): unsupported shape.
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				tcTouched := false
-				for ti, rawCall := range toolCalls {
-					var call map[string]jsonx.RawMessage
-					if err := jsonx.Unmarshal(rawCall, &call); err != nil || call == nil {
-						// tool_calls[] element is not a JSON object (or is JSON null) → fail-closed.
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					rawCallFn, hasFn := call["function"]
-					if !hasFn {
-						continue
-					}
-					var callFn map[string]jsonx.RawMessage
-					if err := jsonx.Unmarshal(rawCallFn, &callFn); err != nil || callFn == nil {
-						// tool_calls[].function is not a JSON object (or is JSON null) → fail-closed.
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-
-					// tool_calls[].function.name
-					// Same shared function-name policy as tools[].function.name:
-					// validated and left untouched when valid, because the model's
-					// declared call must match a tool name byte-identical. JSON
-					// null keeps this location's prior behavior (previously
-					// unvalidated and passed through unchanged).
-					if rawName, hasName := callFn["name"]; hasName {
-						if !bytes.Equal(bytes.TrimSpace(rawName), []byte("null")) {
-							if err := validateFunctionName(rawName, fns); err != nil {
-								return nil, err
-							}
-						}
-					}
-
-					// Every other member and key of the function object.
-					fnExtras, err := scanRemainingFields(callFn, map[string]bool{"name": true, "arguments": true}, fns)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					if fnExtras {
-						newFn, err := jsonx.Marshal(callFn)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						call["function"] = jsonx.RawMessage(newFn)
-						newCall, err := jsonx.Marshal(call)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						toolCalls[ti] = jsonx.RawMessage(newCall)
-						tcTouched = true
-					}
-
-					rawArgs, hasArgs := callFn["arguments"]
-					if !hasArgs {
-						continue
-					}
-					var args string
-					if err := jsonx.Unmarshal(rawArgs, &args); err != nil {
-						// "arguments" present but not a string: unsupported shape.
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					replaced, did, err := detect(args)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					if did {
-						newJSON, err := jsonx.Marshal(replaced)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						callFn["arguments"] = jsonx.RawMessage(newJSON)
-						newCallFnJSON, err := jsonx.Marshal(callFn)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						call["function"] = jsonx.RawMessage(newCallFnJSON)
-						newCallJSON, err := jsonx.Marshal(call)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						toolCalls[ti] = jsonx.RawMessage(newCallJSON)
-						tcTouched = true
-					}
-				}
-				// Custom tool calls and any other key of a tool call that the
-				// function handling above does not cover.
-				for ti, rawCall := range toolCalls {
-					var call map[string]jsonx.RawMessage
-					if err := jsonx.Unmarshal(rawCall, &call); err != nil || call == nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					callChanged, err := scanCustomToolCall(call, fns)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					if callChanged {
-						newCallJSON, err := jsonx.Marshal(call)
-						if err != nil {
-							return nil, errors.New("pii: request body could not be processed for anonymization")
-						}
-						toolCalls[ti] = jsonx.RawMessage(newCallJSON)
-						tcTouched = true
-					}
-				}
-				if tcTouched {
-					newTCJSON, err := jsonx.Marshal(toolCalls)
-					if err != nil {
-						return nil, errors.New("pii: request body could not be processed for anonymization")
-					}
-					msg["tool_calls"] = jsonx.RawMessage(newTCJSON)
-					msgTouched = true
-				}
-			}
-
-			// Every other message field (refusal, reasoning_content, audio,
-			// annotations, and any field a provider adds) is scanned like an
-			// unknown top-level field instead of being skipped.
-			extrasChanged, err := scanRemainingFields(msg, messageHandledKeys, fns)
-			if err != nil {
-				return nil, errors.New("pii: request body could not be processed for anonymization")
-			}
-			if extrasChanged {
-				msgTouched = true
-			}
-
-			if msgTouched {
-				newMsgJSON, err := jsonx.Marshal(msg)
-				if err != nil {
-					return nil, errors.New("pii: request body could not be processed for anonymization")
-				}
-				messages[i] = jsonx.RawMessage(newMsgJSON)
-				touched = true
-			}
+		newMessages, messagesTouched, err := rewriteArray(rawMessages, func(rawMsg jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+			return scanMessage(rawMsg, fns)
+		})
+		if err != nil {
+			return nil, err
 		}
-
-		if touched {
-			newMessagesJSON, err := jsonx.Marshal(messages)
-			if err != nil {
-				return nil, errors.New("pii: request body could not be processed for anonymization")
-			}
-			doc["messages"] = jsonx.RawMessage(newMessagesJSON)
+		if messagesTouched {
+			doc.set("messages", newMessages)
+			touched = true
 		}
 	}
 
@@ -1206,21 +569,16 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	// (query, documents, texts, text_1, text_2, ...) and any other current or
 	// future field without endpoint-specific code.
 	//
-	// Keys are collected and sorted before iterating, rather than ranged over
-	// directly, so that processing order is deterministic across runs — Go's
-	// map iteration order is randomized, and pseudonymFor records the
-	// first-seen spelling of a case-normalized value (e.g. "User@Example.com"
-	// vs. "user@example.com") for Restore. Without a fixed order, which
-	// spelling wins would vary run to run.
-	unknownKeys := make([]string, 0, len(doc))
-	for key := range doc {
+	// The members of a jsonObject are sorted by name, so processing order is
+	// deterministic across runs. pseudonymFor records the first-seen spelling
+	// of a case-normalized value (e.g. "User@Example.com" vs.
+	// "user@example.com") for Restore, and without a fixed order which spelling
+	// wins would vary run to run.
+	for i := range doc.members {
+		key := string(doc.name(i))
 		if coveredTopLevelFields[key] || exemptTopLevelFields[key] {
 			continue
 		}
-		unknownKeys = append(unknownKeys, key)
-	}
-	sort.Strings(unknownKeys)
-	for _, key := range unknownKeys {
 		// A key cannot be rewritten: PII in one refuses the request, as it
 		// does for nested keys. The parameter names every client sends are
 		// not judged, so that a word list cannot refuse all requests.
@@ -1230,13 +588,12 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 				return nil, errors.New("pii: request body could not be processed for anonymization")
 			}
 		}
-		raw := doc[key]
-		scanned, did, err := scanStringLeaves(raw, fns)
+		scanned, did, err := scanStringLeaves(doc.value(i), fns)
 		if err != nil {
 			return nil, errors.New("pii: request body could not be processed for anonymization")
 		}
 		if did {
-			doc[key] = scanned
+			doc.replace(i, scanned)
 			touched = true
 		}
 	}
@@ -1250,11 +607,375 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 		return out, nil
 	}
 
-	out, err := jsonx.Marshal(doc)
+	out, err := doc.encode()
 	if err != nil {
 		return nil, errors.New("pii: request body could not be processed for anonymization")
 	}
 	return out, nil
+}
+
+// errNotScannable is the error of the chat request walkers below. It never
+// carries body content or PII values.
+var errNotScannable = errors.New("pii: request body could not be processed for anonymization")
+
+// scanMember scans the member called name of obj with scan, when present, and
+// reports whether it changed.
+func scanMember(obj *jsonObject, name string, scan func(jsonx.RawMessage) (jsonx.RawMessage, bool, error)) (bool, error) {
+	i, ok := obj.find(name)
+	if !ok {
+		return false, nil
+	}
+	scanned, did, err := scan(obj.value(i))
+	if err != nil {
+		return false, err
+	}
+	if did {
+		obj.replace(i, scanned)
+	}
+	return did, nil
+}
+
+// scanStringMember scans the member called name of obj, when present. A value
+// that is neither a string nor null is an error.
+func scanStringMember(obj *jsonObject, name string, fns scanFns) (bool, error) {
+	return scanMember(obj, name, func(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		text, ok := decodeString(raw)
+		if !ok {
+			return nil, false, errNotScannable
+		}
+		return scanText(raw, text, fns.text)
+	})
+}
+
+// checkNameMember applies the function-name policy to the member "name" of obj
+// when it is present and not null.
+func checkNameMember(obj *jsonObject, fns scanFns) error {
+	raw, ok := obj.get("name")
+	if !ok || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	return validateFunctionName(raw, fns)
+}
+
+// scanLeavesExcept scans every member of obj that is not listed in skip with
+// scanStringLeaves, in name order, and reports whether anything changed. Names
+// are not judged.
+func scanLeavesExcept(obj *jsonObject, fns scanFns, skip ...string) (bool, error) {
+	changed := false
+	for i := range obj.members {
+		if containsString(skip, string(obj.name(i))) {
+			continue
+		}
+		scanned, did, err := scanStringLeaves(obj.value(i), fns)
+		if err != nil {
+			return false, err
+		}
+		if did {
+			obj.replace(i, scanned)
+			changed = true
+		}
+	}
+	return changed, nil
+}
+
+// scanFunctionDeclaration scans a declared function: "name" is checked and
+// never rewritten, "description" must be a string, and the string values of
+// "parameters" and of every other member are scanned. It reports whether fn
+// changed. The error of a refused name is the one of validateFunctionName.
+func scanFunctionDeclaration(fn *jsonObject, fns scanFns) (bool, error) {
+	if err := checkNameMember(fn, fns); err != nil {
+		return false, err
+	}
+	descTouched, err := scanStringMember(fn, "description", fns)
+	if err != nil {
+		return false, errNotScannable
+	}
+	paramsTouched, err := scanMember(fn, "parameters", func(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		return scanStringLeaves(raw, fns)
+	})
+	if err != nil {
+		return false, errNotScannable
+	}
+	restTouched, err := scanLeavesExcept(fn, fns, "name", "description", "parameters")
+	if err != nil {
+		return false, errNotScannable
+	}
+	return descTouched || paramsTouched || restTouched, nil
+}
+
+// scanTool scans one element of tools[].
+func scanTool(rawTool jsonx.RawMessage, fns scanFns) (jsonx.RawMessage, bool, error) {
+	// An element that is not a JSON object (or is JSON null) is an unsupported
+	// shape → fail-closed. The same holds for its "function".
+	tool, ok := asObject(rawTool)
+	if !ok {
+		return nil, false, errNotScannable
+	}
+	touched := false
+
+	if rawFn, hasFn := tool.get("function"); hasFn {
+		fn, ok := asObject(rawFn)
+		if !ok {
+			return nil, false, errNotScannable
+		}
+		// A null "name" keeps this location's prior behavior (this field was
+		// previously unvalidated and passed through unchanged).
+		fnTouched, err := scanFunctionDeclaration(fn, fns)
+		if err != nil {
+			return nil, false, err
+		}
+		if fnTouched {
+			newFn, err := fn.encode()
+			if err != nil {
+				return nil, false, errNotScannable
+			}
+			tool.set("function", newFn)
+			touched = true
+		}
+	}
+
+	// tools[]: every key other than "type" and "function" is potential free
+	// text (e.g. "metadata", "custom", or a sibling carried by a non-function
+	// tool type) and is scanned with scanStringLeaves.
+	restTouched, err := scanLeavesExcept(tool, fns, "type", "function")
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+	if !touched && !restTouched {
+		return rawTool, false, nil
+	}
+	out, err := tool.encode()
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+	return out, true, nil
+}
+
+// scanMessage scans one element of messages[].
+func scanMessage(rawMsg jsonx.RawMessage, fns scanFns) (jsonx.RawMessage, bool, error) {
+	// An element that is not a JSON object (or is JSON null) is an unsupported
+	// shape → fail-closed.
+	msg, ok := asObject(rawMsg)
+	if !ok {
+		return nil, false, errNotScannable
+	}
+
+	// messages[].name
+	// Fail-closed: when "name" is present but is not a string, reject rather
+	// than silently forwarding unscanned content.
+	nameTouched, err := scanStringMember(msg, "name", fns)
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+
+	// messages[].content (string or array-of-parts).
+	// JSON null is the legitimate "no text content" shape used by assistant
+	// messages that carry only tool_calls (OpenAI spec). There is nothing to
+	// scan; tool_calls on the same message are handled separately below.
+	contentTouched, err := scanMember(msg, "content", func(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		if bytes.Equal(raw, []byte("null")) {
+			return raw, false, nil
+		}
+		if text, ok := decodeString(raw); ok {
+			return scanText(raw, text, fns.text)
+		}
+		// Array content (multi-modal parts). Any other shape is unsupported
+		// for a covered field → fail-closed.
+		if !isArray(raw) {
+			return nil, false, errNotScannable
+		}
+		return rewriteArray(raw, func(rawPart jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+			return scanContentPart(rawPart, fns)
+		})
+	})
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+
+	callTouched, err := scanMember(msg, "function_call", func(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		return scanLegacyCall(raw, fns)
+	})
+	if err != nil {
+		return nil, false, err
+	}
+
+	toolCallsTouched, err := scanMember(msg, "tool_calls", func(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		return scanToolCalls(raw, fns)
+	})
+	if err != nil {
+		return nil, false, err
+	}
+
+	// Every other message field (refusal, reasoning_content, audio,
+	// annotations, and any field a provider adds) is scanned like an unknown
+	// top-level field instead of being skipped.
+	extrasTouched, err := scanRemainingFields(msg, messageHandledKeys, fns)
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+
+	if !nameTouched && !contentTouched && !callTouched && !toolCallsTouched && !extrasTouched {
+		return rawMsg, false, nil
+	}
+	out, err := msg.encode()
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+	return out, true, nil
+}
+
+// scanContentPart scans one element of an array message content.
+func scanContentPart(rawPart jsonx.RawMessage, fns scanFns) (jsonx.RawMessage, bool, error) {
+	// A part that is not a JSON object (or is JSON null) is fail-closed, as is
+	// one without a string "type": whether it carries text is then unknown.
+	part, ok := asObject(rawPart)
+	if !ok {
+		return nil, false, errNotScannable
+	}
+	rawType, hasType := part.get("type")
+	if !hasType {
+		return nil, false, errNotScannable
+	}
+	partType, ok := decodeString(rawType)
+	if !ok {
+		return nil, false, errNotScannable
+	}
+	if partType != "text" {
+		// A known non-text part (image_url, input_audio, file, etc.) carries
+		// no scannable text. An unknown type is rejected (conservative).
+		if knownContentPartTypes[partType] {
+			return rawPart, false, nil
+		}
+		return nil, false, errNotScannable
+	}
+	// Every other member and key of the text part.
+	extrasTouched, err := scanRemainingFields(part, map[string]bool{"type": true, "text": true}, fns)
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+	// A text part without a "text" field has nothing more to scan; a "text"
+	// that is not a string is fail-closed.
+	textTouched, err := scanStringMember(part, "text", fns)
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+	if !extrasTouched && !textTouched {
+		return rawPart, false, nil
+	}
+	out, err := part.encode()
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+	return out, true, nil
+}
+
+// scanLegacyCall scans messages[].function_call.
+func scanLegacyCall(rawFC jsonx.RawMessage, fns scanFns) (jsonx.RawMessage, bool, error) {
+	// "function_call" present but not an object (or is JSON null) is an
+	// unsupported shape.
+	fc, ok := asObject(rawFC)
+	if !ok {
+		return nil, false, errNotScannable
+	}
+	// Same shared function-name policy as the other three locations: validated
+	// and left untouched when valid. JSON null keeps this location's prior
+	// behavior (previously unvalidated and passed through unchanged).
+	if err := checkNameMember(fc, fns); err != nil {
+		return nil, false, err
+	}
+	// Every other member and key of the legacy function call.
+	extrasTouched, err := scanRemainingFields(fc, map[string]bool{"name": true, "arguments": true}, fns)
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+	argsTouched, err := scanStringMember(fc, "arguments", fns)
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+	if !extrasTouched && !argsTouched {
+		return rawFC, false, nil
+	}
+	out, err := fc.encode()
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+	return out, true, nil
+}
+
+// scanToolCalls scans messages[].tool_calls: first the function of every call,
+// then the custom tool payload and every other key of every call.
+func scanToolCalls(rawCalls jsonx.RawMessage, fns scanFns) (jsonx.RawMessage, bool, error) {
+	if !isArray(rawCalls) {
+		return nil, false, errNotScannable
+	}
+	calls, functionsTouched, err := rewriteArray(rawCalls, func(rawCall jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		call, ok := asObject(rawCall)
+		if !ok {
+			return nil, false, errNotScannable
+		}
+		touched, err := scanMember(call, "function", func(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+			return scanCalledFunction(raw, fns)
+		})
+		if err != nil || !touched {
+			return rawCall, false, err
+		}
+		out, err := call.encode()
+		return out, true, err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	calls, customTouched, err := rewriteArray(calls, func(rawCall jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		call, ok := asObject(rawCall)
+		if !ok {
+			return nil, false, errNotScannable
+		}
+		touched, err := scanCustomToolCall(call, fns)
+		if err != nil {
+			return nil, false, errNotScannable
+		}
+		if !touched {
+			return rawCall, false, nil
+		}
+		out, err := call.encode()
+		return out, true, err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return calls, functionsTouched || customTouched, nil
+}
+
+// scanCalledFunction scans tool_calls[].function.
+func scanCalledFunction(rawFn jsonx.RawMessage, fns scanFns) (jsonx.RawMessage, bool, error) {
+	fn, ok := asObject(rawFn)
+	if !ok {
+		return nil, false, errNotScannable
+	}
+	// Same shared function-name policy as tools[].function.name: validated and
+	// left untouched when valid, because the model's declared call must match a
+	// tool name byte-identical. JSON null keeps this location's prior behavior
+	// (previously unvalidated and passed through unchanged).
+	if err := checkNameMember(fn, fns); err != nil {
+		return nil, false, err
+	}
+	// Every other member and key of the function object.
+	extrasTouched, err := scanRemainingFields(fn, map[string]bool{"name": true, "arguments": true}, fns)
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+	argsTouched, err := scanStringMember(fn, "arguments", fns)
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+	if !extrasTouched && !argsTouched {
+		return rawFn, false, nil
+	}
+	out, err := fn.encode()
+	if err != nil {
+		return nil, false, errNotScannable
+	}
+	return out, true, nil
 }
 
 // newDetectFunc returns the shared text scanner used by every request walker.
@@ -1306,7 +1027,9 @@ func replaceSpansInText(text string, spans []Span, replace func(typ, value strin
 		return text, false, nil
 	}
 	var b strings.Builder
-	b.Grow(len(text)) // pre-size: result length is close to input length
+	// Room for every span to grow into a pseudonym, so the result is not
+	// copied into a larger buffer.
+	b.Grow(len(text) + len(spans)*pseudonymLen)
 	cursor := 0
 	for _, s := range spans {
 		// Copy the unchanged prefix between the previous span's end and this
@@ -1404,8 +1127,8 @@ var functionNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.+\-]{1,128}$`)
 // not a JSON string at all, the request is rejected fail-closed rather than
 // silently forwarding or rewriting the name.
 func validateFunctionName(raw jsonx.RawMessage, fns scanFns) error {
-	var name string
-	if err := jsonx.Unmarshal(raw, &name); err != nil {
+	name, ok := decodeString(raw)
+	if !ok {
 		return errors.New("pii: request body could not be processed for anonymization")
 	}
 	if !functionNamePattern.MatchString(name) {
@@ -1468,37 +1191,19 @@ func isJSONNumberLiteral(raw jsonx.RawMessage) bool {
 // Each string is scanned on its own. It returns the rewritten value and whether
 // anything changed, and an error for every other shape.
 func scanTextOrTexts(raw jsonx.RawMessage, detect func(string) (string, bool, error)) (jsonx.RawMessage, bool, error) {
-	var text string
-	if jsonx.Unmarshal(raw, &text) == nil {
+	if text, ok := decodeString(raw); ok {
 		return scanText(raw, text, detect)
 	}
-	var elements []jsonx.RawMessage
-	if err := jsonx.Unmarshal(raw, &elements); err != nil {
-		return nil, false, err
+	if !isArray(raw) {
+		return nil, false, errNotScannable
 	}
-	changed := false
-	for i, element := range elements {
-		var s string
-		if err := jsonx.Unmarshal(element, &s); err != nil {
-			return nil, false, err
+	return rewriteArray(raw, func(element jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+		text, ok := decodeString(element)
+		if !ok {
+			return nil, false, errNotScannable
 		}
-		scanned, did, err := scanText(element, s, detect)
-		if err != nil {
-			return nil, false, err
-		}
-		if did {
-			elements[i] = scanned
-			changed = true
-		}
-	}
-	if !changed {
-		return raw, false, nil
-	}
-	out, err := jsonx.Marshal(elements)
-	if err != nil {
-		return nil, false, err
-	}
-	return out, true, nil
+		return scanText(element, text, detect)
+	})
 }
 
 // scanText anonymizes text, which raw encodes, and returns raw itself when
@@ -1550,21 +1255,9 @@ func scanStringLeavesDepth(raw jsonx.RawMessage, fns scanFns, depth int) (jsonx.
 		return nil, false, errors.New("pii: parameters schema exceeds maximum nesting depth")
 	}
 
-	// Try string first.
-	var s string
-	if err := jsonx.Unmarshal(raw, &s); err == nil {
-		replaced, did, err := fns.text(s)
-		if err != nil {
-			return nil, false, err
-		}
-		if !did {
-			return raw, false, nil
-		}
-		newJSON, err := jsonx.Marshal(replaced)
-		if err != nil {
-			return nil, false, err
-		}
-		return jsonx.RawMessage(newJSON), true, nil
+	// Try string first. null reads as the empty string.
+	if text, ok := decodeString(raw); ok {
+		return scanText(raw, text, fns.text)
 	}
 
 	// Try object: scan each key and each value recursively.
@@ -1575,73 +1268,48 @@ func scanStringLeavesDepth(raw jsonx.RawMessage, fns scanFns, depth int) (jsonx.
 	// key matches a PII pattern we fail-closed rather than forwarding unscanned
 	// or corrupted content.
 	//
-	// Keys are collected and sorted before iterating, rather than ranged over
-	// directly, so that nested traversal order is deterministic across runs —
-	// see the identical rationale on the top-level unknown-field scan loop in
-	// anonymizeWithDetectors.
-	var obj map[string]jsonx.RawMessage
-	if err := jsonx.Unmarshal(raw, &obj); err == nil {
+	// The members are sorted by name, so that nested traversal order is
+	// deterministic across runs, see the identical rationale on the top-level
+	// unknown-field scan loop in anonymizeWithDetectors.
+	if obj, ok := asObject(raw); ok {
 		objTouched := false
-		keys := make([]string, 0, len(obj))
-		for k := range obj {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			v := obj[k]
+		for i := range obj.members {
 			// Scan the key for PII. If the key contains PII, fail-closed:
 			// rewriting a structural key would corrupt the schema.
-			keyHasPII, err := fns.fieldName(k)
+			keyHasPII, err := fns.fieldName(string(obj.name(i)))
 			if err != nil {
 				return nil, false, err
 			}
 			if keyHasPII {
 				return nil, false, errors.New("pii: parameters schema contains PII in an object key")
 			}
-			scanned, did, err := scanStringLeavesDepth(v, fns, depth+1)
+			scanned, did, err := scanStringLeavesDepth(obj.value(i), fns, depth+1)
 			if err != nil {
 				return nil, false, err
 			}
 			if did {
-				obj[k] = scanned
+				obj.replace(i, scanned)
 				objTouched = true
 			}
 		}
 		if !objTouched {
 			return raw, false, nil
 		}
-		newJSON, err := jsonx.Marshal(obj)
+		newJSON, err := obj.encode()
 		if err != nil {
 			return nil, false, err
 		}
-		return jsonx.RawMessage(newJSON), true, nil
+		return newJSON, true, nil
 	}
 
 	// Try array: scan each element recursively.
-	var arr []jsonx.RawMessage
-	if err := jsonx.Unmarshal(raw, &arr); err == nil {
-		arrTouched := false
-		for i, elem := range arr {
-			scanned, did, err := scanStringLeavesDepth(elem, fns, depth+1)
-			if err != nil {
-				return nil, false, err
-			}
-			if did {
-				arr[i] = scanned
-				arrTouched = true
-			}
-		}
-		if !arrTouched {
-			return raw, false, nil
-		}
-		newJSON, err := jsonx.Marshal(arr)
-		if err != nil {
-			return nil, false, err
-		}
-		return jsonx.RawMessage(newJSON), true, nil
+	if isArray(raw) {
+		return rewriteArray(raw, func(elem jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
+			return scanStringLeavesDepth(elem, fns, depth+1)
+		})
 	}
 
-	// Scalar (number, bool, null): leave unchanged.
+	// Scalar (number, bool): leave unchanged.
 	return raw, false, nil
 }
 
@@ -1659,16 +1327,13 @@ var toolCallHandledKeys = map[string]bool{"id": true, "type": true, "function": 
 // scanRemainingFields scans every key of obj that is not in handled with
 // scanStringLeaves and reports whether anything changed. Keys are visited in
 // sorted order, so the result is deterministic.
-func scanRemainingFields(obj map[string]jsonx.RawMessage, handled map[string]bool, fns scanFns) (bool, error) {
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		if !handled[k] {
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
+func scanRemainingFields(obj *jsonObject, handled map[string]bool, fns scanFns) (bool, error) {
 	changed := false
-	for _, k := range keys {
+	for i := range obj.members {
+		k := string(obj.name(i))
+		if handled[k] {
+			continue
+		}
 		// The key itself cannot be rewritten: a hit rejects the request.
 		keyHit, err := fns.fieldName(k)
 		if err != nil {
@@ -1677,12 +1342,12 @@ func scanRemainingFields(obj map[string]jsonx.RawMessage, handled map[string]boo
 		if keyHit {
 			return false, errors.New("pii: object key contains PII")
 		}
-		scanned, did, err := scanStringLeaves(obj[k], fns)
+		scanned, did, err := scanStringLeaves(obj.value(i), fns)
 		if err != nil {
 			return false, err
 		}
 		if did {
-			obj[k] = scanned
+			obj.replace(i, scanned)
 			changed = true
 		}
 	}
@@ -1693,47 +1358,30 @@ func scanRemainingFields(obj map[string]jsonx.RawMessage, handled map[string]boo
 // call handling does not: the custom tool payload (name under the function
 // name policy, input as text) and any other key. It reports whether call
 // changed.
-func scanCustomToolCall(call map[string]jsonx.RawMessage, fns scanFns) (bool, error) {
+func scanCustomToolCall(call *jsonObject, fns scanFns) (bool, error) {
 	changed := false
-	if rawCustom, ok := call["custom"]; ok && !bytes.Equal(bytes.TrimSpace(rawCustom), []byte("null")) {
-		var custom map[string]jsonx.RawMessage
-		if err := jsonx.Unmarshal(rawCustom, &custom); err != nil || custom == nil {
+	if rawCustom, ok := call.get("custom"); ok && !bytes.Equal(rawCustom, []byte("null")) {
+		custom, ok := asObject(rawCustom)
+		if !ok {
 			return false, errors.New("pii: custom tool call is not an object")
 		}
-		customChanged := false
-		if rawName, ok := custom["name"]; ok && !bytes.Equal(bytes.TrimSpace(rawName), []byte("null")) {
-			if err := validateFunctionName(rawName, fns); err != nil {
-				return false, err
-			}
+		if err := checkNameMember(custom, fns); err != nil {
+			return false, err
 		}
-		if rawInput, ok := custom["input"]; ok && !bytes.Equal(bytes.TrimSpace(rawInput), []byte("null")) {
-			var input string
-			if err := jsonx.Unmarshal(rawInput, &input); err != nil {
-				return false, errors.New("pii: custom tool input is not a string")
-			}
-			replaced, did, err := fns.text(input)
-			if err != nil {
-				return false, err
-			}
-			if did {
-				newInput, err := jsonx.Marshal(replaced)
-				if err != nil {
-					return false, err
-				}
-				custom["input"] = jsonx.RawMessage(newInput)
-				customChanged = true
-			}
+		inputChanged, err := scanStringMember(custom, "input", fns)
+		if err != nil {
+			return false, err
 		}
 		did, err := scanRemainingFields(custom, map[string]bool{"name": true, "input": true}, fns)
 		if err != nil {
 			return false, err
 		}
-		if customChanged || did {
-			newCustom, err := jsonx.Marshal(custom)
+		if inputChanged || did {
+			newCustom, err := custom.encode()
 			if err != nil {
 				return false, err
 			}
-			call["custom"] = jsonx.RawMessage(newCustom)
+			call.set("custom", newCustom)
 			changed = true
 		}
 	}

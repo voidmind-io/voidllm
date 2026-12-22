@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/bytedance/sonic/ast"
 )
@@ -118,7 +119,11 @@ var errInspect = errors.New("pii: request body could not be parsed")
 // forwards body must have validated it.
 func Inspect(shape Shape, body []byte) (Inspection, error) {
 	in := inspector{found: Inspection{Shape: shape}}
-	if err := ast.Preorder(string(body), &in, &ast.VisitorOptions{OnlyNumber: true}); err != nil {
+	// The text is read in place: the decoder keeps nothing of it, and the
+	// inspector keeps member names only until it returns. body does not change
+	// meanwhile.
+	text := unsafe.String(unsafe.SliceData(body), len(body))
+	if err := ast.Preorder(text, &in, &ast.VisitorOptions{OnlyNumber: true}); err != nil {
 		return Inspection{}, errInspect
 	}
 	if len(in.stack) != 0 {
@@ -441,6 +446,11 @@ func (in *inspector) OnObjectKey(key string) error {
 	}
 	f := &in.stack[len(in.stack)-1]
 	f.key = key
+	// Doubling a large list holds less memory at once, and leaves less behind,
+	// than the smaller steps of append.
+	if len(f.keys) == cap(f.keys) && len(f.keys) >= manyKeys {
+		f.keys = append(make([]string, 0, 2*len(f.keys)), f.keys...)
+	}
 	f.keys = append(f.keys, key)
 	for _, w := range watched {
 		if f.roles&w.role == 0 || !w.shape(in.found.Shape) {
@@ -467,6 +477,9 @@ func (in *inspector) OnArrayBegin(int) error { return in.open(value{kind: kindAr
 
 // OnArrayEnd implements ast.Visitor.
 func (in *inspector) OnArrayEnd() error { return in.close() }
+
+// manyKeys is the object size from which its name list is doubled.
+const manyKeys = 4096
 
 // maxLinearKeys is the largest object whose names are compared pairwise.
 const maxLinearKeys = 12

@@ -1,11 +1,8 @@
 package pii
 
 import (
-	"bytes"
-	stdjson "encoding/json"
 	"fmt"
-
-	"github.com/voidmind-io/voidllm/internal/jsonx"
+	"strconv"
 )
 
 // FieldNameError refuses a request because a field name holds personal data. A
@@ -48,45 +45,54 @@ func (r *refusedName) record(name string) {
 
 // locate returns the error for the recorded name within body.
 func (r *refusedName) locate(body []byte) *FieldNameError {
-	dec := stdjson.NewDecoder(bytes.NewReader(body))
-	if _, err := dec.Token(); err != nil {
+	root, valid := requestDocument(body)
+	if !valid || root[0] != '{' {
 		return &FieldNameError{}
 	}
-	for position := 1; dec.More(); position++ {
-		key, err := dec.Token()
-		if err != nil {
-			break
+	found := &FieldNameError{}
+	position, done := 0, false
+	eachMember(root, func(key, keyEnd, val, valEnd int) {
+		if done {
+			return
 		}
-		if key == r.name {
-			return &FieldNameError{Position: position}
+		position++
+		if name, ok := decodeString(root[key:keyEnd]); ok && name == r.name {
+			found, done = &FieldNameError{Position: position}, true
+			return
 		}
-		var v any
-		var raw stdjson.RawMessage
-		if dec.Decode(&raw) != nil || jsonx.Unmarshal(raw, &v) != nil {
-			break
+		holds, readable := holdsName(root[val:valEnd], r.name)
+		if holds && readable {
+			found = &FieldNameError{Position: position, Nested: true}
 		}
-		if holdsName(v, r.name) {
-			return &FieldNameError{Position: position, Nested: true}
-		}
-	}
-	return &FieldNameError{}
+		done = holds || !readable
+	})
+	return found
 }
 
 // holdsName reports whether an object in v, at any depth, has a member name.
-func holdsName(v any, name string) bool {
-	switch t := v.(type) {
-	case map[string]any:
-		for k, child := range t {
-			if k == name || holdsName(child, name) {
-				return true
+// readable is false when v holds a number too large to be decoded, and the
+// search then ends.
+func holdsName(v []byte, name string) (holds, readable bool) {
+	for i := 0; i < len(v); {
+		switch c := v[i]; {
+		case c == '"':
+			end := skipString(v, i)
+			next := skipSpace(v, end)
+			if next < len(v) && v[next] == ':' {
+				if key, ok := decodeString(v[i:end]); ok && key == name {
+					holds = true
+				}
 			}
-		}
-	case []any:
-		for _, child := range t {
-			if holdsName(child, name) {
-				return true
+			i = end
+		case c == '-' || c >= '0' && c <= '9':
+			end := skipValue(v, i)
+			if _, err := strconv.ParseFloat(string(v[i:end]), 64); err != nil {
+				return holds, false
 			}
+			i = end
+		default:
+			i++
 		}
 	}
-	return false
+	return holds, true
 }
