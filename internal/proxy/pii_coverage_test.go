@@ -75,3 +75,19 @@ func TestAvailableEntries_NoExamples(t *testing.T) {
 		t.Errorf("entries = %+v", got)
 	}
 }
+
+// Every proxied path that forwards prompt text is covered.
+func TestPIICoverageEndpoints_AllTextPaths(t *testing.T) {
+	t.Parallel()
+	got := PIICoverageEndpoints()
+	for _, path := range got {
+		if !isAllowedPath(path) {
+			t.Errorf("%q is not a proxied path", path)
+		}
+	}
+	for _, path := range []string{"chat/completions", "completions", "embeddings", "rerank", "score", "messages", messagesCountTokensPath, "responses"} {
+		if !slices.Contains(got, path) {
+			t.Errorf("%q is not covered", path)
+		}
+	}
+}

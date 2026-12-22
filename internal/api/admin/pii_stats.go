@@ -57,6 +57,16 @@ type piiStatsResponse struct {
 // be RFC3339 timestamps, from must not be after to and the range must not
 // exceed 400 days. On failure it writes the 400 and returns false.
 func parsePIIStatsRange(c fiber.Ctx) (from, to time.Time, ok bool) {
+	from, to, ok = readPIIRange(c)
+	if !ok || !checkPIIRangeLength(c, from, to) {
+		return from, to, false
+	}
+	return from, to, true
+}
+
+// readPIIRange reads from and to, with their defaults, and checks their format
+// and order. On failure it writes the 400 and returns false.
+func readPIIRange(c fiber.Ctx) (from, to time.Time, ok bool) {
 	to = time.Now().UTC()
 	if s := c.Query("to"); s != "" {
 		parsed, err := time.Parse(time.RFC3339, s)
@@ -79,11 +89,17 @@ func parsePIIStatsRange(c fiber.Ctx) (from, to time.Time, ok bool) {
 		_ = apierror.BadRequest(c, "from must not be after to")
 		return
 	}
+	return from, to, true
+}
+
+// checkPIIRangeLength writes a 400 and returns false for a range longer than
+// piiStatsMaxDays.
+func checkPIIRangeLength(c fiber.Ctx, from, to time.Time) bool {
 	if to.Sub(from) > piiStatsMaxDays*24*time.Hour {
 		_ = apierror.BadRequest(c, "time range must not exceed 400 days")
-		return
+		return false
 	}
-	return from, to, true
+	return true
 }
 
 // piiStatsGroup validates group_by. Team statistics have no team grouping.

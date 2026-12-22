@@ -142,7 +142,7 @@ func TestListOrgPIIPolicies(t *testing.T) {
 		if len(got.Teams) != 2 || got.Teams[kept[0]] == nil || got.Teams[kept[1]] == nil {
 			t.Errorf("teams = %+v", got.Teams)
 		}
-		if _, err := d.ListOrgPIIPolicies(ctx, []byte("wrong-key-wrong-key-wrong-key-32"), org.ID); err == nil || errors.Is(err, ErrNotFound) {
+		if _, err := d.ListOrgPIIPolicies(ctx, []byte("wrong-key-wrong-key-wrong-key-32"), org.ID); !errors.Is(err, ErrPIIPolicyUnreadable) {
 			t.Errorf("wrong key: err = %v", err)
 		}
 	})

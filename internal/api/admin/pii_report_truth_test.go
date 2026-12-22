@@ -3,6 +3,8 @@ package admin_test
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,6 +25,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/pii"
 	"github.com/voidmind-io/voidllm/internal/piipolicy"
 	"github.com/voidmind-io/voidllm/internal/proxy"
+	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
 // fakeReportSource returns canned enforcement and coverage.
@@ -90,15 +93,19 @@ func TestPIIReport_CutKeepsTheExposed(t *testing.T) {
 		proxy.PIIModelCoverage{Name: "z-private", Coverage: "none", Reason: "model_private", Targets: 1, PrivateTargets: 1, UnfilteredTargets: 1, UnfilteredPrivate: 1},
 		proxy.PIIModelCoverage{Name: "z-external", Coverage: "none", Reason: "pii_filter_off", Targets: 1, UnfilteredTargets: 1},
 	)
-	on, off := true, false
-	org := &piipolicy.Layer{Policy: piipolicy.Policy{Enabled: &on}, Version: 1}
+	on := true
 	global := piiGlobalConfig(false)
-	teams := map[string]piipolicy.Layer{}
+	enabled := piipolicy.GlobalEffective(piiGlobalConfig(true)).View(false)
+	disabled := piipolicy.GlobalEffective(global).View(false)
+	teams := map[string]proxy.PIIAppliedPolicy{}
 	for i := range 600 {
-		teams[fmt.Sprintf("team-%04d", i)] = piipolicy.Layer{Policy: piipolicy.Policy{Enabled: &off}, Version: 1}
+		teams[fmt.Sprintf("team-%04d", i)] = proxy.PIIAppliedPolicy{Version: 1, Effective: disabled}
 	}
 	f.handler.PIIReportSource = fakeReportSource{
-		enforced: proxy.PIIEnforcement{Global: global, Org: org, Teams: teams},
+		enforced: proxy.PIIEnforcement{
+			Global: global, OrgEffective: enabled, Teams: teams,
+			Org: &proxy.PIIAppliedPolicy{Settings: piipolicy.Policy{Enabled: &on}, Version: 1, Effective: enabled},
+		},
 		coverage: coverage,
 	}
 	// With the organization on, the on/off state applies to the coverage as is.
@@ -117,9 +124,9 @@ func TestPIIReport_CutKeepsTheExposed(t *testing.T) {
 	}
 
 	// The organization off: only the last team, by id, turns PII on.
-	teams["team-9999"] = piipolicy.Layer{Policy: piipolicy.Policy{Enabled: &on}, Version: 1}
+	teams["team-9999"] = proxy.PIIAppliedPolicy{Version: 1, Effective: enabled}
 	f.handler.PIIReportSource = fakeReportSource{
-		enforced: proxy.PIIEnforcement{Global: global, Teams: teams},
+		enforced: proxy.PIIEnforcement{Global: global, OrgEffective: disabled, Teams: teams},
 	}
 	section := reportSection(t, f, "teams")
 	list := section["items"].([]any)
@@ -353,9 +360,23 @@ func TestPIIReport_DetectorsAndLimits(t *testing.T) {
 		if limits["counts"] != "best_effort" || limits["targets_basis"] != "configured_targets" ||
 			limits["wildcard_names_reroutable"] != true || limits["file_uploads_covered"] != false ||
 			limits["token_id_input_filtered"] != false || limits["mcp_covered"] != false ||
-			len(limits["coverage_endpoints"].([]any)) != 9 {
+			!slices.Equal(stringsOf(limits["coverage_endpoints"]), proxy.PIICoverageEndpoints()) ||
+			!slices.Contains(proxy.PIICoverageEndpoints(), "messages/count_tokens") ||
+			limits["private_target_basis"] != "literal_base_url_address" {
 			t.Errorf("limits = %v", limits)
 		}
+	}
+}
+
+// While anonymization is off for the organization no detector is active.
+func TestPIIReport_NoActiveDetectorWhileOff(t *testing.T) {
+	t.Parallel()
+	global := piiGlobalConfig(false)
+	global.Rules = piipolicy.Rules{}
+	f, _ := newReportFixture(t, "pii-report-detectors-off", global)
+	d := reportSection(t, f, "detectors")
+	if got := d["active_format_only"].([]any); len(got) != 0 {
+		t.Errorf("active = %v", got)
 	}
 }
 
@@ -498,4 +519,302 @@ func TestPIIReport_MatchesWhatTheUpstreamReceives(t *testing.T) {
 	if sawOriginal("flaky.example.com") || !sawOriginal("10.0.0.7:8000") || models["partial"]["coverage"] != "partial" {
 		t.Errorf("partial: coverage %v", models["partial"]["coverage"])
 	}
+}
+
+// e2eSetup is a report fixture whose proxy sends every upstream request to a
+// capture and masks with real detectors.
+func e2eSetup(t *testing.T, name string, global piipolicy.Global, models []config.ModelConfig) (*piiFixture, *capture, func(token, model string) string) {
+	t.Helper()
+	f, p := newReportFixture(t, name, global)
+	reg, err := proxy.NewRegistry(models)
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	rules, err := pii.NewRulesDetector(pii.RulesOptions{Checksums: true})
+	if err != nil {
+		t.Fatalf("rules: %v", err)
+	}
+	upstream := &capture{bodies: map[string][]string{}}
+	p.Registry = reg
+	p.HTTPClient = &http.Client{Transport: upstream}
+	p.PIIEngine = pii.NewEngine([]byte("report-e2e-secret-32-bytes-00000"), []pii.Detector{rules})
+	app := fiber.New()
+	app.All("/v1/*", auth.Middleware(f.keyCache, testHMACSecret), p.Handle)
+
+	// send posts a chat request and returns the host that received it.
+	send := func(token, model string) string {
+		t.Helper()
+		before := upstream.counts()
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(
+			`{"model":"`+model+`","messages":[{"role":"user","content":"mail `+e2eEmail+`"}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 20 * time.Second})
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		defer func() {
+			if err := resp.Body.Close(); err != nil {
+				t.Errorf("close: %v", err)
+			}
+		}()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d", model, resp.StatusCode)
+		}
+		for host, n := range upstream.counts() {
+			if n > before[host] {
+				return host
+			}
+		}
+		t.Fatalf("%s: nothing sent upstream", model)
+		return ""
+	}
+	return f, upstream, send
+}
+
+const e2eEmail = "jane.doe@example.com"
+
+// counts returns the number of bodies received per host.
+func (c *capture) counts() map[string]int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[string]int, len(c.bodies))
+	for host, bodies := range c.bodies {
+		out[host] = len(bodies)
+	}
+	return out
+}
+
+// original reports whether the last body sent to host held the address in
+// clear text.
+func (c *capture) original(host string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sent := c.bodies[host]
+	return len(sent) > 0 && strings.Contains(sent[len(sent)-1], e2eEmail)
+}
+
+// A pii_filter set on a deployment splits the targets of one model.
+func TestPIIReport_DeploymentOverrideMatchesUpstream(t *testing.T) {
+	t.Parallel()
+	on, off := true, false
+	f, upstream, send := e2eSetup(t, "pii-report-e2e-split", piiGlobalConfig(true), []config.ModelConfig{{
+		Name: "split", Provider: "openai", Strategy: "round-robin", Deployments: []config.DeploymentConfig{
+			{Name: "masked", Provider: "openai", BaseURL: "https://masked.example.com/v1", APIKey: "k"},
+			{Name: "open", Provider: "openai", BaseURL: "https://open.example.com/v1", APIKey: "k", PIIFilter: &off},
+			{Name: "local", Provider: "vllm", BaseURL: "http://10.0.0.9:8000/v1", PIIFilter: &on},
+		},
+	}})
+	want := map[string]bool{"masked.example.com": false, "open.example.com": true, "10.0.0.9:8000": false}
+	seen := map[string]bool{}
+	for range 6 {
+		host := send(f.orgAdmin, "split")
+		seen[host] = true
+		if got := upstream.original(host); got != want[host] {
+			t.Errorf("%s received original = %v, want %v", host, got, want[host])
+		}
+	}
+	if len(seen) != 3 {
+		t.Fatalf("hosts reached = %v", seen)
+	}
+	m := reportSection(t, f, "models")["items"].([]any)[0].(map[string]any)
+	if m["coverage"] != "partial" || m["targets"].(float64) != 3 || m["unprotected_targets"].(float64) != 1 ||
+		m["unprotected_external_targets"].(float64) != 1 || m["unprotected_private_targets"].(float64) != 0 {
+		t.Errorf("split = %v", m)
+	}
+}
+
+// A team policy shows in the report and in the upstream body once the proxy
+// has reloaded it, and neither changes while the reload fails.
+func TestPIIReport_TeamPolicyFollowsReload(t *testing.T) {
+	t.Parallel()
+	f, upstream, send := e2eSetup(t, "pii-report-e2e-team", piiGlobalConfig(false), []config.ModelConfig{
+		{Name: "public", Provider: "openai", BaseURL: "https://a.example.com/v1", APIKey: "k"},
+	})
+	teamKey := addTestKeyInfo(t, f.keyCache, auth.KeyInfo{
+		ID: "team-key", KeyType: keygen.KeyTypeTeam, Role: auth.RoleMember, OrgID: f.org.ID, TeamID: f.team.ID,
+	})
+	check := func(step string, masked, match bool) {
+		t.Helper()
+		host := send(teamKey, "public")
+		if got := !upstream.original(host); got != masked {
+			t.Errorf("%s: upstream masked = %v, want %v", step, got, masked)
+		}
+		_, body, _ := f.call(t, "GET", f.reportPath(""), f.orgAdmin, nil)
+		team := reportItems(t, body, "teams", "team_id")[f.team.ID]
+		if (team != nil && team["enables_pii"] == true) != masked || body["stored_policies_match"] != match {
+			t.Errorf("%s: team = %v match = %v", step, team, body["stored_policies_match"])
+		}
+	}
+	failReload := func() {
+		t.Helper()
+		err := f.cache.Reload(context.Background(), func(context.Context) (piipolicy.Snapshot, error) {
+			return piipolicy.Snapshot{}, errors.New("database away")
+		})
+		if err == nil {
+			t.Fatal("reload did not fail")
+		}
+	}
+
+	on := true
+	if _, err := f.database.PutPIIPolicy(context.Background(), piiTestKey, db.PutPIIPolicyParams{
+		Scope: db.PIIScopeTeam, OrgID: f.org.ID, TeamID: f.team.ID, Policy: piipolicy.Policy{Enabled: &on},
+	}); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	failReload()
+	check("enabled, not reloaded", false, false)
+	reloadReportPolicies(t, f)
+	check("enabled", true, true)
+
+	if err := f.database.DeleteTeamPIIPolicy(context.Background(), f.team.ID, nil); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	failReload()
+	check("removed, not reloaded", true, false)
+	reloadReportPolicies(t, f)
+	check("removed", false, true)
+}
+
+// An organization allowlist with only a broad wildcard grants the ids of a
+// narrower entry, so the report must list that entry.
+func TestPIIReport_NarrowerWildcardIsListed(t *testing.T) {
+	t.Parallel()
+	off := false
+	f, upstream, send := e2eSetup(t, "pii-report-narrow-e2e", piiGlobalConfig(true), []config.ModelConfig{
+		{Name: "vendor-*", Provider: "openai", BaseURL: "https://broad.example.com/v1", APIKey: "k", Match: config.MatchPrefix},
+		{Name: "vendor-raw-*", Provider: "openai", BaseURL: "https://raw.example.com/v1", APIKey: "k", Match: config.MatchPrefix, PIIFilter: &off},
+		{Name: "other-*", Provider: "openai", BaseURL: "https://other.example.com/v1", APIKey: "k", Match: config.MatchPrefix},
+	})
+	proxyHandler, ok := f.handler.PIIReportSource.(*proxy.ProxyHandler)
+	if !ok {
+		t.Fatalf("report source is %T", f.handler.PIIReportSource)
+	}
+	proxyHandler.AccessCache.SetPatternResolver(proxyHandler.Registry.IsPatternEntry)
+	proxyHandler.AccessCache.Load(map[string][]string{f.org.ID: {"vendor-*"}}, nil, nil)
+
+	host := send(f.orgAdmin, "vendor-raw-1")
+	if host != "raw.example.com" || !upstream.original(host) {
+		t.Fatalf("request reached %s", host)
+	}
+	models := reportSection(t, f, "models")
+	byName := map[string]map[string]any{}
+	for _, e := range models["items"].([]any) {
+		m := e.(map[string]any)
+		byName[m["name"].(string)] = m
+	}
+	raw := byName["vendor-raw-*"]
+	if raw == nil || raw["coverage"] != "none" || raw["unprotected"] != true {
+		t.Errorf("narrower entry = %v", raw)
+	}
+	if byName["vendor-*"] == nil || byName["other-*"] != nil || models["unprotected_external"].(float64) != 1 {
+		t.Errorf("models = %v", byName)
+	}
+}
+
+// A stored policy that cannot be read does not take the report away; other
+// database errors do.
+func TestPIIReport_UnreadableStoredPolicy(t *testing.T) {
+	t.Parallel()
+	f, _ := newReportFixture(t, "pii-report-unreadable", piiGlobalConfig(false))
+	on := true
+	storeReportPolicy(t, f, db.PIIScopeOrg, "", piipolicy.Policy{
+		Enabled: &on, AlwaysMask: []piipolicy.Term{{Term: reportOrgTerm, Type: piipolicy.TypeOrg}},
+	})
+	if _, err := f.database.SQL().ExecContext(context.Background(), "UPDATE pii_policies SET terms_encrypted = 'garbage'"); err != nil {
+		t.Fatalf("corrupt: %v", err)
+	}
+	status, body, raw := f.call(t, "GET", f.reportPath(""), f.orgAdmin, nil)
+	if status != 200 {
+		t.Fatalf("status = %d: %s", status, raw)
+	}
+	policy := body["policy"].(map[string]any)
+	if body["stored_policies_match"] != false || policy["enabled"].(map[string]any)["value"] != true ||
+		policy["always_mask_count"].(float64) != 1 {
+		t.Errorf("report = %s", raw)
+	}
+
+	if _, err := f.database.SQL().ExecContext(context.Background(), "DROP TABLE pii_policies"); err != nil {
+		t.Fatalf("drop: %v", err)
+	}
+	if status, _, raw := f.call(t, "GET", f.reportPath(""), f.orgAdmin, nil); status != 500 {
+		t.Errorf("status = %d, want 500: %s", status, raw)
+	}
+}
+
+// Whatever period a report returns is accepted again by both formats.
+func TestPIIReport_PeriodRoundTrips(t *testing.T) {
+	t.Parallel()
+	f, _ := newReportFixture(t, "pii-report-roundtrip", piiGlobalConfig(true))
+	now := time.Now().UTC()
+	old := now.AddDate(0, 0, -500).Truncate(time.Hour).Add(30 * time.Minute)
+	query := func(from, to time.Time) string {
+		return "?from=" + url.QueryEscape(from.Format(time.RFC3339)) + "&to=" + url.QueryEscape(to.Format(time.RFC3339))
+	}
+	for name, tt := range map[string]struct {
+		from, to time.Time
+		want     int
+	}{
+		// Exactly 400 days as requested, an hour more once rounded.
+		"400 days inside hours": {old, old.AddDate(0, 0, 400), 400},
+		"400 whole days":        {old.Truncate(time.Hour), old.Truncate(time.Hour).AddDate(0, 0, 400), 200},
+		"the current hour":      {now, now, 200},
+		"a future end":          {now.AddDate(0, 0, -399), now.AddDate(0, 0, 30), 200},
+	} {
+		status, body, raw := f.call(t, "GET", f.reportPath(query(tt.from, tt.to)), f.orgAdmin, nil)
+		if status != tt.want {
+			t.Errorf("%s: status = %d, want %d: %s", name, status, tt.want, raw)
+			continue
+		}
+		if status != 200 {
+			continue
+		}
+		period := body["period"].(map[string]any)
+		again := "?from=" + url.QueryEscape(period["from"].(string)) + "&to=" + url.QueryEscape(period["to"].(string))
+		for _, path := range []string{f.reportPath(again), f.csvPath(again)} {
+			if status, _, raw := f.rawGet(t, path, f.orgAdmin); status != 200 {
+				t.Errorf("%s again: status = %d: %s", name, status, raw)
+			}
+		}
+	}
+}
+
+// What the report source hands out cannot carry a term.
+func TestPIIReport_EnforcementHoldsNoTerms(t *testing.T) {
+	t.Parallel()
+	global := piiGlobalConfig(true)
+	global.NeverMask = []string{"Globalterm"}
+	f, p := newReportFixture(t, "pii-report-noterms", global)
+	storeReportPolicy(t, f, db.PIIScopeOrg, "", piipolicy.Policy{
+		AlwaysMask: []piipolicy.Term{{Term: reportOrgTerm, Type: piipolicy.TypeOrg}},
+		NeverMask:  []string{reportNeverTerm},
+	})
+	storeReportPolicy(t, f, db.PIIScopeTeam, f.team.ID, piipolicy.Policy{
+		AlwaysMask: []piipolicy.Term{{Term: reportTeamTerm, Type: piipolicy.TypeCustom}},
+	})
+	enforced, ok := p.PIIEnforcement(f.org.ID)
+	if !ok || enforced.Org == nil || len(enforced.Teams) != 1 || enforced.OrgEffective.AlwaysMaskCount != 1 {
+		t.Fatalf("enforcement = %+v", enforced)
+	}
+	raw, err := json.Marshal(enforced)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	printed := fmt.Sprintf("%+v", enforced)
+	for _, term := range []string{reportOrgTerm, reportTeamTerm, reportNeverTerm, "Globalterm"} {
+		if strings.Contains(string(raw), term) || strings.Contains(printed, term) {
+			t.Errorf("enforcement carries %q", term)
+		}
+	}
+}
+
+// stringsOf turns a decoded JSON array into strings.
+func stringsOf(v any) []string {
+	list, _ := v.([]any)
+	out := make([]string, 0, len(list))
+	for _, e := range list {
+		s, _ := e.(string)
+		out = append(out, s)
+	}
+	return out
 }

@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"sync"
 
@@ -101,6 +103,23 @@ func (c *ModelAccessCache) Check(orgID, teamID, keyID, concrete, entryName strin
 	}
 
 	return true
+}
+
+// coversPattern reports whether the organization's allowlist grants ids that
+// the pattern entry name can serve: it lists the entry itself or a broader
+// pattern entry.
+func (c *ModelAccessCache) coversPattern(orgID, name string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	set := c.orgAllow[orgID]
+	if len(set) == 0 {
+		return true
+	}
+	if c.isPattern == nil {
+		return set[name]
+	}
+	return modelpattern.Covered(slices.Collect(maps.Keys(set)), name, c.isPattern)
 }
 
 // Len returns the total number of scoped allowlist entries across org, team,

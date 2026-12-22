@@ -123,23 +123,56 @@ func (c *PIIPolicyCache) Resolve(orgID, teamID string, licensed bool) *piipolicy
 	return c.globalEff
 }
 
-// Layers returns the policies in force for orgID: the organization policy, nil
-// for none, and the team policies by team id. The policy documents are shared
-// and must not be modified.
-func (c *PIIPolicyCache) Layers(orgID string) (org *piipolicy.Layer, teams map[string]piipolicy.Layer) {
+// PIIAppliedPolicy is one stored policy as the proxy enforces it, without its
+// term lists.
+type PIIAppliedPolicy struct {
+	// Settings is the policy document without term lists.
+	Settings piipolicy.Policy
+	// Version is the policy's write counter.
+	Version int
+	// Effective is what applies to requests of the policy's scope, with term
+	// counts only.
+	Effective piipolicy.View
+
+	// fingerprint identifies the effective policy, terms included.
+	fingerprint string
+}
+
+// applied strips a layer and its effective policy of their terms.
+func applied(layer piipolicy.Layer, eff *piipolicy.Effective) PIIAppliedPolicy {
+	return PIIAppliedPolicy{
+		Settings:    layer.Policy.Settings(),
+		Version:     layer.Version,
+		Effective:   eff.View(false),
+		fingerprint: eff.Fingerprint(),
+	}
+}
+
+// Enforcement returns the policies in force for orgID, without any term. Its
+// Detectors are not set.
+func (c *PIIPolicyCache) Enforcement(orgID string) PIIEnforcement {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	teams = make(map[string]piipolicy.Layer)
+
+	global := c.global
+	stripped := c.global
+	stripped.NeverMask = nil
+	out := PIIEnforcement{
+		Global:       stripped,
+		OrgEffective: c.globalEff.View(false),
+		Teams:        make(map[string]PIIAppliedPolicy),
+		global:       &global,
+	}
+	if layer, ok := c.orgLayers[orgID]; ok {
+		org := applied(*layer, c.orgs[orgID])
+		out.Org, out.OrgEffective = &org, org.Effective
+	}
 	for teamID, t := range c.team {
 		if t.orgID == orgID {
-			teams[teamID] = t.layer
+			out.Teams[teamID] = applied(t.layer, t.eff)
 		}
 	}
-	if l, ok := c.orgLayers[orgID]; ok {
-		layer := *l
-		org = &layer
-	}
-	return org, teams
+	return out
 }
 
 // Len returns the number of cached org and team policies.

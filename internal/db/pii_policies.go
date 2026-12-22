@@ -26,6 +26,10 @@ const (
 // must match scanPIIPolicy.
 const piiPolicyColumns = "id, scope, org_id, team_id, policy, terms_encrypted, version, created_at, updated_at, updated_by"
 
+// ErrPIIPolicyUnreadable is returned when a stored PII policy cannot be
+// decoded or its term lists cannot be decrypted.
+var ErrPIIPolicyUnreadable = errors.New("unreadable pii policy")
+
 // PIIPolicy is a stored PII policy with its term lists decrypted.
 type PIIPolicy struct {
 	// ID is the UUIDv7 primary key.
@@ -127,16 +131,16 @@ func scanPIIPolicy(sc interface{ Scan(dest ...any) error }, encKey []byte) (*PII
 	p.TeamID = teamID.String
 	p.UpdatedBy = updatedBy.String
 	if err := jsonx.Unmarshal([]byte(settings), &p.Policy); err != nil {
-		return nil, fmt.Errorf("decode policy %s: malformed JSON", p.ID)
+		return nil, fmt.Errorf("decode policy %s: malformed JSON: %w", p.ID, ErrPIIPolicyUnreadable)
 	}
 	if termsEnc.Valid && termsEnc.String != "" {
 		plain, err := crypto.DecryptString(termsEnc.String, encKey, piiTermsAAD(p.ID))
 		if err != nil {
-			return nil, fmt.Errorf("decrypt terms of policy %s: %w", p.ID, err)
+			return nil, fmt.Errorf("decrypt terms of policy %s: %w: %w", p.ID, ErrPIIPolicyUnreadable, err)
 		}
 		var terms piipolicy.TermLists
 		if err := jsonx.Unmarshal([]byte(plain), &terms); err != nil {
-			return nil, fmt.Errorf("decode terms of policy %s: malformed JSON", p.ID)
+			return nil, fmt.Errorf("decode terms of policy %s: malformed JSON: %w", p.ID, ErrPIIPolicyUnreadable)
 		}
 		p.Policy = p.Policy.WithTerms(terms)
 	}
