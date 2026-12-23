@@ -393,3 +393,34 @@ func TestOpenCanceledReleasesAFreeLock(t *testing.T) {
 		t.Error("the lock was not released")
 	}
 }
+
+// A conditional write that cannot be saved must be repeatable, or the value
+// never reaches the file.
+func TestFailedCompareAndSwapCanBeRepeated(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, _ := open(t, dir)
+	set(t, s, "license_jwt", "old")
+	rename := s.rename
+	s.rename = func(string, string) error { return errors.New("disk full") }
+	if ok, err := s.CompareAndSwapSetting(ctx, "license_jwt", "old", "renewed"); ok || err == nil {
+		t.Fatalf("swap = %t, %v; want a failure", ok, err)
+	}
+	if ok, err := s.CompareAndSwapSetting(ctx, "absent", "", "v"); ok || err == nil {
+		t.Fatalf("swap of an unset key = %t, %v; want a failure", ok, err)
+	}
+	s.rename = rename
+	if ok, err := s.CompareAndSwapSetting(ctx, "license_jwt", "old", "renewed"); !ok || err != nil {
+		t.Fatalf("second swap = %t, %v", ok, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := open(t, dir)
+	if got := get(t, again, "license_jwt"); got != "renewed" {
+		t.Errorf("after a restart = %q, want the renewed key", got)
+	}
+	if got := get(t, again, "absent"); got != "" {
+		t.Errorf("a failed swap left %q behind", got)
+	}
+}

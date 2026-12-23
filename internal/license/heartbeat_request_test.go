@@ -96,7 +96,7 @@ func TestHeartbeatProductAndBinding(t *testing.T) {
 
 	for _, ignore := range []bool{false, true} {
 		holder := NewHolder(communityLicense{})
-		got := runHeartbeat(context.Background(), holder, "old", HeartbeatConfig{
+		got, _ := runHeartbeat(context.Background(), holder, "old", HeartbeatConfig{
 			ServerURL: srv.URL, Log: discardLogger(), InstanceID: "me",
 			Product: "VoidLLM-NER", Version: "1", IgnoreTrialBinding: ignore,
 		})
@@ -159,7 +159,7 @@ func TestHeartbeatKeepsEndedTrialEnded(t *testing.T) {
 		delete(db.m, "license_jwt")
 		srv := mockVerifyServer(t, verifyResponse{Status: "active", Key: tc.fresh})
 		holder := newCommunityHolder()
-		got := runHeartbeat(context.Background(), holder, "old", HeartbeatConfig{ServerURL: srv.URL, Log: discardLogger(), DB: db})
+		got, _ := runHeartbeat(context.Background(), holder, "old", HeartbeatConfig{ServerURL: srv.URL, Log: discardLogger(), DB: db})
 		accepted := holder.Load().Edition() == EditionEnterprise
 		if accepted != tc.accepted || (got == tc.fresh) != tc.accepted || (db.m["license_jwt"] != "") != tc.accepted {
 			t.Errorf("%s: accepted = %v, want %v", name, accepted, tc.accepted)

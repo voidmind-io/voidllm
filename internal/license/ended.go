@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 )
 
@@ -15,6 +16,10 @@ const (
 
 	// maxEndedTrials bounds the stored list; the oldest entries are dropped.
 	maxEndedTrials = 100
+
+	// endedWriteAttempts bounds how often RecordEndedTrial starts over when
+	// another instance wrote the list meanwhile.
+	endedWriteAttempts = 5
 )
 
 // ErrTrialEnded is wrapped by ErrInvalidKey errors returned for a trial license
@@ -22,7 +27,7 @@ const (
 var ErrTrialEnded = errors.New("this trial has ended")
 
 // endedMu serializes read-modify-write cycles on the ended-trials setting
-// within this process.
+// within this process. Other instances are kept apart by a conditional write.
 var endedMu sync.Mutex
 
 // LicenseID returns the unique token ID of lic, or an empty string for
@@ -35,19 +40,21 @@ func LicenseID(lic License) string {
 	return i.ID()
 }
 
-func loadEndedTrials(ctx context.Context, db SettingsReadWriter) ([]string, error) {
+// loadEndedTrials returns the recorded token IDs and the stored value they
+// were read from.
+func loadEndedTrials(ctx context.Context, db SettingsReadWriter) ([]string, string, error) {
 	raw, err := db.GetSetting(ctx, endedTrialsSetting)
 	if err != nil {
-		return nil, fmt.Errorf("read ended trials: %w", err)
+		return nil, "", fmt.Errorf("read ended trials: %w", err)
 	}
 	if raw == "" {
-		return nil, nil
+		return nil, "", nil
 	}
 	var ids []string
 	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
-		return nil, fmt.Errorf("parse ended trials: %w", err)
+		return nil, "", fmt.Errorf("parse ended trials: %w", err)
 	}
-	return ids, nil
+	return ids, raw, nil
 }
 
 // RecordEndedTrial remembers that the trial license lic ended, so the same key
@@ -61,27 +68,31 @@ func RecordEndedTrial(ctx context.Context, db SettingsReadWriter, lic License) e
 	endedMu.Lock()
 	defer endedMu.Unlock()
 
-	ids, err := loadEndedTrials(ctx, db)
-	if err != nil {
-		return err
-	}
-	for _, existing := range ids {
-		if existing == id {
+	for range endedWriteAttempts {
+		ids, old, err := loadEndedTrials(ctx, db)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(ids, id) {
+			return nil
+		}
+		ids = append(ids, id)
+		if len(ids) > maxEndedTrials {
+			ids = ids[len(ids)-maxEndedTrials:]
+		}
+		raw, err := json.Marshal(ids)
+		if err != nil {
+			return fmt.Errorf("encode ended trials: %w", err)
+		}
+		stored, err := db.CompareAndSwapSetting(ctx, endedTrialsSetting, old, string(raw))
+		if err != nil {
+			return fmt.Errorf("store ended trials: %w", err)
+		}
+		if stored {
 			return nil
 		}
 	}
-	ids = append(ids, id)
-	if len(ids) > maxEndedTrials {
-		ids = ids[len(ids)-maxEndedTrials:]
-	}
-	raw, err := json.Marshal(ids)
-	if err != nil {
-		return fmt.Errorf("encode ended trials: %w", err)
-	}
-	if err := db.SetSetting(ctx, endedTrialsSetting, string(raw)); err != nil {
-		return fmt.Errorf("store ended trials: %w", err)
-	}
-	return nil
+	return errors.New("store ended trials: the list kept changing")
 }
 
 // CheckTrialNotEnded returns an error wrapping ErrInvalidKey and ErrTrialEnded
@@ -92,14 +103,12 @@ func CheckTrialNotEnded(ctx context.Context, db SettingsReadWriter, lic License)
 	if db == nil || id == "" || !IsTrial(lic) {
 		return nil
 	}
-	ids, err := loadEndedTrials(ctx, db)
+	ids, _, err := loadEndedTrials(ctx, db)
 	if err != nil {
 		return err
 	}
-	for _, ended := range ids {
-		if ended == id {
-			return fmt.Errorf("%w: %w", ErrInvalidKey, ErrTrialEnded)
-		}
+	if slices.Contains(ids, id) {
+		return fmt.Errorf("%w: %w", ErrInvalidKey, ErrTrialEnded)
 	}
 	return nil
 }
