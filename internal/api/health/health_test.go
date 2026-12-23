@@ -297,30 +297,31 @@ func closeBody(t *testing.T, c io.Closer) {
 // fakeService is a detector that runs as its own service.
 type fakeService struct {
 	fakeDetector
-	licenseOnly bool
-	reason      string
+	missing string
+	reason  string
 }
 
-func (f *fakeService) LicenseRequired() bool { return f.licenseOnly }
-func (f *fakeService) Reason() string        { return f.reason }
+func (f *fakeService) MissingLicense() string { return f.missing }
+func (f *fakeService) Reason() string         { return f.reason }
 
 func TestReadiness_DetectorService(t *testing.T) {
 	t.Parallel()
 	database := newTestDB(t)
 	for _, tt := range []struct {
 		name             string
-		ready, license   bool
+		ready            bool
+		missing          string
 		reason           string
 		status           int
 		detector, detail string
 	}{
-		{"ready", true, false, "", 200, "ok", ""},
-		{"only our license is missing", false, true, "", 200, "license_required", ""},
-		{"helper down", false, false, "unreachable", 503, "down", "unreachable"},
-		{"helper unlicensed", false, false, "helper_license_required", 503, "down", "helper_license_required"},
-		{"managed down", false, false, "", 503, "down", ""},
+		{"ready", true, "", "", 200, "ok", ""},
+		{"our license is missing", false, "license_required", "", 200, "license_required", ""},
+		{"helper unlicensed", false, "helper_license_required", "helper_license_required", 200, "helper_license_required", ""},
+		{"helper down", false, "", "unreachable", 503, "down", "unreachable"},
+		{"managed down", false, "", "", 503, "down", ""},
 	} {
-		det := &fakeService{licenseOnly: tt.license, reason: tt.reason}
+		det := &fakeService{missing: tt.missing, reason: tt.reason}
 		det.ready.Store(tt.ready)
 		app := fiber.New()
 		app.Get("/readyz", Readiness(database, nil, WithDetector(det)))

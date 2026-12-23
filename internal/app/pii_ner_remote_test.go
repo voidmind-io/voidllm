@@ -219,7 +219,7 @@ func TestRemoteNER_LicenseMatrix(t *testing.T) {
 				e.forwarded(t)
 				return
 			}
-			e.waitFor(t, "helper ready", e.a.nerService.LicenseRequired)
+			e.waitFor(t, "helper ready", func() bool { return e.a.nerService.MissingLicense() != "" })
 			e.refused(t, "pii_detector_license_required")
 			if len(e.fake.Texts()) != 0 {
 				t.Errorf("texts reached the helper: %v", e.fake.Texts())
@@ -229,7 +229,7 @@ func TestRemoteNER_LicenseMatrix(t *testing.T) {
 
 	t.Run("activation and expiry while running, warm cache", func(t *testing.T) {
 		e := newRemoteNERApp(t, community, nil)
-		e.waitFor(t, "helper ready", e.a.nerService.LicenseRequired)
+		e.waitFor(t, "helper ready", func() bool { return e.a.nerService.MissingLicense() != "" })
 		e.refused(t, "pii_detector_license_required")
 
 		e.holder.Store(enterprise)
@@ -285,35 +285,78 @@ func TestRemoteNER_LicenseMatrix(t *testing.T) {
 				t.Errorf("close: %v", err)
 			}
 		})
-		e := newRemoteNERApp(t, enterprise, nil)
-		app := fiber.New()
-		app.Get("/readyz", health.Readiness(database, nil, e.a.readinessOptions()...))
-		check := func(status int, detector, reason string) {
-			t.Helper()
-			got, _, body := previewRequestGet(t, app, "/readyz")
-			var b map[string]string
-			if err := json.Unmarshal([]byte(body), &b); err != nil {
-				t.Fatalf("decode %s: %v", body, err)
-			}
-			if got != status || b["pii_detector"] != detector || b["pii_detector_reason"] != reason {
-				t.Errorf("readyz = %d %s, want %d %q %q", got, body, status, detector, reason)
-			}
+		// Every state of the helper, with and without the license of VoidLLM.
+		for _, tt := range []struct {
+			name   string
+			setup  func(*nertest.Service)
+			reason string
+			// status, detector and detail of the licensed instance, and of the
+			// unlicensed one.
+			licensed, unlicensed readyzAnswer
+		}{
+			{"ready", func(*nertest.Service) {}, "",
+				readyzAnswer{200, "ok", ""}, readyzAnswer{200, "license_required", ""}},
+			{"helper unlicensed", func(f *nertest.Service) { f.SetMode(nertest.ServiceUnlicensed) }, "helper_license_required",
+				readyzAnswer{200, "helper_license_required", ""}, readyzAnswer{200, "license_required", ""}},
+			{"loading", func(f *nertest.Service) { f.SetMode(nertest.ServiceLoading) }, "loading",
+				readyzAnswer{503, "down", "loading"}, readyzAnswer{503, "down", "loading"}},
+			{"unreachable", nil, "unreachable",
+				readyzAnswer{503, "down", "unreachable"}, readyzAnswer{503, "down", "unreachable"}},
+			{"wrong token", func(f *nertest.Service) { f.SetToken("another-token-0123456789abcdefghijkl") }, "unauthorized",
+				readyzAnswer{503, "down", "unauthorized"}, readyzAnswer{503, "down", "unauthorized"}},
+			{"wrong model", func(f *nertest.Service) { f.SetSHA(strings.Repeat("00", 32)) }, "wrong_model",
+				readyzAnswer{503, "down", "wrong_model"}, readyzAnswer{503, "down", "wrong_model"}},
+			{"no common label", func(f *nertest.Service) { f.SetLabels("ADDRESS") }, "unsupported_labels",
+				readyzAnswer{503, "down", "unsupported_labels"}, readyzAnswer{503, "down", "unsupported_labels"}},
+			{"invalid response", func(f *nertest.Service) { f.SetMode(nertest.ServiceGarbled) }, "invalid_response",
+				readyzAnswer{503, "down", "invalid_response"}, readyzAnswer{503, "down", "invalid_response"}},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				e := newRemoteNERApp(t, enterprise, tt.setup)
+				if tt.reason == "unreachable" {
+					e.waitState(t, ner.StateReady)
+					e.fake.Stop()
+				}
+				app := fiber.New()
+				app.Get("/readyz", health.Readiness(database, nil, e.a.readinessOptions()...))
+				// The wrong model, token and labels are only noticed once a
+				// probe ran; before that the reason is "loading".
+				e.waitFor(t, tt.name, func() bool {
+					if tt.reason == "" {
+						return e.a.nerService.State() == ner.StateReady
+					}
+					return e.a.nerService.Reason() == tt.reason && (tt.reason != "loading" || e.fake.Requests() > 0)
+				})
+				check := func(want readyzAnswer) {
+					t.Helper()
+					status, _, body := previewRequestGet(t, app, "/readyz")
+					var b map[string]string
+					if err := json.Unmarshal([]byte(body), &b); err != nil {
+						t.Fatalf("decode %s: %v", body, err)
+					}
+					if got := (readyzAnswer{status, b["pii_detector"], b["pii_detector_reason"]}); got != want {
+						t.Errorf("readyz = %+v, want %+v", got, want)
+					}
+				}
+				check(tt.licensed)
+				if tt.licensed.status != http.StatusOK || tt.licensed.detector != "ok" {
+					before := len(e.up.all())
+					if status, _ := e.send(t); status != http.StatusServiceUnavailable || len(e.up.all()) != before {
+						t.Errorf("a request was served in state %q: %d", tt.name, status)
+					}
+				}
+				e.holder.Store(community)
+				check(tt.unlicensed)
+				e.refused(t, "pii_detector_license_required")
+			})
 		}
-		e.waitState(t, ner.StateReady)
-		check(200, "ok", "")
-		e.holder.Store(community)
-		check(200, "license_required", "")
-		e.fake.SetMode(nertest.ServiceUnlicensed)
-		e.waitFor(t, "helper unlicensed", func() bool { return !e.a.nerService.LicenseRequired() })
-		check(503, "down", "helper_license_required")
-		e.fake.SetMode(nertest.ServiceLoading)
-		e.waitFor(t, "loading", func() bool { return e.a.nerService.Reason() == "loading" })
-		check(503, "down", "loading")
-		e.holder.Store(enterprise)
-		e.fake.Stop()
-		e.waitFor(t, "unreachable", func() bool { return e.a.nerService.Reason() == "unreachable" })
-		check(503, "down", "unreachable")
 	})
+}
+
+// readyzAnswer is what /readyz says about model detection.
+type readyzAnswer struct {
+	status           int
+	detector, reason string
 }
 
 func previewRequestGet(t *testing.T, app *fiber.App, path string) (int, http.Header, string) {

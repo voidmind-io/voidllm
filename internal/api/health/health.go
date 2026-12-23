@@ -41,9 +41,10 @@ type DetectorChecker interface {
 
 // detectorService is implemented by a detector that runs as its own service.
 type detectorService interface {
-	// LicenseRequired reports whether the detector is up and only the license
-	// of this instance keeps it from being used.
-	LicenseRequired() bool
+	// MissingLicense returns "license_required" or
+	// "helper_license_required" when only a license keeps the detector from
+	// being used, and "" otherwise.
+	MissingLicense() string
 	// Reason returns a fixed word for why the detector is not ready, or "".
 	Reason() string
 }
@@ -58,10 +59,12 @@ type readiness struct {
 
 // WithDetector makes readiness depend on the model based PII detector: while
 // it is not ready the handler answers 503 with "pii_detector":"down", and for
-// a detection service with a fixed "pii_detector_reason". A detection service
-// that is only refused for lack of a license keeps the handler at 200 with
-// "pii_detector":"license_required", so that the license can still be entered
-// in the UI. A nil checker changes nothing.
+// a detection service with a fixed "pii_detector_reason". A missing license
+// never makes the handler fail, so that it can still be entered in the UI: a
+// detection service that lacks only that is answered with 200 and
+// "pii_detector":"license_required" (the license of this instance) or
+// "helper_license_required" (the license of the service). Requests that need
+// detection are refused all the same. A nil checker changes nothing.
 func WithDetector(d DetectorChecker) ReadinessOption {
 	return func(r *readiness) { r.detector = d }
 }
@@ -72,7 +75,7 @@ func WithDetector(d DetectorChecker) ReadinessOption {
 // 503 with {"status":"draining"} so that load balancers stop routing new requests
 // to this instance during a graceful shutdown. With WithDetector, a detector
 // that is not ready also causes a 503, because requests that need
-// anonymization would be refused.
+// anonymization would be refused, unless only a license is missing.
 func Readiness(database *db.DB, checker ShutdownChecker, opts ...ReadinessOption) fiber.Handler {
 	var r readiness
 	for _, o := range opts {
@@ -93,12 +96,14 @@ func Readiness(database *db.DB, checker ShutdownChecker, opts ...ReadinessOption
 		if r.detector != nil {
 			if !r.detector.Ready(c.Context()) {
 				service, isService := r.detector.(detectorService)
-				if isService && service.LicenseRequired() {
-					return c.JSON(fiber.Map{
-						"status":       "ok",
-						"database":     "ok",
-						"pii_detector": "license_required",
-					})
+				if isService {
+					if missing := service.MissingLicense(); missing != "" {
+						return c.JSON(fiber.Map{
+							"status":       "ok",
+							"database":     "ok",
+							"pii_detector": missing,
+						})
+					}
 				}
 				body := fiber.Map{
 					"status":       "not ready",

@@ -177,8 +177,8 @@ func TestRemoteService_Ready(t *testing.T) {
 					t.Errorf("instance header = %q", id)
 				}
 			}
-			if e.svc.Reason() != "" || e.svc.LicenseRequired() {
-				t.Errorf("reason = %q, license required = %v", e.svc.Reason(), e.svc.LicenseRequired())
+			if e.svc.Reason() != "" || e.svc.MissingLicense() != "" {
+				t.Errorf("reason = %q, missing license = %q", e.svc.Reason(), e.svc.MissingLicense())
 			}
 			// Probes at a steady state are logged once.
 			before := e.fake.Requests()
@@ -208,7 +208,7 @@ func TestRemoteService_License(t *testing.T) {
 	sent := len(e.fake.Texts())
 
 	e.licensed.Store(false)
-	if e.svc.State() != ner.StateLicenseRequired || !e.svc.LicenseRequired() || e.svc.Ready(context.Background()) {
+	if e.svc.State() != ner.StateLicenseRequired || e.svc.MissingLicense() != "license_required" || e.svc.Ready(context.Background()) {
 		t.Errorf("state = %s", e.svc.State())
 	}
 	e.refused(t, ner.ErrLicenseRequired, remoteText) // cache hit
@@ -232,7 +232,7 @@ func TestRemoteService_HelperDown_LicenseIsNotTheOnlyProblem(t *testing.T) {
 	e.waitState(t, ner.StateReady)
 	e.licensed.Store(false)
 	e.fake.Stop()
-	eventually(t, "down", func() bool { return !e.svc.LicenseRequired() })
+	eventually(t, "down", func() bool { return e.svc.MissingLicense() == "" })
 	if e.svc.Reason() != "unreachable" {
 		t.Errorf("reason = %q", e.svc.Reason())
 	}

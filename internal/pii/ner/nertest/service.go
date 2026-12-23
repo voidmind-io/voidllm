@@ -27,6 +27,8 @@ const (
 	ServiceHang = "hang"
 	// ServiceRedirect answers every request with a redirect to RedirectTo.
 	ServiceRedirect = "redirect"
+	// ServiceGarbled answers /readyz with a success that says nothing.
+	ServiceGarbled = "garbled"
 )
 
 // ServiceSHA is the model hash a fake detection service reports by default.
@@ -277,6 +279,8 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 		switch mode {
 		case ServiceReady:
 			reply(http.StatusOK, map[string]any{"status": "ready", "model": "fake@sha256:" + sha, "sha256": sha, "labels": labels})
+		case ServiceGarbled:
+			reply(http.StatusOK, map[string]any{})
 		default:
 			reply(http.StatusServiceUnavailable, map[string]any{"status": mode})
 		}

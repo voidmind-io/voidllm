@@ -112,10 +112,23 @@ func (s *Service) State() State {
 	return s.b.state()
 }
 
-// LicenseRequired reports whether the helper is ready and the only reason that
-// detection is refused is the license of VoidLLM.
-func (s *Service) LicenseRequired() bool {
-	return !s.licensed() && s.b.state() == StateReady
+// MissingLicense says which license keeps detection from being used when
+// nothing but a license is known to be wrong: StateLicenseRequired when the
+// license of VoidLLM does not include the service and the helper is ready or
+// lacks its own, StateHelperLicenseRequired when only the helper lacks one. It
+// returns "" in every other case. /readyz stays successful for both values, so
+// that the license page stays reachable.
+func (s *Service) MissingLicense() string {
+	helper := s.b.state()
+	switch {
+	case helper == StateUnavailable:
+		return ""
+	case !s.licensed():
+		return string(StateLicenseRequired)
+	case helper == StateHelperLicenseRequired:
+		return string(StateHelperLicenseRequired)
+	}
+	return ""
 }
 
 // Reason returns a fixed word for why a detection service is not ready, or ""

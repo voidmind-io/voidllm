@@ -778,8 +778,11 @@ VoidLLM starts whether or not the helper is reachable or licensed. It asks the h
 | Situation | Status | Body |
 |---|---|---|
 | Helper ready, license includes the service | `200` | `"pii_detector":"ok"` |
-| Helper ready, the license of VoidLLM does not include it | `200` | `"pii_detector":"license_required"` (the UI stays reachable to enter a key) |
-| Helper not ready, whatever the license of VoidLLM | `503` | `"pii_detector":"down"` and `"pii_detector_reason"`: `loading`, `unreachable`, `unauthorized`, `wrong_model`, `unsupported_labels`, `invalid_response` or `helper_license_required` |
+| Helper ready or without its own license, the license of VoidLLM does not include the service | `200` | `"pii_detector":"license_required"` |
+| Helper without a valid license, the license of VoidLLM includes the service | `200` | `"pii_detector":"helper_license_required"` |
+| Helper not ready for any other reason, whatever the license of VoidLLM | `503` | `"pii_detector":"down"` and `"pii_detector_reason"`: `loading`, `unreachable`, `unauthorized`, `wrong_model`, `unsupported_labels` or `invalid_response` |
+
+A missing license never makes VoidLLM unready, so the license page stays reachable to enter a key. Requests that need detection are still refused. A helper without a license does not report anything else, so a wrong token or model only shows once it is licensed.
 
 A refused request gets `503` with code `pii_detector_license_required` when a license is missing (of VoidLLM or of the helper), otherwise `pii_detector_unavailable`. System admins also see the state in `pii_ner` of `GET /api/v1/license`.
 
