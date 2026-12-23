@@ -2,6 +2,7 @@ package chart_test
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -322,21 +323,77 @@ func TestNERRemoteNetworkPolicy(t *testing.T) {
 			}
 		})
 	}
-	// A public host on 443 is covered by the https rule, and extraEgress is an
-	// explicit way to allow any other helper.
-	extra := "networkPolicy.extraEgress[0].ports[0].port=8443"
-	for name, sets := range map[string][]string{
-		"public name":                 {"pii.ner.remote.url=https://ner.example.com"},
-		"public name that starts 10.": {"pii.ner.remote.url=https://10.example.com"},
-		"public address":              {"pii.ner.remote.url=https://203.0.113.7"},
-		"extraEgress and a port":      {nerURL, extra},
-		"extraEgress and a service":   {"pii.ner.remote.url=https://ner.ns.svc", extra},
+}
+
+// The rules that let VoidLLM reach a helper without a peer rule.
+func TestNERRemoteNetworkPolicyWithoutPeers(t *testing.T) {
+	rules := func(t *testing.T, sets ...string) (https, extra []any) {
+		t.Helper()
+		docs := manifests(t, append([]string{remote, nerSet, "networkPolicy.enabled=true"}, sets...)...)
+		all, _ := at(one(t, docs, "NetworkPolicy"), "spec", "egress").([]any)
+		for _, r := range all {
+			to, _ := at(r, "to").([]any)
+			switch {
+			case len(to) == 1 && at(to[0], "ipBlock", "cidr") == "0.0.0.0/0":
+				https = append(https, r)
+			case len(to) == 1 && at(to[0], "podSelector", "matchLabels", "app") == "helper":
+				extra = append(extra, r)
+			}
+		}
+		return https, extra
+	}
+	port := func(t *testing.T, rules []any, want int) {
+		t.Helper()
+		if len(rules) != 1 {
+			t.Fatalf("rules = %v, want one", rules)
+		}
+		ports, _ := at(rules[0], "ports").([]any)
+		if len(ports) != 1 || at(ports[0], "port") != want {
+			t.Errorf("ports = %v, want %d", ports, want)
+		}
+	}
+	// A public host on 443 is covered by the https rule.
+	for name, url := range map[string]string{
+		"public name":                 "https://ner.example.com",
+		"public name that starts 10.": "https://10.example.com",
+		"public address":              "https://203.0.113.7",
+		"port written with zeros":     "https://ner.example.com:00443",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			manifests(t, append([]string{remote, nerSet, "networkPolicy.enabled=true"}, sets...)...)
+			https, _ := rules(t, "pii.ner.remote.url="+url)
+			port(t, https, 443)
+			if except, _ := at(https[0], "to").([]any); len(at(except[0], "ipBlock", "except").([]any)) != 6 {
+				t.Errorf("rule = %v", https[0])
+			}
 		})
 	}
+	// extraEgress is an explicit way to allow any other helper.
+	for name, c := range map[string]struct {
+		url  string
+		port int
+	}{
+		"extraEgress and a port":    {"https://ner.example.internal:8443", 8443},
+		"extraEgress and a service": {"https://ner.ns.svc", 443},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, extra := rules(t, "pii.ner.remote.url="+c.url,
+				"networkPolicy.extraEgress[0].to[0].podSelector.matchLabels.app=helper",
+				fmt.Sprintf("networkPolicy.extraEgress[0].ports[0].port=%d", c.port))
+			port(t, extra, c.port)
+		})
+	}
+	t.Run("changed except list", func(t *testing.T) {
+		t.Parallel()
+		https, _ := rules(t, "pii.ner.remote.url=https://ner.ns.svc",
+			"networkPolicy.egress.https.except={169.254.0.0/16}")
+		port(t, https, 443)
+		to, _ := at(https[0], "to").([]any)
+		if except, _ := at(to[0], "ipBlock", "except").([]any); len(except) != 1 || except[0] != "169.254.0.0/16" {
+			t.Errorf("except = %v", except)
+		}
+	})
 }
 
 // Without a peer rule the https rule is the only way out on 443, and it
@@ -344,7 +401,7 @@ func TestNERRemoteNetworkPolicy(t *testing.T) {
 func TestNERRemoteNetworkPolicyPrivateHost(t *testing.T) {
 	for _, host := range []string{
 		"10.1.2.3", "172.16.0.1", "172.31.255.1", "192.168.1.1:443", "169.254.1.1", "100.64.0.1", "127.0.0.1",
-		"[fd00::1]", "ner", "ner.", "ner.ns.svc", "ner.ns.svc.cluster.local", "NER.ns.SVC",
+		"[fd00::1]", "ner:00443", "10.1.2.3:00443", "ner", "ner.", "ner.ns.svc", "ner.ns.svc.cluster.local", "NER.ns.SVC",
 	} {
 		t.Run(host, func(t *testing.T) {
 			t.Parallel()
@@ -404,6 +461,8 @@ func TestNERRenderFailures(t *testing.T) {
 		"netpol without peers": {[]string{remote, nerSet, nerURL, "networkPolicy.enabled=true"}, "set networkPolicy.egress.ner.to"},
 		"netpol without https rule": {[]string{remote, nerSet, "pii.ner.remote.url=https://ner", "networkPolicy.enabled=true",
 			"networkPolicy.egress.https.enabled=false"}, "set networkPolicy.egress.ner.to"},
+		"extraEgress under egress": {[]string{remote, nerSet, nerURL, "networkPolicy.enabled=true",
+			"networkPolicy.egress.extraEgress[0].ports[0].port=8443"}, "set networkPolicy.egress.ner.to"},
 		"volume with replicas": {[]string{sidecar, nerSet, "pii.ner.sidecar.persistence.enabled=true", "replicaCount=2",
 			"allowPerInstanceLimits=true"}, "belongs to that helper alone"},
 	} {

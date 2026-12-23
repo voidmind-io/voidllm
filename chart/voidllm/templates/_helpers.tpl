@@ -250,7 +250,7 @@ disabled.
 {{- $np := .Values.networkPolicy | default dict -}}
 {{- $egress := get $np "egress" | default dict -}}
 {{- $peers := get (get $egress "ner" | default dict) "to" -}}
-{{- if and (get $np "enabled") (not $peers) (not (get $egress "extraEgress")) (not (get $np "extraEgress")) -}}
+{{- if and (get $np "enabled") (not $peers) (not (get $np "extraEgress")) -}}
 {{- $https := get $egress "https" | default dict -}}
 {{- $httpsEnabled := true -}}
 {{- if hasKey $https "enabled" -}}{{- $httpsEnabled = $https.enabled -}}{{- end -}}
@@ -258,13 +258,24 @@ disabled.
 {{- if or (ne $port 443) (not $httpsEnabled) -}}
 {{- fail (printf "networkPolicy.enabled with pii.ner.mode=remote would keep VoidLLM from reaching the helper: %s" $hint) -}}
 {{- end -}}
-{{- $host := get (urlParse $url) "host" | lower | trimSuffix ":443" -}}
-{{- if regexMatch `^\[|^(10|127|192\.168|169\.254|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9.]+$|^[^.]+\.?$|\.svc\.?$|\.svc\.|\.cluster\.local\.?$` $host -}}
+{{- $host := regexReplaceAll `:[0-9]+$` (get (urlParse $url) "host" | lower) "" -}}
+{{- /* A changed except list may let the https rule reach private ranges. */ -}}
+{{- $except := include "voidllm.httpsExceptDefault" . | fromJsonArray -}}
+{{- $defaultExcept := toJson $except -}}
+{{- if hasKey $https "except" -}}{{- $except = $https.except -}}{{- end -}}
+{{- if and (eq (toJson $except) $defaultExcept) (regexMatch `^\[|^(10|127|192\.168|169\.254|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9.]+$|^[^.]+\.?$|\.svc\.?$|\.svc\.|\.cluster\.local\.?$` $host) -}}
 {{- fail (printf "pii.ner.remote.url names a host inside the cluster or a private network, which the https rule of the NetworkPolicy excludes: %s" $hint) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+Ranges the https egress rule of the NetworkPolicy excludes by default.
+*/}}
+{{- define "voidllm.httpsExceptDefault" -}}
+["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","100.64.0.0/10","127.0.0.0/8"]
 {{- end }}
 
 {{/*

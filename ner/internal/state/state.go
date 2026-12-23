@@ -41,10 +41,15 @@ const MaxSize = 64 << 10
 
 var _ license.SettingsReadWriter = (*Store)(nil)
 
-// lockWait is how long Open waits for the lock of another process. A rolling
-// update starts the new helper while the old one is still stopping, which
-// takes up to the 20 seconds its requests and model load are given.
-const lockWait = 30 * time.Second
+// lockWait is how long Open waits for another process to release the state. A
+// rolling update starts the new helper while the old one is still stopping. The
+// old one gives running requests 10 seconds (shutdownTimeout) and a model that
+// is still loading 10 seconds (loadDrainTimeout). A handler that ignores its
+// cancellation can hold it longer, until Kubernetes kills it after the
+// termination grace period, 30 seconds with the chart, which releases the lock.
+// The wait has to outlast that and stay well inside the 60 seconds of the
+// startup probe (30 times 2 seconds), since nothing is served while waiting.
+const lockWait = 40 * time.Second
 
 // lockRetry is the pause between two attempts to take the lock.
 const lockRetry = 200 * time.Millisecond
@@ -67,7 +72,8 @@ type Store struct {
 // dir is created when its parent exists. When dir cannot be created or written
 // to, or stays locked for lockWait or until ctx ends, one warning is logged and
 // the returned store keeps everything in memory. A file that cannot be parsed or is too large is
-// renamed to CorruptFileName and the store starts empty.
+// renamed to CorruptFileName and the store starts empty. A store opened while
+// ctx has ended holds nothing and touches no state; callers check ctx.
 func Open(ctx context.Context, dir string, log *slog.Logger) *Store {
 	return openWithin(ctx, dir, log, lockWait)
 }
@@ -76,10 +82,14 @@ func Open(ctx context.Context, dir string, log *slog.Logger) *Store {
 func openWithin(ctx context.Context, dir string, log *slog.Logger, wait time.Duration) *Store {
 	s := &Store{values: map[string]string{}, rename: os.Rename}
 	if err := s.open(ctx, dir, log, wait); err != nil {
+		s.values = map[string]string{}
+		if ctx.Err() != nil {
+			// Being stopped, not a fault of the directory.
+			return s
+		}
 		log.LogAttrs(context.Background(), slog.LevelWarn,
 			"data directory is not usable, state is kept in memory only and lost at restart; mount a writable volume there",
 			slog.String("dir", dir), slog.String("error", err.Error()))
-		s.values = map[string]string{}
 	}
 	return s
 }
@@ -150,13 +160,18 @@ func (s *Store) open(ctx context.Context, dir string, log *slog.Logger, wait tim
 }
 
 // takeLock takes the exclusive lock on f, trying again while another process
-// holds it, for at most wait.
+// holds it, for at most wait. It fails when ctx has ended, also if the lock was
+// free; closing f then releases it.
 func takeLock(ctx context.Context, f *os.File, log *slog.Logger, wait time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, wait)
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	for waiting := false; ; waiting = true {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
+			// A process that is being stopped must not write state.
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("stopped while taking the state lock: %w", err)
+			}
 			return nil
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
@@ -166,7 +181,7 @@ func takeLock(ctx context.Context, f *os.File, log *slog.Logger, wait time.Durat
 			log.LogAttrs(ctx, slog.LevelInfo, "another process holds the state lock, waiting for it")
 		}
 		select {
-		case <-ctx.Done():
+		case <-waitCtx.Done():
 			return fmt.Errorf("another process holds the state lock: %w", err)
 		case <-time.After(lockRetry):
 		}

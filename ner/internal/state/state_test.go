@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -288,23 +289,107 @@ func TestOpenWaitsForTheLock(t *testing.T) {
 	}
 }
 
+// waitingLog closes waiting when Open says that it waits for the lock.
+type waitingLog struct {
+	once    sync.Once
+	waiting chan struct{}
+	mu      sync.Mutex
+	b       bytes.Buffer
+}
+
+func newWaitingLog() *waitingLog { return &waitingLog{waiting: make(chan struct{})} }
+
+func (w *waitingLog) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("waiting for it")) {
+		w.once.Do(func() { close(w.waiting) })
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+
+func (w *waitingLog) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
+}
+
+// untouched fails when dir holds anything but the lock file.
+func untouched(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != lockFileName {
+			t.Errorf("%s was written", e.Name())
+		}
+	}
+}
+
 func TestOpenStopsWaitingWhenCanceled(t *testing.T) {
+	t.Parallel()
+	for name, release := range map[string]bool{"lock still held": false, "lock released at the same moment": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			old := Open(context.Background(), dir, slog.New(slog.DiscardHandler))
+			defer func() {
+				if err := old.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			logs := newWaitingLog()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			opened := make(chan *Store, 1)
+			go func() { opened <- openWithin(ctx, dir, slog.New(slog.NewJSONHandler(logs, nil)), time.Minute) }()
+			select {
+			case <-logs.waiting:
+			case <-time.After(4 * time.Second):
+				t.Fatal("did not wait for the lock")
+			}
+			cancel()
+			if release {
+				if err := old.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case s := <-opened:
+				if s.Persistent() {
+					t.Error("kept the lock")
+				}
+			case <-time.After(4 * time.Second):
+				t.Fatal("still waiting after cancel")
+			}
+			if strings.Contains(logs.String(), "WARN") {
+				t.Errorf("a stop was reported as a fault: %s", logs.String())
+			}
+			untouched(t, dir)
+		})
+	}
+}
+
+// A lock that is free must not be kept by a process that is being stopped.
+func TestOpenCanceledReleasesAFreeLock(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	log := slog.New(slog.DiscardHandler)
-	old := Open(context.Background(), dir, log)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if s := Open(ctx, dir, log); s.Persistent() {
+		t.Error("opened the state after cancel")
+	}
+	untouched(t, dir)
+	s := openWithin(context.Background(), dir, log, 0)
 	defer func() {
-		if err := old.Close(); err != nil {
+		if err := s.Close(); err != nil {
 			t.Error(err)
 		}
 	}()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	start := time.Now()
-	if s := Open(ctx, dir, log); s.Persistent() {
-		t.Error("took a held lock")
-	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("waited %s after cancel", d)
+	if !s.Persistent() {
+		t.Error("the lock was not released")
 	}
 }

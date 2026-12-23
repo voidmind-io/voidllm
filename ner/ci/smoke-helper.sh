@@ -40,6 +40,15 @@ wait_healthy() {
   return 1
 }
 
+wait_model() {
+  for _ in $(seq 1 45); do
+    if docker logs "$name" 2>&1 | grep -q '"model loaded"'; then return 0; fi
+    sleep 2
+  done
+  echo "::error::the model was not loaded"
+  return 1
+}
+
 run_helper() {
   docker run -d --name "$name" --read-only --cap-drop ALL \
     --security-opt no-new-privileges \
@@ -78,15 +87,7 @@ call 401 '"unauthorized"' -H "Authorization: Bearer $(openssl rand -hex 32)" -d 
 call 401 '"unauthorized"' -d "$body" "$url/v1/detect"
 
 # The model loads without a license too.
-loaded=""
-for _ in $(seq 1 45); do
-  if docker logs "$name" 2>&1 | grep -q '"model loaded"'; then loaded=yes; break; fi
-  sleep 2
-done
-if [ -z "$loaded" ]; then
-  echo "::error::the model was not loaded"
-  exit 1
-fi
+wait_model
 [ "$(docker inspect --format '{{.State.Running}}' "$name")" = true ]
 
 # Unix socket, as a sidecar uses it: the health check finds it from the
@@ -103,6 +104,8 @@ sock=(--unix-socket "$work/sock/ner.sock")
 call 503 '"license_required"' "${sock[@]}" "$url/readyz"
 call 403 '"license_required"' "${sock[@]}" -H "Authorization: Bearer ${token}" -d "$body" "$url/v1/detect"
 call 401 '"unauthorized"' "${sock[@]}" -H "Authorization: Bearer $(openssl rand -hex 32)" -d "$body" "$url/v1/detect"
+wait_model
+[ "$(docker inspect --format '{{.State.Running}}' "$name")" = true ]
 
 docker run --rm --read-only --cap-drop ALL --network none \
   --entrypoint /usr/local/bin/voidllm-ner "$image" -check-runtime 2>/dev/null | grep -qx ok

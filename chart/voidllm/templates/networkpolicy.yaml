@@ -9,7 +9,7 @@
 {{- $dnsPorts := dig "egress" "dns" "ports" (list 53) $np }}
 {{- $dnsExtra := dig "egress" "dns" "extraTo" (list) $np }}
 {{- $httpsEnabled := dig "egress" "https" "enabled" true $np }}
-{{- $httpsExcept := dig "egress" "https" "except" (list "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "169.254.0.0/16" "100.64.0.0/10" "127.0.0.0/8") $np }}
+{{- $httpsExcept := dig "egress" "https" "except" (include "voidllm.httpsExceptDefault" . | fromJsonArray) $np }}
 {{- $pgCIDRs := dig "egress" "postgresCIDRs" (list) $np }}
 {{- $pgPort := dig "egress" "postgresPort" 5432 $np }}
 {{- $redisCIDRs := dig "egress" "redisCIDRs" (list) $np }}
