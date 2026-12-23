@@ -502,8 +502,14 @@ func (r *remoteBackend) publish(ctx context.Context, since uint64, inst *instanc
 // reason is "" for a ready service; category classifies a transport failure.
 // The caller holds mu.
 func (r *remoteBackend) publishLocked(ctx context.Context, inst *instance, reason, category string) {
-	changed := r.logged != reason || (inst != nil && r.inst == nil)
-	r.inst, r.reason, r.logged = inst, reason, reason
+	// The category is part of what was logged: the first failure may be a
+	// mere timeout and hide what a later probe finds.
+	what := reason
+	if category != "" {
+		what += "/" + category
+	}
+	changed := r.logged != what || (inst != nil && r.inst == nil)
+	r.inst, r.reason, r.logged = inst, reason, what
 	if inst != nil {
 		metrics.PIINERUp.Set(1)
 	} else {

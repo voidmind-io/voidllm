@@ -1,12 +1,14 @@
 package ner
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,6 +42,27 @@ func TestRemoteBackend_Generations(t *testing.T) {
 	b.publish(ctx, 1, &instance{client: &older, sha: testSHA}, "", "")
 	if state, _ := b.snapshot(); state != StateReady {
 		t.Fatal("a later probe did not publish ready")
+	}
+}
+
+// A new category of a failure is logged even though the reason stays the same:
+// a first probe that timed out must not hide what is wrong afterwards.
+func TestRemoteBackend_LogsNewCategory(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	b, err := newRemoteBackend(RemoteOptions{Socket: "/does/not/exist", ModelSHA256: testSHA},
+		slog.New(slog.NewTextHandler(&logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, category := range []string{"timeout", "timeout", "tls_failed", "tls_failed"} {
+		b.publish(ctx, 0, nil, reasonUnreachable, category)
+	}
+	for _, category := range []string{"timeout", "tls_failed"} {
+		if n := strings.Count(logs.String(), "category="+category); n != 1 {
+			t.Errorf("%s logged %d times", category, n)
+		}
 	}
 }
 
