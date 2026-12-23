@@ -199,11 +199,12 @@ describe('PlaygroundPage - PII preview', () => {
     await ready()
     await userEvent.click(toggle())
     await send('hello')
-    // Once under the message and once in the error box.
-    await waitFor(() =>
-      expect(screen.getAllByText(/PII detection is missing an Enterprise license, nothing was sent/)).toHaveLength(2),
-    )
-    await waitFor(() => expect(screen.queryAllByRole('link', { name: 'Open the license page' })).toHaveLength(links))
+    const sentence = 'PII detection is missing an Enterprise license, nothing was sent to the provider.'
+    const full = links > 0 ? `${sentence} Open the license page` : sentence
+    // The line under the message and the error box read the same.
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(full))
+    await waitFor(() => expect(screen.getAllByRole('status').map((el) => el.textContent)).toContain(full))
+    expect(screen.queryAllByRole('link', { name: 'Open the license page' })).toHaveLength(links)
   })
 
   it('words a missing detector license with the preview off', async () => {
