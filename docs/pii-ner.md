@@ -1,26 +1,36 @@
 ---
 title: "NER detection helper"
-description: "voidllm-ner: a separate program that finds names, organizations and locations with an ONNX model and answers over a Unix socket"
+description: "voidllm-ner: a separate program that finds names, organizations and locations with an ONNX model, run by VoidLLM, as a sidecar or as a central service"
 section: security
 order: 4
 ---
 # NER detection helper (`voidllm-ner`)
 
-`voidllm-ner` is a small, separate program that loads one ONNX named-entity model and answers detection requests over a Unix socket. It is the model-based detector that sits behind the `/v1/detect` contract. It is not part of the `voidllm` binary. VoidLLM starts it itself in managed mode and uses it as an additional PII detector; see [Use from VoidLLM](#use-from-voidllm). The rest of this page describes the helper itself.
+`voidllm-ner` is a small, separate program that loads one ONNX named-entity model and answers detection requests. It is the model-based detector that sits behind the `/v1/detect` contract. It is not part of the `voidllm` binary.
+
+## Three ways to run it
+
+| Mode | Who starts the helper | How VoidLLM reaches it | License |
+|---|---|---|---|
+| `managed` (default) | VoidLLM, as a child process | private Unix socket | none, free in every edition |
+| `sidecar` | you, next to VoidLLM (the Helm chart does it) | Unix socket in a shared directory | Enterprise |
+| `remote` | you, as a central service | HTTPS | Enterprise |
+
+`managed` is described in [Use from VoidLLM](#use-from-voidllm). `sidecar` and `remote` run the helper [as a service of its own](#as-a-service-of-its-own), which can also be used [without VoidLLM](#without-voidllm). Both are beta.
 
 ## What it does
 
 - Loads a token-classification model (for example a multilingual DistilBERT NER) or a GLiNER model from a directory.
-- Serves `POST /v1/detect` (detection), `GET /healthz` and `GET /readyz` over a Unix socket.
+- Serves `POST /v1/detect` (detection, beta), `GET /healthz` and `GET /readyz` over a Unix socket, and as a service of its own also over TCP with TLS.
 - Returns spans with UTF-8 byte offsets, a contract label and a score.
 
-It runs inference with ONNX Runtime on the CPU. The model, the tokenizer and the ONNX Runtime library are inputs you provide; the helper does not download anything.
+It runs inference with ONNX Runtime on the CPU; it uses no GPU. The ONNX Runtime library is an input (the images contain it). In managed mode the model directory is an input too and the helper downloads nothing; as a service of its own it can fetch a catalog model itself.
 
 ## Security boundary
 
 **The helper sees request text in plaintext.** It has to, because it reads the text to find entities. It therefore belongs in the same trust zone as VoidLLM: same host or pod, same operator, same access controls.
 
-What the helper does to keep that boundary tight:
+What the helper does to keep that boundary tight. This list describes the helper as VoidLLM starts it (managed mode); [what differs as a service](#what-differs-from-managed-mode) is listed further down.
 
 - It listens only on a Unix socket, in a directory with mode `0700` owned by the user that runs it. The socket is created under umask `0177`, so it never exists with rights broader than `0600`. There is no TCP listener.
 - It never takes over the socket of a running helper. Before binding it takes an exclusive `flock` on `<socket>.lock` (a file next to the socket, mode `0600`) and holds it until it exits. Only the holder may remove a leftover socket file and bind; a second helper on the same path fails with a clear error. On shutdown it removes only the socket file it created (checked by device and inode), while it still holds the lock. The lock file itself stays, because removing it would reopen the race.
@@ -33,7 +43,7 @@ What the helper does to keep that boundary tight:
 - The request size, the number of texts and the time per request are limited, and the number of requests admitted at once is capped. The time limit covers reading the body as well as the inference; a request that is not finished in time gets `504`, never a late `200`.
 - On shutdown the helper waits for running requests, cancels the ones still running after the grace period, and closes the model only after every handler has returned.
 
-`/healthz` and `/readyz` need no token, so that a supervisor can probe them. They are reachable only through the socket.
+`/healthz` and `/readyz` need no token, so that a supervisor can probe them. In managed mode they are reachable only through the socket.
 
 ## Use from VoidLLM
 
@@ -45,7 +55,80 @@ With `settings.pii.ner.enabled: true`, VoidLLM runs the helper as a child proces
 - It probes `GET /readyz` every 10 seconds with a 5 second timeout. A helper that exits is restarted with backoff from 1 to 30 seconds; one that stops answering is marked down and restarted after three consecutive failed probes. The `/readyz` of VoidLLM reports that last known state and sends no probe.
 - It asks for the configured labels that the model supports (from `/readyz`), validates every span of every response against the contract below, and fails the request on any violation.
 
-The managed mode makes no network connection of its own. The one connection VoidLLM itself can make is the one-time download of a catalog model, described next; the sidecar and remote modes are not part of this release.
+The managed mode makes no network connection of its own. The one connection VoidLLM itself can make is the one-time download of a catalog model, described under [Models by id](#models-by-id).
+
+## As a service of its own
+
+`voidllm-ner serve` runs the helper as its own container or process. It needs an **Enterprise license**, has its own small data directory and its own license heartbeat, and runs with or without VoidLLM. It is published as `ghcr.io/voidmind-io/voidllm-ner:<version>` (linux/amd64 and linux/arm64, plus `:latest` for stable releases and `:alpha`, `:beta` or `:rc` for the latest pre-release of that channel), built on `gcr.io/distroless/cc-debian13` with ONNX Runtime, running as user 101, group 102, without a shell. The model is not part of the image. Use the same version as VoidLLM.
+
+Examples (compose with and without VoidLLM, a Kubernetes Deployment) are in [`examples/ner-service`](../examples/ner-service/README.md).
+
+### Settings
+
+Every setting is a flag of `voidllm-ner serve` and an environment variable: `VOIDLLM_NER_` plus the flag name in upper case with underscores. A flag wins over the variable. **In a container use the variables:** the health check of the image (`voidllm-ner healthcheck`) is a second process that reads the same variables and cannot see the arguments of the server.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `VOIDLLM_NER_SOCKET` | | Absolute path of the Unix socket. Its directory is created with mode `0700`; its parent must exist. Exactly one of this and `VOIDLLM_NER_LISTEN` is required |
+| `VOIDLLM_NER_LISTEN` | | TCP address `host:port`. Without TLS only a loopback IP address is accepted |
+| `VOIDLLM_NER_TLS_CERT`, `VOIDLLM_NER_TLS_KEY` | | PEM certificate and key. Changed files are loaded at the next handshake (cert-manager) |
+| `VOIDLLM_NER_TOKEN` or `VOIDLLM_NER_TOKEN_FILE` | required | Bearer token, at least 32 characters (`openssl rand -hex 32`) |
+| `VOIDLLM_LICENSE` or `VOIDLLM_NER_LICENSE_FILE` | | Enterprise license key, or a file holding it |
+| `VOIDLLM_NER_DATA_DIR` | `/data` | State and downloaded models |
+| `VOIDLLM_NER_MODEL` | `distilbert-multilingual-ner-int8` | Catalog model id |
+| `VOIDLLM_NER_REGISTRY` | `ghcr.io` | Mirror for the catalog models |
+| `VOIDLLM_NER_MODEL_DIR` | | Local model directory instead of a catalog model, with `VOIDLLM_NER_ONNX`, `VOIDLLM_NER_KIND`, `VOIDLLM_NER_MODEL_NAME` and `VOIDLLM_NER_EXPECT_MODEL_SHA` |
+
+The other flags of the [table below](#flags) (`workers`, `threads`, `max-texts`, `max-total-bytes`, `max-inflight`, `timeout`) work the same way; `workers` and `threads` follow the CPU limit of the container by default. The image sets none of these variables.
+
+### Sidecar
+
+The helper and VoidLLM share a directory that holds the socket, and run as the same user (the socket has mode `0600`). VoidLLM is configured with `settings.pii.ner.mode: sidecar`, `socket` and `token`, see [Helper as its own service](configuration.md#helper-as-its-own-service).
+
+With the Helm chart:
+
+```bash
+helm upgrade --install voidllm voidllm/voidllm \
+  --set pii.ner.mode=sidecar \
+  --set secrets.nerToken="$(openssl rand -hex 32)" \
+  --set secrets.license="<Enterprise license key>"
+```
+
+The license and the token come from the chart Secret (or `secrets.existingSecret`). The helper reads the license from there only, so enter the key in `secrets.license` and not only in the UI. The probes of the helper use `/healthz`: without a license the pod stays ready, the UI stays reachable and requests that need PII protection are refused. See the [chart README](../chart/voidllm/README.md#name-detection-as-its-own-container).
+
+### Remote
+
+The helper listens with TLS, VoidLLM connects with `settings.pii.ner.mode: remote`, `url`, `token` and, for a private CA, `ca_file`. The certificate has to name the host in the URL.
+
+### Without VoidLLM
+
+The helper needs nothing from VoidLLM. Run it with a token and a license and call it:
+
+```bash
+curl --cacert ca.crt https://ner.example.internal:8443/v1/detect \
+  -H "Authorization: Bearer $VOIDLLM_NER_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"texts":["Sehr geehrte Frau Schwarzkopf aus München"]}'
+```
+
+`/v1/detect` is **beta**: the [contract](#contract) can still change in a minor release.
+
+### License
+
+- Without a valid Enterprise license the helper starts and stays up. `/readyz` answers `503` with `license_required` and `/v1/detect` answers `403` with the same code. An expired license does the same.
+- The key is verified offline. The helper also sends the daily license heartbeat, which renews the key; see [Network Egress](security/network-egress.md#connections-of-voidllm-ner-as-a-service). Without network access the key stays valid until it expires. The customer portal lists a helper under its license.
+- **Replacing a key:** a license file (`VOIDLLM_NER_LICENSE_FILE`) is read again within a minute. A key in `VOIDLLM_LICENSE` needs a restart. An upgrade from Pro to Enterprise means entering the new key at the helper too, not only at VoidLLM.
+
+### Data directory
+
+`/data` holds the instance ID, the license key in force, the time of the last heartbeat and the downloaded model. **It belongs to one helper alone:** do not mount the same volume into two. Without a writable volume the helper still runs, keeps the state in memory and says so in the log; a new container then downloads the model again, appears as a new helper in the portal and starts from the configured key.
+
+### What differs from managed mode
+
+- It listens on a Unix socket or on TCP with TLS, and does not exit with a parent process.
+- The token must have at least 32 characters. Token, license and TLS files may belong to root and be reached through symlinks, as mounted Kubernetes secrets are.
+- It opens connections of its own: the license server and, for a catalog model, the registry. It sends no text to either.
+- `/healthz` and `/readyz` answer **without authentication** to everyone who can reach the listener. `/readyz` tells the license state and, when ready, the model id, hash and labels. Restrict who can reach the port.
+- While the model is downloaded or loaded, `/readyz` answers `503` `loading`.
 
 ## Models by id
 
@@ -87,7 +170,7 @@ See [PII Pseudonymization](security/pii.md#model-detection-ner-beta) for the ful
 
 ## Container image
 
-The `voidllm:<version>-ner` image contains VoidLLM, the helper and ONNX Runtime, and finds both without configuration; see [Docker Deployment](deployment/docker.md#image-with-the-ner-helper--ner). You do not set `binary` or `ort_dir` there.
+The `voidllm:<version>-ner` image contains VoidLLM, the helper and ONNX Runtime, and finds both without configuration; see [Docker Deployment](deployment/docker.md#image-with-the-ner-helper--ner). You do not set `binary` or `ort_dir` there. It is meant for managed mode. The `voidllm-ner:<version>` image holds the helper alone, for [sidecar and remote](#as-a-service-of-its-own).
 
 ## Contract
 
@@ -120,13 +203,17 @@ Errors are JSON `{"error": "<code>"}` with a fixed code:
 |---|---|---|
 | 400 | `invalid_json` | The body is not exactly one valid JSON object |
 | 401 | `unauthorized` | Missing or wrong bearer token |
+| 403 | `license_required` | Only as a service of its own: no valid Enterprise license |
 | 413 | `body_too_large`, `too_many_texts`, `texts_too_large` | A limit was exceeded |
 | 422 | `texts_required`, `invalid_utf8`, `unsupported_label`, `no_labels`, `invalid_min_score` | The request is well-formed but not acceptable |
 | 500 | `inference_failed`, `invalid_spans`, `internal_error` | The model failed |
+| 503 | `loading` | Only as a service of its own: the model is not loaded yet |
 | 503 | `busy` | The limit of admitted requests is reached; there is no queue beyond it, the answer is immediate |
 | 504 | `timeout` | The request deadline passed (reading the body, waiting for a free worker, or inference) |
 
 ## Flags
+
+These are the flags of the managed invocation (without a subcommand). `voidllm-ner serve` has its own set, see [Settings](#settings).
 
 | Flag | Default | Meaning |
 |---|---|---|

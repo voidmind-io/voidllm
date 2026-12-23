@@ -34,6 +34,20 @@ VoidLLM has been deployed!
    are per pod and N replicas are N times looser. Restart the pods after a
    license change.
 {{- end }}
+{{- $nerMode := include "voidllm.nerMode" . }}
+{{- if ne $nerMode "disabled" }}
+
+Name detection runs in mode {{ $nerMode }} (beta). It needs an Enterprise
+license; without one VoidLLM starts, but requests that need PII protection are
+refused.
+{{- if eq $nerMode "sidecar" }}
+{{- if and (not .Values.secrets.license) (not .Values.secrets.existingSecret) }}
+
+WARNING: secrets.license is empty. The helper sidecar reads the license from
+the Secret only: a key entered in the UI does not reach it.
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $auth := .Values.redis.auth | default dict }}
 {{- if and .Values.redis.enabled (not (get $auth "enabled")) (not (include "voidllm.redisURLFromSecret" .)) }}
 

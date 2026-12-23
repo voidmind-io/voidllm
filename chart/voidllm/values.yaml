@@ -184,6 +184,80 @@ config:
   #   aliases: [default]
 
 # ---------------------------------------------------------------------------
+# Name detection by the voidllm-ner helper as its own container (beta)
+# ---------------------------------------------------------------------------
+# sidecar and remote need an Enterprise license. Both switch on
+# settings.pii (PII pseudonymization) with model based name detection. See
+# docs/pii-ner.md. The token is secrets.nerToken.
+pii:
+  ner:
+    # -- disabled, sidecar (the helper runs as a second container in the pod,
+    # reached over a Unix socket) or remote (a helper you run yourself, reached
+    # over HTTPS)
+    mode: disabled
+    # -- Catalog model id the helper serves (empty = the default model). The
+    # sidecar is configured with the same id.
+    model: ""
+    # -- Model hash the helper must report, for a model outside the catalog.
+    # Exclusive with model. A sidecar then also needs VOIDLLM_NER_MODEL_DIR in
+    # sidecar.extraEnv and the files in sidecar.extraVolumes.
+    modelSha256: ""
+    # -- Deadline of the detection call of one request (empty = app default, 2s)
+    timeout: ""
+
+    sidecar:
+      image:
+        repository: ghcr.io/voidmind-io/voidllm-ner
+        # -- Overrides the image tag (default: Chart appVersion). Keep it at
+        # the version of VoidLLM, also when you override image.tag.
+        tag: ""
+        # -- Image digest (sha256:...). Takes precedence over the tag when set.
+        digest: ""
+        pullPolicy: IfNotPresent
+      # -- Resources of the helper. The default fits the default model; the
+      # GLiNER model needs about 3 to 4 Gi. The CPU limit sets how many
+      # requests it works on in parallel. The helper runs inference on the CPU
+      # only: it uses no GPU, also when one is requested here.
+      resources:
+        requests:
+          cpu: 500m
+          memory: 1Gi
+        limits:
+          cpu: "2"
+          memory: 2Gi
+      # -- Volume for /data of the helper (instance ID, renewed license key and
+      # downloaded model). Without it /data is an emptyDir: these survive a
+      # container restart but not a new pod, so each new pod downloads the
+      # model again, shows up as a new helper in the customer portal and starts
+      # from the license key in the Secret. A volume belongs to one helper
+      # alone, so it cannot be combined with more than one replica, and the
+      # Deployment then uses the Recreate strategy.
+      persistence:
+        enabled: false
+        # -- Use an existing claim instead of creating one
+        existingClaim: ""
+        storageClass: ""
+        accessModes: [ReadWriteOnce]
+        size: 2Gi
+        annotations: {}
+      # -- Extra environment variables of the helper (Kubernetes EnvVar list),
+      # for example HTTPS_PROXY for the license call and the model download,
+      # or VOIDLLM_NER_REGISTRY for a model mirror
+      extraEnv: []
+      extraVolumes: []
+      extraVolumeMounts: []
+
+    remote:
+      # -- https URL of the helper, e.g. https://voidllm-ner.ner.svc:8443
+      url: ""
+      # -- Certificates that may sign the helper's certificate, from a Secret or
+      # a ConfigMap (set one of the two). Neither = the system certificates.
+      ca:
+        secretName: ""
+        configMapName: ""
+        key: ca.crt
+
+# ---------------------------------------------------------------------------
 # Secrets
 # ---------------------------------------------------------------------------
 secrets:
@@ -191,6 +265,7 @@ secrets:
   # Secrets, Vault, Sealed Secrets, GitOps). When set, no Secret is created and
   # the other values under secrets.* are ignored. Expected keys:
   # VOIDLLM_ADMIN_KEY, VOIDLLM_ENCRYPTION_KEY, optional VOIDLLM_LICENSE,
+  # VOIDLLM_NER_TOKEN (with pii.ner.mode sidecar or remote),
   # VOIDLLM_SSO_CLIENT_SECRET, POSTGRES_PASSWORD (with postgresql.enabled),
   # REDIS_URL (with config.redis.urlFromSecret) and
   # any variable referenced as ${VAR} in config.models / config.mcpServers.
@@ -203,6 +278,10 @@ secrets:
   license: ""
   # -- SSO/OIDC client secret (required when SSO is enabled)
   ssoClientSecret: ""
+  # -- Bearer token shared with the name detection helper, at least 32
+  # characters (openssl rand -hex 32). Required with pii.ner.mode sidecar or
+  # remote. Not generated: a remote helper has to know it too.
+  nerToken: ""
   # -- Extra environment variables for model API keys
   extraEnv: {}
   # OPENAI_KEY: "sk-..."
@@ -430,6 +509,21 @@ networkPolicy:
     postgresPort: 5432
     redisCIDRs: []
     redisPort: 6379
+    # -- Egress to a remote name detection helper (pii.ner.mode=remote). "to"
+    # is a list of NetworkPolicy peers. "port" is the port of the helper pod,
+    # which can differ from the Service port in the URL (0 = the port of the
+    # URL). "to" may stay empty only for a helper on 443 reached through the
+    # https rule below.
+    ner:
+      to: []
+      # to:
+      #   - namespaceSelector:
+      #       matchLabels:
+      #         kubernetes.io/metadata.name: ner
+      #     podSelector:
+      #       matchLabels:
+      #         app: voidllm-ner
+      port: 0
     https:
       # -- Allow HTTPS (443) to public addresses for upstream LLM providers and
       # MCP servers. Turn off when an egress gateway handles this and add it

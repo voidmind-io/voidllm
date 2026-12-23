@@ -141,6 +141,33 @@ data:
       {{- if .Values.config.settings.currency }}
       currency: {{ .Values.config.settings.currency | quote }}
       {{- end }}
+      {{- $nerMode := include "voidllm.nerMode" . }}
+      {{- if ne $nerMode "disabled" }}
+      {{- $ner := .Values.pii.ner }}
+      pii:
+        enabled: true
+        ner:
+          enabled: true
+          mode: {{ $nerMode }}
+          {{- if eq $nerMode "sidecar" }}
+          socket: {{ include "voidllm.nerSocket" . | quote }}
+          {{- else }}
+          url: {{ $ner.remote.url | quote }}
+          {{- if include "voidllm.nerCAVolume" . }}
+          ca_file: /etc/voidllm-ner-ca/ca.crt
+          {{- end }}
+          {{- end }}
+          token: '${VOIDLLM_NER_TOKEN}'
+          {{- with include "voidllm.kvq" (dict "key" "model" "val" $ner.model) }}
+          {{ . }}
+          {{- end }}
+          {{- with include "voidllm.kvq" (dict "key" "model_sha256" "val" $ner.modelSha256) }}
+          {{ . }}
+          {{- end }}
+          {{- with include "voidllm.kvq" (dict "key" "timeout" "val" $ner.timeout) }}
+          {{ . }}
+          {{- end }}
+      {{- end }}
       {{- if .Values.config.settings.audit.enabled }}
       audit:
         enabled: true

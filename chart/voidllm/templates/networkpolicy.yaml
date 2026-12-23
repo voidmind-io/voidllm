@@ -113,6 +113,15 @@ spec:
         - port: {{ $redisPort }}
           protocol: TCP
     {{- end }}
+    {{- if eq (include "voidllm.nerMode" .) "remote" }}
+    {{- with dig "egress" "ner" "to" (list) $np }}
+    - to:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: {{ dig "egress" "ner" "port" 0 $np | int | default (include "voidllm.nerURLPort" $ | int) }}
+          protocol: TCP
+    {{- end }}
+    {{- end }}
     {{- if $httpsEnabled }}
     - to:
         - ipBlock:

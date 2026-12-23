@@ -70,6 +70,18 @@ voidllm license verify < license.jwt
 | Audit logs | | | Yes |
 | OpenTelemetry | | | Yes |
 | Multi-instance (Redis) | | | Yes |
+| Name detection helper as sidecar or remote service (beta) | | | Yes |
+
+Name detection with a helper that VoidLLM starts itself is free in every edition.
+
+## Name detection helper as its own container
+
+The [`voidllm-ner` container](../pii-ner.md#as-a-service-of-its-own) of a sidecar or remote setup checks the license itself. Give it the same Enterprise key as VoidLLM, through `VOIDLLM_LICENSE` or `VOIDLLM_NER_LICENSE_FILE`; a key entered in the VoidLLM UI does not reach it.
+
+- Without the license in either place, VoidLLM still starts and the UI stays reachable, and requests that need PII protection are refused (`503`, `pii_detector_license_required`).
+- A license file of the helper is read again within a minute; a key in `VOIDLLM_LICENSE` needs a restart of the helper.
+- After an upgrade from Pro to Enterprise, enter the new key at the helper too.
+- The helper sends its own daily heartbeat and appears under the license in the customer portal. It does not count as an installation.
 
 ## 30-day trial
 

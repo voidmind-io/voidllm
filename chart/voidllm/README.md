@@ -141,6 +141,41 @@ config:
 
 Only keys that are set are rendered.
 
+### Name detection as its own container
+
+PII protection with model-based name detection, the helper running next to VoidLLM or as a central service. Both need an **Enterprise license** and are beta. See [NER detection helper](../../docs/pii-ner.md).
+
+`pii.ner.mode` is `disabled` (default), `sidecar` or `remote`. Either of the two switches on `settings.pii` with name detection, so PII pseudonymization applies to your models as described in [PII Pseudonymization](../../docs/security/pii.md).
+
+```yaml
+pii:
+  ner:
+    mode: sidecar
+secrets:
+  nerToken: "<openssl rand -hex 32>"
+  license: "<Enterprise license key>"
+```
+
+```yaml
+pii:
+  ner:
+    mode: remote
+    remote:
+      url: https://voidllm-ner.ner.svc:8443
+      ca:
+        secretName: voidllm-ner-ca   # or configMapName; key ca.crt
+secrets:
+  nerToken: "<the token of the helper>"
+  license: "<Enterprise license key>"
+```
+
+- The chart does not render without `secrets.nerToken`. With `secrets.existingSecret`, put `VOIDLLM_NER_TOKEN` (and `VOIDLLM_LICENSE`) into that Secret; a missing token then stops the pod from starting.
+- **Sidecar:** the helper reads the license from the Secret only. A key entered in the UI does not reach it. Without a license the pod is ready and requests that need PII protection are refused. With a license VoidLLM is not ready until the helper has its model.
+- **Sidecar resources:** `pii.ner.sidecar.resources`, by default a request of 1 Gi and a limit of 2 Gi on top of VoidLLM. The GLiNER model needs more. The helper uses no GPU.
+- **Sidecar data:** `/data` of the helper is an `emptyDir` unless `pii.ner.sidecar.persistence.enabled` is set; then only one replica is possible and the Deployment uses the `Recreate` strategy.
+- **Remote:** run the helper yourself, for example with [this example](../../examples/ner-service/README.md). With `networkPolicy.enabled`, list the helper pods in `networkPolicy.egress.ner.to`.
+- Keep the version of the helper equal to the version of VoidLLM, also when you override `image.tag` (`pii.ner.sidecar.image.tag`).
+
 ### NetworkPolicy
 
 Off by default. Egress is limited to DNS, the in-cluster PostgreSQL and Redis, external database CIDRs, and HTTPS (443) to public addresses. In-cluster model servers (vLLM, Ollama) need an entry in `networkPolicy.extraEgress`.

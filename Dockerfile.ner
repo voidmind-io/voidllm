@@ -1,6 +1,10 @@
-# VoidLLM image with the NER helper (voidllm:<version>-ner).
+# Images with the NER helper. This file has two targets:
 #
-# It holds the CGO-free voidllm binary, the voidllm-ner helper (cgo, ONNX
+#   (default)  voidllm:<version>-ner, VoidLLM with the helper it starts itself
+#   helper     voidllm-ner:<version>, the helper alone, as a sidecar or a
+#              central service (--target helper)
+#
+# The -ner image holds the CGO-free voidllm binary, the voidllm-ner helper (cgo, ONNX
 # Runtime) and the ONNX Runtime library on a distroless glibc base. The model
 # is not part of the image; VoidLLM downloads it at run time into /data.
 # There is no shell and no wget in the runtime image, so the health check is
@@ -10,6 +14,8 @@
 # scripts/check-dockerfile-stages.sh checks that in CI. The version comes only
 # from the VERSION build arg (the binary reports "dev" when it is empty).
 # Build: docker buildx build -f Dockerfile.ner [--build-arg VERSION=x.y.z] .
+#        docker buildx build -f Dockerfile.ner --target helper [...] .
+# The default target is the last stage, so the helper stage stays before it.
 
 # Stage 1: Build UI (arch-independent, runs on build platform)
 FROM --platform=$BUILDPLATFORM node:24-alpine@sha256:a0b9bf06e4e6193cf7a0f58816cc935ff8c2a908f81e6f1a95432d679c54fbfd AS ui-builder
@@ -55,6 +61,8 @@ RUN set -eu; \
     mkdir -p /tmp/ort /out/usr/lib/voidllm-ner/ort; \
     tar xzf /tmp/ort.tgz -C /tmp/ort --strip-components=1; \
     cp -a /tmp/ort/lib/libonnxruntime.so* /out/usr/lib/voidllm-ner/ort/; \
+    mkdir -p /out/notices/onnxruntime; \
+    cp /tmp/ort/LICENSE /tmp/ort/ThirdPartyNotices.txt /out/notices/onnxruntime/; \
     mkdir -p /out/data
 # The helper module replaces the main module with its parent directory, so the
 # build needs the go.mod of both, and of the main module the few leaf packages
@@ -74,8 +82,29 @@ RUN CGO_ENABLED=1 go build -tags ORT -trimpath \
     -ldflags="-s -w -X 'main.defaultORTDir=/usr/lib/voidllm-ner/ort' -X 'main.version=${VERSION:-dev}'" \
     -o /out/voidllm-ner ./cmd/voidllm-ner
 
-# Stage 4: Runtime. The distroless nonroot-style user 101:102 matches the
-# default image so a /data volume works with both.
+# Stage 4: The helper alone (--target helper). It needs none of the VoidLLM
+# stages. Configure it with VOIDLLM_NER_* environment variables rather than
+# command arguments: the health check is a second process and sees only the
+# environment. One of VOIDLLM_NER_SOCKET and VOIDLLM_NER_LISTEN, and
+# VOIDLLM_NER_TOKEN, are required; the image sets no default for them. The
+# user is the one of the VoidLLM images, so that a sidecar and VoidLLM can
+# share a Unix socket.
+FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a AS helper
+LABEL org.opencontainers.image.source="https://github.com/voidmind-io/voidllm" \
+      org.opencontainers.image.description="VoidLLM name detection helper (voidllm-ner)"
+COPY --from=ner-builder /out/voidllm-ner /usr/local/bin/voidllm-ner
+COPY --from=ner-builder /out/usr/lib/voidllm-ner/ /usr/lib/voidllm-ner/
+COPY --from=ner-builder /out/notices/ /usr/share/doc/voidllm-ner/
+COPY LICENSE NOTICE /usr/share/doc/voidllm-ner/
+COPY --from=ner-builder --chown=101:102 /out/data /data
+VOLUME ["/data"]
+EXPOSE 8443
+USER 101:102
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 CMD ["/usr/local/bin/voidllm-ner", "healthcheck"]
+ENTRYPOINT ["/usr/local/bin/voidllm-ner", "serve"]
+
+# Stage 5: Runtime of the -ner image. The distroless nonroot-style user 101:102
+# matches the default image so a /data volume works with both.
 FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a
 COPY --from=go-builder /voidllm /usr/local/bin/voidllm
 COPY --from=ner-builder /out/voidllm-ner /usr/local/bin/voidllm-ner
