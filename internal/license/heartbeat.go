@@ -67,7 +67,8 @@ type HeartbeatConfig struct {
 	Kind string
 	// ParentInstanceID, when set, is asked before every request for the
 	// instance ID of the installation this program currently serves. An empty
-	// result is not sent.
+	// result is not sent. It is called from the heartbeat goroutine, so it must
+	// be safe for concurrent use and must not block.
 	ParentInstanceID func() string
 	// Trigger, when set, requests an extra heartbeat soon after a new license
 	// key was activated, ahead of the regular schedule.

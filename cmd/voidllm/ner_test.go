@@ -73,6 +73,26 @@ func TestRunNERPullDownloadsIntoDir(t *testing.T) {
 	}
 }
 
+// TestRunNERPullDefaultDir verifies that without --dir the model lands in the
+// user cache directory, the place the server reads.
+func TestRunNERPullDefaultDir(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	want, err := modelstore.DefaultCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup, reg, _ := pullFixture(t)
+	var out, errOut bytes.Buffer
+	args := []string{"--model", "cli-model", "--registry", reg.Host()}
+	if err := runNERPull(context.Background(), args, &out, &errOut, lookup, reg.Client()); err != nil {
+		t.Fatalf("runNERPull: %v\n%s", err, errOut.String())
+	}
+	if !strings.Contains(out.String(), "dir:    "+want+string(filepath.Separator)) {
+		t.Errorf("output %q does not place the model in %q", out.String(), want)
+	}
+}
+
 func TestRunNERPullErrors(t *testing.T) {
 	t.Parallel()
 	lookup, reg, _ := pullFixture(t)
