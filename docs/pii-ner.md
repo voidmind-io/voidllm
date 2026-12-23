@@ -268,7 +268,7 @@ Errors are JSON `{"error": "<code>"}` with a fixed code:
 | 422 | `texts_required`, `invalid_utf8`, `unsupported_label`, `no_labels`, `invalid_min_score` | The request is well-formed but not acceptable |
 | 500 | `inference_failed`, `invalid_spans`, `internal_error` | The model failed |
 | 503 | `loading` | Only as a service of its own: the model is not loaded yet |
-| 503 | `busy` | The limit of admitted requests is reached; there is no queue beyond it, the answer is immediate |
+| 503 | `busy` | The limit of admitted requests is reached; there is no queue beyond it, the answer is immediate. VoidLLM [waits and asks again](security/pii.md#busy-helper) |
 | 504 | `timeout` | The request deadline passed (reading the body, waiting for a free worker, or inference) |
 
 ## Flags

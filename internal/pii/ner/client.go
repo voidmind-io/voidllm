@@ -18,6 +18,17 @@ import (
 // maxResponseBytes bounds how much of a helper response is read.
 const maxResponseBytes = 32 << 20
 
+// A busy helper answers before it reads the body. Above expectContinueBytes it
+// does not take over the rest of the body and closes the connection, and the
+// failing write can then hide its answer behind a transport error. Such a
+// request therefore sends its body only once the helper asks for it.
+const (
+	expectContinueBytes = 256 << 10
+	// expectContinueTimeout is how long the body is held back from a server
+	// that never asks for it.
+	expectContinueTimeout = time.Second
+)
+
 // detectRequest is the body of POST /v1/detect.
 type detectRequest struct {
 	Texts    []string `json:"texts"`
@@ -73,10 +84,11 @@ func newClient(socket, token string, labels []string, minScore float64) *Client 
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", socket)
 		},
-		MaxIdleConns:        8,
-		MaxIdleConnsPerHost: 8,
-		IdleConnTimeout:     30 * time.Second,
-		DisableCompression:  true,
+		MaxIdleConns:          8,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       30 * time.Second,
+		ExpectContinueTimeout: expectContinueTimeout,
+		DisableCompression:    true,
 	}
 	return newHTTPClient(&http.Client{Transport: tr}, localBaseURL, token, labels, minScore)
 }
@@ -114,6 +126,9 @@ func (c *Client) detect(ctx context.Context, minScore float64, texts []string) (
 		return "", nil, fmt.Errorf("build detect request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if len(body) > expectContinueBytes {
+		req.Header.Set("Expect", "100-continue")
+	}
 	c.authorize(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
