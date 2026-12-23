@@ -43,6 +43,16 @@ func NewDeferredService(sup *Supervisor, resolve ModelResolver, opts ServiceOpti
 // run resolves the model and starts the helper.
 func (l *deferredLoader) run(ctx context.Context, sup *Supervisor, resolve ModelResolver, log *slog.Logger, backoff time.Duration) {
 	defer close(l.done)
+	// A GPU that cannot be used is found once, before the first download. Not
+	// inside the retry loop: a GPU that fails for a moment during a later
+	// attempt would end the start for good.
+	if err := sup.CheckDevice(ctx); err != nil {
+		if ctx.Err() == nil {
+			log.LogAttrs(ctx, slog.LevelError, "ner model unavailable; pii detection stays unavailable",
+				slog.String("reason", resolveReason(err)))
+		}
+		return
+	}
 	delay := backoff
 	for {
 		m, err := resolve(ctx)

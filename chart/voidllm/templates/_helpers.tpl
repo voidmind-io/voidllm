@@ -243,6 +243,27 @@ disabled.
 {{- fail (printf "pii.ner.sidecar.device=cuda cannot be used with pii.ner.model=%s, which is quantized (INT8) and would run partly on the CPU: set pii.ner.model=gliner-multi-pii-v1." $ner.model) -}}
 {{- end -}}
 {{- end -}}
+{{- /* extraEnv comes after the variables of the chart and the later entry wins, so it must not say something else. */ -}}
+{{- range $sidecar.extraEnv -}}
+{{- $name := toString .name -}}
+{{- $value := toString (get . "value" | default "") -}}
+{{- $from := hasKey . "valueFrom" -}}
+{{- if and (eq $name "VOIDLLM_NER_DEVICE") (or $from (ne ($value | default "cpu") $device) (and (eq $device "cuda") (ne $value "cuda"))) -}}
+{{- fail (printf "pii.ner.sidecar.extraEnv sets VOIDLLM_NER_DEVICE against pii.ner.sidecar.device=%s: set pii.ner.sidecar.device only." $device) -}}
+{{- end -}}
+{{- if and (eq $name "VOIDLLM_NER_GPU_ID") (ne $device "cuda") -}}
+{{- fail "pii.ner.sidecar.extraEnv sets VOIDLLM_NER_GPU_ID, which needs pii.ner.sidecar.device=cuda." -}}
+{{- end -}}
+{{- if eq $name "VOIDLLM_NER_TOKEN" -}}
+{{- fail "pii.ner.sidecar.extraEnv must not set VOIDLLM_NER_TOKEN: VoidLLM and the helper share it, set secrets.nerToken or secrets.existingSecret." -}}
+{{- end -}}
+{{- if and (eq $name "VOIDLLM_NER_SOCKET") (or $from (ne $value (include "voidllm.nerSocket" $))) -}}
+{{- fail "pii.ner.sidecar.extraEnv must not set VOIDLLM_NER_SOCKET: VoidLLM looks for the helper on the socket of the chart." -}}
+{{- end -}}
+{{- if and (eq $name "VOIDLLM_NER_MODEL") (or $from $ner.modelSha256 (ne $value (toString ($ner.model | default "distilbert-multilingual-ner-int8")))) -}}
+{{- fail "pii.ner.sidecar.extraEnv sets VOIDLLM_NER_MODEL to another model than VoidLLM expects: set pii.ner.model only." -}}
+{{- end -}}
+{{- end -}}
 {{- if and (get ($sidecar.persistence | default dict) "enabled") (include "voidllm.multiReplica" .) -}}
 {{- fail "pii.ner.sidecar.persistence cannot be used with replicaCount > 1 or autoscaling: the data directory of a helper belongs to that helper alone." -}}
 {{- end -}}

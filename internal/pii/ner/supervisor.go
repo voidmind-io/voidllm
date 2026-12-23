@@ -26,6 +26,11 @@ import (
 // errStopped is returned by Start after Stop.
 var errStopped = errors.New("ner helper supervisor is stopped")
 
+// helperWorkDir is the directory the helper changes into when it starts (the
+// default of its -workdir flag). The device check runs there too, so that a
+// relative ort_dir means the same in both.
+const helperWorkDir = "/"
+
 // deviceCUDA is the device value of SupervisorOptions that uses an NVIDIA
 // GPU.
 const deviceCUDA = "cuda"
@@ -385,14 +390,15 @@ func (s *Supervisor) deviceArgs() []string {
 }
 
 // helperEnv builds the environment of the helper: PATH alone. With the GPU
-// also the variables that decide where the NVIDIA libraries are found and
-// which cards are visible, when VoidLLM has them.
+// also the variables that decide where the NVIDIA libraries are found, which
+// cards are visible and how they are numbered, and where the driver keeps its
+// compiled kernels, when VoidLLM has them.
 func (s *Supervisor) helperEnv() []string {
 	env := []string{"PATH=" + os.Getenv("PATH")}
 	if s.opts.Device != deviceCUDA {
 		return env
 	}
-	for _, name := range []string{"LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES"} {
+	for _, name := range []string{"LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "CUDA_CACHE_PATH"} {
 		// A set but empty CUDA_VISIBLE_DEVICES hides every card, so it is
 		// passed on too.
 		if v, ok := os.LookupEnv(name); ok {
@@ -417,6 +423,10 @@ func (s *Supervisor) CheckDevice(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("find ner helper binary: %w", err)
 	}
+	// The check runs in another directory than VoidLLM.
+	if bin, err = filepath.Abs(bin); err != nil {
+		return fmt.Errorf("resolve ner helper binary: %w", err)
+	}
 	args := append([]string{"-check-runtime"}, s.deviceArgs()...)
 	if s.opts.ORTDir != "" {
 		args = append(args, "-ort-dir", s.opts.ORTDir)
@@ -425,6 +435,7 @@ func (s *Supervisor) CheckDevice(ctx context.Context) error {
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, bin, args...)
 	cmd.Env = s.helperEnv()
+	cmd.Dir = helperWorkDir
 	cmd.SysProcAttr = procAttr()
 	cmd.Cancel = func() error { return signalGroup(cmd.Process.Pid, false) }
 	cmd.WaitDelay = s.opts.StopGrace

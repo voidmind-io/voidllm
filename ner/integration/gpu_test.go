@@ -8,6 +8,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,12 +17,26 @@ import (
 	"github.com/voidmind-io/voidllm/ner/internal/spans"
 )
 
+// cpuShapeOps are the operators of the model that ONNX Runtime keeps on the
+// CPU with the CUDA provider: they compute shapes, indices and single numbers,
+// where the CPU is faster than moving them to the card and back. Any other
+// operator on the CPU, or one of these with more than shapeBytes of output,
+// means that the model does not really run on the GPU.
+var cpuShapeOps = []string{
+	"Cast", "Concat", "Div", "Equal", "Gather", "Mul", "ReduceProd", "Reshape",
+	"Shape", "Slice", "Sqrt", "Squeeze", "Unsqueeze", "Where",
+}
+
+// shapeBytes is the largest output of an operator on a shape or a number.
+const shapeBytes = 64
+
 // gpuScoreDelta is how much a score on the GPU may differ from the CPU.
 const gpuScoreDelta = 0.02
 
 // TestGPUMatchesCPU opens the GLiNER model the way the helper does, on the CPU
-// and on the GPU, expects the same spans and proves from a profile of the GPU
-// run that the MatMul and LSTM operators ran on the GPU. It needs NER_GPU=1,
+// and on the GPU, expects the same spans and proves from a profile of the
+// request, without the warm-up, that the MatMul and LSTM operators ran on the
+// GPU and nothing but shape operators ran on the CPU. It needs NER_GPU=1,
 // the CUDA build of ONNX Runtime in NER_ORT_DIR, its libraries on
 // LD_LIBRARY_PATH and the FP32 model in NER_GLINER_DIR.
 func TestGPUMatchesCPU(t *testing.T) {
@@ -41,8 +57,8 @@ func TestGPUMatchesCPU(t *testing.T) {
 	}
 	want := []string{"PERSON", "ORG", "LOCATION", "ADDRESS"}
 
-	profile := filepath.Join(t.TempDir(), "profile")
-	detect := func(device nermodel.Device, profilePrefix string) []spans.Span {
+	// detect opens the model, sends the texts when asked to and closes it.
+	detect := func(device nermodel.Device, profilePrefix string, send bool) []spans.Span {
 		t.Helper()
 		loaded, err := nermodel.Open(context.Background(), nermodel.Config{
 			Dir: dir, ONNX: "onnx/model.onnx", Name: "gliner", Kind: nermodel.KindGLiNER,
@@ -52,7 +68,10 @@ func TestGPUMatchesCPU(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open on %s: %v", device, err)
 		}
-		found, err := loaded.Detector.Detect(context.Background(), texts, want, 0.5)
+		var found []spans.Span
+		if send {
+			found, err = loaded.Detector.Detect(context.Background(), texts, want, 0.5)
+		}
 		if cerr := loaded.Detector.Close(); cerr != nil {
 			t.Errorf("close on %s: %v", device, cerr)
 		}
@@ -61,8 +80,12 @@ func TestGPUMatchesCPU(t *testing.T) {
 		}
 		return found
 	}
-	onCPU := detect(nermodel.DeviceCPU, "")
-	onGPU := detect(nermodel.DeviceCUDA, profile)
+	warmUpOnly := filepath.Join(t.TempDir(), "warmup")
+	profile := filepath.Join(t.TempDir(), "profile")
+	onCPU := detect(nermodel.DeviceCPU, "", true)
+	// A profile of the warm-up alone says how many runs to leave out.
+	detect(nermodel.DeviceCUDA, warmUpOnly, false)
+	onGPU := detect(nermodel.DeviceCUDA, profile, true)
 
 	if len(onCPU) < 6 {
 		t.Fatalf("only %d spans on the CPU, the comparison would prove little", len(onCPU))
@@ -81,55 +104,87 @@ func TestGPUMatchesCPU(t *testing.T) {
 	}
 	t.Logf("%d equal spans, largest score difference %.4f", len(onCPU), maxDelta)
 
-	nodes := profiledNodes(t, profile)
-	for _, op := range []string{"MatMul", "LSTM"} {
-		if nodes[op]["CUDAExecutionProvider"] == 0 {
-			t.Errorf("no %s ran on the GPU: %v", op, nodes[op])
-		}
-		for provider, n := range nodes[op] {
-			if provider != "CUDAExecutionProvider" {
-				t.Errorf("%d %s runs on %s", n, op, provider)
+	_, warmUpRuns := profiledNodes(t, warmUpOnly, 0)
+	if warmUpRuns == 0 {
+		t.Fatal("the warm-up ran no inference")
+	}
+	nodes, runs := profiledNodes(t, profile, warmUpRuns)
+	if runs <= warmUpRuns {
+		t.Fatalf("%d runs, %d of them warm-up: the request is not in the profile", runs, warmUpRuns)
+	}
+	var onCPUOps []string
+	largest := 0
+	for op, providers := range nodes {
+		for provider := range providers {
+			if provider == "CUDAExecutionProvider" {
+				continue
 			}
+			onCPUOps = append(onCPUOps, op)
+			seen := providers[provider]
+			largest = max(largest, seen.maxOutput)
+			if provider != "CPUExecutionProvider" || !slices.Contains(cpuShapeOps, op) || seen.maxOutput > shapeBytes {
+				t.Errorf("%d %s runs on %s with up to %d bytes of output", seen.count, op, provider, seen.maxOutput)
+			}
+		}
+	}
+	slices.Sort(onCPUOps)
+	t.Logf("%d warm-up runs, %d request runs, operators on the CPU: %v, largest output %d bytes", warmUpRuns, runs-warmUpRuns, onCPUOps, largest)
+	for _, op := range []string{"MatMul", "LSTM"} {
+		if nodes[op]["CUDAExecutionProvider"].count == 0 {
+			t.Errorf("no %s ran on the GPU: %v", op, nodes[op])
 		}
 	}
 	t.Logf("operator runs by provider: MatMul %v, Gemm %v, LSTM %v", nodes["MatMul"], nodes["Gemm"], nodes["LSTM"])
 }
 
-// profiledNodes reads the profiles written with prefix and counts the operator
-// runs by operator and execution provider.
-func profiledNodes(t *testing.T, prefix string) map[string]map[string]int {
+// opRuns is what a profile says about one operator on one provider.
+type opRuns struct {
+	count, maxOutput int
+}
+
+// profiledNodes reads the profile written with prefix. It counts the model
+// runs in it and, after the first skip of them, the operator runs by operator
+// and execution provider. The events of a run precede its model_run event.
+func profiledNodes(t *testing.T, prefix string, skip int) (map[string]map[string]opRuns, int) {
 	t.Helper()
 	files, err := filepath.Glob(prefix + "*.json")
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no profile written: %v", err)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("profiles written: %v, %v", files, err)
 	}
-	nodes := map[string]map[string]int{}
-	for _, file := range files {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var events []struct {
-			Category string `json:"cat"`
-			Args     struct {
-				Op       string `json:"op_name"`
-				Provider string `json:"provider"`
-			} `json:"args"`
-		}
-		if err := json.Unmarshal(data, &events); err != nil {
-			t.Fatal(err)
-		}
-		for _, e := range events {
-			if e.Category != "Node" || e.Args.Provider == "" {
-				continue
-			}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []struct {
+		Category string `json:"cat"`
+		Name     string `json:"name"`
+		Args     struct {
+			Op       string `json:"op_name"`
+			Provider string `json:"provider"`
+			Output   string `json:"output_size"`
+		} `json:"args"`
+	}
+	if err := json.Unmarshal(data, &events); err != nil {
+		t.Fatal(err)
+	}
+	nodes, runs := map[string]map[string]opRuns{}, 0
+	for _, e := range events {
+		switch {
+		case e.Category == "Session" && e.Name == "model_run":
+			runs++
+		case e.Category == "Node" && e.Args.Provider != "" && runs >= skip:
 			if nodes[e.Args.Op] == nil {
-				nodes[e.Args.Op] = map[string]int{}
+				nodes[e.Args.Op] = map[string]opRuns{}
 			}
-			nodes[e.Args.Op][e.Args.Provider]++
+			size, err := strconv.Atoi(e.Args.Output)
+			if err != nil {
+				t.Fatalf("output size of %s: %v", e.Name, err)
+			}
+			seen := nodes[e.Args.Op][e.Args.Provider]
+			nodes[e.Args.Op][e.Args.Provider] = opRuns{seen.count + 1, max(seen.maxOutput, size)}
 		}
 	}
-	return nodes
+	return nodes, runs
 }
 
 // TestCUDAFailsOnCPURuntime is the guard against a silent fallback: with the

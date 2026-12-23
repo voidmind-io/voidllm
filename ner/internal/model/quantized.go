@@ -8,14 +8,40 @@ import (
 	"os"
 )
 
-// quantizedOps are the operator types of a dynamically quantized model as they
-// are encoded in an ONNX file: field 4 (op_type) of a node, its length and the
-// name. The GPU provider has no kernels for them, so ONNX Runtime runs these
-// nodes on the CPU without saying so.
+// quantizedOps are operator types of quantized models that ONNX Runtime does
+// not run completely on the GPU, as they are encoded in an ONNX file: field 4
+// (op_type) of a node, its length and the name. It runs such nodes on the CPU
+// without saying so.
+//
+// The source is the kernel table of the version the images ship,
+// docs/OperatorKernels.md of ONNX Runtime v1.32.0: the quantized operators
+// with a CPUExecutionProvider kernel and none for the CUDAExecutionProvider.
+// QLinearAveragePool, QLinearConcat and QLinearGlobalAveragePool are contrib
+// operators the table does not list for the CPU; the CPU library has them and
+// the CUDA provider does not. MatMulInteger has a CUDA kernel for int8 only,
+// and the models this was seen with multiply uint8. The list holds what is
+// known: a model with other operators without a CUDA kernel is not detected.
 var quantizedOps = [][]byte{
-	encodedOp("DynamicQuantizeLinear"),
-	encodedOp("MatMulInteger"),
+	encodedOp("ConvInteger"),
 	encodedOp("DynamicQuantizeLSTM"),
+	encodedOp("DynamicQuantizeLinear"),
+	encodedOp("DynamicQuantizeMatMul"),
+	encodedOp("MatMulInteger"),
+	encodedOp("MatMulInteger16"),
+	encodedOp("MatMulIntegerToFloat"),
+	encodedOp("QEmbedLayerNormalization"),
+	encodedOp("QGemm"),
+	encodedOp("QLinearAdd"),
+	encodedOp("QLinearAveragePool"),
+	encodedOp("QLinearConcat"),
+	encodedOp("QLinearConv"),
+	encodedOp("QLinearGlobalAveragePool"),
+	encodedOp("QLinearLeakyRelu"),
+	encodedOp("QLinearMatMul"),
+	encodedOp("QLinearMul"),
+	encodedOp("QLinearSigmoid"),
+	encodedOp("QLinearSoftmax"),
+	encodedOp("QLinearWhere"),
 }
 
 // encodedOp returns the protobuf encoding of an operator type shorter than 128
@@ -27,8 +53,7 @@ func encodedOp(name string) []byte {
 // quantizedReadSize is how much of a model file is in memory at once.
 const quantizedReadSize = 64 << 10
 
-// Quantized reports whether the ONNX file at path has dynamically quantized
-// operators. It reads the file in pieces, never as a whole. External weight
+// Quantized reports whether the ONNX file at path has one of quantizedOps. It reads the file in pieces, never as a whole. External weight
 // files hold no operators and are not read.
 func Quantized(path string) (found bool, err error) {
 	f, err := os.Open(path)

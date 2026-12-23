@@ -6,9 +6,11 @@
 // Without a subcommand it is the helper VoidLLM starts itself: it serves a
 // private Unix socket, lives only as long as its parent, needs no license and
 // makes no network connection. With "-device cuda" it runs the model on an
-// NVIDIA GPU, or ends with an error; it never falls back to the CPU. "serve" runs it as a service of its own, which
-// needs an Enterprise license. "healthcheck" asks a running service whether it
-// is alive and "version" prints the release.
+// NVIDIA GPU, or ends with an error; it never falls back to the CPU.
+//
+// "serve" runs it as a service of its own, which needs an Enterprise license.
+// "healthcheck" asks a running service whether it is alive and "version"
+// prints the release.
 package main
 
 import (
@@ -120,7 +122,7 @@ func parseFlags(args []string) (options, error) {
 	fs.Float64Var(&o.cfg.GLiNERThreshold, "gliner-threshold", defaultGLiNERThreshold, "GLiNER decode floor; requests cannot see spans below it")
 	fs.IntVar(&o.maxTexts, "max-texts", server.DefaultMaxTexts, "maximum texts per request")
 	fs.IntVar(&o.maxTotalBytes, "max-total-bytes", server.DefaultMaxTotalBytes, "maximum summed text bytes per request")
-	fs.IntVar(&o.maxInflight, "max-inflight", 0, "maximum admitted detect requests (default: 4 per worker)")
+	fs.IntVar(&o.maxInflight, "max-inflight", 0, "maximum admitted detect requests (default: 4 per worker, 16 with -device cuda)")
 	fs.IntVar(&o.parentPID, "parent-pid", 0, "expected parent process id; the helper exits at once when its parent differs (default: the parent at start)")
 	fs.DurationVar(&o.timeout, "timeout", server.DefaultTimeout, "per-request deadline including queueing")
 	if err := fs.Parse(args); err != nil {
@@ -166,11 +168,13 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 		}
 		return nil
 	}
-	// Set the umask once, before the helper starts any goroutine of its own:
-	// it is process-wide state and changing it later would race with other
-	// file creation. The helper creates only its socket and lock file, and
-	// both must be private (the socket is checked for mode 0600 in Listen).
-	syscall.Umask(0o177)
+	// The helper creates its socket and lock file, and both must be private
+	// (the socket is checked for mode 0600 in Listen). The umask is process
+	// wide, so it is set before the helper starts any goroutine of its own. On
+	// a GPU the CUDA driver also creates directories for its kernel cache,
+	// which need the search bit: the umask is 0177 only around Listen there.
+	umask := helperUmask(o.cfg.Device)
+	syscall.Umask(umask)
 	if err := harden.DisableCoreDumps(); err != nil {
 		return err
 	}
@@ -212,7 +216,9 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 	if err != nil {
 		return errors.Join(err, loaded.Detector.Close())
 	}
+	syscall.Umask(socketUmask)
 	sock, err := server.Listen(o.socket)
+	syscall.Umask(umask)
 	if err != nil {
 		return errors.Join(err, loaded.Detector.Close())
 	}
@@ -251,6 +257,18 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 		return runErr
 	}
 	return errors.Join(runErr, loaded.Detector.Close())
+}
+
+// socketUmask makes the socket mode 0600.
+const socketUmask = 0o177
+
+// helperUmask returns the umask of the helper outside of Listen. Both keep
+// every file private to the user.
+func helperUmask(device model.Device) int {
+	if device == model.DeviceCUDA {
+		return 0o077
+	}
+	return socketUmask
 }
 
 // expectedParent returns the parent process id the helper must keep: the one

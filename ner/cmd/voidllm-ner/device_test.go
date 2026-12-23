@@ -150,3 +150,14 @@ func TestReadyzNamesTheDevice(t *testing.T) {
 		t.Errorf("opened with %s, %d workers", cfg.Device, cfg.Workers)
 	}
 }
+
+func TestHelperUmask(t *testing.T) {
+	t.Parallel()
+	// The CUDA kernel cache needs directories the helper can enter; nothing
+	// may be readable by others, and the CPU stays as it was.
+	for device, want := range map[model.Device]int{model.DeviceCPU: 0o177, "": 0o177, model.DeviceCUDA: 0o077} {
+		if got := helperUmask(device); got != want {
+			t.Errorf("umask of %q = %o, want %o", device, got, want)
+		}
+	}
+}

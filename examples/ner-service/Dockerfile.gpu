@@ -11,7 +11,9 @@
 #       --build-arg BASE_IMAGE=ghcr.io/voidmind-io/voidllm-ner:<version> \
 #       -t voidllm-ner:<version>-gpu .
 #
-# Use the version of your VoidLLM. The build downloads about 1.8 GB and the
+# Use the version of your VoidLLM, 1.0.0 or later (1.0.0-alpha.7 for
+# pre-releases): the helper of an older image does not know the device setting
+# and would run on the CPU, so the build fails on it. The build downloads about 1.8 GB and the
 # image takes about 2.9 GB of disk. The host needs an NVIDIA driver 525 or
 # newer and the NVIDIA Container Toolkit; the driver library (libcuda) comes
 # from the host and is never part of the image. The NVIDIA libraries and ONNX
@@ -86,6 +88,11 @@ FROM ${BASE_IMAGE}
 # The CPU build of ONNX Runtime of the base image is replaced by the GPU build
 # of the same version.
 COPY --from=gpu-libs /out/ /
+# A base image older than 1.0.0-alpha.7 fails here with "flag provided but not
+# defined: -device": its helper would ignore device cuda and run on the CPU.
+# The step also proves that the helper loads the new ONNX Runtime. Exec form,
+# the image has no shell.
+RUN ["/usr/local/bin/voidllm-ner", "-check-runtime", "-device", "cpu"]
 # NVIDIA_DRIVER_CAPABILITIES makes the Container Toolkit mount libcuda.
 ENV LD_LIBRARY_PATH=/usr/lib/voidllm-ner/cuda \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility

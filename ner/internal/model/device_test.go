@@ -24,7 +24,11 @@ func TestScanQuantized(t *testing.T) {
 		"dynamic quantize linear": {pad + node("DynamicQuantizeLinear") + pad, true},
 		"integer matmul":          {pad + node("MatMulInteger"), true},
 		"quantized lstm":          {node("DynamicQuantizeLSTM") + pad, true},
+		"static matmul":           {pad + node("QLinearMatMul"), true},
+		"integer convolution":     {node("ConvInteger") + pad, true},
 		"float model":             {pad + node("MatMul") + node("LSTM") + pad, false},
+		// These have CUDA kernels.
+		"quantize and dequantize": {node("QuantizeLinear") + node("DequantizeLinear"), false},
 		// Only the operator type counts, not a node that is named after one.
 		"node name only": {"\x1a\x0dMatMulInteger" + pad, false},
 		"empty":          {"", false},

@@ -548,3 +548,42 @@ func TestNERQuantizedModelsMatchCatalog(t *testing.T) {
 		}
 	}
 }
+
+// TestNERSidecarExtraEnv checks that extraEnv cannot override what the chart
+// sets for the helper, where the later entry would win without a word.
+func TestNERSidecarExtraEnv(t *testing.T) {
+	env := func(name, value string) []string {
+		return []string{"pii.ner.sidecar.extraEnv[0].name=" + name, "pii.ner.sidecar.extraEnv[0].value=" + value}
+	}
+	cuda := []string{"pii.ner.sidecar.device=cuda", "pii.ner.model=" + modelstore.GPUModelID}
+	for name, c := range map[string]struct {
+		sets    []string
+		refused bool
+	}{
+		"cuda against cpu":     {env("VOIDLLM_NER_DEVICE", "cuda"), true},
+		"cpu against cuda":     {append(env("VOIDLLM_NER_DEVICE", "cpu"), cuda...), true},
+		"empty against cuda":   {append(env("VOIDLLM_NER_DEVICE", ""), cuda...), true},
+		"same device":          {append(env("VOIDLLM_NER_DEVICE", "cuda"), cuda...), false},
+		"cpu stated":           {env("VOIDLLM_NER_DEVICE", "cpu"), false},
+		"device from a secret": {append([]string{"pii.ner.sidecar.extraEnv[0].name=VOIDLLM_NER_DEVICE", "pii.ner.sidecar.extraEnv[0].valueFrom.fieldRef.fieldPath=metadata.name"}, cuda...), true},
+		"gpu id on the cpu":    {env("VOIDLLM_NER_GPU_ID", "1"), true},
+		"gpu id on the gpu":    {append(env("VOIDLLM_NER_GPU_ID", "1"), cuda...), false},
+		"token":                {env("VOIDLLM_NER_TOKEN", nerToken), true},
+		"socket":               {env("VOIDLLM_NER_SOCKET", "/tmp/s.sock"), true},
+		"other model":          {env("VOIDLLM_NER_MODEL", modelstore.GPUModelID), true},
+		"default model stated": {env("VOIDLLM_NER_MODEL", modelstore.DefaultModelID), false},
+		"model and own model":  {append(env("VOIDLLM_NER_MODEL", modelstore.DefaultModelID), "pii.ner.modelSha256="+strings.Repeat("ab", 32)), true},
+		"unrelated":            {env("HTTPS_PROXY", "http://proxy:3128"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			out, err := helmTemplate(t, append([]string{sidecar, nerSet}, c.sets...)...)
+			if (err != nil) != c.refused {
+				t.Errorf("refused %v, want %v\n%s", err != nil, c.refused, out)
+			}
+			if c.refused && !strings.Contains(out, "pii.ner.sidecar.extraEnv") {
+				t.Errorf("the message does not name extraEnv:\n%s", out)
+			}
+		})
+	}
+}

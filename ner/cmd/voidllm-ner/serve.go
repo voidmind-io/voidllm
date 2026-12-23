@@ -150,7 +150,7 @@ func parseServeFlags(args []string, lookup func(string) string) (serveOptions, e
 	fs.Float64Var(&o.cfg.GLiNERThreshold, "gliner-threshold", defaultGLiNERThreshold, "GLiNER decode floor")
 	fs.IntVar(&o.maxTexts, "max-texts", server.DefaultMaxTexts, "maximum texts per request")
 	fs.IntVar(&o.maxTotalBytes, "max-total-bytes", server.DefaultMaxTotalBytes, "maximum summed text bytes per request")
-	fs.IntVar(&o.maxInflight, "max-inflight", 0, "maximum admitted detect requests (default: 4 per worker)")
+	fs.IntVar(&o.maxInflight, "max-inflight", 0, "maximum admitted detect requests (default: 4 per worker, 16 with -device cuda)")
 	fs.DurationVar(&o.timeout, "timeout", server.DefaultTimeout, "per-request deadline including queueing")
 	deviceFlags(fs, &o.cfg)
 	if err := parseWithEnv(fs, args, lookup); err != nil {

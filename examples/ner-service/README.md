@@ -9,6 +9,7 @@ the helper are described in [NER detection helper](../../docs/pii-ner.md).
 | `docker-compose.yml`, `voidllm.yaml` | VoidLLM and a remote helper over TLS |
 | `docker-compose.helper-only.yml` | The helper alone, called with `curl` |
 | `Dockerfile.gpu`, `docker-compose.gpu.yml` | The helper on an NVIDIA GPU, built by you |
+| `voidllm.managed-gpu.yaml` | VoidLLM with the helper it starts itself, on a GPU |
 | `kubernetes.yaml` | A central helper as Deployment and Service |
 
 ## Prepare
@@ -61,20 +62,33 @@ docker compose logs ner | grep "model loaded"   # names "device":"cuda"
 
 The GPU needs a model that is not quantized, so this serves
 `gliner-multi-pii-v1`. The helper starts on the GPU or ends with an error that
-says why; it never falls back to the CPU. The same file builds the `-ner` image
-for the helper VoidLLM starts itself:
+says why; it never falls back to the CPU.
+
+The base image has to be version 1.0.0 or later (1.0.0-alpha.7 for
+pre-releases). An older helper would ignore the device setting and run on the
+CPU, so the build fails on it.
+
+### The helper VoidLLM starts itself, on a GPU
+
+The same file builds the `-ner` image, which needs no license.
+`voidllm.managed-gpu.yaml` is a complete configuration for it:
 
 ```bash
+set -a; . ./.env; set +a    # VOIDLLM_VERSION and the two keys
 docker build -f Dockerfile.gpu \
   --build-arg BASE_IMAGE=ghcr.io/voidmind-io/voidllm:${VOIDLLM_VERSION}-ner \
   -t voidllm:${VOIDLLM_VERSION}-ner-gpu .
-docker run --gpus all -e VOIDLLM_ADMIN_KEY -e VOIDLLM_ENCRYPTION_KEY \
-  -v ./voidllm.yaml:/etc/voidllm/voidllm.yaml:ro -v voidllm_data:/data \
-  -p 8080:8080 voidllm:${VOIDLLM_VERSION}-ner-gpu
+docker run -d --name voidllm --gpus all \
+  -e VOIDLLM_ADMIN_KEY -e VOIDLLM_ENCRYPTION_KEY \
+  --add-host host.docker.internal:host-gateway \
+  -v "$PWD/voidllm.managed-gpu.yaml:/etc/voidllm/voidllm.yaml:ro" \
+  -v voidllm_data:/data -p 127.0.0.1:8080:8080 \
+  voidllm:${VOIDLLM_VERSION}-ner-gpu --config /etc/voidllm/voidllm.yaml
+docker logs voidllm | grep -A4 "BOOTSTRAP COMPLETE"
+curl -s http://localhost:8080/readyz    # "pii_detector":"ok" after the download
 ```
 
-with `settings.pii.ner.device: cuda` and `model: gliner-multi-pii-v1` in that
-`voidllm.yaml`. See [GPU](../../docs/pii-ner.md#gpu).
+See [GPU](../../docs/pii-ner.md#gpu).
 
 ## The helper alone
 

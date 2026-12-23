@@ -1,0 +1,27 @@
+# VoidLLM with the name detection helper it starts itself (managed mode, no
+# license needed) on an NVIDIA GPU. For an image built from Dockerfile.gpu on
+# voidllm:<version>-ner. See README.md in this directory.
+
+database:
+  dsn: /data/voidllm.db
+
+settings:
+  admin_key: ${VOIDLLM_ADMIN_KEY}
+  encryption_key: ${VOIDLLM_ENCRYPTION_KEY}
+  pii:
+    enabled: true
+    ner:
+      enabled: true
+      device: cuda
+      # The default model is quantized and cannot run on a GPU. Downloaded
+      # once, into /data/ner-models.
+      model: gliner-multi-pii-v1
+      # Several long texts at once share the card and wait for each other.
+      timeout: 5s
+
+models:
+  - name: local
+    provider: vllm
+    base_url: ${UPSTREAM_BASE_URL:-http://host.docker.internal:11434/v1}
+    # Apply PII protection although the upstream is on a private address.
+    pii_filter: true

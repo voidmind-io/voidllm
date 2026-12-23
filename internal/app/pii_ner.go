@@ -311,10 +311,6 @@ func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg
 		}
 		modelKind = catalogModel.Kind
 		resolve := func(ctx context.Context) (modelstore.ResolvedModel, error) {
-			// A GPU that cannot be used is found before the download.
-			if err := sup.CheckDevice(ctx); err != nil {
-				return modelstore.ResolvedModel{}, err
-			}
 			return modelstore.Resolve(ctx, catalogModel, modelstore.FetchOptions{
 				CacheDir: cacheDir,
 				Registry: n.Registry,

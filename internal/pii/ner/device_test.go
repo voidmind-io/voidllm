@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 )
 
 // scriptHelper writes a shell script that stands in for the helper: it records
@@ -47,6 +49,8 @@ func deviceSupervisor(bin, device string, gpuID int) *Supervisor {
 func TestSupervisor_DeviceArgsAndEnvironment(t *testing.T) {
 	t.Setenv("LD_LIBRARY_PATH", "/opt/cuda/lib")
 	t.Setenv("CUDA_VISIBLE_DEVICES", "")
+	t.Setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+	t.Setenv("CUDA_CACHE_PATH", "/data/cuda-cache")
 	t.Setenv("VOIDLLM_DEVICE_TEST_SECRET", "not for the helper")
 
 	for _, device := range []string{"", "cpu"} {
@@ -65,16 +69,16 @@ func TestSupervisor_DeviceArgsAndEnvironment(t *testing.T) {
 		t.Errorf("args = %s", args)
 	}
 	env := s.helperEnv()
-	for _, want := range []string{"LD_LIBRARY_PATH=/opt/cuda/lib", "CUDA_VISIBLE_DEVICES="} {
+	for _, want := range []string{"LD_LIBRARY_PATH=/opt/cuda/lib", "CUDA_VISIBLE_DEVICES=", "CUDA_DEVICE_ORDER=PCI_BUS_ID", "CUDA_CACHE_PATH=/data/cuda-cache"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("environment misses %q: %v", want, env)
 		}
 	}
-	if len(env) != 3 {
+	if len(env) != 5 {
 		t.Errorf("environment = %v", env)
 	}
 
-	for _, name := range []string{"LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES"} {
+	for _, name := range []string{"LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "CUDA_CACHE_PATH"} {
 		if err := os.Unsetenv(name); err != nil {
 			t.Fatal(err)
 		}
@@ -169,5 +173,55 @@ func TestClientIgnoresDeviceInReadyz(t *testing.T) {
 	info, err := c.ready(context.Background())
 	if err != nil || info.sha != "ab" {
 		t.Errorf("ready = %+v, %v", info, err)
+	}
+}
+
+// TestSupervisor_CheckDeviceWorkDir checks that the check runs where the
+// helper itself runs, also when the binary is given relative to the directory
+// of VoidLLM.
+func TestSupervisor_CheckDeviceWorkDir(t *testing.T) {
+	_, dir := scriptHelper(t, "")
+	script := "#!/bin/sh\nPATH=/usr/bin:/bin\npwd > " + dir + "/pwd\n"
+	if err := os.WriteFile(filepath.Join(dir, "helper.sh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	if err := deviceSupervisor("./helper.sh", "cuda", 0).CheckDevice(context.Background()); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if got := recorded(t, dir, "pwd")[0]; got != "/" {
+		t.Errorf("the check ran in %q", got)
+	}
+}
+
+// TestDeferredLoaderChecksTheDeviceOnce covers the background start of a
+// catalog model: the GPU is checked before the first download and not again
+// when the registry makes it retry.
+func TestDeferredLoaderChecksTheDeviceOnce(t *testing.T) {
+	for name, c := range map[string]struct {
+		body     string
+		resolves int
+	}{
+		"usable gpu":   {"exit 0", 3},
+		"unusable gpu": {"exit 1", 0},
+	} {
+		bin, dir := scriptHelper(t, "")
+		script := "#!/bin/sh\nPATH=/usr/bin:/bin\necho run >> " + dir + "/runs\n" + c.body + "\n"
+		if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		resolves := 0
+		resolve := func(context.Context) (modelstore.ResolvedModel, error) {
+			resolves++
+			if resolves < 3 {
+				return modelstore.ResolvedModel{}, modelstore.ErrRegistry
+			}
+			return modelstore.ResolvedModel{}, modelstore.ErrIntegrity
+		}
+		l := &deferredLoader{cancel: func() {}, done: make(chan struct{})}
+		l.run(context.Background(), deviceSupervisor(bin, "cuda", 0), resolve, slog.New(slog.DiscardHandler), time.Millisecond)
+		if runs := len(recorded(t, dir, "runs")); runs != 1 || resolves != c.resolves {
+			t.Errorf("%s: %d checks and %d downloads, want 1 and %d", name, runs, resolves, c.resolves)
+		}
 	}
 }

@@ -28,3 +28,5 @@ services:
     environment:
       # voidllm.yaml expects the model the helper serves.
       - VOIDLLM_NER_MODEL=gliner-multi-pii-v1
+      # Several long texts at once share the card and wait for each other.
+      - VOIDLLM_NER_TIMEOUT=5s

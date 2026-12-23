@@ -9,7 +9,9 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// cudnnNames are the names ONNX Runtime finds the cuDNN library under.
+// cudnnNames are the names ONNX Runtime 1.32.0 looks for the cuDNN library
+// under, in this order: a run with only libcudnn.so on the library path works
+// too.
 var cudnnNames = []string{"libcudnn.so.9", "libcudnn.so"}
 
 // checkCuDNN loads the cuDNN library. ONNX Runtime adds its CUDA provider
