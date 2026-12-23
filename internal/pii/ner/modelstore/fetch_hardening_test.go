@@ -1,10 +1,9 @@
-package ner
+package modelstore
 
 import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -410,20 +409,5 @@ func TestAuthenticateTriesBearerChallengesInOrder(t *testing.T) {
 	}
 	if _, err := Resolve(context.Background(), m, testOpts(t, reg)); err != nil {
 		t.Fatalf("Resolve: %v", err)
-	}
-}
-
-func TestSupervisorStartAfterStopCreatesNoSocketDir(t *testing.T) {
-	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "sock")
-	s := NewSupervisor(SupervisorOptions{Binary: fakeHelper, SocketDir: dir, ModelDir: "/m", ModelKind: "tokcls"}, slog.New(slog.DiscardHandler))
-	if err := s.Stop(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Start(context.Background()); !errors.Is(err, errStopped) {
-		t.Fatalf("Start after Stop = %v, want errStopped", err)
-	}
-	if _, err := os.Stat(dir); err == nil {
-		t.Error("socket directory was created")
 	}
 }

@@ -2,7 +2,7 @@ name: Models
 
 # Publishes a vetted NER model as a signed OCI artifact on ghcr.io. It runs
 # only by hand and never on a release: pushing a model is a deliberate step.
-# The manifest digest it prints goes into internal/pii/ner/catalog.json in a
+# The manifest digest it prints goes into internal/pii/ner/modelstore/catalog.json in a
 # regular pull request, together with the manifest file.
 on:
   workflow_dispatch:
@@ -218,7 +218,7 @@ jobs:
             echo
             echo "Manifest digest: \`${DIGEST}\`"
             echo
-            echo "Put this digest into \`digest\` of the model in \`internal/pii/ner/catalog.json\`"
+            echo "Put this digest into \`digest\` of the model in \`internal/pii/ner/modelstore/catalog.json\`"
             echo "and commit the manifest as \`models/${MODEL}.manifest.json\`, fetched byte for byte:"
             echo
             echo '```'

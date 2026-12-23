@@ -41,6 +41,10 @@ const (
 	// FeaturePIIGovernance enables per-organization and per-team PII
 	// policies that change at runtime. Pro and Enterprise licenses carry it.
 	FeaturePIIGovernance = "pii_governance"
+
+	// FeaturePIINERService enables running name detection as its own service,
+	// as a sidecar or on another host. Enterprise licenses carry it.
+	FeaturePIINERService = "pii_ner_service"
 )
 
 // CommunityMaxOrgs is the maximum number of organizations permitted on the
@@ -69,30 +73,45 @@ func MCPUserOAuthEnabled(lic License) bool {
 
 // MultiInstanceEnabled reports whether lic is entitled to multi-instance
 // operation with Redis. Multi-instance is part of the Enterprise plan. A
-// license is entitled when it carries FeatureMultiInstance, or FeatureSSOOIDC
-// or FeatureAuditLogs: those two exist only in Enterprise (Pro has neither),
-// so a key that has either is an Enterprise key and gets Redis, including keys
-// issued before FeatureMultiInstance was added. The edition cannot be used
-// because Pro shares EditionEnterprise. A nil license reports false.
+// license is entitled when it carries FeatureMultiInstance or is an Enterprise
+// key (see isEnterpriseKey), which includes keys issued before
+// FeatureMultiInstance was added. A nil license reports false.
 func MultiInstanceEnabled(lic License) bool {
-	if lic == nil {
-		return false
-	}
-	return lic.HasFeature(FeatureMultiInstance) ||
-		lic.HasFeature(FeatureSSOOIDC) ||
-		lic.HasFeature(FeatureAuditLogs)
+	return lic != nil && (lic.HasFeature(FeatureMultiInstance) || isEnterpriseKey(lic))
+}
+
+// NERServiceEnabled reports whether lic is entitled to run name detection as
+// its own service. It is part of the Enterprise plan. A license is entitled
+// when it carries FeaturePIINERService or is an Enterprise key (see
+// isEnterpriseKey), which includes keys issued before FeaturePIINERService was
+// added. A nil license reports false.
+func NERServiceEnabled(lic License) bool {
+	return lic != nil && (lic.HasFeature(FeaturePIINERService) || isEnterpriseKey(lic))
+}
+
+// isEnterpriseKey reports whether lic carries FeatureSSOOIDC or
+// FeatureAuditLogs. Those two exist only in Enterprise (Pro has neither), so a
+// key that has either is an Enterprise key. The edition cannot be used because
+// Pro shares EditionEnterprise. lic must not be nil.
+func isEnterpriseKey(lic License) bool {
+	return lic.HasFeature(FeatureSSOOIDC) || lic.HasFeature(FeatureAuditLogs)
 }
 
 // EntitledFeatures returns the feature names lic grants: the features in the
-// license plus FeatureMultiInstance when MultiInstanceEnabled reports true. A
-// nil license grants none.
+// license plus FeatureMultiInstance and FeaturePIINERService when
+// MultiInstanceEnabled and NERServiceEnabled report true. A nil license grants
+// none.
 func EntitledFeatures(lic License) []string {
 	if lic == nil {
 		return []string{}
 	}
 	out := lic.Features()
+	out = out[:len(out):len(out)]
 	if MultiInstanceEnabled(lic) && !lic.HasFeature(FeatureMultiInstance) {
-		out = append(out[:len(out):len(out)], FeatureMultiInstance)
+		out = append(out, FeatureMultiInstance)
+	}
+	if NERServiceEnabled(lic) && !lic.HasFeature(FeaturePIINERService) {
+		out = append(out, FeaturePIINERService)
 	}
 	return out
 }
@@ -140,5 +159,6 @@ func AllFeatures() []string {
 		FeatureFallbackChains,
 		FeatureMultiInstance,
 		FeaturePIIGovernance,
+		FeaturePIINERService,
 	}
 }

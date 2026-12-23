@@ -2,11 +2,10 @@ package license
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
-
-	"github.com/voidmind-io/voidllm/internal/jsonx"
 )
 
 const (
@@ -45,7 +44,7 @@ func loadEndedTrials(ctx context.Context, db SettingsReadWriter) ([]string, erro
 		return nil, nil
 	}
 	var ids []string
-	if err := jsonx.Unmarshal([]byte(raw), &ids); err != nil {
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
 		return nil, fmt.Errorf("parse ended trials: %w", err)
 	}
 	return ids, nil
@@ -75,7 +74,7 @@ func RecordEndedTrial(ctx context.Context, db SettingsReadWriter, lic License) e
 	if len(ids) > maxEndedTrials {
 		ids = ids[len(ids)-maxEndedTrials:]
 	}
-	raw, err := jsonx.Marshal(ids)
+	raw, err := json.Marshal(ids)
 	if err != nil {
 		return fmt.Errorf("encode ended trials: %w", err)
 	}

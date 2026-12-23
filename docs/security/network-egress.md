@@ -144,7 +144,7 @@ Prompt and response content is never sent anywhere except to the upstream model 
 
 ### 13. NER model download
 
-- **Target:** `ghcr.io` (the artifact `ghcr.io/voidmind-io/models/<id>`), or the host in `settings.pii.ner.registry`. Anonymous pull; the redirect target of blob downloads (GitHub's package storage) is contacted too. Code: `internal/pii/ner/fetch.go`.
+- **Target:** `ghcr.io` (the artifact `ghcr.io/voidmind-io/models/<id>`), or the host in `settings.pii.ner.registry`. Anonymous pull; the redirect target of blob downloads (GitHub's package storage) is contacted too. Code: `internal/pii/ner/modelstore/fetch.go`.
 - **Trigger:** once, when `settings.pii.ner.enabled` is on with a catalog model (`settings.pii.ner.model`) and no verified copy is in `model_cache_dir` yet, and again only when the cached copy fails its hash check. `voidllm ner pull` makes the same requests.
 - **Data sent:** anonymous HTTPS requests for a token, a manifest and blobs by digest. No identifiers of your installation, no content.
 - **Safeguards:** HTTPS only, also across redirects; the token endpoint must be on the registry host; the manifest is fetched by a digest built into the binary; every blob is verified before it is used.

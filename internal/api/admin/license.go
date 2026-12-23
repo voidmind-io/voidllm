@@ -84,7 +84,8 @@ type licenseResponse struct {
 	// after the license expired.
 	RestartRequired bool `json:"restart_required"`
 	// EntitledFeatures lists the features this license grants, including those
-	// implied by the plan rather than carried as a claim (multi_instance).
+	// implied by the plan rather than carried as a claim (multi_instance,
+	// pii_ner_service).
 	// Clients should use it instead of Features to decide what is available.
 	EntitledFeatures []string `json:"entitled_features"`
 	// RedisConfigured is true when Redis is enabled in the configuration.

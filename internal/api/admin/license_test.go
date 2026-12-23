@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/cache"
@@ -498,15 +497,14 @@ func TestGetLicense_ExpiredPlan(t *testing.T) {
 
 	claims := licensetest.NewEnterpriseClaims([]string{license.FeatureCostReports})
 	claims.Plan = "pro"
-	claims.ExpiresAt = jwt.NewNumericDate(time.Now().UTC().Add(time.Second))
 	lic, err := license.ValidateKey(licensetest.SignTestJWT(t, priv, claims))
 	if err != nil {
 		t.Fatalf("ValidateKey: %v", err)
 	}
 
 	app, holder, keyCache := setupLicenseTestApp(t, "file:TestGetLicense_ExpiredPlan?mode=memory&cache=private", nil)
+	licensetest.Expire(t, lic, time.Now().Add(-time.Hour))
 	holder.Store(lic)
-	time.Sleep(1500 * time.Millisecond)
 
 	token := addTestKey(t, keyCache, auth.RoleSystemAdmin, "org-expired-plan")
 	req := httptest.NewRequest("GET", "/api/v1/license", nil)

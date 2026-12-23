@@ -238,7 +238,7 @@ cosign verify \
   ghcr.io/voidmind-io/models/distilbert-multilingual-ner-int8@sha256:<digest>
 ```
 
-The digests are in `internal/pii/ner/catalog.json`. The licenses and sources of the models are in the `NOTICE` file of the repository and in the `NOTICE.txt` layer of every artifact.
+The digests are in `internal/pii/ner/modelstore/catalog.json`. The licenses and sources of the models are in the `NOTICE` file of the repository and in the `NOTICE.txt` layer of every artifact.
 
 Every key is listed in the [configuration reference](../configuration.md#pii-pseudonymization). With a local `model_dir`, VoidLLM refuses to start when the helper cannot start (wrong path, no model, no ONNX Runtime); with a catalog model the helper starts in the background as described above, and a failure leaves the detector down with a fixed reason in the log (`not_published`, `integrity`, `storage`, `registry`, `helper_start`). The helper's status codes such as `model_load_failed` or `ort_unavailable` are logged, never its own output. At start it asks the helper which labels its model supports and drops the others from the request: the default labels `PERSON`, `ORG`, `LOCATION` and `ADDRESS` become `PERSON`, `ORG` and `LOCATION` for DistilBERT, which has no address label. The log names the dropped labels.
 

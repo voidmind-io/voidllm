@@ -2,14 +2,11 @@ package mcp
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
-	"io"
 	"net"
 	"net/url"
-	"syscall"
 
+	"github.com/voidmind-io/voidllm/internal/transporterr"
 	"github.com/voidmind-io/voidllm/pkg/sanitize"
 )
 
@@ -59,51 +56,27 @@ func TransportErrCategory(err error) string {
 	return cat
 }
 
+// classifyTransportErr puts the MCP specific errors in front of the generic
+// transport classification. A canceled or expired context still wins over a
+// tools list error.
 func classifyTransportErr(err error) (string, error) {
-	var dnsErr *net.DNSError
-	var netErr net.Error
-	var certVerifyErr *tls.CertificateVerificationError
-	var unknownAuthErr x509.UnknownAuthorityError
-	var hostnameErr x509.HostnameError
-	var certInvalidErr x509.CertificateInvalidError
-	var recordHeaderErr tls.RecordHeaderError
-	var alertErr tls.AlertError
 	switch {
-	case err == nil:
-		return "", nil
 	case errors.Is(err, ErrDialMetadataBlocked):
 		return "dial_blocked_metadata", nil
 	case errors.Is(err, ErrDialInternalBlocked):
 		return "dial_blocked_internal", nil
 	case errors.Is(err, ErrUserAuthRequired):
 		return "auth_required", nil
-	case errors.Is(err, context.Canceled):
-		return "canceled", context.Canceled
-	case errors.Is(err, context.DeadlineExceeded):
-		return "timeout", context.DeadlineExceeded
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return transporterr.Classify(err)
 	case errors.Is(err, errToolsListDuplicateTool):
 		return "duplicate_tool", nil
 	case errors.Is(err, errToolsListTooManyPages), errors.Is(err, errToolsListTooManyTools),
 		errors.Is(err, errToolsListCursorTooLong), errors.Is(err, errToolsListTooManyBytes),
 		errors.Is(err, errToolsListRepeatedCursor):
 		return "tools_list_limit", nil
-	case errors.Is(err, syscall.ECONNREFUSED):
-		return "connection_refused", syscall.ECONNREFUSED
-	case errors.Is(err, syscall.ECONNRESET):
-		return "connection_reset", syscall.ECONNRESET
-	case errors.As(err, &dnsErr) && dnsErr.IsTimeout:
-		return "timeout", nil
-	case errors.As(err, &dnsErr):
-		return "dns_failed", nil
-	case errors.As(err, &certVerifyErr), errors.As(err, &unknownAuthErr), errors.As(err, &hostnameErr),
-		errors.As(err, &certInvalidErr), errors.As(err, &recordHeaderErr), errors.As(err, &alertErr):
-		return "tls_failed", nil
-	case errors.As(err, &netErr) && netErr.Timeout():
-		return "timeout", nil
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return "read_failed", nil
 	}
-	return "transport_failed", nil
+	return transporterr.Classify(err)
 }
 
 // SanitizeTransportError returns err unchanged when it is one of the fixed
