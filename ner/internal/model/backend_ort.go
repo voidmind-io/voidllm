@@ -23,8 +23,7 @@ import (
 // independent inference sessions on it. Hugot caches loaded models by
 // path and file name, so each worker gets a distinct spelling of the model
 // path (trailing separators), which makes it load its own ONNX Runtime
-// session with its own intra-op thread pool. Telemetry is never enabled: the
-// backend disables it unless WithTelemetry is passed, which this code does not.
+// session with its own intra-op thread pool.
 func openBackend(ctx context.Context, cfg Config, onnxRel string) (*backend, error) {
 	opts := []options.WithOption{
 		options.WithOnnxLibraryPath(cfg.ORTDir),
@@ -93,8 +92,12 @@ func openBackend(ctx context.Context, cfg Config, onnxRel string) (*backend, err
 
 // newSession starts the ONNX Runtime session, with the CUDA provider on a GPU.
 // A CUDA provider that cannot be added, because the runtime is built without
-// it, a library is missing or no card is visible, is an error.
+// it, a library is missing or no card is visible, is an error. It is the only
+// place that loads the library, and it does so with its telemetry disabled.
 func newSession(ctx context.Context, device Device, gpuID int, opts []options.WithOption) (*hugot.Session, error) {
+	if err := DisableRuntimeTelemetry(); err != nil {
+		return nil, err
+	}
 	what := "start onnx runtime"
 	if device == DeviceCUDA {
 		// hugot ignores a nil map, so the map always names the card.

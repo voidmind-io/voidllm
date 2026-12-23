@@ -124,6 +124,8 @@ type helper struct {
 	client *http.Client
 	stderr *lockedBuffer
 	sha    string
+	// exitErr is how the process ended, set by stop.
+	exitErr error
 }
 
 // start launches the helper with extra flags. prefix wraps the command (for
@@ -198,8 +200,8 @@ func (h *helper) stop() {
 	}
 	done := make(chan struct{})
 	go func() {
-		if err := h.cmd.Wait(); err != nil {
-			h.t.Logf("helper exit: %v", err)
+		if h.exitErr = h.cmd.Wait(); h.exitErr != nil {
+			h.t.Logf("helper exit: %v", h.exitErr)
 		}
 		close(done)
 	}()
