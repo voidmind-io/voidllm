@@ -22,7 +22,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns a paginated list of audit log events, ordered newest-first. system_admin can filter by any org_id; org_admin is scoped to their own org. Use the returned cursor value as the ?cursor query parameter to retrieve the next page.",
+                "description": "Returns a paginated list of audit log events, ordered newest-first. system_admin can filter by any org_id; org_admin is scoped to their own org. Use the returned cursor value as the ?cursor query parameter to retrieve the next page. Reading does not need the audit_logs license feature. recording says whether this instance records admin actions now.",
                 "produces": [
                     "application/json"
                 ],
@@ -9847,6 +9847,10 @@ const docTemplate = `{
                 },
                 "has_more": {
                     "type": "boolean"
+                },
+                "recording": {
+                    "description": "Recording says whether this process records admin actions now. It is\ndecided at startup, so it can differ from what the current license\nincludes.",
+                    "type": "boolean"
                 }
             }
         },
@@ -10963,6 +10967,13 @@ const docTemplate = `{
                 "restart_required": {
                     "description": "RestartRequired is true when startup-gated features (audit logs, SSO,\nOTel, Redis) were enabled at startup and a restart is needed to disable them\nafter the license expired.",
                     "type": "boolean"
+                },
+                "restart_required_for": {
+                    "description": "RestartRequiredFor lists the features that are configured and now\nlicensed but do not run until VoidLLM is restarted: audit_logs,\notel_tracing, sso_oidc and multi_instance. Only system admins receive\nit; the field is absent for other roles and an empty list when nothing\nis waiting.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "trial": {
                     "description": "Trial is true when the license is a time-limited trial.",
@@ -12929,6 +12940,13 @@ const docTemplate = `{
                 "message": {
                     "description": "Message is a human-readable confirmation of the activation.",
                     "type": "string"
+                },
+                "restart_required_for": {
+                    "description": "RestartRequiredFor lists the features that are configured and now\nlicensed but do not run until VoidLLM is restarted: audit_logs,\notel_tracing, sso_oidc and multi_instance. Empty when none.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "status": {
                     "description": "Status is always \"saved\" on a successful activation.",

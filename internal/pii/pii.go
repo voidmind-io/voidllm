@@ -180,6 +180,8 @@ type Filter struct {
 	// counts is the number of replaced values in the body that was forwarded,
 	// per statistics category. It holds numbers only; see RecordForwarded.
 	counts TypeCounts
+	// names, when set, receives what name recognition did, see ObserveNames.
+	names *NameRecognition
 }
 
 // AnonymizeJSON replaces PII found in PII-bearing fields of an

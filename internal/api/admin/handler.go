@@ -100,7 +100,10 @@ type Handler struct {
 	MCPTransportCache *proxy.MCPTransportCache // persistent transport + decrypted token cache; nil disables
 	Redis             *voidredis.Client        // nil when Redis is not configured
 	AuditLogger       *audit.Logger            // nil when audit logging is disabled
-	License           *license.Holder          // thread-safe license holder; Load() never returns nil
+	// SkippedAtStartup lists the configured features that startup did not wire
+	// because the license did not include them, see license.SkippedAtStartup.
+	SkippedAtStartup []string
+	License          *license.Holder // thread-safe license holder; Load() never returns nil
 	// LicenseExpiry reports whether the running process saw its license expire.
 	// Nil is treated as "not expired".
 	LicenseExpiry *license.ExpiryState

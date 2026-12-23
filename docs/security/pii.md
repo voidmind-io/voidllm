@@ -525,6 +525,12 @@ The dashboard has a **Privacy** tab on the organization (Organization > Privacy,
 - A value stored on a setting that a higher level now fixes is kept: a stored On keeps protecting if that level is relaxed later, a stored Off applies again if the lock is lifted. An organization admin can reset it.
 - Without the `pii_governance` feature the tab shows the effective settings read-only and says so if a stored policy exists but is not applied.
 
+## Audit and tracing (Enterprise)
+
+With [audit logging](../enterprise/audit.md#pii-policy-changes) on (license feature `audit_logs`), a change of an organization or team policy is recorded with who made it, the revision before and after, what changed, and whether it loosened or tightened the protection. Term lists appear only as numbers of added and removed entries. Entries are written from an in-memory queue and can be lost if the queue is full, the database write fails or the process crashes, see [Audit Logging](../enterprise/audit.md#enable).
+
+With [OpenTelemetry tracing](../enterprise/otel.md#pii-filter-span) on (license feature `otel_tracing`), each filtered request has a `pii.filter` span with the outcome, the number of replacements per type, the policy level and the time name recognition took. It carries no content.
+
 ## Statistics
 
 VoidLLM counts how many values it replaced, never which ones. The counts are collected in every edition, with or without a license, so the history exists from the first day; only reading them through the API needs the `pii_governance` feature (Pro).

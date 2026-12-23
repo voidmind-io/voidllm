@@ -82,6 +82,18 @@ type PutPIIPolicyParams struct {
 	// empty when it saw none. The write applies only to that exact row: a
 	// policy that was deleted and created again has a new id.
 	ExpectedID string
+	// OrgRead, when set on a team write, is filled with the organization
+	// policy as the write transaction saw it.
+	OrgRead *PIIOrgRead
+}
+
+// PIIOrgRead is the organization policy a team policy write saw in its own
+// transaction.
+type PIIOrgRead struct {
+	// Policy is the organization policy, nil when the organization has none.
+	Policy *PIIPolicy
+	// Err says why the policy could not be read. It does not fail the write.
+	Err error
 }
 
 // PIIPolicyRow identifies one stored policy row at one version. A conditional
@@ -169,6 +181,11 @@ func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolic
 	now := FormatTimestamp(time.Now())
 	var stored *PIIPolicy
 	err = d.WithTx(ctx, func(tx Querier) error {
+		if params.OrgRead != nil {
+			if err := d.readOrgPIIPolicyTx(ctx, tx, encKey, params.OrgID, params.OrgRead); err != nil {
+				return err
+			}
+		}
 		var id string
 		var version int
 		q := d.newQueryArgs()
@@ -236,6 +253,33 @@ func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolic
 		return nil, fmt.Errorf("PutPIIPolicy: %w", err)
 	}
 	return stored, nil
+}
+
+// readOrgPIIPolicyTx reads the organization policy inside a team policy write.
+// A failed read is reported in out and leaves the write intact: the savepoint
+// keeps a failed statement from aborting the transaction. Only a transaction
+// that can no longer be used is returned as an error.
+func (d *DB) readOrgPIIPolicyTx(ctx context.Context, tx Querier, encKey []byte, orgID string, out *PIIOrgRead) error {
+	*out = PIIOrgRead{}
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT pii_org_read"); err != nil {
+		return fmt.Errorf("savepoint: %w", err)
+	}
+	q := d.newQueryArgs()
+	query := "SELECT " + piiPolicyColumns + " FROM pii_policies WHERE " + piiScopeWhere(q, PIIScopeOrg, orgID, "")
+	p, err := scanPIIPolicy(tx.QueryRowContext(ctx, query, q.args...), encKey)
+	switch {
+	case err == nil:
+		out.Policy = p
+	case !errors.Is(err, sql.ErrNoRows):
+		out.Err = fmt.Errorf("organization policy: %w", translateError(err))
+		if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT pii_org_read"); rbErr != nil {
+			return fmt.Errorf("rollback to savepoint: %w", rbErr)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT pii_org_read"); err != nil {
+		return fmt.Errorf("release savepoint: %w", err)
+	}
+	return nil
 }
 
 // readPIIPolicyTx reads the live policy id inside the write transaction, so
@@ -314,7 +358,7 @@ func (d *DB) GetTeamPIIPolicy(ctx context.Context, encKey []byte, teamID string)
 // when there is none. Otherwise it deletes only the expected row at the
 // expected version and returns ErrConflict when that is no longer live.
 func (d *DB) DeleteOrgPIIPolicy(ctx context.Context, orgID string, expected *PIIPolicyRow) error {
-	return d.deletePIIPolicy(ctx, "DeleteOrgPIIPolicy "+orgID, PIIScopeOrg, orgID, "", expected)
+	return d.deletePIIPolicy(ctx, d.sql, "DeleteOrgPIIPolicy "+orgID, PIIScopeOrg, orgID, "", expected)
 }
 
 // DeleteTeamPIIPolicy soft-deletes the policy of a team. With a nil expected it
@@ -322,12 +366,30 @@ func (d *DB) DeleteOrgPIIPolicy(ctx context.Context, orgID string, expected *PII
 // Otherwise it deletes only the expected row at the expected version and
 // returns ErrConflict when that is no longer live.
 func (d *DB) DeleteTeamPIIPolicy(ctx context.Context, teamID string, expected *PIIPolicyRow) error {
-	return d.deletePIIPolicy(ctx, "DeleteTeamPIIPolicy "+teamID, PIIScopeTeam, "", teamID, expected)
+	return d.deletePIIPolicy(ctx, d.sql, "DeleteTeamPIIPolicy "+teamID, PIIScopeTeam, "", teamID, expected)
+}
+
+// DeleteTeamPIIPolicyReadingOrg is DeleteTeamPIIPolicy and additionally
+// returns the policy of the organization orgID as the delete transaction saw
+// it.
+func (d *DB) DeleteTeamPIIPolicyReadingOrg(ctx context.Context, encKey []byte, orgID, teamID string, expected *PIIPolicyRow) (PIIOrgRead, error) {
+	op := "DeleteTeamPIIPolicyReadingOrg " + teamID
+	var org PIIOrgRead
+	err := d.WithTx(ctx, func(tx Querier) error {
+		if err := d.readOrgPIIPolicyTx(ctx, tx, encKey, orgID, &org); err != nil {
+			return fmt.Errorf("%s: %w", op, err)
+		}
+		return d.deletePIIPolicy(ctx, tx, op, PIIScopeTeam, "", teamID, expected)
+	})
+	if err != nil {
+		return PIIOrgRead{}, err
+	}
+	return org, nil
 }
 
 // deletePIIPolicy soft-deletes the live policy of a scope. The expectation is
 // part of the UPDATE, so the comparison and the delete are one statement.
-func (d *DB) deletePIIPolicy(ctx context.Context, op, scope, orgID, teamID string, expected *PIIPolicyRow) error {
+func (d *DB) deletePIIPolicy(ctx context.Context, db Querier, op, scope, orgID, teamID string, expected *PIIPolicyRow) error {
 	now := FormatTimestamp(time.Now())
 	q := d.newQueryArgs()
 	query := "UPDATE pii_policies SET deleted_at = " + q.bind(now) + ", updated_at = " + q.bind(now) +
@@ -335,7 +397,7 @@ func (d *DB) deletePIIPolicy(ctx context.Context, op, scope, orgID, teamID strin
 	if expected != nil {
 		query += " AND id = " + q.bind(expected.ID) + " AND version = " + q.bind(expected.Version)
 	}
-	res, err := d.sql.ExecContext(ctx, query, q.args...)
+	res, err := db.ExecContext(ctx, query, q.args...)
 	if err != nil {
 		return fmt.Errorf("%s: %w", op, translateError(err))
 	}

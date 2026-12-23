@@ -28,6 +28,8 @@ export interface AuditLogResponse {
   data: AuditEvent[]
   has_more: boolean
   cursor?: string
+  /** Whether this instance records admin actions now, decided at startup. */
+  recording: boolean
 }
 
 /** Audit log page plus the time window it was fetched with. */
@@ -39,8 +41,11 @@ export interface AuditLogParams {
   orgId: string
   resourceType: string
   action: string
-  /** Range descriptor, resolved to a fresh window on every fetch of page 1. */
-  range: UsageRange
+  /**
+   * Range descriptor, resolved to a fresh window on every fetch of page 1.
+   * 'all' sends no time window.
+   */
+  range: UsageRange | 'all'
   /** Window of page 1, required while paging with a cursor so pages stay consistent. */
   frozenWindow?: AuditWindow | null
   limit: number
@@ -58,13 +63,13 @@ export function useAuditLog(params: AuditLogParams) {
       ? ['audit-log', orgId, resourceType, action, 'window', pinned.from, pinned.to, limit, cursor]
       : ['audit-log', orgId, resourceType, action, range, limit, cursor],
     queryFn: async ({ signal }): Promise<AuditLogPage> => {
-      const window = pinned ?? resolveRange(range)
+      const window = pinned ?? (range === 'all' ? { from: '', to: '' } : resolveRange(range))
       const query = new URLSearchParams({ org_id: orgId, limit: String(limit) })
       if (cursor) query.set('cursor', cursor)
       if (resourceType) query.set('resource_type', resourceType)
       if (action) query.set('action', action)
-      query.set('from', window.from)
-      query.set('to', window.to)
+      if (window.from) query.set('from', window.from)
+      if (window.to) query.set('to', window.to)
       const res = await apiClient<AuditLogResponse>(`/audit-logs?${query.toString()}`, { signal })
       return { ...res, window }
     },

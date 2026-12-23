@@ -37,6 +37,10 @@ type auditListResponse struct {
 	// Cursor is the ID of the last event in this page. Pass it as the ?cursor
 	// query parameter on the next request to retrieve the following page.
 	Cursor string `json:"cursor,omitempty"`
+	// Recording says whether this process records admin actions now. It is
+	// decided at startup, so it can differ from what the current license
+	// includes.
+	Recording bool `json:"recording"`
 }
 
 // ListAuditLogs handles GET /api/v1/audit-logs.
@@ -44,7 +48,7 @@ type auditListResponse struct {
 // All other roles receive 403.
 //
 // @Summary      List audit logs
-// @Description  Returns a paginated list of audit log events, ordered newest-first. system_admin can filter by any org_id; org_admin is scoped to their own org. Use the returned cursor value as the ?cursor query parameter to retrieve the next page.
+// @Description  Returns a paginated list of audit log events, ordered newest-first. system_admin can filter by any org_id; org_admin is scoped to their own org. Use the returned cursor value as the ?cursor query parameter to retrieve the next page. Reading does not need the audit_logs license feature. recording says whether this instance records admin actions now.
 // @Tags         Audit
 // @Produce      json
 // @Security     BearerAuth
@@ -174,6 +178,8 @@ func (h *Handler) ListAuditLogs(c fiber.Ctx) error {
 	resp := auditListResponse{
 		Data:    make([]auditEventResponse, 0, len(result.Events)),
 		HasMore: result.HasMore,
+
+		Recording: h.AuditLogger != nil,
 	}
 	for _, ev := range result.Events {
 		var actorName string

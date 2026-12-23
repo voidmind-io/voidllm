@@ -412,3 +412,52 @@ func TestDeletePIIPolicyExpectedRow(t *testing.T) {
 		}
 	})
 }
+
+// A team write returns the organization policy its transaction saw, and an
+// organization policy that cannot be read does not fail it.
+func TestPIIPolicyTeamWriteReadsOrgPolicy(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		key := piiTestKey()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "Org", Slug: "pii-read-org"})
+		team := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "Team", Slug: "pii-read-team"})
+		params := PutPIIPolicyParams{Scope: PIIScopeTeam, OrgID: org.ID, TeamID: team.ID, Policy: piipolicy.Policy{Enabled: boolPtr(true)}}
+		put := func() (*PIIOrgRead, *PIIPolicy) {
+			t.Helper()
+			params.OrgRead = &PIIOrgRead{}
+			got, err := d.PutPIIPolicy(ctx, key, params)
+			if err != nil {
+				t.Fatalf("PutPIIPolicy: %v", err)
+			}
+			params.ExpectedID, params.ExpectedVersion = got.ID, got.Version
+			return params.OrgRead, got
+		}
+
+		if read, _ := put(); read.Policy != nil || read.Err != nil {
+			t.Errorf("without an org policy: %+v", read)
+		}
+		orgPolicy, err := d.PutPIIPolicy(ctx, key, PutPIIPolicyParams{Scope: PIIScopeOrg, OrgID: org.ID, Policy: piipolicy.Policy{Enabled: boolPtr(true)}})
+		if err != nil {
+			t.Fatalf("put org policy: %v", err)
+		}
+		if read, _ := put(); read.Err != nil || read.Policy == nil || read.Policy.ID != orgPolicy.ID {
+			t.Errorf("with an org policy: %+v", read)
+		}
+
+		if _, err := d.sql.ExecContext(ctx, "UPDATE pii_policies SET terms_encrypted = 'broken' WHERE scope = 'org'"); err != nil {
+			t.Fatalf("break org policy: %v", err)
+		}
+		read, stored := put()
+		if read.Policy != nil || !errors.Is(read.Err, ErrPIIPolicyUnreadable) {
+			t.Errorf("unreadable org policy: %+v", read)
+		}
+		row := &PIIPolicyRow{ID: stored.ID, Version: stored.Version}
+		deleted, err := d.DeleteTeamPIIPolicyReadingOrg(ctx, key, org.ID, team.ID, row)
+		if err != nil || !errors.Is(deleted.Err, ErrPIIPolicyUnreadable) {
+			t.Errorf("delete = %+v, %v", deleted, err)
+		}
+		if _, err := d.DeleteTeamPIIPolicyReadingOrg(ctx, key, org.ID, team.ID, row); !errors.Is(err, ErrConflict) {
+			t.Errorf("second delete: %v, want ErrConflict", err)
+		}
+	})
+}

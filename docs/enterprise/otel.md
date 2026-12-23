@@ -25,8 +25,27 @@ settings:
 |---|---|
 | `proxy.handle` | Root span covering the entire proxy request lifecycle |
 | `proxy.upstream` | Child span measuring time-to-first-byte from the LLM provider |
+| `pii.filter` | Child span of `proxy.handle` covering the [PII filter](../security/pii.md) of a request |
 
 Attributes include: model name, provider, status code, token counts, duration, and request ID.
+
+## PII filter span
+
+`pii.filter` appears on a request to which the [PII filter](../security/pii.md) applies, once per request however many deployments and fallback models are tried. It covers chat, `/v1/messages` and `/v1/responses`; the Playground preview has no span. Its duration is the time spent pseudonymizing the request body, checking it when the request is refused over its content, or compiling the policy when that fails.
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `pii.result` | string | `masked` (at least one value replaced), `clean` (nothing to replace) or `refused` |
+| `pii.error_code` | string | Only when refused: the error code of the API, such as `pii_policy`, `pii_detector_unavailable`, `attachments_not_anonymizable` or `token_input_not_anonymizable` |
+| `pii.policy_level` | string | The most specific level of the policy: `global`, `org` or `team` |
+| `pii.replacements.<type>` | int | Replaced values by type in the first request built for an upstream, the same count the statistics use, repeats included: `name`, `org`, `location`, `email`, `phone`, `iban`, `credit_card`, `tax_id`, `ip_address`, `national_id`, `custom`, `other`. Not set when refused |
+| `pii.name_recognition.ran` | bool | Whether model based name recognition was asked |
+| `pii.name_recognition.duration_ms` | float | Only when it ran |
+| `pii.name_recognition.cache` | string | Only when it ran and had text to check: `hit` (every text came from the cache) or `miss` |
+
+A field that is dropped before forwarding (`drop_params`, provider translation) is not counted. A refusal sets the span status to error with the error code as description. If the filter itself crashes, the status is `pii_filter_failed` and there is no `pii.result`. A refused span does not mean the request failed: a fallback to a private model may still have answered it.
+
+The span carries no value, pseudonym, field name, term, model output or other text of the request. With tracing off, or for a request that is not sampled, nothing is collected.
 
 ## Trace Propagation
 

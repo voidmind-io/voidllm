@@ -2,11 +2,14 @@ package apierror_test
 
 import (
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
+	"github.com/valyala/fasthttp"
+
 	"github.com/voidmind-io/voidllm/internal/apierror"
 )
 
@@ -144,5 +147,32 @@ func TestRequestIDFromCtx_NoMiddleware(t *testing.T) {
 
 	if capturedID != "" {
 		t.Errorf("RequestIDFromCtx without middleware = %q, want empty string", capturedID)
+	}
+}
+
+// The ID taken from the client header outlives the request in usage and audit
+// events, so it must not be a view of the header buffer.
+func TestRequestIDMiddleware_IDSurvivesContextReuse(t *testing.T) {
+	t.Parallel()
+	var got []string
+	app := fiber.New()
+	app.Use(apierror.RequestIDMiddleware())
+	app.Get("/", func(c fiber.Ctx) error {
+		got = append(got, apierror.RequestIDFromCtx(c))
+		return nil
+	})
+	handle := app.Handler()
+
+	ids := []string{"11111111-1111-7111-8111-111111111111", "22222222-2222-7222-8222-222222222222"}
+	fctx := &fasthttp.RequestCtx{}
+	for _, id := range ids {
+		fctx.Request.Reset()
+		fctx.Response.Reset()
+		fctx.Request.SetRequestURI("/")
+		fctx.Request.Header.Set("X-Request-Id", id)
+		handle(fctx)
+	}
+	if !slices.Equal(got, ids) {
+		t.Errorf("kept IDs = %v, want %v", got, ids)
 	}
 }

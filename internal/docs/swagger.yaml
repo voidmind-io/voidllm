@@ -352,6 +352,12 @@ definitions:
         type: array
       has_more:
         type: boolean
+      recording:
+        description: |-
+          Recording says whether this process records admin actions now. It is
+          decided at startup, so it can differ from what the current license
+          includes.
+        type: boolean
     type: object
   internal_api_admin.availableModelsResponse:
     properties:
@@ -1288,6 +1294,16 @@ definitions:
           OTel, Redis) were enabled at startup and a restart is needed to disable them
           after the license expired.
         type: boolean
+      restart_required_for:
+        description: |-
+          RestartRequiredFor lists the features that are configured and now
+          licensed but do not run until VoidLLM is restarted: audit_logs,
+          otel_tracing, sso_oidc and multi_instance. Only system admins receive
+          it; the field is absent for other roles and an empty list when nothing
+          is waiting.
+        items:
+          type: string
+        type: array
       trial:
         description: Trial is true when the license is a time-limited trial.
         type: boolean
@@ -2763,6 +2779,14 @@ definitions:
       message:
         description: Message is a human-readable confirmation of the activation.
         type: string
+      restart_required_for:
+        description: |-
+          RestartRequiredFor lists the features that are configured and now
+          licensed but do not run until VoidLLM is restarted: audit_logs,
+          otel_tracing, sso_oidc and multi_instance. Empty when none.
+        items:
+          type: string
+        type: array
       status:
         description: Status is always "saved" on a successful activation.
         type: string
@@ -3620,7 +3644,8 @@ paths:
       description: Returns a paginated list of audit log events, ordered newest-first.
         system_admin can filter by any org_id; org_admin is scoped to their own org.
         Use the returned cursor value as the ?cursor query parameter to retrieve the
-        next page.
+        next page. Reading does not need the audit_logs license feature. recording
+        says whether this instance records admin actions now.
       parameters:
       - description: Organization ID
         in: query

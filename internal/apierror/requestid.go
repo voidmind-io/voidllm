@@ -2,6 +2,7 @@ package apierror
 
 import (
 	"context"
+	"strings"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
@@ -21,7 +22,10 @@ type goCtxKey struct{}
 // X-Request-Id header, that value is used instead.
 func RequestIDMiddleware() fiber.Handler {
 	return func(c fiber.Ctx) error {
-		id := c.Get("X-Request-Id")
+		// Cloned: the ID goes into usage and audit events and into the request
+		// context, all of which may outlive the request buffer the header
+		// value points into.
+		id := strings.Clone(c.Get("X-Request-Id"))
 		if _, err := uuid.Parse(id); err != nil {
 			v7, err := uuid.NewV7()
 			if err != nil {

@@ -26,6 +26,10 @@ type setLicenseResponse struct {
 	Message string `json:"message"`
 	// License contains the parsed details of the accepted license.
 	License licenseDetail `json:"license"`
+	// RestartRequiredFor lists the features that are configured and now
+	// licensed but do not run until VoidLLM is restarted: audit_logs,
+	// otel_tracing, sso_oidc and multi_instance. Empty when none.
+	RestartRequiredFor []string `json:"restart_required_for"`
 }
 
 // licenseDetail carries the plan, features, and expiry extracted from a
@@ -103,6 +107,27 @@ type licenseResponse struct {
 	// of the license at startup, and the current license now includes
 	// multi-instance support, so a restart activates Redis.
 	RedisRestartRequired bool `json:"redis_restart_required"`
+	// RestartRequiredFor lists the features that are configured and now
+	// licensed but do not run until VoidLLM is restarted: audit_logs,
+	// otel_tracing, sso_oidc and multi_instance. Only system admins receive
+	// it; the field is absent for other roles and an empty list when nothing
+	// is waiting.
+	RestartRequiredFor *[]string `json:"restart_required_for,omitempty"`
+}
+
+// restartRequiredFor lists the features that are configured and licensed by
+// lic but were not wired at startup for lack of a license.
+func (h *Handler) restartRequiredFor(lic license.License) []string {
+	out := []string{}
+	for _, f := range h.SkippedAtStartup {
+		if lic.HasFeature(f) {
+			out = append(out, f)
+		}
+	}
+	if h.RedisStatus == RedisStatusUnlicensed && license.MultiInstanceEnabled(lic) {
+		out = append(out, license.FeatureMultiInstance)
+	}
+	return out
 }
 
 // SetLicense handles PUT /api/v1/settings/license.
@@ -226,6 +251,8 @@ func (h *Handler) SetLicense(c fiber.Ctx) error {
 		Status:  "saved",
 		Message: "License activated.",
 		License: detail,
+
+		RestartRequiredFor: h.restartRequiredFor(lic),
 	})
 }
 
@@ -287,6 +314,8 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 		} else {
 			resp.InstanceID = instanceID
 		}
+		pending := h.restartRequiredFor(lic)
+		resp.RestartRequiredFor = &pending
 	}
 
 	if !lic.ExpiresAt().IsZero() {

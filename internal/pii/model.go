@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -389,12 +390,49 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 // detect runs the model on texts, with the per-request options of a policy
 // filter when the detector accepts them.
 func (f *Filter) detect(ctx context.Context, texts []string) ([][]ner.Span, error) {
-	if f.detectOpts != nil {
+	var stats *ner.DetectStats
+	if names := f.names; names != nil {
+		stats = &ner.DetectStats{}
+		start := time.Now()
+		defer func() {
+			names.Ran = true
+			names.Duration += time.Since(start)
+			names.CacheHits += stats.CacheHits
+			names.CacheMisses += stats.CacheMisses
+		}()
+	}
+	if f.detectOpts != nil || stats != nil {
 		if sm, ok := f.model.(ScopedModelDetector); ok {
-			return sm.DetectWith(ctx, f.orgID, *f.detectOpts, texts)
+			var opts ner.DetectOptions
+			if f.detectOpts != nil {
+				opts = *f.detectOpts
+			}
+			opts.Stats = stats
+			return sm.DetectWith(ctx, f.orgID, opts, texts)
 		}
 	}
 	return f.model.Detect(ctx, f.orgID, texts)
+}
+
+// NameRecognition says what the model based name recognition did for one
+// filter. It holds no content.
+type NameRecognition struct {
+	// Ran reports whether the model detector was asked.
+	Ran bool
+	// Duration is the time the detector took.
+	Duration time.Duration
+	// CacheHits is the number of distinct texts served from the cache.
+	CacheHits int
+	// CacheMisses is the number of distinct texts that had to be checked.
+	CacheMisses int
+}
+
+// ObserveNames makes f record what name recognition does from now on and
+// returns the record. It is for tracing; a filter that is not observed pays
+// nothing for it.
+func (f *Filter) ObserveNames() *NameRecognition {
+	f.names = &NameRecognition{}
+	return f.names
 }
 
 // minPropagatedRunes is the shortest name that is looked for in the other

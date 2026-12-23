@@ -159,7 +159,7 @@ Any OpenAI-compatible SDK works out of the box - just change the base URL to you
 | Per-org SSO | Each organization gets its own Identity Provider |
 | Auto-provisioning | Users created from allowed email domains |
 | Group sync | OIDC groups mapped to VoidLLM teams |
-| Audit logs | Every admin action, filterable API + UI |
+| Audit logs | Admin actions, filterable API + UI |
 | OpenTelemetry | OTLP/gRPC export, request ID correlation |
 | Multi-instance | Redis-backed rate limits, token and cost budgets across replicas |
 | Support | Dedicated Slack (24h) |

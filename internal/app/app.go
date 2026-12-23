@@ -900,13 +900,18 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		MCPSessionRegistry: mcpSessionRegistry,
 		Redis:              redisClient,
 		AuditLogger:        auditLogger,
-		License:            licHolder,
-		LicenseExpiry:      license.NewExpiryState(startupGated),
-		RedisStatus:        redisStatus,
-		Log:                log,
-		SSOProvider:        ssoProvider,
-		SSOConfig:          cfg.Settings.SSO,
-		LoginThrottle:      loginThrottle,
+		SkippedAtStartup: license.SkippedAtStartup(license.StartupConfig{
+			Audit: cfg.Settings.Audit.Enabled,
+			OTel:  cfg.Settings.OTel.Enabled,
+			SSO:   cfg.Settings.SSO.Enabled,
+		}, lic),
+		License:       licHolder,
+		LicenseExpiry: license.NewExpiryState(startupGated),
+		RedisStatus:   redisStatus,
+		Log:           log,
+		SSOProvider:   ssoProvider,
+		SSOConfig:     cfg.Settings.SSO,
+		LoginThrottle: loginThrottle,
 	}
 	// Per-user OAuth sign-in for MCP servers with auth type oauth_user. The
 	// service talks to authorization servers through an SSRF-safe client and

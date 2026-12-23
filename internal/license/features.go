@@ -6,8 +6,9 @@ package license
 // Feature name constants used throughout VoidLLM to gate enterprise
 // functionality. Each constant matches the claim stored in the JWT.
 const (
-	// FeatureAuditLogs enables the async audit-log subsystem and the
-	// GET /api/v1/audit-logs endpoint.
+	// FeatureAuditLogs enables recording audit events. It does not gate
+	// GET /api/v1/audit-logs: records written under a license stay readable
+	// after it ends, so a customer keeps access to their own history.
 	FeatureAuditLogs = "audit_logs"
 
 	// FeatureOTelTracing enables OpenTelemetry trace export.
@@ -92,6 +93,37 @@ func EntitledFeatures(lic License) []string {
 	out := lic.Features()
 	if MultiInstanceEnabled(lic) && !lic.HasFeature(FeatureMultiInstance) {
 		out = append(out[:len(out):len(out)], FeatureMultiInstance)
+	}
+	return out
+}
+
+// StartupConfig says which features that are only wired at startup the
+// configuration asks for. Redis is not part of it: whether it was skipped for
+// lack of a license is known from the connection status.
+type StartupConfig struct {
+	// Audit reports whether audit logging is configured.
+	Audit bool
+	// OTel reports whether OpenTelemetry tracing is configured.
+	OTel bool
+	// SSO reports whether SSO/OIDC is configured.
+	SSO bool
+}
+
+// SkippedAtStartup returns the features of cfg that startup left unwired
+// because lic did not include them.
+func SkippedAtStartup(cfg StartupConfig, lic License) []string {
+	var out []string
+	for _, f := range []struct {
+		configured bool
+		feature    string
+	}{
+		{cfg.Audit, FeatureAuditLogs},
+		{cfg.OTel, FeatureOTelTracing},
+		{cfg.SSO, FeatureSSOOIDC},
+	} {
+		if f.configured && !lic.HasFeature(f.feature) {
+			out = append(out, f.feature)
+		}
 	}
 	return out
 }

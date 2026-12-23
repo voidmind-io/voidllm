@@ -35,7 +35,7 @@ import (
 var piiTestSecret = []byte("pii-test-secret-32bytes-00000000")
 
 // newTestPIIEngine returns a PII Engine backed by the DefaultPatterns detector.
-func newTestPIIEngine(t *testing.T) *pii.Engine {
+func newTestPIIEngine(t testing.TB) *pii.Engine {
 	t.Helper()
 	d, err := pii.NewRegexDetector(pii.DefaultPatterns())
 	if err != nil {

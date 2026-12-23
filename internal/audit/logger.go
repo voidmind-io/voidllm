@@ -64,8 +64,11 @@ func (l *Logger) Stop() {
 
 // Log enqueues an event for async persistence. It is non-blocking: if the
 // internal buffer is full the event is silently dropped rather than blocking
-// the caller, keeping the admin API responsive under flush pressure.
+// the caller, keeping the admin API responsive under flush pressure. The
+// strings of the event are copied, so a caller may pass values that are only
+// valid while it handles its request.
 func (l *Logger) Log(event Event) {
+	event.detach()
 	select {
 	case l.events <- event:
 	default:

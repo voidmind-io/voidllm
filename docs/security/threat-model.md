@@ -75,7 +75,7 @@ A self-hosted proxy between your applications and LLM providers, with an organiz
 | Malicious or buggy MCP server | Per-server access control, tool blocklists, SSRF guard, response size limits | A server you register is trusted with the data you send to it |
 | Malicious Code Mode script | WASM sandbox, no network, time limit, call limit, empty read-only filesystem | See the limits below |
 | Misuse of the bootstrap admin key | `VOIDLLM_ADMIN_KEY` only triggers bootstrap. The real key is printed once on first start | The printed credentials must be stored safely by the operator |
-| Insider with admin rights | Audit log of admin actions (Enterprise) | Without the license there is no audit log |
+| Insider with admin rights | Audit log of admin actions (Enterprise) | Without the license no new entries are recorded. Entries are queued in memory before they are written and can be lost on a full queue, a failed database write or a crash |
 
 ## Known limits
 

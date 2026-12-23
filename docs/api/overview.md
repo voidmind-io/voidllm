@@ -240,6 +240,8 @@ Rotating a key carries its daily and monthly token and cost budget over to the n
 |---|---|
 | `GET` | `/api/v1/audit-logs` |
 
+Recording needs the `audit_logs` license feature. Reading does not, so entries stay available after a license ends. The response field `recording` says whether the instance records now; recording starts and stops only at a restart. PII policy writes appear with `resource_type=pii_policy`, see [Audit Logging](../enterprise/audit.md#pii-policy-changes).
+
 ### Other routes
 
 These are registered in `internal/api/admin/routes.go`. Most of them are in the [OpenAPI spec](swagger.yaml) too, which is generated from the handler annotations. A few are not annotated yet and appear only here and in `routes.go`: `GET /api/v1/orgs/:org_id/available-mcp-servers`, `GET /api/v1/system/update-check` and the MCP transport routes. The spec is otherwise the complete reference:
@@ -251,7 +253,7 @@ These are registered in `internal/api/admin/routes.go`. Most of them are in the 
 - PII policies (Pro): `GET`, `PUT` and `DELETE` on `/api/v1/orgs/:org_id/pii-policy` and `/api/v1/teams/:team_id/pii-policy`, and `GET` on `.../pii-policy/effective`. `PUT` and `DELETE` accept `If-Match` with the `revision` of a previous read and answer `409 pii_policy_conflict` when the policy changed; without it the last write wins. Responses also carry `model_detection`. See [Per-organization and per-team policies](../security/pii.md#per-organization-and-per-team-policies-pro).
 - PII statistics (Pro): `GET /api/v1/orgs/:org_id/pii/stats` (org admin) and `GET /api/v1/teams/:team_id/pii/stats` (team admin), with `from`, `to` and `group_by`. Counts only. See [Statistics](../security/pii.md#statistics).
 - PII data protection report (Pro): `GET /api/v1/orgs/:org_id/pii/report` and `.../report.csv` (org admin), with `from` and `to`. See [Data protection report](#data-protection-report).
-- License: `GET /api/v1/license` and `PUT /api/v1/settings/license`.
+- License: `GET /api/v1/license` and `PUT /api/v1/settings/license`. Audit logs, OpenTelemetry tracing, SSO and Redis are started only at startup. `restart_required_for` lists those that are configured and now licensed but not running until a restart (`audit_logs`, `otel_tracing`, `sso_oidc`, `multi_instance`, or an empty list). `PUT` always returns it; `GET` returns it to system admins only.
 - `GET /api/v1/system/update-check` for the cached update status, open to any authenticated key.
 
 ### Playground PII preview
