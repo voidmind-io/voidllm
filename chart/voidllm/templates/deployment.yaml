@@ -15,12 +15,15 @@ spec:
   replicas: {{ .Values.replicaCount }}
   {{- end }}
   {{- if $nerData.enabled }}
-  # The data directory of the helper belongs to one helper at a time.
+  # The data directory of the helper belongs to one helper at a time, so the
+  # old pod goes before the new one comes. Not type Recreate: a server-side
+  # apply cannot remove the rollingUpdate block the API server defaulted on an
+  # existing Deployment, and refuses the change.
   strategy:
-    type: Recreate
-    # Removes the block the API server defaulted on an existing Deployment,
-    # which it refuses together with Recreate.
-    rollingUpdate: null
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   {{- end }}
   selector:
     matchLabels:

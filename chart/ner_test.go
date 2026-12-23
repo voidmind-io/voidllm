@@ -230,9 +230,11 @@ func TestNERSidecarOptions(t *testing.T) {
 	if at(helper, "resources", "limits", "nvidia.com/gpu") == nil {
 		t.Error("extra resources are missing")
 	}
-	strategy, _ := at(one(t, docs, "Deployment"), "spec", "strategy").(map[string]any)
-	if rolling, ok := strategy["rollingUpdate"]; strategy["type"] != "Recreate" || !ok || rolling != nil {
-		t.Errorf("strategy = %v, want Recreate with rollingUpdate: null", strategy)
+	// Recreate would fail a server-side apply over an existing Deployment.
+	strategy := at(one(t, docs, "Deployment"), "spec", "strategy")
+	if at(strategy, "type") != "RollingUpdate" || at(strategy, "rollingUpdate", "maxSurge") != 0 ||
+		at(strategy, "rollingUpdate", "maxUnavailable") != 1 {
+		t.Errorf("strategy = %v, want maxSurge 0", strategy)
 	}
 	var claims []any
 	for _, pvc := range docs["PersistentVolumeClaim"] {

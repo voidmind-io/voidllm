@@ -120,7 +120,7 @@ curl --cacert ca.crt https://ner.example.internal:8443/v1/detect \
 
 ### Data directory
 
-`/data` holds the instance ID, the license key in force, the time of the last heartbeat (in `state.json`, mode `0600`) and the downloaded model. See [Removing a license](#removing-a-license). **It belongs to one helper alone:** do not mount the same volume into two. Without a writable volume the helper still runs, keeps the state in memory and says so in the log; a new container then downloads the model again, appears as a new helper in the portal and starts from the configured key.
+`/data` holds the instance ID, the license key in force, the time of the last heartbeat (in `state.json`, mode `0600`) and the downloaded model. See [Removing a license](#removing-a-license). **It belongs to one helper alone:** do not mount the same volume into two. A helper that finds the directory locked waits up to 30 seconds for the one that is stopping, and then keeps its state in memory only. Without a writable volume the helper still runs, keeps the state in memory and says so in the log; a new container then downloads the model again, appears as a new helper in the portal and starts from the configured key.
 
 ### Removing a license
 

@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/voidmind-io/voidllm/internal/license"
 )
@@ -40,6 +41,14 @@ const MaxSize = 64 << 10
 
 var _ license.SettingsReadWriter = (*Store)(nil)
 
+// lockWait is how long Open waits for the lock of another process. A rolling
+// update starts the new helper while the old one is still stopping, which
+// takes up to the 20 seconds its requests and model load are given.
+const lockWait = 30 * time.Second
+
+// lockRetry is the pause between two attempts to take the lock.
+const lockRetry = 200 * time.Millisecond
+
 var errTooLarge = fmt.Errorf("state is larger than %d bytes", MaxSize)
 
 // Store holds the settings. It is safe for concurrent use.
@@ -56,12 +65,17 @@ type Store struct {
 
 // Open reads the state in dir and locks it against other processes. A missing
 // dir is created when its parent exists. When dir cannot be created or written
-// to, or is locked, one warning is logged and the returned store keeps
-// everything in memory. A file that cannot be parsed or is too large is
+// to, or stays locked for lockWait or until ctx ends, one warning is logged and
+// the returned store keeps everything in memory. A file that cannot be parsed or is too large is
 // renamed to CorruptFileName and the store starts empty.
-func Open(dir string, log *slog.Logger) *Store {
+func Open(ctx context.Context, dir string, log *slog.Logger) *Store {
+	return openWithin(ctx, dir, log, lockWait)
+}
+
+// openWithin is Open with the time to wait for the lock.
+func openWithin(ctx context.Context, dir string, log *slog.Logger, wait time.Duration) *Store {
 	s := &Store{values: map[string]string{}, rename: os.Rename}
-	if err := s.open(dir, log); err != nil {
+	if err := s.open(ctx, dir, log, wait); err != nil {
 		log.LogAttrs(context.Background(), slog.LevelWarn,
 			"data directory is not usable, state is kept in memory only and lost at restart; mount a writable volume there",
 			slog.String("dir", dir), slog.String("error", err.Error()))
@@ -77,7 +91,7 @@ func (s *Store) Persistent() bool {
 	return s.dir != ""
 }
 
-func (s *Store) open(dir string, log *slog.Logger) (err error) {
+func (s *Store) open(ctx context.Context, dir string, log *slog.Logger, wait time.Duration) (err error) {
 	// Only the last element is created: a missing parent is more likely a
 	// wrong path or an absent volume than a directory to make.
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -103,8 +117,8 @@ func (s *Store) open(dir string, log *slog.Logger) (err error) {
 			err = errors.Join(err, lock.Close())
 		}
 	}()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("another process holds the state lock: %w", err)
+	if err := takeLock(ctx, lock, log, wait); err != nil {
+		return err
 	}
 	// The lock file may be left over in a directory that became read-only.
 	probe, err := os.CreateTemp(dir, tempPattern)
@@ -133,6 +147,30 @@ func (s *Store) open(dir string, log *slog.Logger) (err error) {
 	}
 	s.dir, s.lock = dir, lock
 	return nil
+}
+
+// takeLock takes the exclusive lock on f, trying again while another process
+// holds it, for at most wait.
+func takeLock(ctx context.Context, f *os.File, log *slog.Logger, wait time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	for waiting := false; ; waiting = true {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return fmt.Errorf("lock state: %w", err)
+		}
+		if !waiting {
+			log.LogAttrs(ctx, slog.LevelInfo, "another process holds the state lock, waiting for it")
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("another process holds the state lock: %w", err)
+		case <-time.After(lockRetry):
+		}
+	}
 }
 
 var errCorrupt = errors.New("damaged state file")

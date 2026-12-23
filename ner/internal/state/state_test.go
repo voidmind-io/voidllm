@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/voidmind-io/voidllm/internal/license"
 )
@@ -16,7 +17,7 @@ import (
 func open(t *testing.T, dir string) (*Store, *bytes.Buffer) {
 	t.Helper()
 	logs := &bytes.Buffer{}
-	s := Open(dir, slog.New(slog.NewJSONHandler(logs, nil)))
+	s := openWithin(context.Background(), dir, slog.New(slog.NewJSONHandler(logs, nil)), 100*time.Millisecond)
 	t.Cleanup(func() {
 		if err := s.Close(); err != nil {
 			t.Error(err)
@@ -259,5 +260,51 @@ func TestSizeIsBounded(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(dir, FileName))
 	if err != nil || string(data) != `{"k":"v"}` {
 		t.Errorf("file = %.40s %v", data, err)
+	}
+}
+
+// A new helper takes over the state of one that is still stopping.
+func TestOpenWaitsForTheLock(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	log := slog.New(slog.DiscardHandler)
+	old := Open(context.Background(), dir, log)
+	if err := old.SetSetting(context.Background(), "instance_id", "kept"); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan error, 1)
+	time.AfterFunc(2*lockRetry, func() { closed <- old.Close() })
+	s := openWithin(context.Background(), dir, log, 4*time.Second)
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if v, err := s.GetSetting(context.Background(), "instance_id"); !s.Persistent() || err != nil || v != "kept" {
+		t.Errorf("persistent = %v, instance_id = %q, err = %v", s.Persistent(), v, err)
+	}
+}
+
+func TestOpenStopsWaitingWhenCanceled(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	log := slog.New(slog.DiscardHandler)
+	old := Open(context.Background(), dir, log)
+	defer func() {
+		if err := old.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	if s := Open(ctx, dir, log); s.Persistent() {
+		t.Error("took a held lock")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("waited %s after cancel", d)
 	}
 }

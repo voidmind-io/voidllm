@@ -234,7 +234,8 @@ pii:
       # model again, shows up as a new helper in the customer portal and starts
       # from the license key in the Secret. A volume belongs to one helper
       # alone, so it cannot be combined with more than one replica, and the
-      # Deployment then uses the Recreate strategy.
+      # Deployment then stops the old pod before it starts the new one
+      # (maxSurge 0), with a short interruption at every upgrade.
       persistence:
         enabled: false
         # -- Use an existing claim instead of creating one
