@@ -380,13 +380,15 @@ func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams)
 // It returns ErrConflict when a legacy row occupies the tombstone value; rename that row to resolve.
 func (d *DB) DeleteUser(ctx context.Context, id string) error {
 	return d.WithTx(ctx, func(q Querier) error {
-		return d.deleteUser(ctx, q, id)
+		_, err := d.deleteUser(ctx, q, id)
+		return err
 	})
 }
 
 // deleteUser soft-deletes the user row using q and applies the tombstone
-// rules documented on DeleteUser.
-func (d *DB) deleteUser(ctx context.Context, q Querier, id string) error {
+// rules documented on DeleteUser. It returns the user's personal MCP servers,
+// which are deleted with the user, as they were before.
+func (d *DB) deleteUser(ctx context.Context, q Querier, id string) ([]MCPServer, error) {
 	p := d.dialect.Placeholder
 	// On PostgreSQL the UPDATE below takes the user row lock first, which
 	// waits for any in-flight personal MCP server create (it holds the row
@@ -400,39 +402,44 @@ func (d *DB) deleteUser(ctx context.Context, q Querier, id string) error {
 	if err != nil {
 		translated := translateError(err)
 		if errors.Is(translated, ErrConflict) {
-			return fmt.Errorf("DeleteUser %s: legacy row occupies tombstone value: %w", id, ErrConflict)
+			return nil, fmt.Errorf("DeleteUser %s: legacy row occupies tombstone value: %w", id, ErrConflict)
 		}
-		return fmt.Errorf("DeleteUser %s: %w", id, translated)
+		return nil, fmt.Errorf("DeleteUser %s: %w", id, translated)
 	}
 
 	n, err := result.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("DeleteUser %s rows affected: %w", id, err)
+		return nil, fmt.Errorf("DeleteUser %s rows affected: %w", id, err)
 	}
 	if n == 0 {
-		return fmt.Errorf("DeleteUser %s: %w", id, ErrNotFound)
+		return nil, fmt.Errorf("DeleteUser %s: %w", id, ErrNotFound)
 	}
 
 	// The user's personal MCP servers go with the user, in the same statement
 	// scope as the soft delete.
-	if err := d.deletePersonalMCPServers(ctx, q, id, ""); err != nil {
-		return fmt.Errorf("DeleteUser %s: %w", id, err)
+	servers, err := d.deletePersonalMCPServers(ctx, q, id, "")
+	if err != nil {
+		return nil, fmt.Errorf("DeleteUser %s: %w", id, err)
 	}
 
-	return nil
+	return servers, nil
 }
 
 // DeleteUserAndCleanup soft-deletes the user (see DeleteUser), removes all of
 // the user's org and team memberships, soft-deletes the user's user keys and
 // hard-deletes their session keys, all in one transaction. Service-account
 // keys and team keys created by the user are not touched. It returns the key
-// hashes of every deleted key so the caller can evict them from caches, and
-// the same errors as DeleteUser.
-func (d *DB) DeleteUserAndCleanup(ctx context.Context, id string) ([]string, error) {
+// hashes of every deleted key so the caller can evict them from caches, the
+// deleted personal MCP servers as they were before, and the same errors as
+// DeleteUser.
+func (d *DB) DeleteUserAndCleanup(ctx context.Context, id string) ([]string, []MCPServer, error) {
 	p := d.dialect.Placeholder
 	var hashes []string
+	var servers []MCPServer
 	err := d.WithTx(ctx, func(q Querier) error {
-		if err := d.deleteUser(ctx, q, id); err != nil {
+		var err error
+		servers, err = d.deleteUser(ctx, q, id)
+		if err != nil {
 			return err
 		}
 		for _, table := range []string{"org_memberships", "team_memberships"} {
@@ -486,9 +493,9 @@ func (d *DB) DeleteUserAndCleanup(ctx context.Context, id string) ([]string, err
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("DeleteUserAndCleanup %s: %w", id, err)
+		return nil, nil, fmt.Errorf("DeleteUserAndCleanup %s: %w", id, err)
 	}
-	return hashes, nil
+	return hashes, servers, nil
 }
 
 // GetUserPasswordHash retrieves the user ID and bcrypt password hash for login

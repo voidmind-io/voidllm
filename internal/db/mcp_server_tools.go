@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -24,7 +26,8 @@ type MCPServerTool struct {
 
 // UpsertServerTools replaces the full tool set for the given server in a single
 // transaction. All existing rows for server_id are deleted before the new tools
-// are inserted, making this a full cache refresh operation.
+// are inserted, making this a full cache refresh operation. It writes nothing
+// for a deleted server.
 func (d *DB) UpsertServerTools(ctx context.Context, serverID string, tools []MCPServerTool) error {
 	p := d.dialect.Placeholder
 
@@ -33,6 +36,20 @@ func (d *DB) UpsertServerTools(ctx context.Context, serverID string, tools []MCP
 		"VALUES (" + p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", CURRENT_TIMESTAMP)"
 
 	err := d.WithTx(ctx, func(q Querier) error {
+		// The server row first: a deletion either waits for these tools and
+		// removes them, or has completed and nothing is written. A server that
+		// does not exist is left to the insert to report.
+		lock := "SELECT deleted_at FROM mcp_servers WHERE id = " + p(1)
+		if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+			lock += " FOR UPDATE"
+		}
+		var deletedAt sql.NullString
+		if err := q.QueryRowContext(ctx, lock, serverID).Scan(&deletedAt); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("lock mcp server %s: %w", serverID, translateError(err))
+		}
+		if deletedAt.Valid {
+			return nil
+		}
 		if _, execErr := q.ExecContext(ctx, deleteQuery, serverID); execErr != nil {
 			return fmt.Errorf("delete existing tools: %w", translateError(execErr))
 		}
@@ -96,6 +113,7 @@ func (d *DB) ListAllServerTools(ctx context.Context) (map[string][]MCPServerTool
 		" FROM mcp_server_tools t" +
 		" JOIN mcp_servers s ON s.id = t.server_id" +
 		" WHERE s.is_active = 1 AND s.deleted_at IS NULL" +
+		" AND (s.org_id IS NULL OR s.org_id IN (SELECT id FROM organizations WHERE deleted_at IS NULL))" +
 		" AND (s.team_id IS NULL OR s.team_id IN (SELECT id FROM teams WHERE deleted_at IS NULL))" +
 		" ORDER BY t.server_id ASC, t.name ASC"
 

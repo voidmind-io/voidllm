@@ -182,7 +182,7 @@ func TestResolveGroupLabels_Org(t *testing.T) {
 			setup: func(t *testing.T, d *DB) ([]string, map[string]string) {
 				t.Helper()
 				id, label := seedOrgForLabels(t, d, "Deleted Org", "deleted-org-label-1")
-				if err := d.DeleteOrg(context.Background(), id); err != nil {
+				if _, err := d.DeleteOrg(context.Background(), id); err != nil {
 					t.Fatalf("DeleteOrg: %v", err)
 				}
 				return []string{id}, map[string]string{id: label}

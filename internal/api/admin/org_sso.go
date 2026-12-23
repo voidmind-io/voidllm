@@ -236,6 +236,7 @@ func (h *Handler) GetOrgSSOConfig(c fiber.Ctx) error {
 // @Failure      400     {object}  swaggerErrorResponse
 // @Failure      401     {object}  swaggerErrorResponse
 // @Failure      403     {object}  swaggerErrorResponse
+// @Failure      404     {object}  swaggerErrorResponse
 // @Failure      500     {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /orgs/{org_id}/sso [put]
@@ -286,6 +287,9 @@ func (h *Handler) UpsertOrgSSOConfig(c fiber.Ctx) error {
 		GroupClaim:      req.GroupClaim,
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return apierror.NotFound(c, "organization not found")
+		}
 		h.Log.ErrorContext(c.Context(), "upsert org sso config", slog.String("org_id", orgID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to save sso configuration")
 	}

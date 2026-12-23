@@ -314,7 +314,7 @@ func TestDeleteOrg_FreesSlugForReuse(t *testing.T) {
 	ctx := context.Background()
 
 	first := mustCreateOrg(t, d, CreateOrgParams{Name: "First Org", Slug: "reuse-org"})
-	if err := d.DeleteOrg(ctx, first.ID); err != nil {
+	if _, err := d.DeleteOrg(ctx, first.ID); err != nil {
 		t.Fatalf("DeleteOrg(first): %v", err)
 	}
 
@@ -336,7 +336,7 @@ func TestDeleteOrg_MangledSlugHasTombstoneSuffix(t *testing.T) {
 	ctx := context.Background()
 
 	org := mustCreateOrg(t, d, CreateOrgParams{Name: "Mangle Org", Slug: "mangle-org"})
-	if err := d.DeleteOrg(ctx, org.ID); err != nil {
+	if _, err := d.DeleteOrg(ctx, org.ID); err != nil {
 		t.Fatalf("DeleteOrg(): %v", err)
 	}
 
@@ -356,7 +356,7 @@ func TestGetOrgBySlug_AfterDeleteAndRecreate_FindsNewRow(t *testing.T) {
 	ctx := context.Background()
 
 	old := mustCreateOrg(t, d, CreateOrgParams{Name: "Old Org", Slug: "lookup-reuse-org"})
-	if err := d.DeleteOrg(ctx, old.ID); err != nil {
+	if _, err := d.DeleteOrg(ctx, old.ID); err != nil {
 		t.Fatalf("DeleteOrg(old): %v", err)
 	}
 	fresh := mustCreateOrg(t, d, CreateOrgParams{Name: "Fresh Org", Slug: "lookup-reuse-org"})
@@ -379,12 +379,12 @@ func TestDeleteOrg_TwoDeletedRowsSameOriginalSlug_DoNotCollide(t *testing.T) {
 	ctx := context.Background()
 
 	first := mustCreateOrg(t, d, CreateOrgParams{Name: "First", Slug: "double-delete-org"})
-	if err := d.DeleteOrg(ctx, first.ID); err != nil {
+	if _, err := d.DeleteOrg(ctx, first.ID); err != nil {
 		t.Fatalf("first DeleteOrg(): %v", err)
 	}
 
 	second := mustCreateOrg(t, d, CreateOrgParams{Name: "Second", Slug: "double-delete-org"})
-	if err := d.DeleteOrg(ctx, second.ID); err != nil {
+	if _, err := d.DeleteOrg(ctx, second.ID); err != nil {
 		t.Fatalf("second DeleteOrg() = %v, want nil (#172: deleting a second row with the same original slug must not collide)", err)
 	}
 

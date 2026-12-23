@@ -11,7 +11,8 @@ import type { TooltipContentProps } from 'recharts'
 import type { ValueType, NameType } from 'recharts/types/component/DefaultTooltipContent'
 
 export interface AreaChartProps {
-  data: { label: string; value: number }[]
+  /** `tooltipLabel` replaces `label` in the tooltip when the axis label alone is ambiguous. */
+  data: { label: string; value: number; tooltipLabel?: string }[]
   height?: number
   color?: string
   showGrid?: boolean
@@ -27,6 +28,7 @@ function renderTooltip(
   const raw = payload[0]?.value
   const numVal = typeof raw === 'number' ? raw : 0
   const display = formatValue ? formatValue(numVal) : numVal.toLocaleString()
+  const point = payload[0]?.payload as AreaChartProps['data'][number] | undefined
   return (
     <div
       style={{
@@ -36,7 +38,7 @@ function renderTooltip(
         padding: '8px 12px',
       }}
     >
-      <p style={{ color: '#8494a8', fontSize: 11, marginBottom: 2 }}>{label}</p>
+      <p style={{ color: '#8494a8', fontSize: 11, marginBottom: 2 }}>{point?.tooltipLabel ?? label}</p>
       <p style={{ color: '#e2e8f0', fontSize: 14, fontWeight: 600 }}>{display}</p>
     </div>
   )
@@ -54,11 +56,9 @@ export function AreaChart({
   // Derive a stable ID from color so multiple charts on the same page can coexist
   const gradientId = `${GRADIENT_ID_PREFIX}${color.replace(/[^a-z0-9]/gi, '')}`
 
-  const chartData = data.map((d) => ({ label: d.label, value: d.value }))
-
   return (
     <ResponsiveContainer width="100%" height={height}>
-      <RechartsAreaChart data={chartData} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
+      <RechartsAreaChart data={data} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
         <defs>
           <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor={color} stopOpacity={0.3} />

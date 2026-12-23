@@ -300,6 +300,16 @@ var PIINERRequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help:      "Model based PII detection calls by result.",
 }, []string{"result"})
 
+// PIINERWaitTotal counts helper calls that found the helper busy, by result:
+// waited (the call succeeded after a wait), timed_out (the deadline of the
+// request ended the wait) or full (too many calls were already waiting). A wait
+// the client canceled, or one that ended in another error, is not counted.
+var PIINERWaitTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "voidllm",
+	Name:      "pii_ner_wait_total",
+	Help:      "Helper calls that had to wait for a busy NER helper, by result.",
+}, []string{"result"})
+
 // PIINERCacheTotal counts texts looked up in the NER cache by result: hit or
 // miss.
 var PIINERCacheTotal = promauto.NewCounterVec(prometheus.CounterOpts{

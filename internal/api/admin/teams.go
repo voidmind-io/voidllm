@@ -4,11 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
-	"github.com/voidmind-io/voidllm/internal/audit"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/money"
@@ -513,7 +511,7 @@ func (h *Handler) DeleteTeam(c fiber.Ctx) error {
 		h.Log.ErrorContext(c.Context(), "delete team", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to delete team")
 	}
-	h.auditTeamServersDeleted(c, team, servers)
+	h.auditServersDeleted(c, "removed_with_team", team.ID, servers)
 
 	// Evict every cached key acting for this team (team keys, team-bound
 	// user keys and keys of team-bound service accounts) so they stop authenticating
@@ -549,30 +547,4 @@ func (h *Handler) DeleteTeam(c fiber.Ctx) error {
 	}
 
 	return c.SendStatus(fiber.StatusNoContent)
-}
-
-// auditTeamServersDeleted writes one audit entry for every MCP server removed
-// with team, with the actor and request id of the request that deleted the
-// team. It does nothing while audit logging is off.
-func (h *Handler) auditTeamServersDeleted(c fiber.Ctx, team *db.Team, servers []db.MCPServer) {
-	if h.AuditLogger == nil {
-		return
-	}
-	actorID, actorType, actorKeyID := audit.Actor(auth.KeyInfoFromCtx(c))
-	for i := range servers {
-		h.AuditLogger.Log(audit.Event{
-			Timestamp:    time.Now().UTC(),
-			OrgID:        team.OrgID,
-			ActorID:      actorID,
-			ActorType:    actorType,
-			ActorKeyID:   actorKeyID,
-			Action:       "delete",
-			ResourceType: "mcp_server",
-			ResourceID:   servers[i].ID,
-			Description:  marshalDescription(map[string]string{"removed_with_team": team.ID}),
-			IPAddress:    audit.ClientIP(c),
-			StatusCode:   fiber.StatusNoContent,
-			RequestID:    apierror.RequestIDFromCtx(c),
-		})
-	}
 }

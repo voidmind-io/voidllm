@@ -453,7 +453,8 @@ func (h *Handler) UpdateOrg(c fiber.Ctx) error {
 }
 
 // DeleteOrg handles DELETE /api/v1/orgs/:org_id.
-// Only system admins may delete organizations. Deletion is a soft-delete.
+// Only system admins may delete organizations. Deletion is a soft-delete. The
+// org's MCP servers, SSO configuration and alert channels are removed with it.
 //
 // @Summary      Delete an organization
 // @Description  Soft-deletes an organization. Only system admins may call this endpoint.
@@ -478,7 +479,8 @@ func (h *Handler) DeleteOrg(c fiber.Ctx) error {
 		return apierror.Send(c, fiber.StatusForbidden, "forbidden", "insufficient permissions")
 	}
 
-	if err := h.DB.DeleteOrg(c.Context(), id); err != nil {
+	servers, err := h.DB.DeleteOrg(c.Context(), id)
+	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "organization not found")
 		}
@@ -489,10 +491,11 @@ func (h *Handler) DeleteOrg(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to delete organization")
 	}
 
-	// The org's personal MCP servers were removed with it; evict them.
-	h.refreshMCPCaches(c.Context())
+	h.auditServersDeleted(c, "removed_with_org", id, servers)
 	h.refreshKeyCaches(c.Context(), "delete org", auth.KeyInvalidationOrgPrefix+id)
 	h.refreshPIIPolicies(c)
+	// The org's MCP servers were removed with it.
+	h.afterMCPServersDeleted(c.Context(), servers...)
 
 	return c.SendStatus(fiber.StatusNoContent)
 }
