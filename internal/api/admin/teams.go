@@ -500,7 +500,8 @@ func (h *Handler) DeleteTeam(c fiber.Ctx) error {
 		return nil
 	}
 
-	if err := h.DB.DeleteTeam(c.Context(), team.ID); err != nil {
+	servers, err := h.DB.DeleteTeam(c.Context(), team.ID)
+	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "team not found")
 		}
@@ -538,6 +539,11 @@ func (h *Handler) DeleteTeam(c fiber.Ctx) error {
 	// rejected as soon as the eviction arrives, and auth.Cacheable refuses it
 	// on every later reload.
 	h.refreshPIIPolicies(c)
+
+	// The team's MCP servers were removed with it.
+	if len(servers) > 0 {
+		h.afterMCPServersDeleted(c.Context(), servers...)
+	}
 
 	return c.SendStatus(fiber.StatusNoContent)
 }

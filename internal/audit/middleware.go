@@ -53,6 +53,8 @@ var normalizeResourceType = map[string]string{
 	"users":            "user",
 	"keys":             "key",
 	"models":           "model",
+	"deployments":      "deployment",
+	"license":          "license",
 	"members":          "membership",
 	"service-accounts": "service_account",
 	"invites":          "invite",
@@ -70,6 +72,7 @@ var normalizeResourceType = map[string]string{
 // rather than a resource type, and maps them to the canonical action name.
 var verbOverrides = map[string]string{
 	"revoke":     "revoke",
+	"rotate":     "rotate",
 	"activate":   "activate",
 	"deactivate": "deactivate",
 	"login":      "login",

@@ -123,7 +123,7 @@ func TestLoadActiveKey_TeamContext(t *testing.T) {
 			check(t, f.saOrgKeyID, want{})
 		})
 
-		if err := d.DeleteTeam(ctx, f.teamID); err != nil {
+		if _, err := d.DeleteTeam(ctx, f.teamID); err != nil {
 			t.Fatalf("DeleteTeam: %v", err)
 		}
 

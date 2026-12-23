@@ -578,7 +578,7 @@ func TestPIIPolicy_DeletedTeamPolicyDoesNotLeak(t *testing.T) {
 	if status, _, raw := f.call(t, "PUT", f.teamPath(f.team, ""), f.teamAdmin, map[string]any{"enabled": true}); status != 200 {
 		t.Fatalf("put: %d %s", status, raw)
 	}
-	if err := f.database.DeleteTeam(context.Background(), f.team.ID); err != nil {
+	if _, err := f.database.DeleteTeam(context.Background(), f.team.ID); err != nil {
 		t.Fatalf("DeleteTeam: %v", err)
 	}
 	entries, err := f.database.LoadPIIPolicySnapshot(context.Background(), piiTestKey)

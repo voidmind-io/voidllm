@@ -308,35 +308,43 @@ func (d *DB) UpdateTeam(ctx context.Context, id string, params UpdateTeamParams)
 	return team, nil
 }
 
-// DeleteTeam soft-deletes an active team by setting deleted_at. The slug
-// column is mangled with a tombstone suffix so its value is freed for reuse
-// immediately; see StripTombstone and #172.
+// DeleteTeam soft-deletes an active team by setting deleted_at, together with
+// the team's MCP servers, in one transaction. The slug column is mangled with a
+// tombstone suffix so its value is freed for reuse immediately; see
+// StripTombstone and #172. It returns the deleted MCP servers as they were
+// before the delete.
 // It returns ErrNotFound if the team does not exist or is already deleted.
 // It returns ErrConflict when a legacy row occupies the tombstone value; rename that row to resolve.
-func (d *DB) DeleteTeam(ctx context.Context, id string) error {
+func (d *DB) DeleteTeam(ctx context.Context, id string) ([]MCPServer, error) {
 	p := d.dialect.Placeholder
 	query := "UPDATE teams SET slug = slug || ':deleted:' || id, " +
 		"deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP " +
 		"WHERE id = " + p(1) + " AND deleted_at IS NULL"
 
-	result, err := d.sql.ExecContext(ctx, query, id)
-	if err != nil {
-		translated := translateError(err)
-		if errors.Is(translated, ErrConflict) {
-			return fmt.Errorf("DeleteTeam %s: legacy row occupies tombstone value: %w", id, ErrConflict)
+	var servers []MCPServer
+	err := d.WithTx(ctx, func(q Querier) error {
+		result, err := q.ExecContext(ctx, query, id)
+		if err != nil {
+			translated := translateError(err)
+			if errors.Is(translated, ErrConflict) {
+				return fmt.Errorf("legacy row occupies tombstone value: %w", ErrConflict)
+			}
+			return translated
 		}
-		return fmt.Errorf("DeleteTeam %s: %w", id, translated)
-	}
-
-	n, err := result.RowsAffected()
+		n, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("rows affected: %w", err)
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		servers, err = d.deleteTeamMCPServers(ctx, q, id)
+		return err
+	})
 	if err != nil {
-		return fmt.Errorf("DeleteTeam %s rows affected: %w", id, err)
+		return nil, fmt.Errorf("DeleteTeam %s: %w", id, err)
 	}
-	if n == 0 {
-		return fmt.Errorf("DeleteTeam %s: %w", id, ErrNotFound)
-	}
-
-	return nil
+	return servers, nil
 }
 
 // TeamWithCounts extends Team with computed member and key counts.

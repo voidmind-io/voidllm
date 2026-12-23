@@ -334,7 +334,7 @@ func TestResolveGroupLabels_Team(t *testing.T) {
 				t.Helper()
 				org := mustCreateOrg(t, d, CreateOrgParams{Name: "Org", Slug: "org-tm-deleted"})
 				id, label := seedTeamForLabels(t, d, org.ID, "Disbanded Team", "disbanded-tm-deleted")
-				if err := d.DeleteTeam(context.Background(), id); err != nil {
+				if _, err := d.DeleteTeam(context.Background(), id); err != nil {
 					t.Fatalf("DeleteTeam: %v", err)
 				}
 				return []string{id}, map[string]string{id: label}

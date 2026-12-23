@@ -1089,7 +1089,7 @@ func TestLoadKeysIntoCache_TeamBoundUserKeyFollowsMembership(t *testing.T) {
 	if !has(reload(), bound) {
 		t.Fatal("team-bound key must load again once the owner is a member again")
 	}
-	if err := d.DeleteTeam(ctx, teamID); err != nil {
+	if _, err := d.DeleteTeam(ctx, teamID); err != nil {
 		t.Fatalf("DeleteTeam: %v", err)
 	}
 	kc = reload()
