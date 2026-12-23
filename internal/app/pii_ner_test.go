@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 	"github.com/voidmind-io/voidllm/internal/pii/ner/nertest"
 )
 
@@ -322,6 +323,57 @@ func TestStartPIINER_NeverMaskAndContextRule(t *testing.T) {
 	}
 }
 
+// TestStartPIINER_CatalogModel verifies the start with a catalog model: the
+// download runs in the background with the configured cache directory and
+// registry, and the service is not ready while it cannot succeed.
+func TestStartPIINER_CatalogModel(t *testing.T) {
+	boolTrue := true
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	cfg := config.PIIConfig{
+		Enabled: &boolTrue,
+		NER: config.PIINERConfig{
+			Enabled: true, Binary: fakeHelperBin, Model: modelstore.DefaultModelID,
+			// Nothing listens on port 1, so no request leaves the machine.
+			Registry: "127.0.0.1:1", ModelCacheDir: cacheDir,
+			SocketDir: filepath.Join(t.TempDir(), "s"),
+			Labels:    []string{"PERSON"}, MinScore: 0.5, Timeout: time.Second,
+			CommonWordMinScore: 0.9,
+		},
+	}
+	log := slog.New(slog.DiscardHandler)
+	encKey := bytes.Repeat([]byte{7}, 32)
+	engine, err := buildPIIEngine(encKey, cfg, log)
+	if err != nil {
+		t.Fatalf("buildPIIEngine: %v", err)
+	}
+	defer engine.Close()
+
+	svc, err := startPIINER(context.Background(), encKey, cfg, config.DatabaseConfig{}, engine, log)
+	if err != nil {
+		t.Fatalf("startPIINER: %v", err)
+	}
+	defer stopPIINER(svc, log)
+
+	// The lock file of the model shows that the download began in cacheDir.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		locks, err := filepath.Glob(filepath.Join(cacheDir, ".lock-"+modelstore.DefaultModelID+"@*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(locks) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the model resolution did not start in the configured cache directory")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if svc.Ready(context.Background()) {
+		t.Error("service is ready without a model")
+	}
+}
+
 func TestNerModelCacheDir(t *testing.T) {
 	t.Run("configured dir wins over the environment", func(t *testing.T) {
 		t.Setenv(nerModelCacheDirEnv, "/data/ner-models")
@@ -349,6 +401,19 @@ func TestNerModelCacheDir(t *testing.T) {
 		got, err := nerModelCacheDir(config.PIINERConfig{}, config.DatabaseConfig{Driver: "sqlite", DSN: "/x/v.db"})
 		if err != nil || got != "/x/ner-models" {
 			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+	t.Run("without a configured, environment or sqlite dir the user cache is used", func(t *testing.T) {
+		t.Setenv(nerModelCacheDirEnv, "")
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+		base, err := os.UserCacheDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := nerModelCacheDir(config.PIINERConfig{}, config.DatabaseConfig{Driver: "postgres", DSN: "postgres://u@h/db"})
+		if want := filepath.Join(base, "voidllm", "ner-models"); err != nil || got != want {
+			t.Fatalf("got %q, %v; want %q", got, err, want)
 		}
 	})
 	t.Run("a relative environment value is refused", func(t *testing.T) {

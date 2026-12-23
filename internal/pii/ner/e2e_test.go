@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 	"github.com/voidmind-io/voidllm/internal/pii/ner/nertest"
 )
 
@@ -20,21 +21,20 @@ import (
 //	NER_E2E_DISTIL_DIR   directory with the pinned DistilBERT files
 //	NER_E2E_HELPER       path of the voidllm-ner binary
 //	NER_E2E_ORT_DIR      directory with libonnxruntime.so
-//	NER_E2E_GLINER_DIR   optional, GLiNER directory, to time the hash check
 func TestEndToEndRealModel(t *testing.T) {
 	distilDir, helper, ortDir := os.Getenv("NER_E2E_DISTIL_DIR"), os.Getenv("NER_E2E_HELPER"), os.Getenv("NER_E2E_ORT_DIR")
 	if distilDir == "" || helper == "" || ortDir == "" {
 		t.Skip("set NER_E2E_DISTIL_DIR, NER_E2E_HELPER and NER_E2E_ORT_DIR to run the end to end test")
 	}
-	m, err := LookupModel(DefaultModelID)
+	m, err := modelstore.LookupModel(modelstore.DefaultModelID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	files := make(map[string][]byte, len(m.Files))
 	for _, f := range m.Files {
 		src := filepath.Join(distilDir, f.Name)
-		if f.Name == noticeFileName {
-			src = filepath.Join(repoModelsDir, m.ID+".NOTICE.txt")
+		if f.Name == "NOTICE.txt" {
+			src = filepath.Join("..", "..", "..", "models", m.ID+".NOTICE.txt")
 		}
 		b, err := os.ReadFile(src)
 		if err != nil {
@@ -42,22 +42,22 @@ func TestEndToEndRealModel(t *testing.T) {
 		}
 		files[f.Name] = b
 	}
-	const repo = "voidmind-io/models/" + DefaultModelID
+	const repo = "voidmind-io/models/" + modelstore.DefaultModelID
 	reg := nertest.NewRegistry(t, repo, m.ID, m.Kind, files)
 	m.Digest = reg.ManifestDigest
 
 	cacheDir := filepath.Join(t.TempDir(), "cache")
-	opts := FetchOptions{CacheDir: cacheDir, Registry: reg.Host(), Client: reg.Client(), Log: slog.New(slog.NewTextHandler(os.Stderr, nil))}
+	opts := modelstore.FetchOptions{CacheDir: cacheDir, Registry: reg.Host(), Client: reg.Client(), Log: slog.New(slog.NewTextHandler(os.Stderr, nil))}
 
 	start := time.Now()
-	res, err := Resolve(context.Background(), m, opts)
+	res, err := modelstore.Resolve(context.Background(), m, opts)
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
 	t.Logf("download and verify of %s: %v", m.ID, time.Since(start))
 
 	start = time.Now()
-	res2, err := Resolve(context.Background(), m, opts)
+	res2, err := modelstore.Resolve(context.Background(), m, opts)
 	if err != nil || res2.Downloaded {
 		t.Fatalf("second Resolve: downloaded=%v err=%v", res2.Downloaded, err)
 	}
@@ -96,27 +96,5 @@ func TestEndToEndRealModel(t *testing.T) {
 	}
 	if !found["München"] {
 		t.Errorf("München not detected: %v", found)
-	}
-
-	if glinerDir := os.Getenv("NER_E2E_GLINER_DIR"); glinerDir != "" {
-		root, err := os.OpenRoot(glinerDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = root.Close() }()
-		g, err := LookupModel("gliner-multi-pii-v1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, f := range g.Files {
-			if f.Name != g.ONNXFile {
-				continue
-			}
-			start := time.Now()
-			if err := verifyFile(root, f, make([]byte, 1<<20)); err != nil {
-				t.Fatalf("verify gliner model: %v", err)
-			}
-			t.Logf("hash check of the GLiNER model file (%d bytes): %v", f.Size, time.Since(start))
-		}
 	}
 }

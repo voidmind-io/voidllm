@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,42 @@ func TestMultiInstanceEnabled_LegacyEnterprise(t *testing.T) {
 				t.Errorf("MultiInstanceEnabled = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestNERServiceEnabled verifies that the feature itself and the
+// Enterprise-only features entitle a license, and Pro-style licenses do not.
+func TestNERServiceEnabled(t *testing.T) {
+	tests := []struct {
+		name     string
+		features []string
+		want     bool
+	}{
+		{"pii_ner_service", []string{FeaturePIINERService}, true},
+		{"sso_oidc", []string{FeatureSSOOIDC}, true},
+		{"audit_logs", []string{FeatureAuditLogs}, true},
+		{"pro", []string{FeatureCostReports, FeatureMultiOrg, FeaturePIIGovernance}, false},
+		{"none", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lic := &enterpriseLicense{features: map[string]struct{}{}, featureList: tt.features}
+			for _, f := range tt.features {
+				lic.features[f] = struct{}{}
+			}
+			if got := NERServiceEnabled(lic); got != tt.want {
+				t.Errorf("NERServiceEnabled = %v, want %v", got, tt.want)
+			}
+			if got := slices.Contains(EntitledFeatures(lic), FeaturePIINERService); got != tt.want {
+				t.Errorf("EntitledFeatures contains pii_ner_service = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if NERServiceEnabled(nil) || NERServiceEnabled(communityLicense{}) {
+		t.Error("community or nil license entitled")
+	}
+	if !NERServiceEnabled(devLicense{}) {
+		t.Error("dev license not entitled")
 	}
 }
 
@@ -105,11 +142,19 @@ func TestEntitledFeatures(t *testing.T) {
 	if got := EntitledFeatures(mk(FeatureSSOOIDC)); !has(got, FeatureMultiInstance) || !has(got, FeatureSSOOIDC) {
 		t.Errorf("sso-only entitled features = %v", got)
 	}
+	for _, only := range []string{FeatureSSOOIDC, FeatureAuditLogs} {
+		if got := EntitledFeatures(mk(only)); !has(got, FeaturePIINERService) {
+			t.Errorf("%s-only entitled features = %v, want pii_ner_service", only, got)
+		}
+	}
 	if got := EntitledFeatures(mk(FeatureMultiInstance)); len(got) != 1 {
 		t.Errorf("explicit claim duplicated: %v", got)
 	}
 	if got := EntitledFeatures(mk(FeatureCostReports, FeatureMultiOrg)); has(got, FeatureMultiInstance) {
 		t.Errorf("pro-style license entitled: %v", got)
+	}
+	if got := EntitledFeatures(mk(FeatureCostReports, FeatureMultiOrg, FeaturePIIGovernance)); has(got, FeaturePIINERService) {
+		t.Errorf("pro key entitled to pii_ner_service: %v", got)
 	}
 	if got := EntitledFeatures(nil); len(got) != 0 {
 		t.Errorf("nil license entitled: %v", got)

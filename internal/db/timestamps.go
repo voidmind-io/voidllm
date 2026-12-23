@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"sync/atomic"
 	"time"
+
+	"github.com/voidmind-io/voidllm/internal/storedtime"
 )
 
 // TimestampLayout is the canonical on-disk format for every stored event
@@ -15,14 +17,14 @@ import (
 // this exact shape via FormatTimestamp, and every reader binds query range
 // values through the same function, so plain TEXT comparison (<, >=, <=) is
 // always correct and index-friendly regardless of the underlying dialect.
-const TimestampLayout = "2006-01-02T15:04:05Z"
+const TimestampLayout = storedtime.Layout
 
 // FormatTimestamp renders t in the canonical storage format defined by
 // TimestampLayout. t is converted to UTC first, so callers never need to call
 // t.UTC() themselves. This is the single source of truth for both column
 // writes and query bound values (from/to, since, etc.).
 func FormatTimestamp(t time.Time) string {
-	return t.UTC().Format(TimestampLayout)
+	return storedtime.Format(t)
 }
 
 // storedTimestampLayouts lists every shape that has been written to

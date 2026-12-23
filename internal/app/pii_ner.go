@@ -20,6 +20,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/pii"
 	"github.com/voidmind-io/voidllm/internal/pii/ner"
+	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
 )
 
@@ -99,7 +100,7 @@ func nerModelCacheDir(cfg config.PIINERConfig, db config.DatabaseConfig) (string
 	if dir, ok := sqliteDir(db); ok {
 		return filepath.Join(dir, "ner-models"), nil
 	}
-	return ner.DefaultCacheDir()
+	return modelstore.DefaultCacheDir()
 }
 
 // piiNameModel identifies the configured name recognition model for the data
@@ -112,7 +113,7 @@ func piiNameModel(cfg config.PIIConfig) admin.PIINameModel {
 	if cfg.NER.ModelDir != "" {
 		return admin.PIINameModel{Source: admin.PIINameModelCustom}
 	}
-	m, err := ner.LookupModel(cfg.NER.Model)
+	m, err := modelstore.LookupModel(cfg.NER.Model)
 	if err != nil {
 		// startPIINER refuses to start on an unknown id.
 		return admin.PIINameModel{Source: admin.PIINameModelCatalog}
@@ -138,9 +139,9 @@ func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg
 	if err != nil {
 		return nil, err
 	}
-	var catalogModel ner.Model
+	var catalogModel modelstore.Model
 	if n.ModelDir == "" {
-		catalogModel, err = ner.LookupModel(n.Model)
+		catalogModel, err = modelstore.LookupModel(n.Model)
 		if err != nil {
 			return nil, err
 		}
@@ -188,8 +189,8 @@ func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg
 			return nil, err
 		}
 		modelKind = catalogModel.Kind
-		resolve := func(ctx context.Context) (ner.ResolvedModel, error) {
-			return ner.Resolve(ctx, catalogModel, ner.FetchOptions{
+		resolve := func(ctx context.Context) (modelstore.ResolvedModel, error) {
+			return modelstore.Resolve(ctx, catalogModel, modelstore.FetchOptions{
 				CacheDir: cacheDir,
 				Registry: n.Registry,
 				Log:      log,

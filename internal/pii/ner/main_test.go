@@ -16,10 +16,6 @@ func TestMain(m *testing.M) {
 }
 
 func run(m *testing.M) int {
-	// The child process of TestProxyEnvironment needs no helper binary.
-	if os.Getenv(proxyChildEnv) != "" {
-		return m.Run()
-	}
 	dir, err := os.MkdirTemp("", "ner-fake-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tempdir:", err)

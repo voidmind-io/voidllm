@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/voidmind-io/voidllm/internal/pii/ner"
+	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 	"github.com/voidmind-io/voidllm/internal/provider"
 	"github.com/voidmind-io/voidllm/pkg/sanitize"
 	"gopkg.in/yaml.v3"
@@ -1715,7 +1715,7 @@ const (
 // applyNERDefaults fills the unset keys of settings.pii.ner.
 func applyNERDefaults(n *PIINERConfig) {
 	if n.Model == "" && n.ModelDir == "" {
-		n.Model = ner.DefaultModelID
+		n.Model = modelstore.DefaultModelID
 	}
 	if n.Binary == "" {
 		n.Binary = defaultNERBinary
