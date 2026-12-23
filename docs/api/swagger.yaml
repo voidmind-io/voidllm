@@ -1215,7 +1215,8 @@ definitions:
       entitled_features:
         description: |-
           EntitledFeatures lists the features this license grants, including those
-          implied by the plan rather than carried as a claim (multi_instance).
+          implied by the plan rather than carried as a claim (multi_instance,
+          pii_ner_service).
           Clients should use it instead of Features to decide what is available.
         items:
           type: string

@@ -1,6 +1,6 @@
 # Publishing input of the model artifact ghcr.io/voidmind-io/models/distilbert-multilingual-ner-int8.
 # Run the "models" workflow with this id. The catalog in
-# internal/pii/ner/catalog.json must list the same files; a test keeps both in
+# internal/pii/ner/modelstore/catalog.json must list the same files; a test keeps both in
 # step.
 id: distilbert-multilingual-ner-int8
 kind: tokcls

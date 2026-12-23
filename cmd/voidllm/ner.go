@@ -12,7 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/voidmind-io/voidllm/internal/pii/ner"
+	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 )
 
 // runNER is the entry point for the "ner" subcommand. It dispatches to pull
@@ -26,7 +26,7 @@ func runNER(args []string) {
 	case "pull":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		if err := runNERPull(ctx, args[1:], os.Stdout, os.Stderr, ner.LookupModel, nil); err != nil {
+		if err := runNERPull(ctx, args[1:], os.Stdout, os.Stderr, modelstore.LookupModel, nil); err != nil {
 			fmt.Fprintf(os.Stderr, "ner pull: %v\n", err)
 			stop()
 			os.Exit(1)
@@ -48,10 +48,10 @@ Subcommands:
 // runNERPull downloads and verifies a catalog model into a cache directory
 // and prints the model directory to stdout. lookup resolves the catalog id;
 // a nil client uses the default client that honors HTTPS_PROXY and NO_PROXY.
-func runNERPull(ctx context.Context, args []string, stdout, stderr io.Writer, lookup func(string) (ner.Model, error), client *http.Client) error {
+func runNERPull(ctx context.Context, args []string, stdout, stderr io.Writer, lookup func(string) (modelstore.Model, error), client *http.Client) error {
 	fs := flag.NewFlagSet("ner pull", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	modelID := fs.String("model", ner.DefaultModelID, "catalog id of the model")
+	modelID := fs.String("model", modelstore.DefaultModelID, "catalog id of the model")
 	dir := fs.String("dir", "", "directory that receives the model (default: the user cache directory, the same place as the server)")
 	registry := fs.String("registry", "", "mirror registry host that replaces ghcr.io")
 	if err := fs.Parse(args); err != nil {
@@ -66,12 +66,12 @@ func runNERPull(ctx context.Context, args []string, stdout, stderr io.Writer, lo
 	}
 	cacheDir := *dir
 	if cacheDir == "" {
-		if cacheDir, err = ner.DefaultCacheDir(); err != nil {
+		if cacheDir, err = modelstore.DefaultCacheDir(); err != nil {
 			return err
 		}
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
-	res, err := ner.Resolve(ctx, m, ner.FetchOptions{CacheDir: cacheDir, Registry: *registry, Client: client, Log: log})
+	res, err := modelstore.Resolve(ctx, m, modelstore.FetchOptions{CacheDir: cacheDir, Registry: *registry, Client: client, Log: log})
 	if err != nil {
 		return err
 	}

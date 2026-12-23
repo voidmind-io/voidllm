@@ -3,6 +3,7 @@ package license
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,10 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/voidmind-io/voidllm/internal/api/health"
-	dbtimestamp "github.com/voidmind-io/voidllm/internal/db"
-	"github.com/voidmind-io/voidllm/internal/jsonx"
-	"github.com/voidmind-io/voidllm/internal/mcp"
+	"github.com/voidmind-io/voidllm/internal/storedtime"
+	"github.com/voidmind-io/voidllm/internal/transporterr"
 )
 
 const (
@@ -49,6 +48,15 @@ type HeartbeatConfig struct {
 	// InstanceID is the stable UUID for this deployment, included in heartbeat
 	// requests so the license server can track instance count.
 	InstanceID string
+	// Version is the release of the running program, sent in the User-Agent.
+	Version string
+	// Kind, when set, tells the license server what sends the heartbeat, for
+	// a program other than VoidLLM.
+	Kind string
+	// ParentInstanceID, when set, is asked before every request for the
+	// instance ID of the installation this program currently serves. An empty
+	// result is not sent.
+	ParentInstanceID func() string
 	// Trigger, when set, requests an extra heartbeat soon after a new license
 	// key was activated, ahead of the regular schedule.
 	Trigger <-chan struct{}
@@ -78,6 +86,9 @@ var heartbeatClient = &http.Client{
 type verifyRequest struct {
 	Key        string `json:"key"`
 	InstanceID string `json:"instance_id,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	// ParentInstanceID is the installation a helper program belongs to.
+	ParentInstanceID string `json:"parent_instance_id,omitempty"`
 }
 
 type verifyResponse struct {
@@ -127,7 +138,9 @@ func StartHeartbeat(holder *Holder, rawKey string, cfg HeartbeatConfig) func() {
 				return
 			}
 			before := holder.Load()
-			runHeartbeat(ctx, holder, key, cfg.ServerURL, cfg.InstanceID, log, cfg.DB)
+			attempt := cfg
+			attempt.Log = log
+			runHeartbeat(ctx, holder, key, attempt)
 			ent, wasEnterprise := before.(*enterpriseLicense)
 			if _, nowCommunity := holder.Load().(communityLicense); wasEnterprise && ent.trial && nowCommunity {
 				cfg.State.record(ent)
@@ -197,7 +210,9 @@ func StartHeartbeat(holder *Holder, rawKey string, cfg HeartbeatConfig) func() {
 
 // runHeartbeat performs a single heartbeat check against the license server.
 // It returns the (possibly updated) raw license key for use in the next heartbeat.
-func runHeartbeat(ctx context.Context, holder *Holder, rawKey, serverURL, instanceID string, log *slog.Logger, db SettingsReadWriter) string {
+func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg HeartbeatConfig) string {
+	instanceID, log, db := cfg.InstanceID, cfg.Log, cfg.DB
+
 	// Check if heartbeat was already sent recently (by this or another pod).
 	if db != nil {
 		lastSent, settErr := db.GetSetting(ctx, "heartbeat_last_sent")
@@ -216,11 +231,11 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey, serverURL, instan
 		}
 	}
 
-	resp, err := sendVerifyRequest(ctx, serverURL, rawKey, instanceID)
+	resp, err := sendVerifyRequest(ctx, rawKey, cfg)
 	if err != nil {
 		// The raw error can name the configured proxy (host:port), so only a
 		// fixed category is logged.
-		log.Warn("network error, continuing offline", slog.String("category", mcp.TransportErrCategory(err)))
+		log.Warn("network error, continuing offline", slog.String("category", transporterr.Category(err)))
 		return rawKey
 	}
 
@@ -229,7 +244,7 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey, serverURL, instan
 	// response processing outcome.
 	if db != nil {
 		defer func() {
-			_ = db.SetSetting(ctx, "heartbeat_last_sent", dbtimestamp.FormatTimestamp(time.Now()))
+			_ = db.SetSetting(ctx, "heartbeat_last_sent", storedtime.Format(time.Now()))
 		}()
 	}
 
@@ -367,8 +382,12 @@ func endTrial(ctx context.Context, holder *Holder, sentKey, status string, log *
 }
 
 // sendVerifyRequest posts the license key to the server and returns the parsed response.
-func sendVerifyRequest(ctx context.Context, serverURL, key, instanceID string) (*verifyResponse, error) {
-	body, err := jsonx.Marshal(verifyRequest{Key: key, InstanceID: instanceID})
+func sendVerifyRequest(ctx context.Context, key string, cfg HeartbeatConfig) (*verifyResponse, error) {
+	payload := verifyRequest{Key: key, InstanceID: cfg.InstanceID, Kind: cfg.Kind}
+	if cfg.ParentInstanceID != nil {
+		payload.ParentInstanceID = cfg.ParentInstanceID()
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
@@ -376,12 +395,12 @@ func sendVerifyRequest(ctx context.Context, serverURL, key, instanceID string) (
 	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, serverURL+"/v1/verify", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, cfg.ServerURL+"/v1/verify", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "VoidLLM/"+health.Version)
+	req.Header.Set("User-Agent", "VoidLLM/"+cfg.Version)
 
 	resp, err := heartbeatClient.Do(req)
 	if err != nil {
@@ -394,7 +413,7 @@ func sendVerifyRequest(ctx context.Context, serverURL, key, instanceID string) (
 	}
 
 	var vr verifyResponse
-	if decErr := jsonx.NewDecoder(io.LimitReader(resp.Body, maxResponseSize)).Decode(&vr); decErr != nil {
+	if decErr := json.NewDecoder(io.LimitReader(resp.Body, maxResponseSize)).Decode(&vr); decErr != nil {
 		return nil, fmt.Errorf("decode response: %w", decErr)
 	}
 	return &vr, nil

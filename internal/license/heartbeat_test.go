@@ -63,7 +63,7 @@ func TestHeartbeatActiveStatus(t *testing.T) {
 	const rawKey = "original-key"
 	log := discardLogger()
 
-	got := runHeartbeat(context.Background(), holder, rawKey, srv.URL, "", log, nil)
+	got := runHeartbeat(context.Background(), holder, rawKey, HeartbeatConfig{ServerURL: srv.URL, Log: log})
 
 	if got != rawKey {
 		t.Errorf("runHeartbeat() returned key %q, want %q", got, rawKey)
@@ -90,7 +90,7 @@ func TestHeartbeatActiveNoRefreshNeeded(t *testing.T) {
 	const rawKey = "original-key"
 	log := discardLogger()
 
-	got := runHeartbeat(context.Background(), holder, rawKey, srv.URL, "", log, nil)
+	got := runHeartbeat(context.Background(), holder, rawKey, HeartbeatConfig{ServerURL: srv.URL, Log: log})
 
 	if got != rawKey {
 		t.Errorf("runHeartbeat() returned key %q, want %q (no refresh for community license)", got, rawKey)
@@ -154,7 +154,7 @@ func TestHeartbeatActiveRefreshNeeded(t *testing.T) {
 	holder := NewHolder(expiringSoon)
 	log := discardLogger()
 
-	gotKey := runHeartbeat(context.Background(), holder, expiringSoonJWT, srv.URL, "", log, nil)
+	gotKey := runHeartbeat(context.Background(), holder, expiringSoonJWT, HeartbeatConfig{ServerURL: srv.URL, Log: log})
 
 	if gotKey != freshJWT {
 		t.Errorf("runHeartbeat() returned key %q, want fresh JWT", gotKey)
@@ -203,7 +203,7 @@ func TestHeartbeatActiveRefreshInvalidKey(t *testing.T) {
 	holder := NewHolder(expiringSoon)
 	log := discardLogger()
 
-	gotKey := runHeartbeat(context.Background(), holder, expiringSoonJWT, srv.URL, "", log, nil)
+	gotKey := runHeartbeat(context.Background(), holder, expiringSoonJWT, HeartbeatConfig{ServerURL: srv.URL, Log: log})
 
 	if gotKey != expiringSoonJWT {
 		t.Errorf("runHeartbeat() returned key %q, want original %q", gotKey, expiringSoonJWT)
@@ -264,7 +264,7 @@ func TestHeartbeatActiveRefreshCustomerMismatch(t *testing.T) {
 	holder := NewHolder(expiringSoon)
 	log := discardLogger()
 
-	gotKey := runHeartbeat(context.Background(), holder, expiringSoonJWT, srv.URL, "", log, nil)
+	gotKey := runHeartbeat(context.Background(), holder, expiringSoonJWT, HeartbeatConfig{ServerURL: srv.URL, Log: log})
 
 	if gotKey != expiringSoonJWT {
 		t.Errorf("runHeartbeat() returned key %q, want original (mismatch should be rejected)", gotKey)
@@ -287,7 +287,7 @@ func TestHeartbeatRevokedStatus(t *testing.T) {
 	const rawKey = "original-key"
 	log := discardLogger()
 
-	got := runHeartbeat(context.Background(), holder, rawKey, srv.URL, "", log, nil)
+	got := runHeartbeat(context.Background(), holder, rawKey, HeartbeatConfig{ServerURL: srv.URL, Log: log})
 
 	if got != rawKey {
 		t.Errorf("runHeartbeat() returned key %q, want %q", got, rawKey)
@@ -310,7 +310,7 @@ func TestHeartbeatExpiredStatus(t *testing.T) {
 	const rawKey = "original-key"
 	log := discardLogger()
 
-	got := runHeartbeat(context.Background(), holder, rawKey, srv.URL, "", log, nil)
+	got := runHeartbeat(context.Background(), holder, rawKey, HeartbeatConfig{ServerURL: srv.URL, Log: log})
 
 	if got != rawKey {
 		t.Errorf("runHeartbeat() returned key %q, want %q", got, rawKey)
@@ -330,7 +330,7 @@ func TestHeartbeatNetworkError(t *testing.T) {
 	log := discardLogger()
 
 	// Use a URL that is guaranteed to fail connection.
-	got := runHeartbeat(context.Background(), holder, rawKey, "http://127.0.0.1:1", "", log, nil)
+	got := runHeartbeat(context.Background(), holder, rawKey, HeartbeatConfig{ServerURL: "http://127.0.0.1:1", Log: log})
 
 	if got != rawKey {
 		t.Errorf("runHeartbeat() returned key %q, want %q", got, rawKey)
@@ -354,7 +354,7 @@ func TestHeartbeatUnknownStatus(t *testing.T) {
 	const rawKey = "original-key"
 	log := discardLogger()
 
-	got := runHeartbeat(context.Background(), holder, rawKey, srv.URL, "", log, nil)
+	got := runHeartbeat(context.Background(), holder, rawKey, HeartbeatConfig{ServerURL: srv.URL, Log: log})
 
 	if got != rawKey {
 		t.Errorf("runHeartbeat() returned key %q, want %q", got, rawKey)
@@ -375,7 +375,7 @@ func TestHeartbeatErrorStatus(t *testing.T) {
 	const rawKey = "original-key"
 	log := discardLogger()
 
-	got := runHeartbeat(context.Background(), holder, rawKey, srv.URL, "", log, nil)
+	got := runHeartbeat(context.Background(), holder, rawKey, HeartbeatConfig{ServerURL: srv.URL, Log: log})
 
 	if got != rawKey {
 		t.Errorf("runHeartbeat() returned key %q, want %q", got, rawKey)
@@ -398,7 +398,7 @@ func TestHeartbeatDefaultStatus(t *testing.T) {
 	const rawKey = "original-key"
 	log := discardLogger()
 
-	got := runHeartbeat(context.Background(), holder, rawKey, srv.URL, "", log, nil)
+	got := runHeartbeat(context.Background(), holder, rawKey, HeartbeatConfig{ServerURL: srv.URL, Log: log})
 
 	if got != rawKey {
 		t.Errorf("runHeartbeat() returned key %q, want %q", got, rawKey)
@@ -480,7 +480,7 @@ func TestHeartbeatActiveRefreshPersistsToDB(t *testing.T) {
 	log := discardLogger()
 	sw := &mockSettingsRW{}
 
-	gotKey := runHeartbeat(context.Background(), holder, expiringSoonJWT, srv.URL, "", log, sw)
+	gotKey := runHeartbeat(context.Background(), holder, expiringSoonJWT, HeartbeatConfig{ServerURL: srv.URL, Log: log, DB: sw})
 
 	// The returned key must be the fresh JWT.
 	if gotKey != freshJWT {
@@ -520,7 +520,7 @@ func TestHeartbeatPaymentWarning(t *testing.T) {
 	const rawKey = "original-key"
 	log := discardLogger()
 
-	got := runHeartbeat(context.Background(), holder, rawKey, srv.URL, "", log, nil)
+	got := runHeartbeat(context.Background(), holder, rawKey, HeartbeatConfig{ServerURL: srv.URL, Log: log})
 
 	if got != rawKey {
 		t.Errorf("runHeartbeat() returned key %q, want %q", got, rawKey)
@@ -545,7 +545,7 @@ func TestHeartbeatHTTPErrorStatus(t *testing.T) {
 	const rawKey = "original-key"
 	log := discardLogger()
 
-	got := runHeartbeat(context.Background(), holder, rawKey, srv.URL, "", log, nil)
+	got := runHeartbeat(context.Background(), holder, rawKey, HeartbeatConfig{ServerURL: srv.URL, Log: log})
 
 	if got != rawKey {
 		t.Errorf("runHeartbeat() returned key %q, want %q", got, rawKey)
@@ -920,7 +920,7 @@ func TestRunHeartbeat_TrialTermination(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := mockVerifyServer(t, verifyResponse{Status: tt.status})
 			holder := NewHolder(testEnterprise("c", tt.trial, time.Hour))
-			runHeartbeat(context.Background(), holder, "k", srv.URL, "i", discardLogger(), nil)
+			runHeartbeat(context.Background(), holder, "k", HeartbeatConfig{ServerURL: srv.URL, InstanceID: "i", Log: discardLogger()})
 			swapped := holder.Load().Edition() == EditionCommunity
 			if swapped != tt.wantSwap {
 				t.Errorf("swapped = %v, want %v", swapped, tt.wantSwap)
@@ -1040,7 +1040,7 @@ func TestRunHeartbeat_TerminalVerdictForReplacedKeyIgnored(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runHeartbeat(context.Background(), holder, "key-A", srv.URL, "i", discardLogger(), db)
+		runHeartbeat(context.Background(), holder, "key-A", HeartbeatConfig{ServerURL: srv.URL, InstanceID: "i", Log: discardLogger(), DB: db})
 	}()
 
 	<-inFlight
@@ -1092,7 +1092,7 @@ func TestEndedTrial_PersistedAcrossRestart(t *testing.T) {
 			holder := NewHolder(lic)
 			holder.seedKey(trialKey)
 			srv := mockVerifyServer(t, verifyResponse{Status: status})
-			runHeartbeat(ctx, holder, trialKey, srv.URL, "inst", discardLogger(), db)
+			runHeartbeat(ctx, holder, trialKey, HeartbeatConfig{ServerURL: srv.URL, InstanceID: "inst", Log: discardLogger(), DB: db})
 			if holder.Load().Edition() != EditionCommunity {
 				t.Fatal("trial not ended by server verdict")
 			}

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"time"
+
+	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 )
 
 // Backoff of the background model resolution after a registry error.
@@ -14,7 +16,7 @@ const (
 )
 
 // ModelResolver makes a model directory available, downloading it if needed.
-type ModelResolver func(ctx context.Context) (ResolvedModel, error)
+type ModelResolver func(ctx context.Context) (modelstore.ResolvedModel, error)
 
 // deferredLoader resolves the model in the background and starts the helper
 // once the model is verified. Until then the service is not ready, so
@@ -62,7 +64,7 @@ func (l *deferredLoader) run(ctx context.Context, sup *Supervisor, resolve Model
 			return
 		}
 		reason := resolveReason(err)
-		if !errors.Is(err, ErrRegistry) {
+		if !errors.Is(err, modelstore.ErrRegistry) {
 			log.LogAttrs(ctx, slog.LevelError, "ner model unavailable; pii detection stays unavailable",
 				slog.String("reason", reason))
 			return
@@ -93,13 +95,13 @@ func (l *deferredLoader) stop(ctx context.Context) error {
 // not logged: it can carry host names and paths.
 func resolveReason(err error) string {
 	switch {
-	case errors.Is(err, ErrNotPublished):
+	case errors.Is(err, modelstore.ErrNotPublished):
 		return "not_published"
-	case errors.Is(err, ErrIntegrity):
+	case errors.Is(err, modelstore.ErrIntegrity):
 		return "integrity"
-	case errors.Is(err, ErrStorage):
+	case errors.Is(err, modelstore.ErrStorage):
 		return "storage"
-	case errors.Is(err, ErrRegistry):
+	case errors.Is(err, modelstore.ErrRegistry):
 		return "registry"
 	}
 	return "helper_start"

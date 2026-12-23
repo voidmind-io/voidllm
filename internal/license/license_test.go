@@ -40,6 +40,7 @@ func TestCommunityLicense(t *testing.T) {
 		license.FeatureCustomRoles,
 		license.FeatureMultiOrg,
 		license.FeaturePIIGovernance,
+		license.FeaturePIINERService,
 	}
 	for _, f := range allFeatures {
 		if lic.HasFeature(f) {
@@ -152,6 +153,7 @@ func TestDevLicense_FeaturesContainsAllConstants(t *testing.T) {
 		license.FeatureFallbackChains,
 		license.FeatureMultiInstance,
 		license.FeaturePIIGovernance,
+		license.FeaturePIINERService,
 	}
 
 	lic := license.Verify("", true) // devMode=true returns devLicense

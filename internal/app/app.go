@@ -1789,6 +1789,7 @@ func (a *Application) Start() error {
 			Log:        a.log,
 			DB:         a.database,
 			InstanceID: instanceID,
+			Version:    apihealth.Version,
 			State:      a.adminHandler.LicenseExpiry,
 			OnDowngrade: func(ctx context.Context) {
 				if a.adminHandler.ReloadModels == nil {

@@ -11,13 +11,13 @@ import (
 	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/pii"
-	"github.com/voidmind-io/voidllm/internal/pii/ner"
+	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 )
 
 // The report identifies the model, never where it lies.
 func TestPIINameModel(t *testing.T) {
 	t.Parallel()
-	catalog, err := ner.LookupModel(ner.DefaultModelID)
+	catalog, err := modelstore.LookupModel(modelstore.DefaultModelID)
 	if err != nil {
 		t.Fatalf("lookup: %v", err)
 	}
@@ -26,9 +26,9 @@ func TestPIINameModel(t *testing.T) {
 		cfg  config.PIINERConfig
 		want admin.PIINameModel
 	}{
-		{"off", config.PIINERConfig{Model: ner.DefaultModelID}, admin.PIINameModel{}},
-		{"catalog", config.PIINERConfig{Enabled: true, Model: ner.DefaultModelID, Registry: "mirror.internal"},
-			admin.PIINameModel{Source: "catalog", ID: ner.DefaultModelID, Digest: catalog.Digest}},
+		{"off", config.PIINERConfig{Model: modelstore.DefaultModelID}, admin.PIINameModel{}},
+		{"catalog", config.PIINERConfig{Enabled: true, Model: modelstore.DefaultModelID, Registry: "mirror.internal"},
+			admin.PIINameModel{Source: "catalog", ID: modelstore.DefaultModelID, Digest: catalog.Digest}},
 		{"custom", config.PIINERConfig{Enabled: true, ModelDir: "/srv/models/private"},
 			admin.PIINameModel{Source: "custom"}},
 		{"unknown id", config.PIINERConfig{Enabled: true, Model: "nope"}, admin.PIINameModel{Source: "catalog"}},

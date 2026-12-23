@@ -1,6 +1,6 @@
 //go:build unix
 
-package ner
+package modelstore
 
 import (
 	"context"

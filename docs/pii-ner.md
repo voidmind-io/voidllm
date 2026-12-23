@@ -80,7 +80,7 @@ settings:
 cosign verify \
   --certificate-identity-regexp '^https://github.com/voidmind-io/voidllm/\.github/workflows/models\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/voidmind-io/models/<id>@sha256:<digest from internal/pii/ner/catalog.json>
+  ghcr.io/voidmind-io/models/<id>@sha256:<digest from internal/pii/ner/modelstore/catalog.json>
 ```
 
 See [PII Pseudonymization](security/pii.md#model-detection-ner-beta) for the full description and [Supply Chain](security/supply-chain.md#ner-models) for how the artifacts are built and signed.

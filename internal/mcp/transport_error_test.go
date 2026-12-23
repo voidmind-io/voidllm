@@ -24,6 +24,7 @@ func TestSanitizeTransportError_DropsPayloadText(t *testing.T) {
 		{"canceled", fmt.Errorf("%s: %w", marker, context.Canceled), context.Canceled, "mcp transport error: canceled"},
 		{"blocked", fmt.Errorf("dial %s: %w", marker, ErrDialInternalBlocked), ErrDialInternalBlocked, ErrDialInternalBlocked.Error()},
 		{"auth", fmt.Errorf("%s: %w", marker, ErrUserAuthRequired), ErrUserAuthRequired, ErrUserAuthRequired.Error()},
+		{"canceled beats tools list", errors.Join(errToolsListDuplicateTool, context.Canceled), context.Canceled, "mcp transport error: canceled"},
 		{"tools list duplicate", fmt.Errorf("%w", errToolsListDuplicateTool), nil, "mcp transport error: duplicate_tool"},
 		{"refused", fmt.Errorf("dial %s: %w", marker, syscall.ECONNREFUSED), syscall.ECONNREFUSED, "mcp transport error: connection_refused"},
 		{"reset", fmt.Errorf("%s: %w", marker, syscall.ECONNRESET), syscall.ECONNRESET, "mcp transport error: connection_reset"},

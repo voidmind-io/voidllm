@@ -1,4 +1,4 @@
-package ner
+package modelstore
 
 import (
 	"crypto/sha256"
@@ -13,7 +13,7 @@ import (
 )
 
 // repoModelsDir is the models directory of the repository.
-var repoModelsDir = filepath.Join("..", "..", "..", "models")
+var repoModelsDir = filepath.Join("..", "..", "..", "..", "models")
 
 func TestCatalogParsesAndHasDefault(t *testing.T) {
 	t.Parallel()
@@ -150,7 +150,7 @@ func TestCatalogMatchesPublishInput(t *testing.T) {
 					t.Errorf("file %q differs between publish input and catalog", f.Name)
 				}
 			}
-			notice, err := os.ReadFile(filepath.Join("..", "..", "..", in.Notice))
+			notice, err := os.ReadFile(filepath.Join("..", "..", "..", "..", in.Notice))
 			if err != nil {
 				t.Fatalf("read notice: %v", err)
 			}

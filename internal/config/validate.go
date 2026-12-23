@@ -16,7 +16,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/dropparams"
 	"github.com/voidmind-io/voidllm/internal/mcp"
 	"github.com/voidmind-io/voidllm/internal/modelpattern"
-	"github.com/voidmind-io/voidllm/internal/pii/ner"
+	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 	"github.com/voidmind-io/voidllm/internal/provider"
 )
 
@@ -813,11 +813,11 @@ func validateNERModelSource(n PIINERConfig) []error {
 	if n.ModelFile != "" {
 		errs = append(errs, errors.New("settings.pii.ner.model_file requires settings.pii.ner.model_dir"))
 	}
-	m, err := ner.LookupModel(n.Model)
+	m, err := modelstore.LookupModel(n.Model)
 	if err != nil {
 		return append(errs, fmt.Errorf("settings.pii.ner.model: %w", err))
 	}
-	if n.Registry != "" && !ner.ValidRegistry(n.Registry) {
+	if n.Registry != "" && !modelstore.ValidRegistry(n.Registry) {
 		errs = append(errs, errors.New("settings.pii.ner.registry must be a lowercase host with an optional port, without scheme or path"))
 	}
 	if n.ModelCacheDir != "" && !filepath.IsAbs(n.ModelCacheDir) {
@@ -830,7 +830,7 @@ func validateNERModelSource(n PIINERConfig) []error {
 }
 
 // supportsAnyLabel reports whether at least one of labels is a label of m.
-func supportsAnyLabel(m ner.Model, labels []string) bool {
+func supportsAnyLabel(m modelstore.Model, labels []string) bool {
 	for _, l := range labels {
 		if slices.Contains(m.Labels, l) {
 			return true

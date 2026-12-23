@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 	"github.com/voidmind-io/voidllm/internal/pii/ner/nertest"
 )
 
@@ -32,9 +33,9 @@ func TestDeferredServiceStartsHelperAfterResolve(t *testing.T) {
 	sup.opts.ModelDir, sup.opts.ModelFile = "", ""
 
 	release := make(chan struct{})
-	resolve := func(context.Context) (ResolvedModel, error) {
+	resolve := func(context.Context) (modelstore.ResolvedModel, error) {
 		<-release
-		return ResolvedModel{ID: "m", Dir: m.Dir, ONNXFile: "model.onnx", Kind: "tokcls"}, nil
+		return modelstore.ResolvedModel{ID: "m", Dir: m.Dir, ONNXFile: "model.onnx", Kind: "tokcls"}, nil
 	}
 	svc := NewDeferredService(sup, resolve, ServiceOptions{}, slog.New(slog.DiscardHandler))
 	t.Cleanup(func() { _ = svc.Close(context.Background()) })
@@ -57,9 +58,9 @@ func TestDeferredServiceStaysDownOnIntegrityError(t *testing.T) {
 	m := nertest.NewModel(t)
 	sup, _ := newSupervisor(t, m, nil)
 	var calls atomic.Int64
-	resolve := func(context.Context) (ResolvedModel, error) {
+	resolve := func(context.Context) (modelstore.ResolvedModel, error) {
 		calls.Add(1)
-		return ResolvedModel{}, fmt.Errorf("%w: bad", ErrIntegrity)
+		return modelstore.ResolvedModel{}, fmt.Errorf("%w: bad", modelstore.ErrIntegrity)
 	}
 	svc := NewDeferredService(sup, resolve, ServiceOptions{}, slog.New(slog.DiscardHandler))
 	waitFor(t, "resolve call", func() bool { return calls.Load() == 1 })
@@ -75,11 +76,11 @@ func TestDeferredLoaderRetriesRegistryErrors(t *testing.T) {
 	m := nertest.NewModel(t)
 	sup, _ := newSupervisor(t, m, nil)
 	var calls atomic.Int64
-	resolve := func(context.Context) (ResolvedModel, error) {
+	resolve := func(context.Context) (modelstore.ResolvedModel, error) {
 		if calls.Add(1) < 3 {
-			return ResolvedModel{}, fmt.Errorf("%w: down", ErrRegistry)
+			return modelstore.ResolvedModel{}, fmt.Errorf("%w: down", modelstore.ErrRegistry)
 		}
-		return ResolvedModel{ID: "m", Dir: m.Dir, ONNXFile: "model.onnx", Kind: "tokcls"}, nil
+		return modelstore.ResolvedModel{ID: "m", Dir: m.Dir, ONNXFile: "model.onnx", Kind: "tokcls"}, nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &deferredLoader{cancel: cancel, done: make(chan struct{})}
@@ -99,9 +100,9 @@ func TestDeferredLoaderRetriesRegistryErrors(t *testing.T) {
 func TestDeferredServiceCloseStopsPendingResolve(t *testing.T) {
 	m := nertest.NewModel(t)
 	sup, _ := newSupervisor(t, m, nil)
-	resolve := func(ctx context.Context) (ResolvedModel, error) {
+	resolve := func(ctx context.Context) (modelstore.ResolvedModel, error) {
 		<-ctx.Done()
-		return ResolvedModel{}, ctx.Err()
+		return modelstore.ResolvedModel{}, ctx.Err()
 	}
 	svc := NewDeferredService(sup, resolve, ServiceOptions{}, slog.New(slog.DiscardHandler))
 	if err := svc.Close(context.Background()); err != nil {
@@ -113,9 +114,9 @@ func TestCloseStopsSupervisorWhenResolveIgnoresCancel(t *testing.T) {
 	m := nertest.NewModel(t)
 	sup, _ := newSupervisor(t, m, nil)
 	release := make(chan struct{})
-	resolve := func(context.Context) (ResolvedModel, error) {
+	resolve := func(context.Context) (modelstore.ResolvedModel, error) {
 		<-release
-		return ResolvedModel{ID: "m", Dir: m.Dir, ONNXFile: "model.onnx", Kind: "tokcls"}, nil
+		return modelstore.ResolvedModel{ID: "m", Dir: m.Dir, ONNXFile: "model.onnx", Kind: "tokcls"}, nil
 	}
 	svc := NewDeferredService(sup, resolve, ServiceOptions{}, slog.New(slog.DiscardHandler))
 
@@ -139,8 +140,8 @@ func TestCloseStopsSupervisorWhenResolveIgnoresCancel(t *testing.T) {
 func TestCloseStopsRunningHelperWithExpiredContext(t *testing.T) {
 	m := nertest.NewModel(t)
 	sup, _ := newSupervisor(t, m, nil)
-	resolve := func(context.Context) (ResolvedModel, error) {
-		return ResolvedModel{ID: "m", Dir: m.Dir, ONNXFile: "model.onnx", Kind: "tokcls"}, nil
+	resolve := func(context.Context) (modelstore.ResolvedModel, error) {
+		return modelstore.ResolvedModel{ID: "m", Dir: m.Dir, ONNXFile: "model.onnx", Kind: "tokcls"}, nil
 	}
 	svc := NewDeferredService(sup, resolve, ServiceOptions{}, slog.New(slog.DiscardHandler))
 	waitFor(t, "helper ready", func() bool { return svc.Ready(context.Background()) })

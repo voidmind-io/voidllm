@@ -1,4 +1,4 @@
-package ner
+package modelstore
 
 import (
 	"bytes"
@@ -680,4 +680,33 @@ func trustPEM(t *testing.T, certPEM string) *tls.Config {
 	}
 	// The test certificate is issued for example.com.
 	return &tls.Config{RootCAs: pool, ServerName: "example.com", MinVersion: tls.VersionTLS12}
+}
+
+// TestHashCheckTimeGLiNER logs how long the hash check of the large GLiNER
+// model file takes. It only runs when NER_E2E_GLINER_DIR names a directory
+// with the pinned files.
+func TestHashCheckTimeGLiNER(t *testing.T) {
+	glinerDir := os.Getenv("NER_E2E_GLINER_DIR")
+	if glinerDir == "" {
+		t.Skip("set NER_E2E_GLINER_DIR to time the hash check")
+	}
+	root, err := os.OpenRoot(glinerDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	g, err := LookupModel("gliner-multi-pii-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range g.Files {
+		if f.Name != g.ONNXFile {
+			continue
+		}
+		start := time.Now()
+		if err := verifyFile(root, f, make([]byte, 1<<20)); err != nil {
+			t.Fatalf("verify gliner model: %v", err)
+		}
+		t.Logf("hash check of the GLiNER model file (%d bytes): %v", f.Size, time.Since(start))
+	}
 }

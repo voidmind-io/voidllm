@@ -9,13 +9,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/voidmind-io/voidllm/internal/pii/ner"
+	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 	"github.com/voidmind-io/voidllm/internal/pii/ner/nertest"
 )
 
 // pullFixture starts a registry with a small model and returns the catalog
 // lookup for it.
-func pullFixture(t *testing.T) (func(string) (ner.Model, error), *nertest.Registry, map[string][]byte) {
+func pullFixture(t *testing.T) (func(string) (modelstore.Model, error), *nertest.Registry, map[string][]byte) {
 	t.Helper()
 	files := map[string][]byte{
 		"NOTICE.txt":      []byte("notice\n"),
@@ -24,16 +24,16 @@ func pullFixture(t *testing.T) (func(string) (ner.Model, error), *nertest.Regist
 	}
 	const repo = "voidmind-io/models/cli-model"
 	reg := nertest.NewRegistry(t, repo, "cli-model", "tokcls", files)
-	m := ner.Model{
+	m := modelstore.Model{
 		ID: "cli-model", Ref: "ghcr.io/" + repo, Digest: reg.ManifestDigest, Kind: "tokcls",
 		ONNXFile: "onnx/model.onnx", Labels: []string{"PERSON"}, ModelSHA256: strings.Repeat("c", 64),
 	}
 	for _, l := range reg.Layers {
-		m.Files = append(m.Files, ner.ModelFile{Name: l.Name, SHA256: l.SHA256, Size: l.Size})
+		m.Files = append(m.Files, modelstore.ModelFile{Name: l.Name, SHA256: l.SHA256, Size: l.Size})
 	}
-	lookup := func(id string) (ner.Model, error) {
+	lookup := func(id string) (modelstore.Model, error) {
 		if id != m.ID {
-			return ner.Model{}, ner.ErrUnknownModel
+			return modelstore.Model{}, modelstore.ErrUnknownModel
 		}
 		return m, nil
 	}
@@ -77,7 +77,7 @@ func TestRunNERPullErrors(t *testing.T) {
 	t.Parallel()
 	lookup, reg, _ := pullFixture(t)
 	var out, errOut bytes.Buffer
-	if err := runNERPull(context.Background(), []string{"--model", "nope", "--dir", t.TempDir()}, &out, &errOut, lookup, reg.Client()); !errors.Is(err, ner.ErrUnknownModel) {
+	if err := runNERPull(context.Background(), []string{"--model", "nope", "--dir", t.TempDir()}, &out, &errOut, lookup, reg.Client()); !errors.Is(err, modelstore.ErrUnknownModel) {
 		t.Errorf("unknown model: err = %v", err)
 	}
 	if err := runNERPull(context.Background(), []string{"stray"}, &out, &errOut, lookup, reg.Client()); err == nil {

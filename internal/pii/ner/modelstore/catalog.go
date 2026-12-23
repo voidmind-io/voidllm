@@ -1,4 +1,7 @@
-package ner
+// Package modelstore holds the catalog of the NER models and downloads and
+// verifies them. VoidLLM and the voidllm-ner helper share it, so it is a leaf
+// package: it depends on the standard library alone.
+package modelstore
 
 import (
 	"bytes"
