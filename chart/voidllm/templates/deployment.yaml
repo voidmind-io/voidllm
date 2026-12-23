@@ -46,6 +46,11 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "voidllm.serviceAccountName" . }}
+      {{- if $sidecar }}
+      {{- with .Values.pii.ner.sidecar.runtimeClassName }}
+      runtimeClassName: {{ . | quote }}
+      {{- end }}
+      {{- end }}
       {{- include "voidllm.podCommon" . | nindent 6 }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}

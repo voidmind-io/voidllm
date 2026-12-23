@@ -110,6 +110,9 @@ func newFixture(t *testing.T) *fixture {
 		resolve: func(_ context.Context, m modelstore.Model, o modelstore.FetchOptions) (modelstore.ResolvedModel, error) {
 			return modelstore.ResolvedModel{ID: m.ID, Dir: filepath.Join(o.CacheDir, m.ID), ONNXFile: m.ONNXFile, Kind: m.Kind, ModelSHA256: m.ModelSHA256}, nil
 		},
+		check: func(context.Context, string, model.Device, int) error {
+			return errors.New("the gpu check ran without device cuda")
+		},
 		modelBackoff: time.Millisecond,
 		modelAlarm:   time.Hour,
 		loadDrain:    time.Second,

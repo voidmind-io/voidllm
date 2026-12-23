@@ -708,6 +708,8 @@ settings:
       # model_dir: /models/distilbert-ner   # a local model directory instead of "model" (custom model)
       # model_file: onnx/model_quantized.onnx   # only with model_dir; empty: the only .onnx file
       # model_kind: tokcls      # only with model_dir: tokcls or gliner
+      device: cpu               # managed: cpu or cuda (NVIDIA GPU); cuda needs a model that is not quantized
+      # gpu_id: 0               # number of the card, only with device cuda
       ort_dir: ""               # directory with libonnxruntime.so; empty: helper default (/usr/lib)
       labels: [PERSON, ORG, LOCATION, ADDRESS]   # labels the model does not support are dropped at start
       min_score: 0.5            # minimum score of a model span
@@ -753,12 +755,14 @@ settings:
 | `settings.pii.ner.model_dir` | none | A local model directory with `config.json`, `tokenizer.json` and the ONNX file, used instead of a catalog model (custom model). Must exist. Exclusive with `model`. |
 | `settings.pii.ner.model_file` | empty | ONNX file relative to `model_dir`. Empty means the only `.onnx` file of the directory. Only valid with `model_dir`. |
 | `settings.pii.ner.model_kind` | `tokcls` | With `model_dir`: `tokcls` (token classification, for example DistilBERT NER) or `gliner`. A catalog model brings its own kind. |
+| `settings.pii.ner.device` | `cpu` | Only `managed`: `cpu` or `cuda` (NVIDIA GPU, needs your own image, see [GPU](pii-ner.md#gpu)). With `cuda` the helper runs on the GPU or not at all: there is no fallback to the CPU. A quantized model is refused, so `cuda` needs an explicit `model` (`gliner-multi-pii-v1`) or a `model_dir` with an FP32 model. |
+| `settings.pii.ner.gpu_id` | `0` | Only with `device: cuda`: number of the card. |
 | `settings.pii.ner.ort_dir` | empty | Directory with `libonnxruntime.so`. Empty keeps the helper default (`/usr/lib`). |
 | `settings.pii.ner.labels[]` | `PERSON`, `ORG`, `LOCATION`, `ADDRESS` | Entity labels to request. Labels the model does not support are dropped at start and logged. |
 | `settings.pii.ner.min_score` | `0.5` | Minimum score of a model span, above 0 and at most 1. |
 | `settings.pii.ner.workers` | `0` | Parallel inference sessions, each with its own copy of the model. `0` keeps the helper default. |
 | `settings.pii.ner.threads` | `0` | Intra-op threads per session. `0` keeps the helper default. |
-| `settings.pii.ner.timeout` | `2s` | Deadline of the whole model call of one request, up to `1m`. A first request with a long history can need more; see [Latency](security/pii.md#latency). |
+| `settings.pii.ner.timeout` | `2s` | Deadline of the whole model call of one request, up to `1m`. A first request with a long history can need more, and so do several long texts at once, also on a [GPU](pii-ner.md#gpu) (`5s` is a good start there); see [Latency](security/pii.md#latency). |
 | `settings.pii.ner.socket_dir` | empty | Directory for the helper socket and token file, created with mode `0700`, at most 60 bytes long. Empty: a `voidllm-ner` directory in `$XDG_RUNTIME_DIR` when that is a directory owned by you with mode `0700`, otherwise a `ner` directory next to the SQLite file, otherwise a new directory with a random name below the system temp directory. |
 | `settings.pii.ner.cache.enabled` | `true` | Cache of checked texts: span offsets only, per organization, memory only. See [Cache](security/pii.md#cache). |
 | `settings.pii.ner.cache.ttl` | `10m` | How long a cache entry is served. Validated only when the cache is enabled. |

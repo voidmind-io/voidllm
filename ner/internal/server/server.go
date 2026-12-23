@@ -64,6 +64,8 @@ type Model struct {
 	SHA256 string
 	// Labels are the contract labels the model supports.
 	Labels labels.Set
+	// Device is where the model runs, reported by /readyz.
+	Device string
 }
 
 // Config configures a Server.
@@ -85,6 +87,8 @@ type Config struct {
 	ModelSHA256 string
 	// Labels are the contract labels the model supports.
 	Labels labels.Set
+	// Device is where the model runs, reported by /readyz.
+	Device string
 	// Token is the required bearer token.
 	Token []byte
 	// MaxTexts limits the texts per request.
@@ -155,7 +159,7 @@ func New(cfg Config) (*Server, error) {
 	clear(cfg.Token)
 	s.cfg.Token = nil
 	if cfg.Detector != nil {
-		s.SetModel(Model{Detector: cfg.Detector, ID: cfg.ModelID, SHA256: cfg.ModelSHA256, Labels: cfg.Labels})
+		s.SetModel(Model{Detector: cfg.Detector, ID: cfg.ModelID, SHA256: cfg.ModelSHA256, Labels: cfg.Labels, Device: cfg.Device})
 	}
 	s.baseCtx, s.cancel = context.WithCancel(context.Background())
 	mux := http.NewServeMux()
@@ -235,6 +239,7 @@ type readyResponse struct {
 	Model  string   `json:"model"`
 	SHA256 string   `json:"sha256"`
 	Labels []string `json:"labels"`
+	Device string   `json:"device,omitempty"`
 }
 
 type statusResponse struct {
@@ -291,6 +296,7 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 		Model:  m.ID,
 		SHA256: m.SHA256,
 		Labels: m.Labels.Sorted(),
+		Device: m.Device,
 	})
 }
 

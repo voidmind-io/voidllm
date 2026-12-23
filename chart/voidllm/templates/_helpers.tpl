@@ -230,6 +230,44 @@ disabled.
 {{- if not (get ($sidecar.image | default dict) "repository") -}}
 {{- fail "pii.ner.sidecar.image.repository is not set. helm upgrade --reuse-values leaves out the defaults of new chart values: use --reset-then-reuse-values." -}}
 {{- end -}}
+{{- $device := get $sidecar "device" | default "cpu" -}}
+{{- if not (has $device (list "cpu" "cuda")) -}}
+{{- fail (printf "pii.ner.sidecar.device must be cpu or cuda, got %q." $device) -}}
+{{- end -}}
+{{- if eq $device "cuda" -}}
+{{- /* A quantized model loads on a GPU but runs partly on the CPU, so the helper refuses it. */ -}}
+{{- if not (or $ner.model $ner.modelSha256) -}}
+{{- fail "pii.ner.sidecar.device=cuda needs a model that is not quantized, and the default model is (INT8): set pii.ner.model=gliner-multi-pii-v1, or pii.ner.modelSha256 for your own model." -}}
+{{- end -}}
+{{- if has (toString $ner.model) (include "voidllm.nerQuantizedModels" . | fromJsonArray) -}}
+{{- fail (printf "pii.ner.sidecar.device=cuda cannot be used with pii.ner.model=%s, which is quantized (INT8) and would run partly on the CPU: set pii.ner.model=gliner-multi-pii-v1." $ner.model) -}}
+{{- end -}}
+{{- end -}}
+{{- /* extraEnv comes after the variables of the chart and the later entry wins, so it must not say something else. */ -}}
+{{- range $sidecar.extraEnv -}}
+{{- if . -}}
+{{- $name := toString .name -}}
+{{- $value := toString (get . "value" | default "") -}}
+{{- $from := not (empty (get . "valueFrom")) -}}
+{{- if and (eq $name "VOIDLLM_NER_DEVICE") (or $from (ne ($value | default "cpu") $device) (and (eq $device "cuda") (ne $value "cuda"))) -}}
+{{- fail (printf "pii.ner.sidecar.extraEnv sets VOIDLLM_NER_DEVICE against pii.ner.sidecar.device=%s: set pii.ner.sidecar.device only." $device) -}}
+{{- end -}}
+{{- if and (eq $name "VOIDLLM_NER_GPU_ID") (ne $device "cuda") (or $from $value) -}}
+{{- fail "pii.ner.sidecar.extraEnv sets VOIDLLM_NER_GPU_ID, which needs pii.ner.sidecar.device=cuda." -}}
+{{- end -}}
+{{- if eq $name "VOIDLLM_NER_TOKEN" -}}
+{{- fail "pii.ner.sidecar.extraEnv must not set VOIDLLM_NER_TOKEN: VoidLLM and the helper share it, set secrets.nerToken or secrets.existingSecret." -}}
+{{- end -}}
+{{- if and (eq $name "VOIDLLM_NER_SOCKET") (or $from (ne $value (include "voidllm.nerSocket" $))) -}}
+{{- fail "pii.ner.sidecar.extraEnv must not set VOIDLLM_NER_SOCKET: VoidLLM looks for the helper on the socket of the chart." -}}
+{{- end -}}
+{{- /* The helper takes an empty value as unset: an empty model is its default model. */ -}}
+{{- $expected := toString ($ner.model | default "distilbert-multilingual-ner-int8") -}}
+{{- if and (eq $name "VOIDLLM_NER_MODEL") (or $from (and $value (or $ner.modelSha256 (ne $value $expected))) (and (not $value) (ne $expected "distilbert-multilingual-ner-int8"))) -}}
+{{- fail "pii.ner.sidecar.extraEnv sets VOIDLLM_NER_MODEL to another model than VoidLLM expects: set pii.ner.model only." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if and (get ($sidecar.persistence | default dict) "enabled") (include "voidllm.multiReplica" .) -}}
 {{- fail "pii.ner.sidecar.persistence cannot be used with replicaCount > 1 or autoscaling: the data directory of a helper belongs to that helper alone." -}}
 {{- end -}}
@@ -269,6 +307,14 @@ disabled.
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+Catalog models that are quantized (INT8); a test keeps the list equal to the
+catalog of the model store.
+*/}}
+{{- define "voidllm.nerQuantizedModels" -}}
+["distilbert-multilingual-ner-int8"]
 {{- end }}
 
 {{/*
@@ -359,6 +405,10 @@ mode 0700 below the shared emptyDir; both containers run as the same user.
     {{- with $ner.model }}
     - name: VOIDLLM_NER_MODEL
       value: {{ . | quote }}
+    {{- end }}
+    {{- if eq (get $ner.sidecar "device" | default "cpu") "cuda" }}
+    - name: VOIDLLM_NER_DEVICE
+      value: cuda
     {{- end }}
     {{- with $ner.sidecar.extraEnv }}
     {{- toYaml . | nindent 4 }}

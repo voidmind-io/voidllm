@@ -24,7 +24,7 @@ order: 4
 - Serves `POST /v1/detect` (detection, beta), `GET /healthz` and `GET /readyz` over a Unix socket, and as a service of its own also over TCP with TLS.
 - Returns spans with UTF-8 byte offsets, a contract label and a score.
 
-It runs inference with ONNX Runtime on the CPU; it uses no GPU. The ONNX Runtime library is an input (the images contain it). In managed mode the model directory is an input too and the helper downloads nothing; as a service of its own it can fetch a catalog model itself.
+It runs inference with ONNX Runtime on the CPU, or on an [NVIDIA GPU](#gpu) when you set it up. The ONNX Runtime library is an input (the images contain it). In managed mode the model directory is an input too and the helper downloads nothing; as a service of its own it can fetch a catalog model itself.
 
 ## Security boundary
 
@@ -49,13 +49,68 @@ What the helper does to keep that boundary tight. This list describes the helper
 
 With `settings.pii.ner.enabled: true`, VoidLLM runs the helper as a child process (managed mode, no license needed) and adds the model spans to the PII rules. The details, the keys and the limits are in [PII Pseudonymization](security/pii.md#model-detection-ner-beta) and the [configuration reference](configuration.md#pii-pseudonymization). What VoidLLM does with the helper:
 
-- It creates a private directory (mode `0700`, owned by the user running VoidLLM) for each helper start, writes a random 256 bit bearer token to a file in it (mode `0600`, created exclusively) and starts the helper with `-socket`, `-token-file`, `-model-dir` and `-kind` (plus `-onnx`, `-ort-dir`, `-workers` and `-threads` when configured). The token never appears in the environment or in arguments.
-- The helper gets an environment that holds `PATH` and nothing else, runs in its own process group, and on Linux is killed by the kernel if VoidLLM dies. On shutdown it gets `SIGTERM`, then `SIGKILL` after 10 seconds, and its directory is removed. The helper also gets `-parent-pid` with the pid of VoidLLM and exits at its first check, and then every 2 seconds, when its parent has another id (this is what protects Unix systems other than Linux, which have no parent death signal).
-- It waits for the `ready <sha256>` line and checks `GET /readyz` before it serves. The helper's standard output and error are never logged or kept. Startup errors are logged as a fixed status code (`model_load_failed`, `ort_unavailable`, `onnx_missing`, `onnx_ambiguous`, `socket_locked`, `socket_dir_invalid`, `token_invalid`).
+- It creates a private directory (mode `0700`, owned by the user running VoidLLM) for each helper start, writes a random 256 bit bearer token to a file in it (mode `0600`, created exclusively) and starts the helper with `-socket`, `-token-file`, `-model-dir` and `-kind` (plus `-onnx`, `-ort-dir`, `-workers` and `-threads` when configured, and `-device` and `-gpu-id` with `device: cuda`). The token never appears in the environment or in arguments.
+- The helper gets an environment that holds `PATH` and nothing else (with `device: cuda` also `LD_LIBRARY_PATH`, `CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER` and `CUDA_CACHE_PATH` when they are set for VoidLLM), runs in its own process group, and on Linux is killed by the kernel if VoidLLM dies. On shutdown it gets `SIGTERM`, then `SIGKILL` after 10 seconds, and its directory is removed. The helper also gets `-parent-pid` with the pid of VoidLLM and exits at its first check, and then every 2 seconds, when its parent has another id (this is what protects Unix systems other than Linux, which have no parent death signal).
+- It waits for the `ready <sha256>` line and checks `GET /readyz` before it serves. The helper's standard output and error are never logged or kept. Startup errors are logged as a fixed status code (`model_load_failed`, `ort_unavailable`, `onnx_missing`, `onnx_ambiguous`, `socket_locked`, `socket_dir_invalid`, `token_invalid`, and with a GPU `gpu_unavailable`, `gpu_model_quantized`, `gpu_warmup_failed`).
 - It probes `GET /readyz` every 10 seconds with a 5 second timeout. A helper that exits is restarted with backoff from 1 to 30 seconds; one that stops answering is marked down and restarted after three consecutive failed probes. The `/readyz` of VoidLLM reports that last known state and sends no probe.
 - It asks for the configured labels that the model supports (from `/readyz`), validates every span of every response against the contract below, and fails the request on any violation.
 
 The managed mode makes no network connection of its own. The one connection VoidLLM itself can make is the one-time download of a catalog model, described under [Models by id](#models-by-id).
+
+## GPU
+
+With an NVIDIA GPU the accurate model `gliner-multi-pii-v1` answers faster than the default model on the CPU. GPU use is available in every edition: in managed mode without a license, as a service of its own with the Enterprise license the service needs anyway. Only NVIDIA on linux/amd64 is supported.
+
+**Version.** GPU support is in VoidLLM 1.0.0 and later (1.0.0-alpha.7 for pre-releases). The image you build on has to be of such a version: an older helper would ignore the setting and run on the CPU, so `Dockerfile.gpu` fails to build on it.
+
+**Image.** VoidLLM publishes no GPU image. Build one with [`examples/ner-service/Dockerfile.gpu`](../examples/ner-service/Dockerfile.gpu), which adds the CUDA 12 build of ONNX Runtime and the NVIDIA libraries (CUDA runtime, cuBLAS, cuRAND, cuDNN, each checked by SHA-256) to the `voidllm:<version>-ner` or `voidllm-ner:<version>` image: about 1.8 GB to download, 2.9 GB on disk. The host needs an NVIDIA driver 525 or newer and, for containers, the NVIDIA Container Toolkit. The driver library `libcuda` comes from the host.
+
+**Settings.** VoidLLM in managed mode:
+
+```yaml
+settings:
+  pii:
+    enabled: true
+    ner:
+      enabled: true
+      device: cuda               # cpu (default) or cuda
+      gpu_id: 0                  # number of the card
+      model: gliner-multi-pii-v1
+      timeout: 5s                # see Speed below
+```
+
+A complete file is [`voidllm.managed-gpu.yaml`](../examples/ner-service/voidllm.managed-gpu.yaml).
+
+As a service of its own the helper takes `VOIDLLM_NER_DEVICE=cuda` and `VOIDLLM_NER_GPU_ID` (flags `-device`, `-gpu-id`) with `VOIDLLM_NER_MODEL=gliner-multi-pii-v1`. In `sidecar` and `remote` mode VoidLLM refuses `device` and `gpu_id`: they belong to the helper.
+
+**The GPU or an error, never the CPU.** With `cuda` the helper
+
+- checks that the card and the NVIDIA libraries can be used before a catalog model is downloaded,
+- refuses a quantized (INT8) model (see *Own models* below for what is detected): it would load and then run partly on the CPU. The default model is INT8, so `cuda` needs an explicit `model`,
+- runs one inference with invented text on the GPU before it reports ready,
+
+and ends with an error when any of this fails. VoidLLM then refuses protected requests, as with any helper failure; with `model_dir` it does not start. `voidllm-ner -check-runtime -device cuda` shows why a GPU cannot be used.
+
+**Defaults on a GPU**, for what you do not set: 1 worker (each worker holds its own copy of the model in GPU memory), at most 4 threads and 16 requests admitted at once.
+
+**Speed** of one helper with `gliner-multi-pii-v1` on an RTX 5080, one request at a time and 8 at once (medians):
+
+| Text per request | 1 KB | 10 KB | 50 KB |
+|---|---|---|---|
+| Alone | 25 ms | 85 ms | 0.4 s |
+| 8 at once | 0.15 s | 0.66 s | 3.3 s |
+
+Requests share one card and wait for each other, so the default `settings.pii.ner.timeout` of 2 s is too short for several long texts at once: 8 requests of 50 KB took 3.3 s, and VoidLLM refuses a request that exceeds the timeout. Set `timeout: 5s` with a GPU, more when more long requests arrive together (up to `1m`; the Helm value is `pii.ner.timeout`).
+
+**Faster starts.** The CUDA driver caches compiled kernels in the home directory. The helper VoidLLM starts has none (its environment is described under [Use from VoidLLM](#use-from-voidllm)), so it compiles them at every start: about 15 s instead of 6 s on an RTX 5080. Requests are not slower. Set `CUDA_CACHE_PATH` to a writable directory that survives restarts to keep them, for example `CUDA_CACHE_PATH=/data/cuda-cache` for the images; VoidLLM passes it to the helper.
+
+**Own models.** For a model of your own (`model_dir`) only known quantized operators are detected: those of the ONNX Runtime 1.32.0 [kernel table](https://github.com/microsoft/onnxruntime/blob/v1.32.0/docs/OperatorKernels.md) without a CUDA kernel, and `MatMulInteger`. A model with another operator that has no CUDA kernel loads and runs partly on the CPU. To check a model, run it once with `onnxruntime-gpu` in Python with `SessionOptions().enable_profiling = True`: the profile names the provider of every node. Only operators on shapes and single numbers (`Shape`, `Gather`, `Concat` and the like, with a few bytes of output) should be on `CPUExecutionProvider`.
+
+**Limits.**
+
+- The card needs about 3.5 GB of memory for the model, the helper about 2.5 GB of RAM. A card that also serves an LLM may not have that left.
+- When the GPU fails while the helper runs, requests are refused, but `/readyz` can still report ready. Restart the helper.
+- AMD and Intel GPUs and arm64 with a GPU are not supported.
 
 ## As a service of its own
 
@@ -74,6 +129,7 @@ Every setting is a flag of `voidllm-ner serve` and an environment variable: `VOI
 | `VOIDLLM_NER_TLS_CERT`, `VOIDLLM_NER_TLS_KEY` | | PEM certificate and key. Changed files are loaded at the next handshake (cert-manager) |
 | `VOIDLLM_NER_TOKEN` or `VOIDLLM_NER_TOKEN_FILE` | required | Bearer token, at least 32 characters (`openssl rand -hex 32`) |
 | `VOIDLLM_LICENSE` or `VOIDLLM_NER_LICENSE_FILE` | | Enterprise license key, or a file holding it |
+| `VOIDLLM_NER_DEVICE`, `VOIDLLM_NER_GPU_ID` | `cpu`, `0` | `cuda` runs the model on an NVIDIA [GPU](#gpu); the GPU number only with `cuda` |
 | `VOIDLLM_NER_DATA_DIR` | `/data` | State and downloaded models |
 | `VOIDLLM_NER_MODEL` | `distilbert-multilingual-ner-int8` | Catalog model id |
 | `VOIDLLM_NER_REGISTRY` | `ghcr.io` | Mirror for the catalog models |
@@ -197,7 +253,7 @@ The `voidllm:<version>-ner` image contains VoidLLM, the helper and ONNX Runtime,
 - The body limit is six times `-max-total-bytes`, because a text written entirely as `\uXXXX` escapes is six times larger in JSON; `-max-total-bytes` itself applies to the decoded text.
 - Overlapping results of the same type are merged (they are duplicates from overlapping windows). Spans that only touch stay separate, so two adjacent locations are two spans. Spans of different types may overlap.
 - Long texts are split into windows of at most `-chunk-tokens` tokens that overlap by `-overlap-tokens` tokens, classified separately, and merged. The overlap is a guarantee: any entity of at most `-overlap-tokens` tokens lies completely inside at least one window. To keep that true, a word longer than about `(chunk - overlap + 2) / 2` tokens is split at character boundaries (this happens for text without spaces, such as Chinese or Japanese). GLiNER chunks internally.
-- The model id in every response is `<name>@sha256:<hex>`, where the hash covers every inference asset: the ONNX file (and its external weight file when there is one), the tokenizer and config files that exist in the model directory (`config.json`, `gliner_config.json`, `special_tokens_map.json`, `tokenizer.json`, `tokenizer_config.json`, sorted by name) and the decoding settings (kind, `-chunk-tokens`, `-overlap-tokens`, `-gliner-threshold`), each part length prefixed. VoidLLM keys its cache with this hash, so a changed tokenizer or label map never serves old results. `GET /readyz` returns the id, the hash, and the supported labels once the model is loaded.
+- The model id in every response is `<name>@sha256:<hex>`, where the hash covers every inference asset: the ONNX file (and its external weight file when there is one), the tokenizer and config files that exist in the model directory (`config.json`, `gliner_config.json`, `special_tokens_map.json`, `tokenizer.json`, `tokenizer_config.json`, sorted by name) and the decoding settings (kind, `-chunk-tokens`, `-overlap-tokens`, `-gliner-threshold`), each part length prefixed. VoidLLM keys its cache with this hash, so a changed tokenizer or label map never serves old results. `GET /readyz` returns the id, the hash, the supported labels and the device (`cpu` or `cuda`) once the model is loaded.
 
 Every span is checked against the contract before it is sent (index in range, `0 <= start < end <= len(text)`, character boundaries, score in `[0, 1]`). A violation is an internal error, never a bad span.
 
@@ -227,15 +283,17 @@ These are the flags of the managed invocation (without a subcommand). `voidllm-n
 | `-kind` | `tokcls` | `tokcls` or `gliner` |
 | `-model-name` | name of the model directory | Name in the model id |
 | `-ort-dir` | `/usr/lib` (`/usr/lib/voidllm-ner/ort` in the `-ner` image, set at build time) | Directory that holds `libonnxruntime.so` |
-| `-check-runtime` | off | Load the ONNX Runtime library from `-ort-dir` without a model, print `ok` and exit; `-socket` and `-model-dir` are not needed |
-| `-workers` | from CPU count | Parallel inference sessions |
-| `-threads` | from CPU count | Intra-op threads per session |
+| `-check-runtime` | off | Load the ONNX Runtime library from `-ort-dir` without a model, print `ok` and exit; `-socket` and `-model-dir` are not needed. With `-device cuda` it also checks that the GPU and cuDNN can be used |
+| `-device` | `cpu` | `cpu` or `cuda` (NVIDIA [GPU](#gpu), never a fallback to the CPU) |
+| `-gpu-id` | 0 | Number of the GPU, only with `-device cuda` |
+| `-workers` | from CPU count; 1 on a GPU | Parallel inference sessions |
+| `-threads` | from CPU count; at most 4 on a GPU | Intra-op threads per session |
 | `-chunk-tokens` | 400 | Token budget per window (`tokcls`) |
 | `-overlap-tokens` | 64 | Overlap between windows (`tokcls`). Must be 0 or at least 2; 1 is refused because it cannot guarantee anything |
 | `-gliner-threshold` | 0.05 | GLiNER decode floor |
 | `-max-texts` | 512 | Texts per request |
 | `-max-total-bytes` | 4194304 | Summed text bytes per request |
-| `-max-inflight` | 4 per worker | Requests admitted at once (running, or waiting for a free worker); the next one gets `503` immediately |
+| `-max-inflight` | 4 per worker; 16 with `-device cuda` | Requests admitted at once (running, or waiting for a free worker); the next one gets `503` immediately |
 | `-timeout` | 30s | Deadline per request: body read, wait for a worker and inference |
 | `-expect-model-sha` | | Model hash (the sha256 of the ready line) the loaded files must have. The helper hashes the files before and after it opens the model and refuses to start on a mismatch. VoidLLM sets it for catalog models |
 | `-token-file` | | Token file (recommended); the alternative to `VOIDLLM_NER_TOKEN` |
@@ -247,7 +305,7 @@ When started, the helper prints `ready <sha256>` on standard output once the mod
 
 ### Workers and threads
 
-Each worker is its own ONNX Runtime session with its own copy of the model weights and its own intra-op thread pool. At start the helper checks that the workers really hold distinct sessions and refuses to start otherwise. The default is `min(4, cpus/3)` workers (at least one) and `cpus/workers` threads each. Four sessions of three threads handle parallel requests better than one session of twelve threads, at the price of four copies of the model in memory. For a small INT8 model that is a few hundred megabytes; for a large model, lower `-workers`.
+Each worker is its own ONNX Runtime session with its own copy of the model weights and its own intra-op thread pool. At start the helper checks that the workers really hold distinct sessions and refuses to start otherwise. The default is `min(4, cpus/3)` workers (at least one) and `cpus/workers` threads each. Four sessions of three threads handle parallel requests better than one session of twelve threads, at the price of four copies of the model in memory. For a small INT8 model that is a few hundred megabytes; for a large model, lower `-workers`. On a GPU the default is 1 worker: more are not faster with the GLiNER model.
 
 ## Supported models
 

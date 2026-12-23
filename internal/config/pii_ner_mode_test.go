@@ -152,3 +152,36 @@ func TestPIINERConfig_LogValueRedacts(t *testing.T) {
 		t.Errorf("log = %s", out)
 	}
 }
+
+func TestPIINERDevice(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	gpuModel := "model: " + modelstore.GPUModelID
+	for name, c := range map[string]struct {
+		keys   []string
+		device string
+		want   string
+	}{
+		"default":             {nil, "cpu", ""},
+		"cpu":                 {[]string{"device: cpu"}, "cpu", ""},
+		"cuda with gliner":    {[]string{"device: cuda", "gpu_id: 1", gpuModel}, "cuda", ""},
+		"cuda with model dir": {[]string{"device: cuda", "model_dir: " + dir}, "cuda", ""},
+		"cuda default model":  {[]string{"device: cuda"}, "", "set settings.pii.ner.model: " + modelstore.GPUModelID},
+		"cuda int8 model":     {[]string{"device: cuda", "model: " + modelstore.DefaultModelID}, "", "quantized"},
+		"unknown device":      {[]string{"device: rocm"}, "", "must be cpu or cuda"},
+		"gpu id with cpu":     {[]string{"gpu_id: 1"}, "", "gpu_id needs"},
+		"negative gpu id":     {[]string{"device: cuda", "gpu_id: -1", gpuModel}, "", "gpu_id must be >= 0"},
+		"sidecar device":      {[]string{"mode: sidecar", "socket: /s", "token: " + nerModeToken, "device: cpu"}, "", "settings.pii.ner.device only applies to mode managed"},
+		"remote gpu id":       {[]string{"mode: remote", "url: https://ner.example", "token: " + nerModeToken, "gpu_id: 1"}, "", "settings.pii.ner.gpu_id only applies to mode managed"},
+	} {
+		cfg, _, err := config.Load(writeTemp(t, "voidllm.yaml", nerModeYAML(c.keys...)))
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case c.want == "" && cfg.Settings.PII.NER.Device != c.device:
+			t.Errorf("%s: device = %q, want %q", name, cfg.Settings.PII.NER.Device, c.device)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: error = %v, want %q", name, err, c.want)
+		}
+	}
+}

@@ -1000,6 +1000,13 @@ type PIINERConfig struct {
 	// Threads is the number of intra-op threads per session. 0 keeps the
 	// helper default.
 	Threads int `yaml:"threads"`
+	// Device is where the managed helper runs the model: "cpu" (default) or
+	// "cuda" (NVIDIA GPU). With cuda the helper refuses to start when the GPU
+	// cannot be used; it never falls back to the CPU. It needs a model that is
+	// not quantized.
+	Device string `yaml:"device"`
+	// GPUID is the number of the GPU with device cuda. Default 0.
+	GPUID int `yaml:"gpu_id"`
 	// Timeout bounds the whole detection call of one request. Default 2s.
 	Timeout time.Duration `yaml:"timeout"`
 	// SocketDir is the directory for the helper socket and token file. It is
@@ -1019,6 +1026,14 @@ type PIINERConfig struct {
 	// occupational family name after an article. Default true.
 	ContextRule *bool `yaml:"context_rule"`
 }
+
+// Values of settings.pii.ner.device.
+const (
+	// NERDeviceCPU runs the model on the CPU.
+	NERDeviceCPU = "cpu"
+	// NERDeviceCUDA runs the model on an NVIDIA GPU.
+	NERDeviceCUDA = "cuda"
+)
 
 // Values of settings.pii.ner.mode.
 const (
@@ -1774,6 +1789,9 @@ func applyNERDefaults(n *PIINERConfig) {
 		}
 		if n.ModelKind == "" {
 			n.ModelKind = defaultNERKind
+		}
+		if n.Device == "" {
+			n.Device = NERDeviceCPU
 		}
 	} else {
 		// A token mounted or exported with a trailing newline is the same

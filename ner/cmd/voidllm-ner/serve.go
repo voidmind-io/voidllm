@@ -67,7 +67,10 @@ type serveOptions struct {
 type serveDeps struct {
 	lookupEnv func(string) string
 	open      func(context.Context, model.Config) (*model.Loaded, error)
-	resolve   func(context.Context, modelstore.Model, modelstore.FetchOptions) (modelstore.ResolvedModel, error)
+	// check proves that the runtime can use the device, see
+	// model.CheckRuntime.
+	check   func(ctx context.Context, ortDir string, device model.Device, gpuID int) error
+	resolve func(context.Context, modelstore.Model, modelstore.FetchOptions) (modelstore.ResolvedModel, error)
 	// license carries the server URL and delays; the other fields are set by
 	// serve.
 	license licensing.Config
@@ -84,6 +87,7 @@ func productionDeps() serveDeps {
 	return serveDeps{
 		lookupEnv:    os.Getenv,
 		open:         model.Open,
+		check:        model.CheckRuntime,
 		resolve:      modelstore.Resolve,
 		modelBackoff: 5 * time.Second,
 		modelAlarm:   modelAlarmAfter,
@@ -120,7 +124,8 @@ func parseWithEnv(fs *flag.FlagSet, args []string, lookup func(string) string) e
 func parseServeFlags(args []string, lookup func(string) string) (serveOptions, error) {
 	var o serveOptions
 	// GOMAXPROCS follows the CPU limit of a container.
-	defWorkers, defThreads := model.DefaultParallelism(runtime.GOMAXPROCS(0))
+	cpus := runtime.GOMAXPROCS(0)
+	defWorkers, defThreads := model.DefaultParallelism(cpus)
 	fs := flag.NewFlagSet("voidllm-ner serve", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&o.socket, "socket", "", "absolute path of the Unix socket; its directory must be mode 0700")
@@ -145,9 +150,14 @@ func parseServeFlags(args []string, lookup func(string) string) (serveOptions, e
 	fs.Float64Var(&o.cfg.GLiNERThreshold, "gliner-threshold", defaultGLiNERThreshold, "GLiNER decode floor")
 	fs.IntVar(&o.maxTexts, "max-texts", server.DefaultMaxTexts, "maximum texts per request")
 	fs.IntVar(&o.maxTotalBytes, "max-total-bytes", server.DefaultMaxTotalBytes, "maximum summed text bytes per request")
-	fs.IntVar(&o.maxInflight, "max-inflight", 0, "maximum admitted detect requests (default: 4 per worker)")
+	fs.IntVar(&o.maxInflight, "max-inflight", 0, "maximum admitted detect requests (default: 4 per worker, 16 with -device cuda)")
 	fs.DurationVar(&o.timeout, "timeout", server.DefaultTimeout, "per-request deadline including queueing")
+	deviceFlags(fs, &o.cfg)
 	if err := parseWithEnv(fs, args, lookup); err != nil {
+		return o, err
+	}
+	set := setFlags(fs)
+	if err := model.ValidateDevice(o.cfg.Device, o.cfg.GPUID, set["gpu-id"]); err != nil {
 		return o, err
 	}
 
@@ -195,11 +205,9 @@ func parseServeFlags(args []string, lookup func(string) string) (serveOptions, e
 			return o, err
 		}
 	}
+	applyDeviceDefaults(&o.cfg, set, cpus, &o.maxInflight)
 	if o.cfg.Workers < 1 || o.cfg.Threads < 1 {
 		return o, errors.New("-workers and -threads must be at least 1")
-	}
-	if o.maxInflight == 0 {
-		o.maxInflight = 4 * o.cfg.Workers
 	}
 	return o, nil
 }
@@ -270,6 +278,9 @@ func serve(ctx context.Context, args []string, deps serveDeps, log *slog.Logger)
 	if o.modelDir == "" {
 		if catalog, err = modelstore.LookupModel(o.modelID); err != nil {
 			return err
+		}
+		if o.cfg.Device == model.DeviceCUDA && catalog.Quantized {
+			return fmt.Errorf("%w: %s is quantized; set -model %s", model.ErrQuantized, catalog.ID, modelstore.GPUModelID)
 		}
 	}
 	// Until the socket is bound the umask makes it mode 0600, see run.
@@ -351,9 +362,10 @@ func serve(ctx context.Context, args []string, deps serveDeps, log *slog.Logger)
 		start := time.Now()
 		loaded, err := loadModel(ctx, o, catalog, deps, log)
 		if err == nil {
-			srv.SetModel(server.Model{Detector: loaded.Detector, ID: loaded.ID, SHA256: loaded.SHA256, Labels: loaded.Labels})
+			srv.SetModel(server.Model{Detector: loaded.Detector, ID: loaded.ID, SHA256: loaded.SHA256, Labels: loaded.Labels, Device: o.cfg.Device.Name()})
 			log.LogAttrs(ctx, slog.LevelInfo, "model loaded",
 				slog.String("model", loaded.ID),
+				slog.String("device", o.cfg.Device.Name()),
 				slog.Int("workers", o.cfg.Workers),
 				slog.Int("threads", o.cfg.Threads),
 				slog.Int64("startup_ms", time.Since(start).Milliseconds()),
@@ -432,6 +444,13 @@ func loadModel(ctx context.Context, o serveOptions, catalog modelstore.Model, de
 	if o.modelDir != "" {
 		cfg.Dir = o.modelDir
 		return deps.open(ctx, cfg)
+	}
+	// A GPU that cannot be used ends the helper before the model is
+	// downloaded.
+	if cfg.Device == model.DeviceCUDA {
+		if err := deps.check(ctx, cfg.ORTDir, cfg.Device, cfg.GPUID); err != nil {
+			return nil, fmt.Errorf("check gpu: %w", err)
+		}
 	}
 	resolved, err := fetchModel(ctx, o, catalog, deps, log)
 	if err != nil {

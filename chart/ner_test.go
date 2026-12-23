@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 )
 
 const (
@@ -34,7 +35,11 @@ func helmTemplate(t *testing.T, sets ...string) (string, error) {
 	}
 	args := []string{"template", "rel", "voidllm", "--set", "secrets.adminKey=a", "--set", "secrets.encryptionKey=b"}
 	for _, s := range sets {
-		args = append(args, "--set", s)
+		flag := "--set"
+		if json, ok := strings.CutPrefix(s, "json:"); ok {
+			flag, s = "--set-json", json
+		}
+		args = append(args, flag, s)
 	}
 	out, err := exec.Command(helm, args...).CombinedOutput()
 	return string(out), err
@@ -474,6 +479,122 @@ func TestNERRenderFailures(t *testing.T) {
 			}
 			if !strings.Contains(out, c.want) {
 				t.Errorf("message does not say %q:\n%s", c.want, out)
+			}
+		})
+	}
+}
+
+func TestNERSidecarGPU(t *testing.T) {
+	const gpu = "pii.ner.sidecar.device=cuda"
+	docs := manifests(t, sidecar, nerSet, gpu, "pii.ner.model="+modelstore.GPUModelID,
+		"pii.ner.sidecar.runtimeClassName=nvidia", "migrations.hook.enabled=true", `pii.ner.sidecar.resources.limits.nvidia\.com/gpu=1`)
+	pod := at(one(t, docs, "Deployment"), "spec", "template", "spec")
+	if got := at(pod, "runtimeClassName"); got != "nvidia" {
+		t.Errorf("runtimeClassName = %v", got)
+	}
+	helper := at(pod, "containers", "voidllm-ner")
+	if got := at(helper, "env", "VOIDLLM_NER_DEVICE", "value"); got != "cuda" {
+		t.Errorf("device = %v", got)
+	}
+	if got := at(helper, "resources", "limits", "nvidia.com/gpu"); got != 1 {
+		t.Errorf("gpu limit = %v", got)
+	}
+	// The migration Job runs no helper and takes no GPU runtime.
+	if len(docs["Job"]) == 0 {
+		t.Fatal("no migration Job rendered")
+	}
+	for _, job := range docs["Job"] {
+		if got := at(job, "spec", "template", "spec", "runtimeClassName"); got != nil {
+			t.Errorf("migration Job has runtimeClassName %v", got)
+		}
+	}
+	loadConfig(t, renderedConfig(t, docs))
+
+	// An own model is checked by the helper.
+	manifests(t, sidecar, nerSet, gpu, "pii.ner.modelSha256="+strings.Repeat("ab", 32))
+
+	cpu := manifests(t, sidecar, nerSet)
+	for _, c := range containers(t, cpu) {
+		if at(c, "env", "VOIDLLM_NER_DEVICE") != nil {
+			t.Error("the CPU sets VOIDLLM_NER_DEVICE")
+		}
+	}
+}
+
+func TestNERSidecarGPURefused(t *testing.T) {
+	const gpu = "pii.ner.sidecar.device=cuda"
+	for name, c := range map[string]struct {
+		sets []string
+		want string
+	}{
+		"default model":  {[]string{gpu}, "needs a model that is not quantized"},
+		"int8 model":     {[]string{gpu, "pii.ner.model=" + modelstore.DefaultModelID}, "is quantized (INT8)"},
+		"unknown device": {[]string{"pii.ner.sidecar.device=rocm"}, "must be cpu or cuda"},
+	} {
+		out, err := helmTemplate(t, append([]string{sidecar, nerSet}, c.sets...)...)
+		if err == nil || !strings.Contains(out, c.want) {
+			t.Errorf("%s: %v\n%s", name, err, out)
+		}
+	}
+}
+
+// TestNERQuantizedModelsMatchCatalog keeps the list the chart refuses on a GPU
+// equal to the catalog.
+func TestNERQuantizedModelsMatchCatalog(t *testing.T) {
+	models, err := modelstore.Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range models {
+		out, err := helmTemplate(t, sidecar, nerSet, "pii.ner.sidecar.device=cuda", "pii.ner.model="+m.ID)
+		if (err != nil) != m.Quantized {
+			t.Errorf("%s (quantized %v): %v\n%s", m.ID, m.Quantized, err, out)
+		}
+	}
+}
+
+// TestNERSidecarExtraEnv checks that extraEnv cannot override what the chart
+// sets for the helper, where the later entry would win without a word.
+func TestNERSidecarExtraEnv(t *testing.T) {
+	env := func(name, value string) []string {
+		return []string{"pii.ner.sidecar.extraEnv[0].name=" + name, "pii.ner.sidecar.extraEnv[0].value=" + value}
+	}
+	list := func(items string) []string { return []string{"json:pii.ner.sidecar.extraEnv=[" + items + "]"} }
+	gpuID := list(`{"name":"VOIDLLM_NER_GPU_ID","value":"1"}`)
+	cuda := []string{"pii.ner.sidecar.device=cuda", "pii.ner.model=" + modelstore.GPUModelID}
+	for name, c := range map[string]struct {
+		sets    []string
+		refused bool
+	}{
+		"cuda against cpu":     {env("VOIDLLM_NER_DEVICE", "cuda"), true},
+		"cpu against cuda":     {append(env("VOIDLLM_NER_DEVICE", "cpu"), cuda...), true},
+		"empty against cuda":   {append(env("VOIDLLM_NER_DEVICE", ""), cuda...), true},
+		"same device":          {append(env("VOIDLLM_NER_DEVICE", "cuda"), cuda...), false},
+		"cpu stated":           {env("VOIDLLM_NER_DEVICE", "cpu"), false},
+		"device from a secret": {append([]string{"pii.ner.sidecar.extraEnv[0].name=VOIDLLM_NER_DEVICE", "pii.ner.sidecar.extraEnv[0].valueFrom.fieldRef.fieldPath=metadata.name"}, cuda...), true},
+		"gpu id on the cpu":    {gpuID, true},
+		"gpu id on the gpu":    {append(gpuID, cuda...), false},
+		"empty gpu id":         {env("VOIDLLM_NER_GPU_ID", ""), false},
+		"null element":         {list(`null,{"name":"HTTPS_PROXY","value":"http://proxy:3128"}`), false},
+		"null before override": {list(`null,{"name":"VOIDLLM_NER_DEVICE","value":"cuda"}`), true},
+		"null valueFrom":       {list(`{"name":"VOIDLLM_NER_DEVICE","value":"cpu","valueFrom":null}`), false},
+		"empty model":          {env("VOIDLLM_NER_MODEL", ""), false},
+		"empty over a model":   {append(env("VOIDLLM_NER_MODEL", ""), "pii.ner.model="+modelstore.GPUModelID), true},
+		"token":                {env("VOIDLLM_NER_TOKEN", nerToken), true},
+		"socket":               {env("VOIDLLM_NER_SOCKET", "/tmp/s.sock"), true},
+		"other model":          {env("VOIDLLM_NER_MODEL", modelstore.GPUModelID), true},
+		"default model stated": {env("VOIDLLM_NER_MODEL", modelstore.DefaultModelID), false},
+		"model and own model":  {append(env("VOIDLLM_NER_MODEL", modelstore.DefaultModelID), "pii.ner.modelSha256="+strings.Repeat("ab", 32)), true},
+		"unrelated":            {env("HTTPS_PROXY", "http://proxy:3128"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			out, err := helmTemplate(t, append([]string{sidecar, nerSet}, c.sets...)...)
+			if (err != nil) != c.refused {
+				t.Errorf("refused %v, want %v\n%s", err != nil, c.refused, out)
+			}
+			if c.refused && !strings.Contains(out, "pii.ner.sidecar.extraEnv") {
+				t.Errorf("the message does not name extraEnv:\n%s", out)
 			}
 		})
 	}

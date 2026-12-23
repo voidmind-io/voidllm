@@ -5,7 +5,7 @@ package model
 import "context"
 
 // CheckRuntime reports that this binary has no inference runtime.
-func CheckRuntime(_ context.Context, _ string) error {
+func CheckRuntime(_ context.Context, _ string, _ Device, _ int) error {
 	return ErrNoBackend
 }
 
