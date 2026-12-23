@@ -375,6 +375,12 @@ export const de: ReportMessages = {
     unknownSource: (source: string) => `Unbekannte Art von Modell (gemeldet als: ${source})`,
     unnamed: 'Vom Server nicht benannt',
     digest: 'Prüfsumme (Digest)',
+    runsAs: 'Betrieb',
+    runsAsValue: (value: string) => {
+      if (value === 'process_group') return 'Hilfsprozess, den VoidLLM startet'
+      if (value === 'own_service') return 'Eigener Dienst'
+      return `Unbekannt (gemeldet als: ${value})`
+    },
     note: 'Diese Angabe besagt, dass das Modell eingerichtet ist, nicht, dass es im Zeitraum lief.',
   },
 

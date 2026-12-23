@@ -334,6 +334,12 @@ export const en = {
     unknownSource: (source: string) => `Unknown kind of model (reported as: ${source})`,
     unnamed: 'Not named by the server',
     digest: 'Digest',
+    runsAs: 'Runs as',
+    runsAsValue: (value: string) => {
+      if (value === 'process_group') return 'A helper process started by VoidLLM'
+      if (value === 'own_service') return 'A separate service'
+      return `Unknown (reported as: ${value})`
+    },
     note: 'This says that the model is set up, not that it was running during the period.',
   },
 
