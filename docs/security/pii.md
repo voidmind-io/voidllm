@@ -207,6 +207,8 @@ The catalog models:
 | `distilbert-multilingual-ner-int8` (default) | token classification, INT8 | AFL-3.0 | CPU; labels `PERSON`, `ORG`, `LOCATION`; about 140 MB |
 | `gliner-multi-pii-v1` | GLiNER, fp32 | Apache-2.0 | best quality, mainly for a GPU; labels `PERSON`, `ORG`, `LOCATION`, `ADDRESS`; about 1.2 GB |
 
+For the trade-off between missed names and wrongly masked words, see [Which model to choose](../pii-ner.md#which-model-to-choose).
+
 #### Where the model comes from
 
 Each catalog model is a signed OCI artifact on `ghcr.io/voidmind-io/models/<id>`, built from a pinned upstream revision by the `models` workflow of this repository. VoidLLM has no run time dependency on Hugging Face. The binary carries the manifest digest of every model and the SHA-256 and size of every file. The download works like this:
