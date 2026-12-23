@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"log/slog"
 	"math/big"
@@ -102,6 +103,9 @@ func TestPIINERMode_Invalid(t *testing.T) {
 		{append(remote[:2:2], "url: \"https://h/#f\""), "https URL"},
 		{append(remote[:2:2], "url: https://h?"), "https URL"},
 		{remote, "https URL"},
+		{append(remote[:2:2], "url: https://h:0"), "https URL"},
+		{append(remote[:2:2], "url: https://h:65536"), "https URL"},
+		{append(remote[:2:2], "url: \"https://h:\""), "https URL"},
 		{append(remote[:2:2], "url: https://h", "socket: /s"), "socket only applies to mode sidecar"},
 		{append(remote[:2:2], "url: https://h", "ca_file: /does/not/exist"), "readable file"},
 		{append(remote[:2:2], "url: https://h", "ca_file: "+writeTemp(t, "junk", "junk")), "no certificate"},
@@ -125,6 +129,17 @@ func TestPIINERMode_Invalid(t *testing.T) {
 		if strings.Contains(err.Error(), "pw-secret") || strings.Contains(err.Error(), nerModeToken[:31]) {
 			t.Errorf("%v: the error repeats a secret: %v", c.keys, err)
 		}
+	}
+}
+
+func TestPIINERConfig_JSONOmitsToken(t *testing.T) {
+	t.Parallel()
+	out, err := json.Marshal(config.PIINERConfig{Token: nerModeToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), nerModeToken) {
+		t.Errorf("json = %s", out)
 	}
 }
 

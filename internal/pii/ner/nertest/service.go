@@ -54,6 +54,9 @@ type Service struct {
 	probers    []string
 	requested  []string
 	requests   int
+	bodies     []string
+	gate       func(path, body string)
+	answer     func(path string) (status int, body string)
 }
 
 // NewService returns a fake detection service that accepts token. Start it
@@ -187,6 +190,31 @@ func (s *Service) SetRedirect(url string) {
 	s.SetMode(ServiceRedirect)
 }
 
+// Bodies returns the body of every request that had one, whether or not the
+// caller was accepted.
+func (s *Service) Bodies() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.bodies...)
+}
+
+// SetGate makes every request call gate with its path and body before the
+// service looks at its own state, so that a test can hold a request and change
+// the service meanwhile. Nil removes it.
+func (s *Service) SetGate(gate func(path, body string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gate = gate
+}
+
+// SetAnswer overrides answers: a request for which answer returns a status
+// other than 0 gets that status and body. Nil removes it.
+func (s *Service) SetAnswer(answer func(path string) (status int, body string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answer = answer
+}
+
 // Texts returns every text the service received, in order.
 func (s *Service) Texts() []string {
 	s.mu.Lock()
@@ -243,12 +271,24 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 		Texts  *[]string `json:"texts"`
 		Labels []string  `json:"labels"`
 	}
-	var decodeErr error
-	if r.Method == http.MethodPost {
-		decodeErr = json.NewDecoder(r.Body).Decode(&req)
+	// The body is recorded before anything is decided about the caller, so that
+	// a test can show that no text arrived at all.
+	body, decodeErr := io.ReadAll(r.Body)
+	if decodeErr == nil && r.Method == http.MethodPost {
+		decodeErr = json.Unmarshal(body, &req)
+	}
+	s.mu.Lock()
+	if len(body) > 0 {
+		s.bodies = append(s.bodies, string(body))
+	}
+	gate := s.gate
+	s.mu.Unlock()
+	if gate != nil {
+		gate(r.URL.Path, string(body))
 	}
 	s.mu.Lock()
 	s.requests++
+	answer := s.answer
 	mode, sha, labels, names := s.mode, s.sha, s.labels, s.names
 	release, redirectTo, token := s.release, s.redirectTo, s.token
 	authorized := r.Header.Get("Authorization") == "Bearer "+token
@@ -261,6 +301,15 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		if err := json.NewEncoder(w).Encode(body); err != nil {
+			return
+		}
+	}
+	if answer != nil {
+		if status, text := answer(r.URL.Path); status != 0 {
+			w.WriteHeader(status)
+			if _, err := io.WriteString(w, text); err != nil {
+				return
+			}
 			return
 		}
 	}

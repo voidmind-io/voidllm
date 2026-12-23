@@ -137,12 +137,14 @@ func (c *Client) detect(ctx context.Context, minScore float64, texts []string) (
 	if err := dec.Decode(&dr); err != nil {
 		return "", nil, fmt.Errorf("%w: undecodable response", errInvalidResponse)
 	}
+	// The model is returned with invalid spans too: another model than the
+	// expected one weighs more than what it answered.
 	if dr.Spans == nil {
-		return "", nil, fmt.Errorf("%w: spans field missing", errInvalidResponse)
+		return dr.Model, nil, fmt.Errorf("%w: spans field missing", errInvalidResponse)
 	}
 	spans, err := validateSpans(texts, *dr.Spans, c.allowed, minScore)
 	if err != nil {
-		return "", nil, err
+		return dr.Model, nil, err
 	}
 	return dr.Model, spans, nil
 }
@@ -191,10 +193,22 @@ func refusal(status int, data []byte) error {
 	return nil
 }
 
+// textsRequiredCode is the error code of a helper for a detection request of
+// an accepted caller that has no text list.
+const textsRequiredCode = "texts_required"
+
+// busyCode is the error code of a helper that accepted the caller and has no
+// room for another request.
+const busyCode = "busy"
+
+// errBusy marks a token check that a helper answered with busyCode.
+var errBusy = fmt.Errorf("%w: helper busy", errTransport)
+
 // checkToken sends a detection request without a text list, which a helper
 // rejects after authentication and before inference, to learn whether it
-// accepts the token; /readyz does not tell. No text leaves the process. Only a
-// refusal or a failure to get an answer is an error.
+// accepts the token; /readyz does not tell. No text leaves the process. Only
+// exactly the answer of a helper to such a request is no error: anything else
+// does not show that a helper accepted the token.
 func (c *Client) checkToken(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/detect", strings.NewReader("{}"))
 	if err != nil {
@@ -210,7 +224,23 @@ func (c *Client) checkToken(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return refusal(resp.StatusCode, data)
+	var b statusBody
+	decoded := json.Unmarshal(data, &b) == nil
+	switch {
+	case resp.StatusCode == http.StatusUnprocessableEntity && decoded && b.Error == textsRequiredCode:
+		return nil
+	case resp.StatusCode == http.StatusServiceUnavailable && decoded && b.Error == busyCode:
+		return errBusy
+	case resp.StatusCode == http.StatusForbidden && (!decoded || b.Error != licenseRequiredCode):
+		return fmt.Errorf("%w: token check status %d", errInvalidResponse, resp.StatusCode)
+	}
+	if err := refusal(resp.StatusCode, data); err != nil {
+		return err
+	}
+	if resp.StatusCode >= 500 {
+		return fmt.Errorf("%w: token check status %d", errTransport, resp.StatusCode)
+	}
+	return fmt.Errorf("%w: token check status %d", errInvalidResponse, resp.StatusCode)
 }
 
 // transportFailure is a failure to reach the helper. It keeps a fixed category

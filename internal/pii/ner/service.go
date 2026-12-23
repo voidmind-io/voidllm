@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/metrics"
@@ -36,12 +37,13 @@ const (
 type backend interface {
 	// current returns the client and model SHA-256 of a ready helper.
 	current() (*Client, string, bool)
-	// state returns the last known state of the helper: StateReady,
-	// StateHelperLicenseRequired or StateUnavailable.
-	state() State
-	// reportFailure tells the backend that a detection request failed. It
-	// never blocks on the helper.
-	reportFailure(err error)
+	// snapshot returns the last known state of the helper, StateReady,
+	// StateHelperLicenseRequired or StateUnavailable, and the fixed reason of
+	// a detection service that is not ready.
+	snapshot() (State, string)
+	// reportFailure tells the backend that a detection request sent by client
+	// failed. It never blocks on the helper.
+	reportFailure(client *Client, err error)
 	// Stop ends the backend and everything it started.
 	Stop(ctx context.Context) error
 }
@@ -82,6 +84,8 @@ type Service struct {
 	entitled func() bool
 	// loader is set for a service whose model is resolved in the background.
 	loader *deferredLoader
+	// closed is set by Close. A closed Service sends and caches nothing.
+	closed atomic.Bool
 }
 
 // NewService returns a Service on top of a started supervisor.
@@ -100,7 +104,8 @@ func newService(b backend, opts ServiceOptions) *Service {
 // Ready reports whether detection can be served, from the last known state of
 // the helper and the current license. It sends nothing.
 func (s *Service) Ready(_ context.Context) bool {
-	return s.State() == StateReady
+	ready, _, _ := s.Status()
+	return ready
 }
 
 // State returns the state of model detection. A missing license of VoidLLM is
@@ -109,35 +114,29 @@ func (s *Service) State() State {
 	if !s.licensed() {
 		return StateLicenseRequired
 	}
-	return s.b.state()
+	helper, _ := s.b.snapshot()
+	return helper
 }
 
-// MissingLicense says which license keeps detection from being used when
-// nothing but a license is known to be wrong: StateLicenseRequired when the
-// license of VoidLLM does not include the service and the helper is ready or
-// lacks its own, StateHelperLicenseRequired when only the helper lacks one. It
-// returns "" in every other case. /readyz stays successful for both values, so
-// that the license page stays reachable.
-func (s *Service) MissingLicense() string {
-	helper := s.b.state()
+// Status returns, for one moment, what /readyz reports. ready says whether
+// detection can be served. missingLicense names the license that keeps it from
+// being used when nothing but a license is known to be wrong:
+// "license_required" when the license of VoidLLM does not include the service
+// and the helper is ready or lacks its own, "helper_license_required" when
+// only the helper lacks one, "" in every other case. reason is a fixed word
+// for why a detection service is not ready, "" when it is ready or the helper
+// is managed.
+func (s *Service) Status() (ready bool, missingLicense, reason string) {
+	helper, reason := s.b.snapshot()
+	licensed := s.licensed()
 	switch {
 	case helper == StateUnavailable:
-		return ""
-	case !s.licensed():
-		return string(StateLicenseRequired)
+	case !licensed:
+		missingLicense = string(StateLicenseRequired)
 	case helper == StateHelperLicenseRequired:
-		return string(StateHelperLicenseRequired)
+		missingLicense = string(StateHelperLicenseRequired)
 	}
-	return ""
-}
-
-// Reason returns a fixed word for why a detection service is not ready, or ""
-// when it is ready or the helper is managed.
-func (s *Service) Reason() string {
-	if r, ok := s.b.(interface{ notReadyReason() string }); ok {
-		return r.notReadyReason()
-	}
-	return ""
+	return licensed && helper == StateReady, missingLicense, reason
 }
 
 // licensed reports whether the license allows detection right now.
@@ -145,6 +144,7 @@ func (s *Service) licensed() bool { return s.entitled == nil || s.entitled() }
 
 // Close stops a pending model resolution and the helper and drops the cache.
 func (s *Service) Close(ctx context.Context) error {
+	s.closed.Store(true)
 	if s.opts.Cache != nil {
 		s.opts.Cache.Close()
 	}
@@ -210,12 +210,15 @@ func (s *Service) detect(ctx context.Context, orgID string, opts DetectOptions, 
 	// anonymization must fail, not pass on cached state.
 	// The license is checked first, for the same reason: without it a cached
 	// answer must not be served either.
+	if s.closed.Load() {
+		return nil, metricsResultDown, errClosed
+	}
 	if !s.licensed() {
 		return nil, metricsResultDown, ErrLicenseRequired
 	}
 	client, sha, ok := s.b.current()
 	if !ok {
-		if s.b.state() == StateHelperLicenseRequired {
+		if helper, _ := s.b.snapshot(); helper == StateHelperLicenseRequired {
 			return nil, metricsResultDown, ErrHelperLicenseRequired
 		}
 		return nil, metricsResultDown, errors.New("helper not ready")
@@ -283,8 +286,11 @@ func (s *Service) detect(ctx context.Context, orgID string, opts DetectOptions, 
 		}
 		// A timeout or a broken connection may mean a hung helper: have it
 		// probed now instead of at the next interval.
-		s.b.reportFailure(err)
+		s.b.reportFailure(client, err)
 		return nil, result, err
+	}
+	if s.closed.Load() {
+		return nil, metricsResultDown, errClosed
 	}
 	for i, m := range misses {
 		if s.opts.Cache != nil {
@@ -321,7 +327,7 @@ func (s *Service) callBatches(ctx context.Context, client *Client, sha string, m
 	ranges := splitBatches(texts)
 	out := make([][]Span, len(texts))
 	if len(ranges) == 1 {
-		spans, err := callOne(ctx, client, sha, minScore, texts)
+		spans, err := s.callOne(ctx, client, sha, minScore, texts)
 		if err != nil {
 			return nil, err
 		}
@@ -344,7 +350,7 @@ func (s *Service) callBatches(ctx context.Context, client *Client, sha string, m
 				<-sem
 				wg.Done()
 			}()
-			spans, err := callOne(ctx, client, sha, minScore, texts[r.from:r.to])
+			spans, err := s.callOne(ctx, client, sha, minScore, texts[r.from:r.to])
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -366,13 +372,17 @@ func (s *Service) callBatches(ctx context.Context, client *Client, sha string, m
 
 // callOne sends one batch and checks that the helper answered for the model
 // that was loaded when it became ready.
-func callOne(ctx context.Context, client *Client, sha string, minScore float64, texts []string) ([][]Span, error) {
+func (s *Service) callOne(ctx context.Context, client *Client, sha string, minScore float64, texts []string) ([][]Span, error) {
+	if s.closed.Load() {
+		return nil, errClosed
+	}
 	model, spans, err := client.detect(ctx, minScore, texts)
+	// An answer that names a model, or a successful one, must name this one.
+	if (model != "" || err == nil) && !strings.HasSuffix(model, "@sha256:"+sha) {
+		return nil, errWrongModel
+	}
 	if err != nil {
 		return nil, err
-	}
-	if !strings.HasSuffix(model, "@sha256:"+sha) {
-		return nil, fmt.Errorf("%w: unexpected model", errInvalidResponse)
 	}
 	return spans, nil
 }

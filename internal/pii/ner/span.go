@@ -34,6 +34,13 @@ var ErrHelperLicenseRequired = fmt.Errorf("%w: detection service", ErrLicenseReq
 // errInvalidResponse marks a helper response that violates the contract.
 var errInvalidResponse = errors.New("invalid detector response")
 
+// errWrongModel marks a detection answer of another model than the one the
+// helper was ready with.
+var errWrongModel = fmt.Errorf("%w: unexpected model", errInvalidResponse)
+
+// errClosed marks a detection on a Service that was closed.
+var errClosed = errors.New("detector is closed")
+
 // errTransport marks a failure to reach the helper or to get an answer in
 // time.
 var errTransport = errors.New("detector transport failure")

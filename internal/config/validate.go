@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -947,12 +948,19 @@ func validateNERServiceModel(n PIINERConfig) []error {
 	return nil
 }
 
-// validNERURL reports whether raw is an https URL with a host and without
-// user info, query or fragment.
+// validNERURL reports whether raw is an https URL with a host, without user
+// info, query or fragment, and with a port from 1 to 65535 when it names one.
 func validNERURL(raw string) bool {
 	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "https" && strings.HasPrefix(raw, "https://") && u.Hostname() != "" &&
-		u.User == nil && u.Opaque == "" && !strings.ContainsAny(raw, "?#")
+	if err != nil || u.Scheme != "https" || !strings.HasPrefix(raw, "https://") || u.Hostname() == "" ||
+		u.User != nil || u.Opaque != "" || strings.ContainsAny(raw, "?#") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		return err == nil && n >= 1 && n <= 65535
+	}
+	return !strings.HasSuffix(u.Host, ":")
 }
 
 // checkNERCAFile checks that path is a readable file with a certificate. The

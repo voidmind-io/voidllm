@@ -954,7 +954,7 @@ type PIINERConfig struct {
 	URL string `yaml:"url"`
 	// Token is the bearer token of a sidecar or remote helper, at least 32
 	// characters. It is redacted in logs.
-	Token string `yaml:"token"`
+	Token string `yaml:"token" json:"-"`
 	// CAFile holds the PEM certificates that may sign the certificate of a
 	// remote helper. Empty means the system certificates.
 	CAFile string `yaml:"ca_file"`

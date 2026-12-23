@@ -41,12 +41,11 @@ type DetectorChecker interface {
 
 // detectorService is implemented by a detector that runs as its own service.
 type detectorService interface {
-	// MissingLicense returns "license_required" or
-	// "helper_license_required" when only a license keeps the detector from
-	// being used, and "" otherwise.
-	MissingLicense() string
-	// Reason returns a fixed word for why the detector is not ready, or "".
-	Reason() string
+	// Status returns, for one moment, whether the detector is ready,
+	// "license_required" or "helper_license_required" when only a license
+	// keeps it from being used, and a fixed word for why it is not ready.
+	// missingLicense and reason are "" when they do not apply.
+	Status() (ready bool, missingLicense, reason string)
 }
 
 // ReadinessOption customizes Readiness.
@@ -94,26 +93,30 @@ func Readiness(database *db.DB, checker ShutdownChecker, opts ...ReadinessOption
 			})
 		}
 		if r.detector != nil {
-			if !r.detector.Ready(c.Context()) {
-				service, isService := r.detector.(detectorService)
-				if isService {
-					if missing := service.MissingLicense(); missing != "" {
-						return c.JSON(fiber.Map{
-							"status":       "ok",
-							"database":     "ok",
-							"pii_detector": missing,
-						})
-					}
-				}
+			var (
+				ready           bool
+				missing, reason string
+			)
+			if service, ok := r.detector.(detectorService); ok {
+				ready, missing, reason = service.Status()
+			} else {
+				ready = r.detector.Ready(c.Context())
+			}
+			if !ready && missing != "" {
+				return c.JSON(fiber.Map{
+					"status":       "ok",
+					"database":     "ok",
+					"pii_detector": missing,
+				})
+			}
+			if !ready {
 				body := fiber.Map{
 					"status":       "not ready",
 					"database":     "ok",
 					"pii_detector": "down",
 				}
-				if isService {
-					if reason := service.Reason(); reason != "" {
-						body["pii_detector_reason"] = reason
-					}
+				if reason != "" {
+					body["pii_detector_reason"] = reason
 				}
 				return c.Status(fiber.StatusServiceUnavailable).JSON(body)
 			}

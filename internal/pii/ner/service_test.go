@@ -31,14 +31,14 @@ func (b *staticBackend) current() (*Client, string, bool) {
 	return b.client, b.sha, true
 }
 
-func (b *staticBackend) state() State {
+func (b *staticBackend) snapshot() (State, string) {
 	if b.down.Load() {
-		return StateUnavailable
+		return StateUnavailable, ""
 	}
-	return StateReady
+	return StateReady, ""
 }
 
-func (b *staticBackend) reportFailure(error) {}
+func (b *staticBackend) reportFailure(*Client, error) {}
 
 func (b *staticBackend) Stop(context.Context) error { return nil }
 

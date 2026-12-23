@@ -301,8 +301,9 @@ type fakeService struct {
 	reason  string
 }
 
-func (f *fakeService) MissingLicense() string { return f.missing }
-func (f *fakeService) Reason() string         { return f.reason }
+func (f *fakeService) Status() (bool, string, string) {
+	return f.ready.Load(), f.missing, f.reason
+}
 
 func TestReadiness_DetectorService(t *testing.T) {
 	t.Parallel()

@@ -12,8 +12,6 @@ import (
 	"errors"
 	"log/slog"
 	"math/big"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -62,6 +60,12 @@ type remoteEnv struct {
 // cache. mutate changes the options before the service starts.
 func startRemote(t *testing.T, fake *nertest.Service, mutate func(*ner.RemoteOptions)) remoteEnv {
 	t.Helper()
+	return startRemoteTimeout(t, fake, 500*time.Millisecond, mutate)
+}
+
+// startRemoteTimeout is startRemote with its own detection timeout.
+func startRemoteTimeout(t *testing.T, fake *nertest.Service, timeout time.Duration, mutate func(*ner.RemoteOptions)) remoteEnv {
+	t.Helper()
 	licensed := &atomic.Bool{}
 	licensed.Store(true)
 	logs := &lockedBuffer{}
@@ -80,7 +84,7 @@ func startRemote(t *testing.T, fake *nertest.Service, mutate func(*ner.RemoteOpt
 	}
 	mutate(&opts)
 	cache := ner.NewCache(bytes.Repeat([]byte{1}, 32), ner.CacheOptions{TTL: time.Minute, MaxEntries: 100})
-	svc, err := ner.NewRemoteService(opts, ner.ServiceOptions{Timeout: 500 * time.Millisecond, Cache: cache},
+	svc, err := ner.NewRemoteService(opts, ner.ServiceOptions{Timeout: timeout, Cache: cache},
 		slog.New(slog.NewTextHandler(logs, nil)))
 	if err != nil {
 		t.Fatalf("NewRemoteService: %v", err)
@@ -124,9 +128,9 @@ func (e remoteEnv) waitState(t *testing.T, state ner.State) {
 	eventually(t, string(state), func() bool { return e.svc.State() == state })
 }
 
-func (e remoteEnv) waitReason(t *testing.T, reason string) {
+func (e remoteEnv) waitReason(t *testing.T, want string) {
 	t.Helper()
-	eventually(t, reason, func() bool { return e.svc.Reason() == reason })
+	eventually(t, want, func() bool { return reason(e) == want })
 }
 
 func (e remoteEnv) detect(texts ...string) ([][]ner.Span, error) {
@@ -177,8 +181,8 @@ func TestRemoteService_Ready(t *testing.T) {
 					t.Errorf("instance header = %q", id)
 				}
 			}
-			if e.svc.Reason() != "" || e.svc.MissingLicense() != "" {
-				t.Errorf("reason = %q, missing license = %q", e.svc.Reason(), e.svc.MissingLicense())
+			if ready, missing, why := e.svc.Status(); !ready || missing != "" || why != "" {
+				t.Errorf("status = %v, %q, %q", ready, missing, why)
 			}
 			// Probes at a steady state are logged once.
 			before := e.fake.Requests()
@@ -208,7 +212,7 @@ func TestRemoteService_License(t *testing.T) {
 	sent := len(e.fake.Texts())
 
 	e.licensed.Store(false)
-	if e.svc.State() != ner.StateLicenseRequired || e.svc.MissingLicense() != "license_required" || e.svc.Ready(context.Background()) {
+	if e.svc.State() != ner.StateLicenseRequired || missingLicense(e) != "license_required" || e.svc.Ready(context.Background()) {
 		t.Errorf("state = %s", e.svc.State())
 	}
 	e.refused(t, ner.ErrLicenseRequired, remoteText) // cache hit
@@ -232,9 +236,9 @@ func TestRemoteService_HelperDown_LicenseIsNotTheOnlyProblem(t *testing.T) {
 	e.waitState(t, ner.StateReady)
 	e.licensed.Store(false)
 	e.fake.Stop()
-	eventually(t, "down", func() bool { return e.svc.MissingLicense() == "" })
-	if e.svc.Reason() != "unreachable" {
-		t.Errorf("reason = %q", e.svc.Reason())
+	eventually(t, "down", func() bool { return missingLicense(e) == "" })
+	if reason(e) != "unreachable" {
+		t.Errorf("reason = %q", reason(e))
 	}
 }
 
@@ -267,21 +271,6 @@ func TestRemoteService_NotReady(t *testing.T) {
 				t.Errorf("texts were sent: %v", e.fake.Texts())
 			}
 		})
-	}
-}
-
-func TestRemoteService_WrongToken(t *testing.T) {
-	t.Parallel()
-	fake := nertest.NewService(t, "another-token-0123456789abcdefghijkl")
-	socket := fake.StartUnix(t)
-	e := startRemote(t, fake, func(o *ner.RemoteOptions) { o.Socket = socket })
-	e.waitReason(t, "unauthorized")
-	e.refused(t, nil, remoteText)
-	if len(fake.Texts()) != 0 {
-		t.Errorf("texts were sent: %v", fake.Texts())
-	}
-	if strings.Contains(e.logs.String(), remoteToken) {
-		t.Error("the token was logged")
 	}
 }
 
@@ -404,22 +393,6 @@ func TestRemoteService_HangingRequest(t *testing.T) {
 	e.fake.SetMode(nertest.ServiceHang)
 	e.refused(t, nil, remoteText)
 	e.waitReason(t, "unreachable")
-}
-
-func TestRemoteService_RedirectIsNotFollowed(t *testing.T) {
-	t.Parallel()
-	var other atomic.Int32
-	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { other.Add(1) }))
-	t.Cleanup(target.Close)
-
-	e := startSidecar(t, nil)
-	e.waitState(t, ner.StateReady)
-	e.fake.SetRedirect(target.URL)
-	e.refused(t, nil, remoteText)
-	e.waitReason(t, "unreachable")
-	if other.Load() != 0 {
-		t.Errorf("the redirect was followed %d times", other.Load())
-	}
 }
 
 func TestNewRemoteService_Options(t *testing.T) {

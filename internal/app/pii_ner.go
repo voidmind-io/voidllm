@@ -180,6 +180,13 @@ func nerEntitled(holder *license.Holder) func() bool {
 	return func() bool { return license.NERServiceEnabled(holder.Load()) }
 }
 
+// writableByOthers reports whether dir is an existing directory that its group
+// or everyone can write to.
+func writableByOthers(dir string) bool {
+	info, err := os.Stat(dir)
+	return err == nil && info.IsDir() && info.Mode().Perm()&0o022 != 0
+}
+
 // startRemotePIINER connects to a sidecar or remote NER helper and adds model
 // detection to engine. It returns the service that stops the probing; the
 // caller owns it. A helper that is unreachable, not ready or not licensed, and
@@ -225,9 +232,18 @@ func startRemotePIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig,
 		return nil, err
 	}
 	setup.attach(engine, svc, n)
+	if n.Mode == config.NERModeSidecar && writableByOthers(filepath.Dir(n.Socket)) {
+		// No error: a volume shared by the containers of a pod is like this.
+		log.LogAttrs(ctx, slog.LevelWarn,
+			"pii ner socket directory is writable by other users; whoever listens on the socket receives the texts and the token")
+	}
+	model := slog.String("model", n.Model)
+	if n.Model == "" {
+		model = slog.String("model_sha256", modelSHA)
+	}
 	log.LogAttrs(ctx, slog.LevelInfo, "pii ner detection enabled (beta)",
 		slog.String("mode", n.Mode),
-		slog.String("model", n.Model),
+		model,
 		slog.Int("labels", len(n.Labels)),
 		slog.Bool("cache", n.Cache.IsEnabled()),
 		slog.Int("never_mask", len(n.NeverMask)),

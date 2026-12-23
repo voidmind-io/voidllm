@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -167,6 +168,13 @@ func (e *remoteNERApp) forwarded(t *testing.T) {
 	}
 }
 
+// licenseMissing reports whether only a license keeps the detector from being
+// used.
+func (e *remoteNERApp) licenseMissing() bool {
+	_, missing, _ := e.a.nerService.Status()
+	return missing != ""
+}
+
 func (e *remoteNERApp) waitState(t *testing.T, state ner.State) {
 	t.Helper()
 	e.waitFor(t, string(state), func() bool { return e.a.nerService.State() == state })
@@ -219,7 +227,7 @@ func TestRemoteNER_LicenseMatrix(t *testing.T) {
 				e.forwarded(t)
 				return
 			}
-			e.waitFor(t, "helper ready", func() bool { return e.a.nerService.MissingLicense() != "" })
+			e.waitFor(t, "helper ready", e.licenseMissing)
 			e.refused(t, "pii_detector_license_required")
 			if len(e.fake.Texts()) != 0 {
 				t.Errorf("texts reached the helper: %v", e.fake.Texts())
@@ -229,7 +237,7 @@ func TestRemoteNER_LicenseMatrix(t *testing.T) {
 
 	t.Run("activation and expiry while running, warm cache", func(t *testing.T) {
 		e := newRemoteNERApp(t, community, nil)
-		e.waitFor(t, "helper ready", func() bool { return e.a.nerService.MissingLicense() != "" })
+		e.waitFor(t, "helper ready", e.licenseMissing)
 		e.refused(t, "pii_detector_license_required")
 
 		e.holder.Store(enterprise)
@@ -325,7 +333,8 @@ func TestRemoteNER_LicenseMatrix(t *testing.T) {
 					if tt.reason == "" {
 						return e.a.nerService.State() == ner.StateReady
 					}
-					return e.a.nerService.Reason() == tt.reason && (tt.reason != "loading" || e.fake.Requests() > 0)
+					_, _, why := e.a.nerService.Status()
+					return why == tt.reason && (tt.reason != "loading" || e.fake.Requests() > 0)
 				})
 				check := func(want readyzAnswer) {
 					t.Helper()
@@ -375,6 +384,54 @@ func previewRequestGet(t *testing.T, app *fiber.App, path string) (int, http.Hea
 		t.Fatalf("read body: %v", err)
 	}
 	return resp.StatusCode, resp.Header, string(b)
+}
+
+func TestStartRemotePIINER_SocketDirectoryAndModelHashAreLogged(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		mode os.FileMode
+		warn bool
+	}{"private": {0o700, false}, "shared": {0o770, true}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(t.TempDir(), "s")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// Chmod is not narrowed by the umask.
+			if err := os.Chmod(dir, tt.mode); err != nil {
+				t.Fatal(err)
+			}
+			yes := true
+			cfg := config.PIIConfig{Enabled: &yes, NER: config.PIINERConfig{
+				Enabled: true, Mode: config.NERModeSidecar, Socket: filepath.Join(dir, "n.sock"),
+				Token: remoteNERToken, ModelSHA256: nertest.ServiceSHA, Labels: []string{"PERSON"}, MinScore: 0.5,
+			}}
+			encKey := bytes.Repeat([]byte{7}, 32)
+			engine, err := buildPIIEngine(encKey, cfg, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatalf("buildPIIEngine: %v", err)
+			}
+			t.Cleanup(engine.Close)
+			var logs bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+			// The probe has its own silent logger below the start-up lines, so
+			// the buffer is read only after the service stopped.
+			svc, err := startRemotePIINER(context.Background(), encKey, cfg, license.NewHolder(license.Verify("", false)),
+				"", engine, log)
+			if err != nil {
+				t.Fatalf("startRemotePIINER: %v", err)
+			}
+			stopPIINER(svc, slog.New(slog.DiscardHandler))
+			out := logs.String()
+			if got := strings.Contains(out, "writable by other users"); got != tt.warn {
+				t.Errorf("warned = %v: %s", got, out)
+			}
+			if !strings.Contains(out, "model_sha256="+nertest.ServiceSHA) {
+				t.Errorf("startup log names no model hash: %s", out)
+			}
+		})
+	}
 }
 
 func TestStartRemotePIINER_UnreachableHelperStarts(t *testing.T) {

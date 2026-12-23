@@ -73,7 +73,7 @@ type RemoteOptions struct {
 	// ProbeInterval is the period of the readiness probe of a ready service.
 	// Default 10s.
 	ProbeInterval time.Duration
-	// ProbeTimeout bounds one probe. Default 5s.
+	// ProbeTimeout bounds one request of a probe. Default 5s.
 	ProbeTimeout time.Duration
 	// TokenInterval is how often the token of a ready service is tried again,
 	// which /readyz does not tell. Default 1m.
@@ -95,17 +95,38 @@ type remoteBackend struct {
 
 	wake      chan struct{}
 	suspected atomic.Bool
-	cancel    context.CancelFunc
-	done      chan struct{}
+	// closed is set by Stop. From then on nothing is published and no
+	// connection is opened.
+	closed atomic.Bool
+	cancel context.CancelFunc
+	done   chan struct{}
 
-	// tokenChecked is when the token was last accepted; only loop uses it.
-	tokenChecked time.Time
-
-	// mu guards inst, reason and logged.
+	// mu guards inst, reason, logged and refusals.
 	mu     sync.RWMutex
 	inst   *instance
 	reason string
 	logged string
+	// refusals counts the detection requests whose answer took the service
+	// down. A probe that started before the last one says nothing about the
+	// service any more.
+	refusals uint64
+}
+
+// probeHistory is what loop keeps from one probe to the next. Only loop uses
+// it.
+type probeHistory struct {
+	// ready and token count the consecutive failures of /readyz and of the
+	// token check.
+	ready, token probeTracker
+	// tokenChecked is when the token was last accepted.
+	tokenChecked time.Time
+}
+
+func newProbeHistory() *probeHistory {
+	return &probeHistory{
+		ready: probeTracker{limit: probeFailuresBeforeDown},
+		token: probeTracker{limit: probeFailuresBeforeDown},
+	}
 }
 
 // NewRemoteService returns a Service on top of a detection service. The
@@ -167,12 +188,28 @@ func newRemoteBackend(opts RemoteOptions, log *slog.Logger) (*remoteBackend, err
 			tlsConfig.RootCAs = pool
 		}
 	}
+	r := &remoteBackend{
+		opts:   opts,
+		log:    log,
+		target: target,
+		wake:   make(chan struct{}, 1),
+		done:   make(chan struct{}),
+		reason: reasonLoading,
+	}
 	newClientFor := func(conns, idle int) *Client {
 		dialer := &net.Dialer{Timeout: remoteDialTimeout}
 		// Proxy stays nil: the texts never go through a proxy taken from the
 		// environment.
 		tr := &http.Transport{
-			DialContext:            dialer.DialContext,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if r.closed.Load() {
+					return nil, errClosed
+				}
+				if opts.Socket != "" {
+					network, addr = "unix", opts.Socket
+				}
+				return dialer.DialContext(ctx, network, addr)
+			},
 			TLSHandshakeTimeout:    remoteDialTimeout,
 			MaxConnsPerHost:        conns,
 			MaxIdleConns:           idle,
@@ -184,11 +221,6 @@ func newRemoteBackend(opts RemoteOptions, log *slog.Logger) (*remoteBackend, err
 		if tlsConfig != nil {
 			tr.TLSClientConfig = tlsConfig.Clone()
 		}
-		if socket := opts.Socket; socket != "" {
-			tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return dialer.DialContext(ctx, "unix", socket)
-			}
-		}
 		hc := &http.Client{
 			Transport: tr,
 			// A redirect would send the texts and the token somewhere else.
@@ -199,16 +231,9 @@ func newRemoteBackend(opts RemoteOptions, log *slog.Logger) (*remoteBackend, err
 		c.identifyProbes = true
 		return c
 	}
-	return &remoteBackend{
-		opts:   opts,
-		log:    log,
-		target: target,
-		client: newClientFor(remoteMaxConns, remoteIdleConns),
-		probes: newClientFor(remoteProbeConns, remoteProbeConns),
-		wake:   make(chan struct{}, 1),
-		done:   make(chan struct{}),
-		reason: reasonLoading,
-	}, nil
+	r.client = newClientFor(remoteMaxConns, remoteIdleConns)
+	r.probes = newClientFor(remoteProbeConns, remoteProbeConns)
+	return r, nil
 }
 
 // LoadCAFile reads the PEM certificates of path into a new pool. The error
@@ -245,40 +270,43 @@ func (r *remoteBackend) current() (*Client, string, bool) {
 	return r.inst.client, r.inst.sha, true
 }
 
-// state returns the last known state of the service.
-func (r *remoteBackend) state() State {
+// snapshot returns the last known state of the service and, when it is not
+// ready, the reason. Both belong to the same moment.
+func (r *remoteBackend) snapshot() (State, string) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	switch {
 	case r.inst != nil:
-		return StateReady
+		return StateReady, ""
 	case r.reason == reasonHelperLicense:
-		return StateHelperLicenseRequired
+		return StateHelperLicenseRequired, r.reason
 	}
-	return StateUnavailable
+	return StateUnavailable, r.reason
 }
 
-// notReadyReason returns why the service is not ready, "" when it is.
-func (r *remoteBackend) notReadyReason() string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.reason
-}
-
-// reportFailure marks the service down at once when it refused the request and
-// has it probed now after any failure that says something about it.
-func (r *remoteBackend) reportFailure(err error) {
+// reportFailure takes the outcome of a detection request that client sent. An
+// outcome of an earlier instance than the current one is ignored. An answer
+// that refuses the caller takes the service down at once, and a failure to get
+// an answer has it probed now.
+//
+// Any other invalid answer, for example malformed spans, stays a refusal of
+// that one request: were it to take the service down, a single unusual text
+// could stop detection for everyone.
+func (r *remoteBackend) reportFailure(client *Client, err error) {
 	switch {
 	case errors.Is(err, ErrHelperLicenseRequired):
-		r.set(context.Background(), nil, reasonHelperLicense, "")
+		r.refuse(client, reasonHelperLicense)
 	case errors.Is(err, errUnauthorized):
-		r.set(context.Background(), nil, reasonUnauthorized, "")
+		r.refuse(client, reasonUnauthorized)
 	case errors.Is(err, errLoading):
-		r.set(context.Background(), nil, reasonLoading, "")
+		r.refuse(client, reasonLoading)
+	case errors.Is(err, errWrongModel):
+		r.refuse(client, reasonWrongModel)
 	case errors.Is(err, errTransport):
+		if cur, _, ok := r.current(); !ok || cur != client {
+			return
+		}
 		r.suspected.Store(true)
-	case errors.Is(err, errInvalidResponse):
-		// For example another model than the probed one.
 	default:
 		return
 	}
@@ -288,8 +316,24 @@ func (r *remoteBackend) reportFailure(err error) {
 	}
 }
 
+// refuse takes the instance of client down.
+func (r *remoteBackend) refuse(client *Client, reason string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed.Load() || r.inst == nil || r.inst.client != client {
+		return
+	}
+	r.refusals++
+	r.publishLocked(context.Background(), nil, reason, "")
+}
+
 // Stop ends the probing and closes the idle connections.
 func (r *remoteBackend) Stop(ctx context.Context) error {
+	r.closed.Store(true)
+	r.mu.Lock()
+	r.inst, r.reason = nil, reasonUnreachable
+	r.mu.Unlock()
+	metrics.PIINERUp.Set(0)
 	r.cancel()
 	select {
 	case <-r.done:
@@ -298,7 +342,6 @@ func (r *remoteBackend) Stop(ctx context.Context) error {
 	}
 	r.client.close()
 	r.probes.close()
-	metrics.PIINERUp.Set(0)
 	return nil
 }
 
@@ -307,7 +350,7 @@ func (r *remoteBackend) Stop(ctx context.Context) error {
 // reported failure.
 func (r *remoteBackend) loop(ctx context.Context) {
 	defer close(r.done)
-	tracker := &probeTracker{limit: probeFailuresBeforeDown}
+	history := newProbeHistory()
 	delay := r.opts.BackoffMin
 	licensed := true
 	for {
@@ -320,10 +363,7 @@ func (r *remoteBackend) loop(ctx context.Context) {
 					"pii ner service needs an enterprise license; requests that need detection are refused")
 			}
 		}
-		if r.suspected.Swap(false) {
-			tracker.suspect()
-		}
-		r.probe(ctx, tracker)
+		r.probe(ctx, history)
 		wait := r.opts.ProbeInterval
 		if _, _, ready := r.current(); ready {
 			delay = r.opts.BackoffMin
@@ -343,87 +383,125 @@ func (r *remoteBackend) loop(ctx context.Context) {
 	}
 }
 
-// probe asks the service once for its state and records the result.
-func (r *remoteBackend) probe(ctx context.Context, tracker *probeTracker) {
-	pctx, cancel := context.WithTimeout(ctx, r.opts.ProbeTimeout)
-	defer cancel()
-	info, err := r.probes.ready(pctx)
+// probe asks the service once for its state and records the result, unless a
+// request was refused in the meantime.
+func (r *remoteBackend) probe(ctx context.Context, h *probeHistory) {
+	if r.suspected.Swap(false) {
+		h.ready.suspect()
+		// Whatever answers after a broken connection has to take the token
+		// again.
+		h.tokenChecked = time.Time{}
+	}
+	r.mu.RLock()
+	since, prev := r.refusals, r.inst
+	r.mu.RUnlock()
+	if prev == nil {
+		h.token = probeTracker{limit: probeFailuresBeforeDown}
+	}
+
+	rctx, cancel := context.WithTimeout(ctx, r.opts.ProbeTimeout)
+	info, err := r.probes.ready(rctx)
+	cancel()
 	if ctx.Err() != nil {
 		return
 	}
 	switch {
 	case errors.Is(err, ErrHelperLicenseRequired):
-		r.set(ctx, nil, reasonHelperLicense, "")
+		r.publish(ctx, since, nil, reasonHelperLicense, "")
 		return
 	case errors.Is(err, errLoading):
-		r.set(ctx, nil, reasonLoading, "")
+		r.publish(ctx, since, nil, reasonLoading, "")
 		return
 	}
-	if down, _ := tracker.observe(err, ctx); err != nil {
+	if down, _ := h.ready.observe(err, ctx); err != nil {
 		// One slow answer under load does not take a ready service down.
-		if _, _, ready := r.current(); ready && !down {
-			return
+		if prev == nil || down {
+			r.fail(ctx, since, err)
 		}
-		r.fail(ctx, err)
 		return
 	}
 	if info.sha != r.opts.ModelSHA256 {
-		r.set(ctx, nil, reasonWrongModel, "")
+		r.publish(ctx, since, nil, reasonWrongModel, "")
 		return
 	}
 	client := *r.client
 	if _, err := client.restrictLabels(info.labels); err != nil {
-		r.set(ctx, nil, reasonNoLabels, "")
+		r.publish(ctx, since, nil, reasonNoLabels, "")
 		return
 	}
-	r.mu.RLock()
-	prev := r.inst
-	r.mu.RUnlock()
 	unchanged := prev != nil && prev.sha == info.sha && slices.Equal(prev.client.labels, client.labels)
-	if unchanged && time.Since(r.tokenChecked) < r.opts.TokenInterval {
+	if unchanged && time.Since(h.tokenChecked) < r.opts.TokenInterval {
 		return
 	}
+
 	// /readyz does not tell whether the token is right, so it is tried before
-	// the service is used and from time to time afterwards.
-	if err := client.checkToken(pctx); err != nil {
-		switch {
-		case ctx.Err() != nil:
-		case errors.Is(err, errLoading):
-			r.set(ctx, nil, reasonLoading, "")
-		case unchanged && !errors.Is(err, errUnauthorized) && !errors.Is(err, ErrHelperLicenseRequired):
-			// /readyz just answered; one failed token check of a ready service
-			// is tried again with the next probe.
-		default:
-			r.fail(ctx, err)
+	// the service is used and from time to time afterwards. The check has its
+	// own connections and time limit.
+	tctx, cancel := context.WithTimeout(ctx, r.opts.ProbeTimeout)
+	err = r.probes.checkToken(tctx)
+	cancel()
+	if ctx.Err() != nil {
+		return
+	}
+	if errors.Is(err, errLoading) {
+		r.publish(ctx, since, nil, reasonLoading, "")
+		return
+	}
+	// A busy helper has accepted the token but not answered the check. It says
+	// nothing against a service that passed before: load alone must not take
+	// detection down.
+	if unchanged && errors.Is(err, errBusy) {
+		return
+	}
+	if down, _ := h.token.observe(err, ctx); err != nil {
+		refused := errors.Is(err, errUnauthorized) || errors.Is(err, ErrHelperLicenseRequired)
+		// A ready service keeps the answer it passed before until it fails
+		// several times in a row or refuses.
+		if !unchanged || refused || down {
+			r.fail(ctx, since, err)
 		}
 		return
 	}
-	r.tokenChecked = time.Now()
-	r.set(ctx, &instance{client: &client, sha: info.sha}, "", "")
+	h.tokenChecked = time.Now()
+	if unchanged {
+		// The instance stays, so that running requests still report to it.
+		return
+	}
+	r.publish(ctx, since, &instance{client: &client, sha: info.sha}, "", "")
 }
 
 // fail records a failed probe under its fixed reason.
-func (r *remoteBackend) fail(ctx context.Context, err error) {
+func (r *remoteBackend) fail(ctx context.Context, since uint64, err error) {
 	var tf *transportFailure
 	switch {
 	case errors.Is(err, ErrHelperLicenseRequired):
-		r.set(ctx, nil, reasonHelperLicense, "")
+		r.publish(ctx, since, nil, reasonHelperLicense, "")
 	case errors.Is(err, errUnauthorized):
-		r.set(ctx, nil, reasonUnauthorized, "")
+		r.publish(ctx, since, nil, reasonUnauthorized, "")
 	case errors.As(err, &tf):
-		r.set(ctx, nil, reasonUnreachable, tf.category)
+		r.publish(ctx, since, nil, reasonUnreachable, tf.category)
 	case errors.Is(err, errInvalidResponse):
-		r.set(ctx, nil, reasonInvalidResponse, "")
+		r.publish(ctx, since, nil, reasonInvalidResponse, "")
 	default:
-		r.set(ctx, nil, reasonUnreachable, "")
+		r.publish(ctx, since, nil, reasonUnreachable, "")
 	}
 }
 
-// set publishes the state of the service and logs it when it changed. reason
-// is "" for a ready service; category classifies a transport failure.
-func (r *remoteBackend) set(ctx context.Context, inst *instance, reason, category string) {
+// publish records the result of a probe that started when the refusal count
+// was since. A result that a refusal overtook is dropped.
+func (r *remoteBackend) publish(ctx context.Context, since uint64, inst *instance, reason, category string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closed.Load() || r.refusals != since {
+		return
+	}
+	r.publishLocked(ctx, inst, reason, category)
+}
+
+// publishLocked sets the state of the service and logs it when it changed.
+// reason is "" for a ready service; category classifies a transport failure.
+// The caller holds mu.
+func (r *remoteBackend) publishLocked(ctx context.Context, inst *instance, reason, category string) {
 	changed := r.logged != reason || (inst != nil && r.inst == nil)
 	r.inst, r.reason, r.logged = inst, reason, reason
 	if inst != nil {
