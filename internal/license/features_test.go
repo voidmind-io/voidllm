@@ -142,11 +142,19 @@ func TestEntitledFeatures(t *testing.T) {
 	if got := EntitledFeatures(mk(FeatureSSOOIDC)); !has(got, FeatureMultiInstance) || !has(got, FeatureSSOOIDC) {
 		t.Errorf("sso-only entitled features = %v", got)
 	}
+	for _, only := range []string{FeatureSSOOIDC, FeatureAuditLogs} {
+		if got := EntitledFeatures(mk(only)); !has(got, FeaturePIINERService) {
+			t.Errorf("%s-only entitled features = %v, want pii_ner_service", only, got)
+		}
+	}
 	if got := EntitledFeatures(mk(FeatureMultiInstance)); len(got) != 1 {
 		t.Errorf("explicit claim duplicated: %v", got)
 	}
 	if got := EntitledFeatures(mk(FeatureCostReports, FeatureMultiOrg)); has(got, FeatureMultiInstance) {
 		t.Errorf("pro-style license entitled: %v", got)
+	}
+	if got := EntitledFeatures(mk(FeatureCostReports, FeatureMultiOrg, FeaturePIIGovernance)); has(got, FeaturePIINERService) {
+		t.Errorf("pro key entitled to pii_ner_service: %v", got)
 	}
 	if got := EntitledFeatures(nil); len(got) != 0 {
 		t.Errorf("nil license entitled: %v", got)
