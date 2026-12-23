@@ -18,6 +18,7 @@ import type { UsageDataPoint } from '../hooks/useTopModels'
 import { useUsage, useMyUsage } from '../hooks/useUsage'
 import type { UsageRange } from '../lib/timeRange'
 import { isOrgAdmin } from '../lib/roles'
+import { buildTrendChartData, trendGroupBy } from '../lib/timeSeries'
 import { useModelHealth } from '../hooks/useModelHealth'
 import type { ModelHealthInfo } from '../hooks/useModelHealth'
 import { useUpdateCheck } from '../hooks/useUpdateCheck'
@@ -427,17 +428,16 @@ export default function DashboardPage() {
   // Time-series data for the area chart
   const usageRange = toUsageRange(timeRange)
 
-  const { data: orgUsageSeries, isLoading: orgSeriesLoading } = useUsage(
-    orgId,
-    usageRange,
-    'day',
-    { enabled: canViewOrgUsage },
-  )
-  const { data: myUsageSeries, isLoading: mySeriesLoading } = useMyUsage(usageRange, 'day', {
+  const seriesGroupBy = trendGroupBy(usageRange)
+  const orgSeries = useUsage(orgId, usageRange, seriesGroupBy, { enabled: canViewOrgUsage })
+  const mySeries = useMyUsage(usageRange, seriesGroupBy, {
     enabled: me !== undefined && !canViewOrgUsage,
   })
-  const usageSeries = canViewOrgUsage ? orgUsageSeries : myUsageSeries
-  const seriesLoading = canViewOrgUsage ? orgSeriesLoading : mySeriesLoading
+  const {
+    data: usageSeries,
+    dataUpdatedAt: seriesUpdatedAt,
+    isLoading: seriesLoading,
+  } = canViewOrgUsage ? orgSeries : mySeries
 
   // Team usage (admin only), always a true last-24h window
   const { data: teamUsage, isLoading: teamUsageLoading } = useUsage(
@@ -452,13 +452,16 @@ export default function DashboardPage() {
   const isOrgScope = scope === 'org'
 
   // Build area chart data from usage series
-  const areaData = useMemo(() => {
-    if (!usageSeries?.data) return []
-    return usageSeries.data.map((d) => ({
-      label: d.group_key,
-      value: d.total_requests,
-    }))
-  }, [usageSeries])
+  const areaData = useMemo(
+    () =>
+      buildTrendChartData(
+        usageSeries?.data?.map((d) => ({ key: d.group_key, value: d.total_requests })),
+        usageRange,
+        seriesUpdatedAt,
+        (day) => day,
+      ),
+    [usageSeries, usageRange, seriesUpdatedAt],
+  )
 
   // Build horizontal bar data for top models
   const topModelsBars = useMemo(() => {

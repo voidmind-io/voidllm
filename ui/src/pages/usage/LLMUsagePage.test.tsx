@@ -110,3 +110,24 @@ describe('LLMUsagePage role-aware data', () => {
     expect(urls.some((u) => u.includes('/usage/me'))).toBe(false)
   })
 })
+
+describe('LLMUsagePage trend grouping', () => {
+  it('requests hours for 24h and days for 7d', async () => {
+    stubFetch([])
+    renderPage()
+    const requested = (groupBy: string, spanHours: number) =>
+      vi.mocked(fetch).mock.calls.some((c) => {
+        const url = new URL(String(c[0]), 'http://localhost')
+        const from = Date.parse(url.searchParams.get('from') ?? '')
+        const to = Date.parse(url.searchParams.get('to') ?? '')
+        return url.searchParams.get('group_by') === groupBy && to - from === spanHours * 3_600_000
+      })
+
+    await waitFor(() => expect(requested('hour', 24)).toBe(true))
+    expect(requested('day', 24)).toBe(false)
+
+    await userEvent.click(screen.getByRole('button', { name: '7d' }))
+    await waitFor(() => expect(requested('day', 168)).toBe(true))
+    expect(requested('hour', 168)).toBe(false)
+  })
+})

@@ -12,6 +12,7 @@ import { formatNumber, formatTokens, formatCost, shortenId } from '../../lib/uti
 import { exportData } from '../../lib/export'
 import { isOrgAdmin } from '../../lib/roles'
 import { cacheHitRate, formatHitRate } from '../../lib/cache'
+import { buildTrendChartData, trendGroupBy } from '../../lib/timeSeries'
 
 const TIME_RANGES = ['24h', '7d', '30d', '90d'] as const
 type TimeRange = (typeof TIME_RANGES)[number]
@@ -201,13 +202,17 @@ export default function LLMUsagePage() {
 
   const { data: usage, isLoading } = activeResult
 
-  // Daily trend data - only when groupBy is not already 'day'/'hour', and not cross-org
-  const needsDailyTrend = !crossOrgActive && groupBy !== 'day' && groupBy !== 'hour'
-  const dailyOrgUsage = useUsage(orgId, range, 'day', { enabled: canViewOrgUsage && needsDailyTrend })
-  const dailyMyUsage = useMyUsage(range, 'day', { enabled: meLoaded && !canViewOrgUsage && needsDailyTrend })
-  const dailyUsage = canViewOrgUsage ? dailyOrgUsage : dailyMyUsage
-  // Use main data directly when groupBy is already day or hour
-  const trendData = needsDailyTrend ? dailyUsage.data?.data : usage?.data
+  // Trend data - a separate query unless the table already uses the chart's grouping
+  const chartGroupBy = trendGroupBy(range)
+  const needsTrend = !crossOrgActive && groupBy !== chartGroupBy
+  const trendOrgUsage = useUsage(orgId, range, chartGroupBy, { enabled: canViewOrgUsage && needsTrend })
+  const trendMyUsage = useMyUsage(range, chartGroupBy, { enabled: meLoaded && !canViewOrgUsage && needsTrend })
+  const trendResult = !needsTrend ? activeResult : canViewOrgUsage ? trendOrgUsage : trendMyUsage
+  const trendData = buildTrendChartData(
+    trendResult.data?.data?.map((d) => ({ key: d.group_key, value: d.total_requests })),
+    range,
+    trendResult.dataUpdatedAt,
+  )
 
   // When switching away from cross-org, reset group_by if it was set to 'org'
   const handleCrossOrgToggle = (next: boolean) => {
@@ -353,10 +358,7 @@ export default function LLMUsagePage() {
         <div className="bg-bg-secondary rounded-xl border border-border p-6 mb-6">
           <h3 className="text-sm font-semibold text-text-primary mb-4">Usage over Time</h3>
           <AreaChart
-            data={(trendData ?? []).map((d) => ({
-              label: d.group_key.length > 10 ? d.group_key.slice(5) : d.group_key,
-              value: d.total_requests,
-            }))}
+            data={trendData}
             height={220}
             formatValue={formatNumber}
           />

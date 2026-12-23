@@ -12,6 +12,7 @@ import { AdminOnlyNotice } from '../../components/ui/AdminOnlyNotice'
 import { isOrgAdmin } from '../../lib/roles'
 import { formatNumber, shortenId } from '../../lib/utils'
 import { exportData } from '../../lib/export'
+import { buildTrendChartData, trendGroupBy } from '../../lib/timeSeries'
 
 const TIME_RANGES = ['24h', '7d', '30d', '90d'] as const
 type TimeRange = (typeof TIME_RANGES)[number]
@@ -200,10 +201,16 @@ function MCPUsageContent() {
 
   const { data: usage, isLoading } = activeResult
 
-  // Daily trend data - only when groupBy is not already 'day'/'hour'
-  const needsDailyTrend = groupBy !== 'day' && groupBy !== 'hour'
-  const dailyUsage = useMCPUsage(orgId, range, 'day', { enabled: orgScopeEnabled && needsDailyTrend })
-  const trendData = needsDailyTrend ? dailyUsage.data?.data : usage?.data
+  // Trend data - a separate query unless the table already uses the chart's grouping
+  const chartGroupBy = trendGroupBy(range)
+  const needsTrend = groupBy !== chartGroupBy
+  const trendUsage = useMCPUsage(orgId, range, chartGroupBy, { enabled: orgScopeEnabled && needsTrend })
+  const trendResult = needsTrend ? trendUsage : activeResult
+  const trendData = buildTrendChartData(
+    trendResult.data?.data?.map((d) => ({ key: d.group_key, value: d.total_calls })),
+    range,
+    trendResult.dataUpdatedAt,
+  )
 
   const handleCrossOrgToggle = (next: boolean) => {
     if (next) {
@@ -341,10 +348,7 @@ function MCPUsageContent() {
         <div className="bg-bg-secondary rounded-xl border border-border p-6 mb-6">
           <h3 className="text-sm font-semibold text-text-primary mb-4">Calls over Time</h3>
           <AreaChart
-            data={(trendData ?? []).map((d) => ({
-              label: d.group_key.length > 10 ? d.group_key.slice(5) : d.group_key,
-              value: d.total_calls,
-            }))}
+            data={trendData}
             height={220}
             formatValue={formatNumber}
           />
