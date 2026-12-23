@@ -53,6 +53,9 @@ func Setup(ctx context.Context, endpoint string, insecureTLS bool, sampleRate fl
 	}
 
 	tp := sdktrace.NewTracerProvider(
+		// A panic value can carry request text. The SDK would otherwise export
+		// it as an exception event of a span that ends while panicking.
+		sdktrace.WithoutPanicRecording(),
 		sdktrace.WithBatcher(exporter),
 		sdktrace.WithResource(res),
 		sdktrace.WithSampler(sdktrace.TraceIDRatioBased(sampleRate)),

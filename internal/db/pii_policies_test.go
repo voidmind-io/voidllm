@@ -452,12 +452,24 @@ func TestPIIPolicyTeamWriteReadsOrgPolicy(t *testing.T) {
 			t.Errorf("unreadable org policy: %+v", read)
 		}
 		row := &PIIPolicyRow{ID: stored.ID, Version: stored.Version}
-		deleted, err := d.DeleteTeamPIIPolicyReadingOrg(ctx, key, org.ID, team.ID, row)
-		if err != nil || !errors.Is(deleted.Err, ErrPIIPolicyUnreadable) {
-			t.Errorf("delete = %+v, %v", deleted, err)
+		removed, err := d.RemovePIIPolicy(ctx, key, PIIScopeTeam, org.ID, team.ID, row)
+		if err != nil || !errors.Is(removed.Org.Err, ErrPIIPolicyUnreadable) ||
+			removed.Previous == nil || removed.Previous.ID != row.ID || removed.Previous.Version != row.Version {
+			t.Errorf("remove = %+v, %v", removed, err)
 		}
-		if _, err := d.DeleteTeamPIIPolicyReadingOrg(ctx, key, org.ID, team.ID, row); !errors.Is(err, ErrConflict) {
+		if _, err := d.RemovePIIPolicy(ctx, key, PIIScopeTeam, org.ID, team.ID, row); !errors.Is(err, ErrConflict) {
 			t.Errorf("second delete: %v, want ErrConflict", err)
+		}
+		if _, err := d.RemovePIIPolicy(ctx, key, PIIScopeTeam, org.ID, team.ID, nil); !errors.Is(err, ErrNotFound) {
+			t.Errorf("delete without a policy: %v, want ErrNotFound", err)
+		}
+		// An unreadable policy is removed all the same.
+		unreadable, err := d.RemovePIIPolicy(ctx, key, PIIScopeOrg, org.ID, "", nil)
+		if err != nil || unreadable.Previous != nil {
+			t.Errorf("remove unreadable = %+v, %v", unreadable, err)
+		}
+		if _, err := d.GetOrgPIIPolicy(ctx, key, org.ID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("after removal: %v, want ErrNotFound", err)
 		}
 	})
 }

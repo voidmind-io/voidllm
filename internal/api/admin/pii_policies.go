@@ -513,68 +513,55 @@ func (h *Handler) DeleteOrgPIIPolicy(c fiber.Ctx) error {
 	}
 	return h.deletePIIPolicy(c, ifMatch, "delete org pii policy", orgID,
 		func() (*db.PIIPolicy, error) { return h.storedOrgPIIPolicy(c, orgID) },
-		func(expected *db.PIIPolicyRow) error {
-			return h.DB.DeleteOrgPIIPolicy(c.Context(), orgID, expected)
+		func(expected *db.PIIPolicyRow) (db.PIIPolicyRemoval, error) {
+			if h.AuditLogger == nil {
+				return db.PIIPolicyRemoval{}, h.DB.DeleteOrgPIIPolicy(c.Context(), orgID, expected)
+			}
+			return h.DB.RemovePIIPolicy(c.Context(), h.EncryptionKey, db.PIIScopeOrg, orgID, "", expected)
 		},
-		func(previous *db.PIIPolicy) {
-			h.auditPIIPolicyDelete(c, orgID, "", db.PIIOrgRead{}, previous)
+		func(removed db.PIIPolicyRemoval) {
+			h.auditPIIPolicyDelete(c, orgID, "", removed.Org, removed.Previous)
 		})
 }
 
-// piiDeleteRetries bounds how often a delete without a revision reads the
-// policy again after a concurrent write moved it.
-const piiDeleteRetries = 3
-
 // deletePIIPolicy runs a policy delete under the caller's precondition and
-// writes the response. For a specific revision the matched row is passed to
-// remove, so a write in between makes the delete fail. Without the header and
-// with "*" no read is needed, unless the delete is audited: then the policy is
-// read first so the event describes exactly the row that was removed, and a
-// write in between makes it read again, so the last write still wins.
-//
-// deleted receives the removed policy, or nil when it was not read or could
-// not be decoded. An unreadable policy can still be deleted without a
-// revision.
+// writes the response. For a specific revision the policy is loaded and the
+// matched row is passed to remove, so a write in between makes the delete
+// fail. Without the header and with "*" nothing is read before the delete, so
+// the last write wins. deleted receives what remove reports as removed.
 func (h *Handler) deletePIIPolicy(c fiber.Ctx, ifMatch piiIfMatch, op, id string,
-	load func() (*db.PIIPolicy, error), remove func(*db.PIIPolicyRow) error, deleted func(*db.PIIPolicy),
+	load func() (*db.PIIPolicy, error),
+	remove func(*db.PIIPolicyRow) (db.PIIPolicyRemoval, error),
+	deleted func(db.PIIPolicyRemoval),
 ) error {
-	specific := ifMatch.present && !ifMatch.anyPolicy
-	for attempt := 0; ; attempt++ {
-		var expected *db.PIIPolicyRow
-		var previous *db.PIIPolicy
-		if specific || h.AuditLogger != nil {
-			current, err := load()
-			switch {
-			case err == nil:
-				if !ifMatch.matches(current) {
-					return apierror.Send(c, fiber.StatusConflict, "pii_policy_conflict", piiConflictMessage)
-				}
-				if current == nil {
-					return apierror.NotFound(c, "PII policy not found")
-				}
-				expected = &db.PIIPolicyRow{ID: current.ID, Version: current.Version}
-				previous = current
-			case specific || !errors.Is(err, db.ErrPIIPolicyUnreadable):
-				h.Log.ErrorContext(c.Context(), op+": stored policy", slog.String("id", id), slog.String("error", err.Error()))
-				return apierror.InternalError(c, "failed to load PII policy")
-			}
+	var expected *db.PIIPolicyRow
+	if ifMatch.present && !ifMatch.anyPolicy {
+		current, err := load()
+		if err != nil {
+			h.Log.ErrorContext(c.Context(), op+": stored policy", slog.String("id", id), slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to load PII policy")
 		}
-		err := remove(expected)
-		switch {
-		case err == nil:
-			deleted(previous)
-			h.refreshPIIPolicies(c)
-			return c.SendStatus(fiber.StatusNoContent)
-		case errors.Is(err, db.ErrConflict) && !specific && attempt < piiDeleteRetries:
-			continue
-		case errors.Is(err, db.ErrConflict), errors.Is(err, db.ErrNotFound) && ifMatch.anyPolicy:
+		if !ifMatch.matches(current) {
 			return apierror.Send(c, fiber.StatusConflict, "pii_policy_conflict", piiConflictMessage)
-		case errors.Is(err, db.ErrNotFound):
+		}
+		if current == nil {
 			return apierror.NotFound(c, "PII policy not found")
 		}
-		h.Log.ErrorContext(c.Context(), op, slog.String("id", id), slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to delete PII policy")
+		expected = &db.PIIPolicyRow{ID: current.ID, Version: current.Version}
 	}
+	removed, err := remove(expected)
+	switch {
+	case err == nil:
+		deleted(removed)
+		h.refreshPIIPolicies(c)
+		return c.SendStatus(fiber.StatusNoContent)
+	case errors.Is(err, db.ErrConflict), errors.Is(err, db.ErrNotFound) && ifMatch.anyPolicy:
+		return apierror.Send(c, fiber.StatusConflict, "pii_policy_conflict", piiConflictMessage)
+	case errors.Is(err, db.ErrNotFound):
+		return apierror.NotFound(c, "PII policy not found")
+	}
+	h.Log.ErrorContext(c.Context(), op, slog.String("id", id), slog.String("error", err.Error()))
+	return apierror.InternalError(c, "failed to delete PII policy")
 }
 
 // GetOrgPIIEffective handles GET /api/v1/orgs/:org_id/pii-policy/effective.
@@ -776,18 +763,16 @@ func (h *Handler) DeleteTeamPIIPolicy(c fiber.Ctx) error {
 	if !ok {
 		return nil
 	}
-	var org db.PIIOrgRead
 	return h.deletePIIPolicy(c, ifMatch, "delete team pii policy", team.ID,
 		func() (*db.PIIPolicy, error) { return h.storedTeamPIIPolicy(c, team.ID) },
-		func(expected *db.PIIPolicyRow) (err error) {
+		func(expected *db.PIIPolicyRow) (db.PIIPolicyRemoval, error) {
 			if h.AuditLogger == nil {
-				return h.DB.DeleteTeamPIIPolicy(c.Context(), team.ID, expected)
+				return db.PIIPolicyRemoval{}, h.DB.DeleteTeamPIIPolicy(c.Context(), team.ID, expected)
 			}
-			org, err = h.DB.DeleteTeamPIIPolicyReadingOrg(c.Context(), h.EncryptionKey, team.OrgID, team.ID, expected)
-			return err
+			return h.DB.RemovePIIPolicy(c.Context(), h.EncryptionKey, db.PIIScopeTeam, team.OrgID, team.ID, expected)
 		},
-		func(previous *db.PIIPolicy) {
-			h.auditPIIPolicyDelete(c, team.OrgID, team.ID, org, previous)
+		func(removed db.PIIPolicyRemoval) {
+			h.auditPIIPolicyDelete(c, team.OrgID, team.ID, removed.Org, removed.Previous)
 		})
 }
 

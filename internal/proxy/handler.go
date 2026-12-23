@@ -420,7 +420,9 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// the otel.GetTextMapPropagator() and trace.SpanFromContext() no-op impls.
 	if p.Tracer != nil {
 		ctx, span := p.Tracer.Start(c.Context(), "proxy.handle")
-		defer span.End()
+		// Not deferred directly: End would then see a panic and export its
+		// value, which can carry request text.
+		defer func() { span.End() }()
 		c.SetContext(ctx)
 	}
 

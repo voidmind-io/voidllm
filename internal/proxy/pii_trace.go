@@ -29,9 +29,9 @@ const piiResultFailed = "pii_filter_failed"
 // piiTrace is the pii.filter span of one request. Its attributes are metadata
 // only: never a value, pseudonym, field name, term or any text of the request.
 //
-// The span stays open after the run until the first upstream request is built,
-// so the replacement counts are those counted for the statistics and the body
-// is scanned once. It ends with the time the run finished.
+// The span stays open after the run so that its replacement counts are those of
+// the statistics: each built upstream request replaces them, and close ends the
+// span. Its end time is the time the run finished.
 type piiTrace struct {
 	span   trace.Span
 	filter *pii.Filter
@@ -39,6 +39,8 @@ type piiTrace struct {
 	// body is the pseudonymized body, counted by close when no upstream
 	// request was built.
 	body []byte
+	// built says whether counted recorded the counts of an upstream request.
+	built bool
 	// finished is when the run returned, zero while it has not.
 	finished time.Time
 	ended    bool
@@ -87,12 +89,19 @@ func (t *piiTrace) finish(out []byte, refusal error) {
 	t.body = out
 }
 
-// counted records the replacement counts of a successful run and ends the
-// span. Only the first call after finish has an effect.
+// counted records the replacement counts of a successful run, those of the
+// latest upstream request built. It does nothing once the span has ended.
 func (t *piiTrace) counted(counts pii.TypeCounts) {
 	if t.ended || t.finished.IsZero() {
 		return
 	}
+	t.built = true
+	t.setCounts(counts)
+}
+
+// setCounts sets the result and the replacement counts, overwriting earlier
+// ones.
+func (t *piiTrace) setCounts(counts pii.TypeCounts) {
 	result := piiResultClean
 	if counts.Total() > 0 {
 		result = piiResultMasked
@@ -103,22 +112,22 @@ func (t *piiTrace) counted(counts pii.TypeCounts) {
 		attrs = append(attrs, attribute.Int("pii.replacements."+strings.ToLower(typ.String()), counts[typ]))
 	}
 	t.span.SetAttributes(attrs...)
-	t.end()
 }
 
-// close ends a span that is still open: with the counts of the pseudonymized
-// body when no upstream request was built, or as failed when the run never
-// returned because it panicked.
+// close ends a span that is still open. Without a built upstream request it
+// records the counts of the pseudonymized body, and a run that never returned,
+// because it panicked, is marked as failed.
 func (t *piiTrace) close() {
 	switch {
 	case t.ended:
+		return
 	case t.finished.IsZero():
 		t.span.SetStatus(codes.Error, piiResultFailed)
 		t.finished = time.Now()
-		t.end()
-	default:
-		t.counted(t.filter.CountIn(t.body))
+	case !t.built:
+		t.setCounts(t.filter.CountIn(t.body))
 	}
+	t.end()
 }
 
 // end ends the span at the time the run finished.
@@ -134,7 +143,8 @@ func (t *piiTrace) end() {
 // with a Tracer.
 func (p *ProxyHandler) tracePIIRefusal(ctx context.Context, start, end time.Time, level string, err error) {
 	_, span := p.Tracer.Start(ctx, piiSpanName, trace.WithTimestamp(start))
-	defer span.End(trace.WithTimestamp(end))
+	// Not deferred directly: End would then see a panic and export its value.
+	defer func() { span.End(trace.WithTimestamp(end)) }()
 	span.SetAttributes(
 		attribute.String("pii.policy_level", level),
 		attribute.Bool("pii.name_recognition.ran", false),

@@ -432,6 +432,69 @@ func BenchmarkHandle_PII(b *testing.B) {
 	}
 }
 
+// panicMarker stands for request text inside a panic value.
+const panicMarker = "Zylkorp-inside-a-panic"
+
+// The span counts what the statistics count: the last upstream request built.
+func TestPIITrace_CountsOfTheLastBuiltRequest(t *testing.T) {
+	t.Parallel()
+
+	const (
+		kept     = "kept.person@example.com"
+		droppedA = "first.stop@example.com"
+		droppedB = "second.stop@example.com"
+	)
+	for _, stream := range []bool{false, true} {
+		for _, tc := range []struct {
+			name  string
+			first func(failingURL string) *Model
+		}{
+			{"first hop answers with an error", func(url string) *Model {
+				return &Model{Name: "a", Provider: "openai", Type: "chat", BaseURL: url, APIKey: "k", FallbackModelName: "b"}
+			}},
+			// Without a signer the request of the first hop is built and counted,
+			// but signing it fails and it is never sent.
+			{"first hop cannot be signed", func(url string) *Model {
+				return &Model{Name: "a", Provider: "bedrock", Type: "chat", BaseURL: url, Region: "eu-central-1",
+					BedrockModelID: "eu.model-v1:0", BedrockAuth: "iam", FallbackModelName: "b"}
+			}},
+		} {
+			t.Run(fmt.Sprintf("%s stream=%v", tc.name, stream), func(t *testing.T) {
+				t.Parallel()
+				failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+				}))
+				t.Cleanup(failing.Close)
+				reply, contentType := okChatResponse, "application/json"
+				if stream {
+					reply, contentType = "data: [DONE]\n\n", "text/event-stream"
+				}
+				upstream, lastBody, _ := captureUpstream(t, http.StatusOK, reply, map[string]string{"Content-Type": contentType})
+				h := piiChainHandler(t, tc.first(failing.URL), &Model{
+					Name: "b", Provider: "openai", Type: "chat", BaseURL: upstream.URL, APIKey: "k", DropParams: []string{"stop"},
+				})
+				exp, logs := traced(t, h, sdktrace.AlwaysSample())
+
+				status, body := postTo(t, h, "/v1/chat/completions", fmt.Sprintf(
+					`{"model":"a","stream":%v,"stop":["%s","%s"],"messages":[{"role":"user","content":"%s"}]}`,
+					stream, droppedA, droppedB, kept))
+				if status != http.StatusOK {
+					t.Fatalf("status = %d: %s", status, body)
+				}
+				if strings.Contains(string(*lastBody), `"stop"`) {
+					t.Fatalf("upstream body keeps stop: %s", *lastBody)
+				}
+				span := onePIISpan(t, exp)
+				got := spanAttrs(span)
+				if got["pii.result"] != piiResultMasked || got["pii.replacements.email"] != "1" {
+					t.Errorf("attributes = %v, want one email", got)
+				}
+				requireNoContent(t, exp, logs, kept, droppedA, droppedB)
+			})
+		}
+	}
+}
+
 // detectorFunc adapts a function to pii.Detector.
 type detectorFunc func(string) ([]pii.Span, error)
 
@@ -522,7 +585,7 @@ func TestPIITrace_FilterPanics(t *testing.T) {
 	srv, _, _ := captureUpstream(t, http.StatusOK, okChatResponse, nil)
 	h := piiHandler(t, piiRegistryExternal(t, srv.URL))
 	h.PIIEngine = pii.NewEngine(piiTestSecret, []pii.Detector{
-		detectorFunc(func(string) ([]pii.Span, error) { panic("detector") }),
+		detectorFunc(func(string) ([]pii.Span, error) { panic(panicMarker) }),
 	})
 	exp, logs := traced(t, h, sdktrace.AlwaysSample())
 	app := fiber.New()
@@ -543,5 +606,15 @@ func TestPIITrace_FilterPanics(t *testing.T) {
 	if len(spans) != 1 || spans[0].Status.Code != codes.Error || spans[0].Status.Description != piiResultFailed {
 		t.Fatalf("spans = %+v", spans)
 	}
-	requireNoContent(t, exp, logs, tracedEmail)
+	// The SDK would export the panic value of a span that is ended while
+	// panicking. No span does.
+	if roots := spansNamed(exp, "proxy.handle"); len(roots) != 1 {
+		t.Fatalf("proxy.handle spans = %d, want 1", len(roots))
+	}
+	for _, s := range exp.GetSpans() {
+		if len(s.Events) != 0 {
+			t.Errorf("events of %s = %v, want none", s.Name, s.Events)
+		}
+	}
+	requireNoContent(t, exp, logs, tracedEmail, panicMarker)
 }
