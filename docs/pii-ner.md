@@ -100,6 +100,7 @@ Requests share one card and wait for each other, so many long texts at once can 
 **Limits.**
 
 - The card needs about 3.5 GB of memory for the model, the helper about 2.5 GB of RAM. A card that also serves an LLM may not have that left.
+- The CUDA driver caches compiled kernels in the home directory. The helper VoidLLM starts has none (its environment is described under [Use from VoidLLM](#use-from-voidllm)), so it compiles them at every start: about 15 s instead of 6 s on an RTX 5080. Requests are not slower.
 - When the GPU fails while the helper runs, requests are refused, but `/readyz` can still report ready. Restart the helper.
 - AMD and Intel GPUs and arm64 with a GPU are not supported.
 
