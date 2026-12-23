@@ -54,6 +54,39 @@ func TestRemoteBackend_Generations(t *testing.T) {
 	}
 }
 
+// A busy answer is no failure of the helper, for a detection service and for a
+// managed one; a broken connection still is.
+func TestBusyIsNoFailure(t *testing.T) {
+	t.Parallel()
+	busy := refusal(http.StatusServiceUnavailable, []byte(`{"error":"busy"}`))
+	if !errors.Is(busy, errBusy) || !errors.Is(busy, errTransport) {
+		t.Fatalf("refusal = %v", busy)
+	}
+	b, err := newRemoteBackend(RemoteOptions{Socket: "/does/not/exist", ModelSHA256: testSHA}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.publish(context.Background(), 0, &instance{client: b.client, sha: testSHA}, "", "")
+	b.reportFailure(b.client, busy)
+	if b.suspected.Load() || len(b.wake) != 0 {
+		t.Error("a busy answer woke the probe of a service")
+	}
+	b.reportFailure(b.client, errTransport)
+	if !b.suspected.Load() || len(b.wake) != 1 {
+		t.Error("a transport failure did not wake the probe")
+	}
+
+	s := &Supervisor{suspectCh: make(chan struct{}, 1)}
+	s.reportFailure(nil, busy)
+	if len(s.suspectCh) != 0 {
+		t.Error("a busy answer woke the probe of a managed helper")
+	}
+	s.reportFailure(nil, errTransport)
+	if len(s.suspectCh) != 1 {
+		t.Error("a transport failure did not wake the probe of a managed helper")
+	}
+}
+
 // A new category of a failure is logged even though the reason stays the same:
 // a first probe that timed out must not hide what is wrong afterwards.
 func TestRemoteBackend_LogsNewCategory(t *testing.T) {
