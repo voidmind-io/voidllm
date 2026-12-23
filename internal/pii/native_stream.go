@@ -139,7 +139,7 @@ func (s *NativeStreamRestorer) handleEvent(payload []byte) ([][]byte, bool, erro
 	if err := jsonx.Unmarshal(payload, &ev); err != nil || ev == nil {
 		return nil, false, errStreamAborted
 	}
-	typ, ok, err := stringField(ev, "type")
+	typ, ok, err := mapStringField(ev, "type")
 	if err != nil || !ok || !nativeEventTypeRe.MatchString(typ) {
 		return nil, false, errStreamAborted
 	}
@@ -454,7 +454,7 @@ func (s *NativeStreamRestorer) checkBlockStart(ev map[string]jsonx.RawMessage) e
 	if err := jsonx.Unmarshal(ev["content_block"], &block); err != nil || block == nil {
 		return errStreamAborted
 	}
-	text, _, err := stringField(block, "text")
+	text, _, err := mapStringField(block, "text")
 	if err != nil {
 		return errStreamAborted
 	}
@@ -474,7 +474,7 @@ func (s *NativeStreamRestorer) messagesDelta(typ string, payload []byte, ev map[
 	if err := jsonx.Unmarshal(ev["delta"], &delta); err != nil || delta == nil {
 		return nil, errStreamAborted
 	}
-	dtype, ok, err := stringField(delta, "type")
+	dtype, ok, err := mapStringField(delta, "type")
 	if err != nil || !ok {
 		return nil, errStreamAborted
 	}
@@ -494,7 +494,7 @@ func (s *NativeStreamRestorer) messagesDelta(typ string, payload []byte, ev map[
 // messagesLaneDelta pushes a text or partial JSON fragment through its lane and
 // emits the restorable part as a rebuilt delta event.
 func (s *NativeStreamRestorer) messagesLaneDelta(index int, delta map[string]jsonx.RawMessage, field, dtype string, args bool) ([][]byte, error) {
-	frag, ok, err := stringField(delta, field)
+	frag, ok, err := mapStringField(delta, field)
 	if err != nil || !ok {
 		return nil, errStreamAborted
 	}
@@ -699,7 +699,7 @@ func (s *NativeStreamRestorer) responsesLaneDelta(typ, kind string, args, hasCon
 		}
 		ci = c
 	}
-	frag, ok, err := stringField(ev, "delta")
+	frag, ok, err := mapStringField(ev, "delta")
 	if err != nil || !ok {
 		return nil, errStreamAborted
 	}
@@ -725,4 +725,10 @@ func (s *NativeStreamRestorer) responsesLaneDelta(typ, kind string, args, hasCon
 		return nil, errStreamAborted
 	}
 	return eventLines(typ, payload), nil
+}
+
+// mapStringField is stringField for a decoded event object.
+func mapStringField(m map[string]jsonx.RawMessage, key string) (value string, ok bool, err error) {
+	raw, present := m[key]
+	return stringValue(raw, present)
 }

@@ -1,11 +1,7 @@
 package pii
 
 import (
-	"bytes"
-	stdjson "encoding/json"
 	"fmt"
-
-	"github.com/voidmind-io/voidllm/internal/jsonx"
 )
 
 // FieldNameError refuses a request because a field name holds personal data. A
@@ -48,45 +44,41 @@ func (r *refusedName) record(name string) {
 
 // locate returns the error for the recorded name within body.
 func (r *refusedName) locate(body []byte) *FieldNameError {
-	dec := stdjson.NewDecoder(bytes.NewReader(body))
-	if _, err := dec.Token(); err != nil {
+	root, valid := requestDocument(body)
+	if !valid || root[0] != '{' {
 		return &FieldNameError{}
 	}
-	for position := 1; dec.More(); position++ {
-		key, err := dec.Token()
-		if err != nil {
-			break
+	found := &FieldNameError{}
+	position, done := 0, false
+	eachMember(root, func(key, keyEnd, val, valEnd int) {
+		if done {
+			return
 		}
-		if key == r.name {
-			return &FieldNameError{Position: position}
+		position++
+		if name, ok := decodeString(root[key:keyEnd]); ok && name == r.name {
+			found, done = &FieldNameError{Position: position}, true
+		} else if holdsName(root[val:valEnd], r.name) {
+			found, done = &FieldNameError{Position: position, Nested: true}, true
 		}
-		var v any
-		var raw stdjson.RawMessage
-		if dec.Decode(&raw) != nil || jsonx.Unmarshal(raw, &v) != nil {
-			break
-		}
-		if holdsName(v, r.name) {
-			return &FieldNameError{Position: position, Nested: true}
-		}
-	}
-	return &FieldNameError{}
+	})
+	return found
 }
 
-// holdsName reports whether an object in v, at any depth, has a member name.
-func holdsName(v any, name string) bool {
-	switch t := v.(type) {
-	case map[string]any:
-		for k, child := range t {
-			if k == name || holdsName(child, name) {
+// holdsName reports whether an object in the value v, at any depth, has a
+// member name.
+func holdsName(v []byte, name string) bool {
+	for i := 0; i < len(v); {
+		if v[i] != '"' {
+			i++
+			continue
+		}
+		end := skipString(v, i)
+		if next := skipSpace(v, end); next < len(v) && v[next] == ':' {
+			if key, ok := decodeString(v[i:end]); ok && key == name {
 				return true
 			}
 		}
-	case []any:
-		for _, child := range t {
-			if holdsName(child, name) {
-				return true
-			}
-		}
+		i = end
 	}
 	return false
 }
