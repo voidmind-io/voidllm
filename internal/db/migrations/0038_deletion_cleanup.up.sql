@@ -49,19 +49,18 @@ WHERE org_id IN (SELECT id FROM organizations WHERE deleted_at IS NOT NULL);
 DELETE FROM budget_alert_channels
 WHERE org_id IN (SELECT id FROM organizations WHERE deleted_at IS NOT NULL);
 
--- PII policies of deleted orgs, org and team scope, with their term lists. The
--- policy cache orders its reads by the sum of all policy versions, so the sum
--- of the removed versions is kept in settings.
-INSERT INTO settings (key, value)
-SELECT 'pii_policy_removed_versions', CAST(removed.total AS TEXT)
-FROM (
-    SELECT SUM(version) AS total FROM pii_policies
-    WHERE org_id IN (SELECT id FROM organizations WHERE deleted_at IS NOT NULL)
-) AS removed
-WHERE removed.total IS NOT NULL
-ON CONFLICT (key) DO UPDATE SET
-    value = CAST(CAST(settings.value AS BIGINT) + CAST(excluded.value AS BIGINT) AS TEXT),
-    updated_at = CURRENT_TIMESTAMP;
-
-DELETE FROM pii_policies
+-- Pending sign-ins started from a deleted org, also those for global servers.
+DELETE FROM mcp_oauth_states
 WHERE org_id IN (SELECT id FROM organizations WHERE deleted_at IS NOT NULL);
+
+-- PII policies of deleted orgs (org and team scope) and of deleted teams: their
+-- settings, term lists and author are permanently removed. The empty rows stay,
+-- soft-deleted and one version higher, because the policy cache orders its reads
+-- by the sum of all policy versions. Rows that are already empty are left alone.
+UPDATE pii_policies
+SET policy = '{}', terms_encrypted = NULL, updated_by = NULL,
+    deleted_at = COALESCE(deleted_at, CAST(CURRENT_TIMESTAMP AS TEXT)),
+    version = version + 1
+WHERE (org_id IN (SELECT id FROM organizations WHERE deleted_at IS NOT NULL)
+       OR team_id IN (SELECT id FROM teams WHERE deleted_at IS NOT NULL))
+  AND (deleted_at IS NULL OR policy <> '{}' OR terms_encrypted IS NOT NULL OR updated_by IS NOT NULL);

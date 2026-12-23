@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -157,8 +158,10 @@ func TestOAuthCallback_MembershipRemovedDuringExchange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list memberships: %v", err)
 	}
+	var exchanges atomic.Int32
 	f.world.as.Config.Handler = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/token" {
+			exchanges.Add(1)
 			for _, m := range memberships {
 				if m.UserID == f.owner.ID {
 					if _, _, err := f.database.DeleteOrgMembership(r.Context(), m.ID); err != nil {
@@ -181,5 +184,17 @@ func TestOAuthCallback_MembershipRemovedDuringExchange(t *testing.T) {
 	}
 	if _, err := f.database.GetMCPUserToken(ctx, srv.ID, f.owner.ID); !errors.Is(err, db.ErrNotFound) {
 		t.Errorf("token of the removed member: err = %v, want ErrNotFound", err)
+	}
+	if n := exchanges.Load(); n != 1 {
+		t.Errorf("token endpoint reached %d times, want 1", n)
+	}
+	left, err := f.database.ListOrgMemberships(ctx, f.org1.ID, "", 50)
+	if err != nil {
+		t.Fatalf("list memberships: %v", err)
+	}
+	for _, m := range left {
+		if m.UserID == f.owner.ID {
+			t.Error("the membership is still there")
+		}
 	}
 }

@@ -192,6 +192,9 @@ func TestMigration0038_CleansUpAfterDeletions(t *testing.T) {
 			kept[0], deadUser.ID)
 		mustExec(t, d, "INSERT INTO mcp_oauth_states (id, state_hash, server_id, user_id, org_id, code_verifier_enc, expires_at) "+
 			"VALUES ('state-deaduser', 'hash-deaduser', ?, ?, ?, 'enc', '2999-01-01 00:00:00')", kept[0], deadUser.ID, liveOrg.ID)
+		// A live user's sign-in to a global server, started from the deleted org.
+		mustExec(t, d, "INSERT INTO mcp_oauth_states (id, state_hash, server_id, user_id, org_id, code_verifier_enc, expires_at) "+
+			"VALUES ('state-deadorg', 'hash-deadorg', ?, ?, ?, 'enc', '2999-01-01 00:00:00')", kept[0], liveUser.ID, deadOrg.ID)
 
 		sso := func(orgID string) {
 			t.Helper()
@@ -215,18 +218,22 @@ func TestMigration0038_CleansUpAfterDeletions(t *testing.T) {
 
 		policy := func(id, scope, orgID string, teamID, deletedAt any, version int) {
 			t.Helper()
-			mustExec(t, d, "INSERT INTO pii_policies (id, scope, org_id, team_id, terms_encrypted, version, deleted_at) "+
-				"VALUES (?, ?, ?, ?, 'terms-enc', ?, ?)", id, scope, orgID, teamID, version, deletedAt)
+			mustExec(t, d, "INSERT INTO pii_policies (id, scope, org_id, team_id, policy, terms_encrypted, updated_by, version, deleted_at) "+
+				`VALUES (?, ?, ?, ?, '{"enabled":true}', 'terms-enc', ?, ?, ?)`, id, scope, orgID, teamID, liveUser.ID, version, deletedAt)
 		}
 		const gone = "2020-01-01T00:00:00Z"
 		policy("pii-live", "org", liveOrg.ID, nil, nil, 4)
 		policy("pii-live-deleted", "org", liveOrg.ID, nil, gone, 2)
 		policy("pii-live-team", "team", liveOrg.ID, liveTeam.ID, nil, 1)
-		// Deleting a team leaves its policy; the org is still live.
+		// Earlier versions left the policy of a deleted team in a live org.
 		policy("pii-dead-team", "team", liveOrg.ID, deadTeam.ID, nil, 1)
+		policy("pii-dead-team-deleted", "team", liveOrg.ID, deadTeam.ID, gone, 2)
 		policy("pii-dead", "org", deadOrg.ID, nil, nil, 3)
 		policy("pii-dead-deleted", "org", deadOrg.ID, nil, gone, 2)
 		policy("pii-dead-org-team", "team", deadOrg.ID, deadOrgTeam.ID, nil, 1)
+		// Already empty: left alone.
+		mustExec(t, d, "INSERT INTO pii_policies (id, scope, org_id, version, deleted_at) VALUES ('pii-dead-empty', 'org', ?, 5, ?)",
+			deadOrg.ID, gone)
 
 		// Earlier versions only marked the parent.
 		const old = "2020-01-01 00:00:00"
@@ -262,7 +269,10 @@ func TestMigration0038_CleansUpAfterDeletions(t *testing.T) {
 			row["oauth_client_secret_enc"] = null
 		}
 		removed := append(slices.Clone(orphans), deletedBefore...)
-		for table, key := range map[string]string{"mcp_user_tokens": "token-deaduser", "mcp_oauth_states": "state-deaduser"} {
+		for _, seeded := range [][2]string{
+			{"mcp_user_tokens", "token-deaduser"}, {"mcp_oauth_states", "state-deaduser"}, {"mcp_oauth_states", "state-deadorg"},
+		} {
+			table, key := seeded[0], seeded[1]
 			if _, ok := want[table][key]; !ok {
 				t.Fatalf("%s: %s was not seeded", table, key)
 			}
@@ -286,26 +296,26 @@ func TestMigration0038_CleansUpAfterDeletions(t *testing.T) {
 			t.Fatalf("kept %d SSO configs and %d channels, want 1 and 2",
 				len(want["org_sso_config"]), len(want["budget_alert_channels"]))
 		}
-		for _, id := range []string{"pii-dead", "pii-dead-deleted", "pii-dead-org-team"} {
-			if _, ok := want["pii_policies"][id]; !ok {
-				t.Fatalf("policy %s was not seeded", id)
+		for _, id := range []string{"pii-dead", "pii-dead-deleted", "pii-dead-org-team", "pii-dead-team", "pii-dead-team-deleted"} {
+			row, after := want["pii_policies"][id], got["pii_policies"][id]
+			if row == nil || after == nil {
+				t.Fatalf("policy %s: seeded %v, kept %v", id, row != nil, after != nil)
 			}
-			delete(want["pii_policies"], id)
-		}
-		// The versions of the removed rows are carried over.
-		recorded := 0
-		for key, row := range got["settings"] {
-			if row["key"] == "string:"+piiRemovedVersionsKey {
-				recorded++
-				if row["value"] != "string:6" {
-					t.Errorf("removed versions = %s, want 6", row["value"])
+			if row["deleted_at"] == null {
+				if after["deleted_at"] == null {
+					t.Errorf("policy %s was not soft-deleted", id)
 				}
-				want["settings"][key] = row
+				row["deleted_at"] = after["deleted_at"]
 			}
+			row["policy"] = "string:{}"
+			row["terms_encrypted"] = null
+			row["updated_by"] = null
 		}
-		if recorded != 1 {
-			t.Errorf("%d removed versions rows, want 1", recorded)
-		}
+		want["pii_policies"]["pii-dead"]["version"] = "int64:4"
+		want["pii_policies"]["pii-dead-deleted"]["version"] = "int64:3"
+		want["pii_policies"]["pii-dead-org-team"]["version"] = "int64:2"
+		want["pii_policies"]["pii-dead-team"]["version"] = "int64:2"
+		want["pii_policies"]["pii-dead-team-deleted"]["version"] = "int64:3"
 		diffSnapshots(t, want, got)
 
 		// Applying it again changes nothing.

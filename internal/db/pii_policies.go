@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,11 +21,6 @@ const (
 	// PIIScopeTeam marks the policy of one team.
 	PIIScopeTeam = "team"
 )
-
-// piiRemovedVersionsKey is the settings key that holds the sum of the versions
-// of the policy rows that were permanently deleted. LoadPIIPolicySnapshot adds
-// it to its high-water mark. Migration 0038 writes it too.
-const piiRemovedVersionsKey = "pii_policy_removed_versions"
 
 // piiPolicyColumns is the ordered column list of every pii_policies SELECT; it
 // must match scanPIIPolicy.
@@ -171,7 +165,8 @@ func scanPIIPolicy(sc interface{ Scan(dest ...any) error }, encKey []byte) (*PII
 // write is optimistic: it applies only if the stored version is
 // params.ExpectedVersion (0 for none), otherwise it returns ErrConflict, as it
 // does when a concurrent create wins the unique index. It returns ErrNotFound
-// if the organization has been deleted.
+// if the organization has been deleted, or for a team policy if the team is not
+// a live team of that organization.
 // encKey must be a 32-byte AES-256 key.
 func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolicyParams) (*PIIPolicy, error) {
 	if err := checkPIIScope(params.Scope, params.TeamID); err != nil {
@@ -201,6 +196,12 @@ func (d *DB) PutPIIPolicy(ctx context.Context, encKey []byte, params PutPIIPolic
 		}
 		if orgDeletedAt.Valid {
 			return ErrNotFound
+		}
+		// The same for the team. The organization is locked first.
+		if params.Scope == PIIScopeTeam {
+			if err := d.lockLiveTeam(ctx, tx, params.OrgID, params.TeamID); err != nil {
+				return err
+			}
 		}
 		if params.OrgRead != nil {
 			if err := d.readOrgPIIPolicyTx(ctx, tx, encKey, params.OrgID, params.OrgRead); err != nil {
@@ -298,6 +299,22 @@ func (d *DB) lockPIIOrg(ctx context.Context, tx Querier, orgID string, exclusive
 	// A missing organization is left to the write itself to report.
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("lock organization: %w", translateError(err))
+	}
+	return nil
+}
+
+// lockLiveTeam locks the row of a team FOR SHARE on PostgreSQL and returns
+// ErrNotFound unless it is a live team of orgID. A deletion of the team either
+// completes first or waits for the transaction.
+func (d *DB) lockLiveTeam(ctx context.Context, tx Querier, orgID, teamID string) error {
+	p := d.dialect.Placeholder
+	query := "SELECT 1 FROM teams WHERE id = " + p(1) + " AND org_id = " + p(2) + " AND deleted_at IS NULL"
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		query += " FOR SHARE"
+	}
+	var one int
+	if err := tx.QueryRowContext(ctx, query, teamID, orgID).Scan(&one); err != nil {
+		return fmt.Errorf("verify team %s: %w", teamID, translateError(err))
 	}
 	return nil
 }
@@ -422,44 +439,19 @@ func (d *DB) DeleteTeamPIIPolicy(ctx context.Context, teamID string, expected *P
 	return d.deletePIIPolicy(ctx, d.sql, "DeleteTeamPIIPolicy "+teamID, PIIScopeTeam, "", teamID, expected)
 }
 
-// deleteOrgPIIPolicies permanently deletes every policy of an organization,
-// org and team scope, soft-deleted ones included, with their encrypted term
-// lists. It adds their versions to the removed total, so that the high-water
-// mark of LoadPIIPolicySnapshot does not fall: a cache would reject every later
-// snapshot otherwise.
-func (d *DB) deleteOrgPIIPolicies(ctx context.Context, tx Querier, orgID string) (err error) {
+// emptyPIIPolicies permanently removes the content of every policy row whose
+// column ("org_id" or "team_id") is id, soft-deleted rows included: the
+// settings, the encrypted term lists and the author. The empty row stays,
+// soft-deleted and at a higher version, so that the high-water mark of
+// LoadPIIPolicySnapshot never falls; a cache would reject later snapshots
+// otherwise. Migration 0038 does the same for orgs and teams deleted earlier.
+func (d *DB) emptyPIIPolicies(ctx context.Context, tx Querier, column, id string) error {
 	p := d.dialect.Placeholder
-	rows, err := tx.QueryContext(ctx, "DELETE FROM pii_policies WHERE org_id = "+p(1)+" RETURNING version", orgID)
-	if err != nil {
-		return translateError(err)
-	}
-	defer func() { err = errors.Join(err, rows.Close()) }()
-	var removed int64
-	for rows.Next() {
-		var version int64
-		if err := rows.Scan(&version); err != nil {
-			return fmt.Errorf("scan version: %w", err)
-		}
-		removed += version
-	}
-	if err := rows.Err(); err != nil {
-		return translateError(err)
-	}
-	// SQLite has one connection: the rows are closed before the next statement.
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close rows: %w", err)
-	}
-	if removed == 0 {
-		return nil
-	}
-	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO settings (key, value, updated_at) VALUES ("+p(1)+", "+p(2)+", CURRENT_TIMESTAMP) "+
-			"ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(settings.value AS BIGINT) + CAST(excluded.value AS BIGINT) AS TEXT), "+
-			"updated_at = CURRENT_TIMESTAMP",
-		piiRemovedVersionsKey, strconv.FormatInt(removed, 10)); err != nil {
-		return fmt.Errorf("record removed versions: %w", translateError(err))
-	}
-	return nil
+	_, err := tx.ExecContext(ctx,
+		"UPDATE pii_policies SET policy = '{}', terms_encrypted = NULL, updated_by = NULL,"+
+			" deleted_at = COALESCE(deleted_at, "+p(1)+"), version = version + 1 WHERE "+column+" = "+p(2),
+		FormatTimestamp(time.Now()), id)
+	return translateError(err)
 }
 
 // PIIPolicyRemoval is what RemovePIIPolicy removed.
@@ -557,11 +549,12 @@ func (d *DB) deletePIIPolicy(ctx context.Context, db Querier, op, scope, orgID, 
 // cache. A row that cannot be decrypted fails the whole load so the caller
 // keeps its previous cache instead of dropping a policy silently.
 //
-// The mark is the sum of the versions of all policy rows, soft-deleted and
-// permanently deleted ones included. Every create, replace and delete raises
-// it, so a snapshot with a higher mark was read after the writes of one with a
-// lower mark. Deleting an organization or team lowers the number of live
-// entries without raising the sum, which is why the entry count breaks ties (see piipolicy.Snapshot).
+// The mark is the sum of the versions of all policy rows, soft-deleted ones
+// included. Every create, replace and delete raises it, so a snapshot with a
+// higher mark was read after the writes of one with a lower mark. An older
+// version that deletes an org or team leaves its policies alone, which lowers
+// the number of live entries without raising the sum; that is why the entry
+// count breaks ties (see piipolicy.Snapshot).
 func (d *DB) LoadPIIPolicySnapshot(ctx context.Context, encKey []byte) (snap piipolicy.Snapshot, err error) {
 	opts := &sql.TxOptions{ReadOnly: true}
 	if _, ok := d.dialect.(PostgresDialect); ok {
@@ -575,8 +568,7 @@ func (d *DB) LoadPIIPolicySnapshot(ctx context.Context, encKey []byte) (snap pii
 	}
 	defer func() { err = errors.Join(err, rollbackIgnoringDone(tx)) }()
 
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(version), 0) + COALESCE((SELECT CAST(value AS BIGINT) FROM settings WHERE key = '"+
-		piiRemovedVersionsKey+"'), 0) FROM pii_policies").Scan(&snap.Version); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(version), 0) FROM pii_policies").Scan(&snap.Version); err != nil {
 		return piipolicy.Snapshot{}, fmt.Errorf("LoadPIIPolicySnapshot mark: %w", err)
 	}
 	query := "SELECT p.id, p.scope, p.org_id, p.team_id, p.policy, p.terms_encrypted, p.version, p.created_at, p.updated_at, p.updated_by" +

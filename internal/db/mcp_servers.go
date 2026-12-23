@@ -464,8 +464,11 @@ func (d *DB) verifyMCPServerOwner(ctx context.Context, q Querier, params CreateM
 // well, and so do sign-ins started from the org for a global server.
 func (d *DB) deleteOrgMCPServers(ctx context.Context, q Querier, orgID string) ([]MCPServer, error) {
 	where := "org_id = " + d.dialect.Placeholder(1)
-	args := []any{orgID}
-	servers, err := d.deleteMCPServers(ctx, q, where, args, where, args)
+	// Also the servers of other orgs, and global ones, that sign-ins started
+	// from this org wait on: two org deletions whose sign-ins cross would
+	// otherwise delete each other's state rows in opposite orders.
+	lockWhere := where + " OR id IN (SELECT server_id FROM mcp_oauth_states WHERE org_id = " + d.dialect.Placeholder(2) + ")"
+	servers, err := d.deleteMCPServers(ctx, q, lockWhere, []any{orgID, orgID}, where, []any{orgID})
 	if err != nil {
 		return nil, err
 	}
@@ -537,14 +540,17 @@ func (d *DB) lockServersOrdered(ctx context.Context, q Querier, where string, ar
 func (d *DB) deletePersonalMCPServers(ctx context.Context, q Querier, userID, orgID string) ([]MCPServer, error) {
 	p := d.dialect.Placeholder
 	// A membership removal affects every server of the org, a user deletion the
-	// user's servers and the servers their tokens belong to.
-	lockWhere := "owner_user_id = " + p(1) + " OR id IN (SELECT server_id FROM mcp_user_tokens WHERE user_id = " + p(2) + ")"
-	lockArgs := []any{userID, userID}
+	// user's servers and the servers their tokens belong to. Both also delete
+	// pending states, so the servers of those are locked too.
+	lockWhere := "owner_user_id = " + p(1) + " OR id IN (SELECT server_id FROM mcp_user_tokens WHERE user_id = " + p(2) + ")" +
+		" OR id IN (SELECT server_id FROM mcp_oauth_states WHERE user_id = " + p(3) + ")"
+	lockArgs := []any{userID, userID, userID}
 	where := "owner_user_id = " + p(1)
 	args := []any{userID}
 	if orgID != "" {
-		lockWhere = "org_id = " + p(1) + " OR owner_user_id = " + p(2)
-		lockArgs = []any{orgID, userID}
+		lockWhere = "org_id = " + p(1) + " OR owner_user_id = " + p(2) +
+			" OR id IN (SELECT server_id FROM mcp_oauth_states WHERE user_id = " + p(3) + " AND org_id = " + p(4) + ")"
+		lockArgs = []any{orgID, userID, userID, orgID}
 		where += " AND org_id = " + p(2)
 		args = append(args, orgID)
 	}

@@ -329,10 +329,10 @@ func (d *DB) UpdateOrg(ctx context.Context, id string, params UpdateOrgParams) (
 // DeleteOrg soft-deletes an active organization by setting deleted_at. The
 // slug column is mangled with a tombstone suffix so its value is freed for
 // reuse immediately; see StripTombstone and #172. In the same transaction it
-// deletes the org's MCP servers (org, team and personal) and permanently
-// removes its SSO configuration, budget alert channels and PII policies with
-// their term lists. It returns the
-// deleted MCP servers as they were before the delete.
+// deletes the org's MCP servers (org, team and personal), permanently removes
+// its SSO configuration and budget alert channels, and empties its PII
+// policies (see emptyPIIPolicies). It returns the deleted MCP servers as they
+// were before the delete.
 // It returns ErrNotFound if the organization does not exist or is already deleted.
 // It returns ErrConflict when a legacy row occupies the tombstone value; rename that row to resolve.
 func (d *DB) DeleteOrg(ctx context.Context, id string) ([]MCPServer, error) {
@@ -358,8 +358,8 @@ func (d *DB) DeleteOrg(ctx context.Context, id string) ([]MCPServer, error) {
 		if err != nil {
 			return err
 		}
-		if err := d.deleteOrgPIIPolicies(ctx, q, id); err != nil {
-			return fmt.Errorf("delete pii_policies: %w", err)
+		if err := d.emptyPIIPolicies(ctx, q, "org_id", id); err != nil {
+			return fmt.Errorf("empty pii_policies: %w", err)
 		}
 		// Both tables hold secrets that nothing can use after the org is gone.
 		for _, table := range []string{"org_sso_config", "budget_alert_channels"} {

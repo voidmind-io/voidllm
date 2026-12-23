@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -101,6 +102,20 @@ func TestSignInWrites_RefusedOnceAccessEnded(t *testing.T) {
 		stateErr, tokenErr := f.signIn(d, f.global, f.other.ID, orgID, "h-dead-org")
 		if !errors.Is(stateErr, ErrNotFound) || !errors.Is(tokenErr, ErrNotFound) {
 			t.Errorf("deleted org: state err = %v, token err = %v, want ErrNotFound", stateErr, tokenErr)
+		}
+
+		// A system administrator may start from one org for another's server;
+		// both have to be live.
+		p := orgScopedMCPParams("elsewhere-oauth", f.otherOrg.ID)
+		p.AuthType = "oauth_user"
+		elsewhere := mustCreateMCPServer(t, d, p)
+		stateErr, tokenErr = f.signIn(d, elsewhere, f.admin.ID, orgID, "h-dead-start")
+		if !errors.Is(stateErr, ErrNotFound) || !errors.Is(tokenErr, ErrNotFound) {
+			t.Errorf("deleted starting org: state err = %v, token err = %v, want ErrNotFound", stateErr, tokenErr)
+		}
+		stateErr, tokenErr = f.signIn(d, elsewhere, f.admin.ID, "", "h-live-server")
+		if stateErr != nil || tokenErr != nil {
+			t.Errorf("system admin without a starting org: state err = %v, token err = %v", stateErr, tokenErr)
 		}
 	})
 }
@@ -330,11 +345,48 @@ func TestPostgresWritesRacingDeletions(t *testing.T) {
 				if writeErr != nil || deleteErr != nil {
 					t.Errorf("write = %v, deletion = %v", writeErr, deleteErr)
 				}
-				if got := countRows(t, d, c.table, "org_id", orgID); got != 0 {
-					t.Errorf("%d rows of the deleted org", got)
+				left := "SELECT COUNT(*) FROM " + c.table + " WHERE org_id = $1"
+				if c.table == "pii_policies" {
+					left += " AND (deleted_at IS NULL OR policy <> '{}' OR terms_encrypted IS NOT NULL OR updated_by IS NOT NULL)"
+				}
+				var got int
+				if err := d.sql.QueryRowContext(ctx, left, orgID).Scan(&got); err != nil || got != 0 {
+					t.Errorf("%d rows of the deleted org keep content, err = %v", got, err)
 				}
 			})
 		}
+	}
+
+	// A team policy write and the team deletion, in both orders.
+	for _, writeFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("team pii policy, write first %v", writeFirst), func(t *testing.T) {
+			ctx := deadline(t)
+			orgID, _, _, _ := fresh(t)
+			team := mustCreateTeamForMCP(t, d, orgID, "race-pii")
+			write := func() error {
+				_, err := d.PutPIIPolicy(ctx, piiTestKey(), PutPIIPolicyParams{Scope: PIIScopeTeam, OrgID: orgID, TeamID: team.ID,
+					Policy: piipolicy.Policy{Enabled: boolPtr(true)}})
+				return err
+			}
+			remove := func() error { _, err := d.DeleteTeam(ctx, team.ID); return err }
+			const hold = "LOCK TABLE pii_policies IN SHARE MODE"
+			if writeFirst {
+				writeErr, deleteErr := runBlocked(t, ctx, d, hold, write, remove)
+				if writeErr != nil || deleteErr != nil {
+					t.Errorf("write = %v, deletion = %v", writeErr, deleteErr)
+				}
+			} else {
+				deleteErr, writeErr := runBlocked(t, ctx, d, hold, remove, write)
+				if deleteErr != nil || !errors.Is(writeErr, ErrNotFound) {
+					t.Errorf("deletion = %v, late write = %v, want nil and ErrNotFound", deleteErr, writeErr)
+				}
+			}
+			var got int
+			if err := d.sql.QueryRowContext(ctx, "SELECT COUNT(*) FROM pii_policies WHERE team_id = $1 AND "+
+				"(deleted_at IS NULL OR policy <> '{}' OR terms_encrypted IS NOT NULL)", team.ID).Scan(&got); err != nil || got != 0 {
+				t.Errorf("%d rows of the deleted team keep content, err = %v", got, err)
+			}
+		})
 	}
 
 	// A write that depends on a server and the server's deletion.
@@ -376,11 +428,82 @@ func TestPostgresWritesRacingDeletions(t *testing.T) {
 		}
 	}
 
+	// Two deletions whose pending sign-ins cross: each would delete a state the
+	// other one needs. The holder stops the first one between its two deletes
+	// of states.
+	const holdClients = "LOCK TABLE mcp_oauth_clients IN SHARE MODE"
+	// pending stores a sign-in of userID to s, started from orgID.
+	pending := func(t *testing.T, s *MCPServer, userID, orgID string) {
+		t.Helper()
+		n++
+		if _, err := d.CreateMCPOAuthState(context.Background(), fmt.Sprintf("cross-%d", n),
+			MCPOAuthState{ServerID: s.ID, UserID: userID, OrgID: orgID, CodeVerifierEnc: "v"},
+			time.Now().Add(time.Hour), s.OAuthGeneration); err != nil {
+			t.Fatalf("CreateMCPOAuthState: %v", err)
+		}
+	}
+	noStates := func(t *testing.T, column, value string) {
+		t.Helper()
+		if got := countRows(t, d, "mcp_oauth_states", column, value); got != 0 {
+			t.Errorf("%d states left with %s", got, column)
+		}
+	}
+
+	t.Run("crossing sign-ins, two org deletions", func(t *testing.T) {
+		ctx := deadline(t)
+		orgA, _, _, serverA := fresh(t)
+		orgB, _, _, serverB := fresh(t)
+		pending(t, serverA, f.admin.ID, orgB)
+		pending(t, serverB, f.admin.ID, orgA)
+		firstErr, secondErr := runBlocked(t, ctx, d, holdClients,
+			func() error { _, err := d.DeleteOrg(ctx, orgA); return err },
+			func() error { _, err := d.DeleteOrg(ctx, orgB); return err })
+		if firstErr != nil || secondErr != nil {
+			t.Errorf("first = %v, second = %v", firstErr, secondErr)
+		}
+		noStates(t, "server_id", serverA.ID)
+		noStates(t, "server_id", serverB.ID)
+	})
+
+	t.Run("crossing sign-ins, org and user deletion", func(t *testing.T) {
+		ctx := deadline(t)
+		orgID, userID, _, server := fresh(t)
+		pending(t, f.global, userID, orgID)
+		pending(t, server, userID, orgID)
+		orgErr, userErr := runBlocked(t, ctx, d, holdClients,
+			func() error { _, err := d.DeleteOrg(ctx, orgID); return err },
+			func() error { _, _, err := d.DeleteUserAndCleanup(ctx, userID); return err })
+		if orgErr != nil || userErr != nil {
+			t.Errorf("org deletion = %v, user deletion = %v", orgErr, userErr)
+		}
+		noStates(t, "user_id", userID)
+	})
+
+	t.Run("crossing sign-ins, org deletion and membership removal", func(t *testing.T) {
+		ctx := deadline(t)
+		orgA, userID, membershipID, serverA := fresh(t)
+		orgB, _, _, serverB := fresh(t)
+		mustExec(t, d, "UPDATE users SET is_system_admin = 1 WHERE id = ?", userID)
+		pending(t, serverA, userID, orgB)
+		pending(t, serverB, userID, orgA)
+		orgErr, removeErr := runBlocked(t, ctx, d, holdClients,
+			func() error { _, err := d.DeleteOrg(ctx, orgB); return err },
+			func() error { _, _, err := d.DeleteOrgMembership(ctx, membershipID); return err })
+		if orgErr != nil || removeErr != nil {
+			t.Errorf("org deletion = %v, membership removal = %v", orgErr, removeErr)
+		}
+		noStates(t, "user_id", userID)
+	})
+
 	// A membership removal waits for a user deletion at the user row, before it
 	// holds the membership the deletion needs.
 	t.Run("membership removal and user deletion", func(t *testing.T) {
 		ctx := deadline(t)
-		_, userID, membershipID, _ := fresh(t)
+		orgID, userID, membershipID, _ := fresh(t)
+		team := mustCreateTeamForMCP(t, d, orgID, "race-order")
+		if _, err := d.CreateTeamMembership(ctx, CreateTeamMembershipParams{TeamID: team.ID, UserID: userID, Role: "member"}); err != nil {
+			t.Fatalf("CreateTeamMembership: %v", err)
+		}
 		removed, deleted := make(chan error, 1), make(chan error, 1)
 		err := d.WithTx(ctx, func(tx Querier) error {
 			var holder int
@@ -397,6 +520,10 @@ func TestPostgresWritesRacingDeletions(t *testing.T) {
 			}
 			if err := tx.QueryRowContext(ctx, "SELECT id FROM org_memberships WHERE id = $1 FOR UPDATE NOWAIT", membershipID).Scan(&id); err != nil {
 				return fmt.Errorf("the removal holds the membership before the user: %w", err)
+			}
+			// Teams come before users: the removal already holds the team.
+			if _, err := d.sql.ExecContext(ctx, "SELECT id FROM teams WHERE id = '"+team.ID+"' FOR UPDATE NOWAIT"); err == nil {
+				return errors.New("the removal waits for the user without holding the team")
 			}
 			go func() { _, _, err := d.DeleteUserAndCleanup(ctx, userID); deleted <- err }()
 			return nil
@@ -445,23 +572,41 @@ func TestDeleteOrg_RemovesPIIPolicies(t *testing.T) {
 		if err != nil {
 			t.Fatalf("snapshot: %v", err)
 		}
+		untouched := snapshotDB(t, d)["pii_policies"]
 
 		if _, err := d.DeleteOrg(ctx, org.ID); err != nil {
 			t.Fatalf("DeleteOrg: %v", err)
 		}
-		if n := countRows(t, d, "pii_policies", "org_id", org.ID); n != 0 {
-			t.Errorf("%d policy rows of the deleted org", n)
+		// assertEmptied checks that the deleted org keeps three empty rows and
+		// the other org's two rows are as they were.
+		assertEmptied := func(step string) {
+			t.Helper()
+			rows := snapshotDB(t, d)["pii_policies"]
+			empty := 0
+			for id, row := range rows {
+				if row["org_id"] != "string:"+org.ID {
+					if !maps.Equal(row, untouched[id]) {
+						t.Errorf("%s: row of the other org changed: %v", step, row)
+					}
+					continue
+				}
+				if row["policy"] == "string:{}" && row["terms_encrypted"] == "<nil>:<nil>" &&
+					row["updated_by"] == "<nil>:<nil>" && row["deleted_at"] != "<nil>:<nil>" {
+					empty++
+				}
+			}
+			if len(rows) != 5 || empty != 3 {
+				t.Errorf("%s: %d rows with %d empty ones, want 5 and 3", step, len(rows), empty)
+			}
 		}
-		if n := countRows(t, d, "pii_policies", "org_id", other.ID); n != 2 {
-			t.Errorf("%d policy rows of the other org, want 2", n)
-		}
+		assertEmptied("after the deletion")
 		after, err := d.LoadPIIPolicySnapshot(ctx, key)
 		if err != nil {
 			t.Fatalf("snapshot: %v", err)
 		}
-		if after.Version != before.Version || !after.NotOlderThan(before) || len(after.Entries) != 1 {
+		if after.Version != before.Version+3 || !after.NotOlderThan(before) || len(after.Entries) != 1 {
 			t.Errorf("snapshot after deletion = version %d with %d entries, want version %d with 1",
-				after.Version, len(after.Entries), before.Version)
+				after.Version, len(after.Entries), before.Version+3)
 		}
 		if err := put(PIIScopeOrg, org.ID, ""); !errors.Is(err, ErrNotFound) {
 			t.Errorf("org policy of a deleted org: err = %v, want ErrNotFound", err)
@@ -469,8 +614,72 @@ func TestDeleteOrg_RemovesPIIPolicies(t *testing.T) {
 		if err := put(PIIScopeTeam, org.ID, team.ID); !errors.Is(err, ErrNotFound) {
 			t.Errorf("team policy of a deleted org: err = %v, want ErrNotFound", err)
 		}
-		if n := countRows(t, d, "pii_policies", "org_id", org.ID); n != 0 {
-			t.Errorf("%d policy rows came back", n)
+		assertEmptied("after the late writes")
+	})
+}
+
+func TestDeleteTeam_EmptiesPIIPolicies(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		key := piiTestKey()
+		org := mustCreateOrg(t, d, CreateOrgParams{Name: "Org", Slug: "pii-team"})
+		team := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "Gone", Slug: "pii-team-gone"})
+		kept := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "Kept", Slug: "pii-team-kept"})
+		policy := piipolicy.Policy{Enabled: boolPtr(true), AlwaysMask: []piipolicy.Term{{Term: "Falke", Type: piipolicy.TypeCustom}}}
+		put := func(scope, teamID string) error {
+			_, err := d.PutPIIPolicy(ctx, key, PutPIIPolicyParams{Scope: scope, OrgID: org.ID, TeamID: teamID, Policy: policy})
+			return err
+		}
+		mustPut := func(scope, teamID string) {
+			t.Helper()
+			if err := put(scope, teamID); err != nil {
+				t.Fatalf("put %s policy: %v", scope, err)
+			}
+		}
+		mustPut(PIIScopeOrg, "")
+		mustPut(PIIScopeTeam, kept.ID)
+		// A soft-deleted and a live row of the team.
+		mustPut(PIIScopeTeam, team.ID)
+		if err := d.DeleteTeamPIIPolicy(ctx, team.ID, nil); err != nil {
+			t.Fatalf("DeleteTeamPIIPolicy: %v", err)
+		}
+		mustPut(PIIScopeTeam, team.ID)
+		before, err := d.LoadPIIPolicySnapshot(ctx, key)
+		if err != nil {
+			t.Fatalf("snapshot: %v", err)
+		}
+		untouched := snapshotDB(t, d)["pii_policies"]
+
+		if _, err := d.DeleteTeam(ctx, team.ID); err != nil {
+			t.Fatalf("DeleteTeam: %v", err)
+		}
+		if err := put(PIIScopeTeam, team.ID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("policy of a deleted team: err = %v, want ErrNotFound", err)
+		}
+		rows := snapshotDB(t, d)["pii_policies"]
+		empty := 0
+		for id, row := range rows {
+			if row["team_id"] != "string:"+team.ID {
+				if !maps.Equal(row, untouched[id]) {
+					t.Errorf("another row changed: %v", row)
+				}
+				continue
+			}
+			if row["policy"] == "string:{}" && row["terms_encrypted"] == "<nil>:<nil>" &&
+				row["updated_by"] == "<nil>:<nil>" && row["deleted_at"] != "<nil>:<nil>" {
+				empty++
+			}
+		}
+		if len(rows) != 4 || empty != 2 {
+			t.Errorf("%d rows with %d empty ones, want 4 and 2", len(rows), empty)
+		}
+		after, err := d.LoadPIIPolicySnapshot(ctx, key)
+		if err != nil {
+			t.Fatalf("snapshot: %v", err)
+		}
+		if after.Version != before.Version+2 || len(after.Entries) != 2 {
+			t.Errorf("snapshot = version %d with %d entries, want version %d with 2", after.Version, len(after.Entries), before.Version+2)
 		}
 	})
 }

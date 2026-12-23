@@ -694,6 +694,20 @@ func TestPIIPolicy_DeleteOrgAndTeamRefreshCache(t *testing.T) {
 	if !f.cache.Resolve(f.org.ID, f.team2.ID, true).Rules.IPAddresses {
 		t.Fatal("team policy must be cached")
 	}
+	load := func(ctx context.Context) (piipolicy.Snapshot, error) {
+		return f.database.LoadPIIPolicySnapshot(ctx, piiTestKey)
+	}
+	// The team's versions are well ahead of what one later write adds.
+	for range 4 {
+		if status, _, raw := f.call(t, "PUT", f.teamPath(f.team2, ""), f.orgAdmin, map[string]any{"rules": map[string]any{"ip_addresses": true}}); status != 200 {
+			t.Fatalf("team put: %d %s", status, raw)
+		}
+	}
+	// Each peer stands for another instance that loaded before a deletion.
+	teamPeer := proxy.NewPIIPolicyCache(piiGlobalConfig(false))
+	if err := teamPeer.Reload(context.Background(), load); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
 	status, _, raw := f.call(t, "DELETE", "/api/v1/orgs/"+f.org.ID+"/teams/"+f.team2.ID, f.orgAdmin, nil)
 	if status != 204 {
 		t.Fatalf("delete team: %d %s", status, raw)
@@ -701,15 +715,45 @@ func TestPIIPolicy_DeleteOrgAndTeamRefreshCache(t *testing.T) {
 	if f.cache.Resolve(f.org.ID, f.team2.ID, true).Rules.IPAddresses {
 		t.Errorf("deleting a team must drop its policy from the cache: %s", f.logs.String())
 	}
+	// A later write for another team must reach the peer.
+	on := true
+	if _, err := f.database.PutPIIPolicy(context.Background(), piiTestKey, db.PutPIIPolicyParams{
+		Scope: db.PIIScopeTeam, OrgID: f.org.ID, TeamID: f.team.ID,
+		Policy: piipolicy.Policy{Rules: &piipolicy.RulesPolicy{IPAddresses: &on}},
+	}); err != nil {
+		t.Fatalf("put other team: %v", err)
+	}
+	if err := teamPeer.Reload(context.Background(), load); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if !teamPeer.Resolve(f.org.ID, f.team.ID, true).Rules.IPAddresses || teamPeer.Resolve(f.org.ID, f.team2.ID, true).Rules.IPAddresses {
+		t.Error("an instance that loaded before the team deletion must accept the newer state")
+	}
+	// The org's versions are well ahead of what one later write adds.
+	for range 4 {
+		if status, _, raw := f.call(t, "PUT", f.orgPath(""), f.orgAdmin, map[string]any{"enabled": true}); status != 200 {
+			t.Fatalf("org put: %d %s", status, raw)
+		}
+	}
+	// peer stands for another instance that loaded before the deletion.
+	peer := proxy.NewPIIPolicyCache(piiGlobalConfig(false))
+	if err := peer.Reload(context.Background(), load); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
 	if status, _, raw := f.call(t, "DELETE", "/api/v1/orgs/"+f.org.ID, f.sysAdmin, nil); status != 204 {
 		t.Fatalf("delete org: %d %s", status, raw)
 	}
 	if f.cache.Resolve(f.org.ID, "", true).Enabled {
 		t.Error("deleting an org must drop its policy from the cache")
 	}
+	var withContent int
+	if err := f.database.SQL().QueryRowContext(context.Background(), "SELECT COUNT(*) FROM pii_policies WHERE org_id = ? "+
+		"AND (deleted_at IS NULL OR policy <> '{}' OR terms_encrypted IS NOT NULL OR updated_by IS NOT NULL)",
+		f.org.ID).Scan(&withContent); err != nil || withContent != 0 {
+		t.Errorf("%d policy rows of the deleted org keep content, err = %v", withContent, err)
+	}
 
-	// The rows of the deleted org are gone for good. The cache must still
-	// accept what is written afterwards.
+	// The caches must still accept what is written for another org afterwards.
 	other := mustCreateOrg(t, f.database, "After", "pii-after-delete")
 	path := "/api/v1/orgs/" + other.ID + "/pii-policy"
 	// The deletion reloaded the key cache, which drops test keys.
@@ -719,6 +763,12 @@ func TestPIIPolicy_DeleteOrgAndTeamRefreshCache(t *testing.T) {
 	}
 	if !f.cache.Resolve(other.ID, "", true).Enabled {
 		t.Errorf("a policy written after an org deletion must reach the cache: %s", f.logs.String())
+	}
+	if err := peer.Reload(context.Background(), load); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if !peer.Resolve(other.ID, "", true).Enabled || peer.Resolve(f.org.ID, "", true).Enabled {
+		t.Error("an instance that loaded before the deletion must accept the newer state")
 	}
 }
 

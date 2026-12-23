@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,17 +19,20 @@ import (
 //
 // Writers that must not outlive a deletion lock what the deletion changes, FOR
 // SHARE: creating an MCP server its org, team and (personal server) the owner's
-// user and membership; starting a sign-in and storing a grant the org, the user
-// and the membership, then the server FOR UPDATE. Writing an SSO configuration
-// locks the org, as does writing a PII policy. Cached tools and registered clients are written under the
-// server row lock, only while the server is live.
+// user and membership; starting a sign-in and storing a grant the server's org
+// and the org the sign-in was started from (in id order), the user and the
+// membership, then the server FOR UPDATE. Writing an SSO configuration locks
+// the org; writing a PII policy the org and, for a team policy, the team. Cached tools and registered clients
+// are written under the server row lock, only while the server is live.
 //
-// A deletion changes the org, team or user row first, then soft-deletes servers,
-// and only then deletes what depends on them. Removing an org membership locks
-// the user FOR SHARE before it deletes the membership, so that it waits for a
-// user deletion instead of blocking it half way. A binding update locks the
-// server FOR UPDATE and then purges tokens, states and clients. Refresh writes
-// touch only the token row.
+// A deletion changes the org, team or user row first, then locks in one
+// statement, in id order, every server it touches, those of the pending states
+// it deletes included, then soft-deletes servers, and only then deletes what
+// depends on them. Removing an org membership takes the member's teams, then
+// the user FOR SHARE, then deletes the membership, so that it waits for a user
+// deletion instead of blocking it half way. A binding update locks the server
+// FOR UPDATE and then purges tokens, states and clients. Refresh writes touch
+// only the token row.
 
 // MCP user token statuses stored in mcp_user_tokens.status.
 const (
@@ -116,9 +120,10 @@ func (d *DB) lockLiveMembership(ctx context.Context, q Querier, userID, orgID st
 // lockSignInAccess runs inside a transaction that writes sign-in state of
 // userID for serverID. It returns ErrNotFound unless the user still exists and
 // may still use the server: a member of the server's org, or for a global server
-// of signInOrgID, the org the sign-in was started from, when there is one. That
-// org must be live. System administrators need no membership. It locks org,
-// user and membership, and leaves the server row to the caller.
+// of signInOrgID, the org the sign-in was started from, when there is one. The
+// server's org and signInOrgID must both be live. System administrators need no
+// membership. It locks orgs, user and membership, and leaves the server row to
+// the caller.
 func (d *DB) lockSignInAccess(ctx context.Context, q Querier, serverID, userID, signInOrgID string) error {
 	p := d.dialect.Placeholder
 	var serverOrg sql.NullString
@@ -130,8 +135,13 @@ func (d *DB) lockSignInAccess(ctx context.Context, q Querier, serverID, userID, 
 	if serverOrg.Valid {
 		orgID = serverOrg.String
 	}
-	if orgID != "" {
-		if err := d.lockLiveParent(ctx, q, "organizations", orgID); err != nil {
+	orgs := []string{serverOrg.String, signInOrgID}
+	slices.Sort(orgs)
+	for _, id := range slices.Compact(orgs) {
+		if id == "" {
+			continue
+		}
+		if err := d.lockLiveParent(ctx, q, "organizations", id); err != nil {
 			return err
 		}
 	}
@@ -145,10 +155,13 @@ func (d *DB) lockSignInAccess(ctx context.Context, q Querier, serverID, userID, 
 	if err := q.QueryRowContext(ctx, "SELECT is_system_admin FROM users WHERE id = "+p(1), userID).Scan(&systemAdmin); err != nil {
 		return translateError(err)
 	}
-	if systemAdmin == 1 {
+	// A system administrator's membership is locked too when there is one, so
+	// that no state appears while a removal of it is running.
+	err := d.lockLiveMembership(ctx, q, userID, orgID)
+	if systemAdmin == 1 && errors.Is(err, ErrNotFound) {
 		return nil
 	}
-	return d.lockLiveMembership(ctx, q, userID, orgID)
+	return err
 }
 
 // lockServerGeneration locks the server row FOR UPDATE on PostgreSQL and

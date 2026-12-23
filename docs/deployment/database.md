@@ -70,8 +70,9 @@ Migration `0038_deletion_cleanup` cleans up what earlier versions left behind af
 - MCP servers of a deleted organization, team or user are deleted.
 - Every deleted MCP server loses its stored token and OAuth client secret, its user connections, pending sign-ins, client registrations and cached tools.
 - SSO configurations and budget alert channels of deleted organizations are removed.
-- PII policies of deleted organizations (organization and team scope), including their term lists, are removed.
+- The content of the PII policies of deleted organizations (organization and team scope) and of deleted teams is permanently removed: settings, term lists and author. An empty row stays in `pii_policies` for each.
 - User connections and pending sign-ins of deleted users are removed, also on servers that stay.
+- Pending sign-ins that were started from a deleted organization are removed, also those for global servers.
 
 This cannot be undone except by restoring the backup. Live organizations, teams and users and their servers are not touched.
 
