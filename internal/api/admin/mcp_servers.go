@@ -510,7 +510,7 @@ func (h *Handler) createMCPServerWithTokenAndOAuth(c fiber.Ctx, params db.Create
 
 	s, err := h.DB.CreateMCPServer(ctx, params)
 	if err != nil {
-		if !errors.Is(err, db.ErrConflict) {
+		if !errors.Is(err, db.ErrConflict) && !errors.Is(err, db.ErrNotFound) {
 			h.Log.ErrorContext(ctx, "create mcp server: db insert", slog.String("error", err.Error()))
 		}
 		return nil, err
@@ -956,6 +956,10 @@ func (h *Handler) CreateTeamMCPServer(c fiber.Ctx) error {
 		}
 		if errors.Is(createErr, db.ErrConflict) {
 			return apierror.Conflict(c, "an MCP server with this alias already exists")
+		}
+		// The team was deleted after the permission check above.
+		if errors.Is(createErr, db.ErrNotFound) {
+			return apierror.NotFound(c, "team not found")
 		}
 		return apierror.InternalError(c, "failed to create MCP server")
 	}

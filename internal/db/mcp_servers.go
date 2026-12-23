@@ -278,6 +278,7 @@ type UpdateMCPServerParams struct {
 // It returns ErrConflict if a server with the same (org_id, team_id, owner_user_id, alias) combination already exists,
 // ErrInvalidOwner if params.OwnerUserID is set but the owner is not an active member of params.OrgID (or TeamID is set),
 // ErrPersonalServersDisabled if the org has switched personal servers off,
+// ErrNotFound if params.TeamID names no live team,
 // and ErrInvalidProtocolVersion if params.ProtocolVersion is neither "auto"/empty nor a recognized MCP revision.
 func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) (*MCPServer, error) {
 	if !mcp.ValidOrAuto(params.ProtocolVersion) {
@@ -344,6 +345,11 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 				return ownerErr
 			}
 		}
+		if params.TeamID != nil {
+			if teamErr := d.verifyMCPServerTeam(ctx, q, *params.TeamID); teamErr != nil {
+				return teamErr
+			}
+		}
 		_, execErr := q.ExecContext(ctx, insertQuery,
 			idStr,
 			params.Name,
@@ -385,6 +391,24 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 		return nil, fmt.Errorf("create mcp server: %w", err)
 	}
 	return server, nil
+}
+
+// verifyMCPServerTeam runs inside the creating transaction and returns
+// ErrNotFound if the team does not exist or has been deleted. On PostgreSQL the
+// team row is locked FOR SHARE, which conflicts with the update that
+// soft-deletes it (the key share lock of the foreign key does not): a team
+// deletion either completes first, and this create fails, or waits for this
+// create to commit and then removes the new server.
+func (d *DB) verifyMCPServerTeam(ctx context.Context, q Querier, teamID string) error {
+	query := "SELECT 1 FROM teams WHERE id = " + d.dialect.Placeholder(1) + " AND deleted_at IS NULL"
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		query += " FOR SHARE"
+	}
+	var one int
+	if err := q.QueryRowContext(ctx, query, teamID).Scan(&one); err != nil {
+		return fmt.Errorf("verify team %s: %w", teamID, translateError(err))
+	}
+	return nil
 }
 
 // verifyMCPServerOwner runs inside the creating transaction. It checks that
