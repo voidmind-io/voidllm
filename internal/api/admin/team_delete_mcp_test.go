@@ -11,6 +11,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/api/admin"
+	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/audit"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/config"
@@ -22,7 +23,8 @@ import (
 
 // TestDeleteTeam_RemovesTeamMCPServers checks that deleting a team removes its
 // MCP servers from the database and the server cache, announces the change and
-// records one audit entry per server.
+// records one audit entry per server. The actor is a system admin of another
+// organization, so the server entries must name the team's organization.
 func TestDeleteTeam_RemovesTeamMCPServers(t *testing.T) {
 	t.Parallel()
 
@@ -30,21 +32,27 @@ func TestDeleteTeam_RemovesTeamMCPServers(t *testing.T) {
 	ctx := context.Background()
 	org := mustCreateOrg(t, database, "Team MCP Org", "team-mcp-org")
 	team := mustCreateTeam(t, database, org.ID, "Team MCP", "team-mcp")
-	server, err := database.CreateMCPServer(ctx, db.CreateMCPServerParams{
-		Name: "Team server", Alias: "team-server", URL: "https://mcp.example.com",
-		AuthType: "none", OrgID: &org.ID, TeamID: &team.ID,
-	})
-	if err != nil {
-		t.Fatalf("create server: %v", err)
+	actorOrg := mustCreateOrg(t, database, "Actor Org", "actor-org")
+	var servers []db.MCPServer
+	for _, alias := range []string{"team-server-a", "team-server-b", "team-server-c"} {
+		server, err := database.CreateMCPServer(ctx, db.CreateMCPServerParams{
+			Name: alias, Alias: alias, URL: "https://mcp.example.com",
+			AuthType: "none", OrgID: &org.ID, TeamID: &team.ID,
+		})
+		if err != nil {
+			t.Fatalf("create server: %v", err)
+		}
+		servers = append(servers, *server)
 	}
 
 	serverCache := proxy.NewMCPServerCache()
-	serverCache.LoadAll([]db.MCPServer{*server})
+	serverCache.LoadAll(servers)
 	var notified []mcp.NotifiedServerScope
 	logger := audit.NewLogger(database, config.AuditConfig{BufferSize: 10, FlushInterval: time.Hour},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	logger.Start()
 	app := fiber.New()
+	app.Use(apierror.RequestIDMiddleware())
 	admin.RegisterRoutes(app, &admin.Handler{
 		Resolver:       noLookupResolver{},
 		DB:             database,
@@ -58,7 +66,7 @@ func TestDeleteTeam_RemovesTeamMCPServers(t *testing.T) {
 			notified = append(notified, *before)
 		},
 	}, keyCache, testHMACSecret, logger)
-	key := addTestKey(t, keyCache, auth.RoleOrgAdmin, org.ID)
+	key := addTestKey(t, keyCache, auth.RoleSystemAdmin, actorOrg.ID)
 
 	resp := mcpServerRequest(t, app, http.MethodDelete, "/api/v1/orgs/"+org.ID+"/teams/"+team.ID, key, nil)
 	defer func() { _ = resp.Body.Close() }()
@@ -66,42 +74,59 @@ func TestDeleteTeam_RemovesTeamMCPServers(t *testing.T) {
 		t.Fatalf("delete team status = %d, want 204", resp.StatusCode)
 	}
 
-	if _, err := database.GetMCPServer(ctx, server.ID); !errors.Is(err, db.ErrNotFound) {
-		t.Errorf("GetMCPServer error = %v, want ErrNotFound", err)
-	}
 	if left := serverCache.List(); len(left) != 0 {
 		t.Errorf("server cache holds %d servers, want 0", len(left))
 	}
-	if len(notified) != 1 || notified[0].ID != server.ID {
-		t.Errorf("notified = %+v, want one scope of %s", notified, server.ID)
+	want := map[string]bool{}
+	for _, server := range servers {
+		want[server.ID] = true
+		if _, err := database.GetMCPServer(ctx, server.ID); !errors.Is(err, db.ErrNotFound) {
+			t.Errorf("GetMCPServer error = %v, want ErrNotFound", err)
+		}
+		get := mcpServerRequest(t, app, http.MethodGet, "/api/v1/mcp-servers/"+server.ID, key, nil)
+		_ = get.Body.Close()
+		if get.StatusCode != fiber.StatusNotFound {
+			t.Errorf("get server status = %d, want 404", get.StatusCode)
+		}
 	}
-
-	get := mcpServerRequest(t, app, http.MethodGet, "/api/v1/mcp-servers/"+server.ID, key, nil)
-	defer func() { _ = get.Body.Close() }()
-	if get.StatusCode != fiber.StatusNotFound {
-		t.Errorf("get server status = %d, want 404", get.StatusCode)
+	if len(notified) != len(servers) {
+		t.Errorf("notified %d scopes, want %d", len(notified), len(servers))
+	}
+	for _, scope := range notified {
+		if !want[scope.ID] {
+			t.Errorf("notified unexpected server %s", scope.ID)
+		}
 	}
 
 	logger.Stop()
-	entries := auditEntries(t, database)
-	if len(entries) != 2 {
-		t.Fatalf("audit entries = %+v, want the server and the team", entries)
+	var teamEntries, serverEntries []auditEntry
+	for _, e := range auditEntries(t, database) {
+		switch e.resourceType {
+		case "team":
+			teamEntries = append(teamEntries, e)
+		case "mcp_server":
+			serverEntries = append(serverEntries, e)
+		default:
+			t.Errorf("unexpected entry %+v", e)
+		}
 	}
-	byType := map[string]auditEntry{}
-	for _, e := range entries {
-		byType[e.resourceType] = e
+	if len(teamEntries) != 1 || len(serverEntries) != len(servers) {
+		t.Fatalf("entries: team %+v, servers %+v, want 1 and %d", teamEntries, serverEntries, len(servers))
 	}
-	gotServer, gotTeam := byType["mcp_server"], byType["team"]
-	if gotServer.action != "delete" || gotServer.resourceID != server.ID || gotServer.orgID != org.ID ||
-		gotServer.description != `{"removed_with_team":"`+team.ID+`"}` {
-		t.Errorf("server entry = %+v", gotServer)
-	}
-	if gotTeam.action != "delete" || gotTeam.resourceID != team.ID {
+	gotTeam := teamEntries[0]
+	if gotTeam.action != "delete" || gotTeam.resourceID != team.ID || gotTeam.orgID != actorOrg.ID ||
+		gotTeam.requestID == "" || gotTeam.actorKeyID == "" {
 		t.Errorf("team entry = %+v", gotTeam)
 	}
-	if gotServer.actorID != gotTeam.actorID || gotServer.actorKeyID != gotTeam.actorKeyID ||
-		gotServer.requestID != gotTeam.requestID || gotServer.actorKeyID == "" {
-		t.Errorf("actor or request differ: server %+v, team %+v", gotServer, gotTeam)
+	for _, got := range serverEntries {
+		if got.action != "delete" || !want[got.resourceID] || got.orgID != org.ID ||
+			got.description != `{"removed_with_team":"`+team.ID+`"}` {
+			t.Errorf("server entry = %+v", got)
+		}
+		delete(want, got.resourceID)
+		if got.actorID != gotTeam.actorID || got.actorKeyID != gotTeam.actorKeyID || got.requestID != gotTeam.requestID {
+			t.Errorf("actor or request differ: server %+v, team %+v", got, gotTeam)
+		}
 	}
 }
 

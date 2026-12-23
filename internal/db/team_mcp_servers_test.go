@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -97,6 +99,17 @@ func rowDeleted(t *testing.T, d *DB, table, id string) bool {
 	return deleted
 }
 
+// oauthGeneration reads the OAuth generation of a server row.
+func oauthGeneration(t *testing.T, d *DB, serverID string) int {
+	t.Helper()
+	var generation int
+	if err := d.SQL().QueryRowContext(context.Background(),
+		"SELECT oauth_generation FROM mcp_servers WHERE id = "+d.Dialect().Placeholder(1), serverID).Scan(&generation); err != nil {
+		t.Fatalf("read oauth_generation: %v", err)
+	}
+	return generation
+}
+
 func TestDeleteTeam_DeletesTeamMCPServers(t *testing.T) {
 	t.Parallel()
 	forEachDialect(t, func(t *testing.T, d *DB) {
@@ -117,6 +130,11 @@ func TestDeleteTeam_DeletesTeamMCPServers(t *testing.T) {
 			seedMCPOAuthState(t, d, s.ID, user.ID, org.ID)
 		}
 
+		generation := map[string]int{}
+		for _, s := range []*MCPServer{active, inactive, keptTeam, keptOrg} {
+			generation[s.ID] = oauthGeneration(t, d, s.ID)
+		}
+
 		deleted, err := d.DeleteTeam(ctx, team.ID)
 		if err != nil {
 			t.Fatalf("DeleteTeam: %v", err)
@@ -131,10 +149,17 @@ func TestDeleteTeam_DeletesTeamMCPServers(t *testing.T) {
 			if n := mcpOAuthRows(t, d, id); n != 0 {
 				t.Errorf("server %s: %d OAuth rows left", id, n)
 			}
+			// Sign-ins started before the delete can no longer complete.
+			if got := oauthGeneration(t, d, id); got != generation[id]+1 {
+				t.Errorf("server %s: oauth_generation = %d, want %d", id, got, generation[id]+1)
+			}
 		}
 		for _, id := range []string{keptTeam.ID, keptOrg.ID} {
 			if rowDeleted(t, d, "mcp_servers", id) {
 				t.Errorf("unrelated server %s was deleted", id)
+			}
+			if got := oauthGeneration(t, d, id); got != generation[id] {
+				t.Errorf("unrelated server %s: oauth_generation = %d, want %d", id, got, generation[id])
 			}
 		}
 		if n := mcpOAuthRows(t, d, keptTeam.ID); n != 3 {
@@ -189,43 +214,127 @@ func TestCreateMCPServer_DeletedTeamIsNotFound(t *testing.T) {
 	})
 }
 
-// On PostgreSQL a create for a team that is being deleted waits for the
-// deletion and then fails. SQLite has one writer at a time.
-func TestPostgresCreateMCPServerWaitsForTeamDelete(t *testing.T) {
+// awaitWaiter returns the backend pid of a connection that waits for a lock of
+// the connection blocker. It fails when the operation reporting on done returns
+// first, which means it did not wait.
+func awaitWaiter(ctx context.Context, d *DB, blocker int, done <-chan error) (int, error) {
+	for {
+		select {
+		case err := <-done:
+			return 0, fmt.Errorf("the operation did not wait for the lock: %v", err)
+		default:
+		}
+		var pid int
+		err := d.sql.QueryRowContext(ctx,
+			"SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) LIMIT 1", blocker).Scan(&pid)
+		switch {
+		case err == nil:
+			return pid, nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return 0, fmt.Errorf("blocked connections: %w", err)
+		}
+	}
+}
+
+// On PostgreSQL DeleteTeam and a create for the same team exclude each other in
+// either order. A third transaction holds a lock that stops the first operation
+// halfway, the second one is then shown to wait for the first. SQLite has one
+// writer at a time.
+func TestPostgresTeamDeleteAndMCPServerCreate(t *testing.T) {
 	t.Parallel()
 	dsn := postgresTestDSN()
 	if dsn == "" {
 		t.Skip("VOIDLLM_TEST_POSTGRES_DSN is not set")
 	}
+	// One schema for both orders: migrating one takes longer than the cases.
 	d := openMigratedPostgresDB(t, dsn)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	org := mustCreateOrgForMCP(t, d, "race")
-	team := mustCreateTeamForMCP(t, d, org.ID, "race")
 
-	done := make(chan error, 1)
-	err := d.WithTx(ctx, func(tx Querier) error {
-		// The update DeleteTeam runs, held open.
-		if _, err := tx.ExecContext(ctx,
-			"UPDATE teams SET slug = slug || ':deleted:' || id, deleted_at = CURRENT_TIMESTAMP WHERE id = $1", team.ID); err != nil {
-			return err
+	// run starts first, which stops at the lock taken by hold, then second,
+	// which must wait for first, and releases the lock.
+	run := func(t *testing.T, ctx context.Context, hold string, first, second func() error) (firstErr, secondErr error) {
+		t.Helper()
+		firstDone, secondDone := make(chan error, 1), make(chan error, 1)
+		err := d.WithTx(ctx, func(tx Querier) error {
+			if _, err := tx.ExecContext(ctx, hold); err != nil {
+				return err
+			}
+			var holder int
+			if err := tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&holder); err != nil {
+				return err
+			}
+			go func() { firstDone <- first() }()
+			firstPID, err := awaitWaiter(ctx, d, holder, firstDone)
+			if err != nil {
+				return fmt.Errorf("first operation: %w", err)
+			}
+			go func() { secondDone <- second() }()
+			if _, err := awaitWaiter(ctx, d, firstPID, secondDone); err != nil {
+				return fmt.Errorf("second operation: %w", err)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("holding transaction: %v", err)
 		}
-		var holder int
-		if err := tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&holder); err != nil {
-			return err
+		return <-firstDone, <-secondDone
+	}
+
+	t.Run("delete first", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		org := mustCreateOrgForMCP(t, d, "delete-first")
+		team := mustCreateTeamForMCP(t, d, org.ID, "delete-first")
+		existing := mustCreateMCPServer(t, d, teamScopedMCPParams("existing", org.ID, team.ID))
+
+		// The lock on the server row stops the delete after its team update.
+		deleteErr, createErr := run(t, ctx,
+			"SELECT id FROM mcp_servers WHERE id = '"+existing.ID+"' FOR UPDATE",
+			func() error { _, err := d.DeleteTeam(ctx, team.ID); return err },
+			func() error {
+				_, err := d.CreateMCPServer(ctx, teamScopedMCPParams("late", org.ID, team.ID))
+				return err
+			})
+		if deleteErr != nil {
+			t.Errorf("DeleteTeam: %v", deleteErr)
 		}
-		go func() {
-			_, err := d.CreateMCPServer(ctx, teamScopedMCPParams("race", org.ID, team.ID))
-			done <- err
-		}()
-		return awaitBlockedBy(ctx, d, holder, done)
+		if !errors.Is(createErr, ErrNotFound) {
+			t.Errorf("CreateMCPServer error = %v, want ErrNotFound", createErr)
+		}
+		if !rowDeleted(t, d, "mcp_servers", existing.ID) {
+			t.Error("existing server is not deleted")
+		}
 	})
-	if err != nil {
-		t.Fatalf("holding transaction: %v", err)
-	}
-	if err := <-done; !errors.Is(err, ErrNotFound) {
-		t.Errorf("CreateMCPServer error = %v, want ErrNotFound", err)
-	}
+
+	t.Run("create first", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		org := mustCreateOrgForMCP(t, d, "create-first")
+		// No server exists yet, so only the team row can make the delete wait.
+		team := mustCreateTeamForMCP(t, d, org.ID, "create-first")
+
+		var created *MCPServer
+		var deleted []MCPServer
+		// The table lock stops the create at its insert, after it locked the team.
+		createErr, deleteErr := run(t, ctx,
+			"LOCK TABLE mcp_servers IN SHARE MODE",
+			func() (err error) {
+				created, err = d.CreateMCPServer(ctx, teamScopedMCPParams("early", org.ID, team.ID))
+				return err
+			},
+			func() (err error) {
+				deleted, err = d.DeleteTeam(ctx, team.ID)
+				return err
+			})
+		if createErr != nil || deleteErr != nil {
+			t.Fatalf("CreateMCPServer: %v, DeleteTeam: %v", createErr, deleteErr)
+		}
+		if len(deleted) != 1 || deleted[0].ID != created.ID {
+			t.Errorf("deleted = %+v, want the new server %s", deleted, created.ID)
+		}
+		if !rowDeleted(t, d, "mcp_servers", created.ID) {
+			t.Error("server created before the delete is not deleted")
+		}
+	})
 }
 
 func TestMCPServerLookups_IgnoreServersOfDeletedTeam(t *testing.T) {
