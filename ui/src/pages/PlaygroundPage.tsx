@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { isPatternName, patternPrefix, validateConcreteId } from '../lib/modelPattern'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
+import { useMe } from '../hooks/useMe'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
@@ -245,11 +247,31 @@ function ConfigLabel({ htmlFor, children }: { htmlFor?: string; children: React.
   )
 }
 
-function PreviewBlock({ entry, chatErrorCode }: { entry: PreviewEntry; chatErrorCode: string | null }) {
+const PII_DETECTOR_LICENSE_REQUIRED = 'pii_detector_license_required'
+const PII_DETECTOR_LICENSE_TEXT = 'PII detection is missing an Enterprise license, nothing was sent to the provider'
+
+function LicensePageLink() {
+  return (
+    <Link to="/license" className="text-accent underline hover:no-underline">
+      Open the license page
+    </Link>
+  )
+}
+
+interface PreviewBlockProps {
+  entry: PreviewEntry
+  chatErrorCode: string | null
+  isSystemAdmin: boolean
+}
+
+function PreviewBlock({ entry, chatErrorCode, isSystemAdmin }: PreviewBlockProps) {
   if (entry.kind === 'error') {
     const { error } = entry
     let text: string
-    if (error.status === 503 && chatErrorCode === 'pii_detector_unavailable') {
+    const needsLicense = error.status === 503 && chatErrorCode === PII_DETECTOR_LICENSE_REQUIRED
+    if (needsLicense) {
+      text = PII_DETECTOR_LICENSE_TEXT
+    } else if (error.status === 503 && chatErrorCode === 'pii_detector_unavailable') {
       text = 'PII detection unavailable, nothing was sent to the provider'
     } else if (error.code === PII_PREVIEW_RATE_LIMITED) {
       text = 'Preview paused: too many previews, try again in a minute'
@@ -259,6 +281,11 @@ function PreviewBlock({ entry, chatErrorCode }: { entry: PreviewEntry; chatError
     return (
       <p className="max-w-[80%] text-xs text-text-tertiary" role="status">
         {text}
+        {needsLicense && isSystemAdmin && (
+          <>
+            . <LicensePageLink />
+          </>
+        )}
       </p>
     )
   }
@@ -292,10 +319,6 @@ function asNonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() !== '' ? value : null
 }
 
-async function errorMessageFromResponse(res: Response): Promise<string> {
-  return (await errorInfoFromResponse(res)).message
-}
-
 async function errorInfoFromResponse(res: Response): Promise<{ message: string; code: string | null }> {
   const text = await res.text().catch(() => '')
   let parsed: unknown = null
@@ -313,6 +336,30 @@ async function errorInfoFromResponse(res: Response): Promise<{ message: string; 
     message: raw.length > 200 ? raw.slice(0, 200) + '...' : raw,
     code: asNonEmptyString((parsed as { error?: { code?: unknown } } | null)?.error?.code),
   }
+}
+
+/** A failed request that keeps the error code of the response. */
+class RequestError extends Error {
+  readonly code: string | null
+
+  constructor(message: string, code: string | null) {
+    super(message)
+    this.code = code
+  }
+}
+
+/** The code of a refusal the page words itself, which the proxy only sends with a 503. */
+function refusalCode(status: number, code: string | null): string | null {
+  return status === 503 && code === PII_DETECTOR_LICENSE_REQUIRED ? code : null
+}
+
+function ErrorText({ message, code, isSystemAdmin }: { message: string; code: string | null; isSystemAdmin: boolean }) {
+  if (code !== PII_DETECTOR_LICENSE_REQUIRED) return <>{message}</>
+  return (
+    <>
+      {PII_DETECTOR_LICENSE_TEXT}.{isSystemAdmin && <> <LicensePageLink /></>}
+    </>
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -345,6 +392,9 @@ export default function PlaygroundPage() {
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setErrorState] = useState<string | null>(null)
+  const [errorCode, setErrorCode] = useState<string | null>(null)
+  const { data: me } = useMe()
+  const isSystemAdmin = me?.is_system_admin === true
   const [lastUsage, setLastUsage] = useState<UsageInfo | null>(null)
   const [streaming, setStreaming] = useState(true)
   const [temperature, setTemperature] = useState(DEFAULT_TEMPERATURE)
@@ -461,9 +511,10 @@ export default function PlaygroundPage() {
   }))
 
   // Every error write bumps a sequence so older async work can tell it was superseded.
-  function setError(value: string | null) {
+  function setError(value: string | null, code: string | null = null) {
     errorSeqRef.current += 1
     setErrorState(value)
+    setErrorCode(code)
   }
 
   function handleTabChange(key: string) {
@@ -758,7 +809,7 @@ export default function PlaygroundPage() {
         const info = await errorInfoFromResponse(res)
         if (controller.signal.aborted) return
         markFailed(userMessage.id, res.status === 503 ? info.code : null)
-        setError(info.message)
+        setError(info.message, refusalCode(res.status, info.code))
         return
       }
 
@@ -901,7 +952,8 @@ export default function PlaygroundPage() {
       signal,
     })
     if (!res.ok) {
-      throw new Error(await errorMessageFromResponse(res))
+      const info = await errorInfoFromResponse(res)
+      throw new RequestError(info.message, refusalCode(res.status, info.code))
     }
     const data = (await res.json()) as { data?: { embedding?: number[] }[] }
     return (data.data ?? []).map((d) => d.embedding ?? [])
@@ -920,7 +972,7 @@ export default function PlaygroundPage() {
       setEmbedResult({ dimensions: vector.length, vector })
     } catch (err) {
       if (controller.signal.aborted) return
-      setError(err instanceof Error ? err.message : 'Request failed')
+      setError(err instanceof Error ? err.message : 'Request failed', err instanceof RequestError ? err.code : null)
     } finally {
       if (!controller.signal.aborted) setEmbedLoading(false)
     }
@@ -944,7 +996,7 @@ export default function PlaygroundPage() {
       setSimilarity(cosineSimilarity(vecA, vecB))
     } catch (err) {
       if (controller.signal.aborted) return
-      setError(err instanceof Error ? err.message : 'Request failed')
+      setError(err instanceof Error ? err.message : 'Request failed', err instanceof RequestError ? err.code : null)
     } finally {
       if (!controller.signal.aborted) setSimLoading(false)
     }
@@ -1322,7 +1374,11 @@ export default function PlaygroundPage() {
                     </div>
                     {msg.role === 'user' && piiPreviewOn && previews[msg.id] !== undefined && (
                       <div className="flex min-w-0 justify-end">
-                        <PreviewBlock entry={previews[msg.id]} chatErrorCode={chatErrorCodes[msg.id] ?? null} />
+                        <PreviewBlock
+                          entry={previews[msg.id]}
+                          chatErrorCode={chatErrorCodes[msg.id] ?? null}
+                          isSystemAdmin={isSystemAdmin}
+                        />
                       </div>
                     )}
                   </Fragment>
@@ -1378,7 +1434,7 @@ export default function PlaygroundPage() {
                     role="alert"
                     className="mb-3 rounded-lg border border-error/40 bg-error/10 px-4 py-3 text-sm text-error"
                   >
-                    {error}
+                    <ErrorText message={error} code={errorCode} isSystemAdmin={isSystemAdmin} />
                   </div>
                 )}
 
@@ -1539,7 +1595,7 @@ export default function PlaygroundPage() {
                   role="alert"
                   className="rounded-lg border border-error/40 bg-error/10 px-4 py-3 text-sm text-error"
                 >
-                  {error}
+                  <ErrorText message={error} code={errorCode} isSystemAdmin={isSystemAdmin} />
                 </div>
               )}
 

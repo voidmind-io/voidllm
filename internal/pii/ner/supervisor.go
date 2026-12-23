@@ -276,10 +276,22 @@ func (t *probeTracker) observe(err error, parent context.Context) (down, restart
 	return false, false
 }
 
-// reportFailure tells the supervisor that a request to the helper failed at
-// the transport level. The instance loop then probes the helper at once and
-// marks it down if the probe fails too. It never blocks.
-func (s *Supervisor) reportFailure() {
+// snapshot returns the last known state of the helper. A managed helper names
+// no reason.
+func (s *Supervisor) snapshot() (State, string) {
+	if s.cur.Load() == nil {
+		return StateUnavailable, ""
+	}
+	return StateReady, ""
+}
+
+// reportFailure tells the supervisor that a request to the helper failed. For
+// a failure at the transport level the instance loop probes the helper at once
+// and marks it down if the probe fails too. It never blocks.
+func (s *Supervisor) reportFailure(_ *Client, err error) {
+	if !errors.Is(err, errTransport) {
+		return
+	}
 	select {
 	case s.suspectCh <- struct{}{}:
 	default:

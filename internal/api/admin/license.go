@@ -9,6 +9,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/license"
+	"github.com/voidmind-io/voidllm/internal/pii/ner"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
 )
 
@@ -41,6 +42,22 @@ type licenseDetail struct {
 	Features []string `json:"features"`
 	// ExpiresAt is the RFC 3339 expiry timestamp, or null for perpetual licenses.
 	ExpiresAt *time.Time `json:"expires_at"`
+}
+
+// PIINERStatusSource reports the state of model detection. It is implemented
+// by *ner.Service.
+type PIINERStatusSource interface {
+	State() ner.State
+}
+
+// licensePIINER is the state of model detection on the license page.
+type licensePIINER struct {
+	// Mode is managed, sidecar or remote.
+	Mode string `json:"mode"`
+	// State is ready, license_required (this license does not include a
+	// sidecar or remote helper), helper_license_required (the helper has no
+	// valid license) or unavailable.
+	State string `json:"state"`
 }
 
 // licenseResponse is the JSON body returned by GetLicense.
@@ -114,6 +131,9 @@ type licenseResponse struct {
 	// it; the field is absent for other roles and an empty list when nothing
 	// is waiting.
 	RestartRequiredFor *[]string `json:"restart_required_for,omitempty"`
+	// PIINER is the state of model detection. Only system admins receive it;
+	// it is absent when model detection is not configured.
+	PIINER *licensePIINER `json:"pii_ner,omitempty"`
 }
 
 // restartRequiredFor lists the features that are configured and licensed by
@@ -317,6 +337,9 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 		}
 		pending := h.restartRequiredFor(lic)
 		resp.RestartRequiredFor = &pending
+		if h.PIINER != nil {
+			resp.PIINER = &licensePIINER{Mode: h.PIINERMode, State: string(h.PIINER.State())}
+		}
 	}
 
 	if !lic.ExpiresAt().IsZero() {

@@ -20,6 +20,10 @@ import (
 // forward the request; it carries no content.
 var ErrDetectorUnavailable = ner.ErrUnavailable
 
+// ErrDetectorLicenseRequired is returned when model detection is refused for
+// lack of a license. It wraps ErrDetectorUnavailable.
+var ErrDetectorLicenseRequired = ner.ErrLicenseRequired
+
 // ModelDetector detects names, organizations and places with a model. It
 // receives all texts of one request at once and returns the validated spans
 // per text, in the order of texts. Implementations must be safe for

@@ -37,6 +37,7 @@ type Cache struct {
 	mu      sync.Mutex
 	entries map[[sha256.Size]byte]*list.Element
 	order   *list.List
+	closed  bool
 }
 
 // cacheEntry is the value of one list element.
@@ -114,10 +115,13 @@ func (c *Cache) Get(key [sha256.Size]byte) ([]Span, bool) {
 }
 
 // Put stores spans under key, replacing an existing entry. The slice is
-// copied.
+// copied. A closed cache stores nothing.
 func (c *Cache) Put(key [sha256.Size]byte, spans []Span) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
 	expires := c.now().Add(c.opts.TTL)
 	if el, ok := c.entries[key]; ok {
 		e := el.Value.(*cacheEntry)
@@ -146,6 +150,7 @@ func (c *Cache) Len() int {
 func (c *Cache) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.closed = true
 	for i := range c.secret {
 		c.secret[i] = 0
 	}

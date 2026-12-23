@@ -1,5 +1,6 @@
 // Package ner connects VoidLLM to the voidllm-ner helper: it starts and
-// supervises the helper process, talks to it over a private Unix socket,
+// supervises the helper process and talks to it over a private Unix socket, or
+// connects to a helper that runs as its own service (sidecar or remote),
 // validates everything it returns and caches the result per organization.
 //
 // The package has no cgo and no model runtime dependency. The helper is a
@@ -21,8 +22,24 @@ import (
 // a response that violates the contract. Callers must fail closed.
 var ErrUnavailable = errors.New("pii detector unavailable")
 
+// ErrLicenseRequired is returned when model detection runs as its own service
+// and the current license does not include it. It wraps ErrUnavailable, so
+// callers that fail closed on ErrUnavailable fail closed on it too.
+var ErrLicenseRequired = fmt.Errorf("%w: enterprise license required", ErrUnavailable)
+
+// ErrHelperLicenseRequired is returned when the detection service itself has
+// no valid license. It wraps ErrLicenseRequired and ErrUnavailable.
+var ErrHelperLicenseRequired = fmt.Errorf("%w: detection service", ErrLicenseRequired)
+
 // errInvalidResponse marks a helper response that violates the contract.
 var errInvalidResponse = errors.New("invalid detector response")
+
+// errWrongModel marks a detection answer of another model than the one the
+// helper was ready with.
+var errWrongModel = fmt.Errorf("%w: unexpected model", errInvalidResponse)
+
+// errClosed marks a detection on a Service that was closed.
+var errClosed = errors.New("detector is closed")
 
 // errTransport marks a failure to reach the helper or to get an answer in
 // time.
@@ -30,6 +47,12 @@ var errTransport = errors.New("detector transport failure")
 
 // errHelper marks an error status of the helper.
 var errHelper = errors.New("detector error status")
+
+// errUnauthorized marks a helper that refused the bearer token.
+var errUnauthorized = fmt.Errorf("%w: unauthorized", errHelper)
+
+// errLoading marks a helper that is still loading its model.
+var errLoading = fmt.Errorf("%w: helper loading", errTransport)
 
 // MaxSpansPerText is the largest number of spans accepted for one text.
 const MaxSpansPerText = 2000

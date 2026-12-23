@@ -27,6 +27,7 @@ const FEATURE_LABELS: Record<string, string> = {
   otel_tracing:     'OpenTelemetry tracing',
   fallback_chains:  'Model fallback chains',
   multi_instance:   'Multi-instance (Redis)',
+  pii_ner_service:  'PII detection as own service',
 }
 
 function restartNotice(features: string[]): string {
@@ -50,6 +51,7 @@ const enterpriseFeatures = [
   'OpenTelemetry tracing',
   'Model fallback chains',
   'Distributed rate limiting (Redis)',
+  'PII detection as own service',
   'Unlimited data retention',
   'Dedicated Slack support (24h)',
 ]
@@ -323,6 +325,7 @@ function LicenseStatusBanners({ license, now }: { license: LicenseInfo; now: Dat
       <LicenseLifecycleBanner license={license} now={now} />
       <RestartBanner license={license} />
       <RedisBanner license={license} />
+      <PIINERBanner license={license} />
     </>
   )
 }
@@ -368,6 +371,34 @@ function RedisBanner({ license }: { license: LicenseInfo }) {
   return (
     <div className="mb-6">
       <Banner variant="warning" title={title} description={description} />
+    </div>
+  )
+}
+
+const PII_NER_NOTICES: Record<string, { title: string; description: string }> = {
+  license_required: {
+    title: 'PII detection in its own container needs an Enterprise license.',
+    description: 'Until one is entered, requests that need PII protection are refused, never forwarded unprotected.',
+  },
+  helper_license_required: {
+    title: 'The detection container has no valid license of its own.',
+    description:
+      'This installation is licensed. The container gets the key through its own configuration (VOIDLLM_LICENSE or a license file), not through this page. Until then, requests that need PII protection are refused, never forwarded unprotected.',
+  },
+  unavailable: {
+    title: 'The detection container is not reachable or not ready.',
+    description: 'Requests that need PII protection are refused. See the VoidLLM log and /readyz for the reason.',
+  },
+}
+
+function PIINERBanner({ license }: { license: LicenseInfo }) {
+  const ner = license.pii_ner
+  if (ner === undefined || ner.mode === 'managed') return null
+  const notice = PII_NER_NOTICES[ner.state]
+  if (notice === undefined) return null
+  return (
+    <div className="mb-6">
+      <Banner variant="warning" title={notice.title} description={notice.description} />
     </div>
   )
 }
@@ -466,7 +497,7 @@ function LoadingSkeleton() {
 
 export default function LicensePage() {
   const { data: me } = useMe()
-  const { data: license, isLoading } = useLicense()
+  const { data: license, isLoading } = useLicense({ pollPiiNer: true })
   const { data: updateInfo } = useUpdateCheck()
   const [licenseKey, setLicenseKey] = useState('')
   const [activateError, setActivateError] = useState<string | null>(null)

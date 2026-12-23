@@ -1,0 +1,106 @@
+package ner
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"errors"
+	"log/slog"
+	"net/http"
+	"testing"
+	"time"
+)
+
+// A result only changes the state it belongs to.
+func TestRemoteBackend_Generations(t *testing.T) {
+	t.Parallel()
+	b, err := newRemoteBackend(RemoteOptions{Socket: "/does/not/exist", ModelSHA256: testSHA}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	older, newer := *b.client, *b.client
+	b.publish(ctx, 0, &instance{client: &older, sha: testSHA}, "", "")
+	b.publish(ctx, 0, &instance{client: &newer, sha: testSHA}, "", "")
+
+	b.reportFailure(&older, errUnauthorized)
+	b.reportFailure(&older, errTransport)
+	if state, _ := b.snapshot(); state != StateReady || b.suspected.Load() {
+		t.Fatalf("a failure of an older instance changed the state: %s", state)
+	}
+	b.reportFailure(&newer, errUnauthorized)
+	if state, reason := b.snapshot(); state != StateUnavailable || reason != reasonUnauthorized {
+		t.Fatalf("snapshot = %s, %q", state, reason)
+	}
+	// A probe that started before the refusal.
+	b.publish(ctx, 0, &instance{client: &older, sha: testSHA}, "", "")
+	if state, _ := b.snapshot(); state == StateReady {
+		t.Fatal("an older probe published ready")
+	}
+	b.publish(ctx, 1, &instance{client: &older, sha: testSHA}, "", "")
+	if state, _ := b.snapshot(); state != StateReady {
+		t.Fatal("a later probe did not publish ready")
+	}
+}
+
+// After Stop nothing is published and no connection is opened, and a closed
+// cache stores nothing.
+func TestRemoteBackend_Stopped(t *testing.T) {
+	t.Parallel()
+	b, err := newRemoteBackend(RemoteOptions{Socket: "/does/not/exist", ModelSHA256: testSHA}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	b.cancel = func() {}
+	close(b.done)
+	if err := b.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b.publish(ctx, 0, &instance{client: b.client, sha: testSHA}, "", "")
+	if _, _, ok := b.current(); ok {
+		t.Error("ready after Stop")
+	}
+	if err := b.client.checkToken(ctx); !errors.Is(err, errTransport) {
+		t.Errorf("checkToken = %v", err)
+	}
+	tr, ok := b.client.http.Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("unexpected transport")
+	}
+	if _, err := tr.DialContext(ctx, "tcp", "unused"); !errors.Is(err, errClosed) {
+		t.Errorf("dial after Stop = %v", err)
+	}
+
+	cache := NewCache([]byte("01234567890123456789012345678901"), CacheOptions{TTL: time.Minute, MaxEntries: 4})
+	cache.Close()
+	key := sha256.Sum256([]byte("k"))
+	cache.Put(key, []Span{})
+	if _, ok := cache.Get(key); ok {
+		t.Error("a closed cache stored an entry")
+	}
+}
+
+func TestRemoteTransport(t *testing.T) {
+	t.Parallel()
+	b, err := newRemoteBackend(RemoteOptions{URL: "https://ner.example:8443", ModelSHA256: testSHA}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []*Client{b.client, b.probes} {
+		tr, ok := c.http.Transport.(*http.Transport)
+		if !ok {
+			t.Fatal("unexpected transport")
+		}
+		if tr.Proxy != nil || tr.DisableKeepAlives || tr.MaxConnsPerHost <= 0 ||
+			tr.TLSClientConfig.MinVersion != tls.VersionTLS12 || tr.TLSClientConfig.InsecureSkipVerify {
+			t.Errorf("transport = proxy %v, conns %d, tls %+v", tr.Proxy != nil, tr.MaxConnsPerHost, tr.TLSClientConfig)
+		}
+		if c.http.CheckRedirect == nil {
+			t.Error("redirects are followed")
+		}
+	}
+	if b.opts.Entitled() {
+		t.Error("a missing license check must refuse")
+	}
+}

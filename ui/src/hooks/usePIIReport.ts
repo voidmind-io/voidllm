@@ -106,6 +106,7 @@ export interface PIIReport {
     source?: 'catalog' | 'custom' | (string & {})
     model_id?: string
     digest?: string
+    runs_as?: 'process_group' | 'own_service' | (string & {})
   }
   counting: {
     unit: string

@@ -868,7 +868,23 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// The model based detection starts only with the global feature: a policy
 	// cannot start the helper. Policies reach it only when it runs.
 	if cfg.Settings.PII.IsEnabled() && cfg.Settings.PII.NER.Enabled {
-		svc, nerErr := startPIINER(ctx, encKey, cfg.Settings.PII, cfg.Database, piiEngine, log)
+		var (
+			svc    *ner.Service
+			nerErr error
+		)
+		if cfg.Settings.PII.NER.Managed() {
+			svc, nerErr = startPIINER(ctx, encKey, cfg.Settings.PII, cfg.Database, piiEngine, log)
+		} else {
+			// The instance id only tells the service which installation asks;
+			// detection works without it.
+			instanceID, idErr := license.GetOrCreateInstanceID(ctx, database)
+			if idErr != nil {
+				log.LogAttrs(ctx, slog.LevelWarn, "pii ner: instance id unavailable",
+					slog.String("error", idErr.Error()))
+				instanceID = ""
+			}
+			svc, nerErr = startRemotePIINER(ctx, encKey, cfg.Settings.PII, licHolder, instanceID, piiEngine, log)
+		}
 		if nerErr != nil {
 			redisCancel()
 			return nil, fmt.Errorf("pii ner: %w", nerErr)
@@ -930,6 +946,10 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		OnEvent:           mcpOAuthAuditSink(auditLogger),
 	})
 	adminHandler.OAuthUser = oauthUserService
+	if nerService != nil {
+		adminHandler.PIINER = nerService
+		adminHandler.PIINERMode = cfg.Settings.PII.NER.Mode
+	}
 	oauthCallbackThrottle := auth.NewLoginThrottle()
 	adminHandler.OAuthCallbackThrottle = oauthCallbackThrottle
 	adminHandler.UserTools = mcp.NewUserToolCache(adminHandler.MakeUserToolFetcher(), cfg.Settings.MCP.EffectiveToolCacheTTL(), 0)

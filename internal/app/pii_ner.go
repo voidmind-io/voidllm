@@ -18,6 +18,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/api/health"
 	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/pii"
 	"github.com/voidmind-io/voidllm/internal/pii/ner"
 	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
@@ -110,15 +111,145 @@ func piiNameModel(cfg config.PIIConfig) admin.PIINameModel {
 	if !cfg.NER.Enabled {
 		return admin.PIINameModel{}
 	}
-	if cfg.NER.ModelDir != "" {
-		return admin.PIINameModel{Source: admin.PIINameModelCustom}
+	runs := admin.PIINameRunsProcessGroup
+	if !cfg.NER.Managed() {
+		runs = admin.PIINameRunsService
+	}
+	if cfg.NER.ModelDir != "" || cfg.NER.ModelSHA256 != "" {
+		return admin.PIINameModel{Source: admin.PIINameModelCustom, RunsAs: runs}
 	}
 	m, err := modelstore.LookupModel(cfg.NER.Model)
 	if err != nil {
-		// startPIINER refuses to start on an unknown id.
-		return admin.PIINameModel{Source: admin.PIINameModelCatalog}
+		// Startup refuses an unknown id.
+		return admin.PIINameModel{Source: admin.PIINameModelCatalog, RunsAs: runs}
 	}
-	return admin.PIINameModel{Source: admin.PIINameModelCatalog, ID: m.ID, Digest: m.Digest}
+	return admin.PIINameModel{Source: admin.PIINameModelCatalog, ID: m.ID, Digest: m.Digest, RunsAs: runs}
+}
+
+// nerSetup holds what model detection needs in every mode.
+type nerSetup struct {
+	neverMask *pii.NeverMask
+	lexicon   *pii.Lexicon
+	cache     *ner.Cache
+	options   ner.ServiceOptions
+}
+
+// newNERSetup builds the word lists, the cache and the options of the
+// detection service. The caller owns the cache until a service holds it.
+func newNERSetup(encKey []byte, n config.PIINERConfig) (nerSetup, error) {
+	neverMask, err := pii.NewNeverMask(n.NeverMask)
+	if err != nil {
+		return nerSetup{}, err
+	}
+	lex, err := pii.NewCommonWordLexicon()
+	if err != nil {
+		return nerSetup{}, fmt.Errorf("load common word lists: %w", err)
+	}
+	var nerCache *ner.Cache
+	if n.Cache.IsEnabled() {
+		secret := make([]byte, 32)
+		if _, err := io.ReadFull(hkdf.New(sha256.New, encKey, nil, []byte(nerCacheInfo)), secret); err != nil {
+			return nerSetup{}, fmt.Errorf("derive ner cache secret: %w", err)
+		}
+		nerCache = ner.NewCache(secret, ner.CacheOptions{TTL: n.Cache.TTL, MaxEntries: n.Cache.MaxEntries})
+		crypto.ZeroKey(secret)
+	}
+	return nerSetup{
+		neverMask: neverMask,
+		lexicon:   lex,
+		cache:     nerCache,
+		options:   ner.ServiceOptions{Timeout: n.Timeout, Cache: nerCache},
+	}, nil
+}
+
+// attach adds the model detection of svc to engine.
+func (s nerSetup) attach(engine *pii.Engine, svc *ner.Service, n config.PIINERConfig) {
+	engine.WithModel(svc, pii.ModelOptions{
+		Lexicon:            s.lexicon,
+		CommonWordMinScore: n.CommonWordMinScore,
+		NeverMask:          s.neverMask,
+		DisableContextRule: !n.ContextRuleEnabled(),
+	})
+}
+
+// nerEntitled returns the license check of a sidecar or remote helper. It
+// reads the current license on every call, and a license reports no features
+// once it expired, so neither an activation nor an expiry waits for a restart
+// or a watcher.
+func nerEntitled(holder *license.Holder) func() bool {
+	return func() bool { return license.NERServiceEnabled(holder.Load()) }
+}
+
+// writableByOthers reports whether dir is an existing directory that its group
+// or everyone can write to.
+func writableByOthers(dir string) bool {
+	info, err := os.Stat(dir)
+	return err == nil && info.IsDir() && info.Mode().Perm()&0o022 != 0
+}
+
+// startRemotePIINER connects to a sidecar or remote NER helper and adds model
+// detection to engine. It returns the service that stops the probing; the
+// caller owns it. A helper that is unreachable, not ready or not licensed, and
+// a missing license of VoidLLM, are no startup errors: requests that need
+// detection are refused until both are in order. tune adjusts the connection
+// options; tests use it to probe faster.
+func startRemotePIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, holder *license.Holder, instanceID string, engine *pii.Engine, log *slog.Logger, tune ...func(*ner.RemoteOptions)) (*ner.Service, error) {
+	n := cfg.NER
+	modelSHA := n.ModelSHA256
+	if modelSHA == "" {
+		m, err := modelstore.LookupModel(n.Model)
+		if err != nil {
+			return nil, err
+		}
+		if err := m.CheckPublished(); err != nil {
+			return nil, err
+		}
+		modelSHA = m.ModelSHA256
+	}
+	setup, err := newNERSetup(encKey, n)
+	if err != nil {
+		return nil, err
+	}
+	remote := ner.RemoteOptions{
+		Socket:      n.Socket,
+		URL:         n.URL,
+		Token:       n.Token,
+		CAFile:      n.CAFile,
+		ModelSHA256: modelSHA,
+		Labels:      n.Labels,
+		MinScore:    n.MinScore,
+		InstanceID:  instanceID,
+		Entitled:    nerEntitled(holder),
+	}
+	for _, t := range tune {
+		t(&remote)
+	}
+	svc, err := ner.NewRemoteService(remote, setup.options, log)
+	if err != nil {
+		if setup.cache != nil {
+			setup.cache.Close()
+		}
+		return nil, err
+	}
+	setup.attach(engine, svc, n)
+	if n.Mode == config.NERModeSidecar && writableByOthers(filepath.Dir(n.Socket)) {
+		// No error: a volume shared by the containers of a pod is like this.
+		log.LogAttrs(ctx, slog.LevelWarn,
+			"pii ner socket directory is writable by other users; whoever listens on the socket receives the texts and the token")
+	}
+	model := slog.String("model", n.Model)
+	if n.Model == "" {
+		model = slog.String("model_sha256", modelSHA)
+	}
+	log.LogAttrs(ctx, slog.LevelInfo, "pii ner detection enabled (beta)",
+		slog.String("mode", n.Mode),
+		model,
+		slog.Int("labels", len(n.Labels)),
+		slog.Bool("cache", n.Cache.IsEnabled()),
+		slog.Int("never_mask", len(n.NeverMask)),
+		slog.Bool("context_rule", n.ContextRuleEnabled()),
+	)
+	return svc, nil
 }
 
 // startPIINER starts the managed NER helper and adds model detection to
@@ -135,7 +266,7 @@ func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg
 	if err != nil {
 		return nil, err
 	}
-	neverMask, err := pii.NewNeverMask(n.NeverMask)
+	setup, err := newNERSetup(encKey, n)
 	if err != nil {
 		return nil, err
 	}
@@ -164,20 +295,8 @@ func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg
 		Labels:    n.Labels,
 		MinScore:  n.MinScore,
 	}, log)
-	lex, err := pii.NewCommonWordLexicon()
-	if err != nil {
-		return nil, fmt.Errorf("load common word lists: %w", err)
-	}
-	var nerCache *ner.Cache
-	if n.Cache.IsEnabled() {
-		secret := make([]byte, 32)
-		if _, err := io.ReadFull(hkdf.New(sha256.New, encKey, nil, []byte(nerCacheInfo)), secret); err != nil {
-			return nil, fmt.Errorf("derive ner cache secret: %w", err)
-		}
-		nerCache = ner.NewCache(secret, ner.CacheOptions{TTL: n.Cache.TTL, MaxEntries: n.Cache.MaxEntries})
-		crypto.ZeroKey(secret)
-	}
-	svcOpts := ner.ServiceOptions{Timeout: n.Timeout, Cache: nerCache}
+	nerCache := setup.cache
+	svcOpts := setup.options
 	var svc *ner.Service
 	modelKind := n.ModelKind
 	if n.ModelDir == "" {
@@ -206,12 +325,7 @@ func startPIINER(ctx context.Context, encKey []byte, cfg config.PIIConfig, dbCfg
 		}
 		svc = ner.NewService(sup, svcOpts)
 	}
-	engine.WithModel(svc, pii.ModelOptions{
-		Lexicon:            lex,
-		CommonWordMinScore: n.CommonWordMinScore,
-		NeverMask:          neverMask,
-		DisableContextRule: !n.ContextRuleEnabled(),
-	})
+	setup.attach(engine, svc, n)
 	log.LogAttrs(ctx, slog.LevelInfo, "pii ner detection enabled (beta)",
 		slog.String("model", n.Model),
 		slog.String("model_kind", modelKind),
@@ -235,7 +349,7 @@ func (a *Application) readinessOptions() []health.ReadinessOption {
 // nerStopTimeout bounds the wait for the helper to stop.
 const nerStopTimeout = 20 * time.Second
 
-// stopPIINER stops the managed helper and drops the cache.
+// stopPIINER stops the helper or its probing and drops the cache.
 func stopPIINER(svc *ner.Service, log *slog.Logger) {
 	ctx, cancel := context.WithTimeout(context.Background(), nerStopTimeout)
 	defer cancel()

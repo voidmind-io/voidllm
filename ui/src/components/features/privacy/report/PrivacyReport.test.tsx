@@ -543,6 +543,14 @@ describe('report content', () => {
     expect(part('Name recognition model')).toHaveTextContent('provided by the operator')
   })
 
+  it.each([
+    ['process_group', 'A helper process started by VoidLLM'],
+    ['own_service', 'A separate service'],
+  ])('says how name recognition runs: %s', async (runsAs, text) => {
+    await show({ name_recognition: { configured: true, source: 'custom', runs_as: runsAs } })
+    expect(part('Name recognition model')).toHaveTextContent(text)
+  })
+
   it('never asks for or shows term lists', async () => {
     const leaky = report() as PIIReport & { policy: { always_mask?: unknown } }
     leaky.policy.always_mask = [{ term: 'Zanzibar Secret', type: 'NAME' }]
