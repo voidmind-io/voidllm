@@ -418,7 +418,7 @@ function SigningSecretDialog({ secret, onClose }: { secret: string | null; onClo
       open={secret !== null}
       onClose={onClose}
       title="Signing secret"
-      closeOnBackdrop={false}
+      dismissible={false}
       footer={
         <div className="flex justify-end">
           <Button onClick={onClose}>Done</Button>
@@ -709,7 +709,7 @@ export function BudgetAlertsView({ orgId }: BudgetAlertsViewProps) {
         </div>
       )}
       <div className="rounded-xl border border-border bg-bg-secondary">
-        <div className="px-6 py-4 border-b border-border flex items-center justify-between gap-4">
+        <div className="px-6 py-4 border-b border-border flex items-center justify-between gap-4 max-lg:flex-wrap">
           <div>
             <h2 className="text-sm font-semibold text-text-primary">Alert channels</h2>
             <p className="text-xs text-text-tertiary mt-0.5">

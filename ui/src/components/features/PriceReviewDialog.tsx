@@ -159,8 +159,7 @@ export function PriceReviewDialog({ open, onClose, suggestions, snapshotDate, in
       onClose={onClose}
       title="Review list prices"
       closeDisabled={applying}
-      closeOnEscape={!applying}
-      closeOnBackdrop={!applying}
+      dismissible={!applying}
       footer={
         <div className="flex items-center justify-end gap-2">
           <Button variant="secondary" onClick={onClose} disabled={applying}>

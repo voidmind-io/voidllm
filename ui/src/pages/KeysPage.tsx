@@ -494,7 +494,7 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
             </button>
             {showAdvancedLimits && (
               <div className="mt-4 space-y-4">
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <Input
                     label="Daily Token Limit"
                     type="number"
@@ -523,7 +523,7 @@ function CreateKeyDialog({ open, onClose, onCreated, orgId, isOrgAdmin }: Create
                     disabled={createKey.isPending}
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <Input
                     label="Requests per Minute"
                     type="number"
@@ -647,7 +647,7 @@ function KeyCreatedDialog({ keyValue, onClose }: KeyCreatedDialogProps) {
       open={keyValue !== null}
       onClose={onClose}
       title="Key Created Successfully"
-      closeOnBackdrop={false}
+      dismissible={false}
     >
       <div className="space-y-5">
         {/* Success icon */}
@@ -861,7 +861,7 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
         />
         {isOrgAdmin ? (
           <>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input
                 label="Daily Token Limit"
                 type="number"
@@ -892,7 +892,7 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
                 storedMonthly={apiKey.monthly_cost_limit}
               />
             </div>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input
                 label="Requests per Minute"
                 type="number"
@@ -928,7 +928,7 @@ function EditKeyDialog({ apiKey, onClose, orgId, isOrgAdmin }: EditKeyDialogProp
             <p className="mb-3 text-[10px] font-medium tracking-widest uppercase text-text-tertiary">
               Rate &amp; Token Limits
             </p>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <ReadOnlyLimit label="Daily Token Limit" value={apiKey.daily_token_limit} />
               <ReadOnlyLimit label="Monthly Token Limit" value={apiKey.monthly_token_limit} />
               <ReadOnlyLimit label="Requests per Minute" value={apiKey.requests_per_minute} />
@@ -1127,7 +1127,7 @@ export default function KeysPage() {
       />
 
       {/* Stat cards */}
-      <div className="grid grid-cols-3 gap-4 mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
         <StatCard
           label="Total Keys"
           value={totalKeys}

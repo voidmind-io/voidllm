@@ -330,6 +330,9 @@ function cosineSimilarity(a: number[], b: number[]): number {
   return denom === 0 ? 0 : dot / denom
 }
 
+/** How close to the end of the chat still counts as being there. */
+const FOLLOW_DISTANCE_PX = 48
+
 export default function PlaygroundPage() {
   const [activeTab, setActiveTab] = useState('')
   const [model, setModel] = useState('')
@@ -367,6 +370,8 @@ export default function PlaygroundPage() {
 
   const chatEndRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const followRef = useRef(true)
+  const lastScrollTopRef = useRef(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   // Mirrors of attachment state for use inside async handlers.
@@ -409,10 +414,21 @@ export default function PlaygroundPage() {
       .map((type) => ({ key: type, label: typeLabels[type] || type }))
   }, [modelsData])
 
-  // Scroll to bottom when new messages arrive
+  // Follow the conversation while the user is at its end. Only the chat box
+  // scrolls: below desktop width scrollIntoView would move the whole page with it.
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [chatHistory, loading])
+    const box = chatEndRef.current?.closest('[data-chat-scroll]')
+    if (followRef.current) box?.scrollTo?.({ top: box.scrollHeight, behavior: 'smooth' })
+  }, [chatHistory, loading, previews, error, attachments, preparing])
+
+  // Scrolling up stops the following, returning to the end resumes it. A scroll
+  // on its way down, like the one started above, changes nothing.
+  function handleChatScroll(e: React.UIEvent<HTMLDivElement>) {
+    const box = e.currentTarget
+    if (box.scrollHeight - box.scrollTop - box.clientHeight <= FOLLOW_DISTANCE_PX) followRef.current = true
+    else if (box.scrollTop < lastScrollTopRef.current) followRef.current = false
+    lastScrollTopRef.current = box.scrollTop
+  }
 
   const effectiveTab = activeTab !== '' ? activeTab : (availableTabs[0]?.key ?? '')
 
@@ -476,6 +492,7 @@ export default function PlaygroundPage() {
       abortRef.current = null
       setLoading(false)
       invalidatePreparation()
+      followRef.current = true
       setChatHistory([])
       setPreviews({})
       setChatErrorCodes({})
@@ -693,6 +710,7 @@ export default function PlaygroundPage() {
     abortRef.current = controller
 
     invalidatePreparation()
+    followRef.current = true
     setChatHistory(newHistory)
     // Drop preview state for messages that rolled out of the capped history.
     const keptIds = new Set(newHistory.map((m) => m.id))
@@ -936,7 +954,7 @@ export default function PlaygroundPage() {
   const isEmbedding = effectiveTab === 'embedding'
 
   return (
-    <div className="flex flex-col overflow-hidden" style={{ height: 'calc(100vh - 4rem)' }}>
+    <div className="flex flex-col overflow-hidden lg:h-[calc(100vh-4rem)]">
       <div className="shrink-0 mb-4">
         <PageHeader title="Playground" description="Test models interactively" />
         {availableTabs.length > 1 && (
@@ -950,12 +968,12 @@ export default function PlaygroundPage() {
         )}
       </div>
 
-      <div className="flex gap-4 flex-1 min-h-0">
+      <div className="flex gap-4 flex-1 min-h-0 max-lg:flex-col">
 
         {/* ================================================================
             LEFT PANEL — 32% — Configuration
         ================================================================ */}
-        <div className="w-[32%] shrink-0 flex flex-col rounded-xl border border-border bg-bg-secondary overflow-hidden">
+        <div className="w-full lg:w-[32%] shrink-0 flex flex-col rounded-xl border border-border bg-bg-secondary overflow-hidden">
           {/* Panel header */}
           <div className="shrink-0 flex items-center gap-2.5 px-5 py-4 border-b border-border">
             <svg
@@ -1192,13 +1210,13 @@ export default function PlaygroundPage() {
         {/* ================================================================
             RIGHT PANEL — 68% — Chat or Embedding
         ================================================================ */}
-        <div className="flex-1 flex flex-col rounded-xl border border-border bg-bg-secondary min-h-0 overflow-hidden">
+        <div className="flex-1 flex flex-col rounded-xl border border-border bg-bg-secondary min-h-0 overflow-hidden max-lg:flex-none">
 
           {/* Top bar */}
           <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-border">
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 max-lg:min-w-0 max-lg:flex-wrap">
               {effectiveModel ? (
-                <span className="px-2.5 py-1 rounded-full bg-accent/15 border border-accent/20 text-accent text-xs font-medium truncate max-w-[220px]">
+                <span className="px-2.5 py-1 rounded-full bg-accent/15 border border-accent/20 text-accent text-xs font-medium truncate max-w-[220px] max-lg:min-w-0">
                   {effectiveModel}
                 </span>
               ) : (
@@ -1242,7 +1260,11 @@ export default function PlaygroundPage() {
           {!isEmbedding && (
             <>
               {/* Chat messages — scrollable */}
-              <div data-chat-scroll className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 py-5 space-y-5">
+              <div
+                data-chat-scroll
+                onScroll={handleChatScroll}
+                className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 py-5 space-y-5 max-lg:flex-none max-lg:h-[max(12rem,calc(75dvh-15rem))]"
+              >
                 {chatHistory.length === 0 && !loading && (
                   <div className="flex items-center justify-center py-20">
                     <p className="text-sm text-text-tertiary">

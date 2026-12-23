@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef } from 'react'
 import ReactDOM from 'react-dom'
+import { useOverlay } from '../../hooks/useOverlay'
 import { cn } from '../../lib/utils'
 import { Button } from './Button'
 
@@ -10,8 +11,11 @@ export interface DialogProps {
   children: React.ReactNode
   footer?: React.ReactNode
   className?: string
-  closeOnEscape?: boolean
-  closeOnBackdrop?: boolean
+  /**
+   * False keeps Escape and a click on the backdrop from closing the dialog, so
+   * that only its buttons do. For content that cannot be shown again.
+   */
+  dismissible?: boolean
   /** Disables the X button, e.g. while a save is in flight. */
   closeDisabled?: boolean
 }
@@ -23,26 +27,20 @@ export function Dialog({
   children,
   footer,
   className,
-  closeOnEscape = true,
-  closeOnBackdrop = true,
+  dismissible = true,
   closeDisabled = false,
 }: DialogProps) {
   const titleId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
   const previousFocusRef = useRef<Element | null>(null)
 
-  // Escape key closes dialog — respects nested consumers via defaultPrevented
-  useEffect(() => {
-    if (!open) return
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && closeOnEscape) {
-        e.preventDefault()
-        onClose()
-      }
-    }
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [open, onClose, closeOnEscape])
+  useOverlay(open, {
+    onEscape: () => {
+      if (dismissible) onClose()
+    },
+    containerRef: panelRef,
+    locksScroll: true,
+  })
 
   // Focus management: save previous focus, focus first focusable on open, restore on close
   useEffect(() => {
@@ -61,42 +59,10 @@ export function Dialog({
     }
   }, [open])
 
-  // Lock body scroll while dialog is open
-  useEffect(() => {
-    if (!open) return
-    const prev = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = prev
-    }
-  }, [open])
-
   if (!open) return null
 
   const handleBackdropMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (closeOnBackdrop && e.target === e.currentTarget) onClose()
-  }
-
-  const handlePanelKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key !== 'Tab') return
-    // A descendant may already have handled Tab and moved focus deliberately -
-    // a portalled Select menu does exactly that, and its events still reach us
-    // by bubbling through the React tree. Re-running the trap afterwards would
-    // undo that focus move. The Escape handler above uses the same guard.
-    if (e.defaultPrevented) return
-    const focusable = panelRef.current?.querySelectorAll<HTMLElement>(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
-    )
-    if (!focusable?.length) return
-    const first = focusable[0]
-    const last = focusable[focusable.length - 1]
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault()
-      last.focus()
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault()
-      first.focus()
-    }
+    if (dismissible && e.target === e.currentTarget) onClose()
   }
 
   return ReactDOM.createPortal(
@@ -109,9 +75,8 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="rounded-2xl shadow-2xl max-w-xl w-full mx-4 p-6 border-t border-accent/15 max-h-[90vh] flex flex-col"
+        className="rounded-2xl shadow-2xl max-w-xl w-full mx-4 p-6 border-t border-accent/15 max-h-[90dvh] flex flex-col"
         style={{ background: 'rgba(25, 25, 31, 0.85)', backdropFilter: 'blur(20px)', WebkitBackdropFilter: 'blur(20px)' }}
-        onKeyDown={handlePanelKeyDown}
       >
         <div className="flex items-center justify-between mb-4">
           <h2 id={titleId} className="text-lg font-semibold text-text-primary">

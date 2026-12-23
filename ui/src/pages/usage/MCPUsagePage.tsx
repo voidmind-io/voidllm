@@ -353,7 +353,7 @@ function MCPUsageContent() {
 
       {/* Controls bar */}
       <div className="flex items-center gap-3 mb-6">
-        <div className="ml-auto flex items-center gap-3">
+        <div className="ml-auto flex items-center gap-3 max-lg:flex-wrap max-lg:justify-end">
           <div className="flex items-center gap-2">
             <span className="text-xs text-text-tertiary whitespace-nowrap">Group by</span>
             <div className="w-36">

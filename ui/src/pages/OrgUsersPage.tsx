@@ -206,7 +206,7 @@ function InviteUserDialog({ open, onClose, orgId }: InviteUserDialogProps) {
   // Link state — after successful invite creation
   if (inviteLink !== null) {
     return (
-      <Dialog open={open} onClose={handleClose} title="Invite Sent">
+      <Dialog open={open} onClose={handleClose} title="Invite Sent" dismissible={false}>
         <div className="space-y-4">
           <p className="text-sm text-text-secondary">
             Share this invite link with{' '}
@@ -374,7 +374,7 @@ function EditLimitsDialog({ member, onClose, orgId }: EditLimitsDialogProps) {
           These limits apply across all of this user&apos;s API keys in the organization. The most
           restrictive of org, team, user, and key limits always wins.
         </p>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Input
             label="Daily Token Limit"
             type="number"
@@ -407,7 +407,7 @@ function EditLimitsDialog({ member, onClose, orgId }: EditLimitsDialogProps) {
             storedMonthly={member.monthly_cost_limit}
           />
         </div>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Input
             label="Requests per Minute"
             type="number"

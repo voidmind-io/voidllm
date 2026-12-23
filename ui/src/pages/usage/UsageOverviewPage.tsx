@@ -147,7 +147,7 @@ export default function UsageOverviewPage() {
           </Link>
         </div>
 
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <StatCard
             label="Requests 24h"
             value={llmLoading ? '...' : formatNumber(llmSummary.requests)}
@@ -198,7 +198,7 @@ export default function UsageOverviewPage() {
           </Link>
         </div>
 
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <StatCard
             label="Tool Calls 24h"
             value={mcpLoading ? '...' : formatNumber(mcpSummary.calls)}

@@ -263,7 +263,12 @@ function LockIcon() {
   )
 }
 
-export function Sidebar() {
+export interface SidebarProps {
+  /** Closes the drawer the sidebar is shown in below desktop width. */
+  onClose?: () => void
+}
+
+export function Sidebar({ onClose }: SidebarProps) {
   const { data } = useMe()
   const { data: license } = useLicense()
   const { data: updateInfo } = useUpdateCheck()
@@ -289,20 +294,40 @@ export function Sidebar() {
   return (
     <aside
       aria-label="Main navigation"
-      className="w-[260px] bg-bg-secondary border-r border-white/5 flex flex-col fixed h-screen z-50 print:hidden"
+      className="w-[260px] bg-bg-secondary border-r border-white/5 flex flex-col fixed top-0 left-0 h-dvh z-50 max-lg:overflow-y-auto max-lg:overscroll-contain max-lg:motion-safe:animate-drawer-in print:hidden"
     >
       {/* Logo */}
-      <div className="px-4 py-4 border-b border-white/5 shrink-0">
-        <a href="/" className="flex items-center gap-2 no-underline">
+      <div className="px-4 py-4 border-b border-white/5 shrink-0 flex items-center justify-between max-lg:py-2">
+        <a href="/" className="flex items-center gap-2 no-underline max-lg:min-h-11">
           <img src="/logo.svg" alt="VoidLLM" className="h-7 w-7" />
           <span className="gradient-text text-xl font-bold">VoidLLM</span>
         </a>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close menu"
+            className="-mr-2 flex h-11 w-11 items-center justify-center rounded-md text-text-tertiary hover:bg-bg-tertiary hover:text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent lg:hidden"
+          >
+            <svg
+              aria-hidden="true"
+              className="h-5 w-5"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+            >
+              <path d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        )}
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 flex flex-col gap-0.5 p-3 overflow-y-auto">
+      <nav className="flex-1 flex flex-col gap-0.5 p-3 overflow-y-auto max-lg:min-h-32 max-lg:overscroll-contain">
         {visibleGroups.map((group, groupIndex) => (
-            <div key={group.label || `group-${groupIndex}`}>
+            <div key={group.label || `group-${groupIndex}`} className="max-lg:shrink-0">
               {groupIndex > 0 && (
                 <div className="h-px bg-white/10 my-2" />
               )}
@@ -316,7 +341,7 @@ export function Sidebar() {
                   <NavLink
                     key={item.path}
                     to={item.path}
-                    className="flex items-center gap-3 px-3 py-2 rounded-lg text-sm opacity-70 hover:opacity-90 transition-opacity"
+                    className="flex items-center gap-3 px-3 py-2 max-lg:min-h-11 rounded-lg text-sm opacity-70 hover:opacity-90 transition-opacity"
                   >
                     {item.icon}
                     <span className="flex-1">{item.label}</span>
@@ -329,7 +354,7 @@ export function Sidebar() {
                     end={item.end !== undefined ? item.end : item.path === '/'}
                     className={({ isActive }) =>
                       [
-                        'flex items-center gap-3 px-3 py-2 rounded-lg text-sm no-underline transition-all duration-200',
+                        'flex items-center gap-3 px-3 py-2 max-lg:min-h-11 rounded-lg text-sm no-underline transition-all duration-200',
                         isActive
                           ? 'bg-accent/15 text-accent'
                           : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
@@ -350,7 +375,7 @@ export function Sidebar() {
         <div className="flex items-center justify-between mb-2">
           <Link
             to="/profile"
-            className="text-xs text-text-secondary truncate max-w-[140px] hover:text-text-primary transition-colors no-underline"
+            className="text-xs text-text-secondary truncate max-w-[140px] max-lg:py-3.5 hover:text-text-primary transition-colors no-underline"
             title="View profile"
           >
             {data?.display_name || data?.email || '...'}
@@ -365,7 +390,7 @@ export function Sidebar() {
                 href={updateInfo.release_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-accent hover:underline no-underline"
+                className="text-accent hover:underline no-underline max-lg:py-3.5"
               >
                 Update available
               </a>
@@ -375,7 +400,7 @@ export function Sidebar() {
         <div className="flex gap-2">
           <Link
             to="/profile"
-            className="flex-1 py-1.5 bg-transparent border border-white/10 rounded-md text-xs text-text-secondary cursor-pointer transition-colors duration-200 hover:border-accent/40 hover:text-text-primary text-center no-underline"
+            className="flex-1 py-1.5 max-lg:py-3.5 bg-transparent border border-white/10 rounded-md text-xs text-text-secondary cursor-pointer transition-colors duration-200 hover:border-accent/40 hover:text-text-primary text-center no-underline"
           >
             Profile
           </Link>
@@ -393,7 +418,7 @@ export function Sidebar() {
                 window.location.href = '/login'
               })
             }}
-            className="flex-1 py-1.5 bg-transparent border border-white/10 rounded-md text-xs text-text-secondary cursor-pointer transition-colors duration-200 hover:border-error hover:text-error"
+            className="flex-1 py-1.5 max-lg:py-3.5 bg-transparent border border-white/10 rounded-md text-xs text-text-secondary cursor-pointer transition-colors duration-200 hover:border-error hover:text-error"
           >
             Logout
           </button>

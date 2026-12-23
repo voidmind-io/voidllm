@@ -591,3 +591,31 @@ describe('KeysPage — EditKeyDialog for org admins', () => {
     expect(capturedBodies.has('PATCH:/api/v1/orgs/org-1/keys/key-1')).toBe(false)
   })
 })
+
+describe('KeysPage - the key that is shown once', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('stays on screen after Escape and closes with Done', async () => {
+    setupFetchMock([
+      {
+        matcher: (u) => u.includes('/api/v1/orgs/org-1/keys') && !u.includes('/model-access'),
+        method: 'POST',
+        response: makeKey({ id: 'new-key', name: 'Once', key: 'vl_uk_secret' }),
+      },
+      ...defaultEntries(MOCK_ME_MEMBER),
+    ])
+    renderKeysPage()
+
+    const dialog = await openCreateDialog()
+    await userEvent.type(within(dialog).getByLabelText(/^name$/i), 'Once')
+    await userEvent.click(within(dialog).getByRole('button', { name: /create key/i }))
+    expect(await screen.findByText('vl_uk_secret')).toBeInTheDocument()
+
+    await userEvent.keyboard('{Escape}')
+    expect(screen.getByText('vl_uk_secret')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.queryByText('vl_uk_secret')).not.toBeInTheDocument()
+  })
+})

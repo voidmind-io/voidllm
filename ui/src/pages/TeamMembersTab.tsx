@@ -413,7 +413,7 @@ export default function TeamMembersTab() {
       )}
 
       {/* Stat cards */}
-      <div className="grid grid-cols-2 gap-4 mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
         <StatCard
           label="Total Members"
           value={totalMembers}

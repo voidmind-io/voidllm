@@ -98,7 +98,7 @@ export default function ModelsAccessTab() {
   return (
     <div className="space-y-6">
       {/* Stat cards */}
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <StatCard
           label="Allowed Models"
           value={isLoading ? '—' : selectedModels.size === 0 ? 'All' : selectedModels.size}

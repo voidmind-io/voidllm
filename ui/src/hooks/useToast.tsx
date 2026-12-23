@@ -1,6 +1,7 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ReactDOM from 'react-dom'
 import { cn } from '../lib/utils'
+import { focusTopLayer } from '../lib/overlay'
 import { captureSession, SESSION_ENDED_MESSAGE } from '../lib/session'
 
 export interface ToastMessage {
@@ -121,13 +122,24 @@ function ToastItem({ toast, onDismiss }: ToastItemProps) {
     }
   }, [toast.id, toast.duration, onDismiss])
 
+  const itemRef = useRef<HTMLDivElement>(null)
+
+  // A toast that leaves while it has focus hands it back to the overlay below.
+  useLayoutEffect(() => {
+    const item = itemRef.current
+    return () => {
+      if (item?.contains(document.activeElement)) queueMicrotask(focusTopLayer)
+    }
+  }, [])
+
   return (
     <div
+      ref={itemRef}
       role={toast.variant === 'error' ? 'alert' : 'status'}
       aria-live={toast.variant === 'error' ? 'assertive' : 'polite'}
       className={cn(
         'flex items-center gap-3 rounded-lg px-4 py-3 shadow-lg border text-text-primary',
-        'min-w-[280px] max-w-[420px]',
+        'min-w-[280px] max-w-[min(420px,calc(100vw-2rem))]',
         variantClasses[toast.variant],
       )}
     >

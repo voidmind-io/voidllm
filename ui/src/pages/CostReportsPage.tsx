@@ -318,16 +318,16 @@ function CostReportsContent() {
       />
 
       {/* Time range pills + export */}
-      <div className="flex items-center gap-3 mb-6">
+      <div className="flex items-center gap-3 mb-6 max-lg:flex-wrap">
         {/* Segmented pill container */}
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-bg-tertiary">
+        <div className="flex items-center gap-1 p-1 rounded-lg bg-bg-tertiary max-lg:flex-wrap">
           {TIME_RANGES.map((r) => (
             <button
               key={r}
               type="button"
               onClick={() => setRange(r)}
               className={[
-                'px-3 py-1.5 rounded-md text-sm font-medium transition-colors',
+                'px-3 py-1.5 rounded-md text-sm font-medium transition-colors max-lg:whitespace-nowrap',
                 range === r
                   ? 'bg-bg-secondary text-text-primary shadow-sm'
                   : 'text-text-tertiary hover:text-text-secondary',

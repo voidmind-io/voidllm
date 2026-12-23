@@ -550,3 +550,34 @@ describe('OrgUsersPage - summary stat cards', () => {
     expect(screen.getByRole('group', { name: 'Total Members' })).toHaveTextContent('-')
   })
 })
+
+describe('OrgUsersPage - the invite link that is shown once', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('stays on screen after Escape and closes with Done', async () => {
+    const admin = { id: 'user-admin', role: 'org_admin', org_id: 'org-1', is_system_admin: false }
+    setupFetchMock([
+      {
+        matcher: (u) => u.includes('/api/v1/orgs/org-1/invites'),
+        method: 'POST',
+        response: { id: 'inv-1', token: 'invite-token' },
+      },
+      ...defaultEntries(admin, [MEMBER_UNLIMITED]),
+    ])
+    renderOrgUsersPage()
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Invite User' }))
+    const dialog = screen.getByRole('dialog', { name: 'Invite User' })
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveFocus())
+    await userEvent.type(within(dialog).getByPlaceholderText('user@example.com'), 'new@example.com')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send Invite' }))
+    expect(await screen.findByText(/invite\/invite-token/)).toBeInTheDocument()
+
+    await userEvent.keyboard('{Escape}')
+    expect(screen.getByText(/invite\/invite-token/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.queryByText(/invite\/invite-token/)).not.toBeInTheDocument()
+  })
+})

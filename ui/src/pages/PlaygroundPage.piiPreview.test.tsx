@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -89,7 +89,6 @@ const USER_TEXT = 'Hi Peter Müller from 東京😀 and Peter Müller'
 describe('PlaygroundPage - PII preview', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
-    Element.prototype.scrollIntoView = vi.fn()
     localStorage.clear()
   })
 
@@ -335,4 +334,90 @@ describe('PlaygroundPage - PII preview', () => {
       expect(screen.getAllByText(/PII filtering is off for this message/).length).toBeLessThanOrEqual(26),
     )
   }, 60000)
+})
+
+describe('PlaygroundPage - following the answer', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    localStorage.clear()
+  })
+
+  /** jsdom has no layout: gives the transcript a height and records scrolling. */
+  function transcript() {
+    const box = document.querySelector<HTMLElement>('[data-chat-scroll]')!
+    let top = 0
+    let height = 1000
+    Object.defineProperties(box, {
+      clientHeight: { get: () => 200 },
+      scrollHeight: { get: () => height },
+      scrollTop: { get: () => top, set: (v: number) => { top = v } },
+    })
+    const scrollTo = vi.fn((options: ScrollToOptions) => {
+      top = Math.min(options.top ?? 0, height - 200)
+      fireEvent.scroll(box)
+    })
+    box.scrollTo = scrollTo as unknown as typeof box.scrollTo
+    return {
+      scrollTo,
+      top: () => top,
+      grow: (by: number) => { height += by },
+      userScrollsTo: (v: number) => { top = v; fireEvent.scroll(box) },
+    }
+  }
+
+  function deferred() {
+    let release = () => {}
+    const promise = new Promise<void>((resolve) => { release = resolve })
+    return { promise, release }
+  }
+
+  /** Holds back the chat answer and the preview until the test lets them go. */
+  async function setupLate() {
+    const chat = deferred()
+    const preview = deferred()
+    setup(okPreview())
+    const answer = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes(CHAT)) await chat.promise
+      if (String(input).includes(PREVIEW)) await preview.promise
+      return answer(input, init)
+    })
+    await ready()
+    return { chat, preview, box: transcript() }
+  }
+
+  it('leaves a user who scrolled up where they are', async () => {
+    const { chat, box } = await setupLate()
+    await send('hello')
+    box.userScrollsTo(100)
+    box.grow(500)
+    chat.release()
+    await screen.findByText('real answer')
+    expect(box.top()).toBe(100)
+  })
+
+  it('follows for a user at the bottom and after sending again', async () => {
+    const { chat, box } = await setupLate()
+    await send('hello')
+    expect(box.top()).toBe(800)
+    box.grow(500)
+    chat.release()
+    await screen.findByText('real answer')
+    expect(box.top()).toBe(1300)
+    box.userScrollsTo(100)
+    await send('again')
+    expect(box.top()).toBe(1300)
+  })
+
+  it('keeps the end in view when the preview arrives late', async () => {
+    const { chat, preview, box } = await setupLate()
+    await userEvent.click(toggle())
+    await send('hello')
+    chat.release()
+    await screen.findByText('real answer')
+    box.grow(300)
+    preview.release()
+    await screen.findByTestId('pii-preview')
+    expect(box.top()).toBe(1100)
+  })
 })

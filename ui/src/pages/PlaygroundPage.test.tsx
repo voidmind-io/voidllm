@@ -113,9 +113,6 @@ function getModelSelect(): HTMLElement {
 describe('PlaygroundPage — default tab and model selection', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
-    // jsdom does not implement scrollIntoView; PlaygroundPage calls it on
-    // every chat history update.
-    Element.prototype.scrollIntoView = vi.fn()
   })
 
   it('activates the first available tab once models load', async () => {
@@ -321,7 +318,6 @@ describe('PlaygroundPage - attachments', () => {
 
   beforeEach(() => {
     vi.restoreAllMocks()
-    Element.prototype.scrollIntoView = vi.fn()
     gate = null
     imgSize = { width: 64, height: 64 }
     vi.stubGlobal('Image', FakeImage)
@@ -752,7 +748,6 @@ describe('PlaygroundPage - attachments', () => {
 describe('PlaygroundPage - pattern entries', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
-    Element.prototype.scrollIntoView = vi.fn()
   })
 
   const PATTERN_MODELS: MockAvailableModel[] = [{ name: 'claude-*', type: 'chat', pattern: true }]

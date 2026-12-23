@@ -160,7 +160,7 @@ function InviteUserDialog({ open, onClose, orgId }: InviteUserDialogProps) {
 
   if (inviteLink !== null) {
     return (
-      <Dialog open={open} onClose={handleClose} title="Invite Sent">
+      <Dialog open={open} onClose={handleClose} title="Invite Sent" dismissible={false}>
         <div className="space-y-4">
           <p className="text-sm text-text-secondary">
             Share this invite link with{' '}
@@ -329,7 +329,7 @@ export default function OrgDetailMembersTab() {
       </div>
 
       {/* Stat cards */}
-      <div className="grid grid-cols-2 gap-4 mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
         <StatCard
           label="Total Members"
           value={totalMembers}
