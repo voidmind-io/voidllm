@@ -116,6 +116,11 @@ func (c *certReloader) load(stamp [2]fileStamp) error {
 		return fmt.Errorf("load certificate pair: %w", err)
 	}
 	c.cert = &cert
+	// Only a warning: a mounted Kubernetes secret has mode 0644 by default.
+	if info, err := os.Stat(c.keyFile); err == nil && info.Mode().Perm()&0o004 != 0 {
+		c.log.Warn("the TLS private key is readable by every user; restrict its mode, for a Kubernetes secret with defaultMode 0440",
+			slog.String("file", c.keyFile))
+	}
 	return nil
 }
 

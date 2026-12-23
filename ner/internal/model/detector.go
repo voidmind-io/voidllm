@@ -22,6 +22,14 @@ type Detector interface {
 	Close() error
 }
 
+// stopped returns the error of ctx when cfg asks Open to stop once ctx ends.
+func stopped(ctx context.Context, cfg Config) error {
+	if cfg.StopWhenCanceled {
+		return ctx.Err()
+	}
+	return nil
+}
+
 // ErrNoBackend is returned by Open when the binary was built without the
 // ONNX Runtime backend (build tag ORT with cgo).
 var ErrNoBackend = errors.New("built without the ONNX Runtime backend")

@@ -24,9 +24,11 @@ const (
 	// Product is the program name in the User-Agent of the heartbeat.
 	Product = "VoidLLM-NER"
 
-	keySetting = "license_jwt"
+	keySetting      = "license_jwt"
+	lastSentSetting = "heartbeat_last_sent"
 
-	// defaultCheckInterval is how often a change of the entitlement is logged.
+	// defaultCheckInterval is how often the entitlement and the license file
+	// are checked.
 	defaultCheckInterval = time.Minute
 	// defaultRetryInterval is how often the license server is asked while
 	// there is a key that does not entitle the helper.
@@ -37,8 +39,12 @@ const (
 type Config struct {
 	// Key is the configured license key, empty when none is configured.
 	Key string
-	// Store keeps the instance ID, the refreshed key and the time of the last
-	// heartbeat.
+	// Reload, when set, is asked at every check for the configured key, so
+	// that a changed license file acts without a restart. An error or an
+	// empty key keeps the license in force.
+	Reload func() (string, error)
+	// Store keeps the instance ID, the license key in force and the time of
+	// the last heartbeat.
 	Store license.SettingsReadWriter
 	// Version is the release of the helper.
 	Version string
@@ -48,26 +54,33 @@ type Config struct {
 	ServerURL string
 	// InitialDelay and ActivationDelay are passed to the heartbeat.
 	InitialDelay, ActivationDelay time.Duration
-	// CheckInterval and RetryInterval override how often the entitlement is
-	// checked and the server is asked again.
+	// CheckInterval and RetryInterval override how often the entitlement and
+	// the configured key are checked and the server is asked again.
 	CheckInterval, RetryInterval time.Duration
 }
 
 // License is the license of a running helper. It is safe for concurrent use.
 type License struct {
-	holder  *license.Holder
-	parent  atomic.Value // string
-	trigger chan struct{}
+	holder    *license.Holder
+	heartbeat *license.HeartbeatManager
+	parent    atomic.Value // string
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
-	stopHB func()
 	once   sync.Once
 }
 
-// Start picks the key that is in force, verifies it and starts the heartbeat
-// when there is a genuine key to present, expired or not. A missing or
-// unusable license is not an error: the helper then just is not entitled.
+// Start picks the key that is in force, verifies it, records it in the store
+// and starts the heartbeat when there is a genuine key to present, expired or
+// not. A missing or unusable license is not an error: the helper then just is
+// not entitled.
+//
+// The key in force is chosen as follows. Without a configured key the stored
+// one is used. A configured key of another license (token ID) replaces the
+// stored one; of two keys of the same license the one that expires later
+// wins. A configured value that is not a license key puts no key in force: the
+// stored key may belong to another license than the one the operator meant,
+// so it is not used in its place.
 func Start(ctx context.Context, cfg Config) (*License, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("licensing: a store is required")
@@ -93,39 +106,66 @@ func Start(ctx context.Context, cfg Config) (*License, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read stored license: %w", err)
 	}
-	key := choose(ctx, cfg.Key, stored, cfg.Log)
+	var key string
+	if cfg.Key != "" && !genuine(cfg.Key) {
+		cfg.Log.LogAttrs(ctx, slog.LevelError,
+			"the configured license key is not a valid key, name detection is not served until it is fixed; a stored key is not used in its place")
+	} else {
+		key = choose(ctx, cfg.Key, stored, cfg.Log)
+	}
+	// A replaced key must not come back when the configuration goes away.
+	if key != "" && key != stored {
+		if err := remember(ctx, cfg.Store, key); err != nil {
+			cfg.Log.LogAttrs(ctx, slog.LevelWarn, "failed to persist the license key", slog.String("error", err.Error()))
+		}
+	}
 
-	l := &License{holder: license.NewHolder(load(ctx, cfg, key)), trigger: make(chan struct{}, 1)}
+	l := &License{holder: license.NewHolder(load(ctx, cfg, key))}
 	l.parent.Store("")
+	l.heartbeat = license.NewHeartbeatManager(l.holder, license.HeartbeatConfig{
+		ServerURL:          cfg.ServerURL,
+		Log:                cfg.Log,
+		DB:                 cfg.Store,
+		InstanceID:         instanceID,
+		Version:            cfg.Version,
+		Product:            Product,
+		Kind:               Kind,
+		ParentInstanceID:   l.Parent,
+		IgnoreTrialBinding: true,
+		InitialDelay:       cfg.InitialDelay,
+		ActivationDelay:    cfg.ActivationDelay,
+	})
 	cfg.Log.LogAttrs(ctx, slog.LevelInfo, "license loaded",
 		slog.String("instance_id", instanceID),
 		slog.String("plan", l.holder.Load().Plan()),
 		slog.Bool("entitled", l.Entitled()),
 	)
-	if key != "" {
-		if !l.Entitled() {
-			l.askSoon()
-		}
-		l.stopHB = license.StartHeartbeat(l.holder, key, license.HeartbeatConfig{
-			ServerURL:          cfg.ServerURL,
-			Log:                cfg.Log,
-			DB:                 cfg.Store,
-			InstanceID:         instanceID,
-			Version:            cfg.Version,
-			Product:            Product,
-			Kind:               Kind,
-			ParentInstanceID:   l.Parent,
-			IgnoreTrialBinding: true,
-			InitialDelay:       cfg.InitialDelay,
-			ActivationDelay:    cfg.ActivationDelay,
-			Trigger:            l.trigger,
-		})
+	if l.Entitled() {
+		l.heartbeat.Ensure(ctx, key)
+	} else if key != "" {
+		l.heartbeat.Activated(ctx, key)
 	}
 	wctx, cancel := context.WithCancel(context.Background())
 	l.cancel = cancel
 	l.wg.Add(1)
-	go l.watch(wctx, cfg, key != "")
+	go l.watch(wctx, cfg)
 	return l, nil
+}
+
+// genuine reports whether key was issued by the license server, expired or
+// not.
+func genuine(key string) bool {
+	_, err := license.InspectKey(key)
+	return err == nil
+}
+
+// remember stores key as the key in force and lets the next heartbeat go out
+// even when one was sent recently.
+func remember(ctx context.Context, store license.SettingsReadWriter, key string) error {
+	return errors.Join(
+		store.SetSetting(ctx, keySetting, key),
+		store.SetSetting(ctx, lastSentSetting, ""),
+	)
 }
 
 // choose returns the key in force out of the configured and the stored one. A
@@ -207,44 +247,98 @@ func (l *License) Parent() string {
 	return id
 }
 
-// askSoon requests a heartbeat ahead of the schedule. It also clears the
-// marker that would otherwise skip it after a recent one.
-func (l *License) askSoon() {
-	select {
-	case l.trigger <- struct{}{}:
-	default:
-	}
-}
-
-// watch logs when the entitlement changes and asks the license server again
-// while there is a key without entitlement, for example after the server was
-// not reachable.
-func (l *License) watch(ctx context.Context, cfg Config, haveKey bool) {
+// watch applies a changed license file, logs when the entitlement changes and
+// asks the license server again while there is a key without entitlement, for
+// example after the server was not reachable.
+func (l *License) watch(ctx context.Context, cfg Config) {
 	defer l.wg.Done()
 	check := time.NewTicker(cfg.CheckInterval)
 	defer check.Stop()
 	retry := time.NewTicker(cfg.RetryInterval)
 	defer retry.Stop()
 	was := l.Entitled()
+	file := reloader{seen: cfg.Key}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-check.C:
+			if cfg.Reload != nil {
+				l.reload(ctx, cfg, &file)
+			}
 			if now := l.Entitled(); now != was {
 				was = now
 				if now {
-					cfg.Log.LogAttrs(ctx, slog.LevelInfo, "license is valid again, name detection is served")
+					cfg.Log.LogAttrs(ctx, slog.LevelInfo, "license is valid, name detection is served")
 				} else {
 					cfg.Log.LogAttrs(ctx, slog.LevelWarn, "license no longer covers this service, detect requests are refused")
 				}
 			}
 		case <-retry.C:
-			if haveKey && !l.Entitled() {
-				l.askSoon()
+			if key := l.holder.Key(); key != "" && !l.Entitled() {
+				l.heartbeat.Activated(ctx, key)
 			}
 		}
 	}
+}
+
+// reloader remembers what the license file last held.
+type reloader struct {
+	seen   string
+	failed bool
+}
+
+// reload puts a changed configured key in force, by the same rules as Start.
+// A file that cannot be read or holds no key, for example one that is just
+// being written, keeps the license in force.
+func (l *License) reload(ctx context.Context, cfg Config, file *reloader) {
+	configured, err := cfg.Reload()
+	if err != nil || configured == "" {
+		if !file.failed {
+			file.failed = true
+			reason := "it is empty"
+			if err != nil {
+				reason = err.Error()
+			}
+			cfg.Log.LogAttrs(ctx, slog.LevelWarn, "license file cannot be used, keeping the current license", slog.String("reason", reason))
+		}
+		return
+	}
+	file.failed = false
+	if configured == file.seen {
+		return
+	}
+	file.seen = configured
+	if !genuine(configured) {
+		cfg.Log.LogAttrs(ctx, slog.LevelWarn, "license file holds no valid key, keeping the current license")
+		return
+	}
+	stored, err := cfg.Store.GetSetting(ctx, keySetting)
+	if err != nil {
+		cfg.Log.LogAttrs(ctx, slog.LevelWarn, "failed to read the stored license", slog.String("error", err.Error()))
+		return
+	}
+	key := choose(ctx, configured, stored, cfg.Log)
+	if key == l.holder.Key() {
+		return
+	}
+	err = l.holder.Activate(load(ctx, cfg, key), key, func() error {
+		// The store keeps the value in memory when it cannot write it, so
+		// the key takes effect either way.
+		if err := remember(ctx, cfg.Store, key); err != nil {
+			cfg.Log.LogAttrs(ctx, slog.LevelWarn, "failed to persist the license key", slog.String("error", err.Error()))
+		}
+		return nil
+	})
+	if err != nil {
+		cfg.Log.LogAttrs(ctx, slog.LevelWarn, "failed to apply the changed license", slog.String("error", err.Error()))
+		return
+	}
+	cfg.Log.LogAttrs(ctx, slog.LevelInfo, "license file changed",
+		slog.String("plan", l.holder.Load().Plan()),
+		slog.Bool("entitled", l.Entitled()),
+	)
+	l.heartbeat.Activated(ctx, key)
 }
 
 // Close stops the heartbeat and waits for it. It is safe to call more than
@@ -253,8 +347,6 @@ func (l *License) Close() {
 	l.once.Do(func() {
 		l.cancel()
 		l.wg.Wait()
-		if l.stopHB != nil {
-			l.stopHB()
-		}
+		l.heartbeat.Stop()
 	})
 }

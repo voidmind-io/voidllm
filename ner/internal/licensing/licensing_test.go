@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -397,8 +398,159 @@ func TestEndedTrialStaysEnded(t *testing.T) {
 		t.Fatal("revoked trial still entitles")
 	}
 	f.lic.Close()
-	if start(t, newServer(t, active()), store, key).lic.Entitled() {
-		t.Error("revoked trial came back after a restart")
+
+	// The server answers the next check with a key of the same trial.
+	fresh := sign.key("trial-1", 720*time.Hour, enterprise, func(c *license.LicenseClaims) { c.Trial = true })
+	srv := newServer(t, map[string]string{"status": "active", "key": fresh})
+	for range len(store.handled) {
+		<-store.handled
+	}
+	again := start(t, srv, store, key)
+	if again.lic.Entitled() {
+		t.Fatal("revoked trial came back after a restart")
+	}
+	store.wait(t)
+	if again.lic.Entitled() || store.get("license_jwt") == fresh {
+		t.Errorf("a refresh brought the ended trial back: %s", again.logs)
+	}
+}
+
+func TestReplacedKeyDoesNotComeBack(t *testing.T) {
+	sign := newSigner(t)
+	old := sign.key("old", 720*time.Hour, enterprise)
+	replacement := sign.key("new", 240*time.Hour, enterprise)
+	store := newMemory()
+	start(t, newServer(t, active()), store, old).lic.Close()
+	if store.get("license_jwt") != old {
+		t.Fatal("the key in force is not stored")
+	}
+	// A heartbeat went out moments ago: the new key must not wait for it.
+	if err := store.SetSetting(context.Background(), "heartbeat_last_sent", time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	srv := newServer(t, active())
+	f := start(t, srv, store, replacement)
+	if store.get("license_jwt") != replacement {
+		t.Error("the replacement is not stored")
+	}
+	if got := srv.next(t).Key; got != replacement {
+		t.Error("another key was presented")
+	}
+	f.lic.Close()
+
+	// The configuration is removed: the replacement stays, not the old one.
+	srv = newServer(t, active())
+	start(t, srv, store, "").lic.Close()
+	if store.get("license_jwt") != replacement {
+		t.Error("the replaced key came back")
+	}
+}
+
+func TestMalformedConfiguredKey(t *testing.T) {
+	sign := newSigner(t)
+	stored := sign.key("a", 720*time.Hour, enterprise)
+	store := newMemory()
+	if err := store.SetSetting(context.Background(), "license_jwt", stored); err != nil {
+		t.Fatal(err)
+	}
+	srv := newServer(t, active())
+	f := start(t, srv, store, "not-a-license")
+	if f.lic.Entitled() {
+		t.Error("a stored key took the place of a malformed one")
+	}
+	if !strings.Contains(f.logs.String(), `"level":"ERROR"`) || !strings.Contains(f.logs.String(), "not a valid key") {
+		t.Errorf("log = %s", f.logs)
+	}
+	f.lic.Close()
+	if store.get("license_jwt") != stored || len(srv.requests) != 0 {
+		t.Error("the stored key was changed or sent")
+	}
+}
+
+// file stands in for the license file.
+type file struct {
+	mu      sync.Mutex
+	content string
+	err     error
+	reads   chan struct{}
+}
+
+func (f *file) read() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	select {
+	case f.reads <- struct{}{}:
+	default:
+	}
+	return f.content, f.err
+}
+
+// settle changes the file and waits until the change was dealt with: the
+// second read after it starts only when the first was processed.
+func (f *file) settle(t *testing.T, content string, err error) {
+	t.Helper()
+	f.mu.Lock()
+	f.content, f.err = content, err
+	for len(f.reads) > 0 {
+		<-f.reads
+	}
+	f.mu.Unlock()
+	for range 2 {
+		select {
+		case <-f.reads:
+		case <-time.After(wait):
+			t.Fatal("the license file is not read again")
+		}
+	}
+}
+
+func TestChangedLicenseFile(t *testing.T) {
+	sign := newSigner(t)
+	valid := sign.key("a", 720*time.Hour, enterprise)
+	olderOfSame := sign.key("a", 240*time.Hour, pro)
+	other := sign.key("b", 240*time.Hour, pro)
+
+	disk := &file{err: errors.New("no such file"), reads: make(chan struct{}, 1)}
+	store := newMemory()
+	srv := newServer(t, active())
+	f := start(t, srv, store, "", func(c *Config) { c.Reload, c.CheckInterval = disk.read, 2*time.Millisecond })
+	disk.settle(t, "", errors.New("no such file"))
+	if f.lic.Entitled() {
+		t.Fatal("entitled without a key")
+	}
+
+	disk.settle(t, valid, nil)
+	if !f.lic.Entitled() || store.get("license_jwt") != valid {
+		t.Fatalf("the new key is not in force: %s", f.logs)
+	}
+	if got := srv.next(t).Key; got != valid {
+		t.Error("the new key was not presented")
+	}
+
+	// Being written, emptied or gone: the license stays.
+	for name, state := range map[string]struct {
+		content string
+		err     error
+	}{
+		"half written": {valid[:len(valid)/2], nil},
+		"empty":        {"", nil},
+		"gone":         {"", errors.New("gone")},
+	} {
+		disk.settle(t, state.content, state.err)
+		if !f.lic.Entitled() || store.get("license_jwt") != valid {
+			t.Fatalf("%s: the license was lost: %s", name, f.logs)
+		}
+	}
+
+	// The rules of the start apply: an older key of the same license loses,
+	// a key of another license wins.
+	disk.settle(t, olderOfSame, nil)
+	if !f.lic.Entitled() || store.get("license_jwt") != valid {
+		t.Errorf("an older key replaced a newer one of the same license: %s", f.logs)
+	}
+	disk.settle(t, other, nil)
+	if f.lic.Entitled() || store.get("license_jwt") != other {
+		t.Errorf("the other license is not in force: %s", f.logs)
 	}
 }
 

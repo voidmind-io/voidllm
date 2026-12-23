@@ -39,6 +39,9 @@ func openBackend(ctx context.Context, cfg Config, onnxRel string) (*backend, err
 		return nil, errors.Join(err, sess.Destroy())
 	}
 	for i := range cfg.Workers {
+		if err := stopped(ctx, cfg); err != nil {
+			return fail(err)
+		}
 		path := cfg.Dir + strings.Repeat("/", i)
 		name := fmt.Sprintf("ner-%d", i)
 		switch cfg.Kind {

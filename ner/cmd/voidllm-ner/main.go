@@ -69,6 +69,9 @@ func dispatch(args []string, stdout io.Writer, log *slog.Logger) error {
 	case "healthcheck":
 		return runHealthcheck(args[1:], os.Getenv)
 	case "version":
+		if len(args) > 1 {
+			return errors.New("version takes no arguments")
+		}
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
 			return fmt.Errorf("write version: %w", err)
 		}

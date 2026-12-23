@@ -1,6 +1,11 @@
 // Package state is the small store of serve mode: a few string settings in
 // one JSON file. It implements license.SettingsReadWriter. A store that cannot
 // use its directory keeps the settings in memory, so the helper always starts.
+//
+// The data directory belongs to one helper alone. Another process that can
+// write there can replace the downloaded model, the lock and the state; that
+// is outside the threat model. This also holds on a network file system, where
+// the lock may not work and so does not keep a second helper out.
 package state
 
 import (
@@ -43,14 +48,18 @@ type Store struct {
 	// dir is empty for a store that lives in memory only.
 	dir  string
 	lock *os.File
+	// rename moves a written file into place. Tests replace it to interrupt a
+	// write.
+	rename func(oldpath, newpath string) error
 }
 
-// Open reads the state in dir and locks it against other processes. When dir
-// is missing, cannot be written to or is locked, one warning is logged and the
-// returned store keeps everything in memory. A file that cannot be parsed or
-// is too large is renamed to CorruptFileName and the store starts empty.
+// Open reads the state in dir and locks it against other processes. A missing
+// dir is created when its parent exists. When dir cannot be created or written
+// to, or is locked, one warning is logged and the returned store keeps
+// everything in memory. A file that cannot be parsed or is too large is
+// renamed to CorruptFileName and the store starts empty.
 func Open(dir string, log *slog.Logger) *Store {
-	s := &Store{values: map[string]string{}}
+	s := &Store{values: map[string]string{}, rename: os.Rename}
 	if err := s.open(dir, log); err != nil {
 		log.LogAttrs(context.Background(), slog.LevelWarn,
 			"data directory is not usable, state is kept in memory only and lost at restart; mount a writable volume there",
@@ -68,6 +77,15 @@ func (s *Store) Persistent() bool {
 }
 
 func (s *Store) open(dir string, log *slog.Logger) (err error) {
+	// Only the last element is created: a missing parent is more likely a
+	// wrong path or an absent volume than a directory to make.
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		// An existing directory on a read-only file system also fails to be
+		// created; what is there is judged below.
+		if _, serr := os.Stat(dir); serr != nil {
+			return fmt.Errorf("create: %w", err)
+		}
+	}
 	info, err := os.Stat(dir)
 	if err != nil {
 		return fmt.Errorf("stat: %w", err)
@@ -231,7 +249,7 @@ func (s *Store) save() (err error) {
 	if err := errors.Join(werr, tmp.Close()); err != nil {
 		return fmt.Errorf("write state file: %w", err)
 	}
-	if err := os.Rename(tmp.Name(), filepath.Join(s.dir, FileName)); err != nil {
+	if err := s.rename(tmp.Name(), filepath.Join(s.dir, FileName)); err != nil {
 		return fmt.Errorf("replace state file: %w", err)
 	}
 	renamed = true

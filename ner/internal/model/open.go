@@ -56,6 +56,9 @@ type Config struct {
 	// before and after the inference sessions are created, so files swapped
 	// after the caller checked them are not loaded. Empty disables the check.
 	ExpectSHA256 string
+	// StopWhenCanceled makes Open give up, between the steps it can, once its
+	// context ends. Creating one inference session cannot be interrupted.
+	StopWhenCanceled bool
 }
 
 // Loaded is an opened model.
@@ -243,6 +246,11 @@ func Open(ctx context.Context, cfg Config) (*Loaded, error) {
 	rel, err := filepath.Rel(cfg.Dir, onnxPath)
 	if err != nil {
 		return nil, fmt.Errorf("relative onnx path: %w", err)
+	}
+	// Hashing a large model takes a while: look again before the runtime
+	// starts.
+	if err := stopped(ctx, cfg); err != nil {
+		return nil, err
 	}
 	be, err := openBackend(ctx, cfg, rel)
 	if err != nil {

@@ -64,7 +64,11 @@ func runHealthcheck(args []string, lookup func(string) string) error {
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
 	}
-	resp, err := (&http.Client{Transport: transport}).Do(req)
+	// A redirect is not an answer of the helper: it is reported as its status.
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("health check: %w", err)
 	}

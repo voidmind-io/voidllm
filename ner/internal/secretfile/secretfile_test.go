@@ -56,19 +56,26 @@ func TestRead(t *testing.T) {
 	}
 }
 
-// A file of another user is refused. Only root can create such a file.
-func TestForeignOwner(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Skip("needs root to create a file of another user")
-	}
-	p := filepath.Join(t.TempDir(), "f")
-	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chown(p, 4242, 4242); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Read(p, 10, OwnerRootOrSelf); err == nil {
-		t.Error("want error")
+func TestCheck(t *testing.T) {
+	const self, other = 101, 4242
+	for name, tc := range map[string]struct {
+		mode  os.FileMode
+		uid   int
+		owner Owner
+		ok    bool
+	}{
+		"own, group writable":      {0o660, self, OwnerRootOrSelf, true},
+		"secret mount":             {0o644, 0, OwnerRootOrSelf, true},
+		"root, group writable":     {0o664, 0, OwnerRootOrSelf, false},
+		"root, world writable":     {0o646, 0, OwnerRootOrSelf, false},
+		"own, world writable":      {0o602, self, OwnerRootOrSelf, false},
+		"foreign":                  {0o600, other, OwnerRootOrSelf, false},
+		"foreign key":              {0o644, other, OwnerAny, true},
+		"foreign, group writable":  {0o660, other, OwnerAny, false},
+		"foreign, world writeable": {0o666, other, OwnerAny, false},
+	} {
+		if err := check(tc.mode, tc.uid, self, tc.owner); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

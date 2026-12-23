@@ -109,6 +109,8 @@ func newFixture(t *testing.T) *fixture {
 			return modelstore.ResolvedModel{ID: m.ID, Dir: filepath.Join(o.CacheDir, m.ID), ONNXFile: m.ONNXFile, Kind: m.Kind, ModelSHA256: m.ModelSHA256}, nil
 		},
 		modelBackoff: time.Millisecond,
+		modelAlarm:   time.Hour,
+		loadDrain:    time.Second,
 	}
 	f.deps.license.ServerURL = "http://127.0.0.1:1"
 	f.deps.license.InitialDelay = time.Millisecond
@@ -357,8 +359,8 @@ func TestServeRefusesToStart(t *testing.T) {
 			f.env[licenseEnv] = "x"
 			f.args = append(f.args, "-license-file", "/dev/null")
 		},
-		"missing license file": func(f *fixture) { f.args = append(f.args, "-license-file", "/nonexistent") },
-		"unknown model":        func(f *fixture) { f.args = append(f.args, "-model", "nope") },
+		"unreadable license file": func(f *fixture) { f.args = append(f.args, "-license-file", "/") },
+		"unknown model":           func(f *fixture) { f.args = append(f.args, "-model", "nope") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -390,12 +392,166 @@ func TestModelIsRetriedWhileProbesAnswer(t *testing.T) {
 		}
 		return ok(ctx, m, o)
 	}
+	// Every attempt after the first waits until the test has probed.
+	entered, resume := make(chan int32), make(chan struct{})
+	flaky := f.deps.resolve
+	f.deps.resolve = func(ctx context.Context, m modelstore.Model, o modelstore.FetchOptions) (modelstore.ResolvedModel, error) {
+		if n := attempts.Load(); n > 0 {
+			select {
+			case entered <- n:
+				<-resume
+			case <-ctx.Done():
+				return modelstore.ResolvedModel{}, ctx.Err()
+			}
+		}
+		return flaky(ctx, m, o)
+	}
+	f.env[licenseEnv] = licenseKey(t, license.FeatureSSOOIDC)
 	f.args = append(f.args, "-listen", "127.0.0.1:0", "-registry", "mirror.example:5000")
-	f.start()
+	r := f.start()
+	c := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: wait}
+	url := "http://" + r.addr.String()
+	for retry := 1; retry <= 2; retry++ {
+		select {
+		case <-entered:
+		case <-time.After(wait):
+			t.Fatal("the model was not fetched again")
+		}
+		if code, _ := call(t, c, http.MethodGet, url+"/healthz", ""); code != 200 {
+			t.Errorf("healthz during retry %d = %d", retry, code)
+		}
+		if code, body := call(t, c, http.MethodGet, url+"/readyz", ""); code != 503 || body != `{"status":"loading"}` {
+			t.Errorf("readyz during retry %d = %d %s", retry, code, body)
+		}
+		if code, body := call(t, c, http.MethodPost, url+"/v1/detect", testToken); code != 503 || body != `{"error":"loading"}` {
+			t.Errorf("detect during retry %d = %d %s", retry, code, body)
+		}
+		resume <- struct{}{}
+	}
 	select {
 	case <-f.opened:
 	case <-time.After(wait):
 		t.Fatal("model not opened after the registry came back")
+	}
+	if strings.Contains(f.logs.String(), `"level":"ERROR"`) {
+		t.Errorf("a short outage is not an error: %s", f.logs)
+	}
+}
+
+func TestLongModelOutageIsAnError(t *testing.T) {
+	f := newFixture(t)
+	attempts := make(chan struct{}, 100)
+	f.deps.resolve = func(context.Context, modelstore.Model, modelstore.FetchOptions) (modelstore.ResolvedModel, error) {
+		select {
+		case attempts <- struct{}{}:
+		default:
+		}
+		return modelstore.ResolvedModel{}, modelstore.ErrRegistry
+	}
+	f.deps.modelAlarm = 0
+	f.args = append(f.args, "-listen", "127.0.0.1:0")
+	r := f.start()
+	for range 2 {
+		select {
+		case <-attempts:
+		case <-time.After(wait):
+			t.Fatal("no retry")
+		}
+	}
+	r.stop(t)
+	if !strings.Contains(f.logs.String(), `"level":"ERROR","msg":"model is not available yet, trying again"`) {
+		t.Errorf("log = %s", f.logs)
+	}
+}
+
+func TestStopDuringAnUninterruptibleLoadIsClean(t *testing.T) {
+	f := newFixture(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	f.deps.open = func(context.Context, model.Config) (*model.Loaded, error) {
+		close(entered)
+		<-release
+		return nil, errors.New("finished too late")
+	}
+	f.deps.loadDrain = 10 * time.Millisecond
+	f.args = append(f.args, "-listen", "127.0.0.1:0")
+	r := f.start()
+	select {
+	case <-entered:
+	case <-time.After(wait):
+		t.Fatal("model not opened")
+	}
+	r.stop(t) // fails the test when serve returns an error
+	if !strings.Contains(f.logs.String(), "abandoning it") {
+		t.Errorf("log = %s", f.logs)
+	}
+}
+
+func TestStopAfterTheDownloadDoesNotOpenTheModel(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	resolve := f.deps.resolve
+	f.deps.resolve = func(c context.Context, m modelstore.Model, o modelstore.FetchOptions) (modelstore.ResolvedModel, error) {
+		cancel()
+		return resolve(c, m, o)
+	}
+	f.args = append(f.args, "-listen", "127.0.0.1:0")
+	if err := serve(ctx, f.args, f.deps, slog.New(slog.DiscardHandler)); err != nil {
+		t.Errorf("serve: %v", err)
+	}
+	if len(f.opened) != 0 {
+		t.Error("the model was opened after the stop")
+	}
+}
+
+func TestLicenseFileIsReadAgain(t *testing.T) {
+	f := newFixture(t)
+	close(f.release)
+	key := licenseKey(t, license.FeatureSSOOIDC)
+	file := filepath.Join(t.TempDir(), "license")
+	f.deps.license.CheckInterval = 5 * time.Millisecond
+	f.args = append(f.args, "-listen", "127.0.0.1:0", "-license-file", file)
+	r := f.start()
+	c := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: wait}
+	url := "http://" + r.addr.String() + "/readyz"
+	if code, body := call(t, c, http.MethodGet, url, ""); code != 503 || body != `{"status":"license_required"}` {
+		t.Fatalf("readyz without the file = %d %s", code, body)
+	}
+	if err := os.WriteFile(file, []byte(key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	until(t, c, url, 200)
+	r.stop(t)
+	if strings.Contains(f.logs.String(), key) {
+		t.Error("the license key was logged")
+	}
+}
+
+func TestRestrictDir(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	mode := func() os.FileMode {
+		info, err := os.Stat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Mode().Perm()
+	}
+	if err := restrictDir(link); err == nil || mode() != 0o770 {
+		t.Errorf("a symlink was followed: %v, mode %o", err, mode())
+	}
+	if err := restrictDir(target); err != nil || mode() != 0o700 {
+		t.Errorf("restrictDir: %v, mode %o", err, mode())
 	}
 }
 
@@ -479,7 +635,12 @@ func TestHealthcheckFailures(t *testing.T) {
 	none := func(string) string { return "" }
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }))
 	defer srv.Close()
+	ok := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ok.Close()
+	redirect := httptest.NewServer(http.RedirectHandler(ok.URL, http.StatusFound))
+	defer redirect.Close()
 	for name, args := range map[string][]string{
+		"redirect":         {"-listen", strings.TrimPrefix(redirect.URL, "http://")},
 		"nothing to check": {},
 		"both":             {"-socket", "/s", "-listen", ":1"},
 		"no such socket":   {"-socket", "/nonexistent.sock"},
@@ -496,6 +657,9 @@ func TestDispatch(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	if err := dispatch([]string{"version"}, &out, log); err != nil || out.String() != version+"\n" {
 		t.Errorf("version = %q, %v", out.String(), err)
+	}
+	if err := dispatch([]string{"version", "extra"}, &out, log); err == nil {
+		t.Error("version with an argument must fail")
 	}
 	// Anything else is the invocation by VoidLLM, which takes no arguments
 	// without a flag name.

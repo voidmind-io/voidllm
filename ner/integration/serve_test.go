@@ -23,8 +23,8 @@ func serveEnv(extra ...string) []string {
 }
 
 // startServe starts the command in its own process group, stops it at the end of the
-// test and returns its stderr.
-func startServe(t *testing.T, env []string, args ...string) *lockedBuffer {
+// test and returns its stderr and a function that stops it earlier.
+func startServe(t *testing.T, env []string, args ...string) (*lockedBuffer, func()) {
 	t.Helper()
 	stderr := &lockedBuffer{}
 	cmd := exec.Command(args[0], args[1:]...)
@@ -36,7 +36,7 @@ func startServe(t *testing.T, env []string, args ...string) *lockedBuffer {
 	}
 	h := &helper{t: t, cmd: cmd}
 	t.Cleanup(h.stop)
-	return stderr
+	return stderr, h.stop
 }
 
 // awaitLog waits until the helper logged msg.
@@ -84,7 +84,7 @@ func TestNoEgressServe(t *testing.T) {
 	})
 	socket := filepath.Join(dir, "s", "ner.sock")
 	trace := filepath.Join(dir, "trace.txt")
-	stderr := startServe(t, serveEnv(),
+	stderr, _ := startServe(t, serveEnv(),
 		unshare, "-rn", strace, "-f", "-qq", "-e", "trace=network", "-o", trace,
 		binary, "serve", "-socket", socket, "-data-dir", dir, "-model-dir", m.dir, "-onnx", m.onnx,
 		"-ort-dir", ort, "-workers", "1", "-threads", "2")
@@ -126,7 +126,7 @@ func TestServeDownloadGoesToTheRegistryOnly(t *testing.T) {
 	}))
 	defer proxy.Close()
 	dir := t.TempDir()
-	startServe(t, serveEnv("HTTPS_PROXY="+proxy.URL, "HTTP_PROXY="+proxy.URL),
+	_, stop := startServe(t, serveEnv("HTTPS_PROXY="+proxy.URL, "HTTP_PROXY="+proxy.URL),
 		binary, "serve", "-listen", "127.0.0.1:0", "-data-dir", dir, "-registry", "mirror.invalid")
 	select {
 	case got := <-asked:
@@ -136,6 +136,9 @@ func TestServeDownloadGoesToTheRegistryOnly(t *testing.T) {
 	case <-time.After(time.Minute):
 		t.Fatal("no download attempt")
 	}
+	// Everything the helper asks for until it has exited counts.
+	stop()
+	proxy.Close()
 	for len(asked) > 0 {
 		if got := <-asked; got != "CONNECT mirror.invalid:443" {
 			t.Errorf("the helper asked for %q", got)

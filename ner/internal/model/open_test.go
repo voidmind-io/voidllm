@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -177,5 +178,24 @@ func TestOpenRefusesUnexpectedModelHash(t *testing.T) {
 	cfg.ExpectSHA256 = "not-hex"
 	if _, err = Open(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "expected model hash") {
 		t.Fatalf("Open with a malformed expected hash = %v", err)
+	}
+}
+
+func TestOpenStopsWhenCanceled(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "model.onnx"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cfg := Config{Dir: dir, Kind: KindTokCls, Workers: 1, Threads: 1, ChunkTokens: 400, OverlapTokens: 64, ORTDir: dir}
+	cfg.StopWhenCanceled = true
+	if _, err := Open(ctx, cfg); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v", err)
+	}
+	// Without it, as in managed mode, the context does not end the load.
+	cfg.StopWhenCanceled = false
+	if _, err := Open(ctx, cfg); errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v", err)
 	}
 }

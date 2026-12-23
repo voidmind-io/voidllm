@@ -3,6 +3,7 @@ package state
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -143,7 +144,7 @@ func TestUnusableDirectoryKeepsMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]string{
-		"missing":   filepath.Join(t.TempDir(), "nope"),
+		"no parent": filepath.Join(t.TempDir(), "no", "data"),
 		"not a dir": file,
 		"locked":    locked,
 	}
@@ -162,8 +163,58 @@ func TestUnusableDirectoryKeepsMemory(t *testing.T) {
 			}
 		})
 	}
-	if _, err := os.Stat(cases["missing"]); !os.IsNotExist(err) {
-		t.Error("a missing directory must not be created")
+	if _, err := os.Stat(filepath.Dir(cases["no parent"])); !os.IsNotExist(err) {
+		t.Error("missing parents must not be created")
+	}
+}
+
+func TestMissingDirectoryIsCreated(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	s, logs := open(t, dir)
+	set(t, s, "k", "v")
+	info, err := os.Stat(dir)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("directory: %v %v", info, err)
+	}
+	if !s.Persistent() || warnings(logs) != 0 {
+		t.Errorf("persistent = %v, log: %s", s.Persistent(), logs)
+	}
+}
+
+// A write that fails after the new file is complete but before it replaces the
+// old one leaves the old state on disk and nothing else behind.
+func TestInterruptedWriteKeepsTheOldFile(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := open(t, dir)
+	set(t, s, "k", "old")
+	var written string
+	s.rename = func(tmp, _ string) error {
+		data, err := os.ReadFile(tmp)
+		if err != nil {
+			return err
+		}
+		written = string(data)
+		return errors.New("interrupted")
+	}
+	if err := s.SetSetting(context.Background(), "k", "new"); err == nil {
+		t.Fatal("want error")
+	}
+	if written != `{"k":"new"}` {
+		t.Errorf("the new file held %q before the rename", written)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil || string(data) != `{"k":"old"}` {
+		t.Errorf("file = %s, %v", data, err)
+	}
+	if left, err := filepath.Glob(filepath.Join(dir, ".state-*")); err != nil || len(left) != 0 {
+		t.Errorf("temporary files left: %v %v", left, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := open(t, dir)
+	if got := get(t, again, "k"); got != "old" {
+		t.Errorf("after a restart = %q", got)
 	}
 }
 

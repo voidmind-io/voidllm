@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -46,6 +47,9 @@ const (
 	// loadDrainTimeout bounds the wait for the model loader at shutdown.
 	loadDrainTimeout = 10 * time.Second
 	maxModelBackoff  = 5 * time.Minute
+	// modelAlarmAfter is how long a download may fail before it is logged as
+	// an error and not only as a warning.
+	modelAlarmAfter = 30 * time.Minute
 )
 
 type serveOptions struct {
@@ -71,6 +75,9 @@ type serveDeps struct {
 	onListen func(net.Addr)
 	// modelBackoff is the wait before the second attempt to fetch a model.
 	modelBackoff time.Duration
+	// modelAlarm and loadDrain stand for modelAlarmAfter and
+	// loadDrainTimeout.
+	modelAlarm, loadDrain time.Duration
 }
 
 func productionDeps() serveDeps {
@@ -79,6 +86,8 @@ func productionDeps() serveDeps {
 		open:         model.Open,
 		resolve:      modelstore.Resolve,
 		modelBackoff: 5 * time.Second,
+		modelAlarm:   modelAlarmAfter,
+		loadDrain:    loadDrainTimeout,
 	}
 }
 
@@ -119,8 +128,8 @@ func parseServeFlags(args []string, lookup func(string) string) (serveOptions, e
 	fs.StringVar(&o.tlsCert, "tls-cert", "", "PEM certificate file; required unless -listen is a loopback address")
 	fs.StringVar(&o.tlsKey, "tls-key", "", "PEM key file of the certificate")
 	fs.StringVar(&o.tokenFile, "token-file", "", "file holding the bearer token (alternative to "+tokenEnv+")")
-	fs.StringVar(&o.licenseFile, "license-file", "", "file holding the license key (alternative to "+licenseEnv+")")
-	fs.StringVar(&o.dataDir, "data-dir", defaultDataDir, "directory for state and downloaded models")
+	fs.StringVar(&o.licenseFile, "license-file", "", "file holding the license key, read again while running (alternative to "+licenseEnv+", which needs a restart to change)")
+	fs.StringVar(&o.dataDir, "data-dir", defaultDataDir, "directory for state and downloaded models; it must belong to this helper alone")
 	fs.StringVar(&o.modelID, "model", "", "catalog model id (default: "+modelstore.DefaultModelID+")")
 	fs.StringVar(&o.registry, "registry", "", "registry host that mirrors the catalog models")
 	fs.StringVar(&o.modelDir, "model-dir", "", "local model directory (alternative to -model)")
@@ -227,6 +236,30 @@ func readToken(lookup func(string) string, file string) ([]byte, error) {
 	return []byte(token), nil
 }
 
+// readLicense returns the configured license key. A license file that does not
+// exist yet, for example an optional secret, is not an error: it is read again
+// while the helper runs.
+func readLicense(lookup func(string) string, file string, log *slog.Logger) (string, error) {
+	key, err := readSecret(lookup, licenseEnv, file, maxLicenseBytes)
+	if file != "" && errors.Is(err, fs.ErrNotExist) {
+		log.LogAttrs(context.Background(), slog.LevelWarn, "license file does not exist yet", slog.String("file", file))
+		return "", nil
+	}
+	return key, err
+}
+
+// licenseReloader returns what reads the license file again, or nil without a
+// file.
+func licenseReloader(file string) func() (string, error) {
+	if file == "" {
+		return nil
+	}
+	return func() (string, error) {
+		data, err := secretfile.Read(file, maxLicenseBytes, secretfile.OwnerRootOrSelf)
+		return strings.TrimSpace(string(data)), err
+	}
+}
+
 // serve runs the helper as a service of its own until ctx ends.
 func serve(ctx context.Context, args []string, deps serveDeps, log *slog.Logger) (err error) {
 	o, err := parseServeFlags(args, deps.lookupEnv)
@@ -248,7 +281,7 @@ func serve(ctx context.Context, args []string, deps serveDeps, log *slog.Logger)
 	if err != nil {
 		return err
 	}
-	key, err := readSecret(deps.lookupEnv, licenseEnv, o.licenseFile, maxLicenseBytes)
+	key, err := readLicense(deps.lookupEnv, o.licenseFile, log)
 	if err != nil {
 		return fmt.Errorf("license: %w", err)
 	}
@@ -266,6 +299,7 @@ func serve(ctx context.Context, args []string, deps serveDeps, log *slog.Logger)
 
 	lcfg := deps.license
 	lcfg.Key, lcfg.Store, lcfg.Version, lcfg.Log = key, store, version, log
+	lcfg.Reload = licenseReloader(o.licenseFile)
 	lic, err := licensing.Start(ctx, lcfg)
 	if err != nil {
 		return err
@@ -351,8 +385,11 @@ func serve(ctx context.Context, args []string, deps serveDeps, log *slog.Logger)
 		select {
 		case r := <-loading:
 			result = &r
-		case <-time.After(loadDrainTimeout):
-			// The runtime is still loading; the process exit reclaims it.
+		case <-time.After(deps.loadDrain):
+			// Creating an inference session cannot be interrupted. A stop
+			// that was asked for stays a clean one; the process exit
+			// reclaims what the load holds.
+			log.LogAttrs(context.Background(), slog.LevelWarn, "model load cannot be interrupted, abandoning it")
 		}
 	}
 	if errors.Is(runErr, server.ErrHandlersRunning) || result == nil || result.loaded == nil {
@@ -386,12 +423,17 @@ func listen(o serveOptions, log *slog.Logger) (net.Listener, func() error, error
 // loadModel makes the model directory available and opens it.
 func loadModel(ctx context.Context, o serveOptions, catalog modelstore.Model, deps serveDeps, log *slog.Logger) (*model.Loaded, error) {
 	cfg := o.cfg
+	cfg.StopWhenCanceled = true
 	if o.modelDir != "" {
 		cfg.Dir = o.modelDir
 		return deps.open(ctx, cfg)
 	}
 	resolved, err := fetchModel(ctx, o, catalog, deps, log)
 	if err != nil {
+		return nil, err
+	}
+	// A stop that arrived during the download must not start the runtime.
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	cfg.Dir, cfg.ONNX = resolved.Dir, resolved.ONNXFile
@@ -413,19 +455,32 @@ func registryReason(err error) string {
 	return err.Error()
 }
 
+// restrictDir gives the directory at path mode 0700, without following a
+// symlink that may stand in its place.
+func restrictDir(path string) (err error) {
+	d, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return fmt.Errorf("open directory: %w", err)
+	}
+	defer func() { err = errors.Join(err, d.Close()) }()
+	if err := d.Chmod(0o700); err != nil {
+		return fmt.Errorf("set directory mode: %w", err)
+	}
+	return nil
+}
+
 // fetchModel resolves a catalog model into the data directory. It keeps trying
 // while the registry fails; other failures will not go away by waiting.
 func fetchModel(ctx context.Context, o serveOptions, catalog modelstore.Model, deps serveDeps, log *slog.Logger) (modelstore.ResolvedModel, error) {
 	cacheDir := filepath.Join(o.dataDir, modelsDirName)
 	// A volume mounted with a group (Kubernetes fsGroup) makes the directory
 	// group writable again at every start. The change fails for a directory
-	// that is missing or belongs to someone else, which Resolve reports.
-	if info, err := os.Lstat(cacheDir); err == nil && info.IsDir() && info.Mode().Perm() != 0o700 {
-		if err := os.Chmod(cacheDir, 0o700); err != nil {
-			log.LogAttrs(ctx, slog.LevelDebug, "cannot restrict the model directory", slog.String("error", err.Error()))
-		}
+	// that belongs to someone else or is a symlink, which Resolve judges.
+	if err := restrictDir(cacheDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.LogAttrs(ctx, slog.LevelDebug, "cannot restrict the model directory", slog.String("error", err.Error()))
 	}
 	delay := deps.modelBackoff
+	start := time.Now()
 	for {
 		resolved, err := deps.resolve(ctx, catalog, modelstore.FetchOptions{
 			CacheDir: cacheDir,
@@ -443,8 +498,12 @@ func fetchModel(ctx context.Context, o serveOptions, catalog modelstore.Model, d
 		case !errors.Is(err, modelstore.ErrRegistry) || ctx.Err() != nil:
 			return resolved, err
 		}
-		log.LogAttrs(ctx, slog.LevelWarn, "model is not available yet, trying again",
-			slog.Duration("delay", delay), slog.String("reason", registryReason(err)))
+		level, failing := slog.LevelWarn, time.Since(start)
+		if failing >= deps.modelAlarm {
+			level = slog.LevelError
+		}
+		log.LogAttrs(ctx, level, "model is not available yet, trying again",
+			slog.Duration("failing_for", failing), slog.Duration("delay", delay), slog.String("reason", registryReason(err)))
 		select {
 		case <-ctx.Done():
 			return resolved, ctx.Err()
