@@ -302,6 +302,9 @@ func (r *remoteBackend) reportFailure(client *Client, err error) {
 		r.refuse(client, reasonLoading)
 	case errors.Is(err, errWrongModel):
 		r.refuse(client, reasonWrongModel)
+	case errors.Is(err, errBusy):
+		// The helper is there and full: probing it would only add to that.
+		return
 	case errors.Is(err, errTransport):
 		if !r.suspect(client) {
 			return

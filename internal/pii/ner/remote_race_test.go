@@ -339,6 +339,45 @@ func TestRemoteService_MalformedSpansRefuseOneRequest(t *testing.T) {
 	checkFound(t, e)
 }
 
+// Many requests that a full service turns away cause no probe and no token
+// check, and the service stays ready. A broken connection still has it probed.
+func TestRemoteService_BusyDetectionDoesNotProbe(t *testing.T) {
+	t.Parallel()
+	// Neither interval passes during the test: any further probe or token
+	// check would come from a request.
+	e := startWith(t, 3*time.Second, func(o *ner.RemoteOptions) {
+		quiet(o)
+		o.ProbeTimeout = 3 * time.Second
+	})
+	e.waitState(t, ner.StateReady)
+	var probes atomic.Int32
+	e.fake.SetGate(func(path, _ string) {
+		if path == "/readyz" {
+			probes.Add(1)
+		}
+	})
+	e.fake.SetAnswer(detectAnswer(http.StatusServiceUnavailable, `{"error":"busy"}`))
+	checks := e.tokenChecks()
+
+	for wave := range 5 {
+		var wg sync.WaitGroup
+		for i := range 40 {
+			wg.Go(func() { e.refused(t, nil, fmt.Sprintf("busy text %d %d", wave, i)) })
+		}
+		wg.Wait()
+	}
+	if probes.Load() != 0 || e.tokenChecks() != checks {
+		t.Errorf("%d probes and %d token checks caused by busy answers", probes.Load(), e.tokenChecks()-checks)
+	}
+	if e.svc.State() != ner.StateReady {
+		t.Errorf("state = %s, reason %q", e.svc.State(), reason(e))
+	}
+
+	e.fake.Stop()
+	e.refused(t, nil, "a text after the service went away")
+	e.waitReason(t, "unreachable")
+}
+
 // A closed service serves and sends nothing, a request that was running while
 // it was closed included.
 func TestRemoteService_Close(t *testing.T) {

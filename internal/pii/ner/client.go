@@ -186,8 +186,13 @@ func refusal(status int, data []byte) error {
 		return errUnauthorized
 	case http.StatusServiceUnavailable:
 		var b statusBody
-		if err := json.Unmarshal(data, &b); err == nil && b.Error == loadingCode {
-			return errLoading
+		if err := json.Unmarshal(data, &b); err == nil {
+			switch b.Error {
+			case loadingCode:
+				return errLoading
+			case busyCode:
+				return errBusy
+			}
 		}
 	}
 	return nil
@@ -201,7 +206,8 @@ const textsRequiredCode = "texts_required"
 // room for another request.
 const busyCode = "busy"
 
-// errBusy marks a token check that a helper answered with busyCode.
+// errBusy marks a request that a helper answered with busyCode. It refuses
+// that request and is no failure of the helper.
 var errBusy = fmt.Errorf("%w: helper busy", errTransport)
 
 // checkToken sends a detection request without a text list, which a helper
@@ -229,8 +235,6 @@ func (c *Client) checkToken(ctx context.Context) error {
 	switch {
 	case resp.StatusCode == http.StatusUnprocessableEntity && decoded && b.Error == textsRequiredCode:
 		return nil
-	case resp.StatusCode == http.StatusServiceUnavailable && decoded && b.Error == busyCode:
-		return errBusy
 	}
 	if err := refusal(resp.StatusCode, data); err != nil {
 		return err

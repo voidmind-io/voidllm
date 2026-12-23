@@ -289,7 +289,9 @@ func (s *Supervisor) snapshot() (State, string) {
 // a failure at the transport level the instance loop probes the helper at once
 // and marks it down if the probe fails too. It never blocks.
 func (s *Supervisor) reportFailure(_ *Client, err error) {
-	if !errors.Is(err, errTransport) {
+	// A busy helper is there: a suspicion would probe it and could restart it
+	// under load.
+	if !errors.Is(err, errTransport) || errors.Is(err, errBusy) {
 		return
 	}
 	select {
