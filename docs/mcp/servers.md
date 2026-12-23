@@ -69,6 +69,19 @@ Every member can also add a server only for themselves (`POST /api/v1/me/mcp-ser
 
 Org admins and system admins can see that a personal server exists (alias, name, owner) and delete it, for example when a member leaves. They cannot read its URL or credentials or call it through the API. A personal server is removed automatically when its owner is removed from the org or deleted, and when the org is deleted. Administrators are trusted parties: because admins can issue keys for users, an admin could act as a user, which is the same trust model as the rest of the admin API.
 
+### Deleting servers
+
+Deleting a server, by itself or together with something else, deactivates it, clears its stored token and OAuth client secret, and removes its user connections, pending sign-ins, client registrations and cached tools. It cannot be restored.
+
+| Deleted | Servers removed with it |
+|---|---|
+| Organization | Its org, team and personal servers |
+| Team | The team's servers |
+| User | The user's personal servers |
+| Org membership | The member's personal servers in that org |
+
+Global servers are never removed this way. With audit logging enabled, each server removed with something else gets its own `delete` entry that names what was removed with it, by id.
+
 ## Access Control
 
 Global MCP servers are **closed by default** - organizations must explicitly grant access.

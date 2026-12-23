@@ -39,6 +39,8 @@ Each organization can configure its own Identity Provider through the UI:
 
 Per-org config overrides the global YAML config for that organization. This allows multi-tenant deployments where each customer uses their own IdP.
 
+Deleting an organization permanently removes its SSO configuration, including the stored client secret.
+
 ## Mixed Authentication
 
 SSO and local accounts work side by side. When OIDC is enabled, the login page shows both the email/password form and a "Sign in with SSO" button.

@@ -427,7 +427,7 @@ func (h *Handler) DeleteOrgMembership(c fiber.Ctx) error {
 		return apierror.Send(c, status, "forbidden", msg)
 	}
 
-	revoked, err := h.DB.DeleteOrgMembership(c.Context(), membershipID)
+	revoked, servers, err := h.DB.DeleteOrgMembership(c.Context(), membershipID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "org membership not found")
@@ -436,9 +436,7 @@ func (h *Handler) DeleteOrgMembership(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to delete org membership")
 	}
 
-	// The member's personal MCP servers were removed with the membership;
-	// evict them from the server and transport caches.
-	h.refreshMCPCaches(c.Context())
+	h.auditServersDeleted(c, "removed_with_membership", membershipID, servers)
 
 	// Evict every cached key the removed user owns in this org so they stop
 	// authenticating immediately instead of waiting for the next periodic
@@ -476,6 +474,8 @@ func (h *Handler) DeleteOrgMembership(c fiber.Ctx) error {
 	}
 
 	h.refreshKeyCaches(c.Context(), "delete org membership", auth.KeyInvalidationReload)
+	// The member's personal MCP servers were removed with the membership.
+	h.afterMCPServersDeleted(c.Context(), servers...)
 
 	return c.SendStatus(fiber.StatusNoContent)
 }

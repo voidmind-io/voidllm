@@ -715,7 +715,7 @@ func TestPIIPolicy_DeletePolicyOfDeletedOrg(t *testing.T) {
 	if status, _, raw := f.call(t, "PUT", f.orgPath(""), f.sysAdmin, map[string]any{"enabled": true}); status != 200 {
 		t.Fatalf("put: %d %s", status, raw)
 	}
-	if err := f.database.DeleteOrg(context.Background(), f.org.ID); err != nil {
+	if _, err := f.database.DeleteOrg(context.Background(), f.org.ID); err != nil {
 		t.Fatalf("DeleteOrg: %v", err)
 	}
 	if status, _, raw := f.call(t, "DELETE", f.orgPath(""), f.sysAdmin, nil); status != 404 {

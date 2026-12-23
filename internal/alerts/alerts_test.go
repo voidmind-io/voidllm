@@ -1252,7 +1252,7 @@ func TestAlertOfDeletedOrgIsCancelled(t *testing.T) {
 	rcv := newReceiver(t)
 	ch, _ := f.addChannel(alerts.KindWebhook, rcv.srv.URL, []int{50}, nil)
 	f.manualEvent(t, ch, 50)
-	if err := f.db.DeleteOrg(context.Background(), f.org.ID); err != nil {
+	if _, err := f.db.DeleteOrg(context.Background(), f.org.ID); err != nil {
 		t.Fatalf("delete org: %v", err)
 	}
 	f.svc.Start()

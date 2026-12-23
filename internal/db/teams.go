@@ -338,7 +338,8 @@ func (d *DB) DeleteTeam(ctx context.Context, id string) ([]MCPServer, error) {
 		if n == 0 {
 			return ErrNotFound
 		}
-		servers, err = d.deleteTeamMCPServers(ctx, q, id)
+		where := "team_id = " + p(1)
+		servers, err = d.deleteMCPServers(ctx, q, where, []any{id}, where, []any{id})
 		return err
 	})
 	if err != nil {

@@ -13,13 +13,18 @@ import (
 // Lock order. Every transaction that takes row locks on PostgreSQL takes them in
 // one global order, so none of them can deadlock with another:
 //
-//	users -> mcp_servers -> mcp_user_tokens / mcp_oauth_states / mcp_oauth_clients
+//	organizations -> teams -> users -> mcp_servers -> mcp_user_tokens / mcp_oauth_states / mcp_oauth_clients
+//
+// Creating an MCP server locks its org, then its team, then (personal server)
+// the owner's membership and user row, each FOR SHARE. Deleting an org or a team
+// updates that row first and then locks its servers, so a create and a deletion
+// wait for each other instead of leaving a server behind.
 //
 // Starting a sign-in and storing a grant lock the user FOR SHARE, then the
 // server FOR UPDATE, then write the state or token. A binding update locks the
-// server FOR UPDATE and then purges tokens, states and clients. Deleting a user,
-// a membership or an org updates users first, then soft-deletes servers, and only
-// then deletes tokens and states. Refresh writes touch only the token row.
+// server FOR UPDATE and then purges tokens, states and clients. A deletion
+// changes the org, user or membership row first, then soft-deletes servers, and
+// only then deletes tokens and states. Refresh writes touch only the token row.
 
 // MCP user token statuses stored in mcp_user_tokens.status.
 const (

@@ -1,0 +1,43 @@
+-- Migration: 0038_deletion_cleanup.up.sql
+-- Description: Removes what earlier versions left behind when an organization,
+-- team or user was deleted, and clears the stored credentials of deleted MCP
+-- servers. The deletions are permanent.
+-- A global server (no org, team or owner) never matches the first statement,
+-- and nothing of a live organization, team or user is changed.
+-- Every statement is safe to repeat.
+
+-- Live servers whose org, team or owner is deleted are soft-deleted.
+UPDATE mcp_servers
+SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP, is_active = 0
+WHERE deleted_at IS NULL
+  AND (
+      org_id IN (SELECT id FROM organizations WHERE deleted_at IS NOT NULL)
+      OR team_id IN (SELECT id FROM teams WHERE deleted_at IS NOT NULL)
+      OR owner_user_id IN (SELECT id FROM users WHERE deleted_at IS NOT NULL)
+  );
+
+-- No deleted server keeps a credential.
+UPDATE mcp_servers
+SET auth_token_enc = NULL, oauth_client_secret_enc = NULL
+WHERE deleted_at IS NOT NULL
+  AND (auth_token_enc IS NOT NULL OR oauth_client_secret_enc IS NOT NULL);
+
+DELETE FROM mcp_user_tokens
+WHERE server_id IN (SELECT id FROM mcp_servers WHERE deleted_at IS NOT NULL);
+
+DELETE FROM mcp_oauth_states
+WHERE server_id IN (SELECT id FROM mcp_servers WHERE deleted_at IS NOT NULL);
+
+DELETE FROM mcp_oauth_clients
+WHERE server_id IN (SELECT id FROM mcp_servers WHERE deleted_at IS NOT NULL);
+
+DELETE FROM mcp_server_tools
+WHERE server_id IN (SELECT id FROM mcp_servers WHERE deleted_at IS NOT NULL);
+
+-- SSO configurations (with their client secret) and alert channels (with their
+-- destination and signing secret) of deleted organizations.
+DELETE FROM org_sso_config
+WHERE org_id IN (SELECT id FROM organizations WHERE deleted_at IS NOT NULL);
+
+DELETE FROM budget_alert_channels
+WHERE org_id IN (SELECT id FROM organizations WHERE deleted_at IS NOT NULL);

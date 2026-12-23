@@ -41,7 +41,7 @@ curl -H "Authorization: Bearer vl_uk_..." \
 |---|---|
 | `create` | org, team, user, key, model, service_account, membership, invite |
 | `update` | org, team, user, key, model, membership |
-| `delete` | org, team, user, key, model, service_account, membership |
+| `delete` | org, team, user, key, model, service_account, membership, mcp_server |
 | `revoke` | key |
 | `rotate` | key |
 | `login` | session |

@@ -259,11 +259,13 @@ func (d *DB) UpdateOrgMembership(ctx context.Context, id string, params UpdateOr
 // with the user's team memberships in teams of that org and the user's active
 // user keys bound to those teams, all in one transaction. The last-admin rule
 // is not enforced here: only org admins remove org memberships. It returns the
-// key hashes of the revoked team-bound keys for cache eviction, or ErrNotFound
-// if no matching record exists.
-func (d *DB) DeleteOrgMembership(ctx context.Context, id string) ([]string, error) {
+// key hashes of the revoked team-bound keys for cache eviction and the deleted
+// personal MCP servers as they were before, or ErrNotFound if no matching
+// record exists.
+func (d *DB) DeleteOrgMembership(ctx context.Context, id string) ([]string, []MCPServer, error) {
 	p := d.dialect.Placeholder
 	var revoked []string
+	var servers []MCPServer
 	err := d.WithTx(ctx, func(q Querier) error {
 		var orgID, userID string
 		if err := q.QueryRowContext(ctx,
@@ -290,12 +292,13 @@ func (d *DB) DeleteOrgMembership(ctx context.Context, id string) ([]string, erro
 		revoked = hashes
 
 		// The member's personal MCP servers in this org end with the membership.
-		return d.deletePersonalMCPServers(ctx, q, userID, orgID)
+		servers, err = d.deletePersonalMCPServers(ctx, q, userID, orgID)
+		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("DeleteOrgMembership %s: %w", id, err)
+		return nil, nil, fmt.Errorf("DeleteOrgMembership %s: %w", id, err)
 	}
-	return revoked, nil
+	return revoked, servers, nil
 }
 
 // scanOrgMembership scans a single org_memberships row returned by QueryRowContext.

@@ -328,15 +328,19 @@ func (d *DB) UpdateOrg(ctx context.Context, id string, params UpdateOrgParams) (
 
 // DeleteOrg soft-deletes an active organization by setting deleted_at. The
 // slug column is mangled with a tombstone suffix so its value is freed for
-// reuse immediately; see StripTombstone and #172.
+// reuse immediately; see StripTombstone and #172. In the same transaction it
+// deletes the org's MCP servers (org, team and personal) and permanently
+// removes its SSO configuration and budget alert channels. It returns the
+// deleted MCP servers as they were before the delete.
 // It returns ErrNotFound if the organization does not exist or is already deleted.
 // It returns ErrConflict when a legacy row occupies the tombstone value; rename that row to resolve.
-func (d *DB) DeleteOrg(ctx context.Context, id string) error {
+func (d *DB) DeleteOrg(ctx context.Context, id string) ([]MCPServer, error) {
 	p := d.dialect.Placeholder
 	query := "UPDATE organizations SET slug = slug || ':deleted:' || id, " +
 		"deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP " +
 		"WHERE id = " + p(1) + " AND deleted_at IS NULL"
 
+	var servers []MCPServer
 	err := d.WithTx(ctx, func(q Querier) error {
 		result, err := q.ExecContext(ctx, query, id)
 		if err != nil {
@@ -349,16 +353,25 @@ func (d *DB) DeleteOrg(ctx context.Context, id string) error {
 		if n == 0 {
 			return ErrNotFound
 		}
-		// The org's personal MCP servers end with the org.
-		return d.deleteOrgPersonalMCPServers(ctx, q, id)
+		servers, err = d.deleteOrgMCPServers(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		// Both tables hold secrets that nothing can use after the org is gone.
+		for _, table := range []string{"org_sso_config", "budget_alert_channels"} {
+			if _, err := q.ExecContext(ctx, "DELETE FROM "+table+" WHERE org_id = "+p(1), id); err != nil {
+				return fmt.Errorf("delete %s: %w", table, translateError(err))
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		if errors.Is(err, ErrConflict) {
-			return fmt.Errorf("DeleteOrg %s: legacy row occupies tombstone value: %w", id, ErrConflict)
+			return nil, fmt.Errorf("DeleteOrg %s: legacy row occupies tombstone value: %w", id, ErrConflict)
 		}
-		return fmt.Errorf("DeleteOrg %s: %w", id, err)
+		return nil, fmt.Errorf("DeleteOrg %s: %w", id, err)
 	}
-	return nil
+	return servers, nil
 }
 
 // scanOrg scans a single organization row returned by QueryRowContext.
