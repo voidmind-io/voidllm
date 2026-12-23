@@ -192,6 +192,37 @@ The helper keeps a copy of the key in force in `state.json` in its data director
 - `/healthz` and `/readyz` answer **without authentication** to everyone who can reach the listener. `/readyz` tells the license state and, when ready, the model id, hash and labels. Restrict who can reach the port.
 - While the model is downloaded or loaded, `/readyz` answers `503` `loading`.
 
+## Which model to choose
+
+Both catalog models are listed under [Models by id](#models-by-id).
+
+- **`distilbert-multilingual-ner-int8`** (default) is small, fast on a CPU and has few false positives. It can miss a surname that is also a common word, or an unusual first name with its surname.
+- **`gliner-multi-pii-v1`** is for installations where a missed name matters more than a wrongly masked word. It finds more names, but it can miss some too. It is slow on a CPU for long texts and is meant for an [NVIDIA GPU](#gpu). It masks more words that are not names.
+
+We compared the two with our own invented German and English texts, with the name rules and name lists switched on and at the default thresholds. These texts are synthetic and deliberately hard, so your numbers will differ.
+
+| Measurement | DistilBERT | GLiNER |
+|---|---|---|
+| First name and surname both fully masked, 5,984 invented name combinations | 80.6 % | 99.4 % |
+| Words wrongly masked as names per 1,000 words, texts written to provoke mistakes | 7.5 | 30.7 |
+
+A wrongly masked word is put back into the answer like any other placeholder, but the model sees the placeholder instead of the word, so answers can get worse. In [text that cannot be rewritten](security/pii.md#tuning), such as object keys and signed reasoning, a hit rejects the request with `422` instead.
+
+To switch the model:
+
+```yaml
+settings:
+  pii:
+    enabled: true
+    ner:
+      enabled: true
+      model: gliner-multi-pii-v1   # default: distilbert-multilingual-ner-int8
+```
+
+Outside the [`-ner` image](#container-image) you may also need `ort_dir` (and `binary`). A model that is not cached yet is downloaded first, and until it is ready requests that need the PII filter are not sent through it. The same applies to a request that exceeds `timeout` (default 2 s), which long texts can do with GLiNER on a CPU. For a GPU also set `device: cuda`, see [GPU](#gpu). In `sidecar` and `remote` mode the helper loads the model, so set `VOIDLLM_NER_MODEL` there and the same `model` in VoidLLM. Measured speed: [DistilBERT on a CPU](security/pii.md#latency), [GLiNER on a GPU](#gpu).
+
+**Tuning.** Raising `min_score` lowers false positives, but it applies to every type the model reports, so more organizations, places and names can be missed. `common_word_min_score` (default 0.9) must not be below `min_score`, otherwise VoidLLM does not start. Check changes on your own texts with the [Playground preview](security/pii.md#playground-preview). Words that are wrongly masked can go into `never_mask`; terms that must always be masked go into `settings.pii.gazetteer.terms` (with `settings.pii.gazetteer.enabled: true`), or into `always_mask` of an organization or team policy (Pro). See [Tuning](security/pii.md#tuning).
+
 ## Models by id
 
 With `settings.pii.ner.model` VoidLLM resolves a model from its built-in catalog, so the helper gets a verified model directory without you assembling one:
