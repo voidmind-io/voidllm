@@ -187,7 +187,7 @@ func TestNewPIIFilter_ErrorReturnsNoFilter(t *testing.T) {
 	h.PIIPolicies.Load([]piipolicy.Entry{entry("org-1", "", piipolicy.Policy{
 		Enabled: policyBoolPtr(true), Rules: &piipolicy.RulesPolicy{IPAddresses: policyBoolPtr(true)},
 	}, 1)})
-	f, ferr := h.newPIIFilter(&auth.KeyInfo{OrgID: "org-1"})
+	f, _, ferr := h.newPIIFilter(&auth.KeyInfo{OrgID: "org-1"})
 	if ferr == nil || f != nil {
 		t.Errorf("filter = %v, err = %v; want no filter and an error", f, ferr)
 	}

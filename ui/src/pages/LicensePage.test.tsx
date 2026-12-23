@@ -308,3 +308,23 @@ describe('LicensePage expiry clock', () => {
     vi.useRealTimers()
   })
 })
+
+describe('LicensePage restart notice', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  })
+
+  it('names the features that wait for a restart', async () => {
+    setupFetch({ ...COMMUNITY, restart_required_for: ['audit_logs', 'multi_instance'] })
+    renderPage()
+    expect(await screen.findByText('Restart VoidLLM to start: Audit logs, Multi-instance (Redis).')).toBeInTheDocument()
+  })
+
+  it('shows no notice when nothing waits', async () => {
+    setupFetch({ ...COMMUNITY, restart_required_for: [] })
+    renderPage()
+    await screen.findByText('Try Enterprise free for 30 days')
+    expect(screen.queryByText('Restart required.')).not.toBeInTheDocument()
+  })
+})

@@ -29,6 +29,11 @@ const FEATURE_LABELS: Record<string, string> = {
   multi_instance:   'Multi-instance (Redis)',
 }
 
+function restartNotice(features: string[]): string {
+  const names = features.map(f => FEATURE_LABELS[f] ?? f).join(', ')
+  return `Restart VoidLLM to start: ${names}.`
+}
+
 const proFeatures = [
   'Multi-org management',
   'Cost reports + budget alerts',
@@ -316,8 +321,19 @@ function LicenseStatusBanners({ license, now }: { license: LicenseInfo; now: Dat
   return (
     <>
       <LicenseLifecycleBanner license={license} now={now} />
+      <RestartBanner license={license} />
       <RedisBanner license={license} />
     </>
+  )
+}
+
+function RestartBanner({ license }: { license: LicenseInfo }) {
+  const pending = license.restart_required_for ?? []
+  if (pending.length === 0) return null
+  return (
+    <div className="mb-6">
+      <Banner variant="warning" title="Restart required." description={restartNotice(pending)} />
+    </div>
   )
 }
 
@@ -470,11 +486,12 @@ export default function LicensePage() {
   function handleActivate() {
     setActivateError(null)
     activateLicense.mutate(licenseKey.trim(), {
-      onSuccess: () => {
+      onSuccess: (result) => {
         setLicenseKey('')
+        const pending = result.restart_required_for ?? []
         toast({
           variant: 'success',
-          message: 'License saved. Restart VoidLLM to activate.',
+          message: pending.length > 0 ? `License activated. ${restartNotice(pending)}` : 'License activated.',
         })
       },
       onError: (err) => {

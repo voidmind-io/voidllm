@@ -75,11 +75,11 @@ voidllm license verify < license.jwt
 
 Try the paid features for 30 days, free and without payment data.
 
-**How to request:** as a system admin open System -> License in the UI. The License page links to the trial form on [voidllm.ai/trial](https://voidllm.ai/trial) with your instance ID prefilled. Confirm your email address, copy the key from the email, and paste it into System -> License to activate it; no restart is needed.
+**How to request:** as a system admin open System -> License in the UI. The License page links to the trial form on [voidllm.ai/trial](https://voidllm.ai/trial) with your instance ID prefilled. Confirm your email address, copy the key from the email, and paste it into System -> License to activate it. Most features work at once. Audit logs, OpenTelemetry, SSO and Redis are started only at startup: if one of them is configured, the License page says that a restart is needed for it.
 
 **What is sent:** your instance sends nothing. The trial form is a page on voidllm.ai that your browser opens; it receives the email, optional company name, and consent choices you enter, plus the instance ID from the link. No prompts, responses, or usage data are included, and no payment data is collected.
 
-**What happens after 30 days:** the key stops working. An hourly check switches the running instance back to Community mode, and the License page shows that the license has expired. If audit logs, SSO, or OpenTelemetry were enabled at startup, they stay active until you restart VoidLLM, and the page tells you so. The proxy keeps running throughout.
+**What happens after 30 days:** the key stops working. An hourly check switches the running instance back to Community mode, and the License page shows that the license has expired. If audit logs, SSO, or OpenTelemetry were enabled at startup, they stay active until you restart VoidLLM, and the page tells you so. The proxy keeps running throughout. Audit entries already recorded stay readable through the API and on the Audit Log page.
 
 **Heartbeat:** activating a key in the UI also starts the daily license heartbeat, so you do not need to restart for it.
 

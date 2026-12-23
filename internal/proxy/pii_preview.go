@@ -226,7 +226,7 @@ func (p *ProxyHandler) PIIPreview(c fiber.Ctx) error {
 	var filter *pii.Filter
 	if p.PIIEngine != nil {
 		var filterErr error
-		filter, filterErr = p.newPIIFilter(keyInfo)
+		filter, _, filterErr = p.newPIIFilter(keyInfo)
 		if filterErr != nil {
 			return apierror.SendProxy(c, fiber.StatusUnprocessableEntity,
 				"pii_policy", "request rejected by PII policy")

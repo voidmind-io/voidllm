@@ -6,7 +6,9 @@ order: 3
 ---
 # Audit Logging
 
-Every administrative action is automatically logged when audit logging is enabled. Requires an Enterprise license.
+Administrative actions are logged when audit logging is enabled. Recording requires an Enterprise license.
+
+Entries that were recorded stay readable through `GET /api/v1/audit-logs` after the license ends or is downgraded: they are your records. Recording is decided at startup: without the license nothing new is recorded once VoidLLM has been restarted, and after a license is activated recording starts with the next restart. `GET /api/v1/audit-logs` answers with `recording`, which says whether the instance records now. The dashboard's Audit Log page shows a notice when what is recorded and what the license includes differ, and shows an upgrade notice instead of the list only when there is no license, nothing is recorded and nothing is recording.
 
 ## Enable
 
@@ -19,6 +21,8 @@ settings:
 ```
 
 Audit events are written asynchronously - they never block the admin API.
+
+Entries are written shortly after the action from an in-memory queue, so the log is not a guaranteed record. `buffer_size` (default 500) sets how many entries the queue holds and `flush_interval` (default `5s`) how long an entry waits at most before it is written. A full queue drops new entries and logs a warning, a failed database write loses that batch and logs an error, and a crash loses what has not been written yet, which may leave no log line.
 
 ## View
 
@@ -42,6 +46,7 @@ curl -H "Authorization: Bearer vl_uk_..." \
 | `rotate` | key |
 | `login` | session |
 | `activate` / `deactivate` | model |
+| `update` / `delete` | pii_policy (see [PII policy changes](#pii-policy-changes)) |
 
 Each event records:
 - **Who** - actor ID, actor type (user/service_account/system), API key ID
@@ -49,6 +54,42 @@ Each event records:
 - **When** - UTC timestamp
 - **Where** - client IP address
 - **Correlation** - request ID (links to usage log and proxy access log)
+
+## PII policy changes
+
+Each successful `PUT` and `DELETE` of an organization or team [PII policy](../security/pii.md#per-organization-and-per-team-policies-pro) gives one entry with `resource_type` `pii_policy` (written from the queue described under [Enable](#enable)). A `PUT` is an `update`, also when it creates the policy. `org_id` is the organization the policy belongs to (not the one of the actor), and `resource_id` is the team id for a team policy and the organization id otherwise. Refused writes (`400`, `403`, `404`, `409`) are not recorded, and neither are reads, including the data protection report and its CSV download.
+
+The `description` is a JSON document built from the stored policy before and after the write. The request body is never recorded for this resource.
+
+```json
+{
+  "scope": "team",
+  "org_id": "0198a1b2-...",
+  "team_id": "0198a1c3-...",
+  "revision_before": "0198a1d4-....2",
+  "revision_after": "0198a1d4-....3",
+  "direction": "both",
+  "rules": {"ip_addresses": {"old": null, "new": true}},
+  "min_score": {"old": 0.4, "new": 0.5},
+  "always_mask": {"added": 2, "removed": 1},
+  "never_mask": {"added": 0, "removed": 0}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `scope` | `org` or `team` |
+| `revision_before`, `revision_after` | The `revision` of the policy API. `none` when no policy was stored, or after a delete. `unreadable` when a policy that could not be read was deleted |
+| `direction` | How the effective policy moved: `loosened`, `tightened`, `both` or `none` (the write changed nothing that applies). `unknown` when a policy that could not be read was deleted, or when the organization policy could not be read on a team policy write |
+| `enabled`, `rules.*`, `min_score`, `common_word_min_score`, `context_rule` | Present only when changed. `old` and `new` are the stored values; `null` means the policy did not set the field, so it was inherited |
+| `always_mask`, `never_mask` | How many entries were added and removed. No term is recorded, not even as a hash. Changing the type of an `always_mask` term counts as one removed and one added |
+
+`direction` compares the effective policies before and after the write with the same rules that keep a team policy from being looser than the stored one: turning the PII filter or a rule family on, adding an `always_mask` term, removing a `never_mask` word, lowering a threshold and switching the context rule off tighten; the opposite loosens.
+
+- **Organization policy:** all settings count, on top of the global configuration, also while the filter is off for the organization, because a team can switch it on and then inherits them.
+- **Team policy:** nothing inherits from a team, so the filter switch decides first. Off before and after is `none`, whatever else changed. Switched off is `loosened` and switched on is `tightened`, whatever else changed. While it stays on, the settings are compared. The organization policy is the one the write itself saw.
+
+`direction` judges the settings, not the installation: a threshold or the context rule counts although no name recognition model may be installed to act on it. It is the direction of the change for the scope that was written, at the time of the write. Deleting a team or organization removes its policies without a `pii_policy` entry; the deletion itself is recorded.
 
 ## What's NOT Logged
 

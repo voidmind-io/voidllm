@@ -108,6 +108,16 @@ type DetectOptions struct {
 	// Scope is the fingerprint of the PII policy the request runs under. It is
 	// part of the cache key, so spans never cross policies.
 	Scope string
+	// Stats, when set, receives how the cache served the call.
+	Stats *DetectStats
+}
+
+// DetectStats counts how the cache served one call. It holds numbers only.
+type DetectStats struct {
+	// CacheHits is the number of distinct texts served from the cache.
+	CacheHits int
+	// CacheMisses is the number of distinct texts sent to the helper.
+	CacheMisses int
 }
 
 // Detect returns the model spans of every text, one slice per text, in the
@@ -183,6 +193,10 @@ func (s *Service) detect(ctx context.Context, orgID string, opts DetectOptions, 
 			metrics.PIINERCacheTotal.WithLabelValues(cacheResultMiss).Inc()
 		}
 		misses = append(misses, sl)
+	}
+	if opts.Stats != nil {
+		opts.Stats.CacheHits = len(order) - len(misses)
+		opts.Stats.CacheMisses = len(misses)
 	}
 	if len(misses) == 0 {
 		return out, metricsResultOK, nil

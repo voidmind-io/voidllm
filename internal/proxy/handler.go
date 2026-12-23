@@ -35,6 +35,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/metrics"
 	"github.com/voidmind-io/voidllm/internal/pii"
+	"github.com/voidmind-io/voidllm/internal/piipolicy"
 	"github.com/voidmind-io/voidllm/internal/provider"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
 	"github.com/voidmind-io/voidllm/internal/shutdown"
@@ -419,7 +420,9 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	// the otel.GetTextMapPropagator() and trace.SpanFromContext() no-op impls.
 	if p.Tracer != nil {
 		ctx, span := p.Tracer.Start(c.Context(), "proxy.handle")
-		defer span.End()
+		// Not deferred directly: End would then see a panic and export its
+		// value, which can carry request text.
+		defer func() { span.End() }()
 		c.SetContext(ctx)
 	}
 
@@ -581,8 +584,18 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	var piiFilter *pii.Filter
 	var anonBody []byte // anonymized body; set lazily by pickBody
 	var piiSetupErr error
+	// piiLevel is the policy level that decided the filter, for tracing.
+	var piiLevel string
+	// piiSetupStart and piiSetupEnd bound a failed setup, for tracing.
+	var piiSetupStart, piiSetupEnd time.Time
 	if p.PIIEngine != nil {
-		piiFilter, piiSetupErr = p.newPIIFilter(keyInfo)
+		if p.Tracer != nil {
+			piiSetupStart = time.Now()
+		}
+		piiFilter, piiLevel, piiSetupErr = p.newPIIFilter(keyInfo)
+		if p.Tracer != nil && piiSetupErr != nil {
+			piiSetupEnd = time.Now()
+		}
 	}
 
 	// shouldAnonymize reports whether PII anonymization must be applied for the
@@ -620,7 +633,16 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 		contentErr     error
 		anonDone       bool
 		anonErr        error
+		piiSetupTraced bool
+		tr             *piiTrace
 	)
+	// Deferred so the span also ends when the filter panics or no upstream
+	// request is built.
+	defer func() {
+		if tr != nil {
+			tr.close()
+		}
+	}()
 	// piiActive is true when anonymization applies to the request. It stays
 	// true when the filter could not be set up: the policy could not be
 	// compiled, so every hop that requires anonymization is refused, never
@@ -637,8 +659,15 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			return nil
 		}
 		if !contentScanned {
+			var start time.Time
+			if p.Tracer != nil {
+				start = time.Now()
+			}
 			content, contentErr = uncheckableContent(bodyShape(format), clientBody)
 			contentScanned = true
+			if contentErr != nil && p.Tracer != nil {
+				p.tracePIIRefusal(c.Context(), start, time.Now(), piiLevel, contentErr)
+			}
 		}
 		return contentErr
 	}
@@ -650,13 +679,25 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 			return nil, err
 		}
 		if !anonDone {
+			if p.Tracer != nil {
+				tr = p.startPIITrace(c.Context(), piiFilter, piiLevel)
+			}
 			anonBody, anonErr = p.anonymizeBody(c, piiFilter, content, body)
+			if tr != nil {
+				tr.finish(anonBody, anonymizeRefusal(anonErr))
+			}
 			anonDone = true
 			if anonErr == nil && p.PIISystemHint {
 				anonBody = p.withSystemHint(c.Context(), format, anonBody)
 			}
 		}
 		if err := anonymizeRefusal(anonErr); err != nil {
+			// A policy that could not be compiled never reaches the
+			// anonymizer above, so its refusal is traced here, once.
+			if p.Tracer != nil && piiSetupErr != nil && !piiSetupTraced {
+				piiSetupTraced = true
+				p.tracePIIRefusal(c.Context(), piiSetupStart, piiSetupEnd, piiLevel, err)
+			}
 			return nil, err
 		}
 		return anonBody, nil
@@ -669,6 +710,9 @@ func (p *ProxyHandler) Handle(c fiber.Ctx) error {
 	onBuilt := func(dep Deployment, final []byte) {
 		if piiFilter != nil && shouldAnonymize(dep, currentModel) {
 			piiFilter.RecordForwarded(final)
+			if tr != nil {
+				tr.counted(piiFilter.Counts())
+			}
 		}
 	}
 
@@ -1884,8 +1928,9 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 	respStatusCode := resp.StatusCode
 
 	// upstreamPath is captured for the same reason: c.Path() must not be read
-	// inside the closure.
-	upstreamPath := path.Clean(strings.TrimPrefix(c.Path(), "/v1/"))
+	// inside the closure. It is cloned because it can be a view of the context's
+	// path buffer, which is reused for a later request.
+	upstreamPath := strings.Clone(path.Clean(strings.TrimPrefix(c.Path(), "/v1/")))
 	format := formatForPath(upstreamPath)
 
 	// upstreamCancel, resp.Body.Close, and the drain tracking call are all
@@ -3338,9 +3383,11 @@ func transportErrText(err error) string {
 // engine's global settings. Stored policies count only while the license has
 // FeaturePIIGovernance; without it the global policy applies.
 //
+// level is the policy level that applies: global, org or team.
+//
 // When the policy cannot be compiled the error is returned with a nil filter:
 // the request must be refused on every hop that requires anonymization.
-func (p *ProxyHandler) newPIIFilter(keyInfo *auth.KeyInfo) (*pii.Filter, error) {
+func (p *ProxyHandler) newPIIFilter(keyInfo *auth.KeyInfo) (filter *pii.Filter, level string, err error) {
 	// OrgID is always non-empty for authenticated requests because the auth
 	// middleware (internal/auth) validates the API key and rejects requests
 	// with no matching key. The only path with a nil keyInfo is test code or
@@ -3351,16 +3398,16 @@ func (p *ProxyHandler) newPIIFilter(keyInfo *auth.KeyInfo) (*pii.Filter, error) 
 		orgID, teamID = keyInfo.OrgID, keyInfo.TeamID
 	}
 	if p.PIIPolicies == nil {
-		return p.PIIEngine.NewFilter(orgID), nil
+		return p.PIIEngine.NewFilter(orgID), piipolicy.ScopeGlobal, nil
 	}
 	licensed := p.License != nil && p.License.Load().HasFeature(license.FeaturePIIGovernance)
 	eff := p.PIIPolicies.Resolve(orgID, teamID, licensed)
 	if !eff.Enabled {
-		return nil, nil
+		return nil, eff.Scope, nil
 	}
 	f, err := p.PIIEngine.NewFilterWithPolicy(orgID, eff)
 	if err != nil {
-		return nil, err
+		return nil, eff.Scope, err
 	}
-	return f, nil
+	return f, eff.Scope, nil
 }

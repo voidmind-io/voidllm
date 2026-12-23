@@ -22,6 +22,11 @@ export interface LicenseInfo {
   redis_active?: boolean // true if this instance is connected to Redis
   redis_status?: 'disabled' | 'active' | 'unlicensed' | 'unreachable' | 'config_error'
   redis_restart_required?: boolean // true if Redis was skipped for lack of a license that has since been added
+  restart_required_for?: string[] // configured and now licensed, not running until a restart; system admins only
+}
+
+export interface ActivateLicenseResult {
+  restart_required_for?: string[]
 }
 
 export function useLicense() {
@@ -36,7 +41,7 @@ export function useActivateLicense() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (key: string) =>
-      apiClient('/settings/license', {
+      apiClient<ActivateLicenseResult>('/settings/license', {
         method: 'PUT',
         body: JSON.stringify({ key }),
       }),

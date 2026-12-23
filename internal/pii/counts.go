@@ -121,17 +121,23 @@ func (c TypeCounts) Total() int {
 }
 
 // RecordForwarded counts the values of this filter in body, the request body
-// that is sent upstream, and keeps the result for Counts. Every occurrence of an
-// issued pseudonym counts, including repeats of the same value. Counting the
+// that is sent upstream, and keeps the result for Counts. Counting the
 // forwarded body, not the replacements made while anonymizing, means a field
 // that is dropped or rewritten afterwards (drop_params, adapters) does not
 // count. Each call replaces the previous result, so the last hop built is the
-// one that counts. It reads the pseudonym map for the type only; no original is
-// kept or touched.
+// one that counts.
 func (f *Filter) RecordForwarded(body []byte) {
-	f.counts = TypeCounts{}
+	f.counts = f.CountIn(body)
+}
+
+// CountIn counts the values of this filter in body by category. Every
+// occurrence of an issued pseudonym counts, including repeats of the same
+// value. It reads the pseudonym map for the type only; no original is kept or
+// touched.
+func (f *Filter) CountIn(body []byte) TypeCounts {
+	var counts TypeCounts
 	if len(f.fwd) == 0 {
-		return
+		return counts
 	}
 	types := make(map[string]Type, len(f.fwd))
 	for key, pseudo := range f.fwd {
@@ -141,19 +147,20 @@ func (f *Filter) RecordForwarded(body []byte) {
 	for pos := 0; pos < len(body); {
 		i := bytes.Index(body[pos:], []byte(pseudonymMarker))
 		if i < 0 {
-			return
+			break
 		}
 		start := pos + i
 		end := start + pseudonymLen
 		if end <= len(body) {
 			if t, ok := types[string(body[start:end])]; ok {
-				f.counts[t]++
+				counts[t]++
 				pos = end
 				continue
 			}
 		}
 		pos = start + len(pseudonymMarker)
 	}
+	return counts
 }
 
 // Counts returns the per-category counts of the last RecordForwarded call. It

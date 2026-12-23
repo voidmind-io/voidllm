@@ -32,7 +32,7 @@ type Event struct {
 	Action string
 	// ResourceType identifies the kind of resource affected: "org", "team",
 	// "user", "key", "model", "service_account", "invite", "membership",
-	// "model_access", "model_alias", or "session".
+	// "model_access", "model_alias", "pii_policy", or "session".
 	ResourceType string
 	// ResourceID is the identifier of the affected resource. Empty for
 	// collection-level actions such as create (the new ID is not yet known
@@ -47,6 +47,19 @@ type Event struct {
 	// RequestID is the per-request trace ID set by the request ID middleware.
 	// It correlates the audit record with the proxy access log and usage record.
 	RequestID string
+}
+
+// detach replaces every string of e with an independent copy. Fiber returns
+// parameters and headers as views of the request buffer, which is reused for a
+// later request, while an event is written long after the handler returned.
+// Logger.Log calls it for every producer, so no event can alias a request.
+func (e *Event) detach() {
+	for _, s := range []*string{
+		&e.ID, &e.OrgID, &e.ActorID, &e.ActorType, &e.ActorKeyID, &e.Action,
+		&e.ResourceType, &e.ResourceID, &e.Description, &e.IPAddress, &e.RequestID,
+	} {
+		*s = strings.Clone(*s)
+	}
 }
 
 // ClientIP returns the client address of the request in canonical form, as a

@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"log/slog"
 	"strings"
 	"time"
 
@@ -58,6 +59,7 @@ var normalizeResourceType = map[string]string{
 	"model-aliases":    "model_alias",
 	"mcp-servers":      "mcp_server",
 	"mcp-access":       "mcp_access",
+	"pii-policy":       ResourcePIIPolicy,
 	"sso":              "sso_config",
 	"budget-alerts":    "budget_alert",
 	"settings":         "setting",
@@ -152,7 +154,12 @@ func Middleware(logger *Logger) fiber.Handler {
 			}
 		}
 
-		description := buildDescriptionFor(resourceType, c.Body())
+		// The body of a PII policy write holds the term lists, so it is never
+		// read for the description: piiPolicyEvent supplies it below.
+		var description string
+		if resourceType != ResourcePIIPolicy {
+			description = buildDescriptionFor(resourceType, c.Body())
+		}
 		if personalID, ok := c.Locals(personalLocalsKey).(string); ok {
 			description = personalDescription(c.Body())
 			if resourceID == "" {
@@ -160,7 +167,7 @@ func Middleware(logger *Logger) fiber.Handler {
 			}
 		}
 
-		logger.Log(Event{
+		event := Event{
 			Timestamp:    time.Now().UTC(),
 			OrgID:        orgID,
 			ActorID:      actorID,
@@ -173,7 +180,18 @@ func Middleware(logger *Logger) fiber.Handler {
 			IPAddress:    ClientIP(c),
 			StatusCode:   status,
 			RequestID:    apierror.RequestIDFromCtx(c),
-		})
+		}
+		if resourceType == ResourcePIIPolicy {
+			if changeErr := piiPolicyEvent(c, &event); changeErr != nil {
+				logger.log.LogAttrs(c.Context(), slog.LevelWarn, "audit: pii policy write not recorded",
+					slog.String("action", event.Action),
+					slog.String("actor_id", event.ActorID),
+					slog.String("error", changeErr.Error()),
+				)
+				return err
+			}
+		}
+		logger.Log(event)
 
 		return err
 	}
