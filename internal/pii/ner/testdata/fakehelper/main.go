@@ -2,7 +2,7 @@
 // NER integration. It speaks the /v1/detect contract on a Unix socket and is
 // steered by files in its model directory:
 //
-//	mode    ok (default), slow:<duration>, slowready:<duration>, hang, crash, invalid:<kind>, status500, down, noready
+//	mode    ok (default), slow:<duration>, slowready:<duration>, hang, crash, invalid:<kind>, status500, down, noready, busy
 //	names   lines "LABEL<TAB>value<TAB>score" that are reported as spans
 //	sha     the model SHA-256 to report (default: 64 times "ab")
 //	starts  one line is appended for every start
@@ -128,6 +128,10 @@ func main() {
 			time.Sleep(d)
 		case m == "invalid:json":
 			_, _ = w.Write([]byte("not json"))
+			return
+		case m == "busy":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"busy"}`))
 			return
 		case m == "status500":
 			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
