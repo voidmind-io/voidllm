@@ -218,7 +218,7 @@ pii:
       # examples/ner-service/Dockerfile.gpu (set image above), a GPU requested
       # in resources, and a model that is not quantized (pii.ner.model:
       # gliner-multi-pii-v1, or modelSha256). The helper starts on the GPU or
-      # not at all. The image must be built on 1.0.0 or later (1.0.0-alpha.7),
+      # not at all. The image must be built on 1.0.0 or later (1.0.0-alpha.8),
       # and pii.ner.timeout is best raised to 5s. See docs/pii-ner.md
       device: cpu
       # -- RuntimeClass of the pod, when your cluster needs one to hand out

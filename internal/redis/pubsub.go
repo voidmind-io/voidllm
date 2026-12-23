@@ -36,6 +36,11 @@ const (
 	// ChannelPII is published when an org or team PII policy changes.
 	// Subscribers should reload the full policy cache from the database.
 	ChannelPII = "invalidate:pii"
+
+	// ChannelLicense is published when the stored license changes or a trial
+	// ends. The payload is always "reload", never the key: subscribers read the
+	// license from the database.
+	ChannelLicense = "invalidate:license"
 )
 
 // PublishInvalidation sends a cache invalidation message to the given channel.
@@ -57,6 +62,7 @@ func (c *Client) SubscribeInvalidations(ctx context.Context, log *slog.Logger, h
 		c.keyPrefix + ChannelAccess,
 		c.keyPrefix + ChannelAliases,
 		c.keyPrefix + ChannelPII,
+		c.keyPrefix + ChannelLicense,
 	}
 
 	sub := c.rdb.Subscribe(ctx, channels...)

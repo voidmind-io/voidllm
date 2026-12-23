@@ -93,6 +93,7 @@ type enterpriseLicense struct {
 	features    map[string]struct{}
 	featureList []string
 	expiresAt   time.Time
+	issuedAt    time.Time
 	maxOrgs     int
 	maxTeams    int
 	customerID  string

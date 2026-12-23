@@ -23,8 +23,8 @@ func serveEnv(extra ...string) []string {
 }
 
 // startServe starts the command in its own process group, stops it at the end of the
-// test and returns its stderr and a function that stops it earlier.
-func startServe(t *testing.T, env []string, args ...string) (*lockedBuffer, func()) {
+// test and returns it.
+func startServe(t *testing.T, env []string, args ...string) *helper {
 	t.Helper()
 	stderr := &lockedBuffer{}
 	cmd := exec.Command(args[0], args[1:]...)
@@ -34,9 +34,9 @@ func startServe(t *testing.T, env []string, args ...string) (*lockedBuffer, func
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	h := &helper{t: t, cmd: cmd}
+	h := &helper{t: t, cmd: cmd, stderr: stderr}
 	t.Cleanup(h.stop)
-	return stderr, h.stop
+	return h
 }
 
 // awaitLog waits until the helper logged msg.
@@ -61,17 +61,13 @@ func awaitLog(t *testing.T, stderr *lockedBuffer, msg string, limit time.Duratio
 }
 
 // TestNoEgressServe runs serve mode without a license on a local model in a
-// fresh network namespace and records every network system call: it serves a
-// Unix socket, loads the model and does not try to reach anything.
+// fresh network namespace and records every network system call until a clean
+// stop: it serves a Unix socket, loads the model and does not try to reach
+// anything. Its environment asks for telemetry with ORT_DISABLE_TELEMETRY=0,
+// as a chart or an operator could, and the helper has to override it.
 func TestNoEgressServe(t *testing.T) {
-	unshare, err := exec.LookPath("unshare")
-	strace, err2 := exec.LookPath("strace")
-	if err != nil || err2 != nil || exec.Command(unshare, "-rn", "true").Run() != nil {
-		if os.Getenv("NER_REQUIRE") == "1" {
-			t.Fatal("unshare, strace and unprivileged network namespaces are required")
-		}
-		t.Skip("unshare, strace or network namespaces unavailable")
-	}
+	t.Parallel()
+	unshare, strace := requireTracing(t)
 	m, ort := distil(t), need(t, "NER_ORT_DIR")
 	dir, err := os.MkdirTemp("", "ner-serve-")
 	if err != nil {
@@ -84,33 +80,32 @@ func TestNoEgressServe(t *testing.T) {
 	})
 	socket := filepath.Join(dir, "s", "ner.sock")
 	trace := filepath.Join(dir, "trace.txt")
-	stderr, _ := startServe(t, serveEnv(),
+	// HOME is writable as in a container, where the runtime could keep its
+	// telemetry queue.
+	h := startServe(t, serveEnv("HOME="+dir, "ORT_DISABLE_TELEMETRY=0"),
 		unshare, "-rn", strace, "-f", "-qq", "-e", "trace=network", "-o", trace,
 		binary, "serve", "-socket", socket, "-data-dir", dir, "-model-dir", m.dir, "-onnx", m.onnx,
 		"-ort-dir", ort, "-workers", "1", "-threads", "2")
-	awaitLog(t, stderr, "model loaded", 3*time.Minute)
-
-	h := &helper{t: t, stderr: stderr, client: &http.Client{Transport: &http.Transport{
+	awaitLog(t, h.stderr, "model loaded", 3*time.Minute)
+	ready := time.Now()
+	h.client = &http.Client{Transport: &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", socket)
 		},
-	}}}
+	}}
 	status, body := h.post("Bearer "+token, detectBody{Texts: []string{"Frau Schwarzkopf"}})
 	if status != http.StatusForbidden || string(body) != `{"error":"license_required"}` {
 		t.Errorf("detect without license = %d %s", status, body)
 	}
-	data, err := os.ReadFile(trace)
-	if err != nil {
-		t.Fatal(err)
+	waitUntil(ready.Add(telemetryWindow))
+	h.stop()
+	if h.exitErr != nil {
+		t.Errorf("helper did not stop cleanly: %v", h.exitErr)
 	}
-	if !strings.Contains(string(data), "AF_UNIX") {
-		t.Fatal("strace is not tracing")
-	}
-	if strings.Contains(string(data), "AF_INET") {
-		t.Errorf("network calls: %s", data)
-	}
+	checkTrace(t, trace, h.stderr.String())
+	checkNoDeviceID(t, dir)
 }
 
 // TestServeDownloadGoesToTheRegistryOnly points the proxy of the helper at a
@@ -126,7 +121,7 @@ func TestServeDownloadGoesToTheRegistryOnly(t *testing.T) {
 	}))
 	defer proxy.Close()
 	dir := t.TempDir()
-	_, stop := startServe(t, serveEnv("HTTPS_PROXY="+proxy.URL, "HTTP_PROXY="+proxy.URL),
+	h := startServe(t, serveEnv("HTTPS_PROXY="+proxy.URL, "HTTP_PROXY="+proxy.URL),
 		binary, "serve", "-listen", "127.0.0.1:0", "-data-dir", dir, "-registry", "mirror.invalid")
 	select {
 	case got := <-asked:
@@ -137,7 +132,7 @@ func TestServeDownloadGoesToTheRegistryOnly(t *testing.T) {
 		t.Fatal("no download attempt")
 	}
 	// Everything the helper asks for until it has exited counts.
-	stop()
+	h.stop()
 	proxy.Close()
 	for len(asked) > 0 {
 		if got := <-asked; got != "CONNECT mirror.invalid:443" {

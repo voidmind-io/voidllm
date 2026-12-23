@@ -64,9 +64,9 @@ The GPU needs a model that is not quantized, so this serves
 `gliner-multi-pii-v1`. The helper starts on the GPU or ends with an error that
 says why; it never falls back to the CPU.
 
-The base image has to be version 1.0.0 or later (1.0.0-alpha.7 for
-pre-releases). An older helper would ignore the device setting and run on the
-CPU, so the build fails on it.
+The base image has to be version 1.0.0 or later (1.0.0-alpha.8 for
+pre-releases). An older helper does not switch off the telemetry of ONNX
+Runtime, so the build fails on it.
 
 ### The helper VoidLLM starts itself, on a GPU
 
