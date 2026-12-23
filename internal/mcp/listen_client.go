@@ -224,7 +224,7 @@ func (t *HTTPTransport) Listen(ctx context.Context, onAck func(), onToolsChanged
 		if idleFired.Load() {
 			return ErrListenIdle
 		}
-		return fmt.Errorf("subscriptions/listen: stream ended unexpectedly: %w", err)
+		return fmt.Errorf("subscriptions/listen: stream ended unexpectedly: %w", redactRequestError(t.postTarget(b), err))
 	}
 
 	resp, err := t.streamClient.Do(req)
@@ -233,7 +233,7 @@ func (t *HTTPTransport) Listen(ctx context.Context, onAck func(), onToolsChanged
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		return fmt.Errorf("subscriptions/listen: transport: %w", err)
+		return fmt.Errorf("subscriptions/listen: transport: %w", redactRequestError(t.postTarget(b), err))
 	}
 
 	// Checked before anything else about the response, exactly like

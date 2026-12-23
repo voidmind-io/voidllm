@@ -194,9 +194,7 @@ func TestPattern_GeminiURLRedactedInSpansAndTransportErrors(t *testing.T) {
 	const secretID = "gemini-zzclientid-88"
 	up := jsonUpstream(t, http.StatusOK,
 		`{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`)
-	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	deadURL := dead.URL
-	dead.Close()
+	const deadURL = "http://127.0.0.1:1" // always refused
 
 	for name, url := range map[string]string{"served": up.srv.URL, "transport error": deadURL} {
 		t.Run(name, func(t *testing.T) {

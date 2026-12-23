@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -30,9 +29,7 @@ func TestTracing_CallerAndBaseURLSecretsNotExported(t *testing.T) {
 	const pathMarker, queryMarker = "zzpathmarker", "zzquerymarker"
 	const basePath, baseQuery = "/zzbasepath/v1", "key=zzbasequery"
 
-	dead := httptest.NewServer(http.NotFoundHandler())
-	deadURL := dead.URL
-	dead.Close()
+	const deadURL = "http://127.0.0.1:1" // always refused
 
 	tests := []struct {
 		name     string

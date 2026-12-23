@@ -366,9 +366,9 @@ func TestMCPProxy_UsageEvent_NotificationPath_RecordsSuccessImmediately(t *testi
 func TestMCPProxy_UsageEvent_ErrorBeforeHeaders_RecordsFailureImmediately(t *testing.T) {
 	t.Parallel()
 
-	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	unreachableURL := upstream.URL
-	upstream.Close() // closed before any request reaches it: connection refused
+	// Port 1 is privileged and never handed out to a listener on port 0, so
+	// the connection is always refused.
+	const unreachableURL = "http://127.0.0.1:1"
 
 	dsn := "file:TestMCPProxy_UsageEvent_ErrorBeforeHeaders?mode=memory&cache=private"
 	app, database, keyCache, logger := newMCPProxyAppWithRealUsageLogger(t, dsn, 0)

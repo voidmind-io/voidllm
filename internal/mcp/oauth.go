@@ -268,13 +268,13 @@ func (m *OAuthTokenManager) discoverTokenURL(ctx context.Context, serverURL stri
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, wellKnownURL, nil)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("build discovery request: %w", redactRequestError(wellKnownURL, err))
 	}
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("discovery request failed: %w", err)
+		return "", fmt.Errorf("discovery request failed: %w", redactRequestError(wellKnownURL, err))
 	}
 	defer resp.Body.Close()
 
@@ -284,7 +284,7 @@ func (m *OAuthTokenManager) discoverTokenURL(ctx context.Context, serverURL stri
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, oauthResponseMaxBytes+1))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read discovery response: %w", redactRequestError(wellKnownURL, err))
 	}
 	if int64(len(body)) > oauthResponseMaxBytes {
 		return "", fmt.Errorf("discovery response exceeds %d byte limit", oauthResponseMaxBytes)
@@ -340,14 +340,14 @@ func (m *OAuthTokenManager) fetchToken(ctx context.Context, tokenURL string, cfg
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL,
 		strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", 0, fmt.Errorf("build token request: %w", err)
+		return "", 0, fmt.Errorf("build token request: %w", redactRequestError(tokenURL, err))
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return "", 0, fmt.Errorf("token request failed: %w", err)
+		return "", 0, fmt.Errorf("token request failed: %w", redactRequestError(tokenURL, err))
 	}
 	defer resp.Body.Close()
 
@@ -360,7 +360,7 @@ func (m *OAuthTokenManager) fetchToken(ctx context.Context, tokenURL string, cfg
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, oauthResponseMaxBytes+1))
 	if err != nil {
-		return "", 0, fmt.Errorf("read token response: %w", err)
+		return "", 0, fmt.Errorf("read token response: %w", redactRequestError(tokenURL, err))
 	}
 	if int64(len(body)) > oauthResponseMaxBytes {
 		return "", 0, fmt.Errorf("token response exceeds %d byte limit", oauthResponseMaxBytes)

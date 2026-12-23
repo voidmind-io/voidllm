@@ -69,12 +69,7 @@ func newTestHealthChecker(t *testing.T, models []config.ModelConfig) *health.Che
 // be stored with status "unhealthy".
 func newUnhealthyChecker(t *testing.T, models []config.ModelConfig) *health.Checker {
 	t.Helper()
-	// A server we close immediately so all probes get connection-refused.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	deadURL := srv.URL
-	srv.Close() // close before probes run
+	const deadURL = "http://127.0.0.1:1" // probes are always refused
 
 	rewritten := make([]config.ModelConfig, len(models))
 	copy(rewritten, models)

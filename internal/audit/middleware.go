@@ -9,6 +9,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
+	"github.com/voidmind-io/voidllm/pkg/sanitize"
 )
 
 // sensitiveFields lists JSON field names whose values must never be persisted
@@ -320,17 +321,24 @@ const redactedValue = `"[REDACTED]"`
 
 // resourceSensitiveFields lists JSON field names that are sensitive only on
 // requests for one resource type. The destination "url" of a budget alert
-// channel embeds credentials (Slack and Teams webhook URLs), while "url" on
-// other resources, such as MCP servers, is not secret.
+// channel embeds credentials (Slack and Teams webhook URLs).
 var resourceSensitiveFields = map[string][]string{
 	"budget_alert": {"url"},
 }
 
+// resourceURLFields lists JSON field names holding a URL that may carry a
+// credential in its user info, path or query. The audit trail keeps only the
+// scheme, host and port of these.
+var resourceURLFields = map[string][]string{
+	"mcp_server": {"url", "oauth_token_url"},
+}
+
 // buildDescriptionFor is buildDescription with the resource-specific
-// sensitive fields redacted as well.
+// sensitive fields redacted and URL fields reduced to their origin.
 func buildDescriptionFor(resourceType string, body []byte) string {
 	fields := resourceSensitiveFields[resourceType]
-	if len(fields) == 0 || len(body) == 0 {
+	urlFields := resourceURLFields[resourceType]
+	if len(fields)+len(urlFields) == 0 || len(body) == 0 {
 		return buildDescription(body)
 	}
 	var raw map[string]any
@@ -341,6 +349,13 @@ func buildDescriptionFor(resourceType string, body []byte) string {
 		for _, f := range fields {
 			if strings.EqualFold(k, f) {
 				raw[k] = "[REDACTED]"
+			}
+		}
+		for _, f := range urlFields {
+			if v, ok := raw[k].(string); ok && v != "" && strings.EqualFold(k, f) {
+				if raw[k] = sanitize.URL(v); raw[k] == "" {
+					raw[k] = "[REDACTED]"
+				}
 			}
 		}
 	}

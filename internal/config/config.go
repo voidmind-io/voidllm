@@ -15,6 +15,7 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/pii/ner"
 	"github.com/voidmind-io/voidllm/internal/provider"
+	"github.com/voidmind-io/voidllm/pkg/sanitize"
 	"gopkg.in/yaml.v3"
 )
 
@@ -246,7 +247,7 @@ func (d DeploymentConfig) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.String("name", d.Name),
 		slog.String("provider", d.Provider),
-		slog.String("base_url", d.BaseURL),
+		slog.String("base_url", sanitize.URL(d.BaseURL)),
 		slog.String("api_key", "[REDACTED]"),
 	)
 }
@@ -331,7 +332,7 @@ func (m ModelConfig) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.String("name", m.Name),
 		slog.String("provider", m.Provider),
-		slog.String("base_url", m.BaseURL),
+		slog.String("base_url", sanitize.URL(m.BaseURL)),
 		slog.String("api_key", "[REDACTED]"),
 	)
 }
@@ -514,7 +515,7 @@ func (c MCPServerConfig) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.String("name", c.Name),
 		slog.String("alias", c.Alias),
-		slog.String("url", c.URL),
+		slog.String("url", sanitize.URL(c.URL)),
 		slog.String("auth_token", "[REDACTED]"),
 		slog.String("oauth_client_secret", "[REDACTED]"),
 	)

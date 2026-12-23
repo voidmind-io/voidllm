@@ -249,7 +249,8 @@ func validateMCPServerURL(ctx context.Context, resolver HostResolver, rawURL str
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("invalid URL: %w", err)
+		// The parse error quotes the URL, which may carry a credential.
+		return errors.New("invalid URL")
 	}
 	host := u.Hostname()
 	if policy.AllowsHost(host) {

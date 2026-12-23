@@ -435,9 +435,7 @@ func TestRefresher_WarnsOncePerFailureStreakWithoutLeaks(t *testing.T) {
 
 func TestRefresher_NetworkFailureLogsFixedCode(t *testing.T) {
 	t.Parallel()
-	dead := httptest.NewServer(http.NotFoundHandler())
-	url := dead.URL
-	dead.Close()
+	const url = "http://127.0.0.1:1" // always refused
 	reg := testRegistry(t, config.ModelConfig{Name: "gpt-*", Match: "prefix", Provider: "openai", BaseURL: url, APIKey: "sk-leaky"})
 	var buf lockedBuffer
 	r := New(reg, 0, slog.New(slog.NewTextHandler(&buf, nil)))

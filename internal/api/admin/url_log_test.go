@@ -38,9 +38,7 @@ func TestTestConnection_LogsOnlySchemeAndHost(t *testing.T) {
 		w.WriteHeader(http.StatusFound)
 	}))
 	t.Cleanup(redirect.Close)
-	dead := httptest.NewServer(http.NotFoundHandler())
-	deadURL := dead.URL
-	dead.Close()
+	const deadURL = "http://127.0.0.1:1" // always refused
 
 	tests := []struct {
 		name    string

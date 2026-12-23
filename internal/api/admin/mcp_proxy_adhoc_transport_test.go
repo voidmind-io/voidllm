@@ -204,9 +204,9 @@ func TestMCPProxy_AdHocTransport_NotificationPath_NoLeakAcrossManyRounds(t *test
 // refused) — closed synchronously via HandleMCPProxy's own defer, exactly
 // like the notification path above — and asserts no growing leak.
 func TestMCPProxy_AdHocTransport_TransportErrorPath_NoLeakAcrossManyRounds(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	unreachableURL := upstream.URL
-	upstream.Close() // closed before any request reaches it: connection refused
+	// Port 1 is privileged and never handed out to a listener on port 0, so
+	// the connection is always refused.
+	const unreachableURL = "http://127.0.0.1:1"
 
 	dsn := "file:TestMCPProxy_AdHocTransport_TransportErrorPath_NoLeak?mode=memory&cache=private"
 	app, database, keyCache := setupMCPProxyApp(t, dsn)
