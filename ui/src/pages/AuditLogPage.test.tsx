@@ -8,7 +8,7 @@ import AuditLogPage from './AuditLogPage'
 interface Setup {
   features?: string[]
   role?: string
-  events?: { resource_type: string; description: string }[]
+  events?: { resource_type: string; description: string; action?: string }[]
   license?: Record<string, unknown>
   auditStatus?: number
   recording?: boolean
@@ -212,5 +212,36 @@ describe('AuditLogPage pii_policy entries', () => {
     mockFetch({ events: [event] })
     renderPage()
     expect(await screen.findByText(event.description)).toBeInTheDocument()
+  })
+})
+
+describe('AuditLogPage resource types and actions', () => {
+  it.each([
+    ['Resource', 'Deployment', 'resource_type=deployment'],
+    ['Resource', 'License', 'resource_type=license'],
+    ['Resource', 'MCP Sign-in', 'resource_type=mcp_oauth_connection'],
+    ['Action', 'Rotate', 'action=rotate'],
+    ['Action', 'Login Failed', 'action=login_failed'],
+  ])('can filter by %s %s', async (filter, option, query) => {
+    const fn = mockFetch({ events: [keyEvent] })
+    renderPage()
+    await screen.findByText('{"name":"demo"}')
+    await userEvent.click(screen.getByRole('combobox', { name: new RegExp(filter) }))
+    await userEvent.click(screen.getByRole('option', { name: option }))
+    await waitFor(() => expect(auditCalls(fn).some((u) => u.includes(query))).toBe(true))
+  })
+
+  it('labels known values and shows unknown ones as sent', async () => {
+    mockFetch({
+      events: [
+        { resource_type: 'deployment', action: 'rotate', description: 'a' },
+        { resource_type: 'brand_new', action: 'brand_verb', description: 'b' },
+      ],
+    })
+    renderPage()
+    expect(await screen.findByText('Deployment')).toBeInTheDocument()
+    expect(screen.getByText('Rotate')).toBeInTheDocument()
+    expect(screen.getByText('brand_new')).toBeInTheDocument()
+    expect(screen.getByText('brand_verb')).toBeInTheDocument()
   })
 })

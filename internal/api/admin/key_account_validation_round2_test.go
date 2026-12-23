@@ -344,7 +344,7 @@ func TestServiceAccountKey_RefusedForDeletedTeam(t *testing.T) {
 	gone := mustCreateTeam(t, w.database, w.org.ID, "Gone", "kav-gone")
 	sa := mustCreateServiceAccountHTTP(t, w.database, w.org.ID, w.userA.ID, "sa", &gone.ID)
 	saKey := mustCreateSAKeyDirect(t, w.database, w.org.ID, nil, sa.ID, w.userA.ID, 0)
-	if err := w.database.DeleteTeam(ctx, gone.ID); err != nil {
+	if _, err := w.database.DeleteTeam(ctx, gone.ID); err != nil {
 		t.Fatalf("delete team: %v", err)
 	}
 	before := countKeys(t, w.database, w.org.ID)

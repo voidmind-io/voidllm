@@ -261,7 +261,9 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-          cache-dependency-path: ner/go.sum
+          cache-dependency-path: |
+            ner/go.sum
+            go.sum
 
       - name: Cache ONNX Runtime and model
         if: steps.changes.outputs.run == 'true'
@@ -325,7 +327,7 @@ jobs:
           NER_DISTIL_DIR: ${{ runner.temp }}/ner-assets/model
           NER_DISTIL_ONNX: model_quantized.onnx
           NER_LATENCY_LIMIT_MS: "250"
-        run: go test -tags ORT -count=1 -timeout 20m -v -skip TestNoEgress ./integration
+        run: go test -tags ORT -count=1 -timeout 20m -v -skip TestNoEgress ./integration ./cmd/voidllm-ner
 
       # VoidLLM's side of the integration against the real helper and model:
       # name detection through the helper, the cache, and the evaluation

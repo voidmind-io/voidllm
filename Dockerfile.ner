@@ -56,12 +56,22 @@ RUN set -eu; \
     tar xzf /tmp/ort.tgz -C /tmp/ort --strip-components=1; \
     cp -a /tmp/ort/lib/libonnxruntime.so* /out/usr/lib/voidllm-ner/ort/; \
     mkdir -p /out/data
+# The helper module replaces the main module with its parent directory, so the
+# build needs the go.mod of both, and of the main module the few leaf packages
+# the helper links (ner/cmd/voidllm-ner/deps_test.go lists them).
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY ner/go.mod ner/go.sum ./ner/
+RUN cd ner && go mod download
+COPY internal/license/ ./internal/license/
+COPY internal/storedtime/ ./internal/storedtime/
+COPY internal/transporterr/ ./internal/transporterr/
+COPY internal/pii/ner/modelstore/ ./internal/pii/ner/modelstore/
+COPY ner/ ./ner/
 WORKDIR /src/ner
-COPY ner/go.mod ner/go.sum ./
-RUN go mod download
-COPY ner/ ./
+ARG VERSION
 RUN CGO_ENABLED=1 go build -tags ORT -trimpath \
-    -ldflags="-s -w -X 'main.defaultORTDir=/usr/lib/voidllm-ner/ort'" \
+    -ldflags="-s -w -X 'main.defaultORTDir=/usr/lib/voidllm-ner/ort' -X 'main.version=${VERSION:-dev}'" \
     -o /out/voidllm-ner ./cmd/voidllm-ner
 
 # Stage 4: Runtime. The distroless nonroot-style user 101:102 matches the

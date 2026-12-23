@@ -96,6 +96,7 @@ func (d *DB) ListAllServerTools(ctx context.Context) (map[string][]MCPServerTool
 		" FROM mcp_server_tools t" +
 		" JOIN mcp_servers s ON s.id = t.server_id" +
 		" WHERE s.is_active = 1 AND s.deleted_at IS NULL" +
+		" AND (s.team_id IS NULL OR s.team_id IN (SELECT id FROM teams WHERE deleted_at IS NULL))" +
 		" ORDER BY t.server_id ASC, t.name ASC"
 
 	rows, err := d.sql.QueryContext(ctx, query)

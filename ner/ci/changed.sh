@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Decides whether the ner CI job has to run. Writes run=true or run=false to
 # $GITHUB_OUTPUT. Pushes always run. A pull request runs when it touches the
-# helper, its docs, the corpus it measures against, the VoidLLM side of the
+# helper, the packages of the main module it links (license, storedtime,
+# transporterr, the model store below internal/pii/ner) and their versions in
+# go.mod and go.sum, its docs, the corpus it measures against, the VoidLLM side of the
 # integration (internal/pii/ner, model.go and its integration test), the -ner
 # image (Dockerfile.ner, the Dockerfile whose stages it shares, the
 # healthcheck and the main.go that dispatches it, the NER wiring and config
@@ -11,7 +13,7 @@
 set -euo pipefail
 
 out="${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
-pattern='^(ner/|docs/pii-ner\.md$|internal/pii/testdata/eval/|internal/pii/ner/|internal/pii/model\.go$|internal/pii/ner_integration_test\.go$|Dockerfile\.ner$|cmd/voidllm/(main|healthcheck|healthcheck_test)\.go$|Dockerfile$|scripts/check-dockerfile-stages\.sh$|internal/app/pii_ner\.go$|internal/config/[^/]*\.go$|\.dockerignore$|\.github/workflows/release\.yml$|\.github/workflows/ci\.yml$)'
+pattern='^(ner/|go\.(mod|sum)$|internal/(license|licensetest|storedtime|transporterr)/|docs/pii-ner\.md$|internal/pii/testdata/eval/|internal/pii/ner/|internal/pii/model\.go$|internal/pii/ner_integration_test\.go$|Dockerfile\.ner$|cmd/voidllm/(main|healthcheck|healthcheck_test)\.go$|Dockerfile$|scripts/check-dockerfile-stages\.sh$|internal/app/pii_ner\.go$|internal/config/[^/]*\.go$|\.dockerignore$|\.github/workflows/release\.yml$|\.github/workflows/ci\.yml$)'
 
 if [ "${EVENT_NAME:-}" != "pull_request" ]; then
   echo "run=true" >> "$out"

@@ -207,7 +207,7 @@ func TestPIIStats_DeletedTeamIs404(t *testing.T) {
 	t.Parallel()
 	f := newPIIFixture(t, "pii-stats-deleted-team", true, false)
 	seedPIIStats(t, f)
-	if err := f.database.DeleteTeam(context.Background(), f.team.ID); err != nil {
+	if _, err := f.database.DeleteTeam(context.Background(), f.team.ID); err != nil {
 		t.Fatalf("DeleteTeam: %v", err)
 	}
 	for name, token := range map[string]string{"team admin": f.teamAdmin, "org admin": f.orgAdmin} {

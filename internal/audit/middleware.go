@@ -32,6 +32,8 @@ import (
 //   - "client_secret":       ssoConfigRequest (org_sso.go)
 //   - "signing_secret":      defense-in-depth for webhook signing secrets
 //   - "key":                 setLicenseRequest (license.go)
+//   - "license_jwt":         the settings name of the license key
+//   - "authorization":       a credential sent as a body field
 //   - "token":               defense-in-depth for invite tokens and similar
 //     single-field token payloads
 var sensitiveFields = map[string]struct{}{
@@ -43,7 +45,13 @@ var sensitiveFields = map[string]struct{}{
 	"signingsecret":     {},
 	"key":               {},
 	"token":             {},
+	"licensejwt":        {},
+	"authorization":     {},
 }
+
+// resourceLicense is the resource type of a license key change. Nothing of its
+// request body is recorded.
+const resourceLicense = "license"
 
 // normalizeResourceType maps plural URL path segments to their canonical
 // resource type names used in audit events.
@@ -53,6 +61,8 @@ var normalizeResourceType = map[string]string{
 	"users":            "user",
 	"keys":             "key",
 	"models":           "model",
+	"deployments":      "deployment",
+	"license":          resourceLicense,
 	"members":          "membership",
 	"service-accounts": "service_account",
 	"invites":          "invite",
@@ -70,6 +80,7 @@ var normalizeResourceType = map[string]string{
 // rather than a resource type, and maps them to the canonical action name.
 var verbOverrides = map[string]string{
 	"revoke":     "revoke",
+	"rotate":     "rotate",
 	"activate":   "activate",
 	"deactivate": "deactivate",
 	"login":      "login",
@@ -107,6 +118,23 @@ func personalDescription(body []byte) string {
 	return string(out)
 }
 
+// Actor returns how an audit event identifies the caller behind keyInfo: the
+// service account or user the key belongs to, or else the key itself. All
+// results are empty for a nil keyInfo.
+func Actor(keyInfo *auth.KeyInfo) (actorID, actorType, actorKeyID string) {
+	if keyInfo == nil {
+		return "", "", ""
+	}
+	switch {
+	case keyInfo.ServiceAccountID != "":
+		return keyInfo.ServiceAccountID, "service_account", keyInfo.ID
+	case keyInfo.UserID != "":
+		return keyInfo.UserID, "user", keyInfo.ID
+	default:
+		return keyInfo.ID, "key", keyInfo.ID
+	}
+}
+
 // Middleware returns a Fiber handler that records audit events for admin API
 // mutations. It runs AFTER the downstream handler via c.Next() so that the
 // HTTP status code is available. Only successful (2xx) mutation requests
@@ -139,26 +167,17 @@ func Middleware(logger *Logger) fiber.Handler {
 
 		keyInfo := auth.KeyInfoFromCtx(c)
 
-		var actorID, actorType, actorKeyID, orgID string
+		actorID, actorType, actorKeyID := Actor(keyInfo)
+		var orgID string
 		if keyInfo != nil {
-			actorKeyID = keyInfo.ID
 			orgID = keyInfo.OrgID
-			if keyInfo.ServiceAccountID != "" {
-				actorID = keyInfo.ServiceAccountID
-				actorType = "service_account"
-			} else if keyInfo.UserID != "" {
-				actorID = keyInfo.UserID
-				actorType = "user"
-			} else {
-				actorID = keyInfo.ID
-				actorType = "key"
-			}
 		}
 
 		// The body of a PII policy write holds the term lists, so it is never
-		// read for the description: piiPolicyEvent supplies it below.
+		// read for the description: piiPolicyEvent supplies it below. A license
+		// write is recorded without any description.
 		var description string
-		if resourceType != ResourcePIIPolicy {
+		if resourceType != ResourcePIIPolicy && resourceType != resourceLicense {
 			description = buildDescriptionFor(resourceType, c.Body())
 		}
 		if personalID, ok := c.Locals(personalLocalsKey).(string); ok {

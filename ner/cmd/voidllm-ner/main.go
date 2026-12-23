@@ -1,7 +1,13 @@
 // Command voidllm-ner is a PII entity detection helper. It loads one ONNX
-// NER model and serves the /v1/detect contract over a Unix socket. It sees
-// request text in plaintext and belongs in the same trust zone as the proxy;
-// it never logs or stores that text.
+// NER model and serves the /v1/detect contract. It sees request text in
+// plaintext and belongs in the same trust zone as the proxy; it never logs or
+// stores that text.
+//
+// Without a subcommand it is the helper VoidLLM starts itself: it serves a
+// private Unix socket, lives only as long as its parent, needs no license and
+// makes no network connection. "serve" runs it as a service of its own, which
+// needs an Enterprise license. "healthcheck" asks a running service whether it
+// is alive and "version" prints the release.
 package main
 
 import (
@@ -28,6 +34,10 @@ import (
 // -ldflags "-X main.defaultORTDir=<dir>".
 var defaultORTDir = "/usr/lib"
 
+// version is the release of the helper, set at link time with
+// -ldflags "-X main.version=<version>".
+var version = "dev"
+
 // tokenEnv names the environment variable that can carry the bearer token.
 const tokenEnv = "VOIDLLM_NER_TOKEN"
 
@@ -39,10 +49,35 @@ const shutdownTimeout = 10 * time.Second
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	if err := run(os.Args[1:], os.Stdout, log); err != nil {
+	if err := dispatch(os.Args[1:], os.Stdout, log); err != nil {
 		log.LogAttrs(context.Background(), slog.LevelError, "voidllm-ner failed", slog.String("error", err.Error()))
 		os.Exit(1)
 	}
+}
+
+// dispatch runs the subcommand of args. Anything else is the invocation by
+// VoidLLM, which has flags only.
+func dispatch(args []string, stdout io.Writer, log *slog.Logger) error {
+	if len(args) == 0 {
+		return run(args, stdout, log)
+	}
+	switch args[0] {
+	case "serve":
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		return serve(ctx, args[1:], productionDeps(), log)
+	case "healthcheck":
+		return runHealthcheck(args[1:], os.Getenv)
+	case "version":
+		if len(args) > 1 {
+			return errors.New("version takes no arguments")
+		}
+		if _, err := fmt.Fprintln(stdout, version); err != nil {
+			return fmt.Errorf("write version: %w", err)
+		}
+		return nil
+	}
+	return run(args, stdout, log)
 }
 
 type options struct {
@@ -77,9 +112,9 @@ func parseFlags(args []string) (options, error) {
 	fs.BoolVar(&o.checkRuntime, "check-runtime", false, "load the ONNX Runtime library without a model, print ok and exit")
 	fs.IntVar(&o.cfg.Workers, "workers", defWorkers, "parallel inference sessions")
 	fs.IntVar(&o.cfg.Threads, "threads", defThreads, "intra-op threads per session")
-	fs.IntVar(&o.cfg.ChunkTokens, "chunk-tokens", 400, "token budget per window (tokcls)")
-	fs.IntVar(&o.cfg.OverlapTokens, "overlap-tokens", 64, "token overlap between windows (tokcls)")
-	fs.Float64Var(&o.cfg.GLiNERThreshold, "gliner-threshold", 0.05, "GLiNER decode floor; requests cannot see spans below it")
+	fs.IntVar(&o.cfg.ChunkTokens, "chunk-tokens", defaultChunkTokens, "token budget per window (tokcls)")
+	fs.IntVar(&o.cfg.OverlapTokens, "overlap-tokens", defaultOverlapTokens, "token overlap between windows (tokcls)")
+	fs.Float64Var(&o.cfg.GLiNERThreshold, "gliner-threshold", defaultGLiNERThreshold, "GLiNER decode floor; requests cannot see spans below it")
 	fs.IntVar(&o.maxTexts, "max-texts", server.DefaultMaxTexts, "maximum texts per request")
 	fs.IntVar(&o.maxTotalBytes, "max-total-bytes", server.DefaultMaxTotalBytes, "maximum summed text bytes per request")
 	fs.IntVar(&o.maxInflight, "max-inflight", 0, "maximum admitted detect requests (default: 4 per worker)")

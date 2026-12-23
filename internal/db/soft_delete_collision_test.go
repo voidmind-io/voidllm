@@ -411,7 +411,7 @@ func TestDeleteTeam_FreesSlugForReuse(t *testing.T) {
 	org := mustCreateOrg(t, d, CreateOrgParams{Name: "Team Reuse Org", Slug: "team-reuse-org"})
 
 	first := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "First Team", Slug: "reuse-team"})
-	if err := d.DeleteTeam(ctx, first.ID); err != nil {
+	if _, err := d.DeleteTeam(ctx, first.ID); err != nil {
 		t.Fatalf("DeleteTeam(first): %v", err)
 	}
 
@@ -434,7 +434,7 @@ func TestDeleteTeam_MangledSlugHasTombstoneSuffix(t *testing.T) {
 
 	org := mustCreateOrg(t, d, CreateOrgParams{Name: "Mangle Team Org", Slug: "mangle-team-org"})
 	team := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "Mangle Team", Slug: "mangle-team"})
-	if err := d.DeleteTeam(ctx, team.ID); err != nil {
+	if _, err := d.DeleteTeam(ctx, team.ID); err != nil {
 		t.Fatalf("DeleteTeam(): %v", err)
 	}
 
@@ -456,7 +456,7 @@ func TestGetTeamByName_AfterDeleteAndRecreateWithSameSlug_FindsNewRow(t *testing
 	org := mustCreateOrg(t, d, CreateOrgParams{Name: "Lookup Reuse Team Org", Slug: "lookup-reuse-team-org"})
 
 	old := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "Old Team", Slug: "lookup-reuse-team"})
-	if err := d.DeleteTeam(ctx, old.ID); err != nil {
+	if _, err := d.DeleteTeam(ctx, old.ID); err != nil {
 		t.Fatalf("DeleteTeam(old): %v", err)
 	}
 	fresh, err := d.CreateTeam(ctx, CreateTeamParams{OrgID: org.ID, Name: "Old Team", Slug: "lookup-reuse-team"})
@@ -490,12 +490,12 @@ func TestDeleteTeam_TwoDeletedRowsSameOriginalSlug_DoNotCollide(t *testing.T) {
 	org := mustCreateOrg(t, d, CreateOrgParams{Name: "Double Delete Team Org", Slug: "double-delete-team-org"})
 
 	first := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "First", Slug: "double-delete-team"})
-	if err := d.DeleteTeam(ctx, first.ID); err != nil {
+	if _, err := d.DeleteTeam(ctx, first.ID); err != nil {
 		t.Fatalf("first DeleteTeam(): %v", err)
 	}
 
 	second := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "Second", Slug: "double-delete-team"})
-	if err := d.DeleteTeam(ctx, second.ID); err != nil {
+	if _, err := d.DeleteTeam(ctx, second.ID); err != nil {
 		t.Fatalf("second DeleteTeam() = %v, want nil (#172: deleting a second row with the same original slug must not collide)", err)
 	}
 
