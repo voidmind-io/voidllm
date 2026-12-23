@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/mcp"
 	"github.com/voidmind-io/voidllm/internal/mcp/userauth"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
+	"github.com/voidmind-io/voidllm/pkg/sanitize"
 )
 
 // createMCPServerRequest is the JSON body accepted by CreateMCPServer.
@@ -85,9 +87,11 @@ type updateMCPServerRequest struct {
 // mcpServerResponse is the JSON representation of an MCP server returned by the API.
 // Auth tokens and OAuth client secrets are never included in the response — they are write-only.
 type mcpServerResponse struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Alias      string `json:"alias"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Alias string `json:"alias"`
+	// URL is returned in full only to callers who may modify the server;
+	// others receive scheme, host and port.
 	URL        string `json:"url"`
 	AuthType   string `json:"auth_type"`
 	AuthHeader string `json:"auth_header,omitempty"`
@@ -111,6 +115,9 @@ type mcpServerResponse struct {
 
 	// OAuth fields. Only present when auth_type is "oauth" or "oauth_user".
 	// The client secret is never returned.
+	// url, oauth_token_url, oauth_issuer and oauth_resource are returned in
+	// full only to callers who may modify the server; others receive scheme,
+	// host and port.
 	OAuthTokenURL string `json:"oauth_token_url,omitempty"`
 	OAuthClientID string `json:"oauth_client_id,omitempty"`
 	OAuthScopes   string `json:"oauth_scopes,omitempty"`
@@ -249,7 +256,8 @@ func validateMCPServerURL(ctx context.Context, resolver HostResolver, rawURL str
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("invalid URL: %w", err)
+		// The parse error quotes the URL, which may carry a credential.
+		return errors.New("invalid URL")
 	}
 	host := u.Hostname()
 	if policy.AllowsHost(host) {
@@ -588,6 +596,24 @@ func (h *Handler) checkMCPServerScopePermission(c fiber.Ctx, server *db.MCPServe
 		return checkPersonalMCPServerAccess(c, server, ki, false)
 	}
 
+	denial, err := mcpSharedServerEditDenial(server, ki, func(teamID string) (bool, error) {
+		return h.administersTeam(c.Context(), ki, teamID)
+	})
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "mcp server scope permission: check team admin", slog.String("error", err.Error()))
+		return responseWritten(apierror.InternalError(c, "failed to verify team membership"))
+	}
+	if denial != "" {
+		return responseWritten(apierror.Forbidden(c, denial))
+	}
+	return nil
+}
+
+// mcpSharedServerEditDenial is the rule of who may modify a global, org or
+// team server. It returns the reason ki may not, or an empty string when ki
+// may. administers reports whether the caller's user is team admin of a team
+// and is only asked for team servers.
+func mcpSharedServerEditDenial(server *db.MCPServer, ki *auth.KeyInfo, administers func(teamID string) (bool, error)) (string, error) {
 	if server.TeamID != nil {
 		// Team-scoped: a person needs the team_admin role in that team (by
 		// team membership), a machine key the team_admin level (a team key or
@@ -596,42 +622,99 @@ func (h *Handler) checkMCPServerScopePermission(c fiber.Ctx, server *db.MCPServe
 		orgLevel := ki.Role == auth.RoleOrgAdmin || ki.Role == auth.RoleSystemAdmin
 		machineTeamAdmin := ki.UserID == "" && ki.Role == auth.RoleTeamAdmin
 		if !orgLevel && !machineTeamAdmin {
-			admin, err := h.administersTeam(c.Context(), ki, *server.TeamID)
+			admin, err := administers(*server.TeamID)
 			if err != nil {
-				h.Log.ErrorContext(c.Context(), "mcp server scope permission: check team admin", slog.String("error", err.Error()))
-				return responseWritten(apierror.InternalError(c, "failed to verify team membership"))
+				return "", err
 			}
 			if !admin {
-				return responseWritten(apierror.Forbidden(c, "team_admin role required to modify this server"))
+				return "team_admin role required to modify this server", nil
 			}
 		}
 		if ki.Role != auth.RoleSystemAdmin && *server.OrgID != ki.OrgID {
-			return responseWritten(apierror.Forbidden(c, "access denied: server belongs to a different organization"))
+			return "access denied: server belongs to a different organization", nil
 		}
 		// Team-scoped machine keys are bound to their own team: they must not
 		// mutate servers belonging to sibling teams within the same org.
 		if machineTeamAdmin && ki.TeamID != *server.TeamID {
-			return responseWritten(apierror.Forbidden(c, "access denied: server belongs to a different team"))
+			return "access denied: server belongs to a different team", nil
 		}
-		return nil
+		return "", nil
 	}
 
 	if server.OrgID != nil {
 		// Org-scoped: org_admin or higher, and the caller must belong to the same org.
 		if ki.Role != auth.RoleOrgAdmin && ki.Role != auth.RoleSystemAdmin {
-			return responseWritten(apierror.Forbidden(c, "org_admin role required to modify this server"))
+			return "org_admin role required to modify this server", nil
 		}
 		if ki.Role != auth.RoleSystemAdmin && *server.OrgID != ki.OrgID {
-			return responseWritten(apierror.Forbidden(c, "access denied: server belongs to a different organization"))
+			return "access denied: server belongs to a different organization", nil
 		}
-		return nil
+		return "", nil
 	}
 
 	// Global: system_admin only.
 	if ki.Role != auth.RoleSystemAdmin {
-		return responseWritten(apierror.Forbidden(c, "system_admin role required to modify global servers"))
+		return "system_admin role required to modify global servers", nil
 	}
-	return nil
+	return "", nil
+}
+
+// mcpServerResponses converts servers to their wire representation for the
+// caller of c. A caller who may not modify a server receives its configured
+// URLs reduced to scheme, host and port. The team roles of the caller are
+// loaded at most once, however many servers there are. When that lookup fails
+// it is logged and the caller counts as no team admin: the request still
+// succeeds, which matters after a change that is already committed, and the
+// URLs of the affected servers stay reduced.
+func (h *Handler) mcpServerResponses(c fiber.Ctx, servers []db.MCPServer) []mcpServerResponse {
+	ki := auth.KeyInfoFromCtx(c)
+	var adminTeams []string
+	loaded := false
+	administers := func(teamID string) (bool, error) {
+		if !loaded {
+			loaded = true
+			ids, err := h.adminTeamIDs(c.Context(), ki, ki.OrgID)
+			if err != nil {
+				h.Log.ErrorContext(c.Context(), "mcp server response: list admin teams", slog.String("error", err.Error()))
+			}
+			adminTeams = ids
+		}
+		return slices.Contains(adminTeams, teamID), nil
+	}
+
+	resp := make([]mcpServerResponse, len(servers))
+	for i := range servers {
+		s := &servers[i]
+		resp[i] = mcpServerToResponse(s)
+		canEdit := false
+		switch {
+		case ki == nil:
+		case s.OwnerUserID != nil:
+			canEdit = isMCPServerOwner(s, ki)
+		default:
+			denial, err := mcpSharedServerEditDenial(s, ki, administers)
+			canEdit = err == nil && denial == ""
+		}
+		if !canEdit {
+			// The resource identifier of a server is its URL.
+			resp[i].URL = sanitize.URL(resp[i].URL)
+			resp[i].OAuthTokenURL = sanitize.URL(resp[i].OAuthTokenURL)
+			resp[i].OAuthIssuer = sanitize.URL(resp[i].OAuthIssuer)
+			resp[i].OAuthResource = sanitize.URL(resp[i].OAuthResource)
+		}
+	}
+	return resp
+}
+
+// sendMCPServer writes server with status, as mcpServerResponses shows it to
+// the caller.
+func (h *Handler) sendMCPServer(c fiber.Ctx, status int, server *db.MCPServer) error {
+	return c.Status(status).JSON(h.mcpServerResponses(c, []db.MCPServer{*server})[0])
+}
+
+// sendMCPServers writes servers as mcpServerResponses shows them to the caller.
+func (h *Handler) sendMCPServers(c fiber.Ctx, servers []db.MCPServer) error {
+	return c.JSON(h.mcpServerResponses(c, servers))
 }
 
 // CreateMCPServer handles POST /api/v1/mcp-servers.
@@ -721,7 +804,7 @@ func (h *Handler) CreateMCPServer(c fiber.Ctx) error {
 		h.NotifyMCPServerScopeChange(nil, s.ID)
 	}
 
-	return c.Status(fiber.StatusCreated).JSON(mcpServerToResponse(s))
+	return h.sendMCPServer(c, fiber.StatusCreated, s)
 }
 
 // CreateOrgMCPServer handles POST /api/v1/orgs/:org_id/mcp-servers.
@@ -806,7 +889,7 @@ func (h *Handler) CreateOrgMCPServer(c fiber.Ctx) error {
 		h.NotifyMCPServerScopeChange(nil, s.ID)
 	}
 
-	return c.Status(fiber.StatusCreated).JSON(mcpServerToResponse(s))
+	return h.sendMCPServer(c, fiber.StatusCreated, s)
 }
 
 // CreateTeamMCPServer handles POST /api/v1/orgs/:org_id/teams/:team_id/mcp-servers.
@@ -894,7 +977,7 @@ func (h *Handler) CreateTeamMCPServer(c fiber.Ctx) error {
 		h.NotifyMCPServerScopeChange(nil, s.ID)
 	}
 
-	return c.Status(fiber.StatusCreated).JSON(mcpServerToResponse(s))
+	return h.sendMCPServer(c, fiber.StatusCreated, s)
 }
 
 // ListMCPServers handles GET /api/v1/mcp-servers.
@@ -920,11 +1003,7 @@ func (h *Handler) ListMCPServers(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to list MCP servers")
 	}
 
-	resp := make([]mcpServerResponse, len(servers))
-	for i := range servers {
-		resp[i] = mcpServerToResponse(&servers[i])
-	}
-	return c.JSON(resp)
+	return h.sendMCPServers(c, servers)
 }
 
 // ListOrgMCPServers handles GET /api/v1/orgs/:org_id/mcp-servers.
@@ -955,11 +1034,7 @@ func (h *Handler) ListOrgMCPServers(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to list MCP servers")
 	}
 
-	resp := make([]mcpServerResponse, len(servers))
-	for i := range servers {
-		resp[i] = mcpServerToResponse(&servers[i])
-	}
-	return c.JSON(resp)
+	return h.sendMCPServers(c, servers)
 }
 
 // ListTeamMCPServers handles GET /api/v1/orgs/:org_id/teams/:team_id/mcp-servers.
@@ -997,11 +1072,7 @@ func (h *Handler) ListTeamMCPServers(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to list MCP servers")
 	}
 
-	resp := make([]mcpServerResponse, len(servers))
-	for i := range servers {
-		resp[i] = mcpServerToResponse(&servers[i])
-	}
-	return c.JSON(resp)
+	return h.sendMCPServers(c, servers)
 }
 
 // GetMCPServer handles GET /api/v1/mcp-servers/:server_id.
@@ -1044,7 +1115,7 @@ func (h *Handler) GetMCPServer(c fiber.Ctx) error {
 		return c.JSON(personalSummaryOf(s))
 	}
 
-	return c.JSON(mcpServerToResponse(s))
+	return h.sendMCPServer(c, fiber.StatusOK, s)
 }
 
 // UpdateMCPServer handles PATCH /api/v1/mcp-servers/:server_id.
@@ -1386,7 +1457,7 @@ func (h *Handler) UpdateMCPServer(c fiber.Ctx) error {
 		h.NotifyMCPServerScopeChange(&before, s.ID)
 	}
 
-	return c.JSON(mcpServerToResponse(s))
+	return h.sendMCPServer(c, fiber.StatusOK, s)
 }
 
 // mcpAuthOrTransportFieldsChanged reports whether any field that affects how
@@ -1660,7 +1731,7 @@ func (h *Handler) setMCPServerActive(c fiber.Ctx, active bool) error {
 		}
 	}
 
-	return c.JSON(mcpServerToResponse(updated))
+	return h.sendMCPServer(c, fiber.StatusOK, updated)
 }
 
 // addMCPBlocklistRequest is the JSON body accepted by AddMCPServerBlocklist.

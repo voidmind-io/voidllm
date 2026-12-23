@@ -722,7 +722,7 @@ func applyExtraHeaders(req *http.Request, hdr MapHeader, protect string) {
 func (t *HTTPTransport) buildAuthedRequest(ctx context.Context, target string, raw []byte, hdr MapHeader) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(raw))
 	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
+		return nil, fmt.Errorf("build request: %w", redactRequestError(target, err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -792,7 +792,7 @@ func (t *HTTPTransport) rawPost(ctx context.Context, target string, raw []byte, 
 	// rather than rejected outright.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, rawPostMaxBodyBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
+		return nil, fmt.Errorf("read response: %w", redactRequestError(target, err))
 	}
 	if int64(len(body)) > rawPostMaxBodyBytes {
 		return nil, fmt.Errorf("response body exceeds %d byte limit", rawPostMaxBodyBytes)

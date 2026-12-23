@@ -279,9 +279,7 @@ func TestCheck_Non200DoesNotWriteSettings(t *testing.T) {
 }
 
 func TestCheck_ServerUnavailableDoesNotPanic(t *testing.T) {
-	// Use a closed server to simulate a network error.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	srv.Close()
+	const deadURL = "http://127.0.0.1:1" // always refused
 
 	ctx := context.Background()
 	store := newMapSettings()
@@ -293,7 +291,7 @@ func TestCheck_ServerUnavailableDoesNotPanic(t *testing.T) {
 		t.Fatalf("seed checked_at: %v", err)
 	}
 
-	c := checkerWithURL("0.1.0", store, discardLogger(), srv.URL)
+	c := checkerWithURL("0.1.0", store, discardLogger(), deadURL)
 	// Must not panic or block.
 	c.check()
 

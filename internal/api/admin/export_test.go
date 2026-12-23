@@ -2,6 +2,10 @@ package admin
 
 import (
 	"time"
+
+	"github.com/gofiber/fiber/v3"
+
+	"github.com/voidmind-io/voidllm/internal/db"
 )
 
 // SanitizeOriginForLog exposes the internal sanitizeOriginForLog function for
@@ -91,3 +95,9 @@ var CacheSavings = cacheSavings
 // ExtractToolCallResult exposes the internal extractToolCallResult function
 // for white-box testing from the admin_test package.
 var ExtractToolCallResult = extractToolCallResult
+
+// SendMCPServersForTest exposes the list response writer of the MCP server
+// endpoints to the admin_test package.
+func (h *Handler) SendMCPServersForTest(c fiber.Ctx, servers []db.MCPServer) error {
+	return h.sendMCPServers(c, servers)
+}

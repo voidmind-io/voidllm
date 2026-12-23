@@ -9,6 +9,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
+	"github.com/voidmind-io/voidllm/pkg/sanitize"
 )
 
 // sensitiveFields lists JSON field names whose values must never be persisted
@@ -34,14 +35,14 @@ import (
 //   - "token":               defense-in-depth for invite tokens and similar
 //     single-field token payloads
 var sensitiveFields = map[string]struct{}{
-	"password":            {},
-	"api_key":             {},
-	"auth_token":          {},
-	"oauth_client_secret": {},
-	"client_secret":       {},
-	"signing_secret":      {},
-	"key":                 {},
-	"token":               {},
+	"password":          {},
+	"apikey":            {},
+	"authtoken":         {},
+	"oauthclientsecret": {},
+	"clientsecret":      {},
+	"signingsecret":     {},
+	"key":               {},
+	"token":             {},
 }
 
 // normalizeResourceType maps plural URL path segments to their canonical
@@ -318,48 +319,75 @@ func parseRoute(c fiber.Ctx) (action, resourceType, resourceID string) {
 // redactedValue is the JSON literal substituted for any sensitive field value.
 const redactedValue = `"[REDACTED]"`
 
-// resourceSensitiveFields lists JSON field names that are sensitive only on
-// requests for one resource type. The destination "url" of a budget alert
-// channel embeds credentials (Slack and Teams webhook URLs), while "url" on
-// other resources, such as MCP servers, is not secret.
-var resourceSensitiveFields = map[string][]string{
-	"budget_alert": {"url"},
+// resourceSensitiveFields lists field names that are sensitive only on
+// requests for one resource type, in the form of fieldName. The destination
+// "url" of a budget alert channel embeds credentials in its path (Slack and
+// Teams webhook URLs), so nothing of it is kept.
+var resourceSensitiveFields = map[string]map[string]struct{}{
+	"budget_alert": {"url": {}},
+}
+
+// fieldName folds the spelling variants of a JSON field name (base_url,
+// baseUrl, Base-URL) to one form.
+func fieldName(k string) string {
+	return strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(k))
+}
+
+// isURLField reports whether the field, in the form of fieldName, holds a URL.
+// Such a URL may carry a credential in its user info, path or query.
+func isURLField(name string) bool {
+	for _, suffix := range []string{"url", "urls", "uri", "uris", "endpoint", "issuer"} {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// urlOrigins reduces the value of a URL field to scheme, host and port. A
+// value that cannot be reduced is redacted.
+//
+// any is required for the same reason as in redactMap.
+func urlOrigins(v any) any {
+	switch value := v.(type) {
+	case nil, bool:
+		return value
+	case string:
+		if origin := sanitize.URL(value); origin != "" {
+			return origin
+		}
+	case []any:
+		out := make([]any, len(value))
+		for i := range value {
+			out[i] = urlOrigins(value[i])
+		}
+		return out
+	}
+	return jsonx.RawMessage(redactedValue)
 }
 
 // buildDescriptionFor is buildDescription with the resource-specific
 // sensitive fields redacted as well.
 func buildDescriptionFor(resourceType string, body []byte) string {
-	fields := resourceSensitiveFields[resourceType]
-	if len(fields) == 0 || len(body) == 0 {
-		return buildDescription(body)
-	}
-	var raw map[string]any
-	if jsonx.Unmarshal(body, &raw) != nil {
-		return ""
-	}
-	for k := range raw {
-		for _, f := range fields {
-			if strings.EqualFold(k, f) {
-				raw[k] = "[REDACTED]"
-			}
-		}
-	}
-	redacted, err := jsonx.Marshal(raw)
-	if err != nil {
-		return ""
-	}
-	return buildDescription(redacted)
+	return describeBody(body, resourceSensitiveFields[resourceType])
 }
 
 // buildDescription creates a compact JSON representation of the request body
 // fields that were sent. This shows exactly what the caller changed without
 // requiring a pre-change DB read. Fields with zero values are omitted.
+// URL fields (see isURLField) are reduced to scheme, host and port.
 // Sensitive field values (see sensitiveFields) are replaced with "[REDACTED]"
 // rather than being dropped — the audit trail records that the field was
 // present without exposing the secret. Redaction is applied recursively into
 // nested objects and into objects contained in arrays.
 // The result is stored as the audit event description.
 func buildDescription(body []byte) string {
+	return describeBody(body, nil)
+}
+
+// describeBody implements buildDescription; extra names further sensitive
+// fields.
+func describeBody(body []byte, extra map[string]struct{}) string {
 	if len(body) == 0 {
 		return ""
 	}
@@ -371,7 +399,7 @@ func buildDescription(body []byte) string {
 	if jsonx.Unmarshal(body, &raw) != nil {
 		return ""
 	}
-	clean := redactMap(raw)
+	clean := redactMap(raw, extra)
 	if len(clean) == 0 {
 		return ""
 	}
@@ -389,10 +417,12 @@ func buildDescription(body []byte) string {
 // The return type is map[string]any. any is required here because the values
 // may be strings, numbers, booleans, nested maps, or slices — all originating
 // from jsonx.Unmarshal into interface{}.
-func redactMap(m map[string]any) map[string]any {
+func redactMap(m map[string]any, extra map[string]struct{}) map[string]any {
 	out := make(map[string]any, len(m))
 	for k, v := range m {
-		if _, sensitive := sensitiveFields[strings.ToLower(k)]; sensitive {
+		name := fieldName(k)
+		_, sensitive := sensitiveFields[name]
+		if _, scoped := extra[name]; sensitive || scoped {
 			// Always include sensitive fields, but replace their value so the
 			// audit trail shows the field was present (e.g. "password changed").
 			out[k] = jsonx.RawMessage(redactedValue)
@@ -402,37 +432,35 @@ func redactMap(m map[string]any) map[string]any {
 		if isZeroValue(v) {
 			continue
 		}
-		// Recurse into nested objects.
-		if nested, ok := v.(map[string]any); ok {
-			if rec := redactMap(nested); len(rec) > 0 {
-				out[k] = rec
-			}
+		if isURLField(name) {
+			out[k] = urlOrigins(v)
 			continue
 		}
-		// Recurse into arrays: process object elements, pass scalars through.
-		if arr, ok := v.([]any); ok {
-			out[k] = redactSlice(arr)
-			continue
+		if rec, ok := redactValue(v, extra); ok {
+			out[k] = rec
 		}
-		out[k] = v
 	}
 	return out
 }
 
-// redactSlice processes a JSON array: object elements are passed through
-// redactMap; scalar elements are included as-is.
+// redactValue applies redactMap to every object in v, at any depth of objects
+// and arrays. It reports false for an object nothing is left of. Scalars are
+// returned as they are.
 //
-// []any is the natural type produced by jsonx.Unmarshal for JSON arrays.
-func redactSlice(arr []any) []any {
-	out := make([]any, 0, len(arr))
-	for _, elem := range arr {
-		if nested, ok := elem.(map[string]any); ok {
-			out = append(out, redactMap(nested))
-		} else {
-			out = append(out, elem)
+// any is the natural type produced by jsonx.Unmarshal for JSON values.
+func redactValue(v any, extra map[string]struct{}) (any, bool) {
+	switch value := v.(type) {
+	case map[string]any:
+		rec := redactMap(value, extra)
+		return rec, len(rec) > 0
+	case []any:
+		out := make([]any, len(value))
+		for i := range value {
+			out[i], _ = redactValue(value[i], extra)
 		}
+		return out, true
 	}
-	return out
+	return v, true
 }
 
 // isZeroValue reports whether v represents a JSON zero/empty value that should

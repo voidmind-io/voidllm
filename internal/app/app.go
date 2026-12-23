@@ -58,6 +58,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/usage"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
+	"github.com/voidmind-io/voidllm/pkg/sanitize"
 )
 
 // Application is the top-level VoidLLM server lifecycle coordinator. It owns
@@ -415,7 +416,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				database.UpdateMCPServer(ctx, s.ID, db.UpdateMCPServerParams{IsActive: &isActive}) //nolint:errcheck
 				log.WarnContext(ctx, "MCP server uses deprecated SSE transport, deactivated",
 					slog.String("alias", s.Alias),
-					slog.String("url", s.URL))
+					slog.String("url", sanitize.URL(s.URL)))
 			}
 		}
 	}

@@ -156,7 +156,7 @@ func (t *HTTPTransport) sendBuffered(ctx context.Context, target string, raw []b
 	}
 	resp, err := t.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("transport: %w", err)
+		return nil, fmt.Errorf("transport: %w", redactRequestError(target, err))
 	}
 	if t.authType != AuthTypeOAuthUser || resp.StatusCode != http.StatusUnauthorized {
 		return resp, nil
@@ -171,7 +171,7 @@ func (t *HTTPTransport) sendBuffered(ctx context.Context, target string, raw []b
 	}
 	resp, err = t.client.Do(retry)
 	if err != nil {
-		return nil, fmt.Errorf("transport: %w", err)
+		return nil, fmt.Errorf("transport: %w", redactRequestError(target, err))
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		discardAndClose(resp)
@@ -226,13 +226,13 @@ func (t *HTTPTransport) ProbeReachable(ctx context.Context) error {
 	const probe = `{"jsonrpc":"2.0","id":"probe","method":"initialize","params":{"protocolVersion":"` + string(ProbeInitializeVersion) + `","capabilities":{},"clientInfo":{"name":"voidllm","version":"health"}}}`
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.endpoint, strings.NewReader(probe))
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return fmt.Errorf("build request: %w", redactRequestError(t.endpoint, err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	resp, err := t.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("transport: %w", err)
+		return fmt.Errorf("transport: %w", redactRequestError(t.endpoint, err))
 	}
 	defer resp.Body.Close() //nolint:errcheck // the body is not read
 	switch {
@@ -259,7 +259,7 @@ func (t *HTTPTransport) sendStream(ctx context.Context, target string, raw []byt
 	resp, err := t.streamClient.Do(req.WithContext(streamCtx))
 	if err != nil {
 		cancel()
-		return nil, nil, fmt.Errorf("transport: %w", err)
+		return nil, nil, fmt.Errorf("transport: %w", redactRequestError(target, err))
 	}
 	if t.authType != AuthTypeOAuthUser || resp.StatusCode != http.StatusUnauthorized {
 		return resp, cancel, nil
@@ -280,7 +280,7 @@ func (t *HTTPTransport) sendStream(ctx context.Context, target string, raw []byt
 	resp, err = t.streamClient.Do(retry.WithContext(streamCtx))
 	if err != nil {
 		cancel()
-		return nil, nil, fmt.Errorf("transport: %w", err)
+		return nil, nil, fmt.Errorf("transport: %w", redactRequestError(target, err))
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		cancel()
