@@ -6,6 +6,7 @@
 # nothing else, and the images with the NER helper (whose arm64 build runs
 # under emulation) only for amd64. Every other version, and everything that
 # cannot be told apart from one, gets the full build.
+# Alpha is whatever moves the :alpha image tag, so 1.0.0-alpha counts too.
 # Usage: release-scope.sh 1.2.3-alpha.1
 set -euo pipefail
 
