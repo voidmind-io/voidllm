@@ -95,13 +95,6 @@ describe('Dialog', () => {
       expect(onClose).toHaveBeenCalledOnce()
     })
 
-    it('closeOnEscape=false → Escape does NOT call onClose', async () => {
-      const onClose = vi.fn()
-      renderDialog({ onClose, closeOnEscape: false })
-      await userEvent.keyboard('{Escape}')
-      expect(onClose).not.toHaveBeenCalled()
-    })
-
     it('backdrop mousedown calls onClose', async () => {
       const onClose = vi.fn()
       renderDialog({ onClose })
@@ -110,12 +103,30 @@ describe('Dialog', () => {
       expect(onClose).toHaveBeenCalledOnce()
     })
 
-    it('closeOnBackdrop=false → backdrop mousedown does NOT call onClose', async () => {
+    it('dismissible=false → neither Escape nor the backdrop calls onClose', async () => {
       const onClose = vi.fn()
-      renderDialog({ onClose, closeOnBackdrop: false })
-      const backdrop = screen.getByRole('dialog').parentElement!
-      fireEvent.mouseDown(backdrop)
+      renderDialog({ onClose, dismissible: false })
+      await userEvent.keyboard('{Escape}')
+      fireEvent.mouseDown(screen.getByRole('dialog').parentElement!)
       expect(onClose).not.toHaveBeenCalled()
+      await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(onClose).toHaveBeenCalledOnce()
+    })
+
+    it('dismissible=false keeps Escape from the dialog below', async () => {
+      const below = vi.fn()
+      render(
+        <>
+          <Dialog open onClose={below} title="Below">
+            <p>below</p>
+          </Dialog>
+          <Dialog open onClose={vi.fn()} title="Above" dismissible={false}>
+            <p>above</p>
+          </Dialog>
+        </>,
+      )
+      await userEvent.keyboard('{Escape}')
+      expect(below).not.toHaveBeenCalled()
     })
 
     it('mousedown inside panel does NOT call onClose', async () => {
@@ -373,7 +384,9 @@ describe('Dialog with an open select', () => {
     const trigger = screen.getByRole('combobox')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus())
     await userEvent.click(trigger)
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
     await userEvent.tab()
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
   })
 })

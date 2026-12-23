@@ -647,7 +647,7 @@ function KeyCreatedDialog({ keyValue, onClose }: KeyCreatedDialogProps) {
       open={keyValue !== null}
       onClose={onClose}
       title="Key Created Successfully"
-      closeOnBackdrop={false}
+      dismissible={false}
     >
       <div className="space-y-5">
         {/* Success icon */}

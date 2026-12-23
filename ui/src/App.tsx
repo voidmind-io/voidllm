@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { useCallback, useEffect, useState } from 'react'
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClient } from './lib/queryClient'
 import { useMe } from './hooks/useMe'
@@ -50,7 +50,6 @@ import SystemUsersPage from './pages/SystemUsersPage'
 import MCPServersPage from './pages/MCPServersPage'
 import { ToastProvider, useToast } from './hooks/useToast'
 import { Shell } from './components/layout/Shell'
-import { drawerEntry } from './hooks/useDrawerHistory'
 import { SessionScope } from './components/layout/SessionScope'
 import { LOCAL_STORAGE_KEY, SESSION_EXPIRY_KEY } from './lib/constants'
 import {
@@ -187,9 +186,6 @@ export function RequireAuth() {
   }, [token, toast, dismiss, syncTick])
 
   if (!token || expired) {
-    // An open navigation drawer has an entry of its own. It is left first, so
-    // that the sign-in page does not end up behind the page it replaces.
-    if (drawerEntry(location.state) !== undefined) return <LeaveDrawerEntry />
     const next = location.pathname + location.search + location.hash
     const target =
       location.pathname.startsWith('/login') || next === '/'
@@ -202,17 +198,6 @@ export function RequireAuth() {
       <Shell />
     </SessionScope>
   )
-}
-
-function LeaveDrawerEntry() {
-  const navigate = useNavigate()
-  const left = useRef(false)
-  useEffect(() => {
-    if (left.current) return
-    left.current = true
-    void navigate(-1)
-  }, [navigate])
-  return null
 }
 
 /** Sends org admins to the user list and everyone else to the settings tab. */

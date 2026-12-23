@@ -229,6 +229,9 @@ describe('BudgetAlertsView', () => {
     const post = calls.find((c) => c.method === 'POST')
     expect(post?.body).toMatchObject({ name: 'hook', url: 'https://example.com/h', thresholds: [80, 100], scopes: [], enabled: true })
 
+    await user.keyboard('{Escape}')
+    expect(screen.getByText('whsec_abc123')).toBeInTheDocument()
+
     await user.click(screen.getByRole('button', { name: 'Done' }))
     await waitFor(() => expect(screen.queryByText('whsec_abc123')).not.toBeInTheDocument())
   })

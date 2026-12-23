@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { BrowserRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Shell } from './Shell'
 import { Dialog } from '../ui/Dialog'
@@ -59,7 +59,6 @@ function Page() {
   const [team, setTeam] = useState('a')
   const { toast } = useToast()
   const { pathname } = useLocation()
-  const navigate = useNavigate()
   useEffect(() => {
     page.openDialog = () => act(() => setDialog(true))
     page.closeDialog = () => act(() => setDialog(false))
@@ -68,7 +67,6 @@ function Page() {
   return (
     <>
       <p>at {pathname}</p>
-      <button onClick={() => navigate('/elsewhere')}>Elsewhere</button>
       <Dialog open={dialog} onClose={() => setDialog(false)} title="Key created">
         <Select
           label="Team"
@@ -116,19 +114,6 @@ async function expectClosed() {
   expect(menuButton()).toHaveFocus()
   expect(document.body.style.overflow).toBe('')
   expect(main()).not.toHaveAttribute('inert')
-}
-
-async function goBack() {
-  act(() => window.history.back())
-}
-
-/** A move of the history is over once its popstate has been handled. */
-async function traverse(delta: number) {
-  await act(async () => {
-    const moved = new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true }))
-    window.history.go(delta)
-    await moved
-  })
 }
 
 beforeEach(() => {
@@ -183,74 +168,52 @@ describe('Shell navigation drawer', () => {
   })
 
   it.each([
-    ['Escape', () => userEvent.keyboard('{Escape}')],
-    ['the close button', () => userEvent.click(screen.getByRole('button', { name: 'Close menu' }))],
-    ['a click on the background', () => userEvent.click(screen.getByTestId('drawer-backdrop'))],
-    ['a link to another page', () => userEvent.click(screen.getByRole('link', { name: 'Playground' }))],
-    ['the link to the current page', () => userEvent.click(screen.getByRole('link', { name: 'Dashboard' }))],
-    ['the profile link', () => userEvent.click(screen.getByRole('link', { name: 'Profile' }))],
-  ])('closes on %s and returns focus', async (_, close) => {
+    ['Escape', () => userEvent.keyboard('{Escape}'), '/'],
+    ['the close button', () => userEvent.click(screen.getByRole('button', { name: 'Close menu' })), '/'],
+    ['a click on the background', () => userEvent.click(screen.getByTestId('drawer-backdrop')), '/'],
+    ['a link to another page', () => userEvent.click(screen.getByRole('link', { name: 'Playground' })), '/playground'],
+    ['the link to the current page', () => userEvent.click(screen.getByRole('link', { name: 'Dashboard' })), '/'],
+    ['the profile link', () => userEvent.click(screen.getByRole('link', { name: 'Profile' })), '/profile'],
+    ['browser back', () => act(() => window.history.back()), '/playground'],
+  ])('closes on %s and returns focus', async (_, close, destination) => {
     renderShell()
     await openMenu()
     await close()
     await expectClosed()
+    expect(await screen.findByText(`at ${destination}`)).toBeInTheDocument()
   })
 
-  it('closes on browser back and stays on the page', async () => {
+  it('closes on browser forward', async () => {
     renderShell()
+    act(() => window.history.back())
+    await screen.findByText('at /playground')
     await openMenu()
-    await goBack()
+    act(() => window.history.forward())
     await expectClosed()
     expect(screen.getByText('at /')).toBeInTheDocument()
   })
 
-  it('leaves no entry behind once closed another way', async () => {
+  it.each(['Control', 'Meta', 'Shift'])('leaves a %s click on a link to the browser', async (key) => {
     renderShell()
     await openMenu()
-    await userEvent.keyboard('{Escape}')
-    await expectClosed()
-    await traverse(-1)
-    expect(screen.getByText('at /playground')).toBeInTheDocument()
-  })
-
-  it('does not reopen on browser forward', async () => {
-    renderShell()
-    await openMenu()
-    await userEvent.keyboard('{Escape}')
-    await expectClosed()
-    await traverse(1)
-    // The entry of the drawer is left again at once.
-    await waitFor(() => expect(window.history.state?.usr?.navigationDrawer).toBeUndefined())
-    expect(drawer()).not.toBeInTheDocument()
-    await traverse(-1)
-    expect(screen.getByText('at /playground')).toBeInTheDocument()
-  })
-
-  it('gives a page reached from the drawer a single entry', async () => {
-    renderShell()
-    await openMenu()
-    await userEvent.click(screen.getByRole('link', { name: 'Keys' }))
-    await screen.findByText('at /keys')
-    await traverse(-1)
-    expect(screen.getByText('at /')).toBeInTheDocument()
-  })
-
-  it('leaves the drawer entry when the page is loaded again on it', async () => {
-    window.history.pushState({ usr: { navigationDrawer: 'gone' }, key: 'stale', idx: 3 }, '', '/')
-    renderShell()
-    await waitFor(() => expect(window.history.state?.usr?.navigationDrawer).toBeUndefined())
-    expect(drawer()).not.toBeInTheDocument()
-    expect(screen.getByText('at /')).toBeInTheDocument()
-  })
-
-  it('goes back only once when closed twice in a row', async () => {
-    renderShell()
-    await openMenu()
-    act(() => {
-      fireEvent.keyDown(document.body, { key: 'Escape' })
-      fireEvent.keyDown(document.body, { key: 'Escape' })
-    })
-    await expectClosed()
+    const links = [
+      screen.getByRole('link', { name: 'Playground' }),
+      screen.getByRole('link', { name: 'Dashboard' }),
+      screen.getByRole('link', { name: 'Profile' }),
+      within(drawer()!).getByAltText('VoidLLM').closest('a')!,
+    ]
+    for (const link of links) {
+      // Records whether the app took the click, then stops jsdom from following it.
+      let taken = true
+      const record = (e: Event) => {
+        taken = e.defaultPrevented
+        e.preventDefault()
+      }
+      window.addEventListener('click', record, { once: true })
+      fireEvent.click(link, { [`${key === 'Control' ? 'ctrl' : key.toLowerCase()}Key`]: true })
+      expect(taken).toBe(false)
+    }
+    expect(drawer()).toBeInTheDocument()
     expect(screen.getByText('at /')).toBeInTheDocument()
   })
 
@@ -296,17 +259,6 @@ describe('Shell navigation drawer', () => {
     expect(document.body.style.overflow).toBe('hidden')
     await userEvent.keyboard('{Escape}')
     await expectClosed()
-  })
-
-  it('keeps the dialog over the drawer on browser back', async () => {
-    renderShell()
-    await openMenu()
-    page.openDialog()
-    await waitFor(() => expect(keyDialog()!.contains(document.activeElement)).toBe(true))
-    await goBack()
-    await waitFor(() => expect(drawer()).not.toBeInTheDocument())
-    expect(keyDialog()).toBeInTheDocument()
-    expect(keyDialog()!.contains(document.activeElement)).toBe(true)
   })
 
   it('closes only an open select inside a dialog on Escape', async () => {

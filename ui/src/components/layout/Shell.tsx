@@ -1,6 +1,5 @@
-import { useEffect, useRef } from 'react'
-import { Link, Outlet, useLocation } from 'react-router-dom'
-import { useDrawerHistory } from '../../hooks/useDrawerHistory'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPath, Link, Outlet, useLocation } from 'react-router-dom'
 import { useOverlay } from '../../hooks/useOverlay'
 import { cn } from '../../lib/utils'
 import { Sidebar } from './Sidebar'
@@ -15,7 +14,17 @@ export function Shell() {
   const drawerRef = useRef<HTMLDivElement>(null)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
   const mainRef = useRef<HTMLElement>(null)
-  const { menuOpen, openMenu, closeMenu } = useDrawerHistory()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const route = location.key + createPath(location)
+  const [shownRoute, setShownRoute] = useState(route)
+  const closeMenu = useCallback(() => setMenuOpen(false), [])
+
+  // Every navigation closes the drawer: a link, also to the current page, and
+  // the browser's back and forward.
+  if (route !== shownRoute) {
+    setShownRoute(route)
+    setMenuOpen(false)
+  }
 
   useOverlay(menuOpen, { onEscape: closeMenu, containerRef: drawerRef, locksScroll: true })
 
@@ -63,7 +72,7 @@ export function Shell() {
         <button
           ref={menuButtonRef}
           type="button"
-          onClick={openMenu}
+          onClick={() => setMenuOpen(true)}
           aria-expanded={menuOpen}
           aria-controls={NAVIGATION_ID}
           aria-label="Open menu"
@@ -98,7 +107,7 @@ export function Shell() {
             onClick={closeMenu}
           />
         )}
-        <Sidebar onClose={closeMenu} inDrawer={menuOpen} />
+        <Sidebar onClose={closeMenu} />
       </div>
       <main
         ref={mainRef}

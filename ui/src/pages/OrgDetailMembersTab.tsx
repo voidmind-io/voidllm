@@ -160,7 +160,7 @@ function InviteUserDialog({ open, onClose, orgId }: InviteUserDialogProps) {
 
   if (inviteLink !== null) {
     return (
-      <Dialog open={open} onClose={handleClose} title="Invite Sent">
+      <Dialog open={open} onClose={handleClose} title="Invite Sent" dismissible={false}>
         <div className="space-y-4">
           <p className="text-sm text-text-secondary">
             Share this invite link with{' '}

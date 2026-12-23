@@ -418,7 +418,7 @@ function SigningSecretDialog({ secret, onClose }: { secret: string | null; onClo
       open={secret !== null}
       onClose={onClose}
       title="Signing secret"
-      closeOnBackdrop={false}
+      dismissible={false}
       footer={
         <div className="flex justify-end">
           <Button onClick={onClose}>Done</Button>

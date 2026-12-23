@@ -11,8 +11,11 @@ export interface DialogProps {
   children: React.ReactNode
   footer?: React.ReactNode
   className?: string
-  closeOnEscape?: boolean
-  closeOnBackdrop?: boolean
+  /**
+   * False keeps Escape and a click on the backdrop from closing the dialog, so
+   * that only its buttons do. For content that cannot be shown again.
+   */
+  dismissible?: boolean
   /** Disables the X button, e.g. while a save is in flight. */
   closeDisabled?: boolean
 }
@@ -24,8 +27,7 @@ export function Dialog({
   children,
   footer,
   className,
-  closeOnEscape = true,
-  closeOnBackdrop = true,
+  dismissible = true,
   closeDisabled = false,
 }: DialogProps) {
   const titleId = useId()
@@ -34,7 +36,7 @@ export function Dialog({
 
   useOverlay(open, {
     onEscape: () => {
-      if (closeOnEscape) onClose()
+      if (dismissible) onClose()
     },
     containerRef: panelRef,
     locksScroll: true,
@@ -60,7 +62,7 @@ export function Dialog({
   if (!open) return null
 
   const handleBackdropMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (closeOnBackdrop && e.target === e.currentTarget) onClose()
+    if (dismissible && e.target === e.currentTarget) onClose()
   }
 
   return ReactDOM.createPortal(

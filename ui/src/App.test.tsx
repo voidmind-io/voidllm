@@ -1,6 +1,5 @@
 import { act, render, screen } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { StrictMode } from 'react'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { RequireAuth } from './App'
@@ -239,35 +238,3 @@ describe('RequireAuth expiry warning', () => {
     remove.mockRestore()
   })
 })
-
-describe('RequireAuth on the history entry of the navigation drawer', () => {
-  it('leaves that entry, so that one step back from the sign-in page leaves the page', async () => {
-    localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_x')
-    localStorage.setItem(SESSION_EXPIRY_KEY, '2020-01-01T00:00:00Z')
-    render(
-      <ToastProvider>
-        <MemoryRouter
-          initialEntries={['/before', '/keys', { pathname: '/keys', state: { navigationDrawer: 'x' } }]}
-          initialIndex={2}
-        >
-          <Routes>
-            <Route path="/before" element={<div>page before</div>} />
-            <Route path="/login" element={<LoginProbe />} />
-            <Route element={<RequireAuth />}>
-              <Route path="keys" element={<div>keys</div>} />
-            </Route>
-          </Routes>
-          <BackButton />
-        </MemoryRouter>
-      </ToastProvider>,
-    )
-    expect(await screen.findByText(/login page/)).toHaveTextContent('next=%2Fkeys')
-    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
-    expect(screen.getByText('page before')).toBeInTheDocument()
-  })
-})
-
-function BackButton() {
-  const navigate = useNavigate()
-  return <button onClick={() => void navigate(-1)}>Back</button>
-}

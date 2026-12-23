@@ -1452,8 +1452,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
       open={open}
       onClose={handleClose}
       title="Add Model"
-      closeOnEscape={!isPending}
-      closeOnBackdrop={!isPending}
+      dismissible={!isPending}
       closeDisabled={isPending}
     >
       <div className="space-y-4">
