@@ -36,7 +36,7 @@ Attributes include: model name, provider, status code, token counts, duration, a
 | Attribute | Type | Meaning |
 |---|---|---|
 | `pii.result` | string | `masked` (at least one value replaced), `clean` (nothing to replace) or `refused` |
-| `pii.error_code` | string | Only when refused: the error code of the API, such as `pii_policy`, `pii_detector_unavailable`, `attachments_not_anonymizable` or `token_input_not_anonymizable` |
+| `pii.error_code` | string | Only when refused: the error code of the API, such as `pii_policy`, `pii_detector_unavailable`, `pii_detector_license_required` (name detection as its own service without an Enterprise license of VoidLLM or of the helper), `attachments_not_anonymizable` or `token_input_not_anonymizable` |
 | `pii.policy_level` | string | The most specific level of the policy: `global`, `org` or `team` |
 | `pii.replacements.<type>` | int | Replaced values by type in the last request built for a deployment the filter applies to, the same count the statistics use, repeats included: `name`, `org`, `location`, `email`, `phone`, `iban`, `credit_card`, `tax_id`, `ip_address`, `national_id`, `custom`, `other`. Not set when refused |
 | `pii.name_recognition.ran` | bool | Whether model based name recognition was asked |

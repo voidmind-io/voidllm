@@ -9,7 +9,7 @@
 {{- $dnsPorts := dig "egress" "dns" "ports" (list 53) $np }}
 {{- $dnsExtra := dig "egress" "dns" "extraTo" (list) $np }}
 {{- $httpsEnabled := dig "egress" "https" "enabled" true $np }}
-{{- $httpsExcept := dig "egress" "https" "except" (list "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "169.254.0.0/16" "100.64.0.0/10" "127.0.0.0/8") $np }}
+{{- $httpsExcept := dig "egress" "https" "except" (include "voidllm.httpsExceptDefault" . | fromJsonArray) $np }}
 {{- $pgCIDRs := dig "egress" "postgresCIDRs" (list) $np }}
 {{- $pgPort := dig "egress" "postgresPort" 5432 $np }}
 {{- $redisCIDRs := dig "egress" "redisCIDRs" (list) $np }}
@@ -112,6 +112,16 @@ spec:
       ports:
         - port: {{ $redisPort }}
           protocol: TCP
+    {{- end }}
+    {{- if eq (include "voidllm.nerMode" .) "remote" }}
+    {{- $nerEgress := get (get $np "egress" | default dict) "ner" | default dict }}
+    {{- with get $nerEgress "to" }}
+    - to:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: {{ get $nerEgress "port" | default 0 | int | default (include "voidllm.nerURLPort" $ | atoi) }}
+          protocol: TCP
+    {{- end }}
     {{- end }}
     {{- if $httpsEnabled }}
     - to:

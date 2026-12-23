@@ -1,0 +1,24 @@
+database:
+  dsn: /data/voidllm.db
+
+settings:
+  admin_key: ${VOIDLLM_ADMIN_KEY}
+  encryption_key: ${VOIDLLM_ENCRYPTION_KEY}
+  license: ${VOIDLLM_LICENSE}
+  pii:
+    enabled: true
+    ner:
+      enabled: true
+      mode: remote
+      url: https://ner:8443
+      token: ${VOIDLLM_NER_TOKEN}
+      # The self-signed certificate of this example. Leave ca_file out when
+      # the certificate of the helper comes from a public or system CA.
+      ca_file: /certs/tls.crt
+
+models:
+  - name: local
+    provider: vllm
+    base_url: ${UPSTREAM_BASE_URL}
+    # Apply PII protection although the upstream is on a private address.
+    pii_filter: true

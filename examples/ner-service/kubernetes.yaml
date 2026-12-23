@@ -1,0 +1,127 @@
+# A central name detection helper that one or more VoidLLM installations use
+# with pii.ner.mode=remote. See README.md in this directory. Needs an
+# Enterprise license.
+#
+# Before applying, create in the same namespace:
+#   - the Secret voidllm-ner with the key VOIDLLM_NER_TOKEN and, to serve
+#     requests, VOIDLLM_LICENSE
+#   - the TLS Secret voidllm-ner-tls (tls.crt, tls.key) for the DNS name
+#     voidllm-ner.<namespace>.svc, for example from cert-manager
+# and replace <version> with the version of your VoidLLM.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: voidllm-ner-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: voidllm-ner
+spec:
+  replicas: 1
+  # The data directory belongs to one helper at a time.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: voidllm-ner
+  template:
+    metadata:
+      labels:
+        app: voidllm-ner
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 102
+        fsGroup: 102
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: voidllm-ner
+          image: ghcr.io/voidmind-io/voidllm-ner:<version>
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: VOIDLLM_NER_LISTEN
+              value: "0.0.0.0:8443"
+            - name: VOIDLLM_NER_TLS_CERT
+              value: /certs/tls.crt
+            - name: VOIDLLM_NER_TLS_KEY
+              value: /certs/tls.key
+            - name: VOIDLLM_NER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: voidllm-ner
+                  key: VOIDLLM_NER_TOKEN
+            - name: VOIDLLM_LICENSE
+              valueFrom:
+                secretKeyRef:
+                  name: voidllm-ner
+                  key: VOIDLLM_LICENSE
+                  # Without a license the helper starts and refuses requests.
+                  optional: true
+          ports:
+            - name: https
+              containerPort: 8443
+          # All probes use /healthz. /readyz refuses without a license; VoidLLM
+          # has to reach the helper to report that.
+          startupProbe:
+            exec:
+              command: ["/usr/local/bin/voidllm-ner", "healthcheck"]
+            periodSeconds: 2
+            timeoutSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            exec:
+              command: ["/usr/local/bin/voidllm-ner", "healthcheck"]
+            periodSeconds: 10
+            timeoutSeconds: 10
+          readinessProbe:
+            exec:
+              command: ["/usr/local/bin/voidllm-ner", "healthcheck"]
+            periodSeconds: 10
+            timeoutSeconds: 10
+          # The CPU limit sets how many requests are worked on in parallel.
+          resources:
+            requests:
+              cpu: "1"
+              memory: 1Gi
+            limits:
+              cpu: "4"
+              memory: 3Gi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tls
+              mountPath: /certs
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: voidllm-ner-data
+        - name: tls
+          secret:
+            secretName: voidllm-ner-tls
+            defaultMode: 0440
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: voidllm-ner
+spec:
+  selector:
+    app: voidllm-ner
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https

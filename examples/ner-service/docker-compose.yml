@@ -1,0 +1,49 @@
+# VoidLLM with the name detection helper as a service of its own, reached over
+# TLS. See README.md in this directory. Needs an Enterprise license.
+#
+# The helper has no published port: only VoidLLM reaches it. To run it on
+# another host, publish 8443 there, put that host name into the certificate and
+# set settings.pii.ner.url to it.
+
+services:
+  ner:
+    image: ghcr.io/voidmind-io/voidllm-ner:${VOIDLLM_VERSION:?set VOIDLLM_VERSION in .env}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      # Set the helper through the environment, not with command arguments:
+      # the health check of the image reads the same variables.
+      - VOIDLLM_NER_LISTEN=0.0.0.0:8443
+      - VOIDLLM_NER_TLS_CERT=/certs/tls.crt
+      - VOIDLLM_NER_TLS_KEY=/certs/tls.key
+      - VOIDLLM_NER_TOKEN=${VOIDLLM_NER_TOKEN:?set VOIDLLM_NER_TOKEN in .env}
+      - VOIDLLM_LICENSE=${VOIDLLM_LICENSE:-}
+    volumes:
+      # State and the downloaded model. It belongs to this helper alone.
+      - ner_data:/data
+      - ./certs/tls.crt:/certs/tls.crt:ro
+      - ./certs/tls.key:/certs/tls.key:ro
+    restart: unless-stopped
+
+  voidllm:
+    image: ghcr.io/voidmind-io/voidllm:${VOIDLLM_VERSION:?set VOIDLLM_VERSION in .env}
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      - VOIDLLM_ADMIN_KEY=${VOIDLLM_ADMIN_KEY:?set VOIDLLM_ADMIN_KEY in .env}
+      - VOIDLLM_ENCRYPTION_KEY=${VOIDLLM_ENCRYPTION_KEY:?set VOIDLLM_ENCRYPTION_KEY in .env}
+      - VOIDLLM_NER_TOKEN=${VOIDLLM_NER_TOKEN:?set VOIDLLM_NER_TOKEN in .env}
+      - VOIDLLM_LICENSE=${VOIDLLM_LICENSE:-}
+      - UPSTREAM_BASE_URL=${UPSTREAM_BASE_URL:-http://host.docker.internal:11434/v1}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./voidllm.yaml:/etc/voidllm/voidllm.yaml:ro
+      - ./certs/tls.crt:/certs/tls.crt:ro
+      - voidllm_data:/data
+    restart: unless-stopped
+
+volumes:
+  ner_data:
+  voidllm_data:

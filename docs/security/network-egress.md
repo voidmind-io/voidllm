@@ -28,6 +28,9 @@ Prompt and response content is never sent anywhere except to the upstream model 
 | 11 | Redis | Server you configure | Enterprise | No | Yes, off unless enabled |
 | 12 | Cloud credential lookups | AWS credential chain | No | No | Use `bedrock_auth` API key mode |
 | 13 | NER model download | `ghcr.io` or your mirror | No | No, only once with `settings.pii.ner.enabled` and a catalog model | Use `model_dir`, or `voidllm ner pull` and `model_cache_dir` |
+| 14 | NER helper as a service (from VoidLLM) | Socket or URL you configure | Enterprise | No | Yes, `settings.pii.ner.mode: managed` |
+
+The container `voidllm-ner` in `sidecar` and `remote` setups is a program of its own with [its own connections](#connections-of-voidllm-ner-as-a-service).
 
 ## Connections to VoidMind or third-party services run by VoidMind
 
@@ -133,11 +136,27 @@ Prompt and response content is never sent anywhere except to the upstream model 
 - **Trigger:** lazily, on the first IAM signed request.
 - **How to disable:** use Bedrock API key mode. Vertex AI uses a bearer token you configure; VoidLLM does not look up Google credentials itself.
 
+### 14. NER helper as a service
+
+- **Target:** the helper at `settings.pii.ner.socket` (a Unix socket, no network) or `settings.pii.ner.url` (HTTPS). Code: `internal/pii/ner/remote.go`.
+- **Trigger:** only with `settings.pii.ner.enabled` and `mode: sidecar` or `remote`: a readiness probe, a token check without text, and the detection calls.
+- **Data sent:** the bearer token, the instance ID of this installation and, for detection, **the texts to be checked**. The helper is part of your trust zone.
+- **Safeguards:** proxy variables are not used and redirects are not followed. TLS 1.2 or newer for `url`.
+
+## Connections of `voidllm-ner` as a service
+
+These apply to the helper container (`voidllm-ner serve`), not to the helper that VoidLLM starts in managed mode, which makes none. In a sidecar setup they leave from the same pod as VoidLLM.
+
+- **License heartbeat.** `POST https://license.voidllm.ai/v1/verify`, only when a license key is configured or stored: shortly after start and then daily, and hourly while the stored key does not cover the service. Sent: the license key, the instance ID of the helper, `kind: ner-helper`, the instance ID of the VoidLLM installation it serves (when a request told it one), and `User-Agent: VoidLLM-NER/<version>`. Never a text. Block the host to disable it; the key then stays valid until it expires.
+- **Model download.** The same requests as item 13, to `ghcr.io` or `VOIDLLM_NER_REGISTRY`, on the first start with a catalog model and again when the cached copy fails its check. Use `VOIDLLM_NER_MODEL_DIR`, or a data directory that already holds the model, to avoid it.
+
+Both honor `HTTPS_PROXY` and `NO_PROXY`. The helper opens no other outbound connection.
+
 ## Connections that do not exist
 
-- **No telemetry, analytics or crash reporting.** The code contains no analytics endpoint. The only VoidMind-operated endpoint contacted by the binary is `license.voidllm.ai`, and only as described above.
+- **No telemetry, analytics or crash reporting.** The code contains no analytics endpoint. The only VoidMind-operated endpoint contacted by the binaries (`voidllm` and `voidllm-ner`) is `license.voidllm.ai`, and only as described above.
 - **No content logging or upload.** Prompts and responses are not stored or sent anywhere except to the provider of the request.
-- **Model based PII detection makes no outbound connection except the one-time model download (item 13).** With `settings.pii.ner.enabled`, VoidLLM starts the `voidllm-ner` helper as a child process and talks to it over a Unix socket in a private directory. There is no TCP listener and no license heartbeat; once the model is in the cache or in `model_dir`, nothing is downloaded. The helper opens no internet socket, and its start environment holds `PATH` only. See [PII Pseudonymization](pii.md#model-detection-ner-beta) and [NER detection helper](../pii-ner.md).
+- **Managed model based PII detection makes no outbound connection except the one-time model download (item 13).** With `settings.pii.ner.enabled` in the default mode `managed`, VoidLLM starts the `voidllm-ner` helper as a child process and talks to it over a Unix socket in a private directory. There is no TCP listener and no license heartbeat; once the model is in the cache or in `model_dir`, nothing is downloaded. The helper opens no internet socket, and its start environment holds `PATH` only. See [PII Pseudonymization](pii.md#model-detection-ner-beta) and [NER detection helper](../pii-ner.md).
 - **The web UI loads no external scripts, styles or fonts.**
 
 ## HTTP proxy environment variables
@@ -163,7 +182,8 @@ MCP servers (including OAuth discovery and token requests), budget alert destina
 | Update check | `api.github.com` | 443 | No, informational |
 | Price catalog | `models.dev` | 443 | Only if `catalog_refresh` is on |
 | PostgreSQL (remote DSN) | as configured | 5432 (or your own) | Only if `database.driver` is `postgres` with a remote server |
-| NER model download | `ghcr.io` or your mirror, and GitHub package storage for blobs | 443 | Only once, with a catalog NER model and no local copy |
+| NER model download | `ghcr.io` or your mirror, and GitHub package storage for blobs | 443 | Only once, with a catalog NER model and no local copy. In sidecar and remote setups the helper makes it |
+| NER helper (remote mode) | as configured | 443 or your own | Only with `settings.pii.ner.mode: remote` |
 | OIDC issuer, collector, Redis, MCP servers, alert URLs | as configured | as configured | Only if used |
 
 Inbound traffic is only what you expose: port 8080 (proxy and UI) and optionally 8443 (admin). See [Hardening](hardening.md).

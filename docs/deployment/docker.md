@@ -116,6 +116,8 @@ A Docker `HEALTHCHECK` cannot see the arguments the server was started with. If 
 
 ## Image with the NER helper (`-ner`)
 
+This image is for the helper that VoidLLM starts itself (managed mode). For a helper in its own container (sidecar or remote, Enterprise) there is `ghcr.io/voidmind-io/voidllm-ner`, see [As a service of its own](../pii-ner.md#as-a-service-of-its-own).
+
 `ghcr.io/voidmind-io/voidllm:<version>-ner` (and `:ner` for the latest stable release, `:alpha-ner`, `:beta-ner` or `:rc-ner` for the latest pre-release of that channel) is the variant to use when you turn on model-based name detection (`settings.pii.ner`, see [NER detection helper](../pii-ner.md)). It holds the same `voidllm` binary plus the `voidllm-ner` helper and the ONNX Runtime library, on a distroless glibc base (`gcr.io/distroless/cc-debian13`) for linux/amd64 and linux/arm64. It is about 230 MB uncompressed. The default image does not contain the helper; use it when you do not need NER. The model is not part of either image: VoidLLM downloads it once at run time.
 
 ```bash

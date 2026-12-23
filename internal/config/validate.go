@@ -1,7 +1,6 @@
 package config
 
 import (
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -836,7 +835,6 @@ const (
 	minNERTokenLen = 32
 	// maxSocketPathLen is the largest path of a Unix socket address.
 	maxSocketPathLen = 104
-	maxNERCAFileSize = 1 << 20
 )
 
 var nerModelSHARe = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -902,10 +900,11 @@ func validateNERService(n PIINERConfig) []error {
 		if !validNERURL(n.URL) {
 			errs = append(errs, errors.New("settings.pii.ner.url must be an https URL without user info, query or fragment in mode remote"))
 		}
-		if n.CAFile != "" {
-			if err := checkNERCAFile(n.CAFile); err != nil {
-				errs = append(errs, fmt.Errorf("settings.pii.ner.ca_file: %w", err))
-			}
+		// Only the syntax: the server reads the file when it starts. Commands
+		// that load the config without serving, such as migrate-schema, run
+		// where the file may be absent.
+		if n.CAFile != "" && !filepath.IsAbs(n.CAFile) {
+			errs = append(errs, errors.New("settings.pii.ner.ca_file must be an absolute path"))
 		}
 	}
 	switch {
@@ -961,23 +960,6 @@ func validNERURL(raw string) bool {
 		return err == nil && n >= 1 && n <= 65535
 	}
 	return !strings.HasSuffix(u.Host, ":")
-}
-
-// checkNERCAFile checks that path is a readable file with a certificate. The
-// error never names the path.
-func checkNERCAFile(path string) error {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxNERCAFileSize {
-		return errors.New("must be a readable file of at most 1 MiB")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return errors.New("must be a readable file of at most 1 MiB")
-	}
-	if !x509.NewCertPool().AppendCertsFromPEM(data) {
-		return errors.New("holds no certificate")
-	}
-	return nil
 }
 
 // supportsAnyLabel reports whether at least one of labels is a label of m.

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math/big"
 	"net"
@@ -32,6 +33,7 @@ import (
 	"github.com/voidmind-io/voidllm/ner/internal/labels"
 	"github.com/voidmind-io/voidllm/ner/internal/model"
 	"github.com/voidmind-io/voidllm/ner/internal/spans"
+	"github.com/voidmind-io/voidllm/ner/internal/state"
 )
 
 const testToken = "serve-test-token-0123456789abcdef"
@@ -679,5 +681,60 @@ func TestRegistryReasonHidesNetworkDetails(t *testing.T) {
 	status := fmt.Errorf("%w: status 404", modelstore.ErrRegistry)
 	if got := registryReason(status); got != status.Error() {
 		t.Errorf("reason = %q", got)
+	}
+}
+
+// A helper stopped while it waits for the state of the one it replaces ends
+// cleanly and starts nothing.
+func TestServeStoppedWhileWaitingForTheState(t *testing.T) {
+	for name, release := range map[string]bool{"lock still held": false, "lock released at the same moment": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.args = append(f.args, "-listen", "127.0.0.1:0")
+			dir := f.args[1]
+			old := state.Open(context.Background(), dir, slog.New(slog.DiscardHandler))
+			defer func() {
+				if err := old.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			f.deps.onListen = func(net.Addr) { t.Error("served") }
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- serve(ctx, f.args, f.deps, slog.New(slog.NewJSONHandler(f.logs, nil))) }()
+			tick := time.NewTicker(5 * time.Millisecond)
+			defer tick.Stop()
+			deadline := time.After(wait)
+			for !strings.Contains(f.logs.String(), "waiting for it") {
+				select {
+				case <-tick.C:
+				case err := <-done:
+					t.Fatalf("serve ended: %v", err)
+				case <-deadline:
+					t.Fatal("serve did not wait for the lock")
+				}
+			}
+			cancel()
+			if release {
+				if err := old.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("serve: %v", err)
+				}
+			case <-time.After(wait):
+				t.Fatal("serve did not stop")
+			}
+			if len(f.opened) != 0 {
+				t.Error("the model load was started")
+			}
+			if _, err := os.Stat(filepath.Join(dir, state.FileName)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("state was written: %v", err)
+			}
+		})
 	}
 }

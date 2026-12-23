@@ -109,6 +109,7 @@ True (non-empty) when the REDIS_URL secret entry supplies the Redis URL.
 Validates value combinations and fails the render with a clear message.
 */}}
 {{- define "voidllm.validate" -}}
+{{- include "voidllm.validateNER" . -}}
 {{- $auth := .Values.redis.auth | default dict -}}
 {{- if and (include "voidllm.multiReplica" .) (not (include "voidllm.hasRedis" .)) (not .Values.allowPerInstanceLimits) -}}
 {{- fail "replicaCount > 1 or autoscaling.enabled (with maxReplicas > 1) without Redis gives every pod its own rate limits and token budgets, so limits are enforced N times too loosely. Enable redis (redis.enabled=true or config.redis.url; Redis requires an Enterprise license), or set allowPerInstanceLimits=true to accept per-pod limits on purpose." -}}
@@ -191,4 +192,208 @@ back to the application defaults.
 */}}
 {{- define "voidllm.kvq" -}}
 {{- if .val }}{{ .key }}: {{ .val | quote }}{{- end }}
+{{- end }}
+
+{{/*
+pii.ner.mode: disabled, sidecar or remote. Values without the key count as
+disabled.
+*/}}
+{{- define "voidllm.nerMode" -}}
+{{- $ner := get (.Values.pii | default dict) "ner" | default dict -}}
+{{- get $ner "mode" | default "disabled" -}}
+{{- end }}
+
+{{- define "voidllm.validateNER" -}}
+{{- $mode := include "voidllm.nerMode" . -}}
+{{- if not (has $mode (list "disabled" "sidecar" "remote")) -}}
+{{- fail (printf "pii.ner.mode must be disabled, sidecar or remote, got %q." $mode) -}}
+{{- end -}}
+{{- if ne $mode "disabled" -}}
+{{- $ner := .Values.pii.ner -}}
+{{- if not .Values.secrets.existingSecret -}}
+{{- $token := toString (.Values.secrets.nerToken | default "") -}}
+{{- if not $token -}}
+{{- fail (printf "pii.ner.mode=%s needs a token shared with the helper: set secrets.nerToken (openssl rand -hex 32), or put VOIDLLM_NER_TOKEN into secrets.existingSecret." $mode) -}}
+{{- end -}}
+{{- if not (regexMatch `^[!-&(-~]{32,}$` $token) -}}
+{{- fail "secrets.nerToken must be at least 32 printable ASCII characters without spaces and single quotes (openssl rand -hex 32)." -}}
+{{- end -}}
+{{- end -}}
+{{- if and $ner.model $ner.modelSha256 -}}
+{{- fail "pii.ner.model and pii.ner.modelSha256 are exclusive: set the catalog model or the hash of your own model." -}}
+{{- end -}}
+{{- if and $ner.modelSha256 (not (regexMatch `^[0-9a-f]{64}$` (toString $ner.modelSha256))) -}}
+{{- fail "pii.ner.modelSha256 must be 64 lowercase hex characters." -}}
+{{- end -}}
+{{- if eq $mode "sidecar" -}}
+{{- $sidecar := $ner.sidecar | default dict -}}
+{{- if not (get ($sidecar.image | default dict) "repository") -}}
+{{- fail "pii.ner.sidecar.image.repository is not set. helm upgrade --reuse-values leaves out the defaults of new chart values: use --reset-then-reuse-values." -}}
+{{- end -}}
+{{- if and (get ($sidecar.persistence | default dict) "enabled") (include "voidllm.multiReplica" .) -}}
+{{- fail "pii.ner.sidecar.persistence cannot be used with replicaCount > 1 or autoscaling: the data directory of a helper belongs to that helper alone." -}}
+{{- end -}}
+{{- else -}}
+{{- $remote := $ner.remote | default dict -}}
+{{- $url := toString ($remote.url | default "") -}}
+{{- if not (regexMatch `^https://(\[[0-9a-fA-F:.]+\]|[^/?#@\s'":\[\]]+)(:[0-9]{1,5})?(/[^?#\s'"]*)?$` $url) -}}
+{{- fail "pii.ner.mode=remote needs pii.ner.remote.url: an https URL without user info, query or fragment." -}}
+{{- end -}}
+{{- $port := include "voidllm.nerURLPort" . | atoi -}}
+{{- if or (lt $port 1) (gt $port 65535) -}}
+{{- fail "pii.ner.remote.url: the port must be between 1 and 65535." -}}
+{{- end -}}
+{{- $ca := $remote.ca | default dict -}}
+{{- if and $ca.secretName $ca.configMapName -}}
+{{- fail "set only one of pii.ner.remote.ca.secretName and pii.ner.remote.ca.configMapName." -}}
+{{- end -}}
+{{- $np := .Values.networkPolicy | default dict -}}
+{{- $egress := get $np "egress" | default dict -}}
+{{- $peers := get (get $egress "ner" | default dict) "to" -}}
+{{- if and (get $np "enabled") (not $peers) (not (get $np "extraEgress")) -}}
+{{- $https := get $egress "https" | default dict -}}
+{{- $httpsEnabled := true -}}
+{{- if hasKey $https "enabled" -}}{{- $httpsEnabled = $https.enabled -}}{{- end -}}
+{{- $hint := "set networkPolicy.egress.ner.to (and .port if the helper pod listens on another port than the URL names), or allow the helper in networkPolicy.extraEgress." -}}
+{{- if or (ne $port 443) (not $httpsEnabled) -}}
+{{- fail (printf "networkPolicy.enabled with pii.ner.mode=remote would keep VoidLLM from reaching the helper: %s" $hint) -}}
+{{- end -}}
+{{- $host := regexReplaceAll `:[0-9]+$` (get (urlParse $url) "host" | lower) "" -}}
+{{- /* A changed except list may let the https rule reach private ranges. */ -}}
+{{- $except := include "voidllm.httpsExceptDefault" . | fromJsonArray -}}
+{{- $defaultExcept := toJson $except -}}
+{{- if hasKey $https "except" -}}{{- $except = $https.except -}}{{- end -}}
+{{- if and (eq (toJson $except) $defaultExcept) (regexMatch `^\[|^(10|127|192\.168|169\.254|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9.]+$|^[^.]+\.?$|\.svc\.?$|\.svc\.|\.cluster\.local\.?$` $host) -}}
+{{- fail (printf "pii.ner.remote.url names a host inside the cluster or a private network, which the https rule of the NetworkPolicy excludes: %s" $hint) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Ranges the https egress rule of the NetworkPolicy excludes by default.
+*/}}
+{{- define "voidllm.httpsExceptDefault" -}}
+["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","100.64.0.0/10","127.0.0.0/8"]
+{{- end }}
+
+{{/*
+Port named by pii.ner.remote.url, 443 without one.
+*/}}
+{{- define "voidllm.nerURLPort" -}}
+{{- $host := get (urlParse .Values.pii.ner.remote.url) "host" -}}
+{{- regexFind `:[0-9]+$` $host | trimPrefix ":" | default "443" -}}
+{{- end }}
+
+{{/*
+Image reference of the helper sidecar. A digest takes precedence over the tag.
+*/}}
+{{- define "voidllm.nerImage" -}}
+{{- $image := .Values.pii.ner.sidecar.image -}}
+{{- if $image.digest -}}
+{{ $image.repository }}@{{ $image.digest }}
+{{- else -}}
+{{ $image.repository }}:{{ $image.tag | default .Chart.AppVersion }}
+{{- end -}}
+{{- end }}
+
+{{/*
+Volume holding the CA of a remote helper, and its mount. Empty without one. The
+Deployment and the migration Job need both: the config is validated by each.
+*/}}
+{{- define "voidllm.nerCAVolume" -}}
+{{- if eq (include "voidllm.nerMode" .) "remote" -}}
+{{- $ca := (.Values.pii.ner.remote | default dict).ca | default dict -}}
+{{- if $ca.secretName }}
+- name: ner-ca
+  secret:
+    secretName: {{ $ca.secretName | quote }}
+    items:
+      - key: {{ $ca.key | default "ca.crt" | quote }}
+        path: ca.crt
+{{- else if $ca.configMapName }}
+- name: ner-ca
+  configMap:
+    name: {{ $ca.configMapName | quote }}
+    items:
+      - key: {{ $ca.key | default "ca.crt" | quote }}
+        path: ca.crt
+{{- end }}
+{{- end -}}
+{{- end }}
+
+{{- define "voidllm.nerCAMount" -}}
+{{- if include "voidllm.nerCAVolume" . }}
+- name: ner-ca
+  mountPath: /etc/voidllm-ner-ca
+  readOnly: true
+{{- end -}}
+{{- end }}
+
+{{/*
+The helper sidecar. The socket lives in a directory the helper creates with
+mode 0700 below the shared emptyDir; both containers run as the same user.
+*/}}
+{{- define "voidllm.nerSidecar" -}}
+{{- $ner := .Values.pii.ner -}}
+- name: voidllm-ner
+  securityContext:
+    {{- toYaml .Values.securityContext | nindent 4 }}
+  image: {{ include "voidllm.nerImage" . | quote }}
+  imagePullPolicy: {{ $ner.sidecar.image.pullPolicy }}
+  env:
+    - name: VOIDLLM_NER_SOCKET
+      value: {{ include "voidllm.nerSocket" . | quote }}
+    - name: VOIDLLM_NER_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: {{ include "voidllm.secretName" . }}
+          key: VOIDLLM_NER_TOKEN
+    - name: VOIDLLM_LICENSE
+      valueFrom:
+        secretKeyRef:
+          name: {{ include "voidllm.secretName" . }}
+          key: VOIDLLM_LICENSE
+          optional: true
+    {{- with $ner.model }}
+    - name: VOIDLLM_NER_MODEL
+      value: {{ . | quote }}
+    {{- end }}
+    {{- with $ner.sidecar.extraEnv }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  # The probes ask /healthz. /readyz must not gate the pod: without a license
+  # it refuses, and the pod has to stay ready so that the license page of
+  # VoidLLM can be reached.
+  startupProbe:
+    exec:
+      command: ["/usr/local/bin/voidllm-ner", "healthcheck"]
+    periodSeconds: 2
+    timeoutSeconds: 10
+    failureThreshold: 30
+  livenessProbe:
+    exec:
+      command: ["/usr/local/bin/voidllm-ner", "healthcheck"]
+    periodSeconds: 10
+    timeoutSeconds: 10
+  readinessProbe:
+    exec:
+      command: ["/usr/local/bin/voidllm-ner", "healthcheck"]
+    periodSeconds: 10
+    timeoutSeconds: 10
+  resources:
+    {{- toYaml $ner.sidecar.resources | nindent 4 }}
+  volumeMounts:
+    - name: ner-socket
+      mountPath: /run/voidllm-ner
+    - name: ner-data
+      mountPath: /data
+    {{- with $ner.sidecar.extraVolumeMounts }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+
+{{- define "voidllm.nerSocket" -}}
+/run/voidllm-ner/private/ner.sock
 {{- end }}

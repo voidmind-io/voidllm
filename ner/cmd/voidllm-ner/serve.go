@@ -294,8 +294,13 @@ func serve(ctx context.Context, args []string, deps serveDeps, log *slog.Logger)
 	// Downloads and state files need the search bit on directories.
 	syscall.Umask(0o077)
 
-	store := state.Open(o.dataDir, log)
+	store := state.Open(ctx, o.dataDir, log)
 	defer func() { err = errors.Join(err, store.Close()) }()
+	// Stopped while waiting for the state of the helper this one replaces:
+	// nothing is started, so nothing is written.
+	if ctx.Err() != nil {
+		return nil
+	}
 
 	lcfg := deps.license
 	lcfg.Key, lcfg.Store, lcfg.Version, lcfg.Log = key, store, version, log

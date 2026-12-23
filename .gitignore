@@ -8,6 +8,7 @@ ui/dist/
 # Config (never commit secrets)
 voidllm.yaml
 !/examples/open-webui/voidllm.yaml
+!/examples/ner-service/voidllm.yaml
 *.license.jwt
 
 # Database
@@ -19,6 +20,7 @@ voidllm.yaml
 .env
 .env.*
 !/examples/open-webui/.env.example
+!/examples/ner-service/.env.example
 
 # IDE
 .idea/

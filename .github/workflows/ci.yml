@@ -363,7 +363,8 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           go test -tags ORT -count=1 -timeout 10m -v -run TestNoEgress ./integration
 
-  # Builds the voidllm:<version>-ner image (amd64, no push) and smoke tests it.
+  # Builds the voidllm:<version>-ner image and the voidllm-ner helper image
+  # (amd64, no push) and smoke tests both.
   # Gated like the ner job: always on push, on pull requests only when the
   # image, the healthcheck it runs, the helper or the workflow changed.
   ner-image:
@@ -420,3 +421,22 @@ jobs:
       - name: Smoke test the -ner image
         if: steps.changes.outputs.run == 'true'
         run: bash ner/ci/smoke-image.sh voidllm-ner-smoke:ci "${RUNNER_TEMP}/ner-model"
+
+      - name: Build the helper image
+        if: steps.changes.outputs.run == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: Dockerfile.ner
+          target: helper
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: voidllm-ner-helper-smoke:ci
+          cache-from: type=gha,scope=ner-image
+
+      # Without a license: healthy, /readyz refuses with license_required, and
+      # /v1/detect answers 403 with the right token and 401 with a wrong one.
+      - name: Smoke test the helper image
+        if: steps.changes.outputs.run == 'true'
+        run: bash ner/ci/smoke-helper.sh voidllm-ner-helper-smoke:ci "${RUNNER_TEMP}/ner-model"

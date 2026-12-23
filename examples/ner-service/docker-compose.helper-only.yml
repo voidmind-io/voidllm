@@ -1,0 +1,25 @@
+# The name detection helper on its own, without VoidLLM. See README.md in this
+# directory. Needs an Enterprise license.
+
+services:
+  ner:
+    image: ghcr.io/voidmind-io/voidllm-ner:${VOIDLLM_VERSION:?set VOIDLLM_VERSION in .env}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports:
+      - "127.0.0.1:8443:8443"
+    environment:
+      - VOIDLLM_NER_LISTEN=0.0.0.0:8443
+      - VOIDLLM_NER_TLS_CERT=/certs/tls.crt
+      - VOIDLLM_NER_TLS_KEY=/certs/tls.key
+      - VOIDLLM_NER_TOKEN=${VOIDLLM_NER_TOKEN:?set VOIDLLM_NER_TOKEN in .env}
+      - VOIDLLM_LICENSE=${VOIDLLM_LICENSE:-}
+    volumes:
+      - ner_data:/data
+      - ./certs/tls.crt:/certs/tls.crt:ro
+      - ./certs/tls.key:/certs/tls.key:ro
+    restart: unless-stopped
+
+volumes:
+  ner_data:

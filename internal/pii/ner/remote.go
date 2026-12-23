@@ -183,7 +183,7 @@ func newRemoteBackend(opts RemoteOptions, log *slog.Logger) (*remoteBackend, err
 		if opts.CAFile != "" {
 			pool, err := LoadCAFile(opts.CAFile)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("settings.pii.ner.ca_file: %w", err)
 			}
 			tlsConfig.RootCAs = pool
 		}
@@ -239,6 +239,14 @@ func newRemoteBackend(opts RemoteOptions, log *slog.Logger) (*remoteBackend, err
 // LoadCAFile reads the PEM certificates of path into a new pool. The error
 // never names the path.
 func LoadCAFile(path string) (*x509.CertPool, error) {
+	// Checked before the open, which would block on a FIFO.
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("open ca file: %w", errors.Unwrap(err))
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("ca file is not a regular file")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open ca file: %w", errors.Unwrap(err))

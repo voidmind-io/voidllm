@@ -141,6 +141,42 @@ config:
 
 Only keys that are set are rendered.
 
+### Name detection as its own container
+
+PII protection with model-based name detection, the helper running next to VoidLLM or as a central service. Both need an **Enterprise license** and are beta. See [NER detection helper](../../docs/pii-ner.md).
+
+`pii.ner.mode` is `disabled` (default), `sidecar` or `remote`. Either of the two switches on `settings.pii` with name detection, so PII pseudonymization applies to your models as described in [PII Pseudonymization](../../docs/security/pii.md).
+
+```yaml
+pii:
+  ner:
+    mode: sidecar
+secrets:
+  nerToken: "<openssl rand -hex 32>"
+  license: "<Enterprise license key>"
+```
+
+```yaml
+pii:
+  ner:
+    mode: remote
+    remote:
+      url: https://voidllm-ner.ner.svc:8443
+      ca:
+        secretName: voidllm-ner-ca   # or configMapName; key ca.crt
+secrets:
+  nerToken: "<the token of the helper>"
+  license: "<Enterprise license key>"
+```
+
+- The chart does not render without `secrets.nerToken`. With `secrets.existingSecret`, put `VOIDLLM_NER_TOKEN` (and `VOIDLLM_LICENSE`) into that Secret; a missing token then stops the pod from starting.
+- **Sidecar:** the helper gets the license from the Secret, not from VoidLLM: a key entered in the UI does not reach it. It keeps a copy of the key in force in its data directory and uses that copy when the Secret no longer holds one, see [Removing a license](../../docs/pii-ner.md#removing-a-license). Without a license the pod is ready and requests that need PII protection are refused. With a license VoidLLM is not ready until the helper has its model.
+- **Sidecar resources:** `pii.ner.sidecar.resources`, by default a request of 500m CPU and 1 Gi and a limit of 2 CPUs and 2 Gi on top of VoidLLM. The CPU limit sets how many requests are worked on in parallel. The GLiNER model needs more. The helper uses no GPU.
+- **Sidecar data:** `/data` of the helper is an `emptyDir` (limit `pii.ner.sidecar.dataSizeLimit`, 4Gi) unless `pii.ner.sidecar.persistence.enabled` is set; then only one replica is possible and an upgrade stops the old pod before it starts the new one (`maxSurge: 0`), so VoidLLM is briefly unavailable.
+- **Sidecar stop:** a longer `terminationGracePeriodSeconds` does not help the helper. It gives running requests 10 seconds and a model that is still loading 10 seconds, whatever the pod allows, and a new helper waits at most 40 seconds for the old one to release the data directory.
+- **Remote:** run the helper yourself, for example with [this example](../../examples/ner-service/README.md). With `networkPolicy.enabled`, list the helper pods in `networkPolicy.egress.ner.to` (or allow them in `networkPolicy.extraEgress`). The chart refuses to render without either when the URL has another port than 443, or names a private address, a `.svc` or `.cluster.local` host or a name without a dot (the check on the name is skipped once `networkPolicy.egress.https.except` differs from its default). Any other host name that resolves to a private address needs one of the two as well; the chart cannot see that, and the helper stays unreachable without it.
+- Keep the version of the helper equal to the version of VoidLLM, also when you override `image.tag` (`pii.ner.sidecar.image.tag`).
+
 ### NetworkPolicy
 
 Off by default. Egress is limited to DNS, the in-cluster PostgreSQL and Redis, external database CIDRs, and HTTPS (443) to public addresses. In-cluster model servers (vLLM, Ollama) need an entry in `networkPolicy.extraEgress`.
