@@ -155,7 +155,7 @@ func TestSummarizeTeams(t *testing.T) {
 		if err := d.DeleteAPIKey(ctx, gone.ID); err != nil {
 			t.Fatalf("DeleteAPIKey: %v", err)
 		}
-		if err := d.DeleteTeam(ctx, teams[5].ID); err != nil {
+		if _, err := d.DeleteTeam(ctx, teams[5].ID); err != nil {
 			t.Fatalf("DeleteTeam: %v", err)
 		}
 
@@ -363,7 +363,7 @@ func TestSummarizeOrgs(t *testing.T) {
 		mustCreateTeam(t, d, CreateTeamParams{OrgID: orgs[0].ID, Name: "A", Slug: "a-sum-orgs"})
 		mustCreateTeam(t, d, CreateTeamParams{OrgID: orgs[1].ID, Name: "B", Slug: "b-sum-orgs"})
 		gone := mustCreateTeam(t, d, CreateTeamParams{OrgID: orgs[1].ID, Name: "C", Slug: "c-sum-orgs"})
-		if err := d.DeleteTeam(ctx, gone.ID); err != nil {
+		if _, err := d.DeleteTeam(ctx, gone.ID); err != nil {
 			t.Fatalf("DeleteTeam: %v", err)
 		}
 		if err := d.DeleteOrg(ctx, orgs[5].ID); err != nil {

@@ -278,6 +278,7 @@ type UpdateMCPServerParams struct {
 // It returns ErrConflict if a server with the same (org_id, team_id, owner_user_id, alias) combination already exists,
 // ErrInvalidOwner if params.OwnerUserID is set but the owner is not an active member of params.OrgID (or TeamID is set),
 // ErrPersonalServersDisabled if the org has switched personal servers off,
+// ErrNotFound if params.TeamID names no live team,
 // and ErrInvalidProtocolVersion if params.ProtocolVersion is neither "auto"/empty nor a recognized MCP revision.
 func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) (*MCPServer, error) {
 	if !mcp.ValidOrAuto(params.ProtocolVersion) {
@@ -344,6 +345,11 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 				return ownerErr
 			}
 		}
+		if params.TeamID != nil {
+			if teamErr := d.verifyMCPServerTeam(ctx, q, *params.TeamID); teamErr != nil {
+				return teamErr
+			}
+		}
 		_, execErr := q.ExecContext(ctx, insertQuery,
 			idStr,
 			params.Name,
@@ -385,6 +391,24 @@ func (d *DB) CreateMCPServer(ctx context.Context, params CreateMCPServerParams) 
 		return nil, fmt.Errorf("create mcp server: %w", err)
 	}
 	return server, nil
+}
+
+// verifyMCPServerTeam runs inside the creating transaction and returns
+// ErrNotFound if the team does not exist or has been deleted. On PostgreSQL the
+// team row is locked FOR SHARE, which conflicts with the update that
+// soft-deletes it (the key share lock of the foreign key does not): a team
+// deletion either completes first, and this create fails, or waits for this
+// create to commit and then removes the new server.
+func (d *DB) verifyMCPServerTeam(ctx context.Context, q Querier, teamID string) error {
+	query := "SELECT 1 FROM teams WHERE id = " + d.dialect.Placeholder(1) + " AND deleted_at IS NULL"
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		query += " FOR SHARE"
+	}
+	var one int
+	if err := q.QueryRowContext(ctx, query, teamID).Scan(&one); err != nil {
+		return fmt.Errorf("verify team %s: %w", teamID, translateError(err))
+	}
+	return nil
 }
 
 // verifyMCPServerOwner runs inside the creating transaction. It checks that
@@ -519,11 +543,18 @@ func (d *DB) deletePersonalMCPServers(ctx context.Context, q Querier, userID, or
 	return nil
 }
 
+// mcpServerTeamLive is the condition that drops servers whose team has been
+// deleted. Deleting a team removes its servers, so it only matters for rows
+// left active by earlier versions or created while the team was being deleted.
+const mcpServerTeamLive = "(team_id IS NULL OR team_id IN (SELECT id FROM teams WHERE deleted_at IS NULL))"
+
 // GetMCPServer retrieves an active MCP server by its ID.
-// It returns ErrNotFound if the server does not exist or has been soft-deleted.
+// It returns ErrNotFound if the server does not exist, has been soft-deleted or
+// belongs to a deleted team.
 func (d *DB) GetMCPServer(ctx context.Context, id string) (*MCPServer, error) {
 	query := "SELECT " + mcpServerSelectColumns +
-		" FROM mcp_servers WHERE id = " + d.dialect.Placeholder(1) + " AND deleted_at IS NULL"
+		" FROM mcp_servers WHERE id = " + d.dialect.Placeholder(1) + " AND deleted_at IS NULL" +
+		" AND " + mcpServerTeamLive
 
 	row := d.sql.QueryRowContext(ctx, query, id)
 	server, err := scanMCPServer(row)
@@ -563,6 +594,7 @@ func (d *DB) GetMCPServerByAliasScoped(ctx context.Context, alias, orgID, teamID
 	query := "SELECT " + mcpServerSelectColumns +
 		" FROM mcp_servers" +
 		" WHERE alias = " + p(1) + " AND deleted_at IS NULL AND is_active = 1" +
+		" AND " + mcpServerTeamLive +
 		" AND (" +
 		"(team_id = " + p(2) + " AND org_id = " + p(3) + ")" +
 		" OR (team_id IS NULL AND org_id = " + p(4) + " AND (owner_user_id IS NULL OR owner_user_id = " + p(5) + "))" +
@@ -673,6 +705,7 @@ func (d *DB) ListMCPServersByTeam(ctx context.Context, teamID, orgID, userID str
 	query := "SELECT " + mcpServerSelectColumns +
 		" FROM mcp_servers" +
 		" WHERE deleted_at IS NULL AND is_active = 1" +
+		" AND " + mcpServerTeamLive +
 		" AND (" +
 		"(team_id = " + p(1) + " AND org_id = " + p(2) + ")" +
 		" OR (team_id IS NULL AND org_id = " + p(3) + " AND (owner_user_id IS NULL OR owner_user_id = " + p(4) + "))" +
@@ -710,7 +743,7 @@ func (d *DB) ListMCPServersByOwner(ctx context.Context, userID, orgID string) ([
 		" FROM mcp_servers" +
 		" WHERE deleted_at IS NULL AND owner_user_id = " + p(1) + " AND org_id = " + p(2) +
 		" ORDER BY alias ASC"
-	return d.queryMCPServers(ctx, "list mcp servers by owner", query, userID, orgID)
+	return queryMCPServers(ctx, d.sql, "list mcp servers by owner", query, userID, orgID)
 }
 
 // PersonalMCPServer is a personal MCP server together with its owner's
@@ -768,10 +801,10 @@ func (e extraColumnScanner) Scan(dest ...any) error {
 	return e.rows.Scan(append(dest, e.extra...)...)
 }
 
-// queryMCPServers runs query and scans every row into an MCPServer. op names
-// the calling operation in error messages.
-func (d *DB) queryMCPServers(ctx context.Context, op, query string, args ...any) ([]MCPServer, error) {
-	rows, err := d.sql.QueryContext(ctx, query, args...)
+// queryMCPServers runs query on q and scans every row into an MCPServer. op
+// names the calling operation in error messages.
+func queryMCPServers(ctx context.Context, q Querier, op, query string, args ...any) ([]MCPServer, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s query: %w", op, err)
 	}
@@ -1120,29 +1153,56 @@ func (d *DB) purgeMCPServerOAuthState(ctx context.Context, q Querier, serverID s
 // DeleteMCPServer soft-deletes an active MCP server by setting deleted_at.
 // It returns ErrNotFound if the server does not exist or is already deleted.
 func (d *DB) DeleteMCPServer(ctx context.Context, id string) error {
-	p := d.dialect.Placeholder
-	query := "UPDATE mcp_servers SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP " +
-		"WHERE id = " + p(1) + " AND deleted_at IS NULL"
-
 	err := d.WithTx(ctx, func(q Querier) error {
-		result, err := q.ExecContext(ctx, query, id)
-		if err != nil {
-			return translateError(err)
-		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("rows affected: %w", err)
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		// Per-user tokens, registered clients and pending states end with the server.
-		return d.deleteMCPServerOAuthState(ctx, q, id)
+		return d.deleteMCPServer(ctx, q, id)
 	})
 	if err != nil {
 		return fmt.Errorf("delete mcp server %s: %w", id, err)
 	}
 	return nil
+}
+
+// deleteMCPServer soft-deletes the server id and removes its dependent state
+// using q. It returns ErrNotFound if there is no such active server.
+func (d *DB) deleteMCPServer(ctx context.Context, q Querier, id string) error {
+	query := "UPDATE mcp_servers SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP " +
+		"WHERE id = " + d.dialect.Placeholder(1) + " AND deleted_at IS NULL"
+
+	result, err := q.ExecContext(ctx, query, id)
+	if err != nil {
+		return translateError(err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("rows affected: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	// Per-user tokens, registered clients and pending states end with the server.
+	return d.deleteMCPServerOAuthState(ctx, q, id)
+}
+
+// deleteTeamMCPServers soft-deletes every MCP server of teamID using q, in the
+// transaction that deletes the team, and returns the servers as they were
+// before the delete so the caller can refresh its caches.
+func (d *DB) deleteTeamMCPServers(ctx context.Context, q Querier, teamID string) ([]MCPServer, error) {
+	where := "team_id = " + d.dialect.Placeholder(1)
+	// Every server this cleanup touches is locked first, in id order.
+	if err := d.lockServersOrdered(ctx, q, where, teamID); err != nil {
+		return nil, err
+	}
+	servers, err := queryMCPServers(ctx, q, "select mcp servers of team",
+		"SELECT "+mcpServerSelectColumns+" FROM mcp_servers WHERE "+where+" AND deleted_at IS NULL ORDER BY id", teamID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range servers {
+		if err := d.deleteMCPServer(ctx, q, servers[i].ID); err != nil {
+			return nil, fmt.Errorf("delete mcp server %s: %w", servers[i].ID, err)
+		}
+	}
+	return servers, nil
 }
 
 // LoadAllActiveMCPServers returns all active, non-deleted MCP servers ordered
@@ -1153,6 +1213,7 @@ func (d *DB) LoadAllActiveMCPServers(ctx context.Context) ([]MCPServer, error) {
 	query := "SELECT " + mcpServerSelectColumns +
 		" FROM mcp_servers WHERE is_active = 1 AND deleted_at IS NULL" +
 		" AND (org_id IS NULL OR org_id IN (SELECT id FROM organizations WHERE deleted_at IS NULL))" +
+		" AND " + mcpServerTeamLive +
 		" ORDER BY alias"
 
 	rows, err := d.sql.QueryContext(ctx, query)

@@ -1093,7 +1093,7 @@ func TestRotateAPIKey_TeamBoundKeyOfNonMemberIsRefused(t *testing.T) {
 		t.Errorf("rotate member key status = %d, want 2xx; body: %s", status, body)
 	}
 
-	if err := database.DeleteTeam(ctx, team.ID); err != nil {
+	if _, err := database.DeleteTeam(ctx, team.ID); err != nil {
 		t.Fatalf("DeleteTeam: %v", err)
 	}
 	other := mustCreateAPIKeyDirect(t, database, org.ID, &team.ID, &member.ID, member.ID, 0)
