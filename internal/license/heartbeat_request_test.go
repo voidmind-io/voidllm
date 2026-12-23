@@ -2,10 +2,15 @@ package license
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 // TestHeartbeatRequestBytes pins the request on the wire: without Kind and
@@ -63,5 +68,64 @@ func TestHeartbeatRequestBytes(t *testing.T) {
 				t.Errorf("User-Agent = %q, want VoidLLM/1.2.3", agent)
 			}
 		})
+	}
+}
+
+// TestHeartbeatProductAndBinding covers what a helper program configures: its
+// own name in the User-Agent and a refreshed trial key bound elsewhere.
+func TestHeartbeatProductAndBinding(t *testing.T) {
+	pub, priv := newTestKeypair(t)
+	withTestPublicKey(t, pub)
+	fresh := signTestJWT(t, priv, LicenseClaims{
+		RegisteredClaims: jwt.RegisteredClaims{Issuer: "voidllm.ai", ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))},
+		Trial:            true,
+		InstanceID:       "someone-else",
+	})
+	var agent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		agent = r.UserAgent()
+		if err := json.NewEncoder(w).Encode(verifyResponse{Status: "active", Key: fresh}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer srv.Close()
+
+	for _, ignore := range []bool{false, true} {
+		holder := NewHolder(communityLicense{})
+		got := runHeartbeat(context.Background(), holder, "old", HeartbeatConfig{
+			ServerURL: srv.URL, Log: discardLogger(), InstanceID: "me",
+			Product: "VoidLLM-NER", Version: "1", IgnoreTrialBinding: ignore,
+		})
+		if (got == fresh) != ignore || (holder.Load().Edition() == EditionEnterprise) != ignore {
+			t.Errorf("IgnoreTrialBinding %v: key accepted = %v", ignore, got == fresh)
+		}
+		if agent != "VoidLLM-NER/1" {
+			t.Errorf("User-Agent = %q", agent)
+		}
+	}
+}
+
+func TestInspectKey(t *testing.T) {
+	pub, priv := newTestKeypair(t)
+	withTestPublicKey(t, pub)
+	expired := time.Now().Add(-time.Hour).Truncate(time.Second)
+	claims := LicenseClaims{RegisteredClaims: jwt.RegisteredClaims{ID: "lic", Issuer: "voidllm.ai", ExpiresAt: jwt.NewNumericDate(expired)}}
+
+	info, err := InspectKey(signTestJWT(t, priv, claims))
+	if err != nil || info.ID != "lic" || !info.ExpiresAt.Equal(expired) {
+		t.Errorf("InspectKey = %+v, %v", info, err)
+	}
+	noExpiry, foreign := claims, claims
+	noExpiry.ExpiresAt, foreign.Issuer = nil, "else"
+	_, otherPriv := newTestKeypair(t)
+	for name, key := range map[string]string{
+		"empty":         "",
+		"no expiry":     signTestJWT(t, priv, noExpiry),
+		"wrong issuer":  signTestJWT(t, priv, foreign),
+		"wrong signing": signTestJWT(t, otherPriv, claims),
+	} {
+		if _, err := InspectKey(key); !errors.Is(err, ErrInvalidKey) {
+			t.Errorf("%s: err = %v", name, err)
+		}
 	}
 }

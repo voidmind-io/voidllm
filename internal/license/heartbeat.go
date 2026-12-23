@@ -50,6 +50,18 @@ type HeartbeatConfig struct {
 	InstanceID string
 	// Version is the release of the running program, sent in the User-Agent.
 	Version string
+	// Product is the program name in the User-Agent. Empty means "VoidLLM".
+	Product string
+	// IgnoreTrialBinding accepts a refreshed trial key that is bound to
+	// another instance, for a helper that serves a VoidLLM installation and
+	// has an instance ID of its own.
+	IgnoreTrialBinding bool
+	// InitialDelay is how long the first heartbeat waits after the start.
+	// Zero means one minute.
+	InitialDelay time.Duration
+	// ActivationDelay is how long the heartbeat requested through Trigger
+	// waits. Zero means ten seconds.
+	ActivationDelay time.Duration
 	// Kind, when set, tells the license server what sends the heartbeat, for
 	// a program other than VoidLLM.
 	Kind string
@@ -118,6 +130,12 @@ func StartHeartbeat(holder *Holder, rawKey string, cfg HeartbeatConfig) func() {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
+	if cfg.InitialDelay <= 0 {
+		cfg.InitialDelay = initialDelay
+	}
+	if cfg.ActivationDelay <= 0 {
+		cfg.ActivationDelay = activationDelay
+	}
 
 	done := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -154,7 +172,7 @@ func StartHeartbeat(holder *Holder, rawKey string, cfg HeartbeatConfig) func() {
 		// multi-pod dedup marker so the new key is verified right away.
 		triggered := func() bool {
 			select {
-			case <-time.After(activationDelay):
+			case <-time.After(cfg.ActivationDelay):
 			case <-done:
 				return false
 			}
@@ -168,7 +186,7 @@ func StartHeartbeat(holder *Holder, rawKey string, cfg HeartbeatConfig) func() {
 		}
 
 		// Wait before first heartbeat to let the app fully start.
-		timer := time.NewTimer(initialDelay)
+		timer := time.NewTimer(cfg.InitialDelay)
 		defer timer.Stop()
 		select {
 		case <-timer.C:
@@ -266,7 +284,13 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 				(!expiresAt.IsZero() && time.Until(expiresAt) < refreshThreshold)
 
 			if needsRefresh {
-				newLic, valErr := ValidateKeyForInstance(resp.Key, instanceID)
+				var newLic License
+				var valErr error
+				if cfg.IgnoreTrialBinding {
+					newLic, valErr = ValidateKey(resp.Key)
+				} else {
+					newLic, valErr = ValidateKeyForInstance(resp.Key, instanceID)
+				}
 				if valErr != nil {
 					log.Warn("received invalid refresh key from server",
 						slog.String("error", valErr.Error()),
@@ -400,7 +424,11 @@ func sendVerifyRequest(ctx context.Context, key string, cfg HeartbeatConfig) (*v
 		return nil, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "VoidLLM/"+cfg.Version)
+	product := cfg.Product
+	if product == "" {
+		product = "VoidLLM"
+	}
+	req.Header.Set("User-Agent", product+"/"+cfg.Version)
 
 	resp, err := heartbeatClient.Do(req)
 	if err != nil {

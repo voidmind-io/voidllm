@@ -117,6 +117,16 @@ func TestGate(t *testing.T) {
 			}
 		}
 	})
+	t.Run("the packages the helper links run", func(t *testing.T) {
+		for _, path := range []string{"go.mod", "go.sum", "internal/license/verify.go", "internal/licensetest/licensetest.go", "internal/storedtime/storedtime.go", "internal/transporterr/transporterr.go", "internal/pii/ner/modelstore/fetch.go"} {
+			work, base := repo(t)
+			write(t, work, path, "x\n")
+			commit(t, work)
+			if got := gate(t, work, "pull_request", base); got != "run=true" {
+				t.Fatalf("%s: %s", path, got)
+			}
+		}
+	})
 	t.Run("other cmd files skip", func(t *testing.T) {
 		work, base := repo(t)
 		write(t, work, "cmd/voidllm/migrate.go", "package main\n")

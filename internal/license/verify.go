@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -133,18 +134,52 @@ func ValidateKeyForInstance(key, instanceID string) (License, error) {
 	return validateKey(key, instanceID, true)
 }
 
+// KeyInfo identifies a signed license key.
+type KeyInfo struct {
+	// ID is the token ID (the JWT "jti" claim). Renewals of one license keep
+	// it. It is empty when the key has none.
+	ID string
+	// ExpiresAt is when the key expires.
+	ExpiresAt time.Time
+}
+
+// InspectKey verifies the signature and issuer of a license key and returns
+// what identifies it. Unlike ValidateKey it accepts an expired key, so a
+// holder of several keys of one license can tell which is the newest. It
+// grants nothing: use ValidateKey to obtain a License.
+func InspectKey(key string) (KeyInfo, error) {
+	claims := &LicenseClaims{}
+	_, err := jwt.ParseWithClaims(key, claims, verificationKey, jwt.WithoutClaimsValidation())
+	if err != nil {
+		return KeyInfo{}, fmt.Errorf("%w: %w", ErrInvalidKey, err)
+	}
+	if claims.Issuer != issuer {
+		return KeyInfo{}, fmt.Errorf("%w: wrong issuer", ErrInvalidKey)
+	}
+	if claims.ExpiresAt == nil {
+		return KeyInfo{}, fmt.Errorf("%w: missing expiry claim", ErrInvalidKey)
+	}
+	return KeyInfo{ID: claims.ID, ExpiresAt: claims.ExpiresAt.Time}, nil
+}
+
+// issuer is the "iss" claim of every license key.
+const issuer = "voidllm.ai"
+
+// verificationKey returns the public key for a token signed with Ed25519.
+func verificationKey(t *jwt.Token) (any, error) {
+	if _, ok := t.Method.(*jwt.SigningMethodEd25519); !ok {
+		return nil, jwt.ErrSignatureInvalid
+	}
+	return embeddedPublicKey, nil
+}
+
 func validateKey(key, instanceID string, enforceBinding bool) (License, error) {
 	if key == "" {
 		return nil, fmt.Errorf("%w: key is empty", ErrInvalidKey)
 	}
 
 	claims := &LicenseClaims{}
-	token, err := jwt.ParseWithClaims(key, claims, func(t *jwt.Token) (any, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodEd25519); !ok {
-			return nil, jwt.ErrSignatureInvalid
-		}
-		return embeddedPublicKey, nil
-	}, jwt.WithExpirationRequired(), jwt.WithIssuer("voidllm.ai"))
+	token, err := jwt.ParseWithClaims(key, claims, verificationKey, jwt.WithExpirationRequired(), jwt.WithIssuer(issuer))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidKey, err)
 	}

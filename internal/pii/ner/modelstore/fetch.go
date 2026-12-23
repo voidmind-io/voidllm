@@ -89,6 +89,12 @@ type FetchOptions struct {
 	// MaxFileBytes lowers the per file size limit below MaxFileBytes. Zero
 	// keeps the default.
 	MaxFileBytes int64
+	// SharedParents accepts parents of the cache directory that the group or
+	// others can write to, when they belong to root or the current user, as a
+	// mounted volume of a container does. Whoever can write to such a parent
+	// can replace the cache directory after it was verified, so the caller
+	// must have the model hash checked again when the files are loaded.
+	SharedParents bool
 }
 
 // ResolvedModel is a verified model directory ready for the helper.
@@ -195,7 +201,7 @@ func Resolve(ctx context.Context, m Model, opts FetchOptions) (ResolvedModel, er
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
-	realDir, err := prepareCacheDir(opts.CacheDir)
+	realDir, err := prepareCacheDir(opts.CacheDir, opts.SharedParents)
 	if err != nil {
 		return ResolvedModel{}, err
 	}
@@ -251,8 +257,10 @@ func dirExists(path string) bool {
 // directory with an ancestor that someone else could use to replace it: an
 // ancestor writable by group or others, or owned by another user. The one
 // exception is a sticky directory such as /tmp, and only when the cache
-// directory itself is ours with mode 0700.
-func prepareCacheDir(dir string) (string, error) {
+// directory itself is ours with mode 0700. With shared, a parent writable by
+// group or others is also accepted when it belongs to root or the current user
+// and the cache directory has mode 0700.
+func prepareCacheDir(dir string, shared bool) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("%w: create cache directory: %w", ErrStorage, err)
 	}
@@ -288,7 +296,9 @@ func prepareCacheDir(dir string) (string, error) {
 			return "", fmt.Errorf("%w: stat cache parent: %w", ErrStorage, err)
 		}
 		if pi.Mode().Perm()&0o022 != 0 {
-			if pi.Mode()&os.ModeSticky == 0 || !private {
+			uid, ok := ownerUID(pi)
+			volume := shared && ok && (uid == 0 || uid == euid)
+			if !private || (pi.Mode()&os.ModeSticky == 0 && !volume) {
 				return "", fmt.Errorf("%w: a parent of the cache directory is writable by group or others", ErrStorage)
 			}
 		} else if uid, ok := ownerUID(pi); ok && uid != 0 && uid != euid {

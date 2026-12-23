@@ -1,4 +1,4 @@
-// Package server serves the /v1/detect contract over a Unix socket. It never
+// Package server serves the /v1/detect contract over a Unix socket or TCP. It never
 // logs or stores request content: log lines are static messages with counts
 // and latencies.
 package server
@@ -19,6 +19,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -49,8 +50,33 @@ const maxEscapeFactor = 6
 // when sizing the body limit.
 const bodyOverhead = 64 << 10
 
+// InstanceHeader carries the instance ID of the VoidLLM installation that
+// calls the helper.
+const InstanceHeader = "X-VoidLLM-Instance"
+
+// Model is a loaded model.
+type Model struct {
+	// Detector runs the model.
+	Detector model.Detector
+	// ID is reported by /readyz and in every detect response.
+	ID string
+	// SHA256 is the hex digest of the model, reported by /readyz.
+	SHA256 string
+	// Labels are the contract labels the model supports.
+	Labels labels.Set
+}
+
 // Config configures a Server.
 type Config struct {
+	// Deferred lets New accept a nil Detector. Until SetModel is called the
+	// server answers its probes and reports that it is loading.
+	Deferred bool
+	// Licensed, when set, is asked on every request to /readyz and /v1/detect.
+	// While it reports false both refuse with license_required.
+	Licensed func() bool
+	// OnInstance, when set, receives the InstanceHeader value of requests
+	// that carry the right token.
+	OnInstance func(id string)
 	// Detector runs the model.
 	Detector model.Detector
 	// ModelID is reported by /readyz and in every detect response.
@@ -79,6 +105,7 @@ type Config struct {
 // Server is the HTTP handler and listener wrapper of the helper.
 type Server struct {
 	cfg       Config
+	model     atomic.Pointer[Model]
 	tokenHash [sha256.Size]byte
 	inflight  chan struct{}
 	http      *http.Server
@@ -107,7 +134,7 @@ const defaultDrainTimeout = 30 * time.Second
 
 // New validates cfg and builds a Server.
 func New(cfg Config) (*Server, error) {
-	if cfg.Detector == nil {
+	if cfg.Detector == nil && !cfg.Deferred {
 		return nil, errors.New("detector is required")
 	}
 	if len(cfg.Token) < MinTokenLength {
@@ -127,6 +154,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	clear(cfg.Token)
 	s.cfg.Token = nil
+	if cfg.Detector != nil {
+		s.SetModel(Model{Detector: cfg.Detector, ID: cfg.ModelID, SHA256: cfg.ModelSHA256, Labels: cfg.Labels})
+	}
 	s.baseCtx, s.cancel = context.WithCancel(context.Background())
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
@@ -186,6 +216,9 @@ func (s *Server) shutdown(ctx context.Context) error {
 // Handler returns the HTTP handler, for tests.
 func (s *Server) Handler() http.Handler { return s.http.Handler }
 
+// SetModel installs the model that answers detect requests.
+func (s *Server) SetModel(m Model) { s.model.Store(&m) }
+
 type detectRequest struct {
 	Texts    *[]string `json:"texts"`
 	Labels   []string  `json:"labels"`
@@ -203,6 +236,16 @@ type readyResponse struct {
 	SHA256 string   `json:"sha256"`
 	Labels []string `json:"labels"`
 }
+
+type statusResponse struct {
+	Status string `json:"status"`
+}
+
+// Status and error values of a server that cannot serve detect requests.
+const (
+	statusLicenseRequired = "license_required"
+	statusLoading         = "loading"
+)
 
 type errorResponse struct {
 	Error string `json:"error"`
@@ -234,13 +277,32 @@ func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) readyz(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.OnInstance != nil && s.authorized(r) {
+		s.cfg.OnInstance(r.Header.Get(InstanceHeader))
+	}
+	m, state := s.serving()
+	if state != "" {
+		writeJSON(w, http.StatusServiceUnavailable, statusResponse{Status: state})
+		return
+	}
 	writeJSON(w, http.StatusOK, readyResponse{
 		Status: "ready",
-		Model:  s.cfg.ModelID,
-		SHA256: s.cfg.ModelSHA256,
-		Labels: s.cfg.Labels.Sorted(),
+		Model:  m.ID,
+		SHA256: m.SHA256,
+		Labels: m.Labels.Sorted(),
 	})
+}
+
+// serving returns the model, or why detect requests cannot be served.
+func (s *Server) serving() (*Model, string) {
+	if s.cfg.Licensed != nil && !s.cfg.Licensed() {
+		return nil, statusLicenseRequired
+	}
+	if m := s.model.Load(); m != nil {
+		return m, ""
+	}
+	return nil, statusLoading
 }
 
 // recoverer turns a handler panic into a 500 without logging the panic value,
@@ -290,6 +352,17 @@ func (s *Server) handleDetect(w http.ResponseWriter, r *http.Request) (status, n
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		return reply(http.StatusUnauthorized, "unauthorized")
 	}
+	if s.cfg.OnInstance != nil {
+		s.cfg.OnInstance(r.Header.Get(InstanceHeader))
+	}
+	// Refused before the body, which holds the texts, is read.
+	m, state := s.serving()
+	switch state {
+	case statusLicenseRequired:
+		return reply(http.StatusForbidden, state)
+	case statusLoading:
+		return reply(http.StatusServiceUnavailable, state)
+	}
 	select {
 	case s.inflight <- struct{}{}:
 		defer func() { <-s.inflight }()
@@ -327,7 +400,7 @@ func (s *Server) handleDetect(w http.ResponseWriter, r *http.Request) (status, n
 	if nBytes > s.cfg.MaxTotalBytes {
 		return reply(http.StatusRequestEntityTooLarge, "texts_too_large")
 	}
-	want, _, ok := s.cfg.Labels.Resolve(req.Labels)
+	want, _, ok := m.Labels.Resolve(req.Labels)
 	if !ok {
 		return reply(http.StatusUnprocessableEntity, "unsupported_label")
 	}
@@ -342,7 +415,7 @@ func (s *Server) handleDetect(w http.ResponseWriter, r *http.Request) (status, n
 		return reply(http.StatusUnprocessableEntity, "invalid_min_score")
 	}
 
-	found, err := s.cfg.Detector.Detect(ctx, texts, want.Sorted(), minScore)
+	found, err := m.Detector.Detect(ctx, texts, want.Sorted(), minScore)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return reply(http.StatusGatewayTimeout, "timeout")
@@ -360,7 +433,7 @@ func (s *Server) handleDetect(w http.ResponseWriter, r *http.Request) (status, n
 	if found == nil {
 		found = []spans.Span{}
 	}
-	body, err := json.Marshal(detectResponse{Model: s.cfg.ModelID, Spans: found})
+	body, err := json.Marshal(detectResponse{Model: m.ID, Spans: found})
 	if err != nil {
 		return reply(http.StatusInternalServerError, "internal_error")
 	}
