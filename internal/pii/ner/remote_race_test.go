@@ -359,13 +359,13 @@ func TestRemoteService_BusyDetectionDoesNotProbe(t *testing.T) {
 	e.fake.SetAnswer(detectAnswer(http.StatusServiceUnavailable, `{"error":"busy"}`))
 	checks := e.tokenChecks()
 
-	for wave := range 5 {
-		var wg sync.WaitGroup
-		for i := range 40 {
-			wg.Go(func() { e.refused(t, nil, fmt.Sprintf("busy text %d %d", wave, i)) })
-		}
-		wg.Wait()
+	// Every request waits until its deadline, so one wave: more calls than
+	// may wait, so some are refused at once.
+	var wg sync.WaitGroup
+	for i := range 200 {
+		wg.Go(func() { e.refused(t, nil, fmt.Sprintf("busy text %d", i)) })
 	}
+	wg.Wait()
 	if probes.Load() != 0 || e.tokenChecks() != checks {
 		t.Errorf("%d probes and %d token checks caused by busy answers", probes.Load(), e.tokenChecks()-checks)
 	}

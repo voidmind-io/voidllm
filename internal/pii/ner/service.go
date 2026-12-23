@@ -75,6 +75,7 @@ type ServiceOptions struct {
 
 // Service is the detection entry point of the pii package: it serves texts
 // from the cache, sends the rest to the helper in bounded concurrent calls,
+// waits for a busy helper within the timeout of the request,
 // validates the result and records metrics. It is safe for concurrent use.
 type Service struct {
 	b    backend
@@ -86,6 +87,8 @@ type Service struct {
 	loader *deferredLoader
 	// closed is set by Close. A closed Service sends and caches nothing.
 	closed atomic.Bool
+	// queue holds the calls that wait for a busy helper.
+	queue *waitQueue
 }
 
 // NewService returns a Service on top of a started supervisor.
@@ -98,7 +101,7 @@ func newService(b backend, opts ServiceOptions) *Service {
 	if opts.Timeout <= 0 {
 		opts.Timeout = defaultTimeout
 	}
-	return &Service{b: b, opts: opts}
+	return &Service{b: b, opts: opts, queue: newWaitQueue()}
 }
 
 // Ready reports whether detection can be served, from the last known state of
@@ -145,6 +148,8 @@ func (s *Service) licensed() bool { return s.entitled == nil || s.entitled() }
 // Close stops a pending model resolution and the helper and drops the cache.
 func (s *Service) Close(ctx context.Context) error {
 	s.closed.Store(true)
+	// After the flag: a woken waiter sends nothing.
+	s.queue.close()
 	if s.opts.Cache != nil {
 		s.opts.Cache.Close()
 	}
@@ -281,7 +286,8 @@ func (s *Service) detect(ctx context.Context, orgID string, opts DetectOptions, 
 	spans, err := s.callBatches(ctx, client, sha, minScore, missTexts)
 	if err != nil {
 		result := metricsResultError
-		if errors.Is(err, errTransport) || errors.Is(err, ErrLicenseRequired) {
+		if errors.Is(err, errTransport) || errors.Is(err, ErrLicenseRequired) ||
+			errors.Is(err, errHelperGone) || errors.Is(err, errClosed) {
 			result = metricsResultDown
 		}
 		// A timeout or a broken connection may mean a hung helper: have it
@@ -327,7 +333,7 @@ func (s *Service) callBatches(ctx context.Context, client *Client, sha string, m
 	ranges := splitBatches(texts)
 	out := make([][]Span, len(texts))
 	if len(ranges) == 1 {
-		spans, err := s.callOne(ctx, client, sha, minScore, texts)
+		spans, err := s.callWaiting(ctx, client, sha, minScore, texts)
 		if err != nil {
 			return nil, err
 		}
@@ -350,7 +356,7 @@ func (s *Service) callBatches(ctx context.Context, client *Client, sha string, m
 				<-sem
 				wg.Done()
 			}()
-			spans, err := s.callOne(ctx, client, sha, minScore, texts[r.from:r.to])
+			spans, err := s.callWaiting(ctx, client, sha, minScore, texts[r.from:r.to])
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
