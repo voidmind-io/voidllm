@@ -374,7 +374,7 @@ func TestPIIReport_CountsMatchStatsAndDeletedTeam(t *testing.T) {
 	seedPIIStats(t, f)
 	on := true
 	storeReportPolicy(t, f, db.PIIScopeTeam, f.team2.ID, piipolicy.Policy{Enabled: &on})
-	if err := f.database.DeleteTeam(context.Background(), f.team2.ID); err != nil {
+	if _, err := f.database.DeleteTeam(context.Background(), f.team2.ID); err != nil {
 		t.Fatalf("delete team: %v", err)
 	}
 	reloadReportPolicies(t, f)

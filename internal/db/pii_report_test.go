@@ -35,7 +35,7 @@ func TestPIIUsageReportAndRows(t *testing.T) {
 				t.Fatalf("seed: %v", err)
 			}
 		}
-		if err := d.DeleteTeam(ctx, gone.ID); err != nil {
+		if _, err := d.DeleteTeam(ctx, gone.ID); err != nil {
 			t.Fatalf("delete team: %v", err)
 		}
 		f := PIIUsageFilter{OrgID: org.ID, From: now.AddDate(0, 0, -7), To: now}
@@ -129,7 +129,7 @@ func TestListOrgPIIPolicies(t *testing.T) {
 				kept = append(kept, team.ID)
 			}
 		}
-		if err := d.DeleteTeam(ctx, deletedID); err != nil {
+		if _, err := d.DeleteTeam(ctx, deletedID); err != nil {
 			t.Fatalf("delete team: %v", err)
 		}
 		got, err := d.ListOrgPIIPolicies(ctx, key, org.ID)

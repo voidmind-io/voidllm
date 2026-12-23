@@ -31,7 +31,7 @@ func TestTeamRoleQueries(t *testing.T) {
 		} {
 			mustCreateTeamMembership(t, d, m)
 		}
-		if err := d.DeleteTeam(ctx, gone.ID); err != nil {
+		if _, err := d.DeleteTeam(ctx, gone.ID); err != nil {
 			t.Fatalf("DeleteTeam: %v", err)
 		}
 

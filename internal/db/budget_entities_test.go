@@ -21,7 +21,7 @@ func TestBudgetEntityLists(t *testing.T) {
 		costTeam := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "cost", Slug: "cost", MonthlyCostLimit: money.Micros(5_000_000)})
 		mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "none", Slug: "none"})
 		gone := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "gone", Slug: "gone", DailyTokenLimit: 1})
-		if err := d.DeleteTeam(ctx, gone.ID); err != nil {
+		if _, err := d.DeleteTeam(ctx, gone.ID); err != nil {
 			t.Fatalf("DeleteTeam: %v", err)
 		}
 		mustCreateTeam(t, d, CreateTeamParams{OrgID: other.ID, Name: "foreign", Slug: "foreign", DailyTokenLimit: 1})
