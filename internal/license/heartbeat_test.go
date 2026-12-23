@@ -366,10 +366,7 @@ func TestHeartbeatUnknownStatus(t *testing.T) {
 func TestHeartbeatErrorStatus(t *testing.T) {
 	t.Parallel()
 
-	srv := mockVerifyServer(t, verifyResponse{
-		Status:  "error",
-		Message: "bad key",
-	})
+	srv := mockVerifyServer(t, verifyResponse{Status: "error"})
 
 	holder := newCommunityHolder()
 	const rawKey = "original-key"

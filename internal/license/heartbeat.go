@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -50,6 +51,18 @@ type HeartbeatConfig struct {
 	InstanceID string
 	// Version is the release of the running program, sent in the User-Agent.
 	Version string
+	// Product is the program name in the User-Agent. Empty means "VoidLLM".
+	Product string
+	// IgnoreTrialBinding accepts a refreshed trial key that is bound to
+	// another instance, for a helper that serves a VoidLLM installation and
+	// has an instance ID of its own.
+	IgnoreTrialBinding bool
+	// InitialDelay is how long the first heartbeat waits after the start.
+	// Zero means one minute.
+	InitialDelay time.Duration
+	// ActivationDelay is how long the heartbeat requested through Trigger
+	// waits. Zero means ten seconds.
+	ActivationDelay time.Duration
 	// Kind, when set, tells the license server what sends the heartbeat, for
 	// a program other than VoidLLM.
 	Kind string
@@ -99,7 +112,31 @@ type verifyResponse struct {
 	RevokedAt      string `json:"revoked_at,omitempty"`
 	Key            string `json:"key,omitempty"`
 	PaymentWarning string `json:"payment_warning,omitempty"`
-	Message        string `json:"message,omitempty"`
+}
+
+// statusError is an answer of the license server with a status other than 200.
+type statusError struct{ code int }
+
+// Error names the status.
+func (e statusError) Error() string {
+	return fmt.Sprintf("unexpected status %d from license server", e.code)
+}
+
+// reason says what the status means, in fixed words.
+func (e statusError) reason() string {
+	switch {
+	case e.code == http.StatusBadRequest:
+		return "key_rejected"
+	case e.code == http.StatusUnauthorized || e.code == http.StatusForbidden:
+		return "request_refused"
+	case e.code == http.StatusNotFound:
+		return "license_unknown"
+	case e.code == http.StatusTooManyRequests:
+		return "rate_limited"
+	case e.code >= http.StatusInternalServerError:
+		return "server_error"
+	}
+	return "unexpected_status"
 }
 
 // StartHeartbeat launches a background goroutine that periodically verifies
@@ -118,6 +155,12 @@ func StartHeartbeat(holder *Holder, rawKey string, cfg HeartbeatConfig) func() {
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
+	}
+	if cfg.InitialDelay <= 0 {
+		cfg.InitialDelay = initialDelay
+	}
+	if cfg.ActivationDelay <= 0 {
+		cfg.ActivationDelay = activationDelay
 	}
 
 	done := make(chan struct{})
@@ -155,7 +198,7 @@ func StartHeartbeat(holder *Holder, rawKey string, cfg HeartbeatConfig) func() {
 		// multi-pod dedup marker so the new key is verified right away.
 		triggered := func() bool {
 			select {
-			case <-time.After(activationDelay):
+			case <-time.After(cfg.ActivationDelay):
 			case <-done:
 				return false
 			}
@@ -169,7 +212,7 @@ func StartHeartbeat(holder *Holder, rawKey string, cfg HeartbeatConfig) func() {
 		}
 
 		// Wait before first heartbeat to let the app fully start.
-		timer := time.NewTimer(initialDelay)
+		timer := time.NewTimer(cfg.InitialDelay)
 		defer timer.Stop()
 		select {
 		case <-timer.C:
@@ -233,6 +276,14 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 	}
 
 	resp, err := sendVerifyRequest(ctx, rawKey, cfg)
+	var status statusError
+	if errors.As(err, &status) {
+		log.Warn("license server returned an error",
+			slog.Int("http_status", status.code),
+			slog.String("reason", status.reason()),
+		)
+		return rawKey
+	}
 	if err != nil {
 		// The raw error can name the configured proxy (host:port), so only a
 		// fixed category is logged.
@@ -267,7 +318,13 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 				(!expiresAt.IsZero() && time.Until(expiresAt) < refreshThreshold)
 
 			if needsRefresh {
-				newLic, valErr := ValidateKeyForInstance(resp.Key, instanceID)
+				var newLic License
+				var valErr error
+				if cfg.IgnoreTrialBinding {
+					newLic, valErr = ValidateKey(resp.Key)
+				} else {
+					newLic, valErr = ValidateKeyForInstance(resp.Key, instanceID)
+				}
 				if valErr != nil {
 					log.Warn("received invalid refresh key from server",
 						slog.String("error", valErr.Error()),
@@ -293,6 +350,15 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 						slog.Time("refresh_expires", newLic.ExpiresAt()),
 					)
 					return rawKey
+				}
+
+				// A trial that ended on this installation stays ended,
+				// whatever the server sends afterwards.
+				if err := CheckTrialNotEnded(ctx, db, newLic); errors.Is(err, ErrTrialEnded) {
+					log.Warn("server sent a key of a trial that already ended, rejecting")
+					return rawKey
+				} else if err != nil {
+					log.Warn("failed to check for ended trials", slog.String("error", err.Error()))
 				}
 
 				var persist func() error
@@ -351,13 +417,16 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 		log.Warn("license not recognized by server")
 
 	case "error":
-		log.Warn("server returned error",
-			slog.String("message", resp.Message),
+		// The server's message is free text and is not logged.
+		log.Warn("license server returned an error",
+			slog.Int("http_status", http.StatusOK),
+			slog.String("reason", "server_reported_error"),
 		)
 
 	default:
-		log.Warn("unexpected status from license server",
-			slog.String("status", resp.Status),
+		log.Warn("license server returned an error",
+			slog.Int("http_status", http.StatusOK),
+			slog.String("reason", "unknown_answer"),
 		)
 	}
 
@@ -370,14 +439,16 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 // licenses are left alone. The ended trial's token ID is persisted so the key
 // is not accepted again. It reports whether the swap happened.
 func endTrial(ctx context.Context, holder *Holder, sentKey, status string, log *slog.Logger, db SettingsReadWriter) bool {
-	ent, ok := holder.endTrialFor(sentKey)
-	if !ok {
+	var recordErr error
+	if !holder.endTrialFor(sentKey, func(ent *enterpriseLicense) {
+		recordErr = RecordEndedTrial(ctx, db, ent)
+	}) {
 		return false
 	}
 	log.LogAttrs(ctx, slog.LevelWarn, "trial license ended according to server, reverting to community edition",
 		slog.String("status", status))
-	if err := RecordEndedTrial(ctx, db, ent); err != nil {
-		log.LogAttrs(ctx, slog.LevelWarn, "failed to persist ended trial", slog.String("error", err.Error()))
+	if recordErr != nil {
+		log.LogAttrs(ctx, slog.LevelWarn, "failed to persist ended trial", slog.String("error", recordErr.Error()))
 	}
 	return true
 }
@@ -401,7 +472,11 @@ func sendVerifyRequest(ctx context.Context, key string, cfg HeartbeatConfig) (*v
 		return nil, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "VoidLLM/"+cfg.Version)
+	product := cfg.Product
+	if product == "" {
+		product = "VoidLLM"
+	}
+	req.Header.Set("User-Agent", product+"/"+cfg.Version)
 
 	resp, err := heartbeatClient.Do(req)
 	if err != nil {
@@ -410,7 +485,7 @@ func sendVerifyRequest(ctx context.Context, key string, cfg HeartbeatConfig) (*v
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status %d from license server", resp.StatusCode)
+		return nil, statusError{code: resp.StatusCode}
 	}
 
 	var vr verifyResponse
