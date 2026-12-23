@@ -68,6 +68,10 @@ The base image has to be version 1.0.0 or later (1.0.0-alpha.8 for
 pre-releases). An older helper does not switch off the telemetry of ONNX
 Runtime, so the build fails on it.
 
+An alpha pre-release publishes container images only, and its `-ner` and
+`voidllm-ner` images are linux/amd64 only. On an arm64 host, use a beta or
+later.
+
 ### The helper VoidLLM starts itself, on a GPU
 
 The same file builds the `-ner` image, which needs no license.
