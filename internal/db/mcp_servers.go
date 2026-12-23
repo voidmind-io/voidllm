@@ -592,7 +592,7 @@ func (d *DB) GetMCPServerByAliasScoped(ctx context.Context, alias, orgID, teamID
 	row := d.sql.QueryRowContext(ctx, query, alias, teamArg, orgArg, orgArg, userArg)
 	server, err := scanMCPServer(row)
 	if err != nil {
-		return nil, fmt.Errorf("get mcp server by alias scoped %q: %w", alias, translateError(err))
+		return nil, fmt.Errorf("get mcp server by alias scoped: %w", translateError(err))
 	}
 	return server, nil
 }

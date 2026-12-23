@@ -26,6 +26,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/proxy"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
+	"github.com/voidmind-io/voidllm/pkg/sanitize"
 )
 
 // createModelRequest is the JSON body accepted by CreateModel.
@@ -1825,7 +1826,8 @@ func validateBedrockFields(region, modelID, modelType string) string {
 // Security notes:
 //   - Only http and https URL schemes are accepted; file://, gopher://, etc. are rejected.
 //   - HTTP redirects are not followed (testClient.CheckRedirect) to prevent redirect-based SSRF.
-//   - Raw error details are never returned to the caller; they are logged server-side only.
+//   - Raw error details are never returned to the caller. Server-side logs carry
+//     only scheme and host of the URL and a static error text.
 //   - Private and loopback addresses are intentionally NOT blocked because self-hosted
 //     deployments (Ollama, vLLM) commonly run on localhost or RFC-1918 addresses, and
 //     this endpoint is restricted to system_admin only.
@@ -1924,8 +1926,8 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 	}
 	if err != nil {
 		h.Log.WarnContext(ctx, "test-connection: build request failed",
-			slog.String("url", req.BaseURL),
-			slog.String("error", err.Error()),
+			slog.String("url", sanitize.URL(req.BaseURL)),
+			slog.String("error", "invalid request URL"),
 		)
 		return c.JSON(testConnectionResponse{
 			Success: false,
@@ -1946,8 +1948,8 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 	resp, err := testClient.Do(httpReq)
 	if err != nil {
 		h.Log.WarnContext(ctx, "test-connection: request failed",
-			slog.String("url", req.BaseURL),
-			slog.String("error", err.Error()),
+			slog.String("url", sanitize.URL(req.BaseURL)),
+			slog.String("error", proxy.TransportErrText(err)),
 		)
 		return c.JSON(testConnectionResponse{
 			Success: false,
@@ -1973,8 +1975,8 @@ func (h *Handler) TestModelConnection(c fiber.Ctx) error {
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, testConnectionMaxBody))
 	if readErr != nil {
 		h.Log.WarnContext(ctx, "test-connection: read response failed",
-			slog.String("url", req.BaseURL),
-			slog.String("error", readErr.Error()),
+			slog.String("url", sanitize.URL(req.BaseURL)),
+			slog.String("error", proxy.TransportErrText(readErr)),
 		)
 		return c.JSON(testConnectionResponse{
 			Success: true,

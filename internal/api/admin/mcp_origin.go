@@ -160,7 +160,7 @@ func isDefaultAllowedOrigin(origin string) bool {
 func rejectMCPOrigin(c fiber.Ctx, log *slog.Logger, origin string) error {
 	log.LogAttrs(c.Context(), slog.LevelWarn, "mcp: rejected request with disallowed Origin",
 		slog.String("origin", sanitizeOriginForLog(origin)),
-		slog.String("path", c.Path()),
+		slog.String("route", c.Route().Path),
 	)
 	return c.Status(fiber.StatusForbidden).JSON(
 		mcp.NewErrorResponse(nil, mcp.CodeInvalidRequest, "origin not allowed"))
