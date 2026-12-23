@@ -80,7 +80,6 @@ func TestNoEgressServe(t *testing.T) {
 	})
 	socket := filepath.Join(dir, "s", "ner.sock")
 	trace := filepath.Join(dir, "trace.txt")
-	began := time.Now()
 	// HOME is writable as in a container, where the runtime could keep its
 	// telemetry queue.
 	h := startServe(t, serveEnv("HOME="+dir, "ORT_DISABLE_TELEMETRY=0"),
@@ -88,6 +87,7 @@ func TestNoEgressServe(t *testing.T) {
 		binary, "serve", "-socket", socket, "-data-dir", dir, "-model-dir", m.dir, "-onnx", m.onnx,
 		"-ort-dir", ort, "-workers", "1", "-threads", "2")
 	awaitLog(t, h.stderr, "model loaded", 3*time.Minute)
+	ready := time.Now()
 	h.client = &http.Client{Transport: &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -99,12 +99,13 @@ func TestNoEgressServe(t *testing.T) {
 	if status != http.StatusForbidden || string(body) != `{"error":"license_required"}` {
 		t.Errorf("detect without license = %d %s", status, body)
 	}
-	waitUntil(began.Add(telemetryWindow))
+	waitUntil(ready.Add(telemetryWindow))
 	h.stop()
 	if h.exitErr != nil {
 		t.Errorf("helper did not stop cleanly: %v", h.exitErr)
 	}
 	checkTrace(t, trace, h.stderr.String())
+	checkNoDeviceID(t, dir)
 }
 
 // TestServeDownloadGoesToTheRegistryOnly points the proxy of the helper at a

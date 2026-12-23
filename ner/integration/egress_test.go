@@ -3,14 +3,17 @@
 package integration
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-// telemetryWindow is how long a helper has to run before its trace proves
+// telemetryWindow is how long a ready helper has to keep running before its trace proves
 // anything. ONNX Runtime ships with Microsoft's telemetry switched on: it
 // queues a start event when its environment is created and its uploader first
 // looks up the collector about 10 seconds later, then again every few
@@ -53,6 +56,18 @@ func waitUntil(deadline time.Time) {
 	<-timer.C
 }
 
+// checkNoDeviceID fails when the runtime started to keep its telemetry device
+// id below the home directory of the helper, in .cache/Microsoft. The managed
+// helper runs with a umask that leaves such a directory unsearchable, so the
+// id itself may be missing although the runtime tried.
+func checkNoDeviceID(t *testing.T, home string) {
+	t.Helper()
+	_, err := os.Lstat(filepath.Join(home, ".cache", "Microsoft"))
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("telemetry state below the home directory: %v", err)
+	}
+}
+
 // checkTrace fails on every internet socket in the trace of a stopped helper
 // and on every telemetry line it printed.
 func checkTrace(t *testing.T, traceFile, stderr string) {
@@ -90,23 +105,28 @@ func checkTrace(t *testing.T, traceFile, stderr string) {
 // TestNoEgress starts the helper as VoidLLM does in a fresh network namespace
 // with strace recording every network system call. Inside the namespace any
 // outbound connect fails, and the trace proves the helper does not even try:
-// from start to a clean stop it only creates Unix sockets.
+// from start to a clean stop it only creates Unix sockets. Its environment asks
+// for telemetry with ORT_DISABLE_TELEMETRY=0, and it has a writable home.
 func TestNoEgress(t *testing.T) {
 	t.Parallel()
 	unshare, strace := requireTracing(t)
 	traceFile := t.TempDir() + "/trace.txt"
 	prefix := []string{unshare, "-rn", strace, "-f", "-qq", "-e", "trace=network", "-o", traceFile}
-	began := time.Now()
+	// env sets the two for the helper alone; start gives it little else.
+	home := t.TempDir()
+	prefix = append(prefix, "env", "HOME="+home, "ORT_DISABLE_TELEMETRY=0")
 	h := start(t, distil(t), prefix)
+	ready := time.Now()
 	found := h.detect([]string{"Frau Schwarzkopf aus München"}, nil, 0.5)
 	if len(found) == 0 {
 		t.Fatal("helper found nothing inside the network namespace")
 	}
-	waitUntil(began.Add(telemetryWindow))
+	waitUntil(ready.Add(telemetryWindow))
 	h.detect([]string{"Frau Schwarzkopf aus München"}, nil, 0.5)
 	h.stop()
 	if h.exitErr != nil {
 		t.Errorf("helper did not stop cleanly: %v", h.exitErr)
 	}
 	checkTrace(t, traceFile, h.stderr.String())
+	checkNoDeviceID(t, home)
 }

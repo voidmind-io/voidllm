@@ -38,11 +38,20 @@ func TestORTVersionReviewed(t *testing.T) {
 			}
 		}
 	}
-	setting := regexp.MustCompile(`(?m)^(?:ENV\s+|\s+)ORT_DISABLE_TELEMETRY=1\b`)
+	setting := regexp.MustCompile(`(?m)^(?:ENV\s+|\s+)ORT_DISABLE_TELEMETRY=1(?:[ \t\\]|$)`)
 	// Dockerfile.ner has two final images, the helper and VoidLLM with it.
 	for path, want := range map[string]int{images[0]: 2, images[1]: 1} {
 		if got := len(setting.FindAll(read(path), -1)); got != want {
 			t.Errorf("%s sets ORT_DISABLE_TELEMETRY=1 %d times, want %d", path, got, want)
 		}
+	}
+	// The GPU build runs the helper with network access.
+	gpu := read(images[1])
+	env := setting.FindIndex(gpu)
+	check := regexp.MustCompile(`(?m)^RUN .*"-check-runtime"`).FindIndex(gpu)
+	if check == nil {
+		t.Errorf("%s has no -check-runtime step", images[1])
+	} else if env == nil || env[0] > check[0] {
+		t.Errorf("%s sets ORT_DISABLE_TELEMETRY=1 only after its -check-runtime step", images[1])
 	}
 }
