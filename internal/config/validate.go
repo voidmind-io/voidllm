@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -829,6 +831,155 @@ func validateNERModelSource(n PIINERConfig) []error {
 	return errs
 }
 
+// Bounds of the keys of a sidecar or remote helper.
+const (
+	minNERTokenLen = 32
+	// maxSocketPathLen is the largest path of a Unix socket address.
+	maxSocketPathLen = 104
+	maxNERCAFileSize = 1 << 20
+)
+
+var nerModelSHARe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// validateNERManaged checks that the managed mode has none of the keys of a
+// sidecar or remote helper: they would be ignored without a word.
+func validateNERManaged(n PIINERConfig) []error {
+	var errs []error
+	for _, k := range []struct{ name, value string }{
+		{"socket", n.Socket},
+		{"url", n.URL},
+		{"token", n.Token},
+		{"ca_file", n.CAFile},
+		{"model_sha256", n.ModelSHA256},
+	} {
+		if k.value != "" {
+			errs = append(errs, fmt.Errorf("settings.pii.ner.%s only applies to mode sidecar or remote", k.name))
+		}
+	}
+	return errs
+}
+
+// validateNERService checks the keys of a sidecar or remote helper. No error
+// repeats the token or the URL.
+func validateNERService(n PIINERConfig) []error {
+	var errs []error
+	for _, k := range []struct {
+		name string
+		set  bool
+	}{
+		{"binary", n.Binary != ""},
+		{"model_dir", n.ModelDir != ""},
+		{"model_file", n.ModelFile != ""},
+		{"model_kind", n.ModelKind != ""},
+		{"model_cache_dir", n.ModelCacheDir != ""},
+		{"registry", n.Registry != ""},
+		{"ort_dir", n.ORTDir != ""},
+		{"workers", n.Workers != 0},
+		{"threads", n.Threads != 0},
+		{"socket_dir", n.SocketDir != ""},
+	} {
+		if k.set {
+			errs = append(errs, fmt.Errorf("settings.pii.ner.%s only applies to mode managed", k.name))
+		}
+	}
+	if n.Mode == NERModeSidecar {
+		switch {
+		case !filepath.IsAbs(n.Socket):
+			errs = append(errs, errors.New("settings.pii.ner.socket must be an absolute path in mode sidecar"))
+		case len(n.Socket) > maxSocketPathLen:
+			errs = append(errs, fmt.Errorf("settings.pii.ner.socket must be at most %d bytes long", maxSocketPathLen))
+		}
+		if n.URL != "" {
+			errs = append(errs, errors.New("settings.pii.ner.url only applies to mode remote"))
+		}
+		if n.CAFile != "" {
+			errs = append(errs, errors.New("settings.pii.ner.ca_file only applies to mode remote"))
+		}
+	} else {
+		if n.Socket != "" {
+			errs = append(errs, errors.New("settings.pii.ner.socket only applies to mode sidecar"))
+		}
+		if !validNERURL(n.URL) {
+			errs = append(errs, errors.New("settings.pii.ner.url must be an https URL without user info, query or fragment in mode remote"))
+		}
+		if n.CAFile != "" {
+			if err := checkNERCAFile(n.CAFile); err != nil {
+				errs = append(errs, fmt.Errorf("settings.pii.ner.ca_file: %w", err))
+			}
+		}
+	}
+	switch {
+	case len(n.Token) < minNERTokenLen:
+		errs = append(errs, fmt.Errorf("settings.pii.ner.token must be at least %d characters in mode %s", minNERTokenLen, n.Mode))
+	case strings.IndexFunc(n.Token, func(r rune) bool { return r <= ' ' || r > '~' }) >= 0:
+		errs = append(errs, errors.New("settings.pii.ner.token must consist of printable ASCII characters without spaces"))
+	}
+	return append(errs, validateNERServiceModel(n)...)
+}
+
+// validateNERServiceModel checks which model a sidecar or remote helper must
+// serve: a catalog model, or the hash of another one.
+func validateNERServiceModel(n PIINERConfig) []error {
+	if n.ModelSHA256 != "" {
+		if n.Model != "" {
+			return []error{errors.New("settings.pii.ner.model and settings.pii.ner.model_sha256 are exclusive")}
+		}
+		if !nerModelSHARe.MatchString(n.ModelSHA256) {
+			return []error{errors.New("settings.pii.ner.model_sha256 must be 64 lowercase hex characters")}
+		}
+		models, err := modelstore.Catalog()
+		if err != nil {
+			return []error{fmt.Errorf("settings.pii.ner.model_sha256: %w", err)}
+		}
+		for _, m := range models {
+			if m.ModelSHA256 == n.ModelSHA256 {
+				return []error{fmt.Errorf("settings.pii.ner.model_sha256 is the catalog model %q: set settings.pii.ner.model instead", m.ID)}
+			}
+		}
+		return nil
+	}
+	m, err := modelstore.LookupModel(n.Model)
+	if err != nil {
+		return []error{fmt.Errorf("settings.pii.ner.model: %w", err)}
+	}
+	if !supportsAnyLabel(m, n.Labels) {
+		return []error{fmt.Errorf("settings.pii.ner.labels: model %q supports none of the configured labels", m.ID)}
+	}
+	return nil
+}
+
+// validNERURL reports whether raw is an https URL with a host, without user
+// info, query or fragment, and with a port from 1 to 65535 when it names one.
+func validNERURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || !strings.HasPrefix(raw, "https://") || u.Hostname() == "" ||
+		u.User != nil || u.Opaque != "" || strings.ContainsAny(raw, "?#") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		return err == nil && n >= 1 && n <= 65535
+	}
+	return !strings.HasSuffix(u.Host, ":")
+}
+
+// checkNERCAFile checks that path is a readable file with a certificate. The
+// error never names the path.
+func checkNERCAFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxNERCAFileSize {
+		return errors.New("must be a readable file of at most 1 MiB")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return errors.New("must be a readable file of at most 1 MiB")
+	}
+	if !x509.NewCertPool().AppendCertsFromPEM(data) {
+		return errors.New("holds no certificate")
+	}
+	return nil
+}
+
 // supportsAnyLabel reports whether at least one of labels is a label of m.
 func supportsAnyLabel(m modelstore.Model, labels []string) bool {
 	for _, l := range labels {
@@ -850,7 +1001,15 @@ func validatePIINER(p PIIConfig) []error {
 	if !p.IsEnabled() {
 		errs = append(errs, errors.New("settings.pii.ner.enabled requires settings.pii.enabled"))
 	}
-	errs = append(errs, validateNERModelSource(n)...)
+	switch n.Mode {
+	case "", NERModeManaged:
+		errs = append(errs, validateNERManaged(n)...)
+		errs = append(errs, validateNERModelSource(n)...)
+	case NERModeSidecar, NERModeRemote:
+		errs = append(errs, validateNERService(n)...)
+	default:
+		errs = append(errs, errors.New("settings.pii.ner.mode must be managed, sidecar or remote"))
+	}
 	if n.MinScore <= 0 || n.MinScore > 1 {
 		errs = append(errs, errors.New("settings.pii.ner.min_score must be in (0, 1]"))
 	}

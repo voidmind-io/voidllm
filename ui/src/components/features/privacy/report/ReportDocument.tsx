@@ -392,6 +392,7 @@ function NameRecognition({ report }: { report: PIIReport }) {
       ? s.custom
       : s.unknownSource(n.source ?? '-')
   const facts: [string, ReactNode][] = [[s.model, model]]
+  if (n.runs_as) facts.push([s.runsAs, s.runsAsValue(n.runs_as)])
   if (catalog && n.digest) facts.push([s.digest, <span className="font-mono text-xs">{n.digest}</span>])
   return (
     <Part title={s.title}>

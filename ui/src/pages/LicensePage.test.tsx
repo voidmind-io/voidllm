@@ -1,4 +1,5 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -326,5 +327,60 @@ describe('LicensePage restart notice', () => {
     renderPage()
     await screen.findByText('Try Enterprise free for 30 days')
     expect(screen.queryByText('Restart required.')).not.toBeInTheDocument()
+  })
+})
+
+describe('LicensePage name detection', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  })
+
+  it.each([
+    ['license_required', /in its own container needs an Enterprise license/],
+    ['helper_license_required', /has no valid license of its own/],
+    ['unavailable', /is not reachable or not ready/],
+  ])('shows a notice for %s', async (state, title) => {
+    setupFetch({ ...COMMUNITY, pii_ner: { mode: 'sidecar', state } })
+    renderPage()
+    expect(await screen.findByText(title)).toBeInTheDocument()
+    expect(screen.getByText(/requests that need PII protection are refused/i)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['remote', 'ready'],
+    ['managed', 'unavailable'],
+  ])('shows no notice for %s and %s', async (mode, state) => {
+    setupFetch({ ...COMMUNITY, pii_ner: { mode, state } })
+    renderPage()
+    await screen.findByText('Try Enterprise free for 30 days')
+    expect(screen.queryByText(/detection container|in its own container/)).not.toBeInTheDocument()
+  })
+
+  it('names the pii_ner_service feature', async () => {
+    setupFetch({ ...COMMUNITY, edition: 'enterprise', entitled_features: ['pii_ner_service'] })
+    renderPage()
+    expect(await screen.findByText('PII detection as own service')).toBeInTheDocument()
+  })
+
+  it('drops the notice after a key is entered', async () => {
+    let activated = false
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      let body: unknown = {}
+      if (url.endsWith('/api/v1/me')) body = ME_ADMIN
+      else if (url.endsWith('/api/v1/settings/license') && init?.method === 'PUT') activated = true
+      else if (url.endsWith('/api/v1/license')) {
+        body = { ...COMMUNITY, pii_ner: { mode: 'remote', state: activated ? 'ready' : 'license_required' } }
+      }
+      return { ok: true, status: 200, statusText: 'OK', json: () => Promise.resolve(body) }
+    }))
+    renderPage()
+    await screen.findByText(/in its own container needs an Enterprise license/)
+    await userEvent.type(screen.getByLabelText('License Key'), 'key')
+    await userEvent.click(screen.getByRole('button', { name: 'Activate License' }))
+    await waitFor(() =>
+      expect(screen.queryByText(/in its own container needs an Enterprise license/)).not.toBeInTheDocument(),
+    )
   })
 })

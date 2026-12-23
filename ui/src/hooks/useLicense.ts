@@ -23,17 +23,32 @@ export interface LicenseInfo {
   redis_status?: 'disabled' | 'active' | 'unlicensed' | 'unreachable' | 'config_error'
   redis_restart_required?: boolean // true if Redis was skipped for lack of a license that has since been added
   restart_required_for?: string[] // configured and now licensed, not running until a restart; system admins only
+  pii_ner?: PIINERStatus // system admins only, absent when name detection is off
 }
+
+/** Where name detection runs and whether it can be used. */
+export interface PIINERStatus {
+  mode: 'managed' | 'sidecar' | 'remote'
+  state: 'ready' | 'license_required' | 'helper_license_required' | 'unavailable'
+}
+
+/** The detection container comes and goes on its own, so its state is polled until it is ready. */
+const PII_NER_REFETCH_MS = 10_000
 
 export interface ActivateLicenseResult {
   restart_required_for?: string[]
 }
 
-export function useLicense() {
+export function useLicense({ pollPiiNer = false }: { pollPiiNer?: boolean } = {}) {
   return useQuery({
     queryKey: ['license'],
     queryFn: ({ signal }) => apiClient<LicenseInfo>('/license', { signal }),
     staleTime: 5 * 60 * 1000, // 5 min — license doesn't change often
+    refetchInterval: (query) => {
+      const ner = query.state.data?.pii_ner
+      if (!pollPiiNer || ner === undefined || ner.mode === 'managed' || ner.state === 'ready') return false
+      return PII_NER_REFETCH_MS
+    },
   })
 }
 

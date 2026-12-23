@@ -691,10 +691,16 @@ settings:
       options:
         case_insensitive: true  # default true
 
-    # Model based detection of names, organizations and places (beta). VoidLLM starts the
-    # voidllm-ner helper itself. See docs/security/pii.md#model-detection-ner-beta.
+    # Model based detection of names, organizations and places (beta). In mode "managed" VoidLLM
+    # starts the voidllm-ner helper itself. See docs/security/pii.md#model-detection-ner-beta.
     ner:
       enabled: false            # default false; needs the helper, ONNX Runtime and a model
+      mode: managed             # managed (default), sidecar or remote; the last two need Enterprise
+      # socket: /run/voidllm-ner/ner.sock       # sidecar: absolute path of the helper's Unix socket
+      # url: https://ner.example.internal:8443  # remote: https URL of the helper
+      # token: ${VOIDLLM_NER_TOKEN}             # sidecar and remote: at least 32 characters
+      # ca_file: /etc/voidllm/ner-ca.pem        # remote: CA of the helper certificate; empty: system CAs
+      # model_sha256: ""                        # sidecar and remote: only for a model outside the catalog
       binary: voidllm-ner       # helper executable, looked up on PATH
       model: distilbert-multilingual-ner-int8   # catalog id; downloaded once, signed. Or gliner-multi-pii-v1
       model_cache_dir: ""       # default: "ner-models" next to the SQLite file, else the user cache directory
@@ -734,6 +740,12 @@ settings:
 | `settings.pii.gazetteer.terms[]` | none | Inline term sets with a required `type` and a list of `values`. |
 | `settings.pii.gazetteer.options.case_insensitive` | `true` | Case folding for the term lists. The word-level packs always require a capitalized word. |
 | `settings.pii.ner.enabled` | `false` | Starts the `voidllm-ner` helper and adds model detection of names, organizations and places to the rules (beta). Requires `settings.pii.enabled`. With `model_dir`, VoidLLM does not start when the helper cannot start. With a catalog `model` the download and the helper start run in the background. While the helper is unavailable (this includes the time of the first download), no request is sent to a destination the PII filter applies to: a destination without the filter, for example a fallback, can still serve it with the text unchanged, otherwise the answer is `503`, and `/readyz` reports not ready. |
+| `settings.pii.ner.mode` | `managed` | Where the helper runs. `managed`: VoidLLM starts it (all editions). `sidecar`: it runs next to VoidLLM and is reached over a Unix socket. `remote`: it runs as its own service and is reached over HTTPS. `sidecar` and `remote` need an Enterprise license. See [Helper as its own service](#helper-as-its-own-service). |
+| `settings.pii.ner.socket` | none | Only `sidecar`, required: absolute path of the helper's Unix socket, at most 104 bytes. Keep it in a directory that only VoidLLM and the helper can enter: whoever listens there receives the texts and the token. VoidLLM warns at startup when the directory is writable by its group or by others. |
+| `settings.pii.ner.url` | none | Only `remote`, required: `https` URL of the helper, without user info, query or fragment, with a port from 1 to 65535 if it names one. A path is kept as a prefix. Proxy environment variables are not used and redirects are not followed. It must lead to one helper, or to helpers with the same token and model; spreading load over differently configured helpers is not supported. |
+| `settings.pii.ner.token` | none | Only `sidecar` and `remote`, required: bearer token of the helper, at least 32 printable ASCII characters without spaces. Use `${ENV_VAR}`. |
+| `settings.pii.ner.ca_file` | empty | Only `remote`: PEM file with the certificates that may sign the helper's certificate. When set, the system certificates are not used. Read at startup. |
+| `settings.pii.ner.model_sha256` | empty | Only `sidecar` and `remote`: model hash (64 lowercase hex characters) the helper must report, for a model outside the catalog. Exclusive with `model`. Without it the helper must serve the catalog model named by `model`. |
 | `settings.pii.ner.binary` | `voidllm-ner` | The helper executable, a path or a name on `PATH`. |
 | `settings.pii.ner.model` | `distilbert-multilingual-ner-int8` | Id of a vetted model from the built-in catalog (`distilbert-multilingual-ner-int8`, `gliner-multi-pii-v1`). Downloaded once as a signed OCI artifact, by pinned digest, and verified at every start. Exclusive with `model_dir`; the default applies only when `model_dir` is unset. See [Model detection](security/pii.md#model-detection-ner-beta). |
 | `settings.pii.ner.model_cache_dir` | empty | Absolute directory for downloaded models, created with mode `0700`. Empty: the directory in `VOIDLLM_SETTINGS_PII_NER_MODEL_CACHE_DIR` if set (the `-ner` image sets it to `/data/ner-models`), else `ner-models` next to the SQLite file, otherwise `voidllm/ner-models` in the user cache directory. Only with `model`. |
@@ -754,6 +766,27 @@ settings:
 | `settings.pii.ner.never_mask[]` | none | Words or phrases that never count as model hits, matched case-insensitively as whole words. Applies to model spans only, never to rule or checksum spans. At most 1,000 entries of at most 100 characters, none empty. See [Tuning](security/pii.md#tuning). |
 | `settings.pii.ner.context_rule` | `true` | Switches the determiner context rule of the [common word filter](security/pii.md#common-word-filter). |
 | `settings.pii.ner.common_word_min_score` | `0.9` | Score from which a model `NAME` span on an everyday word without further evidence is kept, between `min_score` and 1. See [Common word filter](security/pii.md#common-word-filter). |
+
+### Helper as its own service
+
+With `mode: sidecar` or `mode: remote` the helper is not started by VoidLLM. The keys `binary`, `model_dir`, `model_file`, `model_kind`, `model_cache_dir`, `registry`, `ort_dir`, `workers`, `threads` and `socket_dir` belong to the helper then, and setting one of them in `voidllm.yaml` is a startup error.
+
+VoidLLM starts whether or not the helper is reachable or licensed. It asks the helper for its state regularly and uses it only while the helper is ready, serves the expected model and accepts the token. Otherwise requests that need detection are refused, as with a managed helper that is down. The license of VoidLLM is checked on every request, so entering a key or a license running out takes effect without a restart. VoidLLM learns that the license of the helper ended with the next probe (up to 10 seconds) or the next refused request; until then texts already in the cache are still masked and served.
+
+`/readyz` of the helper does not say whether the token is right, so VoidLLM also sends it an empty request, without any text, before it uses the helper and about once a minute afterwards. Texts are only sent to an endpoint that answered this the way a helper does. A ready helper goes down when it refuses the token or the license, serves another model, or fails this check three times in a row; a busy answer does not count.
+
+`/readyz` in these modes:
+
+| Situation | Status | Body |
+|---|---|---|
+| Helper ready, license includes the service | `200` | `"pii_detector":"ok"` |
+| Helper ready or without its own license, the license of VoidLLM does not include the service | `200` | `"pii_detector":"license_required"` |
+| Helper without a valid license, the license of VoidLLM includes the service | `200` | `"pii_detector":"helper_license_required"` |
+| Helper not ready for any other reason, whatever the license of VoidLLM | `503` | `"pii_detector":"down"` and `"pii_detector_reason"`: `loading`, `unreachable`, `unauthorized`, `wrong_model`, `unsupported_labels` or `invalid_response` |
+
+A missing license never makes VoidLLM unready, so the license page stays reachable to enter a key. Requests that need detection are still refused. A helper without a license does not report anything else, so a wrong token or model only shows once it is licensed.
+
+A refused request gets `503` with code `pii_detector_license_required` when a license is missing (of VoidLLM or of the helper), otherwise `pii_detector_unavailable`. System admins also see the state in `pii_ner` of `GET /api/v1/license`.
 
 ## Outbound proxy
 

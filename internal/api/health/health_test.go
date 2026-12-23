@@ -293,3 +293,50 @@ func closeBody(t *testing.T, c io.Closer) {
 		t.Errorf("close body: %v", err)
 	}
 }
+
+// fakeService is a detector that runs as its own service.
+type fakeService struct {
+	fakeDetector
+	missing string
+	reason  string
+}
+
+func (f *fakeService) Status() (bool, string, string) {
+	return f.ready.Load(), f.missing, f.reason
+}
+
+func TestReadiness_DetectorService(t *testing.T) {
+	t.Parallel()
+	database := newTestDB(t)
+	for _, tt := range []struct {
+		name             string
+		ready            bool
+		missing          string
+		reason           string
+		status           int
+		detector, detail string
+	}{
+		{"ready", true, "", "", 200, "ok", ""},
+		{"our license is missing", false, "license_required", "", 200, "license_required", ""},
+		{"helper unlicensed", false, "helper_license_required", "helper_license_required", 200, "helper_license_required", ""},
+		{"helper down", false, "", "unreachable", 503, "down", "unreachable"},
+		{"managed down", false, "", "", 503, "down", ""},
+	} {
+		det := &fakeService{missing: tt.missing, reason: tt.reason}
+		det.ready.Store(tt.ready)
+		app := fiber.New()
+		app.Get("/readyz", Readiness(database, nil, WithDetector(det)))
+		resp, err := app.Test(httptest.NewRequest("GET", "/readyz", nil))
+		if err != nil {
+			t.Fatalf("app.Test: %v", err)
+		}
+		var body map[string]string
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		closeBody(t, resp.Body)
+		if resp.StatusCode != tt.status || body["pii_detector"] != tt.detector || body["pii_detector_reason"] != tt.detail {
+			t.Errorf("%s: %d %v", tt.name, resp.StatusCode, body)
+		}
+	}
+}

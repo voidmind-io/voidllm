@@ -69,6 +69,14 @@ type PIIReportSource interface {
 	PIIModelCoverage(orgID string) []proxy.PIIModelCoverage
 }
 
+// Where name recognition runs.
+const (
+	// PIINameRunsProcessGroup is a helper that VoidLLM starts itself.
+	PIINameRunsProcessGroup = "process_group"
+	// PIINameRunsService is a helper that runs as its own service.
+	PIINameRunsService = "own_service"
+)
+
 // PIINameModel identifies the configured name recognition model. It never
 // holds a path or a host name.
 type PIINameModel struct {
@@ -78,6 +86,8 @@ type PIINameModel struct {
 	ID string
 	// Digest is the pinned manifest digest of a catalog model.
 	Digest string
+	// RunsAs is PIINameRunsProcessGroup or PIINameRunsService.
+	RunsAs string
 }
 
 // Values of the detectors the report names outside the rule families.
@@ -291,6 +301,9 @@ type piiReportNameRecognition struct {
 	Source     string `json:"source,omitempty"`
 	ModelID    string `json:"model_id,omitempty"`
 	Digest     string `json:"digest,omitempty"`
+	// RunsAs is process_group when VoidLLM starts the helper and own_service
+	// when it runs on its own.
+	RunsAs string `json:"runs_as,omitempty"`
 }
 
 // piiReportCounting states what the counts mean in stable values a client can
@@ -701,6 +714,7 @@ func (h *Handler) piiReportNameRecognition(g piipolicy.Global) piiReportNameReco
 		Source:     h.PIINameModel.Source,
 		ModelID:    h.PIINameModel.ID,
 		Digest:     h.PIINameModel.Digest,
+		RunsAs:     h.PIINameModel.RunsAs,
 	}
 }
 

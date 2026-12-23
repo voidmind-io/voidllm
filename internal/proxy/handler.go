@@ -161,6 +161,14 @@ var errPIIDetectorUnavailable = errors.New("pii detector unavailable")
 // errPIIDetectorUnavailable.
 const piiDetectorUnavailableMessage = "PII detection is temporarily unavailable"
 
+// errPIIDetectorLicense is errPIIDetectorUnavailable for a model detector that
+// lacks a license.
+var errPIIDetectorLicense = fmt.Errorf("%w: license required", errPIIDetectorUnavailable)
+
+// piiDetectorLicenseMessage is the static client message for
+// errPIIDetectorLicense.
+const piiDetectorLicenseMessage = "PII detection requires an Enterprise license"
+
 // errPIIUnsupported marks a deployment skipped because anonymization applies
 // to it and the request uses a feature that cannot work with it (context
 // compaction). Nothing was sent.
@@ -178,6 +186,8 @@ func anonymizeRefusal(err error) error {
 		return nil
 	case errors.As(err, &fieldName):
 		return errPIIFieldName
+	case errors.Is(err, pii.ErrDetectorLicenseRequired):
+		return errPIIDetectorLicense
 	case errors.Is(err, pii.ErrDetectorUnavailable):
 		return errPIIDetectorUnavailable
 	case errors.Is(err, pii.ErrNativeUnsupported):
@@ -204,6 +214,8 @@ func piiRefusal(err error) (answer refusalAnswer, ok bool) {
 	switch {
 	case errors.Is(err, errPIIUnsupported):
 		return refusalAnswer{fiber.StatusUnprocessableEntity, "pii_policy", piiUnsupportedMessage, true}, true
+	case errors.Is(err, errPIIDetectorLicense):
+		return refusalAnswer{fiber.StatusServiceUnavailable, "pii_detector_license_required", piiDetectorLicenseMessage, true}, true
 	case errors.Is(err, errPIIDetectorUnavailable):
 		return refusalAnswer{fiber.StatusServiceUnavailable, "pii_detector_unavailable", piiDetectorUnavailableMessage, true}, true
 	case errors.Is(err, errPIIFieldName):

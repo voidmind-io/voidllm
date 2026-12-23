@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { MemoryRouter } from 'react-router-dom'
 import PlaygroundPage from './PlaygroundPage'
 
 const PREVIEW = '/api/v1/playground/pii-preview'
@@ -18,7 +19,11 @@ interface Calls {
   chat: string[]
 }
 
-function setup(preview: Reply, chat: Reply = { status: 200, body: { choices: [{ message: { content: 'real answer' } }] } }) {
+function setup(
+  preview: Reply,
+  chat: Reply = { status: 200, body: { choices: [{ message: { content: 'real answer' } }] } },
+  isSystemAdmin = false,
+) {
   const calls: Calls = { preview: [], chat: [] }
   const reply = (r: Reply) => ({
     ok: r.status >= 200 && r.status < 300,
@@ -38,6 +43,7 @@ function setup(preview: Reply, chat: Reply = { status: 200, body: { choices: [{ 
         calls.chat.push(String(init?.body))
         return reply(chat)
       }
+      if (url.endsWith('/api/v1/me')) return reply({ status: 200, body: { is_system_admin: isSystemAdmin } })
       return reply({ status: 200, body: { models: [{ name: 'chat-alpha', type: 'chat' }] } })
     }),
   )
@@ -48,7 +54,9 @@ function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={queryClient}>
-      <PlaygroundPage />
+      <MemoryRouter>
+        <PlaygroundPage />
+      </MemoryRouter>
     </QueryClientProvider>,
   )
 }
@@ -180,6 +188,32 @@ describe('PlaygroundPage - PII preview', () => {
     expect(
       await screen.findByText('PII detection unavailable, nothing was sent to the provider'),
     ).toBeInTheDocument()
+  })
+
+  it.each([
+    [true, 2],
+    [false, 0],
+  ])('words a missing detector license, system admin: %s', async (isSystemAdmin, links) => {
+    const err = { status: 503, body: { error: { code: 'pii_detector_license_required', message: 'PII detection requires an Enterprise license' } } }
+    setup(err, err, isSystemAdmin)
+    await ready()
+    await userEvent.click(toggle())
+    await send('hello')
+    const sentence = 'PII detection is missing an Enterprise license, nothing was sent to the provider.'
+    const full = links > 0 ? `${sentence} Open the license page` : sentence
+    // The line under the message and the error box read the same.
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(full))
+    await waitFor(() => expect(screen.getAllByRole('status').map((el) => el.textContent)).toContain(full))
+    expect(screen.queryAllByRole('link', { name: 'Open the license page' })).toHaveLength(links)
+  })
+
+  it('words a missing detector license with the preview off', async () => {
+    const err = { status: 503, body: { error: { code: 'pii_detector_license_required', message: 'PII detection requires an Enterprise license' } } }
+    setup(okPreview(), err, true)
+    await ready()
+    await send('hello')
+    expect(await screen.findByRole('alert')).toHaveTextContent('PII detection is missing an Enterprise license')
+    expect(await screen.findByRole('link', { name: 'Open the license page' })).toHaveAttribute('href', '/license')
   })
 
   it('shows other preview errors without crashing', async () => {
@@ -403,7 +437,8 @@ describe('PlaygroundPage - following the answer', () => {
     box.grow(500)
     chat.release()
     await screen.findByText('real answer')
-    expect(box.top()).toBe(1300)
+    // The page scrolls in an effect, which can run after the text is in the DOM.
+    await waitFor(() => expect(box.top()).toBe(1300))
     box.userScrollsTo(100)
     await send('again')
     expect(box.top()).toBe(1300)
