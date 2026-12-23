@@ -58,7 +58,7 @@ func TestSupervisor_DeviceArgsAndEnvironment(t *testing.T) {
 		if args := s.helperArgs("/s", "/t"); slices.Contains(args, "-device") || slices.Contains(args, "-gpu-id") {
 			t.Errorf("device %q changes the arguments: %v", device, args)
 		}
-		if env := s.helperEnv(); len(env) != 1 || !strings.HasPrefix(env[0], "PATH=") {
+		if env := s.helperEnv(); len(env) != 2 || !strings.HasPrefix(env[0], "PATH=") || env[1] != "ORT_DISABLE_TELEMETRY=1" {
 			t.Errorf("device %q changes the environment: %v", device, env)
 		}
 	}
@@ -74,7 +74,7 @@ func TestSupervisor_DeviceArgsAndEnvironment(t *testing.T) {
 			t.Errorf("environment misses %q: %v", want, env)
 		}
 	}
-	if len(env) != 5 {
+	if len(env) != 6 || !slices.Contains(env, "ORT_DISABLE_TELEMETRY=1") {
 		t.Errorf("environment = %v", env)
 	}
 
@@ -83,7 +83,7 @@ func TestSupervisor_DeviceArgsAndEnvironment(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if env := s.helperEnv(); len(env) != 1 {
+	if env := s.helperEnv(); len(env) != 2 {
 		t.Errorf("unset variables are passed on: %v", env)
 	}
 }
@@ -100,6 +100,9 @@ func TestSupervisor_CheckDevice(t *testing.T) {
 	}
 	if !slices.Contains(recorded(t, dir, "env"), "LD_LIBRARY_PATH=/opt/cuda/lib") {
 		t.Error("the check runs without LD_LIBRARY_PATH")
+	}
+	if !slices.Contains(recorded(t, dir, "env"), "ORT_DISABLE_TELEMETRY=1") {
+		t.Error("the check runs with telemetry of the runtime possible")
 	}
 
 	bin, dir = scriptHelper(t, `echo '{"msg":"voidllm-ner failed","error":"start onnx runtime with cuda: no card"}' >&2; exit 1`)

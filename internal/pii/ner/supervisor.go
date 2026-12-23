@@ -384,12 +384,14 @@ func (s *Supervisor) deviceArgs() []string {
 	return []string{"-device", deviceCUDA, "-gpu-id", strconv.Itoa(s.opts.GPUID)}
 }
 
-// helperEnv builds the environment of the helper: PATH alone. With the GPU
-// also the variables that decide where the NVIDIA libraries are found, which
-// cards are visible and how they are numbered, and where the driver keeps its
-// compiled kernels, when VoidLLM has them.
+// helperEnv builds the environment of the helper: PATH, and the switch that
+// keeps ONNX Runtime from setting up its telemetry, which a helper older than
+// VoidLLM does not set itself. With the GPU also the variables that decide
+// where the NVIDIA libraries are found, which cards are visible and how they
+// are numbered, and where the driver keeps its compiled kernels, when VoidLLM
+// has them.
 func (s *Supervisor) helperEnv() []string {
-	env := []string{"PATH=" + os.Getenv("PATH")}
+	env := []string{"PATH=" + os.Getenv("PATH"), "ORT_DISABLE_TELEMETRY=1"}
 	if s.opts.Device != deviceCUDA {
 		return env
 	}
