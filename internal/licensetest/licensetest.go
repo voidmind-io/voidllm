@@ -9,9 +9,10 @@ package licensetest
 
 import (
 	"crypto/ed25519"
+	"reflect"
 	"testing"
 	"time"
-	_ "unsafe" // required for go:linkname
+	"unsafe" // also required for go:linkname
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/voidmind-io/voidllm/internal/license"
@@ -71,4 +72,22 @@ func NewEnterpriseClaims(features []string) license.LicenseClaims {
 		MaxTeams:   -1,
 		CustomerID: "cust_test",
 	}
+}
+
+// Expire moves the expiry of lic, a license returned by the license package
+// for a signed key, to at. It lets a test hold a license that has expired
+// without signing a short-lived key and waiting for it to run out. A key that
+// expires within a second or two cannot be validated reliably, because the
+// JWT expiry is cut to whole seconds.
+func Expire(t *testing.T, lic license.License, at time.Time) {
+	t.Helper()
+	v := reflect.ValueOf(lic)
+	if v.Kind() != reflect.Pointer || v.Elem().Kind() != reflect.Struct {
+		t.Fatalf("licensetest.Expire: %T is not a validated license", lic)
+	}
+	f := v.Elem().FieldByName("expiresAt")
+	if !f.IsValid() || f.Type() != reflect.TypeOf(at) {
+		t.Fatalf("licensetest.Expire: %T has no expiresAt time", lic)
+	}
+	reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Set(reflect.ValueOf(at))
 }
