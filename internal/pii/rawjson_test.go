@@ -3,6 +3,7 @@ package pii
 import (
 	"bytes"
 	stdjson "encoding/json"
+	"errors"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -23,30 +24,65 @@ var rawJSONSeeds = []string{
 	"\n\t{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}\r\n",
 	`[1,2]`,
 	`null`,
+	`{"a":[1,{"b":"\x"}],"c":"` + strings.Repeat("y", 100) + `"}`,
+	`{"a":[-1e999999,{"b":1e309}]}`,
 	`{"a":"\x"}`,
 	`{"a":[1,]}`,
 	"{\"a\":\"\x01\"}",
 }
 
+// numberBeyondFloat64 reports whether body holds a number that no float64 can
+// take.
+func numberBeyondFloat64(body []byte) bool {
+	var decoded any
+	var mismatch *stdjson.UnmarshalTypeError
+	return errors.As(stdjson.Unmarshal(body, &decoded), &mismatch) && strings.HasPrefix(mismatch.Value, "number")
+}
+
+// referenceDecode decodes body with the decoder the reader is compared with.
+// panicked reports that it did not survive it: that of arm64 does not for some
+// documents with invalid UTF-8.
+func referenceDecode(body []byte, into any) (panicked bool, err error) {
+	defer func() {
+		if recover() != nil {
+			panicked = true
+		}
+	}()
+	return false, jsonx.Unmarshal(body, into)
+}
+
 // checkRawJSON compares the in-place reader with decoding body into maps and
-// slices and encoding those again.
+// slices and encoding those again. Both must accept the same objects, except
+// for the differences named here.
 func checkRawJSON(t *testing.T, body []byte) {
 	t.Helper()
-	var decoded map[string]jsonx.RawMessage
-	err := jsonx.Unmarshal(body, &decoded)
 	root, ok := requestDocument(body)
-	if ok {
-		var any stdjson.RawMessage
-		if jsonx.Unmarshal(body, &any) != nil {
-			t.Fatalf("accepted a body the decoder rejects: %q", body)
-		}
-	} else if err == nil && stdjson.Valid(body) {
-		t.Fatalf("rejected a body the decoder accepts: %q", body)
-	}
-	if !ok || err != nil || decoded == nil {
+	var decoded map[string]jsonx.RawMessage
+	panicked, err := referenceDecode(body, &decoded)
+	if panicked {
+		// There is nothing to compare with. The reader has read the body.
 		return
 	}
-	checkRawValue(t, root)
+	old := err == nil && decoded != nil
+	isObject := ok && root[0] == '{'
+	switch {
+	case old && !isObject:
+		// The decoder of amd64 passes some invalid escapes in nested strings
+		// of longer documents, and one level of nesting more than maxNesting
+		// when an array is the innermost value. The reader is stricter.
+		if _, depth := measure(body); stdjson.Valid(body) && depth <= maxNesting {
+			t.Fatalf("rejected a body the decoder accepts: %q", body)
+		}
+	case !old && isObject:
+		// The decoder of arm64 rejects a number beyond float64 wherever it
+		// is. That of amd64 passes it on unread, and so does the reader, on
+		// every architecture.
+		if !numberBeyondFloat64(body) {
+			t.Fatalf("accepted a body the decoder rejects: %q", body)
+		}
+	case old:
+		checkRawValue(t, root)
+	}
 }
 
 // checkRawValue compares the reading and rewriting of one value and of

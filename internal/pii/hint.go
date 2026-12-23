@@ -131,12 +131,6 @@ func AddSystemHint(format HintFormat, body []byte) ([]byte, error) {
 	return out, nil
 }
 
-// isJSONNull reports whether raw is absent or the JSON null.
-func isJSONNull(raw jsonx.RawMessage) bool {
-	s := strings.TrimSpace(string(raw))
-	return s == "" || s == "null"
-}
-
 // appendHintText appends the hint to a JSON string value.
 func appendHintText(raw jsonx.RawMessage) (jsonx.RawMessage, bool) {
 	var s string
@@ -179,7 +173,7 @@ func insertElement(raw jsonx.RawMessage, at int, elem []byte) jsonx.RawMessage {
 // string or, when allowArray is set, an array of text blocks.
 func hintTextField(doc *jsonObject, key string, allowArray bool) error {
 	raw, present := doc.get(key)
-	if !present || isJSONNull(raw) {
+	if !present || isJSONNullOrAbsent(raw) {
 		out, err := jsonx.Marshal(SystemHint)
 		if err != nil {
 			return ErrHintShape
@@ -187,15 +181,14 @@ func hintTextField(doc *jsonObject, key string, allowArray bool) error {
 		doc.set(key, out)
 		return nil
 	}
-	trimmed := strings.TrimSpace(string(raw))
 	switch {
-	case strings.HasPrefix(trimmed, `"`):
+	case isJSONString(raw):
 		out, ok := appendHintText(raw)
 		if !ok {
 			return ErrHintShape
 		}
 		doc.set(key, out)
-	case allowArray && strings.HasPrefix(trimmed, "["):
+	case allowArray && isArray(raw):
 		out, ok := appendHintPart(raw)
 		if !ok {
 			return ErrHintShape
@@ -205,6 +198,28 @@ func hintTextField(doc *jsonObject, key string, allowArray bool) error {
 		return ErrHintShape
 	}
 	return nil
+}
+
+// instructionRole returns the role of msg when it is a system or developer
+// message. Like decoding into a struct it matches the member name "role"
+// without regard to case, lets the last one that is not null count, and fails
+// on one that is not a string. It does not decode the other members: the
+// decoder of some architectures rejects values there, such as a number beyond
+// float64, and the hint would then be placed differently on them.
+func instructionRole(msg jsonx.RawMessage) (string, bool) {
+	if msg[0] != '{' {
+		return "", false
+	}
+	role, readable := "", true
+	eachMember(msg, func(key, keyEnd, val, valEnd int) {
+		name, ok := decodeString(msg[key:keyEnd])
+		if !ok || !strings.EqualFold(name, "role") || isNull(msg[val:valEnd]) {
+			return
+		}
+		role, ok = decodeString(msg[val:valEnd])
+		readable = readable && ok
+	})
+	return role, readable && (role == "system" || role == "developer")
 }
 
 // hintChat inserts the hint into the messages array of a chat request as a new
@@ -220,7 +235,7 @@ func hintTextField(doc *jsonObject, key string, allowArray bool) error {
 func hintChat(doc *jsonObject) error {
 	msgs, present := doc.get("messages")
 	// null reads as no messages.
-	if present && string(msgs) == "null" {
+	if present && isNull(msgs) {
 		msgs = jsonx.RawMessage("[]")
 	}
 	if !present || !isArray(msgs) {
@@ -232,14 +247,12 @@ func hintChat(doc *jsonObject) error {
 	at := len(msgs) - 1
 	runEnded := errors.New("pii: end of the leading instructions")
 	err := eachElement(msgs, func(start int, elem jsonx.RawMessage) error {
-		var m struct {
-			Role string `json:"role"`
-		}
-		if jsonx.Unmarshal(elem, &m) != nil || (m.Role != "system" && m.Role != "developer") {
+		found, ok := instructionRole(elem)
+		if !ok {
 			at = start
 			return runEnded
 		}
-		role = m.Role
+		role = found
 		return nil
 	})
 	if err != nil && !errors.Is(err, runEnded) {

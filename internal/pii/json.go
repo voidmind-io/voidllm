@@ -1,7 +1,6 @@
 package pii
 
 import (
-	"bytes"
 	"errors"
 	"regexp"
 	"sort"
@@ -246,7 +245,7 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	// string is pseudonymized independently; array elements are never
 	// concatenated.
 	if rawStop, ok := doc.get("stop"); ok {
-		if !bytes.Equal(bytes.TrimSpace(rawStop), []byte("null")) {
+		if !isNull(rawStop) {
 			var (
 				scanned jsonx.RawMessage
 				did     bool
@@ -297,7 +296,7 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	// object of such keys mapped to JSON numbers is rejected fail-closed
 	// rather than scanned or forwarded.
 	if rawLogitBias, ok := doc.get("logit_bias"); ok {
-		if !bytes.Equal(bytes.TrimSpace(rawLogitBias), []byte("null")) {
+		if !isNull(rawLogitBias) {
 			logitBias, ok := asObject(rawLogitBias)
 			if !ok {
 				return nil, errors.New("pii: request body could not be processed for anonymization")
@@ -325,7 +324,7 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	// scanned normally via scanStringLeaves. Any other shape (number, bool,
 	// array) is rejected fail-closed.
 	if rawToolChoice, ok := doc.get("tool_choice"); ok {
-		if !bytes.Equal(rawToolChoice, []byte("null")) {
+		if !isNull(rawToolChoice) {
 			if toolChoiceStr, ok := decodeString(rawToolChoice); ok {
 				scanned, did, err := scanText(rawToolChoice, toolChoiceStr, detect)
 				if err != nil {
@@ -494,7 +493,7 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 	// leaf in the object is scanned normally via scanStringLeaves. Any other
 	// shape is rejected fail-closed.
 	if rawFunctionCall, ok := doc.get("function_call"); ok {
-		if !bytes.Equal(rawFunctionCall, []byte("null")) {
+		if !isNull(rawFunctionCall) {
 			if fcStr, ok := decodeString(rawFunctionCall); ok {
 				scanned, did, err := scanText(rawFunctionCall, fcStr, detect)
 				if err != nil {
@@ -522,7 +521,7 @@ func anonymizeFields(body []byte, detectors []Detector, replace func(typ, value 
 				// null "name" was a scalar leaf left untouched by
 				// scanStringLeaves.
 				if rawName, hasName := fc.get("name"); hasName {
-					if !bytes.Equal(rawName, []byte("null")) {
+					if !isNull(rawName) {
 						if err := validateFunctionName(rawName, fns); err != nil {
 							return nil, err
 						}
@@ -651,7 +650,7 @@ func scanStringMember(obj *jsonObject, name string, fns scanFns) (bool, error) {
 // when it is present and not null.
 func checkNameMember(obj *jsonObject, fns scanFns) error {
 	raw, ok := obj.get("name")
-	if !ok || bytes.Equal(raw, []byte("null")) {
+	if !ok || isNull(raw) {
 		return nil
 	}
 	return validateFunctionName(raw, fns)
@@ -773,7 +772,7 @@ func scanMessage(rawMsg jsonx.RawMessage, fns scanFns) (jsonx.RawMessage, bool, 
 	// messages that carry only tool_calls (OpenAI spec). There is nothing to
 	// scan; tool_calls on the same message are handled separately below.
 	contentTouched, err := scanMember(msg, "content", func(raw jsonx.RawMessage) (jsonx.RawMessage, bool, error) {
-		if bytes.Equal(raw, []byte("null")) {
+		if isNull(raw) {
 			return raw, false, nil
 		}
 		if text, ok := decodeString(raw); ok {
@@ -1175,16 +1174,15 @@ func isLogitBiasTokenIDKey(s string) bool {
 // logit_bias object values, which must be bias numbers for the field to be
 // exempt from scanning.
 func isJSONNumberLiteral(raw jsonx.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
+	if len(raw) == 0 {
 		return false
 	}
-	switch trimmed[0] {
+	switch raw[0] {
 	case '"', '{', '[', 't', 'f', 'n':
 		return false
 	}
 	var n float64
-	return jsonx.Unmarshal(trimmed, &n) == nil
+	return jsonx.Unmarshal(raw, &n) == nil
 }
 
 // scanTextOrTexts anonymizes a value that is a string or an array of strings.
@@ -1360,7 +1358,7 @@ func scanRemainingFields(obj *jsonObject, handled map[string]bool, fns scanFns) 
 // changed.
 func scanCustomToolCall(call *jsonObject, fns scanFns) (bool, error) {
 	changed := false
-	if rawCustom, ok := call.get("custom"); ok && !bytes.Equal(rawCustom, []byte("null")) {
+	if rawCustom, ok := call.get("custom"); ok && !isNull(rawCustom) {
 		custom, ok := asObject(rawCustom)
 		if !ok {
 			return false, errors.New("pii: custom tool call is not an object")

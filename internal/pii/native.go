@@ -1,7 +1,6 @@
 package pii
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"regexp"
@@ -266,14 +265,12 @@ type nativeWalker struct {
 
 // isJSONString reports whether raw is a JSON string literal.
 func isJSONString(raw jsonx.RawMessage) bool {
-	t := bytes.TrimSpace(raw)
-	return len(t) > 0 && t[0] == '"'
+	return len(raw) > 0 && raw[0] == '"'
 }
 
 // isJSONNullOrAbsent reports whether raw is empty or the JSON null literal.
 func isJSONNullOrAbsent(raw jsonx.RawMessage) bool {
-	t := bytes.TrimSpace(raw)
-	return len(t) == 0 || bytes.Equal(t, []byte("null"))
+	return len(raw) == 0 || isNull(raw)
 }
 
 // text pseudonymizes a JSON string value.

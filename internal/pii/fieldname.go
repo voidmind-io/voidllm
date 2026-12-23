@@ -2,7 +2,6 @@ package pii
 
 import (
 	"fmt"
-	"strconv"
 )
 
 // FieldNameError refuses a request because a field name holds personal data. A
@@ -58,41 +57,28 @@ func (r *refusedName) locate(body []byte) *FieldNameError {
 		position++
 		if name, ok := decodeString(root[key:keyEnd]); ok && name == r.name {
 			found, done = &FieldNameError{Position: position}, true
-			return
+		} else if holdsName(root[val:valEnd], r.name) {
+			found, done = &FieldNameError{Position: position, Nested: true}, true
 		}
-		holds, readable := holdsName(root[val:valEnd], r.name)
-		if holds && readable {
-			found = &FieldNameError{Position: position, Nested: true}
-		}
-		done = holds || !readable
 	})
 	return found
 }
 
-// holdsName reports whether an object in v, at any depth, has a member name.
-// readable is false when v holds a number too large to be decoded, and the
-// search then ends.
-func holdsName(v []byte, name string) (holds, readable bool) {
+// holdsName reports whether an object in the value v, at any depth, has a
+// member name.
+func holdsName(v []byte, name string) bool {
 	for i := 0; i < len(v); {
-		switch c := v[i]; {
-		case c == '"':
-			end := skipString(v, i)
-			next := skipSpace(v, end)
-			if next < len(v) && v[next] == ':' {
-				if key, ok := decodeString(v[i:end]); ok && key == name {
-					holds = true
-				}
-			}
-			i = end
-		case c == '-' || c >= '0' && c <= '9':
-			end := skipValue(v, i)
-			if _, err := strconv.ParseFloat(string(v[i:end]), 64); err != nil {
-				return holds, false
-			}
-			i = end
-		default:
+		if v[i] != '"' {
 			i++
+			continue
 		}
+		end := skipString(v, i)
+		if next := skipSpace(v, end); next < len(v) && v[next] == ':' {
+			if key, ok := decodeString(v[i:end]); ok && key == name {
+				return true
+			}
+		}
+		i = end
 	}
-	return holds, true
+	return false
 }

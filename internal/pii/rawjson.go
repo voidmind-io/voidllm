@@ -5,9 +5,10 @@ package pii
 // number of array elements. Values are sub-slices of the body. Only the member
 // positions of an object are held, and only rewritten values are allocated.
 //
-// Every function below that takes a value expects one JSON value of a validated
-// document without surrounding whitespace, as requestDocument, jsonObject and
-// the array functions return it.
+// Every function that takes a value expects one JSON value of a validated
+// document without surrounding whitespace. requestDocument, jsonObject and the
+// array functions return values like that, and so does decoding into
+// jsonx.RawMessage, so no caller trims a value again.
 
 import (
 	"bytes"
@@ -17,35 +18,109 @@ import (
 	"slices"
 	"unicode/utf8"
 
-	sonicutf8 "github.com/bytedance/sonic/utf8"
-
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 )
 
+// maxNesting is the number of objects and arrays a document can nest.
+const maxNesting = 4096
+
 // requestDocument validates body and returns its value without surrounding
-// whitespace. It accepts what jsonx.Unmarshal accepts: syntax and string
-// contents are checked strictly, and each invalid UTF-8 byte is replaced by
-// U+FFFD, in a copy. It reports false for every other body.
+// whitespace. Syntax and string contents are checked strictly, nesting is
+// limited to maxNesting levels, and each invalid UTF-8 byte is replaced by
+// U+FFFD, as jsonx.Unmarshal replaces it. It reports false for every other
+// body. body is never modified; the value is a copy of it when bytes had to be
+// replaced, or when much of it is whitespace.
 func requestDocument(body []byte) (jsonx.RawMessage, bool) {
 	if !stdjson.Valid(body) {
 		return nil, false
 	}
 	if !utf8.Valid(body) {
-		body = sonicutf8.CorrectWith(nil, body, "\ufffd")
+		body = correctUTF8(body)
 	}
 	// Member positions are 32 bit, with one bit spare.
 	if len(body) > math.MaxInt32 {
 		return nil, false
+	}
+	space, depth := measure(body)
+	if depth > maxNesting {
+		return nil, false
+	}
+	// A walk reads a value once for every level around it, and whitespace costs
+	// as much to read as content. Much of it is therefore removed up front, so
+	// that it is read once. The encoders drop it from a rewritten body anyway,
+	// and an unchanged body is forwarded as it was received.
+	if space > len(body)/8 {
+		body = stripSpace(body, len(body)-space)
 	}
 	start := skipSpace(body, 0)
 	end := skipValue(body, start)
 	return body[start:end:end], true
 }
 
+// correctUTF8 returns a copy of b with each byte that is not part of a valid
+// UTF-8 sequence replaced by U+FFFD.
+func correctUTF8(b []byte) []byte {
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); {
+		r, n := utf8.DecodeRune(b[i:])
+		if r == utf8.RuneError && n == 1 {
+			out = utf8.AppendRune(out, utf8.RuneError)
+		} else {
+			out = append(out, b[i:i+n]...)
+		}
+		i += n
+	}
+	return out
+}
+
+// isSpace reports whether c is JSON whitespace.
+func isSpace(c byte) bool { return c == ' ' || c == '\n' || c == '\t' || c == '\r' }
+
+// measure returns the number of whitespace bytes outside of strings in the
+// valid document b, and how deeply its objects and arrays nest.
+func measure(b []byte) (space, depth int) {
+	open := 0
+	for i := 0; i < len(b); i++ {
+		switch b[i] {
+		case '"':
+			i = skipString(b, i) - 1
+		case '{', '[':
+			open++
+			depth = max(depth, open)
+		case '}', ']':
+			open--
+		case ' ', '\n', '\t', '\r':
+			space++
+		}
+	}
+	return space, depth
+}
+
+// stripSpace returns a copy of the valid document b without the whitespace
+// outside of strings. size is the length of the result.
+func stripSpace(b []byte, size int) []byte {
+	out := make([]byte, 0, size)
+	// b[from:i] is still to be copied.
+	from := 0
+	for i := 0; i < len(b); i++ {
+		switch {
+		case b[i] == '"':
+			i = skipString(b, i) - 1
+		case isSpace(b[i]):
+			out = append(out, b[from:i]...)
+			from = i + 1
+		}
+	}
+	return append(out, b[from:]...)
+}
+
+// isNull reports whether the value raw is the JSON null.
+func isNull(raw jsonx.RawMessage) bool { return string(raw) == "null" }
+
 // skipSpace returns the position of the first byte at or after i that is not
 // JSON whitespace.
 func skipSpace(b []byte, i int) int {
-	for i < len(b) && (b[i] == ' ' || b[i] == '\n' || b[i] == '\t' || b[i] == '\r') {
+	for i < len(b) && isSpace(b[i]) {
 		i++
 	}
 	return i
@@ -236,6 +311,8 @@ type jsonObject struct {
 	arena []byte
 	// changed holds the replaced values, by member.val, which is unique.
 	changed map[uint32]jsonx.RawMessage
+	// added counts the members that set added.
+	added uint32
 }
 
 // countedObjectBytes is the object size from which the members are counted
@@ -345,15 +422,20 @@ func (o *jsonObject) replace(i int, value jsonx.RawMessage) {
 	o.changed[o.members[i].val] = value
 }
 
-// set replaces the value of the member called name, or adds the member. At most
-// one member can be added to an object.
+// set replaces the value of the member called name, or adds the member.
 func (o *jsonObject) set(name string, value jsonx.RawMessage) {
 	i, ok := o.find(name)
 	if !ok {
-		// Position 0 holds the opening brace, so no parsed value starts there.
+		// An added member has no value in raw. It takes a position beyond any
+		// that a parsed value can have, so that changed can tell it apart.
+		o.added++
+		val := math.MaxUint32 - o.added
 		start := uint32(len(o.arena))
 		o.arena = append(o.arena, name...)
-		o.members = slices.Insert(o.members, i, member{key: arenaKey | start, keyEnd: arenaKey | uint32(len(o.arena))})
+		o.members = slices.Insert(o.members, i, member{
+			key: arenaKey | start, keyEnd: arenaKey | uint32(len(o.arena)),
+			val: val, valEnd: val,
+		})
 	}
 	o.replace(i, value)
 }
@@ -361,19 +443,7 @@ func (o *jsonObject) set(name string, value jsonx.RawMessage) {
 // encode writes the object with its members in name order, names and values as
 // the JSON encoder writes a map of raw values.
 func (o *jsonObject) encode() (jsonx.RawMessage, error) {
-	// The replaced values take the place of the old ones in raw.
-	size := len(o.raw)
-	for _, m := range o.members {
-		if v, ok := o.changed[m.val]; ok {
-			size += max(0, len(v)-int(m.valEnd-m.val))
-		}
-	}
-	// Each character that is unsafe in HTML grows by five bytes. Counting them
-	// first avoids growing a large result step by step.
-	for _, c := range []byte("<>&") {
-		size += 5 * bytes.Count(o.raw, []byte{c})
-	}
-	out := append(make([]byte, 0, size), '{')
+	out := append(make([]byte, 0, o.encodedSize()), '{')
 	for i := range o.members {
 		if i > 0 {
 			out = append(out, ',')
@@ -392,6 +462,27 @@ func (o *jsonObject) encode() (jsonx.RawMessage, error) {
 		out = appendCompact(out, o.value(i))
 	}
 	return append(out, '}'), nil
+}
+
+// encodedSize estimates the length of what encode writes.
+func (o *jsonObject) encodedSize() int {
+	// The replaced values take the place of the old ones in raw. The sum is 64
+	// bit, because it can exceed an int where that has 32.
+	size := uint64(len(o.raw))
+	for _, m := range o.members {
+		if v, ok := o.changed[m.val]; ok {
+			size += uint64(max(0, len(v)-int(m.valEnd-m.val)))
+		}
+	}
+	// Each character that is unsafe in HTML grows by five bytes. Counting them
+	// first avoids growing a large result step by step.
+	for _, c := range []byte("<>&") {
+		size += 5 * uint64(bytes.Count(o.raw, []byte{c}))
+	}
+	if size > math.MaxInt {
+		return len(o.raw)
+	}
+	return int(size)
 }
 
 // plainName reports whether the encoder writes name as it is.
