@@ -84,8 +84,8 @@ func TestMCPServerResponses_FailedRoleLookup(t *testing.T) {
 		return handler.SendMCPServersForTest(c, servers)
 	})
 
-	// Only the admin team query reads the teams table on these two paths.
-	if _, err := database.SQL().ExecContext(ctx, "ALTER TABLE teams RENAME TO teams_gone"); err != nil {
+	// Only the admin team query reads teams.org_id on these two paths.
+	if _, err := database.SQL().ExecContext(ctx, "ALTER TABLE teams RENAME COLUMN org_id TO org_id_gone"); err != nil {
 		t.Fatalf("break lookup: %v", err)
 	}
 

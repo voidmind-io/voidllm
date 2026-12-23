@@ -138,7 +138,7 @@ func TestListTeams_IncludeDeleted_StripsTombstoneFromSlug(t *testing.T) {
 	testKey := addTestKey(t, keyCache, auth.RoleSystemAdmin, org.ID)
 
 	team := mustCreateTeam(t, database, org.ID, "Strip Me Team", "strip-me-team")
-	if err := database.DeleteTeam(context.Background(), team.ID); err != nil {
+	if _, err := database.DeleteTeam(context.Background(), team.ID); err != nil {
 		t.Fatalf("DeleteTeam(): %v", err)
 	}
 

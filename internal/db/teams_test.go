@@ -167,7 +167,7 @@ func TestGetTeam(t *testing.T) {
 				t.Helper()
 				org := mustCreateOrg(t, d, CreateOrgParams{Name: "Org Del", Slug: "org-del-t"})
 				team := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "Gone Team", Slug: "gone-team"})
-				if err := d.DeleteTeam(context.Background(), team.ID); err != nil {
+				if _, err := d.DeleteTeam(context.Background(), team.ID); err != nil {
 					t.Fatalf("DeleteTeam(): %v", err)
 				}
 				return team.ID
@@ -281,7 +281,7 @@ func TestListTeams_ExcludesSoftDeleted(t *testing.T) {
 	live := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "Live", Slug: "live-team"})
 	gone := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "Gone", Slug: "gone-team-excl"})
 
-	if err := d.DeleteTeam(ctx, gone.ID); err != nil {
+	if _, err := d.DeleteTeam(ctx, gone.ID); err != nil {
 		t.Fatalf("DeleteTeam(): %v", err)
 	}
 
@@ -306,7 +306,7 @@ func TestListTeams_IncludesSoftDeleted(t *testing.T) {
 	mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "Live", Slug: "live-team-incl"})
 	gone := mustCreateTeam(t, d, CreateTeamParams{OrgID: org.ID, Name: "Gone", Slug: "gone-team-incl"})
 
-	if err := d.DeleteTeam(ctx, gone.ID); err != nil {
+	if _, err := d.DeleteTeam(ctx, gone.ID); err != nil {
 		t.Fatalf("DeleteTeam(): %v", err)
 	}
 
@@ -455,7 +455,7 @@ func TestDeleteTeam(t *testing.T) {
 			d := openMigratedDB(t)
 
 			id := tc.setup(t, d)
-			err := d.DeleteTeam(context.Background(), id)
+			_, err := d.DeleteTeam(context.Background(), id)
 
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("DeleteTeam() error = %v, wantErr %v", err, tc.wantErr)

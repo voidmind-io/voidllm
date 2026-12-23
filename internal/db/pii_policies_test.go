@@ -213,7 +213,7 @@ func TestLoadAllPIIPoliciesSkipsDeletedOwners(t *testing.T) {
 		if _, err := d.PutPIIPolicy(ctx, key, PutPIIPolicyParams{Scope: PIIScopeTeam, OrgID: org.ID, TeamID: team.ID, Policy: piipolicy.Policy{Enabled: boolPtr(true)}}); err != nil {
 			t.Fatalf("Put: %v", err)
 		}
-		if err := d.DeleteTeam(ctx, team.ID); err != nil {
+		if _, err := d.DeleteTeam(ctx, team.ID); err != nil {
 			t.Fatalf("DeleteTeam: %v", err)
 		}
 		snap, err := d.LoadPIIPolicySnapshot(ctx, key)
