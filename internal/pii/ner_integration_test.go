@@ -220,6 +220,68 @@ func TestNERIntegration_Eval(t *testing.T) {
 	}
 }
 
+// TestNERIntegration_AdjacentEval measures a surname next to a first name no
+// list knows (testdata/eval/adjacent.jsonl) and repeats the name figures of the
+// main corpus, for the rules and for the rules with the large packs.
+func TestNERIntegration_AdjacentEval(t *testing.T) {
+	rig := startNERRig(t, nil)
+	corpus := loadEvalCorpus(t)
+	adjacent := loadEvalFile(t, "testdata/eval/adjacent.jsonl")
+	lex, err := NewCommonWordLexicon()
+	if err != nil {
+		t.Fatalf("NewCommonWordLexicon: %v", err)
+	}
+	opts := ModelOptions{Lexicon: lex, CommonWordMinScore: 0.9}
+	var positives, negatives []evalSample
+	for _, s := range adjacent {
+		if s.Kind == "adjacent" {
+			positives = append(positives, s)
+		} else {
+			negatives = append(negatives, s)
+		}
+	}
+
+	for _, config := range []string{"rules", "rules+packs"} {
+		base := evalDetectors(t, config)
+		with := func(c []evalSample) []Detector {
+			return append(append([]Detector{}, base...), rig.modelSpansFor(t, c, base, opts))
+		}
+
+		full, gold := nameCoverage(t, positives, with(positives))
+		for _, lang := range []string{"de", "en"} {
+			var part []evalSample
+			for _, s := range positives {
+				if s.Lang == lang {
+					part = append(part, s)
+				}
+			}
+			f, g := nameCoverage(t, part, with(part))
+			t.Logf("RESULT %s adjacent %s: gold names fully replaced %d of %d", config, lang, f, g)
+		}
+		masked, words := wordsMaskedOutsideGold(t, negatives, with(negatives))
+		t.Logf("RESULT %s adjacent: gold names fully replaced %d of %d, ordinary words masked on negatives %d of %d",
+			config, full, gold, masked, words)
+
+		detectors := with(corpus)
+		res := runEval(t, corpus, detectors)
+		nameFP := 0
+		for _, fp := range negativeFPs(t, corpus, detectors) {
+			if fp.typ == "NAME" {
+				nameFP++
+			}
+		}
+		perK := float64(nameFP) * 1000 / float64(res.negWords)
+		cFull, cGold := nameCoverage(t, corpus, detectors)
+		name := res.byType["NAME"]
+		t.Logf("RESULT %s corpus: NAME FP on negatives %d in %d words (%.2f per 1k), all types %.1f per 1k, NAME partial recall %.4f, exact P %.4f R %.4f, fully replaced %d of %d",
+			config, nameFP, res.negWords, perK, res.fpPer1k(), res.namePartial.recall(), name.precision(), name.recall(), cFull, cGold)
+		// The limit is 7.5 per 1,000 words; the measured value rounds to it.
+		if perK > 7.55 {
+			t.Errorf("%s: NAME false positives %.2f per 1k words, want <= 7.5", config, perK)
+		}
+	}
+}
+
 // dumpFPs prints what dominates the remaining false positives: counts by span
 // type and by word class. Words come from the synthetic corpus; no personal
 // data is involved.

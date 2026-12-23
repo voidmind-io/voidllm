@@ -28,7 +28,13 @@ type evalSample struct {
 
 func loadEvalCorpus(t *testing.T) []evalSample {
 	t.Helper()
-	f, err := os.Open("testdata/eval/corpus.jsonl")
+	return loadEvalFile(t, "testdata/eval/corpus.jsonl")
+}
+
+// loadEvalFile reads one evaluation file.
+func loadEvalFile(t *testing.T, path string) []evalSample {
+	t.Helper()
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("open corpus: %v", err)
 	}
@@ -54,6 +60,72 @@ func loadEvalCorpus(t *testing.T) []evalSample {
 		t.Fatalf("read corpus: %v", err)
 	}
 	return out
+}
+
+// nameCoverage counts the gold names of corpus that are replaced completely:
+// every byte of the name except the blanks lies in a span. The type of the span
+// does not count, a name tagged as an organization does not leave in clear text
+// either.
+func nameCoverage(t *testing.T, corpus []evalSample, detectors []Detector) (full, gold int) {
+	t.Helper()
+	for _, s := range corpus {
+		covered := replacedBytes(t, detectors, s.Text)
+		for _, w := range s.Spans {
+			if w.Type != "NAME" {
+				continue
+			}
+			gold++
+			all := true
+			for i := w.Start; i < w.End; i++ {
+				all = all && (covered[i] || s.Text[i] == ' ')
+			}
+			if all {
+				full++
+			}
+		}
+	}
+	return full, gold
+}
+
+// replacedBytes marks the bytes of text that lie in a span.
+func replacedBytes(t *testing.T, detectors []Detector, text string) []bool {
+	t.Helper()
+	covered := make([]bool, len(text))
+	for _, sp := range pipelineSpans(t, detectors, text) {
+		for i := sp.Start; i < sp.End; i++ {
+			covered[i] = true
+		}
+	}
+	return covered
+}
+
+// wordsMaskedOutsideGold counts the words of corpus that are no part of a gold
+// span and are nevertheless masked, and all such words.
+func wordsMaskedOutsideGold(t *testing.T, corpus []evalSample, detectors []Detector) (masked, words int) {
+	t.Helper()
+	for _, s := range corpus {
+		covered := replacedBytes(t, detectors, s.Text)
+		from := 0
+		for _, word := range strings.Fields(s.Text) {
+			start := from + strings.Index(s.Text[from:], word)
+			from = start + len(word)
+			inGold, hit := false, false
+			for _, w := range s.Spans {
+				inGold = inGold || (w.Start < from && start < w.End)
+			}
+			if inGold {
+				continue
+			}
+			words++
+			for i := start; i < from; i++ {
+				hit = hit || covered[i]
+			}
+			if hit {
+				masked++
+			}
+		}
+	}
+	return masked, words
 }
 
 // pipelineSpans runs the detectors the way the request walker does: union of

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -239,8 +241,12 @@ type modelDetector struct {
 	// make sense where the text can be rewritten). Object keys and signed
 	// text are judged by it.
 	strict map[string][]Span
-	// propagated holds the names found in the text by propagation.
+	// propagated holds the names found in the text by propagation. Names that
+	// only count because of an adjacent name are not among them.
 	propagated map[string][]Span
+	// adjacent holds, folded, the names that only count because another name
+	// stands next to them, see filterModel.
+	adjacent map[string]struct{}
 }
 
 // Find returns the model spans of text. A text that was not part of the first
@@ -279,8 +285,40 @@ func (f *Filter) anonymize(ctx context.Context, walk walker) ([]byte, error) {
 	detectors := make([]Detector, 0, len(f.detectors)+1)
 	detectors = append(detectors, f.detectors...)
 	detectors = append(detectors, md)
-	return walk(detectors, f.originals)
+	originals := f.originals
+	if len(md.adjacent) > 0 {
+		originals = func() []string { return md.refusable(f.originals(), f.detectors) }
+	}
+	return walk(detectors, originals)
 }
+
+// refusable returns the originals whose presence in text that is forwarded
+// verbatim refuses the request: all of them except the names that were replaced
+// only because another name stands next to them. Taking such a name back must
+// not refuse a request that would otherwise pass. A value that another detector
+// finds in some text of the request stays. When a detector fails, all originals
+// are returned.
+func (d *modelDetector) refusable(originals []string, detectors []Detector) []string {
+	only := maps.Clone(d.adjacent)
+	for text := range d.byText {
+		for _, det := range detectors {
+			found, err := det.Find(text)
+			if err != nil {
+				return originals
+			}
+			for _, s := range found {
+				delete(only, foldValue(text[s.Start:s.End]))
+			}
+		}
+	}
+	return slices.DeleteFunc(originals, func(o string) bool {
+		_, ok := only[foldValue(o)]
+		return ok
+	})
+}
+
+// foldValue is the form in which two occurrences of a value are compared.
+func foldValue(v string) string { return string(foldRunes(strings.TrimSpace(v))) }
 
 // worthChecking reports whether text can hold an entity: it has at least two
 // letters.
@@ -334,17 +372,26 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 		}
 		return applyPrecedence(t, in, cut), nil
 	}
-	var names []string
+	// names are looked for in every text. adjacent are the names that only
+	// count next to another one: they are replaced like any name but never
+	// refuse a request. firm holds the folded values of all other model spans.
+	var names, adjacent []string
+	firm := make(map[string]struct{})
 	seenName := make(map[string]struct{})
+	seenAdjacent := make(map[string]struct{})
+	adjacentValues := make(map[string]struct{})
+	propagatable := func(v string) bool {
+		return utf8.RuneCountInString(v) >= minPropagatedRunes && worthChecking(v)
+	}
 	for i, t := range send {
-		keptStrict, err := f.filterModel(t, res[i], true)
+		keptStrict, _, err := f.filterModel(t, res[i], true)
 		if err != nil {
 			return nil, err
 		}
 		if strict[t], err = precedence(t, keptStrict); err != nil {
 			return nil, err
 		}
-		kept, err := f.filterModel(t, res[i], false)
+		kept, takenBack, err := f.filterModel(t, res[i], false)
 		if err != nil {
 			return nil, err
 		}
@@ -352,13 +399,15 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 		if err != nil {
 			return nil, err
 		}
-		byText[t] = pieces
+		back, err := precedence(t, takenBack)
+		if err != nil {
+			return nil, err
+		}
+		byText[t] = append(pieces, back...)
 		for _, s := range pieces {
-			if s.Type != "NAME" {
-				continue
-			}
 			v := strings.TrimSpace(t[s.Start:s.End])
-			if utf8.RuneCountInString(v) < minPropagatedRunes || !worthChecking(v) {
+			firm[foldValue(v)] = struct{}{}
+			if s.Type != "NAME" || !propagatable(v) {
 				continue
 			}
 			if _, dup := seenName[v]; !dup {
@@ -366,17 +415,21 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 				names = append(names, v)
 			}
 		}
-	}
-	found, err := propagatedNames(texts, names)
-	if err != nil {
-		return nil, err
-	}
-	for t, spans := range found {
-		pieces, err := precedence(t, spans)
-		if err != nil {
-			return nil, err
+		for _, s := range back {
+			v := strings.TrimSpace(t[s.Start:s.End])
+			adjacentValues[foldValue(v)] = struct{}{}
+			if !propagatable(v) {
+				continue
+			}
+			if _, dup := seenAdjacent[v]; !dup {
+				seenAdjacent[v] = struct{}{}
+				adjacent = append(adjacent, v)
+			}
 		}
-		propagated[t] = pieces
+	}
+	// add puts the occurrences found by propagation into the spans that are
+	// rewritten.
+	add := func(t string, pieces []Span) {
 		have := make(map[Span]struct{}, len(byText[t]))
 		for _, s := range byText[t] {
 			have[s] = struct{}{}
@@ -388,7 +441,30 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 			}
 		}
 	}
-	return &modelDetector{byText: byText, strict: strict, propagated: propagated}, nil
+	for _, group := range []struct {
+		names []string
+		// refuses says whether an occurrence in signed text refuses the request.
+		refuses bool
+	}{{names, true}, {adjacent, false}} {
+		found, err := propagatedNames(texts, group.names)
+		if err != nil {
+			return nil, err
+		}
+		for t, spans := range found {
+			pieces, err := precedence(t, spans)
+			if err != nil {
+				return nil, err
+			}
+			if group.refuses {
+				propagated[t] = pieces
+			}
+			add(t, pieces)
+		}
+	}
+	for v := range firm {
+		delete(adjacentValues, v)
+	}
+	return &modelDetector{byText: byText, strict: strict, propagated: propagated, adjacent: adjacentValues}, nil
 }
 
 // detect runs the model on texts, with the per-request options of a policy
@@ -444,19 +520,27 @@ func (f *Filter) ObserveNames() *NameRecognition {
 const minPropagatedRunes = 3
 
 // filterModel checks the bounds of the validated model spans of one text and
-// drops the ones the common word filter rejects. With strict set only the
-// score threshold of the common word rule applies, not the context rule or the
-// stoplist: that is the judgment for text that cannot be rewritten.
-func (f *Filter) filterModel(text string, spans []ner.Span, strict bool) ([]Span, error) {
+// drops the ones the common word filter rejects. It works in two passes. The
+// first judges every span on its own and gives kept. The second takes back the
+// NAME spans that only the common word rule rejected and that stand next to a
+// NAME span of kept, separated by one space: a first name no list knows is
+// evidence for the surname beside it. These are returned in adjacent and are no
+// evidence for further spans.
+//
+// With strict set only the score threshold of the common word rule applies,
+// not the context rule or the stoplist, and there is no second pass: that is
+// the judgment for text that cannot be rewritten.
+func (f *Filter) filterModel(text string, spans []ner.Span, strict bool) (kept, adjacent []Span, err error) {
 	if len(spans) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	ev := &evidence{f: f, text: text}
 	never := f.modelOpts.NeverMask.covers(text)
-	kept := make([]Span, 0, len(spans))
+	kept = make([]Span, 0, len(spans))
+	var common []Span
 	for _, s := range spans {
 		if s.Start < 0 || s.Start >= s.End || s.End > len(text) {
-			return nil, fmt.Errorf("%w: %w", ErrDetectorUnavailable, errModelSpans)
+			return nil, nil, fmt.Errorf("%w: %w", ErrDetectorUnavailable, errModelSpans)
 		}
 		if f.minScore > 0 && s.Score < f.minScore {
 			continue
@@ -464,15 +548,42 @@ func (f *Filter) filterModel(text string, spans []ner.Span, strict bool) ([]Span
 		if coveredBy(never, s.Start, s.End) {
 			continue
 		}
-		keep, err := ev.keep(s, strict)
+		v, err := ev.judge(s, strict)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if keep {
-			kept = append(kept, Span{Start: s.Start, End: s.End, Type: s.Type})
+		span := Span{Start: s.Start, End: s.End, Type: s.Type}
+		switch v {
+		case verdictKeep:
+			kept = append(kept, span)
+		case verdictCommonWord:
+			common = append(common, span)
+		case verdictDrop:
 		}
 	}
-	return kept, nil
+	if strict {
+		return kept, nil, nil
+	}
+	for _, c := range common {
+		if nextToName(text, c, kept) {
+			adjacent = append(adjacent, c)
+		}
+	}
+	return kept, adjacent, nil
+}
+
+// nextToName reports whether a NAME span of names ends one space before s or
+// starts one space after it.
+func nextToName(text string, s Span, names []Span) bool {
+	for _, n := range names {
+		if n.Type != "NAME" {
+			continue
+		}
+		if (n.End+1 == s.Start && text[n.End] == ' ') || (s.End+1 == n.Start && text[s.End] == ' ') {
+			return true
+		}
+	}
+	return false
 }
 
 // coveredBy reports whether one of the ranges contains [start, end).
@@ -504,7 +615,8 @@ func applyPrecedence(text string, spans, structured []Span) []Span {
 // common word filter and the precedence of structured identifiers, without
 // propagation between texts.
 func (f *Filter) refine(text string, spans []ner.Span) ([]Span, error) {
-	kept, err := f.filterModel(text, spans, false)
+	kept, adjacent, err := f.filterModel(text, spans, false)
+	kept = append(kept, adjacent...)
 	if err != nil || len(kept) == 0 {
 		return nil, err
 	}
@@ -578,8 +690,28 @@ type evidence struct {
 	baseOK bool
 }
 
-// keep reports whether the model span s is kept. Only NAME spans are put to
-// the test, in this order:
+// verdict is what the common word filter decides for one model span.
+type verdict int
+
+const (
+	// verdictKeep keeps the span.
+	verdictKeep verdict = iota
+	// verdictDrop drops it by the stoplist or the context rule.
+	verdictDrop
+	// verdictCommonWord drops it by the common word score rule alone.
+	verdictCommonWord
+)
+
+// keptOr returns verdictKeep when ok, and otherwise the given verdict.
+func keptOr(ok bool, otherwise verdict) verdict {
+	if ok {
+		return verdictKeep
+	}
+	return otherwise
+}
+
+// judge decides on the model span s. Only NAME spans are put to the test, in
+// this order:
 //
 //   - Unless strict: a span of one token that is on the stoplist (greeting and
 //     interface words that are never names), or that is a common noun by its
@@ -591,43 +723,43 @@ type evidence struct {
 // title cue, a rule, the gazetteer), a clean given name or family name (not
 // also an ordinary word) stands directly next to the span, or, for a single
 // token, the token itself is a clean given name or family name.
-func (e *evidence) keep(s ner.Span, strict bool) (bool, error) {
+func (e *evidence) judge(s ner.Span, strict bool) (verdict, error) {
 	lex := e.f.modelOpts.Lexicon
 	if s.Type != "NAME" || lex == nil {
-		return true, nil
+		return verdictKeep, nil
 	}
 	words := tokenizeWords(e.text[s.Start:s.End])
 	if len(words) == 0 {
-		return true, nil
+		return verdictKeep, nil
 	}
 	if len(words) == 1 && !strict {
 		key := lowerASCIIOrFold(e.text[s.Start+words[0].start : s.Start+words[0].end])
 		_, stop := lex.stop[key]
 		if (stop && !e.vocativeOrSignature(s)) || (!e.f.modelOpts.DisableContextRule && isOccupationalSurname(lex.lookup(key)) && e.precededByDeterminer(s)) {
 			if lex.cleanName(key) {
-				return true, nil
+				return verdictKeep, nil
 			}
 			hit, err := e.otherDetectorHit(s)
-			if err != nil || hit {
-				return hit, err
+			if err != nil {
+				return verdictDrop, err
 			}
-			return e.neighborEvidence(s), nil
+			return keptOr(hit || e.neighborEvidence(s), verdictDrop), nil
 		}
 	}
 	if lex.empty() || s.Score >= e.f.modelOpts.CommonWordMinScore {
-		return true, nil
+		return verdictKeep, nil
 	}
 	for _, w := range words {
 		flags := lex.lookup(lowerASCIIOrFold(e.text[s.Start+w.start : s.Start+w.end]))
 		if flags&(lexFirstColl|lexSurnameColl) == 0 {
-			return true, nil
+			return verdictKeep, nil
 		}
 	}
 	hit, err := e.otherDetectorHit(s)
-	if err != nil || hit {
-		return hit, err
+	if err != nil {
+		return verdictDrop, err
 	}
-	return e.neighborEvidence(s), nil
+	return keptOr(hit || e.neighborEvidence(s), verdictCommonWord), nil
 }
 
 // isOccupationalSurname reports whether the lexicon flags mark a word that is

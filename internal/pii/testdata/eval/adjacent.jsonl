@@ -1,0 +1,72 @@
+{"text":"Gestern hat Yorinde Kaltwasser angerufen.","spans":[{"start":12,"end":30,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Bitte leiten Sie die Unterlagen an Quendra Vogel weiter.","spans":[{"start":35,"end":48,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Das Protokoll wurde von Tamsel Busch geschrieben.","spans":[{"start":24,"end":36,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Veloria Herbst kommt morgen später ins Büro.","spans":[{"start":0,"end":14,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Ich habe mit Brisko Sturm über den Vertrag gesprochen.","spans":[{"start":13,"end":25,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Die Rechnung geht an Nevrik Feld in der Buchhaltung.","spans":[{"start":21,"end":32,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Kannst du Ilvanne Frost bis Freitag zurückrufen?","spans":[{"start":10,"end":23,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Seit Montag leitet Orsolde Baum das Team.","spans":[{"start":19,"end":31,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Wir erwarten Kaelwen Stein um zehn Uhr.","spans":[{"start":13,"end":26,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Der Antrag von Dorvin Berg liegt noch offen.","spans":[{"start":15,"end":26,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Laut Ysolde Kraft ist der Server wieder erreichbar.","spans":[{"start":5,"end":17,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Am Telefon war gerade Jorvik Sommer.","spans":[{"start":22,"end":35,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Zelinda Winter hat die Lieferung bestätigt.","spans":[{"start":0,"end":14,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Frag doch mal Faelan Fuchs, die kennt sich aus.","spans":[{"start":14,"end":26,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Unsere neue Kollegin Odrun Sonntag beginnt im März.","spans":[{"start":21,"end":34,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Den Schlüssel hat Wiebka Hahn mitgenommen.","spans":[{"start":19,"end":30,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Zur Abstimmung fehlt nur noch Threnna Kaiser.","spans":[{"start":30,"end":44,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Die Schicht übernimmt heute Calvessa Licht.","spans":[{"start":29,"end":43,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Kopie an Rhoswen Nagel und an die Personalabteilung.","spans":[{"start":9,"end":22,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Hallo Belvine Zimmer, hast du kurz Zeit?","spans":[{"start":6,"end":20,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Mit freundlichen Grüßen\nKorrin Hammer","spans":[{"start":26,"end":39,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Teilnehmer: Isaura Brand","spans":[{"start":12,"end":24,"type":"NAME"}],"lang":"de","kind":"adjacent"}
+{"text":"Hat Yorinde Hunger?","spans":[{"start":4,"end":11,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Braucht Quendra Licht am Schreibtisch?","spans":[{"start":8,"end":15,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Hat Tamsel Feuer und Zeit?","spans":[{"start":4,"end":10,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Bringt Veloria Blume und Karte mit?","spans":[{"start":7,"end":14,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Hat Brisko Sonntag frei?","spans":[{"start":4,"end":10,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Kennt Nevrik Stein für Stein den Plan?","spans":[{"start":6,"end":12,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Bestellt Ilvanne Korn für die Mühle?","spans":[{"start":9,"end":16,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Kauft Orsolde Sand und Kies?","spans":[{"start":6,"end":13,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Hat Kaelwen Freitag schon etwas vor?","spans":[{"start":4,"end":11,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Mag Dorvin Schnee oder lieber Regen?","spans":[{"start":4,"end":10,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Holt Ysolde Wasser aus der Küche?","spans":[{"start":5,"end":11,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Sucht Jorvik Kraft für das Projekt?","spans":[{"start":6,"end":12,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Gestern bekam Zelinda Post vom Amt.","spans":[{"start":14,"end":21,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Heute hat Faelan Sturm und Regen erlebt.","spans":[{"start":10,"end":16,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Morgen streicht Odrun Zimmer im zweiten Stock.","spans":[{"start":16,"end":21,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Leider hat Wiebka Frost im Garten.","spans":[{"start":11,"end":17,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Schickst du Threnna Stahl oder Holz?","spans":[{"start":12,"end":19,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Gibt man Calvessa Brand oder Wartung als Stichwort?","spans":[{"start":9,"end":17,"type":"NAME"}],"lang":"de","kind":"adjacent-neg"}
+{"text":"Yesterday Yorinde Stone called about the invoice.","spans":[{"start":10,"end":23,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"Please forward the report to Quendra Field today.","spans":[{"start":29,"end":42,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"The minutes were written by Tamsel Brook.","spans":[{"start":28,"end":40,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"Veloria Marsh will join the meeting later.","spans":[{"start":0,"end":13,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"I spoke with Brisko Rivers about the contract.","spans":[{"start":13,"end":26,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"The ticket was assigned to Nevrik Banks this morning.","spans":[{"start":27,"end":39,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"Can you call Ilvanne Waters back before noon?","spans":[{"start":13,"end":27,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"Since Monday Orsolde Bush has been leading the team.","spans":[{"start":13,"end":25,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"We expect Kaelwen Page at ten.","spans":[{"start":10,"end":22,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"According to Dorvin Price the server is back.","spans":[{"start":13,"end":25,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"The keys are with Ysolde Church at the front desk.","spans":[{"start":18,"end":31,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"Our new colleague Jorvik Young starts in March.","spans":[{"start":18,"end":30,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"Zelinda Reed has confirmed the delivery.","spans":[{"start":0,"end":12,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"Just ask Faelan Lane, she knows the details.","spans":[{"start":9,"end":20,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"Hi Odrun Cross, do you have a minute?","spans":[{"start":3,"end":14,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"Kind regards,\nWiebka Snow","spans":[{"start":14,"end":25,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"Attendees: Threnna Gold","spans":[{"start":11,"end":23,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"The night shift goes to Calvessa Wood this week.","spans":[{"start":24,"end":37,"type":"NAME"}],"lang":"en","kind":"adjacent"}
+{"text":"Does Yorinde Hope to finish today?","spans":[{"start":5,"end":12,"type":"NAME"}],"lang":"en","kind":"adjacent-neg"}
+{"text":"Did Quendra Book the room?","spans":[{"start":4,"end":11,"type":"NAME"}],"lang":"en","kind":"adjacent-neg"}
+{"text":"Will Tamsel Page the on-call engineer?","spans":[{"start":5,"end":11,"type":"NAME"}],"lang":"en","kind":"adjacent-neg"}
+{"text":"Can Veloria Price the new offer?","spans":[{"start":4,"end":11,"type":"NAME"}],"lang":"en","kind":"adjacent-neg"}
+{"text":"Should Brisko Field the questions?","spans":[{"start":7,"end":13,"type":"NAME"}],"lang":"en","kind":"adjacent-neg"}
+{"text":"Did Nevrik Cross the bridge?","spans":[{"start":4,"end":10,"type":"NAME"}],"lang":"en","kind":"adjacent-neg"}
+{"text":"Does Ilvanne Love the new layout?","spans":[{"start":5,"end":12,"type":"NAME"}],"lang":"en","kind":"adjacent-neg"}
+{"text":"Will Orsolde Hunt for the error?","spans":[{"start":5,"end":12,"type":"NAME"}],"lang":"en","kind":"adjacent-neg"}
+{"text":"We gave Kaelwen Power over the settings.","spans":[{"start":8,"end":15,"type":"NAME"}],"lang":"en","kind":"adjacent-neg"}
+{"text":"Please send Dorvin Waters for the meeting.","spans":[{"start":12,"end":18,"type":"NAME"}],"lang":"en","kind":"adjacent-neg"}
+{"text":"Tell Ysolde Young people are welcome.","spans":[{"start":5,"end":11,"type":"NAME"}],"lang":"en","kind":"adjacent-neg"}
+{"text":"Did Jorvik win the race?","spans":[{"start":4,"end":10,"type":"NAME"}],"lang":"en","kind":"adjacent-neg"}
+{"text":"Ask Zelinda whether the price changed.","spans":[{"start":4,"end":11,"type":"NAME"}],"lang":"en","kind":"adjacent-neg"}
+{"text":"Show Faelan Green and Black versions.","spans":[{"start":5,"end":11,"type":"NAME"}],"lang":"en","kind":"adjacent-neg"}
