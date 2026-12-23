@@ -13,18 +13,22 @@ import (
 // Lock order. Every transaction that takes row locks on PostgreSQL takes them in
 // one global order, so none of them can deadlock with another:
 //
-//	organizations -> teams -> users -> mcp_servers -> mcp_user_tokens / mcp_oauth_states / mcp_oauth_clients
+//	organizations -> teams -> users -> org_memberships -> mcp_servers ->
+//	mcp_user_tokens / mcp_oauth_states / mcp_oauth_clients / mcp_server_tools
 //
-// Creating an MCP server locks its org, then its team, then (personal server)
-// the owner's membership and user row, each FOR SHARE. Deleting an org or a team
-// updates that row first and then locks its servers, so a create and a deletion
-// wait for each other instead of leaving a server behind.
+// Writers that must not outlive a deletion lock what the deletion changes, FOR
+// SHARE: creating an MCP server its org, team and (personal server) the owner's
+// user and membership; starting a sign-in and storing a grant the org, the user
+// and the membership, then the server FOR UPDATE. Writing an SSO configuration
+// locks the org, as does writing a PII policy. Cached tools and registered clients are written under the
+// server row lock, only while the server is live.
 //
-// Starting a sign-in and storing a grant lock the user FOR SHARE, then the
-// server FOR UPDATE, then write the state or token. A binding update locks the
-// server FOR UPDATE and then purges tokens, states and clients. A deletion
-// changes the org, user or membership row first, then soft-deletes servers, and
-// only then deletes tokens and states. Refresh writes touch only the token row.
+// A deletion changes the org, team or user row first, then soft-deletes servers,
+// and only then deletes what depends on them. Removing an org membership locks
+// the user FOR SHARE before it deletes the membership, so that it waits for a
+// user deletion instead of blocking it half way. A binding update locks the
+// server FOR UPDATE and then purges tokens, states and clients. Refresh writes
+// touch only the token row.
 
 // MCP user token statuses stored in mcp_user_tokens.status.
 const (
@@ -54,6 +58,9 @@ type MCPUserToken struct {
 	// Binding is the server configuration the tokens were issued for.
 	Binding OAuthUserBinding
 	Status  string
+	// SignInOrgID is the org the sign-in was started from. UpsertMCPUserToken
+	// checks it for a global server; it is not stored.
+	SignInOrgID string
 	// Version is incremented by every grant, refresh and status change. A
 	// writer that read an older version never overwrites a newer state.
 	Version int64
@@ -90,6 +97,60 @@ func (d *DB) lockSharedUser(ctx context.Context, q Querier, userID string) error
 	return nil
 }
 
+// lockLiveMembership locks the membership of userID in orgID FOR SHARE on
+// PostgreSQL and returns ErrNotFound if there is none. The caller locks the
+// user row first.
+func (d *DB) lockLiveMembership(ctx context.Context, q Querier, userID, orgID string) error {
+	p := d.dialect.Placeholder
+	query := "SELECT 1 FROM org_memberships WHERE user_id = " + p(1) + " AND org_id = " + p(2)
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		query += " FOR SHARE"
+	}
+	var one int
+	if err := q.QueryRowContext(ctx, query, userID, orgID).Scan(&one); err != nil {
+		return translateError(err)
+	}
+	return nil
+}
+
+// lockSignInAccess runs inside a transaction that writes sign-in state of
+// userID for serverID. It returns ErrNotFound unless the user still exists and
+// may still use the server: a member of the server's org, or for a global server
+// of signInOrgID, the org the sign-in was started from, when there is one. That
+// org must be live. System administrators need no membership. It locks org,
+// user and membership, and leaves the server row to the caller.
+func (d *DB) lockSignInAccess(ctx context.Context, q Querier, serverID, userID, signInOrgID string) error {
+	p := d.dialect.Placeholder
+	var serverOrg sql.NullString
+	if err := q.QueryRowContext(ctx,
+		"SELECT org_id FROM mcp_servers WHERE id = "+p(1)+" AND deleted_at IS NULL", serverID).Scan(&serverOrg); err != nil {
+		return translateError(err)
+	}
+	orgID := signInOrgID
+	if serverOrg.Valid {
+		orgID = serverOrg.String
+	}
+	if orgID != "" {
+		if err := d.lockLiveParent(ctx, q, "organizations", orgID); err != nil {
+			return err
+		}
+	}
+	if err := d.lockSharedUser(ctx, q, userID); err != nil {
+		return err
+	}
+	if orgID == "" {
+		return nil
+	}
+	var systemAdmin int
+	if err := q.QueryRowContext(ctx, "SELECT is_system_admin FROM users WHERE id = "+p(1), userID).Scan(&systemAdmin); err != nil {
+		return translateError(err)
+	}
+	if systemAdmin == 1 {
+		return nil
+	}
+	return d.lockLiveMembership(ctx, q, userID, orgID)
+}
+
 // lockServerGeneration locks the server row FOR UPDATE on PostgreSQL and
 // returns its OAuth generation. It returns ErrNotFound for a missing or deleted
 // server. See the lock order below.
@@ -111,7 +172,8 @@ func (d *DB) lockServerGeneration(ctx context.Context, q Querier, serverID strin
 // server row, so a binding change that purged the server's OAuth state can
 // never be followed by a grant issued under the old binding. It returns
 // ErrOAuthGenerationChanged otherwise. A replaced row keeps its id and advances
-// its version; a row created after a delete gets a new id.
+// its version; a row created after a delete gets a new id. It returns
+// ErrNotFound when the user may no longer use the server, see lockSignInAccess.
 func (d *DB) UpsertMCPUserToken(ctx context.Context, t MCPUserToken, generation int64) error {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -139,8 +201,8 @@ func (d *DB) UpsertMCPUserToken(ctx context.Context, t MCPUserToken, generation 
 		tokenType = "Bearer"
 	}
 	err = d.WithTx(ctx, func(q Querier) error {
-		if userErr := d.lockSharedUser(ctx, q, t.UserID); userErr != nil {
-			return userErr
+		if accessErr := d.lockSignInAccess(ctx, q, t.ServerID, t.UserID, t.SignInOrgID); accessErr != nil {
+			return accessErr
 		}
 		current, lockErr := d.lockServerGeneration(ctx, q, t.ServerID)
 		if lockErr != nil {
@@ -349,7 +411,8 @@ var ErrOAuthGenerationChanged = errors.New("mcp server oauth configuration chang
 // The row id is generated and returned. The insert runs in a transaction that
 // re-reads the server's OAuth generation and fails with
 // ErrOAuthGenerationChanged when it is not generation, so a state can never be
-// created after a binding change purged the server's states.
+// created after a binding change purged the server's states. It returns
+// ErrNotFound when the user may no longer use the server, see lockSignInAccess.
 func (d *DB) CreateMCPOAuthState(ctx context.Context, stateHash string, st MCPOAuthState, expiresAt time.Time, generation int64) (string, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -359,8 +422,8 @@ func (d *DB) CreateMCPOAuthState(ctx context.Context, stateHash string, st MCPOA
 	insert := "INSERT INTO mcp_oauth_states (id, state_hash, server_id, user_id, org_id, code_verifier_enc, redirect_path, created_at, expires_at) VALUES (" +
 		p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", " + p(9) + ")"
 	err = d.WithTx(ctx, func(q Querier) error {
-		if userErr := d.lockSharedUser(ctx, q, st.UserID); userErr != nil {
-			return userErr
+		if accessErr := d.lockSignInAccess(ctx, q, st.ServerID, st.UserID, st.OrgID); accessErr != nil {
+			return accessErr
 		}
 		current, lockErr := d.lockServerGeneration(ctx, q, st.ServerID)
 		if lockErr != nil {
@@ -463,7 +526,7 @@ func (d *DB) GetMCPOAuthClient(ctx context.Context, serverID, issuer string) (*M
 // update then failed. It deletes exactly the row created (by row id and client
 // id, as returned by the write itself) and only while no server has that client installed, so a registration in
 // use is never removed, and restores previous, the row the registration
-// replaced, when there was one.
+// replaced, when there was one and the server is not deleted.
 func (d *DB) RollBackMCPOAuthClient(ctx context.Context, created MCPOAuthClient, previous *MCPOAuthClient) error {
 	p := d.dialect.Placeholder
 	err := d.WithTx(ctx, func(q Querier) error {
@@ -471,14 +534,11 @@ func (d *DB) RollBackMCPOAuthClient(ctx context.Context, created MCPOAuthClient,
 		// order above). The check that no server has the client installed is
 		// made under that lock, so an update installing it cannot slip in
 		// between.
-		lock := "SELECT 1 FROM mcp_servers WHERE id = " + p(1)
-		if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
-			lock += " FOR UPDATE"
+		_, lockErr := d.lockServerGeneration(ctx, q, created.ServerID)
+		if lockErr != nil && !errors.Is(lockErr, ErrNotFound) {
+			return lockErr
 		}
-		var one int
-		if lockErr := q.QueryRowContext(ctx, lock, created.ServerID).Scan(&one); lockErr != nil && !errors.Is(lockErr, sql.ErrNoRows) {
-			return translateError(lockErr)
-		}
+		live := lockErr == nil
 		res, execErr := q.ExecContext(ctx,
 			"DELETE FROM mcp_oauth_clients WHERE id = "+p(1)+" AND client_id = "+p(2)+
 				" AND NOT EXISTS (SELECT 1 FROM mcp_servers s WHERE s.id = mcp_oauth_clients.server_id"+
@@ -491,7 +551,8 @@ func (d *DB) RollBackMCPOAuthClient(ctx context.Context, created MCPOAuthClient,
 		if rowsErr != nil {
 			return fmt.Errorf("rows affected: %w", rowsErr)
 		}
-		if n == 0 || previous == nil {
+		// A deleted server gets nothing back.
+		if n == 0 || previous == nil || !live {
 			return nil
 		}
 		_, insertErr := q.ExecContext(ctx,
@@ -509,7 +570,8 @@ func (d *DB) RollBackMCPOAuthClient(ctx context.Context, created MCPOAuthClient,
 
 // UpsertMCPOAuthClient stores the registered client of (ServerID, Issuer),
 // replacing an earlier one, and returns the id of the row it wrote. The id and
-// c.ClientID together name exactly this write, for RollBackMCPOAuthClient.
+// c.ClientID together name exactly this write, for RollBackMCPOAuthClient. It
+// writes nothing and returns ErrNotFound for a deleted server.
 func (d *DB) UpsertMCPOAuthClient(ctx context.Context, c MCPOAuthClient) (string, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -522,9 +584,15 @@ func (d *DB) UpsertMCPOAuthClient(ctx context.Context, c MCPOAuthClient) (string
 		" registration_access_token_enc = excluded.registration_access_token_enc, redirect_uri = excluded.redirect_uri" +
 		" RETURNING id"
 	var rowID string
-	if err := d.sql.QueryRowContext(ctx, query, id.String(), c.ServerID, c.Issuer, c.ClientID, c.ClientSecretEnc,
-		c.RegistrationAccessTokenEnc, c.RedirectURI, FormatTimestamp(time.Now())).Scan(&rowID); err != nil {
-		return "", fmt.Errorf("upsert mcp oauth client: %w", translateError(err))
+	err = d.WithTx(ctx, func(q Querier) error {
+		if _, lockErr := d.lockServerGeneration(ctx, q, c.ServerID); lockErr != nil {
+			return lockErr
+		}
+		return translateError(q.QueryRowContext(ctx, query, id.String(), c.ServerID, c.Issuer, c.ClientID, c.ClientSecretEnc,
+			c.RegistrationAccessTokenEnc, c.RedirectURI, FormatTimestamp(time.Now())).Scan(&rowID))
+	})
+	if err != nil {
+		return "", fmt.Errorf("upsert mcp oauth client: %w", err)
 	}
 	return rowID, nil
 }

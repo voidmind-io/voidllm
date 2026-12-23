@@ -186,6 +186,13 @@ func TestMigration0038_CleansUpAfterDeletions(t *testing.T) {
 			server(orgScopedMCPParams("old-dead-org", deadOrg.ID)),
 		}
 
+		// Sign-ins on a server that stays: the deleted user's go, the live
+		// user's (seeded with the server) stays.
+		mustExec(t, d, "INSERT INTO mcp_user_tokens (id, server_id, user_id, access_token_enc) VALUES ('token-deaduser', ?, ?, 'enc')",
+			kept[0], deadUser.ID)
+		mustExec(t, d, "INSERT INTO mcp_oauth_states (id, state_hash, server_id, user_id, org_id, code_verifier_enc, expires_at) "+
+			"VALUES ('state-deaduser', 'hash-deaduser', ?, ?, ?, 'enc', '2999-01-01 00:00:00')", kept[0], deadUser.ID, liveOrg.ID)
+
 		sso := func(orgID string) {
 			t.Helper()
 			if _, err := d.UpsertOrgSSOConfig(ctx, orgID, UpsertOrgSSOParams{
@@ -205,6 +212,21 @@ func TestMigration0038_CleansUpAfterDeletions(t *testing.T) {
 		channel("ch-live-deleted", liveOrg.ID, "2020-01-01T00:00:00Z")
 		channel("ch-dead", deadOrg.ID, nil)
 		channel("ch-dead-deleted", deadOrg.ID, "2020-01-01T00:00:00Z")
+
+		policy := func(id, scope, orgID string, teamID, deletedAt any, version int) {
+			t.Helper()
+			mustExec(t, d, "INSERT INTO pii_policies (id, scope, org_id, team_id, terms_encrypted, version, deleted_at) "+
+				"VALUES (?, ?, ?, ?, 'terms-enc', ?, ?)", id, scope, orgID, teamID, version, deletedAt)
+		}
+		const gone = "2020-01-01T00:00:00Z"
+		policy("pii-live", "org", liveOrg.ID, nil, nil, 4)
+		policy("pii-live-deleted", "org", liveOrg.ID, nil, gone, 2)
+		policy("pii-live-team", "team", liveOrg.ID, liveTeam.ID, nil, 1)
+		// Deleting a team leaves its policy; the org is still live.
+		policy("pii-dead-team", "team", liveOrg.ID, deadTeam.ID, nil, 1)
+		policy("pii-dead", "org", deadOrg.ID, nil, nil, 3)
+		policy("pii-dead-deleted", "org", deadOrg.ID, nil, gone, 2)
+		policy("pii-dead-org-team", "team", deadOrg.ID, deadOrgTeam.ID, nil, 1)
 
 		// Earlier versions only marked the parent.
 		const old = "2020-01-01 00:00:00"
@@ -240,6 +262,12 @@ func TestMigration0038_CleansUpAfterDeletions(t *testing.T) {
 			row["oauth_client_secret_enc"] = null
 		}
 		removed := append(slices.Clone(orphans), deletedBefore...)
+		for table, key := range map[string]string{"mcp_user_tokens": "token-deaduser", "mcp_oauth_states": "state-deaduser"} {
+			if _, ok := want[table][key]; !ok {
+				t.Fatalf("%s: %s was not seeded", table, key)
+			}
+			delete(want[table], key)
+		}
 		for _, table := range []string{"mcp_user_tokens", "mcp_oauth_states", "mcp_oauth_clients", "mcp_server_tools"} {
 			before := len(want[table])
 			maps.DeleteFunc(want[table], func(_ string, row map[string]string) bool {
@@ -257,6 +285,26 @@ func TestMigration0038_CleansUpAfterDeletions(t *testing.T) {
 		if len(want["org_sso_config"]) != 1 || len(want["budget_alert_channels"]) != 2 {
 			t.Fatalf("kept %d SSO configs and %d channels, want 1 and 2",
 				len(want["org_sso_config"]), len(want["budget_alert_channels"]))
+		}
+		for _, id := range []string{"pii-dead", "pii-dead-deleted", "pii-dead-org-team"} {
+			if _, ok := want["pii_policies"][id]; !ok {
+				t.Fatalf("policy %s was not seeded", id)
+			}
+			delete(want["pii_policies"], id)
+		}
+		// The versions of the removed rows are carried over.
+		recorded := 0
+		for key, row := range got["settings"] {
+			if row["key"] == "string:"+piiRemovedVersionsKey {
+				recorded++
+				if row["value"] != "string:6" {
+					t.Errorf("removed versions = %s, want 6", row["value"])
+				}
+				want["settings"][key] = row
+			}
+		}
+		if recorded != 1 {
+			t.Errorf("%d removed versions rows, want 1", recorded)
 		}
 		diffSnapshots(t, want, got)
 

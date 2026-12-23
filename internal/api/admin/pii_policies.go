@@ -817,7 +817,7 @@ func (h *Handler) piiWriteFailure(c fiber.Ctx, op, id string, err error) (int, s
 	switch {
 	case errors.Is(err, db.ErrConflict):
 		return fiber.StatusConflict, "pii_policy_conflict", piiConflictMessage
-	case errors.Is(err, db.ErrForeignKey):
+	case errors.Is(err, db.ErrForeignKey), errors.Is(err, db.ErrNotFound):
 		return fiber.StatusNotFound, "not_found", "organization or team not found"
 	}
 	h.Log.ErrorContext(c.Context(), op, slog.String("id", id), slog.String("error", err.Error()))

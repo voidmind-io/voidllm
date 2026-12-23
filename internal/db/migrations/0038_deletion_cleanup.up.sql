@@ -34,10 +34,34 @@ WHERE server_id IN (SELECT id FROM mcp_servers WHERE deleted_at IS NOT NULL);
 DELETE FROM mcp_server_tools
 WHERE server_id IN (SELECT id FROM mcp_servers WHERE deleted_at IS NOT NULL);
 
+-- Sign-ins of deleted users on servers that stay.
+DELETE FROM mcp_user_tokens
+WHERE user_id IN (SELECT id FROM users WHERE deleted_at IS NOT NULL);
+
+DELETE FROM mcp_oauth_states
+WHERE user_id IN (SELECT id FROM users WHERE deleted_at IS NOT NULL);
+
 -- SSO configurations (with their client secret) and alert channels (with their
 -- destination and signing secret) of deleted organizations.
 DELETE FROM org_sso_config
 WHERE org_id IN (SELECT id FROM organizations WHERE deleted_at IS NOT NULL);
 
 DELETE FROM budget_alert_channels
+WHERE org_id IN (SELECT id FROM organizations WHERE deleted_at IS NOT NULL);
+
+-- PII policies of deleted orgs, org and team scope, with their term lists. The
+-- policy cache orders its reads by the sum of all policy versions, so the sum
+-- of the removed versions is kept in settings.
+INSERT INTO settings (key, value)
+SELECT 'pii_policy_removed_versions', CAST(removed.total AS TEXT)
+FROM (
+    SELECT SUM(version) AS total FROM pii_policies
+    WHERE org_id IN (SELECT id FROM organizations WHERE deleted_at IS NOT NULL)
+) AS removed
+WHERE removed.total IS NOT NULL
+ON CONFLICT (key) DO UPDATE SET
+    value = CAST(CAST(settings.value AS BIGINT) + CAST(excluded.value AS BIGINT) AS TEXT),
+    updated_at = CURRENT_TIMESTAMP;
+
+DELETE FROM pii_policies
 WHERE org_id IN (SELECT id FROM organizations WHERE deleted_at IS NOT NULL);

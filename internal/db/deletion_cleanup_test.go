@@ -107,9 +107,10 @@ func TestDeleteOrg_RemovesEverythingWithSecrets(t *testing.T) {
 		}
 		early := add(orgScopedMCPParams("early", f.org.ID))
 		// Deleted by an earlier version, which left the dependent rows.
-		mustExec(t, d, "UPDATE mcp_servers SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", early.ID)
-		other := add(orgScopedMCPParams("other", f.otherOrg.ID))
-		global := add(defaultMCPParams("global"))
+		mustExec(t, d, "UPDATE mcp_servers SET deleted_at = CURRENT_TIMESTAMP, is_active = 0 WHERE id = ?", early.ID)
+		// Their pending sign-ins were started from the other org.
+		other := credentialedMCPServer(t, d, orgScopedMCPParams("other", f.otherOrg.ID), f.owner.ID, f.otherOrg.ID)
+		global := credentialedMCPServer(t, d, defaultMCPParams("global"), f.owner.ID, f.otherOrg.ID)
 
 		for i, orgID := range []string{f.org.ID, f.otherOrg.ID} {
 			if _, err := d.UpsertOrgSSOConfig(ctx, orgID, UpsertOrgSSOParams{
@@ -131,9 +132,7 @@ func TestDeleteOrg_RemovesEverythingWithSecrets(t *testing.T) {
 		for _, s := range removed {
 			assertServerRemoved(t, d, s.ID)
 		}
-		if n := mcpOAuthRows(t, d, early.ID); n != 0 {
-			t.Errorf("earlier deleted server keeps %d OAuth rows", n)
-		}
+		assertServerRemoved(t, d, early.ID)
 		assertServerUntouched(t, d, other.ID)
 		assertServerUntouched(t, d, global.ID)
 		for _, table := range []string{"org_sso_config", "budget_alert_channels"} {
@@ -312,6 +311,36 @@ func TestCreateMCPServer_ConcurrentOrgDeletion(t *testing.T) {
 	})
 }
 
+// runBlocked starts first, which stops at the lock taken by hold, then second,
+// which must wait for first, and releases the lock. PostgreSQL only.
+func runBlocked(t *testing.T, ctx context.Context, d *DB, hold string, first, second func() error) (firstErr, secondErr error) {
+	t.Helper()
+	firstDone, secondDone := make(chan error, 1), make(chan error, 1)
+	err := d.WithTx(ctx, func(tx Querier) error {
+		if _, err := tx.ExecContext(ctx, hold); err != nil {
+			return err
+		}
+		var holder int
+		if err := tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&holder); err != nil {
+			return err
+		}
+		go func() { firstDone <- first() }()
+		firstPID, err := awaitWaiter(ctx, d, holder, firstDone)
+		if err != nil {
+			return fmt.Errorf("first operation: %w", err)
+		}
+		go func() { secondDone <- second() }()
+		if _, err := awaitWaiter(ctx, d, firstPID, secondDone); err != nil {
+			return fmt.Errorf("second operation: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("holding transaction: %v", err)
+	}
+	return <-firstDone, <-secondDone
+}
+
 // On PostgreSQL DeleteOrg and a create in the same org exclude each other in
 // either order, see TestPostgresTeamDeleteAndMCPServerCreate.
 func TestPostgresOrgDeleteAndMCPServerCreate(t *testing.T) {
@@ -322,41 +351,13 @@ func TestPostgresOrgDeleteAndMCPServerCreate(t *testing.T) {
 	}
 	d := openMigratedPostgresDB(t, dsn)
 
-	run := func(t *testing.T, ctx context.Context, hold string, first, second func() error) (error, error) {
-		t.Helper()
-		firstDone, secondDone := make(chan error, 1), make(chan error, 1)
-		err := d.WithTx(ctx, func(tx Querier) error {
-			if _, err := tx.ExecContext(ctx, hold); err != nil {
-				return err
-			}
-			var holder int
-			if err := tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&holder); err != nil {
-				return err
-			}
-			go func() { firstDone <- first() }()
-			firstPID, err := awaitWaiter(ctx, d, holder, firstDone)
-			if err != nil {
-				return fmt.Errorf("first operation: %w", err)
-			}
-			go func() { secondDone <- second() }()
-			if _, err := awaitWaiter(ctx, d, firstPID, secondDone); err != nil {
-				return fmt.Errorf("second operation: %w", err)
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("holding transaction: %v", err)
-		}
-		return <-firstDone, <-secondDone
-	}
-
 	t.Run("delete first", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		org := mustCreateOrgForMCP(t, d, "org-delete-first")
 		existing := mustCreateMCPServer(t, d, orgScopedMCPParams("existing", org.ID))
 		// The lock on the server row stops the delete after its org update.
-		deleteErr, createErr := run(t, ctx,
+		deleteErr, createErr := runBlocked(t, ctx, d,
 			"SELECT id FROM mcp_servers WHERE id = '"+existing.ID+"' FOR UPDATE",
 			func() error { _, err := d.DeleteOrg(ctx, org.ID); return err },
 			func() error { _, err := d.CreateMCPServer(ctx, orgScopedMCPParams("late", org.ID)); return err })
@@ -375,7 +376,7 @@ func TestPostgresOrgDeleteAndMCPServerCreate(t *testing.T) {
 		var created *MCPServer
 		var deleted []MCPServer
 		// The table lock stops the create at its insert, after it locked the org.
-		createErr, deleteErr := run(t, ctx,
+		createErr, deleteErr := runBlocked(t, ctx, d,
 			"LOCK TABLE mcp_servers IN SHARE MODE",
 			func() (err error) {
 				created, err = d.CreateMCPServer(ctx, orgScopedMCPParams("early", org.ID))

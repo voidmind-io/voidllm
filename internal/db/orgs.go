@@ -330,7 +330,8 @@ func (d *DB) UpdateOrg(ctx context.Context, id string, params UpdateOrgParams) (
 // slug column is mangled with a tombstone suffix so its value is freed for
 // reuse immediately; see StripTombstone and #172. In the same transaction it
 // deletes the org's MCP servers (org, team and personal) and permanently
-// removes its SSO configuration and budget alert channels. It returns the
+// removes its SSO configuration, budget alert channels and PII policies with
+// their term lists. It returns the
 // deleted MCP servers as they were before the delete.
 // It returns ErrNotFound if the organization does not exist or is already deleted.
 // It returns ErrConflict when a legacy row occupies the tombstone value; rename that row to resolve.
@@ -356,6 +357,9 @@ func (d *DB) DeleteOrg(ctx context.Context, id string) ([]MCPServer, error) {
 		servers, err = d.deleteOrgMCPServers(ctx, q, id)
 		if err != nil {
 			return err
+		}
+		if err := d.deleteOrgPIIPolicies(ctx, q, id); err != nil {
+			return fmt.Errorf("delete pii_policies: %w", err)
 		}
 		// Both tables hold secrets that nothing can use after the org is gone.
 		for _, table := range []string{"org_sso_config", "budget_alert_channels"} {

@@ -91,7 +91,7 @@ The `description` is a JSON document built from the stored policy before and aft
 - **Organization policy:** all settings count, on top of the global configuration, also while the filter is off for the organization, because a team can switch it on and then inherits them.
 - **Team policy:** nothing inherits from a team, so the filter switch decides first. Off before and after is `none`, whatever else changed. Switched off is `loosened` and switched on is `tightened`, whatever else changed. While it stays on, the settings are compared. The organization policy is the one the write itself saw.
 
-`direction` judges the settings, not the installation: a threshold or the context rule counts although no name recognition model may be installed to act on it. It is the direction of the change for the scope that was written, at the time of the write. Deleting a team or organization removes its policies without a `pii_policy` entry; the deletion itself is recorded.
+`direction` judges the settings, not the installation: a threshold or the context rule counts although no name recognition model may be installed to act on it. It is the direction of the change for the scope that was written, at the time of the write. Deleting a team or organization ends its policies without a `pii_policy` entry; the deletion itself is recorded. The policies of a deleted organization are removed from the database, the policy of a deleted team stays stored but no longer applies.
 
 ## What's NOT Logged
 

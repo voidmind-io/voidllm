@@ -420,7 +420,7 @@ func (d *DB) lockLiveParent(ctx context.Context, q Querier, table, id string) er
 // verifyMCPServerOwner runs inside the creating transaction. It checks that
 // the org still allows personal servers and that the owner exists, is not
 // soft-deleted, and is a member of the server's org. A personal server carries
-// no team. On PostgreSQL the membership and user rows are locked FOR SHARE until the
+// no team. On PostgreSQL the user and membership rows are locked FOR SHARE until the
 // transaction ends, so a concurrent membership removal or user deletion either
 // completes first (and this create fails) or waits for this create to commit
 // and then deactivates the new server (see deletePersonalMCPServers).
@@ -444,14 +444,11 @@ func (d *DB) verifyMCPServerOwner(ctx context.Context, q Querier, params CreateM
 		return fmt.Errorf("org %s: %w", *params.OrgID, ErrPersonalServersDisabled)
 	}
 
-	query := "SELECT 1 FROM org_memberships m JOIN users u ON u.id = m.user_id" +
-		" WHERE m.user_id = " + p(1) + " AND m.org_id = " + p(2) + " AND u.deleted_at IS NULL"
-	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
-		query += " FOR SHARE OF m, u"
+	err = d.lockSharedUser(ctx, q, *params.OwnerUserID)
+	if err == nil {
+		err = d.lockLiveMembership(ctx, q, *params.OwnerUserID, *params.OrgID)
 	}
-	var one int
-	err = q.QueryRowContext(ctx, query, *params.OwnerUserID, *params.OrgID).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, ErrNotFound) {
 		return fmt.Errorf("owner %s is not a member of org %s: %w", *params.OwnerUserID, *params.OrgID, ErrInvalidOwner)
 	}
 	if err != nil {
@@ -462,8 +459,9 @@ func (d *DB) verifyMCPServerOwner(ctx context.Context, q Querier, params CreateM
 
 // deleteOrgMCPServers removes every MCP server of orgID (org, team and
 // personal) using q, in the transaction that deletes the org, and returns the
-// removed servers as they were before. Tokens, pending states and registered
-// clients of servers of the org that were deleted earlier go as well.
+// removed servers as they were before. Credentials, tokens, pending states and
+// registered clients of servers of the org that were deleted earlier go as
+// well, and so do sign-ins started from the org for a global server.
 func (d *DB) deleteOrgMCPServers(ctx context.Context, q Querier, orgID string) ([]MCPServer, error) {
 	where := "org_id = " + d.dialect.Placeholder(1)
 	args := []any{orgID}
@@ -476,6 +474,13 @@ func (d *DB) deleteOrgMCPServers(ctx context.Context, q Querier, orgID string) (
 			"DELETE FROM "+table+" WHERE server_id IN (SELECT id FROM mcp_servers WHERE "+where+")", orgID); err != nil {
 			return nil, fmt.Errorf("delete %s of org %s: %w", table, orgID, translateError(err))
 		}
+	}
+	if _, err := q.ExecContext(ctx,
+		"UPDATE mcp_servers SET auth_token_enc = NULL, oauth_client_secret_enc = NULL WHERE "+where, orgID); err != nil {
+		return nil, fmt.Errorf("clear mcp server credentials of org %s: %w", orgID, translateError(err))
+	}
+	if _, err := q.ExecContext(ctx, "DELETE FROM mcp_oauth_states WHERE org_id = "+d.dialect.Placeholder(1), orgID); err != nil {
+		return nil, fmt.Errorf("delete mcp oauth states of org %s: %w", orgID, translateError(err))
 	}
 	return servers, nil
 }
@@ -557,13 +562,18 @@ func (d *DB) deletePersonalMCPServers(ctx context.Context, q Querier, userID, or
 	if orgID != "" {
 		scope := " AND server_id IN (SELECT id FROM mcp_servers WHERE org_id = " + p(2) + ")"
 		tokenQuery += scope
-		stateQuery += scope
 		tokenArgs = append(tokenArgs, orgID)
+	}
+	stateArgs := []any{userID}
+	if orgID != "" {
+		// Also sign-ins started from this org for a global server.
+		stateQuery += " AND (org_id = " + p(2) + " OR server_id IN (SELECT id FROM mcp_servers WHERE org_id = " + p(3) + "))"
+		stateArgs = append(stateArgs, orgID, orgID)
 	}
 	if _, err := q.ExecContext(ctx, tokenQuery, tokenArgs...); err != nil {
 		return nil, fmt.Errorf("delete mcp user tokens of user %s: %w", userID, translateError(err))
 	}
-	if _, err := q.ExecContext(ctx, stateQuery, tokenArgs...); err != nil {
+	if _, err := q.ExecContext(ctx, stateQuery, stateArgs...); err != nil {
 		return nil, fmt.Errorf("delete mcp oauth states of user %s: %w", userID, translateError(err))
 	}
 	return servers, nil

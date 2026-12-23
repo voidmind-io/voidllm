@@ -707,6 +707,19 @@ func TestPIIPolicy_DeleteOrgAndTeamRefreshCache(t *testing.T) {
 	if f.cache.Resolve(f.org.ID, "", true).Enabled {
 		t.Error("deleting an org must drop its policy from the cache")
 	}
+
+	// The rows of the deleted org are gone for good. The cache must still
+	// accept what is written afterwards.
+	other := mustCreateOrg(t, f.database, "After", "pii-after-delete")
+	path := "/api/v1/orgs/" + other.ID + "/pii-policy"
+	// The deletion reloaded the key cache, which drops test keys.
+	admin := addTestKeyInfo(t, f.keyCache, auth.KeyInfo{KeyType: keygen.KeyTypeUser, Role: auth.RoleSystemAdmin, ID: "after", OrgID: other.ID})
+	if status, _, raw := f.call(t, "PUT", path, admin, map[string]any{"enabled": true}); status != 200 {
+		t.Fatalf("put for another org: %d %s", status, raw)
+	}
+	if !f.cache.Resolve(other.ID, "", true).Enabled {
+		t.Errorf("a policy written after an org deletion must reach the cache: %s", f.logs.String())
+	}
 }
 
 func TestPIIPolicy_DeletePolicyOfDeletedOrg(t *testing.T) {

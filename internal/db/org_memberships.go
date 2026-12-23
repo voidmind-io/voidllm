@@ -272,6 +272,16 @@ func (d *DB) DeleteOrgMembership(ctx context.Context, id string) ([]string, []MC
 			"SELECT org_id, user_id FROM org_memberships WHERE id = "+p(1), id).Scan(&orgID, &userID); err != nil {
 			return translateError(err)
 		}
+		// The user row first, see the lock order in mcp_user_oauth.go. A
+		// deleted user's memberships can still be removed.
+		lockUser := "SELECT 1 FROM users WHERE id = " + p(1)
+		if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+			lockUser += " FOR SHARE"
+		}
+		var one int
+		if err := q.QueryRowContext(ctx, lockUser, userID).Scan(&one); err != nil {
+			return translateError(err)
+		}
 
 		result, err := q.ExecContext(ctx, "DELETE FROM org_memberships WHERE id = "+p(1), id)
 		if err != nil {

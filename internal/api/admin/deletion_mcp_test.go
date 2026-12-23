@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,5 +143,43 @@ func TestDeletion_RemovesMCPServers(t *testing.T) {
 				t.Errorf("no audit entry for %v", want)
 			}
 		})
+	}
+}
+
+// TestOAuthCallback_MembershipRemovedDuringExchange removes the membership
+// while the authorization server answers the code exchange.
+func TestOAuthCallback_MembershipRemovedDuringExchange(t *testing.T) {
+	t.Parallel()
+	f := newOAuthFixture(t, "TestOAuthCallback_MembershipRemoved")
+	ctx := context.Background()
+	srv := f.addServer(t, "leaving", nil)
+	memberships, err := f.database.ListOrgMemberships(ctx, f.org1.ID, "", 50)
+	if err != nil {
+		t.Fatalf("list memberships: %v", err)
+	}
+	f.world.as.Config.Handler = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			for _, m := range memberships {
+				if m.UserID == f.owner.ID {
+					if _, _, err := f.database.DeleteOrgMembership(r.Context(), m.ID); err != nil {
+						t.Errorf("delete membership: %v", err)
+					}
+				}
+			}
+		}
+		f.world.serveAS(rw, r)
+	})
+
+	authURL, cookies, status := f.connect(t, f.ownerKey, srv.ID)
+	if status != fiber.StatusOK {
+		t.Fatalf("connect status = %d", status)
+	}
+	resp := f.callback(t, f.browse(t, authURL, "leaver"), cookies)
+	defer func() { _ = resp.Body.Close() }()
+	if loc := resp.Header.Get("Location"); !strings.Contains(loc, "code=server_unavailable") {
+		t.Errorf("callback location = %q, want code=server_unavailable", loc)
+	}
+	if _, err := f.database.GetMCPUserToken(ctx, srv.ID, f.owner.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("token of the removed member: err = %v, want ErrNotFound", err)
 	}
 }
