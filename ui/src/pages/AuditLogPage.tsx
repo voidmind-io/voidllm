@@ -36,27 +36,53 @@ const RANGE_LABELS: Record<TimeRange, string> = {
   all: 'All time',
 }
 
-const RESOURCE_TYPE_OPTIONS = [
-  { value: '', label: 'All Resources' },
+// The values the backend writes: the route map and verbs of the audit
+// middleware, and the entries that handlers write themselves.
+const RESOURCE_TYPES = [
   { value: 'org', label: 'Org' },
   { value: 'team', label: 'Team' },
   { value: 'user', label: 'User' },
+  { value: 'membership', label: 'Membership' },
+  { value: 'invite', label: 'Invite' },
   { value: 'key', label: 'Key' },
-  { value: 'model', label: 'Model' },
   { value: 'service_account', label: 'Service Account' },
+  { value: 'model', label: 'Model' },
+  { value: 'deployment', label: 'Deployment' },
+  { value: 'model_alias', label: 'Model Alias' },
+  { value: 'model_access', label: 'Model Access' },
+  { value: 'mcp_server', label: 'MCP Server' },
+  { value: 'mcp_access', label: 'MCP Access' },
+  { value: 'mcp_oauth_connection', label: 'MCP Sign-in' },
   { value: 'pii_policy', label: 'PII Policy' },
+  { value: 'budget_alert', label: 'Budget Alert' },
+  { value: 'sso_config', label: 'SSO Config' },
+  { value: 'license', label: 'License' },
+  { value: 'session', label: 'Session' },
 ]
 
-const ACTION_OPTIONS = [
-  { value: '', label: 'All Actions' },
-  { value: 'create', label: 'Create' },
-  { value: 'update', label: 'Update' },
-  { value: 'delete', label: 'Delete' },
-  { value: 'revoke', label: 'Revoke' },
-  { value: 'activate', label: 'Activate' },
-  { value: 'deactivate', label: 'Deactivate' },
-  { value: 'login', label: 'Login' },
+type BadgeVariant = NonNullable<BadgeProps['variant']>
+
+const ACTIONS: { value: string; label: string; badge: BadgeVariant }[] = [
+  { value: 'create', label: 'Create', badge: 'success' },
+  { value: 'user_created', label: 'User Created', badge: 'success' },
+  { value: 'update', label: 'Update', badge: 'info' },
+  { value: 'delete', label: 'Delete', badge: 'error' },
+  { value: 'rotate', label: 'Rotate', badge: 'warning' },
+  { value: 'revoke', label: 'Revoke', badge: 'warning' },
+  { value: 'activate', label: 'Activate', badge: 'success' },
+  { value: 'deactivate', label: 'Deactivate', badge: 'muted' },
+  { value: 'login', label: 'Login', badge: 'default' },
+  { value: 'login_failed', label: 'Login Failed', badge: 'error' },
+  { value: 'logout', label: 'Logout', badge: 'muted' },
+  { value: 'password_change', label: 'Password Change', badge: 'info' },
+  { value: 'connect', label: 'Connect', badge: 'success' },
+  { value: 'disconnect', label: 'Disconnect', badge: 'muted' },
+  { value: 'refresh_failed', label: 'Sign-in Refresh Failed', badge: 'error' },
 ]
+
+const RESOURCE_TYPE_OPTIONS = [{ value: '', label: 'All Resources' }, ...RESOURCE_TYPES]
+
+const ACTION_OPTIONS = [{ value: '', label: 'All Actions' }, ...ACTIONS]
 
 const PAGE_SIZE_OPTIONS = [
   { value: '25', label: '25 / page' },
@@ -102,20 +128,9 @@ function IconActivity() {
 // Badge helpers
 // ---------------------------------------------------------------------------
 
-type BadgeVariant = NonNullable<BadgeProps['variant']>
-
-const ACTION_BADGE: Record<string, BadgeVariant> = {
-  create: 'success',
-  update: 'info',
-  delete: 'error',
-  revoke: 'warning',
-  activate: 'success',
-  deactivate: 'muted',
-  login: 'default',
-}
-
-function actionBadgeVariant(action: string): BadgeVariant {
-  return ACTION_BADGE[action.toLowerCase()] ?? 'muted'
+// Values this page does not know are shown as the API sends them.
+function resourceTypeLabel(resourceType: string): string {
+  return RESOURCE_TYPES.find((r) => r.value === resourceType)?.label ?? resourceType
 }
 
 function statusBadgeVariant(code: number): BadgeVariant {
@@ -155,18 +170,17 @@ const columns: Column<AuditEvent>[] = [
   {
     key: 'action',
     header: 'Action',
-    render: (row) => (
-      <Badge variant={actionBadgeVariant(row.action)}>
-        {row.action}
-      </Badge>
-    ),
+    render: (row) => {
+      const known = ACTIONS.find((a) => a.value === row.action)
+      return <Badge variant={known?.badge ?? 'muted'}>{known?.label ?? row.action}</Badge>
+    },
   },
   {
     key: 'resource_type',
     header: 'Resource',
     render: (row) => (
       <Badge variant="muted">
-        {row.resource_type}
+        {resourceTypeLabel(row.resource_type)}
       </Badge>
     ),
   },
