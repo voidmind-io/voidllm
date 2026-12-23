@@ -526,7 +526,7 @@ func (h *Handler) DeleteUser(c fiber.Ctx) error {
 
 	id := c.Params("user_id")
 
-	hashes, err := h.DB.DeleteUserAndCleanup(c.Context(), id)
+	hashes, servers, err := h.DB.DeleteUserAndCleanup(c.Context(), id)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "user not found")
@@ -545,12 +545,13 @@ func (h *Handler) DeleteUser(c fiber.Ctx) error {
 	for _, keyHash := range hashes {
 		h.KeyCache.Delete(keyHash)
 	}
-	// The user's personal MCP servers were removed with the user.
-	h.refreshMCPCaches(c.Context())
+	h.auditServersDeleted(c, "removed_with_user", id, servers)
 	if h.Redis != nil && len(hashes) > 0 {
 		go h.publishKeyInvalidations("delete user", hashes)
 	}
 	h.refreshKeyCaches(c.Context(), "delete user", auth.KeyInvalidationReload)
+	// The user's personal MCP servers were removed with the user.
+	h.afterMCPServersDeleted(c.Context(), servers...)
 
 	return c.SendStatus(fiber.StatusNoContent)
 }

@@ -1062,7 +1062,7 @@ func TestDeleteUserAndCleanup(t *testing.T) {
 		teamKey := mk("team_key", nil)
 		otherKey := mk("user_key", &other.ID)
 
-		hashes, err := d.DeleteUserAndCleanup(ctx, user.ID)
+		hashes, _, err := d.DeleteUserAndCleanup(ctx, user.ID)
 		if err != nil {
 			t.Fatalf("DeleteUserAndCleanup: %v", err)
 		}
@@ -1106,7 +1106,7 @@ func TestDeleteUserAndCleanup(t *testing.T) {
 			t.Errorf("GetUser after delete err = %v, want ErrNotFound", err)
 		}
 
-		if _, err := d.DeleteUserAndCleanup(ctx, user.ID); !errors.Is(err, ErrNotFound) {
+		if _, _, err := d.DeleteUserAndCleanup(ctx, user.ID); !errors.Is(err, ErrNotFound) {
 			t.Errorf("second delete err = %v, want ErrNotFound", err)
 		}
 	})
@@ -1119,7 +1119,7 @@ func TestCreateSessionKey_RefusesDeletedUser(t *testing.T) {
 		org := mustCreateOrg(t, d, CreateOrgParams{Name: "O", Slug: "session-deleted-org"})
 		live := mustCreateUser(t, d, CreateUserParams{Email: "session-live@example.com", DisplayName: "L"})
 		gone := mustCreateUser(t, d, CreateUserParams{Email: "session-gone@example.com", DisplayName: "G"})
-		if _, err := d.DeleteUserAndCleanup(ctx, gone.ID); err != nil {
+		if _, _, err := d.DeleteUserAndCleanup(ctx, gone.ID); err != nil {
 			t.Fatalf("DeleteUserAndCleanup: %v", err)
 		}
 

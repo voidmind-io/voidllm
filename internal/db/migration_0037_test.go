@@ -92,7 +92,7 @@ func TestMigration0037_PromotesLegacyOrgTeamAdmins(t *testing.T) {
 		if _, err := d.DeleteTeam(ctx, gone.ID); err != nil {
 			t.Fatalf("DeleteTeam: %v", err)
 		}
-		if err := d.DeleteOrg(ctx, deadOrg.ID); err != nil {
+		if _, err := d.DeleteOrg(ctx, deadOrg.ID); err != nil {
 			t.Fatalf("DeleteOrg: %v", err)
 		}
 

@@ -309,7 +309,8 @@ func (d *DB) UpdateTeam(ctx context.Context, id string, params UpdateTeamParams)
 }
 
 // DeleteTeam soft-deletes an active team by setting deleted_at, together with
-// the team's MCP servers, in one transaction. The slug column is mangled with a
+// the team's MCP servers, and empties its PII policies (see emptyPIIPolicies),
+// in one transaction. The slug column is mangled with a
 // tombstone suffix so its value is freed for reuse immediately; see
 // StripTombstone and #172. It returns the deleted MCP servers as they were
 // before the delete.
@@ -338,8 +339,15 @@ func (d *DB) DeleteTeam(ctx context.Context, id string) ([]MCPServer, error) {
 		if n == 0 {
 			return ErrNotFound
 		}
-		servers, err = d.deleteTeamMCPServers(ctx, q, id)
-		return err
+		where := "team_id = " + p(1)
+		servers, err = d.deleteMCPServers(ctx, q, where, []any{id}, where, []any{id})
+		if err != nil {
+			return err
+		}
+		if err := d.emptyPIIPolicies(ctx, q, "team_id", id); err != nil {
+			return fmt.Errorf("empty pii_policies: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("DeleteTeam %s: %w", id, err)

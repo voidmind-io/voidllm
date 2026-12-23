@@ -192,7 +192,7 @@ func TestGetOrg(t *testing.T) {
 			setup: func(t *testing.T, d *DB) string {
 				t.Helper()
 				org := mustCreateOrg(t, d, CreateOrgParams{Name: "Gone Org", Slug: "gone-org"})
-				if err := d.DeleteOrg(context.Background(), org.ID); err != nil {
+				if _, err := d.DeleteOrg(context.Background(), org.ID); err != nil {
 					t.Fatalf("DeleteOrg(): %v", err)
 				}
 				return org.ID
@@ -325,7 +325,7 @@ func TestListOrgs_ExcludesSoftDeleted(t *testing.T) {
 	live := mustCreateOrg(t, d, CreateOrgParams{Name: "Live", Slug: "live-org"})
 	gone := mustCreateOrg(t, d, CreateOrgParams{Name: "Gone", Slug: "gone-org-list"})
 
-	if err := d.DeleteOrg(ctx, gone.ID); err != nil {
+	if _, err := d.DeleteOrg(ctx, gone.ID); err != nil {
 		t.Fatalf("DeleteOrg(): %v", err)
 	}
 
@@ -349,7 +349,7 @@ func TestListOrgs_IncludesSoftDeleted(t *testing.T) {
 	mustCreateOrg(t, d, CreateOrgParams{Name: "Live", Slug: "incl-live-org"})
 	gone := mustCreateOrg(t, d, CreateOrgParams{Name: "Gone", Slug: "incl-gone-org"})
 
-	if err := d.DeleteOrg(ctx, gone.ID); err != nil {
+	if _, err := d.DeleteOrg(ctx, gone.ID); err != nil {
 		t.Fatalf("DeleteOrg(): %v", err)
 	}
 
@@ -454,7 +454,7 @@ func TestUpdateOrg(t *testing.T) {
 			setup: func(t *testing.T, d *DB) *Org {
 				t.Helper()
 				org := mustCreateOrg(t, d, CreateOrgParams{Name: "Deleted Org", Slug: "deleted-org-upd"})
-				if err := d.DeleteOrg(context.Background(), org.ID); err != nil {
+				if _, err := d.DeleteOrg(context.Background(), org.ID); err != nil {
 					t.Fatalf("DeleteOrg(): %v", err)
 				}
 				return org
@@ -577,7 +577,7 @@ func TestDeleteOrg(t *testing.T) {
 			setup: func(t *testing.T, d *DB) string {
 				t.Helper()
 				org := mustCreateOrg(t, d, CreateOrgParams{Name: "Double Delete", Slug: "double-delete"})
-				if err := d.DeleteOrg(context.Background(), org.ID); err != nil {
+				if _, err := d.DeleteOrg(context.Background(), org.ID); err != nil {
 					t.Fatalf("first DeleteOrg(): %v", err)
 				}
 				return org.ID
@@ -592,7 +592,7 @@ func TestDeleteOrg(t *testing.T) {
 			d := openMigratedDB(t)
 
 			id := tc.setup(t, d)
-			err := d.DeleteOrg(context.Background(), id)
+			_, err := d.DeleteOrg(context.Background(), id)
 
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("DeleteOrg() error = %v, wantErr %v", err, tc.wantErr)

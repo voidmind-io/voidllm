@@ -587,7 +587,7 @@ func TestListOrgs_IncludeDeleted_SystemAdmin(t *testing.T) {
 	toDelete := mustCreateOrg(t, database, "Deleted Org", "deleted-org")
 
 	// Soft-delete the second org directly via DB.
-	if err := database.DeleteOrg(context.Background(), toDelete.ID); err != nil {
+	if _, err := database.DeleteOrg(context.Background(), toDelete.ID); err != nil {
 		t.Fatalf("DeleteOrg: %v", err)
 	}
 
@@ -641,7 +641,7 @@ func TestListOrgs_IncludeDeleted_NonAdmin_Ignored(t *testing.T) {
 	ownOrg := mustCreateOrg(t, database, "My Visible Org", "visible-org")
 	toDelete := mustCreateOrg(t, database, "Hidden Org", "hidden-org")
 
-	if err := database.DeleteOrg(context.Background(), toDelete.ID); err != nil {
+	if _, err := database.DeleteOrg(context.Background(), toDelete.ID); err != nil {
 		t.Fatalf("DeleteOrg: %v", err)
 	}
 

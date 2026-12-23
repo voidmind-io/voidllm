@@ -84,7 +84,7 @@ func TestListOrgs_IncludeDeleted_StripsTombstoneFromSlug(t *testing.T) {
 	testKey := addTestKey(t, keyCache, auth.RoleSystemAdmin, "")
 
 	org := mustCreateOrg(t, database, "Strip Me Org", "strip-me-org")
-	if err := database.DeleteOrg(context.Background(), org.ID); err != nil {
+	if _, err := database.DeleteOrg(context.Background(), org.ID); err != nil {
 		t.Fatalf("DeleteOrg(): %v", err)
 	}
 

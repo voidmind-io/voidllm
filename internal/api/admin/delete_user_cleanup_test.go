@@ -100,7 +100,7 @@ func TestLogin_DeletedUserGetsNoSession(t *testing.T) {
 	const email = "login-deleted@example.com"
 	app, database, _ := setupTestApp(t, "file:TestLogin_DeletedUser?mode=memory&cache=private")
 	user := setupLocalUser(t, database, "login-deleted-org", email, "Deleted Login", "hunter2batteries")
-	if _, err := database.DeleteUserAndCleanup(context.Background(), user.ID); err != nil {
+	if _, _, err := database.DeleteUserAndCleanup(context.Background(), user.ID); err != nil {
 		t.Fatalf("DeleteUserAndCleanup: %v", err)
 	}
 	if got := doLoginStatus(t, app, email, "hunter2batteries"); got != fiber.StatusUnauthorized {

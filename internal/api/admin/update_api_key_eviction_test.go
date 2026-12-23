@@ -268,7 +268,7 @@ func TestUpdateAPIKey_NonCacheableRefreshEvictsFromCacheImmediately(t *testing.T
 	// Remove the membership directly in the DB, bypassing the admin DELETE
 	// endpoint entirely, so its own eviction logic does not run and the key
 	// remains cached.
-	if _, err := database.DeleteOrgMembership(ctx, membership.ID); err != nil {
+	if _, _, err := database.DeleteOrgMembership(ctx, membership.ID); err != nil {
 		t.Fatalf("DeleteOrgMembership: %v", err)
 	}
 

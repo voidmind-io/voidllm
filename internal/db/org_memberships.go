@@ -259,15 +259,36 @@ func (d *DB) UpdateOrgMembership(ctx context.Context, id string, params UpdateOr
 // with the user's team memberships in teams of that org and the user's active
 // user keys bound to those teams, all in one transaction. The last-admin rule
 // is not enforced here: only org admins remove org memberships. It returns the
-// key hashes of the revoked team-bound keys for cache eviction, or ErrNotFound
-// if no matching record exists.
-func (d *DB) DeleteOrgMembership(ctx context.Context, id string) ([]string, error) {
+// key hashes of the revoked team-bound keys for cache eviction and the deleted
+// personal MCP servers as they were before, or ErrNotFound if no matching
+// record exists.
+func (d *DB) DeleteOrgMembership(ctx context.Context, id string) ([]string, []MCPServer, error) {
 	p := d.dialect.Placeholder
 	var revoked []string
+	var servers []MCPServer
 	err := d.WithTx(ctx, func(q Querier) error {
 		var orgID, userID string
 		if err := q.QueryRowContext(ctx,
 			"SELECT org_id, user_id FROM org_memberships WHERE id = "+p(1), id).Scan(&orgID, &userID); err != nil {
+			return translateError(err)
+		}
+		// Teams, then the user, then the membership: see the lock order in
+		// mcp_user_oauth.go. A deleted user's memberships can still be removed.
+		teamIDs, err := d.teamIDsOfMember(ctx, q, userID, orgID)
+		if err != nil {
+			return err
+		}
+		for _, teamID := range teamIDs {
+			if err := d.lockTeam(ctx, q, teamID); err != nil {
+				return err
+			}
+		}
+		lockUser := "SELECT 1 FROM users WHERE id = " + p(1)
+		if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+			lockUser += " FOR SHARE"
+		}
+		var one int
+		if err := q.QueryRowContext(ctx, lockUser, userID).Scan(&one); err != nil {
 			return translateError(err)
 		}
 
@@ -290,12 +311,13 @@ func (d *DB) DeleteOrgMembership(ctx context.Context, id string) ([]string, erro
 		revoked = hashes
 
 		// The member's personal MCP servers in this org end with the membership.
-		return d.deletePersonalMCPServers(ctx, q, userID, orgID)
+		servers, err = d.deletePersonalMCPServers(ctx, q, userID, orgID)
+		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("DeleteOrgMembership %s: %w", id, err)
+		return nil, nil, fmt.Errorf("DeleteOrgMembership %s: %w", id, err)
 	}
-	return revoked, nil
+	return revoked, servers, nil
 }
 
 // scanOrgMembership scans a single org_memberships row returned by QueryRowContext.
@@ -343,12 +365,9 @@ func (d *DB) SummarizeOrgMemberships(ctx context.Context, orgID string) (*OrgMem
 	return &s, nil
 }
 
-// removeTeamMembershipsInOrg deletes the team memberships of userID in the
-// teams of orgID and soft-deletes the user's active user keys bound to those
-// teams, using q, and returns the key hashes of the revoked keys. The teams are
-// locked in ID order first, so the removal serializes with other changes to
-// their admins.
-func (d *DB) removeTeamMembershipsInOrg(ctx context.Context, q Querier, userID, orgID string) ([]string, error) {
+// teamIDsOfMember returns the ids of the teams of orgID that userID belongs to,
+// in id order.
+func (d *DB) teamIDsOfMember(ctx context.Context, q Querier, userID, orgID string) ([]string, error) {
 	p := d.dialect.Placeholder
 	rows, err := q.QueryContext(ctx,
 		"SELECT tm.team_id FROM team_memberships tm JOIN teams t ON t.id = tm.team_id"+
@@ -372,6 +391,20 @@ func (d *DB) removeTeamMembershipsInOrg(ctx context.Context, q Querier, userID, 
 	}
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("close team memberships: %w", err)
+	}
+	return teamIDs, nil
+}
+
+// removeTeamMembershipsInOrg deletes the team memberships of userID in the
+// teams of orgID and soft-deletes the user's active user keys bound to those
+// teams, using q, and returns the key hashes of the revoked keys. The teams are
+// locked in ID order first, so the removal serializes with other changes to
+// their admins.
+func (d *DB) removeTeamMembershipsInOrg(ctx context.Context, q Querier, userID, orgID string) ([]string, error) {
+	p := d.dialect.Placeholder
+	teamIDs, err := d.teamIDsOfMember(ctx, q, userID, orgID)
+	if err != nil {
+		return nil, err
 	}
 	var hashes []string
 	for _, teamID := range teamIDs {

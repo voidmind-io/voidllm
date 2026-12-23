@@ -252,6 +252,8 @@ func (h *Handler) CreateMyMCPServer(c fiber.Ctx) error {
 			return nil
 		case errors.Is(err, db.ErrConflict):
 			return apierror.Conflict(c, "you already have an MCP server with this alias")
+		case errors.Is(err, db.ErrNotFound):
+			return apierror.NotFound(c, "organization not found")
 		case errors.Is(err, db.ErrInvalidOwner):
 			return apierror.Forbidden(c, "caller is not a member of the organization")
 		case errors.Is(err, db.ErrPersonalServersDisabled):

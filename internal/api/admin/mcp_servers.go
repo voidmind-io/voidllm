@@ -869,6 +869,9 @@ func (h *Handler) CreateOrgMCPServer(c fiber.Ctx) error {
 		if errors.Is(err, db.ErrConflict) {
 			return apierror.Conflict(c, "an MCP server with this alias already exists")
 		}
+		if errors.Is(err, db.ErrNotFound) {
+			return apierror.NotFound(c, "organization not found")
+		}
 		return apierror.InternalError(c, "failed to create MCP server")
 	}
 
@@ -957,7 +960,7 @@ func (h *Handler) CreateTeamMCPServer(c fiber.Ctx) error {
 		if errors.Is(createErr, db.ErrConflict) {
 			return apierror.Conflict(c, "an MCP server with this alias already exists")
 		}
-		// The team was deleted after the permission check above.
+		// The team or its org was deleted after the permission check above.
 		if errors.Is(createErr, db.ErrNotFound) {
 			return apierror.NotFound(c, "team not found")
 		}
@@ -1611,6 +1614,34 @@ func (h *Handler) afterMCPServersDeleted(ctx context.Context, deleted ...db.MCPS
 			before := mcpServerScopeSnapshot(&deleted[i])
 			h.NotifyMCPServerScopeChange(&before, "")
 		}
+	}
+}
+
+// auditServersDeleted writes one audit entry for every MCP server removed
+// together with something else, with the actor and request id of the request
+// that removed it. reason names what was removed ("removed_with_team" and so
+// on) and reasonID is its id. Entries carry ids only. It does nothing while
+// audit logging is off.
+func (h *Handler) auditServersDeleted(c fiber.Ctx, reason, reasonID string, servers []db.MCPServer) {
+	if h.AuditLogger == nil {
+		return
+	}
+	actorID, actorType, actorKeyID := audit.Actor(auth.KeyInfoFromCtx(c))
+	for i := range servers {
+		h.AuditLogger.Log(audit.Event{
+			Timestamp:    time.Now().UTC(),
+			OrgID:        strPtrValue(servers[i].OrgID),
+			ActorID:      actorID,
+			ActorType:    actorType,
+			ActorKeyID:   actorKeyID,
+			Action:       "delete",
+			ResourceType: "mcp_server",
+			ResourceID:   servers[i].ID,
+			Description:  marshalDescription(map[string]string{reason: reasonID}),
+			IPAddress:    audit.ClientIP(c),
+			StatusCode:   fiber.StatusNoContent,
+			RequestID:    apierror.RequestIDFromCtx(c),
+		})
 	}
 }
 

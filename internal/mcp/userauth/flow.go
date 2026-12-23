@@ -353,7 +353,7 @@ func (s *Service) Complete(ctx context.Context, p CallbackParams) *Completion {
 		return fail(CodeExchangeFailed)
 	}
 
-	if err := s.storeGrant(ctx, server, st.UserID, tok, secret.Generation); err != nil {
+	if err := s.storeGrant(ctx, server, st.UserID, st.OrgID, tok, secret.Generation); err != nil {
 		switch {
 		case errors.Is(err, db.ErrOAuthGenerationChanged):
 			// The server was reconfigured while the code was being exchanged:
@@ -407,7 +407,7 @@ func (secret *stateSecret) matches(server *db.MCPServer) bool {
 // storeGrant encrypts and stores the token response of a code exchange.
 // The write is conditional on the server still having the OAuth generation the
 // sign-in was pinned to.
-func (s *Service) storeGrant(ctx context.Context, server *db.MCPServer, userID string, tok *tokenResponse, generation int64) error {
+func (s *Service) storeGrant(ctx context.Context, server *db.MCPServer, userID, orgID string, tok *tokenResponse, generation int64) error {
 	access, err := crypto.EncryptString(tok.AccessToken, s.encKey, tokenAAD(server.ID, userID))
 	if err != nil {
 		return errors.New("encrypt access token")
@@ -421,6 +421,7 @@ func (s *Service) storeGrant(ctx context.Context, server *db.MCPServer, userID s
 		ExpiresAt:      s.expiryOf(tok),
 		Binding:        server.OAuthUserBinding(),
 		Status:         db.MCPUserTokenConnected,
+		SignInOrgID:    orgID,
 	}
 	if tok.RefreshToken != "" {
 		enc, encErr := crypto.EncryptString(tok.RefreshToken, s.encKey, tokenAAD(server.ID, userID))

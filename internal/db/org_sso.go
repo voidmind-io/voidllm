@@ -96,7 +96,8 @@ func (d *DB) GetOrgSSOConfig(ctx context.Context, orgID string) (*OrgSSOConfig, 
 // UpsertOrgSSOConfig inserts or updates the SSO configuration for the given org.
 // If a config already exists for the org it is updated in place; otherwise a new
 // record is created with a generated UUIDv7 ID.
-// It returns the persisted record after the write.
+// It returns the persisted record after the write, or ErrNotFound if the org
+// does not exist or has been deleted.
 func (d *DB) UpsertOrgSSOConfig(ctx context.Context, orgID string, params UpsertOrgSSOParams) (*OrgSSOConfig, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -137,6 +138,10 @@ func (d *DB) UpsertOrgSSOConfig(ctx context.Context, orgID string, params Upsert
 
 	var cfg *OrgSSOConfig
 	err = d.WithTx(ctx, func(q Querier) error {
+		// A deletion of the org either removes this row or has completed.
+		if orgErr := d.lockLiveParent(ctx, q, "organizations", orgID); orgErr != nil {
+			return orgErr
+		}
 		_, execErr := q.ExecContext(ctx, upsertQuery,
 			// INSERT values (1–13)
 			id.String(),

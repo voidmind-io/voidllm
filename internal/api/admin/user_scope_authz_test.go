@@ -679,7 +679,7 @@ func TestUserScopeAuthz_DeletedOtherOrgIgnored(t *testing.T) {
 		t.Fatalf("password change with live second org status = %d, want 403; body: %s", status, body)
 	}
 
-	if err := w.database.DeleteOrg(ctx, w.org2ID); err != nil {
+	if _, err := w.database.DeleteOrg(ctx, w.org2ID); err != nil {
 		t.Fatalf("DeleteOrg: %v", err)
 	}
 	if n, err := w.database.CountOtherOrgMemberships(ctx, multi, w.orgID); err != nil || n != 0 {

@@ -160,7 +160,7 @@ def verify(secret: str, timestamp: str, header: str, body: bytes) -> bool:
 
 ## Delivery and history
 
-Alerts are delivered from the database, not from memory. When a threshold is reached the alert is recorded as `pending`, and a dispatcher on any instance picks it up, so alerts survive restarts and crashes. Delivery uses the channel as it is at that moment: a changed URL or rotated secret applies to alerts still waiting, and an alert for a channel that was disabled or deleted in the meantime ends as `cancelled`.
+Alerts are delivered from the database, not from memory. When a threshold is reached the alert is recorded as `pending`, and a dispatcher on any instance picks it up, so alerts survive restarts and crashes. Delivery uses the channel as it is at that moment: a changed URL or rotated secret applies to alerts still waiting, and an alert for a channel that was disabled or deleted in the meantime ends as `cancelled`. Deleting an organization permanently removes its channels, including their destinations and signing secrets.
 
 Up to three attempts are made, waiting at least 1 second and then at least 5 seconds between them. The dispatcher polls about every 5 seconds, so a retry is picked up within about 5 seconds after it becomes due. A destination that answers `429` or `503` with `Retry-After` is waited for, up to one minute. Timeouts, network errors, `429` and `5xx` answers are retried; other `4xx` answers and redirects are not (redirects are never followed). Each request times out after 10 seconds. At most four alerts are sent at the same time per instance. The attempt is counted in the database before each request, so even a crash can never cause more than three requests for one alert.
 

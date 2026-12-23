@@ -345,7 +345,7 @@ func TestPersonalServersEndWithMembershipAndUser(t *testing.T) {
 		if ownerMembership == "" {
 			t.Fatal("owner membership not found")
 		}
-		if _, err := d.DeleteOrgMembership(ctx, ownerMembership); err != nil {
+		if _, _, err := d.DeleteOrgMembership(ctx, ownerMembership); err != nil {
 			t.Fatalf("DeleteOrgMembership: %v", err)
 		}
 		got := activePersonalAliases(t, d, f.org.ID)
@@ -363,7 +363,7 @@ func TestPersonalServersEndWithMembershipAndUser(t *testing.T) {
 			t.Errorf("create after removal: err = %v, want ErrInvalidOwner", err)
 		}
 
-		if _, err := d.DeleteUserAndCleanup(ctx, f.other.ID); err != nil {
+		if _, _, err := d.DeleteUserAndCleanup(ctx, f.other.ID); err != nil {
 			t.Fatalf("DeleteUserAndCleanup: %v", err)
 		}
 		if got := activePersonalAliases(t, d, f.org.ID); len(got) != 0 {
@@ -397,7 +397,7 @@ func TestPersonalServerCreateRacesMembershipRemoval(t *testing.T) {
 			}
 		}()
 		time.Sleep(5 * time.Millisecond)
-		_, _ = d.DeleteOrgMembership(ctx, membershipID)
+		_, _, _ = d.DeleteOrgMembership(ctx, membershipID)
 		<-done
 
 		if got := activePersonalAliases(t, d, f.org.ID); len(got) != 0 {
@@ -486,7 +486,7 @@ func TestPersonalServerCreateRacesUserDeletion(t *testing.T) {
 			}
 		}()
 		time.Sleep(5 * time.Millisecond)
-		if _, err := d.DeleteUserAndCleanup(ctx, f.owner.ID); err != nil {
+		if _, _, err := d.DeleteUserAndCleanup(ctx, f.owner.ID); err != nil {
 			t.Fatalf("DeleteUserAndCleanup: %v", err)
 		}
 		<-done
@@ -506,7 +506,7 @@ func TestDeleteOrgRemovesPersonalServers(t *testing.T) {
 		mustCreateMCPServer(t, d, orgScopedMCPParams("org-srv", f.org.ID))
 		keep := mustCreateMCPServer(t, d, orgScopedMCPParams("keep", f.otherOrg.ID))
 
-		if err := d.DeleteOrg(ctx, f.org.ID); err != nil {
+		if _, err := d.DeleteOrg(ctx, f.org.ID); err != nil {
 			t.Fatalf("DeleteOrg: %v", err)
 		}
 		if got := activePersonalAliases(t, d, f.org.ID); len(got) != 0 {
