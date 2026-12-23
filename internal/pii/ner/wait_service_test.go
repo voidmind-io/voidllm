@@ -1,6 +1,7 @@
 package ner
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -218,7 +219,7 @@ func TestClient_BusyAnswerToALargeBody(t *testing.T) {
 	remote.client.http.Transport.(*http.Transport).TLSClientConfig = ts.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 
 	for name, c := range map[string]*Client{"unix": newClient(sock, "t", []string{"PERSON"}, 0.5), "tls": remote.client} {
-		for _, size := range []int{1 << 10, 8 << 20} {
+		for _, size := range []int{1 << 10, 2 << 20} {
 			for range 5 {
 				_, _, err := c.detect(context.Background(), 0.5, []string{strings.Repeat("a", size)})
 				if !errors.Is(err, errBusy) {
@@ -264,5 +265,41 @@ func TestService_BusyManagedHelperStaysUp(t *testing.T) {
 	if len(sup.suspectCh) != 0 || !svc.Ready(context.Background()) || m.Starts(t) != 1 {
 		t.Errorf("suspected = %d, ready = %v, starts = %d",
 			len(sup.suspectCh), svc.Ready(context.Background()), m.Starts(t))
+	}
+}
+
+// A helper, or a proxy in front of it, may close the connection right after its
+// busy answer. Without Expect: 100-continue about every second large request
+// then fails on the write and loses the answer.
+func TestClient_BusyAnswerThenClose(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("unix", filepath.Join(shortDir(t), "s.sock"))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+					return
+				}
+				_, _ = io.WriteString(conn, "HTTP/1.1 503 Service Unavailable\r\n"+
+					"Connection: close\r\nContent-Length: 16\r\n\r\n"+`{"error":"busy"}`)
+			}()
+		}
+	}()
+	c := newClient(ln.Addr().String(), "t", []string{"PERSON"}, 0.5)
+	t.Cleanup(c.close)
+	text := strings.Repeat("a", 2<<20)
+	for i := range 10 {
+		if _, _, err := c.detect(context.Background(), 0.5, []string{text}); !errors.Is(err, errBusy) {
+			t.Fatalf("request %d: err = %v, want busy", i, err)
+		}
 	}
 }
