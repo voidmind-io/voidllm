@@ -249,7 +249,7 @@ func TestPIINER_HelperDownFailsClosed(t *testing.T) {
 // A helper that stays busy is waited for until the detector deadline; the
 // request is refused then and nothing is forwarded.
 func TestPIINER_BusyHelperFailsClosed(t *testing.T) {
-	h := startNER(t, 500*time.Millisecond, nil)
+	h := startNER(t, 2*time.Second, nil)
 	h.model.SetMode(t, "busy")
 	upstream, calls, _ := echoUpstream(t)
 	app := testApp(t, nerHandler(t, h, piiRegistryExternal(t, upstream.URL)))
@@ -258,6 +258,9 @@ func TestPIINER_BusyHelperFailsClosed(t *testing.T) {
 	requireUnavailable(t, status, body)
 	if calls.Load() != 0 {
 		t.Error("SECURITY: a request reached the upstream while the detector was busy")
+	}
+	if n := h.model.Calls(t); n < 2 {
+		t.Errorf("the helper was asked %d times, want a wait with repeated requests", n)
 	}
 }
 

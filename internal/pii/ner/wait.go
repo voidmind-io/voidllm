@@ -82,7 +82,7 @@ func (q *waitQueue) close() {
 //
 // A call that waited and runs out of time returns errBusy, also when the time
 // ran out during a repeated request: the wait used it up, so it says nothing
-// about the helper.
+// about the helper. An answer of the helper is returned as it is, however late.
 func (q *waitQueue) do(ctx context.Context, size int, check, call func() error) error {
 	q.mu.Lock()
 	queued := q.waiters.Len() > 0
@@ -121,10 +121,15 @@ func (q *waitQueue) do(ctx context.Context, size int, check, call func() error) 
 			q.rest(w)
 			continue
 		}
-		if err != nil && ctx.Err() != nil {
+		// A loading answer matches errTransport too, but it is an answer.
+		if errors.Is(err, errTransport) && !errors.Is(err, errLoading) && ctx.Err() != nil {
+			// The room that woke this waiter is free again.
+			q.wakeNext()
 			return q.expired(ctx, ctx.Err())
 		}
-		metrics.PIINERWaitTotal.WithLabelValues(waitResultWaited).Inc()
+		if err == nil {
+			metrics.PIINERWaitTotal.WithLabelValues(waitResultWaited).Inc()
+		}
 		q.done()
 		return err
 	}

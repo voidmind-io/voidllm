@@ -1,14 +1,24 @@
 package ner
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/voidmind-io/voidllm/internal/metrics"
 )
 
 // The tests of the queue run in a synctest bubble: time is fake and Wait
@@ -363,4 +373,148 @@ func TestWaitQueue_CloseAndFailedCheckEndEveryWait(t *testing.T) {
 			t.Errorf("refusals took %v", got)
 		}
 	})
+}
+
+// A repeated call that the helper answers for real just as the deadline passes
+// keeps its error: the backend has to learn of a refusal.
+func TestWaitQueue_AnswerAtTheDeadlineIsKept(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []error{errUnauthorized, ErrHelperLicenseRequired, errLoading, errWrongModel, errInvalidResponse} {
+		synctest.Test(t, func(t *testing.T) {
+			q := newWaitQueue()
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			requests := 0
+			err := q.do(ctx, 1, stillFine, func() error {
+				if requests++; requests == 1 {
+					return errBusy
+				}
+				<-ctx.Done()
+				return answer
+			})
+			if !errors.Is(err, answer) || errors.Is(err, errBusy) {
+				t.Errorf("err = %v, want %v", err, answer)
+			}
+		})
+	}
+}
+
+// A waiter whose repeated request runs out of time leaves the room that woke it
+// to the next one, without waiting for a timer.
+func TestWaitQueue_TimedOutRequestWakesTheNext(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		q := newWaitQueue()
+		short, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		sent := 0
+		a := start(short, q, 1, func() error {
+			if sent++; sent == 1 {
+				return errBusy
+			}
+			<-short.Done()
+			return errTransport
+		})
+		began := time.Now()
+		var admitted time.Duration
+		b := start(context.Background(), q, 1, func() error {
+			if short.Err() == nil {
+				return errBusy
+			}
+			admitted = time.Since(began)
+			return nil
+		})
+		wantBusy(t, a)
+		if err := <-b; err != nil {
+			t.Errorf("second: %v", err)
+		}
+		if admitted != time.Second {
+			t.Errorf("second admitted after %v, want 1s", admitted)
+		}
+	})
+}
+
+// Only a call that the helper took successfully after a wait counts as waited.
+// Not parallel: the counter is shared.
+func TestWaitQueue_CountsSuccessfulWaitsOnly(t *testing.T) {
+	waited := metrics.PIINERWaitTotal.WithLabelValues(waitResultWaited)
+	for _, tc := range []struct {
+		answer error
+		want   float64
+	}{{nil, 1}, {errUnauthorized, 0}, {errTransport, 0}} {
+		synctest.Test(t, func(t *testing.T) {
+			q := newWaitQueue()
+			before := testutil.ToFloat64(waited)
+			requests := 0
+			err := q.do(context.Background(), 1, stillFine, func() error {
+				if requests++; requests == 1 {
+					return errBusy
+				}
+				return tc.answer
+			})
+			if !errors.Is(err, tc.answer) {
+				t.Errorf("err = %v, want %v", err, tc.answer)
+			}
+			if got := testutil.ToFloat64(waited) - before; got != tc.want {
+				t.Errorf("answer %v: waited counted %v times, want %v", tc.answer, got, tc.want)
+			}
+		})
+	}
+}
+
+// A server or proxy that never asks for the body of a large request gets it
+// after expectContinueTimeout, on a socket and on a remote service.
+func TestClient_BodyIsSentToAServerThatIgnoresExpect(t *testing.T) {
+	t.Parallel()
+	remote, err := newRemoteBackend(RemoteOptions{Socket: "/does/not/exist", ModelSHA256: testSHA}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients := map[string]*Client{
+		"managed": newClient("/does/not/exist", "t", []string{"PERSON"}, 0.5),
+		"remote":  remote.client,
+	}
+	for name, c := range clients {
+		synctest.Test(t, func(t *testing.T) {
+			here, there := net.Pipe()
+			tr, ok := c.http.Transport.(*http.Transport)
+			if !ok {
+				t.Fatal("unexpected transport")
+			}
+			tr = tr.Clone()
+			tr.DialContext = func(context.Context, string, string) (net.Conn, error) { return here, nil }
+			c.http = &http.Client{Transport: tr}
+			var held time.Duration
+			go func() {
+				defer func() { _ = there.Close() }()
+				req, err := http.ReadRequest(bufio.NewReader(there))
+				if err != nil {
+					t.Errorf("read request: %v", err)
+					return
+				}
+				began := time.Now()
+				first := make([]byte, 1)
+				if _, err := io.ReadFull(req.Body, first); err != nil {
+					t.Errorf("read body: %v", err)
+					return
+				}
+				held = time.Since(began)
+				if _, err := io.Copy(io.Discard, req.Body); err != nil {
+					t.Errorf("read body: %v", err)
+					return
+				}
+				_, _ = io.WriteString(there, "HTTP/1.1 503 Service Unavailable\r\n"+
+					"Connection: close\r\nContent-Length: 16\r\n\r\n"+`{"error":"busy"}`)
+			}()
+			_, _, err := c.detect(context.Background(), 0.5, []string{strings.Repeat("a", 2*expectContinueBytes)})
+			if !errors.Is(err, errBusy) {
+				t.Errorf("%s: err = %v, want busy", name, err)
+			}
+			synctest.Wait()
+			if held != 250*time.Millisecond {
+				t.Errorf("%s: body held back for %v, want 250ms", name, held)
+			}
+			c.close()
+		})
+	}
 }

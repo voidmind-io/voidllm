@@ -301,8 +301,9 @@ var PIINERRequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 }, []string{"result"})
 
 // PIINERWaitTotal counts helper calls that found the helper busy, by result:
-// waited (the helper answered after a wait), timed_out (the deadline of the
-// request ended the wait) or full (too many calls were already waiting).
+// waited (the call succeeded after a wait), timed_out (the deadline of the
+// request ended the wait) or full (too many calls were already waiting). A wait
+// the client canceled, or one that ended in another error, is not counted.
 var PIINERWaitTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "voidllm",
 	Name:      "pii_ner_wait_total",

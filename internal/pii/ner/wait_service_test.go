@@ -15,8 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/voidmind-io/voidllm/internal/pii/ner/nertest"
 )
 
 func writeBusy(w http.ResponseWriter) {
@@ -173,9 +171,11 @@ func TestService_RefusesWhatChangedWhileWaiting(t *testing.T) {
 			var licensed atomic.Bool
 			licensed.Store(true)
 			svc.entitled = licensed.Load
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
 			res := make(chan error, 1)
 			go func() {
-				_, err := svc.Detect(context.Background(), "org", []string{"Anna was here"})
+				_, err := svc.Detect(ctx, "org", []string{"Anna was here"})
 				res <- err
 			}()
 			eventuallyWaiting(t, svc)
@@ -248,23 +248,31 @@ func TestClient_LargeBodyIsSent(t *testing.T) {
 	}
 }
 
-// Waiting on a managed helper does not restart it or take it down.
-func TestService_BusyManagedHelperStaysUp(t *testing.T) {
+// A wait on a managed helper raises no suspicion, also when the repeated
+// request runs out of time: a suspicion would probe it and could restart it.
+// No loop runs here, so a suspicion stays in the channel.
+func TestService_WaitRaisesNoSuspicionOfManagedHelper(t *testing.T) {
 	t.Parallel()
-	m := nertest.NewModel(t)
-	m.SetMode(t, "busy")
-	sup, _ := newSupervisor(t, m, nil)
-	if err := sup.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
+	var requests atomic.Int32
+	release := make(chan struct{})
+	h := &helperStub{handler: func(w http.ResponseWriter, _ detectRequest) {
+		if requests.Add(1) == 1 {
+			writeBusy(w)
+			return
+		}
+		<-release
+	}}
+	stub := startStub(t, h)
+	// After startStub, so that it runs before the server is closed.
+	t.Cleanup(func() { close(release) })
+	sup := &Supervisor{suspectCh: make(chan struct{}, 1)}
+	sup.cur.Store(&instance{client: stub.client, sha: testSHA})
+	svc := newService(sup, ServiceOptions{Timeout: 2 * time.Second})
+	if _, err := svc.Detect(context.Background(), "org", []string{"Anna was here"}); !errors.Is(err, errBusy) {
+		t.Errorf("err = %v, want busy", err)
 	}
-	t.Cleanup(func() { stopSupervisor(t, sup) })
-	svc := newService(sup, ServiceOptions{Timeout: time.Second})
-	if _, err := svc.Detect(context.Background(), "org", []string{"Anna was here"}); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("err = %v", err)
-	}
-	if len(sup.suspectCh) != 0 || !svc.Ready(context.Background()) || m.Starts(t) != 1 {
-		t.Errorf("suspected = %d, ready = %v, starts = %d",
-			len(sup.suspectCh), svc.Ready(context.Background()), m.Starts(t))
+	if requests.Load() != 2 || len(sup.suspectCh) != 0 {
+		t.Errorf("requests = %d, suspicions = %d", requests.Load(), len(sup.suspectCh))
 	}
 }
 

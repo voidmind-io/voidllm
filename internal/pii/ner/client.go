@@ -26,7 +26,7 @@ const (
 	expectContinueBytes = 256 << 10
 	// expectContinueTimeout is how long the body is held back from a server
 	// that never asks for it.
-	expectContinueTimeout = time.Second
+	expectContinueTimeout = 250 * time.Millisecond
 )
 
 // detectRequest is the body of POST /v1/detect.
