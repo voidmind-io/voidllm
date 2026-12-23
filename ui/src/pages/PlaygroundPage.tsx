@@ -270,7 +270,7 @@ function PreviewBlock({ entry, chatErrorCode, isSystemAdmin }: PreviewBlockProps
     let text: string
     const needsLicense = error.status === 503 && chatErrorCode === PII_DETECTOR_LICENSE_REQUIRED
     if (needsLicense) {
-      text = PII_DETECTOR_LICENSE_TEXT
+      text = `${PII_DETECTOR_LICENSE_TEXT}.`
     } else if (error.status === 503 && chatErrorCode === 'pii_detector_unavailable') {
       text = 'PII detection unavailable, nothing was sent to the provider'
     } else if (error.code === PII_PREVIEW_RATE_LIMITED) {
@@ -281,11 +281,7 @@ function PreviewBlock({ entry, chatErrorCode, isSystemAdmin }: PreviewBlockProps
     return (
       <p className="max-w-[80%] text-xs text-text-tertiary" role="status">
         {text}
-        {needsLicense && isSystemAdmin && (
-          <>
-            . <LicensePageLink />
-          </>
-        )}
+        {needsLicense && isSystemAdmin && <> <LicensePageLink /></>}
       </p>
     )
   }

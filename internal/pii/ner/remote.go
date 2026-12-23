@@ -311,10 +311,9 @@ func (r *remoteBackend) reportFailure(client *Client, err error) {
 	case errors.Is(err, errWrongModel):
 		r.refuse(client, reasonWrongModel)
 	case errors.Is(err, errTransport):
-		if cur, _, ok := r.current(); !ok || cur != client {
+		if !r.suspect(client) {
 			return
 		}
-		r.suspected.Store(true)
 	default:
 		return
 	}
@@ -322,6 +321,18 @@ func (r *remoteBackend) reportFailure(client *Client, err error) {
 	case r.wake <- struct{}{}:
 	default:
 	}
+}
+
+// suspect marks the instance of client for an immediate probe and reports
+// whether it is still the current one.
+func (r *remoteBackend) suspect(client *Client) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.inst == nil || r.inst.client != client {
+		return false
+	}
+	r.suspected.Store(true)
+	return true
 }
 
 // refuse takes the instance of client down.
@@ -338,11 +349,12 @@ func (r *remoteBackend) refuse(client *Client, reason string) {
 // Stop ends the probing and closes the idle connections.
 func (r *remoteBackend) Stop(ctx context.Context) error {
 	r.closed.Store(true)
+	// Before the lock: the probing ends whoever holds it.
+	r.cancel()
 	r.mu.Lock()
 	r.inst, r.reason = nil, reasonUnreachable
 	r.mu.Unlock()
 	metrics.PIINERUp.Set(0)
-	r.cancel()
 	select {
 	case <-r.done:
 	case <-ctx.Done():
@@ -519,6 +531,8 @@ func (r *remoteBackend) publishLocked(ctx context.Context, inst *instance, reaso
 	changed := r.logged != what || (inst != nil && r.inst == nil)
 	r.inst, r.reason, r.logged = inst, reason, what
 	if inst != nil {
+		// A suspicion about the instance before does not carry over.
+		r.suspected.Store(false)
 		metrics.PIINERUp.Set(1)
 	} else {
 		metrics.PIINERUp.Set(0)

@@ -84,7 +84,7 @@ func TestRemoteService_TokenCheckNeedsTheExactAnswer(t *testing.T) {
 		"html":               {200, "<html></html>", "invalid_response"},
 		"other 422":          {422, `{"error":"labels_invalid"}`, "invalid_response"},
 		"422 html":           {422, "<html></html>", "invalid_response"},
-		"other 403":          {403, "<html></html>", "invalid_response"},
+		"other 403":          {403, "<html></html>", "unauthorized"},
 		"server error":       {500, `{"error":"texts_required"}`, "unreachable"},
 		"bad gateway":        {502, "<html></html>", "unreachable"},
 		"busy":               {503, `{"error":"busy"}`, "unreachable"},
@@ -235,19 +235,25 @@ func TestRemoteService_StaleProbeAfterRefusal(t *testing.T) {
 	})
 	e.waitState(t, ner.StateReady)
 
-	held, release := make(chan struct{}), make(chan struct{})
+	held, release, quit := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var armed atomic.Bool
 	armed.Store(true)
 	e.fake.SetGate(func(path, _ string) {
-		if path == "/readyz" && armed.Load() {
-			held <- struct{}{}
-			<-release
+		if path != "/readyz" || !armed.Load() {
+			return
+		}
+		// quit lets a probe go that a failed test no longer waits for.
+		select {
+		case held <- struct{}{}:
+		case <-quit:
+			return
+		}
+		select {
+		case <-release:
+		case <-quit:
 		}
 	})
-	t.Cleanup(func() {
-		armed.Store(false)
-		close(release)
-	})
+	t.Cleanup(func() { close(quit) })
 	wait := func() {
 		t.Helper()
 		select {
@@ -295,13 +301,24 @@ func TestRemoteService_WrongModelInAnswer(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := startWith(t, time.Second, quiet)
+			e := startWith(t, time.Second, func(o *ner.RemoteOptions) {
+				quiet(o)
+				o.ProbeTimeout = 3 * time.Second // longer than the probe is held
+			})
 			e.waitState(t, ner.StateReady)
-			e.fake.SetSHA(other) // what the probe after the refusal finds
+			// The probe that follows the refusal is held, so that only the
+			// detection answer can have changed the state.
+			release := make(chan struct{})
+			e.fake.SetGate(func(path, _ string) {
+				if path == "/readyz" {
+					<-release
+				}
+			})
+			t.Cleanup(func() { close(release) })
 			e.fake.SetAnswer(detectAnswer(200, body))
 			e.refused(t, nil, remoteText)
-			if got := reason(e); got != "wrong_model" {
-				t.Errorf("reason = %q", got)
+			if got := reason(e); got != "wrong_model" || e.svc.State() == ner.StateReady {
+				t.Errorf("state = %s, reason = %q", e.svc.State(), got)
 			}
 		})
 	}
