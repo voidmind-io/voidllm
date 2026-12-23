@@ -2,11 +2,16 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import LLMUsagePage from './LLMUsagePage'
 import { exportData } from '../../lib/export'
 
 vi.mock('../../lib/export', () => ({ exportData: vi.fn() }))
+
+// Recharts draws nothing without a layout, so the chart is replaced by its data.
+vi.mock('../../components/ui/charts/AreaChart', () => ({
+  AreaChart: ({ data }: { data: unknown }) => <output data-testid="trend">{JSON.stringify(data)}</output>,
+}))
 
 function row(overrides: Record<string, unknown>) {
   return {
@@ -129,5 +134,47 @@ describe('LLMUsagePage trend grouping', () => {
     await userEvent.click(screen.getByRole('button', { name: '7d' }))
     await waitFor(() => expect(requested('day', 168)).toBe(true))
     expect(requested('hour', 168)).toBe(false)
+  })
+})
+
+describe('LLMUsagePage trend chart', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('draws the trend answer over the window the API queried', async () => {
+    vi.stubEnv('TZ', 'UTC')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        const hourly = url.includes('group_by=hour')
+        const body = url.includes('/api/v1/me')
+          ? { id: 'u1', role: 'org_admin', org_id: 'org-1', is_system_admin: false }
+          : {
+              org_id: 'org-1',
+              // Ends just before a full hour, long before the answer arrives.
+              from: '2026-03-09T10:59:59Z',
+              to: '2026-03-10T10:59:59Z',
+              group_by: hourly ? 'hour' : 'model',
+              data: [
+                hourly
+                  ? row({ group_key: '2026-03-10T08:00:00Z', total_requests: 77 })
+                  : row({ total_requests: 10 }),
+              ],
+            }
+        return { ok: true, status: 200, json: () => Promise.resolve(body) }
+      }),
+    )
+    renderPage()
+
+    await waitFor(() => expect(screen.getByTestId('trend')).toHaveTextContent('77'))
+    const points: { tooltipLabel: string; value: number }[] = JSON.parse(
+      screen.getByTestId('trend').textContent ?? '',
+    )
+    expect(points).toHaveLength(25)
+    expect(points[0].tooltipLabel).toBe('2026-03-09 10:00')
+    expect(points[24].tooltipLabel).toBe('2026-03-10 10:00')
+    expect(points.filter((p) => p.value !== 0).map((p) => p.value)).toEqual([77])
   })
 })

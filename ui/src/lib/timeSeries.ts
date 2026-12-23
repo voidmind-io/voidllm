@@ -3,7 +3,6 @@
  * have requests, keyed in UTC ("2026-09-26T21:00:00Z" or "2026-09-26"); the
  * helpers here complete the series with zeros and label it.
  */
-import { resolveRange } from './timeRange'
 import type { UsageRange } from './timeRange'
 
 export type TrendGroupBy = 'hour' | 'day'
@@ -31,15 +30,24 @@ function bucketKey(time: number, groupBy: TrendGroupBy): string {
   return groupBy === 'hour' ? `${iso.slice(0, 13)}:00:00Z` : iso.slice(0, 10)
 }
 
+/** The window the API queried, as echoed in every usage response. */
+export interface UsageWindow {
+  from: string
+  to: string
+}
+
 /**
- * Returns every bucket of the window ending at `now`, in order, with 0 where
- * there is no data point. A point outside the window is kept as its own bucket,
- * so the sum of the series always equals the sum of the input.
+ * Returns every bucket of the queried window, in order, with 0 where there is no
+ * data point. Hourly points are summed to their day in a daily series. A point
+ * outside the window is kept as its own bucket, so the sum of the series always
+ * equals the sum of the input.
  */
-export function fillTimeSeries(points: SeriesPoint[], range: UsageRange, now: Date): SeriesPoint[] {
-  const groupBy = trendGroupBy(range)
+export function fillTimeSeries(
+  points: SeriesPoint[],
+  groupBy: TrendGroupBy,
+  { from, to }: UsageWindow,
+): SeriesPoint[] {
   const step = BUCKET_MS[groupBy]
-  const { from, to } = resolveRange(range, now)
 
   const buckets = new Map<string, number>()
   // Unix time has no DST or leap seconds, so UTC buckets are multiples of the step.
@@ -47,7 +55,8 @@ export function fillTimeSeries(points: SeriesPoint[], range: UsageRange, now: Da
     buckets.set(bucketKey(t, groupBy), 0)
   }
   for (const point of points) {
-    buckets.set(point.key, (buckets.get(point.key) ?? 0) + point.value)
+    const key = groupBy === 'day' ? point.key.slice(0, 10) : point.key
+    buckets.set(key, (buckets.get(key) ?? 0) + point.value)
   }
 
   // Both key formats are fixed-width, so text order is time order.
@@ -58,26 +67,37 @@ export function fillTimeSeries(points: SeriesPoint[], range: UsageRange, now: Da
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
+function localHour(key: string): { label: string; tooltipLabel: string } {
+  const d = new Date(key)
+  const label = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  return { label, tooltipLabel: `${date} ${label}` }
+}
+
 /**
  * Chart data for a range. Hours are labelled in the browser's local time and
- * carry the date in the tooltip. Days stay UTC days, formatted by `formatDay`.
- * Without a response (`points` undefined) the result is empty, not zeros.
- *
- * @param fetchedAt - when the data arrived (React Query's dataUpdatedAt).
+ * carry the date in the tooltip, plus the UTC time where the local one repeats.
+ * Days stay UTC days, formatted by `formatDay`. Without a response (`queried`
+ * undefined) the result is empty, not zeros.
  */
 export function buildTrendChartData(
+  queried: UsageWindow | undefined,
   points: SeriesPoint[] | undefined,
   range: UsageRange,
-  fetchedAt: number,
   formatDay: (day: string) => string = (day) => day.slice(5),
 ): TrendChartPoint[] {
-  if (points === undefined) return []
-  const hourly = trendGroupBy(range) === 'hour'
-  return fillTimeSeries(points, range, new Date(fetchedAt)).map(({ key, value }) => {
-    if (!hourly) return { label: formatDay(key), value }
-    const d = new Date(key)
-    const label = `${pad(d.getHours())}:${pad(d.getMinutes())}`
-    const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-    return { label, tooltipLabel: `${date} ${label}`, value }
-  })
+  if (queried === undefined || points === undefined) return []
+  const groupBy = trendGroupBy(range)
+  const series = fillTimeSeries(points, groupBy, queried)
+  if (groupBy === 'day') return series.map(({ key, value }) => ({ label: formatDay(key), value }))
+
+  const hours = series.map(({ key, value }) => ({ key, value, ...localHour(key) }))
+  const seen = new Map<string, number>()
+  for (const h of hours) seen.set(h.tooltipLabel, (seen.get(h.tooltipLabel) ?? 0) + 1)
+  return hours.map(({ key, value, label, tooltipLabel }) => ({
+    label,
+    tooltipLabel:
+      seen.get(tooltipLabel) === 1 ? tooltipLabel : `${tooltipLabel} (${key.slice(11, 16)} UTC)`,
+    value,
+  }))
 }

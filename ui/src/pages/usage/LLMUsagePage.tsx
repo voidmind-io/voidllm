@@ -202,16 +202,21 @@ export default function LLMUsagePage() {
 
   const { data: usage, isLoading } = activeResult
 
-  // Trend data - a separate query unless the table already uses the chart's grouping
+  // Trend data - a separate query unless the table's answer already serves the chart
+  // (same grouping, or hours that the chart can sum to days)
   const chartGroupBy = trendGroupBy(range)
-  const needsTrend = !crossOrgActive && groupBy !== chartGroupBy
+  const needsTrend = !crossOrgActive && groupBy !== chartGroupBy && groupBy !== 'hour'
   const trendOrgUsage = useUsage(orgId, range, chartGroupBy, { enabled: canViewOrgUsage && needsTrend })
   const trendMyUsage = useMyUsage(range, chartGroupBy, { enabled: meLoaded && !canViewOrgUsage && needsTrend })
-  const trendResult = !needsTrend ? activeResult : canViewOrgUsage ? trendOrgUsage : trendMyUsage
-  const trendData = buildTrendChartData(
-    trendResult.data?.data?.map((d) => ({ key: d.group_key, value: d.total_requests })),
-    range,
-    trendResult.dataUpdatedAt,
+  const trendResponse = !needsTrend ? usage : canViewOrgUsage ? trendOrgUsage.data : trendMyUsage.data
+  const trendData = useMemo(
+    () =>
+      buildTrendChartData(
+        trendResponse,
+        trendResponse?.data?.map((d) => ({ key: d.group_key, value: d.total_requests })),
+        range,
+      ),
+    [trendResponse, range],
   )
 
   // When switching away from cross-org, reset group_by if it was set to 'org'

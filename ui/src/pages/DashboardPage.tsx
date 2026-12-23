@@ -433,11 +433,7 @@ export default function DashboardPage() {
   const mySeries = useMyUsage(usageRange, seriesGroupBy, {
     enabled: me !== undefined && !canViewOrgUsage,
   })
-  const {
-    data: usageSeries,
-    dataUpdatedAt: seriesUpdatedAt,
-    isLoading: seriesLoading,
-  } = canViewOrgUsage ? orgSeries : mySeries
+  const { data: usageSeries, isLoading: seriesLoading } = canViewOrgUsage ? orgSeries : mySeries
 
   // Team usage (admin only), always a true last-24h window
   const { data: teamUsage, isLoading: teamUsageLoading } = useUsage(
@@ -452,16 +448,16 @@ export default function DashboardPage() {
   const isOrgScope = scope === 'org'
 
   // Build area chart data from usage series
-  const areaData = useMemo(
-    () =>
-      buildTrendChartData(
-        usageSeries?.data?.map((d) => ({ key: d.group_key, value: d.total_requests })),
-        usageRange,
-        seriesUpdatedAt,
-        (day) => day,
-      ),
-    [usageSeries, usageRange, seriesUpdatedAt],
-  )
+  const areaData = useMemo(() => {
+    // No requests at all shows the "No data" message instead of a flat line.
+    if (!usageSeries?.data?.length) return []
+    return buildTrendChartData(
+      usageSeries,
+      usageSeries.data.map((d) => ({ key: d.group_key, value: d.total_requests })),
+      usageRange,
+      (day) => day,
+    )
+  }, [usageSeries, usageRange])
 
   // Build horizontal bar data for top models
   const topModelsBars = useMemo(() => {

@@ -201,15 +201,20 @@ function MCPUsageContent() {
 
   const { data: usage, isLoading } = activeResult
 
-  // Trend data - a separate query unless the table already uses the chart's grouping
+  // Trend data - a separate query unless the table's answer already serves the chart
+  // (same grouping, or hours that the chart can sum to days)
   const chartGroupBy = trendGroupBy(range)
-  const needsTrend = groupBy !== chartGroupBy
+  const needsTrend = groupBy !== chartGroupBy && groupBy !== 'hour'
   const trendUsage = useMCPUsage(orgId, range, chartGroupBy, { enabled: orgScopeEnabled && needsTrend })
-  const trendResult = needsTrend ? trendUsage : activeResult
-  const trendData = buildTrendChartData(
-    trendResult.data?.data?.map((d) => ({ key: d.group_key, value: d.total_calls })),
-    range,
-    trendResult.dataUpdatedAt,
+  const trendResponse = needsTrend ? trendUsage.data : usage
+  const trendData = useMemo(
+    () =>
+      buildTrendChartData(
+        trendResponse,
+        trendResponse?.data?.map((d) => ({ key: d.group_key, value: d.total_calls })),
+        range,
+      ),
+    [trendResponse, range],
   )
 
   const handleCrossOrgToggle = (next: boolean) => {

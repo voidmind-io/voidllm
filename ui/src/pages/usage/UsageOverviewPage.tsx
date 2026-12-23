@@ -7,6 +7,7 @@ import { useUsage, useMyUsage } from '../../hooks/useUsage'
 import { useMCPUsage } from '../../hooks/useMCPUsage'
 import { isOrgAdmin } from '../../lib/roles'
 import { formatNumber, formatTokens, formatCost } from '../../lib/utils'
+import { buildTrendChartData } from '../../lib/timeSeries'
 
 // ---------------------------------------------------------------------------
 // Icons
@@ -95,6 +96,25 @@ export default function UsageOverviewPage() {
   const mcpTotals = useMCPUsage(orgId, '24h', 'server', { enabled: canViewOrgUsage })
   const mcpTrend = useMCPUsage(orgId, '7d', 'day', { enabled: canViewOrgUsage })
 
+  const llmTrendData = useMemo(
+    () =>
+      buildTrendChartData(
+        llmTrend.data,
+        llmTrend.data?.data?.map((d) => ({ key: d.group_key, value: d.total_requests })),
+        '7d',
+      ),
+    [llmTrend.data],
+  )
+  const mcpTrendData = useMemo(
+    () =>
+      buildTrendChartData(
+        mcpTrend.data,
+        mcpTrend.data?.data?.map((d) => ({ key: d.group_key, value: d.total_calls })),
+        '7d',
+      ),
+    [mcpTrend.data],
+  )
+
   const llmSummary = useMemo(() => {
     if (!llmTotals.data?.data) return { requests: 0, tokens: 0, cost: 0 }
     return llmTotals.data.data.reduce(
@@ -174,10 +194,7 @@ export default function UsageOverviewPage() {
         <div>
           <p className="text-xs text-text-tertiary mb-3">Requests - last 7 days</p>
           <AreaChart
-            data={(llmTrend.data?.data ?? []).map((d) => ({
-              label: d.group_key.length > 10 ? d.group_key.slice(5) : d.group_key,
-              value: d.total_requests,
-            }))}
+            data={llmTrendData}
             height={140}
             formatValue={formatNumber}
           />
@@ -225,10 +242,7 @@ export default function UsageOverviewPage() {
         <div>
           <p className="text-xs text-text-tertiary mb-3">Tool calls - last 7 days</p>
           <AreaChart
-            data={(mcpTrend.data?.data ?? []).map((d) => ({
-              label: d.group_key.length > 10 ? d.group_key.slice(5) : d.group_key,
-              value: d.total_calls,
-            }))}
+            data={mcpTrendData}
             height={140}
             color="#22c55e"
             formatValue={formatNumber}

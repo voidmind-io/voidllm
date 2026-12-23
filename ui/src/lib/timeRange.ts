@@ -15,22 +15,31 @@ const RANGE_HOURS: Record<'24h' | '7d' | '30d' | '90d', number> = {
   '90d': 2160,
 }
 
-/** Resolves a range descriptor to an ISO from/to window ending at `now` (default: the current time). */
-export function resolveRange(range: UsageRange, now: Date = new Date()): { from: string; to: string } {
-  const to = now.toISOString()
-  const from = new Date(now)
+/** Resolves a range descriptor to an ISO from/to window ending at the current time. */
+export function resolveRange(range: UsageRange): { from: string; to: string } {
   switch (range) {
-    case '24h-cal':
+    case '24h-cal': {
+      const to = new Date()
+      const from = new Date()
       from.setHours(from.getHours() - 24)
-      break
-    case '7d-cal':
+      return { from: from.toISOString(), to: to.toISOString() }
+    }
+    case '7d-cal': {
+      const to = new Date()
+      const from = new Date()
       from.setDate(from.getDate() - 7)
-      break
-    case '30d-cal':
+      return { from: from.toISOString(), to: to.toISOString() }
+    }
+    case '30d-cal': {
+      const to = new Date()
+      const from = new Date()
       from.setDate(from.getDate() - 30)
-      break
-    default:
-      from.setTime(from.getTime() - RANGE_HOURS[range] * 3_600_000)
+      return { from: from.toISOString(), to: to.toISOString() }
+    }
+    default: {
+      const now = new Date()
+      const from = new Date(now.getTime() - RANGE_HOURS[range] * 3_600_000)
+      return { from: from.toISOString(), to: now.toISOString() }
+    }
   }
-  return { from: from.toISOString(), to }
 }
