@@ -43,6 +43,15 @@ func TestRemoteBackend_Generations(t *testing.T) {
 	if state, _ := b.snapshot(); state != StateReady {
 		t.Fatal("a later probe did not publish ready")
 	}
+	// A suspicion about one instance does not carry over to the next.
+	b.reportFailure(&older, errTransport)
+	if !b.suspected.Load() {
+		t.Fatal("a transport failure of the current instance was ignored")
+	}
+	b.publish(ctx, 1, &instance{client: &newer, sha: testSHA}, "", "")
+	if b.suspected.Load() {
+		t.Error("the suspicion carried over to a newer instance")
+	}
 }
 
 // A new category of a failure is logged even though the reason stays the same:

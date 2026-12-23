@@ -231,8 +231,6 @@ func (c *Client) checkToken(ctx context.Context) error {
 		return nil
 	case resp.StatusCode == http.StatusServiceUnavailable && decoded && b.Error == busyCode:
 		return errBusy
-	case resp.StatusCode == http.StatusForbidden && (!decoded || b.Error != licenseRequiredCode):
-		return fmt.Errorf("%w: token check status %d", errInvalidResponse, resp.StatusCode)
 	}
 	if err := refusal(resp.StatusCode, data); err != nil {
 		return err
