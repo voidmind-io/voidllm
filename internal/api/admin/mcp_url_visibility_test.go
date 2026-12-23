@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gofiber/fiber/v3"
@@ -77,21 +79,32 @@ func TestMCPServerURLs_FullOnlyForEditors(t *testing.T) {
 		key      string
 		full     []string
 		teamList string // the team whose list the caller may read
+		// listed are the servers the caller's lists contain; get is the status
+		// of reading each server by id (200 where not named).
+		listed []string
+		get    map[string]int
 	}{
-		{name: "system admin", full: []string{"global", "org", "team"}, teamList: teamA.ID,
+		{name: "system admin", listed: []string{"global", "org", "team"}, get: map[string]int{},
+			full: []string{"global", "org", "team"}, teamList: teamA.ID,
 			key: person("sys", auth.RoleSystemAdmin, user("sys", auth.RoleOrgAdmin, "", ""))},
-		{name: "org admin", full: []string{"org", "team"}, teamList: teamA.ID,
+		{name: "org admin", listed: []string{"global", "org", "team"}, get: map[string]int{"global": 403},
+			full: []string{"org", "team"}, teamList: teamA.ID,
 			key: person("orgadmin", auth.RoleOrgAdmin, user("orgadmin", auth.RoleOrgAdmin, "", ""))},
-		{name: "team admin", full: []string{"team"}, teamList: teamA.ID,
+		{name: "team admin", listed: []string{"global", "org", "team"}, get: map[string]int{"global": 403, "personal": 404},
+			full: []string{"team"}, teamList: teamA.ID,
 			key: person("teamadmin", auth.RoleMember, user("teamadmin", auth.RoleMember, teamA.ID, auth.RoleTeamAdmin))},
-		{name: "other team admin", teamList: teamB.ID,
-			key: person("otheradmin", auth.RoleMember, user("otheradmin", auth.RoleMember, teamB.ID, auth.RoleTeamAdmin))},
-		{name: "member", teamList: teamA.ID,
-			key: person("member", auth.RoleMember, user("member", auth.RoleMember, teamA.ID, auth.RoleMember))},
-		{name: "owner", full: []string{"personal"}, key: person("owner", auth.RoleMember, ownerID)},
+		{name: "other team admin", listed: []string{"global", "org"}, get: map[string]int{"global": 403, "team": 403, "personal": 404},
+			teamList: teamB.ID,
+			key:      person("otheradmin", auth.RoleMember, user("otheradmin", auth.RoleMember, teamB.ID, auth.RoleTeamAdmin))},
+		{name: "member", listed: []string{"global", "org", "team"}, get: map[string]int{"global": 403, "team": 403, "personal": 404},
+			teamList: teamA.ID,
+			key:      person("member", auth.RoleMember, user("member", auth.RoleMember, teamA.ID, auth.RoleMember))},
+		{name: "owner", listed: []string{"global", "org", "personal"}, get: map[string]int{"global": 403, "team": 403},
+			full: []string{"personal"}, key: person("owner", auth.RoleMember, ownerID)},
 		// A team key cannot list its team; it reads the server by id.
-		{name: "team key", full: []string{"team"},
-			key: key(auth.KeyInfo{Name: "machine", Role: auth.RoleTeamAdmin, TeamID: teamA.ID}, keygen.KeyTypeTeam)},
+		{name: "team key", listed: []string{"global", "org"}, get: map[string]int{"global": 403, "personal": 404},
+			full: []string{"team"},
+			key:  key(auth.KeyInfo{Name: "machine", Role: auth.RoleTeamAdmin, TeamID: teamA.ID}, keygen.KeyTypeTeam)},
 	}
 
 	get := func(path, key string) (int, []byte) {
@@ -159,18 +172,22 @@ func TestMCPServerURLs_FullOnlyForEditors(t *testing.T) {
 				check(path, s)
 			}
 		}
-		for _, alias := range caller.full {
-			if !seen[alias] && (alias != "team" || caller.teamList != "") {
-				t.Errorf("%s: no list contains %s", caller.name, alias)
+		for _, alias := range []string{"global", "org", "team", "personal"} {
+			if seen[alias] != slices.Contains(caller.listed, alias) {
+				t.Errorf("%s: %s listed = %v", caller.name, alias, seen[alias])
 			}
 		}
 
 		for alias, id := range ids {
+			want := caller.get[alias]
+			if want == 0 {
+				want = http.StatusOK
+			}
 			status, body := get("/mcp-servers/"+id, caller.key)
+			if status != want {
+				t.Errorf("%s: GET %s = %d, want %d: %s", caller.name, alias, status, want, body)
+			}
 			if status != http.StatusOK {
-				if full[alias] {
-					t.Errorf("%s: GET %s = %d: %s", caller.name, alias, status, body)
-				}
 				continue
 			}
 			var s server
@@ -185,6 +202,40 @@ func TestMCPServerURLs_FullOnlyForEditors(t *testing.T) {
 				continue
 			}
 			check("get "+alias, s)
+		}
+	}
+
+	// The answer to an editor's change carries the full values.
+	for _, editor := range []struct{ caller, alias string }{
+		{"system admin", "global"}, {"org admin", "org"}, {"team admin", "team"}, {"owner", "personal"},
+	} {
+		for _, caller := range callers {
+			if caller.name != editor.caller {
+				continue
+			}
+			req := httptest.NewRequest(http.MethodPatch, "/api/v1/mcp-servers/"+ids[editor.alias],
+				strings.NewReader(`{"name":"renamed `+editor.alias+`"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+caller.key)
+			resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+			if err != nil {
+				t.Fatalf("PATCH %s: %v", editor.alias, err)
+			}
+			var got server
+			decodeErr := json.NewDecoder(resp.Body).Decode(&got)
+			if err := resp.Body.Close(); err != nil {
+				t.Errorf("close body: %v", err)
+			}
+			want := server{
+				Alias:         editor.alias,
+				URL:           "https://" + editor.alias + ".example/secretpath?k=secret",
+				OAuthTokenURL: "https://" + editor.alias + "-token.example/secretpath",
+				OAuthIssuer:   "https://" + editor.alias + "-issuer.example/secretpath",
+				OAuthResource: "https://" + editor.alias + ".example/secretpath?k=secret",
+			}
+			if resp.StatusCode != http.StatusOK || decodeErr != nil || got != want {
+				t.Errorf("PATCH %s by %s: status %d, %v, got %+v", editor.alias, editor.caller, resp.StatusCode, decodeErr, got)
+			}
 		}
 	}
 }

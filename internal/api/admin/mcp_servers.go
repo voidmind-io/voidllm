@@ -662,18 +662,22 @@ func mcpSharedServerEditDenial(server *db.MCPServer, ki *auth.KeyInfo, administe
 // mcpServerResponses converts servers to their wire representation for the
 // caller of c. A caller who may not modify a server receives its configured
 // URLs reduced to scheme, host and port. The team roles of the caller are
-// loaded at most once, however many servers there are.
-func (h *Handler) mcpServerResponses(c fiber.Ctx, servers []db.MCPServer) ([]mcpServerResponse, error) {
+// loaded at most once, however many servers there are. When that lookup fails
+// it is logged and the caller counts as no team admin: the request still
+// succeeds, which matters after a change that is already committed, and the
+// URLs of the affected servers stay reduced.
+func (h *Handler) mcpServerResponses(c fiber.Ctx, servers []db.MCPServer) []mcpServerResponse {
 	ki := auth.KeyInfoFromCtx(c)
 	var adminTeams []string
 	loaded := false
 	administers := func(teamID string) (bool, error) {
 		if !loaded {
+			loaded = true
 			ids, err := h.adminTeamIDs(c.Context(), ki, ki.OrgID)
 			if err != nil {
-				return false, fmt.Errorf("list admin teams: %w", err)
+				h.Log.ErrorContext(c.Context(), "mcp server response: list admin teams", slog.String("error", err.Error()))
 			}
-			adminTeams, loaded = ids, true
+			adminTeams = ids
 		}
 		return slices.Contains(adminTeams, teamID), nil
 	}
@@ -689,10 +693,7 @@ func (h *Handler) mcpServerResponses(c fiber.Ctx, servers []db.MCPServer) ([]mcp
 			canEdit = isMCPServerOwner(s, ki)
 		default:
 			denial, err := mcpSharedServerEditDenial(s, ki, administers)
-			if err != nil {
-				return nil, err
-			}
-			canEdit = denial == ""
+			canEdit = err == nil && denial == ""
 		}
 		if !canEdit {
 			// The resource identifier of a server is its URL.
@@ -702,29 +703,18 @@ func (h *Handler) mcpServerResponses(c fiber.Ctx, servers []db.MCPServer) ([]mcp
 			resp[i].OAuthResource = sanitize.URL(resp[i].OAuthResource)
 		}
 	}
-	return resp, nil
+	return resp
 }
 
 // sendMCPServer writes server with status, as mcpServerResponses shows it to
-// the caller. Like sendMCPServers it returns the result of apierror calls
-// directly, so it must only be used as a tail return of a route handler.
+// the caller.
 func (h *Handler) sendMCPServer(c fiber.Ctx, status int, server *db.MCPServer) error {
-	resp, err := h.mcpServerResponses(c, []db.MCPServer{*server})
-	if err != nil {
-		h.Log.ErrorContext(c.Context(), "mcp server response", slog.String("server_id", server.ID), slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to verify team membership")
-	}
-	return c.Status(status).JSON(resp[0])
+	return c.Status(status).JSON(h.mcpServerResponses(c, []db.MCPServer{*server})[0])
 }
 
 // sendMCPServers writes servers as mcpServerResponses shows them to the caller.
 func (h *Handler) sendMCPServers(c fiber.Ctx, servers []db.MCPServer) error {
-	resp, err := h.mcpServerResponses(c, servers)
-	if err != nil {
-		h.Log.ErrorContext(c.Context(), "mcp server list response", slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to list MCP servers")
-	}
-	return c.JSON(resp)
+	return c.JSON(h.mcpServerResponses(c, servers))
 }
 
 // CreateMCPServer handles POST /api/v1/mcp-servers.

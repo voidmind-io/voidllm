@@ -109,6 +109,8 @@ The server response reports `has_auth_token` and `has_oauth_client_secret` (neve
 
 A server URL can carry a credential, so `url`, `oauth_token_url`, `oauth_issuer` and `oauth_resource` are returned in full only to callers who may modify the server: a system admin for global servers, an org admin for org servers, a team admin of the team for team servers, and the owner for personal servers. Everyone else receives scheme, host and port. Logs and audit entries carry only those too.
 
+Do not put credentials into the URL of a server with `auth_type: oauth_user`: the sign-in address handed to a user who connects to it contains the server's resource identifier, which is its URL. Use the auth token field (`auth_type: bearer` or `header`) for a static credential, on any server.
+
 OAuth requests to the authorization server never follow redirects. When `oauth_token_url` is empty, the token endpoint is discovered from the server's `/.well-known/oauth-authorization-server` document, and discovery is only attempted for an https server URL, and the discovered endpoint is only accepted when it has the same origin (scheme, host and port) as the server URL. Redirects are not followed, so an authorization server that answers with a redirect must be configured with its final endpoint. If your authorization server is on another host, set `oauth_token_url` explicitly.
 
 ### Per-user sign-in (`oauth_user`)

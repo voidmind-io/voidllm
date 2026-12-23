@@ -2,6 +2,7 @@ package audit_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -26,15 +27,25 @@ func TestMiddleware_URLsReducedToOrigin(t *testing.T) {
 		{method: "POST", path: "/orgs/:org_id/budget-alerts", handler: handlerWithStatus(201)},
 	})
 
-	requests := []struct{ method, path, body string }{
-		{"POST", "/mcp-servers", `{"url":"` + secretURL + `","oauth_token_url":"` + secretURL + `"}`},
-		{"PATCH", "/mcp-servers/s1", `{"URL":"` + secretURL + `","oauthTokenUrl":"zzsecret"}`},
+	const origin, redacted = `"https://up.example"`, `"[REDACTED]"`
+	// want is the stored description of each request, per field.
+	requests := []struct{ method, path, body, want string }{
+		{"POST", "/mcp-servers", `{"url":"` + secretURL + `","oauth_token_url":"` + secretURL + `"}`,
+			`{"url":` + origin + `,"oauth_token_url":` + origin + `}`},
+		{"PATCH", "/mcp-servers/s1", `{"URL":"` + secretURL + `","oauthTokenUrl":"zzsecret"}`,
+			`{"URL":` + origin + `,"oauthTokenUrl":` + redacted + `}`},
 		{"POST", "/models", `{"base_url":"` + secretURL + `","deployments":[{"baseUrl":"` + secretURL + `","apiKey":"zzsecret"}],` +
-			`"fallbacks":[[{"base-url":"` + secretURL + `"}]],"extra":{"deep":{"Base_URL":["` + secretURL + `"]}}}`},
-		{"PATCH", "/models/m1", `{"base_url":{"href":"zzsecret"},"token_endpoint":12345,"redirect_uri":["zzsecret"]}`},
-		{"PUT", "/orgs/o1/sso", `{"issuer":"` + secretURL + `","redirect_url":"` + secretURL + `"}`},
-		{"POST", "/orgs/o1/budget-alerts", `{"url":"https://hooks.example/zzsecret","nested":[{"Url":"https://hooks.example/zzsecret"}]}`},
+			`"fallbacks":[[{"base-url":"` + secretURL + `"}]],"extra":{"deep":{"Base_URL":["` + secretURL + `"]}}}`,
+			`{"base_url":` + origin + `,"deployments":[{"baseUrl":` + origin + `,"apiKey":` + redacted + `}],` +
+				`"fallbacks":[[{"base-url":` + origin + `}]],"extra":{"deep":{"Base_URL":[` + origin + `]}}}`},
+		{"PATCH", "/models/m1", `{"base_url":{"href":"zzsecret"},"token_endpoint":12345,"redirect_uri":["zzsecret"]}`,
+			`{"base_url":` + redacted + `,"token_endpoint":` + redacted + `,"redirect_uri":[` + redacted + `]}`},
+		{"PUT", "/orgs/o1/sso", `{"issuer":"` + secretURL + `","redirect_url":"` + secretURL + `"}`,
+			`{"issuer":` + origin + `,"redirect_url":` + origin + `}`},
+		{"POST", "/orgs/o1/budget-alerts", `{"url":"https://hooks.example/zzsecret","nested":[{"Url":"https://hooks.example/zzsecret"}]}`,
+			`{"url":` + redacted + `,"nested":[{"Url":` + redacted + `}]}`},
 	}
+	want := map[string]bool{}
 	for _, r := range requests {
 		req := httptest.NewRequest(r.method, "/api/v1"+r.path, strings.NewReader(r.body))
 		req.Header.Set("Content-Type", "application/json")
@@ -45,36 +56,44 @@ func TestMiddleware_URLsReducedToOrigin(t *testing.T) {
 		if err := resp.Body.Close(); err != nil {
 			t.Errorf("close body: %v", err)
 		}
+		want[canonicalJSON(t, r.want)] = true
 	}
 	logger.Stop()
 
-	rows, err := database.SQL().QueryContext(context.Background(), "SELECT resource_type, description FROM audit_logs")
+	rows, err := database.SQL().QueryContext(context.Background(), "SELECT description FROM audit_logs")
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
 	defer rows.Close() //nolint:errcheck // test query
-	count := 0
 	for rows.Next() {
-		var resource, description string
-		if err := rows.Scan(&resource, &description); err != nil {
+		var description string
+		if err := rows.Scan(&description); err != nil {
 			t.Fatalf("scan: %v", err)
 		}
-		count++
-		if strings.Contains(description, "zzsecret") || strings.Contains(description, "12345") {
-			t.Errorf("%s description leaks: %s", resource, description)
+		got := canonicalJSON(t, description)
+		if !want[got] {
+			t.Errorf("unexpected description: %s", got)
 		}
-		if resource == "budget_alert" {
-			if strings.Contains(description, "hooks.example") {
-				t.Errorf("budget alert url is not fully redacted: %s", description)
-			}
-		} else if !strings.Contains(description, "https://up.example") && !strings.Contains(description, "[REDACTED]") {
-			t.Errorf("%s description lost the origin: %s", resource, description)
-		}
+		delete(want, got)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("rows: %v", err)
 	}
-	if count != len(requests) {
-		t.Errorf("audit rows = %d, want %d", count, len(requests))
+	for missing := range want {
+		t.Errorf("no entry with description %s", missing)
 	}
+}
+
+// canonicalJSON re-encodes raw with sorted object keys.
+func canonicalJSON(t *testing.T, raw string) string {
+	t.Helper()
+	var v any
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		t.Fatalf("decode %q: %v", raw, err)
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	return string(out)
 }
