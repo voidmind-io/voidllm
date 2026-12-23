@@ -88,6 +88,9 @@ FROM ${BASE_IMAGE}
 # The CPU build of ONNX Runtime of the base image is replaced by the GPU build
 # of the same version.
 COPY --from=gpu-libs /out/ /
+# ONNX Runtime ships with telemetry switched on. Set before the check below,
+# which runs the helper of the base image, older ones included, with network.
+ENV ORT_DISABLE_TELEMETRY=1
 # A base image older than 1.0.0-alpha.7 fails here with "flag provided but not
 # defined: -device": its helper would ignore device cuda and run on the CPU.
 # The step also proves that the helper loads the new ONNX Runtime. Exec form,
