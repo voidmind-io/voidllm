@@ -47,13 +47,13 @@ func TestSpanURL(t *testing.T) {
 			name:  "passthrough known endpoint",
 			model: Model{Provider: "openai", BaseURL: host + "/v1/"},
 			path:  "audio/speech",
-			want:  host + "/v1/audio/speech",
+			want:  host + "/audio/speech",
 		},
 		{
-			name:  "user info, query and fragment of the base URL are dropped",
-			model: Model{Provider: "vllm", BaseURL: "https://user:zzsecret@up.example/v1?key=zzsecret#zzsecret"},
+			name:  "user info, path, query and fragment of the base URL are dropped",
+			model: Model{Provider: "vllm", BaseURL: "https://user:zzsecret@up.example/zzsecret/v1?key=zzsecret#zzsecret"},
 			path:  "images/zzsecret?q=zzsecret",
-			want:  host + "/v1/images/{path}",
+			want:  host + "/images/{path}",
 		},
 		{
 			name:  "azure",
@@ -85,6 +85,13 @@ func TestSpanURL(t *testing.T) {
 				BaseURL: host, GCPProject: "p", GCPLocation: "l"},
 			path: "chat/completions",
 			want: host + "/v1/projects/p/locations/l/publishers/google/models/{model}:generateContent",
+		},
+		{
+			name: "gemini pattern entry",
+			model: Model{Name: "gemini-*", MatchPrefix: true, UpstreamModel: "gemini-zzsecret", Provider: "gemini",
+				BaseURL: host + "/zzsecret"},
+			path: "chat/completions",
+			want: host + "/v1beta/models/{model}:generateContent",
 		},
 		{
 			name:  "unparsable base URL",

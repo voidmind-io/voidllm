@@ -29,7 +29,7 @@ import (
 // routes registered. It is used by model tests that exercise handlers which
 // call Registry methods (CreateModel, UpdateModel, DeleteModel, ActivateModel,
 // DeactivateModel) and optionally encrypt upstream API keys.
-func setupModelTestApp(t *testing.T, dsn string) (*fiber.App, *db.DB, *cache.Cache[string, auth.KeyInfo]) {
+func setupModelTestApp(t *testing.T, dsn string, log ...*slog.Logger) (*fiber.App, *db.DB, *cache.Cache[string, auth.KeyInfo]) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -65,6 +65,9 @@ func setupModelTestApp(t *testing.T, dsn string) (*fiber.App, *db.DB, *cache.Cac
 		KeyCache:      keyCache,
 		License:       license.NewHolder(license.Verify("", true)),
 		Log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	if len(log) > 0 {
+		handler.Log = log[0]
 	}
 
 	app := fiber.New()

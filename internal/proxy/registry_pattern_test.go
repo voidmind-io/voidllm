@@ -192,8 +192,8 @@ func TestTransportErrTextIsStatic(t *testing.T) {
 		"other":   raw,
 	}
 	for name, err := range tests {
-		if got := transportErrText(err); strings.Contains(got, secret) || strings.Contains(got, "http") {
-			t.Errorf("%s: transportErrText = %q leaks the URL or inner text", name, got)
+		if got := TransportErrText(err); strings.Contains(got, secret) || strings.Contains(got, "http") {
+			t.Errorf("%s: TransportErrText = %q leaks the URL or inner text", name, got)
 		}
 	}
 }

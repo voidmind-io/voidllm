@@ -292,6 +292,7 @@ type nhUpstream struct {
 
 type capturedReq struct {
 	Path   string
+	Query  string
 	Header http.Header
 	Body   string
 }
@@ -312,7 +313,7 @@ func newNHUpstream(t *testing.T, fn func(w http.ResponseWriter, r *http.Request,
 	u.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		u.mu.Lock()
-		u.last = append(u.last, capturedReq{Path: r.URL.Path, Header: r.Header.Clone(), Body: string(b)})
+		u.last = append(u.last, capturedReq{Path: r.URL.Path, Query: r.URL.RawQuery, Header: r.Header.Clone(), Body: string(b)})
 		u.mu.Unlock()
 		fn(w, r, int(u.hits.Add(1))-1)
 	}))

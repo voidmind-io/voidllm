@@ -11,7 +11,6 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"net/url"
 	"path"
 	"strconv"
 	"strings"
@@ -40,6 +39,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
 	"github.com/voidmind-io/voidllm/internal/shutdown"
 	"github.com/voidmind-io/voidllm/internal/usage"
+	"github.com/voidmind-io/voidllm/pkg/sanitize"
 )
 
 // DeploymentPicker selects an ordered list of deployment candidates for a model.
@@ -1164,8 +1164,8 @@ func (p *ProxyHandler) tryModel(
 			otel.GetTextMapPropagator().Inject(req.Context(), propagation.HeaderCarrier(req.Header))
 			currentResp, doErr = p.HTTPClient.Do(req)
 			if doErr != nil {
-				upstreamSpan.RecordError(errors.New(transportErrText(doErr)))
-				upstreamSpan.SetStatus(codes.Error, transportErrText(doErr))
+				upstreamSpan.RecordError(errors.New(TransportErrText(doErr)))
+				upstreamSpan.SetStatus(codes.Error, TransportErrText(doErr))
 			} else {
 				upstreamSpan.SetAttributes(attribute.Int("http.response.status_code", currentResp.StatusCode))
 			}
@@ -1187,7 +1187,7 @@ func (p *ProxyHandler) tryModel(
 				slog.String("deployment", d.Name),
 				slog.String("provider", m.Provider),
 				slog.Int("candidate", i),
-				slog.String("error", transportErrText(doErr)),
+				slog.String("error", TransportErrText(doErr)),
 			)
 			lastErr = doErr
 			reportErr = mergeRoutingErr(reportErr, doErr)
@@ -3333,6 +3333,7 @@ func endpointLabel(p string) string {
 // isAllowedPath checks whether the upstream path is a known LLM API endpoint.
 // Exact matches are used for single-resource paths; prefix matches are used
 // only for paths that have legitimate sub-routes (images/, audio/, models/).
+// New endpoints belong in the list of endpointLabel.
 func isAllowedPath(p string) bool {
 	return endpointLabel(p) != unknownPath
 }
@@ -3365,30 +3366,28 @@ func upstreamURLFor(m Model, adapter Adapter, upstreamPath string) string {
 }
 
 // spanURL returns the URL recorded on trace spans. It is built only from values
-// known in advance: the configured base URL without user info, query and
-// fragment, and the endpoint label of upstreamPath, never the path the caller
-// sent. For a request served by a pattern entry the requested model id is
-// client chosen and may be part of the URL (Gemini and Vertex), so it is
-// replaced by a placeholder. An unparsable base URL yields an empty string.
+// known in advance: scheme, host and port of the configured base URL, followed
+// by what the adapter adds for the endpoint label of upstreamPath. The base
+// path is left out because it can carry a credential, and the path the caller
+// sent is never used. For a request served by a pattern entry the requested
+// model id is client chosen and may be part of the URL (Gemini and Vertex), so
+// it is replaced by a placeholder; m is a copy, so the caller's model is not
+// changed. A base URL without scheme and host yields an empty string.
 func spanURL(m Model, adapter Adapter, upstreamPath string) string {
-	base, err := url.Parse(m.BaseURL)
-	if err != nil {
+	m.BaseURL = sanitize.URL(m.BaseURL)
+	if m.BaseURL == "" {
 		return ""
 	}
-	base.User = nil
-	base.RawQuery, base.ForceQuery = "", false
-	base.Fragment, base.RawFragment = "", ""
-	m.BaseURL = base.String()
 	if m.IsPattern() {
 		m.UpstreamModel = "{model}"
 	}
 	return upstreamURLFor(m, adapter, endpointLabel(upstreamPath))
 }
 
-// transportErrText classifies a transport error as a static message without the request
+// TransportErrText classifies a transport error as a static message without the request
 // URL that net/http embeds in it, so neither logs nor spans carry the URL and
 // with it a client-chosen model id.
-func transportErrText(err error) string {
+func TransportErrText(err error) string {
 	var dnsErr *net.DNSError
 	var netErr net.Error
 	switch {
