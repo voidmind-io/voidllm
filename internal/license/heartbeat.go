@@ -439,14 +439,16 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 // licenses are left alone. The ended trial's token ID is persisted so the key
 // is not accepted again. It reports whether the swap happened.
 func endTrial(ctx context.Context, holder *Holder, sentKey, status string, log *slog.Logger, db SettingsReadWriter) bool {
-	ent, ok := holder.endTrialFor(sentKey)
-	if !ok {
+	var recordErr error
+	if !holder.endTrialFor(sentKey, func(ent *enterpriseLicense) {
+		recordErr = RecordEndedTrial(ctx, db, ent)
+	}) {
 		return false
 	}
 	log.LogAttrs(ctx, slog.LevelWarn, "trial license ended according to server, reverting to community edition",
 		slog.String("status", status))
-	if err := RecordEndedTrial(ctx, db, ent); err != nil {
-		log.LogAttrs(ctx, slog.LevelWarn, "failed to persist ended trial", slog.String("error", err.Error()))
+	if recordErr != nil {
+		log.LogAttrs(ctx, slog.LevelWarn, "failed to persist ended trial", slog.String("error", recordErr.Error()))
 	}
 	return true
 }

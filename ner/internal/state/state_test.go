@@ -218,6 +218,37 @@ func TestInterruptedWriteKeepsTheOldFile(t *testing.T) {
 	}
 }
 
+func TestSetSettingsIsOneWrite(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := open(t, dir)
+	set(t, s, "a", "old")
+	writes := 0
+	rename := s.rename
+	s.rename = func(from, to string) error {
+		writes++
+		return rename(from, to)
+	}
+	if err := s.SetSettings(context.Background(), map[string]string{"a": "new", "b": ""}); err != nil {
+		t.Fatal(err)
+	}
+	if writes != 1 {
+		t.Errorf("writes = %d", writes)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil || string(data) != `{"a":"new","b":""}` {
+		t.Errorf("file = %s, %v", data, err)
+	}
+
+	s.rename = func(string, string) error { return errors.New("interrupted") }
+	if err := s.SetSettings(context.Background(), map[string]string{"a": "lost", "b": "lost"}); err == nil {
+		t.Fatal("want error")
+	}
+	data, err = os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil || string(data) != `{"a":"new","b":""}` {
+		t.Errorf("file after an interrupted write = %s, %v", data, err)
+	}
+}
+
 func TestSizeIsBounded(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := open(t, dir)
