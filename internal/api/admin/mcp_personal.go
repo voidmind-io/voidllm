@@ -167,11 +167,7 @@ func (h *Handler) ListMyMCPServers(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to list MCP servers")
 	}
 
-	resp := make([]mcpServerResponse, len(servers))
-	for i := range servers {
-		resp[i] = mcpServerToResponse(&servers[i])
-	}
-	return c.JSON(resp)
+	return h.sendMCPServers(c, servers)
 }
 
 // CreateMyMCPServer handles POST /api/v1/me/mcp-servers.
@@ -285,7 +281,7 @@ func (h *Handler) CreateMyMCPServer(c fiber.Ctx) error {
 		h.NotifyMCPServerScopeChange(nil, s.ID)
 	}
 
-	return c.Status(fiber.StatusCreated).JSON(mcpServerToResponse(s))
+	return h.sendMCPServer(c, fiber.StatusCreated, s)
 }
 
 // ListOrgPersonalMCPServers handles GET /api/v1/orgs/:org_id/mcp-servers/personal.

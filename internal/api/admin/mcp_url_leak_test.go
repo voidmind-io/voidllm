@@ -91,6 +91,13 @@ func TestMCPServerURL_NotInLogsResponsesHealthOrMetrics(t *testing.T) {
 		"broken":       status(http.StatusInternalServerError, ""),
 		"invalid":      "http://127.0.0.1:1/%zz",
 	}
+	wantStatus := map[string]struct{ proxy, tools, refresh int }{
+		"refused":      {proxy: 502, tools: 502, refresh: 500},
+		"redirect":     {proxy: 502, tools: 502, refresh: 500},
+		"unauthorized": {proxy: 401, tools: 502, refresh: 500},
+		"broken":       {proxy: 500, tools: 502, refresh: 500},
+		"invalid":      {proxy: 502, tools: 502, refresh: 500},
+	}
 	var targets []health.MCPServerTarget
 	for alias, origin := range origins {
 		url := strings.Replace(origin, "://", "://"+marker+":"+marker+"@", 1) + "/" + marker + "?k=" + marker
@@ -101,13 +108,22 @@ func TestMCPServerURL_NotInLogsResponsesHealthOrMetrics(t *testing.T) {
 		transports[id] = tr
 		targets = append(targets, health.MCPServerTarget{ID: id, Name: alias, Alias: alias})
 
-		out := read(proxyPost(t, app, alias, key, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		want := wantStatus[alias]
+		proxied := proxyPost(t, app, alias, key, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+		if proxied.StatusCode != want.proxy {
+			t.Errorf("%s: proxy status = %d, want %d", alias, proxied.StatusCode, want.proxy)
+		}
+		out := read(proxied)
 		for action, method := range map[string]string{"test": http.MethodPost, "tools": http.MethodGet, "refresh-tools": http.MethodPost} {
 			req := httptest.NewRequest(method, "/api/v1/mcp-servers/"+id+"/"+action, nil)
 			req.Header.Set("Authorization", "Bearer "+key)
 			resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 			if err != nil {
 				t.Fatalf("%s: %v", action, err)
+			}
+			status := map[string]int{"test": http.StatusOK, "tools": want.tools, "refresh-tools": want.refresh}[action]
+			if resp.StatusCode != status {
+				t.Errorf("%s: %s status = %d, want %d", alias, action, resp.StatusCode, status)
 			}
 			out += read(resp)
 		}

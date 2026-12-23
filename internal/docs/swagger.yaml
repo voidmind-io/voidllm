@@ -1523,6 +1523,9 @@ definitions:
         description: |-
           OAuth fields. Only present when auth_type is "oauth" or "oauth_user".
           The client secret is never returned.
+          url, oauth_token_url, oauth_issuer and oauth_resource are returned in
+          full only to callers who may modify the server; others receive scheme,
+          host and port.
         type: string
       org_id:
         type: string
@@ -1547,6 +1550,9 @@ definitions:
       updated_at:
         type: string
       url:
+        description: |-
+          URL is returned in full only to callers who may modify the server;
+          others receive scheme, host and port.
         type: string
     type: object
   internal_api_admin.mcpToolResponse:

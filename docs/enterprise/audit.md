@@ -51,6 +51,8 @@ curl -H "Authorization: Bearer vl_uk_..." \
 Each event records:
 - **Who** - actor ID, actor type (user/service_account/system), API key ID
 - **What** - action, resource type, resource ID, description (JSON of what changed)
+
+URLs in a description (server, base, token, redirect and issuer URLs) are reduced to scheme, host and port, because a path or query can carry a credential. A change of only the path or query therefore looks unchanged. Passwords, keys, tokens, secrets and budget alert destinations are redacted. Entries recorded by earlier versions are not rewritten.
 - **When** - UTC timestamp
 - **Where** - client IP address
 - **Correlation** - request ID (links to usage log and proxy access log)

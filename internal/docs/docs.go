@@ -11232,7 +11232,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "oauth_token_url": {
-                    "description": "OAuth fields. Only present when auth_type is \"oauth\" or \"oauth_user\".\nThe client secret is never returned.",
+                    "description": "OAuth fields. Only present when auth_type is \"oauth\" or \"oauth_user\".\nThe client secret is never returned.\nurl, oauth_token_url, oauth_issuer and oauth_resource are returned in\nfull only to callers who may modify the server; others receive scheme,\nhost and port.",
                     "type": "string"
                 },
                 "org_id": {
@@ -11261,6 +11261,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "url": {
+                    "description": "URL is returned in full only to callers who may modify the server;\nothers receive scheme, host and port.",
                     "type": "string"
                 }
             }

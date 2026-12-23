@@ -19,6 +19,8 @@ const apierrorImportPath = "github.com/voidmind-io/voidllm/internal/apierror"
 // error handlers, never a check whose result a caller inspects.
 var guardStaticAllowlist = map[string]bool{
 	"admin.setMCPServerActive":     true,
+	"admin.sendMCPServer":          true,
+	"admin.sendMCPServers":         true,
 	"admin.sendAlertsUnlicensed":   true,
 	"admin.deletePIIPolicy":        true,
 	"app.bodyLimitErrorHandler":    true,

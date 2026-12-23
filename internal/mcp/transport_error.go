@@ -91,6 +91,8 @@ func classifyTransportErr(err error) (string, error) {
 		return "connection_refused", syscall.ECONNREFUSED
 	case errors.Is(err, syscall.ECONNRESET):
 		return "connection_reset", syscall.ECONNRESET
+	case errors.As(err, &dnsErr) && dnsErr.IsTimeout:
+		return "timeout", nil
 	case errors.As(err, &dnsErr):
 		return "dns_failed", nil
 	case errors.As(err, &certVerifyErr), errors.As(err, &unknownAuthErr), errors.As(err, &hostnameErr),
@@ -145,7 +147,9 @@ func (e *requestError) Error() string {
 	return "request to " + e.origin + " failed: " + requestErrorClass(e.cause)
 }
 
-// Unwrap returns the underlying error.
+// Unwrap returns the original error for errors.Is and errors.As. Its text
+// contains the URL, so it must never be formatted into a log line, a stored
+// value or a response.
 func (e *requestError) Unwrap() error { return e.cause }
 
 // requestErrorClass describes err with a fixed phrase. The phrases for refused,

@@ -53,20 +53,23 @@ func TestTransportErrorsCarryNoURL(t *testing.T) {
 	broken := statusServer(t, http.StatusInternalServerError, nil)
 	sse := statusServer(t, http.StatusNotFound, nil)
 
+	// forwardStatus is the upstream status Forward passes through without an
+	// error; zero means Forward must fail like every other operation.
 	tests := []struct {
-		name    string
-		url     string
-		timeout time.Duration
-		is      error
-		want    string
+		name          string
+		url           string
+		timeout       time.Duration
+		is            error
+		want          string
+		forwardStatus int
 	}{
 		{name: "refused", url: markedURL("http://127.0.0.1:1"), is: syscall.ECONNREFUSED, want: "http://127.0.0.1:1 failed: connection refused"},
 		{name: "timeout", url: markedURL(hang.URL), timeout: 200 * time.Millisecond, is: context.DeadlineExceeded, want: hang.URL + " failed: timeout"},
 		{name: "redirect", url: markedURL(redirect.URL), want: redirect.URL + " failed: transport failed"},
 		{name: "invalid url", url: "http://" + urlMarker + "@host/%zz" + urlMarker, want: "invalid url"},
-		{name: "unauthorized", url: markedURL(unauthorized.URL), want: "401"},
-		{name: "server error", url: markedURL(broken.URL), want: "500"},
-		{name: "sse", url: markedURL(sse.URL), is: mcp.ErrSSENotSupported, want: "SSE"},
+		{name: "unauthorized", url: markedURL(unauthorized.URL), want: "401", forwardStatus: http.StatusUnauthorized},
+		{name: "server error", url: markedURL(broken.URL), want: "500", forwardStatus: http.StatusInternalServerError},
+		{name: "sse", url: markedURL(sse.URL), is: mcp.ErrSSENotSupported, want: "SSE", forwardStatus: http.StatusNotFound},
 	}
 
 	for _, tc := range tests {
@@ -80,32 +83,66 @@ func TestTransportErrorsCarryNoURL(t *testing.T) {
 			tr := mcp.NewHTTPTransport(tc.url, "none", "", "", timeout, mcp.SSRFPolicy{AllowAll: true},
 				"", nil, nil, mcp.ClientInfo{Name: "t", Version: "t"}, "", time.Second)
 			t.Cleanup(func() { _ = tr.Close() })
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			defer cancel()
+			call := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 
-			_, listErr := tr.ListTools(ctx)
-			if listErr == nil {
-				t.Fatal("ListTools: want error")
+			check := func(op string, run func(context.Context) error) error {
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				defer cancel()
+				err := run(ctx)
+				switch {
+				case err == nil:
+					t.Errorf("%s: want error", op)
+				case strings.Contains(err.Error(), urlMarker):
+					t.Errorf("%s leaks the URL: %v", op, err)
+				}
+				return err
 			}
-			if !strings.Contains(listErr.Error(), tc.want) {
+
+			listErr := check("list", func(ctx context.Context) error {
+				_, err := tr.ListTools(ctx)
+				return err
+			})
+			if listErr != nil && !strings.Contains(listErr.Error(), tc.want) {
 				t.Errorf("ListTools error %q lacks %q", listErr, tc.want)
 			}
 			if tc.is != nil && !errors.Is(listErr, tc.is) {
-				t.Errorf("ListTools error %q is not %v", listErr, tc.is)
+				t.Errorf("ListTools error %v is not %v", listErr, tc.is)
 			}
+			_ = check("probe", tr.ProbeReachable)
+			_ = check("call", func(ctx context.Context) error {
+				_, err := tr.Call(ctx, &mcp.CallRequest{Raw: call}, "")
+				return err
+			})
+			_ = check("listen", func(ctx context.Context) error {
+				return tr.Listen(ctx, func() {}, func() {})
+			})
 
-			errs := map[string]error{"list": listErr, "probe": tr.ProbeReachable(ctx)}
-			_, errs["call"] = tr.Call(ctx, &mcp.CallRequest{Raw: []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)}, "")
-			res, forwardErr := tr.Forward(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), mcp.MapHeader{})
-			errs["forward"] = forwardErr
-			if forwardErr == nil {
-				res.Body.Close() //nolint:errcheck // body not read
+			if tc.forwardStatus == 0 {
+				_ = check("forward", func(ctx context.Context) error {
+					res, err := tr.Forward(ctx, call, mcp.MapHeader{})
+					if err == nil {
+						_ = res.Body.Close()
+					}
+					return err
+				})
+				return
 			}
-			errs["listen"] = tr.Listen(ctx, func() {}, func() {})
-			for op, err := range errs {
-				if err != nil && strings.Contains(err.Error(), urlMarker) {
-					t.Errorf("%s leaks the URL: %v", op, err)
-				}
+			// Forward passes the upstream status through once the protocol
+			// version needs no probe.
+			pinned := mcp.NewHTTPTransport(tc.url, "none", "", "", timeout, mcp.SSRFPolicy{AllowAll: true},
+				"", nil, nil, mcp.ClientInfo{Name: "t", Version: "t"}, mcp.V20260728, time.Second)
+			t.Cleanup(func() { _ = pinned.Close() })
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			res, err := pinned.Forward(ctx, call, mcp.MapHeader{})
+			if err != nil {
+				t.Fatalf("forward: %v", err)
+			}
+			if err := res.Body.Close(); err != nil {
+				t.Errorf("close body: %v", err)
+			}
+			if res.Status != tc.forwardStatus {
+				t.Errorf("forward status = %d, want %d", res.Status, tc.forwardStatus)
 			}
 		})
 	}
