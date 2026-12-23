@@ -208,6 +208,8 @@ func TestRemoteService_TokenCheckToleratesLoad(t *testing.T) {
 			t.Parallel()
 			e := startWith(t, time.Second, nil)
 			e.waitState(t, ner.StateReady)
+			// A slow start may have been logged before the service was ready.
+			started := len(e.logs.String())
 			var checks atomic.Int32
 			e.fake.SetAnswer(func(path string) (int, string) {
 				if path == "/v1/detect" && checks.Add(1) <= tt.times {
@@ -216,7 +218,7 @@ func TestRemoteService_TokenCheckToleratesLoad(t *testing.T) {
 				return 0, ""
 			})
 			eventually(t, "more checks", func() bool { return checks.Load() > tt.times+2 })
-			if strings.Contains(e.logs.String(), "not ready") {
+			if strings.Contains(e.logs.String()[started:], "not ready") {
 				t.Errorf("the service went down: %s", e.logs.String())
 			}
 			checkFound(t, e)

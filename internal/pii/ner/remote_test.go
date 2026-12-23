@@ -335,7 +335,12 @@ func TestRemoteService_WrongCertificate(t *testing.T) {
 			fake := nertest.NewService(t, remoteToken)
 			url, _ := fake.StartTLS(t)
 			ca := caFile(t)
-			e := startRemote(t, fake, func(o *ner.RemoteOptions) { o.URL, o.CAFile = url+"/secret-path", ca })
+			e := startRemote(t, fake, func(o *ner.RemoteOptions) {
+				o.URL, o.CAFile = url+"/secret-path", ca
+				// The test is about the certificate: loading the system roots
+				// on a busy machine must not turn it into a timeout.
+				o.ProbeTimeout = 3 * time.Second
+			})
 			eventually(t, "tls log", func() bool { return strings.Contains(e.logs.String(), "tls_failed") })
 			e.refused(t, nil, remoteText)
 			if fake.Requests() != 0 {
