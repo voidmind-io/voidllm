@@ -176,12 +176,12 @@ func TestClientIgnoresDeviceInReadyz(t *testing.T) {
 	}
 }
 
-// TestSupervisor_CheckDeviceWorkDir checks that the check runs where the
-// helper itself runs, also when the binary is given relative to the directory
-// of VoidLLM.
-func TestSupervisor_CheckDeviceWorkDir(t *testing.T) {
+// TestSupervisor_CheckDeviceRelativeWrapper checks that the check starts the
+// helper like its real start does: a binary given relative to the directory of
+// VoidLLM works and runs in that directory.
+func TestSupervisor_CheckDeviceRelativeWrapper(t *testing.T) {
 	_, dir := scriptHelper(t, "")
-	script := "#!/bin/sh\nPATH=/usr/bin:/bin\npwd > " + dir + "/pwd\n"
+	script := "#!/bin/sh\nPATH=/usr/bin:/bin\npwd -P > " + dir + "/pwd\n"
 	if err := os.WriteFile(filepath.Join(dir, "helper.sh"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -189,8 +189,12 @@ func TestSupervisor_CheckDeviceWorkDir(t *testing.T) {
 	if err := deviceSupervisor("./helper.sh", "cuda", 0).CheckDevice(context.Background()); err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	if got := recorded(t, dir, "pwd")[0]; got != "/" {
-		t.Errorf("the check ran in %q", got)
+	want, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := recorded(t, dir, "pwd")[0]; got != want {
+		t.Errorf("the check ran in %q, want %q", got, want)
 	}
 }
 
@@ -213,6 +217,9 @@ func TestDeferredLoaderChecksTheDeviceOnce(t *testing.T) {
 		resolves := 0
 		resolve := func(context.Context) (modelstore.ResolvedModel, error) {
 			resolves++
+			if _, err := os.Stat(filepath.Join(dir, "runs")); err != nil {
+				t.Errorf("%s: download %d before the device check: %v", name, resolves, err)
+			}
 			if resolves < 3 {
 				return modelstore.ResolvedModel{}, modelstore.ErrRegistry
 			}

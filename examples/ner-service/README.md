@@ -74,12 +74,12 @@ The same file builds the `-ner` image, which needs no license.
 `voidllm.managed-gpu.yaml` is a complete configuration for it:
 
 ```bash
-set -a; . ./.env; set +a    # VOIDLLM_VERSION and the two keys
+set -a; . ./.env; set +a    # VOIDLLM_VERSION, the two keys and UPSTREAM_BASE_URL
 docker build -f Dockerfile.gpu \
   --build-arg BASE_IMAGE=ghcr.io/voidmind-io/voidllm:${VOIDLLM_VERSION}-ner \
   -t voidllm:${VOIDLLM_VERSION}-ner-gpu .
 docker run -d --name voidllm --gpus all \
-  -e VOIDLLM_ADMIN_KEY -e VOIDLLM_ENCRYPTION_KEY \
+  -e VOIDLLM_ADMIN_KEY -e VOIDLLM_ENCRYPTION_KEY -e UPSTREAM_BASE_URL \
   --add-host host.docker.internal:host-gateway \
   -v "$PWD/voidllm.managed-gpu.yaml:/etc/voidllm/voidllm.yaml:ro" \
   -v voidllm_data:/data -p 127.0.0.1:8080:8080 \

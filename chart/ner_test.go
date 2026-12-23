@@ -35,7 +35,11 @@ func helmTemplate(t *testing.T, sets ...string) (string, error) {
 	}
 	args := []string{"template", "rel", "voidllm", "--set", "secrets.adminKey=a", "--set", "secrets.encryptionKey=b"}
 	for _, s := range sets {
-		args = append(args, "--set", s)
+		flag := "--set"
+		if json, ok := strings.CutPrefix(s, "json:"); ok {
+			flag, s = "--set-json", json
+		}
+		args = append(args, flag, s)
 	}
 	out, err := exec.Command(helm, args...).CombinedOutput()
 	return string(out), err
@@ -555,6 +559,8 @@ func TestNERSidecarExtraEnv(t *testing.T) {
 	env := func(name, value string) []string {
 		return []string{"pii.ner.sidecar.extraEnv[0].name=" + name, "pii.ner.sidecar.extraEnv[0].value=" + value}
 	}
+	list := func(items string) []string { return []string{"json:pii.ner.sidecar.extraEnv=[" + items + "]"} }
+	gpuID := list(`{"name":"VOIDLLM_NER_GPU_ID","value":"1"}`)
 	cuda := []string{"pii.ner.sidecar.device=cuda", "pii.ner.model=" + modelstore.GPUModelID}
 	for name, c := range map[string]struct {
 		sets    []string
@@ -566,8 +572,14 @@ func TestNERSidecarExtraEnv(t *testing.T) {
 		"same device":          {append(env("VOIDLLM_NER_DEVICE", "cuda"), cuda...), false},
 		"cpu stated":           {env("VOIDLLM_NER_DEVICE", "cpu"), false},
 		"device from a secret": {append([]string{"pii.ner.sidecar.extraEnv[0].name=VOIDLLM_NER_DEVICE", "pii.ner.sidecar.extraEnv[0].valueFrom.fieldRef.fieldPath=metadata.name"}, cuda...), true},
-		"gpu id on the cpu":    {env("VOIDLLM_NER_GPU_ID", "1"), true},
-		"gpu id on the gpu":    {append(env("VOIDLLM_NER_GPU_ID", "1"), cuda...), false},
+		"gpu id on the cpu":    {gpuID, true},
+		"gpu id on the gpu":    {append(gpuID, cuda...), false},
+		"empty gpu id":         {env("VOIDLLM_NER_GPU_ID", ""), false},
+		"null element":         {list(`null,{"name":"HTTPS_PROXY","value":"http://proxy:3128"}`), false},
+		"null before override": {list(`null,{"name":"VOIDLLM_NER_DEVICE","value":"cuda"}`), true},
+		"null valueFrom":       {list(`{"name":"VOIDLLM_NER_DEVICE","value":"cpu","valueFrom":null}`), false},
+		"empty model":          {env("VOIDLLM_NER_MODEL", ""), false},
+		"empty over a model":   {append(env("VOIDLLM_NER_MODEL", ""), "pii.ner.model="+modelstore.GPUModelID), true},
 		"token":                {env("VOIDLLM_NER_TOKEN", nerToken), true},
 		"socket":               {env("VOIDLLM_NER_SOCKET", "/tmp/s.sock"), true},
 		"other model":          {env("VOIDLLM_NER_MODEL", modelstore.GPUModelID), true},

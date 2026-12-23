@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -159,5 +161,23 @@ func TestHelperUmask(t *testing.T) {
 		if got := helperUmask(device); got != want {
 			t.Errorf("umask of %q = %o, want %o", device, got, want)
 		}
+	}
+}
+
+// TestCheckRuntimeWorkDir checks that -check-runtime looks for a relative
+// -ort-dir where a normal start would: in -workdir. Not parallel, the working
+// directory belongs to the process.
+func TestCheckRuntimeWorkDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	workdir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = run([]string{"-check-runtime", "-workdir", workdir, "-ort-dir", "missing"}, io.Discard, slog.New(slog.DiscardHandler))
+	if err == nil {
+		t.Fatal("no runtime there, yet the check succeeded")
+	}
+	if got, err := os.Getwd(); err != nil || got != workdir {
+		t.Errorf("the check ran in %q (%v), want %q", got, err, workdir)
 	}
 }

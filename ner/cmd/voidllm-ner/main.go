@@ -135,14 +135,14 @@ func parseFlags(args []string) (options, error) {
 	if err := model.ValidateDevice(o.cfg.Device, o.cfg.GPUID, set["gpu-id"]); err != nil {
 		return o, err
 	}
+	if !filepath.IsAbs(o.workdir) {
+		return o, errors.New("-workdir must be absolute")
+	}
 	if o.checkRuntime {
 		return o, nil
 	}
 	if o.socket == "" || o.cfg.Dir == "" {
 		return o, errors.New("-socket and -model-dir are required")
-	}
-	if !filepath.IsAbs(o.workdir) {
-		return o, errors.New("-workdir must be absolute")
 	}
 	o.cfg.Kind = model.Kind(o.kind)
 	if o.cfg.Kind == model.KindTokCls {
@@ -160,6 +160,11 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 		return err
 	}
 	if o.checkRuntime {
+		// The same directory as a normal start, so that a relative -ort-dir
+		// means the same in both.
+		if err := os.Chdir(o.workdir); err != nil {
+			return fmt.Errorf("change working directory: %w", err)
+		}
 		if err := model.CheckRuntime(context.Background(), o.cfg.ORTDir, o.cfg.Device, o.cfg.GPUID); err != nil {
 			return err
 		}

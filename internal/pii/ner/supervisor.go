@@ -26,11 +26,6 @@ import (
 // errStopped is returned by Start after Stop.
 var errStopped = errors.New("ner helper supervisor is stopped")
 
-// helperWorkDir is the directory the helper changes into when it starts (the
-// default of its -workdir flag). The device check runs there too, so that a
-// relative ort_dir means the same in both.
-const helperWorkDir = "/"
-
 // deviceCUDA is the device value of SupervisorOptions that uses an NVIDIA
 // GPU.
 const deviceCUDA = "cuda"
@@ -419,23 +414,16 @@ func (s *Supervisor) CheckDevice(ctx context.Context) error {
 	if !supported {
 		return errUnsupported
 	}
-	bin, err := exec.LookPath(s.opts.Binary)
-	if err != nil {
-		return fmt.Errorf("find ner helper binary: %w", err)
-	}
-	// The check runs in another directory than VoidLLM.
-	if bin, err = filepath.Abs(bin); err != nil {
-		return fmt.Errorf("resolve ner helper binary: %w", err)
-	}
 	args := append([]string{"-check-runtime"}, s.deviceArgs()...)
 	if s.opts.ORTDir != "" {
 		args = append(args, "-ort-dir", s.opts.ORTDir)
 	}
 	runCtx, cancel := context.WithTimeout(ctx, s.opts.StartTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, args...)
+	// The binary as configured and the directory of VoidLLM, like the start of
+	// the helper itself, so that a relative wrapper works for both.
+	cmd := exec.CommandContext(runCtx, s.opts.Binary, args...)
 	cmd.Env = s.helperEnv()
-	cmd.Dir = helperWorkDir
 	cmd.SysProcAttr = procAttr()
 	cmd.Cancel = func() error { return signalGroup(cmd.Process.Pid, false) }
 	cmd.WaitDelay = s.opts.StopGrace
