@@ -153,9 +153,10 @@ func (h *Handler) restartRequiredFor(lic license.License) []string {
 
 // SetLicense handles PUT /api/v1/settings/license.
 //
-// It validates the provided license key and hot-swaps the in-memory license.
-// If no heartbeat is running yet, one is started with the new key. A heartbeat
-// that is already running keeps using the key it was started with.
+// It validates the provided license key, stores it and hot-swaps the in-memory
+// license. The heartbeat is started if it is not running and sends the new key
+// from then on. Other instances read the key from the database, at once when
+// Redis reports the change and within a minute otherwise.
 //
 //	@Summary		Set license key
 //	@Description	Validates and activates an enterprise license JWT in memory and starts the license heartbeat if it is not running.
@@ -239,8 +240,18 @@ func (h *Handler) SetLicense(c fiber.Ctx) error {
 				slog.String("error", pubErr.Error()),
 			)
 			// Non-fatal: the in-memory license is already updated above and the
-			// local registry has been reloaded. Peers will reconcile on the next
-			// admin-triggered model change or process restart.
+			// local registry has been reloaded. Peers take over the license
+			// when they poll the database and reload their registry then.
+		}
+	}
+
+	// Tell the other instances to read the stored key. The message never holds
+	// the key, and an instance that misses it polls the database.
+	if h.Redis != nil {
+		if pubErr := h.Redis.PublishInvalidation(c.Context(), voidredis.ChannelLicense, "reload"); pubErr != nil {
+			h.Log.LogAttrs(c.Context(), slog.LevelWarn, "set license: publish license change failed",
+				slog.String("error", pubErr.Error()),
+			)
 		}
 	}
 

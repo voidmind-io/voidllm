@@ -13,6 +13,10 @@ type SettingsReadWriter interface {
 	GetSetting(ctx context.Context, key string) (string, error)
 	SetSetting(ctx context.Context, key, value string) error
 	SetSettingIfNotExists(ctx context.Context, key, value string) error
+	// CompareAndSwapSetting stores value under key only while the stored value
+	// is still old, where an empty old also matches a key that is not set. It
+	// reports whether it stored value.
+	CompareAndSwapSetting(ctx context.Context, key, old, value string) (bool, error)
 }
 
 // GetOrCreateInstanceID reads the instance UUID from the settings table.

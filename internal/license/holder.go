@@ -26,6 +26,11 @@ type Holder struct {
 
 	keyMu sync.Mutex
 	key   string
+
+	// pendingMu guards pending. It may be taken while keyMu is held, never the
+	// other way round.
+	pendingMu sync.Mutex
+	pending   []*pendingEnd
 }
 
 // NewHolder returns a Holder pre-loaded with the given License.
@@ -48,12 +53,6 @@ func (h *Holder) Load() License {
 // Store atomically replaces the current License.
 func (h *Holder) Store(lic License) {
 	h.v.Store(licenseBox{lic: lic})
-}
-
-// compareAndStore replaces the current License with next only when the holder
-// still contains old. It reports whether the replacement happened.
-func (h *Holder) compareAndStore(old, next License) bool {
-	return h.v.CompareAndSwap(licenseBox{lic: old}, licenseBox{lic: next})
 }
 
 // Key returns the raw license key the heartbeat should currently send. It is
@@ -112,10 +111,12 @@ func (h *Holder) Reconcile(decide func(active string) (lic License, key string, 
 // refresh installs a license issued by the license server for oldKey. It
 // applies only while oldKey is still the active key (or no key is recorded
 // yet), so a refresh that raced with an activation of another key is dropped.
-// persist runs under the lock. A persist failure does not block the swap (the
-// previously persisted key stays valid until it expires); its error is
-// returned alongside applied=true. It reports whether the refresh was applied.
-func (h *Holder) refresh(oldKey, newKey string, lic License, persist func() error) (bool, error) {
+// persist runs under the lock and reports whether it stored the key: when it
+// did not, because another key was stored meanwhile, the refresh is dropped. A
+// persist failure does not block the swap (the previously persisted key stays
+// valid until it expires); its error is returned alongside applied=true. It
+// reports whether the refresh was applied.
+func (h *Holder) refresh(oldKey, newKey string, lic License, persist func() (bool, error)) (bool, error) {
 	h.keyMu.Lock()
 	defer h.keyMu.Unlock()
 	if h.key != "" && h.key != oldKey {
@@ -123,8 +124,11 @@ func (h *Holder) refresh(oldKey, newKey string, lic License, persist func() erro
 	}
 	var persistErr error
 	if persist != nil {
-		if err := persist(); err != nil {
+		stored, err := persist()
+		if err != nil {
 			persistErr = fmt.Errorf("persist refreshed license key: %w", err)
+		} else if !stored {
+			return false, nil
 		}
 	}
 	h.Store(lic)
