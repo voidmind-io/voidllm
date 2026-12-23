@@ -89,7 +89,6 @@ const USER_TEXT = 'Hi Peter Müller from 東京😀 and Peter Müller'
 describe('PlaygroundPage - PII preview', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
-    Element.prototype.scrollIntoView = vi.fn()
     localStorage.clear()
   })
 

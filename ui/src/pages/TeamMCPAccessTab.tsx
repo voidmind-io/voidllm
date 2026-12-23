@@ -79,7 +79,7 @@ export default function TeamMCPAccessTab() {
   return (
     <div className="space-y-6">
       {/* Stat cards */}
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <StatCard
           label="Allowed Servers"
           value={allowedValue}

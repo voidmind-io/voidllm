@@ -828,7 +828,7 @@ function DeploymentDialog({ modelId, deployment, onClose }: DeploymentDialogProp
             />
           </>
         )}
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Input
             label="Weight"
             type="number"
@@ -1712,7 +1712,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
                               />
                             </>
                           )}
-                          <div className="grid grid-cols-2 gap-3">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <Input
                               label="Weight"
                               type="number"
@@ -1859,7 +1859,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
                       />
                     </>
                   )}
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <Input
                       label="Weight"
                       type="number"
@@ -1945,7 +1945,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
               placeholder="e.g. 128000"
               disabled={isPending}
             />
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input
                 label="Input Price per 1M tokens"
                 type="number"
@@ -1963,7 +1963,7 @@ function CreateModelDialog({ open, onClose }: CreateModelDialogProps) {
                 disabled={isPending}
               />
             </div>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input
                 label="Cached Input Price per 1M tokens"
                 description="Leave empty to bill cached reads at the input price"
@@ -2366,7 +2366,7 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
           placeholder="e.g. 128000"
           disabled={updateModel.isPending}
         />
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Input
             label="Input Price per 1M tokens"
             type="number"
@@ -2384,7 +2384,7 @@ function EditModelDialog({ model, onClose }: EditModelDialogProps) {
             disabled={updateModel.isPending}
           />
         </div>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Input
             label="Cached Input Price per 1M tokens"
             description="Leave empty to bill cached reads at the input price"

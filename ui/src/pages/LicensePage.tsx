@@ -543,9 +543,9 @@ export default function LicensePage() {
           />
       </div>
 
-      <div className="flex gap-6 items-start">
+      <div className="flex gap-6 items-start max-lg:flex-col max-lg:items-stretch">
         {/* Left panel — Current Plan (40%) */}
-        <div className="w-[40%] shrink-0">
+        <div className="w-full lg:w-[40%] shrink-0">
           {isLoading || license == null ? (
             <LoadingSkeleton />
           ) : (

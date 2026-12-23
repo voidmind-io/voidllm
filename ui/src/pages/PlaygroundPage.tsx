@@ -409,9 +409,11 @@ export default function PlaygroundPage() {
       .map((type) => ({ key: type, label: typeLabels[type] || type }))
   }, [modelsData])
 
-  // Scroll to bottom when new messages arrive
+  // Scroll to bottom when new messages arrive. Only the chat box scrolls: below
+  // desktop width scrollIntoView would move the whole page with it.
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    const box = chatEndRef.current?.closest('[data-chat-scroll]')
+    box?.scrollTo?.({ top: box.scrollHeight, behavior: 'smooth' })
   }, [chatHistory, loading])
 
   const effectiveTab = activeTab !== '' ? activeTab : (availableTabs[0]?.key ?? '')
@@ -936,7 +938,7 @@ export default function PlaygroundPage() {
   const isEmbedding = effectiveTab === 'embedding'
 
   return (
-    <div className="flex flex-col overflow-hidden" style={{ height: 'calc(100vh - 4rem)' }}>
+    <div className="flex flex-col overflow-hidden lg:h-[calc(100vh-4rem)]">
       <div className="shrink-0 mb-4">
         <PageHeader title="Playground" description="Test models interactively" />
         {availableTabs.length > 1 && (
@@ -950,12 +952,12 @@ export default function PlaygroundPage() {
         )}
       </div>
 
-      <div className="flex gap-4 flex-1 min-h-0">
+      <div className="flex gap-4 flex-1 min-h-0 max-lg:flex-col">
 
         {/* ================================================================
             LEFT PANEL — 32% — Configuration
         ================================================================ */}
-        <div className="w-[32%] shrink-0 flex flex-col rounded-xl border border-border bg-bg-secondary overflow-hidden">
+        <div className="w-full lg:w-[32%] shrink-0 flex flex-col rounded-xl border border-border bg-bg-secondary overflow-hidden">
           {/* Panel header */}
           <div className="shrink-0 flex items-center gap-2.5 px-5 py-4 border-b border-border">
             <svg
@@ -1192,13 +1194,13 @@ export default function PlaygroundPage() {
         {/* ================================================================
             RIGHT PANEL — 68% — Chat or Embedding
         ================================================================ */}
-        <div className="flex-1 flex flex-col rounded-xl border border-border bg-bg-secondary min-h-0 overflow-hidden">
+        <div className="flex-1 flex flex-col rounded-xl border border-border bg-bg-secondary min-h-0 overflow-hidden max-lg:h-[75dvh] max-lg:flex-none">
 
           {/* Top bar */}
           <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-border">
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 max-lg:min-w-0 max-lg:flex-wrap">
               {effectiveModel ? (
-                <span className="px-2.5 py-1 rounded-full bg-accent/15 border border-accent/20 text-accent text-xs font-medium truncate max-w-[220px]">
+                <span className="px-2.5 py-1 rounded-full bg-accent/15 border border-accent/20 text-accent text-xs font-medium truncate max-w-[220px] max-lg:min-w-0">
                   {effectiveModel}
                 </span>
               ) : (

@@ -121,7 +121,13 @@ export function Table<T>({
   const totalCols = hasExpand ? columns.length + 1 : columns.length
 
   return (
-    <div className={cn('overflow-x-auto rounded-lg border border-border', className)}>
+    <div
+      className={cn(
+        'overflow-x-auto rounded-lg border border-border',
+        hasExpand && 'max-lg:@container',
+        className,
+      )}
+    >
       <table className="min-w-full">
         <thead>
           <tr className="bg-bg-tertiary/50 border-b border-border">
@@ -181,7 +187,7 @@ export function Table<T>({
                 {emptyState != null ? (
                   emptyState
                 ) : (
-                  <div className="text-center text-text-tertiary text-sm py-12">
+                  <div className="text-center text-text-tertiary text-sm py-12 max-lg:px-4 max-lg:text-left">
                     {emptyMessage}
                   </div>
                 )}
@@ -236,7 +242,10 @@ export function Table<T>({
                   {isExpanded && (
                     <tr className={cn(!isLastRow && 'border-b border-border')}>
                       <td colSpan={totalCols} className="p-0 bg-bg-secondary/30">
-                        {expandedContent}
+                        {/* Below desktop width the details stay within the visible part of a wide table. */}
+                        <div className="max-lg:sticky max-lg:left-0 max-lg:w-[100cqw] max-lg:overflow-x-auto">
+                          {expandedContent}
+                        </div>
                       </td>
                     </tr>
                   )}

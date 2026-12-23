@@ -127,7 +127,7 @@ function ToastItem({ toast, onDismiss }: ToastItemProps) {
       aria-live={toast.variant === 'error' ? 'assertive' : 'polite'}
       className={cn(
         'flex items-center gap-3 rounded-lg px-4 py-3 shadow-lg border text-text-primary',
-        'min-w-[280px] max-w-[420px]',
+        'min-w-[280px] max-w-[min(420px,calc(100vw-2rem))]',
         variantClasses[toast.variant],
       )}
     >

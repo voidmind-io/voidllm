@@ -367,7 +367,7 @@ function EditServiceAccountDialog({ open, onClose, sa, orgId }: EditServiceAccou
           />
         </div>
 
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="flex flex-col gap-1.5">
             <p className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary">
               Scope
@@ -528,7 +528,7 @@ export default function ServiceAccountsPage() {
         }
       />
 
-      <div className="grid grid-cols-3 gap-4 mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
         <StatCard
           label="Total Service Accounts"
           value={totalSAs}
