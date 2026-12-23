@@ -330,6 +330,9 @@ function cosineSimilarity(a: number[], b: number[]): number {
   return denom === 0 ? 0 : dot / denom
 }
 
+/** How close to the end of the chat still counts as being there. */
+const FOLLOW_DISTANCE_PX = 48
+
 export default function PlaygroundPage() {
   const [activeTab, setActiveTab] = useState('')
   const [model, setModel] = useState('')
@@ -367,6 +370,8 @@ export default function PlaygroundPage() {
 
   const chatEndRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const followRef = useRef(true)
+  const lastScrollTopRef = useRef(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   // Mirrors of attachment state for use inside async handlers.
@@ -409,12 +414,21 @@ export default function PlaygroundPage() {
       .map((type) => ({ key: type, label: typeLabels[type] || type }))
   }, [modelsData])
 
-  // Scroll to bottom when new messages arrive. Only the chat box scrolls: below
-  // desktop width scrollIntoView would move the whole page with it.
+  // Follow the conversation while the user is at its end. Only the chat box
+  // scrolls: below desktop width scrollIntoView would move the whole page with it.
   useEffect(() => {
     const box = chatEndRef.current?.closest('[data-chat-scroll]')
-    box?.scrollTo?.({ top: box.scrollHeight, behavior: 'smooth' })
-  }, [chatHistory, loading])
+    if (followRef.current) box?.scrollTo?.({ top: box.scrollHeight, behavior: 'smooth' })
+  }, [chatHistory, loading, previews, error, attachments, preparing])
+
+  // Scrolling up stops the following, returning to the end resumes it. A scroll
+  // on its way down, like the one started above, changes nothing.
+  function handleChatScroll(e: React.UIEvent<HTMLDivElement>) {
+    const box = e.currentTarget
+    if (box.scrollHeight - box.scrollTop - box.clientHeight <= FOLLOW_DISTANCE_PX) followRef.current = true
+    else if (box.scrollTop < lastScrollTopRef.current) followRef.current = false
+    lastScrollTopRef.current = box.scrollTop
+  }
 
   const effectiveTab = activeTab !== '' ? activeTab : (availableTabs[0]?.key ?? '')
 
@@ -478,6 +492,7 @@ export default function PlaygroundPage() {
       abortRef.current = null
       setLoading(false)
       invalidatePreparation()
+      followRef.current = true
       setChatHistory([])
       setPreviews({})
       setChatErrorCodes({})
@@ -695,6 +710,7 @@ export default function PlaygroundPage() {
     abortRef.current = controller
 
     invalidatePreparation()
+    followRef.current = true
     setChatHistory(newHistory)
     // Drop preview state for messages that rolled out of the capped history.
     const keptIds = new Set(newHistory.map((m) => m.id))
@@ -1194,7 +1210,7 @@ export default function PlaygroundPage() {
         {/* ================================================================
             RIGHT PANEL — 68% — Chat or Embedding
         ================================================================ */}
-        <div className="flex-1 flex flex-col rounded-xl border border-border bg-bg-secondary min-h-0 overflow-hidden max-lg:h-[75dvh] max-lg:flex-none">
+        <div className="flex-1 flex flex-col rounded-xl border border-border bg-bg-secondary min-h-0 overflow-hidden max-lg:flex-none">
 
           {/* Top bar */}
           <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-border">
@@ -1244,7 +1260,11 @@ export default function PlaygroundPage() {
           {!isEmbedding && (
             <>
               {/* Chat messages — scrollable */}
-              <div data-chat-scroll className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 py-5 space-y-5">
+              <div
+                data-chat-scroll
+                onScroll={handleChatScroll}
+                className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 py-5 space-y-5 max-lg:flex-none max-lg:h-[max(12rem,calc(75dvh-15rem))]"
+              >
                 {chatHistory.length === 0 && !loading && (
                   <div className="flex items-center justify-center py-20">
                     <p className="text-sm text-text-tertiary">

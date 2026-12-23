@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { NavLink, Link } from 'react-router-dom'
+import { NavLink, Link, useLocation } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { useMe } from '../../hooks/useMe'
 import { adminsAnyTeam } from '../../lib/roles'
@@ -266,9 +266,22 @@ function LockIcon() {
 export interface SidebarProps {
   /** Closes the drawer the sidebar is shown in below desktop width. */
   onClose?: () => void
+  /**
+   * The drawer is open. Its history entry is the current one then, and leaving
+   * for another page takes its place instead of adding to it.
+   */
+  inDrawer?: boolean
 }
 
-export function Sidebar({ onClose }: SidebarProps) {
+export function Sidebar({ onClose, inDrawer = false }: SidebarProps) {
+  const { pathname } = useLocation()
+
+  // In the drawer a link to the page already shown only closes the drawer.
+  const followLink = (path: string) => (e: React.MouseEvent) => {
+    if (!inDrawer || pathname !== path) return
+    e.preventDefault()
+    onClose?.()
+  }
   const { data } = useMe()
   const { data: license } = useLicense()
   const { data: updateInfo } = useUpdateCheck()
@@ -298,7 +311,17 @@ export function Sidebar({ onClose }: SidebarProps) {
     >
       {/* Logo */}
       <div className="px-4 py-4 border-b border-white/5 shrink-0 flex items-center justify-between max-lg:py-2">
-        <a href="/" className="flex items-center gap-2 no-underline max-lg:min-h-11">
+        <a
+          href="/"
+          onClick={
+            inDrawer
+              ? (e) => {
+                  e.preventDefault()
+                  window.location.replace('/')
+                }
+              : undefined
+          }
+          className="flex items-center gap-2 no-underline max-lg:min-h-11">
           <img src="/logo.svg" alt="VoidLLM" className="h-7 w-7" />
           <span className="gradient-text text-xl font-bold">VoidLLM</span>
         </a>
@@ -341,6 +364,8 @@ export function Sidebar({ onClose }: SidebarProps) {
                   <NavLink
                     key={item.path}
                     to={item.path}
+                    replace={inDrawer || undefined}
+                    onClick={followLink(item.path)}
                     className="flex items-center gap-3 px-3 py-2 max-lg:min-h-11 rounded-lg text-sm opacity-70 hover:opacity-90 transition-opacity"
                   >
                     {item.icon}
@@ -351,6 +376,8 @@ export function Sidebar({ onClose }: SidebarProps) {
                   <NavLink
                     key={item.path}
                     to={item.path}
+                    replace={inDrawer || undefined}
+                    onClick={followLink(item.path)}
                     end={item.end !== undefined ? item.end : item.path === '/'}
                     className={({ isActive }) =>
                       [
@@ -375,6 +402,8 @@ export function Sidebar({ onClose }: SidebarProps) {
         <div className="flex items-center justify-between mb-2">
           <Link
             to="/profile"
+            replace={inDrawer || undefined}
+            onClick={followLink('/profile')}
             className="text-xs text-text-secondary truncate max-w-[140px] max-lg:py-3.5 hover:text-text-primary transition-colors no-underline"
             title="View profile"
           >
@@ -400,6 +429,8 @@ export function Sidebar({ onClose }: SidebarProps) {
         <div className="flex gap-2">
           <Link
             to="/profile"
+            replace={inDrawer || undefined}
+            onClick={followLink('/profile')}
             className="flex-1 py-1.5 max-lg:py-3.5 bg-transparent border border-white/10 rounded-md text-xs text-text-secondary cursor-pointer transition-colors duration-200 hover:border-accent/40 hover:text-text-primary text-center no-underline"
           >
             Profile
@@ -415,7 +446,8 @@ export function Sidebar({ onClose }: SidebarProps) {
                   return
                 }
                 queryClient.clear()
-                window.location.href = '/login'
+                if (inDrawer) window.location.replace('/login')
+                else window.location.href = '/login'
               })
             }}
             className="flex-1 py-1.5 max-lg:py-3.5 bg-transparent border border-white/10 rounded-md text-xs text-text-secondary cursor-pointer transition-colors duration-200 hover:border-error hover:text-error"

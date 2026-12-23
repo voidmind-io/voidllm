@@ -384,17 +384,24 @@ describe('organization policy form', () => {
       policy: response({ configured: true, version: 1, revision: 'p.1', policy: { never_mask: terms(498) } }),
     })
     renderAt('/org/privacy')
-    await loaded()
-    await userEvent.type(screen.getByLabelText('Word to never mask'), 'mine{Enter}')
+    // With 500 rows, queries by role or by label walk every row for every
+    // candidate and take seconds. Elements are found by text or selector here.
+    const button = (text: string) => screen.getByText(text, { selector: 'button, button *' }).closest('button')!
+    await screen.findByText('Save policy')
+    // Pasted, because every typed letter would render the whole list again.
+    await userEvent.click(screen.getByText<HTMLLabelElement>('Word to never mask', { selector: 'label' }).control!)
+    await userEvent.paste('mine')
+    await userEvent.keyboard('{Enter}')
     await otherWriter({ never_mask: [...terms(498), 'theirs1', 'theirs2'] }, 2)
-    await userEvent.click(await screen.findByRole('button', { name: 'Reload and keep my changes' }))
+    await screen.findByText('Reload and keep my changes')
+    await userEvent.click(button('Reload and keep my changes'))
 
     expect(await screen.findByText(/Remove 1 to save/)).toBeInTheDocument()
     expect(screen.getByText(/Combined with your changes: Never-mask words/)).toBeInTheDocument()
-    expect(saveButton()).toBeDisabled()
-    await userEvent.click(screen.getByRole('button', { name: 'Remove mine' }))
+    expect(button('Save policy')).toBeDisabled()
+    await userEvent.click(document.querySelector('button[aria-label="Remove mine"]')!)
     expect(screen.queryByText(/Remove 1 to save/)).not.toBeInTheDocument()
-  }, 30_000)
+  })
 
   it('switches to the unlicensed view when a save says the feature is gone', async () => {
     stubFetch({

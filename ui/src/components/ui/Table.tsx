@@ -187,7 +187,7 @@ export function Table<T>({
                 {emptyState != null ? (
                   emptyState
                 ) : (
-                  <div className="text-center text-text-tertiary text-sm py-12 max-lg:px-4 max-lg:text-left">
+                  <div className="text-center text-text-tertiary text-sm py-12 max-lg:not-print:px-4 max-lg:not-print:text-left">
                     {emptyMessage}
                   </div>
                 )}

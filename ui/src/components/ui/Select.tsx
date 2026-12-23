@@ -7,6 +7,7 @@ import React, {
   useState,
 } from 'react'
 import ReactDOM from 'react-dom'
+import { useOverlay } from '../../hooks/useOverlay'
 import { cn } from '../../lib/utils'
 
 export interface SelectOption {
@@ -169,19 +170,13 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
       return () => document.removeEventListener('mousedown', handleMouseDown)
     }, [isOpen])
 
-    // Escape key closes dropdown and returns focus to trigger (Fix 4)
-    useEffect(() => {
-      if (!isOpen) return
-      const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape' && !e.defaultPrevented) {
-          e.preventDefault()
-          closeDropdownRef.current()
-          internalRef.current?.focus()
-        }
-      }
-      document.addEventListener('keydown', handleKeyDown)
-      return () => document.removeEventListener('keydown', handleKeyDown)
-    }, [isOpen])
+    // Escape closes the menu alone, not what it sits in.
+    useOverlay(isOpen, {
+      onEscape: () => {
+        closeDropdown()
+        internalRef.current?.focus()
+      },
+    })
 
     // Auto-focus search input when dropdown opens in searchable mode
     useEffect(() => {

@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import type { ComponentProps } from 'react'
-import { render, screen, within, act, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, within, act, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { Select } from './Select'
 import { Dialog, ConfirmDialog } from './Dialog'
 
 // ---------------------------------------------------------------------------
@@ -356,5 +357,23 @@ describe('ConfirmDialog', () => {
       expect(cancelBtn.className).toContain('border')
       expect(cancelBtn.className).not.toContain('bg-error')
     })
+  })
+})
+
+describe('Dialog with an open select', () => {
+  it('keeps Tab inside when the menu trigger is its last control', async () => {
+    render(
+      <>
+        <Dialog open onClose={vi.fn()} title="Select last">
+          <Select value="a" onChange={vi.fn()} options={[{ value: 'a', label: 'Alpha' }]} />
+        </Dialog>
+        <button>Behind</button>
+      </>,
+    )
+    const trigger = screen.getByRole('combobox')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus())
+    await userEvent.click(trigger)
+    await userEvent.tab()
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
   })
 })
