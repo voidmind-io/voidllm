@@ -84,8 +84,8 @@ type License struct {
 //
 // The key in force is chosen as follows. Without a configured key the stored
 // one is used. A configured key of another license (token ID) replaces the
-// stored one; of two keys of the same license the one that expires later
-// wins. A configured value that is not a license key puts no key in force: the
+// stored one; of two keys of the same license the one issued later wins, and
+// when that does not decide, the one that expires later. A configured value that is not a license key puts no key in force: the
 // stored key may belong to another license than the one the operator meant,
 // so it is not used in its place.
 func Start(ctx context.Context, cfg Config) (*License, error) {
@@ -174,8 +174,9 @@ func remember(ctx context.Context, store Store, key string) error {
 }
 
 // choose returns the key in force out of the configured and the stored one. A
-// configured key of another license (token ID) wins; of two keys of the same
-// license the one that expires later wins. A key that was not issued by the
+// configured key of another license (token ID) wins. Of two keys of the same
+// license the one issued later wins; when the issue times are equal or one is
+// missing, the one that expires later wins. A key that was not issued by the
 // license server is ignored.
 func choose(ctx context.Context, configured, stored string, log *slog.Logger) string {
 	inspect := func(key, source string) (license.KeyInfo, bool) {
@@ -193,7 +194,16 @@ func choose(ctx context.Context, configured, stored string, log *slog.Logger) st
 	s, sok := inspect(stored, "data directory")
 	switch {
 	case cok && sok:
-		if c.ID == s.ID && s.ExpiresAt.After(c.ExpiresAt) {
+		if c.ID != s.ID {
+			return configured
+		}
+		if !c.IssuedAt.IsZero() && !s.IssuedAt.IsZero() && !c.IssuedAt.Equal(s.IssuedAt) {
+			if s.IssuedAt.After(c.IssuedAt) {
+				return stored
+			}
+			return configured
+		}
+		if s.ExpiresAt.After(c.ExpiresAt) {
 			return stored
 		}
 		return configured
@@ -338,7 +348,12 @@ func (l *License) reload(ctx context.Context, cfg Config, file *reloader) {
 		if err := remember(ctx, cfg.Store, key); err != nil {
 			cfg.Log.LogAttrs(ctx, slog.LevelWarn, "failed to persist the license key", slog.String("error", err.Error()))
 		}
-		return load(ctx, cfg, key), key, true
+		lic := load(ctx, cfg, key)
+		// An end that could not be written yet is not in the store.
+		if l.holder.TrialEndPending(lic) {
+			lic = license.Verify("", false)
+		}
+		return lic, key, true
 	})
 	if !applied {
 		return

@@ -1888,6 +1888,7 @@ func (a *Application) Start() error {
 		DB:        a.database,
 		State:     a.adminHandler.LicenseExpiry,
 		OnExpired: a.licenseChangedHere,
+		OnAdopt:   a.reloadForLicense,
 	}))
 
 	a.startUpdateChecker(apihealth.Version)

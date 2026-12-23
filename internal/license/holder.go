@@ -26,6 +26,11 @@ type Holder struct {
 
 	keyMu sync.Mutex
 	key   string
+
+	// pendingMu guards pending. It may be taken while keyMu is held, never the
+	// other way round.
+	pendingMu sync.Mutex
+	pending   []*pendingEnd
 }
 
 // NewHolder returns a Holder pre-loaded with the given License.
@@ -48,12 +53,6 @@ func (h *Holder) Load() License {
 // Store atomically replaces the current License.
 func (h *Holder) Store(lic License) {
 	h.v.Store(licenseBox{lic: lic})
-}
-
-// compareAndStore replaces the current License with next only when the holder
-// still contains old. It reports whether the replacement happened.
-func (h *Holder) compareAndStore(old, next License) bool {
-	return h.v.CompareAndSwap(licenseBox{lic: old}, licenseBox{lic: next})
 }
 
 // Key returns the raw license key the heartbeat should currently send. It is

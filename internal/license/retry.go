@@ -28,6 +28,9 @@ const jitterShare = 0.1
 type beatState struct {
 	// failures counts the attempts without success.
 	failures int
+	// slot is the retry slot this instance claimed for the running attempt,
+	// empty when it claimed none.
+	slot string
 	// unsaved is a renewal that is in force but could not be stored.
 	unsaved *unsavedKey
 }
@@ -80,6 +83,7 @@ func parseRetrySlot(raw string) (after time.Time, failures int, ok bool) {
 // When another instance holds the slot it returns false and how long to wait.
 // A database that cannot be used does not block the attempt.
 func (s *beatState) claim(ctx context.Context, cfg HeartbeatConfig) (time.Duration, bool) {
+	s.slot = ""
 	if cfg.DB == nil {
 		return 0, true
 	}
@@ -96,7 +100,8 @@ func (s *beatState) claim(ctx context.Context, cfg HeartbeatConfig) (time.Durati
 		return cfg.jittered(wait, retryDelay(failures)), false
 	}
 	next := failures + 1
-	claimed, err := cfg.DB.CompareAndSwapSetting(ctx, retrySetting, raw, formatRetrySlot(now.Add(retryDelay(next)), next))
+	slot := formatRetrySlot(now.Add(retryDelay(next)), next)
+	claimed, err := cfg.DB.CompareAndSwapSetting(ctx, retrySetting, raw, slot)
 	if err != nil {
 		cfg.Log.LogAttrs(ctx, slog.LevelDebug, "failed to claim heartbeat retry slot, proceeding",
 			slog.String("error", err.Error()))
@@ -107,7 +112,7 @@ func (s *beatState) claim(ctx context.Context, cfg HeartbeatConfig) (time.Durati
 	}
 	// Only a claim that was written replaces the count of this instance: on a
 	// database that refuses writes its own count keeps growing.
-	s.failures = failures
+	s.failures, s.slot = failures, slot
 	return 0, true
 }
 
@@ -119,9 +124,11 @@ func (s *beatState) failed(ctx context.Context, cfg HeartbeatConfig, retryable b
 		s.failures = max(s.failures, len(retrySchedule))
 	}
 	delay := retryDelay(s.failures)
-	if cfg.DB != nil {
+	// Only the slot this instance claimed is moved: one that changed meanwhile
+	// belongs to another instance or was cleared for a new key.
+	if cfg.DB != nil && s.slot != "" {
 		slot := formatRetrySlot(cfg.currentTime().Add(delay), s.failures)
-		if err := cfg.DB.SetSetting(ctx, retrySetting, slot); err != nil {
+		if _, err := cfg.DB.CompareAndSwapSetting(ctx, retrySetting, s.slot, slot); err != nil {
 			cfg.Log.LogAttrs(ctx, slog.LevelDebug, "failed to write heartbeat retry slot",
 				slog.String("error", err.Error()))
 		}

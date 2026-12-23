@@ -62,6 +62,8 @@ Instances that share a database share the license. A key activated in the UI on 
 
 The instances also share the time of the next heartbeat, so normally only one of them calls the license server, also while retrying.
 
+During a rolling upgrade, instances that still run an older version can write an older key back to the database, so check the license page after the upgrade is complete.
+
 The license applies to feature checks as soon as an instance has taken it over. Audit logs, OpenTelemetry, SSO and Redis are still started only at startup, on every instance.
 
 If the license is invalid or expired, VoidLLM falls back to Community mode - the proxy keeps running, enterprise features are simply disabled. No downtime, no data loss.

@@ -1152,7 +1152,7 @@ func TestEndedTrial_PersistedAcrossRestart(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		ids, err := loadEndedTrials(ctx, db)
+		ids, _, err := loadEndedTrials(ctx, db)
 		if err != nil || len(ids) != maxEndedTrials || ids[len(ids)-1] != "id-"+strconv.Itoa(maxEndedTrials+4) {
 			t.Errorf("len=%d err=%v", len(ids), err)
 		}

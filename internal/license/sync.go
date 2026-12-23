@@ -3,6 +3,7 @@ package license
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -63,6 +64,7 @@ func Sync(ctx context.Context, holder *Holder, cfg SyncConfig) bool {
 	if log == nil {
 		log = slog.Default()
 	}
+	holder.retryEnded(ctx, cfg.DB, cfg.InstanceID, false, log)
 	readCtx, cancel := context.WithTimeout(ctx, syncReadTimeout)
 	defer cancel()
 
@@ -129,6 +131,28 @@ func Sync(ctx context.Context, holder *Holder, cfg SyncConfig) bool {
 		}
 	}
 	return true
+}
+
+// storedSuccessor reads the stored key and returns its License and the key when
+// it has to replace the active one (see supersedes), and a nil License when it
+// does not. An empty instanceID is read from db.
+func storedSuccessor(ctx context.Context, db SettingsReadWriter, instanceID string, ignoreBinding bool, active string) (License, string, error) {
+	if instanceID == "" && !ignoreBinding {
+		id, err := GetOrCreateInstanceID(ctx, db)
+		if err != nil {
+			return nil, "", err
+		}
+		instanceID = id
+	}
+	stored, err := db.GetSetting(ctx, licenseSetting)
+	if err != nil {
+		return nil, "", fmt.Errorf("read stored license: %w", err)
+	}
+	lic, err := supersedes(ctx, db, instanceID, ignoreBinding, active, stored)
+	if err != nil {
+		return nil, "", err
+	}
+	return lic, stored, nil
 }
 
 // supersedes returns the License of the stored key when it has to replace the

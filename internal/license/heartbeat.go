@@ -216,6 +216,7 @@ func StartHeartbeat(holder *Holder, rawKey string, cfg HeartbeatConfig) func() {
 		// the one this goroutine started with. It returns the pause until the
 		// next one.
 		beat := func(ctx context.Context) time.Duration {
+			holder.retryEnded(ctx, cfg.DB, cfg.InstanceID, cfg.IgnoreTrialBinding, log)
 			if !state.flush(ctx, holder, attempt) {
 				return cfg.jittered(retryDelay(1), retryDelay(1))
 			}
@@ -356,15 +357,28 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 	}
 
 	// answered records the heartbeat for the other instances (dedup for
-	// multi-pod) and clears the retries.
+	// multi-pod) and clears the retries. When another key was activated while
+	// the request ran, the answer must not delay the check of that key.
 	answered := func() (string, time.Duration) {
+		current := true
 		if db != nil {
-			if err := db.SetSetting(ctx, lastSentSetting, storedtime.Format(cfg.currentTime())); err != nil {
-				log.LogAttrs(ctx, slog.LevelDebug, "failed to write heartbeat timestamp",
-					slog.String("error", err.Error()))
-			}
+			// Under the key lock, so a local activation waits for the write.
+			holder.Reconcile(func(active string) (License, string, bool) {
+				now, err := db.GetSetting(ctx, licenseSetting)
+				current = err == nil && (active == "" || active == rawKey) && (now == stored || now == rawKey)
+				if current {
+					if err := db.SetSetting(ctx, lastSentSetting, storedtime.Format(cfg.currentTime())); err != nil {
+						log.LogAttrs(ctx, slog.LevelDebug, "failed to write heartbeat timestamp",
+							slog.String("error", err.Error()))
+					}
+				}
+				return nil, "", false
+			})
 		}
 		state.succeeded(ctx, cfg)
+		if !current {
+			return rawKey, cfg.jittered(retryDelay(1), retryDelay(1))
+		}
 		return rawKey, interval
 	}
 
@@ -382,7 +396,7 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 			return answered()
 		}
 		newLic, ok := acceptKey(ctx, holder.Load(), resp, cfg)
-		if !ok {
+		if !ok || holder.TrialEndPending(newLic) {
 			return answered()
 		}
 
@@ -409,9 +423,9 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 			slog.String("plan", resp.Plan),
 			slog.String("expires_at", resp.ExpiresAt),
 		)
-		if saveErr != nil {
+		if refreshErr != nil {
 			log.Warn("failed to persist refreshed license to database",
-				slog.String("error", refreshErr.Error()),
+				slog.String("error", saveErr.Error()),
 			)
 			state.unsaved = &unsavedKey{old: stored, key: resp.Key}
 			if cfg.OnRenewed != nil {
@@ -551,7 +565,7 @@ func reissued(cur, next License) bool {
 func endTrial(ctx context.Context, holder *Holder, sentKey, status string, log *slog.Logger, db SettingsReadWriter) bool {
 	var recordErr error
 	if !holder.endTrialFor(sentKey, func(ent *enterpriseLicense) {
-		recordErr = RecordEndedTrial(ctx, db, ent)
+		recordErr = holder.recordEnd(ctx, db, ent)
 	}) {
 		return false
 	}

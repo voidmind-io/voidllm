@@ -279,16 +279,25 @@ func (s *Store) SetSettingIfNotExists(_ context.Context, key, value string) erro
 
 // CompareAndSwapSetting stores value under key only while the stored value is
 // still old, where an empty old also matches a key that is not set. It reports
-// whether value was stored. Like SetSetting it keeps the value in memory and
-// returns the error when the file cannot be written.
+// whether value was stored. Unlike SetSetting it leaves the previous value in
+// place when the file cannot be written, so the same swap can be tried again.
 func (s *Store) CompareAndSwapSetting(_ context.Context, key, old, value string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.values[key] != old {
+	previous, set := s.values[key]
+	if previous != old {
 		return false, nil
 	}
 	s.values[key] = value
-	return true, s.save()
+	if err := s.save(); err != nil {
+		if set {
+			s.values[key] = previous
+		} else {
+			delete(s.values, key)
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // save replaces the file atomically: a temporary file in the same directory
