@@ -8,7 +8,9 @@ package admin_test
 // POST/GET /api/v1/mcp/:alias (the "voidllm" built-in server here).
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,7 +34,7 @@ import (
 // middleware table test below can exercise all four MCP routes. Neither
 // server needs real tool dependencies wired: the middleware runs before any
 // tool is ever dispatched.
-func setupOriginTestApp(t *testing.T, dsn string, allowedOrigins []string) (*fiber.App, string) {
+func setupOriginTestApp(t *testing.T, dsn string, allowedOrigins []string, log ...*slog.Logger) (*fiber.App, string) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -68,6 +70,10 @@ func setupOriginTestApp(t *testing.T, dsn string, allowedOrigins []string) (*fib
 		MCPServer:         mcpServer,
 		CodeModeServer:    codeModeServer,
 		MCPAllowedOrigins: allowedOrigins,
+	}
+
+	if len(log) > 0 {
+		handler.Log = log[0]
 	}
 
 	app := fiber.New()
@@ -360,6 +366,37 @@ func TestMCPOriginMiddleware_RejectionBody(t *testing.T) {
 	if string(mcpResp.ID) != "" && string(mcpResp.ID) != "null" {
 		t.Errorf("ID = %q, want null/empty (request body is never parsed before an origin rejection)",
 			string(mcpResp.ID))
+	}
+}
+
+// TestMCPOriginMiddleware_RejectionLogsRoutePattern verifies that the warning
+// names the route pattern, not the path the caller sent.
+func TestMCPOriginMiddleware_RejectionLogsRoutePattern(t *testing.T) {
+	t.Parallel()
+
+	var logs bytes.Buffer
+	app, key := setupOriginTestApp(t, "file:TestMCPOriginMiddleware_RejectionLogsRoutePattern?mode=memory&cache=private",
+		nil, slog.New(slog.NewTextHandler(&logs, nil)))
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/mcp/zzpathmarker?q=zzquerymarker", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Origin", "https://evil.example.com")
+
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("close body: %v", err)
+		}
+	}()
+
+	if !strings.Contains(logs.String(), "route=/api/v1/mcp/:alias") {
+		t.Errorf("log does not name the route pattern: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), "marker") {
+		t.Errorf("log contains the caller's path or query: %s", logs.String())
 	}
 }
 

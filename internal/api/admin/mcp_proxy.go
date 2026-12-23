@@ -382,8 +382,9 @@ func (h *Handler) HandleMCPProxy(c fiber.Ctx) error {
 				return c.Status(fiber.StatusNotFound).JSON(
 					mcp.NewErrorResponse(nil, mcp.CodeInvalidRequest, "unknown MCP server"))
 			}
+			// The alias is still an unverified path segment here, so it is
+			// not logged.
 			h.Log.ErrorContext(c.Context(), "mcp proxy: lookup server",
-				slog.String("alias", alias),
 				slog.String("error", err.Error()))
 			return c.Status(fiber.StatusInternalServerError).JSON(
 				mcp.NewErrorResponse(nil, mcp.CodeInternalError, "internal error"))

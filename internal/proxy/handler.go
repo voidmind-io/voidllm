@@ -1158,7 +1158,7 @@ func (p *ProxyHandler) tryModel(
 			_, upstreamSpan := p.Tracer.Start(req.Context(), "proxy.upstream",
 				trace.WithAttributes(
 					attribute.String("http.request.method", req.Method),
-					attribute.String("url.full", spanURL(req.URL, m)),
+					attribute.String("url.full", spanURL(m, currentAdapter, reqPath)),
 				),
 			)
 			otel.GetTextMapPropagator().Inject(req.Context(), propagation.HeaderCarrier(req.Header))
@@ -1754,14 +1754,7 @@ func (p *ProxyHandler) buildUpstreamRequest(c fiber.Ctx, model Model, body []byt
 		onBody(modifiedBody)
 	}
 
-	var upstreamURL string
-	if format.native() {
-		upstreamURL = nativeUpstreamURL(model.BaseURL, upstreamPath, format)
-	} else if adapter != nil {
-		upstreamURL = adapter.TransformURL(model.BaseURL, upstreamPath, model)
-	} else {
-		upstreamURL = strings.TrimRight(model.BaseURL, "/") + "/" + upstreamPath
-	}
+	upstreamURL := upstreamURLFor(model, adapter, upstreamPath)
 
 	// upstreamCtx is a dedicated context for the upstream HTTP request. We never
 	// use c.Context() (the fasthttp RequestCtx) because fasthttp recycles it
@@ -3313,18 +3306,35 @@ func isAzureAdapter(a Adapter) bool {
 	return ok
 }
 
+// unknownPath stands in endpoint labels for the part of a request path that the
+// caller chose.
+const unknownPath = "{path}"
+
+// endpointLabel returns the name of a cleaned upstream path that is safe to
+// export: a known endpoint is returned as is, any other sub-route below
+// images/, audio/ or models/ becomes the prefix followed by a placeholder, and
+// everything else is only the placeholder.
+func endpointLabel(p string) string {
+	switch p {
+	case "chat/completions", "completions", "embeddings", "models", "rerank", "score",
+		"messages", messagesCountTokensPath, "responses",
+		"images/generations", "images/edits", "images/variations",
+		"audio/transcriptions", "audio/translations", "audio/speech":
+		return p
+	}
+	for _, prefix := range [...]string{"images/", "audio/", "models/"} {
+		if strings.HasPrefix(p, prefix) {
+			return prefix + unknownPath
+		}
+	}
+	return unknownPath
+}
+
 // isAllowedPath checks whether the upstream path is a known LLM API endpoint.
 // Exact matches are used for single-resource paths; prefix matches are used
 // only for paths that have legitimate sub-routes (images/, audio/, models/).
 func isAllowedPath(p string) bool {
-	switch p {
-	case "chat/completions", "completions", "embeddings", "models", "rerank", "score",
-		"messages", messagesCountTokensPath, "responses":
-		return true
-	}
-	return strings.HasPrefix(p, "images/") ||
-		strings.HasPrefix(p, "audio/") ||
-		strings.HasPrefix(p, "models/")
+	return endpointLabel(p) != unknownPath
 }
 
 // isStreamingResponse reports whether the upstream response is a stream by
@@ -3342,15 +3352,37 @@ func isStreamingResponse(resp *http.Response, adapter Adapter) bool {
 	return false
 }
 
-// spanURL returns the URL recorded on trace spans. For a request served by a
-// pattern entry the requested model id is client chosen and may be part of the
-// path (Gemini and Vertex), so it is replaced by a placeholder.
-func spanURL(u *url.URL, m Model) string {
-	out := u.String()
-	if m.IsPattern() && m.UpstreamID() != "" {
-		out = strings.ReplaceAll(out, m.UpstreamID(), "{model}")
+// upstreamURLFor builds the URL a request for upstreamPath is sent to. adapter
+// is nil for native endpoints and for providers without translation.
+func upstreamURLFor(m Model, adapter Adapter, upstreamPath string) string {
+	if format := formatForPath(upstreamPath); format.native() {
+		return nativeUpstreamURL(m.BaseURL, upstreamPath, format)
 	}
-	return out
+	if adapter != nil {
+		return adapter.TransformURL(m.BaseURL, upstreamPath, m)
+	}
+	return strings.TrimRight(m.BaseURL, "/") + "/" + upstreamPath
+}
+
+// spanURL returns the URL recorded on trace spans. It is built only from values
+// known in advance: the configured base URL without user info, query and
+// fragment, and the endpoint label of upstreamPath, never the path the caller
+// sent. For a request served by a pattern entry the requested model id is
+// client chosen and may be part of the URL (Gemini and Vertex), so it is
+// replaced by a placeholder. An unparsable base URL yields an empty string.
+func spanURL(m Model, adapter Adapter, upstreamPath string) string {
+	base, err := url.Parse(m.BaseURL)
+	if err != nil {
+		return ""
+	}
+	base.User = nil
+	base.RawQuery, base.ForceQuery = "", false
+	base.Fragment, base.RawFragment = "", ""
+	m.BaseURL = base.String()
+	if m.IsPattern() {
+		m.UpstreamModel = "{model}"
+	}
+	return upstreamURLFor(m, adapter, endpointLabel(upstreamPath))
 }
 
 // transportErrText classifies a transport error as a static message without the request
