@@ -32,7 +32,7 @@ type deferredLoader struct {
 // and leaves the service not ready, because retrying cannot fix it. Close
 // stops the resolution before it stops the helper.
 func NewDeferredService(sup *Supervisor, resolve ModelResolver, opts ServiceOptions, log *slog.Logger) *Service {
-	svc := newService(sup, sup, opts)
+	svc := newService(sup, opts)
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &deferredLoader{cancel: cancel, done: make(chan struct{})}
 	svc.loader = l

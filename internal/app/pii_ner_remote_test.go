@@ -1,0 +1,357 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+
+	"github.com/voidmind-io/voidllm/internal/api/health"
+	"github.com/voidmind-io/voidllm/internal/auth"
+	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/license"
+	"github.com/voidmind-io/voidllm/internal/licensetest"
+	"github.com/voidmind-io/voidllm/internal/pii/ner"
+	"github.com/voidmind-io/voidllm/internal/pii/ner/nertest"
+	"github.com/voidmind-io/voidllm/internal/proxy"
+)
+
+const (
+	remoteNERToken = "tok-app-0123456789abcdefghijklmnopqr"
+	remoteNERName  = "Frieda Quast"
+)
+
+// countingUpstream records every request body it receives.
+type countingUpstream struct {
+	mu     sync.Mutex
+	bodies []string
+}
+
+func (u *countingUpstream) all() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.bodies...)
+}
+
+type remoteNERApp struct {
+	a      *Application
+	up     *countingUpstream
+	fake   *nertest.Service
+	holder *license.Holder
+	key    string
+}
+
+// newRemoteNERApp wires a proxy with one PII filtered model to a sidecar
+// helper the way New does.
+func newRemoteNERApp(t *testing.T, lic license.License, setup func(*nertest.Service)) *remoteNERApp {
+	t.Helper()
+	up := &countingUpstream{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		up.mu.Lock()
+		up.bodies = append(up.bodies, string(b))
+		up.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"x","object":"chat.completion","choices":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	fake := nertest.NewService(t, remoteNERToken)
+	fake.SetNames(remoteNERName)
+	if setup != nil {
+		setup(fake)
+	}
+	socket := fake.StartUnix(t)
+
+	yes := true
+	cfg := config.PIIConfig{
+		Enabled: &yes,
+		Action:  "pseudonymize",
+		NER: config.PIINERConfig{
+			Enabled: true, Mode: config.NERModeSidecar, Socket: socket, Token: remoteNERToken,
+			ModelSHA256: nertest.ServiceSHA, Labels: []string{"PERSON"}, MinScore: 0.5,
+			Timeout: 2 * time.Second, CommonWordMinScore: 0.9,
+			Cache: config.PIINERCacheConfig{Enabled: &yes, TTL: time.Minute, MaxEntries: 100},
+		},
+	}
+	silent := slog.New(slog.NewTextHandler(io.Discard, nil))
+	encKey := bytes.Repeat([]byte{7}, 32)
+	engine, err := buildPIIEngine(encKey, cfg, silent)
+	if err != nil {
+		t.Fatalf("buildPIIEngine: %v", err)
+	}
+	t.Cleanup(engine.Close)
+	holder := license.NewHolder(lic)
+	svc, err := startRemotePIINER(context.Background(), encKey, cfg, holder, "inst-app", engine, silent, func(o *ner.RemoteOptions) {
+		o.ProbeInterval, o.ProbeTimeout = 20*time.Millisecond, 500*time.Millisecond
+		o.BackoffMin, o.BackoffMax = 5*time.Millisecond, 20*time.Millisecond
+	})
+	if err != nil {
+		t.Fatalf("startRemotePIINER: %v", err)
+	}
+	t.Cleanup(func() { stopPIINER(svc, silent) })
+
+	reg, err := proxy.NewRegistry([]config.ModelConfig{{
+		Name: "test-model", Provider: "vllm", BaseURL: srv.URL, APIKey: "k", PIIFilter: &yes,
+	}})
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	a := newTunnelTestApp(t, srv.URL, 0, 0, config.ProxyConfig{})
+	h := proxy.NewProxyHandler(reg, silent)
+	h.PIIEngine = engine
+	h.PIIPolicies = proxy.NewPIIPolicyCache(globalPIIPolicy(cfg))
+	h.License = holder
+	a.proxyHandler = h
+	a.nerService = svc
+	a.setupRoutes()
+	key := issueTunnelTestKey(t, a, auth.KeyInfo{ID: "key-ner", OrgID: "org-1", Role: "member"})
+	return &remoteNERApp{a: a, up: up, fake: fake, holder: holder, key: key}
+}
+
+// send posts a chat completion with a name and returns status and error code.
+func (e *remoteNERApp) send(t *testing.T) (int, string) {
+	t.Helper()
+	status, _, body := previewRequest(t, e.a.proxyApp, "/v1/chat/completions", e.key,
+		`{"model":"test-model","messages":[{"role":"user","content":"Ich bin `+remoteNERName+`."}]}`)
+	var env struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &env); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	if strings.Contains(env.Error.Message, "sock") || strings.Contains(env.Error.Message, "http") {
+		t.Errorf("error message names a target: %q", env.Error.Message)
+	}
+	return status, env.Error.Code
+}
+
+// refused checks that the request fails with code and nothing reached the
+// upstream.
+func (e *remoteNERApp) refused(t *testing.T, code string) {
+	t.Helper()
+	before := len(e.up.all())
+	status, got := e.send(t)
+	if status != http.StatusServiceUnavailable || got != code {
+		t.Errorf("status = %d code = %q, want 503 %q", status, got, code)
+	}
+	if after := len(e.up.all()); after != before {
+		t.Errorf("a refused request reached the upstream")
+	}
+}
+
+// forwarded checks that the request is served without the name.
+func (e *remoteNERApp) forwarded(t *testing.T) {
+	t.Helper()
+	before := len(e.up.all())
+	if status, code := e.send(t); status != http.StatusOK {
+		t.Fatalf("status = %d code = %q", status, code)
+	}
+	bodies := e.up.all()
+	if len(bodies) != before+1 || strings.Contains(bodies[len(bodies)-1], "Frieda") {
+		t.Errorf("upstream bodies = %v", bodies)
+	}
+}
+
+func (e *remoteNERApp) waitState(t *testing.T, state ner.State) {
+	t.Helper()
+	e.waitFor(t, string(state), func() bool { return e.a.nerService.State() == state })
+}
+
+func (e *remoteNERApp) waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.After(4 * time.Second)
+	tick := time.NewTicker(2 * time.Millisecond)
+	defer tick.Stop()
+	for !cond() {
+		select {
+		case <-deadline:
+			t.Fatalf("timed out waiting for %s", what)
+		case <-tick.C:
+		}
+	}
+}
+
+// TestRemoteNER_LicenseMatrix is not parallel: it replaces the public key of
+// the license package.
+func TestRemoteNER_LicenseMatrix(t *testing.T) {
+	pub, priv := licensetest.NewTestKeypair(t)
+	licensetest.WithTestPublicKey(t, pub)
+	signed := func(plan string, features ...string) license.License {
+		claims := licensetest.NewEnterpriseClaims(features)
+		claims.Plan = plan
+		lic, err := license.ValidateKey(licensetest.SignTestJWT(t, priv, claims))
+		if err != nil {
+			t.Fatalf("ValidateKey: %v", err)
+		}
+		return lic
+	}
+	community := license.Verify("", false)
+	pro := signed("pro", license.FeaturePIIGovernance, license.FeatureCostReports)
+	enterprise := signed("enterprise", license.FeatureSSOOIDC)
+	named := signed("enterprise", license.FeaturePIINERService)
+
+	for name, tt := range map[string]struct {
+		lic      license.License
+		entitled bool
+	}{
+		"none": {community, false}, "pro": {pro, false},
+		"enterprise": {enterprise, true}, "feature": {named, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newRemoteNERApp(t, tt.lic, nil)
+			if tt.entitled {
+				e.waitState(t, ner.StateReady)
+				e.forwarded(t)
+				return
+			}
+			e.waitFor(t, "helper ready", e.a.nerService.LicenseRequired)
+			e.refused(t, "pii_detector_license_required")
+			if len(e.fake.Texts()) != 0 {
+				t.Errorf("texts reached the helper: %v", e.fake.Texts())
+			}
+		})
+	}
+
+	t.Run("activation and expiry while running, warm cache", func(t *testing.T) {
+		e := newRemoteNERApp(t, community, nil)
+		e.waitFor(t, "helper ready", e.a.nerService.LicenseRequired)
+		e.refused(t, "pii_detector_license_required")
+
+		e.holder.Store(enterprise)
+		e.forwarded(t)
+		e.forwarded(t) // served from the cache
+
+		if !license.CheckExpiry(context.Background(), e.holder, license.ExpiryWatcherConfig{
+			Now: func() time.Time { return time.Now().Add(100 * 365 * 24 * time.Hour) },
+			Log: slog.New(slog.DiscardHandler),
+		}) {
+			t.Fatal("the license did not expire")
+		}
+		e.refused(t, "pii_detector_license_required")
+
+		e.holder.Store(pro)
+		e.refused(t, "pii_detector_license_required")
+		e.holder.Store(enterprise)
+		e.forwarded(t)
+
+		e.fake.Stop()
+		e.waitState(t, ner.StateUnavailable)
+		e.refused(t, "pii_detector_unavailable")
+	})
+
+	for name, tt := range map[string]struct {
+		setup func(*nertest.Service)
+		state ner.State
+		code  string
+	}{
+		"helper unlicensed": {func(f *nertest.Service) { f.SetMode(nertest.ServiceUnlicensed) },
+			ner.StateHelperLicenseRequired, "pii_detector_license_required"},
+		"helper loading": {func(f *nertest.Service) { f.SetMode(nertest.ServiceLoading) },
+			ner.StateUnavailable, "pii_detector_unavailable"},
+		"wrong model": {func(f *nertest.Service) { f.SetSHA(strings.Repeat("00", 32)) },
+			ner.StateUnavailable, "pii_detector_unavailable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newRemoteNERApp(t, enterprise, tt.setup)
+			e.waitState(t, tt.state)
+			e.refused(t, tt.code)
+		})
+	}
+
+	t.Run("readiness", func(t *testing.T) {
+		database, err := db.Open(context.Background(), config.DatabaseConfig{
+			Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "r.db"), MaxOpenConns: 1, MaxIdleConns: 1,
+		})
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := database.Close(); err != nil {
+				t.Errorf("close: %v", err)
+			}
+		})
+		e := newRemoteNERApp(t, enterprise, nil)
+		app := fiber.New()
+		app.Get("/readyz", health.Readiness(database, nil, e.a.readinessOptions()...))
+		check := func(status int, detector, reason string) {
+			t.Helper()
+			got, _, body := previewRequestGet(t, app, "/readyz")
+			var b map[string]string
+			if err := json.Unmarshal([]byte(body), &b); err != nil {
+				t.Fatalf("decode %s: %v", body, err)
+			}
+			if got != status || b["pii_detector"] != detector || b["pii_detector_reason"] != reason {
+				t.Errorf("readyz = %d %s, want %d %q %q", got, body, status, detector, reason)
+			}
+		}
+		e.waitState(t, ner.StateReady)
+		check(200, "ok", "")
+		e.holder.Store(community)
+		check(200, "license_required", "")
+		e.fake.SetMode(nertest.ServiceUnlicensed)
+		e.waitFor(t, "helper unlicensed", func() bool { return !e.a.nerService.LicenseRequired() })
+		check(503, "down", "helper_license_required")
+		e.fake.SetMode(nertest.ServiceLoading)
+		e.waitFor(t, "loading", func() bool { return e.a.nerService.Reason() == "loading" })
+		check(503, "down", "loading")
+		e.holder.Store(enterprise)
+		e.fake.Stop()
+		e.waitFor(t, "unreachable", func() bool { return e.a.nerService.Reason() == "unreachable" })
+		check(503, "down", "unreachable")
+	})
+}
+
+func previewRequestGet(t *testing.T, app *fiber.App, path string) (int, http.Header, string) {
+	t.Helper()
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, path, nil), tunnelTestTimeout)
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("close body: %v", err)
+		}
+	}()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	return resp.StatusCode, resp.Header, string(b)
+}
+
+func TestStartRemotePIINER_UnreachableHelperStarts(t *testing.T) {
+	t.Parallel()
+	cfg := config.PIIConfig{NER: config.PIINERConfig{
+		Enabled: true, Mode: config.NERModeRemote, URL: "https://127.0.0.1:1", Token: remoteNERToken,
+		Model: "distilbert-multilingual-ner-int8", Labels: []string{"PERSON"}, MinScore: 0.5,
+	}}
+	silent := slog.New(slog.DiscardHandler)
+	yes := true
+	cfg.Enabled = &yes
+	encKey := bytes.Repeat([]byte{7}, 32)
+	engine, err := buildPIIEngine(encKey, cfg, silent)
+	if err != nil {
+		t.Fatalf("buildPIIEngine: %v", err)
+	}
+	t.Cleanup(engine.Close)
+	svc, err := startRemotePIINER(context.Background(), encKey, cfg, license.NewHolder(license.Verify("", false)), "", engine, silent)
+	if err != nil {
+		t.Fatalf("startRemotePIINER: %v", err)
+	}
+	stopPIINER(svc, silent)
+}

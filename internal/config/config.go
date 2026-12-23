@@ -938,13 +938,29 @@ type PIIConfig struct {
 	NER PIINERConfig `yaml:"ner"`
 }
 
-// PIINERConfig controls the model based PII detector. VoidLLM starts the
-// voidllm-ner helper itself, talks to it over a private Unix socket and adds
-// the spans of the model to the rule based detection. The outer pii.enabled
-// flag must also be true. Beta.
+// PIINERConfig controls the model based PII detector. It adds the spans of a
+// model to the rule based detection. In managed mode VoidLLM starts the
+// voidllm-ner helper itself and talks to it over a private Unix socket; in
+// sidecar and remote mode the helper runs on its own, which needs an
+// Enterprise license. The outer pii.enabled flag must also be true. Beta.
 type PIINERConfig struct {
-	// Enabled starts the helper and adds model detection. Default false.
+	// Enabled adds model detection. Default false.
 	Enabled bool `yaml:"enabled"`
+	// Mode is managed (default), sidecar or remote.
+	Mode string `yaml:"mode"`
+	// Socket is the absolute path of the Unix socket of a sidecar helper.
+	Socket string `yaml:"socket"`
+	// URL is the https URL of a remote helper.
+	URL string `yaml:"url"`
+	// Token is the bearer token of a sidecar or remote helper, at least 32
+	// characters. It is redacted in logs.
+	Token string `yaml:"token"`
+	// CAFile holds the PEM certificates that may sign the certificate of a
+	// remote helper. Empty means the system certificates.
+	CAFile string `yaml:"ca_file"`
+	// ModelSHA256 is the model hash a sidecar or remote helper must report
+	// when its model is not in the catalog. Exclusive with Model.
+	ModelSHA256 string `yaml:"model_sha256"`
 	// Binary is the helper executable. Default "voidllm-ner", looked up on PATH.
 	Binary string `yaml:"binary"`
 	// Model is the id of a vetted model from the built-in catalog. VoidLLM
@@ -1002,6 +1018,36 @@ type PIINERConfig struct {
 	// ContextRule switches the determiner context rule that drops an
 	// occupational family name after an article. Default true.
 	ContextRule *bool `yaml:"context_rule"`
+}
+
+// Values of settings.pii.ner.mode.
+const (
+	// NERModeManaged is a helper that VoidLLM starts itself.
+	NERModeManaged = "managed"
+	// NERModeSidecar is a helper reached over a Unix socket.
+	NERModeSidecar = "sidecar"
+	// NERModeRemote is a helper reached over HTTPS.
+	NERModeRemote = "remote"
+)
+
+// Managed reports whether VoidLLM starts the helper itself. An empty mode
+// means managed.
+func (n PIINERConfig) Managed() bool { return n.Mode == "" || n.Mode == NERModeManaged }
+
+// LogValue implements slog.LogValuer to keep the token and everything of the
+// URL but its scheme, host and port out of logs.
+func (n PIINERConfig) LogValue() slog.Value {
+	token := ""
+	if n.Token != "" {
+		token = "[REDACTED]"
+	}
+	return slog.GroupValue(
+		slog.Bool("enabled", n.Enabled),
+		slog.String("mode", n.Mode),
+		slog.String("model", n.Model),
+		slog.String("url", sanitize.URL(n.URL)),
+		slog.String("token", token),
+	)
 }
 
 // ContextRuleEnabled reports whether the determiner context rule is on. An
@@ -1714,14 +1760,25 @@ const (
 
 // applyNERDefaults fills the unset keys of settings.pii.ner.
 func applyNERDefaults(n *PIINERConfig) {
-	if n.Model == "" && n.ModelDir == "" {
+	if n.Mode == "" {
+		n.Mode = NERModeManaged
+	}
+	// The keys of the managed helper stay empty in the other modes, so that
+	// validation sees only what the operator set.
+	if n.Model == "" && n.ModelDir == "" && (n.Managed() || n.ModelSHA256 == "") {
 		n.Model = modelstore.DefaultModelID
 	}
-	if n.Binary == "" {
-		n.Binary = defaultNERBinary
-	}
-	if n.ModelKind == "" {
-		n.ModelKind = defaultNERKind
+	if n.Managed() {
+		if n.Binary == "" {
+			n.Binary = defaultNERBinary
+		}
+		if n.ModelKind == "" {
+			n.ModelKind = defaultNERKind
+		}
+	} else {
+		// A token mounted or exported with a trailing newline is the same
+		// token; the helper trims it too.
+		n.Token = strings.TrimSpace(n.Token)
 	}
 	if len(n.Labels) == 0 {
 		n.Labels = []string{"PERSON", "ORG", "LOCATION", "ADDRESS"}

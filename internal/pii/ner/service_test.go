@@ -31,6 +31,17 @@ func (b *staticBackend) current() (*Client, string, bool) {
 	return b.client, b.sha, true
 }
 
+func (b *staticBackend) state() State {
+	if b.down.Load() {
+		return StateUnavailable
+	}
+	return StateReady
+}
+
+func (b *staticBackend) reportFailure(error) {}
+
+func (b *staticBackend) Stop(context.Context) error { return nil }
+
 // helperStub is an in-process stand-in for the helper on a Unix socket.
 type helperStub struct {
 	token   string
@@ -98,7 +109,7 @@ func personFinder(w http.ResponseWriter, req detectRequest) {
 }
 
 func newTestService(b backend, cache *Cache) *Service {
-	return newService(b, nil, ServiceOptions{Timeout: 3 * time.Second, Cache: cache})
+	return newService(b, ServiceOptions{Timeout: 3 * time.Second, Cache: cache})
 }
 
 func TestService_DetectAndCache(t *testing.T) {
@@ -234,7 +245,7 @@ func TestService_Failures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &helperStub{handler: tc.handler}
 			b := startStub(t, h)
-			svc := newService(b, nil, ServiceOptions{Timeout: 300 * time.Millisecond})
+			svc := newService(b, ServiceOptions{Timeout: 300 * time.Millisecond})
 			if tc.setup != nil {
 				tc.setup(b, h)
 			}

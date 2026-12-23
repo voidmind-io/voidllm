@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/api/admin"
@@ -28,10 +29,14 @@ func TestPIINameModel(t *testing.T) {
 	}{
 		{"off", config.PIINERConfig{Model: modelstore.DefaultModelID}, admin.PIINameModel{}},
 		{"catalog", config.PIINERConfig{Enabled: true, Model: modelstore.DefaultModelID, Registry: "mirror.internal"},
-			admin.PIINameModel{Source: "catalog", ID: modelstore.DefaultModelID, Digest: catalog.Digest}},
+			admin.PIINameModel{Source: "catalog", ID: modelstore.DefaultModelID, Digest: catalog.Digest, RunsAs: "process_group"}},
 		{"custom", config.PIINERConfig{Enabled: true, ModelDir: "/srv/models/private"},
-			admin.PIINameModel{Source: "custom"}},
-		{"unknown id", config.PIINERConfig{Enabled: true, Model: "nope"}, admin.PIINameModel{Source: "catalog"}},
+			admin.PIINameModel{Source: "custom", RunsAs: "process_group"}},
+		{"sidecar catalog", config.PIINERConfig{Enabled: true, Mode: "sidecar", Model: modelstore.DefaultModelID},
+			admin.PIINameModel{Source: "catalog", ID: modelstore.DefaultModelID, Digest: catalog.Digest, RunsAs: "own_service"}},
+		{"remote custom", config.PIINERConfig{Enabled: true, Mode: "remote", ModelSHA256: strings.Repeat("a", 64)},
+			admin.PIINameModel{Source: "custom", RunsAs: "own_service"}},
+		{"unknown id", config.PIINERConfig{Enabled: true, Model: "nope"}, admin.PIINameModel{Source: "catalog", RunsAs: "process_group"}},
 	}
 	for _, tt := range tests {
 		if got := piiNameModel(config.PIIConfig{NER: tt.cfg}); got != tt.want {

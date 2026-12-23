@@ -39,6 +39,15 @@ type DetectorChecker interface {
 	Ready(ctx context.Context) bool
 }
 
+// detectorService is implemented by a detector that runs as its own service.
+type detectorService interface {
+	// LicenseRequired reports whether the detector is up and only the license
+	// of this instance keeps it from being used.
+	LicenseRequired() bool
+	// Reason returns a fixed word for why the detector is not ready, or "".
+	Reason() string
+}
+
 // ReadinessOption customizes Readiness.
 type ReadinessOption func(*readiness)
 
@@ -48,8 +57,11 @@ type readiness struct {
 }
 
 // WithDetector makes readiness depend on the model based PII detector: while
-// it is not ready the handler answers 503 with "pii_detector":"down". A nil
-// checker changes nothing.
+// it is not ready the handler answers 503 with "pii_detector":"down", and for
+// a detection service with a fixed "pii_detector_reason". A detection service
+// that is only refused for lack of a license keeps the handler at 200 with
+// "pii_detector":"license_required", so that the license can still be entered
+// in the UI. A nil checker changes nothing.
 func WithDetector(d DetectorChecker) ReadinessOption {
 	return func(r *readiness) { r.detector = d }
 }
@@ -80,11 +92,25 @@ func Readiness(database *db.DB, checker ShutdownChecker, opts ...ReadinessOption
 		}
 		if r.detector != nil {
 			if !r.detector.Ready(c.Context()) {
-				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+				service, isService := r.detector.(detectorService)
+				if isService && service.LicenseRequired() {
+					return c.JSON(fiber.Map{
+						"status":       "ok",
+						"database":     "ok",
+						"pii_detector": "license_required",
+					})
+				}
+				body := fiber.Map{
 					"status":       "not ready",
 					"database":     "ok",
 					"pii_detector": "down",
-				})
+				}
+				if isService {
+					if reason := service.Reason(); reason != "" {
+						body["pii_detector_reason"] = reason
+					}
+				}
+				return c.Status(fiber.StatusServiceUnavailable).JSON(body)
 			}
 			return c.JSON(fiber.Map{
 				"status":       "ok",

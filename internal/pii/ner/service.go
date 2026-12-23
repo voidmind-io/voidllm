@@ -31,11 +31,37 @@ const (
 	cacheResultMiss    = "miss"
 )
 
-// backend provides the client of a ready helper.
+// backend is the helper a Service works with: the managed process of a
+// Supervisor or a detection service.
 type backend interface {
 	// current returns the client and model SHA-256 of a ready helper.
 	current() (*Client, string, bool)
+	// state returns the last known state of the helper: StateReady,
+	// StateHelperLicenseRequired or StateUnavailable.
+	state() State
+	// reportFailure tells the backend that a detection request failed. It
+	// never blocks on the helper.
+	reportFailure(err error)
+	// Stop ends the backend and everything it started.
+	Stop(ctx context.Context) error
 }
+
+// State says whether model detection can be served.
+type State string
+
+// The states of model detection.
+const (
+	// StateReady means requests are checked.
+	StateReady State = "ready"
+	// StateLicenseRequired means the license of VoidLLM does not include
+	// detection as its own service.
+	StateLicenseRequired State = "license_required"
+	// StateHelperLicenseRequired means the detection service has no valid
+	// license.
+	StateHelperLicenseRequired State = "helper_license_required"
+	// StateUnavailable means the helper cannot be used for any other reason.
+	StateUnavailable State = "unavailable"
+)
 
 // ServiceOptions configures a Service.
 type ServiceOptions struct {
@@ -50,34 +76,59 @@ type ServiceOptions struct {
 // validates the result and records metrics. It is safe for concurrent use.
 type Service struct {
 	b    backend
-	sup  *Supervisor
 	opts ServiceOptions
+	// entitled reports whether the license allows detection right now. It is
+	// nil for the managed helper, which needs no license.
+	entitled func() bool
 	// loader is set for a service whose model is resolved in the background.
 	loader *deferredLoader
 }
 
 // NewService returns a Service on top of a started supervisor.
 func NewService(sup *Supervisor, opts ServiceOptions) *Service {
-	return newService(sup, sup, opts)
+	return newService(sup, opts)
 }
 
-// newService wires a backend; sup may be nil when the backend is not a
-// supervisor.
-func newService(b backend, sup *Supervisor, opts ServiceOptions) *Service {
+// newService wires a backend.
+func newService(b backend, opts ServiceOptions) *Service {
 	if opts.Timeout <= 0 {
 		opts.Timeout = defaultTimeout
 	}
-	return &Service{b: b, sup: sup, opts: opts}
+	return &Service{b: b, opts: opts}
 }
 
-// Ready probes the helper now and reports whether detection can be served.
-func (s *Service) Ready(ctx context.Context) bool {
-	if s.sup == nil {
-		_, _, ok := s.b.current()
-		return ok
-	}
-	return s.sup.Ready(ctx)
+// Ready reports whether detection can be served, from the last known state of
+// the helper and the current license. It sends nothing.
+func (s *Service) Ready(_ context.Context) bool {
+	return s.State() == StateReady
 }
+
+// State returns the state of model detection. A missing license of VoidLLM is
+// reported before anything about the helper.
+func (s *Service) State() State {
+	if !s.licensed() {
+		return StateLicenseRequired
+	}
+	return s.b.state()
+}
+
+// LicenseRequired reports whether the helper is ready and the only reason that
+// detection is refused is the license of VoidLLM.
+func (s *Service) LicenseRequired() bool {
+	return !s.licensed() && s.b.state() == StateReady
+}
+
+// Reason returns a fixed word for why a detection service is not ready, or ""
+// when it is ready or the helper is managed.
+func (s *Service) Reason() string {
+	if r, ok := s.b.(interface{ notReadyReason() string }); ok {
+		return r.notReadyReason()
+	}
+	return ""
+}
+
+// licensed reports whether the license allows detection right now.
+func (s *Service) licensed() bool { return s.entitled == nil || s.entitled() }
 
 // Close stops a pending model resolution and the helper and drops the cache.
 func (s *Service) Close(ctx context.Context) error {
@@ -88,15 +139,12 @@ func (s *Service) Close(ctx context.Context) error {
 	if s.loader != nil {
 		loadErr = s.loader.stop(ctx)
 	}
-	if s.sup == nil {
-		return loadErr
-	}
-	// The supervisor is stopped even when the pending resolution did not end
+	// The backend is stopped even when the pending resolution did not end
 	// in time: a helper it starts later is refused, and one that is running
 	// is stopped. A fresh context keeps an expired ctx from skipping this.
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), supervisorStopTimeout)
 	defer cancel()
-	return errors.Join(loadErr, s.sup.Stop(stopCtx))
+	return errors.Join(loadErr, s.b.Stop(stopCtx))
 }
 
 // DetectOptions tunes one Detect call to the policy of the request.
@@ -147,8 +195,16 @@ func (s *Service) detect(ctx context.Context, orgID string, opts DetectOptions, 
 	// The helper must be up before anything is served, a full cache hit and
 	// an empty request included: with the helper down, a request that needs
 	// anonymization must fail, not pass on cached state.
+	// The license is checked first, for the same reason: without it a cached
+	// answer must not be served either.
+	if !s.licensed() {
+		return nil, metricsResultDown, ErrLicenseRequired
+	}
 	client, sha, ok := s.b.current()
 	if !ok {
+		if s.b.state() == StateHelperLicenseRequired {
+			return nil, metricsResultDown, ErrHelperLicenseRequired
+		}
 		return nil, metricsResultDown, errors.New("helper not ready")
 	}
 	if len(texts) == 0 {
@@ -209,14 +265,12 @@ func (s *Service) detect(ctx context.Context, orgID string, opts DetectOptions, 
 	spans, err := s.callBatches(ctx, client, sha, minScore, missTexts)
 	if err != nil {
 		result := metricsResultError
-		if errors.Is(err, errTransport) {
+		if errors.Is(err, errTransport) || errors.Is(err, ErrLicenseRequired) {
 			result = metricsResultDown
-			// A timeout or a broken connection may mean a hung helper: have
-			// the supervisor probe it now instead of at the next interval.
-			if s.sup != nil {
-				s.sup.reportFailure()
-			}
 		}
+		// A timeout or a broken connection may mean a hung helper: have it
+		// probed now instead of at the next interval.
+		s.b.reportFailure(err)
 		return nil, result, err
 	}
 	for i, m := range misses {

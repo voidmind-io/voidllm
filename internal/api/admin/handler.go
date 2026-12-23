@@ -86,6 +86,11 @@ type Handler struct {
 	// PIINameModel identifies the configured name recognition model. It is
 	// only reported when model detection is configured.
 	PIINameModel PIINameModel
+	// PIINER reports the state of model detection for the license page. Nil
+	// when model detection is not configured.
+	PIINER PIINERStatusSource
+	// PIINERMode is settings.pii.ner.mode, reported with PIINER.
+	PIINERMode string
 	// piiReportItemCap, piiReportRowCap and piiReportClock replace the list
 	// bound, the CSV row bound and the clock of the data protection report in
 	// tests. Zero values select the defaults.

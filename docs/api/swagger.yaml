@@ -1197,6 +1197,18 @@ definitions:
           "enterprise").
         type: string
     type: object
+  internal_api_admin.licensePIINER:
+    properties:
+      mode:
+        description: Mode is managed, sidecar or remote.
+        type: string
+      state:
+        description: |-
+          State is ready, license_required (this license does not include a
+          sidecar or remote helper), helper_license_required (the helper has no
+          valid license) or unavailable.
+        type: string
+    type: object
   internal_api_admin.licenseResponse:
     properties:
       customer_id:
@@ -1260,6 +1272,12 @@ definitions:
           MaxTeams is the maximum permitted team count across all organizations.
           -1 means unlimited.
         type: integer
+      pii_ner:
+        allOf:
+        - $ref: '#/definitions/internal_api_admin.licensePIINER'
+        description: |-
+          PIINER is the state of model detection. Only system admins receive it;
+          it is absent when model detection is not configured.
       plan:
         description: |-
           Plan is the customer-facing tier: "community", "pro", "enterprise", or
@@ -2365,6 +2383,11 @@ definitions:
       digest:
         type: string
       model_id:
+        type: string
+      runs_as:
+        description: |-
+          RunsAs is process_group when VoidLLM starts the helper and own_service
+          when it runs on its own.
         type: string
       source:
         type: string

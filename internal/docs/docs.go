@@ -10887,6 +10887,19 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_api_admin.licensePIINER": {
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "description": "Mode is managed, sidecar or remote.",
+                    "type": "string"
+                },
+                "state": {
+                    "description": "State is ready, license_required (this license does not include a\nsidecar or remote helper), helper_license_required (the helper has no\nvalid license) or unavailable.",
+                    "type": "string"
+                }
+            }
+        },
         "internal_api_admin.licenseResponse": {
             "type": "object",
             "properties": {
@@ -10943,6 +10956,14 @@ const docTemplate = `{
                 "max_teams": {
                     "description": "MaxTeams is the maximum permitted team count across all organizations.\n-1 means unlimited.",
                     "type": "integer"
+                },
+                "pii_ner": {
+                    "description": "PIINER is the state of model detection. Only system admins receive it;\nit is absent when model detection is not configured.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_api_admin.licensePIINER"
+                        }
+                    ]
                 },
                 "plan": {
                     "description": "Plan is the customer-facing tier: \"community\", \"pro\", \"enterprise\", or\n\"dev\". Pro licenses report edition \"enterprise\", so clients should use\nPlan to tell the tiers apart.",
@@ -12363,6 +12384,10 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "model_id": {
+                    "type": "string"
+                },
+                "runs_as": {
+                    "description": "RunsAs is process_group when VoidLLM starts the helper and own_service\nwhen it runs on its own.",
                     "type": "string"
                 },
                 "source": {

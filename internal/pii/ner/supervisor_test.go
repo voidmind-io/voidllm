@@ -210,7 +210,7 @@ func TestSupervisor_RestartAfterCrash(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	defer stopSupervisor(t, sup)
-	svc := newService(sup, sup, ServiceOptions{Timeout: 2 * time.Second})
+	svc := newService(sup, ServiceOptions{Timeout: 2 * time.Second})
 
 	// The first request crashes the helper.
 	if _, err := svc.Detect(context.Background(), "org", []string{"Anna Berger schreibt"}); err == nil {
@@ -242,7 +242,7 @@ func TestSupervisor_ReadyReportsDownWhileRestarting(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	defer stopSupervisor(t, sup)
-	svc := newService(sup, sup, ServiceOptions{})
+	svc := newService(sup, ServiceOptions{})
 	if _, err := svc.Detect(context.Background(), "org", []string{"Text"}); err == nil {
 		t.Fatal("Detect succeeded while the helper crashed")
 	}
@@ -486,7 +486,7 @@ func TestSupervisor_HungHelperFlipsToDownWithinOneProbeTimeout(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	defer stopSupervisor(t, sup)
-	svc := newService(sup, sup, ServiceOptions{Timeout: 200 * time.Millisecond})
+	svc := newService(sup, ServiceOptions{Timeout: 200 * time.Millisecond})
 	if _, err := svc.Detect(context.Background(), "org", []string{"Anna"}); err != nil {
 		t.Fatalf("Detect on a healthy helper: %v", err)
 	}
@@ -519,7 +519,7 @@ func TestSupervisor_AHealthyRequestFailureDoesNotMarkItDown(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	defer stopSupervisor(t, sup)
-	svc := newService(sup, sup, ServiceOptions{Timeout: time.Second})
+	svc := newService(sup, ServiceOptions{Timeout: time.Second})
 	if _, err := svc.Detect(context.Background(), "org", []string{"Anna"}); err == nil {
 		t.Fatal("Detect succeeded with a failing helper")
 	}
