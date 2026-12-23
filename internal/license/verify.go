@@ -141,6 +141,8 @@ type KeyInfo struct {
 	ID string
 	// ExpiresAt is when the key expires.
 	ExpiresAt time.Time
+	// IssuedAt is when the key was issued, or zero when it does not say.
+	IssuedAt time.Time
 }
 
 // InspectKey verifies the signature and issuer of a license key and returns
@@ -159,7 +161,11 @@ func InspectKey(key string) (KeyInfo, error) {
 	if claims.ExpiresAt == nil {
 		return KeyInfo{}, fmt.Errorf("%w: missing expiry claim", ErrInvalidKey)
 	}
-	return KeyInfo{ID: claims.ID, ExpiresAt: claims.ExpiresAt.Time}, nil
+	info := KeyInfo{ID: claims.ID, ExpiresAt: claims.ExpiresAt.Time}
+	if claims.IssuedAt != nil {
+		info.IssuedAt = claims.IssuedAt.Time
+	}
+	return info, nil
 }
 
 // issuer is the "iss" claim of every license key.
@@ -222,6 +228,9 @@ func validateKey(key, instanceID string, enforceBinding bool) (License, error) {
 		plan:        strings.ToLower(strings.TrimSpace(claims.Plan)),
 		trial:       claims.Trial,
 		id:          claims.ID,
+	}
+	if claims.IssuedAt != nil {
+		lic.issuedAt = claims.IssuedAt.Time
 	}
 
 	if !lic.Valid() {

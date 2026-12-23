@@ -47,7 +47,22 @@ helm install voidllm voidllm/voidllm \
 
 The license is verified locally at startup - no network call required. VoidLLM also performs a daily background heartbeat to `license.voidllm.ai` to check subscription status (renewal, cancellation, payment issues). If the heartbeat fails (e.g., air-gapped deployment), VoidLLM continues operating with the last known license state.
 
-If the license is close to expiry (< 7 days), the heartbeat automatically requests a refreshed JWT and persists it to the database. This means container restarts don't require re-supplying the license after the initial activation.
+The heartbeat takes a new key from the license server and persists it to the database when:
+
+- the license is close to expiry (< 7 days) and the new key expires later, or
+- the same license was issued again with another plan, other features or other limits, also when features were removed, and its expiry is not earlier.
+
+This means container restarts don't require re-supplying the license after the initial activation.
+
+A failed heartbeat (network error, unreadable answer, HTTP 408, 429 or 5xx) is retried after 1 minute, 5 minutes, 15 minutes, 1 hour and then hourly, each with a little random delay. Other HTTP 4xx answers are retried hourly. After an answer, the next heartbeat follows 24 hours later. A failed heartbeat never changes the license in use.
+
+## Several instances
+
+Instances that share a database share the license. A key activated in the UI on one instance, a renewal and the end of a trial reach the others at once when Redis is connected, and within a minute otherwise. The Redis message only says that something changed; the key is never sent through Redis. If the database cannot be read, or holds no usable key, an instance keeps the license it has.
+
+The instances also share the time of the next heartbeat, so normally only one of them calls the license server, also while retrying.
+
+The license applies to feature checks as soon as an instance has taken it over. Audit logs, OpenTelemetry, SSO and Redis are still started only at startup, on every instance.
 
 If the license is invalid or expired, VoidLLM falls back to Community mode - the proxy keeps running, enterprise features are simply disabled. No downtime, no data loss.
 
@@ -106,5 +121,5 @@ VoidLLM never stops working because of a license issue:
 
 - **Expired license:** Falls back to Community. Proxy keeps routing. Enterprise UI features show an upgrade prompt.
 - **Invalid license:** Same as expired - Community mode.
-- **Network unreachable:** Continues with last known license state. Logs a warning.
+- **Network unreachable:** Continues with last known license state. Logs a warning and retries.
 - **License revoked:** On next heartbeat, falls back to Community. Active requests are not interrupted.

@@ -71,6 +71,7 @@ type Application struct {
 	devMode         bool
 	licHolder       *license.Holder
 	rawLicenseKey   string
+	licenseChanged  chan struct{} // another instance reported a license change
 	bootstrapResult *auth.BootstrapResult
 
 	database   *db.DB
@@ -647,6 +648,8 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	// simply has not been reconciled yet.
 	mcpSessionRegistry := mcp.NewSessionRegistry()
 
+	licenseChanged := make(chan struct{}, 1)
+
 	// Step 10: subscribe to Redis cache invalidations (when Redis is
 	// connected, see step 7).
 	if redisClient != nil {
@@ -695,6 +698,13 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 				}
 				aliasCache.Load(orgAl, teamAl)
 				log.LogAttrs(context.Background(), slog.LevelDebug, "redis: alias cache reloaded")
+			case voidredis.ChannelLicense:
+				// The license sync reads the database; a pending signal
+				// already covers this message.
+				select {
+				case licenseChanged <- struct{}{}:
+				default:
+				}
 			case voidredis.ChannelPII:
 				// Reload the PII policy cache from the database.
 				loadErr := piiPolicies.Reload(context.Background(), func(ctx context.Context) (piipolicy.Snapshot, error) {
@@ -1536,6 +1546,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 		devMode:               devMode,
 		licHolder:             licHolder,
 		rawLicenseKey:         licenseKey,
+		licenseChanged:        licenseChanged,
 		bootstrapResult:       bootstrapResult,
 		database:              database,
 		encKey:                encKey,
@@ -1591,6 +1602,31 @@ func warnGuardedDestinationsDirect(log *slog.Logger, proxyGuarded bool) {
 				"outbound proxy is set; MCP, alert and SSO destinations connect directly (set settings.network.proxy_guarded_destinations to route them through the proxy)")
 			return
 		}
+	}
+}
+
+// reloadForLicense rebuilds the model registry after the license changed, so
+// that features it gates follow.
+func (a *Application) reloadForLicense(ctx context.Context) {
+	if a.adminHandler.ReloadModels == nil {
+		return
+	}
+	if err := a.adminHandler.ReloadModels(ctx); err != nil {
+		a.log.LogAttrs(ctx, slog.LevelError, "license change: registry reload failed",
+			slog.String("error", err.Error()))
+	}
+}
+
+// licenseChangedHere applies a license change that started on this instance
+// (renewal, expiry, end of a trial) and tells the other instances to sync.
+func (a *Application) licenseChangedHere(ctx context.Context) {
+	a.reloadForLicense(ctx)
+	if a.redisClient == nil {
+		return
+	}
+	if err := a.redisClient.PublishInvalidation(ctx, voidredis.ChannelLicense, "reload"); err != nil {
+		a.log.LogAttrs(ctx, slog.LevelWarn, "publish license change failed",
+			slog.String("error", err.Error()))
 	}
 }
 
@@ -1803,6 +1839,21 @@ func (a *Application) Start() error {
 			a.log.Info("instance ID", slog.String("id", instanceID))
 		}
 
+		// Keys activated or renewed on another instance, and trials ended
+		// there, reach this one through the database.
+		syncCfg := license.SyncConfig{
+			DB:          a.database,
+			InstanceID:  instanceID,
+			Log:         a.log,
+			State:       a.adminHandler.LicenseExpiry,
+			Trigger:     a.licenseChanged,
+			OnAdopt:     a.reloadForLicense,
+			OnDowngrade: a.reloadForLicense,
+		}
+		// The heartbeat syncs before each beat with this copy, which does not
+		// start a heartbeat: it is running then.
+		beatSync := syncCfg
+
 		hb := license.NewHeartbeatManager(a.licHolder, license.HeartbeatConfig{
 			ServerURL:  license.DefaultServerURL,
 			Interval:   license.DefaultInterval,
@@ -1811,36 +1862,32 @@ func (a *Application) Start() error {
 			InstanceID: instanceID,
 			Version:    apihealth.Version,
 			State:      a.adminHandler.LicenseExpiry,
-			OnDowngrade: func(ctx context.Context) {
-				if a.adminHandler.ReloadModels == nil {
-					return
-				}
-				if err := a.adminHandler.ReloadModels(ctx); err != nil {
-					a.log.LogAttrs(ctx, slog.LevelError, "trial ended: registry reload failed",
-						slog.String("error", err.Error()))
-				}
+			Sync: func(ctx context.Context) {
+				license.Sync(ctx, a.licHolder, beatSync)
 			},
+			OnDowngrade: a.licenseChangedHere,
+			OnRenewed:   a.licenseChangedHere,
 		})
 		a.adminHandler.LicenseHeartbeat = hb
 		a.stopFuncs = append(a.stopFuncs, hb.Stop)
 		hb.Ensure(context.Background(), a.rawLicenseKey)
+
+		// Registered after the heartbeat so it stops first and cannot start a
+		// heartbeat again during shutdown.
+		syncCfg.OnAdopt = func(ctx context.Context) {
+			a.reloadForLicense(ctx)
+			hb.Ensure(ctx, a.licHolder.Key())
+		}
+		a.stopFuncs = append(a.stopFuncs, license.StartSync(a.licHolder, syncCfg))
 	}
 
 	// Hourly check that swaps an expired license to community so features do
 	// not stay enabled until the next restart.
 	a.stopFuncs = append(a.stopFuncs, license.StartExpiryWatcher(a.licHolder, license.ExpiryWatcherConfig{
-		Log:   a.log,
-		DB:    a.database,
-		State: a.adminHandler.LicenseExpiry,
-		OnExpired: func(ctx context.Context) {
-			if a.adminHandler.ReloadModels == nil {
-				return
-			}
-			if err := a.adminHandler.ReloadModels(ctx); err != nil {
-				a.log.LogAttrs(ctx, slog.LevelError, "license expiry: registry reload failed",
-					slog.String("error", err.Error()))
-			}
-		},
+		Log:       a.log,
+		DB:        a.database,
+		State:     a.adminHandler.LicenseExpiry,
+		OnExpired: a.licenseChangedHere,
 	}))
 
 	a.startUpdateChecker(apihealth.Version)

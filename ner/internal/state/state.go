@@ -277,6 +277,20 @@ func (s *Store) SetSettingIfNotExists(_ context.Context, key, value string) erro
 	return s.save()
 }
 
+// CompareAndSwapSetting stores value under key only while the stored value is
+// still old, where an empty old also matches a key that is not set. It reports
+// whether value was stored. Like SetSetting it keeps the value in memory and
+// returns the error when the file cannot be written.
+func (s *Store) CompareAndSwapSetting(_ context.Context, key, old, value string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.values[key] != old {
+		return false, nil
+	}
+	s.values[key] = value
+	return true, s.save()
+}
+
 // save replaces the file atomically: a temporary file in the same directory
 // is written and synced, renamed over the old one, and the directory synced.
 // The caller holds the mutex.

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -32,17 +33,22 @@ const (
 	// maxResponseSize limits the license server response body to prevent
 	// memory exhaustion from a compromised or misconfigured server.
 	maxResponseSize = 1 << 20 // 1 MB
+
+	// lastSentSetting holds when the license server last answered.
+	lastSentSetting = "heartbeat_last_sent"
 )
 
 // HeartbeatConfig configures the license heartbeat background goroutine.
 type HeartbeatConfig struct {
 	// ServerURL is the base URL of the license server (e.g. "https://license.voidllm.ai").
 	ServerURL string
-	// Interval is how often the heartbeat fires. Defaults to DefaultInterval.
+	// Interval is the pause after a heartbeat the license server answered.
+	// Defaults to DefaultInterval. A failed one is retried sooner.
 	Interval time.Duration
 	// Log is the structured logger for heartbeat events.
 	Log *slog.Logger
-	// DB persists refreshed license JWTs and tracks the last heartbeat timestamp.
+	// DB persists refreshed license JWTs, tracks the last heartbeat timestamp
+	// and holds the retry slot.
 	// When nil, refreshed JWTs are stored in memory only and per-pod deduplication
 	// is skipped.
 	DB SettingsReadWriter
@@ -79,6 +85,20 @@ type HeartbeatConfig struct {
 	// OnDowngrade, when set, runs after the heartbeat swapped a trial license
 	// to community, for example to re-gate the model registry.
 	OnDowngrade func(ctx context.Context)
+	// OnRenewed, when set, runs after a key from the license server was put in
+	// force and stored.
+	OnRenewed func(ctx context.Context)
+	// Sync, when set, brings the holder up to date with the stored key. It
+	// runs before every beat and after a renewal was dropped because another
+	// key had been stored meanwhile. It must not start or stop a heartbeat.
+	Sync func(ctx context.Context)
+
+	// state carries retries from one beat to the next.
+	state *beatState
+	// now, newTimer and random replace the clock and the jitter in tests.
+	now      func() time.Time
+	newTimer func(time.Duration) (<-chan time.Time, func())
+	random   func() float64
 }
 
 // initialDelay lets the application fully start before the first heartbeat.
@@ -122,6 +142,12 @@ func (e statusError) Error() string {
 	return fmt.Sprintf("unexpected status %d from license server", e.code)
 }
 
+// retryable reports whether asking again soon can help.
+func (e statusError) retryable() bool {
+	return e.code == http.StatusRequestTimeout || e.code == http.StatusTooManyRequests ||
+		e.code >= http.StatusInternalServerError
+}
+
 // reason says what the status means, in fixed words.
 func (e statusError) reason() string {
 	switch {
@@ -140,9 +166,10 @@ func (e statusError) reason() string {
 }
 
 // StartHeartbeat launches a background goroutine that periodically verifies
-// the license key against the license server. If the current license is within
-// refreshThreshold of expiry and the server returns a fresh JWT, the holder is
-// updated in memory. No file persistence — in Docker, the filesystem is ephemeral.
+// the license key against the license server. A key the server returns is put
+// in force and stored when the current license is about to expire, or when it
+// is a newer issue of the same license with other features, plan or limits. A
+// failed beat is retried on retrySchedule and never touches the license.
 //
 // The returned function stops the goroutine, cancels any in-flight HTTP request,
 // and blocks until the goroutine exits.
@@ -173,18 +200,34 @@ func StartHeartbeat(holder *Holder, rawKey string, cfg HeartbeatConfig) func() {
 
 		log := cfg.Log.With(slog.String("component", "license.heartbeat"))
 		holder.seedKey(rawKey)
+		state := &beatState{}
+		attempt := cfg
+		attempt.Log = log
+		attempt.state = state
+		newTimer := cfg.newTimer
+		if newTimer == nil {
+			newTimer = func(d time.Duration) (<-chan time.Time, func()) {
+				t := time.NewTimer(d)
+				return t.C, func() { t.Stop() }
+			}
+		}
 
 		// beat sends the key that is active right now, which may differ from
-		// the one this goroutine started with.
-		beat := func(ctx context.Context) {
+		// the one this goroutine started with. It returns the pause until the
+		// next one.
+		beat := func(ctx context.Context) time.Duration {
+			if !state.flush(ctx, holder, attempt) {
+				return cfg.jittered(retryDelay(1), retryDelay(1))
+			}
+			if cfg.Sync != nil {
+				cfg.Sync(ctx)
+			}
 			key := holder.Key()
 			if key == "" {
-				return
+				return cfg.Interval
 			}
 			before := holder.Load()
-			attempt := cfg
-			attempt.Log = log
-			runHeartbeat(ctx, holder, key, attempt)
+			_, wait := runHeartbeat(ctx, holder, key, attempt)
 			ent, wasEnterprise := before.(*enterpriseLicense)
 			if _, nowCommunity := holder.Load().(communityLicense); wasEnterprise && ent.trial && nowCommunity {
 				cfg.State.record(ent)
@@ -192,56 +235,46 @@ func StartHeartbeat(holder *Holder, rawKey string, cfg HeartbeatConfig) func() {
 					cfg.OnDowngrade(ctx)
 				}
 			}
+			return wait
 		}
 
 		// triggered waits briefly after an activation, then clears the
-		// multi-pod dedup marker so the new key is verified right away.
+		// multi-pod dedup marker and the retry slot so the new key is verified
+		// right away.
 		triggered := func() bool {
 			select {
 			case <-time.After(cfg.ActivationDelay):
 			case <-done:
 				return false
 			}
+			state.failures = 0
 			if cfg.DB != nil {
-				if err := cfg.DB.SetSetting(ctx, "heartbeat_last_sent", ""); err != nil {
-					log.LogAttrs(ctx, slog.LevelDebug, "failed to clear heartbeat timestamp",
-						slog.String("error", err.Error()))
+				for _, key := range []string{lastSentSetting, retrySetting} {
+					if err := cfg.DB.SetSetting(ctx, key, ""); err != nil {
+						log.LogAttrs(ctx, slog.LevelDebug, "failed to clear heartbeat timestamp",
+							slog.String("error", err.Error()))
+					}
 				}
 			}
 			return true
 		}
 
-		// Wait before first heartbeat to let the app fully start.
-		timer := time.NewTimer(cfg.InitialDelay)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-cfg.Trigger:
-			if !triggered() {
-				return
-			}
-		case <-done:
-			return
-		}
-
-		// Run the first heartbeat immediately after the initial delay.
-		beat(ctx)
-
-		ticker := time.NewTicker(cfg.Interval)
-		defer ticker.Stop()
-
+		// Wait before the first heartbeat to let the app fully start.
+		wait := cfg.InitialDelay
 		for {
+			timer, stopTimer := newTimer(wait)
 			select {
-			case <-ticker.C:
-				beat(ctx)
+			case <-timer:
 			case <-cfg.Trigger:
+				stopTimer()
 				if !triggered() {
 					return
 				}
-				beat(ctx)
 			case <-done:
+				stopTimer()
 				return
 			}
+			wait = beat(ctx)
 		}
 	}()
 
@@ -253,26 +286,57 @@ func StartHeartbeat(holder *Holder, rawKey string, cfg HeartbeatConfig) func() {
 }
 
 // runHeartbeat performs a single heartbeat check against the license server.
-// It returns the (possibly updated) raw license key for use in the next heartbeat.
-func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg HeartbeatConfig) string {
+// It returns the (possibly updated) raw license key and how long to wait until
+// the next check.
+func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg HeartbeatConfig) (string, time.Duration) {
 	instanceID, log, db := cfg.InstanceID, cfg.Log, cfg.DB
+	interval := cfg.Interval
+	if interval <= 0 {
+		interval = DefaultInterval
+	}
+	state := cfg.state
+	if state == nil {
+		state = &beatState{}
+	}
 
 	// Check if heartbeat was already sent recently (by this or another pod).
 	if db != nil {
-		lastSent, settErr := db.GetSetting(ctx, "heartbeat_last_sent")
+		lastSent, settErr := db.GetSetting(ctx, lastSentSetting)
 		if settErr != nil {
 			log.LogAttrs(ctx, slog.LevelDebug, "failed to read heartbeat timestamp, proceeding",
 				slog.String("error", settErr.Error()),
 			)
 		}
 		if lastSent != "" {
-			if t, err := time.Parse(time.RFC3339, lastSent); err == nil && time.Since(t) < 23*time.Hour {
+			if t, err := time.Parse(time.RFC3339, lastSent); err == nil && cfg.currentTime().Sub(t) < 23*time.Hour {
 				log.LogAttrs(ctx, slog.LevelDebug, "heartbeat already sent recently, skipping",
 					slog.String("last_sent", lastSent),
 				)
-				return rawKey
+				return rawKey, interval
 			}
 		}
+	}
+
+	// The stored key is read before the request: a renewal replaces exactly
+	// this value or is dropped.
+	var stored string
+	if db != nil {
+		var err error
+		if stored, err = db.GetSetting(ctx, licenseSetting); err != nil {
+			log.LogAttrs(ctx, slog.LevelWarn, "failed to read the stored license, trying again later",
+				slog.String("error", err.Error()))
+			return rawKey, cfg.jittered(retryDelay(1), retryDelay(1))
+		}
+		newer, err := supersedes(ctx, db, instanceID, cfg.IgnoreTrialBinding, rawKey, stored)
+		if err != nil || newer != nil {
+			log.LogAttrs(ctx, slog.LevelDebug, "another license key was stored, not sending the current one")
+			return rawKey, cfg.jittered(retryDelay(1), retryDelay(1))
+		}
+	}
+
+	if wait, ok := state.claim(ctx, cfg); !ok {
+		log.LogAttrs(ctx, slog.LevelDebug, "another instance attempted the heartbeat, waiting")
+		return rawKey, wait
 	}
 
 	resp, err := sendVerifyRequest(ctx, rawKey, cfg)
@@ -282,22 +346,26 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 			slog.Int("http_status", status.code),
 			slog.String("reason", status.reason()),
 		)
-		return rawKey
+		return rawKey, state.failed(ctx, cfg, status.retryable())
 	}
 	if err != nil {
 		// The raw error can name the configured proxy (host:port), so only a
 		// fixed category is logged.
 		log.Warn("network error, continuing offline", slog.String("category", transporterr.Category(err)))
-		return rawKey
+		return rawKey, state.failed(ctx, cfg, true)
 	}
 
-	// Record that we sent a heartbeat (dedup for multi-pod).
-	// Deferred so it fires on every return after this point, regardless of
-	// response processing outcome.
-	if db != nil {
-		defer func() {
-			_ = db.SetSetting(ctx, "heartbeat_last_sent", storedtime.Format(time.Now()))
-		}()
+	// answered records the heartbeat for the other instances (dedup for
+	// multi-pod) and clears the retries.
+	answered := func() (string, time.Duration) {
+		if db != nil {
+			if err := db.SetSetting(ctx, lastSentSetting, storedtime.Format(cfg.currentTime())); err != nil {
+				log.LogAttrs(ctx, slog.LevelDebug, "failed to write heartbeat timestamp",
+					slog.String("error", err.Error()))
+			}
+		}
+		state.succeeded(ctx, cfg)
+		return rawKey, interval
 	}
 
 	switch resp.Status {
@@ -307,93 +375,59 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 				slog.String("warning", resp.PaymentWarning),
 			)
 		}
-
-		// Refresh the license if:
-		// - the current license is not enterprise (e.g. expired key fell back to community), OR
-		// - the current license expires within the refresh threshold (<7 days)
-		if resp.Key != "" {
-			lic := holder.Load()
-			expiresAt := lic.ExpiresAt()
-			needsRefresh := lic.Edition() != EditionEnterprise ||
-				(!expiresAt.IsZero() && time.Until(expiresAt) < refreshThreshold)
-
-			if needsRefresh {
-				var newLic License
-				var valErr error
-				if cfg.IgnoreTrialBinding {
-					newLic, valErr = ValidateKey(resp.Key)
-				} else {
-					newLic, valErr = ValidateKeyForInstance(resp.Key, instanceID)
-				}
-				if valErr != nil {
-					log.Warn("received invalid refresh key from server",
-						slog.String("error", valErr.Error()),
-					)
-					return rawKey
-				}
-
-				// Verify the refreshed JWT belongs to the same customer
-				// (skip check when recovering from community fallback).
-				if lic.Edition() == EditionEnterprise && newLic.CustomerID() != lic.CustomerID() {
-					log.Warn("refreshed license has different customer ID, rejecting",
-						slog.String("expected", lic.CustomerID()),
-						slog.String("received", newLic.CustomerID()),
-					)
-					return rawKey
-				}
-
-				// Reject refresh JWTs that do not extend the expiry
-				// (skip check when recovering from community fallback).
-				if lic.Edition() == EditionEnterprise && !newLic.ExpiresAt().After(expiresAt) {
-					log.Warn("refresh JWT does not extend expiry, rejecting",
-						slog.Time("current_expires", expiresAt),
-						slog.Time("refresh_expires", newLic.ExpiresAt()),
-					)
-					return rawKey
-				}
-
-				// A trial that ended on this installation stays ended,
-				// whatever the server sends afterwards.
-				if err := CheckTrialNotEnded(ctx, db, newLic); errors.Is(err, ErrTrialEnded) {
-					log.Warn("server sent a key of a trial that already ended, rejecting")
-					return rawKey
-				} else if err != nil {
-					log.Warn("failed to check for ended trials", slog.String("error", err.Error()))
-				}
-
-				var persist func() error
-				if db != nil {
-					persist = func() error { return db.SetSetting(ctx, "license_jwt", resp.Key) }
-				}
-				applied, refreshErr := holder.refresh(rawKey, resp.Key, newLic, persist)
-				if refreshErr != nil {
-					log.Warn("failed to persist refreshed license to database",
-						slog.String("error", refreshErr.Error()),
-					)
-				}
-				if !applied {
-					log.Info("refreshed license dropped, another key was activated meanwhile")
-					return rawKey
-				}
-				log.Info("license refreshed",
-					slog.String("plan", resp.Plan),
-					slog.String("expires_at", resp.ExpiresAt),
-				)
-				return resp.Key
-			}
-			log.Info("license active, no refresh needed",
-				slog.String("plan", resp.Plan),
-				slog.Time("expires_at", expiresAt),
-			)
-		} else {
+		if resp.Key == "" || resp.Key == rawKey {
 			log.Info("license active",
 				slog.String("plan", resp.Plan),
 			)
+			return answered()
 		}
+		newLic, ok := acceptKey(ctx, holder.Load(), resp, cfg)
+		if !ok {
+			return answered()
+		}
+
+		var saveErr error
+		var persist func() (bool, error)
+		if db != nil {
+			persist = func() (bool, error) {
+				var swapped bool
+				swapped, saveErr = db.CompareAndSwapSetting(ctx, licenseSetting, stored, resp.Key)
+				return swapped, saveErr
+			}
+		}
+		applied, refreshErr := holder.refresh(rawKey, resp.Key, newLic, persist)
+		if !applied {
+			log.Info("refreshed license dropped, another key was activated meanwhile")
+			if cfg.Sync != nil {
+				cfg.Sync(ctx)
+			}
+			state.succeeded(ctx, cfg)
+			return rawKey, cfg.jittered(retryDelay(1), retryDelay(1))
+		}
+		rawKey = resp.Key
+		log.Info("license refreshed",
+			slog.String("plan", resp.Plan),
+			slog.String("expires_at", resp.ExpiresAt),
+		)
+		if saveErr != nil {
+			log.Warn("failed to persist refreshed license to database",
+				slog.String("error", refreshErr.Error()),
+			)
+			state.unsaved = &unsavedKey{old: stored, key: resp.Key}
+			if cfg.OnRenewed != nil {
+				cfg.OnRenewed(ctx)
+			}
+			return rawKey, cfg.jittered(retryDelay(1), retryDelay(1))
+		}
+		key, wait := answered()
+		if cfg.OnRenewed != nil {
+			cfg.OnRenewed(ctx)
+		}
+		return key, wait
 
 	case "revoked":
 		if endTrial(ctx, holder, rawKey, resp.Status, log, db) {
-			return rawKey
+			return answered()
 		}
 		log.Warn("license revoked by server — proxy will fall back to community edition when current license expires",
 			slog.String("revoked_at", resp.RevokedAt),
@@ -401,7 +435,7 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 
 	case "expired":
 		if endTrial(ctx, holder, rawKey, resp.Status, log, db) {
-			return rawKey
+			return answered()
 		}
 		log.Warn("license expired according to server",
 			slog.String("plan", resp.Plan),
@@ -409,7 +443,7 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 
 	case "instance_mismatch":
 		if endTrial(ctx, holder, rawKey, resp.Status, log, db) {
-			return rawKey
+			return answered()
 		}
 		log.Warn("license is bound to a different instance according to server")
 
@@ -422,15 +456,91 @@ func runHeartbeat(ctx context.Context, holder *Holder, rawKey string, cfg Heartb
 			slog.Int("http_status", http.StatusOK),
 			slog.String("reason", "server_reported_error"),
 		)
+		return rawKey, state.failed(ctx, cfg, true)
 
 	default:
 		log.Warn("license server returned an error",
 			slog.Int("http_status", http.StatusOK),
 			slog.String("reason", "unknown_answer"),
 		)
+		return rawKey, state.failed(ctx, cfg, true)
 	}
 
-	return rawKey
+	return answered()
+}
+
+// acceptKey decides whether the key of an "active" answer replaces lic and
+// returns its License. A key is taken when lic is not an enterprise license
+// (for example after it expired), when lic expires within refreshThreshold and
+// the key expires later, or when the key is a reissue of lic (see reissued).
+func acceptKey(ctx context.Context, lic License, resp *verifyResponse, cfg HeartbeatConfig) (License, bool) {
+	log := cfg.Log
+	var newLic License
+	var valErr error
+	if cfg.IgnoreTrialBinding {
+		newLic, valErr = ValidateKey(resp.Key)
+	} else {
+		newLic, valErr = ValidateKeyForInstance(resp.Key, cfg.InstanceID)
+	}
+	if valErr != nil {
+		log.Warn("received invalid refresh key from server",
+			slog.String("error", valErr.Error()),
+		)
+		return nil, false
+	}
+
+	if lic.Edition() == EditionEnterprise && !reissued(lic, newLic) {
+		expiresAt := lic.ExpiresAt()
+		if expiresAt.IsZero() || expiresAt.Sub(cfg.currentTime()) >= refreshThreshold {
+			log.Info("license active, no refresh needed",
+				slog.String("plan", resp.Plan),
+				slog.Time("expires_at", expiresAt),
+			)
+			return nil, false
+		}
+		// Verify the refreshed JWT belongs to the same customer.
+		if newLic.CustomerID() != lic.CustomerID() {
+			log.Warn("refreshed license has different customer ID, rejecting",
+				slog.String("expected", lic.CustomerID()),
+				slog.String("received", newLic.CustomerID()),
+			)
+			return nil, false
+		}
+		if !newLic.ExpiresAt().After(expiresAt) {
+			log.Warn("refresh JWT does not extend expiry, rejecting",
+				slog.Time("current_expires", expiresAt),
+				slog.Time("refresh_expires", newLic.ExpiresAt()),
+			)
+			return nil, false
+		}
+	}
+
+	// A trial that ended on this installation stays ended, whatever the server
+	// sends afterwards.
+	if err := CheckTrialNotEnded(ctx, cfg.DB, newLic); errors.Is(err, ErrTrialEnded) {
+		log.Warn("server sent a key of a trial that already ended, rejecting")
+		return nil, false
+	} else if err != nil {
+		log.Warn("failed to check for ended trials", slog.String("error", err.Error()))
+	}
+	return newLic, true
+}
+
+// reissued reports whether next is a later issue of the license cur with other
+// features, plan or limits: the same non-empty ID and the same customer, issued
+// later and expiring no earlier. Removed features count as a change.
+func reissued(cur, next License) bool {
+	c, ok := cur.(*enterpriseLicense)
+	if !ok {
+		return false
+	}
+	n, ok := next.(*enterpriseLicense)
+	if !ok || c.id == "" || n.id != c.id || n.customerID != c.customerID ||
+		n.expiresAt.Before(c.expiresAt) || !n.issuedAt.After(c.issuedAt) {
+		return false
+	}
+	return n.plan != c.plan || n.maxOrgs != c.maxOrgs || n.maxTeams != c.maxTeams ||
+		!maps.Equal(n.features, c.features)
 }
 
 // endTrial swaps a trial license to community when the license server reports

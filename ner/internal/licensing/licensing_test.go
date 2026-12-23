@@ -133,6 +133,13 @@ func (m *memory) SetSettingIfNotExists(_ context.Context, k, v string) error {
 	return nil
 }
 
+func (m *memory) CompareAndSwapSetting(ctx context.Context, k, old, v string) (bool, error) {
+	if m.get(k) != old {
+		return false, nil
+	}
+	return true, m.SetSetting(ctx, k, v)
+}
+
 func (m *memory) get(k string) string {
 	v, _ := m.GetSetting(context.Background(), k)
 	return v
@@ -588,7 +595,9 @@ func TestRenewedKeyIsNotOverwritten(t *testing.T) {
 	store.keepKey = true
 	f := start(t, newServer(t, map[string]string{"status": "active", "key": renewed}), store, old,
 		func(c *Config) { c.Reload, c.CheckInterval = disk.read, 2*time.Millisecond })
-	store.wait(t)
+	// Logged once the renewal is in force; without a write the heartbeat is
+	// not recorded as sent.
+	f.logs.await(t, "license refreshed")
 	if f.lic.holder.Key() != renewed {
 		t.Fatalf("not renewed: %s", f.logs)
 	}
