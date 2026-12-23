@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -126,9 +127,12 @@ func TestSupervisor_StartReadyAndStop(t *testing.T) {
 	}
 	env := strings.Split(strings.TrimSpace(m.Read(t, "env")), "\n")
 	for _, e := range env {
-		if !strings.HasPrefix(e, "PATH=") {
-			t.Errorf("helper environment holds %q, want PATH only", strings.SplitN(e, "=", 2)[0])
+		if !strings.HasPrefix(e, "PATH=") && e != "ORT_DISABLE_TELEMETRY=1" {
+			t.Errorf("helper environment holds %q, want PATH and the telemetry switch only", strings.SplitN(e, "=", 2)[0])
 		}
+	}
+	if !slices.Contains(env, "ORT_DISABLE_TELEMETRY=1") {
+		t.Errorf("helper environment misses ORT_DISABLE_TELEMETRY=1")
 	}
 
 	stopSupervisor(t, sup)

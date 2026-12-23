@@ -215,6 +215,7 @@ func newRemoteBackend(opts RemoteOptions, log *slog.Logger) (*remoteBackend, err
 			MaxIdleConns:           idle,
 			MaxIdleConnsPerHost:    idle,
 			IdleConnTimeout:        remoteIdleTimeout,
+			ExpectContinueTimeout:  expectContinueTimeout,
 			MaxResponseHeaderBytes: remoteMaxHeaderBytes,
 			DisableCompression:     true,
 		}

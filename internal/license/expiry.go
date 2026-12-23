@@ -77,9 +77,15 @@ type ExpiryWatcherConfig struct {
 	Now func() time.Time
 	// Log receives the one-time expiry message. Defaults to slog.Default.
 	Log *slog.Logger
-	// DB, when set, persists the token ID of an expired trial so the key is not
-	// accepted again after a restart.
+	// DB, when set, is asked for a stored key that replaces the expired one,
+	// and persists the token ID of an expired trial so the key is not accepted
+	// again after a restart.
 	DB SettingsReadWriter
+	// InstanceID is the installation's ID, for trial instance binding of a
+	// stored key. When empty it is read from DB.
+	InstanceID string
+	// OnAdopt, when set, runs after a stored key replaced the expired license.
+	OnAdopt func(ctx context.Context)
 	// State is updated when an expiry is detected. May be nil.
 	State *ExpiryState
 	// OnExpired is invoked once after the holder was swapped to community, for
@@ -127,9 +133,13 @@ func StartExpiryWatcher(holder *Holder, cfg ExpiryWatcherConfig) func() {
 }
 
 // CheckExpiry performs a single expiry check. When the holder contains an
-// enterprise license whose expiry is at or before cfg.Now, the holder is
-// swapped to community, the state is flagged, and the expiry is logged once.
-// It reports whether a swap happened.
+// enterprise license whose expiry is at or before cfg.Now, a stored key that
+// supersedes the active one (see Sync) is put in force: another instance may
+// have renewed the license. Otherwise the holder is swapped to community, the
+// state is flagged, the expiry is logged once and an expired trial is recorded
+// as ended. When the stored key cannot be read the trial is recorded only after
+// a later read shows no newer key. CheckExpiry reports whether the license was
+// replaced.
 func CheckExpiry(ctx context.Context, holder *Holder, cfg ExpiryWatcherConfig) bool {
 	now := time.Now
 	if cfg.Now != nil {
@@ -139,18 +149,62 @@ func CheckExpiry(ctx context.Context, holder *Holder, cfg ExpiryWatcherConfig) b
 	if log == nil {
 		log = slog.Default()
 	}
+	holder.retryEnded(ctx, cfg.DB, cfg.InstanceID, false, log)
 
 	cur := holder.Load()
 	ent, ok := cur.(*enterpriseLicense)
 	if !ok || ent.expiresAt.IsZero() || now().Before(ent.expiresAt) {
 		return false
 	}
-	if !holder.compareAndStore(cur, communityLicense{}) {
+
+	var adopted License
+	var readErr, recordErr error
+	// Under the key lock, so no activation or refresh comes between the look
+	// at the stored key and the swap.
+	swapped := holder.Reconcile(func(active string) (License, string, bool) {
+		if holder.Load() != cur {
+			return nil, "", false
+		}
+		if cfg.DB == nil {
+			return communityLicense{}, active, true
+		}
+		readCtx, cancel := context.WithTimeout(ctx, syncReadTimeout)
+		defer cancel()
+		lic, stored, err := storedSuccessor(readCtx, cfg.DB, cfg.InstanceID, false, active)
+		switch {
+		case err != nil:
+			readErr = err
+			if ent.trial {
+				holder.addPending(&pendingEnd{lic: ent, key: active, unconfirmed: true})
+			}
+		case lic != nil:
+			adopted = lic
+			return lic, stored, true
+		default:
+			recordErr = holder.recordEnd(readCtx, cfg.DB, ent)
+		}
+		return communityLicense{}, active, true
+	})
+
+	switch {
+	case !swapped:
 		return false
+	case adopted != nil:
+		log.LogAttrs(ctx, slog.LevelInfo, "license expired, taking over the newer one from the database",
+			slog.String("plan", adopted.Plan()),
+			slog.Time("expires_at", adopted.ExpiresAt()),
+		)
+		if cfg.OnAdopt != nil {
+			cfg.OnAdopt(ctx)
+		}
+		return true
 	}
 	cfg.State.record(ent)
-	if err := RecordEndedTrial(ctx, cfg.DB, ent); err != nil {
-		log.LogAttrs(ctx, slog.LevelWarn, "failed to persist ended trial", slog.String("error", err.Error()))
+	if readErr != nil {
+		log.LogAttrs(ctx, slog.LevelWarn, "failed to read the stored license", slog.String("error", readErr.Error()))
+	}
+	if recordErr != nil {
+		log.LogAttrs(ctx, slog.LevelWarn, "failed to persist ended trial", slog.String("error", recordErr.Error()))
 	}
 	log.LogAttrs(ctx, slog.LevelWarn, "license expired, reverting to community edition",
 		slog.Time("expired_at", ent.expiresAt),

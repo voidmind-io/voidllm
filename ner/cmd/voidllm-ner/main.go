@@ -52,6 +52,12 @@ const shutdownTimeout = 10 * time.Second
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	// First of all, before any thread of a C library reads the environment. The
+	// helper does not start when this fails.
+	if err := model.DisableRuntimeTelemetry(); err != nil {
+		log.LogAttrs(context.Background(), slog.LevelError, "voidllm-ner failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	if err := dispatch(os.Args[1:], os.Stdout, log); err != nil {
 		log.LogAttrs(context.Background(), slog.LevelError, "voidllm-ner failed", slog.String("error", err.Error()))
 		os.Exit(1)

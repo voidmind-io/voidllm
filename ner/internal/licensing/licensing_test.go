@@ -133,6 +133,13 @@ func (m *memory) SetSettingIfNotExists(_ context.Context, k, v string) error {
 	return nil
 }
 
+func (m *memory) CompareAndSwapSetting(ctx context.Context, k, old, v string) (bool, error) {
+	if m.get(k) != old {
+		return false, nil
+	}
+	return true, m.SetSetting(ctx, k, v)
+}
+
 func (m *memory) get(k string) string {
 	v, _ := m.GetSetting(context.Background(), k)
 	return v
@@ -528,7 +535,9 @@ func (f *file) settle(t *testing.T, content string, err error) {
 func TestChangedLicenseFile(t *testing.T) {
 	sign := newSigner(t)
 	valid := sign.key("a", 720*time.Hour, enterprise)
-	olderOfSame := sign.key("a", 240*time.Hour, pro)
+	olderOfSame := sign.key("a", 240*time.Hour, pro, func(c *license.LicenseClaims) {
+		c.IssuedAt = jwt.NewNumericDate(time.Now().Add(-time.Hour))
+	})
 	other := sign.key("b", 240*time.Hour, pro)
 
 	disk := &file{err: errors.New("no such file"), reads: make(chan struct{}, 1)}
@@ -588,7 +597,9 @@ func TestRenewedKeyIsNotOverwritten(t *testing.T) {
 	store.keepKey = true
 	f := start(t, newServer(t, map[string]string{"status": "active", "key": renewed}), store, old,
 		func(c *Config) { c.Reload, c.CheckInterval = disk.read, 2*time.Millisecond })
-	store.wait(t)
+	// Logged once the renewal is in force; without a write the heartbeat is
+	// not recorded as sent.
+	f.logs.await(t, "license refreshed")
 	if f.lic.holder.Key() != renewed {
 		t.Fatalf("not renewed: %s", f.logs)
 	}
@@ -638,9 +649,19 @@ func TestChoose(t *testing.T) {
 	other := sign.key("b", time.Minute, enterprise)
 	expired := sign.key("b", -time.Hour, enterprise)
 	wrongIssuer := sign.key("a", 9*time.Hour, enterprise, func(c *license.LicenseClaims) { c.Issuer = "else" })
+	issued := func(at time.Duration) func(*license.LicenseClaims) {
+		return func(c *license.LicenseClaims) { c.IssuedAt = jwt.NewNumericDate(time.Now().Add(at)) }
+	}
+	// A reissue with other features and the same or an earlier expiry.
+	first := sign.key("c", 2*time.Hour, enterprise, issued(-time.Hour))
+	reissue := sign.key("c", time.Hour, pro, issued(0))
+	undated := sign.key("c", 3*time.Hour, enterprise, func(c *license.LicenseClaims) { c.IssuedAt = nil })
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	for name, tc := range map[string]struct{ configured, stored, want string }{
 		"same license, stored is newer":     {early, late, late},
+		"reissued, stored is later":         {first, reissue, reissue},
+		"reissued, configured is later":     {reissue, first, reissue},
+		"no issue time, expiry decides":     {reissue, undated, undated},
 		"same license, configured is newer": {late, early, late},
 		"another license wins":              {other, late, other},
 		"an expired other license wins":     {expired, late, expired},

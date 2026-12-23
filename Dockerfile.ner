@@ -98,6 +98,9 @@ COPY --from=ner-builder /out/notices/ /usr/share/doc/voidllm-ner/
 COPY LICENSE NOTICE /usr/share/doc/voidllm-ner/
 COPY --from=ner-builder --chown=101:102 /out/data /data
 VOLUME ["/data"]
+# ONNX Runtime ships with telemetry switched on. The helper forces this value
+# itself; the image states it for anything else that loads the library.
+ENV ORT_DISABLE_TELEMETRY=1
 EXPOSE 8443
 USER 101:102
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 CMD ["/usr/local/bin/voidllm-ner", "healthcheck"]
@@ -112,7 +115,8 @@ COPY --from=ner-builder /out/usr/lib/voidllm-ner/ /usr/lib/voidllm-ner/
 COPY --from=ner-builder --chown=101:102 /out/data /data
 VOLUME ["/data"]
 ENV VOIDLLM_DATABASE_DSN=/data/voidllm.db \
-    VOIDLLM_SETTINGS_PII_NER_MODEL_CACHE_DIR=/data/ner-models
+    VOIDLLM_SETTINGS_PII_NER_MODEL_CACHE_DIR=/data/ner-models \
+    ORT_DISABLE_TELEMETRY=1
 EXPOSE 8080 8443
 USER 101:102
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD ["/usr/local/bin/voidllm", "healthcheck"]

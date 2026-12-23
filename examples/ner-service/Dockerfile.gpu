@@ -11,9 +11,10 @@
 #       --build-arg BASE_IMAGE=ghcr.io/voidmind-io/voidllm-ner:<version> \
 #       -t voidllm-ner:<version>-gpu .
 #
-# Use the version of your VoidLLM, 1.0.0 or later (1.0.0-alpha.7 for
-# pre-releases): the helper of an older image does not know the device setting
-# and would run on the CPU, so the build fails on it. The build downloads about 1.8 GB and the
+# Use the version of your VoidLLM, 1.0.0 or later (1.0.0-alpha.8 for
+# pre-releases): the helper of an older image does not switch off the telemetry
+# of ONNX Runtime (before alpha.7 it does not know the device setting either),
+# so the build fails on it. The build downloads about 1.8 GB and the
 # image takes about 2.9 GB of disk. The host needs an NVIDIA driver 525 or
 # newer and the NVIDIA Container Toolkit; the driver library (libcuda) comes
 # from the host and is never part of the image. The NVIDIA libraries and ONNX
@@ -24,10 +25,26 @@
 # quantized (gliner-multi-pii-v1), or VOIDLLM_NER_DEVICE=cuda for the helper.
 ARG BASE_IMAGE
 
+FROM ${BASE_IMAGE} AS base
+
+# The helper has to set ORT_DISABLE_TELEMETRY itself: the VoidLLM of an older
+# image starts it with PATH alone, so the ENV below does not reach it. The name
+# of the variable is in the binary only when the helper does. Nothing of the
+# base image runs here.
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS base-check
+COPY --from=base /usr/local/bin/voidllm-ner /tmp/voidllm-ner
+RUN if ! grep -qaF ORT_DISABLE_TELEMETRY /tmp/voidllm-ner; then \
+      echo "BASE_IMAGE is too old: its helper does not switch off the ONNX Runtime telemetry. Use 1.0.0 or later (1.0.0-alpha.8 for pre-releases)." >&2; \
+      exit 1; \
+    fi; \
+    touch /checked
+
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS gpu-libs
 ARG ORT_VERSION=1.32.0
 ARG ORT_SHA256=78d4893569fb3a9ed61cb860a89241133c33e09b08d25043a1b6e72bd918099b
 ARG PYPI=https://files.pythonhosted.org/packages
+# Fails here, before the downloads, when the base image is refused.
+COPY --from=base-check /checked /tmp/base-checked
 RUN set -eu; \
     if [ "$(uname -m)" != x86_64 ]; then echo "Dockerfile.gpu builds for linux/amd64 only" >&2; exit 1; fi; \
     apt-get update; \
@@ -88,10 +105,11 @@ FROM ${BASE_IMAGE}
 # The CPU build of ONNX Runtime of the base image is replaced by the GPU build
 # of the same version.
 COPY --from=gpu-libs /out/ /
-# A base image older than 1.0.0-alpha.7 fails here with "flag provided but not
-# defined: -device": its helper would ignore device cuda and run on the CPU.
-# The step also proves that the helper loads the new ONNX Runtime. Exec form,
-# the image has no shell.
+# ONNX Runtime ships with telemetry switched on. Set before the check below,
+# which runs the helper with network.
+ENV ORT_DISABLE_TELEMETRY=1
+# Proves that the helper loads the new ONNX Runtime. Exec form, the image has no
+# shell.
 RUN ["/usr/local/bin/voidllm-ner", "-check-runtime", "-device", "cpu"]
 # NVIDIA_DRIVER_CAPABILITIES makes the Container Toolkit mount libcuda.
 ENV LD_LIBRARY_PATH=/usr/lib/voidllm-ner/cuda \
