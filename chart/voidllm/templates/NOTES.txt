@@ -43,8 +43,8 @@ refused.
 {{- if eq $nerMode "sidecar" }}
 {{- if and (not .Values.secrets.license) (not .Values.secrets.existingSecret) }}
 
-WARNING: secrets.license is empty. The helper sidecar reads the license from
-the Secret only: a key entered in the UI does not reach it.
+WARNING: secrets.license is empty. The helper sidecar gets its license from
+the Secret, not from VoidLLM: a key entered in the UI does not reach it.
 {{- end }}
 {{- end }}
 {{- end }}

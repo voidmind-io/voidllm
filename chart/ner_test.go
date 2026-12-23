@@ -1,10 +1,8 @@
 package chart_test
 
 import (
-	"encoding/pem"
 	"errors"
 	"io"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -187,6 +185,12 @@ func TestNERSidecar(t *testing.T) {
 			t.Errorf("%s = %v", probe, at(helper, probe))
 		}
 	}
+	if got := at(one(t, docs, "Deployment"), "spec", "strategy"); got != nil {
+		t.Errorf("strategy without persistence = %v", got)
+	}
+	if got := at(one(t, docs, "Deployment"), "spec", "template", "spec", "volumes", "ner-data", "emptyDir", "sizeLimit"); got != "4Gi" {
+		t.Errorf("sizeLimit = %v", got)
+	}
 	if at(helper, "securityContext", "readOnlyRootFilesystem") != true {
 		t.Error("the helper lacks the security context")
 	}
@@ -226,8 +230,9 @@ func TestNERSidecarOptions(t *testing.T) {
 	if at(helper, "resources", "limits", "nvidia.com/gpu") == nil {
 		t.Error("extra resources are missing")
 	}
-	if got := at(one(t, docs, "Deployment"), "spec", "strategy", "type"); got != "Recreate" {
-		t.Errorf("strategy = %v", got)
+	strategy, _ := at(one(t, docs, "Deployment"), "spec", "strategy").(map[string]any)
+	if rolling, ok := strategy["rollingUpdate"]; strategy["type"] != "Recreate" || !ok || rolling != nil {
+		t.Errorf("strategy = %v, want Recreate with rollingUpdate: null", strategy)
 	}
 	var claims []any
 	for _, pvc := range docs["PersistentVolumeClaim"] {
@@ -239,7 +244,6 @@ func TestNERSidecarOptions(t *testing.T) {
 }
 
 func TestNERRemote(t *testing.T) {
-	ca := filepath.Join(t.TempDir(), "unused")
 	for name, c := range map[string]struct {
 		set, source, key string
 	}{
@@ -249,28 +253,27 @@ func TestNERRemote(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			docs := manifests(t, remote, nerURL, nerSet, c.set, "migrations.hook.enabled=true")
 			raw := renderedConfig(t, docs)
-			// The loader reads the CA file, which only exists in the pod.
 			if !strings.Contains(raw, "ca_file: /etc/voidllm-ner-ca/ca.crt") {
 				t.Fatalf("no ca_file:\n%s", raw)
 			}
-			writeCA(t, ca)
-			cfg := loadConfig(t, strings.Replace(raw, "/etc/voidllm-ner-ca/ca.crt", ca, 1))
+			cfg := loadConfig(t, raw)
 			if n := cfg.Settings.PII.NER; n.Mode != config.NERModeRemote || n.URL != "https://ner.example.internal:8443" {
 				t.Errorf("unexpected ner config: %+v", n)
 			}
 			if len(containers(t, docs)) != 1 {
 				t.Error("remote mode renders a second container")
 			}
-			// The hook Job validates the same config and needs the file too.
-			for _, kind := range []string{"Deployment", "Job"} {
-				pod := at(one(t, docs, kind), "spec", "template", "spec")
-				if at(pod, "volumes", "ner-ca", c.source, c.key) == nil {
-					t.Errorf("%s: no CA volume", kind)
-				}
-				list, _ := at(pod, "containers").([]any)
-				if at(list[0], "volumeMounts", "ner-ca", "mountPath") != "/etc/voidllm-ner-ca" {
-					t.Errorf("%s: the CA is not mounted", kind)
-				}
+			pod := at(one(t, docs, "Deployment"), "spec", "template", "spec")
+			if at(pod, "volumes", "ner-ca", c.source, c.key) == nil {
+				t.Error("no CA volume")
+			}
+			if at(containers(t, docs)[0], "volumeMounts", "ner-ca", "mountPath") != "/etc/voidllm-ner-ca" {
+				t.Error("the CA is not mounted")
+			}
+			// The hook Job loads the previous config and does not read the file.
+			job := at(one(t, docs, "Job"), "spec", "template", "spec")
+			if at(job, "volumes", "ner-ca") != nil {
+				t.Error("the migration Job mounts the CA")
 			}
 		})
 	}
@@ -309,6 +312,7 @@ func TestNERRemoteNetworkPolicy(t *testing.T) {
 		"port of the pod":    {[]string{nerURL, "networkPolicy.egress.ner.port=9443"}, 9443},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			sets := append([]string{remote, nerSet, "networkPolicy.enabled=true", peer}, c.sets...)
 			ports := egressRule(t, manifests(t, sets...))
 			if len(ports) != 1 || at(ports[0], "port") != c.port {
@@ -316,8 +320,59 @@ func TestNERRemoteNetworkPolicy(t *testing.T) {
 			}
 		})
 	}
-	// A public helper on 443 is covered by the https rule.
-	manifests(t, remote, nerSet, "pii.ner.remote.url=https://ner.example.com", "networkPolicy.enabled=true")
+	// A public host on 443 is covered by the https rule, and extraEgress is an
+	// explicit way to allow any other helper.
+	extra := "networkPolicy.extraEgress[0].ports[0].port=8443"
+	for name, sets := range map[string][]string{
+		"public name":                 {"pii.ner.remote.url=https://ner.example.com"},
+		"public name that starts 10.": {"pii.ner.remote.url=https://10.example.com"},
+		"public address":              {"pii.ner.remote.url=https://203.0.113.7"},
+		"extraEgress and a port":      {nerURL, extra},
+		"extraEgress and a service":   {"pii.ner.remote.url=https://ner.ns.svc", extra},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			manifests(t, append([]string{remote, nerSet, "networkPolicy.enabled=true"}, sets...)...)
+		})
+	}
+}
+
+// Without a peer rule the https rule is the only way out on 443, and it
+// excludes private ranges.
+func TestNERRemoteNetworkPolicyPrivateHost(t *testing.T) {
+	for _, host := range []string{
+		"10.1.2.3", "172.16.0.1", "172.31.255.1", "192.168.1.1:443", "169.254.1.1", "100.64.0.1", "127.0.0.1",
+		"[fd00::1]", "ner", "ner.", "ner.ns.svc", "ner.ns.svc.cluster.local", "NER.ns.SVC",
+	} {
+		t.Run(host, func(t *testing.T) {
+			t.Parallel()
+			out, err := helmTemplate(t, remote, nerSet, "networkPolicy.enabled=true",
+				"pii.ner.remote.url=https://"+strings.NewReplacer("[", `\[`, "]", `\]`).Replace(host))
+			if err == nil || !strings.Contains(out, "inside the cluster or a private network") {
+				t.Errorf("err = %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+// Null and missing maps must not crash the templates.
+func TestNERMissingValues(t *testing.T) {
+	for name, sets := range map[string][]string{
+		"null ner":            {"pii.ner=null"},
+		"null persistence":    {sidecar, nerSet, "pii.ner.sidecar.persistence=null"},
+		"null resources":      {sidecar, nerSet, "pii.ner.sidecar.resources=null"},
+		"null ca":             {remote, nerSet, nerURL, "pii.ner.remote.ca=null"},
+		"null egress ner":     {remote, nerSet, "pii.ner.remote.url=https://ner.example.com", "networkPolicy.enabled=true", "networkPolicy.egress.ner=null"},
+		"null sidecar unused": {remote, nerSet, nerURL, "pii.ner.sidecar=null"},
+		"null remote unused":  {sidecar, nerSet, "pii.ner.remote=null"},
+		"bare claim": {sidecar, nerSet, "pii.ner.sidecar.persistence.enabled=true", "pii.ner.sidecar.persistence.size=null",
+			"pii.ner.sidecar.persistence.accessModes=null"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			manifests(t, sets...)
+		})
+	}
 }
 
 func TestNERRenderFailures(t *testing.T) {
@@ -327,6 +382,14 @@ func TestNERRenderFailures(t *testing.T) {
 	}{
 		"unknown mode":          {[]string{"pii.ner.mode=managed"}, "must be disabled, sidecar or remote"},
 		"sidecar without token": {[]string{sidecar}, "needs a token"},
+		"null sidecar":          {[]string{sidecar, nerSet, "pii.ner.sidecar=null"}, "--reset-then-reuse-values"},
+		"null image":            {[]string{sidecar, nerSet, "pii.ner.sidecar.image=null"}, "--reset-then-reuse-values"},
+		"null remote":           {[]string{remote, nerSet, "pii.ner.remote=null"}, "needs pii.ner.remote.url"},
+		"short model hash":      {[]string{sidecar, nerSet, "pii.ner.modelSha256=abc"}, "64 lowercase hex"},
+		"upper case model hash": {[]string{sidecar, nerSet, "pii.ner.modelSha256=" + strings.Repeat("AB", 32)}, "64 lowercase hex"},
+		"port 0":                {[]string{remote, nerSet, "pii.ner.remote.url=https://ner:0"}, "between 1 and 65535"},
+		"port too large":        {[]string{remote, nerSet, "pii.ner.remote.url=https://ner:65536"}, "between 1 and 65535"},
+		"port not a number":     {[]string{remote, nerSet, "pii.ner.remote.url=https://ner:abc"}, "needs pii.ner.remote.url"},
 		"remote without token":  {[]string{remote, nerURL}, "needs a token"},
 		"short token":           {[]string{sidecar, "secrets.nerToken=short"}, "at least 32"},
 		"quote in token":        {[]string{sidecar, "secrets.nerToken=" + strings.Repeat("a", 32) + "'"}, "at least 32"},
@@ -343,6 +406,7 @@ func TestNERRenderFailures(t *testing.T) {
 			"allowPerInstanceLimits=true"}, "belongs to that helper alone"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			out, err := helmTemplate(t, c.sets...)
 			if err == nil {
 				t.Fatal("render succeeded")
@@ -351,16 +415,5 @@ func TestNERRenderFailures(t *testing.T) {
 				t.Errorf("message does not say %q:\n%s", c.want, out)
 			}
 		})
-	}
-}
-
-// writeCA writes a self-signed certificate to path.
-func writeCA(t *testing.T, path string) {
-	t.Helper()
-	srv := httptest.NewTLSServer(nil)
-	defer srv.Close()
-	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
 	}
 }

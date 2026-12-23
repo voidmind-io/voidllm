@@ -94,7 +94,7 @@ helm upgrade --install voidllm voidllm/voidllm \
   --set secrets.license="<Enterprise license key>"
 ```
 
-The license and the token come from the chart Secret (or `secrets.existingSecret`). The helper reads the license from there only, so enter the key in `secrets.license` and not only in the UI. The probes of the helper use `/healthz`: without a license the pod stays ready, the UI stays reachable and requests that need PII protection are refused. See the [chart README](../chart/voidllm/README.md#name-detection-as-its-own-container).
+The license and the token come from the chart Secret (or `secrets.existingSecret`). The helper does not get the license from VoidLLM, so enter the key in `secrets.license` and not only in the UI. The probes of the helper use `/healthz`: without a license the pod stays ready, the UI stays reachable and requests that need PII protection are refused. See the [chart README](../chart/voidllm/README.md#name-detection-as-its-own-container).
 
 ### Remote
 
@@ -120,7 +120,11 @@ curl --cacert ca.crt https://ner.example.internal:8443/v1/detect \
 
 ### Data directory
 
-`/data` holds the instance ID, the license key in force, the time of the last heartbeat and the downloaded model. **It belongs to one helper alone:** do not mount the same volume into two. Without a writable volume the helper still runs, keeps the state in memory and says so in the log; a new container then downloads the model again, appears as a new helper in the portal and starts from the configured key.
+`/data` holds the instance ID, the license key in force, the time of the last heartbeat (in `state.json`, mode `0600`) and the downloaded model. See [Removing a license](#removing-a-license). **It belongs to one helper alone:** do not mount the same volume into two. Without a writable volume the helper still runs, keeps the state in memory and says so in the log; a new container then downloads the model again, appears as a new helper in the portal and starts from the configured key.
+
+### Removing a license
+
+The helper keeps a copy of the key in force in `state.json` in its data directory, also a key it received as a renewal. **It uses that copy when no key is configured any more.** On a persistent volume the copy survives restarts, new containers and upgrades, and it is part of snapshots and backups of the volume. To remove a license from a helper, remove the configured key **and** delete `state.json` or the volume, then restart the helper. Treat the volume and its snapshots like the key itself.
 
 ### What differs from managed mode
 

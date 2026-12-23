@@ -3,7 +3,8 @@
 # Enterprise license.
 #
 # Before applying, create in the same namespace:
-#   - the Secret voidllm-ner with the keys VOIDLLM_NER_TOKEN and VOIDLLM_LICENSE
+#   - the Secret voidllm-ner with the key VOIDLLM_NER_TOKEN and, to serve
+#     requests, VOIDLLM_LICENSE
 #   - the TLS Secret voidllm-ner-tls (tls.crt, tls.key) for the DNS name
 #     voidllm-ner.<namespace>.svc, for example from cert-manager
 # and replace <version> with the version of your VoidLLM.
@@ -67,6 +68,8 @@ spec:
                 secretKeyRef:
                   name: voidllm-ner
                   key: VOIDLLM_LICENSE
+                  # Without a license the helper starts and refuses requests.
+                  optional: true
           ports:
             - name: https
               containerPort: 8443

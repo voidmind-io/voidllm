@@ -455,3 +455,44 @@ func TestStartRemotePIINER_UnreachableHelperStarts(t *testing.T) {
 	}
 	stopPIINER(svc, silent)
 }
+
+// Config validation does not read the CA file, so the start of the server has
+// to fail on an unusable one.
+func TestStartRemotePIINER_UnusableCAFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	junk := filepath.Join(dir, "junk.pem")
+	if err := os.WriteFile(junk, []byte("junk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"missing":        filepath.Join(dir, "none.pem"),
+		"no certificate": junk,
+		"a directory":    dir,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			yes := true
+			cfg := config.PIIConfig{Enabled: &yes, NER: config.PIINERConfig{
+				Enabled: true, Mode: config.NERModeRemote, URL: "https://127.0.0.1:1", CAFile: path,
+				Token: remoteNERToken, ModelSHA256: nertest.ServiceSHA, Labels: []string{"PERSON"}, MinScore: 0.5,
+			}}
+			silent := slog.New(slog.DiscardHandler)
+			encKey := bytes.Repeat([]byte{7}, 32)
+			engine, err := buildPIIEngine(encKey, cfg, silent)
+			if err != nil {
+				t.Fatalf("buildPIIEngine: %v", err)
+			}
+			t.Cleanup(engine.Close)
+			svc, err := startRemotePIINER(context.Background(), encKey, cfg,
+				license.NewHolder(license.Verify("", false)), "", engine, silent)
+			if err == nil {
+				stopPIINER(svc, silent)
+				t.Fatal("started with an unusable ca file")
+			}
+			if !strings.Contains(err.Error(), "settings.pii.ner.ca_file") {
+				t.Errorf("error does not name the setting: %v", err)
+			}
+		})
+	}
+}

@@ -199,7 +199,8 @@ pii.ner.mode: disabled, sidecar or remote. Values without the key count as
 disabled.
 */}}
 {{- define "voidllm.nerMode" -}}
-{{- dig "ner" "mode" "disabled" (.Values.pii | default dict) | default "disabled" -}}
+{{- $ner := get (.Values.pii | default dict) "ner" | default dict -}}
+{{- get $ner "mode" | default "disabled" -}}
 {{- end }}
 
 {{- define "voidllm.validateNER" -}}
@@ -221,22 +222,45 @@ disabled.
 {{- if and $ner.model $ner.modelSha256 -}}
 {{- fail "pii.ner.model and pii.ner.modelSha256 are exclusive: set the catalog model or the hash of your own model." -}}
 {{- end -}}
+{{- if and $ner.modelSha256 (not (regexMatch `^[0-9a-f]{64}$` (toString $ner.modelSha256))) -}}
+{{- fail "pii.ner.modelSha256 must be 64 lowercase hex characters." -}}
+{{- end -}}
 {{- if eq $mode "sidecar" -}}
-{{- if and $ner.sidecar.persistence.enabled (include "voidllm.multiReplica" .) -}}
+{{- $sidecar := $ner.sidecar | default dict -}}
+{{- if not (get ($sidecar.image | default dict) "repository") -}}
+{{- fail "pii.ner.sidecar.image.repository is not set. helm upgrade --reuse-values leaves out the defaults of new chart values: use --reset-then-reuse-values." -}}
+{{- end -}}
+{{- if and (get ($sidecar.persistence | default dict) "enabled") (include "voidllm.multiReplica" .) -}}
 {{- fail "pii.ner.sidecar.persistence cannot be used with replicaCount > 1 or autoscaling: the data directory of a helper belongs to that helper alone." -}}
 {{- end -}}
 {{- else -}}
-{{- $url := toString ($ner.remote.url | default "") -}}
-{{- if not (regexMatch `^https://[^/?#@\s'"]+(/[^?#\s'"]*)?$` $url) -}}
+{{- $remote := $ner.remote | default dict -}}
+{{- $url := toString ($remote.url | default "") -}}
+{{- if not (regexMatch `^https://(\[[0-9a-fA-F:.]+\]|[^/?#@\s'":\[\]]+)(:[0-9]{1,5})?(/[^?#\s'"]*)?$` $url) -}}
 {{- fail "pii.ner.mode=remote needs pii.ner.remote.url: an https URL without user info, query or fragment." -}}
 {{- end -}}
-{{- if and $ner.remote.ca.secretName $ner.remote.ca.configMapName -}}
+{{- $port := include "voidllm.nerURLPort" . | atoi -}}
+{{- if or (lt $port 1) (gt $port 65535) -}}
+{{- fail "pii.ner.remote.url: the port must be between 1 and 65535." -}}
+{{- end -}}
+{{- $ca := $remote.ca | default dict -}}
+{{- if and $ca.secretName $ca.configMapName -}}
 {{- fail "set only one of pii.ner.remote.ca.secretName and pii.ner.remote.ca.configMapName." -}}
 {{- end -}}
 {{- $np := .Values.networkPolicy | default dict -}}
-{{- if and (dig "enabled" false $np) (not (dig "egress" "ner" "to" (list) $np)) -}}
-{{- if or (ne (include "voidllm.nerURLPort" .) "443") (not (dig "egress" "https" "enabled" true $np)) -}}
-{{- fail "networkPolicy.enabled with pii.ner.mode=remote: set networkPolicy.egress.ner.to (and .port if the helper pod listens on another port than the URL names), so that VoidLLM can reach the helper." -}}
+{{- $egress := get $np "egress" | default dict -}}
+{{- $peers := get (get $egress "ner" | default dict) "to" -}}
+{{- if and (get $np "enabled") (not $peers) (not (get $egress "extraEgress")) (not (get $np "extraEgress")) -}}
+{{- $https := get $egress "https" | default dict -}}
+{{- $httpsEnabled := true -}}
+{{- if hasKey $https "enabled" -}}{{- $httpsEnabled = $https.enabled -}}{{- end -}}
+{{- $hint := "set networkPolicy.egress.ner.to (and .port if the helper pod listens on another port than the URL names), or allow the helper in networkPolicy.extraEgress." -}}
+{{- if or (ne $port 443) (not $httpsEnabled) -}}
+{{- fail (printf "networkPolicy.enabled with pii.ner.mode=remote would keep VoidLLM from reaching the helper: %s" $hint) -}}
+{{- end -}}
+{{- $host := get (urlParse $url) "host" | lower | trimSuffix ":443" -}}
+{{- if regexMatch `^\[|^(10|127|192\.168|169\.254|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9.]+$|^[^.]+\.?$|\.svc\.?$|\.svc\.|\.cluster\.local\.?$` $host -}}
+{{- fail (printf "pii.ner.remote.url names a host inside the cluster or a private network, which the https rule of the NetworkPolicy excludes: %s" $hint) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -269,7 +293,7 @@ Deployment and the migration Job need both: the config is validated by each.
 */}}
 {{- define "voidllm.nerCAVolume" -}}
 {{- if eq (include "voidllm.nerMode" .) "remote" -}}
-{{- $ca := .Values.pii.ner.remote.ca -}}
+{{- $ca := (.Values.pii.ner.remote | default dict).ca | default dict -}}
 {{- if $ca.secretName }}
 - name: ner-ca
   secret:

@@ -20,12 +20,19 @@ mkdir -p certs
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
   -subj /CN=ner -addext 'subjectAltName=DNS:ner,DNS:localhost,IP:127.0.0.1' \
   -keyout certs/tls.key -out certs/tls.crt
-chmod 644 certs/tls.key
+sudo chown 101:102 certs/tls.key
+sudo chmod 400 certs/tls.key
 ```
 
-The helper runs as user 101 and has to read the key, hence the mode. The
-helper logs a warning about it. To avoid that, give the key to the image user
-instead (`sudo chown 101:102 certs/tls.key && sudo chmod 400 certs/tls.key`).
+The helper runs as user 101, group 102, and has to read the key. With these
+commands only that user and root can.
+
+Without root on the host, the fallback is `chmod 644 certs/tls.key`. Every
+local user who can reach the directory can then read the private key, and with
+it pose as the helper to VoidLLM, which would send it the texts and the token.
+Use it only for a trial on a machine you share with nobody; the helper logs a
+warning.
+
 The files are mounted one by one, so restart the containers after replacing
 them.
 

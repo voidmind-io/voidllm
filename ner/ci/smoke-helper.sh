@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Smoke test of the helper image (voidllm-ner:<version>) without a license. It
 # runs with a read-only root file system and all capabilities dropped, once on
-# TCP with TLS and once on a Unix socket, and checks that the container becomes
-# healthy, that /readyz answers 503 license_required without authentication,
+# TCP with TLS and once on a Unix socket, and checks both times that the
+# container becomes healthy, that /readyz answers 503 license_required without authentication,
 # and that /v1/detect answers 403 license_required with the right token and 401
 # with a wrong one. The model is mounted, so nothing is downloaded and the
 # ONNX Runtime of the image loads it.
@@ -90,10 +90,19 @@ fi
 [ "$(docker inspect --format '{{.State.Running}}' "$name")" = true ]
 
 # Unix socket, as a sidecar uses it: the health check finds it from the
-# environment.
+# environment. The socket is on a host directory and the helper runs as the
+# current user, so that curl can reach it (socket mode 0600).
 docker rm -f -v "$name" >/dev/null
-run_helper -e VOIDLLM_NER_SOCKET=/data/run/ner.sock
+mkdir -m 700 "$work/sock" "$work/data"
+run_helper --user "$(id -u):$(id -g)" \
+  -v "$work/sock:/run/ner" -v "$work/data:/data" \
+  -e VOIDLLM_NER_SOCKET=/run/ner/ner.sock
 wait_healthy
+url=http://voidllm-ner
+sock=(--unix-socket "$work/sock/ner.sock")
+call 503 '"license_required"' "${sock[@]}" "$url/readyz"
+call 403 '"license_required"' "${sock[@]}" -H "Authorization: Bearer ${token}" -d "$body" "$url/v1/detect"
+call 401 '"unauthorized"' "${sock[@]}" -H "Authorization: Bearer $(openssl rand -hex 32)" -d "$body" "$url/v1/detect"
 
 docker run --rm --read-only --cap-drop ALL --network none \
   --entrypoint /usr/local/bin/voidllm-ner "$image" -check-runtime 2>/dev/null | grep -qx ok

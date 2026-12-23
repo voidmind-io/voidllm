@@ -114,11 +114,12 @@ spec:
           protocol: TCP
     {{- end }}
     {{- if eq (include "voidllm.nerMode" .) "remote" }}
-    {{- with dig "egress" "ner" "to" (list) $np }}
+    {{- $nerEgress := get (get $np "egress" | default dict) "ner" | default dict }}
+    {{- with get $nerEgress "to" }}
     - to:
         {{- toYaml . | nindent 8 }}
       ports:
-        - port: {{ dig "egress" "ner" "port" 0 $np | int | default (include "voidllm.nerURLPort" $ | int) }}
+        - port: {{ get $nerEgress "port" | default 0 | int | default (include "voidllm.nerURLPort" $ | atoi) }}
           protocol: TCP
     {{- end }}
     {{- end }}

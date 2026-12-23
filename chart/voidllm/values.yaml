@@ -225,6 +225,9 @@ pii:
         limits:
           cpu: "2"
           memory: 2Gi
+      # -- Size limit of the emptyDir for /data, used without persistence. The
+      # default model needs about 140 MB, the GLiNER model about 1.2 GB.
+      dataSizeLimit: 4Gi
       # -- Volume for /data of the helper (instance ID, renewed license key and
       # downloaded model). Without it /data is an emptyDir: these survive a
       # container restart but not a new pod, so each new pod downloads the
@@ -512,8 +515,10 @@ networkPolicy:
     # -- Egress to a remote name detection helper (pii.ner.mode=remote). "to"
     # is a list of NetworkPolicy peers. "port" is the port of the helper pod,
     # which can differ from the Service port in the URL (0 = the port of the
-    # URL). "to" may stay empty only for a helper on 443 reached through the
-    # https rule below.
+    # URL). "to" may stay empty when extraEgress allows the helper, or for a
+    # public host on 443, reached through the https rule below. That rule
+    # excludes private ranges: a host name that resolves to a private address
+    # needs a peer here or in extraEgress.
     ner:
       to: []
       # to:

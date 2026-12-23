@@ -21,7 +21,7 @@ spec:
       storage: {{ .Values.persistence.size }}
 {{- end }}
 {{- if eq (include "voidllm.nerMode" .) "sidecar" }}
-{{- $nerData := .Values.pii.ner.sidecar.persistence }}
+{{- $nerData := (.Values.pii.ner.sidecar | default dict).persistence | default dict }}
 {{- if and $nerData.enabled (not $nerData.existingClaim) }}
 ---
 apiVersion: v1
@@ -37,12 +37,12 @@ metadata:
     {{- end }}
 spec:
   accessModes:
-    {{- toYaml $nerData.accessModes | nindent 4 }}
+    {{- toYaml ($nerData.accessModes | default (list "ReadWriteOnce")) | nindent 4 }}
   {{- if $nerData.storageClass }}
   storageClassName: {{ $nerData.storageClass | quote }}
   {{- end }}
   resources:
     requests:
-      storage: {{ $nerData.size }}
+      storage: {{ $nerData.size | default "2Gi" }}
 {{- end }}
 {{- end }}

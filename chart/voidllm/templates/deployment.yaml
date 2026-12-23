@@ -1,5 +1,9 @@
 {{- include "voidllm.validate" . -}}
 {{- $sidecar := eq (include "voidllm.nerMode" .) "sidecar" -}}
+{{- $nerData := dict -}}
+{{- if $sidecar -}}
+{{- $nerData = .Values.pii.ner.sidecar.persistence | default dict -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -10,10 +14,13 @@ spec:
   {{- if not (include "voidllm.autoscaling" .) }}
   replicas: {{ .Values.replicaCount }}
   {{- end }}
-  {{- if and $sidecar .Values.pii.ner.sidecar.persistence.enabled }}
+  {{- if $nerData.enabled }}
   # The data directory of the helper belongs to one helper at a time.
   strategy:
     type: Recreate
+    # Removes the block the API server defaulted on an existing Deployment,
+    # which it refuses together with Recreate.
+    rollingUpdate: null
   {{- end }}
   selector:
     matchLabels:
@@ -124,7 +131,6 @@ spec:
           emptyDir:
             sizeLimit: {{ .Values.tmpSizeLimit | default "256Mi" }}
         {{- if $sidecar }}
-        {{- $nerData := .Values.pii.ner.sidecar.persistence }}
         - name: ner-socket
           emptyDir: {}
         - name: ner-data
@@ -132,7 +138,8 @@ spec:
           persistentVolumeClaim:
             claimName: {{ $nerData.existingClaim | default (printf "%s-ner-data" (include "voidllm.fullname" .)) | quote }}
           {{- else }}
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: {{ .Values.pii.ner.sidecar.dataSizeLimit | default "4Gi" | quote }}
           {{- end }}
         {{- with .Values.pii.ner.sidecar.extraVolumes }}
         {{- toYaml . | nindent 8 }}

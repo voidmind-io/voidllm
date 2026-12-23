@@ -81,6 +81,7 @@ The [`voidllm-ner` container](../pii-ner.md#as-a-service-of-its-own) of a sideca
 - Without the license in either place, VoidLLM still starts and the UI stays reachable, and requests that need PII protection are refused (`503`, `pii_detector_license_required`).
 - A license file of the helper is read again within a minute; a key in `VOIDLLM_LICENSE` needs a restart of the helper.
 - After an upgrade from Pro to Enterprise, enter the new key at the helper too.
+- The helper keeps a copy of the key in its data directory and uses it when the configured key is removed. To remove a license, also delete `state.json` or the volume, see [Removing a license](../pii-ner.md#removing-a-license).
 - The helper sends its own daily heartbeat and appears under the license in the customer portal. It does not count as an installation.
 
 ## 30-day trial
