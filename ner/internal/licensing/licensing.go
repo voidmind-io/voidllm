@@ -35,6 +35,13 @@ const (
 	defaultRetryInterval = time.Hour
 )
 
+// Store keeps the helper's settings across restarts.
+type Store interface {
+	license.SettingsReadWriter
+	// SetSettings stores all values in one atomic write.
+	SetSettings(ctx context.Context, values map[string]string) error
+}
+
 // Config configures Start.
 type Config struct {
 	// Key is the configured license key, empty when none is configured.
@@ -45,7 +52,7 @@ type Config struct {
 	Reload func() (string, error)
 	// Store keeps the instance ID, the license key in force and the time of
 	// the last heartbeat.
-	Store license.SettingsReadWriter
+	Store Store
 	// Version is the release of the helper.
 	Version string
 	// Log receives content free lines.
@@ -148,7 +155,7 @@ func Start(ctx context.Context, cfg Config) (*License, error) {
 	wctx, cancel := context.WithCancel(context.Background())
 	l.cancel = cancel
 	l.wg.Add(1)
-	go l.watch(wctx, cfg)
+	go l.watch(wctx, cfg, l.Entitled())
 	return l, nil
 }
 
@@ -160,12 +167,10 @@ func genuine(key string) bool {
 }
 
 // remember stores key as the key in force and lets the next heartbeat go out
-// even when one was sent recently.
-func remember(ctx context.Context, store license.SettingsReadWriter, key string) error {
-	return errors.Join(
-		store.SetSetting(ctx, keySetting, key),
-		store.SetSetting(ctx, lastSentSetting, ""),
-	)
+// even when one was sent recently. Both are one write: a new key must not be
+// left behind with the timestamp of the old one.
+func remember(ctx context.Context, store Store, key string) error {
+	return store.SetSettings(ctx, map[string]string{keySetting: key, lastSentSetting: ""})
 }
 
 // choose returns the key in force out of the configured and the stored one. A
@@ -250,13 +255,12 @@ func (l *License) Parent() string {
 // watch applies a changed license file, logs when the entitlement changes and
 // asks the license server again while there is a key without entitlement, for
 // example after the server was not reachable.
-func (l *License) watch(ctx context.Context, cfg Config) {
+func (l *License) watch(ctx context.Context, cfg Config, was bool) {
 	defer l.wg.Done()
 	check := time.NewTicker(cfg.CheckInterval)
 	defer check.Stop()
 	retry := time.NewTicker(cfg.RetryInterval)
 	defer retry.Stop()
-	was := l.Entitled()
 	file := reloader{seen: cfg.Key}
 	for {
 		select {
@@ -313,32 +317,37 @@ func (l *License) reload(ctx context.Context, cfg Config, file *reloader) {
 		cfg.Log.LogAttrs(ctx, slog.LevelWarn, "license file holds no valid key, keeping the current license")
 		return
 	}
-	stored, err := cfg.Store.GetSetting(ctx, keySetting)
-	if err != nil {
-		cfg.Log.LogAttrs(ctx, slog.LevelWarn, "failed to read the stored license", slog.String("error", err.Error()))
-		return
-	}
-	key := choose(ctx, configured, stored, cfg.Log)
-	if key == l.holder.Key() {
-		return
-	}
-	err = l.holder.Activate(load(ctx, cfg, key), key, func() error {
-		// The store keeps the value in memory when it cannot write it, so
+	// The heartbeat may renew the key or end a trial at any time, so the key
+	// is chosen against the one in force and applied in one step.
+	applied := l.holder.Reconcile(func(active string) (license.License, string, bool) {
+		current := active
+		if current == "" {
+			stored, err := cfg.Store.GetSetting(ctx, keySetting)
+			if err != nil {
+				cfg.Log.LogAttrs(ctx, slog.LevelWarn, "failed to read the stored license", slog.String("error", err.Error()))
+				return nil, "", false
+			}
+			current = stored
+		}
+		key := choose(ctx, configured, current, cfg.Log)
+		if key == active {
+			return nil, "", false
+		}
+		// The store keeps the values in memory when it cannot write them, so
 		// the key takes effect either way.
 		if err := remember(ctx, cfg.Store, key); err != nil {
 			cfg.Log.LogAttrs(ctx, slog.LevelWarn, "failed to persist the license key", slog.String("error", err.Error()))
 		}
-		return nil
+		return load(ctx, cfg, key), key, true
 	})
-	if err != nil {
-		cfg.Log.LogAttrs(ctx, slog.LevelWarn, "failed to apply the changed license", slog.String("error", err.Error()))
+	if !applied {
 		return
 	}
 	cfg.Log.LogAttrs(ctx, slog.LevelInfo, "license file changed",
 		slog.String("plan", l.holder.Load().Plan()),
 		slog.Bool("entitled", l.Entitled()),
 	)
-	l.heartbeat.Activated(ctx, key)
+	l.heartbeat.Activated(ctx, l.holder.Key())
 }
 
 // Close stops the heartbeat and waits for it. It is safe to call more than

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -79,6 +80,11 @@ func (s *server) next(t *testing.T) request {
 
 // memory is a store that reports when a heartbeat was fully processed.
 type memory struct {
+	// batches are the calls of SetSettings.
+	batches []map[string]string
+	// keepKey drops later single writes of the license key, as a data
+	// directory that stopped accepting writes would lose them.
+	keepKey bool
 	mu      sync.Mutex
 	values  map[string]string
 	handled chan struct{}
@@ -97,6 +103,9 @@ func (m *memory) GetSetting(_ context.Context, k string) (string, error) {
 func (m *memory) SetSetting(_ context.Context, k, v string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.keepKey && k == keySetting {
+		return errors.New("read-only")
+	}
 	m.values[k] = v
 	if k == "heartbeat_last_sent" && v != "" {
 		select {
@@ -104,6 +113,14 @@ func (m *memory) SetSetting(_ context.Context, k, v string) error {
 		default:
 		}
 	}
+	return nil
+}
+
+func (m *memory) SetSettings(_ context.Context, values map[string]string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.batches = append(m.batches, maps.Clone(values))
+	maps.Copy(m.values, values)
 	return nil
 }
 
@@ -349,13 +366,17 @@ func TestKeyNearExpiryIsExtended(t *testing.T) {
 func TestExpiresWhileRunning(t *testing.T) {
 	sign := newSigner(t)
 	srv := newServer(t, active())
-	// Token times have whole seconds, so this expires after one to two.
-	expires := time.Now().Add(2 * time.Second).Truncate(time.Second)
-	key := sign.key("a", 0, enterprise, func(c *license.LicenseClaims) { c.ExpiresAt = jwt.NewNumericDate(expires) })
+	key := sign.key("a", time.Hour, enterprise)
 	f := start(t, srv, newMemory(), key, func(c *Config) { c.CheckInterval = 10 * time.Millisecond })
 	if !f.lic.Entitled() {
 		t.Fatal("must be entitled before the expiry")
 	}
+	lic, err := license.ValidateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	licensetest.Expire(t, lic, time.Now().Add(-time.Second))
+	f.lic.holder.Store(lic)
 	f.logs.await(t, "no longer covers this service")
 	if f.lic.Entitled() {
 		t.Error("still entitled after the expiry")
@@ -551,6 +572,62 @@ func TestChangedLicenseFile(t *testing.T) {
 	disk.settle(t, other, nil)
 	if f.lic.Entitled() || store.get("license_jwt") != other {
 		t.Errorf("the other license is not in force: %s", f.logs)
+	}
+}
+
+// A renewal that could not be stored is still the key in force: a changed file
+// is compared with it, not with the older stored one.
+func TestRenewedKeyIsNotOverwritten(t *testing.T) {
+	sign := newSigner(t)
+	old := sign.key("a", time.Hour, enterprise)
+	between := sign.key("a", 2*time.Hour, enterprise)
+	renewed := sign.key("a", 720*time.Hour, enterprise)
+
+	disk := &file{content: old, reads: make(chan struct{}, 1)}
+	store := newMemory()
+	store.keepKey = true
+	f := start(t, newServer(t, map[string]string{"status": "active", "key": renewed}), store, old,
+		func(c *Config) { c.Reload, c.CheckInterval = disk.read, 2*time.Millisecond })
+	store.wait(t)
+	if f.lic.holder.Key() != renewed {
+		t.Fatalf("not renewed: %s", f.logs)
+	}
+	disk.settle(t, between, nil)
+	if f.lic.holder.Key() != renewed {
+		t.Errorf("the renewed key was overwritten: %s", f.logs)
+	}
+}
+
+func TestChangedFileDoesNotReviveEndedTrial(t *testing.T) {
+	sign := newSigner(t)
+	trial := func(c *license.LicenseClaims) { c.Trial = true }
+	key := sign.key("trial-1", 240*time.Hour, enterprise, trial)
+	later := sign.key("trial-1", 720*time.Hour, enterprise, trial)
+
+	disk := &file{content: key, reads: make(chan struct{}, 1)}
+	store := newMemory()
+	f := start(t, newServer(t, map[string]string{"status": "revoked"}), store, key,
+		func(c *Config) { c.Reload, c.CheckInterval = disk.read, 2*time.Millisecond })
+	store.wait(t)
+	disk.settle(t, later, nil)
+	if f.lic.holder.Key() != later {
+		t.Fatalf("the later key was not taken: %s", f.logs)
+	}
+	if f.lic.Entitled() {
+		t.Errorf("the ended trial came back: %s", f.logs)
+	}
+}
+
+// A new key and the cleared heartbeat timestamp are one write, so neither can
+// be left behind without the other.
+func TestRememberIsOneWrite(t *testing.T) {
+	store := newMemory()
+	if err := remember(context.Background(), store, "k"); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{keySetting: "k", lastSentSetting: ""}
+	if len(store.batches) != 1 || !maps.Equal(store.batches[0], want) {
+		t.Errorf("writes = %v", store.batches)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -199,6 +200,16 @@ func (s *Store) SetSetting(_ context.Context, key, value string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.values[key] = value
+	return s.save()
+}
+
+// SetSettings stores all values in one write, so the file holds either all of
+// them or none. When it cannot be written they are still held in memory and the
+// error is returned.
+func (s *Store) SetSettings(_ context.Context, values map[string]string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maps.Copy(s.values, values)
 	return s.save()
 }
 

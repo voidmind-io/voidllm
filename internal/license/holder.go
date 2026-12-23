@@ -91,6 +91,24 @@ func (h *Holder) Activate(lic License, rawKey string, persist func() error) erro
 	return nil
 }
 
+// Reconcile decides about the active key and installs the outcome in one step.
+// decide is called with the active key while activations, heartbeat refreshes
+// and ended trials wait, so what it reads cannot change before its result is in
+// force. It returns the License and key to install, or ok false to leave both
+// as they are. It must not call Key, Activate or Reconcile. Reconcile reports
+// whether something was installed.
+func (h *Holder) Reconcile(decide func(active string) (lic License, key string, ok bool)) bool {
+	h.keyMu.Lock()
+	defer h.keyMu.Unlock()
+	lic, key, ok := decide(h.key)
+	if !ok {
+		return false
+	}
+	h.Store(lic)
+	h.key = key
+	return true
+}
+
 // refresh installs a license issued by the license server for oldKey. It
 // applies only while oldKey is still the active key (or no key is recorded
 // yet), so a refresh that raced with an activation of another key is dropped.
@@ -117,17 +135,20 @@ func (h *Holder) refresh(oldKey, newKey string, lic License, persist func() erro
 // endTrialFor swaps an active trial license to community, but only when
 // sentKey is still the active key (or none is recorded). A verdict from the
 // license server about a key that was replaced meanwhile must not touch the
-// replacement. It returns the ended license and whether the swap happened.
-func (h *Holder) endTrialFor(sentKey string) (*enterpriseLicense, bool) {
+// replacement. record, which remembers the ended trial, runs under the same
+// lock, so no activation can see the swap without the record. It returns
+// whether the swap happened.
+func (h *Holder) endTrialFor(sentKey string, record func(*enterpriseLicense)) bool {
 	h.keyMu.Lock()
 	defer h.keyMu.Unlock()
 	if h.key != "" && h.key != sentKey {
-		return nil, false
+		return false
 	}
 	ent, ok := h.Load().(*enterpriseLicense)
 	if !ok || !ent.trial {
-		return nil, false
+		return false
 	}
 	h.Store(communityLicense{})
-	return ent, true
+	record(ent)
+	return true
 }
