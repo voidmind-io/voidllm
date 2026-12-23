@@ -254,7 +254,7 @@ func TestPIIReport_CSVTeamColumns(t *testing.T) {
 	t.Parallel()
 	f, _ := newReportFixture(t, "pii-report-csv-team", piiGlobalConfig(true))
 	seedPIIStats(t, f)
-	if err := f.database.DeleteTeam(context.Background(), f.team2.ID); err != nil {
+	if _, err := f.database.DeleteTeam(context.Background(), f.team2.ID); err != nil {
 		t.Fatalf("delete team: %v", err)
 	}
 	_, _, raw := f.rawGet(t, f.csvPath(""), f.orgAdmin)

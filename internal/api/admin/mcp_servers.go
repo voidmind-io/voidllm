@@ -510,7 +510,7 @@ func (h *Handler) createMCPServerWithTokenAndOAuth(c fiber.Ctx, params db.Create
 
 	s, err := h.DB.CreateMCPServer(ctx, params)
 	if err != nil {
-		if !errors.Is(err, db.ErrConflict) {
+		if !errors.Is(err, db.ErrConflict) && !errors.Is(err, db.ErrNotFound) {
 			h.Log.ErrorContext(ctx, "create mcp server: db insert", slog.String("error", err.Error()))
 		}
 		return nil, err
@@ -956,6 +956,10 @@ func (h *Handler) CreateTeamMCPServer(c fiber.Ctx) error {
 		}
 		if errors.Is(createErr, db.ErrConflict) {
 			return apierror.Conflict(c, "an MCP server with this alias already exists")
+		}
+		// The team was deleted after the permission check above.
+		if errors.Is(createErr, db.ErrNotFound) {
+			return apierror.NotFound(c, "team not found")
 		}
 		return apierror.InternalError(c, "failed to create MCP server")
 	}
@@ -1574,6 +1578,14 @@ func (h *Handler) DeleteMCPServer(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to delete MCP server")
 	}
 
+	h.afterMCPServersDeleted(ctx, *existing)
+
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
+// afterMCPServersDeleted brings the in-memory state in line after servers were
+// deleted. deleted holds the servers as they were before the delete.
+func (h *Handler) afterMCPServersDeleted(ctx context.Context, deleted ...db.MCPServer) {
 	// Refresh the transport cache before invalidating the tool cache — see
 	// UpdateMCPServer's identical ordering comment (docs/mcp-v2.md review
 	// round, Fund 2 / Window A) for why the reverse order leaves a window in
@@ -1581,25 +1593,25 @@ func (h *Handler) DeleteMCPServer(c fiber.Ctx) error {
 	// lost and publish a listing fetched under it after the invalidation.
 	h.refreshMCPCaches(ctx)
 
-	if h.ToolCache != nil {
-		h.ToolCache.InvalidateWithStore(ctx, existing.ID)
-	}
-	if h.UserTools != nil {
-		h.UserTools.InvalidateServer(existing.ID)
-	}
+	for i := range deleted {
+		if h.ToolCache != nil {
+			h.ToolCache.InvalidateWithStore(ctx, deleted[i].ID)
+		}
+		if h.UserTools != nil {
+			h.UserTools.InvalidateServer(deleted[i].ID)
+		}
 
-	// existing's scope is captured from BEFORE the delete ran (fetched at the
-	// top of this handler) — see NotifyMCPServerScopeChange's own doc for why
-	// this snapshot, not a live cache lookup, is what a deleted server needs.
-	// The live-ServerID half is deliberately omitted (empty serverID): a
-	// deleted server can never again be visible to anyone after
-	// refreshMCPCaches above, so there is no "after" set to notify.
-	if h.NotifyMCPServerScopeChange != nil {
-		before := mcpServerScopeSnapshot(existing)
-		h.NotifyMCPServerScopeChange(&before, "")
+		// The scope is that of the server BEFORE the delete, see
+		// NotifyMCPServerScopeChange's own doc for why this snapshot, not a
+		// live cache lookup, is what a deleted server needs. The live-ServerID
+		// half is deliberately omitted (empty serverID): a deleted server can
+		// never again be visible to anyone after refreshMCPCaches above, so
+		// there is no "after" set to notify.
+		if h.NotifyMCPServerScopeChange != nil {
+			before := mcpServerScopeSnapshot(&deleted[i])
+			h.NotifyMCPServerScopeChange(&before, "")
+		}
 	}
-
-	return c.SendStatus(fiber.StatusNoContent)
 }
 
 // ActivateMCPServer handles PATCH /api/v1/mcp-servers/:server_id/activate.

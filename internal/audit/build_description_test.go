@@ -310,6 +310,18 @@ func TestBuildDescription(t *testing.T) {
 	}
 }
 
+// TestBuildDescription_CredentialNames covers the spellings of the license key
+// setting and of a credential sent as a body field.
+func TestBuildDescription_CredentialNames(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"license_jwt", "licenseJwt", "License-JWT", "authorization", "Authorization"} {
+		got := buildDescription([]byte(`{"nested":{"` + name + `":"credential-value"}}`))
+		containsStr("[REDACTED]")(t, got)
+		notContainsStr("credential-value")(t, got)
+	}
+}
+
 // containsStr returns a check function asserting that got contains sub.
 func containsStr(sub string) func(t *testing.T, got string) {
 	return func(t *testing.T, got string) {
