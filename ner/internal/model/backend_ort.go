@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/knights-analytics/hugot"
@@ -30,9 +31,12 @@ func openBackend(ctx context.Context, cfg Config, onnxRel string) (*backend, err
 		options.WithIntraOpNumThreads(cfg.Threads),
 		options.WithInterOpNumThreads(1),
 	}
-	sess, err := hugot.NewORTSession(ctx, opts...)
+	if cfg.ProfilePrefix != "" {
+		opts = append(opts, options.WithProfiling(true, cfg.ProfilePrefix))
+	}
+	sess, err := newSession(ctx, cfg.Device, cfg.GPUID, opts)
 	if err != nil {
-		return nil, fmt.Errorf("start onnx runtime: %w", err)
+		return nil, err
 	}
 	be := &backend{close: sess.Destroy}
 	fail := func(err error) (*backend, error) {
@@ -87,18 +91,42 @@ func openBackend(ctx context.Context, cfg Config, onnxRel string) (*backend, err
 	return be, nil
 }
 
+// newSession starts the ONNX Runtime session, with the CUDA provider on a GPU.
+// A CUDA provider that cannot be added, because the runtime is built without
+// it, a library is missing or no card is visible, is an error.
+func newSession(ctx context.Context, device Device, gpuID int, opts []options.WithOption) (*hugot.Session, error) {
+	what := "start onnx runtime"
+	if device == DeviceCUDA {
+		// hugot ignores a nil map, so the map always names the card.
+		opts = append(opts, options.WithCuda(map[string]string{"device_id": strconv.Itoa(gpuID), "use_tf32": "0"}))
+		what = "start onnx runtime with cuda"
+	}
+	sess, err := hugot.NewORTSession(ctx, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	return sess, nil
+}
+
 // CheckRuntime loads the ONNX Runtime shared library from ortDir and starts
 // and closes a session without any model. It proves the library and its
-// dependencies resolve in this environment.
-func CheckRuntime(ctx context.Context, ortDir string) error {
-	sess, err := hugot.NewORTSession(ctx, options.WithOnnxLibraryPath(ortDir))
+// dependencies resolve in this environment, and on DeviceCUDA that the CUDA
+// provider can be added for the card and cuDNN can be loaded.
+func CheckRuntime(ctx context.Context, ortDir string, device Device, gpuID int) error {
+	sess, err := newSession(ctx, device, gpuID, []options.WithOption{options.WithOnnxLibraryPath(ortDir)})
 	if err != nil {
-		return fmt.Errorf("start onnx runtime: %w", err)
+		return err
+	}
+	var libErr error
+	if device == DeviceCUDA {
+		if err := checkCuDNN(); err != nil {
+			libErr = fmt.Errorf("start onnx runtime with cuda: %w", err)
+		}
 	}
 	if err := sess.Destroy(); err != nil {
-		return fmt.Errorf("close onnx runtime: %w", err)
+		return errors.Join(libErr, fmt.Errorf("close onnx runtime: %w", err))
 	}
-	return nil
+	return libErr
 }
 
 type hugotTok struct {

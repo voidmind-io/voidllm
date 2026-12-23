@@ -1,0 +1,91 @@
+# Name detection on an NVIDIA GPU. VoidLLM publishes no GPU image; you build
+# one from this file. It adds the CUDA 12 build of ONNX Runtime and four
+# NVIDIA libraries to a published image and compiles nothing. linux/amd64 only.
+#
+#   VoidLLM with the helper it starts itself:
+#     docker build -f Dockerfile.gpu \
+#       --build-arg BASE_IMAGE=ghcr.io/voidmind-io/voidllm:<version>-ner \
+#       -t voidllm:<version>-ner-gpu .
+#   The helper as its own container (Enterprise):
+#     docker build -f Dockerfile.gpu \
+#       --build-arg BASE_IMAGE=ghcr.io/voidmind-io/voidllm-ner:<version> \
+#       -t voidllm-ner:<version>-gpu .
+#
+# Use the version of your VoidLLM. The build downloads about 1.8 GB and the
+# image takes about 2.9 GB of disk. The host needs an NVIDIA driver 525 or
+# newer and the NVIDIA Container Toolkit; the driver library (libcuda) comes
+# from the host and is never part of the image. The NVIDIA libraries and ONNX
+# Runtime come under their own licenses, copied to /usr/share/doc/voidllm-ner:
+# read them before you pass the image on.
+#
+# Then set the device: settings.pii.ner.device: cuda with a model that is not
+# quantized (gliner-multi-pii-v1), or VOIDLLM_NER_DEVICE=cuda for the helper.
+ARG BASE_IMAGE
+
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS gpu-libs
+ARG ORT_VERSION=1.32.0
+ARG ORT_SHA256=78d4893569fb3a9ed61cb860a89241133c33e09b08d25043a1b6e72bd918099b
+ARG PYPI=https://files.pythonhosted.org/packages
+RUN set -eu; \
+    if [ "$(uname -m)" != x86_64 ]; then echo "Dockerfile.gpu builds for linux/amd64 only" >&2; exit 1; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl unzip; \
+    rm -rf /var/lib/apt/lists/*
+# fetch <url> <sha256> <file>: download and check before anything reads it.
+RUN set -eu; \
+    printf '%s\n' '#!/bin/sh' 'set -eu' \
+      'curl -fsSL --retry 3 -o "$3" "$1"' \
+      'echo "$2  $3" | sha256sum -c -' > /usr/local/bin/fetch; \
+    chmod +x /usr/local/bin/fetch; \
+    mkdir -p /out/usr/lib/voidllm-ner/ort /out/usr/lib/voidllm-ner/cuda /out/usr/share/doc/voidllm-ner
+
+RUN set -eu; \
+    fetch "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-gpu_cuda12-${ORT_VERSION}.tgz" \
+      "${ORT_SHA256}" /tmp/ort.tgz; \
+    mkdir /tmp/ort; \
+    tar xzf /tmp/ort.tgz -C /tmp/ort --strip-components=1 --no-same-owner; \
+    cp -a /tmp/ort/lib/libonnxruntime.so* /tmp/ort/lib/libonnxruntime_providers_shared.so \
+      /tmp/ort/lib/libonnxruntime_providers_cuda.so /out/usr/lib/voidllm-ner/ort/; \
+    mkdir /out/usr/share/doc/voidllm-ner/onnxruntime; \
+    cp /tmp/ort/LICENSE /tmp/ort/ThirdPartyNotices.txt /out/usr/share/doc/voidllm-ner/onnxruntime/; \
+    rm -rf /tmp/ort /tmp/ort.tgz
+
+# The NVIDIA wheels are unpacked as plain archives: only the libraries and the
+# license of each, nothing of them runs.
+# add <name> <url> <sha256> <license in the archive> <library pattern>
+RUN set -eu; \
+    add() { \
+      fetch "$2" "$3" /tmp/pkg.whl; \
+      unzip -q -j /tmp/pkg.whl "$5" -d /out/usr/lib/voidllm-ner/cuda; \
+      mkdir -p "/out/usr/share/doc/voidllm-ner/nvidia/$1"; \
+      unzip -q -j /tmp/pkg.whl "$4" -d "/out/usr/share/doc/voidllm-ner/nvidia/$1"; \
+      rm /tmp/pkg.whl; \
+    }; \
+    add cuda-runtime \
+      "${PYPI}/bc/46/a92db19b8309581092a3add7e6fceb4c301a3fd233969856a8cbf042cd3c/nvidia_cuda_runtime_cu12-12.9.79-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl" \
+      25bba2dfb01d48a9b59ca474a1ac43c6ebf7011f1b0b8cc44f54eb6ac48a96c3 \
+      nvidia_cuda_runtime_cu12-12.9.79.dist-info/licenses/License.txt \
+      'nvidia/cuda_runtime/lib/libcudart.so.12'; \
+    add cublas \
+      "${PYPI}/7b/ea/9b6c36aef90766eebb4763aded157039e797ae9789c9c216e960d1d3cd47/nvidia_cublas_cu12-12.9.3.13-py3-none-manylinux_2_27_x86_64.whl" \
+      d7d51055f161b317c7105ddaae90e71eda059026074ffef93cf7cde2886bfe72 \
+      nvidia_cublas_cu12-12.9.3.13.dist-info/licenses/License.txt \
+      'nvidia/cublas/lib/libcublas*.so.12'; \
+    add curand \
+      "${PYPI}/31/44/193a0e171750ca9f8320626e8a1f2381e4077a65e69e2fb9708bd479e34a/nvidia_curand_cu12-10.3.10.19-py3-none-manylinux_2_27_x86_64.whl" \
+      49b274db4780d421bd2ccd362e1415c13887c53c214f0d4b761752b8f9f6aa1e \
+      nvidia_curand_cu12-10.3.10.19.dist-info/License.txt \
+      'nvidia/curand/lib/libcurand.so.10'; \
+    add cudnn \
+      "${PYPI}/b0/d4/61e0dbc4673928440c8be78293ae2eb8c485889d29e71b09cc3041934c59/nvidia_cudnn_cu12-9.29.0.40-py3-none-manylinux_2_27_x86_64.whl" \
+      d9b9184290e7f9997bcd7ccaef4e992f7f736e0717755bbd6002afac611e97aa \
+      nvidia_cudnn_cu12-9.29.0.40.dist-info/licenses/LICENSE \
+      'nvidia/cudnn/lib/libcudnn*.so.9'
+
+FROM ${BASE_IMAGE}
+# The CPU build of ONNX Runtime of the base image is replaced by the GPU build
+# of the same version.
+COPY --from=gpu-libs /out/ /
+# NVIDIA_DRIVER_CAPABILITIES makes the Container Toolkit mount libcuda.
+ENV LD_LIBRARY_PATH=/usr/lib/voidllm-ner/cuda \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility

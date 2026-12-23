@@ -8,9 +8,8 @@ the helper are described in [NER detection helper](../../docs/pii-ner.md).
 |---|---|
 | `docker-compose.yml`, `voidllm.yaml` | VoidLLM and a remote helper over TLS |
 | `docker-compose.helper-only.yml` | The helper alone, called with `curl` |
+| `Dockerfile.gpu`, `docker-compose.gpu.yml` | The helper on an NVIDIA GPU, built by you |
 | `kubernetes.yaml` | A central helper as Deployment and Service |
-
-There is no GPU example: the helper runs inference on the CPU only.
 
 ## Prepare
 
@@ -47,6 +46,35 @@ curl -s http://localhost:8080/readyz
 `/readyz` shows `"pii_detector":"down"` while the helper loads the model (the
 first start downloads it) and `"ok"` afterwards. Without a license it shows
 `license_required`, and requests that need PII protection are refused.
+
+## On an NVIDIA GPU
+
+VoidLLM publishes no GPU image. `Dockerfile.gpu` adds the CUDA build of ONNX
+Runtime and the NVIDIA libraries to the published image (linux/amd64, about
+1.8 GB to download, 2.9 GB on disk). The host needs an NVIDIA driver 525 or
+newer and the NVIDIA Container Toolkit.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+docker compose logs ner | grep "model loaded"   # names "device":"cuda"
+```
+
+The GPU needs a model that is not quantized, so this serves
+`gliner-multi-pii-v1`. The helper starts on the GPU or ends with an error that
+says why; it never falls back to the CPU. The same file builds the `-ner` image
+for the helper VoidLLM starts itself:
+
+```bash
+docker build -f Dockerfile.gpu \
+  --build-arg BASE_IMAGE=ghcr.io/voidmind-io/voidllm:${VOIDLLM_VERSION}-ner \
+  -t voidllm:${VOIDLLM_VERSION}-ner-gpu .
+docker run --gpus all -e VOIDLLM_ADMIN_KEY -e VOIDLLM_ENCRYPTION_KEY \
+  -v ./voidllm.yaml:/etc/voidllm/voidllm.yaml:ro -v voidllm_data:/data \
+  -p 8080:8080 voidllm:${VOIDLLM_VERSION}-ner-gpu
+```
+
+with `settings.pii.ner.device: cuda` and `model: gliner-multi-pii-v1` in that
+`voidllm.yaml`. See [GPU](../../docs/pii-ner.md#gpu).
 
 ## The helper alone
 

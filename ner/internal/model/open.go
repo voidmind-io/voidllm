@@ -38,6 +38,10 @@ type Config struct {
 	Name string
 	// Kind selects the pipeline.
 	Kind Kind
+	// Device is where the model runs; empty means DeviceCPU.
+	Device Device
+	// GPUID is the number of the GPU of DeviceCUDA.
+	GPUID int
 	// ORTDir is the directory holding the ONNX Runtime shared library (libonnxruntime.so).
 	ORTDir string
 	// Workers is the number of parallel inference sessions.
@@ -56,6 +60,11 @@ type Config struct {
 	// before and after the inference sessions are created, so files swapped
 	// after the caller checked them are not loaded. Empty disables the check.
 	ExpectSHA256 string
+	// ProfilePrefix, when set, makes ONNX Runtime write a profile of every run
+	// to files starting with it, when the model is closed. It names the
+	// processor of every operator and holds no texts. The GPU test sets it;
+	// the helper has no flag for it.
+	ProfilePrefix string
 	// StopWhenCanceled makes Open give up, between the steps it can, once its
 	// context ends. Creating one inference session cannot be interrupted.
 	StopWhenCanceled bool
@@ -216,8 +225,15 @@ func ValidateChunking(chunkTokens, overlapTokens int) error {
 	return nil
 }
 
-// Open loads the model and starts its inference sessions.
+// Open loads the model and starts its inference sessions. With DeviceCUDA it
+// refuses a quantized model and runs a first inference on the GPU before it
+// returns; it never falls back to the CPU.
 func Open(ctx context.Context, cfg Config) (*Loaded, error) {
+	return openWith(ctx, cfg, openBackend)
+}
+
+// openWith is Open with the given adapter to the inference runtime.
+func openWith(ctx context.Context, cfg Config, start func(context.Context, Config, string) (*backend, error)) (*Loaded, error) {
 	if cfg.Dir == "" {
 		return nil, errors.New("model directory is required")
 	}
@@ -236,6 +252,14 @@ func Open(ctx context.Context, cfg Config) (*Loaded, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := ValidateDevice(cfg.Device, cfg.GPUID, cfg.GPUID != 0); err != nil {
+		return nil, err
+	}
+	if cfg.Device == DeviceCUDA {
+		if err := checkGPUModel(onnxPath); err != nil {
+			return nil, err
+		}
+	}
 	sum, err := HashModel(cfg, onnxPath)
 	if err != nil {
 		return nil, err
@@ -252,7 +276,7 @@ func Open(ctx context.Context, cfg Config) (*Loaded, error) {
 	if err := stopped(ctx, cfg); err != nil {
 		return nil, err
 	}
-	be, err := openBackend(ctx, cfg, rel)
+	be, err := start(ctx, cfg, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -263,6 +287,13 @@ func Open(ctx context.Context, cfg Config) (*Loaded, error) {
 			err = checkExpected(cfg.ExpectSHA256, again)
 		}
 		if err != nil {
+			return nil, errors.Join(err, be.close())
+		}
+	}
+	if cfg.Device == DeviceCUDA {
+		// No ready model before a real inference has run on the GPU, and no
+		// second attempt on the CPU.
+		if err := warmUp(ctx, be, cfg); err != nil {
 			return nil, errors.Join(err, be.close())
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 )
 
 const (
@@ -476,5 +477,74 @@ func TestNERRenderFailures(t *testing.T) {
 				t.Errorf("message does not say %q:\n%s", c.want, out)
 			}
 		})
+	}
+}
+
+func TestNERSidecarGPU(t *testing.T) {
+	const gpu = "pii.ner.sidecar.device=cuda"
+	docs := manifests(t, sidecar, nerSet, gpu, "pii.ner.model="+modelstore.GPUModelID,
+		"pii.ner.sidecar.runtimeClassName=nvidia", "migrations.hook.enabled=true", `pii.ner.sidecar.resources.limits.nvidia\.com/gpu=1`)
+	pod := at(one(t, docs, "Deployment"), "spec", "template", "spec")
+	if got := at(pod, "runtimeClassName"); got != "nvidia" {
+		t.Errorf("runtimeClassName = %v", got)
+	}
+	helper := at(pod, "containers", "voidllm-ner")
+	if got := at(helper, "env", "VOIDLLM_NER_DEVICE", "value"); got != "cuda" {
+		t.Errorf("device = %v", got)
+	}
+	if got := at(helper, "resources", "limits", "nvidia.com/gpu"); got != 1 {
+		t.Errorf("gpu limit = %v", got)
+	}
+	// The migration Job runs no helper and takes no GPU runtime.
+	if len(docs["Job"]) == 0 {
+		t.Fatal("no migration Job rendered")
+	}
+	for _, job := range docs["Job"] {
+		if got := at(job, "spec", "template", "spec", "runtimeClassName"); got != nil {
+			t.Errorf("migration Job has runtimeClassName %v", got)
+		}
+	}
+	loadConfig(t, renderedConfig(t, docs))
+
+	// An own model is checked by the helper.
+	manifests(t, sidecar, nerSet, gpu, "pii.ner.modelSha256="+strings.Repeat("ab", 32))
+
+	cpu := manifests(t, sidecar, nerSet)
+	for _, c := range containers(t, cpu) {
+		if at(c, "env", "VOIDLLM_NER_DEVICE") != nil {
+			t.Error("the CPU sets VOIDLLM_NER_DEVICE")
+		}
+	}
+}
+
+func TestNERSidecarGPURefused(t *testing.T) {
+	const gpu = "pii.ner.sidecar.device=cuda"
+	for name, c := range map[string]struct {
+		sets []string
+		want string
+	}{
+		"default model":  {[]string{gpu}, "needs a model that is not quantized"},
+		"int8 model":     {[]string{gpu, "pii.ner.model=" + modelstore.DefaultModelID}, "is quantized (INT8)"},
+		"unknown device": {[]string{"pii.ner.sidecar.device=rocm"}, "must be cpu or cuda"},
+	} {
+		out, err := helmTemplate(t, append([]string{sidecar, nerSet}, c.sets...)...)
+		if err == nil || !strings.Contains(out, c.want) {
+			t.Errorf("%s: %v\n%s", name, err, out)
+		}
+	}
+}
+
+// TestNERQuantizedModelsMatchCatalog keeps the list the chart refuses on a GPU
+// equal to the catalog.
+func TestNERQuantizedModelsMatchCatalog(t *testing.T) {
+	models, err := modelstore.Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range models {
+		out, err := helmTemplate(t, sidecar, nerSet, "pii.ner.sidecar.device=cuda", "pii.ner.model="+m.ID)
+		if (err != nil) != m.Quantized {
+			t.Errorf("%s (quantized %v): %v\n%s", m.ID, m.Quantized, err, out)
+		}
 	}
 }

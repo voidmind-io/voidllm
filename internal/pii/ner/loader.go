@@ -95,6 +95,8 @@ func (l *deferredLoader) stop(ctx context.Context) error {
 // not logged: it can carry host names and paths.
 func resolveReason(err error) string {
 	switch {
+	case errors.Is(err, ErrDeviceUnavailable):
+		return "gpu_unavailable"
 	case errors.Is(err, modelstore.ErrNotPublished):
 		return "not_published"
 	case errors.Is(err, modelstore.ErrIntegrity):

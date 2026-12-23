@@ -5,7 +5,8 @@
 //
 // Without a subcommand it is the helper VoidLLM starts itself: it serves a
 // private Unix socket, lives only as long as its parent, needs no license and
-// makes no network connection. "serve" runs it as a service of its own, which
+// makes no network connection. With "-device cuda" it runs the model on an
+// NVIDIA GPU, or ends with an error; it never falls back to the CPU. "serve" runs it as a service of its own, which
 // needs an Enterprise license. "healthcheck" asks a running service whether it
 // is alive and "version" prints the release.
 package main
@@ -91,6 +92,7 @@ type options struct {
 	parentPID int
 	timeout   time.Duration
 	// checkRuntime loads the ONNX Runtime library without a model and exits.
+	// With -device cuda it also checks that the GPU can be used.
 	checkRuntime bool
 }
 
@@ -110,6 +112,7 @@ func parseFlags(args []string) (options, error) {
 	fs.StringVar(&o.kind, "kind", string(model.KindTokCls), "model kind: tokcls or gliner")
 	fs.StringVar(&o.cfg.ORTDir, "ort-dir", defaultORTDir, "directory holding libonnxruntime.so")
 	fs.BoolVar(&o.checkRuntime, "check-runtime", false, "load the ONNX Runtime library without a model, print ok and exit")
+	deviceFlags(fs, &o.cfg)
 	fs.IntVar(&o.cfg.Workers, "workers", defWorkers, "parallel inference sessions")
 	fs.IntVar(&o.cfg.Threads, "threads", defThreads, "intra-op threads per session")
 	fs.IntVar(&o.cfg.ChunkTokens, "chunk-tokens", defaultChunkTokens, "token budget per window (tokcls)")
@@ -126,6 +129,10 @@ func parseFlags(args []string) (options, error) {
 	if fs.NArg() > 0 {
 		return o, errors.New("unexpected arguments")
 	}
+	set := setFlags(fs)
+	if err := model.ValidateDevice(o.cfg.Device, o.cfg.GPUID, set["gpu-id"]); err != nil {
+		return o, err
+	}
 	if o.checkRuntime {
 		return o, nil
 	}
@@ -141,9 +148,7 @@ func parseFlags(args []string) (options, error) {
 			return o, err
 		}
 	}
-	if o.maxInflight == 0 {
-		o.maxInflight = 4 * o.cfg.Workers
-	}
+	applyDeviceDefaults(&o.cfg, set, cpus, &o.maxInflight)
 	return o, nil
 }
 
@@ -153,7 +158,7 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 		return err
 	}
 	if o.checkRuntime {
-		if err := model.CheckRuntime(context.Background(), o.cfg.ORTDir); err != nil {
+		if err := model.CheckRuntime(context.Background(), o.cfg.ORTDir, o.cfg.Device, o.cfg.GPUID); err != nil {
 			return err
 		}
 		if _, err := fmt.Fprintln(stdout, "ok"); err != nil {
@@ -196,6 +201,7 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 		ModelID:       loaded.ID,
 		ModelSHA256:   loaded.SHA256,
 		Labels:        loaded.Labels,
+		Device:        o.cfg.Device.Name(),
 		Token:         token,
 		MaxTexts:      o.maxTexts,
 		MaxTotalBytes: o.maxTotalBytes,
@@ -212,6 +218,7 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 	}
 	log.LogAttrs(ctx, slog.LevelInfo, "voidllm-ner ready",
 		slog.String("model", loaded.ID),
+		slog.String("device", o.cfg.Device.Name()),
 		slog.Int("workers", o.cfg.Workers),
 		slog.Int("threads", o.cfg.Threads),
 		slog.Int64("startup_ms", time.Since(start).Milliseconds()),
@@ -253,4 +260,41 @@ func expectedParent(flagPID int) int {
 		return flagPID
 	}
 	return os.Getppid()
+}
+
+// deviceFlags defines the flags that say where the model runs.
+func deviceFlags(fs *flag.FlagSet, cfg *model.Config) {
+	cfg.Device = model.DeviceCPU
+	fs.Func("device", "cpu or cuda (NVIDIA GPU, never a fallback to the CPU) (default: cpu)", func(v string) error {
+		cfg.Device = model.Device(v)
+		return nil
+	})
+	fs.IntVar(&cfg.GPUID, "gpu-id", 0, "number of the GPU, only with -device cuda")
+}
+
+// setFlags returns the names of the flags that were given a value.
+func setFlags(fs *flag.FlagSet) map[string]bool {
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	return set
+}
+
+// applyDeviceDefaults sizes the helper for its device, after all flags are
+// parsed: on a GPU it replaces the workers and threads the operator did not
+// set. maxInflight 0 means the default of the device.
+func applyDeviceDefaults(cfg *model.Config, set map[string]bool, cpus int, maxInflight *int) {
+	gpu := cfg.Device == model.DeviceCUDA
+	if gpu && !set["workers"] {
+		cfg.Workers = model.GPUWorkers
+	}
+	if gpu && !set["threads"] {
+		cfg.Threads = model.GPUThreads(cpus)
+	}
+	switch {
+	case *maxInflight != 0:
+	case gpu:
+		*maxInflight = model.GPUInflight
+	default:
+		*maxInflight = 4 * cfg.Workers
+	}
 }

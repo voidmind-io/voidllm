@@ -22,6 +22,10 @@ import (
 // explicit model.
 const DefaultModelID = "distilbert-multilingual-ner-int8"
 
+// GPUModelID is the catalog model to name when another one cannot run on a
+// GPU.
+const GPUModelID = "gliner-multi-pii-v1"
+
 // Limits that apply to every catalog entry. They bound what a download can
 // write to disk, whatever the catalog says.
 const (
@@ -79,6 +83,9 @@ type Model struct {
 	ONNXFile string `json:"onnx_file"`
 	// Labels are the contract labels the model supports.
 	Labels []string `json:"labels"`
+	// Quantized says that the model is quantized to INT8. Such a model runs
+	// partly on the CPU, so it cannot be used with a GPU.
+	Quantized bool `json:"quantized,omitempty"`
 	// License is the SPDX identifier of the model license.
 	License string `json:"license"`
 	// Source is the upstream location of the files; documentation only.

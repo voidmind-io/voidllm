@@ -192,3 +192,23 @@ func TestCatalogDigestMatchesFileHashes(t *testing.T) {
 		})
 	}
 }
+
+// TestCatalogQuantized keeps the flag that keeps a model off the GPU: an ONNX
+// file named as quantized must carry it.
+func TestCatalogQuantized(t *testing.T) {
+	t.Parallel()
+	models, err := Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range models {
+		named := strings.Contains(m.ONNXFile, "quant") || strings.Contains(m.ONNXFile, "int8") || strings.HasSuffix(m.ID, "-int8")
+		if named != m.Quantized {
+			t.Errorf("%s: quantized = %v", m.ID, m.Quantized)
+		}
+	}
+	gpu, err := LookupModel(GPUModelID)
+	if err != nil || gpu.Quantized {
+		t.Errorf("GPU model %+v, %v", gpu, err)
+	}
+}

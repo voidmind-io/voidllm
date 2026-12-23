@@ -11,6 +11,8 @@ settings:
       enabled: true
       mode: remote
       url: https://ner:8443
+      # The catalog model the helper serves; docker-compose.gpu.yml changes it.
+      model: ${VOIDLLM_NER_MODEL:-distilbert-multilingual-ner-int8}
       token: ${VOIDLLM_NER_TOKEN}
       # The self-signed certificate of this example. Leave ca_file out when
       # the certificate of the helper comes from a public or system CA.

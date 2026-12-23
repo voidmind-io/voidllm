@@ -214,10 +214,20 @@ pii:
         # -- Image digest (sha256:...). Takes precedence over the tag when set.
         digest: ""
         pullPolicy: IfNotPresent
+      # -- cpu or cuda (NVIDIA GPU). cuda needs an image you build from
+      # examples/ner-service/Dockerfile.gpu (set image above), a GPU requested
+      # in resources, and a model that is not quantized (pii.ner.model:
+      # gliner-multi-pii-v1, or modelSha256). The helper starts on the GPU or
+      # not at all. See docs/pii-ner.md
+      device: cpu
+      # -- RuntimeClass of the pod, when your cluster needs one to hand out
+      # GPUs (often "nvidia"). It applies to the whole pod of the Deployment
+      runtimeClassName: ""
       # -- Resources of the helper. The default fits the default model; the
-      # GLiNER model needs about 3 to 4 Gi. The CPU limit sets how many
-      # requests it works on in parallel. The helper runs inference on the CPU
-      # only: it uses no GPU, also when one is requested here.
+      # GLiNER model needs about 3 to 4 Gi. On the CPU the CPU limit sets how
+      # many requests it works on in parallel. With device cuda request the
+      # card here, for example limits nvidia.com/gpu: 1, and set the memory
+      # limit to 4Gi
       resources:
         requests:
           cpu: 500m

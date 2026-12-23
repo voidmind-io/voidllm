@@ -393,6 +393,8 @@ settings:
   #     # model_dir: /models/distilbert-ner     # a local model directory instead of "model" (custom model)
   #     # model_file: onnx/model_quantized.onnx # only with model_dir
   #     # model_kind: tokcls        # only with model_dir: tokcls or gliner
+  #     device: cpu                 # cpu or cuda (NVIDIA GPU, own image); cuda needs model gliner-multi-pii-v1
+  #     # gpu_id: 0                 # only with device cuda
   #     ort_dir: ""                 # directory with libonnxruntime.so (empty: helper default /usr/lib)
   #     labels: [PERSON, ORG, LOCATION, ADDRESS]   # unsupported labels are dropped at start
   #     min_score: 0.5

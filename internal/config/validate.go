@@ -839,6 +839,36 @@ const (
 
 var nerModelSHARe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// validateNERDevice checks settings.pii.ner.device and gpu_id of the managed
+// helper. A catalog model that is quantized is refused with cuda: parts of it
+// would run on the CPU. That includes the default model, so cuda needs an
+// explicit model. A model_dir is checked by the helper.
+func validateNERDevice(n PIINERConfig) []error {
+	var errs []error
+	switch n.Device {
+	case "", NERDeviceCPU:
+		if n.GPUID != 0 {
+			errs = append(errs, errors.New("settings.pii.ner.gpu_id needs settings.pii.ner.device: cuda"))
+		}
+		return errs
+	case NERDeviceCUDA:
+	default:
+		return []error{fmt.Errorf("settings.pii.ner.device must be cpu or cuda, got %q", n.Device)}
+	}
+	if n.GPUID < 0 {
+		errs = append(errs, errors.New("settings.pii.ner.gpu_id must be >= 0"))
+	}
+	if n.ModelDir != "" {
+		return errs
+	}
+	// An unknown model is reported by validateNERModelSource.
+	if m, err := modelstore.LookupModel(n.Model); err == nil && m.Quantized {
+		errs = append(errs, fmt.Errorf("settings.pii.ner.device: cuda cannot be used with model %q, which is quantized (INT8, also the default model) and would run partly on the CPU; set settings.pii.ner.model: %s",
+			m.ID, modelstore.GPUModelID))
+	}
+	return errs
+}
+
 // validateNERManaged checks that the managed mode has none of the keys of a
 // sidecar or remote helper: they would be ignored without a word.
 func validateNERManaged(n PIINERConfig) []error {
@@ -874,6 +904,8 @@ func validateNERService(n PIINERConfig) []error {
 		{"ort_dir", n.ORTDir != ""},
 		{"workers", n.Workers != 0},
 		{"threads", n.Threads != 0},
+		{"device", n.Device != ""},
+		{"gpu_id", n.GPUID != 0},
 		{"socket_dir", n.SocketDir != ""},
 	} {
 		if k.set {
@@ -987,6 +1019,7 @@ func validatePIINER(p PIIConfig) []error {
 	case "", NERModeManaged:
 		errs = append(errs, validateNERManaged(n)...)
 		errs = append(errs, validateNERModelSource(n)...)
+		errs = append(errs, validateNERDevice(n)...)
 	case NERModeSidecar, NERModeRemote:
 		errs = append(errs, validateNERService(n)...)
 	default:

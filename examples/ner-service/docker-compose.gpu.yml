@@ -1,0 +1,30 @@
+# Adds an NVIDIA GPU to docker-compose.yml: the helper is built from
+# Dockerfile.gpu and serves the accurate model on the GPU. Needs an NVIDIA
+# driver 525 or newer and the NVIDIA Container Toolkit. See README.md.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+
+services:
+  ner:
+    image: voidllm-ner:${VOIDLLM_VERSION:?set VOIDLLM_VERSION in .env}-gpu
+    build:
+      context: .
+      dockerfile: Dockerfile.gpu
+      args:
+        BASE_IMAGE: ghcr.io/voidmind-io/voidllm-ner:${VOIDLLM_VERSION:?set VOIDLLM_VERSION in .env}
+    environment:
+      - VOIDLLM_NER_DEVICE=cuda
+      # The default model is quantized and cannot run on a GPU.
+      - VOIDLLM_NER_MODEL=gliner-multi-pii-v1
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  voidllm:
+    environment:
+      # voidllm.yaml expects the model the helper serves.
+      - VOIDLLM_NER_MODEL=gliner-multi-pii-v1

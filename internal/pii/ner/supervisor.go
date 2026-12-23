@@ -20,10 +20,19 @@ import (
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/metrics"
+	"github.com/voidmind-io/voidllm/internal/pii/ner/modelstore"
 )
 
 // errStopped is returned by Start after Stop.
 var errStopped = errors.New("ner helper supervisor is stopped")
+
+// deviceCUDA is the device value of SupervisorOptions that uses an NVIDIA
+// GPU.
+const deviceCUDA = "cuda"
+
+// ErrDeviceUnavailable reports that the helper cannot use the configured
+// device.
+var ErrDeviceUnavailable = errors.New("ner helper cannot use the gpu")
 
 // errUnsupported is returned when the managed helper is requested on a
 // platform without process groups or Unix file ownership.
@@ -74,6 +83,10 @@ type SupervisorOptions struct {
 	// Workers and Threads size the inference sessions; zero keeps the helper
 	// default.
 	Workers, Threads int
+	// Device is "cpu" (also the empty value) or "cuda". With "cuda" the helper
+	// uses the GPU with number GPUID or does not start.
+	Device string
+	GPUID  int
 	// SocketDir is the directory for the per-start socket directories.
 	SocketDir string
 	// Labels are the labels to ask for; the ones the model does not support
@@ -359,7 +372,82 @@ func (s *Supervisor) helperArgs(sock, tokenFile string) []string {
 	if s.opts.Threads > 0 {
 		args = append(args, "-threads", strconv.Itoa(s.opts.Threads))
 	}
-	return args
+	return append(args, s.deviceArgs()...)
+}
+
+// deviceArgs returns the flags that put the helper on the GPU; none for the
+// CPU, the helper default.
+func (s *Supervisor) deviceArgs() []string {
+	if s.opts.Device != deviceCUDA {
+		return nil
+	}
+	return []string{"-device", deviceCUDA, "-gpu-id", strconv.Itoa(s.opts.GPUID)}
+}
+
+// helperEnv builds the environment of the helper: PATH alone. With the GPU
+// also the variables that decide where the NVIDIA libraries are found and
+// which cards are visible, when VoidLLM has them.
+func (s *Supervisor) helperEnv() []string {
+	env := []string{"PATH=" + os.Getenv("PATH")}
+	if s.opts.Device != deviceCUDA {
+		return env
+	}
+	for _, name := range []string{"LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES"} {
+		// A set but empty CUDA_VISIBLE_DEVICES hides every card, so it is
+		// passed on too.
+		if v, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+v)
+		}
+	}
+	return env
+}
+
+// CheckDevice asks the helper, without a model, whether it can use the
+// configured device, so that a GPU that cannot be used is found before a
+// model is downloaded. For the CPU there is nothing to check. A failure wraps
+// ErrDeviceUnavailable. It must not run concurrently with Start.
+func (s *Supervisor) CheckDevice(ctx context.Context) error {
+	if s.opts.Device != deviceCUDA {
+		return nil
+	}
+	if !supported {
+		return errUnsupported
+	}
+	bin, err := exec.LookPath(s.opts.Binary)
+	if err != nil {
+		return fmt.Errorf("find ner helper binary: %w", err)
+	}
+	args := append([]string{"-check-runtime"}, s.deviceArgs()...)
+	if s.opts.ORTDir != "" {
+		args = append(args, "-ort-dir", s.opts.ORTDir)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, s.opts.StartTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, bin, args...)
+	cmd.Env = s.helperEnv()
+	cmd.SysProcAttr = procAttr()
+	cmd.Cancel = func() error { return signalGroup(cmd.Process.Pid, false) }
+	cmd.WaitDelay = s.opts.StopGrace
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return fmt.Errorf("helper stderr: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start ner helper: %w", err)
+	}
+	var code atomic.Value
+	scanStderr(stderr, &code)
+	if err := cmd.Wait(); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("check ner helper device: %w", ctx.Err())
+		}
+		reason, ok := code.Load().(string)
+		if !ok {
+			reason = "unknown"
+		}
+		return fmt.Errorf("%w (%s): %s", ErrDeviceUnavailable, reason, deviceHint)
+	}
+	return nil
 }
 
 // runOnce starts one helper, waits until it is ready, serves until it exits
@@ -382,7 +470,7 @@ func (s *Supervisor) runOnce(ctx context.Context) (err error) {
 	sock := filepath.Join(dir, "s.sock")
 
 	cmd := exec.Command(s.opts.Binary, s.helperArgs(sock, filepath.Join(dir, "token"))...)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	cmd.Env = s.helperEnv()
 	cmd.SysProcAttr = procAttr()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -442,7 +530,7 @@ func (s *Supervisor) runOnce(ctx context.Context) (err error) {
 	case <-exited:
 		s.log.LogAttrs(ctx, slog.LevelError, "ner helper failed to start",
 			slog.String("reason", exitInfo()), slog.Int("exit_code", exitCode(waitErr)))
-		return fmt.Errorf("ner helper exited during start (%s)", exitInfo())
+		return startError(exitInfo())
 	case <-time.After(s.opts.StartTimeout):
 		terminate()
 		s.log.LogAttrs(ctx, slog.LevelError, "ner helper start timed out")
@@ -529,6 +617,21 @@ func (s *Supervisor) runOnce(ctx context.Context) (err error) {
 	}
 }
 
+// deviceHint says how to see why the GPU cannot be used; the error text of
+// the helper is never logged.
+const deviceHint = `run "voidllm-ner -check-runtime -device cuda" to see why`
+
+// startError describes a helper that ended during start by its status code.
+func startError(code string) error {
+	switch code {
+	case "gpu_unavailable":
+		return fmt.Errorf("%w (%s): %s", ErrDeviceUnavailable, code, deviceHint)
+	case "gpu_model_quantized":
+		return fmt.Errorf("ner helper exited during start (%s): a quantized model runs partly on the CPU, use an FP32 model such as %s", code, modelstore.GPUModelID)
+	}
+	return fmt.Errorf("ner helper exited during start (%s)", code)
+}
+
 // exitCode returns the exit code of a finished process, or -1.
 func exitCode(err error) int {
 	var ee *exec.ExitError
@@ -591,6 +694,9 @@ func scanReady(r io.Reader, ready chan<- string) {
 var stderrCodes = []struct{ fragment, code string }{
 	{"another helper already holds", "socket_locked"},
 	{"socket directory", "socket_dir_invalid"},
+	{"quantized model cannot run on a gpu", "gpu_model_quantized"},
+	{"start onnx runtime with cuda", "gpu_unavailable"},
+	{"gpu warm-up", "gpu_warmup_failed"},
 	{"several .onnx files", "onnx_ambiguous"},
 	{"no .onnx file found", "onnx_missing"},
 	{"not found in model directory", "onnx_missing"},
