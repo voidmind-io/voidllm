@@ -138,7 +138,9 @@ type licenseResponse struct {
 	Expired bool `json:"expired"`
 	// RestartRequired is true when startup-gated features (audit logs, SSO,
 	// OTel, Redis) were enabled at startup and a restart is needed to disable them
-	// after the license expired.
+	// after the license expired. It is also true when a connected Redis is no
+	// longer included for any other reason, such as a key without multi-instance
+	// support replacing one that had it.
 	RestartRequired bool `json:"restart_required"`
 	// EntitledFeatures lists the features this license grants, including those
 	// implied by the plan rather than carried as a claim (multi_instance,
@@ -406,6 +408,12 @@ func (h *Handler) SetLicense(c fiber.Ctx) error {
 	// and the key the heartbeat sends always belong to the same request, even
 	// when a heartbeat refresh or another activation runs concurrently.
 	if err := h.License.Activate(lic, req.Key, func() error {
+		// The new key overwrites the stored one, the only other trace of a
+		// trial that just ran out. Failing to record it must not block the key.
+		if recordErr := h.License.RecordReplacedTrial(c.Context(), h.DB, lic); recordErr != nil {
+			h.Log.LogAttrs(c.Context(), slog.LevelWarn, "set license: failed to persist ended trial",
+				slog.String("error", recordErr.Error()))
+		}
 		return h.DB.SetSetting(c.Context(), "license_jwt", req.Key)
 	}); err != nil {
 		h.Log.LogAttrs(c.Context(), slog.LevelError, "set license: activation failed",
@@ -553,6 +561,12 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 	}
 
 	resp.TrialUsed = resp.ExpiredTrial || h.trialUsed(c.Context())
+
+	// Whatever ended or replaced the license, a connected Redis it no longer
+	// includes stays in use until a restart.
+	if resp.RedisStatus == RedisStatusActive && !entitled {
+		resp.RestartRequired = true
+	}
 
 	// CustomerID is sensitive — only org_admin and above may see it.
 	keyInfo := auth.KeyInfoFromCtx(c)

@@ -141,12 +141,17 @@ func maxWindowUsage(a, b WindowUsage) WindowUsage {
 // EvictStale, which restores them if Redis lost data. Stop writes a final
 // time.
 //
+// A counter with a permit (see SetPermit) can lose Redis while Redis works
+// fine. So that the usage of other instances does not vanish from its checks
+// before the database view holds it, a shared sum it once read stays a lower
+// bound of its scope until the window ends.
+//
 // Check reads only the counters of budgets that are actually set, summed on
 // the server in one round trip, and makes no Redis call for a request without
 // budgets. Each budget is evaluated against the largest of the shared sum,
 // the shadow value and the refreshed database view (below). When Redis
-// fails, the check is decided on the two local values alone: neither
-// fail-open nor fail-closed. While degraded, one
+// fails, the check is decided on the local values alone (and that lower bound):
+// neither fail-open nor fail-closed. While degraded, one
 // operation per second probes Redis; the transitions to degraded and back are
 // each logged once and failures are counted in
 // voidllm_budget_backend_errors_total.
@@ -207,6 +212,10 @@ type RedisBudgetCounter struct {
 
 	mu    sync.Mutex // guards dirty
 	dirty map[dirtyKey]dirtyEntry
+	// seenMu guards seen, the highest shared sums read from Redis per scope
+	// and window. It stays empty without a permit.
+	seenMu sync.Mutex
+	seen   map[string]dirtyEntry
 	// flushMu serializes flushes, so that an older total can never be
 	// written after a newer one.
 	flushMu sync.Mutex
@@ -241,6 +250,7 @@ func NewRedisBudgetCounter(client *voidredis.Client, seeder UsageSeeder, log *sl
 		resyncInterval:  budgetResyncInterval,
 		refreshInterval: budgetRefreshInterval,
 		dirty:           make(map[dirtyKey]dirtyEntry),
+		seen:            make(map[string]dirtyEntry),
 		resync:          make(chan struct{}, 1),
 		stop:            make(chan struct{}),
 		done:            make(chan struct{}),
@@ -250,8 +260,8 @@ func NewRedisBudgetCounter(client *voidredis.Client, seeder UsageSeeder, log *sl
 }
 
 // SetPermit makes the counter leave Redis alone while permit returns false:
-// checks and snapshots then use the local values and the database view, and
-// totals are kept and written once permit returns true again. permit is asked
+// checks and snapshots then use the local values, the database view and the
+// shared sums read before, and totals are kept and written once permit returns true again. permit is asked
 // on the request path, so it must be cheap and safe for concurrent use.
 // SetPermit must be called before Start.
 func (r *RedisBudgetCounter) SetPermit(permit func() bool) {
@@ -342,6 +352,11 @@ func (r *RedisBudgetCounter) Check(ctx context.Context, s Scopes, l ScopeLimits)
 	for i, c := range checks {
 		spent[i] = max(spent[i], c.spentOf(r.persisted.usage(c.scope, w)))
 	}
+	r.seenMu.Lock()
+	for i, c := range checks {
+		spent[i] = max(spent[i], c.spentOf(r.lastShared(c.scope, w)))
+	}
+	r.seenMu.Unlock()
 
 	if r.backendAllowed(w.now) {
 		b := r.bucketsFor(w)
@@ -362,9 +377,12 @@ func (r *RedisBudgetCounter) Check(ctx context.Context, s Scopes, l ScopeLimits)
 			r.backendError(ctx, budgetOpCheck, err)
 		} else {
 			r.backendOK(ctx)
+			r.seenMu.Lock()
 			for i, v := range shared {
 				spent[i] = max(spent[i], v)
+				r.rememberShared(checks[i].scope, w, checks[i].usageOf(v))
 			}
+			r.seenMu.Unlock()
 		}
 	}
 	return evaluateBudget(checks, spent, w)
@@ -403,9 +421,11 @@ func (r *RedisBudgetCounter) Add(_ context.Context, s Scopes, u Usage) {
 func (r *RedisBudgetCounter) Snapshot(ctx context.Context, scopeKeys []string) (map[string]WindowUsage, error) {
 	w := windowsAt(r.now())
 	out := r.shadow.snapshotAt(w, scopeKeys)
+	r.seenMu.Lock()
 	for _, scope := range scopeKeys {
-		out[scope] = maxWindowUsage(out[scope], r.persisted.usage(scope, w))
+		out[scope] = maxWindowUsage(out[scope], maxWindowUsage(r.persisted.usage(scope, w), r.lastShared(scope, w)))
 	}
+	r.seenMu.Unlock()
 	if len(scopeKeys) == 0 || !r.backendAllowed(w.now) {
 		return out, nil
 	}
@@ -426,12 +446,16 @@ func (r *RedisBudgetCounter) Snapshot(ctx context.Context, scopeKeys []string) (
 		return out, nil
 	}
 	r.backendOK(ctx)
+	r.seenMu.Lock()
+	defer r.seenMu.Unlock()
 	for i, scope := range scopeKeys {
 		v := shared[4*i : 4*i+4]
-		out[scope] = maxWindowUsage(out[scope], WindowUsage{
+		u := WindowUsage{
 			Daily:   Usage{Tokens: v[0], CostNanos: v[2]},
 			Monthly: Usage{Tokens: v[1], CostNanos: v[3]},
-		})
+		}
+		out[scope] = maxWindowUsage(out[scope], u)
+		r.rememberShared(scope, w, u)
 	}
 	return out, nil
 }
@@ -443,7 +467,47 @@ func (r *RedisBudgetCounter) EvictStale() {
 	r.shadow.EvictStale()
 	r.own.EvictStale()
 	r.persisted.evictStale()
+	r.evictSeen(windowsAt(r.now()))
 	r.requestResync()
+}
+
+// lastShared returns the shared sums of scope read before in the windows w.
+// The caller holds seenMu.
+func (r *RedisBudgetCounter) lastShared(scope string, w budgetWindows) WindowUsage {
+	e, ok := r.seen[scope]
+	var u WindowUsage
+	if ok && e.at.dayStart.Equal(w.dayStart) {
+		u.Daily = e.usage.Daily
+	}
+	if ok && e.at.monthStart.Equal(w.monthStart) {
+		u.Monthly = e.usage.Monthly
+	}
+	return u
+}
+
+// rememberShared raises the shared sums remembered for scope to those of u,
+// read in the windows w. Without a permit nothing is remembered. The caller
+// holds seenMu.
+func (r *RedisBudgetCounter) rememberShared(scope string, w budgetWindows, u WindowUsage) {
+	if r.permit == nil {
+		return
+	}
+	// A read that started before midnight must not replace the new day.
+	if e, ok := r.seen[scope]; ok && w.dayStart.Before(e.at.dayStart) {
+		return
+	}
+	r.seen[scope] = dirtyEntry{at: w, usage: maxWindowUsage(r.lastShared(scope, w), u)}
+}
+
+// evictSeen forgets the sums of scopes not read in the current month.
+func (r *RedisBudgetCounter) evictSeen(w budgetWindows) {
+	r.seenMu.Lock()
+	defer r.seenMu.Unlock()
+	for scope, e := range r.seen {
+		if !e.at.monthStart.Equal(w.monthStart) {
+			delete(r.seen, scope)
+		}
+	}
 }
 
 // sumBudgets reads counter sums with the read timeout.

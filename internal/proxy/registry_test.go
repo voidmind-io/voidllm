@@ -3,6 +3,7 @@ package proxy
 import (
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -624,4 +625,40 @@ func TestRegistry_ReplaceModelMovesNameAndAliases(t *testing.T) {
 	if got := len(reg.List()); got != 1 {
 		t.Errorf("List len = %d, want 1", got)
 	}
+}
+
+// TestRegistry_FallbackForConcurrentWrites runs lookups beside writes of the
+// same entry, for the race detector.
+func TestRegistry_FallbackForConcurrentWrites(t *testing.T) {
+	t.Parallel()
+
+	reg, err := NewRegistry([]config.ModelConfig{
+		{Name: "a", Provider: "openai", BaseURL: "http://127.0.0.1:1", Fallback: "b"},
+		{Name: "b", Provider: "openai", BaseURL: "http://127.0.0.1:1"},
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	var allowed atomic.Bool
+	reg.SetFallbackGate(allowed.Load)
+	m, _ := reg.Entry("a")
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 200 {
+			allowed.Store(i%2 == 0)
+			reg.AddModel(m)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 200 {
+			if next, ok := reg.FallbackFor("a", map[string]bool{}); ok && next.Name != "b" {
+				t.Errorf("fallback = %q, want b", next.Name)
+			}
+		}
+	}()
+	wg.Wait()
 }

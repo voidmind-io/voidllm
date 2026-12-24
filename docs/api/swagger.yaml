@@ -1350,7 +1350,9 @@ definitions:
         description: |-
           RestartRequired is true when startup-gated features (audit logs, SSO,
           OTel, Redis) were enabled at startup and a restart is needed to disable them
-          after the license expired.
+          after the license expired. It is also true when a connected Redis is no
+          longer included for any other reason, such as a key without multi-instance
+          support replacing one that had it.
         type: boolean
       restart_required_for:
         description: |-

@@ -280,7 +280,11 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 
 	// Check DB for a cached license JWT (refreshed by heartbeat on a previous run).
 	configKey := cfg.Settings.License
-	cachedKey, _ := database.GetSetting(ctx, "license_jwt")
+	cachedKey, cachedErr := database.GetSetting(ctx, "license_jwt")
+	if cachedErr != nil {
+		log.LogAttrs(ctx, slog.LevelWarn, "license: failed to read the stored key, using the configured one",
+			slog.String("error", cachedErr.Error()))
+	}
 
 	// Prefer DB-cached key (refreshed by heartbeat), fall back to config.
 	licenseKey := configKey

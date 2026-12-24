@@ -127,7 +127,13 @@ models:
 
 `fallback` names another model (or alias) to retry on. The chain depth is limited by `settings.fallback_max_depth` (range 1 to 10; the default 0 disables fallback). Without a license that includes fallback chains, VoidLLM does not use the configured fallbacks and keeps proxying without them. The license is checked at every fallback, so a license that ends stops fallback at once and activating one takes effect without a restart. The stored setting is kept either way.
 
-A `fallback` in the YAML file is stored at startup and replaces the one stored for that model. Removing the line from the YAML file does not remove the stored fallback; clear it in the UI or through the Admin API.
+A `fallback` in the YAML file is stored at startup, for a model defined in the file that has no stored fallback yet. A fallback set in the UI or through the Admin API stays; if it differs from the YAML file, one info line names the model and both targets. So:
+
+- To change a fallback that is already stored, change it in the UI or through the Admin API.
+- A fallback removed there comes back at the next start as long as the YAML file names it. Remove the line from the file too.
+- Removing the line from the file alone does not remove the stored fallback.
+
+A YAML fallback that would close a cycle with stored fallbacks, or whose target cannot be found, is skipped with a warning.
 
 ## Community Feature
 

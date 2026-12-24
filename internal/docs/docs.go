@@ -11060,7 +11060,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "restart_required": {
-                    "description": "RestartRequired is true when startup-gated features (audit logs, SSO,\nOTel, Redis) were enabled at startup and a restart is needed to disable them\nafter the license expired.",
+                    "description": "RestartRequired is true when startup-gated features (audit logs, SSO,\nOTel, Redis) were enabled at startup and a restart is needed to disable them\nafter the license expired. It is also true when a connected Redis is no\nlonger included for any other reason, such as a key without multi-instance\nsupport replacing one that had it.",
                     "type": "boolean"
                 },
                 "restart_required_for": {

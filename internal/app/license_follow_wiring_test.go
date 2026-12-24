@@ -7,10 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/alicebob/miniredis/v2/server"
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/voidmind-io/voidllm/internal/api/admin"
@@ -140,17 +142,33 @@ models:
 	check("license renewed", true)
 }
 
-// followUnreachableRedis starts licensed with Redis down, brings Redis up and
-// ends the license.
+// followUnreachableRedis starts licensed with Redis not answering the startup
+// ping, then ends the license. Snapshot reads Redis directly, so nothing has to
+// be waited for.
 func followUnreachableRedis(t *testing.T, validate func(...string) (string, license.License)) {
 	mr := miniredis.RunT(t)
-	url := "redis://" + mr.Addr() + "/0"
-	// Failing every command makes the startup ping fail without the dial
-	// retries a closed port costs.
-	mr.SetError("ERR down")
+	var (
+		pinged   atomic.Bool
+		commands atomic.Int64
+	)
+	// Only the first ping fails: that leaves the status unreachable without
+	// the retries of a closed port and without a degraded budget counter.
+	mr.Server().SetPreHook(func(peer *server.Peer, cmd string, _ ...string) bool {
+		if strings.EqualFold(cmd, "PING") && pinged.CompareAndSwap(false, true) {
+			peer.WriteError("ERR down")
+			return true
+		}
+		if strings.EqualFold(cmd, "EVALSHA") || strings.EqualFold(cmd, "EVAL") {
+			commands.Add(1)
+		}
+		return false
+	})
 
 	key, _ := validate(license.FeatureMultiInstance)
-	a := newWiringApp(t, url, key)
+	a := newWiringApp(t, "redis://"+mr.Addr()+"/0", key)
+	if got := a.adminHandler.RedisStatus; got != admin.RedisStatusUnreachable {
+		t.Fatalf("redis status = %q, want unreachable", got)
+	}
 	if a.redisBudget == nil {
 		t.Fatal("no shared budget counter")
 	}
@@ -158,31 +176,18 @@ func followUnreachableRedis(t *testing.T, validate func(...string) (string, lice
 		t.Error("an unreachable Redis needs no restart to be taken away")
 	}
 
-	if got := a.adminHandler.RedisStatus; got != admin.RedisStatusUnreachable {
-		t.Fatalf("redis status = %q, want unreachable", got)
-	}
-	mr.SetError("")
-	// writes records usage and reports whether it reaches Redis within wait.
-	writes := func(orgID string, wait time.Duration) bool {
-		a.redisBudget.Add(t.Context(), ratelimit.Scopes{OrgID: orgID}, ratelimit.Usage{Tokens: 5})
-		deadline := time.Now().Add(wait)
-		for time.Now().Before(deadline) {
-			for _, k := range mr.Keys() {
-				if strings.HasSuffix(k, "org:"+orgID) {
-					return true
-				}
-			}
-			time.Sleep(20 * time.Millisecond)
+	reads := func() int64 {
+		before := commands.Load()
+		if _, err := a.redisBudget.Snapshot(t.Context(), []string{ratelimit.OrgScope("o")}); err != nil {
+			t.Fatalf("Snapshot: %v", err)
 		}
-		return false
+		return commands.Load() - before
 	}
-	if !writes("licensed", 4*time.Second) {
+	if reads() == 0 {
 		t.Fatal("the counter does not use redis once it is reachable")
 	}
-
 	licensetest.Expire(t, a.licHolder.Load(), time.Now().Add(-time.Second))
-	// Two write intervals.
-	if writes("ended", 500*time.Millisecond) {
-		t.Error("the counter still writes to redis after the license ended")
+	if n := reads(); n != 0 {
+		t.Errorf("the counter ran %d redis commands after the license ended, want 0", n)
 	}
 }

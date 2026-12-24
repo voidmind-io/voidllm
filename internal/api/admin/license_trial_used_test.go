@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -147,6 +148,38 @@ func TestGetLicense_TrialUsed(t *testing.T) {
 		}
 	})
 
+	// The expiry check has not run yet when another key replaces the trial.
+	t.Run("trial recorded when it is replaced", func(t *testing.T) {
+		database := newDB(t)
+		trial, err := license.ValidateKey(key(true, "t7", "", time.Hour))
+		if err != nil {
+			t.Fatalf("ValidateKey: %v", err)
+		}
+		licensetest.Expire(t, trial, time.Now().Add(-time.Second))
+		keys := cache.New[string, auth.KeyInfo]()
+		h := &admin.Handler{
+			DB: database, License: license.NewHolder(trial), KeyCache: keys, HMACSecret: testHMACSecret,
+			Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}
+		app := fiber.New()
+		admin.RegisterRoutes(app, h, keys, testHMACSecret, nil)
+		body := `{"key":"` + key(false, "p3", "", time.Hour) + `"}`
+		req := httptest.NewRequest("PUT", "/api/v1/settings/license", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+addTestKey(t, keys, auth.RoleSystemAdmin, ""))
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("app.Test: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != fiber.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+		if used, err := license.HasEndedTrial(ctx, database); err != nil || !used {
+			t.Errorf("recorded = %v, error = %v, want the replaced trial recorded", used, err)
+		}
+	})
+
 	t.Run("unreadable list", func(t *testing.T) {
 		database := newDB(t)
 		if err := database.SetSetting(ctx, "ended_trial_ids", "{"); err != nil {
@@ -156,4 +189,19 @@ func TestGetLicense_TrialUsed(t *testing.T) {
 			t.Error("trial_used = true from an unreadable list")
 		}
 	})
+}
+
+// TestGetLicense_RedisNoLongerIncluded checks that both restart fields agree
+// when a key without multi-instance support replaced one that had it while
+// Redis is connected.
+func TestGetLicense_RedisNoLongerIncluded(t *testing.T) {
+	t.Parallel()
+
+	body := getEnded(t, &admin.Handler{
+		License:     license.NewHolder(license.Verify("", false)),
+		RedisStatus: admin.RedisStatusActive,
+	})
+	if !body.RestartRequired || body.Expired {
+		t.Errorf("restart_required = %v, expired = %v, want true and false", body.RestartRequired, body.Expired)
+	}
 }

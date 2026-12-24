@@ -26,6 +26,18 @@ func (h *Holder) recordEnd(ctx context.Context, db SettingsReadWriter, lic *ente
 	return err
 }
 
+// RecordReplacedTrial records the current license as ended when it is a trial
+// that has run out and next is not another issue of it. Call it before next
+// replaces the license, while no expiry check has seen the end yet. A failed
+// write is returned and tried again later.
+func (h *Holder) RecordReplacedTrial(ctx context.Context, db SettingsReadWriter, next License) error {
+	ent, ok := h.Load().(*enterpriseLicense)
+	if !ok || !ent.trial || ent.Valid() || ent.id == LicenseID(next) {
+		return nil
+	}
+	return h.recordEnd(ctx, db, ent)
+}
+
 func (h *Holder) addPending(p *pendingEnd) {
 	h.pendingMu.Lock()
 	defer h.pendingMu.Unlock()
