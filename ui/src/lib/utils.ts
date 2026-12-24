@@ -63,6 +63,11 @@ export function parseLimitInput(value: string): LimitInputResult {
   return { value: n }
 }
 
+/** Whether two model lists name the same models, in any order. */
+export function sameModels(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((m) => b.includes(m))
+}
+
 /** Maximum accepted cost limit, in currency units. */
 export const MAX_COST_LIMIT = 1_000_000_000
 

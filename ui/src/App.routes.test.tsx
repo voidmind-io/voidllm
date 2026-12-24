@@ -33,7 +33,9 @@ vi.mock('./pages/auth/CallbackPage', () => page('callback'))
 vi.mock('./pages/AcceptInvitePage', () => page('invite'))
 vi.mock('./pages/DashboardPage', () => page('dashboard'))
 vi.mock('./pages/PlaygroundPage', () => page('playground'))
-vi.mock('./pages/KeysPage', () => page('keys'))
+vi.mock('./pages/keys/KeysListPage', () => page('keys'))
+vi.mock('./pages/keys/KeyCreatePage', () => page('key-create'))
+vi.mock('./pages/keys/KeyPage', () => page('key'))
 vi.mock('./pages/TeamsPage', () => page('teams'))
 vi.mock('./pages/TeamMembersTab', () => page('team-members'))
 vi.mock('./pages/TeamModelsTab', () => page('team-models'))
@@ -87,6 +89,8 @@ const ROUTES: [string, string, string?][] = [
   ['/invite/abc', '[invite]'],
   ['/playground', '[playground]'],
   ['/keys?a=1#sec', '[keys]'],
+  ['/keys/new', '[key-create]'],
+  ['/keys/k1', '[key]'],
   ['/teams', '[teams]'],
   ['/teams/t1', '[team-layout][team-members]', '/teams/t1/members'],
   ['/teams/t1/members', '[team-layout][team-members]'],
