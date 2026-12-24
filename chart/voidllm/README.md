@@ -176,7 +176,7 @@ secrets:
 - **Sidecar data:** `/data` of the helper is an `emptyDir` (limit `pii.ner.sidecar.dataSizeLimit`, 4Gi) unless `pii.ner.sidecar.persistence.enabled` is set; then only one replica is possible and an upgrade stops the old pod before it starts the new one (`maxSurge: 0`), so VoidLLM is briefly unavailable.
 - **Sidecar stop:** a longer `terminationGracePeriodSeconds` does not help the helper. It gives running requests 10 seconds and a model that is still loading 10 seconds, whatever the pod allows, and a new helper waits at most 40 seconds for the old one to release the data directory.
 - **Remote:** run the helper yourself, for example with [this example](../../examples/ner-service/README.md). With `networkPolicy.enabled`, list the helper pods in `networkPolicy.egress.ner.to` (or allow them in `networkPolicy.extraEgress`). The chart refuses to render without either when the URL has another port than 443, or names a private address, a `.svc` or `.cluster.local` host or a name without a dot (the check on the name is skipped once `networkPolicy.egress.https.except` differs from its default). Any other host name that resolves to a private address needs one of the two as well; the chart cannot see that, and the helper stays unreachable without it.
-- Keep the version of the helper equal to the version of VoidLLM, also when you override `image.tag` (`pii.ner.sidecar.image.tag`).
+- Keep the version of the helper equal to the version of VoidLLM, also when you override `image.tag` (`pii.ner.sidecar.image.tag`). The `-ner` and helper images of an alpha pre-release are linux/amd64 only.
 
 ### NetworkPolicy
 
