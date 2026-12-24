@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef } from 'react'
 import ReactDOM from 'react-dom'
 import { useOverlay } from '../../hooks/useOverlay'
+import { focusable } from '../../lib/overlay'
 import { cn } from '../../lib/utils'
 import { Button } from './Button'
 
@@ -12,8 +13,9 @@ export interface DialogProps {
   footer?: React.ReactNode
   className?: string
   /**
-   * False keeps Escape and a click on the backdrop from closing the dialog, so
-   * that only its buttons do. For content that cannot be shown again.
+   * False keeps Escape and a click on the backdrop from closing the dialog and
+   * removes the X button, so that only the dialog's own buttons close it. For
+   * content that cannot be shown again.
    */
   dismissible?: boolean
   /** Disables the X button, e.g. while a save is in flight. */
@@ -47,10 +49,9 @@ export function Dialog({
     if (open) {
       previousFocusRef.current = document.activeElement
       const rafId = requestAnimationFrame(() => {
-        const focusable = panelRef.current?.querySelectorAll<HTMLElement>(
-          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
-        )
-        focusable?.[0]?.focus()
+        const panel = panelRef.current
+        // The dialog itself when nothing in it can take focus.
+        if (panel) (focusable(panel)[0] ?? panel).focus()
       })
       return () => cancelAnimationFrame(rafId)
     } else if (previousFocusRef.current instanceof HTMLElement) {
@@ -75,33 +76,36 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="rounded-2xl shadow-2xl max-w-xl w-full mx-4 p-6 border-t border-accent/15 max-h-[90dvh] flex flex-col"
+        tabIndex={-1}
+        className="focus:outline-none rounded-2xl shadow-2xl max-w-xl w-full mx-4 p-6 border-t border-accent/15 max-h-[90dvh] flex flex-col"
         style={{ background: 'rgba(25, 25, 31, 0.85)', backdropFilter: 'blur(20px)', WebkitBackdropFilter: 'blur(20px)' }}
       >
         <div className="flex items-center justify-between mb-4">
           <h2 id={titleId} className="text-lg font-semibold text-text-primary">
             {title}
           </h2>
-          <button
-            onClick={onClose}
-            disabled={closeDisabled}
-            className="text-text-tertiary hover:text-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            aria-label="Close"
-          >
-            <svg
-              className="h-5 w-5"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2}
+          {dismissible && (
+            <button
+              onClick={onClose}
+              disabled={closeDisabled}
+              className="text-text-tertiary hover:text-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              aria-label="Close"
             >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M6 18L18 6M6 6l12 12"
-              />
-            </svg>
-          </button>
+              <svg
+                className="h-5 w-5"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M6 18L18 6M6 6l12 12"
+                />
+              </svg>
+            </button>
+          )}
         </div>
 
         <div

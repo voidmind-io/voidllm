@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { ConfirmDialog } from '../ui/Dialog'
@@ -21,28 +21,40 @@ interface MCPConnectionActionsProps {
   scope: string
   /** Defaults to true; Connect and Reconnect are not offered for a disabled server. */
   isActive?: boolean
+  disabled?: boolean
 }
 
 /** Connect / Reconnect / Disconnect buttons for the caller's account on one server. */
-export function MCPConnectionActions({ serverId, serverName, status, scope, isActive = true }: MCPConnectionActionsProps) {
+export function MCPConnectionActions({ serverId, serverName, status, scope, isActive = true, disabled }: MCPConnectionActionsProps) {
   const sharedAllowed = useSharedOAuthUserAllowed()
   const lockedByLicense = scope !== 'user' && !sharedAllowed
   const [confirmOpen, setConfirmOpen] = useState(false)
   const connect = useConnectMCPServer()
   const disconnect = useDisconnectMCPServer()
   const { toast } = useToast()
+  // An open confirmation closes when disconnecting is no longer allowed.
+  if (confirmOpen && disabled) setConfirmOpen(false)
+  // The answer must not move a user who has left in the meantime.
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
-  function handleConnect() {
-    connect.mutate(serverId, {
-      onSuccess: (res) => {
-        if (!navigateToAuthorization(res.authorization_url)) {
-          toast({ variant: 'error', message: 'The server returned an invalid sign-in address.' })
-        }
-      },
-      onError: (err) => {
-        toast({ variant: 'error', message: describeOAuthApiError(err, 'Failed to start sign-in') })
-      },
-    })
+  async function handleConnect() {
+    try {
+      // Unlike the callbacks of mutate, this also answers after the page is gone.
+      const res = await connect.mutateAsync(serverId)
+      if (!mounted.current) {
+        toast({ variant: 'info', message: `Sign-in to ${serverName} was not started because you left the page.` })
+      } else if (!navigateToAuthorization(res.authorization_url)) {
+        toast({ variant: 'error', message: 'The server returned an invalid sign-in address.' })
+      }
+    } catch (err) {
+      toast({ variant: 'error', message: describeOAuthApiError(err, 'Failed to start sign-in') })
+    }
   }
 
   function handleDisconnect() {
@@ -65,9 +77,9 @@ export function MCPConnectionActions({ serverId, serverName, status, scope, isAc
           <Button
             size="sm"
             variant="secondary"
-            onClick={handleConnect}
+            onClick={() => void handleConnect()}
             loading={connect.isPending}
-            disabled={lockedByLicense}
+            disabled={lockedByLicense || disabled}
             title={lockedByLicense ? 'Requires Pro' : undefined}
           >
             {status === 'refresh_failed' ? 'Reconnect' : 'Connect'}
@@ -81,7 +93,7 @@ export function MCPConnectionActions({ serverId, serverName, status, scope, isAc
             size="sm"
             variant="ghost"
             onClick={() => setConfirmOpen(true)}
-            disabled={disconnect.isPending}
+            disabled={disconnect.isPending || disabled}
           >
             Disconnect
           </Button>

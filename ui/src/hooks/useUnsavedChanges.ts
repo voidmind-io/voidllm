@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { useBlocker, useLocation } from 'react-router-dom'
-import type { BlockerFunction } from 'react-router-dom'
+import type { BlockerFunction, Location } from 'react-router-dom'
 import { LOCAL_STORAGE_KEY } from '../lib/constants'
 import { announceNavigationBlocked } from '../lib/navigationBlocked'
 import { loginUrlWithNext } from '../lib/nextPath'
@@ -20,6 +20,8 @@ function correctAddressAfterUndo(): void {
   if (localStorage.getItem(LOCAL_STORAGE_KEY) && !isSessionExpired()) return
   window.history.replaceState(window.history.state, '', loginUrlWithNext())
 }
+
+const byPath = (location: Location) => location.pathname
 
 /** The state of an unsaved-changes guard, for UnsavedChangesGuard and the form. */
 export interface UnsavedChanges {
@@ -42,10 +44,17 @@ export interface UnsavedChanges {
  * unless the question is already open, which only the user or a successful
  * save closes. Needs a data router, and only one instance may be mounted at a
  * time.
+ *
+ * pageOf says which form an address shows, for a form that also depends on the
+ * query. It must be stable.
  */
-export function useUnsavedChanges(dirty: boolean, saving: boolean): UnsavedChanges {
+export function useUnsavedChanges(
+  dirty: boolean,
+  saving: boolean,
+  pageOf: (location: Location) => string = byPath,
+): UnsavedChanges {
   const holds = dirty || saving
-  const { pathname } = useLocation()
+  const page = pageOf(useLocation())
   const asking = useRef(false)
   const passing = useRef(false)
   /** Goes on to the latest requested other page. */
@@ -63,7 +72,7 @@ export function useUnsavedChanges(dirty: boolean, saving: boolean): UnsavedChang
       }
       // While the question is open every navigation is blocked, because one
       // that went through would close it.
-      if (!asking.current && !(holds && currentLocation.pathname !== nextLocation.pathname)) return false
+      if (!asking.current && !(holds && pageOf(currentLocation) !== pageOf(nextLocation))) return false
       // The router cannot undo a POP to a history entry it did not create,
       // one without an index, so no question stays open and no undo follows.
       if (historyAction !== 'POP') {
@@ -75,7 +84,7 @@ export function useUnsavedChanges(dirty: boolean, saving: boolean): UnsavedChang
       announceNavigationBlocked()
       return true
     },
-    [holds],
+    [holds, pageOf],
   )
   const blocker = useBlocker(shouldBlock)
 
@@ -87,7 +96,7 @@ export function useUnsavedChanges(dirty: boolean, saving: boolean): UnsavedChang
 
   useEffect(() => {
     if (blocker.state === 'blocked') {
-      if (blocker.location.pathname !== pathname) goOn.current = blocker.proceed
+      if (pageOf(blocker.location) !== page) goOn.current = blocker.proceed
       if (goWhenRecorded.current) {
         goWhenRecorded.current = false
         leave()
@@ -100,7 +109,7 @@ export function useUnsavedChanges(dirty: boolean, saving: boolean): UnsavedChang
       goOn.current = undefined
       window.removeEventListener('popstate', correctAddressAfterUndo)
     }
-  }, [blocker, pathname, leave])
+  }, [blocker, page, pageOf, leave])
 
   // Once the session has ended the undo is still to come, and the listener
   // removes itself with it.
@@ -124,7 +133,17 @@ export function useUnsavedChanges(dirty: boolean, saving: boolean): UnsavedChang
     return () => window.removeEventListener('beforeunload', warn)
   }, [holds])
 
+  // A save can end after the form is gone. It must not move the user then.
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
   const saved = useCallback(() => {
+    if (!mounted.current) return
     if (goOn.current) leave()
     else if (asking.current) goWhenRecorded.current = true
     else passing.current = true

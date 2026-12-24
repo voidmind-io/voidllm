@@ -1,0 +1,73 @@
+import type { MCPServerHealth } from '../../hooks/useMCPServerHealth'
+
+function formatRelativeTime(isoString: string): string {
+  const diffMs = Date.now() - new Date(isoString).getTime()
+  const diffS = Math.floor(diffMs / 1000)
+  if (diffS < 60) return `${diffS}s ago`
+  const diffM = Math.floor(diffS / 60)
+  if (diffM < 60) return `${diffM}m ago`
+  const diffH = Math.floor(diffM / 60)
+  return `${diffH}h ago`
+}
+
+interface HealthIndicatorProps {
+  health: MCPServerHealth | undefined
+}
+
+export function HealthIndicator({ health }: HealthIndicatorProps) {
+  if (health === undefined) {
+    return (
+      <div className="flex items-center gap-1.5">
+        <span
+          className="w-2 h-2 rounded-full shrink-0"
+          style={{ backgroundColor: '#6b7280' }}
+          aria-hidden="true"
+        />
+        <span className="text-text-tertiary text-sm">...</span>
+      </div>
+    )
+  }
+
+  const dotColor =
+    health.status === 'healthy'
+      ? '#22c55e'
+      : health.status === 'unhealthy'
+      ? '#ef4444'
+      : '#6b7280'
+
+  const label =
+    health.status === 'healthy'
+      ? 'Healthy'
+      : health.status === 'unhealthy'
+      ? 'Unhealthy'
+      : '...'
+
+  const tooltipParts: string[] = []
+  if (health.last_check) tooltipParts.push(`Last check: ${formatRelativeTime(health.last_check)}`)
+  if (health.latency_ms > 0) tooltipParts.push(`Latency: ${health.latency_ms}ms`)
+  if (health.tool_count > 0) tooltipParts.push(`Tools: ${health.tool_count}`)
+  if (health.last_error) tooltipParts.push(`Error: ${health.last_error}`)
+  const tooltip = tooltipParts.join('\n')
+
+  return (
+    <div
+      className="flex items-center gap-1.5"
+      title={tooltip || undefined}
+    >
+      <span
+        className="w-2 h-2 rounded-full shrink-0"
+        style={{ backgroundColor: dotColor }}
+        aria-hidden="true"
+      />
+      <span
+        className="text-sm"
+        style={{ color: health.status === 'healthy' ? '#a1afc4' : health.status === 'unhealthy' ? '#ef4444' : '#8494a8' }}
+      >
+        {label}
+      </span>
+      {health.status === 'healthy' && health.latency_ms > 0 && (
+        <span className="text-text-tertiary text-xs tabular-nums">{health.latency_ms}ms</span>
+      )}
+    </div>
+  )
+}

@@ -171,7 +171,7 @@ function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
 
   return ReactDOM.createPortal(
     <div
-      className="fixed bottom-4 right-4 z-60 flex flex-col gap-2 print:hidden"
+      className="fixed bottom-[calc(1rem+var(--bottom-bar-height,0px))] right-4 z-60 flex flex-col gap-2 print:hidden"
       aria-label="Notifications"
     >
       {toasts.map((t) => (

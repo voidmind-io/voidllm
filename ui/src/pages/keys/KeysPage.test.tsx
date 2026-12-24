@@ -1,11 +1,15 @@
-import React from 'react'
 import { render, screen, waitFor, within, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
-import { ToastProvider } from '../hooks/useToast'
-import KeysPage from './KeysPage'
-import { stubCopyCommand } from '../test/insecureContext'
+import { ToastProvider } from '../../hooks/useToast'
+import KeysListPage from './KeysListPage'
+import KeyCreatePage from './KeyCreatePage'
+import KeyPage from './KeyPage'
+import { createMemoryRouter, RouterProvider } from 'react-router-dom'
+import { LOCAL_STORAGE_KEY } from '../../lib/constants'
+import { resetSessionBinding } from '../../lib/session'
+import { stubCopyCommand } from '../../test/insecureContext'
 
 // ---------------------------------------------------------------------------
 // Types used in mocks (mirror the production types)
@@ -85,26 +89,24 @@ const MOCK_ME_MEMBER = {
 // Render helpers
 // ---------------------------------------------------------------------------
 
-function makeWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false },
-      mutations: { retry: false },
-    },
-  })
-  function Wrapper({ children }: { children: React.ReactNode }) {
-    return (
-      <QueryClientProvider client={queryClient}>
-        <ToastProvider>{children}</ToastProvider>
-      </QueryClientProvider>
-    )
-  }
-  return { queryClient, Wrapper }
-}
-
 function renderKeysPage() {
-  const { Wrapper } = makeWrapper()
-  return render(<KeysPage />, { wrapper: Wrapper })
+  resetSessionBinding()
+  localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_test')
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  const router = createMemoryRouter([
+    { path: '/keys', element: <KeysListPage /> },
+    { path: '/keys/new', element: <KeyCreatePage /> },
+    { path: '/keys/:keyId', element: <KeyPage /> },
+  ], { initialEntries: ['/keys'] })
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>
+    </QueryClientProvider>,
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -153,7 +155,7 @@ function defaultEntries(me: unknown, keys: MockAPIKey[] = [KEY_WITH_LIMITS]): Fe
       response: { edition: 'pro', valid: true, features: ['cost_reports'] },
     },
     {
-      matcher: (u) => u.includes('/api/v1/me') && !u.includes('available-models'),
+      matcher: (u) => u.endsWith('/api/v1/me'),
       method: 'GET',
       response: me,
     },
@@ -162,6 +164,16 @@ function defaultEntries(me: unknown, keys: MockAPIKey[] = [KEY_WITH_LIMITS]): Fe
       method: 'GET',
       response: { models: [] },
     },
+    {
+      matcher: (u) => u.includes('/model-access'),
+      method: 'GET',
+      response: { models: [] },
+    },
+    ...keys.map((k) => ({
+      matcher: (u: string) => u.endsWith(`/api/v1/orgs/org-1/keys/${k.id}`),
+      method: 'GET',
+      response: k,
+    })),
     {
       matcher: (u) => u.includes('/api/v1/orgs/org-1/keys'),
       method: 'GET',
@@ -181,7 +193,7 @@ function defaultEntries(me: unknown, keys: MockAPIKey[] = [KEY_WITH_LIMITS]): Fe
 }
 
 // ---------------------------------------------------------------------------
-// Dialog helpers
+// Page helpers
 // ---------------------------------------------------------------------------
 
 function getDialog(titleText: string | RegExp): HTMLElement {
@@ -191,31 +203,19 @@ function getDialog(titleText: string | RegExp): HTMLElement {
   return dialog as HTMLElement
 }
 
-// Dialog moves focus to its first focusable element (the Close button) on the
-// next animation frame after opening. Typing before that lands would see focus
-// jump to Close mid-input, and a space typed there activates it and closes the
-// dialog.
-async function waitForDialogFocus(dialog: HTMLElement) {
-  await waitFor(() => expect(within(dialog).getByRole('button', { name: /close/i })).toHaveFocus())
+async function openCreatePage(): Promise<HTMLElement> {
+  await userEvent.click(await screen.findByRole('button', { name: 'Create Key' }))
+  await screen.findByRole('textbox', { name: /^name$/i })
+  return document.body
 }
 
-async function openCreateDialog(): Promise<HTMLElement> {
-  await userEvent.click(screen.getByRole('button', { name: 'Create Key' }))
-  await waitFor(() => expect(screen.getByRole('heading', { name: /create api key/i })).toBeInTheDocument())
-  const dialog = getDialog(/create api key/i)
-  await waitForDialogFocus(dialog)
-  return dialog
-}
-
-async function openEditDialogForKey(keyName: string): Promise<HTMLElement> {
+async function openKeyPage(keyName: string): Promise<HTMLElement> {
   const nameCell = await screen.findByText(keyName)
   const row = nameCell.closest('tr')
   if (!row) throw new Error(`Could not find table row for key "${keyName}"`)
   await userEvent.click(within(row as HTMLElement).getByTitle('Edit key'))
-  await waitFor(() => expect(screen.getByRole('heading', { name: /edit api key/i })).toBeInTheDocument())
-  const dialog = getDialog(/edit api key/i)
-  await waitForDialogFocus(dialog)
-  return dialog
+  await screen.findByRole('heading', { level: 1, name: keyName })
+  return document.body
 }
 
 /** Reads a ReadOnlyLimit's displayed value by its label text. */
@@ -225,10 +225,10 @@ function getReadOnlyValue(dialog: HTMLElement, label: string): string | null | u
 }
 
 // ---------------------------------------------------------------------------
-// Tests: CreateKeyDialog — limits section visibility
+// Tests: create page - limits section visibility
 // ---------------------------------------------------------------------------
 
-describe('KeysPage — CreateKeyDialog limits section visibility', () => {
+describe('KeysPage - create page limits section visibility', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
@@ -237,7 +237,7 @@ describe('KeysPage — CreateKeyDialog limits section visibility', () => {
     setupFetchMock(defaultEntries(MOCK_ME_ORG_ADMIN))
     renderKeysPage()
 
-    const dialog = await openCreateDialog()
+    const dialog = await openCreatePage()
     expect(within(dialog).getByText(/rate & token limits/i)).toBeInTheDocument()
   })
 
@@ -245,16 +245,16 @@ describe('KeysPage — CreateKeyDialog limits section visibility', () => {
     setupFetchMock(defaultEntries(MOCK_ME_MEMBER))
     renderKeysPage()
 
-    const dialog = await openCreateDialog()
+    const dialog = await openCreatePage()
     expect(within(dialog).queryByText(/rate & token limits/i)).not.toBeInTheDocument()
   })
 })
 
 // ---------------------------------------------------------------------------
-// Tests: CreateKeyDialog — payload
+// Tests: create page - payload
 // ---------------------------------------------------------------------------
 
-describe('KeysPage — CreateKeyDialog payload', () => {
+describe('KeysPage - create page payload', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
@@ -274,7 +274,7 @@ describe('KeysPage — CreateKeyDialog payload', () => {
     )
     renderKeysPage()
 
-    const dialog = await openCreateDialog()
+    const dialog = await openCreatePage()
     await userEvent.type(within(dialog).getByLabelText(/^name$/i), 'My New Key')
     await userEvent.click(within(dialog).getByRole('button', { name: /create key/i }))
 
@@ -301,7 +301,7 @@ describe('KeysPage — CreateKeyDialog payload', () => {
     )
     renderKeysPage()
 
-    const dialog = await openCreateDialog()
+    const dialog = await openCreatePage()
     await userEvent.type(within(dialog).getByLabelText(/^name$/i), 'Admin Key')
 
     // Expand the collapsible limits section and set only the daily token limit.
@@ -333,7 +333,7 @@ describe('KeysPage — CreateKeyDialog payload', () => {
     )
     renderKeysPage()
 
-    const dialog = await openCreateDialog()
+    const dialog = await openCreatePage()
     await userEvent.type(within(dialog).getByLabelText(/^name$/i), 'Invalid Limit Key')
 
     await userEvent.click(within(dialog).getByText(/rate & token limits/i))
@@ -348,10 +348,10 @@ describe('KeysPage — CreateKeyDialog payload', () => {
 })
 
 // ---------------------------------------------------------------------------
-// Tests: EditKeyDialog — member (read-only limits)
+// Tests: key page - member (read-only limits)
 // ---------------------------------------------------------------------------
 
-describe('KeysPage — cost limit payloads', () => {
+describe('KeysPage - cost limit payloads', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
@@ -371,7 +371,7 @@ describe('KeysPage — cost limit payloads', () => {
     )
     renderKeysPage()
 
-    const dialog = await openCreateDialog()
+    const dialog = await openCreatePage()
     await userEvent.type(within(dialog).getByLabelText(/^name$/i), 'Cost Key')
     await userEvent.click(within(dialog).getByText(/rate & token limits/i))
     const daily = await within(dialog).findByLabelText(/daily cost limit/i)
@@ -401,7 +401,7 @@ describe('KeysPage — cost limit payloads', () => {
     )
     renderKeysPage()
 
-    const dialog = await openEditDialogForKey('Prod Key')
+    const dialog = await openKeyPage('Prod Key')
     const daily = within(dialog).getByLabelText(/daily cost limit/i)
     await waitFor(() => expect(daily).toBeEnabled())
     await userEvent.clear(daily)
@@ -416,7 +416,7 @@ describe('KeysPage — cost limit payloads', () => {
   })
 })
 
-describe('KeysPage — EditKeyDialog for members', () => {
+describe('KeysPage - key page for members', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
@@ -425,7 +425,7 @@ describe('KeysPage — EditKeyDialog for members', () => {
     setupFetchMock(defaultEntries(MOCK_ME_MEMBER, [KEY_WITH_LIMITS]))
     renderKeysPage()
 
-    const dialog = await openEditDialogForKey('Prod Key')
+    const dialog = await openKeyPage('Prod Key')
 
     expect(getReadOnlyValue(dialog, 'Daily Token Limit')).toBe('1,000')
     expect(getReadOnlyValue(dialog, 'Monthly Token Limit')).toBe('Unlimited')
@@ -456,7 +456,7 @@ describe('KeysPage — EditKeyDialog for members', () => {
     )
     renderKeysPage()
 
-    const dialog = await openEditDialogForKey('Prod Key')
+    const dialog = await openKeyPage('Prod Key')
     const nameInput = within(dialog).getByLabelText(/^name$/i)
     await userEvent.clear(nameInput)
     await userEvent.type(nameInput, 'Renamed Key')
@@ -472,10 +472,10 @@ describe('KeysPage — EditKeyDialog for members', () => {
 })
 
 // ---------------------------------------------------------------------------
-// Tests: EditKeyDialog — org admin (editable limits)
+// Tests: key page - org admin (editable limits)
 // ---------------------------------------------------------------------------
 
-describe('KeysPage — EditKeyDialog for org admins', () => {
+describe('KeysPage - key page for org admins', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
@@ -495,7 +495,7 @@ describe('KeysPage — EditKeyDialog for org admins', () => {
     )
     renderKeysPage()
 
-    const dialog = await openEditDialogForKey('Prod Key')
+    const dialog = await openKeyPage('Prod Key')
 
     const rpmInput = within(dialog).getByLabelText(/requests per minute/i)
     await userEvent.clear(rpmInput)
@@ -525,7 +525,7 @@ describe('KeysPage — EditKeyDialog for org admins', () => {
     )
     renderKeysPage()
 
-    const dialog = await openEditDialogForKey('Prod Key')
+    const dialog = await openKeyPage('Prod Key')
     const tpmInput = within(dialog).getByLabelText(/tokens \/ minute/i)
     expect(tpmInput).toHaveValue(9000)
     await userEvent.clear(tpmInput)
@@ -554,7 +554,7 @@ describe('KeysPage — EditKeyDialog for org admins', () => {
     )
     renderKeysPage()
 
-    const dialog = await openEditDialogForKey('Prod Key')
+    const dialog = await openKeyPage('Prod Key')
     const tpmInput = within(dialog).getByLabelText(/tokens \/ minute/i)
     await userEvent.clear(tpmInput)
     await userEvent.type(tpmInput, '-1')
@@ -579,7 +579,7 @@ describe('KeysPage — EditKeyDialog for org admins', () => {
     )
     renderKeysPage()
 
-    const dialog = await openEditDialogForKey('Prod Key')
+    const dialog = await openKeyPage('Prod Key')
 
     const rpmInput = within(dialog).getByLabelText(/requests per minute/i)
     await userEvent.clear(rpmInput)
@@ -609,7 +609,7 @@ describe('KeysPage - the key that is shown once', () => {
     ])
     renderKeysPage()
 
-    const dialog = await openCreateDialog()
+    const dialog = await openCreatePage()
     await userEvent.type(within(dialog).getByLabelText(/^name$/i), 'Once')
     await userEvent.click(within(dialog).getByRole('button', { name: /create key/i }))
     expect(await screen.findByText('vl_uk_secret')).toBeInTheDocument()
@@ -636,12 +636,12 @@ describe('KeysPage - copying the new key without navigator.clipboard (plain HTTP
       ...defaultEntries(MOCK_ME_MEMBER),
     ])
     renderKeysPage()
-    const dialog = await openCreateDialog()
+    const dialog = await openCreatePage()
     await userEvent.type(within(dialog).getByLabelText(/^name$/i), 'Once')
     await userEvent.click(within(dialog).getByRole('button', { name: /create key/i }))
     await screen.findByText('vl_uk_secret')
     const created = getDialog(/key created/i)
-    await waitForDialogFocus(created)
+    await waitFor(() => expect(within(created).getByRole('button', { name: 'Copy Key' })).toHaveFocus())
     // userEvent installs its own clipboard, so it is removed after the typing.
     vi.stubGlobal('navigator', {})
     onTestFinished(() => void vi.unstubAllGlobals())

@@ -3,9 +3,9 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { ToastProvider } from '../hooks/useToast'
-import ModelsPage from './ModelsPage'
-import ModelsAccessTab from './ModelsAccessTab'
+import { ToastProvider } from '../../hooks/useToast'
+import ModelsAccessTab from '../ModelsAccessTab'
+import { openCreatePage, openModelPage, renderModels, singleModel } from './testHarness'
 
 interface MockModel {
   id: string
@@ -72,12 +72,14 @@ function setupFetch(entries: Entry[], captured?: Map<string, string>) {
       const url = typeof input === 'string' ? input : input.toString()
       const method = (init?.method ?? 'GET').toUpperCase()
       captured?.set(`${method}:${url}`, typeof init?.body === 'string' ? init.body : '')
+      const list = entries.find((e) => e.method === 'GET' && e.matcher('/api/v1/models?'))?.response
       const entry = entries.find((e) => e.matcher(url) && (!e.method || e.method === method))
+      const single = singleModel(method, url, list)
       return {
         ok: true,
         status: 200,
         statusText: 'OK',
-        json: () => Promise.resolve(entry ? entry.response : {}),
+        json: () => Promise.resolve(single ?? (entry ? entry.response : {})),
       }
     }),
   )
@@ -102,14 +104,6 @@ function wrap(ui: React.ReactElement) {
   )
 }
 
-async function openCreateDialog() {
-  await userEvent.click(screen.getAllByRole('button', { name: /add model/i })[0])
-  await waitFor(() => {
-    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true)
-  })
-  return screen.getByRole('dialog')
-}
-
 beforeEach(() => {
   vi.restoreAllMocks()
 })
@@ -117,7 +111,7 @@ beforeEach(() => {
 describe('Models page - pattern entries', () => {
   it('shows the pattern badge in the list only for pattern entries', async () => {
     setupFetch(modelEntries())
-    wrap(<ModelsPage />)
+    renderModels()
     const nameEl = await screen.findByText('claude-*')
     expect(within(nameEl.closest('tr') as HTMLElement).getByText('pattern')).toBeInTheDocument()
     const plain = (await screen.findByText('gpt-4o')).closest('tr') as HTMLElement
@@ -126,8 +120,8 @@ describe('Models page - pattern entries', () => {
 
   it('shows inline help only when the name ends with *', async () => {
     setupFetch(modelEntries())
-    wrap(<ModelsPage />)
-    const dialog = await openCreateDialog()
+    renderModels()
+    const dialog = await openCreatePage()
     const name = within(dialog).getByRole('textbox', { name: /^name$/i })
     await userEvent.type(name, 'gpt-5')
     expect(within(dialog).queryByText(/matches any model id starting with/i)).toBeNull()
@@ -140,8 +134,8 @@ describe('Models page - pattern entries', () => {
   it.each(['cl*ude', '*a*', 'a**'])('rejects invalid asterisk usage in %s', async (value) => {
     const captured = new Map<string, string>()
     setupFetch(modelEntries(), captured)
-    wrap(<ModelsPage />)
-    const dialog = await openCreateDialog()
+    renderModels()
+    const dialog = await openCreatePage()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), value)
     expect(within(dialog).getByText(/only a single '\*'/i)).toBeInTheDocument()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://x.test')
@@ -151,8 +145,8 @@ describe('Models page - pattern entries', () => {
 
   it('disables azure and bedrock providers for pattern names', async () => {
     setupFetch(modelEntries())
-    wrap(<ModelsPage />)
-    const dialog = await openCreateDialog()
+    renderModels()
+    const dialog = await openCreatePage()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-*')
     expect(within(dialog).getByText(/not available for azure and aws bedrock/i)).toBeInTheDocument()
     const combos = within(dialog).getAllByRole('combobox')
@@ -170,8 +164,8 @@ describe('Models page - pattern entries', () => {
       [{ matcher: (u) => u.endsWith('/api/v1/models'), method: 'POST', response: makeModel({ name: 'claude-*' }) }, ...modelEntries()],
       captured,
     )
-    wrap(<ModelsPage />)
-    const dialog = await openCreateDialog()
+    renderModels()
+    const dialog = await openCreatePage()
     expect(within(dialog).getByRole('textbox', { name: /aliases/i })).toBeInTheDocument()
     expect(within(dialog).queryByRole('textbox', { name: /probe model/i })).toBeNull()
 
@@ -196,10 +190,8 @@ describe('Models page - pattern entries', () => {
       [{ matcher: (u) => u.includes('/api/v1/models/model-9'), method: 'PATCH', response: legacy }, ...modelEntries([legacy])],
       captured,
     )
-    wrap(<ModelsPage />)
-    const row = (await screen.findByText('foo*bar')).closest('tr') as HTMLElement
-    await userEvent.click(within(row).getByTitle('Edit model'))
-    const dialog = await screen.findByRole('dialog')
+    renderModels()
+    const dialog = await openModelPage('foo*bar')
     expect(within(dialog).queryByText(/only a single/i)).toBeNull()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), '/x')
     await userEvent.click(within(dialog).getByRole('button', { name: /save/i }))
@@ -210,8 +202,8 @@ describe('Models page - pattern entries', () => {
 
   it('excludes pattern entries from the fallback select', async () => {
     setupFetch(modelEntries())
-    wrap(<ModelsPage />)
-    const dialog = await openCreateDialog()
+    renderModels()
+    const dialog = await openCreatePage()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'other')
     await userEvent.click(screen.getByRole('tab', { name: /load balanced/i }))
     const fallback = within(dialog)

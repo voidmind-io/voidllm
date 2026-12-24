@@ -21,6 +21,10 @@ interface MCPOAuthUserFieldsProps {
   onClientSecretChange: (value: string) => void
   onScopesChange: (value: string) => void
   clientIdError?: string
+  /** Opens Advanced from the start, for a prefilled client ID that a save would send. */
+  advancedInitiallyOpen?: boolean
+  /** Opens Advanced, where a removed secret has to be entered again. */
+  secretDropped?: boolean
   /** True when a client secret is already stored for the server being edited. */
   secretStored?: boolean
   disabled?: boolean
@@ -56,13 +60,18 @@ export function MCPOAuthUserFields({
   onClientSecretChange,
   onScopesChange,
   clientIdError,
+  advancedInitiallyOpen = false,
   secretStored,
+  secretDropped,
   disabled,
   onResetClient,
   resetPending,
   resetDisabled,
 }: MCPOAuthUserFieldsProps) {
-  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(advancedInitiallyOpen)
+  if (secretDropped && !advancedOpen) setAdvancedOpen(true)
+  // An error in the collapsed section must not stay hidden.
+  const showAdvanced = advancedOpen || !!clientIdError
   const [result, setResult] = useState<{ key: string; discovery: MCPOAuthDiscovery } | null>(null)
   const [checkError, setCheckError] = useState<{ key: string; message: string; issuer?: string; redirectUri?: string } | null>(null)
   // A check result only holds for the exact inputs it was run with.
@@ -73,6 +82,8 @@ export function MCPOAuthUserFields({
   }, [currentKey])
   const [resetOpen, setResetOpen] = useState(false)
   const check = useCheckMCPOAuth()
+  // An open confirmation closes when the reset is no longer allowed.
+  if (resetOpen && (disabled || resetDisabled)) setResetOpen(false)
 
   function handleCheck() {
     setResult(null)
@@ -137,13 +148,13 @@ export function MCPOAuthUserFields({
       <div>
         <button
           type="button"
-          onClick={() => setAdvancedOpen((v) => !v)}
-          aria-expanded={advancedOpen}
+          onClick={() => setAdvancedOpen(!showAdvanced)}
+          aria-expanded={showAdvanced}
           className="text-xs font-medium text-text-secondary hover:text-text-primary transition-colors"
         >
-          {advancedOpen ? 'Hide advanced' : 'Advanced'}
+          {showAdvanced ? 'Hide advanced' : 'Advanced'}
         </button>
-        {advancedOpen && (
+        {showAdvanced && (
           <div className="mt-3 space-y-4">
             <div>
               <Select
@@ -180,6 +191,8 @@ export function MCPOAuthUserFields({
             <Input
               label="Client Secret"
               type="password"
+              autoComplete="new-password"
+              data-secret
               value={clientSecret}
               onChange={(e) => onClientSecretChange(e.target.value)}
               placeholder={secretStored ? 'Leave empty to keep current' : 'Encrypted at rest, never shown again'}

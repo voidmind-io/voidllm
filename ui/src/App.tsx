@@ -16,7 +16,9 @@ import LoginPage from './pages/auth/LoginPage'
 import CallbackPage from './pages/auth/CallbackPage'
 import AcceptInvitePage from './pages/AcceptInvitePage'
 import DashboardPage from './pages/DashboardPage'
-import KeysPage from './pages/KeysPage'
+import KeysListPage from './pages/keys/KeysListPage'
+import KeyCreatePage from './pages/keys/KeyCreatePage'
+import KeyPage from './pages/keys/KeyPage'
 import TeamsPage from './pages/TeamsPage'
 import TeamDetailPage from './pages/TeamDetailPage'
 import TeamMembersTab from './pages/TeamMembersTab'
@@ -40,7 +42,9 @@ import OrgPrivacyReportPage from './pages/OrgPrivacyReportPage'
 import OrgDetailPrivacyReportPage from './pages/OrgDetailPrivacyReportPage'
 import SSOConfigPage from './pages/SSOConfigPage'
 import ServiceAccountsPage from './pages/ServiceAccountsPage'
-import ModelsPage from './pages/ModelsPage'
+import ModelsListPage from './pages/models/ModelsListPage'
+import ModelCreatePage from './pages/models/ModelCreatePage'
+import ModelPage from './pages/models/ModelPage'
 import ModelsAccessTab from './pages/ModelsAccessTab'
 import MCPAccessTab from './pages/MCPAccessTab'
 import SettingsPage from './pages/SettingsPage'
@@ -55,7 +59,9 @@ import AuditLogPage from './pages/AuditLogPage'
 import PlaygroundPage from './pages/PlaygroundPage'
 import NotFoundPage from './pages/NotFoundPage'
 import SystemUsersPage from './pages/SystemUsersPage'
-import MCPServersPage from './pages/MCPServersPage'
+import MCPServersListPage from './pages/mcp/MCPServersListPage'
+import MCPServerCreatePage from './pages/mcp/MCPServerCreatePage'
+import MCPServerPage from './pages/mcp/MCPServerPage'
 import { ToastProvider, useToast } from './hooks/useToast'
 import { Shell } from './components/layout/Shell'
 import { SessionScope } from './components/layout/SessionScope'
@@ -233,7 +239,9 @@ const routes = createRoutesFromElements(
     <Route element={<RequireAuth />}>
       <Route index element={<DashboardPage />} />
       <Route path="playground" element={<PlaygroundPage />} />
-      <Route path="keys" element={<KeysPage />} />
+      <Route path="keys" element={<KeysListPage />} />
+      <Route path="keys/new" element={<KeyCreatePage />} />
+      <Route path="keys/:keyId" element={<KeyPage />} />
       <Route path="teams" element={<TeamsPage />} />
       <Route path="teams/:teamId" element={<TeamDetailPage />}>
         <Route index element={<Navigate to="members" replace />} />
@@ -264,7 +272,9 @@ const routes = createRoutesFromElements(
           />
         }
       >
-        <Route path="models" element={<ModelsPage />} />
+        <Route path="models" element={<ModelsListPage />} />
+        <Route path="models/new" element={<ModelCreatePage />} />
+        <Route path="models/:modelId" element={<ModelPage />} />
       </Route>
       <Route path="usage" element={<UsageLayout />}>
         <Route index element={<UsageOverviewPage />} />
@@ -288,7 +298,9 @@ const routes = createRoutesFromElements(
       </Route>
       <Route path="orgs/:orgId/privacy/report" element={<OrgDetailPrivacyReportPage />} />
       <Route path="users" element={<SystemUsersPage />} />
-      <Route path="mcp-servers" element={<MCPServersPage />} />
+      <Route path="mcp-servers" element={<MCPServersListPage />} />
+      <Route path="mcp-servers/new" element={<MCPServerCreatePage />} />
+      <Route path="mcp-servers/:serverId" element={<MCPServerPage />} />
       <Route path="*" element={<NotFoundPage />} />
     </Route>
   </Route>,

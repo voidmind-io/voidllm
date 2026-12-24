@@ -33,7 +33,9 @@ vi.mock('./pages/auth/CallbackPage', () => page('callback'))
 vi.mock('./pages/AcceptInvitePage', () => page('invite'))
 vi.mock('./pages/DashboardPage', () => page('dashboard'))
 vi.mock('./pages/PlaygroundPage', () => page('playground'))
-vi.mock('./pages/KeysPage', () => page('keys'))
+vi.mock('./pages/keys/KeysListPage', () => page('keys'))
+vi.mock('./pages/keys/KeyCreatePage', () => page('key-create'))
+vi.mock('./pages/keys/KeyPage', () => page('key'))
 vi.mock('./pages/TeamsPage', () => page('teams'))
 vi.mock('./pages/TeamMembersTab', () => page('team-members'))
 vi.mock('./pages/TeamModelsTab', () => page('team-models'))
@@ -48,7 +50,9 @@ vi.mock('./pages/OrgAlertsTab', () => page('org-alerts'))
 vi.mock('./pages/OrgPrivacyTab', () => page('org-privacy'))
 vi.mock('./pages/OrgPrivacyReportPage', () => page('org-report'))
 vi.mock('./pages/ServiceAccountsPage', () => page('service-accounts'))
-vi.mock('./pages/ModelsPage', () => page('models'))
+vi.mock('./pages/models/ModelsListPage', () => page('models'))
+vi.mock('./pages/models/ModelCreatePage', () => page('model-create'))
+vi.mock('./pages/models/ModelPage', () => page('model'))
 vi.mock('./pages/usage/UsageOverviewPage', () => page('usage-overview'))
 vi.mock('./pages/usage/LLMUsagePage', () => page('usage-llm'))
 vi.mock('./pages/usage/MCPUsagePage', () => page('usage-mcp'))
@@ -66,7 +70,9 @@ vi.mock('./pages/OrgDetailAlertsTab', () => page('orgd-alerts'))
 vi.mock('./pages/OrgDetailPrivacyTab', () => page('orgd-privacy'))
 vi.mock('./pages/OrgDetailPrivacyReportPage', () => page('orgd-report'))
 vi.mock('./pages/SystemUsersPage', () => page('users'))
-vi.mock('./pages/MCPServersPage', () => page('mcp-servers'))
+vi.mock('./pages/mcp/MCPServersListPage', () => page('mcp-servers'))
+vi.mock('./pages/mcp/MCPServerCreatePage', () => page('mcp-server-create'))
+vi.mock('./pages/mcp/MCPServerPage', () => page('mcp-server'))
 vi.mock('./pages/NotFoundPage', () => page('not-found'))
 vi.mock('./pages/TeamDetailPage', () => layout('team-layout'))
 vi.mock('./pages/OrganizationPage', () => layout('org-layout'))
@@ -83,6 +89,8 @@ const ROUTES: [string, string, string?][] = [
   ['/invite/abc', '[invite]'],
   ['/playground', '[playground]'],
   ['/keys?a=1#sec', '[keys]'],
+  ['/keys/new', '[key-create]'],
+  ['/keys/k1', '[key]'],
   ['/teams', '[teams]'],
   ['/teams/t1', '[team-layout][team-members]', '/teams/t1/members'],
   ['/teams/t1/members', '[team-layout][team-members]'],
@@ -100,6 +108,8 @@ const ROUTES: [string, string, string?][] = [
   ['/org/privacy/report?range=30d', '[org-report]'],
   ['/service-accounts', '[service-accounts]'],
   ['/models', '[models]'],
+  ['/models/new', '[model-create]'],
+  ['/models/m1', '[model]'],
   ['/usage', '[usage-layout][usage-overview]'],
   ['/usage/llm', '[usage-layout][usage-llm]'],
   ['/usage/mcp', '[usage-layout][usage-mcp]'],
@@ -119,6 +129,8 @@ const ROUTES: [string, string, string?][] = [
   ['/orgs/o1/privacy/report', '[orgd-report]'],
   ['/users', '[users]'],
   ['/mcp-servers?oauth=success', '[mcp-servers]'],
+  ['/mcp-servers/new', '[mcp-server-create]'],
+  ['/mcp-servers/s1#tools', '[mcp-server]'],
   ['/nope', '[not-found]'],
 ]
 

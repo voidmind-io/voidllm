@@ -170,9 +170,42 @@ export function useOrgMCPServers(orgId: string) {
   })
 }
 
-export function useUpdateMCPServer() {
+/** Query key of one server. It starts with 'mcp-servers', so server mutations refresh it. */
+export const mcpServerQueryKey = (serverId: string) => ['mcp-servers', 'detail', serverId] as const
+
+export function useMCPServer(serverId: string) {
+  return useQuery({
+    queryKey: mcpServerQueryKey(serverId),
+    queryFn: ({ signal }) =>
+      apiClient<MCPServerResponse>(`/mcp-servers/${encodeURIComponent(serverId)}`, { signal }),
+    enabled: !!serverId,
+    // The read after a save must fail while offline, not wait with the form locked.
+    networkMode: 'always',
+  })
+}
+
+interface MutationOpts {
+  /** 'always' sends the request while offline, so it fails instead of waiting. */
+  networkMode?: 'always'
+}
+
+/** Creates a shared server at the endpoint of its scope. */
+export function useCreateMCPServer({ networkMode }: MutationOpts = {}) {
   const queryClient = useQueryClient()
   return useMutation({
+    networkMode,
+    mutationFn: ({ endpoint, params, timeoutMs }: { endpoint: string; params: CreateMCPServerParams; timeoutMs?: number }) =>
+      apiClient<MCPServerResponse>(endpoint, { method: 'POST', body: JSON.stringify(params), timeoutMs }),
+    onSuccess: () => {
+      invalidateMCPServerQueries(queryClient)
+    },
+  })
+}
+
+export function useUpdateMCPServer({ networkMode }: MutationOpts = {}) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    networkMode,
     mutationFn: ({ serverId, params, timeoutMs }: { serverId: string; params: UpdateMCPServerParams; timeoutMs?: number }) =>
       apiClient<MCPServerResponse>(`/mcp-servers/${serverId}`, {
         method: 'PATCH',
@@ -186,9 +219,10 @@ export function useUpdateMCPServer() {
   })
 }
 
-export function useDeleteMCPServer() {
+export function useDeleteMCPServer({ networkMode }: MutationOpts = {}) {
   const queryClient = useQueryClient()
   return useMutation({
+    networkMode,
     mutationFn: (serverId: string) =>
       apiClient<void>(`/mcp-servers/${serverId}`, { method: 'DELETE' }),
     onSuccess: () => {
@@ -233,10 +267,12 @@ export function useAddBlocklistEntry() {
         method: 'POST',
         body: JSON.stringify({ tool_name: toolName, reason: reason ?? '' }),
       }),
-    onSuccess: (_, vars) => {
-      queryClient.invalidateQueries({ queryKey: ['mcp-server-blocklist', vars.serverId] })
-      queryClient.invalidateQueries({ queryKey: ['mcp-server-tools', vars.serverId] })
-    },
+    // Returned, so that the change is pending until the tool list shows it.
+    onSuccess: (_, vars) =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['mcp-server-blocklist', vars.serverId] }),
+        queryClient.invalidateQueries({ queryKey: ['mcp-server-tools', vars.serverId] }),
+      ]),
   })
 }
 
@@ -247,10 +283,12 @@ export function useRemoveBlocklistEntry() {
       apiClient<void>(`/mcp-servers/${serverId}/blocklist?tool_name=${encodeURIComponent(toolName)}`, {
         method: 'DELETE',
       }),
-    onSuccess: (_, vars) => {
-      queryClient.invalidateQueries({ queryKey: ['mcp-server-blocklist', vars.serverId] })
-      queryClient.invalidateQueries({ queryKey: ['mcp-server-tools', vars.serverId] })
-    },
+    // Returned, so that the change is pending until the tool list shows it.
+    onSuccess: (_, vars) =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['mcp-server-blocklist', vars.serverId] }),
+        queryClient.invalidateQueries({ queryKey: ['mcp-server-tools', vars.serverId] }),
+      ]),
   })
 }
 
