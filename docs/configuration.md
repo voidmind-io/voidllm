@@ -983,7 +983,12 @@ License page and `GET /api/v1/license` (`redis_configured`, `redis_active`,
 `redis_status`, `redis_restart_required`) show the state. `redis_status` is
 `disabled`, `active`, `unlicensed`, `unreachable` (licensed, but Redis did not
 answer at startup) or `config_error` (invalid URL). If the license that enabled
-Redis ends while the process runs, a restart is needed to stop using it.
+Redis ends while the process runs, a restart is needed to stop using it. If
+Redis did not answer at startup, only the shared budgets use it once it is
+reachable, and they stop using it as soon as the license ends, without a
+restart. Everything else that uses Redis (rate limits and cache
+invalidation) needs a restart once Redis is reachable, although
+`redis_restart_required` stays `false` then.
 
 Multi-instance is part of the Enterprise plan. A license is entitled to Redis
 when it carries `multi_instance`, `sso_oidc` or `audit_logs`; the latter two
@@ -1008,7 +1013,7 @@ A single Redis endpoint is required. Redis Cluster is not supported, because bud
 
 **Shared budgets.** Each instance writes its own totals (tokens and cost per scope and window) to Redis every 250ms, and every 30s all of them again. A budget check adds up the totals of all instances in one round trip and only reads the budgets that are actually set. Totals of a stopped instance keep counting until their window ends. In addition, every instance reads the usage all instances have stored in the database every 60 seconds and enforces the larger of the two views. Usage recorded on one instance is normally visible on the others within a fraction of a second; if Redis loses its data or cannot be reached, within about one minute (the 60-second database refresh plus `settings.usage.flush_interval`). Usage events the usage logger dropped (`drop_on_full`) never reach the database, so they are missing from that view and from the counters after a restart.
 
-**When Redis is unavailable.** Requests are not rejected because of Redis. Each instance keeps enforcing with its local counters and the database view described above, and tries Redis again once per second. When Redis answers again, each instance writes all its totals back, so nothing has to be reset by hand. Redis being down at startup does not prevent startup. Failures are counted in `voidllm_budget_backend_errors_total`, and the switch to local enforcement and back is logged once each.
+**When Redis is unavailable.** Requests are not rejected because of Redis. Each instance keeps enforcing with its local counters and the database view described above, and tries Redis again once per second. When Redis answers again, each instance writes all its totals back, so nothing has to be reset by hand. An instance that reached Redis only after startup stops using it when the license ends; it then keeps counting the totals it last read until their window ends, so a budget that was used up stays used up. Redis being down at startup does not prevent startup. Failures are counted in `voidllm_budget_backend_errors_total`, and the switch to local enforcement and back is logged once each.
 
 ### Audit Logging (Enterprise)
 

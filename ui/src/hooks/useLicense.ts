@@ -29,6 +29,7 @@ export interface LicenseInfo {
   days_left?: number         // whole days remaining (rounded; derive display text from expires_at)
   expired?: boolean          // true if a license has expired
   expired_trial?: boolean    // true if the expired license was a trial
+  trial_used?: boolean       // true if a trial has ever ended on this installation, also after a restart
   restart_required?: boolean // true if a restart is needed to finish a license change
   redis_configured?: boolean // true if Redis is enabled in the server config
   redis_active?: boolean // true if this instance is connected to Redis
