@@ -15,11 +15,15 @@ type MCPServerManageFilter struct {
 	OrgID string
 	// UserID is the calling user. It selects the caller's own personal servers
 	// (active and inactive) and, without OrgManager, the active servers of the
-	// teams the user is a member of. Empty selects neither.
+	// teams the user is a member of (see BoundTeamID). Empty selects neither.
 	UserID string
 	// OrgManager includes inactive org servers and every team server of the
 	// organization, active and inactive.
 	OrgManager bool
+	// BoundTeamID is the team the calling key is bound to. When set, the
+	// active team servers are those of this team only, whatever other teams
+	// the user belongs to. It is ignored when OrgManager is set.
+	BoundTeamID string
 	// AdminTeamIDs lists the teams whose servers are included even when
 	// inactive. It is ignored when OrgManager is set.
 	AdminTeamIDs []string
@@ -29,7 +33,8 @@ type MCPServerManageFilter struct {
 
 // ListMCPServersForManagement returns the MCP servers selected by f, ordered by
 // alias. Deleted servers and servers of deleted organizations or teams are
-// never returned, and neither is another user's personal server.
+// never returned, and neither is another user's personal server or a team
+// server whose organization is not that of its team.
 func (d *DB) ListMCPServersForManagement(ctx context.Context, f MCPServerManageFilter) ([]MCPServer, error) {
 	var args []any
 	// param registers v and returns its placeholder. Calls must appear in the
@@ -57,11 +62,14 @@ func (d *DB) ListMCPServersForManagement(ctx context.Context, f MCPServerManageF
 		}
 
 		teamScope := func() string {
-			return "org_id = " + param(f.OrgID) + " AND team_id IS NOT NULL AND owner_user_id IS NULL"
+			return "org_id = " + param(f.OrgID) + " AND owner_user_id IS NULL" +
+				" AND team_id IN (SELECT id FROM teams WHERE org_id = " + param(f.OrgID) + ")"
 		}
 		switch {
 		case f.OrgManager:
 			scopes = append(scopes, "("+teamScope()+")")
+		case f.UserID != "" && f.BoundTeamID != "":
+			scopes = append(scopes, "("+teamScope()+" AND is_active = 1 AND team_id = "+param(f.BoundTeamID)+")")
 		case f.UserID != "":
 			scopes = append(scopes, "("+teamScope()+" AND is_active = 1"+
 				" AND team_id IN (SELECT team_id FROM team_memberships WHERE user_id = "+param(f.UserID)+"))")

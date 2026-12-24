@@ -173,7 +173,7 @@ func TestMCPServerDetail_TeamMember(t *testing.T) {
 	}{
 		{"member", "a1-on", 200}, {"member", "a1-off", 403}, {"member", "a2-on", 403},
 		{"member-a1", "a1-off", 403}, {"teamadmin", "a1-off", 200}, {"teamadmin", "a2-on", 200},
-		{"teamadmin", "a2-off", 403}, {"bound-a2", "a1-on", 200}, {"bound-a2", "a1-off", 403},
+		{"teamadmin", "a2-off", 403}, {"bound-a2", "a1-on", 403}, {"bound-a2", "a1-off", 403},
 		{"bound-a2", "a2-off", 200}, {"noteam", "a1-on", 403}, {"outsider", "a1-on", 403},
 		{"member", "b1-on", 403},
 	}

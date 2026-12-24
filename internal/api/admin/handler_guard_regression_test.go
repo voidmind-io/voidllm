@@ -654,12 +654,6 @@ func TestGuard_RefusedToolEndpointsFetchNothing(t *testing.T) {
 			member := addTestKey(t, keyCache, auth.RoleMember, org.ID)
 			sysAdmin := addTestKey(t, keyCache, auth.RoleSystemAdmin, org.ID)
 			s := mustCreateGlobalMCPServer(t, database, "G", "guard-f-g")
-			// Members may list the tools of an active global server, so the
-			// refused case needs an inactive one.
-			inactive := false
-			if _, err := database.UpdateMCPServer(context.Background(), s.ID, db.UpdateMCPServerParams{IsActive: &inactive}); err != nil {
-				t.Fatalf("deactivate server: %v", err)
-			}
 			url := strings.Replace(tc.path, "%s", s.ID, 1)
 
 			status, body := guardDo(t, app, tc.method, url, member, nil)

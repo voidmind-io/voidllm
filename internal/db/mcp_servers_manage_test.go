@@ -43,8 +43,10 @@ func TestListMCPServersForManagement(t *testing.T) {
 			return u.ID
 		}
 		me, you := mkUser("me@example.com", org.ID), mkUser("you@example.com", org.ID)
-		if _, err := d.CreateTeamMembership(ctx, CreateTeamMembershipParams{TeamID: team1, UserID: me, Role: "member"}); err != nil {
-			t.Fatalf("CreateTeamMembership: %v", err)
+		for _, teamID := range []string{team1, team2} {
+			if _, err := d.CreateTeamMembership(ctx, CreateTeamMembershipParams{TeamID: teamID, UserID: me, Role: "member"}); err != nil {
+				t.Fatalf("CreateTeamMembership: %v", err)
+			}
 		}
 
 		mk := func(alias string, orgID, teamID, ownerID *string, active bool) {
@@ -75,6 +77,8 @@ func TestListMCPServersForManagement(t *testing.T) {
 			mk("other"+suffix, &other.ID, nil, nil, active)
 			mk("otherteam"+suffix, &other.ID, &otherTeam, nil, active)
 		}
+		// An inconsistent row: the team belongs to another org than the server.
+		mk("crossed-on", &org.ID, &otherTeam, nil, true)
 		mk("goneteam-on", &org.ID, &gone, nil, true)
 		if _, err := d.SQL().ExecContext(ctx,
 			"UPDATE teams SET deleted_at = CURRENT_TIMESTAMP WHERE id = "+d.Dialect().Placeholder(1), gone); err != nil {
@@ -90,9 +94,13 @@ func TestListMCPServersForManagement(t *testing.T) {
 			{"global with inactive", MCPServerManageFilter{InactiveGlobal: true}, []string{"global-off", "global-on"}},
 			{"no user", MCPServerManageFilter{OrgID: org.ID}, []string{"global-on", "org-on"}},
 			{"team member", MCPServerManageFilter{OrgID: org.ID, UserID: me},
+				[]string{"global-on", "mine-off", "mine-on", "org-on", "team1-on", "team2-on"}},
+			{"key bound to one of two teams", MCPServerManageFilter{OrgID: org.ID, UserID: me, BoundTeamID: team1},
 				[]string{"global-on", "mine-off", "mine-on", "org-on", "team1-on"}},
+			{"other org", MCPServerManageFilter{OrgID: other.ID, OrgManager: true},
+				[]string{"global-on", "other-off", "other-on", "otherteam-off", "otherteam-on"}},
 			{"team admin", MCPServerManageFilter{OrgID: org.ID, UserID: me, AdminTeamIDs: []string{team1}},
-				[]string{"global-on", "mine-off", "mine-on", "org-on", "team1-off", "team1-on"}},
+				[]string{"global-on", "mine-off", "mine-on", "org-on", "team1-off", "team1-on", "team2-on"}},
 			{"two admin teams", MCPServerManageFilter{OrgID: org.ID, UserID: me, AdminTeamIDs: []string{team1, team2}},
 				[]string{"global-on", "mine-off", "mine-on", "org-on", "team1-off", "team1-on", "team2-off", "team2-on"}},
 			{"admin team of another org", MCPServerManageFilter{OrgID: org.ID, UserID: you, AdminTeamIDs: []string{otherTeam, gone}},
