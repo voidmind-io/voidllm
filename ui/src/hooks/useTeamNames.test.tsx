@@ -2,12 +2,12 @@ import { renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { useTeamNames } from './usePIIPolicy'
+import { useTeamNames } from './useTeams'
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('useTeamNames', () => {
-  it('stops paging when the server keeps offering more', async () => {
+  it('stops after twenty pages when the server keeps offering more', async () => {
     const fetch = vi.fn(async () => ({
       ok: true,
       status: 200,
@@ -21,6 +21,6 @@ describe('useTeamNames', () => {
     )
     const { result } = renderHook(() => useTeamNames('o1', true), { wrapper })
     await waitFor(() => expect(result.current.data).toEqual({ t1: 'T' }))
-    expect(fetch).toHaveBeenCalledTimes(50)
+    expect(fetch).toHaveBeenCalledTimes(20)
   })
 })

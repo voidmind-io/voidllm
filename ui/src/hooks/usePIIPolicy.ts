@@ -146,32 +146,3 @@ export function usePIIStats(
     staleTime: 60_000,
   })
 }
-
-/** Bounds the pagination so a misbehaving cursor cannot loop forever. */
-const MAX_TEAM_PAGES = 50
-
-/** Team id to name for the org's teams, to label statistics groups. */
-export function useTeamNames(orgId: string, enabled: boolean) {
-  return useQuery({
-    queryKey: ['teams', orgId, 'names'],
-    queryFn: async ({ signal }) => {
-      const names: Record<string, string> = {}
-      let cursor: string | undefined
-      for (let i = 0; i < MAX_TEAM_PAGES; i++) {
-        const params = new URLSearchParams({ limit: '100' })
-        if (cursor) params.set('cursor', cursor)
-        const page = await apiClient<{
-          data: { id: string; name: string }[]
-          has_more: boolean
-          next_cursor?: string
-        }>(`/orgs/${orgId}/teams?${params.toString()}`, { signal })
-        for (const team of page.data) names[team.id] = team.name
-        cursor = page.has_more ? page.next_cursor : undefined
-        if (!cursor) break
-      }
-      return names
-    },
-    enabled: enabled && !!orgId,
-    staleTime: 60_000,
-  })
-}
