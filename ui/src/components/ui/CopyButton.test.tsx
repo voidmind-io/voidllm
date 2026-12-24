@@ -201,3 +201,17 @@ describe('CopyButton without navigator.clipboard (plain HTTP)', () => {
     expect(screen.queryByText('Copied!')).not.toBeInTheDocument()
   })
 })
+
+describe('CopyButton when navigator.clipboard refuses (HTTPS)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: () => Promise.reject(new Error('denied')) } })
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('shows the failure when the copy command is refused too', async () => {
+    stubCopyCommand(false)
+    render(<CopyButton text="vl_uk_once" />)
+    fireEvent.click(screen.getByRole('button'))
+    expect(await screen.findByText('Copy failed, copy manually')).toBeInTheDocument()
+  })
+})
