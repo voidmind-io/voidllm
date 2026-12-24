@@ -197,7 +197,8 @@ export function buildPatch(values: ServerValues, server: MCPServerResponse): Upd
       params.oauth_token_url = values.tokenUrl.trim()
     }
     if (values.clientId.trim() !== (server.oauth_client_id ?? '')) {
-      params.oauth_client_id = values.clientId.trim() || undefined
+      // An empty string is sent on purpose: it clears the stored value.
+      params.oauth_client_id = values.clientId.trim()
     }
     if (values.clientSecret.trim()) {
       params.oauth_client_secret = values.clientSecret.trim()
@@ -205,7 +206,7 @@ export function buildPatch(values: ServerValues, server: MCPServerResponse): Upd
       params.oauth_token_url = values.tokenUrl.trim()
     }
     if (values.scopes.trim() !== (server.oauth_scopes ?? '')) {
-      params.oauth_scopes = values.scopes.trim() || undefined
+      params.oauth_scopes = values.scopes.trim()
     }
   }
   if (authType === 'oauth_user') {

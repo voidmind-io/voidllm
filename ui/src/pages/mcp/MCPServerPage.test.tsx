@@ -281,6 +281,42 @@ describe('a typed secret stays with its auth type', () => {
     expect(JSON.stringify(backend.writes[0].body)).not.toContain('shared-secret')
   })
 
+  it('shows a client ID kept from client credentials before it is sent', async () => {
+    const backend = serve({
+      caller: orgAdmin,
+      servers: [mcpServer({ auth_type: 'oauth', oauth_client_id: 'old-client', oauth_token_url: 'https://idp.example/token' })],
+    })
+    renderMCP('/mcp-servers/s1')
+    await loaded()
+    await tab(/each user/i)
+    expect(screen.getByRole('button', { name: /hide advanced/i })).toHaveAttribute('aria-expanded', 'true')
+    expect(box(/client id/i)).toHaveValue('old-client')
+    await click(/save changes/i)
+    await waitFor(() => expect(backend.writes).toHaveLength(1))
+    expect(backend.writes[0].body).toEqual({ auth_type: 'oauth_user', oauth_client_id: 'old-client' })
+  })
+
+  it('clears the client ID and scopes of client credentials with empty strings', async () => {
+    const backend = serve({
+      caller: orgAdmin,
+      servers: [
+        mcpServer({
+          auth_type: 'oauth',
+          oauth_client_id: 'cid',
+          oauth_scopes: 'read',
+          oauth_token_url: 'https://idp.example/token',
+        }),
+      ],
+    })
+    renderMCP('/mcp-servers/s1')
+    await loaded()
+    type(box(/client id/i), '')
+    type(box(/scopes/i), '')
+    await click(/save changes/i)
+    await waitFor(() => expect(backend.writes).toHaveLength(1))
+    expect(backend.writes[0].body).toEqual({ oauth_client_id: '', oauth_scopes: '' })
+  })
+
   it('is dropped on the create page too', async () => {
     const backend = serve({ caller: orgAdmin, servers: [] })
     renderMCP('/mcp-servers/new')

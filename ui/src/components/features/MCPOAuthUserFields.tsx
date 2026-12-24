@@ -21,6 +21,8 @@ interface MCPOAuthUserFieldsProps {
   onClientSecretChange: (value: string) => void
   onScopesChange: (value: string) => void
   clientIdError?: string
+  /** Opens Advanced from the start, for a prefilled client ID that a save would send. */
+  advancedInitiallyOpen?: boolean
   /** True when a client secret is already stored for the server being edited. */
   secretStored?: boolean
   disabled?: boolean
@@ -56,13 +58,14 @@ export function MCPOAuthUserFields({
   onClientSecretChange,
   onScopesChange,
   clientIdError,
+  advancedInitiallyOpen = false,
   secretStored,
   disabled,
   onResetClient,
   resetPending,
   resetDisabled,
 }: MCPOAuthUserFieldsProps) {
-  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(advancedInitiallyOpen)
   // An error in the collapsed section must not stay hidden.
   const showAdvanced = advancedOpen || !!clientIdError
   const [result, setResult] = useState<{ key: string; discovery: MCPOAuthDiscovery } | null>(null)

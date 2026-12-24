@@ -201,6 +201,8 @@ export function AuthFields({
           onClientSecretChange={(v) => set('clientSecret', v)}
           onScopesChange={(v) => set('scopes', v)}
           clientIdError={errors.oauth_client_id}
+          // A client ID kept from another auth type is sent with the save, so it must be on screen.
+          advancedInitiallyOpen={!!server && server.auth_type !== 'oauth_user' && values.clientId.trim() !== ''}
           secretStored={server?.has_oauth_client_secret === true}
           disabled={disabled}
           onResetClient={reset?.run}
