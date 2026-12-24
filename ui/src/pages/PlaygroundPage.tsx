@@ -16,6 +16,7 @@ import TabSwitcher from '../components/ui/TabSwitcher'
 import apiClient from '../api/client'
 import { requestToken, sessionToken } from '../lib/session'
 import { cn } from '../lib/utils'
+import { localId } from '../lib/localId'
 import {
   ACCEPTED_ATTACHMENT_TYPES,
   MAX_ATTACHMENTS_PER_MESSAGE,
@@ -719,7 +720,7 @@ export default function PlaygroundPage() {
     if (preparingRef.current > 0) return
 
     const userMessage: ChatMessage = {
-      id: crypto.randomUUID(),
+      id: localId(),
       role: 'user',
       content: message.trim(),
       ...(attachments.length > 0 ? { attachments } : {}),
@@ -818,7 +819,7 @@ export default function PlaygroundPage() {
 
         const decoder = new TextDecoder()
         let buffer = ''
-        const assistantId = crypto.randomUUID()
+        const assistantId = localId()
 
         // Add an empty assistant message that will be filled by deltas
         setChatHistory((prev) => [
@@ -908,7 +909,7 @@ export default function PlaygroundPage() {
         const assistantContent = data.choices?.[0]?.message?.content ?? ''
         setChatHistory((prev) => [
           ...prev,
-          { id: crypto.randomUUID(), role: 'assistant', content: assistantContent },
+          { id: localId(), role: 'assistant', content: assistantContent },
         ])
 
         if (data.usage) {

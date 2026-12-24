@@ -318,3 +318,22 @@ describe('Portal', () => {
     expect(screen.getByText('Portal test')).toBeInTheDocument()
   })
 })
+
+describe('useToast without crypto.randomUUID (plain HTTP)', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('shows several notifications and dismisses only the chosen one', () => {
+    vi.stubGlobal('crypto', {})
+    const { result } = renderHook(() => useToast(), { wrapper })
+    act(() => {
+      result.current.toast({ variant: 'error', message: 'first' })
+    })
+    let second = ''
+    act(() => {
+      second = result.current.toast({ variant: 'error', message: 'second' })
+    })
+    act(() => result.current.dismiss(second))
+    expect(screen.getByText('first')).toBeInTheDocument()
+    expect(screen.queryByText('second')).not.toBeInTheDocument()
+  })
+})

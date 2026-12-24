@@ -2,21 +2,27 @@ import { useState } from 'react'
 import { CODE_MODE_OFF_MESSAGE, useCodeModeState } from '../../hooks/useMCPServers'
 import type { MCPServerResponse } from '../../hooks/useMCPServers'
 import { useToast } from '../../hooks/useToast'
+import { copyText } from '../../lib/clipboard'
 import { cn } from '../../lib/utils'
 import { IconChevronDown, IconCopy } from './icons'
 
 interface ClientConfigSnippetProps {
   label: string | null
   config: string
-  onCopy: () => void
 }
 
-function ClientConfigSnippet({ label, config, onCopy }: ClientConfigSnippetProps) {
-  function handleCopy() {
-    navigator.clipboard.writeText(config).then(onCopy).catch(() => {
-      /* clipboard unavailable, fail silently */
-    })
+function useCopyConfig() {
+  const { toast } = useToast()
+  return (config: string) => {
+    copyText(config).then(
+      () => toast({ variant: 'success', message: 'Copied to clipboard' }),
+      () => toast({ variant: 'error', message: 'Could not copy. Open Client Config and copy the text manually.' }),
+    )
   }
+}
+
+function ClientConfigSnippet({ label, config }: ClientConfigSnippetProps) {
+  const copyConfig = useCopyConfig()
 
   return (
     <div className="space-y-1">
@@ -29,7 +35,7 @@ function ClientConfigSnippet({ label, config, onCopy }: ClientConfigSnippetProps
         </pre>
         <button
           type="button"
-          onClick={handleCopy}
+          onClick={() => copyConfig(config)}
           className="absolute top-2 right-2 p-1.5 rounded-md text-text-tertiary hover:text-text-primary hover:bg-bg-primary/60 transition-colors opacity-0 group-hover:opacity-100 focus:opacity-100"
           aria-label="Copy config to clipboard"
         >
@@ -65,13 +71,10 @@ export function ClientConfig({ server }: { server: MCPServerResponse }) {
   const [configFormat, setConfigFormat] = useState<MCPConfigFormat>('claude-code')
   const codeModeState = useCodeModeState()
   const codeModeOff = codeModeState === 'off'
-  const { toast } = useToast()
+  const copyConfig = useCopyConfig()
 
   function handleCopyConfig(isCodeMode?: boolean) {
-    const config = generateMCPConfig(server.alias, isCodeMode === true, configFormat)
-    navigator.clipboard.writeText(config).then(() => {
-      toast({ variant: 'success', message: 'Copied to clipboard' })
-    }).catch(() => {})
+    copyConfig(generateMCPConfig(server.alias, isCodeMode === true, configFormat))
   }
 
   return (
@@ -134,13 +137,11 @@ export function ClientConfig({ server }: { server: MCPServerResponse }) {
           <ClientConfigSnippet
             label={null}
             config={generateMCPConfig(server.alias, false, configFormat)}
-            onCopy={() => toast({ variant: 'success', message: 'Copied to clipboard' })}
           />
           {server.alias === 'voidllm' && codeModeState === 'on' && (
             <ClientConfigSnippet
               label="Code Mode (all tools)"
               config={generateMCPConfig(server.alias, true, configFormat)}
-              onCopy={() => toast({ variant: 'success', message: 'Copied to clipboard' })}
             />
           )}
           {server.alias === 'voidllm' && codeModeOff && (

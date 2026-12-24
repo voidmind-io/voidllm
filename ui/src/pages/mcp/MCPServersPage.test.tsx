@@ -1,7 +1,8 @@
 import { screen, waitFor, within, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { openCreatePage, openServerPage, renderMCP, singleServer } from './testHarness'
+import { stubCopyCommand } from '../../test/insecureContext'
 
 // ---------------------------------------------------------------------------
 // Types used in mocks (mirror the production types)
@@ -834,5 +835,38 @@ describe('MCPServersPage - instance Code Mode state', () => {
     expect(screen.queryByText('Code Mode (all tools)')).not.toBeInTheDocument()
     expect(screen.queryByTitle('Copy Code Mode config')).not.toBeInTheDocument()
     expect(screen.getByText(/Code Mode config unavailable/)).toBeInTheDocument()
+  })
+})
+
+describe('MCPServersPage client config without navigator.clipboard (plain HTTP)', () => {
+  beforeEach(() => vi.restoreAllMocks())
+
+  async function openConfig() {
+    setupFetchMock([{ matcher: (u) => u.includes('/tools'), response: [] }, ...defaultEntries()])
+    renderMCPServersPage()
+    await openServerPage('GitHub MCP')
+    await userEvent.click(await screen.findByRole('button', { name: /client config/i }))
+    // userEvent installs its own clipboard, so it is removed after the clicks.
+    vi.stubGlobal('navigator', {})
+    onTestFinished(() => void vi.unstubAllGlobals())
+  }
+
+  it.each(['Copy config to clipboard', 'snippet'])('copies and confirms (%s)', async (which) => {
+    await openConfig()
+    const command = stubCopyCommand()
+    fireEvent.click(
+      which === 'snippet'
+        ? screen.getByRole('button', { name: 'Copy config to clipboard' })
+        : screen.getByTitle(which),
+    )
+    expect(await screen.findByText('Copied to clipboard')).toBeInTheDocument()
+    expect(command.copied[0]).toContain('github-mcp')
+  })
+
+  it('reports a failed copy', async () => {
+    await openConfig()
+    stubCopyCommand(false)
+    fireEvent.click(screen.getByTitle('Copy config to clipboard'))
+    expect(await screen.findByText(/Could not copy/)).toBeInTheDocument()
   })
 })
