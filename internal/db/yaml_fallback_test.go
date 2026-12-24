@@ -30,7 +30,7 @@ func TestSyncYAMLModels_Fallback(t *testing.T) {
 	}
 	check := func(step string) {
 		t.Helper()
-		if err := d.SyncYAMLModels(ctx, models, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, models, key, slog.Default()); err != nil {
 			t.Fatalf("%s: SyncYAMLModels: %v", step, err)
 		}
 		target, err := d.GetModelByName(ctx, "b")
@@ -77,7 +77,7 @@ func TestSyncYAMLModels_FallbackKeepsStoredAndSkips(t *testing.T) {
 	sync := func() {
 		t.Helper()
 		logs.Reset()
-		if err := d.SyncYAMLModels(ctx, models, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, models, key, slog.Default()); err != nil {
 			t.Fatalf("SyncYAMLModels: %v", err)
 		}
 	}
@@ -174,7 +174,7 @@ func TestSyncYAMLModels_FallbacksConcurrently(t *testing.T) {
 		{Name: "a", Provider: "openai", Fallback: "b"},
 		{Name: "b", Provider: "openai"},
 	}
-	if err := first.SyncYAMLModels(ctx, models, make([]byte, 32)); err != nil {
+	if err := first.SyncYAMLModels(ctx, models, make([]byte, 32), slog.Default()); err != nil {
 		t.Fatalf("SyncYAMLModels: %v", err)
 	}
 

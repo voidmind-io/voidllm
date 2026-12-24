@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/config"
@@ -129,7 +130,7 @@ func TestFunctionalProbe_SyncYAMLModels(t *testing.T) {
 				},
 			},
 		}
-		if err := d.SyncYAMLModels(ctx, yaml, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, yaml, key, slog.Default()); err != nil {
 			t.Fatalf("SyncYAMLModels: %v", err)
 		}
 
@@ -171,7 +172,7 @@ func TestFunctionalProbe_SyncYAMLModels(t *testing.T) {
 		yaml[1].FunctionalProbe = nil
 		yaml[1].Deployments[0].FunctionalProbe = nil
 		yaml[1].Deployments[1].FunctionalProbe = probePtr(true)
-		if err := d.SyncYAMLModels(ctx, yaml, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, yaml, key, slog.Default()); err != nil {
 			t.Fatalf("SyncYAMLModels resync: %v", err)
 		}
 		check("resync", nil, nil, nil, probePtr(true))

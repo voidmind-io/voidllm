@@ -19,6 +19,9 @@ type DB struct {
 	// right after the admin count and before the write, so a test can force
 	// concurrent changes to overlap there.
 	guardWindowHook func()
+	// yamlWindowHook, when set by a test, runs inside the transaction of the
+	// YAML sync between the read and the write of a row.
+	yamlWindowHook func()
 }
 
 // Open opens and configures a database connection from cfg.

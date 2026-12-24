@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/config"
@@ -52,7 +53,7 @@ func TestProbeModel_RoundTripAndYAMLSync(t *testing.T) {
 		yaml := []config.ModelConfig{{
 			Name: "pm-yaml-*", Match: "prefix", Provider: "openai", BaseURL: "https://api.openai.com/v1", ProbeModel: "pm-yaml-mini",
 		}}
-		if err := d.SyncYAMLModels(ctx, yaml, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, yaml, key, slog.Default()); err != nil {
 			t.Fatalf("SyncYAMLModels: %v", err)
 		}
 		id, err := d.GetModelIDByName(ctx, "pm-yaml-*")
@@ -67,7 +68,7 @@ func TestProbeModel_RoundTripAndYAMLSync(t *testing.T) {
 			t.Errorf("synced ProbeModel = %q", got.ProbeModel)
 		}
 		yaml[0].ProbeModel = ""
-		if err := d.SyncYAMLModels(ctx, yaml, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, yaml, key, slog.Default()); err != nil {
 			t.Fatalf("SyncYAMLModels resync: %v", err)
 		}
 		got, err = d.GetModel(ctx, id)
