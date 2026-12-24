@@ -10839,6 +10839,10 @@ const docTemplate = `{
                     "description": "GCPProject is the Google Cloud project ID. Non-empty only for provider \"vertex\".",
                     "type": "string"
                 },
+                "has_api_key": {
+                    "description": "HasAPIKey is true when an upstream API key is stored for the deployment.",
+                    "type": "boolean"
+                },
                 "id": {
                     "type": "string"
                 },
@@ -11567,6 +11571,10 @@ const docTemplate = `{
                 "gcp_project": {
                     "description": "GCPProject is the Google Cloud project ID. Non-empty only for provider \"vertex\".",
                     "type": "string"
+                },
+                "has_api_key": {
+                    "description": "HasAPIKey is true when an upstream API key is stored for the model. The\nkey itself is never returned.",
+                    "type": "boolean"
                 },
                 "id": {
                     "type": "string"

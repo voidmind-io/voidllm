@@ -58,11 +58,13 @@ type Deployment struct {
 
 // CreateDeploymentParams holds the input for creating a deployment.
 type CreateDeploymentParams struct {
-	ModelID         string
-	Name            string
-	Provider        string
-	BaseURL         string
-	APIKeyEncrypted *string
+	ModelID  string
+	Name     string
+	Provider string
+	BaseURL  string
+	// SealAPIKey, when non-nil, encrypts the upstream API key of the new
+	// deployment.
+	SealAPIKey      KeySealer
 	AzureDeployment string
 	AzureAPIVersion string
 	// GCPProject is the Google Cloud project ID. Required when Provider is "vertex".
@@ -156,6 +158,11 @@ func (d *DB) CreateDeployment(ctx context.Context, params CreateDeploymentParams
 		weight = 1
 	}
 
+	apiKeyEncrypted, err := params.SealAPIKey.seal(id.String())
+	if err != nil {
+		return nil, fmt.Errorf("create deployment: %w", err)
+	}
+
 	p := d.dialect.Placeholder
 	insertQuery := "INSERT INTO model_deployments " +
 		"(id, model_id, name, provider, base_url, api_key_encrypted, " +
@@ -179,7 +186,7 @@ func (d *DB) CreateDeployment(ctx context.Context, params CreateDeploymentParams
 			params.Name,
 			params.Provider,
 			params.BaseURL,
-			params.APIKeyEncrypted,
+			apiKeyEncrypted,
 			params.AzureDeployment,
 			params.AzureAPIVersion,
 			params.GCPProject,

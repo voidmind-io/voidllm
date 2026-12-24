@@ -1134,6 +1134,10 @@ definitions:
         description: GCPProject is the Google Cloud project ID. Non-empty only for
           provider "vertex".
         type: string
+      has_api_key:
+        description: HasAPIKey is true when an upstream API key is stored for the
+          deployment.
+        type: boolean
       id:
         type: string
       is_active:
@@ -1763,6 +1767,11 @@ definitions:
         description: GCPProject is the Google Cloud project ID. Non-empty only for
           provider "vertex".
         type: string
+      has_api_key:
+        description: |-
+          HasAPIKey is true when an upstream API key is stored for the model. The
+          key itself is never returned.
+        type: boolean
       id:
         type: string
       input_price_per_1m:

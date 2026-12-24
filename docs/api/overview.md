@@ -207,9 +207,11 @@ Rotating a key carries its daily and monthly token and cost budget over to the n
 
 #### Stored upstream API keys
 
+Upstream API keys are never returned. Every model and deployment object in these responses, including the deployments nested in a model, has a boolean `has_api_key` that says whether a key is stored. A model or deployment created with an `api_key` is stored together with it: if the request fails, nothing is created and it can be repeated.
+
 A stored upstream API key belongs to the provider and server it was entered for. The API key has to be entered again when the provider or server changes.
 
-This applies to `PATCH` on a model and on a deployment. The server is the scheme, host and port of `base_url`; the default ports 80 and 443 are filled in and the host is compared without regard to case. For Bedrock with an empty `base_url` the `region` selects the server. A change of path or query keeps the key, as does a change of the Azure deployment name or API version, or of the Vertex project or location.
+This applies to `PATCH` on a model and on a deployment. The server is the scheme, host and port of `base_url`; the default ports 80 and 443 are filled in, leading zeros of a port are ignored, and the host is compared without regard to case (the zone of an IPv6 address is case sensitive). For Bedrock with an empty `base_url` the `region` selects the server. A change of path or query keeps the key, as does a change of the Azure deployment name or API version, or of the Vertex project or location.
 
 If the provider or server changes on an entry with a stored key and the request has no `api_key` field, it is rejected with `400 api_key_required` and nothing is changed. Send the new key as `api_key`, or send `"api_key": ""` to remove the stored one. The rule also applies to the model's own key while the model is load balanced. A `409` means another request changed the server in the meantime; reload and retry.
 

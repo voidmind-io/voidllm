@@ -3,6 +3,7 @@ package provider
 import (
 	"net"
 	"net/url"
+	"strings"
 )
 
 // Destination identifies the server a model or deployment talks to, and so the
@@ -11,8 +12,9 @@ import (
 type Destination struct {
 	// Provider is the provider name.
 	Provider string
-	// Origin is the scheme, lower case host and port of the effective base
-	// URL. A URL without scheme or host is kept as it is.
+	// Origin is the scheme, host and port of the effective base URL, the host
+	// in lower case except for an IPv6 zone. A URL without scheme or host is
+	// kept as it is.
 	Origin string
 }
 
@@ -30,14 +32,19 @@ func NewDestination(providerName, baseURL, region string) Destination {
 	}
 }
 
-// origin reduces rawURL to scheme, host and port, with the default port of
-// http and https filled in.
+// origin reduces rawURL to scheme, host and port, with the port written
+// without leading zeros and the default port of http and https filled in.
 func origin(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme == "" || u.Hostname() == "" {
 		return rawURL
 	}
 	port := u.Port()
+	if trimmed := strings.TrimLeft(port, "0"); trimmed != "" {
+		port = trimmed
+	} else if port != "" {
+		port = "0"
+	}
 	if port == "" {
 		switch u.Scheme {
 		case "http":
@@ -46,7 +53,18 @@ func origin(rawURL string) string {
 			port = "443"
 		}
 	}
-	return u.Scheme + "://" + net.JoinHostPort(lowerASCII(u.Hostname()), port)
+	return u.Scheme + "://" + net.JoinHostPort(lowerHost(u.Hostname()), port)
+}
+
+// lowerHost lower cases a host name or address. The zone of an IPv6 address
+// names a network interface and is case sensitive, so it is left alone.
+func lowerHost(host string) string {
+	if strings.Contains(host, ":") {
+		if addr, zone, ok := strings.Cut(host, "%"); ok {
+			return lowerASCII(addr) + "%" + zone
+		}
+	}
+	return lowerASCII(host)
 }
 
 // lowerASCII lower cases the ASCII letters of s. Other characters are left

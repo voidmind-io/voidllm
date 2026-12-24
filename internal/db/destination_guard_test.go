@@ -9,9 +9,15 @@ import (
 func TestUpdate_DestinationGuard(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
-	d := openMigratedDB(t)
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		testDestinationGuard(t, d)
+	})
+}
 
+func testDestinationGuard(t *testing.T, d *DB) {
+	t.Helper()
+
+	ctx := context.Background()
 	m := mustCreateModel(t, d, "guarded-model")
 	dep := mustCreateDeployment(t, d, CreateDeploymentParams{
 		ModelID: m.ID, Name: "guarded-dep", Provider: "openai", BaseURL: "https://a.example.com",

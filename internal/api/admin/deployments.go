@@ -83,7 +83,8 @@ type updateDeploymentRequest struct {
 }
 
 // deploymentResponse is the JSON representation of a deployment returned by the API.
-// The API key is write-only and is never included in responses.
+// The API key is write-only and is never included in responses; HasAPIKey only
+// says whether one is stored.
 type deploymentResponse struct {
 	ID              string `json:"id"`
 	ModelID         string `json:"model_id"`
@@ -113,9 +114,11 @@ type deploymentResponse struct {
 	PIIFilter *bool `json:"pii_filter,omitempty"`
 	// FunctionalProbe is the per-deployment functional health probe override.
 	// Nil inherits from the model; true probes; false never probes.
-	FunctionalProbe *bool  `json:"functional_probe,omitempty"`
-	CreatedAt       string `json:"created_at"`
-	UpdatedAt       string `json:"updated_at"`
+	FunctionalProbe *bool `json:"functional_probe,omitempty"`
+	// HasAPIKey is true when an upstream API key is stored for the deployment.
+	HasAPIKey bool   `json:"has_api_key"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 // deploymentAAD returns the additional authenticated data used when encrypting
@@ -146,6 +149,7 @@ func deploymentToResponse(d *db.Deployment) deploymentResponse {
 		IsActive:        d.IsActive,
 		PIIFilter:       d.PIIFilter,
 		FunctionalProbe: d.FunctionalProbe,
+		HasAPIKey:       d.APIKeyEncrypted != nil,
 		CreatedAt:       db.CanonicalTimestamp(d.CreatedAt),
 		UpdatedAt:       db.CanonicalTimestamp(d.UpdatedAt),
 	}
@@ -188,8 +192,8 @@ func validateDeploymentBaseURL(baseURL, providerName string) string {
 // @Router       /models/{model_id}/deployments [post]
 //
 // The API key is encrypted using the deployment ID as AES-GCM additional
-// authenticated data (AAD). Because the ID is generated before encryption,
-// a single insert is sufficient — unlike the two-step model key flow.
+// authenticated data (AAD). The deployment and its key are stored by one insert:
+// a failure leaves no deployment behind.
 func (h *Handler) createDeployment(c fiber.Ctx) error {
 	ctx := c.Context()
 	modelID := c.Params("model_id")
@@ -248,13 +252,18 @@ func (h *Handler) createDeployment(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "bedrock_auth and bedrock_role_arn are only valid for the bedrock provider")
 	}
 
-	// Insert without API key to obtain the stable deployment ID used as AAD.
+	var sealKey db.KeySealer
+	if req.APIKey != "" {
+		sealKey = func(id string) (string, error) {
+			return crypto.EncryptString(req.APIKey, h.EncryptionKey, deploymentAAD(id))
+		}
+	}
 	dep, err := h.DB.CreateDeployment(ctx, db.CreateDeploymentParams{
 		ModelID:         modelID,
 		Name:            req.Name,
 		Provider:        req.Provider,
 		BaseURL:         req.BaseURL,
-		APIKeyEncrypted: nil,
+		SealAPIKey:      sealKey,
 		AzureDeployment: req.AzureDeployment,
 		AzureAPIVersion: req.AzureAPIVersion,
 		GCPProject:      req.GCPProject,
@@ -275,28 +284,8 @@ func (h *Handler) createDeployment(c fiber.Ctx) error {
 		if errors.Is(err, db.ErrReservedValue) {
 			return apierror.BadRequest(c, `name must not contain ":deleted:"`)
 		}
-		h.Log.ErrorContext(ctx, "create deployment: db insert", slog.String("error", err.Error()))
+		h.Log.ErrorContext(ctx, "create deployment: store", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to create deployment")
-	}
-
-	// Encrypt the API key using the immutable deployment ID as AAD and persist it.
-	if req.APIKey != "" {
-		enc, encErr := crypto.EncryptString(req.APIKey, h.EncryptionKey, deploymentAAD(dep.ID))
-		if encErr != nil {
-			h.Log.ErrorContext(ctx, "create deployment: encrypt api key", slog.String("error", encErr.Error()))
-			return apierror.InternalError(c, "failed to encrypt api key")
-		}
-		dep, err = h.DB.UpdateDeployment(ctx, dep.ID, db.UpdateDeploymentParams{
-			APIKeyEncrypted: &enc,
-			Guard:           &db.DestinationGuard{Provider: dep.Provider, BaseURL: dep.BaseURL, Region: dep.Region},
-		})
-		if errors.Is(err, db.ErrDestinationChanged) {
-			return apierror.Conflict(c, "server destination changed, the api key was not stored")
-		}
-		if err != nil {
-			h.Log.ErrorContext(ctx, "create deployment: store encrypted key", slog.String("error", err.Error()))
-			return apierror.InternalError(c, "failed to store api key")
-		}
 	}
 
 	// Reload the local registry immediately so deployment changes (including

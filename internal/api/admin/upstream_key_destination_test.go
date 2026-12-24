@@ -27,10 +27,11 @@ import (
 // handlers decode the body between reading the row and writing it, so a hook
 // that writes to the database stands for a concurrent update.
 type destEnv struct {
-	app    *fiber.App
-	db     *db.DB
-	token  string
-	during atomic.Pointer[func()]
+	app     *fiber.App
+	handler *admin.Handler
+	db      *db.DB
+	token   string
+	during  atomic.Pointer[func()]
 }
 
 func newDestEnv(t *testing.T) *destEnv {
@@ -65,7 +66,7 @@ func newDestEnv(t *testing.T) *destEnv {
 		License:       license.NewHolder(license.Verify("", true)),
 		Log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	env := &destEnv{db: database}
+	env := &destEnv{db: database, handler: handler}
 	env.app = fiber.New(fiber.Config{JSONDecoder: func(data []byte, v any) error {
 		if hook := env.during.Swap(nil); hook != nil {
 			(*hook)()

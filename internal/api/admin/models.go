@@ -259,6 +259,9 @@ type modelResponse struct {
 	// ProbeModel is the concrete model id used for functional health probes of
 	// a pattern entry. Empty when none is set.
 	ProbeModel string `json:"probe_model,omitempty"`
+	// HasAPIKey is true when an upstream API key is stored for the model. The
+	// key itself is never returned.
+	HasAPIKey bool `json:"has_api_key"`
 	// Deployments contains the model's deployment entries when present.
 	Deployments []deploymentResponse `json:"deployments,omitempty"`
 	CreatedAt   string               `json:"created_at"`
@@ -341,6 +344,7 @@ func modelToResponse(m *db.Model, fallbackName string) modelResponse {
 		IsPattern:             m.MatchPrefix && modelpattern.IsValidPattern(m.Name),
 		MatchPrefix:           m.MatchPrefix,
 		ProbeModel:            m.ProbeModel,
+		HasAPIKey:             m.APIKeyEncrypted != nil,
 		CreatedAt:             db.CanonicalTimestamp(m.CreatedAt),
 		UpdatedAt:             db.CanonicalTimestamp(m.UpdatedAt),
 	}
@@ -733,11 +737,10 @@ func (h *Handler) resolveMissingFallbackNames(ctx context.Context, models []db.M
 // @Security     BearerAuth
 // @Router       /models [post]
 //
-// When an API key is provided the handler inserts the model without the key
-// first to obtain the stable model ID, then encrypts the key using that ID as
-// AES-GCM additional authenticated data (AAD), and finally writes the
-// encrypted value via UpdateModel. This two-step approach ensures the AAD is
-// bound to the immutable ID rather than the mutable name.
+// An API key is encrypted with the model ID as AES-GCM additional authenticated
+// data (AAD), which binds the ciphertext to the immutable ID rather than the
+// mutable name. The model and its key are stored by one insert: a failure
+// leaves no model behind.
 func (h *Handler) CreateModel(c fiber.Ctx) error {
 	ctx := c.Context()
 
@@ -868,13 +871,18 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 	}
 
 	reqType := req.Type
-	// Insert without the API key so we have the model ID available as AAD.
+	var sealKey db.KeySealer
+	if req.APIKey != "" {
+		sealKey = func(id string) (string, error) {
+			return crypto.EncryptString(req.APIKey, h.EncryptionKey, modelAAD(id))
+		}
+	}
 	m, err := h.DB.CreateModel(ctx, db.CreateModelParams{
 		Name:                  req.Name,
 		Provider:              req.Provider,
 		ModelType:             &reqType,
 		BaseURL:               req.BaseURL,
-		APIKeyEncrypted:       nil,
+		SealAPIKey:            sealKey,
 		MaxContextTokens:      req.MaxContextTokens,
 		InputPricePer1M:       req.InputPricePer1M,
 		OutputPricePer1M:      req.OutputPricePer1M,
@@ -908,28 +916,8 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 		if errors.Is(err, db.ErrReservedValue) {
 			return apierror.BadRequest(c, `name must not contain ":deleted:"`)
 		}
-		h.Log.ErrorContext(ctx, "create model: db insert", slog.String("error", err.Error()))
+		h.Log.ErrorContext(ctx, "create model: store", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to create model")
-	}
-
-	// Encrypt the API key using the immutable model ID as AAD and persist it.
-	if req.APIKey != "" {
-		enc, encErr := crypto.EncryptString(req.APIKey, h.EncryptionKey, modelAAD(m.ID))
-		if encErr != nil {
-			h.Log.ErrorContext(ctx, "create model: encrypt api key", slog.String("error", encErr.Error()))
-			return apierror.InternalError(c, "failed to encrypt api key")
-		}
-		m, err = h.DB.UpdateModel(ctx, m.ID, db.UpdateModelParams{
-			APIKeyEncrypted: &enc,
-			Guard:           &db.DestinationGuard{Provider: m.Provider, BaseURL: m.BaseURL, Region: m.Region},
-		})
-		if errors.Is(err, db.ErrDestinationChanged) {
-			return apierror.Conflict(c, "server destination changed, the api key was not stored")
-		}
-		if err != nil {
-			h.Log.ErrorContext(ctx, "create model: store encrypted key", slog.String("error", err.Error()))
-			return apierror.InternalError(c, "failed to store api key")
-		}
 	}
 
 	if m.IsActive {
