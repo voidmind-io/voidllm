@@ -11056,7 +11056,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "redis_status": {
-                    "description": "RedisStatus is one of disabled, active, unlicensed, unreachable or\nconfig_error. unlicensed means the license did not include\nmulti-instance support at startup; unreachable means Redis did not\nanswer at startup; config_error means the Redis configuration is invalid.",
+                    "description": "RedisStatus is one of disabled, active, unlicensed, unreachable or\nconfig_error. unlicensed means the license did not include\nmulti-instance support at startup; unreachable means Redis did not\nanswer at startup; config_error means the Redis configuration is invalid.\nWith unreachable only the shared budget counter uses Redis once it\nanswers, and only while the license includes multi-instance support.",
                     "type": "string"
                 },
                 "restart_required": {
@@ -11072,6 +11072,10 @@ const docTemplate = `{
                 },
                 "trial": {
                     "description": "Trial is true when the license is a time-limited trial.",
+                    "type": "boolean"
+                },
+                "trial_used": {
+                    "description": "TrialUsed is true when a trial has ended on this installation. Unlike\nexpired_trial it stays true after a restart and after another license\nwas activated.",
                     "type": "boolean"
                 },
                 "valid": {

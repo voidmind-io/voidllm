@@ -1016,6 +1016,44 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 			return fmt.Errorf("sync yaml models: deployments for %s: %w", m.Name, syncErr)
 		}
 	}
+	return d.syncYAMLFallbacks(ctx, models)
+}
+
+// syncYAMLFallbacks stores the fallback of every YAML model that declares one.
+// It runs after all models were synced, because a target may be declared later
+// than the model naming it. A model without a fallback in the YAML keeps the
+// stored one, which may have been set through the Admin API.
+func (d *DB) syncYAMLFallbacks(ctx context.Context, models []config.ModelConfig) error {
+	// A fallback may name its target by alias.
+	canonical := make(map[string]string, len(models))
+	for _, m := range models {
+		for _, a := range m.Aliases {
+			canonical[a] = m.Name
+		}
+	}
+	for _, m := range models {
+		if m.Fallback == "" {
+			continue
+		}
+		source, err := d.GetModelByName(ctx, m.Name)
+		if err != nil {
+			return fmt.Errorf("sync yaml models: fallback of %s: %w", m.Name, err)
+		}
+		if source.Source != "yaml" {
+			continue
+		}
+		targetName := m.Fallback
+		if name, ok := canonical[targetName]; ok {
+			targetName = name
+		}
+		targetID, err := d.GetModelIDByName(ctx, targetName)
+		if err != nil {
+			return fmt.Errorf("sync yaml models: fallback target of %s: %w", m.Name, err)
+		}
+		if _, err := d.UpdateModel(ctx, source.ID, UpdateModelParams{FallbackModelID: &targetID}); err != nil {
+			return fmt.Errorf("sync yaml models: set fallback of %s: %w", m.Name, err)
+		}
+	}
 	return nil
 }
 

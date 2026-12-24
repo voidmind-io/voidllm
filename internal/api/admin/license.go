@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"slices"
@@ -119,6 +120,10 @@ type licenseResponse struct {
 	// ExpiredTrial is true when the license that expired was a trial, so the UI
 	// can tell "trial ended" from a paid license that lapsed.
 	ExpiredTrial bool `json:"expired_trial"`
+	// TrialUsed is true when a trial has ended on this installation. Unlike
+	// expired_trial it stays true after a restart and after another license
+	// was activated.
+	TrialUsed bool `json:"trial_used"`
 	// Trial is true when the license is a time-limited trial.
 	Trial bool `json:"trial"`
 	// DaysLeft is the number of whole days until expiry, or null for perpetual
@@ -153,6 +158,8 @@ type licenseResponse struct {
 	// config_error. unlicensed means the license did not include
 	// multi-instance support at startup; unreachable means Redis did not
 	// answer at startup; config_error means the Redis configuration is invalid.
+	// With unreachable only the shared budget counter uses Redis once it
+	// answers, and only while the license includes multi-instance support.
 	RedisStatus string `json:"redis_status"`
 	// RedisRestartRequired is true when a restart is needed to match Redis to
 	// the license: Redis is active but the license no longer entitles it, or
@@ -222,8 +229,8 @@ func (h *Handler) runsUntilRestart(id string) bool {
 	case license.FeatureOTelTracing:
 		return h.OTelActive
 	case license.FeatureMultiInstance:
-		// An unreachable Redis is not claimed: only the budget counter would
-		// use it, should Redis answer later.
+		// An unreachable Redis is not claimed: only the budget counter uses
+		// it, and it stops doing so when the license no longer includes it.
 		return h.RedisStatus == RedisStatusActive
 	}
 	return false
@@ -406,10 +413,8 @@ func (h *Handler) SetLicense(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to persist license")
 	}
 
-	// Apply the license change locally by re-gating the registry.
-	// This path is the ONLY re-gate trigger on deployments without Redis;
-	// on multi-instance deployments it also covers the local instance
-	// before the Redis broadcast reaches peers.
+	// Rebuild the local registry from the database. License gates such as the
+	// one on fallback chains read the holder and do not depend on it.
 	if h.ReloadModels != nil {
 		if err := h.ReloadModels(c.Context()); err != nil {
 			h.Log.LogAttrs(c.Context(), slog.LevelError,
@@ -421,8 +426,7 @@ func (h *Handler) SetLicense(c fiber.Ctx) error {
 		}
 	}
 
-	// On multi-instance deployments, broadcast a model invalidation so
-	// all peers rebuild their registry with the updated license state.
+	// On multi-instance deployments, have the peers rebuild theirs too.
 	if h.Redis != nil {
 		if pubErr := h.Redis.PublishInvalidation(c.Context(), voidredis.ChannelModels, "reload"); pubErr != nil {
 			h.Log.LogAttrs(c.Context(), slog.LevelWarn, "set license: publish model reload failed",
@@ -430,7 +434,7 @@ func (h *Handler) SetLicense(c fiber.Ctx) error {
 			)
 			// Non-fatal: the in-memory license is already updated above and the
 			// local registry has been reloaded. Peers take over the license
-			// when they poll the database and reload their registry then.
+			// when they poll the database.
 		}
 	}
 
@@ -475,6 +479,24 @@ func (h *Handler) SetLicense(c fiber.Ctx) error {
 
 		RestartRequiredFor: h.restartRequiredFor(lic),
 	})
+}
+
+// trialUsed reports whether a trial ended on this installation: one this
+// process saw end, or one recorded in the database, which other instances and
+// earlier runs write too. A failed read is logged and counts as no record.
+func (h *Handler) trialUsed(ctx context.Context) bool {
+	if h.LicenseExpiry.WasTrial() {
+		return true
+	}
+	if h.DB == nil {
+		return false
+	}
+	used, err := license.HasEndedTrial(ctx, h.DB)
+	if err != nil {
+		h.Log.LogAttrs(ctx, slog.LevelWarn, "get license: ended trials unavailable",
+			slog.String("error", err.Error()))
+	}
+	return used
 }
 
 // GetLicense godoc
@@ -529,6 +551,8 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 			resp.DaysLeft = &zero
 		}
 	}
+
+	resp.TrialUsed = resp.ExpiredTrial || h.trialUsed(c.Context())
 
 	// CustomerID is sensitive — only org_admin and above may see it.
 	keyInfo := auth.KeyInfoFromCtx(c)

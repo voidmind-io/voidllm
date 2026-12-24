@@ -1343,6 +1343,8 @@ definitions:
           config_error. unlicensed means the license did not include
           multi-instance support at startup; unreachable means Redis did not
           answer at startup; config_error means the Redis configuration is invalid.
+          With unreachable only the shared budget counter uses Redis once it
+          answers, and only while the license includes multi-instance support.
         type: string
       restart_required:
         description: |-
@@ -1362,6 +1364,12 @@ definitions:
         type: array
       trial:
         description: Trial is true when the license is a time-limited trial.
+        type: boolean
+      trial_used:
+        description: |-
+          TrialUsed is true when a trial has ended on this installation. Unlike
+          expired_trial it stays true after a restart and after another license
+          was activated.
         type: boolean
       valid:
         description: Valid reports whether the license is currently active.

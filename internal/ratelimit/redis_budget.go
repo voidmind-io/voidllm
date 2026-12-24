@@ -197,6 +197,8 @@ type RedisBudgetCounter struct {
 	// persisted is the refreshed view of the usage in the database.
 	persisted *refreshedUsage
 	now       func() time.Time
+	// permit reports whether Redis may be used; nil means always.
+	permit func() bool
 
 	flushInterval   time.Duration
 	resyncInterval  time.Duration
@@ -245,6 +247,20 @@ func NewRedisBudgetCounter(client *voidredis.Client, seeder UsageSeeder, log *sl
 	}
 	r.persisted = newRefreshedUsage(func() time.Time { return r.now() }, 2*usageFlushInterval+budgetPersistSlack)
 	return r
+}
+
+// SetPermit makes the counter leave Redis alone while permit returns false:
+// checks and snapshots then use the local values and the database view, and
+// totals are kept and written once permit returns true again. permit is asked
+// on the request path, so it must be cheap and safe for concurrent use.
+// SetPermit must be called before Start.
+func (r *RedisBudgetCounter) SetPermit(permit func() bool) {
+	r.permit = permit
+}
+
+// permitted reports whether Redis may be used at all.
+func (r *RedisBudgetCounter) permitted() bool {
+	return r.permit == nil || r.permit()
 }
 
 // Start gives the instance its ID, seeds the shadow counter from the database
@@ -450,8 +466,12 @@ func (r *RedisBudgetCounter) bucketsFor(w budgetWindows) *budgetBuckets {
 }
 
 // backendAllowed reports whether an operation may go to Redis. While the
-// counter is degraded only one caller per budgetProbeInterval gets through.
+// counter is degraded only one caller per budgetProbeInterval gets through,
+// and none while Redis is not permitted.
 func (r *RedisBudgetCounter) backendAllowed(now time.Time) bool {
+	if !r.permitted() {
+		return false
+	}
 	if !r.degraded.Load() {
 		return true
 	}
@@ -585,7 +605,8 @@ func (r *RedisBudgetCounter) markAllDirty() {
 // transactions of at most budgetWriteChunk values (a single one unless many
 // scopes changed or a resync is due). Totals that could not be written are
 // scheduled again. While the counter is degraded a flush only goes out when
-// it is its turn to probe, unless force is set.
+// it is its turn to probe, unless force is set. Nothing is written while Redis
+// is not permitted.
 func (r *RedisBudgetCounter) flush(ctx context.Context, force bool) {
 	r.flushMu.Lock()
 	defer r.flushMu.Unlock()
@@ -601,7 +622,7 @@ func (r *RedisBudgetCounter) flush(ctx context.Context, force bool) {
 	r.mu.Unlock()
 
 	now := r.now()
-	if !force && !r.backendAllowed(now) {
+	if !r.permitted() || (!force && !r.backendAllowed(now)) {
 		r.reschedule(batch, now)
 		return
 	}

@@ -112,6 +112,8 @@ Try the paid features for 30 days, free and without payment data.
 
 **What happens after 30 days:** the key stops working. An hourly check switches the running instance back to Community mode, and the License page shows that the license has expired. If audit logs, SSO, or OpenTelemetry were enabled at startup, they stay active until you restart VoidLLM, and the page tells you so. The proxy keeps running throughout. Audit entries already recorded stay readable through the API and on the Audit Log page.
 
+An ended trial is remembered in the database, also when it ran out while VoidLLM was stopped and its key is still stored or configured. `GET /api/v1/license` reports it as `trial_used`.
+
 **Heartbeat:** activating a key in the UI also starts the daily license heartbeat, so you do not need to restart for it.
 
 ## Past offers

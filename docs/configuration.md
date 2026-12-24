@@ -983,7 +983,10 @@ License page and `GET /api/v1/license` (`redis_configured`, `redis_active`,
 `redis_status`, `redis_restart_required`) show the state. `redis_status` is
 `disabled`, `active`, `unlicensed`, `unreachable` (licensed, but Redis did not
 answer at startup) or `config_error` (invalid URL). If the license that enabled
-Redis ends while the process runs, a restart is needed to stop using it.
+Redis ends while the process runs, a restart is needed to stop using it. If
+Redis did not answer at startup, only the shared budgets use it once it is
+reachable, and they stop using it as soon as the license ends, without a
+restart.
 
 Multi-instance is part of the Enterprise plan. A license is entitled to Redis
 when it carries `multi_instance`, `sso_oidc` or `audit_logs`; the latter two

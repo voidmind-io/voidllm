@@ -125,7 +125,9 @@ models:
     fallback: claude-sonnet
 ```
 
-`fallback` names another model (or alias) to retry on. The chain depth is limited by `settings.fallback_max_depth` (default 3, range 1 to 10). Without a license that includes fallback chains, VoidLLM strips the `fallback` setting from every model at load time, logs a warning, and keeps proxying without it. The license is checked again on registry reload, so activating a license takes effect without a restart.
+`fallback` names another model (or alias) to retry on. The chain depth is limited by `settings.fallback_max_depth` (range 1 to 10; the default 0 disables fallback). Without a license that includes fallback chains, VoidLLM does not use the configured fallbacks and keeps proxying without them. The license is checked at every fallback, so a license that ends stops fallback at once and activating one takes effect without a restart. The stored setting is kept either way.
+
+A `fallback` in the YAML file is stored at startup and replaces the one stored for that model. Removing the line from the YAML file does not remove the stored fallback; clear it in the UI or through the Admin API.
 
 ## Community Feature
 
