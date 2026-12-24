@@ -116,7 +116,7 @@ Requests share one card and wait for each other, so the default `settings.pii.ne
 
 ## As a service of its own
 
-`voidllm-ner serve` runs the helper as its own container or process. It needs an **Enterprise license**, has its own small data directory and its own license heartbeat, and runs with or without VoidLLM. It is published as `ghcr.io/voidmind-io/voidllm-ner:<version>` (linux/amd64 and linux/arm64, plus `:latest` for stable releases and `:alpha`, `:beta` or `:rc` for the latest pre-release of that channel), built on `gcr.io/distroless/cc-debian13` with ONNX Runtime, running as user 101, group 102, without a shell. The model is not part of the image. Use the same version as VoidLLM.
+`voidllm-ner serve` runs the helper as its own container or process. It needs an **Enterprise license**, has its own small data directory and its own license heartbeat, and runs with or without VoidLLM. It is published as `ghcr.io/voidmind-io/voidllm-ner:<version>` (linux/amd64 and linux/arm64, plus `:latest` for stable releases and `:alpha`, `:beta` or `:rc` for the latest pre-release of that channel; the image of an alpha pre-release is linux/amd64 only), built on `gcr.io/distroless/cc-debian13` with ONNX Runtime, running as user 101, group 102, without a shell. The model is not part of the image. Use the same version as VoidLLM.
 
 Examples (compose with and without VoidLLM, a Kubernetes Deployment) are in [`examples/ner-service`](../examples/ner-service/README.md).
 
