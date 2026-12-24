@@ -43,33 +43,7 @@ func windowIndex(now time.Time, d time.Duration) uint32 {
 	return uint32(now.Unix() / int64(d/time.Second))
 }
 
-// windowEnd returns the instant the window with the given index and length d
-// ends.
-func windowEnd(window uint32, d time.Duration) time.Time {
-	return time.Unix((int64(window)+1)*int64(d/time.Second), 0)
-}
-
-// outdated reports whether a counter of the window stored no longer applies at
-// now, which lies in window, for windows of length d. A newer window than that
-// of now still applies when it starts at most maxClockLag after now: the caller
-// read the clock just before the boundary. A window further ahead was opened by
-// a clock that has been corrected since. For day windows this leaves one case:
-// a clock that jumped into the next day and is corrected during the last
-// maxClockLag of the day stays on the next day's counter.
-func outdated(stored, window uint32, now time.Time, d time.Duration) bool {
-	if stored <= window {
-		return stored < window
-	}
-	start := int64(stored) * int64(d/time.Second)
-	return start-now.Unix() > int64(maxClockLag/time.Second)
-}
-
-const (
-	day = 24 * time.Hour
-	// maxClockLag is how far the time a caller read may lie before the start of
-	// a window another caller has already opened.
-	maxClockLag = time.Minute
-)
+const day = 24 * time.Hour
 
 // Compile-time assertions: RateLimiter implements Checker and the token rate
 // interfaces.
@@ -113,7 +87,7 @@ type scopeLimits struct {
 // is org-bound ("user:"+OrgID+":"+UserID) because per-user limits are defined
 // on the org membership. Counters are incremented atomically on success via a
 // CAS loop. A request whose window has just been replaced by a newer one is
-// counted against the newer window (see outdated). Counts are not rolled back:
+// counted against the newer window (see tryIncrement). Counts are not rolled back:
 // every rejected request still counts in the scopes and windows checked before
 // the one that rejected it, until those windows reset. Returns
 // ErrRateLimitExceeded if any limit is exceeded.
@@ -148,17 +122,21 @@ func (r *RateLimiter) CheckRate(s Scopes, l ScopeLimits) error {
 
 	for _, c := range checks {
 		if c.rpm > 0 {
-			window, ok := r.tryIncrement(&r.minuteCounters, c.scope, now, time.Minute, c.rpm)
+			var ok bool
+			now, ok = r.tryIncrement(&r.minuteCounters, c.scope, now, time.Minute, c.rpm)
 			if !ok {
-				retry := windowEnd(window, time.Minute).Sub(now)
+				retry := nextMinute(now).Sub(now)
 				// When the day budget of this scope is exhausted too, the
 				// request stays blocked until the day window resets.
 				if c.rpd > 0 {
 					if v, ok := r.dayCounters.Load(c.scope); ok {
-						state := v.(*counterEntry).state.Load()
-						dayStored, count := unpackState(state)
-						if state != evictedState && !outdated(dayStored, windowIndex(now, day), now, day) && count >= clampLimit(c.rpd) {
-							retry = max(retry, windowEnd(dayStored, day).Sub(now))
+						stored, count := unpackState(v.(*counterEntry).state.Load())
+						at := now
+						if stored > windowIndex(at, day) {
+							at = r.now().UTC()
+						}
+						if stored == windowIndex(at, day) && count >= clampLimit(c.rpd) {
+							retry = max(retry, nextUTCMidnight(at).Sub(at))
 						}
 					}
 				}
@@ -166,9 +144,10 @@ func (r *RateLimiter) CheckRate(s Scopes, l ScopeLimits) error {
 			}
 		}
 		if c.rpd > 0 {
-			window, ok := r.tryIncrement(&r.dayCounters, c.scope, now, day, c.rpd)
+			var ok bool
+			now, ok = r.tryIncrement(&r.dayCounters, c.scope, now, day, c.rpd)
 			if !ok {
-				return &LimitError{Err: ErrRateLimitExceeded, RetryAfter: windowEnd(window, day).Sub(now)}
+				return &LimitError{Err: ErrRateLimitExceeded, RetryAfter: nextUTCMidnight(now).Sub(now)}
 			}
 		}
 	}
@@ -176,15 +155,15 @@ func (r *RateLimiter) CheckRate(s Scopes, l ScopeLimits) error {
 	return nil
 }
 
-// EvictStale removes counter entries whose window is outdated. It should be
+// EvictStale removes counter entries whose window is not current. It should be
 // called periodically (e.g. every 5 minutes) to reclaim memory for keys that
 // are no longer active.
 func (r *RateLimiter) EvictStale() {
 	now := r.now().UTC()
 	minuteStart := now.Truncate(time.Minute).Unix()
 
-	evictOutdated(&r.minuteCounters, now, time.Minute)
-	evictOutdated(&r.dayCounters, now, day)
+	r.evictCounters(&r.minuteCounters, now, time.Minute)
+	r.evictCounters(&r.dayCounters, now, day)
 	r.tokenCounters.Range(func(key, value any) bool {
 		// Delete only the exact state that was seen stale; a concurrent add
 		// that has replaced it leaves the entry alone.
@@ -195,16 +174,22 @@ func (r *RateLimiter) EvictStale() {
 	})
 }
 
-// evictOutdated removes the entries of m, whose windows have length d, that are
-// outdated at now. An entry is first marked with evictedState, which fails when
-// an increment has rolled it over meanwhile, so no increment ends up in a
-// removed entry.
-func evictOutdated(m *sync.Map, now time.Time, d time.Duration) {
+// evictCounters removes the entries of m, whose windows have length d, that are
+// not in the window of now. A window ahead of now may have been opened since now
+// was read, so the clock is read again before such an entry is removed. An entry
+// is first marked with evictedState, which fails when an increment has rolled it
+// over meanwhile, so no increment ends up in a removed entry.
+func (r *RateLimiter) evictCounters(m *sync.Map, now time.Time, d time.Duration) {
 	window := windowIndex(now, d)
 	m.Range(func(key, value any) bool {
 		entry := value.(*counterEntry)
 		state := entry.state.Load()
-		if stored, _ := unpackState(state); outdated(stored, window, now, d) && entry.state.CompareAndSwap(state, evictedState) {
+		stored, _ := unpackState(state)
+		current := window
+		if stored > current {
+			current = windowIndex(r.now().UTC(), d)
+		}
+		if stored != current && entry.state.CompareAndSwap(state, evictedState) {
 			m.CompareAndDelete(key, entry)
 		}
 		return true
@@ -229,10 +214,12 @@ func clampLimit(limit int) uint32 {
 }
 
 // tryIncrement counts one request of scope at now, in windows of length d, with
-// a lock-free CAS loop, unless limit is reached. An outdated window starts over;
-// otherwise the request counts against the stored window. It returns the window
-// the request was judged against and whether it is allowed.
-func (r *RateLimiter) tryIncrement(m *sync.Map, scope string, now time.Time, d time.Duration, limit int) (uint32, bool) {
+// a lock-free CAS loop, unless limit is reached. When the stored window is ahead
+// of now, the clock is read again. Whoever opened that window had read a time
+// inside it, so a fresh reading is only behind it when the clock was set back;
+// the window then starts over, like an older one. It returns the time the
+// decision is based on and whether the request is allowed.
+func (r *RateLimiter) tryIncrement(m *sync.Map, scope string, now time.Time, d time.Duration, limit int) (time.Time, bool) {
 	window := windowIndex(now, d)
 	entry := r.loadOrCreate(m, scope)
 	for {
@@ -243,14 +230,18 @@ func (r *RateLimiter) tryIncrement(m *sync.Map, scope string, now time.Time, d t
 			continue
 		}
 		stored, count := unpackState(state)
-		if outdated(stored, window, now, d) {
-			stored, count = window, 0
+		if stored > window {
+			now = r.now().UTC()
+			window = windowIndex(now, d)
+		}
+		if stored != window {
+			count = 0
 		}
 		if count >= clampLimit(limit) {
-			return stored, false
+			return now, false
 		}
-		if entry.state.CompareAndSwap(state, packState(stored, count+1)) {
-			return stored, true
+		if entry.state.CompareAndSwap(state, packState(window, count+1)) {
+			return now, true
 		}
 	}
 }
