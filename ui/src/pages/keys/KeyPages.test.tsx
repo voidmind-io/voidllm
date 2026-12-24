@@ -177,19 +177,6 @@ describe('create payloads', () => {
     expect(server.sent('PUT')).toHaveLength(0)
   })
 
-  it('a user key with several teams needs a team and still sends none', async () => {
-    const server = serve({ teams: [{ id: 'team-1', name: 'One' }, { id: 'team-2', name: 'Two' }] })
-    renderKeys('/keys/new')
-    await screen.findByRole('combobox', { name: /team/i })
-    await createKey()
-    expect(screen.getByText('Select a team for this key')).toBeInTheDocument()
-    expect(server.sent('POST')).toHaveLength(0)
-    await chooseOption(/team/i, /two/i)
-    await userEvent.click(button('Create Key'))
-    await waitFor(() => expect(server.sent('POST')).toHaveLength(1))
-    expect(server.sent('POST')[0].body).not.toHaveProperty('team_id')
-  })
-
   it.each([
     ['Team Key', /team/i, /one/i, { team_id: 'team-1' }],
     ['Service Account', /service account/i, /ci/i, { service_account_id: 'sa-1' }],

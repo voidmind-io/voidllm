@@ -1,6 +1,7 @@
 /** A small fake of the endpoints the key pages use. All keys are invented. */
 import { vi } from 'vitest'
 import type { APIKeyResponse } from '../../hooks/useAPIKeys'
+import type { MeTeam } from '../../hooks/useMe'
 
 export const PLAINTEXT = 'vl_uk_invented_plaintext_0001'
 export const ROTATED = 'vl_uk_invented_plaintext_0002'
@@ -29,14 +30,14 @@ export function makeKey(overrides: Partial<APIKeyResponse> = {}): APIKeyResponse
   }
 }
 
-const me = (id: string, role: string, extra: object = {}) => ({
+const me = (id: string, role: string, extra: { teams?: MeTeam[]; is_system_admin?: boolean } = {}) => ({
   id,
   email: `${id}@example.com`,
   display_name: id,
   role,
   org_id: 'org-1',
   is_system_admin: false,
-  teams: [],
+  teams: [] as MeTeam[],
   ...extra,
 })
 
@@ -49,6 +50,7 @@ export interface Request {
   method: string
   path: string
   body: unknown
+  query?: URLSearchParams
 }
 
 export interface Reply {
@@ -82,11 +84,18 @@ export function serve(setup: Partial<Pick<FakeServer, 'me' | 'keys' | 'access' |
     ...setup,
   }
 
-  function answer({ method, path, body }: Request): Reply {
+  function answer({ method, path, body, query }: Request): Reply {
     if (path === '/me') return { body: server.me }
     if (path === '/license') return { body: { edition: 'enterprise', valid: true, features: ['cost_reports'] } }
     if (path === '/me/available-models') return { body: { models: server.models.map((name) => ({ name })) } }
-    if (path === '/orgs/org-1/teams') return { body: { data: server.teams, has_more: false } }
+    if (path === '/orgs/org-1/teams') {
+      // Paged as the API does it: the cursor is the last id of the page before.
+      const from = server.teams.findIndex((t) => t.id === query?.get('cursor')) + 1
+      const limit = Number(query?.get('limit') ?? 20)
+      const data = server.teams.slice(from, from + limit)
+      const hasMore = from + limit < server.teams.length
+      return { body: { data, has_more: hasMore, next_cursor: hasMore ? data[data.length - 1].id : undefined } }
+    }
     if (path === '/orgs/org-1/service-accounts') {
       return { body: { data: [{ id: 'sa-1', name: 'CI' }], has_more: false } }
     }
@@ -122,6 +131,7 @@ export function serve(setup: Partial<Pick<FakeServer, 'me' | 'keys' | 'access' |
       const request: Request = {
         method: init?.method ?? 'GET',
         path: input.replace('/api/v1', '').split('?')[0],
+        query: new URLSearchParams(input.split('?')[1]),
         body: init?.body ? (JSON.parse(init.body as string) as unknown) : undefined,
       }
       server.requests.push(request)
