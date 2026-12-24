@@ -37,6 +37,8 @@ interface FieldsProps {
   set: SetServerValue
   errors: ServerErrors
   disabled: boolean
+  /** Called when the URL or token URL field is left. */
+  onDestinationBlur: () => void
 }
 
 export function GeneralFields({
@@ -46,6 +48,7 @@ export function GeneralFields({
   disabled,
   creating,
   scopeFields,
+  onDestinationBlur,
 }: FieldsProps & { creating?: boolean; scopeFields?: ReactNode }) {
   const { data: protocolVersions } = useMCPProtocolVersions()
   const protocolOptions = useMemo(
@@ -76,6 +79,7 @@ export function GeneralFields({
         label="URL"
         value={values.url}
         onChange={(e) => set('url', e.target.value)}
+        onBlur={onDestinationBlur}
         placeholder="https://mcp.example.com/sse"
         error={errors.url}
         disabled={disabled}
@@ -109,6 +113,7 @@ export function AuthFields({
   onAuthTypeChange,
   server,
   reset,
+  onDestinationBlur,
 }: FieldsProps & {
   onAuthTypeChange: (authType: string) => void
   /** The stored server when editing; absent on create. */
@@ -216,6 +221,8 @@ export function AuthFields({
             label="Token URL"
             value={values.tokenUrl}
             onChange={(e) => set('tokenUrl', e.target.value)}
+            onBlur={onDestinationBlur}
+            error={errors.oauth_token_url}
             placeholder="https://auth.example.com/oauth/token"
             disabled={disabled}
           />
@@ -223,6 +230,7 @@ export function AuthFields({
             label="Client ID"
             value={values.clientId}
             onChange={(e) => set('clientId', e.target.value)}
+            error={errors.oauth_client_id}
             disabled={disabled}
           />
           <Input
@@ -232,6 +240,7 @@ export function AuthFields({
             value={values.clientSecret}
             onChange={(e) => set('clientSecret', e.target.value)}
             {...secretHints(credentials?.secretKept ?? false, 'secret')}
+            error={errors.oauth_client_secret}
             disabled={disabled}
           />
           <Input

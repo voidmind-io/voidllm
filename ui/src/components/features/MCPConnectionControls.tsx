@@ -21,10 +21,11 @@ interface MCPConnectionActionsProps {
   scope: string
   /** Defaults to true; Connect and Reconnect are not offered for a disabled server. */
   isActive?: boolean
+  disabled?: boolean
 }
 
 /** Connect / Reconnect / Disconnect buttons for the caller's account on one server. */
-export function MCPConnectionActions({ serverId, serverName, status, scope, isActive = true }: MCPConnectionActionsProps) {
+export function MCPConnectionActions({ serverId, serverName, status, scope, isActive = true, disabled }: MCPConnectionActionsProps) {
   const sharedAllowed = useSharedOAuthUserAllowed()
   const lockedByLicense = scope !== 'user' && !sharedAllowed
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -67,7 +68,7 @@ export function MCPConnectionActions({ serverId, serverName, status, scope, isAc
             variant="secondary"
             onClick={handleConnect}
             loading={connect.isPending}
-            disabled={lockedByLicense}
+            disabled={lockedByLicense || disabled}
             title={lockedByLicense ? 'Requires Pro' : undefined}
           >
             {status === 'refresh_failed' ? 'Reconnect' : 'Connect'}
@@ -81,7 +82,7 @@ export function MCPConnectionActions({ serverId, serverName, status, scope, isAc
             size="sm"
             variant="ghost"
             onClick={() => setConfirmOpen(true)}
-            disabled={disconnect.isPending}
+            disabled={disconnect.isPending || disabled}
           >
             Disconnect
           </Button>

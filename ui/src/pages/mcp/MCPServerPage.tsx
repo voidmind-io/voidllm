@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import { ApiError } from '../../api/client'
 import { LoadError } from '../../components/features/privacy/LoadError'
 import { UnsavedChangesGuard } from '../../components/features/UnsavedChangesGuard'
@@ -11,7 +11,12 @@ import { Button } from '../../components/ui/Button'
 import { ConfirmDialog } from '../../components/ui/Dialog'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { Toggle } from '../../components/ui/Toggle'
-import { describeOAuthApiError, OAUTH_LONG_TIMEOUT_MS, useDiscoverMCPServerOAuth } from '../../hooks/useMCPOAuth'
+import {
+  describeOAuthApiError,
+  MCP_CONNECTION_MUTATION_KEY,
+  OAUTH_LONG_TIMEOUT_MS,
+  useDiscoverMCPServerOAuth,
+} from '../../hooks/useMCPOAuth'
 import { useMCPServerHealth } from '../../hooks/useMCPServerHealth'
 import {
   CODE_MODE_OFF_MESSAGE,
@@ -31,11 +36,13 @@ import { AuthFields, GeneralFields } from './ServerFields'
 import {
   buildPatch,
   changeCount,
+  checkSecrets,
   errorCounts,
   mergeValues,
   validateEdit,
   valuesFromServer,
   withAuthType,
+  withValue,
   type ServerErrors,
   type ServerValues,
   type SetServerValue,
@@ -49,17 +56,30 @@ import { useServerActions } from './useServerActions'
 /** Why the server no longer lets this page save, or null. */
 type Lost = 'deleted' | 'forbidden' | null
 
+/** The read after a save. */
+interface Reload {
+  /** The server as read; absent when the read failed. */
+  fresh?: MCPServerResponse
+  /** What a failed read says about the server; other errors say nothing. */
+  lost: Lost
+  /** The server comes from the list, because reading it by id is refused. */
+  fromList?: boolean
+}
+
+const CHANGED_NOTE = 'The server changed while you were editing, so the secret you typed was removed. Enter it again.'
+const URL_NOTE = 'The URL changed, so the secret you typed was removed. Enter it again.'
+
 interface Draft {
   /** The query result last taken over. */
   seen: MCPServerResponse
   /** The server the form's changes are computed against. */
   base: MCPServerResponse
   values: ServerValues
-  /** A typed secret was dropped because the destination changed on the server. */
-  secretDropped?: boolean
+  /** Why a typed secret is gone. */
+  secretNote?: string
 }
 
-function Detail({ label, children }: { label: string; children: React.ReactNode }) {
+function Detail({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div>
       <dt className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary">{label}</dt>
@@ -75,8 +95,8 @@ function ServerEditor({
 }: {
   server: MCPServerResponse
   lost: Lost
-  /** Reads the server again; undefined when that fails. */
-  reload: () => Promise<MCPServerResponse | undefined>
+  /** Reads the server again. */
+  reload: () => Promise<Reload>
 }) {
   const [draft, setDraft] = useState<Draft>(() => ({ seen: server, base: server, values: valuesFromServer(server) }))
   // A refetch updates every field the user has not touched and leaves the others.
@@ -86,12 +106,12 @@ function ServerEditor({
       seen: server,
       base: server,
       values: merged.values,
-      secretDropped: draft.secretDropped || merged.secretDropped,
+      secretNote: merged.secretDropped ? CHANGED_NOTE : draft.secretNote,
     })
   }
   const { base, values } = draft
 
-  const { manages } = useMCPServerRights()
+  const { manages, isSystemAdmin } = useMCPServerRights()
   const canManage = manages(server)
   const canModify = isStoredThroughApi(server) && canManage
   // The form stays, with its input, when the right to edit is lost while it is open.
@@ -122,12 +142,25 @@ function ServerEditor({
   const changes = editable ? changeCount(values, base) : 0
   const dirty = editable && Object.keys(buildPatch(values, base)).length > 0
   const guard = useUnsavedChanges(dirty, saving)
+  const connecting =
+    useIsMutating({ mutationKey: MCP_CONNECTION_MUTATION_KEY, predicate: (m) => m.state.variables === server.id }) > 0
 
   const errors: ServerErrors = attempted ? validateEdit(values, base) : {}
   const disabled = saving || lost !== null
 
   const set: SetServerValue = (field, value) => {
-    setDraft((d) => ({ ...d, values: { ...d.values, [field]: value } }))
+    const secret = field === 'authToken' || field === 'clientSecret'
+    setDraft((d) => ({
+      ...d,
+      values: withValue(d.values, field, value),
+      secretNote: secret ? undefined : d.secretNote,
+    }))
+  }
+
+  function dropMovedSecret(): boolean {
+    const checked = checkSecrets(values)
+    setDraft((d) => ({ ...d, values: checked.values, secretNote: checked.dropped ? URL_NOTE : d.secretNote }))
+    return checked.dropped
   }
 
   async function save() {
@@ -146,18 +179,20 @@ function ServerEditor({
       return
     }
     // Form and cache take the same state: a fresh read, or else the response.
-    let saved = await reload()
-    if (!saved) {
-      saved = updated
-      queryClient.setQueryData(mcpServerQueryKey(updated.id), updated)
-    }
-    setDraft({ seen: saved, base: saved, values: valuesFromServer(saved) })
+    const { fresh, lost: gone, fromList } = await reload()
+    const saved = fresh ?? updated
+    // Writing to the cache clears the query's error, which must stay when the
+    // server is deleted or out of reach.
+    if (!fresh && !gone && !fromList) queryClient.setQueryData(mcpServerQueryKey(updated.id), updated)
+    setDraft((d) => ({ seen: d.seen, base: saved, values: valuesFromServer(saved) }))
     setAttempted(false)
     guard.saved()
     toast({ variant: 'success', message: 'MCP server updated' })
   }
 
   async function handleSave() {
+    // Nothing is sent when the check removes a secret: the user has to see that first.
+    if (dropMovedSecret()) return
     setAttempted(true)
     if (Object.keys(validateEdit(values, base)).length > 0) {
       setJump((n) => n + 1)
@@ -175,7 +210,7 @@ function ServerEditor({
   }
 
   function handleDiscard() {
-    setDraft((d) => ({ ...d, values: valuesFromServer(d.base), secretDropped: false }))
+    setDraft((d) => ({ ...d, values: valuesFromServer(d.base), secretNote: undefined }))
     setAttempted(false)
   }
 
@@ -255,14 +290,16 @@ function ServerEditor({
                   />
                   <span className="text-sm text-text-secondary">Code Mode</span>
                 </span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => actions.test(server)}
-                  disabled={actions.testPending(server.id) || lost === 'deleted'}
-                >
-                  Test connection
-                </Button>
+                {canManage && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => actions.test(server)}
+                    disabled={actions.testPending(server.id) || lost !== null}
+                  >
+                    Test connection
+                  </Button>
+                )}
                 {canModify && (
                   <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(true)} disabled={lost !== null}>
                     Delete
@@ -316,7 +353,13 @@ function ServerEditor({
         <>
           {dirty && (
             <SaveBar>
-              <Button onClick={() => void handleSave()} loading={saving} disabled={lost !== null || discover.isPending}>
+              {/* Keeps the focus where it is, so that handleSave sees a secret the blur would remove. */}
+              <Button
+                onClick={() => void handleSave()}
+                onMouseDown={(e) => e.preventDefault()}
+                loading={saving}
+                disabled={lost !== null || discover.isPending || connecting}
+              >
                 Save Changes
               </Button>
               <Button variant="secondary" onClick={handleDiscard} disabled={saving}>
@@ -341,12 +384,18 @@ function ServerEditor({
       {editable ? (
         <>
           <Anchor id="general" title="General">
-            <GeneralFields values={values} set={set} errors={errors} disabled={disabled} />
+            <GeneralFields
+              values={values}
+              set={set}
+              errors={errors}
+              disabled={disabled}
+              onDestinationBlur={dropMovedSecret}
+            />
           </Anchor>
           <Anchor id="authentication" title="Authentication">
-            {draft.secretDropped && (
+            {draft.secretNote && (
               <p role="status" className="text-xs text-warning">
-                The server changed while you were editing, so the secret you typed was removed. Enter it again.
+                {draft.secretNote}
               </p>
             )}
             <AuthFields
@@ -356,6 +405,7 @@ function ServerEditor({
               disabled={disabled}
               server={base}
               reset={reset}
+              onDestinationBlur={dropMovedSecret}
               onAuthTypeChange={(authType) =>
                 setDraft((d) => ({ ...d, values: withAuthType(d.values, authType, false) }))
               }
@@ -375,13 +425,22 @@ function ServerEditor({
         <Anchor id="sign-in" title="Sign-in">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm text-text-secondary">Your account</span>
-            <OAuthUserRowStatus server={server} />
+            <OAuthUserRowStatus server={server} disabled={dirty || saving || lost !== null} />
+            {(dirty || saving) && (
+              <span className="text-xs text-text-tertiary">Save or discard your changes first.</span>
+            )}
           </div>
           <OAuthUserDetails server={server} canModify={canManage && lost === null} />
         </Anchor>
       )}
       <Anchor id="tools">
-        <ServerTools server={server} canModify={canManage && lost === null} />
+        <ServerTools
+          server={server}
+          canModify={canManage && lost === null}
+          // Refreshing needs read access, which only system admins have on a global server.
+          canRefresh={server.scope !== 'global' || isSystemAdmin}
+          disabled={lost !== null}
+        />
       </Anchor>
       <Anchor id="client-config">
         <ClientConfig server={server} />
@@ -417,9 +476,13 @@ function ServerLoader({ serverId }: { serverId: string }) {
     void list.refetch()
   }
 
-  const reload = async () => {
+  const reload = async (): Promise<Reload> => {
     const result = await detail.refetch()
-    return result.isError ? undefined : result.data
+    if (!result.isError) return { fresh: result.data, lost: null }
+    const failed = result.error instanceof ApiError ? result.error.status : undefined
+    // A server taken from the list is refused by id; that says nothing about it.
+    if (failed === 403 && !read) return { lost: null, fromList: true }
+    return { lost: failed === 404 ? 'deleted' : failed === 403 ? 'forbidden' : null }
   }
 
   if (server && me) {
