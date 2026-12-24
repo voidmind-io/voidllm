@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"testing"
 
@@ -239,7 +240,7 @@ func TestBedrockFields_SyncYAMLModels(t *testing.T) {
 				},
 			},
 		}
-		if err := d.SyncYAMLModels(ctx, cfgModels, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, cfgModels, key, slog.Default()); err != nil {
 			t.Fatalf("SyncYAMLModels create: %v", err)
 		}
 
@@ -271,7 +272,7 @@ func TestBedrockFields_SyncYAMLModels(t *testing.T) {
 		cfgModels[0].BedrockModelID = testBedrockModelID2
 		cfgModels[1].Deployments[0].Region = "us-east-1"
 		cfgModels[1].Deployments[0].BedrockModelID = testBedrockModelID2
-		if err := d.SyncYAMLModels(ctx, cfgModels, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, cfgModels, key, slog.Default()); err != nil {
 			t.Fatalf("SyncYAMLModels update: %v", err)
 		}
 		m, err = d.GetModelByName(ctx, "claude")
@@ -293,7 +294,7 @@ func TestBedrockFields_SyncYAMLModels(t *testing.T) {
 
 		// Removing the bedrock fields in yaml (provider switched) clears them.
 		cfgModels[0] = config.ModelConfig{Name: "claude", Provider: "openai", BaseURL: "https://api.openai.com/v1"}
-		if err := d.SyncYAMLModels(ctx, cfgModels, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, cfgModels, key, slog.Default()); err != nil {
 			t.Fatalf("SyncYAMLModels switch: %v", err)
 		}
 		m, err = d.GetModelByName(ctx, "claude")
@@ -318,7 +319,7 @@ func TestBedrockFields_SyncYAMLDoesNotTouchAPIModels(t *testing.T) {
 		}
 		err = d.SyncYAMLModels(ctx, []config.ModelConfig{
 			{Name: "claude", Provider: "bedrock", Region: "us-east-1", BedrockModelID: testBedrockModelID2},
-		}, make([]byte, 32))
+		}, make([]byte, 32), slog.Default())
 		if err != nil {
 			t.Fatal(err)
 		}

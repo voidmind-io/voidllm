@@ -280,7 +280,11 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 
 	// Check DB for a cached license JWT (refreshed by heartbeat on a previous run).
 	configKey := cfg.Settings.License
-	cachedKey, _ := database.GetSetting(ctx, "license_jwt")
+	cachedKey, cachedErr := database.GetSetting(ctx, "license_jwt")
+	if cachedErr != nil {
+		log.LogAttrs(ctx, slog.LevelWarn, "license: failed to read the stored key, using the configured one",
+			slog.String("error", cachedErr.Error()))
+	}
 
 	// Prefer DB-cached key (refreshed by heartbeat), fall back to config.
 	licenseKey := configKey
@@ -316,6 +320,17 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	}
 
 	licHolder := license.NewHolder(lic)
+	// A trial that ran out while VoidLLM was stopped was seen by no expiry
+	// check, so it is recorded from the key that is still there.
+	for _, key := range []string{cachedKey, configKey} {
+		if key == "" || enterpriseDev {
+			continue
+		}
+		if err := licHolder.RecordLapsedTrial(ctx, database, key, licenseInstanceID); err != nil {
+			log.LogAttrs(ctx, slog.LevelWarn, "failed to persist ended trial",
+				slog.String("error", err.Error()))
+		}
+	}
 	licenseSource := "none"
 	if cachedKey != "" && licenseKey == cachedKey {
 		licenseSource = "database"
@@ -384,7 +399,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 
 	// Step 3: sync YAML-configured models into the DB so they survive restarts
 	// and can be discovered by the Admin API.
-	if err := database.SyncYAMLModels(ctx, cfg.Models, encKey); err != nil {
+	if err := database.SyncYAMLModels(ctx, cfg.Models, encKey, log); err != nil {
 		return nil, fmt.Errorf("sync YAML models: %w", err)
 	}
 	if err := database.SyncYAMLMCPServers(ctx, cfg.MCPServers, encKey); err != nil {
@@ -427,38 +442,18 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	if err != nil {
 		return nil, fmt.Errorf("build model registry: %w", err)
 	}
-
-	// gateFallback strips FallbackModelName from every model in reg when the
-	// current license (read live from h) does not include FeatureFallbackChains.
-	// It reads the license from the Holder on each invocation so that a license
-	// change via the admin API takes effect on the next registry reload without
-	// requiring a process restart. Safe to call with any reg/h combination.
-	//
-	// The strip is performed atomically via StripAllFallbacks (single write-lock
-	// acquisition) to eliminate the race window between snapshot and re-insert
-	// that existed in the previous snapshot+loop pattern.
-	gateFallback := func(reg *proxy.Registry, h *license.Holder) {
-		l := h.Load()
-		if l.HasFeature(license.FeatureFallbackChains) {
-			return
-		}
-		stripped := reg.StripAllFallbacks()
-		if stripped > 0 {
-			log.Warn("model fallback chains require an Enterprise license; stripped fallback configuration",
-				slog.Int("models_affected", stripped))
-		}
-	}
+	// Fallback chains follow the license in force at the moment of each
+	// fallback, so an ended or a newly activated license needs no reload.
+	registry.SetFallbackGate(func() bool {
+		return licHolder.Load().HasFeature(license.FeatureFallbackChains)
+	})
 
 	// loadModelsIntoRegistry fetches all active models from the DB, decrypts
 	// their API keys, and upserts each one into the registry. It is called once
 	// at startup and again whenever a ChannelModels invalidation is received via
 	// Redis pub/sub so that all instances stay consistent.
 	loadModelsIntoRegistry := func(loadCtx context.Context, strict bool) error {
-		if loadErr := proxy.LoadDBModels(loadCtx, database, encKey, registry, log, strict); loadErr != nil {
-			return loadErr
-		}
-		gateFallback(registry, licHolder)
-		return nil
+		return proxy.LoadDBModels(loadCtx, database, encKey, registry, log, strict)
 	}
 
 	// Step 4b: overlay DB models on top of YAML registry.
@@ -467,19 +462,20 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	}
 	registry.WarnWildcardNames(log)
 
-	// Warn operators who have configured fallback targets in their models but
-	// have not set fallback_max_depth (which defaults to 0 = disabled). Without
-	// a non-zero depth the fallback configuration is silently inactive, which is
-	// a common misconfiguration after upgrading from a version that didn't have
-	// this feature.
-	if cfg.Settings.FallbackMaxDepth == 0 {
-		modelsWithFallback := 0
-		for _, m := range registry.AllModels() {
-			if m.FallbackModelName != "" {
-				modelsWithFallback++
-			}
+	// Warn operators whose configured fallback targets are silently inactive:
+	// without the license, or with fallback_max_depth at its default of 0.
+	modelsWithFallback := 0
+	for _, m := range registry.AllModels() {
+		if m.FallbackModelName != "" {
+			modelsWithFallback++
 		}
-		if modelsWithFallback > 0 {
+	}
+	if modelsWithFallback > 0 {
+		if !lic.HasFeature(license.FeatureFallbackChains) {
+			log.Warn("model fallback chains require an Enterprise license; the configured fallbacks are not used",
+				slog.Int("models_with_fallback", modelsWithFallback))
+		}
+		if cfg.Settings.FallbackMaxDepth == 0 {
 			log.Warn("fallback chains are configured on some models but settings.fallback_max_depth is 0 (disabled). Set fallback_max_depth to enable.",
 				slog.Int("models_with_fallback", modelsWithFallback))
 		}
@@ -531,6 +527,14 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	var budgetCounter ratelimit.BudgetCounter
 	if redisConn != nil {
 		redisBudget = ratelimit.NewRedisBudgetCounter(redisConn, (*dbUsageSeeder)(database), log, cfg.Settings.Usage.FlushInterval)
+		if redisClient == nil {
+			// Redis did not answer at startup, so the budget counter is its
+			// only user. It can fall back to the database view at any time, and
+			// does so as soon as the license no longer includes Redis.
+			redisBudget.SetPermit(func() bool {
+				return license.MultiInstanceEnabled(licHolder.Load())
+			})
+		}
 		if err := redisBudget.Start(ctx); err != nil {
 			redisBudget = nil
 			redisCancel()
@@ -555,9 +559,10 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 	metrics.RegisterDBCollectors(database.SQL())
 	metrics.RegisterUsageCollector(usageLogger)
 
-	// Redis, like audit logs, SSO and OTel, is only wired at startup: a
-	// license that ends needs a restart to take Redis away.
-	startupGated := redisConn != nil
+	// A connected Redis, like audit logs, SSO and OTel, is only wired at
+	// startup: a license that ends needs a restart to take it away. A Redis
+	// that did not answer then is dropped at once (see step 7).
+	startupGated := redisClient != nil
 	if cfg.Settings.Audit.Enabled && lic.HasFeature(license.FeatureAuditLogs) {
 		startupGated = true
 		auditLogger = audit.NewLogger(database, cfg.Settings.Audit, log)

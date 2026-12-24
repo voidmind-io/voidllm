@@ -1124,8 +1124,9 @@ type SettingsConfig struct {
 	// only: no exchange rates are applied and changing it converts nothing.
 	Currency string `yaml:"currency" json:"currency"`
 	// FallbackMaxDepth limits how deep the model fallback chain can recurse
-	// per request. Default 3, valid range [1, 10]. Ignored when no model has
-	// fallback configured or when the license lacks FeatureFallbackChains.
+	// per request. Valid range 0 to 10; the default 0 disables fallback and a
+	// negative value is read as 3. Ignored when no model has fallback
+	// configured or when the license lacks FeatureFallbackChains.
 	FallbackMaxDepth int `yaml:"fallback_max_depth" json:"fallback_max_depth"`
 	// SoftLimitThreshold uses *float64 so that an explicit 0.0 can be
 	// distinguished from the zero value after unmarshalling. Use

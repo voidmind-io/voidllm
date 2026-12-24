@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/config"
@@ -283,7 +284,7 @@ func TestBedrockAuth_SyncYAMLModels(t *testing.T) {
 				},
 			},
 		}
-		if err := d.SyncYAMLModels(ctx, cfgModels, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, cfgModels, key, slog.Default()); err != nil {
 			t.Fatalf("create: %v", err)
 		}
 		m, err := d.GetModelByName(ctx, "claude")
@@ -311,7 +312,7 @@ func TestBedrockAuth_SyncYAMLModels(t *testing.T) {
 		cfgModels[0].BedrockAuth = ""
 		cfgModels[0].APIKey = "now-key"
 		cfgModels[1].Deployments[0].BedrockRoleARN = "arn:aws:iam::123456789012:role/other"
-		if err := d.SyncYAMLModels(ctx, cfgModels, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, cfgModels, key, slog.Default()); err != nil {
 			t.Fatalf("update: %v", err)
 		}
 		m, _ = d.GetModelByName(ctx, "claude")

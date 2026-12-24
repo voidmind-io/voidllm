@@ -625,40 +625,22 @@ func (h *Handler) decryptModelAPIKey(m *db.Model) (string, error) {
 	return plaintext, nil
 }
 
-// fallbackCycleMaxSteps is the upper bound on chain length checked by
-// checkFallbackCycle. It is intentionally larger than FallbackMaxDepth (3)
-// to catch impossibly-deep chains that should not exist in the database.
-const fallbackCycleMaxSteps = 20
-
-// checkFallbackCycle walks the fallback chain starting from targetID and
-// returns an error if sourceID appears anywhere in the chain, which would
-// form a cycle. It also detects self-references (targetID == sourceID).
-// maxSteps bounds the walk to avoid infinite loops on corrupt chain data.
-// Transient DB errors are bubbled up so callers can return 500 instead of
-// incorrectly reporting "no cycle" or "cycle" on a failed lookup.
+// checkFallbackCycle returns db.ErrFallbackCycle when a fallback from sourceID
+// to targetID would close a cycle. A failed lookup is returned as another error,
+// so callers can answer 500 instead of judging the chain.
 func (h *Handler) checkFallbackCycle(ctx context.Context, sourceID, targetID string) error {
-	if sourceID == targetID {
-		return fmt.Errorf("self-reference")
-	}
-	current := targetID
-	for step := 0; step < fallbackCycleMaxSteps; step++ {
-		m, err := h.DB.GetModel(ctx, current)
-		if err != nil {
-			if errors.Is(err, db.ErrNotFound) {
-				return nil // chain ends safely, no cycle
-			}
-			return fmt.Errorf("walk fallback chain: %w", err) // bubble up transient errors
+	return db.FallbackCycle(sourceID, targetID, func(id string) (string, error) {
+		m, err := h.DB.GetModel(ctx, id)
+		switch {
+		case errors.Is(err, db.ErrNotFound):
+			return "", nil
+		case err != nil:
+			return "", fmt.Errorf("walk fallback chain: %w", err)
+		case m.FallbackModelID == nil:
+			return "", nil
 		}
-		if m.FallbackModelID == nil || *m.FallbackModelID == "" {
-			return nil
-		}
-		next := *m.FallbackModelID
-		if next == sourceID {
-			return fmt.Errorf("cycle")
-		}
-		current = next
-	}
-	return nil
+		return *m.FallbackModelID, nil
+	})
 }
 
 // resolveFallbackName looks up the canonical name for the model with the given
@@ -1398,11 +1380,8 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 
 		// Re-check for cycles under the lock. params.FallbackModelID was set
 		// above before acquiring the lock; we use its value directly.
-		// Transient DB errors are wrapped by checkFallbackCycle; unwrappable
-		// errors are "cycle" or "self-reference" sentinel strings.
 		if cycErr := h.checkFallbackCycle(ctx, modelID, *params.FallbackModelID); cycErr != nil {
-			if errors.Unwrap(cycErr) != nil {
-				// Wrapped error means a transient DB failure during chain walk.
+			if !errors.Is(cycErr, db.ErrFallbackCycle) {
 				h.Log.ErrorContext(ctx, "update model: check fallback cycle", slog.String("error", cycErr.Error()))
 				return apierror.InternalError(c, "failed to check fallback cycle")
 			}

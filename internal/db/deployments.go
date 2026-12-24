@@ -290,19 +290,9 @@ func (d *DB) ListActiveDeployments(ctx context.Context, modelID string) ([]Deplo
 	return deps, nil
 }
 
-// UpdateDeployment applies a partial update to an active deployment.
-// Only non-nil fields in params are written. If all fields are nil the record
-// is returned unchanged without issuing an UPDATE.
-// It returns ErrNotFound if the deployment does not exist or has been soft-deleted,
-// ErrConflict if the new name collides with an existing deployment on the same
-// model, ErrReservedValue if the new name contains the reserved
-// soft-delete tombstone marker (see tombstone.go), and ErrDestinationChanged if
-// params.Guard is set and the row no longer matches it.
-func (d *DB) UpdateDeployment(ctx context.Context, id string, params UpdateDeploymentParams) (*Deployment, error) {
-	if params.Name != nil && ContainsTombstoneMarker(*params.Name) {
-		return nil, fmt.Errorf("update deployment %s: %w", id, ErrReservedValue)
-	}
-
+// deploymentUpdateQuery returns the UPDATE that applies params to the live deployment id and
+// its arguments. The query is empty when params changes nothing.
+func (d *DB) deploymentUpdateQuery(id string, params UpdateDeploymentParams) (string, []any) {
 	p := d.dialect.Placeholder
 	argN := 1
 	var setClauses []string
@@ -396,7 +386,7 @@ func (d *DB) UpdateDeployment(ctx context.Context, id string, params UpdateDeplo
 	}
 
 	if len(setClauses) == 0 {
-		return d.GetDeployment(ctx, id)
+		return "", nil
 	}
 
 	setClauses = append(setClauses, "updated_at = CURRENT_TIMESTAMP")
@@ -408,6 +398,28 @@ func (d *DB) UpdateDeployment(ctx context.Context, id string, params UpdateDeplo
 		cond, condArgs := params.Guard.condition(p, argN+1)
 		updateQuery += cond
 		args = append(args, condArgs...)
+	}
+
+	return updateQuery, args
+}
+
+// UpdateDeployment applies a partial update to an active deployment.
+// Only non-nil fields in params are written. If all fields are nil the record
+// is returned unchanged without issuing an UPDATE.
+// It returns ErrNotFound if the deployment does not exist or has been soft-deleted,
+// ErrConflict if the new name collides with an existing deployment on the same
+// model, ErrReservedValue if the new name contains the reserved
+// soft-delete tombstone marker (see tombstone.go), and ErrDestinationChanged if
+// params.Guard is set and the row no longer matches it.
+func (d *DB) UpdateDeployment(ctx context.Context, id string, params UpdateDeploymentParams) (*Deployment, error) {
+	if params.Name != nil && ContainsTombstoneMarker(*params.Name) {
+		return nil, fmt.Errorf("update deployment %s: %w", id, ErrReservedValue)
+	}
+
+	p := d.dialect.Placeholder
+	updateQuery, args := d.deploymentUpdateQuery(id, params)
+	if updateQuery == "" {
+		return d.GetDeployment(ctx, id)
 	}
 
 	selectQuery := "SELECT " + deploymentSelectColumns +

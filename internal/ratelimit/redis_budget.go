@@ -92,6 +92,25 @@ type dirtyKey struct {
 	dayStart int64
 }
 
+// sharedKey names one shared counter of a scope.
+type sharedKey struct {
+	scope         string
+	monthly, cost bool
+}
+
+// sharedSum is a sum read from Redis and the start of the window it counts.
+type sharedSum struct {
+	start, value int64
+}
+
+// windowStart returns the start of the daily or monthly window of w.
+func windowStart(w budgetWindows, monthly bool) int64 {
+	if monthly {
+		return w.monthStart.Unix()
+	}
+	return w.dayStart.Unix()
+}
+
 // dirtyEntry holds the windows a dirtyKey refers to and the highest totals
 // seen for them. Totals only grow within a window, so the highest is the
 // latest.
@@ -140,6 +159,11 @@ func maxWindowUsage(a, b WindowUsage) WindowUsage {
 // totals of the current windows every 30s, after Redis recovered, and on
 // EvictStale, which restores them if Redis lost data. Stop writes a final
 // time.
+//
+// A counter with a permit (see SetPermit) can lose Redis while Redis works
+// fine. So that the usage of other instances does not vanish from its checks
+// before the database view holds it, it uses the shared sums it last read,
+// until their windows end, while the permit is missing.
 //
 // Check reads only the counters of budgets that are actually set, summed on
 // the server in one round trip, and makes no Redis call for a request without
@@ -197,6 +221,8 @@ type RedisBudgetCounter struct {
 	// persisted is the refreshed view of the usage in the database.
 	persisted *refreshedUsage
 	now       func() time.Time
+	// permit reports whether Redis may be used; nil means always.
+	permit func() bool
 
 	flushInterval   time.Duration
 	resyncInterval  time.Duration
@@ -205,6 +231,10 @@ type RedisBudgetCounter struct {
 
 	mu    sync.Mutex // guards dirty
 	dirty map[dirtyKey]dirtyEntry
+	// seenMu guards seen, the shared sums last read from Redis. It stays empty
+	// without a permit.
+	seenMu sync.Mutex
+	seen   map[sharedKey]sharedSum
 	// flushMu serializes flushes, so that an older total can never be
 	// written after a newer one.
 	flushMu sync.Mutex
@@ -239,12 +269,28 @@ func NewRedisBudgetCounter(client *voidredis.Client, seeder UsageSeeder, log *sl
 		resyncInterval:  budgetResyncInterval,
 		refreshInterval: budgetRefreshInterval,
 		dirty:           make(map[dirtyKey]dirtyEntry),
+		seen:            make(map[sharedKey]sharedSum),
 		resync:          make(chan struct{}, 1),
 		stop:            make(chan struct{}),
 		done:            make(chan struct{}),
 	}
 	r.persisted = newRefreshedUsage(func() time.Time { return r.now() }, 2*usageFlushInterval+budgetPersistSlack)
 	return r
+}
+
+// SetPermit makes the counter leave Redis alone while permit returns false:
+// checks and snapshots then use the local values, the database view and the
+// shared sums last read, and totals are kept and written once permit returns
+// true again. permit is asked on the request path, so it must be cheap and
+// safe for concurrent use.
+// SetPermit must be called before Start.
+func (r *RedisBudgetCounter) SetPermit(permit func() bool) {
+	r.permit = permit
+}
+
+// permitted reports whether Redis may be used at all.
+func (r *RedisBudgetCounter) permitted() bool {
+	return r.permit == nil || r.permit()
 }
 
 // Start gives the instance its ID, seeds the shadow counter from the database
@@ -346,10 +392,22 @@ func (r *RedisBudgetCounter) Check(ctx context.Context, s Scopes, l ScopeLimits)
 			r.backendError(ctx, budgetOpCheck, err)
 		} else {
 			r.backendOK(ctx)
+			r.seenMu.Lock()
 			for i, v := range shared {
 				spent[i] = max(spent[i], v)
+				c := checks[i]
+				r.rememberShared(sharedKey{c.scope, c.monthly, c.cost}, w, v)
 			}
+			r.seenMu.Unlock()
 		}
+	}
+	// Asked after the read, so a permit withdrawn in between is not missed.
+	if !r.permitted() {
+		r.seenMu.Lock()
+		for i, c := range checks {
+			spent[i] = max(spent[i], r.lastShared(sharedKey{c.scope, c.monthly, c.cost}, w))
+		}
+		r.seenMu.Unlock()
 	}
 	return evaluateBudget(checks, spent, w)
 }
@@ -390,6 +448,23 @@ func (r *RedisBudgetCounter) Snapshot(ctx context.Context, scopeKeys []string) (
 	for _, scope := range scopeKeys {
 		out[scope] = maxWindowUsage(out[scope], r.persisted.usage(scope, w))
 	}
+	if !r.permitted() {
+		r.seenMu.Lock()
+		defer r.seenMu.Unlock()
+		for _, scope := range scopeKeys {
+			out[scope] = maxWindowUsage(out[scope], WindowUsage{
+				Daily: Usage{
+					Tokens:    r.lastShared(sharedKey{scope: scope}, w),
+					CostNanos: r.lastShared(sharedKey{scope: scope, cost: true}, w),
+				},
+				Monthly: Usage{
+					Tokens:    r.lastShared(sharedKey{scope: scope, monthly: true}, w),
+					CostNanos: r.lastShared(sharedKey{scope: scope, monthly: true, cost: true}, w),
+				},
+			})
+		}
+		return out, nil
+	}
 	if len(scopeKeys) == 0 || !r.backendAllowed(w.now) {
 		return out, nil
 	}
@@ -410,12 +485,18 @@ func (r *RedisBudgetCounter) Snapshot(ctx context.Context, scopeKeys []string) (
 		return out, nil
 	}
 	r.backendOK(ctx)
+	r.seenMu.Lock()
+	defer r.seenMu.Unlock()
 	for i, scope := range scopeKeys {
 		v := shared[4*i : 4*i+4]
 		out[scope] = maxWindowUsage(out[scope], WindowUsage{
 			Daily:   Usage{Tokens: v[0], CostNanos: v[2]},
 			Monthly: Usage{Tokens: v[1], CostNanos: v[3]},
 		})
+		r.rememberShared(sharedKey{scope: scope}, w, v[0])
+		r.rememberShared(sharedKey{scope: scope, monthly: true}, w, v[1])
+		r.rememberShared(sharedKey{scope: scope, cost: true}, w, v[2])
+		r.rememberShared(sharedKey{scope: scope, monthly: true, cost: true}, w, v[3])
 	}
 	return out, nil
 }
@@ -427,7 +508,44 @@ func (r *RedisBudgetCounter) EvictStale() {
 	r.shadow.EvictStale()
 	r.own.EvictStale()
 	r.persisted.evictStale()
+	r.evictSeen(windowsAt(r.now()))
 	r.requestResync()
+}
+
+// lastShared returns the sum of k last read in the window of w, or zero. The
+// caller holds seenMu.
+func (r *RedisBudgetCounter) lastShared(k sharedKey, w budgetWindows) int64 {
+	if e, ok := r.seen[k]; ok && e.start == windowStart(w, k.monthly) {
+		return e.value
+	}
+	return 0
+}
+
+// rememberShared replaces the sum remembered for k with v, read in the windows
+// w. Without a permit nothing is remembered. The caller holds seenMu.
+func (r *RedisBudgetCounter) rememberShared(k sharedKey, w budgetWindows, v int64) {
+	if r.permit == nil {
+		return
+	}
+	start := windowStart(w, k.monthly)
+	switch e, ok := r.seen[k]; {
+	case ok && e.start > start: // a late read of a window that has ended
+	case v == 0:
+		delete(r.seen, k)
+	default:
+		r.seen[k] = sharedSum{start: start, value: v}
+	}
+}
+
+// evictSeen forgets the sums of windows that have ended.
+func (r *RedisBudgetCounter) evictSeen(w budgetWindows) {
+	r.seenMu.Lock()
+	defer r.seenMu.Unlock()
+	for k, e := range r.seen {
+		if e.start < windowStart(w, k.monthly) {
+			delete(r.seen, k)
+		}
+	}
 }
 
 // sumBudgets reads counter sums with the read timeout.
@@ -450,8 +568,12 @@ func (r *RedisBudgetCounter) bucketsFor(w budgetWindows) *budgetBuckets {
 }
 
 // backendAllowed reports whether an operation may go to Redis. While the
-// counter is degraded only one caller per budgetProbeInterval gets through.
+// counter is degraded only one caller per budgetProbeInterval gets through,
+// and none while Redis is not permitted.
 func (r *RedisBudgetCounter) backendAllowed(now time.Time) bool {
+	if !r.permitted() {
+		return false
+	}
 	if !r.degraded.Load() {
 		return true
 	}
@@ -585,7 +707,8 @@ func (r *RedisBudgetCounter) markAllDirty() {
 // transactions of at most budgetWriteChunk values (a single one unless many
 // scopes changed or a resync is due). Totals that could not be written are
 // scheduled again. While the counter is degraded a flush only goes out when
-// it is its turn to probe, unless force is set.
+// it is its turn to probe, unless force is set. Nothing is written while Redis
+// is not permitted.
 func (r *RedisBudgetCounter) flush(ctx context.Context, force bool) {
 	r.flushMu.Lock()
 	defer r.flushMu.Unlock()
@@ -601,7 +724,7 @@ func (r *RedisBudgetCounter) flush(ctx context.Context, force bool) {
 	r.mu.Unlock()
 
 	now := r.now()
-	if !force && !r.backendAllowed(now) {
+	if !r.permitted() || (!force && !r.backendAllowed(now)) {
 		r.reschedule(batch, now)
 		return
 	}

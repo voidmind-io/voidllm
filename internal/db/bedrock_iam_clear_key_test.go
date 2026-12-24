@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/config"
@@ -23,7 +24,7 @@ func TestSyncYAMLModels_SwitchToIAMClearsStoredKey(t *testing.T) {
 				},
 			},
 		}
-		if err := d.SyncYAMLModels(ctx, cfgModels, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, cfgModels, key, slog.Default()); err != nil {
 			t.Fatalf("initial sync: %v", err)
 		}
 		single, err := d.GetModelByName(ctx, "single")
@@ -38,7 +39,7 @@ func TestSyncYAMLModels_SwitchToIAMClearsStoredKey(t *testing.T) {
 		cfgModels[0].BedrockAuth = "iam"
 		cfgModels[1].Deployments[0].APIKey = ""
 		cfgModels[1].Deployments[0].BedrockAuth = "iam"
-		if err := d.SyncYAMLModels(ctx, cfgModels, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, cfgModels, key, slog.Default()); err != nil {
 			t.Fatalf("iam sync: %v", err)
 		}
 

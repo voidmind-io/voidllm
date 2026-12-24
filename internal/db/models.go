@@ -5,12 +5,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/dropparams"
+	"github.com/voidmind-io/voidllm/internal/provider"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
 )
 
@@ -449,18 +452,9 @@ func (d *DB) ListModels(ctx context.Context, cursor string, limit int, includeIn
 	return models, nil
 }
 
-// UpdateModel applies a partial update to an active model.
-// Only non-nil fields in params are written. If all fields are nil the record
-// is returned unchanged without issuing an UPDATE.
-// It returns ErrNotFound if the model does not exist or has been soft-deleted,
-// ErrConflict if the new name collides with an existing model name, and
-// ErrReservedValue if the new name contains the reserved soft-delete
-// tombstone marker (see tombstone.go).
-func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParams) (*Model, error) {
-	if params.Name != nil && ContainsTombstoneMarker(*params.Name) {
-		return nil, fmt.Errorf("update model %s: %w", id, ErrReservedValue)
-	}
-
+// modelUpdateQuery returns the UPDATE that applies params to the live model id and
+// its arguments. The query is empty when params changes nothing.
+func (d *DB) modelUpdateQuery(id string, params UpdateModelParams) (string, []any) {
 	p := d.dialect.Placeholder
 	argN := 1
 	var setClauses []string
@@ -621,7 +615,7 @@ func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParam
 	}
 
 	if len(setClauses) == 0 {
-		return d.GetModel(ctx, id)
+		return "", nil
 	}
 
 	setClauses = append(setClauses, "updated_at = CURRENT_TIMESTAMP")
@@ -633,6 +627,27 @@ func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParam
 		cond, condArgs := params.Guard.condition(p, argN+1)
 		updateQuery += cond
 		args = append(args, condArgs...)
+	}
+
+	return updateQuery, args
+}
+
+// UpdateModel applies a partial update to an active model.
+// Only non-nil fields in params are written. If all fields are nil the record
+// is returned unchanged without issuing an UPDATE.
+// It returns ErrNotFound if the model does not exist or has been soft-deleted,
+// ErrConflict if the new name collides with an existing model name, and
+// ErrReservedValue if the new name contains the reserved soft-delete
+// tombstone marker (see tombstone.go).
+func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParams) (*Model, error) {
+	if params.Name != nil && ContainsTombstoneMarker(*params.Name) {
+		return nil, fmt.Errorf("update model %s: %w", id, ErrReservedValue)
+	}
+
+	p := d.dialect.Placeholder
+	updateQuery, args := d.modelUpdateQuery(id, params)
+	if updateQuery == "" {
+		return d.GetModel(ctx, id)
 	}
 
 	selectQuery := "SELECT " + modelSelectColumns +
@@ -874,8 +889,13 @@ func (d *DB) GetModelIDByName(ctx context.Context, name string) (string, error) 
 // additional authenticated data (AAD) so the ciphertext is bound to that
 // specific row; a new model is stored together with its key.
 //
+// A stored API key belongs to the provider and server it was entered for (see
+// provider.Destination). When an entry without an api_key moves a model or
+// deployment elsewhere, the stored key is removed in the same update and a
+// warning is written to log.
+//
 // encKey must be a 32-byte AES-256 key (see crypto.ParseKey).
-func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, encKey []byte) error {
+func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, encKey []byte, log *slog.Logger) error {
 	aliasOwner := make(map[string]string)
 	for _, m := range models {
 		for _, a := range m.Aliases {
@@ -946,7 +966,7 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 			}
 
 			// Sync deployments for the newly created model.
-			if syncErr := d.syncYAMLDeployments(ctx, created.ID, m.Deployments, encKey); syncErr != nil {
+			if syncErr := d.syncYAMLDeployments(ctx, created.ID, m.Name, m.Deployments, encKey, log); syncErr != nil {
 				return fmt.Errorf("sync yaml models: deployments for %s: %w", m.Name, syncErr)
 			}
 			continue
@@ -960,7 +980,7 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 		// source="yaml" — update with the current YAML values.
 		aliases := strings.Join(m.Aliases, ",")
 		name := m.Name
-		provider := m.Provider
+		providerName := m.Provider
 		modelType := m.Type
 		if modelType == "" {
 			modelType = "chat"
@@ -991,7 +1011,7 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 
 		params := UpdateModelParams{
 			Name:                  &name,
-			Provider:              &provider,
+			Provider:              &providerName,
 			ModelType:             &modelType,
 			BaseURL:               &baseURL,
 			MaxContextTokens:      &maxCtx,
@@ -1024,28 +1044,153 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 			ClearFunctionalProbe: m.FunctionalProbe == nil,
 		}
 
+		// IAM mode carries no upstream key: drop any key left over from a
+		// previous api_key configuration.
+		iam := m.Provider == "bedrock" && bedrockAuth == "iam"
+
+		var updateErr error
 		if m.APIKey != "" {
 			enc, encErr := crypto.EncryptString(m.APIKey, encKey, []byte("model:"+existing.ID))
 			if encErr != nil {
 				return fmt.Errorf("sync yaml models: encrypt key for %s: %w", m.Name, encErr)
 			}
 			params.APIKeyEncrypted = &enc
-		} else if m.Provider == "bedrock" && bedrockAuth == "iam" {
-			// IAM mode carries no upstream key: drop any key left over from a
-			// previous api_key configuration.
-			params.ClearAPIKey = true
+			_, updateErr = d.UpdateModel(ctx, existing.ID, params)
+		} else {
+			var removed bool
+			removed, updateErr = d.writeWithoutYAMLKey(ctx, "models", existing.ID,
+				provider.NewDestination(m.Provider, m.BaseURL, m.Region),
+				func(moved bool) (string, []any) {
+					params.ClearAPIKey = iam || moved
+					return d.modelUpdateQuery(existing.ID, params)
+				})
+			if removed {
+				warnKeyRemoved(ctx, log, !iam, slog.String("model", m.Name))
+			}
 		}
-
-		if _, updateErr := d.UpdateModel(ctx, existing.ID, params); updateErr != nil {
+		if updateErr != nil {
 			return fmt.Errorf("sync yaml models: update %s: %w", m.Name, updateErr)
 		}
 
 		// Sync deployments for the existing model.
-		if syncErr := d.syncYAMLDeployments(ctx, existing.ID, m.Deployments, encKey); syncErr != nil {
+		if syncErr := d.syncYAMLDeployments(ctx, existing.ID, m.Name, m.Deployments, encKey, log); syncErr != nil {
 			return fmt.Errorf("sync yaml models: deployments for %s: %w", m.Name, syncErr)
 		}
 	}
+	return d.syncYAMLFallbacks(ctx, models)
+}
+
+// syncYAMLFallbacks stores the fallback of every YAML model that declares one
+// and has none stored yet: a fallback set through the Admin API stays, also when
+// the YAML names another target. It runs after all models were synced, because a
+// target may be declared later than the model naming it. A fallback that cannot
+// be stored as declared (unknown target, or one that would close a cycle) is
+// skipped with a warning; only database errors are returned. All fallbacks are
+// written in one transaction, and only to rows that still have none, so another
+// instance starting at the same time wins or loses a row without an error.
+func (d *DB) syncYAMLFallbacks(ctx context.Context, models []config.ModelConfig) error {
+	if !slices.ContainsFunc(models, func(m config.ModelConfig) bool { return m.Fallback != "" }) {
+		return nil
+	}
+	// A fallback may name its target by alias.
+	canonical := make(map[string]string, len(models))
+	for _, m := range models {
+		for _, a := range m.Aliases {
+			canonical[a] = m.Name
+		}
+	}
+
+	update := "UPDATE models SET fallback_model_id = " + d.dialect.Placeholder(1) +
+		", updated_at = CURRENT_TIMESTAMP WHERE id = " + d.dialect.Placeholder(2) +
+		" AND (fallback_model_id IS NULL OR fallback_model_id NOT IN " +
+		"(SELECT id FROM models WHERE deleted_at IS NULL))"
+
+	err := d.WithTx(ctx, func(q Querier) error {
+		// A write first: SQLite then takes the write lock at once, instead of
+		// failing to upgrade a read snapshot another start has outdated.
+		if _, err := q.ExecContext(ctx, "UPDATE models SET fallback_model_id = fallback_model_id WHERE 1 = 0"); err != nil {
+			return fmt.Errorf("lock models: %w", translateError(err))
+		}
+		byID, byName, err := fallbackRows(ctx, q)
+		if err != nil {
+			return err
+		}
+		next := func(id string) (string, error) { return byID[id].fallbackID, nil }
+
+		for _, m := range models {
+			source, ok := byName[m.Name]
+			if m.Fallback == "" || !ok || source.source != "yaml" {
+				continue
+			}
+			targetName := m.Fallback
+			if name, ok := canonical[targetName]; ok {
+				targetName = name
+			}
+			target, ok := byName[targetName]
+			// A stored fallback whose target was deleted counts as none.
+			if stored, set := byID[source.fallbackID]; set {
+				if !ok || stored.id != target.id {
+					slog.Default().LogAttrs(ctx, slog.LevelInfo, "model keeps its stored fallback, which differs from the one in the YAML file",
+						slog.String("model", m.Name),
+						slog.String("stored_fallback", stored.name),
+						slog.String("yaml_fallback", m.Fallback))
+				}
+				continue
+			}
+			var reason string
+			switch {
+			case !ok:
+				reason = "no model of that name"
+			case FallbackCycle(source.id, target.id, next) != nil:
+				reason = "it would close a cycle"
+			}
+			if reason != "" {
+				slog.Default().LogAttrs(ctx, slog.LevelWarn, "fallback from the YAML file skipped",
+					slog.String("model", m.Name),
+					slog.String("yaml_fallback", m.Fallback),
+					slog.String("reason", reason))
+				continue
+			}
+			if _, err := q.ExecContext(ctx, update, target.id, source.id); err != nil {
+				return fmt.Errorf("set fallback of %s: %w", m.Name, translateError(err))
+			}
+			source.fallbackID = target.id
+			byName[source.name], byID[source.id] = source, source
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("sync yaml models: fallbacks: %w", err)
+	}
 	return nil
+}
+
+// fallbackRow is what storing a fallback needs to know about a model.
+type fallbackRow struct {
+	id, name, source, fallbackID string
+}
+
+// fallbackRows reads every model that is not deleted, by ID and by name.
+func fallbackRows(ctx context.Context, q Querier) (byID, byName map[string]fallbackRow, err error) {
+	rows, err := q.QueryContext(ctx,
+		"SELECT id, name, source, COALESCE(fallback_model_id, '') FROM models WHERE deleted_at IS NULL")
+	if err != nil {
+		return nil, nil, fmt.Errorf("list fallbacks: %w", translateError(err))
+	}
+	defer rows.Close() //nolint:errcheck // read-only cursor, rows.Err is checked below
+
+	byID, byName = map[string]fallbackRow{}, map[string]fallbackRow{}
+	for rows.Next() {
+		var r fallbackRow
+		if err := rows.Scan(&r.id, &r.name, &r.source, &r.fallbackID); err != nil {
+			return nil, nil, fmt.Errorf("scan fallback row: %w", err)
+		}
+		byID[r.id], byName[r.name] = r, r
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("iterate fallbacks: %w", err)
+	}
+	return byID, byName, nil
 }
 
 // syncYAMLDeployments reconciles the deployments stored in the DB for a model
@@ -1053,8 +1198,10 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 // that do not yet exist (matched by name), updates those that have changed, and
 // soft-deletes those that are no longer present in the YAML. API keys are
 // encrypted using AES-256-GCM before being written; the deployment's own ID is
-// used as additional authenticated data.
-func (d *DB) syncYAMLDeployments(ctx context.Context, modelID string, cfgDeps []config.DeploymentConfig, encKey []byte) error {
+// used as additional authenticated data. A stored key is removed when a
+// deployment without an api_key moves to another destination; modelName is used
+// for the warning about it.
+func (d *DB) syncYAMLDeployments(ctx context.Context, modelID, modelName string, cfgDeps []config.DeploymentConfig, encKey []byte, log *slog.Logger) error {
 	dbDeps, err := d.ListDeployments(ctx, modelID)
 	if err != nil {
 		return fmt.Errorf("list deployments: %w", err)
@@ -1112,7 +1259,7 @@ func (d *DB) syncYAMLDeployments(ctx context.Context, modelID string, cfgDeps []
 		}
 
 		// Deployment exists — build an update with the current YAML values.
-		provider := cd.Provider
+		providerName := cd.Provider
 		baseURL := cd.BaseURL
 		azureDeploy := cd.AzureDeployment
 		azureVersion := cd.AzureAPIVersion
@@ -1129,7 +1276,7 @@ func (d *DB) syncYAMLDeployments(ctx context.Context, modelID string, cfgDeps []
 		priority := cd.Priority
 
 		updateParams := UpdateDeploymentParams{
-			Provider:        &provider,
+			Provider:        &providerName,
 			BaseURL:         &baseURL,
 			AzureDeployment: &azureDeploy,
 			AzureAPIVersion: &azureVersion,
@@ -1150,19 +1297,31 @@ func (d *DB) syncYAMLDeployments(ctx context.Context, modelID string, cfgDeps []
 			ClearFunctionalProbe: cd.FunctionalProbe == nil,
 		}
 
+		// IAM mode carries no upstream key: drop any key left over from a
+		// previous api_key configuration.
+		iam := cd.Provider == "bedrock" && bedrockAuth == "iam"
+
+		var updateErr error
 		if cd.APIKey != "" {
 			enc, encErr := crypto.EncryptString(cd.APIKey, encKey, deploymentAAD(existing.ID))
 			if encErr != nil {
 				return fmt.Errorf("encrypt api key for deployment %s: %w", cd.Name, encErr)
 			}
 			updateParams.APIKeyEncrypted = &enc
-		} else if cd.Provider == "bedrock" && bedrockAuth == "iam" {
-			// IAM mode carries no upstream key: drop any key left over from a
-			// previous api_key configuration.
-			updateParams.ClearAPIKey = true
+			_, updateErr = d.UpdateDeployment(ctx, existing.ID, updateParams)
+		} else {
+			var removed bool
+			removed, updateErr = d.writeWithoutYAMLKey(ctx, "model_deployments", existing.ID,
+				provider.NewDestination(cd.Provider, cd.BaseURL, cd.Region),
+				func(moved bool) (string, []any) {
+					updateParams.ClearAPIKey = iam || moved
+					return d.deploymentUpdateQuery(existing.ID, updateParams)
+				})
+			if removed {
+				warnKeyRemoved(ctx, log, !iam, slog.String("model", modelName), slog.String("deployment", cd.Name))
+			}
 		}
-
-		if _, updateErr := d.UpdateDeployment(ctx, existing.ID, updateParams); updateErr != nil {
+		if updateErr != nil {
 			return fmt.Errorf("update deployment %s: %w", cd.Name, updateErr)
 		}
 	}
