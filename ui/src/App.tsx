@@ -16,7 +16,9 @@ import LoginPage from './pages/auth/LoginPage'
 import CallbackPage from './pages/auth/CallbackPage'
 import AcceptInvitePage from './pages/AcceptInvitePage'
 import DashboardPage from './pages/DashboardPage'
-import KeysPage from './pages/KeysPage'
+import KeysListPage from './pages/keys/KeysListPage'
+import KeyCreatePage from './pages/keys/KeyCreatePage'
+import KeyPage from './pages/keys/KeyPage'
 import TeamsPage from './pages/TeamsPage'
 import TeamDetailPage from './pages/TeamDetailPage'
 import TeamMembersTab from './pages/TeamMembersTab'
@@ -237,7 +239,9 @@ const routes = createRoutesFromElements(
     <Route element={<RequireAuth />}>
       <Route index element={<DashboardPage />} />
       <Route path="playground" element={<PlaygroundPage />} />
-      <Route path="keys" element={<KeysPage />} />
+      <Route path="keys" element={<KeysListPage />} />
+      <Route path="keys/new" element={<KeyCreatePage />} />
+      <Route path="keys/:keyId" element={<KeyPage />} />
       <Route path="teams" element={<TeamsPage />} />
       <Route path="teams/:teamId" element={<TeamDetailPage />}>
         <Route index element={<Navigate to="members" replace />} />
