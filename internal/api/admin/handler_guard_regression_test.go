@@ -321,7 +321,7 @@ func TestGuard_MemberCannotReadForeignMCPServers(t *testing.T) {
 		{"refresh tools", "POST", "/api/v1/mcp-servers/%s/refresh-tools"},
 		{"tools list", "GET", "/api/v1/mcp-servers/%s/tools"},
 	}
-	for _, scope := range []string{"global", "other-org"} {
+	for _, scope := range []string{"inactive-global", "other-org"} {
 		for _, tc := range tests {
 			t.Run(scope+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -332,8 +332,12 @@ func TestGuard_MemberCannotReadForeignMCPServers(t *testing.T) {
 				member := addTestKey(t, keyCache, auth.RoleMember, orgA.ID)
 
 				var s *db.MCPServer
-				if scope == "global" {
+				if scope == "inactive-global" {
 					s = mustCreateGlobalMCPServer(t, database, "Secret Server Name", "guard-secret")
+					inactive := false
+					if _, err := database.UpdateMCPServer(ctx, s.ID, db.UpdateMCPServerParams{IsActive: &inactive}); err != nil {
+						t.Fatalf("deactivate server: %v", err)
+					}
 				} else {
 					s = mustCreateOrgScopedMCPServer(t, database, orgB.ID, "Secret Server Name", "guard-secret")
 				}

@@ -535,8 +535,9 @@ func (h *Handler) createMCPServerWithTokenAndOAuth(c fiber.Ctx, params db.Create
 //   - system_admin: always allowed.
 //   - org_admin / team_admin / member: allowed for org- or team-scoped servers
 //     where the caller's org matches the server's org.
-//   - Global servers (org_id IS NULL) are restricted to system_admin; direct ID
-//     enumeration of global servers by lower-privileged callers is not permitted.
+//   - Global servers (org_id IS NULL) are restricted to system_admin here. The
+//     metadata and tool list of a server are opened further by
+//     checkMCPServerDetailPermission.
 //   - Personal servers (owner_user_id set) are readable by their owner only;
 //     everyone else, system_admin included, receives 404. Org admins use
 //     checkMCPServerMetadataPermission for the metadata-only read.
@@ -578,6 +579,94 @@ func (h *Handler) checkMCPServerReadPermission(c fiber.Ctx, server *db.MCPServer
 				return responseWritten(apierror.Forbidden(c, "access denied: server belongs to a different team"))
 			}
 		}
+	}
+	return nil
+}
+
+// checkMCPServerDetailPermission authorizes the two reads of a single server
+// that match what the management list shows: its metadata and its tool list.
+// In addition to checkMCPServerReadPermission, every authenticated caller may
+// read an active global server, and a member of a team may read the team's
+// active servers. A person's key that is bound to a team reads the servers of
+// that team only, unless the person is org admin or higher. A person reads an
+// inactive team server only as team admin of that team (see keyBoundTo) or as
+// org admin or higher. The blocklist, tool
+// refresh, connection test and every write keep their own checks. It writes the
+// response and returns an error when access is denied.
+func (h *Handler) checkMCPServerDetailPermission(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
+	if ki == nil || server.OwnerUserID != nil {
+		return h.checkMCPServerReadPermission(c, server, ki)
+	}
+	if server.OrgID == nil && server.TeamID == nil && server.IsActive {
+		return nil
+	}
+	// Team servers read by a person of the server's org. Keys without a user
+	// and system admins follow the general read rule.
+	if server.TeamID == nil || server.OrgID == nil || *server.OrgID != ki.OrgID ||
+		ki.UserID == "" || auth.HasRole(ki.Role, auth.RoleSystemAdmin) {
+		return h.checkMCPServerReadPermission(c, server, ki)
+	}
+	if auth.HasRole(ki.Role, auth.RoleOrgAdmin) {
+		return nil
+	}
+	if server.IsActive && ki.TeamID == *server.TeamID {
+		return nil
+	}
+	admin, err := h.administersTeam(c.Context(), ki, *server.TeamID)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "mcp server detail permission: check team admin", slog.String("error", err.Error()))
+		return responseWritten(apierror.InternalError(c, "failed to verify team membership"))
+	}
+	if admin {
+		return nil
+	}
+	// Membership opens other teams to unbound and session keys only.
+	if server.IsActive && ki.TeamID == "" {
+		_, err = h.DB.GetTeamMemberRole(c.Context(), ki.UserID, *server.TeamID)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, db.ErrNotFound) {
+			h.Log.ErrorContext(c.Context(), "mcp server detail permission: get membership role", slog.String("error", err.Error()))
+			return responseWritten(apierror.InternalError(c, "failed to verify team membership"))
+		}
+	}
+	return responseWritten(apierror.Forbidden(c, "access denied"))
+}
+
+// mcpGrantAllows reports whether the org, team and key access grants allow ki
+// to use the global MCP server serverID. It is the grant check of the MCP proxy
+// and of OAuth sign-in: the in-memory access cache when configured, otherwise
+// the database.
+func (h *Handler) mcpGrantAllows(ctx context.Context, ki *auth.KeyInfo, serverID string) (bool, error) {
+	if h.MCPAccessCache != nil {
+		return h.MCPAccessCache.Check(ki.OrgID, ki.TeamID, ki.ID, serverID), nil
+	}
+	return h.DB.CheckMCPAccess(ctx, ki.OrgID, ki.TeamID, ki.ID, serverID)
+}
+
+// checkMCPServerToolsGrant refuses the tool list of a global server to a caller
+// who may not use the server. As in the MCP proxy and Code Mode, the built-in
+// server and system admins need no grant, and org and team servers are not
+// subject to grants. It writes the response and returns an error when access is
+// denied.
+func (h *Handler) checkMCPServerToolsGrant(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
+	if server.OrgID != nil || server.TeamID != nil || server.Source == "builtin" {
+		return nil
+	}
+	if ki == nil {
+		return responseWritten(apierror.Unauthorized(c, "authentication required"))
+	}
+	if auth.HasRole(ki.Role, auth.RoleSystemAdmin) {
+		return nil
+	}
+	allowed, err := h.mcpGrantAllows(c.Context(), ki, server.ID)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "mcp server tools: check access", slog.String("error", err.Error()))
+		return responseWritten(apierror.InternalError(c, "failed to check access"))
+	}
+	if !allowed {
+		return responseWritten(apierror.Forbidden(c, "this MCP server is not enabled for your organization, team or key"))
 	}
 	return nil
 }
@@ -987,15 +1076,65 @@ func (h *Handler) CreateTeamMCPServer(c fiber.Ctx) error {
 	return h.sendMCPServer(c, fiber.StatusCreated, s)
 }
 
+// mcpViewManage is the value of the view query parameter that selects the
+// management view of an MCP server list.
+const mcpViewManage = "manage"
+
+// mcpManageView reports whether the request asks for the management view. A
+// view parameter with any other value is answered with 400 and ok is false.
+func mcpManageView(c fiber.Ctx) (manage, ok bool) {
+	view, present := c.Queries()["view"]
+	if !present {
+		return false, true
+	}
+	if view != mcpViewManage {
+		_ = apierror.BadRequest(c, `view must be "manage" or omitted`)
+		return false, false
+	}
+	return true, true
+}
+
+// manageableOrgMCPServers returns the management view of the MCP servers of
+// orgID for ki, which must already have passed requireOrgAccess. It decides
+// what is listed, not what may be changed or used. A key without a user (team
+// and service account keys) gets the default list.
+func (h *Handler) manageableOrgMCPServers(ctx context.Context, ki *auth.KeyInfo, orgID string) ([]db.MCPServer, error) {
+	if ki.UserID == "" {
+		return h.DB.ListMCPServersByOrg(ctx, orgID, "")
+	}
+	filter := db.MCPServerManageFilter{
+		OrgID:          orgID,
+		OrgManager:     auth.HasRole(ki.Role, auth.RoleOrgAdmin),
+		InactiveGlobal: auth.HasRole(ki.Role, auth.RoleSystemAdmin),
+	}
+	// Personal servers and team memberships count only in the key's own org.
+	if ki.OrgID == orgID {
+		filter.UserID = ki.UserID
+	}
+	if !filter.OrgManager {
+		// A key bound to a team reads the servers of that team only.
+		filter.BoundTeamID = ki.TeamID
+		ids, err := h.adminTeamIDs(ctx, ki, orgID)
+		if err != nil {
+			return nil, fmt.Errorf("list admin teams: %w", err)
+		}
+		filter.AdminTeamIDs = ids
+	}
+	return h.DB.ListMCPServersForManagement(ctx, filter)
+}
+
 // ListMCPServers handles GET /api/v1/mcp-servers.
-// It returns all active, non-deleted global MCP servers ordered by alias ascending.
-// Intended for system_admin use only.
+// It returns the active, non-deleted global MCP servers ordered by alias
+// ascending; with view=manage the inactive ones are included. Intended for
+// system_admin use only.
 //
 // @Summary      List global MCP servers
-// @Description  Returns all active global MCP servers ordered by alias. Requires system admin.
+// @Description  Returns all active global MCP servers ordered by alias. With view=manage inactive global servers are included. Requires system admin.
 // @Tags         mcp-servers
 // @Produce      json
+// @Param        view  query     string  false  "Set to manage to include inactive servers"  Enums(manage)
 // @Success      200  {array}   mcpServerResponse
+// @Failure      400  {object}  swaggerErrorResponse
 // @Failure      401  {object}  swaggerErrorResponse
 // @Failure      403  {object}  swaggerErrorResponse
 // @Failure      500  {object}  swaggerErrorResponse
@@ -1004,7 +1143,18 @@ func (h *Handler) CreateTeamMCPServer(c fiber.Ctx) error {
 func (h *Handler) ListMCPServers(c fiber.Ctx) error {
 	ctx := c.Context()
 
-	servers, err := h.DB.ListMCPServers(ctx)
+	manage, ok := mcpManageView(c)
+	if !ok {
+		return nil
+	}
+
+	var servers []db.MCPServer
+	var err error
+	if manage {
+		servers, err = h.DB.ListMCPServersForManagement(ctx, db.MCPServerManageFilter{InactiveGlobal: true})
+	} else {
+		servers, err = h.DB.ListMCPServers(ctx)
+	}
 	if err != nil {
 		h.Log.ErrorContext(ctx, "list mcp servers", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to list MCP servers")
@@ -1014,14 +1164,19 @@ func (h *Handler) ListMCPServers(c fiber.Ctx) error {
 }
 
 // ListOrgMCPServers handles GET /api/v1/orgs/:org_id/mcp-servers.
-// It returns org-scoped and global MCP servers visible to the given organization.
+// Without a view parameter it returns the active global and org servers and the
+// caller's own active personal servers. With view=manage it returns what the
+// caller may see for management, see the Description annotation; that view
+// does not change which servers can be used.
 //
 // @Summary      List org-scoped MCP servers
-// @Description  Returns org-scoped and global MCP servers visible to the given organization, ordered by alias.
+// @Description  Without view: active global and org MCP servers plus the caller's own active personal servers, ordered by alias. With view=manage: additionally team servers (org admins see all of the organization, other users those of their teams, and with a key bound to a team only that team's) and inactive servers for those who manage them (org: org admin; team: org admin or team admin of the team; global: system admin; personal: the owner). Keys without a user get the same list as without view.
 // @Tags         mcp-servers
 // @Produce      json
-// @Param        org_id  path      string  true  "Organization ID"
+// @Param        org_id  path      string  true   "Organization ID"
+// @Param        view    query     string  false  "Set to manage for the management view"  Enums(manage)
 // @Success      200     {array}   mcpServerResponse
+// @Failure      400     {object}  swaggerErrorResponse
 // @Failure      401     {object}  swaggerErrorResponse
 // @Failure      403     {object}  swaggerErrorResponse
 // @Failure      500     {object}  swaggerErrorResponse
@@ -1031,11 +1186,22 @@ func (h *Handler) ListOrgMCPServers(c fiber.Ctx) error {
 	ctx := c.Context()
 	orgID := c.Params("org_id")
 
-	if _, ok := requireOrgAccess(c, orgID); !ok {
+	ki, ok := requireOrgAccess(c, orgID)
+	if !ok {
+		return nil
+	}
+	manage, ok := mcpManageView(c)
+	if !ok {
 		return nil
 	}
 
-	servers, err := h.DB.ListMCPServersByOrg(ctx, orgID, callerUserID(c))
+	var servers []db.MCPServer
+	var err error
+	if manage {
+		servers, err = h.manageableOrgMCPServers(ctx, ki, orgID)
+	} else {
+		servers, err = h.DB.ListMCPServersByOrg(ctx, orgID, ki.UserID)
+	}
 	if err != nil {
 		h.Log.ErrorContext(ctx, "list org mcp servers", slog.String("org_id", orgID), slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to list MCP servers")
@@ -1083,10 +1249,12 @@ func (h *Handler) ListTeamMCPServers(c fiber.Ctx) error {
 }
 
 // GetMCPServer handles GET /api/v1/mcp-servers/:server_id.
-// Access is granted if the caller has sufficient role for the server's scope.
+// Every authenticated member may read an active global server and the active
+// servers of their teams (a key bound to a team: of that team); otherwise
+// access is granted if the caller has sufficient role for the server's scope.
 //
 // @Summary      Get an MCP server
-// @Description  Returns a single MCP server by ID. Access is scope-checked against the caller's role.
+// @Description  Returns a single MCP server by ID. Active global servers are readable by every member and active team servers by the members of the team (a user key bound to a team reads only that team's servers, unless the caller is org admin or higher); inactive team servers need the team admin of the team or an org admin. Callers who may not modify the server receive URLs reduced to scheme, host and port. Otherwise access is scope-checked against the caller's role.
 // @Tags         mcp-servers
 // @Produce      json
 // @Param        server_id  path      string  true  "MCP server ID"
@@ -1111,7 +1279,11 @@ func (h *Handler) GetMCPServer(c fiber.Ctx) error {
 	}
 
 	ki := auth.KeyInfoFromCtx(c)
-	if permErr := h.checkMCPServerMetadataPermission(c, s, ki); permErr != nil {
+	check := h.checkMCPServerDetailPermission
+	if s.IsPersonal() {
+		check = h.checkMCPServerMetadataPermission
+	}
+	if permErr := check(c, s, ki); permErr != nil {
 		return handled(permErr)
 	}
 
@@ -2041,6 +2213,24 @@ func (h *Handler) HandleRefreshMCPServerTools(c fiber.Ctx) error {
 	})
 }
 
+// cachedMCPServerTools returns the tools already cached for server without
+// contacting it or its authorization server: from the caller's own listing for
+// a server with per-user OAuth, otherwise from the shared cache. It returns
+// nil when nothing is cached.
+func (h *Handler) cachedMCPServerTools(server *db.MCPServer, ki *auth.KeyInfo) []mcp.Tool {
+	if server.AuthType == mcp.AuthTypeOAuthUser {
+		if h.UserTools == nil || ki == nil || ki.UserID == "" {
+			return nil
+		}
+		tools, _ := h.UserTools.Snapshot(server.ID, ki.UserID)
+		return tools
+	}
+	if h.ToolCache == nil {
+		return nil
+	}
+	return h.ToolCache.Snapshot(server.ID)
+}
+
 // mcpToolResponse is the JSON representation of a single cached MCP tool
 // returned by HandleListMCPServerTools. Blocked indicates that the tool is
 // present on the server's blocklist and will not be executed by Code Mode.
@@ -2052,12 +2242,16 @@ type mcpToolResponse struct {
 
 // HandleListMCPServerTools handles GET /api/v1/mcp-servers/:server_id/tools.
 // It returns the cached tool schemas for the server, annotated with each
-// tool's blocked status. If the cache is empty for this server a fetch is
-// triggered first. Requires Code Mode to be enabled (h.ToolCache non-nil).
-// Read permission is scope-checked.
+// tool's blocked status. If the cache is empty for an active server a fetch is
+// triggered first; for an inactive one nothing is ever fetched (see
+// cachedMCPServerTools). An active external server with a shared tool list
+// requires Code Mode to be enabled (h.ToolCache non-nil).
+// Read permission is that of GetMCPServer, except that another user's personal
+// server is never open. For a global server, callers below system admin also
+// need an access grant (see checkMCPServerToolsGrant).
 //
 // @Summary      List cached tools for an MCP server
-// @Description  Returns cached tool schemas with blocked status. Triggers an upstream fetch if the cache is empty. Access is scope-checked against the caller's role.
+// @Description  Returns cached tool schemas with blocked status. Triggers an upstream fetch if the cache of an active server is empty; for an inactive server only already cached tools are returned, possibly none. A global server is listed only to callers who may use it (org, team and key access grants; system admins and the built-in server need none). Team servers are open to the members of the team (inactive ones to its team admin and org admins). Otherwise access is scope-checked against the caller's role.
 // @Tags         mcp-servers
 // @Produce      json
 // @Param        server_id  path      string  true  "MCP server ID"
@@ -2084,13 +2278,19 @@ func (h *Handler) HandleListMCPServerTools(c fiber.Ctx) error {
 	}
 
 	ki := auth.KeyInfoFromCtx(c)
-	if permErr := h.checkMCPServerReadPermission(c, server, ki); permErr != nil {
+	if permErr := h.checkMCPServerDetailPermission(c, server, ki); permErr != nil {
+		return handled(permErr)
+	}
+	// Before any tool lookup, so a refused caller reaches no upstream.
+	if permErr := h.checkMCPServerToolsGrant(c, server, ki); permErr != nil {
 		return handled(permErr)
 	}
 
 	var tools []mcp.Tool
 	if h.isInProcessBuiltin(server) {
 		tools = h.BuiltinTools()
+	} else if !server.IsActive {
+		tools = h.cachedMCPServerTools(server, ki)
 	} else if server.AuthType == mcp.AuthTypeOAuthUser {
 		var userErr error
 		tools, userErr = h.userTools(c, server, ki)

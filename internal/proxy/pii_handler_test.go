@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -56,20 +57,24 @@ var piiPseudonymPattern = regexp.MustCompile(`PII_EM_[0-9a-f]{24}`)
 // received request into a shared atomic counter for hit-count and into a
 // lastBody pointer. The server responds with the given status and body.
 //
-// Each call to the handler appends the received body to *lastBody; only the
-// most-recently written request is accessible via the returned pointer because
-// most tests send exactly one request per upstream.
+// Each call to the handler overwrites *lastBody. The writes are serialized, so
+// concurrent requests may share the server. Reading through the pointer takes no
+// lock: read it only after the response has arrived and while no other request
+// to this server can be in flight.
 func captureUpstream(t *testing.T, status int, respBody string, respHeaders map[string]string) (*httptest.Server, *[]byte, *int32) {
 	t.Helper()
 	var last []byte
 	var calls int32
+	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
 		b, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Errorf("captureUpstream: read body: %v", err)
 		}
+		mu.Lock()
 		last = b
+		mu.Unlock()
 		for k, v := range respHeaders {
 			w.Header().Set(k, v)
 		}

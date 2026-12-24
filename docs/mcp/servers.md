@@ -63,6 +63,23 @@ Servers can be registered at three levels:
 
 Org-scoped and team-scoped servers are automatically accessible to their scope. Global servers require explicit access grants.
 
+### Listing servers
+
+`GET /api/v1/orgs/{org_id}/mcp-servers` returns the active global and org servers and your own active personal servers. Add `?view=manage` for the list used to manage servers:
+
+| Scope | Active servers | Inactive servers |
+|---|---|---|
+| Global | every member of the org | system_admin |
+| Org | every member of the org | org_admin and system_admin |
+| Team | members of the team, org_admin and system_admin | team_admin of the team, org_admin and system_admin |
+| Personal | the owner | the owner |
+
+For a team server only your role in that team counts. A user key that is bound to a team lists and reads the servers of that team only, not of your other teams; org_admin and system_admin keep their full view. Team keys and service account keys get the same list with and without the parameter. Any other value of `view` is rejected with 400. The view only affects what is listed: it does not change which servers can be used or changed. `GET /api/v1/mcp-servers?view=manage` (system_admin) lists active and inactive global servers.
+
+`GET /api/v1/mcp-servers/{id}` returns an active global server to every member. The members of a team can read its active servers and their tool lists (with a key bound to a team, only that team's); inactive team servers need the team admin of that team or an org admin.
+
+The tool list (`GET /api/v1/mcp-servers/{id}/tools`) of a global server is returned only to callers who may use the server: the organization must have granted access, and team and key restrictions apply. Without access the answer is 403 and the upstream server is not contacted. System admins and the built-in server need no grant. For an inactive server the tool list never contacts the upstream server: it returns what is already cached, which may be an empty list. Refresh and connection test still contact it.
+
 ### Personal servers
 
 Every member can also add a server only for themselves (`POST /api/v1/me/mcp-servers`, auth type none, bearer, header or `oauth_user`). A personal server is private from the other members of the org: it is not listed for them, they cannot call it, and it never appears in access grants. An org admin can switch the creation of new personal servers off with `mcp_personal_servers_enabled` on the org; servers that already exist keep working.
@@ -209,8 +226,8 @@ curl -X POST https://voidllm.example.com/api/v1/mcp-servers/{id}/blocklist \
   -d '{"tool_name": "dangerous_tool"}'
 
 # Unblock
-curl -X DELETE https://voidllm.example.com/api/v1/mcp-servers/{id}/blocklist \
-  -d '{"tool_name": "dangerous_tool"}'
+curl -X DELETE "https://voidllm.example.com/api/v1/mcp-servers/{id}/blocklist?tool_name=dangerous_tool" \
+  -H "Authorization: Bearer vl_uk_..."
 ```
 
 ## Configuration Options
