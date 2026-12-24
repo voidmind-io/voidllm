@@ -536,8 +536,8 @@ func (h *Handler) createMCPServerWithTokenAndOAuth(c fiber.Ctx, params db.Create
 //   - org_admin / team_admin / member: allowed for org- or team-scoped servers
 //     where the caller's org matches the server's org.
 //   - Global servers (org_id IS NULL) are restricted to system_admin here. The
-//     metadata and tool list of an active global server are opened to every
-//     caller by isMemberReadableMCPServer before this check.
+//     metadata and tool list of a server are opened further by
+//     checkMCPServerDetailPermission.
 //   - Personal servers (owner_user_id set) are readable by their owner only;
 //     everyone else, system_admin included, receives 404. Org admins use
 //     checkMCPServerMetadataPermission for the metadata-only read.
@@ -583,13 +583,89 @@ func (h *Handler) checkMCPServerReadPermission(c fiber.Ctx, server *db.MCPServer
 	return nil
 }
 
-// isMemberReadableMCPServer reports whether server is an active global server,
-// whose metadata and tool list every authenticated caller may read. It is used
-// by those two reads only: the blocklist, tool refresh, connection test and
-// every write keep their own checks.
-func isMemberReadableMCPServer(server *db.MCPServer, ki *auth.KeyInfo) bool {
-	return ki != nil && server.IsActive &&
-		server.OrgID == nil && server.TeamID == nil && server.OwnerUserID == nil
+// checkMCPServerDetailPermission authorizes the two reads of a single server
+// that match what the management list shows: its metadata and its tool list.
+// In addition to checkMCPServerReadPermission, every authenticated caller may
+// read an active global server, and a member of a team may read the team's
+// active servers. A person reads an inactive team server only as team admin of
+// that team (see keyBoundTo) or as org admin or higher. The blocklist, tool
+// refresh, connection test and every write keep their own checks. It writes the
+// response and returns an error when access is denied.
+func (h *Handler) checkMCPServerDetailPermission(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
+	if ki == nil || server.OwnerUserID != nil {
+		return h.checkMCPServerReadPermission(c, server, ki)
+	}
+	if server.OrgID == nil && server.TeamID == nil && server.IsActive {
+		return nil
+	}
+	// Team servers read by a person of the server's org. Keys without a user
+	// and system admins follow the general read rule.
+	if server.TeamID == nil || server.OrgID == nil || *server.OrgID != ki.OrgID ||
+		ki.UserID == "" || auth.HasRole(ki.Role, auth.RoleSystemAdmin) {
+		return h.checkMCPServerReadPermission(c, server, ki)
+	}
+	if auth.HasRole(ki.Role, auth.RoleOrgAdmin) {
+		return nil
+	}
+	if server.IsActive && ki.TeamID == *server.TeamID {
+		return nil
+	}
+	admin, err := h.administersTeam(c.Context(), ki, *server.TeamID)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "mcp server detail permission: check team admin", slog.String("error", err.Error()))
+		return responseWritten(apierror.InternalError(c, "failed to verify team membership"))
+	}
+	if admin {
+		return nil
+	}
+	if server.IsActive {
+		_, err = h.DB.GetTeamMemberRole(c.Context(), ki.UserID, *server.TeamID)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, db.ErrNotFound) {
+			h.Log.ErrorContext(c.Context(), "mcp server detail permission: get membership role", slog.String("error", err.Error()))
+			return responseWritten(apierror.InternalError(c, "failed to verify team membership"))
+		}
+	}
+	return responseWritten(apierror.Forbidden(c, "access denied"))
+}
+
+// mcpGrantAllows reports whether the org, team and key access grants allow ki
+// to use the global MCP server serverID. It is the grant check of the MCP proxy
+// and of OAuth sign-in: the in-memory access cache when configured, otherwise
+// the database.
+func (h *Handler) mcpGrantAllows(ctx context.Context, ki *auth.KeyInfo, serverID string) (bool, error) {
+	if h.MCPAccessCache != nil {
+		return h.MCPAccessCache.Check(ki.OrgID, ki.TeamID, ki.ID, serverID), nil
+	}
+	return h.DB.CheckMCPAccess(ctx, ki.OrgID, ki.TeamID, ki.ID, serverID)
+}
+
+// checkMCPServerToolsGrant refuses the tool list of a global server to a caller
+// who may not use the server. As in the MCP proxy and Code Mode, the built-in
+// server and system admins need no grant, and org and team servers are not
+// subject to grants. It writes the response and returns an error when access is
+// denied.
+func (h *Handler) checkMCPServerToolsGrant(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
+	if server.OrgID != nil || server.TeamID != nil || server.Source == "builtin" {
+		return nil
+	}
+	if ki == nil {
+		return responseWritten(apierror.Unauthorized(c, "authentication required"))
+	}
+	if auth.HasRole(ki.Role, auth.RoleSystemAdmin) {
+		return nil
+	}
+	allowed, err := h.mcpGrantAllows(c.Context(), ki, server.ID)
+	if err != nil {
+		h.Log.ErrorContext(c.Context(), "mcp server tools: check access", slog.String("error", err.Error()))
+		return responseWritten(apierror.InternalError(c, "failed to check access"))
+	}
+	if !allowed {
+		return responseWritten(apierror.Forbidden(c, "this MCP server is not enabled for your organization, team or key"))
+	}
+	return nil
 }
 
 // checkMCPServerScopePermission verifies that the caller has sufficient RBAC
@@ -1168,11 +1244,12 @@ func (h *Handler) ListTeamMCPServers(c fiber.Ctx) error {
 }
 
 // GetMCPServer handles GET /api/v1/mcp-servers/:server_id.
-// Every authenticated member may read an active global server; otherwise access
-// is granted if the caller has sufficient role for the server's scope.
+// Every authenticated member may read an active global server and the active
+// servers of their teams; otherwise access is granted if the caller has
+// sufficient role for the server's scope.
 //
 // @Summary      Get an MCP server
-// @Description  Returns a single MCP server by ID. Active global servers are readable by every member, with URLs reduced to scheme, host and port for callers who may not modify the server. Otherwise access is scope-checked against the caller's role.
+// @Description  Returns a single MCP server by ID. Active global servers are readable by every member and active team servers by the members of the team; inactive team servers need the team admin of the team or an org admin. Callers who may not modify the server receive URLs reduced to scheme, host and port. Otherwise access is scope-checked against the caller's role.
 // @Tags         mcp-servers
 // @Produce      json
 // @Param        server_id  path      string  true  "MCP server ID"
@@ -1197,10 +1274,12 @@ func (h *Handler) GetMCPServer(c fiber.Ctx) error {
 	}
 
 	ki := auth.KeyInfoFromCtx(c)
-	if !isMemberReadableMCPServer(s, ki) {
-		if permErr := h.checkMCPServerMetadataPermission(c, s, ki); permErr != nil {
-			return handled(permErr)
-		}
+	check := h.checkMCPServerDetailPermission
+	if s.IsPersonal() {
+		check = h.checkMCPServerMetadataPermission
+	}
+	if permErr := check(c, s, ki); permErr != nil {
+		return handled(permErr)
 	}
 
 	// An org or system admin reading someone else's personal server gets the
@@ -2142,11 +2221,12 @@ type mcpToolResponse struct {
 // It returns the cached tool schemas for the server, annotated with each
 // tool's blocked status. If the cache is empty for this server a fetch is
 // triggered first. Requires Code Mode to be enabled (h.ToolCache non-nil).
-// Every authenticated member may list the tools of an active global server;
-// otherwise read permission is scope-checked.
+// Read permission is that of GetMCPServer, except that another user's personal
+// server is never open. For a global server, callers below system admin also
+// need an access grant (see checkMCPServerToolsGrant).
 //
 // @Summary      List cached tools for an MCP server
-// @Description  Returns cached tool schemas with blocked status. Triggers an upstream fetch if the cache is empty. Active global servers are open to every member, otherwise access is scope-checked against the caller's role.
+// @Description  Returns cached tool schemas with blocked status. Triggers an upstream fetch if the cache is empty. A global server is listed only to callers who may use it (org, team and key access grants; system admins and the built-in server need none). Team servers are open to the members of the team (inactive ones to its team admin and org admins). Otherwise access is scope-checked against the caller's role.
 // @Tags         mcp-servers
 // @Produce      json
 // @Param        server_id  path      string  true  "MCP server ID"
@@ -2173,10 +2253,12 @@ func (h *Handler) HandleListMCPServerTools(c fiber.Ctx) error {
 	}
 
 	ki := auth.KeyInfoFromCtx(c)
-	if !isMemberReadableMCPServer(server, ki) {
-		if permErr := h.checkMCPServerReadPermission(c, server, ki); permErr != nil {
-			return handled(permErr)
-		}
+	if permErr := h.checkMCPServerDetailPermission(c, server, ki); permErr != nil {
+		return handled(permErr)
+	}
+	// Before any tool lookup, so a refused caller reaches no upstream.
+	if permErr := h.checkMCPServerToolsGrant(c, server, ki); permErr != nil {
+		return handled(permErr)
 	}
 
 	var tools []mcp.Tool

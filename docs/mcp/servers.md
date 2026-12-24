@@ -76,7 +76,9 @@ Org-scoped and team-scoped servers are automatically accessible to their scope. 
 
 For a team server only your role in that team counts. Team keys and service account keys get the same list with and without the parameter. Any other value of `view` is rejected with 400. The view only affects what is listed: it does not change which servers can be used or changed. `GET /api/v1/mcp-servers?view=manage` (system_admin) lists active and inactive global servers.
 
-Every member can read an active global server (`GET /api/v1/mcp-servers/{id}`) and its tool list (`GET /api/v1/mcp-servers/{id}/tools`). Using its tools still requires an access grant.
+`GET /api/v1/mcp-servers/{id}` returns an active global server to every member. The members of a team can read its active servers and their tool lists; inactive team servers need the team admin of that team or an org admin.
+
+The tool list (`GET /api/v1/mcp-servers/{id}/tools`) of a global server is returned only to callers who may use the server: the organization must have granted access, and team and key restrictions apply. Without access the answer is 403 and the upstream server is not contacted. System admins and the built-in server need no grant.
 
 ### Personal servers
 
@@ -224,8 +226,8 @@ curl -X POST https://voidllm.example.com/api/v1/mcp-servers/{id}/blocklist \
   -d '{"tool_name": "dangerous_tool"}'
 
 # Unblock
-curl -X DELETE https://voidllm.example.com/api/v1/mcp-servers/{id}/blocklist \
-  -d '{"tool_name": "dangerous_tool"}'
+curl -X DELETE "https://voidllm.example.com/api/v1/mcp-servers/{id}/blocklist?tool_name=dangerous_tool" \
+  -H "Authorization: Bearer vl_uk_..."
 ```
 
 ## Configuration Options

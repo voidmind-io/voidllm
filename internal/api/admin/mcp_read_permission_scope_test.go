@@ -159,8 +159,12 @@ func TestCheckMCPServerReadPermission_GlobalScoped_Regression(t *testing.T) {
 
 	sv := mustCreateGlobalMCPServer(t, database, "Global Regression Server", "global-regression-srv")
 
-	// An active global server's metadata and tool list are open to every
-	// caller; its blocklist stays system_admin only.
+	// An active global server's metadata is open to every caller and its tool
+	// list to those with an access grant; its blocklist stays system_admin only.
+	if err := database.SetOrgMCPAccess(context.Background(), orgA.ID, []string{sv.ID}); err != nil {
+		t.Fatalf("SetOrgMCPAccess: %v", err)
+	}
+
 	cases := []struct {
 		readPermCase
 		blocklistStatus int

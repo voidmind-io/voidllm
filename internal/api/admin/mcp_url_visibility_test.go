@@ -96,7 +96,7 @@ func TestMCPServerURLs_FullOnlyForEditors(t *testing.T) {
 		{name: "other team admin", listed: []string{"global", "org"}, get: map[string]int{"team": 403, "personal": 404},
 			teamList: teamB.ID,
 			key:      person("otheradmin", auth.RoleMember, user("otheradmin", auth.RoleMember, teamB.ID, auth.RoleTeamAdmin))},
-		{name: "member", listed: []string{"global", "org", "team"}, get: map[string]int{"team": 403, "personal": 404},
+		{name: "member", listed: []string{"global", "org", "team"}, get: map[string]int{"personal": 404},
 			teamList: teamA.ID,
 			key:      person("member", auth.RoleMember, user("member", auth.RoleMember, teamA.ID, auth.RoleMember))},
 		{name: "owner", listed: []string{"global", "org", "personal"}, get: map[string]int{"team": 403},

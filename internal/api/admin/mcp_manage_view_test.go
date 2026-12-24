@@ -256,12 +256,12 @@ func TestGetMCPServer_Matrix(t *testing.T) {
 	allowed := map[string][]string{
 		"sysadmin":   sorted(onOff("global", "orga", "orgb", "a1", "a2", "b1", "pmember", "pteamadmin", "poutsider")),
 		"orgadmin":   sorted(orgRead, onOff("a1", "a2", "pmember", "pteamadmin")),
-		"teamadmin":  sorted(orgRead, onOff("a1", "pteamadmin")),
-		"member":     sorted(orgRead, onOff("pmember")),
-		"member-a1":  sorted(orgRead, onOff("a1", "pmember")),
-		"bound-a2":   sorted(orgRead, onOff("a2")),
+		"teamadmin":  sorted(orgRead, onOff("a1", "pteamadmin"), []string{"a2-on"}),
+		"member":     sorted(orgRead, []string{"a1-on"}, onOff("pmember")),
+		"member-a1":  sorted(orgRead, []string{"a1-on"}, onOff("pmember")),
+		"bound-a2":   sorted(orgRead, []string{"a1-on"}, onOff("a2")),
 		"noteam":     orgRead,
-		"outsider":   sorted([]string{"global-on"}, onOff("orgb", "poutsider")),
+		"outsider":   sorted([]string{"global-on", "b1-on"}, onOff("orgb", "poutsider")),
 		"teamkey":    sorted(orgRead, onOff("a1")),
 		"sa":         orgRead,
 		"sa-orgrole": sorted(orgRead, onOff("a1", "a2")),
@@ -297,6 +297,9 @@ func TestGlobalMCPServer_MemberReads(t *testing.T) {
 		t.Fatalf("CreateToolBlocklistEntry: %v", err)
 	}
 	base := "/api/v1/mcp-servers/" + id
+	if err := f.database.SetOrgMCPAccess(ctx, f.orgA, []string{id}); err != nil {
+		t.Fatalf("SetOrgMCPAccess: %v", err)
+	}
 
 	for _, caller := range []string{"member", "teamadmin", "orgadmin", "teamkey", "sa"} {
 		_, _, listBody := f.list(t, caller, "/api/v1/orgs/"+f.orgA+"/mcp-servers")

@@ -409,18 +409,12 @@ func (h *Handler) HandleMCPProxy(c fiber.Ctx) error {
 	// servers are implicitly accessible to members of that scope — their
 	// visibility is already enforced by GetMCPServerByAliasScoped.
 	if server.OrgID == nil && server.TeamID == nil && !auth.HasRole(ki.Role, auth.RoleSystemAdmin) {
-		var allowed bool
-		if h.MCPAccessCache != nil {
-			allowed = h.MCPAccessCache.Check(ki.OrgID, ki.TeamID, ki.ID, server.ID)
-		} else {
-			var accessErr error
-			allowed, accessErr = h.DB.CheckMCPAccess(c.Context(), ki.OrgID, ki.TeamID, ki.ID, server.ID)
-			if accessErr != nil {
-				h.Log.ErrorContext(c.Context(), "mcp proxy: check access",
-					slog.String("error", accessErr.Error()))
-				return c.Status(fiber.StatusInternalServerError).JSON(
-					mcp.NewErrorResponse(nil, mcp.CodeInternalError, "internal error"))
-			}
+		allowed, accessErr := h.mcpGrantAllows(c.Context(), ki, server.ID)
+		if accessErr != nil {
+			h.Log.ErrorContext(c.Context(), "mcp proxy: check access",
+				slog.String("error", accessErr.Error()))
+			return c.Status(fiber.StatusInternalServerError).JSON(
+				mcp.NewErrorResponse(nil, mcp.CodeInternalError, "internal error"))
 		}
 		if !allowed {
 			return c.Status(fiber.StatusForbidden).JSON(
@@ -1197,15 +1191,9 @@ func (h *Handler) CallMCPTool(ctx context.Context, ki *auth.KeyInfo, serverAlias
 	// Global servers require explicit access control via the access tables.
 	// System admins bypass this check — they have unrestricted access.
 	if server.OrgID == nil && server.TeamID == nil && !auth.HasRole(ki.Role, auth.RoleSystemAdmin) {
-		var allowed bool
-		if h.MCPAccessCache != nil {
-			allowed = h.MCPAccessCache.Check(ki.OrgID, ki.TeamID, ki.ID, server.ID)
-		} else {
-			var accessErr error
-			allowed, accessErr = h.DB.CheckMCPAccess(ctx, ki.OrgID, ki.TeamID, ki.ID, server.ID)
-			if accessErr != nil {
-				return nil, fmt.Errorf("CallMCPTool %s: check access: %w", serverAlias, accessErr)
-			}
+		allowed, accessErr := h.mcpGrantAllows(ctx, ki, server.ID)
+		if accessErr != nil {
+			return nil, fmt.Errorf("CallMCPTool %s: check access: %w", serverAlias, accessErr)
 		}
 		if !allowed {
 			return nil, fmt.Errorf("CallMCPTool %s: access denied", serverAlias)

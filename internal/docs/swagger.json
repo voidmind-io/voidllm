@@ -720,7 +720,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns a single MCP server by ID. Active global servers are readable by every member, with URLs reduced to scheme, host and port for callers who may not modify the server. Otherwise access is scope-checked against the caller's role.",
+                "description": "Returns a single MCP server by ID. Active global servers are readable by every member and active team servers by the members of the team; inactive team servers need the team admin of the team or an org admin. Callers who may not modify the server receive URLs reduced to scheme, host and port. Otherwise access is scope-checked against the caller's role.",
                 "produces": [
                     "application/json"
                 ],
@@ -1618,7 +1618,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns cached tool schemas with blocked status. Triggers an upstream fetch if the cache is empty. Active global servers are open to every member, otherwise access is scope-checked against the caller's role.",
+                "description": "Returns cached tool schemas with blocked status. Triggers an upstream fetch if the cache is empty. A global server is listed only to callers who may use it (org, team and key access grants; system admins and the built-in server need none). Team servers are open to the members of the team (inactive ones to its team admin and org admins). Otherwise access is scope-checked against the caller's role.",
                 "produces": [
                     "application/json"
                 ],
