@@ -808,7 +808,7 @@ describe('MCPServersPage - instance Code Mode state', () => {
     expect(toolCalls()).toHaveLength(0)
   })
 
-  it('does not fetch tools or show the info line when the flag request fails', async () => {
+  it('asks for the tools without claiming Code Mode is needed when the flag request fails', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes('/protocol-versions')) {
@@ -820,10 +820,11 @@ describe('MCPServersPage - instance Code Mode state', () => {
     }))
     renderMCPServersPage()
     await openServerPage('GitHub MCP')
-    expect(screen.queryByRole('button', { name: /refresh tools/i })).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /refresh tools/i })).toBeInTheDocument()
     expect(screen.queryByText(OFF_TEXT)).not.toBeInTheDocument()
+    expect(screen.queryByText('Tool list needs Code Mode')).not.toBeInTheDocument()
     expect(await screen.findByRole('switch', { name: /code mode/i })).toBeDisabled()
-    expect(toolCalls()).toHaveLength(0)
+    await waitFor(() => expect(toolCalls()).toHaveLength(1))
   })
 
   it('hides the Code Mode client config when off', async () => {
