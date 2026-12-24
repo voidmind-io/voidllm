@@ -3,8 +3,11 @@ package pii
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,14 +39,18 @@ var errStreamTerminated = errors.New("pii: stream already terminated")
 // violation and the restorer enters a permanent fail-closed state.
 var errStreamAborted = errors.New("pii: stream aborted due to protocol violation")
 
-// errCarryNotEmpty is returned when [DONE] arrives but one or more choice
-// carries are non-empty (truncated pseudonym — the upstream never completed
-// the token it started).
+// errCarryNotEmpty is returned when a lane ends in a truncated pseudonym: the
+// upstream never completed the token it started.
 var errCarryNotEmpty = errors.New("pii: stream ended with incomplete pseudonym in carry buffer")
+
+// ErrUpstreamStream is returned by StreamRestorer.Push when the upstream
+// reports an error inside the stream. Unlike every other error of the restorer
+// it is a failure of the upstream, not a decision of the PII filter.
+var ErrUpstreamStream = fmt.Errorf("pii: upstream reported an error in the stream: %w", errStreamAborted)
 
 // maxPIIStreamBytes is the aggregate byte cap for carry buffers across all
 // choices in a single streaming request. A carry can only hold up to
-// pseudonymLen-1 bytes per choice, so in practice this cap is never reached
+// pseudonymLen-1 bytes per lane, so in practice this cap is never reached
 // for well-behaved upstreams; it guards against pathological inputs.
 const maxPIIStreamBytes = 50 * 1024 * 1024 // 50 MB
 
@@ -52,29 +59,6 @@ const maxPIIStreamBytes = 50 * 1024 * 1024 // 50 MB
 // millions of distinct indices would otherwise grow s.choices without bound.
 // 128 covers every legitimate LLM use-case with generous headroom.
 const maxStreamChoices = 128
-
-// allowedFinishReasons is the set of finish_reason values that the restorer
-// accepts from the upstream. Any value not in this set is a protocol violation
-// and causes fail-closed abort. An empty or null finish_reason is never
-// passed to this check (the caller guards with *rc.FinishReason != "").
-//
-// "tool_calls" is included here but is additionally gated at the choice level:
-// it is only accepted when cc.sawToolCall is true for that choice (i.e. at
-// least one fully-validated, non-empty tool-call element was processed). This
-// keeps the Anthropic adapter correctly fail-closed: the Anthropic adapter
-// translates tool_use stop_reason to "tool_calls" but drops all tool_use
-// content deltas, so sawToolCall is never set and the finish_reason is
-// rejected. For OpenAI/vLLM passthrough streams with real tool_calls deltas,
-// sawToolCall is set and the finish_reason is accepted.
-//
-// "function_call" is intentionally excluded: legacy singular delta.function_call
-// is always fail-closed and must not be authorized via the finish_reason allowlist.
-var allowedFinishReasons = map[string]bool{
-	"stop":           true,
-	"length":         true,
-	"content_filter": true,
-	"tool_calls":     true,
-}
 
 // maxToolCallsPerChoice is the maximum number of distinct tool-call indices
 // allowed per choice. A tool_calls array with more distinct indices than this
@@ -100,67 +84,40 @@ const maxToolNameLen = 256
 // The regexp is compiled once at package load.
 var canonicalPseudonymRe = regexp.MustCompile(`PII_[A-Za-z0-9]{2}_[0-9a-f]{24}`)
 
+// maxStreamLanes bounds the number of text fields a stream may open across all
+// choices.
+const maxStreamLanes = 4096
+
 // isCanonicalPseudonym reports whether s contains a value matching the
-// canonical pseudonym shape (31 bytes: PII_<2alnum>_<24hex>). Any occurrence
-// — known to this filter or not — triggers the check; unknown canonical shapes
-// must fail-closed to uphold the "no pseudonym to client" guarantee.
+// canonical pseudonym shape (31 bytes: PII_<2alnum>_<24hex>).
 func isCanonicalPseudonym(s string) bool {
 	return canonicalPseudonymRe.MatchString(s)
 }
 
-// residualScan checks whether a canonical pseudonym spans the boundary between
-// previously-emitted bytes and the new fragment frag by inspecting the
-// accumulated view [emittedTail + frag]. It also checks for sub-canonical PII_
-// markers spanning that boundary.
-//
-// The tail field (a pointer to a []byte) holds the last pseudonymLen-1 (30)
-// bytes emitted in the lane. On each call residualScan:
-//  1. Builds check = *tail + frag (only the suffix of combined that is needed
-//     for pattern matching, bounded by len(frag)+pseudonymLen-1 bytes).
-//  2. If canonicalPseudonymRe matches check → fail-closed (errStreamAborted),
-//     regardless of inToolArgs.
-//  3. If strings.Contains(check, pseudonymMarker) and inToolArgs → fail-closed
-//     (sub-canonical marker in tool arguments is always fail-closed).
-//  4. If strings.Contains(check, pseudonymMarker) and !inToolArgs → pass
-//     through (the restorer cannot recover what it did not anonymize, and
-//     blocking would abort on natural text).
-//  5. Updates *tail to the last min(len(check), pseudonymLen-1) bytes of check.
-//
-// The caller must call residualScan AFTER the Restore call, passing the
-// restored fragment as frag. residualScan does not read the lane's carry.
-func residualScan(tail *[]byte, frag string, inToolArgs bool) error {
-	// Build the combined view: prior tail bytes + new fragment.
-	// We only need the last pseudonymLen-1 bytes of tail + all of frag to
-	// detect a pattern that begins in tail and ends in frag.
-	combined := make([]byte, 0, len(*tail)+len(frag))
-	combined = append(combined, *tail...)
-	combined = append(combined, frag...)
+// pathStep is one step from a choice to a streamed text field: an object key,
+// or an array element with the index that identifies it across chunks.
+type pathStep struct {
+	key string
+	// top marks a field of the choice itself and not of its delta.
+	top bool
+	// element marks an array element; index identifies it, and hasIndex tells
+	// whether the upstream sent it as the element's "index" member.
+	element  bool
+	index    int
+	hasIndex bool
+}
 
-	check := string(combined)
+// chatLane is one text field of a choice that arrives in pieces.
+type chatLane struct {
+	textLane
+	path []pathStep
+}
 
-	// Step 2: canonical pseudonym → fail-closed (both content and tool args).
-	if canonicalPseudonymRe.MatchString(check) {
-		return errStreamAborted
-	}
-
-	// Step 3/4: sub-canonical PII_ marker. In tool arguments it is
-	// fail-closed; in content it passes through.
-	if inToolArgs && strings.Contains(check, pseudonymMarker) {
-		return errStreamAborted
-	}
-
-	// Step 5: update tail to last pseudonymLen-1 bytes of combined.
-	const tailLen = pseudonymLen - 1
-	if len(combined) <= tailLen {
-		*tail = combined
-	} else {
-		// Take only the last tailLen bytes.
-		suffix := make([]byte, tailLen)
-		copy(suffix, combined[len(combined)-tailLen:])
-		*tail = suffix
-	}
-
-	return nil
+// toolCallCarry holds the header of one tool call of a choice. Later fragments
+// must repeat the same id and name or omit them.
+type toolCallCarry struct {
+	id   string
+	name string
 }
 
 // choiceFormat is the detected format of a streaming choice's content field.
@@ -173,105 +130,44 @@ const (
 	formatChat
 	// formatCompletion means content arrives in choices[i].text.
 	formatCompletion
-	// formatRefusal means content arrives in choices[i].delta.refusal.
-	// OpenAI gpt-4o and later models stream model-generated refusal text in this
-	// field when the model declines to answer. It is treated identically to
-	// delta.content for PII restore purposes (the text may contain pseudonyms),
-	// but is re-emitted as delta.refusal so the client sees the correct field.
+	// formatRefusal means content arrives in choices[i].delta.refusal, where
+	// OpenAI models stream the text of a refusal.
 	formatRefusal
 )
 
-// toolCallCarry holds per-(choice, tool-call-index) state for tool_calls
-// argument restoration. Each distinct tool-call index within a choice gets
-// its own toolCallCarry, allocated on first observation.
-type toolCallCarry struct {
-	// argsCarry is the rolling buffer for function.arguments, analogous to
-	// choiceCarry.carry for content. Invariant: argsCarry is either empty or a
-	// proper prefix of a known pseudonym.
-	argsCarry []byte
-	// emittedTail holds the last min(len(emitted), pseudonymLen-1) bytes that
-	// have been emitted for this tool-call's arguments lane. It is used by
-	// residualScan to detect a canonical pseudonym that spans two consecutive
-	// emission fragments (cross-emission boundary detection).
-	emittedTail []byte
-	// headerSent is true after the first tool_calls chunk for this index has
-	// been emitted (which included id, type, and name).
-	headerSent bool
-	// id is the tool call id, stored from the first observation. Later
-	// fragments must repeat the same id or omit it.
-	id string
-	// name is the function name, stored from the first observation. Later
-	// fragments must repeat the same name or omit it.
-	name string
-}
-
-// choiceCarry holds the per-choice rolling-buffer state for StreamRestorer.
+// choiceCarry holds the state of one choice of a stream.
 type choiceCarry struct {
-	// carry is the accumulated, not-yet-emitted content bytes. Invariant: carry
-	// is either empty or a proper prefix of a known pseudonym — never arbitrary
-	// buffered text, never an emittable fragment.
-	carry []byte
-	// emittedTail holds the last min(len(emitted), pseudonymLen-1) bytes that
-	// have been emitted for this choice's content lane (delta.content, refusal,
-	// or text). It is used by residualScan to detect a canonical pseudonym that
-	// spans two consecutive emission fragments.
-	emittedTail []byte
+	// lanes holds the hold-back state per streamed text field.
+	lanes map[string]*chatLane
 	// format is set on the first delta with content and never changes.
 	format choiceFormat
-	// role is emitted once with the first content chunk.
-	role string
 	// roleSent tracks whether the role has already been emitted.
 	roleSent bool
-	// finishReason is held until carry is empty (which it must be by then,
-	// else fail-closed) and emitted as a separate finish chunk.
-	finishReason string
 	// finished is true after a finish_reason has been seen; content after this
 	// point is a protocol violation (fail-closed).
 	finished bool
-	// toolCalls holds per-tool-call-index carry state. Keyed by the integer
-	// index from the upstream delta.tool_calls array.
+	// toolCalls holds the header per tool-call index.
 	toolCalls map[int]*toolCallCarry
-	// sawToolCall is true after at least one fully-validated, non-empty
-	// tool-call element has been processed for this choice. Empty/null
-	// tool_calls arrays do not set this flag.
+	// sawToolCall is true after at least one fully-validated tool-call element
+	// has been processed for this choice.
 	sawToolCall bool
 }
 
 // StreamRestorer performs incremental, content-aware PII restore over a
-// line-by-line upstream SSE stream. Unlike the buffered RestoreSSEStream
-// (preserved as a test oracle in stream_oracle_test.go), StreamRestorer
-// delivers restored content to the client token-by-token as soon as it is
-// safe to do so — that is, as soon as the carry buffer cannot be the start of
-// a known pseudonym.
+// line-by-line upstream SSE stream of a chat or completion request. It delivers
+// restored content to the client token by token as soon as it is safe to do so,
+// that is, as soon as the held bytes cannot be the start of an issued
+// pseudonym.
 //
-// Pseudonyms are exactly pseudonymLen (31) bytes and begin with pseudonymMarker
-// ("PII_"). The restorer maintains a per-choice carry buffer of at most
-// pseudonymLen-1 bytes. A byte is emitted only when the longest suffix of the
-// carry that is a proper prefix of ANY known pseudonym has length L, making the
-// first len(carry)-L bytes safe to emit.
+// Every event is passed on with all of its fields. Strings are restored: those
+// that are complete values as a whole, and those of a delta, or the text of a
+// completion choice, as pieces of a field, each with its own hold-back.
+// Identifiers in a delta (role, type, id, name) and signed or binary data are
+// complete values.
 //
-// # Guarantee precision
-//
-// The client never receives a canonical/exact pseudonym (PII_<2 alnum>_<24
-// hex>). A sub-canonical PII_-prefixed fragment in free CONTENT (e.g. "PII_X")
-// may pass through: it is not a restorable pseudonym and failing closed would
-// abort on natural text containing "PII_". Such fragments carry no PII — they
-// are opaque character sequences that were never inserted by the anonymizer. In
-// tool-call arguments, even sub-canonical PII_-prefixed fragments are
-// fail-closed because tool arguments must contain only structured data (no
-// natural text containing "PII_" is expected there).
-//
-// # Availability trade-off
-//
-// If the upstream response ends (via [DONE]) while any per-choice carry is
-// non-empty, the restorer returns errCarryNotEmpty and aborts the stream
-// fail-closed. This covers the case where natural content happens to end on a
-// proper prefix of a known pseudonym (e.g. the response legitimately ends with
-// a capital "P", "PI", "PII", or "PII_"). Because truncation is
-// indistinguishable from a partial pseudonym at the stream boundary, the
-// restorer cannot safely emit the held bytes. This is a deliberate, leak-safe
-// design choice: the alternative — emitting ambiguous trailing bytes — risks
-// exposing a real pseudonym fragment to the client.
+// A pseudonym-shaped string that was not issued for this request is passed on
+// unchanged. A field that ends in a truncated issued pseudonym, an event that
+// cannot be read and a stream that breaks the protocol abort the stream.
 //
 // Concurrency: StreamRestorer is NOT safe for concurrent use. It is designed
 // for single-goroutine use inside the streaming SendStreamWriter closure.
@@ -286,12 +182,14 @@ type choiceCarry struct {
 type StreamRestorer struct {
 	filter    *Filter
 	modelName string
-	// chunkID is a proxy-generated chat completion ID, fixed for all chunks
-	// in this response so clients can correlate them.
+	// chunkID and created complete events for which the upstream sent no id or
+	// creation time.
 	chunkID string
-	// created is the proxy-generated Unix timestamp for all synthesized chunks.
 	created int64
-	// choices maps choice index to per-choice carry state.
+	// envelope holds the restored top-level fields of the last event with
+	// choices, for the events the restorer has to add.
+	envelope map[string]jsonx.RawMessage
+	// choices maps choice index to per-choice state.
 	choices map[int]*choiceCarry
 	// inEvent is true when we are inside an SSE event (after "data:" but before blank).
 	inEvent bool
@@ -300,49 +198,37 @@ type StreamRestorer struct {
 	// aborted is true after an unrecoverable error; all further Pushes return errStreamAborted.
 	aborted bool
 	// sortedPseudonyms is a sorted snapshot of all known pseudonyms, taken at
-	// construction time. It is used by longestPseudonymPrefixSuffix to determine
-	// via binary search whether any suffix of the carry buffer is a proper prefix
-	// of a known pseudonym. Sorting is O(N log N) once at construction; each
-	// per-suffix lookup is O(log N + M) where M is the length of the suffix
-	// candidate (bounded by pseudonymLen-1 = 30). Memory is O(N) — a sorted
-	// copy of the pseudonym strings, comparable in size to what the Filter holds.
+	// construction time, for the binary search of longestPseudonymPrefixSuffix.
 	sortedPseudonyms []string
-	// totalCarryBytes is the sum of carry lengths across all choices.
+	// totalCarryBytes is the sum of carry lengths across all lanes.
 	// Used to enforce maxPIIStreamBytes.
 	totalCarryBytes int
-	// totalToolCalls is the count of distinct toolCallCarry entries created
-	// across all choices. Used to enforce maxToolCallsTotal.
+	// totalToolCalls is the count of distinct tool calls across all choices.
 	totalToolCalls int
+	// totalLanes is the count of lanes across all choices.
+	totalLanes int
 }
 
 // NewStreamRestorer creates a StreamRestorer for a single proxy request.
 // filter must be the per-request Filter whose rev map contains all pseudonyms
 // that were injected into the upstream request. modelName is the canonical
-// model name to embed in synthesized SSE envelopes.
+// model name, which replaces the one of the upstream in every event.
 //
 // NewStreamRestorer snapshots the known pseudonyms from filter at construction
-// time (via filter.pseudonyms()). Pseudonyms added to filter after construction
-// are not considered; for the streaming response path this is correct because
-// AnonymizeJSON has already completed before the upstream response begins.
-//
-// The sorted pseudonym slice for longestPseudonymPrefixSuffix is built here
-// once in O(N log N). Per-suffix binary lookups are then O(log N) versus the
-// former O(N * pseudonymLen) map-construction cost that materialized every
-// proper prefix. Memory is O(N) rather than O(N * pseudonymLen).
+// time. Pseudonyms added to filter later are not considered; AnonymizeJSON has
+// completed before the upstream response begins.
 func NewStreamRestorer(filter *Filter, modelName string) *StreamRestorer {
 	v7, err := uuid.NewV7()
 	if err != nil {
 		v7 = uuid.New()
 	}
-	knownPseudonyms := filter.pseudonyms()
-	sorted := makeSortedPseudonyms(knownPseudonyms)
 	return &StreamRestorer{
 		filter:           filter,
 		modelName:        modelName,
 		chunkID:          "chatcmpl-" + v7.String(),
 		created:          time.Now().Unix(),
 		choices:          make(map[int]*choiceCarry),
-		sortedPseudonyms: sorted,
+		sortedPseudonyms: makeSortedPseudonyms(filter.pseudonyms()),
 	}
 }
 
@@ -372,11 +258,12 @@ func makeSortedPseudonyms(pseudonyms []string) []string {
 // must break its scan loop when terminal is true and MUST NOT call Push again.
 //
 // Fail-closed contract:
-//   - Any protocol violation (tool_calls, double data: in one event, content
-//     after finish_reason, upstream error object, etc.) sets the restorer to
-//     aborted state and returns errStreamAborted. On error the caller must stop
-//     emitting; no further content is safe.
-//   - [DONE] with a non-empty carry on any choice → errCarryNotEmpty.
+//   - An event that cannot be read or breaks the protocol (a second data line in
+//     one event, content after finish_reason and so on) puts the restorer into
+//     the aborted state and returns errStreamAborted. On error the caller must
+//     stop emitting; no further content is safe.
+//   - A truncated issued pseudonym at the end of a field → errCarryNotEmpty.
+//   - An error object of the upstream → ErrUpstreamStream.
 //   - Any Push after terminal or aborted → errStreamTerminated / errStreamAborted.
 func (s *StreamRestorer) Push(line []byte) (out [][]byte, terminal bool, err error) {
 	if s.aborted {
@@ -392,10 +279,8 @@ func (s *StreamRestorer) Push(line []byte) (out [][]byte, terminal bool, err err
 		return nil, false, nil
 	}
 
-	// Non-data lines (SSE comment, event:, id:, retry:) are discarded.
-	// They MUST NOT be forwarded: upstream envelope fields (id, model,
-	// system_fingerprint) may echo pseudonyms. By synthesizing our own
-	// envelope we eliminate that channel entirely.
+	// Non-data lines (SSE comment, event:, id:, retry:) are discarded: they are
+	// not part of the response and are not restored.
 	if !bytes.HasPrefix(line, dataLinePrefix) {
 		return nil, false, nil
 	}
@@ -411,836 +296,834 @@ func (s *StreamRestorer) Push(line []byte) (out [][]byte, terminal bool, err err
 	// Some adapters (e.g. Gemini) emit the blank SSE separator AFTER the last
 	// content chunk but then emit "data: [DONE]" without a preceding blank,
 	// which means the restorer still has inEvent=true from the previous data
-	// line when it encounters [DONE]. Treating [DONE] as a multi-line violation
-	// would incorrectly abort every Gemini stream that passes through the PII
-	// restorer. [DONE] is the SSE stream terminator, not a content line, and
-	// is always safe to process regardless of inEvent state.
+	// line when it encounters [DONE]. [DONE] is the SSE stream terminator, not a
+	// content line, and is always safe to process regardless of inEvent state.
 	if bytes.Equal(payload, donePayload) {
-		return s.handleDone()
+		out, err = s.handleDone()
+		if err != nil {
+			s.aborted = true
+			return nil, false, err
+		}
+		s.terminal = true
+		return out, true, nil
 	}
 
-	// Detect multi-line data: within a single SSE event (before blank separator).
-	// Two genuine JSON content data: lines without an intervening blank separator
-	// is a protocol violation — fail-closed.
+	// Two JSON data: lines without an intervening blank separator are a protocol
+	// violation - fail-closed.
 	if s.inEvent {
 		s.aborted = true
 		return nil, false, errStreamAborted
 	}
 	s.inEvent = true
 
-	// Must be JSON.
-	var rawDoc map[string]jsonx.RawMessage
-	if err := jsonx.Unmarshal(payload, &rawDoc); err != nil {
+	out, err = s.handleEvent(payload)
+	if err != nil {
 		s.aborted = true
-		return nil, false, errStreamAborted
+		return nil, false, err
 	}
-
-	// Fail-closed: upstream-level error object.
-	if _, hasError := rawDoc["error"]; hasError {
-		s.aborted = true
-		return nil, false, errStreamAborted
-	}
-
-	// Usage-only chunk: choices is present and is a strictly empty JSON array.
-	rawChoicesJSON, hasChoices := rawDoc["choices"]
-	if hasChoices {
-		// Check for strictly empty array first.
-		var choicesArr []jsonx.RawMessage
-		if err2 := jsonx.Unmarshal(rawChoicesJSON, &choicesArr); err2 != nil {
-			s.aborted = true
-			return nil, false, errStreamAborted
-		}
-		if len(choicesArr) == 0 {
-			// Usage-only chunk: re-emit a whitelisted usage chunk.
-			rawUsage, hasUsage := rawDoc["usage"]
-			if !hasUsage {
-				// Empty choices with no usage: benign, skip.
-				return nil, false, nil
-			}
-			usageLine, uerr := s.buildUsageChunk(rawUsage)
-			if uerr != nil {
-				// Cannot parse usage safely; skip (not fail-closed — usage is metadata).
-				return nil, false, nil
-			}
-			return [][]byte{usageLine, nil}, false, nil
-		}
-		// Non-empty choices: process normally below.
-		return s.handleChoices(choicesArr)
-	}
-
-	// Chunk with no "choices" field at all: skip (auxiliary data).
-	return nil, false, nil
-}
-
-// handleDone processes the [DONE] sentinel.
-func (s *StreamRestorer) handleDone() ([][]byte, bool, error) {
-	// Verify all carries (content and tool-call arguments) are empty across
-	// all choices. A non-empty carry means the upstream truncated a pseudonym.
-	for _, cc := range s.choices {
-		if len(cc.carry) > 0 {
-			s.aborted = true
-			return nil, false, errCarryNotEmpty
-		}
-		for _, tc := range cc.toolCalls {
-			if len(tc.argsCarry) > 0 {
-				s.aborted = true
-				return nil, false, errCarryNotEmpty
-			}
-		}
-	}
-
-	// For every choice that streamed at least one validated tool call, a
-	// finish_reason must have been seen before [DONE]. OpenAI and vLLM always
-	// send finish_reason before [DONE]; if it is absent the stream is truncated
-	// or malformed — fail-closed. Non-tool choices are unaffected.
-	for _, cc := range s.choices {
-		if cc.sawToolCall && !cc.finished {
-			s.aborted = true
-			return nil, false, errStreamAborted
-		}
-	}
-
-	// Emit any pending finish_reason chunks (should already be emitted inline,
-	// but guard defensively).
-	var out [][]byte
-	for _, idx := range sortedChoiceKeys(s.choices) {
-		cc := s.choices[idx]
-		if cc.finishReason != "" {
-			line, err := s.buildFinishChunk(idx, cc.role, cc.finishReason)
-			if err != nil {
-				s.aborted = true
-				return nil, false, errStreamAborted
-			}
-			out = append(out, line, nil)
-			cc.finishReason = ""
-		}
-	}
-
-	// Emit [DONE].
-	out = append(out, []byte("data: [DONE]"), nil)
-	s.terminal = true
-	return out, true, nil
-}
-
-// rawToolCallFunction is the typed representation of the function field inside
-// a tool_calls delta element.
-//
-// Name is a *string because sonic (the JSON library) correctly distinguishes
-// absent string key (nil) from explicit string value (non-nil).
-//
-// Arguments is parsed separately from the raw function map (not via a struct
-// tag) because sonic maps JSON null → nil *string, making it impossible to
-// distinguish `"arguments": null` from `"arguments"` being absent when both
-// are represented as *string. Instead, the validation loop in
-// handleToolCallsDelta checks the raw function JSON map directly: if the
-// "arguments" key is present, its value must be a JSON string; null or any
-// non-string type causes fail-closed abort.
-type rawToolCallFunction struct {
-	Name *string `json:"name"`
-	// Arguments is intentionally absent as a struct field; it is read from the
-	// raw function map in handleToolCallsDelta to support null detection.
-}
-
-// rawToolCall is the typed representation of one element in delta.tool_calls.
-// The Function field holds the raw JSON bytes of the function object so that
-// handleToolCallsDelta can parse it both as a typed struct (for Name) and as a
-// raw key-presence map (for Arguments null-vs-absent detection).
-type rawToolCall struct {
-	Index    *int              `json:"index"`
-	ID       *string           `json:"id"`
-	Type     *string           `json:"type"`
-	Function *jsonx.RawMessage `json:"function"`
-}
-
-// handleChoices processes a non-empty choices array from one upstream SSE chunk.
-func (s *StreamRestorer) handleChoices(rawChoices []jsonx.RawMessage) ([][]byte, bool, error) {
-	// Parse choices as typed structs.
-	type rawDelta struct {
-		Role    *string `json:"role"`
-		Content *string `json:"content"`
-		Refusal *string `json:"refusal"`
-		// ToolCalls is parsed separately via rawDeltaMap for key-presence detection.
-	}
-	type rawChoice struct {
-		Index        *int              `json:"index"`
-		Delta        *jsonx.RawMessage `json:"delta"`
-		Text         *string           `json:"text"`
-		FinishReason *string           `json:"finish_reason"`
-	}
-
-	var out [][]byte
-
-	// seenIndices tracks which choice indices have appeared in this chunk so
-	// that duplicate indices within a single choices array are detected.
-	seenIndices := make(map[int]struct{}, len(rawChoices))
-
-	for _, rawC := range rawChoices {
-		var rc rawChoice
-		if err := jsonx.Unmarshal(rawC, &rc); err != nil {
-			s.aborted = true
-			return nil, false, errStreamAborted
-		}
-
-		// Missing or null index is a protocol violation.
-		if rc.Index == nil {
-			s.aborted = true
-			return nil, false, errStreamAborted
-		}
-		choiceIdx := *rc.Index
-
-		// Negative index is a protocol violation.
-		if choiceIdx < 0 {
-			s.aborted = true
-			return nil, false, errStreamAborted
-		}
-
-		// Duplicate index within this chunk is a protocol violation.
-		if _, dup := seenIndices[choiceIdx]; dup {
-			s.aborted = true
-			return nil, false, errStreamAborted
-		}
-		seenIndices[choiceIdx] = struct{}{}
-
-		// Track which content-bearing field is active in this chunk.
-		hasDeltaContent := false
-		hasDeltaRefusal := false
-		hasTextContent := false
-		hasDeltaToolCalls := false
-		var contentStr string
-		var rawToolCallsJSON jsonx.RawMessage
-		// deltaHasRole is true when the upstream delta contained a "role" key
-		// (regardless of value). Used after cc is obtained to synthesize the
-		// canonical "assistant" role without ever storing the upstream value.
-		deltaHasRole := false
-
-		if rc.Delta != nil {
-			// Unmarshal the delta into both a typed struct (for content/refusal)
-			// and a raw key map (for key-presence checks on tool_calls, function_call,
-			// and role). A single unmarshal pass produces both.
-			var delta rawDelta
-			if err := jsonx.Unmarshal(*rc.Delta, &delta); err != nil {
-				s.aborted = true
-				return nil, false, errStreamAborted
-			}
-			var rawDeltaMap map[string]jsonx.RawMessage
-			if err := jsonx.Unmarshal(*rc.Delta, &rawDeltaMap); err != nil {
-				s.aborted = true
-				return nil, false, errStreamAborted
-			}
-
-			// Audit every delta key. Known content fields: content, refusal,
-			// tool_calls. Legacy function_call stays fail-closed. Unknown fields
-			// are conservatively dropped (envelope is synthesized, so unknown
-			// fields cannot leak pseudonyms).
-			for k, v := range rawDeltaMap {
-				switch k {
-				case "role", "content", "refusal":
-					// Explicitly handled fields — fall through.
-				case "tool_calls":
-					// tool_calls is handled below; capture raw JSON for typed parsing.
-					hasDeltaToolCalls = true
-					rawToolCallsJSON = v
-				case "function_call":
-					// Legacy singular delta.function_call: always fail-closed.
-					s.aborted = true
-					return nil, false, errStreamAborted
-				}
-				// All other unrecognised delta fields are conservatively ignored.
-			}
-
-			if delta.Content != nil {
-				hasDeltaContent = true
-				contentStr = *delta.Content
-			}
-			if delta.Refusal != nil {
-				hasDeltaRefusal = true
-				contentStr = *delta.Refusal
-			}
-
-			_, deltaHasRole = rawDeltaMap["role"]
-		}
-
-		if rc.Text != nil {
-			hasTextContent = true
-			contentStr = *rc.Text
-		}
-
-		// A single chunk must not mix content-bearing fields. Mixing any two of
-		// delta.content, delta.refusal, and choice-level text is a protocol
-		// violation: fail-closed.
-		activeContentFields := 0
-		if hasDeltaContent {
-			activeContentFields++
-		}
-		if hasDeltaRefusal {
-			activeContentFields++
-		}
-		if hasTextContent {
-			activeContentFields++
-		}
-		if activeContentFields > 1 {
-			s.aborted = true
-			return nil, false, errStreamAborted
-		}
-
-		// tool_calls must not appear alongside content fields in the same chunk.
-		if hasDeltaToolCalls && activeContentFields > 0 {
-			s.aborted = true
-			return nil, false, errStreamAborted
-		}
-
-		// Get or create per-choice carry. Enforce the active-choice cap BEFORE
-		// inserting so that a new index at exactly maxStreamChoices is allowed
-		// (0-indexed: indices 0..maxStreamChoices-1 are valid).
-		cc, exists := s.choices[choiceIdx]
-		if !exists {
-			if len(s.choices) >= maxStreamChoices {
-				// Memory-DoS guard: too many distinct choice indices.
-				s.aborted = true
-				return nil, false, errStreamAborted
-			}
-			cc = &choiceCarry{format: formatUnknown}
-			s.choices[choiceIdx] = cc
-		}
-
-		// Role synthesis: if the upstream delta contained a "role" key, synthesize
-		// the canonical "assistant" role for emission on the first content chunk.
-		// We NEVER echo the upstream role value — a malicious upstream could embed
-		// a pseudonym or arbitrary string there. The only valid assistant-response
-		// role is "assistant"; the restorer unconditionally synthesizes this value.
-		// For legacy-completion format (choices[].text), role is never emitted.
-		if deltaHasRole && !cc.roleSent && cc.role == "" {
-			cc.role = "assistant"
-		}
-
-		// Fail-closed: content or tool_calls after finish_reason.
-		if cc.finished && (activeContentFields > 0 || hasDeltaToolCalls) {
-			s.aborted = true
-			return nil, false, errStreamAborted
-		}
-
-		// Format guard: tool_calls only valid when format is unknown or chat.
-		// If format is already locked to completion or refusal, tool_calls is
-		// a protocol violation.
-		if hasDeltaToolCalls {
-			switch cc.format {
-			case formatUnknown, formatChat:
-				// Valid.
-			default:
-				s.aborted = true
-				return nil, false, errStreamAborted
-			}
-		}
-
-		// Detect and lock in format. A choice that changes its content field
-		// mid-stream (e.g., content then refusal) is a protocol violation.
-		if hasDeltaContent {
-			switch cc.format {
-			case formatUnknown:
-				cc.format = formatChat
-			case formatChat:
-				// Consistent — continue.
-			default:
-				s.aborted = true
-				return nil, false, errStreamAborted
-			}
-		}
-		if hasDeltaRefusal {
-			switch cc.format {
-			case formatUnknown:
-				cc.format = formatRefusal
-			case formatRefusal:
-				// Consistent — continue.
-			default:
-				s.aborted = true
-				return nil, false, errStreamAborted
-			}
-		}
-		if hasTextContent {
-			switch cc.format {
-			case formatUnknown:
-				cc.format = formatCompletion
-			case formatCompletion:
-				// Consistent — continue.
-			default:
-				s.aborted = true
-				return nil, false, errStreamAborted
-			}
-		}
-
-		// Cross-lane ownership within a choice: a pseudonym always lies entirely
-		// within one lane (content-kind or tool-index) of a given choice.
-		// While the content carry for this choice is non-empty, emitting from a
-		// tool-call lane of the SAME choice is fail-closed, and vice versa.
-		// Across different choices, independent carries are expected and valid
-		// (multiple choices may stream content simultaneously in separate lanes).
-		// Validate cross-lane constraints BEFORE processing so the operation is
-		// transactional: detect violations before emitting anything.
-		if hasDeltaToolCalls {
-			if err := s.checkCrossLane(choiceIdx, true, nil); err != nil {
-				s.aborted = true
-				return nil, false, err
-			}
-		}
-
-		// Reverse cross-lane check: when emitting content for this choice, verify
-		// that no tool-call lane of the SAME choice holds a non-empty argsCarry.
-		// This is the symmetric rule to checkCrossLane(emittingTool=true): if a
-		// tool argument carry is live, a content delta in the same choice is a
-		// cross-lane violation. Cross-CHOICE carries are independent and must not
-		// block each other.
-		if activeContentFields > 0 && cc.toolCalls != nil {
-			for _, tc := range cc.toolCalls {
-				if len(tc.argsCarry) > 0 {
-					s.aborted = true
-					return nil, false, errStreamAborted
-				}
-			}
-		}
-
-		// Process content through the rolling buffer.
-		if activeContentFields > 0 {
-			emitLines, err := s.pushContent(choiceIdx, cc, contentStr)
-			if err != nil {
-				s.aborted = true
-				return nil, false, err
-			}
-			out = append(out, emitLines...)
-		}
-
-		// Process tool_calls delta.
-		if hasDeltaToolCalls {
-			toolLines, err := s.handleToolCallsDelta(choiceIdx, cc, rawToolCallsJSON)
-			if err != nil {
-				s.aborted = true
-				return nil, false, err
-			}
-			out = append(out, toolLines...)
-		}
-
-		// Process finish_reason.
-		if rc.FinishReason != nil && *rc.FinishReason != "" {
-			reason := *rc.FinishReason
-			// Validate against the allowlist. A finish_reason outside the
-			// allowlist (including a pseudonym or arbitrary upstream string)
-			// is a protocol violation — fail-closed.
-			if !allowedFinishReasons[reason] {
-				s.aborted = true
-				return nil, false, errStreamAborted
-			}
-			if cc.finished {
-				// Duplicate finish_reason: fail-closed.
-				s.aborted = true
-				return nil, false, errStreamAborted
-			}
-			// Additional gate: "tool_calls" finish_reason requires that at least
-			// one fully-validated tool-call element was processed for this choice.
-			// Without this gate, the Anthropic adapter's translated tool_use→tool_calls
-			// finish_reason would slip through even though sawToolCall is false.
-			if reason == "tool_calls" && !cc.sawToolCall {
-				s.aborted = true
-				return nil, false, errStreamAborted
-			}
-			// Conversely: a choice that processed tool calls must finish with
-			// "tool_calls", not silently accept "stop" or any other reason.
-			if cc.sawToolCall && reason != "tool_calls" {
-				s.aborted = true
-				return nil, false, errStreamAborted
-			}
-			cc.finished = true
-			// All carries for this choice must be empty at finish time.
-			if len(cc.carry) > 0 {
-				s.aborted = true
-				return nil, false, errCarryNotEmpty
-			}
-			for _, tc := range cc.toolCalls {
-				if len(tc.argsCarry) > 0 {
-					s.aborted = true
-					return nil, false, errCarryNotEmpty
-				}
-			}
-			// Emit the finish chunk immediately.
-			line, err := s.buildFinishChunk(choiceIdx, cc.role, reason)
-			if err != nil {
-				s.aborted = true
-				return nil, false, errStreamAborted
-			}
-			out = append(out, line, nil)
-			cc.finishReason = "" // already emitted
-		}
-	}
-
 	return out, false, nil
 }
 
-// checkCrossLane enforces the within-choice cross-lane carry ownership invariant.
-// A pseudonym always lies entirely within one lane (content-kind or tool-index)
-// of a given choice. While the content carry for a choice is non-empty, emitting
-// from a tool-call lane of the SAME choice must fail-closed, and vice versa.
-// Across different choices, independent carries are expected and valid.
-//
-// emittingTool must be true when the caller is processing a tool_calls delta for
-// choiceIdx. toolIndices (if non-nil) lists the tool indices being written in
-// this chunk; any OTHER tool index for the same choice with a non-empty carry is
-// a cross-lane violation.
-//
-// This function only detects cross-lane violations within choiceIdx. Intra-lane
-// content continuation (same choice, same field kind) is always allowed.
-func (s *StreamRestorer) checkCrossLane(choiceIdx int, emittingTool bool, toolIndices []int) error {
-	cc, ok := s.choices[choiceIdx]
-	if !ok {
-		return nil
+// handleDone releases what the lanes still hold and ends the stream.
+func (s *StreamRestorer) handleDone() ([][]byte, error) {
+	var out [][]byte
+	for _, idx := range sortedChoiceKeys(s.choices) {
+		lines, err := s.flushLanes(idx, s.choices[idx], func(string) bool { return true })
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, lines...)
 	}
-	if emittingTool {
-		// Content carry and tool carry are different lanes within the same choice.
-		// If the content carry is non-empty, emitting a tool_calls delta is
-		// cross-lane — fail-closed.
-		if len(cc.carry) > 0 {
+	// For every choice that streamed at least one validated tool call, a
+	// finish_reason must have been seen before [DONE]; if it is absent the
+	// stream is truncated or malformed.
+	for _, cc := range s.choices {
+		if cc.sawToolCall && !cc.finished {
+			return nil, errStreamAborted
+		}
+	}
+	return append(out, []byte("data: [DONE]"), nil), nil
+}
+
+// handleEvent restores one event payload and returns the lines to emit.
+func (s *StreamRestorer) handleEvent(payload []byte) ([][]byte, error) {
+	var doc map[string]jsonx.RawMessage
+	if err := jsonx.Unmarshal(payload, &doc); err != nil || doc == nil {
+		return nil, errStreamAborted
+	}
+	if raw, ok := doc["error"]; ok && !isNull(bytes.TrimSpace(raw)) {
+		return nil, ErrUpstreamStream
+	}
+
+	var choices []jsonx.RawMessage
+	rawChoices, hasChoices := doc["choices"]
+	if hasChoices {
+		if err := jsonx.Unmarshal(rawChoices, &choices); err != nil {
+			return nil, errStreamAborted
+		}
+	}
+	for key, raw := range doc {
+		if key == "choices" {
+			continue
+		}
+		restored, err := s.restoreValue(raw, key)
+		if err != nil {
+			return nil, err
+		}
+		doc[key] = restored
+	}
+
+	ev := streamEvent{seen: make(map[int]struct{}, len(choices))}
+	out := make([]jsonx.RawMessage, len(choices))
+	for i, raw := range choices {
+		choice, err := s.handleChoice(&ev, raw)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = choice
+	}
+
+	if len(choices) > 0 {
+		s.envelope = doc
+	}
+	// An event of which every piece of text is held back says nothing yet.
+	if ev.held && !ev.other {
+		if usage, ok := doc["usage"]; !ok || isNull(usage) {
+			return ev.before, nil
+		}
+	}
+	if len(choices) > 0 {
+		encoded, err := jsonx.Marshal(out)
+		if err != nil {
+			return nil, errStreamAborted
+		}
+		doc["choices"] = encoded
+	}
+	line, err := s.encodeEvent(doc)
+	if err != nil {
+		return nil, err
+	}
+	return append(ev.before, line, nil), nil
+}
+
+// streamEvent collects what restoring the choices of one event produces.
+type streamEvent struct {
+	// before holds the lines that have to precede the event.
+	before [][]byte
+	// held is true when a piece of text was held back completely, other when the
+	// event carries something besides.
+	held, other bool
+	seen        map[int]struct{}
+}
+
+// choiceEvent is the work on one choice of one event.
+type choiceEvent struct {
+	idx int
+	cc  *choiceCarry
+	// final is true when the event finishes the choice: nothing is held back.
+	final bool
+	// touched holds the lanes this event adds text to.
+	touched map[string]bool
+}
+
+// handleChoice restores one choice of an event.
+func (s *StreamRestorer) handleChoice(ev *streamEvent, raw jsonx.RawMessage) (jsonx.RawMessage, error) {
+	var choice map[string]jsonx.RawMessage
+	if err := jsonx.Unmarshal(raw, &choice); err != nil || choice == nil {
+		return nil, errStreamAborted
+	}
+	// A missing, null or negative index, and two choices with the same index in
+	// one event, are protocol violations.
+	idx, err := strconv.Atoi(string(bytes.TrimSpace(choice["index"])))
+	if err != nil || idx < 0 {
+		return nil, errStreamAborted
+	}
+	if _, dup := ev.seen[idx]; dup {
+		return nil, errStreamAborted
+	}
+	ev.seen[idx] = struct{}{}
+
+	cc, exists := s.choices[idx]
+	if !exists {
+		if len(s.choices) >= maxStreamChoices {
+			return nil, errStreamAborted
+		}
+		cc = &choiceCarry{lanes: make(map[string]*chatLane)}
+		s.choices[idx] = cc
+	}
+
+	var delta map[string]jsonx.RawMessage
+	if rawDelta, ok := choice["delta"]; ok {
+		if err := jsonx.Unmarshal(rawDelta, &delta); err != nil {
+			return nil, errStreamAborted
+		}
+	}
+	finish, err := optionalString(choice["finish_reason"])
+	if err != nil {
+		return nil, errStreamAborted
+	}
+	if err := s.checkDelta(cc, choice, delta, finish); err != nil {
+		return nil, err
+	}
+
+	work := &choiceEvent{idx: idx, cc: cc, final: finish != "", touched: make(map[string]bool)}
+	for _, key := range sortedMembers(choice) {
+		switch key {
+		case "index":
+		case "delta":
+			if delta == nil {
+				continue
+			}
+			if err := s.restoreDelta(ev, work, delta); err != nil {
+				return nil, err
+			}
+			if len(delta) > 0 {
+				ev.other = true
+			}
+			encoded, err := jsonx.Marshal(delta)
+			if err != nil {
+				return nil, errStreamAborted
+			}
+			choice[key] = encoded
+		case "text":
+			if isNull(choice[key]) {
+				continue
+			}
+			restored, keep, err := s.pushField(ev, work, choice[key], []pathStep{{key: key, top: true}})
+			if err != nil {
+				return nil, err
+			}
+			if !keep {
+				delete(choice, key)
+				continue
+			}
+			ev.other = true
+			choice[key] = restored
+		default:
+			restored, err := s.restoreValue(choice[key], key)
+			if err != nil {
+				return nil, err
+			}
+			choice[key] = restored
+			if !isNull(restored) {
+				ev.other = true
+			}
+		}
+	}
+
+	// Text held by other fields of this choice goes out before this event: all
+	// of it when the choice ends, otherwise once the upstream moved on to
+	// another field. A held "PII_" stays, it may still be completed.
+	if work.final || len(work.touched) > 0 {
+		lines, err := s.flushLanes(idx, cc, func(key string) bool {
+			if work.touched[key] {
+				return false
+			}
+			return work.final || !cc.lanes[key].truncated(s.sortedPseudonyms)
+		})
+		if err != nil {
+			return nil, err
+		}
+		ev.before = append(ev.before, lines...)
+	}
+	if work.final {
+		cc.finished = true
+	}
+
+	encoded, err := jsonx.Marshal(choice)
+	if err != nil {
+		return nil, errStreamAborted
+	}
+	return encoded, nil
+}
+
+// checkDelta rejects a choice that breaks the protocol, before anything of it is
+// processed. It also locks the content format of the choice.
+func (s *StreamRestorer) checkDelta(cc *choiceCarry, choice, delta map[string]jsonx.RawMessage, finish string) error {
+	// The legacy singular delta.function_call is not supported.
+	if _, ok := delta["function_call"]; ok {
+		return errStreamAborted
+	}
+
+	// A chunk carries at most one of delta.content, delta.refusal and the text
+	// of a completion choice, and none of them next to tool calls. Empty strings
+	// carry nothing.
+	var content, refusal, text string
+	var err error
+	if content, err = optionalString(delta["content"]); err != nil {
+		return errStreamAborted
+	}
+	if refusal, err = optionalString(delta["refusal"]); err != nil {
+		return errStreamAborted
+	}
+	if text, err = optionalString(choice["text"]); err != nil {
+		return errStreamAborted
+	}
+	active := 0
+	format := formatUnknown
+	for _, f := range []struct {
+		value  string
+		format choiceFormat
+	}{{content, formatChat}, {refusal, formatRefusal}, {text, formatCompletion}} {
+		if f.value != "" {
+			active++
+			format = f.format
+		}
+	}
+	_, hasToolCalls := delta["tool_calls"]
+	switch {
+	case active > 1,
+		hasToolCalls && active > 0,
+		cc.finished && (active > 0 || hasToolCalls),
+		hasToolCalls && cc.format != formatUnknown && cc.format != formatChat,
+		active > 0 && cc.format != formatUnknown && cc.format != format:
+		return errStreamAborted
+	}
+	if active > 0 {
+		cc.format = format
+	}
+
+	// A pseudonym lies within one field: content and tool arguments must not
+	// take over while the other holds the start of one.
+	for _, lane := range cc.lanes {
+		isToolLane := lane.path[0].key == "tool_calls"
+		if (hasToolCalls && !isToolLane || active > 0 && isToolLane) && lane.truncated(s.sortedPseudonyms) {
 			return errStreamAborted
 		}
-		// If emitting for specific tool indices, verify no OTHER tool index for
-		// this choice holds a non-empty argsCarry.
-		if len(toolIndices) > 0 && len(cc.toolCalls) > 0 {
-			emittingSet := make(map[int]struct{}, len(toolIndices))
-			for _, ti := range toolIndices {
-				emittingSet[ti] = struct{}{}
-			}
-			for ti, tc := range cc.toolCalls {
-				if _, active := emittingSet[ti]; active {
-					continue
-				}
-				if len(tc.argsCarry) > 0 {
-					return errStreamAborted
-				}
-			}
+	}
+
+	if finish != "" {
+		// A second finish_reason is a violation. "tool_calls" needs at least one
+		// validated tool call: an adapter that drops the calls of its upstream
+		// must not announce them.
+		// A finish_reason that holds an issued pseudonym is no reason at all.
+		if cc.finished || finish == "tool_calls" && !cc.sawToolCall && !hasToolCalls ||
+			s.filter.restoreText(finish) != finish {
+			return errStreamAborted
 		}
 	}
 	return nil
 }
 
-// parsedToolElement holds the fully-decoded fields of one tool_calls delta
-// element after validation. It is populated during the validation pass in
-// handleToolCallsDelta and consumed during the emit pass.
-type parsedToolElement struct {
-	toolIdx int
-	// argsFragment is the decoded Go string value of the arguments field.
-	// hasArgs is true when the arguments key was present in the JSON; when
-	// false, argsFragment is the zero string and argsRaw is nil.
-	hasArgs      bool
-	argsFragment string
+// restoreDelta restores delta in place.
+func (s *StreamRestorer) restoreDelta(ev *streamEvent, work *choiceEvent, delta map[string]jsonx.RawMessage) error {
+	for _, key := range sortedMembers(delta) {
+		raw := delta[key]
+		if isNull(raw) && key != "tool_calls" {
+			continue
+		}
+		switch key {
+		case "role":
+			// The only role of a response; the upstream value is never echoed.
+			delta[key] = jsonx.RawMessage(`"assistant"`)
+			work.cc.roleSent = true
+		case "tool_calls":
+			calls, err := s.restoreToolCalls(ev, work, raw)
+			if err != nil {
+				return err
+			}
+			delta[key] = calls
+			if !work.cc.roleSent {
+				delta["role"] = jsonx.RawMessage(`"assistant"`)
+				work.cc.roleSent = true
+			}
+		default:
+			restored, keep, err := s.restoreStreamed(ev, work, raw, []pathStep{{key: key}}, 0)
+			if err != nil {
+				return err
+			}
+			if !keep {
+				delete(delta, key)
+				continue
+			}
+			delta[key] = restored
+		}
+	}
+	return nil
 }
 
-// handleToolCallsDelta processes the raw JSON of a delta.tool_calls array for
-// the given choice. It parses each element, validates the header state machine,
-// applies the rolling-buffer hold-back to function.arguments, and emits
-// synthesized tool_calls chunks.
-func (s *StreamRestorer) handleToolCallsDelta(choiceIdx int, cc *choiceCarry, rawJSON jsonx.RawMessage) ([][]byte, error) {
-	// Validate that the value is a JSON array, not null or any other type.
-	// A null tool_calls key ("tool_calls": null) is a protocol violation:
-	// key presence signals tool-call intent, and null is not an array.
-	// An empty array ("tool_calls": []) is similarly a protocol violation:
-	// the upstream is signaling tool-call intent with no actual tool calls.
-	// Both cases are fail-closed to prevent ambiguity.
-	trimmed := bytes.TrimSpace(rawJSON)
-	if len(trimmed) == 0 || trimmed[0] != '[' {
+// wholeDeltaKey reports whether the string under key in a delta is a complete
+// value and not a piece of a text.
+func wholeDeltaKey(key string) bool {
+	switch key {
+	case "role", "type", "id", "name", "format", "data", "encrypted_content":
+		return true
+	}
+	return strings.Contains(key, "signature")
+}
+
+// restoreStreamed restores a value inside a delta, whose strings are pieces of a
+// text. keep is false for a string that is held back completely.
+func (s *StreamRestorer) restoreStreamed(ev *streamEvent, work *choiceEvent, raw jsonx.RawMessage, path []pathStep, depth int) (out jsonx.RawMessage, keep bool, err error) {
+	if depth > maxScanDepth {
+		return nil, false, errStreamAborted
+	}
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 {
+		return raw, true, nil
+	}
+	last := path[len(path)-1]
+	switch t[0] {
+	case '"':
+		if !last.element && wholeDeltaKey(last.key) {
+			out, err = s.restoreValue(raw, last.key)
+			return out, true, err
+		}
+		return s.pushField(ev, work, raw, path)
+	case '{':
+		var obj map[string]jsonx.RawMessage
+		if err := jsonx.Unmarshal(raw, &obj); err != nil {
+			return nil, false, errStreamAborted
+		}
+		for _, key := range sortedMembers(obj) {
+			child, keep, err := s.restoreStreamed(ev, work, obj[key], append(slices.Clip(path), pathStep{key: key}), depth+1)
+			if err != nil {
+				return nil, false, err
+			}
+			if !keep {
+				delete(obj, key)
+				continue
+			}
+			obj[key] = child
+		}
+		out, err = jsonx.Marshal(obj)
+	case '[':
+		var arr []jsonx.RawMessage
+		if err := jsonx.Unmarshal(raw, &arr); err != nil {
+			return nil, false, errStreamAborted
+		}
+		for i, element := range arr {
+			step := pathStep{element: true, index: i}
+			var id struct {
+				Index *int `json:"index"`
+			}
+			if jsonx.Unmarshal(element, &id) == nil && id.Index != nil {
+				step.index, step.hasIndex = *id.Index, true
+			}
+			child, keep, err := s.restoreStreamed(ev, work, element, append(slices.Clip(path), step), depth+1)
+			if err != nil {
+				return nil, false, err
+			}
+			if !keep {
+				child = jsonx.RawMessage(`""`)
+			}
+			arr[i] = child
+		}
+		out, err = jsonx.Marshal(arr)
+	default:
+		return raw, true, nil
+	}
+	if err != nil {
+		return nil, false, errStreamAborted
+	}
+	return out, true, nil
+}
+
+// laneKey names the lane of a path.
+func laneKey(path []pathStep) string {
+	var b strings.Builder
+	for _, step := range path {
+		if step.element {
+			b.WriteString("#" + strconv.Itoa(step.index))
+			continue
+		}
+		if step.top {
+			b.WriteByte('^')
+		}
+		b.WriteString("." + strconv.Quote(step.key))
+	}
+	return strings.TrimPrefix(b.String(), ".")
+}
+
+// lane returns the lane of path, creating it with state on first use.
+func (s *StreamRestorer) lane(cc *choiceCarry, path []pathStep, state textLane) (string, *chatLane, error) {
+	key := laneKey(path)
+	if l, ok := cc.lanes[key]; ok {
+		return key, l, nil
+	}
+	if s.totalLanes >= maxStreamLanes {
+		return "", nil, errStreamAborted
+	}
+	s.totalLanes++
+	l := &chatLane{textLane: state, path: path}
+	cc.lanes[key] = l
+	return key, l, nil
+}
+
+// laneState is the initial state of the lane of a text field.
+func laneState(path []pathStep) textLane {
+	switch path[len(path)-1].key {
+	case "arguments", "partial_json":
+		return textLane{args: true, norm: true}
+	case "content", "text":
+		return textLane{auto: true, prose: true}
+	}
+	return textLane{}
+}
+
+// pushField adds a piece of text to the lane of path and returns what is safe to
+// emit. keep is false when the piece is held back completely.
+func (s *StreamRestorer) pushField(ev *streamEvent, work *choiceEvent, raw jsonx.RawMessage, path []pathStep) (out jsonx.RawMessage, keep bool, err error) {
+	var frag string
+	if err := jsonx.Unmarshal(raw, &frag); err != nil {
+		return nil, false, errStreamAborted
+	}
+	key, l, err := s.lane(work.cc, path, laneState(path))
+	if err != nil {
+		return nil, false, err
+	}
+	if frag != "" {
+		work.touched[key] = true
+	}
+	before := len(l.carry)
+	l.add(frag)
+	var text string
+	if work.final {
+		if text, err = l.flush(s.filter, s.sortedPseudonyms); err != nil {
+			return nil, false, err
+		}
+	} else {
+		text = l.release(s.filter, s.longestPseudonymPrefixSuffix(l.carry))
+	}
+	s.totalCarryBytes += len(l.carry) - before
+	if s.totalCarryBytes > maxPIIStreamBytes {
+		return nil, false, errStreamAborted
+	}
+	if text == "" && frag != "" {
+		ev.held = true
+		return nil, false, nil
+	}
+	out, err = jsonx.Marshal(text)
+	if err != nil {
+		return nil, false, errStreamAborted
+	}
+	return out, true, nil
+}
+
+// restoreToolCalls validates every element of a delta.tool_calls array and then
+// restores it. Arguments are JSON text and arrive in pieces; every other string
+// is a complete value.
+func (s *StreamRestorer) restoreToolCalls(ev *streamEvent, work *choiceEvent, raw jsonx.RawMessage) (jsonx.RawMessage, error) {
+	cc := work.cc
+	// null, a value that is not an array and an empty array are violations: the
+	// key announces tool calls.
+	var elements []map[string]jsonx.RawMessage
+	if t := bytes.TrimSpace(raw); len(t) == 0 || t[0] != '[' {
 		return nil, errStreamAborted
 	}
-
-	// Parse as array — fail-closed if unparseable.
-	var elements []rawToolCall
-	if err := jsonx.Unmarshal(rawJSON, &elements); err != nil {
+	if err := jsonx.Unmarshal(raw, &elements); err != nil || len(elements) == 0 {
 		return nil, errStreamAborted
 	}
-
-	// An empty array is a protocol violation (see comment above).
-	if len(elements) == 0 {
-		return nil, errStreamAborted
-	}
-
-	// Enforce per-choice distinct-tool-call cap.
 	if cc.toolCalls == nil {
 		cc.toolCalls = make(map[int]*toolCallCarry)
 	}
 
-	// Validate all elements before emitting anything (transactional).
-	// seenInChunk detects duplicate indices within THIS chunk's tool_calls array.
-	seenInChunk := make(map[int]struct{}, len(elements))
-	// toolIndicesInChunk collects all tool indices referenced in this chunk
-	// for the cross-lane ownership check.
-	toolIndicesInChunk := make([]int, 0, len(elements))
-	// parsed holds the per-element decoded state built during validation and
-	// used in the emit pass to avoid re-parsing.
-	parsed := make([]parsedToolElement, len(elements))
-
-	for i := range elements {
-		el := &elements[i]
-		// Index is required.
-		if el.Index == nil {
-			return nil, errStreamAborted
-		}
-		toolIdx := *el.Index
-		if toolIdx < 0 || toolIdx >= maxToolCallsPerChoice {
-			return nil, errStreamAborted
-		}
-		// Duplicate index within this chunk is a protocol violation.
-		if _, dup := seenInChunk[toolIdx]; dup {
-			return nil, errStreamAborted
-		}
-		seenInChunk[toolIdx] = struct{}{}
-		toolIndicesInChunk = append(toolIndicesInChunk, toolIdx)
-		parsed[i].toolIdx = toolIdx
-
-		// Parse the function field as both a typed struct (for Name) and a raw
-		// key-presence map (for arguments null-vs-absent detection). Both parses
-		// target the same bytes; the raw map parse is authoritative for argument
-		// validation because sonic maps JSON null → nil *string, making a *string
-		// Arguments field unable to distinguish null from absent.
-		var fnName *string
-		var fnRawMap map[string]jsonx.RawMessage
-		if el.Function != nil {
-			var fnStruct rawToolCallFunction
-			if err := jsonx.Unmarshal(*el.Function, &fnStruct); err != nil {
-				return nil, errStreamAborted
-			}
-			fnName = fnStruct.Name
-			if err := jsonx.Unmarshal(*el.Function, &fnRawMap); err != nil {
-				return nil, errStreamAborted
-			}
-		}
-
-		tc, exists := cc.toolCalls[toolIdx]
-		if !exists {
-			// First observation of this index: enforce per-choice cap.
-			if len(cc.toolCalls) >= maxToolCallsPerChoice {
-				return nil, errStreamAborted
-			}
-			// Enforce global tool-call cap across all choices.
-			if s.totalToolCalls >= maxToolCallsTotal {
-				return nil, errStreamAborted
-			}
-			// First observation requires non-empty id, type=="function", function.name.
-			if el.ID == nil || *el.ID == "" {
-				return nil, errStreamAborted
-			}
-			if el.Type == nil || *el.Type != "function" {
-				return nil, errStreamAborted
-			}
-			if fnName == nil || *fnName == "" {
-				return nil, errStreamAborted
-			}
-			id := *el.ID
-			name := *fnName
-			// Validate id: must use only the conservative charset [A-Za-z0-9_.+-]
-			// and must not contain a PII_ marker or canonical pseudonym shape.
-			// Characters outside the charset (e.g. '@', spaces, ':', non-ASCII) can
-			// carry PII and are always fail-closed. Length is capped at maxToolIDLen.
-			if len(id) > maxToolIDLen {
-				return nil, errStreamAborted
-			}
-			if !toolIDCharsetRe.MatchString(id) {
-				return nil, errStreamAborted
-			}
-			if strings.Contains(id, pseudonymMarker) || isCanonicalPseudonym(id) {
-				return nil, errStreamAborted
-			}
-			// Validate name: same conservative charset and PII checks.
-			if len(name) > maxToolNameLen {
-				return nil, errStreamAborted
-			}
-			if !toolNameCharsetRe.MatchString(name) {
-				return nil, errStreamAborted
-			}
-			if strings.Contains(name, pseudonymMarker) || isCanonicalPseudonym(name) {
-				return nil, errStreamAborted
-			}
-			tc = &toolCallCarry{id: id, name: name}
-			cc.toolCalls[toolIdx] = tc
-			s.totalToolCalls++
-		} else {
-			// Subsequent fragment: id/type/name must be absent (nil pointer) or an
-			// exact repeat of the stored value. A present-but-empty string (non-nil
-			// pointer to "") is "present but empty" and is treated as a protocol
-			// violation — fail-closed — because a present key with an empty value is
-			// structurally anomalous and distinct from a legitimately absent key.
-			if el.ID != nil {
-				if *el.ID == "" || *el.ID != tc.id {
-					return nil, errStreamAborted
-				}
-			}
-			if el.Type != nil {
-				if *el.Type == "" || *el.Type != "function" {
-					return nil, errStreamAborted
-				}
-			}
-			if fnName != nil {
-				if *fnName == "" || *fnName != tc.name {
-					return nil, errStreamAborted
-				}
-			}
-		}
-
-		// Validate the arguments field. Use the raw function map to detect
-		// presence and type of the "arguments" key:
-		//   - key absent:          header-only fragment — valid, no arguments processing.
-		//   - key present + null:  fail-closed (JSON null is not a valid string).
-		//   - key present + string: decode and use as the fragment.
-		//   - key present + other (number, object, array, bool): fail-closed.
-		if rawArgsVal, argsKeyPresent := fnRawMap["arguments"]; argsKeyPresent {
-			trimmedArgs := bytes.TrimSpace(rawArgsVal)
-			// JSON null → fail-closed.
-			if bytes.Equal(trimmedArgs, []byte("null")) {
-				return nil, errStreamAborted
-			}
-			// Must be a JSON string (starts with '"').
-			if len(trimmedArgs) < 2 || trimmedArgs[0] != '"' {
-				return nil, errStreamAborted
-			}
-			// Unmarshal as string to confirm it is a valid JSON string value.
-			var argStr string
-			if err := jsonx.Unmarshal(rawArgsVal, &argStr); err != nil {
-				return nil, errStreamAborted
-			}
-			parsed[i].hasArgs = true
-			parsed[i].argsFragment = argStr
-		}
+	type call struct {
+		index    int
+		function map[string]jsonx.RawMessage
 	}
+	calls := make([]call, len(elements))
+	seen := make(map[int]struct{}, len(elements))
+	for i, element := range elements {
+		var header rawToolCall
+		encoded, err := jsonx.Marshal(element)
+		if err != nil || jsonx.Unmarshal(encoded, &header) != nil || header.Index == nil {
+			return nil, errStreamAborted
+		}
+		index := *header.Index
+		if index < 0 || index >= maxToolCallsPerChoice {
+			return nil, errStreamAborted
+		}
+		if _, dup := seen[index]; dup {
+			return nil, errStreamAborted
+		}
+		seen[index] = struct{}{}
+		calls[i].index = index
 
-	// Cross-lane check: verify that no OTHER tool index for this choice has a
-	// non-empty carry while we are emitting for toolIndicesInChunk.
-	if err := s.checkCrossLane(choiceIdx, true, toolIndicesInChunk); err != nil {
-		return nil, err
-	}
+		var name *string
+		if header.Function != nil {
+			var fn rawToolCallFunction
+			if jsonx.Unmarshal(*header.Function, &fn) != nil || jsonx.Unmarshal(*header.Function, &calls[i].function) != nil {
+				return nil, errStreamAborted
+			}
+			name = fn.Name
+		}
+		// Arguments, when present, must be a string.
+		if args, ok := calls[i].function["arguments"]; ok {
+			if t := bytes.TrimSpace(args); len(t) < 2 || t[0] != '"' {
+				return nil, errStreamAborted
+			}
+		}
 
-	// Now emit: all validation above passed.
-	var out [][]byte
-	for i := range elements {
-		toolIdx := parsed[i].toolIdx
-		tc := cc.toolCalls[toolIdx]
-
-		// Only process arguments if the key was present in the JSON.
-		if !parsed[i].hasArgs {
-			// Header-only fragment (arguments key absent): emit header chunk if not yet sent.
-			if !tc.headerSent {
-				line, err := s.buildToolCallChunk(choiceIdx, toolIdx, cc, tc, "")
-				if err != nil {
-					return nil, errStreamAborted
-				}
-				out = append(out, line, nil)
-				tc.headerSent = true
-				cc.roleSent = true
-				cc.sawToolCall = true
+		if tc, ok := cc.toolCalls[index]; ok {
+			// A later fragment omits id, type and name or repeats them.
+			if header.ID != nil && (*header.ID == "" || *header.ID != tc.id) ||
+				header.Type != nil && *header.Type != "function" ||
+				name != nil && (*name == "" || *name != tc.name) {
+				return nil, errStreamAborted
 			}
 			continue
 		}
-
-		fragment := parsed[i].argsFragment
-
-		// Append fragment to argsCarry.
-		before := len(tc.argsCarry)
-		tc.argsCarry = append(tc.argsCarry, fragment...)
-		s.totalCarryBytes += len(tc.argsCarry) - before
-
-		if s.totalCarryBytes > maxPIIStreamBytes {
+		if s.totalToolCalls >= maxToolCallsTotal {
 			return nil, errStreamAborted
 		}
+		if header.ID == nil || header.Type == nil || *header.Type != "function" || name == nil {
+			return nil, errStreamAborted
+		}
+		if !s.validIdentifier(*header.ID, maxToolIDLen, toolIDCharsetRe) ||
+			!s.validIdentifier(*name, maxToolNameLen, toolNameCharsetRe) {
+			return nil, errStreamAborted
+		}
+		cc.toolCalls[index] = &toolCallCarry{id: *header.ID, name: *name}
+		s.totalToolCalls++
+	}
 
-		// Apply the same hold-back as content.
-		L := s.longestPseudonymPrefixSuffix(tc.argsCarry)
-		B := len(tc.argsCarry) - L
-
-		if B <= 0 {
-			// Nothing safe to emit yet; emit header if not yet sent.
-			if !tc.headerSent {
-				line, err := s.buildToolCallChunk(choiceIdx, toolIdx, cc, tc, "")
-				if err != nil {
-					return nil, errStreamAborted
-				}
-				out = append(out, line, nil)
-				tc.headerSent = true
-				cc.roleSent = true
-				cc.sawToolCall = true
-			}
+	// Arguments of another call must not take over while a call of this choice
+	// holds the start of a pseudonym.
+	for _, lane := range cc.lanes {
+		if lane.path[0].key != "tool_calls" {
 			continue
 		}
-
-		safe := tc.argsCarry[:B]
-		restored := string(s.filter.Restore(safe))
-
-		// Residual scan: detect a canonical or sub-canonical PII_ token spanning
-		// the boundary between the last emission and this fragment. Both canonical
-		// and sub-canonical tokens in tool arguments are fail-closed.
-		if err := residualScan(&tc.emittedTail, restored, true); err != nil {
-			return nil, err
+		if _, here := seen[lane.path[1].index]; !here && lane.truncated(s.sortedPseudonyms) {
+			return nil, errStreamAborted
 		}
+	}
 
-		// Advance carry.
-		carry := tc.argsCarry[B:]
-		tc.argsCarry = make([]byte, len(carry))
-		copy(tc.argsCarry, carry)
-		s.totalCarryBytes -= B
-
-		line, err := s.buildToolCallChunk(choiceIdx, toolIdx, cc, tc, restored)
+	for i, element := range elements {
+		cc.sawToolCall = true
+		for _, key := range sortedMembers(element) {
+			if key == "function" && calls[i].function != nil {
+				continue
+			}
+			restored, err := s.restoreValue(element[key], key)
+			if err != nil {
+				return nil, err
+			}
+			element[key] = restored
+		}
+		fn := calls[i].function
+		if fn == nil {
+			ev.other = true
+			continue
+		}
+		for _, key := range sortedMembers(fn) {
+			if key == "arguments" {
+				path := []pathStep{
+					{key: "tool_calls"},
+					{element: true, index: calls[i].index, hasIndex: true},
+					{key: "function"},
+					{key: key},
+				}
+				restored, keep, err := s.pushField(ev, work, fn[key], path)
+				if err != nil {
+					return nil, err
+				}
+				if !keep {
+					// The arguments stay present, so a header chunk is complete.
+					restored = jsonx.RawMessage(`""`)
+				}
+				if keep || element["id"] != nil {
+					ev.other = true
+				}
+				fn[key] = restored
+				continue
+			}
+			restored, err := s.restoreValue(fn[key], key)
+			if err != nil {
+				return nil, err
+			}
+			fn[key] = restored
+		}
+		encoded, err := jsonx.Marshal(fn)
 		if err != nil {
 			return nil, errStreamAborted
 		}
-		out = append(out, line, nil)
-		tc.headerSent = true
-		cc.roleSent = true
-		cc.sawToolCall = true
+		element["function"] = encoded
 	}
-
-	return out, nil
-}
-
-// pushContent appends content to the per-choice carry and emits safe bytes.
-// Returns the SSE lines to emit (may be empty).
-func (s *StreamRestorer) pushContent(choiceIdx int, cc *choiceCarry, content string) ([][]byte, error) {
-	// Append to carry.
-	before := len(cc.carry)
-	cc.carry = append(cc.carry, content...)
-	s.totalCarryBytes += len(cc.carry) - before
-
-	if s.totalCarryBytes > maxPIIStreamBytes {
-		return nil, errStreamAborted
-	}
-
-	// Determine how many bytes of carry are safe to emit.
-	// L = length of the longest suffix of carry that is a proper prefix of a
-	// known pseudonym. B = len(carry) - L bytes can be emitted.
-	L := s.longestPseudonymPrefixSuffix(cc.carry)
-	B := len(cc.carry) - L
-	if B <= 0 {
-		// Nothing safe to emit yet.
-		return nil, nil
-	}
-
-	safe := cc.carry[:B]
-	// Apply Restore to the safe portion.
-	restored := s.filter.Restore(safe)
-
-	// Advance carry.
-	carry := cc.carry[B:]
-	cc.carry = make([]byte, len(carry))
-	copy(cc.carry, carry)
-	s.totalCarryBytes -= B
-
-	// Residual scan: detect a canonical or sub-canonical PII_ token spanning
-	// the boundary between the last emission and this fragment. For content:
-	// canonical tokens → fail-closed; sub-canonical → count-only, pass through.
-	restoredStr := string(restored)
-	if err := residualScan(&cc.emittedTail, restoredStr, false); err != nil {
-		return nil, err
-	}
-
-	// Build SSE output lines.
-	line, err := s.buildContentChunk(choiceIdx, cc, restoredStr)
+	out, err := jsonx.Marshal(elements)
 	if err != nil {
 		return nil, errStreamAborted
 	}
-	// Mark role as sent after first content emission.
-	cc.roleSent = true
+	return out, nil
+}
 
-	return [][]byte{line, nil}, nil
+// validIdentifier checks a tool call id or function name: bounded, of the
+// expected characters and free of the pseudonyms of this request. A complete
+// pseudonym shape that was not issued is accepted, any other "PII_" is not.
+func (s *StreamRestorer) validIdentifier(v string, maxLen int, charset *regexp.Regexp) bool {
+	if v == "" || len(v) > maxLen || !charset.MatchString(v) {
+		return false
+	}
+	if !strings.Contains(v, pseudonymMarker) {
+		return true
+	}
+	return isCanonicalPseudonym(v) && s.filter.restoreText(v) == v
+}
+
+// restoreValue restores the strings of a complete JSON value.
+func (s *StreamRestorer) restoreValue(raw jsonx.RawMessage, key string) (jsonx.RawMessage, error) {
+	if !bytes.Contains(raw, []byte(pseudonymMarker)) && !bytes.Contains(raw, []byte(`\u`)) {
+		return raw, nil
+	}
+	lastKey := key
+	out, changed, err := mapJSONStrings(string(raw), func(v string, isKey bool) (string, bool, error) {
+		if isKey {
+			lastKey = v
+			restored := s.filter.restoreText(v)
+			return restored, restored != v, nil
+		}
+		return s.filter.restoreString(v, lastKey)
+	}, nil)
+	if err != nil {
+		return nil, errStreamAborted
+	}
+	if !changed {
+		return raw, nil
+	}
+	return jsonx.RawMessage(out), nil
+}
+
+// flushLanes releases the lanes of choice idx that match, in key order, and
+// returns one event per lane that still held text.
+func (s *StreamRestorer) flushLanes(idx int, cc *choiceCarry, match func(key string) bool) ([][]byte, error) {
+	keys := make([]string, 0, len(cc.lanes))
+	for key, l := range cc.lanes {
+		if len(l.carry)+len(l.pend) > 0 && match(key) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	var out [][]byte
+	for _, key := range keys {
+		l := cc.lanes[key]
+		before := len(l.carry)
+		text, err := l.flush(s.filter, s.sortedPseudonyms)
+		if err != nil {
+			return nil, err
+		}
+		s.totalCarryBytes -= before
+		if text == "" {
+			continue
+		}
+		line, err := s.buildLaneEvent(idx, l.path, text)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, line, nil)
+	}
+	return out, nil
+}
+
+// buildLaneEvent builds an event that carries text for the field at path of
+// choice idx.
+func (s *StreamRestorer) buildLaneEvent(idx int, path []pathStep, text string) ([]byte, error) {
+	var value any = text
+	for i := len(path) - 1; i >= 0; i-- {
+		step := path[i]
+		if !step.element {
+			value = map[string]any{step.key: value}
+			continue
+		}
+		if obj, ok := value.(map[string]any); ok && step.hasIndex {
+			obj["index"] = step.index
+		}
+		value = []any{value}
+	}
+	// "any" is needed because the shape of the value follows the path, which
+	// the upstream chose.
+	choice := map[string]any{"index": idx, "finish_reason": nil}
+	if path[0].top {
+		choice["text"] = text
+	} else {
+		choice["delta"] = value
+	}
+	encoded, err := jsonx.Marshal([]any{choice})
+	if err != nil {
+		return nil, errStreamAborted
+	}
+	doc := make(map[string]jsonx.RawMessage, len(s.envelope)+1)
+	for key, raw := range s.envelope {
+		if key != "usage" {
+			doc[key] = raw
+		}
+	}
+	doc["choices"] = encoded
+	return s.encodeEvent(doc)
+}
+
+// encodeEvent completes the envelope of an event and renders its data line.
+func (s *StreamRestorer) encodeEvent(doc map[string]jsonx.RawMessage) ([]byte, error) {
+	object := "chat.completion.chunk"
+	for _, cc := range s.choices {
+		if cc.format == formatCompletion {
+			object = "text_completion"
+		}
+	}
+	// A nil value means: keep what the upstream sent, and add nothing.
+	for _, f := range []struct {
+		key      string
+		value    any
+		override bool
+	}{
+		{key: "id", value: s.chunkID},
+		{key: "object", value: object},
+		{key: "created", value: s.created},
+		{key: "model", value: s.modelName, override: true},
+	} {
+		if _, ok := doc[f.key]; ok && !f.override {
+			continue
+		}
+		encoded, err := jsonx.Marshal(f.value)
+		if err != nil {
+			return nil, errStreamAborted
+		}
+		doc[f.key] = encoded
+	}
+	payload, err := jsonx.Marshal(doc)
+	if err != nil {
+		return nil, errStreamAborted
+	}
+	return append([]byte("data: "), payload...), nil
+}
+
+// optionalString decodes raw, which may be absent, null or a string.
+func optionalString(raw jsonx.RawMessage) (string, error) {
+	if len(raw) == 0 {
+		return "", nil
+	}
+	var s *string
+	if err := jsonx.Unmarshal(raw, &s); err != nil {
+		return "", err
+	}
+	if s == nil {
+		return "", nil
+	}
+	return *s, nil
+}
+
+// sortedMembers returns the keys of m in order.
+func sortedMembers(m map[string]jsonx.RawMessage) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// rawToolCallFunction is the typed representation of the function field inside
+// a tool_calls delta element.
+type rawToolCallFunction struct {
+	Name *string `json:"name"`
+}
+
+// rawToolCall is the typed representation of the header of one element in
+// delta.tool_calls.
+type rawToolCall struct {
+	Index    *int              `json:"index"`
+	ID       *string           `json:"id"`
+	Type     *string           `json:"type"`
+	Function *jsonx.RawMessage `json:"function"`
 }
 
 // longestPseudonymPrefixSuffix returns L: the length of the longest suffix of
@@ -1263,7 +1146,7 @@ func (s *StreamRestorer) longestPseudonymPrefixSuffix(carry []byte) int {
 }
 
 // holdBackLen is the implementation of longestPseudonymPrefixSuffix over an
-// explicit sorted pseudonym snapshot, shared with the native stream restorer.
+// explicit sorted pseudonym snapshot, shared with textLane.
 func holdBackLen(sortedPseudonyms []string, carry []byte) int {
 	if len(sortedPseudonyms) == 0 {
 		return 0
@@ -1277,6 +1160,11 @@ func holdBackLen(sortedPseudonyms []string, carry []byte) int {
 		suffix := string(carry[n-l:])
 		if !couldBePseudonymPrefix(suffix) {
 			continue
+		}
+		// Issued pseudonyms have lowercase hex; a model may write it uppercase.
+		if len(suffix) > len(pseudonymMarker)+3 {
+			const hexStart = len(pseudonymMarker) + 3
+			suffix = suffix[:hexStart] + strings.ToLower(suffix[hexStart:])
 		}
 		idx := sort.SearchStrings(sortedPseudonyms, suffix)
 		if idx < len(sortedPseudonyms) && strings.HasPrefix(sortedPseudonyms[idx], suffix) {
@@ -1300,330 +1188,6 @@ func couldBePseudonymPrefix(s string) bool {
 	// s is longer than "PII_": it must start with "PII_" to be a pseudonym prefix.
 	return strings.HasPrefix(s, marker)
 }
-
-// ── Typed structs for synthesized SSE JSON ────────────────────────────────────
-
-// sseEnvelope is the fixed top-level envelope of every synthesized chunk.
-// We never forward the upstream id/model/system_fingerprint because those
-// fields may echo pseudonyms.
-type sseEnvelope struct {
-	ID      string `json:"id"`
-	Object  string `json:"object"`
-	Created int64  `json:"created"`
-	Model   string `json:"model"`
-	// Choices holds one of the following concrete slice types depending on the
-	// chunk kind:
-	//   []sseContentChoiceChat          — delta.content chunk (formatChat)
-	//   []sseRefusalChoiceChat          — delta.refusal chunk (formatRefusal)
-	//   []sseFinishChoiceChat           — finish_reason chunk (chat/refusal)
-	//   []sseContentChoiceCompletion    — text chunk (formatCompletion)
-	//   []sseFinishChoiceCompletion     — finish_reason chunk (completion)
-	//   []interface{}                   — empty array for usage-only chunks
-	Choices interface{} `json:"choices"`
-}
-
-// sseDeltaChat is the typed delta for chat completion content chunks.
-type sseDeltaChat struct {
-	Role    string  `json:"role,omitempty"`
-	Content *string `json:"content"`
-}
-
-// sseDeltaRefusal is the typed delta for chat completion refusal chunks.
-// OpenAI gpt-4o and later models stream model-generated refusal text in the
-// delta.refusal field when the model declines to answer.
-type sseDeltaRefusal struct {
-	Role    string  `json:"role,omitempty"`
-	Refusal *string `json:"refusal"`
-}
-
-// sseDeltaEmpty is the typed delta for finish_reason chunks (no content).
-type sseDeltaEmpty struct{}
-
-// sseContentChoiceChat is a typed chat-completion choice with delta.content.
-type sseContentChoiceChat struct {
-	Index        int          `json:"index"`
-	Delta        sseDeltaChat `json:"delta"`
-	FinishReason *string      `json:"finish_reason"`
-}
-
-// sseRefusalChoiceChat is a typed chat-completion choice with delta.refusal.
-type sseRefusalChoiceChat struct {
-	Index        int             `json:"index"`
-	Delta        sseDeltaRefusal `json:"delta"`
-	FinishReason *string         `json:"finish_reason"`
-}
-
-// sseFinishChoiceChat is a typed chat-completion choice with finish_reason and empty delta.
-type sseFinishChoiceChat struct {
-	Index        int           `json:"index"`
-	Delta        sseDeltaEmpty `json:"delta"`
-	FinishReason string        `json:"finish_reason"`
-}
-
-// sseContentChoiceCompletion is a typed legacy-completion choice with text.
-type sseContentChoiceCompletion struct {
-	Index        int     `json:"index"`
-	Text         string  `json:"text"`
-	FinishReason *string `json:"finish_reason"`
-}
-
-// sseFinishChoiceCompletion is a typed legacy-completion choice with finish_reason.
-type sseFinishChoiceCompletion struct {
-	Index        int    `json:"index"`
-	Text         string `json:"text"`
-	FinishReason string `json:"finish_reason"`
-}
-
-// sseToolCallFunction is the typed function field inside a synthesized tool_calls delta.
-type sseToolCallFunction struct {
-	// Name is emitted only on the first chunk for a given tool-call index.
-	Name      string `json:"name,omitempty"`
-	Arguments string `json:"arguments"`
-}
-
-// sseToolCallElement is one element of the tool_calls array in a synthesized delta.
-// ID and Type are emitted only on the first chunk for a given tool-call index
-// (headerSent=false before emission); subsequent chunks omit them.
-type sseToolCallElement struct {
-	Index    int                 `json:"index"`
-	ID       string              `json:"id,omitempty"`
-	Type     string              `json:"type,omitempty"`
-	Function sseToolCallFunction `json:"function"`
-}
-
-// sseDeltaToolCalls is the typed delta for a tool_calls chunk.
-type sseDeltaToolCalls struct {
-	Role      string               `json:"role,omitempty"`
-	ToolCalls []sseToolCallElement `json:"tool_calls"`
-}
-
-// sseToolCallsChoice is a typed chat-completion choice carrying a tool_calls delta.
-type sseToolCallsChoice struct {
-	Index        int               `json:"index"`
-	Delta        sseDeltaToolCalls `json:"delta"`
-	FinishReason *string           `json:"finish_reason"`
-}
-
-// whitelistedUsage contains only the fields we re-emit from upstream usage chunks.
-type whitelistedUsage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
-	// PromptTokensDetails carries only the cached_tokens count through
-	// unmodified. It is a pointer so a usage chunk without the field
-	// round-trips without emitting an empty object; when present, its
-	// cached_tokens value must be numeric like every other whitelisted
-	// field — a non-numeric value fails the surrounding jsonx.Unmarshal for
-	// the whole usage object, which the caller (buildUsageChunk) treats the
-	// same as any other malformed usage chunk: skip, do not abort the stream.
-	PromptTokensDetails *whitelistedPromptTokensDetails `json:"prompt_tokens_details,omitempty"`
-}
-
-// whitelistedPromptTokensDetails contains only the cached_tokens field we
-// re-emit from an upstream usage chunk's prompt_tokens_details object.
-type whitelistedPromptTokensDetails struct {
-	CachedTokens int `json:"cached_tokens"`
-}
-
-// ── Chunk builders ────────────────────────────────────────────────────────────
-
-// buildContentChunk builds a data: SSE line with a content delta for the given
-// choice. The envelope (id, object, created, model) is synthesized locally —
-// never copied from the upstream response — to prevent pseudonym echo.
-// The delta field used matches the detected format: delta.content for chat,
-// delta.refusal for refusal, and choices[].text for legacy completions.
-func (s *StreamRestorer) buildContentChunk(choiceIdx int, cc *choiceCarry, content string) ([]byte, error) {
-	// Determine object type and choice shape from format.
-	var choices interface{}
-	var objectType string
-
-	role := ""
-	if !cc.roleSent && cc.role != "" {
-		role = cc.role
-	}
-
-	switch cc.format {
-	case formatChat, formatUnknown:
-		objectType = "chat.completion.chunk"
-		contentPtr := content
-		choices = []sseContentChoiceChat{{
-			Index: choiceIdx,
-			Delta: sseDeltaChat{Role: role, Content: &contentPtr},
-		}}
-	case formatRefusal:
-		objectType = "chat.completion.chunk"
-		refusalPtr := content
-		choices = []sseRefusalChoiceChat{{
-			Index: choiceIdx,
-			Delta: sseDeltaRefusal{Role: role, Refusal: &refusalPtr},
-		}}
-	case formatCompletion:
-		objectType = "text_completion"
-		choices = []sseContentChoiceCompletion{{
-			Index: choiceIdx,
-			Text:  content,
-		}}
-	}
-
-	env := sseEnvelope{
-		ID:      s.chunkID,
-		Object:  objectType,
-		Created: s.created,
-		Model:   s.modelName,
-		Choices: choices,
-	}
-
-	payload, err := jsonx.Marshal(env)
-	if err != nil {
-		return nil, err
-	}
-	return append([]byte("data: "), payload...), nil
-}
-
-// buildToolCallChunk builds a data: SSE line carrying a tool_calls delta for
-// the given (choice index, tool-call index). The arguments field is set to the
-// already-restored string fragment (may be empty for header-only chunks). The
-// envelope (id, object, created, model) is synthesized locally — never copied
-// from the upstream response — to prevent pseudonym echo.
-//
-// On the first chunk for a given tool-call index (tc.headerSent==false), the
-// id, type, and function.name fields are emitted. On subsequent chunks they are
-// omitted (empty omitempty fields). The arguments fragment is always included,
-// even when empty, so the client receives complete JSON framing.
-//
-// Role synthesis: if this is the first emitted chunk for the choice
-// (cc.roleSent==false), the synthesized role "assistant" is included in the
-// delta — regardless of whether the upstream sent a role field. The upstream
-// role value is never echoed. Subsequent chunks omit the role (cc.roleSent is
-// set to true by the caller immediately after this function returns).
-func (s *StreamRestorer) buildToolCallChunk(choiceIdx int, toolIdx int, cc *choiceCarry, tc *toolCallCarry, argsFragment string) ([]byte, error) {
-	// Build the tool call element.
-	elem := sseToolCallElement{
-		Index: toolIdx,
-		Function: sseToolCallFunction{
-			Arguments: argsFragment,
-		},
-	}
-	if !tc.headerSent {
-		// Emit header fields only on the first chunk for this tool-call index.
-		elem.ID = tc.id
-		elem.Type = "function"
-		elem.Function.Name = tc.name
-	}
-
-	// Synthesize "assistant" role on the first emitted chunk for this choice.
-	// The upstream role value is never used — we always synthesize "assistant".
-	// This ensures tool-only streams deliver role:"assistant" to the client on
-	// the very first chunk, consistent with content streams.
-	role := ""
-	if !cc.roleSent {
-		role = "assistant"
-	}
-
-	delta := sseDeltaToolCalls{
-		Role:      role,
-		ToolCalls: []sseToolCallElement{elem},
-	}
-
-	env := sseEnvelope{
-		ID:      s.chunkID,
-		Object:  "chat.completion.chunk",
-		Created: s.created,
-		Model:   s.modelName,
-		Choices: []sseToolCallsChoice{{
-			Index:        choiceIdx,
-			Delta:        delta,
-			FinishReason: nil,
-		}},
-	}
-
-	payload, err := jsonx.Marshal(env)
-	if err != nil {
-		return nil, err
-	}
-	return append([]byte("data: "), payload...), nil
-}
-
-// buildFinishChunk builds a data: SSE line with a finish_reason for the given
-// choice. The envelope is synthesized locally.
-func (s *StreamRestorer) buildFinishChunk(choiceIdx int, role string, finishReason string) ([]byte, error) {
-	var choices interface{}
-	var objectType string
-
-	cc := s.choices[choiceIdx]
-	format := formatChat
-	if cc != nil {
-		format = cc.format
-	}
-
-	switch format {
-	case formatChat, formatRefusal, formatUnknown:
-		// Both chat and refusal choices use the same finish_reason envelope:
-		// an empty delta ({}) with the finish_reason field set. The distinction
-		// between content and refusal only matters for content chunks.
-		objectType = "chat.completion.chunk"
-		choices = []sseFinishChoiceChat{{
-			Index:        choiceIdx,
-			Delta:        sseDeltaEmpty{},
-			FinishReason: finishReason,
-		}}
-	case formatCompletion:
-		objectType = "text_completion"
-		choices = []sseFinishChoiceCompletion{{
-			Index:        choiceIdx,
-			Text:         "",
-			FinishReason: finishReason,
-		}}
-	}
-
-	env := sseEnvelope{
-		ID:      s.chunkID,
-		Object:  objectType,
-		Created: s.created,
-		Model:   s.modelName,
-		Choices: choices,
-	}
-
-	payload, err := jsonx.Marshal(env)
-	if err != nil {
-		return nil, err
-	}
-	return append([]byte("data: "), payload...), nil
-}
-
-// buildUsageChunk builds a data: SSE line re-emitting only whitelisted usage
-// fields. It discards all other fields from the upstream usage object.
-func (s *StreamRestorer) buildUsageChunk(rawUsage jsonx.RawMessage) ([]byte, error) {
-	var u whitelistedUsage
-	if err := jsonx.Unmarshal(rawUsage, &u); err != nil {
-		return nil, err
-	}
-
-	type usageChunk struct {
-		ID      string           `json:"id"`
-		Object  string           `json:"object"`
-		Created int64            `json:"created"`
-		Model   string           `json:"model"`
-		Choices []interface{}    `json:"choices"`
-		Usage   whitelistedUsage `json:"usage"`
-	}
-	chunk := usageChunk{
-		ID:      s.chunkID,
-		Object:  "chat.completion.chunk",
-		Created: s.created,
-		Model:   s.modelName,
-		Choices: []interface{}{},
-		Usage:   u,
-	}
-
-	payload, err := jsonx.Marshal(chunk)
-	if err != nil {
-		return nil, err
-	}
-	return append([]byte("data: "), payload...), nil
-}
-
-// ── Utilities ─────────────────────────────────────────────────────────────────
 
 // sortedChoiceKeys returns the keys of m sorted in ascending order.
 // Used to produce deterministic choice ordering in output SSE.

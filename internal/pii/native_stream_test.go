@@ -279,6 +279,33 @@ func TestNativeStream_Messages_ErrorEventIsTerminalAndRestored(t *testing.T) {
 	}
 }
 
+// TestNativeStream_UnknownPseudonymPassedOn verifies that a pseudonym shape that
+// was not issued reaches the client unchanged.
+func TestNativeStream_UnknownPseudonymPassedOn(t *testing.T) {
+	t.Parallel()
+	const unknown = "PII_EM_0123456789abcdef01234567"
+	tests := []struct {
+		name   string
+		format NativeFormat
+		event  sseEvent
+	}{
+		{"messages text", NativeMessages, sseEvent{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"see ` + unknown + `"}}`}},
+		{"message_start", NativeMessages, sseEvent{"message_start", `{"type":"message_start","message":{"id":"` + unknown + `"}}`}},
+		{"responses text", NativeResponses, sseEvent{"response.output_text.delta", `{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"` + unknown + `"}`}},
+		{"response.created", NativeResponses, sseEvent{"response.created", `{"type":"response.created","response":{"instructions":"` + unknown + `"}}`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
+			out, _, err := feedNative(NewNativeStreamRestorer(f, tt.format), []sseEvent{tt.event})
+			if err != nil || !strings.Contains(out, unknown) {
+				t.Fatalf("out=%q err=%v", out, err)
+			}
+		})
+	}
+}
+
 func TestNativeStream_Messages_FailClosed(t *testing.T) {
 	t.Parallel()
 	_, ps := nativeFilterWith(t, "EMAIL", nativeTestEmail)
@@ -289,7 +316,6 @@ func TestNativeStream_Messages_FailClosed(t *testing.T) {
 		name   string
 		events []sseEvent
 	}{
-		{"unknown canonical pseudonym", []sseEvent{text("see PII_EM_0123456789abcdef01234567")}},
 		{"truncated pseudonym at block stop", []sseEvent{text("x " + ps[0][:12]), {"content_block_stop", `{"type":"content_block_stop","index":0}`}}},
 		{"truncated pseudonym at message stop", []sseEvent{text("x " + ps[0][:12]), {"message_stop", `{"type":"message_stop"}`}}},
 		{"unknown event type", []sseEvent{{"mystery", `{"type":"mystery"}`}}},
@@ -300,7 +326,6 @@ func TestNativeStream_Messages_FailClosed(t *testing.T) {
 		{"payload not JSON", []sseEvent{{"x", `not json`}}},
 		{"duplicate keys", []sseEvent{{"content_block_delta", `{"type":"content_block_delta","index":0,"index":1,"delta":{"type":"text_delta","text":"x"}}`}}},
 		{"block start with text ending in pseudonym prefix", []sseEvent{{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"PII_EM"}}`}}},
-		{"unknown canonical pseudonym in message_start", []sseEvent{{"message_start", `{"type":"message_start","message":{"id":"PII_EM_0123456789abcdef01234567"}}`}}},
 		{"event type with bad charset", []sseEvent{{"x", `{"type":"a b"}`}}},
 	}
 	for _, tt := range tests {
@@ -556,7 +581,6 @@ func TestNativeStream_Responses_FailClosed(t *testing.T) {
 		name   string
 		events []sseEvent
 	}{
-		{"unknown canonical pseudonym", []sseEvent{delta("PII_EM_0123456789abcdef01234567")}},
 		{"truncated pseudonym at done", []sseEvent{delta("x " + ps[0][:10]), {"response.output_text.done", `{"type":"response.output_text.done","output_index":0,"content_index":0,"text":"x"}`}}},
 		{"truncated pseudonym at completed", []sseEvent{delta("x " + ps[0][:10]), {"response.completed", `{"type":"response.completed","response":{}}`}}},
 		{"truncated pseudonym at item done", []sseEvent{delta("x " + ps[0][:10]), {"response.output_item.done", `{"type":"response.output_item.done","output_index":0,"item":{}}`}}},
@@ -564,7 +588,6 @@ func TestNativeStream_Responses_FailClosed(t *testing.T) {
 		{"delta without output index", []sseEvent{{"response.output_text.delta", `{"type":"response.output_text.delta","content_index":0,"delta":"x"}`}}},
 		{"delta without content index", []sseEvent{{"response.output_text.delta", `{"type":"response.output_text.delta","output_index":0,"delta":"x"}`}}},
 		{"delta not a string", []sseEvent{{"response.output_text.delta", `{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":3}`}}},
-		{"unknown canonical pseudonym in created", []sseEvent{{"response.created", `{"type":"response.created","response":{"instructions":"PII_EM_0123456789abcdef01234567"}}`}}},
 		{"done without indexes", []sseEvent{{"response.output_text.done", `{"type":"response.output_text.done","text":"x"}`}}},
 	}
 	for _, tt := range tests {

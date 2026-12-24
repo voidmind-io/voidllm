@@ -2049,9 +2049,12 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			// break (not early return) so that the post-stream usage-logging and
 			// metrics code below still runs.
 			restorer := pii.NewStreamRestorer(filter, model.ConcreteID())
-			// streamAborted is true when a genuine upstream or protocol error
-			// occurred — triggers breaker.RecordFailure().
+			// streamAborted is true when the upstream failed - it triggers
+			// breaker.RecordFailure().
 			streamAborted := false
+			// filterAborted is true when the PII filter ended the stream. It says
+			// nothing about the health of the upstream and is breaker-neutral.
+			filterAborted := false
 			// adapterAborted is true when the adapter returned errStreamTransformAborted
 			// and the abort event has already been emitted to the client. The
 			// post-loop error-event block must not emit a second event in this case.
@@ -2114,7 +2117,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 				if piiTotalInputBytes > maxRespBody {
 					p.Log.LogAttrs(context.Background(), slog.LevelWarn,
 						"pii: aggregate input stream size limit exceeded; stream aborted to prevent memory exhaustion")
-					streamAborted = true
+					filterAborted = true
 					break piiScanLoop
 				}
 
@@ -2158,7 +2161,8 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 								"pii: incremental stream restore error; stream aborted to prevent pseudonym leak",
 								slog.String("error", pushErr.Error()),
 							)
-							streamAborted = true
+							streamAborted = errors.Is(pushErr, pii.ErrUpstreamStream)
+							filterAborted = !streamAborted
 							break piiScanLoop
 						}
 						if len(outLines) > 0 {
@@ -2186,7 +2190,8 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 						"pii: incremental stream restore error; stream aborted to prevent pseudonym leak",
 						slog.String("error", pushErr.Error()),
 					)
-					streamAborted = true
+					streamAborted = errors.Is(pushErr, pii.ErrUpstreamStream)
+					filterAborted = !streamAborted
 					break piiScanLoop
 				}
 				if len(outLines) > 0 {
@@ -2219,7 +2224,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			// sentinel (abort or truncation, excluding client disconnects). This
 			// propagates to the usage event status code so truncated streams are
 			// not recorded as successful 200 events.
-			if (streamAborted || !terminalSeen) && !clientDisconnected {
+			if (streamAborted || filterAborted || !terminalSeen) && !clientDisconnected {
 				streamIncomplete = true
 			}
 
@@ -2244,12 +2249,12 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 				switch {
 				case streamAborted:
 					breaker.RecordFailure()
-				case clientDisconnected:
-					// Client hung up — neither success nor failure on the
-					// upstream side, but the reservation Allow() took for
-					// this request (if any) must still be released so a
-					// future request can probe again. See RecordNeutral's
-					// godoc.
+				case filterAborted, clientDisconnected:
+					// The filter ended the stream or the client hung up: neither
+					// success nor failure on the upstream side, but the
+					// reservation Allow() took for this request (if any) must
+					// still be released so a future request can probe again. See
+					// RecordNeutral's godoc.
 					breaker.RecordNeutral()
 				case !terminalSeen:
 					// Upstream closed the connection without sending [DONE].
@@ -2536,7 +2541,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 				// Free a half-open probe slot now rather than after the drain.
 				// A client disconnect is a neutral outcome; clearing breaker
 				// keeps the switch below from recording a second one. A policy
-				// abort keeps the breaker: the upstream broke the protocol.
+				// abort is recorded by that switch.
 				if clientDisconnected && breaker != nil {
 					breaker.RecordNeutral()
 					breaker = nil
@@ -2582,8 +2587,8 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 
 			case policyAborted:
 				// Case 1b: nativeRestorer refused to forward the stream. A
-				// content-free error event ends it; the breaker records the
-				// upstream protocol violation below (default branch).
+				// content-free error event ends it; the breaker records it as
+				// neutral below.
 				if writeFormatPIIAbortEvent(w, format) {
 					streamIncomplete = true
 				} else {
@@ -2661,12 +2666,12 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 					// The upstream answered normally but stopped early (for
 					// example at its output token limit): not an upstream fault.
 					breaker.RecordNeutral()
-				case clientDisconnected:
-					// Client hung up — neither success nor failure on the
-					// upstream side, but the reservation Allow() took for
-					// this request (if any) must still be released so a
-					// future request can probe again. See RecordNeutral's
-					// godoc.
+				case clientDisconnected, policyAborted:
+					// Client hung up, or the PII filter ended the stream:
+					// neither success nor failure on the upstream side, but the
+					// reservation Allow() took for this request (if any) must
+					// still be released so a future request can probe again.
+					// See RecordNeutral's godoc.
 					breaker.RecordNeutral()
 				case terminalSeen:
 					breaker.RecordSuccess()
@@ -2830,9 +2835,9 @@ func (p *ProxyHandler) handleBufferedResponse(c fiber.Ctx, resp *http.Response, 
 	// filter.Touched() guards against the cost of building the Replacer on
 	// requests where no PII was detected.
 	//
-	// Native bodies are restored value by value (see Filter.RestoreNative): a
-	// raw byte replace would corrupt the JSON when an original value needs
-	// escaping, and would also rewrite provider-signed reasoning content.
+	// Bodies are restored value by value (see Filter.RestoreNative and
+	// Filter.RestoreChat), so an original that needs JSON escaping leaves the
+	// document intact. Native bodies also keep provider-signed reasoning content.
 	if filter != nil && filter.Touched() {
 		if format.native() {
 			restored, restoreErr := filter.RestoreNative(finalBody)
@@ -2846,7 +2851,7 @@ func (p *ProxyHandler) handleBufferedResponse(c fiber.Ctx, resp *http.Response, 
 			}
 			finalBody = restored
 		} else {
-			finalBody = filter.Restore(finalBody)
+			finalBody = filter.RestoreChat(finalBody)
 		}
 	}
 

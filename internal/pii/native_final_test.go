@@ -19,11 +19,13 @@ func TestRestoreNative_UppercaseHex(t *testing.T) {
 		t.Fatalf("out=%s err=%v", out, err)
 	}
 	g, _ := nativeFilterWith(t, "EMAIL", "other@example.com")
-	if out, err := g.RestoreNative([]byte(`{"content":[{"type":"text","text":"` + up + `"}]}`)); err == nil {
-		t.Fatalf("unknown uppercase pseudonym must be withheld, got %s", out)
-	}
-	if out, err := g.RestoreNative([]byte(`{"content":[{"type":"tool_use","id":"t","name":"x","input":{"` + up + `":1}}]}`)); err == nil {
-		t.Fatalf("uppercase pseudonym as key must be withheld, got %s", out)
+	for _, body := range []string{
+		`{"content":[{"type":"text","text":"` + up + `"}]}`,
+		`{"content":[{"type":"tool_use","id":"t","name":"x","input":{"` + up + `":1}}]}`,
+	} {
+		if out, err := g.RestoreNative([]byte(body)); err != nil || string(out) != body {
+			t.Fatalf("unknown uppercase pseudonym must be passed on unchanged, got %s err=%v", out, err)
+		}
 	}
 }
 
@@ -44,8 +46,11 @@ func TestNativeStream_UppercaseHex(t *testing.T) {
 	}
 	g, _ := nativeFilterWith(t, "EMAIL", "other@example.com")
 	out, _, err := feedNative(NewNativeStreamRestorer(g, NativeMessages), messagesTextStream(t, []string{"x ", up[:12], up[12:]}))
-	if err == nil || strings.Contains(strings.ToUpper(out), "PII_") {
-		t.Fatalf("unknown uppercase pseudonym must abort without output: %q %v", out, err)
+	if err != nil {
+		t.Fatalf("unknown uppercase pseudonym: %v", err)
+	}
+	if got := deltaText(t, clientEvents(t, out), "content_block_delta", "delta", "text"); got != "x "+up {
+		t.Fatalf("unknown uppercase pseudonym must be passed on unchanged: %q", got)
 	}
 	for _, in := range []string{"PII_EM_0123456789ABCDEF0123456", "PII_EM_ABC"} {
 		if canonicalHoldBack([]byte(in)) != len(in) {

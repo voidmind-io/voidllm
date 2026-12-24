@@ -59,11 +59,17 @@ client                    VoidLLM                     provider
 1. The request body is scanned in memory for known identifier patterns.
 2. Each match is replaced with a pseudonym: `PII_<2-char type>_<24 hex>` (31 characters).
 3. The body with the pseudonyms goes upstream. The mapping exists only in RAM, for the lifetime of the request.
-4. Pseudonyms in the response - including streamed content and tool-call arguments - are replaced with the original values before the response reaches the client.
+4. Pseudonyms in the response - including streamed content and tool-call arguments - are replaced with the original values before the response reaches the client. A value is escaped for the place it stands in, so a JSON body, tool arguments and a structured output stay valid. Only pseudonyms issued for this request are replaced; any other string of the same shape is passed on unchanged.
 
 Pseudonyms are derived as `HMAC-SHA256(secret, orgID || type || normalized value)`. They are stable: the same value always yields the same pseudonym within an organization, so multi-turn conversations stay coherent without storing any mapping.
 
 Nothing is persisted. No prompt content, no PII, and no pseudonyms are ever written to the database, logs, or traces.
+
+### Escaped and nested text
+
+Text often carries other text in serialized form: a tool result that holds a JSON document, a log line with a pasted request, a document inside a document. There a line break is the two characters `\n` and an umlaut can be `\u00fc`. Every scanned string that contains a backslash is therefore searched as it is and with the JSON escapes decoded (`\n`, `\r`, `\t`, `\b`, `\f`, `\"`, `\\`, `\/`, `\uXXXX`), level by level, up to 8 levels. A request with text that is escaped more deeply is rejected with `422`. The value is replaced where it stands and everything around it stays byte for byte; its pseudonym is the one of the decoded value, so it is the same as in plain text. The detection model receives only the fully decoded text.
+
+A backslash can also be part of the text, as in a Windows path. Where the word around it cannot be read as JSON escapes it is treated as literal. Where it can (`DOMAIN\tom`), both readings are possible and the first letter after the backslash can stay outside the pseudonym. Other encodings (`\x41`, HTML entities, URL encoding, Base64) are not decoded.
 
 ## What it does not protect
 
@@ -86,7 +92,8 @@ Three further limits worth internalizing:
 - **Coverage is finite.** Only what the detectors recognize is masked. Everything else passes through in clear text.
 - **Native endpoints, replayed reasoning:** Anthropic `thinking` blocks and OpenAI `reasoning` items are signed or encrypted and cannot be rewritten. They are checked for originals and structured identifiers only, so a name that exists only in replayed reasoning (and nowhere else in the request) is not detected.
 - **Native endpoints, reasoning shows pseudonyms:** Anthropic `thinking` and OpenAI `reasoning` content is signed or encrypted by the provider and the client sends it back unchanged, so it cannot be restored. Clients see pseudonyms in reasoning text and summaries. This is a design decision, not a bug.
-- **Native endpoints, earlier turns:** a pseudonym from an earlier turn that the model echoes, and that this request did not issue, is not restored. It reaches the client as a pseudonym; it is never emitted in pieces.
+- **Pseudonyms this request did not issue:** a pseudonym from an earlier turn that the model echoes, or one it makes up, is not restored. On every endpoint it reaches the client unchanged.
+- **Identifiers and numbers:** structural values are not scanned: ids (such as `id`, `tool_call_id` and `call_id`), roles, types, and tool and function names. On chat, completion, embedding, rerank and score requests JSON numbers are not scanned either, so a phone number or tax ID sent as a number reaches the provider. Native endpoints check numbers as described below.
 - **Native endpoints, numbers:** a number inside JSON (a tool input or tool output) cannot be replaced by a string pseudonym without changing its type. A payment card number (checksum-validated, timestamps excluded) is rejected with `422` wherever it appears. Any other structured identifier (tax ID, phone, IBAN digits and so on) is rejected only when the key names it (for example `steuer_id`, `phone`, `iban`, `card`). Numeric ids, timestamps, ports, sizes and durations pass. Numbers with fewer than 7 digits are not checked. A structured identifier in an object key is rejected as well. Replayed reasoning is checked for originals and structured identifiers except IP addresses (a model often writes `127.0.0.1` or `192.168.0.1`); name detection is never applied to it.
 
 If you need the *statement* withheld, pseudonymization is the wrong tool. Do not send the prompt to an external provider at all - route it to a self-hosted model instead.
@@ -614,7 +621,9 @@ The Playground can show what the provider would receive. The dashboard calls `PO
 
 - **Models may notice pseudonyms.** A pseudonym is an odd-looking token. Models sometimes comment on it, refuse to repeat it, or handle it awkwardly. Expect some quality impact on text that is heavily pseudonymized.
 - **False positives mask real text.** A gazetteer term that is also an everyday word will be replaced wherever it appears. The bundled lists exclude known collisions; apply the same care to your own lists.
-- **Ambiguity fails closed.** If a request or response cannot be processed safely, it is rejected (HTTP 422) or the stream is aborted, rather than forwarding unprotected content. Enabling PII therefore trades some availability for safety.
+- **Ambiguity fails closed.** If a request cannot be processed safely, it is rejected (HTTP 422) rather than forwarded unprotected. A stream is aborted when it cannot be restored reliably: an event that cannot be parsed, an upstream error event, a stream that ends without its end marker, a pseudonym cut off in the middle, or a chat delta that breaks the protocol (the legacy `function_call` delta, custom tool call deltas, content next to tool calls). Enabling PII therefore trades some availability for safety.
+- **Chat streams keep the upstream fields.** Usage, ids, `reasoning_content`, `logprobs`, `system_fingerprint` and fields VoidLLM does not know are passed on, with pseudonyms in strings restored. Token texts in `logprobs` can hold fragments of pseudonyms. Text that arrives in pieces is held back only while it can still be the start of a pseudonym.
+- **Circuit breaker.** A stream that the PII filter ends counts neither as a success nor as a failure of the upstream. An upstream error event or a stream that stops without its end marker still counts as a failure.
 - **Restoration covers response bodies and streams**, but not response headers. A provider that echoed a pseudonym into a header would pass it through. No realistic vector is known.
 
 ## Related

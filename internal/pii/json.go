@@ -979,10 +979,20 @@ func scanCalledFunction(rawFn jsonx.RawMessage, fns scanFns) (jsonx.RawMessage, 
 
 // newDetectFunc returns the shared text scanner used by every request walker.
 // For a text it runs all detectors, sorts and de-overlaps the merged spans and
-// replaces them with the pseudonyms returned by replace. It reports the
-// rewritten text and whether anything was replaced.
+// replaces them with the pseudonyms returned by replace. Text that holds escape
+// sequences is also searched in its decoded views, see replaceEscaped. It
+// reports the rewritten text and whether anything was replaced.
 func newDetectFunc(detectors []Detector, replace func(typ, value string) (string, error)) func(string) (string, bool, error) {
 	return func(text string) (string, bool, error) {
+		if strings.IndexByte(text, '\\') >= 0 {
+			views, err := textViews(text)
+			if err != nil {
+				return "", false, err
+			}
+			if len(views) > 1 {
+				return replaceEscaped(views, detectors, replace)
+			}
+		}
 		var spans []Span
 		for _, d := range detectors {
 			found, err := d.Find(text)
@@ -1425,19 +1435,26 @@ func newScanFns(detectors []Detector, replace func(typ, value string) (string, e
 		refused: refused,
 		text:    newDetectFunc(detectors, replace),
 		key: func(k string) (bool, error) {
+			views, err := textViews(k)
+			if err != nil {
+				return false, err
+			}
 			for _, d := range detectors {
-				var found []Span
-				var err error
+				find, first := d.Find, 0
 				if kf, ok := d.(keyFinder); ok {
-					found, err = kf.FindKey(k)
-				} else {
-					found, err = d.Find(k)
+					find = kf.FindKey
 				}
-				if err != nil {
-					return false, err
+				if _, only := d.(decodedOnly); only {
+					first = len(views) - 1
 				}
-				if len(found) > 0 {
-					return true, nil
+				for _, view := range views[first:] {
+					found, err := find(view.text)
+					if err != nil {
+						return false, err
+					}
+					if len(found) > 0 {
+						return true, nil
+					}
 				}
 			}
 			return false, nil

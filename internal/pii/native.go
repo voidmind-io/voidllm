@@ -101,8 +101,14 @@ func checkVerbatim(texts []string, originals []string, detectors []Detector) err
 		return errNativeBody
 	}
 	for _, text := range texts {
-		if len(matcher.match([]rune(foldRunes(text)))) > 0 {
+		views, err := textViews(text)
+		if err != nil {
 			return errNativeBody
+		}
+		for _, view := range views {
+			if len(matcher.match([]rune(foldRunes(view.text)))) > 0 {
+				return errNativeBody
+			}
 		}
 		if hit, err := structuredHit(detectors, text, "IP_ADDRESS"); err != nil || hit {
 			return errNativeBody
@@ -122,9 +128,13 @@ type allFinder interface {
 // (every detector that is not name based, see IsNameBased) find in text. Spans
 // can overlap, see allFinder.
 // Canonical pseudonyms are blanked out first, so a pseudonym issued by this
-// proxy never triggers one.
+// proxy never triggers one. Escaped text is searched in its decoded views as
+// well; the offsets of a span are those of the view it was found in.
 func structuredSpans(detectors []Detector, text string) ([]Span, error) {
-	scrubbed := nativeCanonicalRe.ReplaceAllString(text, " ")
+	views, err := textViews(nativeCanonicalRe.ReplaceAllString(text, " "))
+	if err != nil {
+		return nil, err
+	}
 	var spans []Span
 	for _, d := range detectors {
 		if IsNameBased(d) {
@@ -134,11 +144,13 @@ func structuredSpans(detectors []Detector, text string) ([]Span, error) {
 		if all, ok := d.(allFinder); ok {
 			find = all.FindAll
 		}
-		found, err := find(scrubbed)
-		if err != nil {
-			return nil, err
+		for _, view := range views {
+			found, err := find(view.text)
+			if err != nil {
+				return nil, err
+			}
+			spans = append(spans, found...)
 		}
-		spans = append(spans, found...)
 	}
 	return spans, nil
 }

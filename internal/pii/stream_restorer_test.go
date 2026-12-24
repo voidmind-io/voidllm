@@ -1275,8 +1275,8 @@ func TestStreamRestorer_UsageOnlyChunk(t *testing.T) {
 	if u.TotalTokens != 15 {
 		t.Errorf("total_tokens = %d, want 15", u.TotalTokens)
 	}
-	if u.ExtraField != nil {
-		t.Errorf("extra_field must be stripped from usage chunk; got: %s", *u.ExtraField)
+	if u.ExtraField == nil || string(*u.ExtraField) != `"should_be_stripped"` {
+		t.Errorf("extra_field must be passed on; got: %v", u.ExtraField)
 	}
 }
 
@@ -1713,9 +1713,9 @@ func TestStreamRestorer_BlankLineSeparator(t *testing.T) {
 	}
 }
 
-// TestStreamRestorer_ChunkNoChoicesField_Skipped verifies that a JSON chunk
-// with no "choices" field at all is silently skipped (benign auxiliary data).
-func TestStreamRestorer_ChunkNoChoicesField_Skipped(t *testing.T) {
+// TestStreamRestorer_ChunkNoChoicesField_PassedOn verifies that an event
+// without choices is passed on with its fields.
+func TestStreamRestorer_ChunkNoChoicesField_PassedOn(t *testing.T) {
 	t.Parallel()
 
 	_, f := realPseudonym(t, "nochoices@example.com")
@@ -1726,14 +1726,14 @@ func TestStreamRestorer_ChunkNoChoicesField_Skipped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("no-choices chunk: %v", err)
 	}
-	if len(out) != 0 {
-		t.Errorf("no-choices chunk produced unexpected output: %v", out)
+	if len(out) != 2 || !strings.Contains(string(out[0]), `"system_fingerprint":"fp_abc"`) || !strings.Contains(string(out[0]), `"id":"cid"`) {
+		t.Errorf("no-choices chunk must be passed on, got: %s", out)
 	}
 }
 
-// TestStreamRestorer_EmptyChoicesNoUsage_Skipped verifies that a chunk with
-// choices=[] and no usage field is silently skipped.
-func TestStreamRestorer_EmptyChoicesNoUsage_Skipped(t *testing.T) {
+// TestStreamRestorer_EmptyChoicesNoUsage_PassedOn verifies that an event with
+// empty choices and no usage is passed on.
+func TestStreamRestorer_EmptyChoicesNoUsage_PassedOn(t *testing.T) {
 	t.Parallel()
 
 	_, f := realPseudonym(t, "emptynousa@example.com")
@@ -1744,8 +1744,8 @@ func TestStreamRestorer_EmptyChoicesNoUsage_Skipped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("empty choices no usage: %v", err)
 	}
-	if len(out) != 0 {
-		t.Errorf("empty choices no usage: unexpected output: %v", out)
+	if len(out) != 2 || !strings.Contains(string(out[0]), `"choices":[]`) {
+		t.Errorf("empty choices must be passed on, got: %s", out)
 	}
 }
 
@@ -1992,7 +1992,8 @@ func TestStreamRestorer_FinishReason_ValidValues(t *testing.T) {
 func TestStreamRestorer_FinishReason_ToolCalls_FailClosed(t *testing.T) {
 	t.Parallel()
 
-	disallowedReasons := []string{"tool_calls", "function_call"}
+	// "tool_calls" without a tool call: the calls were lost on the way.
+	disallowedReasons := []string{"tool_calls"}
 
 	for _, reason := range disallowedReasons {
 		reason := reason
@@ -2037,9 +2038,9 @@ func TestStreamRestorer_FinishReason_PseudonymInReason_FailClosed(t *testing.T) 
 	}
 }
 
-// TestStreamRestorer_FinishReason_UnknownValue_FailClosed verifies that an
-// arbitrary unrecognised finish_reason value triggers a fail-closed abort.
-func TestStreamRestorer_FinishReason_UnknownValue_FailClosed(t *testing.T) {
+// TestStreamRestorer_FinishReason_UnknownValue_PassedOn verifies that a
+// finish_reason the restorer does not know is passed on.
+func TestStreamRestorer_FinishReason_UnknownValue_PassedOn(t *testing.T) {
 	t.Parallel()
 
 	_, f := realPseudonym(t, "finishunknown@example.com")
@@ -2047,9 +2048,12 @@ func TestStreamRestorer_FinishReason_UnknownValue_FailClosed(t *testing.T) {
 
 	line := `data: {"id":"fu1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"weird_value"}]}`
 	lines := []string{chatChunk(0, "pre"), "", line, "", "data: [DONE]", ""}
-	_, err := pushLines(t, r, lines)
-	if !errors.Is(err, errStreamAborted) {
-		t.Errorf("unknown finish_reason: error = %v, want errStreamAborted", err)
+	out, err := pushLines(t, r, lines)
+	if err != nil {
+		t.Fatalf("unknown finish_reason: %v", err)
+	}
+	if !strings.Contains(out, `"finish_reason":"weird_value"`) {
+		t.Errorf("finish_reason must be passed on, got: %s", out)
 	}
 }
 
@@ -2211,39 +2215,26 @@ func TestStreamRestorer_FunctionCallNull_FailClosed(t *testing.T) {
 
 // ── FIX 8: carry-at-done availability trade-off ───────────────────────────────
 
-// TestStreamRestorer_CarryAtDone_TrailingPseudonymPrefix_FailClosed verifies
-// the documented availability trade-off: when the upstream response ends with
-// [DONE] while a choice carry contains a proper prefix of a known pseudonym
-// (e.g. the response legitimately ends with "P", "PI", "PII_" etc.), the
-// restorer returns errCarryNotEmpty rather than emitting the ambiguous bytes.
-//
-// This is leak-safe by design: a carry suffix that matches a pseudonym prefix
-// cannot be distinguished from a truncated pseudonym at stream end, so the
-// restorer must fail-closed. The consequence is that responses whose final
-// characters happen to match the start of a known pseudonym are not delivered
-// to the client. This trade-off is explicitly chosen over the risk of emitting
-// a partial pseudonym.
-func TestStreamRestorer_CarryAtDone_TrailingPseudonymPrefix_FailClosed(t *testing.T) {
+// TestStreamRestorer_CarryAtDone_TrailingText verifies that a held "P", "PI" or
+// "PII" at the end of a stream is text, and "PII_" and more of an issued
+// pseudonym is a truncated pseudonym.
+func TestStreamRestorer_CarryAtDone_TrailingText(t *testing.T) {
 	t.Parallel()
 
 	pseudo, f := realPseudonym(t, "trailingprefix@example.com")
-	// pseudo starts with "PII_" — so sending just "P" as the last content
-	// byte will be held in the carry and not emitted before [DONE].
-
-	// Build a chunk that ends with just the first byte of the pseudonym.
-	// This sits in the carry when [DONE] arrives.
-	firstByte := string(pseudo[0]) // "P"
-
-	r := NewStreamRestorer(f, "gpt-4o")
-	lines := []string{
-		chatChunk(0, "Response ends here: "+firstByte),
-		"",
-		// No finish_reason — [DONE] arrives directly.
-		"data: [DONE]",
-		"",
-	}
-	_, err := pushLines(t, r, lines)
-	if !errors.Is(err, errCarryNotEmpty) {
-		t.Errorf("trailing pseudonym prefix at [DONE]: error = %v, want errCarryNotEmpty", err)
+	// No finish_reason: [DONE] arrives directly.
+	for n := 1; n <= len(pseudonymMarker)+2; n++ {
+		r := NewStreamRestorer(f, "gpt-4o")
+		lines := []string{chatChunk(0, "Response ends here: "+pseudo[:n]), "", "data: [DONE]", ""}
+		out, err := pushLines(t, r, lines)
+		if n < len(pseudonymMarker) {
+			if err != nil || !strings.Contains(out, `"content":"`+pseudo[:n]+`"`) {
+				t.Errorf("trailing %q: out = %s, error = %v, want the text", pseudo[:n], out, err)
+			}
+			continue
+		}
+		if !errors.Is(err, errCarryNotEmpty) {
+			t.Errorf("trailing %q: error = %v, want errCarryNotEmpty", pseudo[:n], err)
+		}
 	}
 }

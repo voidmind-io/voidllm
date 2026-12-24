@@ -184,7 +184,7 @@ func TestNativePII_MessagesStreamingSplitPseudonym(t *testing.T) {
 	}
 }
 
-func TestNativePII_MessagesStreamAbortsOnUnknownPseudonym(t *testing.T) {
+func TestNativePII_MessagesStreamAbortsOnUnknownDelta(t *testing.T) {
 	t.Parallel()
 	var spy upstreamSpy
 	rig := newNativeRig(t, "anthropic", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -192,14 +192,14 @@ func TestNativePII_MessagesStreamAbortsOnUnknownPseudonym(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		sseWrite(w, "message_start", `{"type":"message_start","message":{"id":"m","content":[],"usage":{"input_tokens":7,"output_tokens":1}}}`)
-		sseWrite(w, "content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"see PII_EM_0123456789abcdef01234567"}}`)
+		sseWrite(w, "content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"audio_delta","data":"PII_EM_0123456789abcdef01234567"}}`)
 		sseWrite(w, "message_stop", `{"type":"message_stop"}`)
 	}))
 	rig.h.PIIEngine = newTestPIIEngine(t)
 
 	_, _, body := rig.do(t, http.MethodPost, "/v1/messages", nativePIIMessagesBody(true), map[string]string{"x-api-key": rig.key})
 	if strings.Contains(body, "PII_EM_") {
-		t.Errorf("unknown pseudonym reached the client: %s", body)
+		t.Errorf("the refused event reached the client: %s", body)
 	}
 	if !strings.HasSuffix(body, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"response withheld by PII policy\"}}\n\n") {
 		t.Errorf("missing PII abort event: %q", body)
@@ -210,7 +210,7 @@ func TestNativePII_MessagesStreamAbortsOnUnknownPseudonym(t *testing.T) {
 	}
 }
 
-func TestNativePII_MessagesNonStreamingUnknownPseudonymWithheld(t *testing.T) {
+func TestNativePII_MessagesNonStreamingUnknownPseudonymPassedOn(t *testing.T) {
 	t.Parallel()
 	var spy upstreamSpy
 	rig := newNativeRig(t, "anthropic", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -221,7 +221,7 @@ func TestNativePII_MessagesNonStreamingUnknownPseudonymWithheld(t *testing.T) {
 	rig.h.PIIEngine = newTestPIIEngine(t)
 
 	status, _, body := rig.do(t, http.MethodPost, "/v1/messages", nativePIIMessagesBody(false), map[string]string{"x-api-key": rig.key})
-	if status != http.StatusBadGateway || strings.Contains(body, "PII_EM_") {
+	if status != http.StatusOK || !strings.Contains(body, "PII_EM_0123456789abcdef01234567") {
 		t.Errorf("status = %d, body = %s", status, body)
 	}
 }
@@ -357,14 +357,14 @@ func TestNativePII_ResponsesStreamingSplitPseudonym(t *testing.T) {
 	}
 }
 
-func TestNativePII_ResponsesStreamAbortsOnUnknownPseudonym(t *testing.T) {
+func TestNativePII_ResponsesStreamAbortsOnUnknownDelta(t *testing.T) {
 	t.Parallel()
 	var spy upstreamSpy
 	rig := newNativeRig(t, "openai", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		spy.record(r)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		sseWrite(w, "response.output_text.delta", `{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"PII_EM_0123456789abcdef01234567"}`)
+		sseWrite(w, "response.audio.delta", `{"type":"response.audio.delta","output_index":0,"delta":"PII_EM_0123456789abcdef01234567"}`)
 	}))
 	rig.h.PIIEngine = newTestPIIEngine(t)
 
@@ -372,7 +372,7 @@ func TestNativePII_ResponsesStreamAbortsOnUnknownPseudonym(t *testing.T) {
 		`{"model":"native-model","stream":true,"input":"Write to `+piiTestEmail+`"}`,
 		map[string]string{"Authorization": "Bearer " + rig.key})
 	if strings.Contains(body, "PII_EM_") {
-		t.Errorf("unknown pseudonym reached the client: %s", body)
+		t.Errorf("the refused event reached the client: %s", body)
 	}
 	if !strings.HasSuffix(body, "event: error\ndata: {\"type\":\"error\",\"code\":\"pii_restore_aborted\",\"message\":\"response withheld by PII policy\"}\n\n") {
 		t.Errorf("missing PII abort event: %q", body)

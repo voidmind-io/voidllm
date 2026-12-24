@@ -228,6 +228,10 @@ func (c *collectDetector) Find(text string) ([]Span, error) {
 // object keys and number literals.
 func (c *collectDetector) NameBased() bool { return true }
 
+// decodedViewOnly makes the collector record the decoded view of a text, the
+// one the model detector is asked about.
+func (c *collectDetector) decodedViewOnly() {}
+
 // modelDetector serves the precomputed model spans of one request. The
 // request walkers call Find with exactly the texts of the first pass.
 type modelDetector struct {
@@ -255,6 +259,9 @@ func (d *modelDetector) Find(text string) ([]Span, error) {
 
 // NameBased marks the detector as name-based, see IsNameBased.
 func (d *modelDetector) NameBased() bool { return true }
+
+// decodedViewOnly marks the detector as one of decoded views, see decodedOnly.
+func (d *modelDetector) decodedViewOnly() {}
 
 // walker runs one request walker with the given detectors. originals lists
 // the original values replaced so far (used by the native walkers).
@@ -905,7 +912,11 @@ func modelKeyHit(detectors []Detector, key string) (bool, error) {
 		if !ok {
 			continue
 		}
-		found, err := kf.FindKey(key)
+		decoded, err := decodedText(key)
+		if err != nil {
+			return false, err
+		}
+		found, err := kf.FindKey(decoded)
 		if err != nil || len(found) > 0 {
 			return len(found) > 0, err
 		}
@@ -921,7 +932,11 @@ func modelHit(detectors []Detector, text string) (bool, error) {
 		if !ok {
 			continue
 		}
-		hit, err := tc.CheckText(text)
+		decoded, err := decodedText(text)
+		if err != nil {
+			return false, err
+		}
+		hit, err := tc.CheckText(decoded)
 		if err != nil || hit {
 			return hit, err
 		}
