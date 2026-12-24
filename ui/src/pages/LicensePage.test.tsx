@@ -68,6 +68,24 @@ describe('LicensePage trial card', () => {
     expect(await screen.findByText('Try Enterprise free for 30 days')).toBeInTheDocument()
   })
 
+  it('hides the trial card after an ended trial but keeps the ways to buy and to enter a key', async () => {
+    setupFetch({ ...COMMUNITY, expired: true, expired_trial: true, feature_catalog: licenseCatalog('community') })
+    renderPage()
+    expect(await screen.findByText('Your trial has ended. Enterprise features are off.')).toBeInTheDocument()
+    expect(screen.queryByText('Try Enterprise free for 30 days')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Request trial on voidllm.ai' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Upgrade to Pro' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Upgrade to Enterprise' })).toBeInTheDocument()
+    expect(screen.getByLabelText('License Key')).toBeInTheDocument()
+  })
+
+  it('keeps the trial card after an ended paid license', async () => {
+    setupFetch({ ...COMMUNITY, expired: true, expired_trial: false })
+    renderPage()
+    expect(await screen.findByText(/Your license has expired/)).toBeInTheDocument()
+    expect(screen.getByText('Try Enterprise free for 30 days')).toBeInTheDocument()
+  })
+
   it('hints that Redis is configured but inactive without the license', async () => {
     setupFetch({ ...COMMUNITY, redis_configured: true, redis_active: false, redis_status: 'unlicensed', redis_restart_required: false })
     renderPage()
