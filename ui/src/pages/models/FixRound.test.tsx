@@ -341,10 +341,22 @@ describe('2: after a save the form and the cache show the same state', () => {
 
   it('takes both from the save response when that fetch fails', async () => {
     const cached = await saveAfterAForeignChange((server) => {
-      server.getStatus = 400
+      server.getStatus = 500
     })
     expect(cached?.base_url).toBe('https://api.openai.com/v1')
     expect(baseUrlBox()).toHaveValue('https://api.openai.com/v1')
+  })
+
+  it.each([
+    [404, /this model no longer exists/i],
+    [403, /no longer have permission/i],
+  ])('keeps the error of a fetch answered with %i', async (status, message) => {
+    await saveAfterAForeignChange((server) => {
+      server.getStatus = status
+    })
+    expect(screen.getByText(message)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^delete$/i })).toBeDisabled()
+    expect(saveButton()).toBeNull()
   })
 
   it('locks every field while the save runs, the found model ids included', async () => {
