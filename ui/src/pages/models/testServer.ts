@@ -47,6 +47,8 @@ export interface Server {
   testModels?: string[]
   /** Holds a response back until the promise resolves. The reply is computed when the request arrives. */
   hold?: (method: string, url: string) => Promise<unknown> | undefined
+  /** Makes a write fail with this answer. */
+  fail?: (method: string, url: string) => { status: number; message: string; code?: string } | undefined
   writes: { method: string; url: string; body: Record<string, unknown> }[]
 }
 
@@ -73,6 +75,8 @@ export function serve(initial: Omit<Server, 'writes'>): Server {
       if (method !== 'GET') server.writes.push({ method, url, body })
       const segment = /^\/api\/v1\/models\/([^/?]+)$/.exec(url)?.[1]
       const id = segment && decodeURIComponent(segment)
+      const failure = method === 'GET' ? undefined : server.fail?.(method, url)
+      if (failure) return reply(failure.status, { error: { message: failure.message, code: failure.code } })
       if (url.includes('/license')) return reply(200, { features: server.features ?? [] })
       if (url.includes('/models/health')) return reply(200, { models: [] })
       if (url.includes('/test-connection')) return reply(200, { success: true, message: 'Connected', models: server.testModels })

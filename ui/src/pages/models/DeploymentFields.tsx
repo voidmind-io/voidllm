@@ -1,7 +1,10 @@
+import type { Ref } from 'react'
 import { Button } from '../../components/ui/Button'
 import { Input } from '../../components/ui/Input'
 import { Select } from '../../components/ui/Select'
 import type { DeploymentErrors, DeploymentValues } from './deploymentForm'
+import { KEY_AGAIN_ERROR, type KeyState } from './keyDestination'
+import { RemoveKeyOption } from './KeyNotices'
 import { BedrockFields, FunctionalProbeField } from './fields'
 import { BASE_URL_PLACEHOLDERS, PROVIDER_OPTIONS } from './options'
 
@@ -12,10 +15,13 @@ export interface DeploymentFieldsProps {
   disabled?: boolean
   /** The deployment exists on the server: empty URL and key keep what is stored. */
   stored?: boolean
+  /** Of a stored deployment: whether its key has to be entered again. */
+  keyState?: KeyState
+  apiKeyRef?: Ref<HTMLInputElement>
 }
 
 /** The inputs of one deployment, the same for new and stored deployments. */
-export function DeploymentFields({ values, onChange, errors, disabled, stored = false }: DeploymentFieldsProps) {
+export function DeploymentFields({ values, onChange, errors, disabled, stored = false, keyState, apiKeyRef }: DeploymentFieldsProps) {
   const isAzure = values.provider === 'azure'
   const isBedrock = values.provider === 'bedrock'
   const isIam = isBedrock && values.bedrockAuth === 'iam'
@@ -64,14 +70,28 @@ export function DeploymentFields({ values, onChange, errors, disabled, stored = 
       )}
       {!isIam && (
         <Input
+          ref={apiKeyRef}
           label="API Key"
           type="password"
           autoComplete="new-password"
           value={values.apiKey}
           onChange={(e) => set('apiKey', e.target.value)}
-          placeholder={stored ? 'Leave empty to keep current' : 'sk-...'}
-          description={stored ? 'Leave empty to keep current key' : 'Encrypted at rest, never shown again'}
-          error={errors.api_key}
+          placeholder={keyState?.remove ? '' : stored ? 'Leave empty to keep current' : 'sk-...'}
+          description={
+            keyState?.remove
+              ? 'The stored key is removed when you save.'
+              : stored
+                ? 'Leave empty to keep current key'
+                : 'Encrypted at rest, never shown again'
+          }
+          error={keyState?.missing ? KEY_AGAIN_ERROR : errors.api_key}
+          disabled={disabled}
+        />
+      )}
+      {keyState?.canRemove && (
+        <RemoveKeyOption
+          checked={keyState.remove}
+          onChange={(checked) => set('removeKeyFor', checked ? keyState.target : '')}
           disabled={disabled}
         />
       )}

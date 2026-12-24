@@ -24,6 +24,8 @@ import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { isKnownProvider, providerBadgeVariant } from '../../lib/providers'
 import { HealthBadge } from './HealthBadge'
 import { modelHealth } from './health'
+import { isDestinationConflict, isKeyRequired, KEY_AGAIN_ERROR, keyState } from './keyDestination'
+import { ChangedMeanwhile } from './KeyNotices'
 import {
   buildPatch,
   buildSave,
@@ -41,7 +43,7 @@ import { ModelPageLayout, SaveBar } from './ModelPageLayout'
 import { ModelSections } from './ModelSections'
 import { providerLabels, typeBadgeVariant, typeLabels } from './options'
 import { SavedDeployments } from './SavedDeployments'
-import { isCardEdited, NEW_CARD, openCard, type OpenCard, type OpenCards } from './savedDeployments'
+import { isCardEdited, NEW_CARD, openCard, rebaseCard, type OpenCard, type OpenCards } from './savedDeployments'
 import { TEST_FIELDS, useConnectionTest } from './useConnectionTest'
 import { useHealthByName } from './useHealthByName'
 
@@ -99,6 +101,7 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
   const [attempted, setAttempted] = useState(false)
   const [jump, setJump] = useState(0)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [conflict, setConflict] = useState(false)
 
   const updateModel = useUpdateModel({ networkMode: 'always' })
   const deleteModel = useDeleteModel({ networkMode: 'always' })
@@ -158,7 +161,11 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
     guard.saved()
   }
 
-  const errors = attempted ? validateEdit(values, base) : test.errors
+  const key = loadBalanced || readOnly ? undefined : keyState(values, base)
+  const errors = {
+    ...(attempted ? validateEdit(values, base) : test.errors),
+    ...(key?.missing && { api_key: KEY_AGAIN_ERROR }),
+  }
   const disabled = readOnly || saving === MODEL_SAVE
   const health = modelHealth(model, healthByName)
 
@@ -176,12 +183,24 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
     })
   }
 
+  /** Fetches the model again and moves the open cards onto it, keeping what was typed. */
+  async function reloadCards() {
+    const { fresh } = await reload()
+    if (!fresh) return
+    setCards((prev) =>
+      Object.fromEntries(
+        Object.entries(prev).map(([id, card]) => [id, rebaseCard(card, fresh.deployments?.find((d) => d.id === id))]),
+      ),
+    )
+  }
+
   function handleSave() {
     setAttempted(true)
-    if (Object.keys(validateEdit(values, base)).length > 0) {
+    if (key?.missing || Object.keys(validateEdit(values, base)).length > 0) {
       setJump((n) => n + 1)
       return
     }
+    setConflict(false)
     void runSave(
       MODEL_SAVE,
       () => updateModel.mutateAsync({ modelId: base.id, params: buildSave(values, base) }),
@@ -199,7 +218,17 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
         toast({ variant: 'success', message: 'Model updated' })
       },
       (err) => {
-        toast({ variant: 'error', message: err instanceof Error ? err.message : 'Update failed' })
+        if (isKeyRequired(err) && key) {
+          // The message belongs to the field, not in a toast.
+          setDraft((d) => ({ ...d, values: { ...d.values, refusedFor: key.target } }))
+          setJump((n) => n + 1)
+        } else {
+          toast({ variant: 'error', message: err instanceof Error ? err.message : 'Update failed' })
+          if (isDestinationConflict(err)) {
+            setConflict(true)
+            return
+          }
+        }
         void reload()
       },
     )
@@ -208,7 +237,13 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
   function handleDiscard() {
     setDraft((d) => ({ ...d, values: valuesFromModel(d.base) }))
     setAttempted(false)
+    setConflict(false)
     test.reset()
+  }
+
+  async function reloadAfterConflict() {
+    const { fresh } = await reload()
+    if (fresh) setConflict(false)
   }
 
   function handleDelete() {
@@ -308,6 +343,7 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
       }
       footer={
         <>
+          {conflict && <ChangedMeanwhile className="mb-4" onReload={() => void reloadAfterConflict()} />}
           {!readOnly && changes > 0 && (
             <SaveBar>
               <Button onClick={handleSave} loading={saving === MODEL_SAVE} disabled={lost !== null || saving !== null}>
@@ -337,6 +373,7 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
         values={values}
         set={set}
         errors={errors}
+        keyState={key}
         nameError={errors.name ?? liveNameError(values.name, base)}
         isPattern={isPatternEntry(values.name, base)}
         disabled={disabled}
@@ -346,6 +383,7 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
         deployments={
           <SavedDeployments model={model} cards={cards} onCardChange={setCard} readOnly={readOnly || lost !== null}
             saving={saving}
+            onReload={() => void reloadCards()}
             onSave={(key, request, onSaved, onFailed) =>
               void runSave(
                 key,

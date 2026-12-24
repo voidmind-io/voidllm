@@ -12,6 +12,7 @@ import {
   validateRoleArn,
   type BedrockAuth,
 } from './bedrock'
+import { keyState, type KeyState } from './keyDestination'
 import { nullableFlagPatch, piiFilterFromResponse, piiFilterToParam } from './options'
 
 /** The editable fields of one deployment card. */
@@ -20,6 +21,8 @@ export interface DeploymentValues {
   provider: string
   baseUrl: string
   apiKey: string
+  removeKeyFor: string
+  refusedFor: string
   azureDeployment: string
   azureApiVersion: string
   region: string
@@ -51,6 +54,8 @@ export function emptyDeployment(): DeploymentValues {
     provider: 'openai',
     baseUrl: '',
     apiKey: '',
+    removeKeyFor: '',
+    refusedFor: '',
     azureDeployment: '',
     azureApiVersion: '',
     region: '',
@@ -73,6 +78,8 @@ export function valuesFromDeployment(d: DeploymentResponse): DeploymentValues {
     provider: d.provider,
     baseUrl: d.base_url ?? '',
     apiKey: '',
+    removeKeyFor: '',
+    refusedFor: '',
     azureDeployment: d.azure_deployment ?? '',
     azureApiVersion: d.azure_api_version ?? '',
     region: d.region ?? '',
@@ -90,6 +97,11 @@ export function valuesFromDeployment(d: DeploymentResponse): DeploymentValues {
 
 export function sameDeployment(a: DeploymentValues, b: DeploymentValues): boolean {
   return (Object.keys(a) as (keyof DeploymentValues)[]).every((key) => a[key] === b[key])
+}
+
+/** The key state of a stored deployment. An empty URL field keeps the stored one, except for Bedrock. */
+export function deploymentKeyState(v: DeploymentValues, stored: DeploymentResponse): KeyState {
+  return keyState(v, stored, v.provider === 'bedrock' ? '' : stored.base_url)
 }
 
 /** Validates a card. `stored` is set when an existing deployment is edited. */
@@ -225,6 +237,8 @@ export function deploymentPatch(v: DeploymentValues, stored: DeploymentResponse)
     if (toBedrockAuth(stored.bedrock_auth) !== 'iam') params.api_key = ''
   } else if (v.apiKey.trim()) {
     params.api_key = v.apiKey.trim()
+  } else if (deploymentKeyState(v, stored).remove) {
+    params.api_key = ''
   }
   if (isBedrock && v.bedrockAuth !== toBedrockAuth(stored.bedrock_auth)) params.bedrock_auth = v.bedrockAuth
   if (isBedrock && (isIam ? v.bedrockRoleArn.trim() : '') !== (stored.bedrock_role_arn ?? '')) {

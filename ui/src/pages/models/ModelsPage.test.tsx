@@ -823,11 +823,13 @@ describe('AWS Bedrock provider', () => {
 
     await userEvent.clear(regionInput)
     await userEvent.type(regionInput, 'us-east-1')
+    // The region selects the endpoint, so the key is entered again.
+    await userEvent.type(within(dialog).getByLabelText(/^api key/i), 'br-key')
     await submit(dialog, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-br')!)
-    expect(body).toEqual({ region: 'us-east-1' })
+    expect(body).toMatchObject({ region: 'us-east-1', api_key: 'br-key' })
   })
 
   it('"Use regional endpoint" clears the base URL and sends base_url as empty string', async () => {
@@ -856,6 +858,7 @@ describe('AWS Bedrock provider', () => {
 
     await userEvent.click(within(dialog).getByRole('button', { name: /use regional endpoint/i }))
     expect(baseUrlInput).toHaveValue('')
+    await userEvent.type(within(dialog).getByLabelText(/^api key/i), 'br-key')
     await submit(dialog, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
@@ -1365,9 +1368,8 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openModelPage('claude-br')
       const dialog = getPage()
-      const region = within(dialog).getByRole('textbox', { name: /aws region/i })
-      await userEvent.clear(region)
-      await userEvent.type(region, 'us-east-1')
+      const modelId = within(dialog).getByRole('textbox', { name: /bedrock model id/i })
+      await userEvent.type(modelId, '-v2')
       await submit(dialog, /save changes/i)
 
       await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))

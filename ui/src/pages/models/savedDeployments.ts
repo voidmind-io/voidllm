@@ -6,6 +6,7 @@ import {
   type DeploymentErrors,
   type DeploymentValues,
 } from './deploymentForm'
+import { mergeValues } from './modelForm'
 
 /**
  * An open card of a stored model. stored is the deployment as it was when the
@@ -16,6 +17,10 @@ export interface OpenCard {
   stored: DeploymentResponse | null
   values: DeploymentValues
   errors: DeploymentErrors
+  /** Raised to move the focus to the API key field. */
+  focusKey?: number
+  /** The server refused the save because the deployment had changed. */
+  conflict?: boolean
 }
 
 /** Open cards by deployment id, or NEW_CARD. */
@@ -30,4 +35,11 @@ export function openCard(stored: DeploymentResponse | null): OpenCard {
 export function isCardEdited(card: OpenCard): boolean {
   const initial = card.stored ? valuesFromDeployment(card.stored) : emptyDeployment()
   return !sameDeployment(card.values, initial)
+}
+
+/** The card on a freshly loaded deployment, with the changes made in it. */
+export function rebaseCard(card: OpenCard, fresh: DeploymentResponse | undefined): OpenCard {
+  if (!card.stored || !fresh) return { ...card, conflict: false }
+  const values = mergeValues(card.values, valuesFromDeployment(card.stored), valuesFromDeployment(fresh))
+  return { ...card, stored: fresh, values, conflict: false }
 }
