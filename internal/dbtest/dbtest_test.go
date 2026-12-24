@@ -124,7 +124,7 @@ func TestOpen_TablesAreEmpty(t *testing.T) {
 
 	d := dbtest.Open(t)
 	tables := stringRows(t, d,
-		"SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'schema_migrations' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+		"SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'schema_migrations' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name")
 	if len(tables) == 0 {
 		t.Fatal("no tables")
 	}

@@ -19,7 +19,8 @@ import (
 	"github.com/voidmind-io/voidllm/internal/dbtest"
 )
 
-// openSQLiteFile opens and migrates a SQLite database file in dir.
+// openSQLiteFile places a migrated copy of the database in a temporary
+// directory under name and opens it.
 func openSQLiteFile(t *testing.T, name string) *db.DB {
 	t.Helper()
 	return openSQLiteAt(t, filepath.Join(t.TempDir(), name))

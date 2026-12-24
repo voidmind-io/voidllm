@@ -23,20 +23,6 @@ func newTestDB(t *testing.T) *db.DB {
 	return dbtest.Open(t)
 }
 
-// sanitizeName replaces characters that are not safe in SQLite URI names.
-func sanitizeName(s string) string {
-	out := make([]byte, len(s))
-	for i := range len(s) {
-		c := s[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
-			out[i] = c
-		} else {
-			out[i] = '_'
-		}
-	}
-	return string(out)
-}
-
 // seedUsageEvents inserts one row per entry in ages, each with
 // created_at = now - age. Timestamps use the canonical storage format, as the
 // application writes them and the cleaner compares them.

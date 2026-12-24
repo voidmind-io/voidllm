@@ -30,6 +30,7 @@ func New(build func(path string) error) *Template {
 
 // Copy writes a copy of the template to path, which must not exist yet. The
 // first call builds the template. A failed build is reported to every caller.
+// If writing the copy fails, the partial file is removed.
 func (t *Template) Copy(path string) (err error) {
 	t.once.Do(func() {
 		// Stays if build panics or ends its goroutine.
@@ -43,9 +44,9 @@ func (t *Template) Copy(path string) (err error) {
 	if err != nil {
 		return fmt.Errorf("create database copy: %w", err)
 	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-	if _, err := f.Write(t.data); err != nil {
-		return fmt.Errorf("write database copy: %w", err)
+	_, err = f.Write(t.data)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return errors.Join(fmt.Errorf("write database copy: %w", err), os.Remove(path))
 	}
 	return nil
 }

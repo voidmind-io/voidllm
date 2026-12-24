@@ -14,10 +14,9 @@ import (
 // loaderHMACSecret is a stable HMAC secret used across all loader tests.
 var loaderHMACSecret = []byte("loader-test-hmac-secret-32bytes!")
 
-// openLoaderDB opens an isolated, migrated SQLite database. MaxOpenConns=1
-// matches production behaviour; the single-query JOIN in LoadKeysIntoCache
-// means no nested queries are issued while the rows cursor is held, so a pool
-// of 1 does not deadlock.
+// openLoaderDB opens an isolated, migrated SQLite database. It has a single
+// connection, as in production, so LoadKeysIntoCache must not issue a nested
+// query while its rows cursor is open.
 func openLoaderDB(t *testing.T) *db.DB {
 	t.Helper()
 	return dbtest.Open(t)
