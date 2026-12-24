@@ -551,3 +551,27 @@ func TestRedisOutage_TPMOnlyKeyLogsOneWarnAndNoFalseRecovery(t *testing.T) {
 		t.Errorf("INFO after a successful Redis call = %d, want 1", n)
 	}
 }
+
+func TestTokenRate_MemoryClockJumpForwardAndBack(t *testing.T) {
+	t.Parallel()
+
+	for _, jump := range []time.Duration{time.Minute, time.Hour} {
+		t.Run(jump.String(), func(t *testing.T) {
+			t.Parallel()
+			clock := newFakeClock(tpmNow.Add(jump))
+			rl := NewRateLimiterWithClock(clock.Now)
+			l := tpmLimits(10, 0, 0, 0)
+			rl.AddTokens(tpmScopes, ScopeKey, 10)
+
+			clock.Set(tpmNow)
+			rl.AddTokens(tpmScopes, ScopeKey, 4)
+			if err := rl.CheckTokenRate(tpmScopes, l); err != nil {
+				t.Fatalf("4/10 after the correction: %v", err)
+			}
+			rl.AddTokens(tpmScopes, ScopeKey, 6)
+			if err := rl.CheckTokenRate(tpmScopes, l); !errors.Is(err, ErrTokenRateExceeded) {
+				t.Errorf("10/10 after the correction: %v, want ErrTokenRateExceeded", err)
+			}
+		})
+	}
+}
