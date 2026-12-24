@@ -2,6 +2,8 @@ import React, { useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { Input } from '../components/ui/Input'
 import { Button } from '../components/ui/Button'
+import { Card, Section } from '../components/ui/Card'
+import { UnsavedChangesGuard } from '../components/features/UnsavedChangesGuard'
 import { useOrg, useUpdateOrg } from '../hooks/useOrg'
 import type { OrgResponse, UpdateOrgParams } from '../hooks/useOrg'
 import { useToast } from '../hooks/useToast'
@@ -150,10 +152,7 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
   return (
     <form onSubmit={handleSubmit} noValidate className="space-y-6">
       {/* Card 1: Basic Information */}
-      <div className="bg-bg-secondary rounded-xl border border-border p-6 space-y-4">
-        <h3 className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-4">
-          Basic Information
-        </h3>
+      <Section title="Basic Information">
         <Input
           label="Name"
           value={form.name}
@@ -172,13 +171,10 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
           disabled={updateOrg.isPending}
           className="font-mono"
         />
-      </div>
+      </Section>
 
       {/* Card 2: Rate & Token Limits */}
-      <div className="bg-bg-secondary rounded-xl border border-border p-6 space-y-4">
-        <h3 className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-4">
-          Rate &amp; Token Limits
-        </h3>
+      <Section title="Rate & Token Limits">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Input
             label="Daily Token Limit"
@@ -240,7 +236,7 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
             disabled={updateOrg.isPending}
           />
         </div>
-      </div>
+      </Section>
 
       <div className="flex justify-end">
         <Button
@@ -251,6 +247,8 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
           Save Changes
         </Button>
       </div>
+
+      <UnsavedChangesGuard when={isDirty || hasLimitError} />
     </form>
   )
 }
@@ -270,13 +268,13 @@ function OrgSettingsCard({ orgId }: OrgSettingsCardProps) {
     return (
       <div className="space-y-6">
         {/* Basic Information skeleton */}
-        <div className="bg-bg-secondary rounded-xl border border-border p-6 space-y-4">
+        <Card>
           <div className="h-3 w-32 rounded bg-bg-tertiary animate-pulse" />
           <div className="h-9 w-full rounded bg-bg-tertiary animate-pulse" />
           <div className="h-9 w-full rounded bg-bg-tertiary animate-pulse" />
-        </div>
+        </Card>
         {/* Rate & Token Limits skeleton */}
-        <div className="bg-bg-secondary rounded-xl border border-border p-6 space-y-4">
+        <Card>
           <div className="h-3 w-40 rounded bg-bg-tertiary animate-pulse" />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="h-9 rounded bg-bg-tertiary animate-pulse" />
@@ -284,7 +282,7 @@ function OrgSettingsCard({ orgId }: OrgSettingsCardProps) {
             <div className="h-9 rounded bg-bg-tertiary animate-pulse" />
             <div className="h-9 rounded bg-bg-tertiary animate-pulse" />
           </div>
-        </div>
+        </Card>
       </div>
     )
   }

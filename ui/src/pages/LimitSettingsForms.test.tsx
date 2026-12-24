@@ -1,9 +1,10 @@
 import React from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { createMemoryRouter, RouterProvider } from 'react-router-dom'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { LOCAL_STORAGE_KEY } from '../lib/constants'
 import { ToastProvider } from '../hooks/useToast'
 import SettingsPage from './SettingsPage'
 import OrgDetailSettingsTab from './OrgDetailSettingsTab'
@@ -89,21 +90,21 @@ function renderAt(ui: React.ReactElement, path: string, routePath: string) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+  const router = createMemoryRouter(
+    [{ path: routePath, element: ui }, { path: '/elsewhere', element: <div>elsewhere</div> }],
+    { initialEntries: [path] },
+  )
   const utils = render(
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
-        <MemoryRouter initialEntries={[path]}>
-          <Routes>
-            <Route path={routePath} element={ui} />
-          </Routes>
-        </MemoryRouter>
+        <RouterProvider router={router} />
       </ToastProvider>
     </QueryClientProvider>,
   )
-  return { queryClient, ...utils }
+  return { queryClient, router, ...utils }
 }
 
-const FORMS: { name: string; queryKey: unknown[]; entity: object; render: () => { queryClient: QueryClient } }[] = [
+const FORMS: { name: string; queryKey: unknown[]; entity: object; render: () => ReturnType<typeof renderAt> }[] = [
   { name: 'SettingsPage', queryKey: ['org', 'org-1'], entity: ORG, render: () => renderAt(<SettingsPage />, '/org/settings', '/org/settings') },
   {
     name: 'OrgDetailSettingsTab',
@@ -286,5 +287,38 @@ describe.each(FORMS)('$name limit fields', ({ render: mount, queryKey, entity })
     expect(patchBodies[0]).toEqual({ daily_token_limit: 12345 })
     await waitFor(() => expect(input).toHaveValue('777'))
     expect(screen.getByRole('button', { name: /save changes/i })).toBeDisabled()
+  })
+})
+
+describe.each(FORMS.filter((f) => f.name !== 'SettingsPage'))('$name unsaved changes', ({ render: mount }) => {
+  const QUESTION = { name: 'Discard changes?' }
+
+  async function edit() {
+    localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_x')
+    const { router } = mount()
+    const user = userEvent.setup()
+    const name = await screen.findByLabelText('Name')
+    await user.type(name, ' v2')
+    return { router, user }
+  }
+
+  afterEach(() => localStorage.clear())
+
+  it('asks before leaving with an edited field', async () => {
+    const { router, user } = await edit()
+    await act(async () => void (await router.navigate('/elsewhere')))
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toMatch(/ v2$/)
+  })
+
+  it('does not ask after a successful save', async () => {
+    const { router, user } = await edit()
+    await user.click(screen.getByRole('button', { name: /save changes/i }))
+    await screen.findByText(/settings saved/i)
+    await act(async () => void (await router.navigate('/elsewhere')))
+    expect(screen.getByText('elsewhere')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 })

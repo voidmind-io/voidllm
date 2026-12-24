@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import {
+  createBrowserRouter,
+  createRoutesFromElements,
+  Navigate,
+  Route,
+  RouterProvider,
+  useLocation,
+  useRouteError,
+} from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClient } from './lib/queryClient'
 import { useMe } from './hooks/useMe'
@@ -32,7 +40,7 @@ import OrgPrivacyReportPage from './pages/OrgPrivacyReportPage'
 import OrgDetailPrivacyReportPage from './pages/OrgDetailPrivacyReportPage'
 import SSOConfigPage from './pages/SSOConfigPage'
 import ServiceAccountsPage from './pages/ServiceAccountsPage'
-import ModelsLayout from './pages/ModelsLayout'
+import ModelsPage from './pages/ModelsPage'
 import ModelsAccessTab from './pages/ModelsAccessTab'
 import MCPAccessTab from './pages/MCPAccessTab'
 import SettingsPage from './pages/SettingsPage'
@@ -51,6 +59,7 @@ import MCPServersPage from './pages/MCPServersPage'
 import { ToastProvider, useToast } from './hooks/useToast'
 import { Shell } from './components/layout/Shell'
 import { SessionScope } from './components/layout/SessionScope'
+import { RequireRole } from './components/layout/RequireRole'
 import { LOCAL_STORAGE_KEY, SESSION_EXPIRY_KEY } from './lib/constants'
 import {
   bindSession,
@@ -207,67 +216,90 @@ function OrgIndexRedirect() {
   return <Navigate to={isOrgAdmin(me) ? 'users' : 'settings'} replace />
 }
 
+/**
+ * A data router renders its own error screen for errors no page boundary
+ * caught. Throwing again keeps the application's behaviour: the page's
+ * ErrorBoundary is the only fallback.
+ */
+function RethrowRouteError(): never {
+  throw useRouteError()
+}
+
+const routes = createRoutesFromElements(
+  <Route errorElement={<RethrowRouteError />}>
+    <Route path="/login" element={<LoginPage />} />
+    <Route path="/auth/callback" element={<CallbackPage />} />
+    <Route path="/invite/:token" element={<AcceptInvitePage />} />
+    <Route element={<RequireAuth />}>
+      <Route index element={<DashboardPage />} />
+      <Route path="playground" element={<PlaygroundPage />} />
+      <Route path="keys" element={<KeysPage />} />
+      <Route path="teams" element={<TeamsPage />} />
+      <Route path="teams/:teamId" element={<TeamDetailPage />}>
+        <Route index element={<Navigate to="members" replace />} />
+        <Route path="members" element={<TeamMembersTab />} />
+        <Route path="models" element={<TeamModelsTab />} />
+        <Route path="mcp-access" element={<TeamMCPAccessTab />} />
+        <Route path="privacy" element={<TeamPrivacyTab />} />
+        <Route path="settings" element={<TeamSettingsTab />} />
+      </Route>
+      <Route path="org" element={<OrganizationPage />}>
+        <Route index element={<OrgIndexRedirect />} />
+        <Route path="settings" element={<SettingsPage />} />
+        <Route path="users" element={<OrgUsersPage />} />
+        <Route path="models" element={<ModelsAccessTab />} />
+        <Route path="mcp-access" element={<MCPAccessTab />} />
+        <Route path="alerts" element={<OrgAlertsTab />} />
+        <Route path="privacy" element={<OrgPrivacyTab />} />
+      </Route>
+      <Route path="org/privacy/report" element={<OrgPrivacyReportPage />} />
+      <Route path="service-accounts" element={<ServiceAccountsPage />} />
+      <Route
+        element={
+          <RequireRole
+            min="system_admin"
+            title="Models"
+            description="System model registry"
+            deniedMessage="You need system admin permissions to manage models."
+          />
+        }
+      >
+        <Route path="models" element={<ModelsPage />} />
+      </Route>
+      <Route path="usage" element={<UsageLayout />}>
+        <Route index element={<UsageOverviewPage />} />
+        <Route path="llm" element={<LLMUsagePage />} />
+        <Route path="mcp" element={<MCPUsagePage />} />
+      </Route>
+      <Route path="cost-reports" element={<CostReportsPage />} />
+      <Route path="profile" element={<ProfilePage />} />
+      <Route path="license" element={<LicensePage />} />
+      <Route path="audit-log" element={<AuditLogPage />} />
+      <Route path="sso" element={<SSOConfigPage />} />
+      <Route path="orgs" element={<OrganizationsPage />} />
+      <Route path="orgs/:orgId" element={<OrgDetailPage />}>
+        <Route index element={<Navigate to="members" replace />} />
+        <Route path="members" element={<OrgDetailMembersTab />} />
+        <Route path="teams" element={<OrgDetailTeamsTab />} />
+        <Route path="settings" element={<OrgDetailSettingsTab />} />
+        <Route path="sso" element={<OrgDetailSSOTab />} />
+        <Route path="alerts" element={<OrgDetailAlertsTab />} />
+        <Route path="privacy" element={<OrgDetailPrivacyTab />} />
+      </Route>
+      <Route path="orgs/:orgId/privacy/report" element={<OrgDetailPrivacyReportPage />} />
+      <Route path="users" element={<SystemUsersPage />} />
+      <Route path="mcp-servers" element={<MCPServersPage />} />
+      <Route path="*" element={<NotFoundPage />} />
+    </Route>
+  </Route>,
+)
+
 export default function App() {
+  const [router] = useState(() => createBrowserRouter(routes))
   return (
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/auth/callback" element={<CallbackPage />} />
-            <Route path="/invite/:token" element={<AcceptInvitePage />} />
-            <Route element={<RequireAuth />}>
-              <Route index element={<DashboardPage />} />
-              <Route path="playground" element={<PlaygroundPage />} />
-              <Route path="keys" element={<KeysPage />} />
-              <Route path="teams" element={<TeamsPage />} />
-              <Route path="teams/:teamId" element={<TeamDetailPage />}>
-                <Route index element={<Navigate to="members" replace />} />
-                <Route path="members" element={<TeamMembersTab />} />
-                <Route path="models" element={<TeamModelsTab />} />
-                <Route path="mcp-access" element={<TeamMCPAccessTab />} />
-                <Route path="privacy" element={<TeamPrivacyTab />} />
-                <Route path="settings" element={<TeamSettingsTab />} />
-              </Route>
-              <Route path="org" element={<OrganizationPage />}>
-                <Route index element={<OrgIndexRedirect />} />
-                <Route path="settings" element={<SettingsPage />} />
-                <Route path="users" element={<OrgUsersPage />} />
-                <Route path="models" element={<ModelsAccessTab />} />
-                <Route path="mcp-access" element={<MCPAccessTab />} />
-                <Route path="alerts" element={<OrgAlertsTab />} />
-                <Route path="privacy" element={<OrgPrivacyTab />} />
-              </Route>
-              <Route path="org/privacy/report" element={<OrgPrivacyReportPage />} />
-              <Route path="service-accounts" element={<ServiceAccountsPage />} />
-              <Route path="models" element={<ModelsLayout />} />
-              <Route path="usage" element={<UsageLayout />}>
-                <Route index element={<UsageOverviewPage />} />
-                <Route path="llm" element={<LLMUsagePage />} />
-                <Route path="mcp" element={<MCPUsagePage />} />
-              </Route>
-              <Route path="cost-reports" element={<CostReportsPage />} />
-              <Route path="profile" element={<ProfilePage />} />
-              <Route path="license" element={<LicensePage />} />
-              <Route path="audit-log" element={<AuditLogPage />} />
-              <Route path="sso" element={<SSOConfigPage />} />
-              <Route path="orgs" element={<OrganizationsPage />} />
-              <Route path="orgs/:orgId" element={<OrgDetailPage />}>
-                <Route index element={<Navigate to="members" replace />} />
-                <Route path="members" element={<OrgDetailMembersTab />} />
-                <Route path="teams" element={<OrgDetailTeamsTab />} />
-                <Route path="settings" element={<OrgDetailSettingsTab />} />
-                <Route path="sso" element={<OrgDetailSSOTab />} />
-                <Route path="alerts" element={<OrgDetailAlertsTab />} />
-                <Route path="privacy" element={<OrgDetailPrivacyTab />} />
-              </Route>
-              <Route path="orgs/:orgId/privacy/report" element={<OrgDetailPrivacyReportPage />} />
-              <Route path="users" element={<SystemUsersPage />} />
-              <Route path="mcp-servers" element={<MCPServersPage />} />
-              <Route path="*" element={<NotFoundPage />} />
-            </Route>
-          </Routes>
-        </BrowserRouter>
+        <RouterProvider router={router} />
       </ToastProvider>
     </QueryClientProvider>
   )
