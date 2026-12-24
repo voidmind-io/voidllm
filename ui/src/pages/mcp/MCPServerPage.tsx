@@ -49,7 +49,7 @@ import {
   type SetServerValue,
 } from './serverForm'
 import { ServerTools } from './ServerTools'
-import { listPath } from './paths'
+import { useListPath } from './paths'
 import { OAuthUserDetails, OAuthUserRowStatus } from './SignIn'
 import { Unavailable } from './Unavailable'
 import { useFocusSecret } from './useFocusSecret'
@@ -129,6 +129,7 @@ function ServerEditor({
   const queryClient = useQueryClient()
   const { toast } = useToast()
   const navigate = useNavigate()
+  const listPath = useListPath()
 
   // Covers the request and the read that follows it. The ref also stops a
   // double click that arrives before the button is disabled.
@@ -184,7 +185,11 @@ function ServerEditor({
     const { fresh, gone } = await reload()
     const saved = fresh ?? updated
     // A refusal stays in the cache, so that the server is not shown again.
-    if (!fresh && !gone) queryClient.setQueryData(mcpServerQueryKey(updated.id), updated)
+    if (!fresh && !gone) {
+      queryClient.setQueryData<MCPServerResponse | Refused>(mcpServerQueryKey(updated.id), (cached) =>
+        isRefused(cached) ? cached : updated,
+      )
+    }
     setDraft((d) => ({ seen: d.seen, base: saved, values: valuesFromServer(saved) }))
     setAttempted(false)
     guard.saved()
@@ -226,7 +231,7 @@ function ServerEditor({
       onSuccess: () => {
         toast({ variant: 'success', message: 'MCP server deleted' })
         guard.saved()
-        navigate(listPath())
+        navigate(listPath)
       },
       onError: (err) => {
         toast({ variant: 'error', message: err instanceof Error ? err.message : 'Failed to delete MCP server' })
@@ -266,7 +271,7 @@ function ServerEditor({
 
   return (
     <SectionedPage
-      back={{ to: listPath(), label: 'MCP Servers' }}
+      back={{ to: listPath, label: 'MCP Servers' }}
       navLabel="Server sections"
       sections={sections}
       errors={errorCounts(errors)}
@@ -474,16 +479,24 @@ function ServerLoader({ serverId }: { serverId: string }) {
   // into it and the question about leaving.
   if (server && me) return <ServerEditor server={server} reload={reload} />
 
+  const retry = () => {
+    void refetchMe()
+    void detail.refetch()
+  }
+
   if (me && refused === 403) {
-    return <Unavailable title="MCP Server" message="You do not have permission to view this server." />
+    return <Unavailable title="MCP Server" message="You do not have permission to view this server." onRetry={retry} />
   }
   if (me && refused === 404) {
-    return <Unavailable title="MCP Server" message="MCP server not found. It may have been deleted." />
+    return (
+      <Unavailable title="MCP Server" message="MCP server not found. It may have been deleted." onRetry={retry} />
+    )
   }
   if (me && data && !server && !detail.isFetching) {
     return (
       <Unavailable
         title="MCP Server"
+        onRetry={retry}
         message={
           data.id === serverId
             ? 'You do not have permission to view this server.'
@@ -496,13 +509,7 @@ function ServerLoader({ serverId }: { serverId: string }) {
     <>
       <PageHeader title="MCP Server" />
       {meError || detail.isError ? (
-        <LoadError
-          message="Failed to load the MCP server."
-          onRetry={() => {
-            void refetchMe()
-            void detail.refetch()
-          }}
-        />
+        <LoadError message="Failed to load the MCP server." onRetry={retry} />
       ) : (
         <div aria-label="Loading" className="h-48 animate-pulse rounded-xl bg-bg-tertiary" />
       )}

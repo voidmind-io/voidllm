@@ -10,20 +10,33 @@ import { useMCPServerRights } from './useMCPServerAccess'
 
 /** Status of the caller's account on an oauth_user server, with Connect / Disconnect. */
 export function OAuthUserRowStatus({ server, disabled }: { server: MCPServerResponse; disabled?: boolean }) {
-  const { data, isLoading, isError, error } = useMCPOAuthConnection(server.id)
-  const { isOrgAdmin } = useMCPServerRights()
+  const { data, isLoading, isError, error, fetchStatus } = useMCPOAuthConnection(server.id)
+  const { isOrgAdmin, isSystemAdmin } = useMCPServerRights()
   if (isLoading) {
     return <div className="h-5 w-24 rounded bg-bg-tertiary animate-pulse" />
   }
   // The sign-in routes answer 404 for a team server to everyone below org admin
   // whose key is not bound to that team, and a browser session is bound to none.
-  if (server.scope === 'team' && !isOrgAdmin && error instanceof ApiError && error.status === 404) {
+  const refused = error instanceof ApiError && error.status === 404
+  if (server.scope === 'team' && !isOrgAdmin && refused) {
     return (
       <span className="block max-w-xs text-xs text-text-secondary">
         Connecting an account to this team server is not available to you here. Usually only organization and system
         admins can do that in the web interface; ask an organization admin.
       </span>
     )
+  }
+  // A global server without an access grant answers 404 as well.
+  if (server.scope === 'global' && !isSystemAdmin && refused) {
+    return (
+      <span className="block max-w-xs text-xs text-text-secondary">
+        Connecting an account to this server is not available to you. Usually this means it is not enabled for your
+        organization, team or key; ask an organization admin.
+      </span>
+    )
+  }
+  if (!data && fetchStatus === 'paused') {
+    return <span className="text-xs text-text-secondary">You appear to be offline.</span>
   }
   if (isError || !data) {
     return <span className="text-xs text-text-tertiary">Status unavailable</span>

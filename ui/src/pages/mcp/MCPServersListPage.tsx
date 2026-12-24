@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { LoadError } from '../../components/features/privacy/LoadError'
 import { Badge } from '../../components/ui/Badge'
@@ -73,9 +73,24 @@ export default function MCPServersListPage() {
   const offered = SCOPES.filter((scope) => scope === filter || allServers.some((s) => s.scope === scope))
   const showFilter = filter !== '' || offered.length > 1
 
-  useEffect(() => rememberListScope(filter), [filter])
+  // The return of a sign-in carries no scope and says nothing about the filter.
+  const signInReturn = useRef(false)
+  const userId = me?.id
+  useEffect(() => {
+    if (searchParams.has('oauth')) signInReturn.current = true
+    else if (userId && (filter || !signInReturn.current)) rememberListScope(userId, filter)
+  }, [userId, filter, searchParams])
+
+  const unknownScope = searchParams.has('scope') && !filter
+  useEffect(() => {
+    if (!unknownScope) return
+    const next = new URLSearchParams(searchParams)
+    next.delete('scope')
+    setSearchParams(next, { replace: true, state: location.state })
+  }, [unknownScope, searchParams, setSearchParams, location.state])
 
   function setFilter(scope: string) {
+    signInReturn.current = false
     const next = new URLSearchParams(searchParams)
     if (scope) next.set('scope', scope)
     else next.delete('scope')
@@ -110,10 +125,8 @@ export default function MCPServersListPage() {
       key: 'url',
       header: 'URL',
       render: (row) => (
-        <span
-          className="text-text-tertiary text-sm truncate max-w-[260px] block"
-          title={row.url}
-        >
+        // Cut off on screen only: the whole address stays in the text and the tooltip.
+        <span className="block max-w-28 truncate text-sm text-text-tertiary" title={row.url}>
           {row.url}
         </span>
       ),
@@ -152,7 +165,7 @@ export default function MCPServersListPage() {
       key: 'is_active',
       header: 'Status',
       render: (row) => (
-        <div className="flex items-center gap-2">
+        <div className="flex flex-col items-start gap-1">
           {isStoredThroughApi(row) && manages(row) && (
             <Toggle
               aria-label={`Toggle ${row.name} active`}
@@ -198,7 +211,7 @@ export default function MCPServersListPage() {
         // edited or deleted through the Admin API.
         const canModify = isStoredThroughApi(row) && manages(row)
         return (
-          <div className="flex items-center justify-end gap-1">
+          <div className="flex items-center justify-end">
             {manages(row) && (
               <button
                 type="button"
@@ -206,7 +219,7 @@ export default function MCPServersListPage() {
                 disabled={actions.testPending(row.id)}
                 title="Test connection"
                 aria-label="Test connection"
-                className="p-1.5 rounded-md text-text-tertiary hover:text-accent hover:bg-accent/10 transition-colors disabled:opacity-40"
+                className="p-1 rounded-md text-text-tertiary hover:text-accent hover:bg-accent/10 transition-colors disabled:opacity-40"
               >
                 <IconPlug />
               </button>
@@ -217,7 +230,7 @@ export default function MCPServersListPage() {
                   to={serverPath(row.id)}
                   title="Edit server"
                   aria-label="Edit server"
-                  className="p-1.5 rounded-md text-text-tertiary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
+                  className="p-1 rounded-md text-text-tertiary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
                 >
                   <IconPencil />
                 </Link>
@@ -227,7 +240,7 @@ export default function MCPServersListPage() {
                   disabled={deleteServer.isPending && deleteServerId === row.id}
                   title="Delete server"
                   aria-label="Delete server"
-                  className="p-1.5 rounded-md text-text-tertiary hover:text-error hover:bg-error/10 transition-colors disabled:opacity-40"
+                  className="p-1 rounded-md text-text-tertiary hover:text-error hover:bg-error/10 transition-colors disabled:opacity-40"
                 >
                   <IconTrash />
                 </button>
@@ -346,6 +359,7 @@ export default function MCPServersListPage() {
 
           <Table<MCPServerResponse>
             columns={columns}
+            compact
             data={shown}
             keyExtractor={(row) => row.id}
             loading={isLoading}

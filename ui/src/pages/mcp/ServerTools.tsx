@@ -37,18 +37,23 @@ export function ServerTools({
   // With Code Mode off, only built-in and per-user OAuth servers can list or
   // refresh tools. An inactive server answers from what is stored either way.
   // When the flag cannot be read, the tool request itself says what is needed.
-  const { isPending: flagPending } = useMCPProtocolVersions()
+  const flag = useMCPProtocolVersions()
   const gated =
-    (codeModeState === 'off' || flagPending) && server.source !== 'builtin' && server.auth_type !== 'oauth_user'
+    (codeModeState === 'off' || flag.isPending) && server.source !== 'builtin' && server.auth_type !== 'oauth_user'
   const listable = !gated || !server.is_active
-  const { data: answer, isPending, error } = useMCPServerTools(server.id, listable)
+  const { data: answer, isPending, error, fetchStatus } = useMCPServerTools(server.id, listable)
+  // Whichever request the list waits for is held until the connection is back.
+  const paused = answer === undefined && (listable ? fetchStatus : flag.fetchStatus) === 'paused'
   const tools = Array.isArray(answer) ? answer : undefined
   const refused = isRefused(answer) ? answer.refused : undefined
   const code = error instanceof ApiError ? error.code : undefined
   const needsAccount = code === 'oauth_connection_required'
   const connection = useMCPOAuthConnection(server.id, needsAccount)
   const sharedAllowed = useSharedOAuthUserAllowed()
-  const canConnect = !!connection.data && server.is_active && (server.scope === 'user' || sharedAllowed)
+  const connectOffered = server.is_active && (server.scope === 'user' || sharedAllowed)
+  const signIn = connection.data?.status
+  const signInRefused = connection.error instanceof ApiError && connection.error.status === 404
+  const disabledByServer = code === 'code_mode_disabled'
   const addEntry = useAddBlocklistEntry()
   const removeEntry = useRemoveBlocklistEntry()
   const refreshTools = useRefreshMCPServerTools()
@@ -94,7 +99,7 @@ export function ServerTools({
         <span className="text-xs font-medium uppercase tracking-wider text-text-tertiary">
           Tools
         </span>
-        {!gated && canRefresh && !refused && !needsAccount && (
+        {!gated && canRefresh && !refused && !needsAccount && !disabledByServer && (
           <button
             type="button"
             onClick={handleRefresh}
@@ -114,8 +119,12 @@ export function ServerTools({
       )}
 
       {/* Tools list */}
-      {(!listable && codeModeState === 'off') || code === 'code_mode_disabled' ? (
+      {(!listable && codeModeState === 'off') || disabledByServer ? (
         <p className="text-xs text-text-tertiary py-1">Tool list needs Code Mode</p>
+      ) : paused ? (
+        <p role="status" className="text-xs text-text-secondary py-1">
+          You appear to be offline. The tools load once the connection is back.
+        </p>
       ) : refused === 403 && server.scope === 'global' ? (
         <p className="text-xs text-text-secondary py-1">
           The tools of this server are not available to you. Usually this means it is not enabled for your
@@ -123,14 +132,20 @@ export function ServerTools({
         </p>
       ) : refused ? (
         <p className="text-xs text-text-secondary py-1">The tools of this server are not available to you.</p>
-      ) : needsAccount && canConnect ? (
+      ) : needsAccount && signIn === 'not_connected' && connectOffered ? (
         <p className="text-xs text-text-secondary py-1">
           Connect your account under Sign-in first. The tools are listed after that.
         </p>
-      ) : needsAccount ? (
+      ) : needsAccount && signIn === 'refresh_failed' && connectOffered ? (
+        <p className="text-xs text-text-secondary py-1">
+          Reconnect your account under Sign-in first. The tools are listed after that.
+        </p>
+      ) : needsAccount && (signInRefused || (signIn && signIn !== 'connected')) ? (
         <p className="text-xs text-text-secondary py-1">
           Tools of this server are listed for each connected account, and connecting one is not available to you here.
         </p>
+      ) : needsAccount && connection.isPending ? (
+        <p className="text-xs text-text-secondary py-1">Tools of this server are listed for each connected account.</p>
       ) : isPending ? (
         <div aria-label="Loading tools" className="space-y-1.5">
           {[1, 2, 3].map((i) => (

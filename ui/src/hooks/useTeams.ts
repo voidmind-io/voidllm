@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type { NetworkMode } from '@tanstack/react-query'
 import apiClient from '../api/client'
-import { invalidateMCPServerQueries } from './useMCPServers'
+import { invalidateMCPViewerQueries } from './useMCPServers'
 
 export interface TeamResponse {
   id: string
@@ -140,9 +140,8 @@ export function useDeleteTeam(orgId: string) {
     mutationFn: (teamId: string) =>
       apiClient<void>(`/orgs/${orgId}/teams/${teamId}`, { method: 'DELETE' }),
     onSuccess: () => {
-      // Its servers are deleted with it.
-      invalidateMCPServerQueries(queryClient)
-      queryClient.invalidateQueries({ queryKey: ['me'] })
+      // Its servers and memberships are deleted with it.
+      invalidateMCPViewerQueries(queryClient)
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
       queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] })
     },

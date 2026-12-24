@@ -2,7 +2,7 @@ import { createRef } from 'react'
 import type { ComponentProps } from 'react'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { Select } from './Select'
 import type { SelectOption } from './Select'
 import { Table } from './Table'
@@ -753,6 +753,12 @@ describe('Select', () => {
   // ---------------------------------------------------------------------------
 
   describe('Positioning', () => {
+    // The menu is measured again in the next frame, which may or may not have
+    // run when a test reads it. jsdom has no layout and would report a height
+    // of 0 then, so the content height is fixed to what is assumed before.
+    beforeEach(() => {
+      vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(240)
+    })
     afterEach(() => {
       vi.restoreAllMocks()
     })

@@ -64,10 +64,11 @@ export function useVisibleMCPServers() {
     isError: meFailed || (list.isError && servers === undefined),
     isRefused: isRefused(list.data),
     /** The rows are from before a request that failed. */
-    isStale: list.isError && servers !== undefined,
+    isStale: servers !== undefined && (list.isError || list.fetchStatus === 'paused'),
     refetch: () => {
-      if (meFailed) void refetchMe()
-      else void list.refetch()
+      // The role may be what changed.
+      void refetchMe()
+      if (!meFailed) void list.refetch()
     },
   }
 }

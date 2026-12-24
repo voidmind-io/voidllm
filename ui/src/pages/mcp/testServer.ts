@@ -53,6 +53,10 @@ export interface Backend {
   noPro?: boolean
   /** Makes every page of the team list after the first fail. */
   teamPagesFail?: boolean
+  /** Sign-in state the connection status reports; not_connected unless given. */
+  connection?: 'connected' | 'not_connected' | 'refresh_failed'
+  /** Makes the connection status request fail. */
+  connectionFails?: boolean
   /** Makes the tools request fail. */
   toolsFail?: boolean
   /** The organization has no access grant for the global servers. */
@@ -186,12 +190,14 @@ export function serve(initial: Omit<Backend, 'writes'>): Backend {
     }
     const signIn = /^\/mcp-servers\/([^/]+)\/oauth\/connection$/.exec(path)
     if (signIn) {
+      const ungranted = backend.noGrant && !isSystemAdmin(caller)
       // A session key is bound to no team, so team servers are for org admins only.
       const server = backend.servers.find((s) => s.id === signIn[1])
-      if (!server || (server.scope === 'team' && !isOrgAdmin(caller))) {
+      if (!server || (server.scope === 'team' && !isOrgAdmin(caller)) || (server.scope === 'global' && ungranted)) {
         return refuse(404, 'not_found', 'MCP server not found')
       }
-      return reply(200, { server_id: signIn[1], status: 'not_connected' })
+      if (backend.connectionFails) return refuse(500)
+      return reply(200, { server_id: signIn[1], status: backend.connection ?? 'not_connected' })
     }
     if (path.endsWith('/tools') && backend.toolsStatus) return refuse(backend.toolsStatus, backend.toolsCode)
     const tools = /^\/mcp-servers\/([^/]+)\/tools$/.exec(path)

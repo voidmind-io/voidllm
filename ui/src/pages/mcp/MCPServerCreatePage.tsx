@@ -16,7 +16,7 @@ import { useTeams } from '../../hooks/useTeams'
 import { useToast } from '../../hooks/useToast'
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { isTeamAdminOf } from '../../lib/roles'
-import { listPath, serverPath } from './paths'
+import { serverPath, useListPath } from './paths'
 import { AuthFields, GeneralFields } from './ServerFields'
 import {
   buildCreate,
@@ -86,6 +86,7 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
   const queryClient = useQueryClient()
   const { toast } = useToast()
   const navigate = useNavigate()
+  const listPath = useListPath()
 
   const isPending = createShared.isPending || createPersonal.isPending
   const dirty = (Object.keys(values) as (keyof ServerValues)[]).some((key) => values[key] !== initial[key])
@@ -160,7 +161,7 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
     guard.saved()
     if (leaving) return
     if (!created.id) {
-      navigate(listPath(), { replace: true })
+      navigate(listPath, { replace: true })
       return
     }
     queryClient.setQueryData(mcpServerQueryKey(created.id), created)
@@ -225,7 +226,7 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
 
   return (
     <SectionedPage
-      back={{ to: listPath(), label: 'MCP Servers' }}
+      back={{ to: listPath, label: 'MCP Servers' }}
       navLabel="Server sections"
       sections={SECTIONS}
       errors={errorCounts(errors)}
@@ -237,7 +238,7 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
             <Button onClick={handleSubmit} loading={isPending}>
               Add Server
             </Button>
-            <Button variant="secondary" onClick={() => navigate(listPath())} disabled={isPending}>
+            <Button variant="secondary" onClick={() => navigate(listPath)} disabled={isPending}>
               Cancel
             </Button>
             {dirty && <span className="text-sm text-text-tertiary">Unsaved changes</span>}

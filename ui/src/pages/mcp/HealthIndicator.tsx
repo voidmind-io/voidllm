@@ -29,7 +29,7 @@ export function HealthIndicator({ health, loading }: HealthIndicatorProps) {
           style={{ backgroundColor: '#6b7280' }}
           aria-hidden="true"
         />
-        <span className="text-text-tertiary text-sm whitespace-nowrap">Not checked</span>
+        <span className="text-text-tertiary text-sm">Not checked</span>
       </div>
     )
   }
@@ -57,19 +57,21 @@ export function HealthIndicator({ health, loading }: HealthIndicatorProps) {
 
   return (
     <div
-      className="flex items-center gap-1.5"
+      className="flex flex-wrap items-center gap-x-1.5"
       title={tooltip || undefined}
     >
-      <span
-        className="w-2 h-2 rounded-full shrink-0"
-        style={{ backgroundColor: dotColor }}
-        aria-hidden="true"
-      />
-      <span
-        className="text-sm"
-        style={{ color: health.status === 'healthy' ? '#a1afc4' : health.status === 'unhealthy' ? '#ef4444' : '#8494a8' }}
-      >
-        {label}
+      <span className="inline-flex items-center gap-1.5">
+        <span
+          className="w-2 h-2 rounded-full shrink-0"
+          style={{ backgroundColor: dotColor }}
+          aria-hidden="true"
+        />
+        <span
+          className="text-sm"
+          style={{ color: health.status === 'healthy' ? '#a1afc4' : health.status === 'unhealthy' ? '#ef4444' : '#8494a8' }}
+        >
+          {label}
+        </span>
       </span>
       {health.status === 'healthy' && health.latency_ms > 0 && (
         <span className="text-text-tertiary text-xs tabular-nums">{health.latency_ms}ms</span>

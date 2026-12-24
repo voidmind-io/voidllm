@@ -79,6 +79,18 @@ export async function openServerPage(name: string): Promise<HTMLElement> {
   return document.body
 }
 
+/**
+ * Waits until no request is running or about to start. A page loads in a chain
+ * of requests; this follows the chain without a limit on the time it takes.
+ */
+export async function settled(queryClient: QueryClient): Promise<void> {
+  let idle = 0
+  while (idle < 5) {
+    await flush()
+    idle = queryClient.isFetching() === 0 ? idle + 1 : 0
+  }
+}
+
 /** Lets resolved mock requests and the renders that follow run; waits for no timer. */
 export async function flush(): Promise<void> {
   await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))

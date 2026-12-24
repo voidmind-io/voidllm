@@ -202,6 +202,13 @@ export function useManagedMCPServers(orgId: string, viewer: string, enabled: boo
   })
 }
 
+/** A changed membership changes what the viewer sees and may use. */
+export function invalidateMCPViewerQueries(queryClient: QueryClient): void {
+  queryClient.invalidateQueries({ queryKey: ['me'] })
+  queryClient.invalidateQueries({ queryKey: ['mcp-server-tools'] })
+  invalidateMCPServerQueries(queryClient)
+}
+
 /** Query key of one server. It starts with 'mcp-servers', so server mutations refresh it. */
 export const mcpServerQueryKey = (serverId: string) => ['mcp-servers', 'detail', serverId] as const
 
@@ -268,6 +275,7 @@ export function useDeleteMCPServer({ networkMode }: MutationOpts = {}) {
 export function useToggleMCPServer() {
   const queryClient = useQueryClient()
   return useMutation({
+    networkMode: 'always',
     mutationFn: ({ serverId, activate }: { serverId: string; activate: boolean }) =>
       apiClient<MCPServerResponse>(`/mcp-servers/${serverId}/${activate ? 'activate' : 'deactivate'}`, {
         method: 'PATCH',
@@ -281,6 +289,7 @@ export function useToggleMCPServer() {
 
 export function useTestMCPServer() {
   return useMutation({
+    networkMode: 'always',
     mutationFn: (serverId: string) =>
       apiClient<TestMCPServerResponse>(`/mcp-servers/${serverId}/test`, { method: 'POST' }),
   })
@@ -330,6 +339,7 @@ export function useRemoveBlocklistEntry() {
 export function useRefreshMCPServerTools() {
   const queryClient = useQueryClient()
   return useMutation<RefreshToolsResponse, Error, string>({
+    networkMode: 'always',
     mutationFn: (serverId: string) =>
       apiClient<RefreshToolsResponse>(`/mcp-servers/${serverId}/refresh-tools`, { method: 'POST' }),
     onSuccess: (_, serverId) => {

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { onlineManager } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mcpServerQueryKey } from '../../hooks/useMCPServers'
-import { flush, renderMCP } from './testHarness'
+import { flush, renderMCP, settled } from './testHarness'
 import {
   loaded,
   mcpServer,
@@ -70,9 +70,10 @@ describe('permission matrix of the server page', () => {
       caller: callers[who],
       servers: [mcpServer({ ...scopes[scope], source, auth_type: 'oauth_user', oauth_issuer: 'https://id.example' })],
     })
-    renderMCP('/mcp-servers/s1')
+    const { queryClient } = renderMCP('/mcp-servers/s1')
+    await settled(queryClient)
     if (unreadable(who, scope)) {
-      expect(await screen.findByText(/do not have permission to view this server/i)).toBeInTheDocument()
+      expect(screen.getByText(/do not have permission to view this server/i)).toBeInTheDocument()
       return
     }
     const manages = managers[scope].includes(who)
@@ -80,13 +81,14 @@ describe('permission matrix of the server page', () => {
 
     // A browser session cannot sign in to a team server below org admin.
     const signsIn = scope !== 'team' || who === 'system_admin' || who === 'org_admin'
-    if (signsIn) await screen.findByRole('button', { name: 'Connect' })
+    if (signsIn) expect(button('Connect')).toBeInTheDocument()
     else {
-      expect(await screen.findByText(/connecting an account to this team server is not available to you/i)).toBeInTheDocument()
+      expect(screen.getByText(/connecting an account to this team server is not available to you/i)).toBeInTheDocument()
       expect(button('Connect')).toBeNull()
     }
-    await screen.findByText('search')
-    await waitFor(() => (manages ? expect(toggle('Code Mode')).toBeEnabled() : expect(toggle('Code Mode')).toBeDisabled()))
+    expect(screen.getByText('search')).toBeInTheDocument()
+    if (manages) expect(toggle('Code Mode')).toBeEnabled()
+    else expect(toggle('Code Mode')).toBeDisabled()
     expect(screen.queryByRole('textbox', { name: /^name$/i }) !== null).toBe(edits)
     expect(button(/^delete$/i) !== null).toBe(edits)
     expect(!toggle('active').hasAttribute('disabled')).toBe(edits)
@@ -107,18 +109,19 @@ describe('permission matrix of the server page', () => {
     'list actions for $who on a $source server of scope $scope',
     async ({ who, scope, source }) => {
       serve({ caller: callers[who], servers: [mcpServer({ ...scopes[scope], source })] })
-      renderMCP('/mcp-servers')
+      const { queryClient } = renderMCP('/mcp-servers')
+      await settled(queryClient)
       if (unreadable(who, scope)) {
-        expect(await screen.findByText('No MCP servers configured')).toBeInTheDocument()
+        expect(screen.getByText('No MCP servers configured')).toBeInTheDocument()
         return
       }
-      const link = await screen.findByRole('link', { name: 'Docs MCP' })
+      const link = screen.getByRole('link', { name: 'Docs MCP' })
       expect(link).toHaveAttribute('href', '/mcp-servers/s1')
       const row = link.closest('tr') as HTMLElement
       const manages = managers[scope].includes(who)
       const edits = manages && source === 'api'
       const codeMode = () => within(row).queryByRole('switch', { name: 'Toggle Docs MCP Code Mode' })
-      if (manages) await waitFor(() => expect(codeMode()).toBeEnabled())
+      if (manages) expect(codeMode()).toBeEnabled()
       else {
         expect(codeMode()).toBeNull()
         expect(within(row).getByText('Off')).toBeInTheDocument()
