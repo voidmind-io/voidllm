@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +16,11 @@ import (
 // ErrInvalidKey is returned by ValidateKey when the provided license JWT
 // cannot be parsed, has an invalid signature, or fails any claim check.
 var ErrInvalidKey = errors.New("invalid license key")
+
+// retiredFeatureCustomRoles is a claim that issued licenses carry although no
+// such feature exists. Keys with it stay valid; the claim is dropped when the
+// key is read, so it is never reported.
+const retiredFeatureCustomRoles = "custom_roles"
 
 // embeddedPublicKeyHex is the hex-encoded Ed25519 public key used to verify
 // license JWTs issued by voidllm.ai. The corresponding private key is held
@@ -213,14 +219,17 @@ func validateKey(key, instanceID string, enforceBinding bool) (License, error) {
 		maxTeams = CommunityMaxTeams
 	}
 
-	featureSet := make(map[string]struct{}, len(claims.Features))
-	for _, f := range claims.Features {
+	featureList := slices.DeleteFunc(slices.Clone(claims.Features), func(f string) bool {
+		return f == retiredFeatureCustomRoles
+	})
+	featureSet := make(map[string]struct{}, len(featureList))
+	for _, f := range featureList {
 		featureSet[f] = struct{}{}
 	}
 
 	lic := &enterpriseLicense{
 		features:    featureSet,
-		featureList: append([]string(nil), claims.Features...),
+		featureList: featureList,
 		expiresAt:   expiresAt,
 		maxOrgs:     maxOrgs,
 		maxTeams:    maxTeams,

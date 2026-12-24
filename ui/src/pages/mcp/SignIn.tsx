@@ -89,14 +89,14 @@ export function OAuthUserDetails({ server, canModify }: { server: MCPServerRespo
     <div className="space-y-3">
       {canModify && (
         <div className="flex items-center justify-end gap-2">
-          {lockedByLicense && <span className="text-xs text-text-tertiary">Requires Pro</span>}
+          {lockedByLicense && <span className="text-xs text-text-tertiary">Requires Pro or Enterprise</span>}
           <Button
             size="sm"
             variant="secondary"
             onClick={handleRediscover}
             loading={discover.isPending}
             disabled={lockedByLicense || !server.is_active}
-            title={lockedByLicense ? 'Requires Pro' : !server.is_active ? 'Enable the server first' : undefined}
+            title={lockedByLicense ? 'Requires Pro or Enterprise' : !server.is_active ? 'Enable the server first' : undefined}
           >
             Rediscover
           </Button>

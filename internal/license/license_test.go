@@ -37,7 +37,6 @@ func TestCommunityLicense(t *testing.T) {
 		license.FeatureAuditLogs,
 		license.FeatureOTelTracing,
 		license.FeatureSSOOIDC,
-		license.FeatureCustomRoles,
 		license.FeatureMultiOrg,
 		license.FeaturePIIGovernance,
 		license.FeaturePIINERService,
@@ -109,7 +108,6 @@ func TestDevLicense(t *testing.T) {
 		license.FeatureAuditLogs,
 		license.FeatureOTelTracing,
 		license.FeatureSSOOIDC,
-		license.FeatureCustomRoles,
 		license.FeatureMultiOrg,
 	}
 	for _, f := range allFeatures {
@@ -147,7 +145,6 @@ func TestDevLicense_FeaturesContainsAllConstants(t *testing.T) {
 		license.FeatureAuditLogs,
 		license.FeatureOTelTracing,
 		license.FeatureSSOOIDC,
-		license.FeatureCustomRoles,
 		license.FeatureMultiOrg,
 		license.FeatureCostReports,
 		license.FeatureFallbackChains,

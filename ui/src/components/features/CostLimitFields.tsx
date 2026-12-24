@@ -98,8 +98,8 @@ export function CostLimitFields({
             {licenseLoading
               ? 'Loading license...'
               : notEnforced
-                ? 'Configured, not enforced without a Pro license'
-                : 'Cost limits require a Pro license'}
+                ? 'Configured, not enforced without a Pro or Enterprise license'
+                : 'Cost limits require a Pro or Enterprise license'}
           </span>
         </div>
       )}

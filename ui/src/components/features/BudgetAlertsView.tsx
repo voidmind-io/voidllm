@@ -401,7 +401,7 @@ function ChannelDialog({ orgId, channel, open, onClose, onSecret, licensed, onUn
           disabled={pending || (!licensed && !channel?.enabled)}
         />
         {!licensed && (
-          <p className="text-xs text-text-tertiary -mt-2">Enabling a channel requires a Pro license.</p>
+          <p className="text-xs text-text-tertiary -mt-2">Enabling a channel requires a Pro or Enterprise license.</p>
         )}
       </div>
     </Dialog>

@@ -18,16 +18,16 @@ const AUTH_TYPE_OPTIONS = [
 
 /**
  * Tabs for the auth type. Personal servers cannot use the shared client
- * credentials flow; per-user sign-in on shared scopes needs a Pro license.
+ * credentials flow; per-user sign-in on shared scopes needs a Pro or Enterprise license.
  */
 function authTabsFor(personal: boolean, sharedOAuthUserAllowed: boolean) {
   return (personal ? AUTH_TYPE_OPTIONS.filter((o) => o.value !== 'oauth') : AUTH_TYPE_OPTIONS).map((o) => {
     const locked = o.value === 'oauth_user' && !personal && !sharedOAuthUserAllowed
     return {
       key: o.value,
-      label: locked ? `${o.label} (Requires Pro)` : o.label,
+      label: locked ? `${o.label} (Requires Pro or Enterprise)` : o.label,
       disabled: locked,
-      title: locked ? 'Per-user sign-in on shared servers requires a Pro license' : undefined,
+      title: locked ? 'Per-user sign-in on shared servers requires a Pro or Enterprise license' : undefined,
     }
   })
 }

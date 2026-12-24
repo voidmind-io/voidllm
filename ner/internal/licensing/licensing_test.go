@@ -206,7 +206,7 @@ func newSigner(t *testing.T) signer {
 
 var (
 	enterprise = []string{license.FeatureSSOOIDC, license.FeatureAuditLogs}
-	pro        = []string{license.FeatureCostReports, license.FeaturePIIGovernance, license.FeatureCustomRoles}
+	pro        = []string{license.FeatureCostReports, license.FeaturePIIGovernance, "custom_roles"}
 )
 
 func (s signer) key(id string, ttl time.Duration, features []string, mod ...func(*license.LicenseClaims)) string {

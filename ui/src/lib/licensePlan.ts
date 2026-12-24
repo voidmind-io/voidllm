@@ -35,6 +35,12 @@ function pad(n: number): string {
   return String(n).padStart(2, '0')
 }
 
+/** Number of local midnights between two dates, unaffected by the length of the days. */
+function calendarDaysBetween(from: Date, to: Date): number {
+  const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())
+  return Math.round((day(to) - day(from)) / MS_DAY)
+}
+
 /**
  * Describes the time left until expiresAt: "expires in N days" from one day on,
  * "expires today at HH:MM" or "expires tomorrow at HH:MM" (local time, by calendar date) under 24 hours, "expires in N minutes"
@@ -49,11 +55,10 @@ export function formatTimeLeft(expiresAt: string, now: Date = new Date()): strin
     return `expires in ${days} ${days === 1 ? 'day' : 'days'}`
   }
   if (left >= MS_HOUR) {
-    const sameDay =
-      expiry.getFullYear() === now.getFullYear() &&
-      expiry.getMonth() === now.getMonth() &&
-      expiry.getDate() === now.getDate()
-    return `expires ${sameDay ? 'today' : 'tomorrow'} at ${pad(expiry.getHours())}:${pad(expiry.getMinutes())}`
+    const days = calendarDaysBetween(now, expiry)
+    // Two days only happens when a daylight saving change shortens a day.
+    const day = days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`
+    return `expires ${day} at ${pad(expiry.getHours())}:${pad(expiry.getMinutes())}`
   }
   const minutes = Math.max(1, Math.ceil(left / MS_MINUTE))
   return `expires in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`

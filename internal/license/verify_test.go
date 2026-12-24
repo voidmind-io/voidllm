@@ -199,9 +199,6 @@ func TestVerify_ValidJWT(t *testing.T) {
 	if lic.HasFeature(FeatureOTelTracing) {
 		t.Errorf("HasFeature(%q) = true, want false (not in license)", FeatureOTelTracing)
 	}
-	if lic.HasFeature(FeatureCustomRoles) {
-		t.Errorf("HasFeature(%q) = true, want false (not in license)", FeatureCustomRoles)
-	}
 
 	gotFeatures := lic.Features()
 	if len(gotFeatures) != len(wantFeatures) {

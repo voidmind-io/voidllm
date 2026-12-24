@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { formatTimeLeft, licensePlan, planLabel } from './licensePlan'
 
 describe('licensePlan', () => {
@@ -47,6 +47,16 @@ describe('formatTimeLeft', () => {
   it('says tomorrow when the expiry crosses local midnight', () => {
     const late = new Date(2026, 11, 22, 23, 0, 0)
     expect(formatTimeLeft(new Date(late.getTime() + 3 * H).toISOString(), late)).toBe('expires tomorrow at 02:00')
+  })
+
+  it('does not say tomorrow when a daylight saving change puts the expiry two dates ahead', () => {
+    vi.stubEnv('TZ', 'Europe/Berlin')
+    // Clocks go forward on 2027-03-28: 23 h 45 min lie between these two.
+    const before = new Date(2027, 2, 27, 23, 30)
+    const expiry = new Date(2027, 2, 29, 0, 15)
+    expect(expiry.getTime() - before.getTime()).toBeLessThan(24 * H)
+    expect(formatTimeLeft(expiry.toISOString(), before)).toBe('expires in 2 days at 00:15')
+    vi.unstubAllEnvs()
   })
 
   it('switches between minutes and clock time at one hour', () => {

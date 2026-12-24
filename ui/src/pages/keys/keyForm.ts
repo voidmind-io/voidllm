@@ -119,7 +119,7 @@ function costInput(input: string, costOpen: boolean, stored: string | undefined,
   if (costOpen) return parseMoneyInput(input)
   if (input.trim() === '') return { value: '0' }
   return isNew
-    ? { value: '0', error: 'Cost limits require a Pro license. Remove this value to create the key.' }
+    ? { value: '0', error: 'Cost limits require a Pro or Enterprise license. Remove this value to create the key.' }
     : { value: normalizeDecimal(stored) }
 }
 
