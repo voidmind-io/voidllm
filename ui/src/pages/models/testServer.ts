@@ -14,6 +14,7 @@ export function model(over: Partial<ModelResponse> = {}): ModelResponse {
     input_price_per_1m: 0,
     output_price_per_1m: 0,
     is_active: true,
+    has_api_key: true,
     source: 'api',
     aliases: [],
     created_at: '2024-01-01T00:00:00Z',
@@ -31,6 +32,7 @@ export const deployment = {
   weight: 1,
   priority: 0,
   is_active: true,
+  has_api_key: true,
   created_at: '2024-01-01T00:00:00Z',
   updated_at: '2024-01-01T00:00:00Z',
 }
@@ -47,6 +49,8 @@ export interface Server {
   testModels?: string[]
   /** Holds a response back until the promise resolves. The reply is computed when the request arrives. */
   hold?: (method: string, url: string) => Promise<unknown> | undefined
+  /** Makes a write fail with this answer. */
+  fail?: (method: string, url: string) => { status: number; message: string; code?: string } | undefined
   writes: { method: string; url: string; body: Record<string, unknown> }[]
 }
 
@@ -73,11 +77,24 @@ export function serve(initial: Omit<Server, 'writes'>): Server {
       if (method !== 'GET') server.writes.push({ method, url, body })
       const segment = /^\/api\/v1\/models\/([^/?]+)$/.exec(url)?.[1]
       const id = segment && decodeURIComponent(segment)
+      const failure = method === 'GET' ? undefined : server.fail?.(method, url)
+      if (failure) return reply(failure.status, { error: { message: failure.message, code: failure.code } })
       if (url.includes('/license')) return reply(200, { features: server.features ?? [] })
       if (url.includes('/models/health')) return reply(200, { models: [] })
       if (url.includes('/test-connection')) return reply(200, { success: true, message: 'Connected', models: server.testModels })
       if (url.includes('/pricing/')) return reply(404, { error: { message: 'none' } })
-      if (url.includes('/deployments')) return reply(200, deployment)
+      if (url.includes('/deployments')) {
+        const target = url.split('/deployments/')[1]
+        if (method !== 'PATCH' || !target) return reply(200, deployment)
+        const changes = { ...body }
+        delete changes.api_key
+        let updated: unknown = deployment
+        server.models = server.models.map((m) => ({
+          ...m,
+          deployments: m.deployments?.map((d) => (d.id === target ? (updated = { ...d, ...changes }) as typeof d : d)),
+        }))
+        return reply(200, updated)
+      }
       if (method === 'POST' && url.endsWith('/models')) {
         const created = model({ ...(body as Partial<ModelResponse>), id: 'm2', aliases: [] })
         server.models = [...server.models, created]

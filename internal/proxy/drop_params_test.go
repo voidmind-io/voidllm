@@ -262,9 +262,9 @@ func TestModelFromDB_ExcludesDeploymentWithUndecryptableKey(t *testing.T) {
 		t.Fatalf("CreateModel: %v", err)
 	}
 	encKey := bytes.Repeat([]byte{7}, 32)
-	mk := func(name string, key *string) *db.Deployment {
+	mk := func(name string, seal db.KeySealer) *db.Deployment {
 		dep, err := env.d.CreateDeployment(ctx, db.CreateDeploymentParams{
-			ModelID: m.ID, Name: name, Provider: "openai", BaseURL: "http://" + name + ".invalid/v1", Weight: 1, APIKeyEncrypted: key,
+			ModelID: m.ID, Name: name, Provider: "openai", BaseURL: "http://" + name + ".invalid/v1", Weight: 1, SealAPIKey: seal,
 		})
 		if err != nil {
 			t.Fatalf("CreateDeployment %s: %v", name, err)
@@ -272,7 +272,7 @@ func TestModelFromDB_ExcludesDeploymentWithUndecryptableKey(t *testing.T) {
 		return dep
 	}
 	bad := "not-a-valid-ciphertext"
-	mk("bad", &bad)
+	mk("bad", func(string) (string, error) { return bad, nil })
 	good := mk("good", nil)
 	enc, err := crypto.EncryptString("secret", encKey, []byte("deployment:"+good.ID))
 	if err != nil {

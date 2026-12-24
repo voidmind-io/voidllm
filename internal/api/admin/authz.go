@@ -233,6 +233,26 @@ func (h *Handler) administersTeam(ctx context.Context, keyInfo *auth.KeyInfo, te
 	return role == auth.RoleTeamAdmin, nil
 }
 
+// reachesTeam reports whether a person's key has member access to team teamID:
+// a key bound to a team reaches that team only, a session or unbound user key
+// every team its user is currently a member of. It does not consider org-level
+// roles, and it is false for an unbound key without a user.
+func (h *Handler) reachesTeam(ctx context.Context, keyInfo *auth.KeyInfo, teamID string) (bool, error) {
+	if keyInfo.TeamID != "" {
+		return keyInfo.TeamID == teamID, nil
+	}
+	if keyInfo.UserID == "" || teamID == "" {
+		return false, nil
+	}
+	if _, err := h.DB.GetTeamMemberRole(ctx, keyInfo.UserID, teamID); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
 // canActOnUser decides whether caller may act on another user's credentials in
 // orgID. A system admin caller, or a caller acting on itself, is always
 // allowed. Otherwise the target must:

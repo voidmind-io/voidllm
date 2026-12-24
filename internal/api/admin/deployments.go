@@ -83,7 +83,8 @@ type updateDeploymentRequest struct {
 }
 
 // deploymentResponse is the JSON representation of a deployment returned by the API.
-// The API key is write-only and is never included in responses.
+// The API key is write-only and is never included in responses; HasAPIKey only
+// says whether one is stored.
 type deploymentResponse struct {
 	ID              string `json:"id"`
 	ModelID         string `json:"model_id"`
@@ -113,9 +114,11 @@ type deploymentResponse struct {
 	PIIFilter *bool `json:"pii_filter,omitempty"`
 	// FunctionalProbe is the per-deployment functional health probe override.
 	// Nil inherits from the model; true probes; false never probes.
-	FunctionalProbe *bool  `json:"functional_probe,omitempty"`
-	CreatedAt       string `json:"created_at"`
-	UpdatedAt       string `json:"updated_at"`
+	FunctionalProbe *bool `json:"functional_probe,omitempty"`
+	// HasAPIKey is true when an upstream API key is stored for the deployment.
+	HasAPIKey bool   `json:"has_api_key"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 // deploymentAAD returns the additional authenticated data used when encrypting
@@ -146,6 +149,7 @@ func deploymentToResponse(d *db.Deployment) deploymentResponse {
 		IsActive:        d.IsActive,
 		PIIFilter:       d.PIIFilter,
 		FunctionalProbe: d.FunctionalProbe,
+		HasAPIKey:       d.APIKeyEncrypted != nil,
 		CreatedAt:       db.CanonicalTimestamp(d.CreatedAt),
 		UpdatedAt:       db.CanonicalTimestamp(d.UpdatedAt),
 	}
@@ -188,8 +192,8 @@ func validateDeploymentBaseURL(baseURL, providerName string) string {
 // @Router       /models/{model_id}/deployments [post]
 //
 // The API key is encrypted using the deployment ID as AES-GCM additional
-// authenticated data (AAD). Because the ID is generated before encryption,
-// a single insert is sufficient — unlike the two-step model key flow.
+// authenticated data (AAD). The deployment and its key are stored by one insert:
+// a failure leaves no deployment behind.
 func (h *Handler) createDeployment(c fiber.Ctx) error {
 	ctx := c.Context()
 	modelID := c.Params("model_id")
@@ -248,13 +252,18 @@ func (h *Handler) createDeployment(c fiber.Ctx) error {
 		return apierror.BadRequest(c, "bedrock_auth and bedrock_role_arn are only valid for the bedrock provider")
 	}
 
-	// Insert without API key to obtain the stable deployment ID used as AAD.
+	var sealKey db.KeySealer
+	if req.APIKey != "" {
+		sealKey = func(id string) (string, error) {
+			return crypto.EncryptString(req.APIKey, h.EncryptionKey, deploymentAAD(id))
+		}
+	}
 	dep, err := h.DB.CreateDeployment(ctx, db.CreateDeploymentParams{
 		ModelID:         modelID,
 		Name:            req.Name,
 		Provider:        req.Provider,
 		BaseURL:         req.BaseURL,
-		APIKeyEncrypted: nil,
+		SealAPIKey:      sealKey,
 		AzureDeployment: req.AzureDeployment,
 		AzureAPIVersion: req.AzureAPIVersion,
 		GCPProject:      req.GCPProject,
@@ -275,22 +284,8 @@ func (h *Handler) createDeployment(c fiber.Ctx) error {
 		if errors.Is(err, db.ErrReservedValue) {
 			return apierror.BadRequest(c, `name must not contain ":deleted:"`)
 		}
-		h.Log.ErrorContext(ctx, "create deployment: db insert", slog.String("error", err.Error()))
+		h.Log.ErrorContext(ctx, "create deployment: store", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to create deployment")
-	}
-
-	// Encrypt the API key using the immutable deployment ID as AAD and persist it.
-	if req.APIKey != "" {
-		enc, encErr := crypto.EncryptString(req.APIKey, h.EncryptionKey, deploymentAAD(dep.ID))
-		if encErr != nil {
-			h.Log.ErrorContext(ctx, "create deployment: encrypt api key", slog.String("error", encErr.Error()))
-			return apierror.InternalError(c, "failed to encrypt api key")
-		}
-		dep, err = h.DB.UpdateDeployment(ctx, dep.ID, db.UpdateDeploymentParams{APIKeyEncrypted: &enc})
-		if err != nil {
-			h.Log.ErrorContext(ctx, "create deployment: store encrypted key", slog.String("error", err.Error()))
-			return apierror.InternalError(c, "failed to store api key")
-		}
 	}
 
 	// Reload the local registry immediately so deployment changes (including
@@ -356,7 +351,7 @@ func (h *Handler) listDeployments(c fiber.Ctx) error {
 // is encrypted using the stable deployment ID as AAD.
 //
 // @Summary      Update a deployment
-// @Description  Partially updates a deployment and publishes a registry reload. Requires system admin.
+// @Description  Partially updates a deployment and publishes a registry reload. Requires system admin. The API key has to be entered again when the provider or server changes: a change of provider, scheme, host or port (for Bedrock without base_url also of region) on a deployment with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. 409 is returned when the destination was changed concurrently.
 // @Tags         deployments
 // @Accept       json
 // @Produce      json
@@ -386,6 +381,18 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to get model")
 	}
 
+	dep, err := h.DB.GetDeployment(ctx, deploymentID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return apierror.NotFound(c, "deployment not found")
+		}
+		h.Log.ErrorContext(ctx, "update deployment: get deployment", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to get deployment")
+	}
+	if dep.ModelID != modelID {
+		return apierror.Send(c, fiber.StatusNotFound, "not_found", "deployment not found")
+	}
+
 	var req updateDeploymentRequest
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")
@@ -401,18 +408,6 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 	}
 	if req.Provider != nil && !provider.ValidProviders[*req.Provider] {
 		return apierror.BadRequest(c, "provider must be one of: "+strings.Join(provider.Names(), ", "))
-	}
-
-	dep, err := h.DB.GetDeployment(ctx, deploymentID)
-	if err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			return apierror.NotFound(c, "deployment not found")
-		}
-		h.Log.ErrorContext(ctx, "update deployment: get deployment", slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to get deployment")
-	}
-	if dep.ModelID != modelID {
-		return apierror.Send(c, fiber.StatusNotFound, "not_found", "deployment not found")
 	}
 
 	// Validate the merged (existing + request) values so a partial update
@@ -494,7 +489,15 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 		}
 	}
 
+	stored := upstreamTarget{provider: dep.Provider, baseURL: dep.BaseURL, region: dep.Region}
+	guard, refused := guardKeyDestination(stored, dep.APIKeyEncrypted != nil,
+		req.Provider, req.BaseURL, req.Region, req.APIKey)
+	if refused {
+		return apierror.Send(c, fiber.StatusBadRequest, "api_key_required", apiKeyRequiredMessage)
+	}
+
 	params := db.UpdateDeploymentParams{
+		Guard:                guard,
 		Name:                 req.Name,
 		Provider:             req.Provider,
 		BaseURL:              req.BaseURL,
@@ -547,6 +550,9 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 		}
 		if errors.Is(err, db.ErrReservedValue) {
 			return apierror.BadRequest(c, `name must not contain ":deleted:"`)
+		}
+		if errors.Is(err, db.ErrDestinationChanged) {
+			return apierror.Conflict(c, "server destination changed, retry")
 		}
 		h.Log.ErrorContext(ctx, "update deployment", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to update deployment")

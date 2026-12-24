@@ -15,9 +15,10 @@ var ErrNotFound = errors.New("not found")
 // ErrConflict is returned when an insert or update violates a uniqueness constraint.
 var ErrConflict = errors.New("conflict")
 
-// ErrDestinationChanged is returned when a credential write was prepared for a
-// server destination (url and, for OAuth secrets, token url) that the row no
-// longer has. Nothing is written; the caller should reload and retry.
+// ErrDestinationChanged is returned when a write was prepared for a destination
+// that the row no longer has: the url and, for OAuth secrets, token url of an
+// MCP server, or the provider, base url and region of a model or deployment
+// (see DestinationGuard). Nothing is written; the caller should reload and retry.
 var ErrDestinationChanged = errors.New("server destination changed")
 
 // ErrServerChanged is returned by UpdateMCPServer when the update was
@@ -99,3 +100,8 @@ func translateError(err error) error {
 	}
 	return err
 }
+
+// ErrMembershipChanged is returned by DeleteOrgMembership when the member kept
+// joining teams while the removal ran. Nothing is written and the call can be
+// repeated.
+var ErrMembershipChanged = errors.New("team memberships changed")

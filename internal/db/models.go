@@ -102,13 +102,33 @@ type Model struct {
 	MatchPrefix bool
 }
 
+// KeySealer returns the encrypted upstream API key of a row that is about to be
+// inserted. It receives the ID the row is going to get, which the ciphertext is
+// bound to, so that the row and its key can be stored by one statement. An
+// error aborts the insert.
+type KeySealer func(id string) (string, error)
+
+// seal returns the value of the api_key_encrypted column of the new row with
+// the given ID: nil when s is nil.
+func (s KeySealer) seal(id string) (*string, error) {
+	if s == nil {
+		return nil, nil
+	}
+	enc, err := s(id)
+	if err != nil {
+		return nil, fmt.Errorf("seal api key: %w", err)
+	}
+	return &enc, nil
+}
+
 // CreateModelParams holds the input for creating a model.
 type CreateModelParams struct {
-	Name             string
-	Provider         string
-	ModelType        *string
-	BaseURL          string
-	APIKeyEncrypted  *string
+	Name      string
+	Provider  string
+	ModelType *string
+	BaseURL   string
+	// SealAPIKey, when non-nil, encrypts the upstream API key of the new model.
+	SealAPIKey       KeySealer
 	MaxContextTokens int
 	InputPricePer1M  float64
 	OutputPricePer1M float64
@@ -242,6 +262,9 @@ type UpdateModelParams struct {
 	ProbeModel *string
 	// MatchPrefix, when non-nil, replaces the stored pattern flag.
 	MatchPrefix *bool
+	// Guard, when non-nil, applies the update only while the row still has the
+	// destination the caller read; otherwise ErrDestinationChanged is returned.
+	Guard *DestinationGuard
 }
 
 // CreateModel inserts a new model and returns the persisted record.
@@ -274,6 +297,11 @@ func (d *DB) CreateModel(ctx context.Context, params CreateModelParams) (*Model,
 
 	bedrockAuth := normalizeBedrockAuth(params.BedrockAuth)
 
+	apiKeyEncrypted, err := params.SealAPIKey.seal(id.String())
+	if err != nil {
+		return nil, fmt.Errorf("create model: %w", err)
+	}
+
 	p := d.dialect.Placeholder
 	insertQuery := "INSERT INTO models " +
 		"(id, name, provider, model_type, base_url, api_key_encrypted, " +
@@ -303,7 +331,7 @@ func (d *DB) CreateModel(ctx context.Context, params CreateModelParams) (*Model,
 			params.Provider,
 			modelType,
 			params.BaseURL,
-			params.APIKeyEncrypted,
+			apiKeyEncrypted,
 			params.MaxContextTokens,
 			params.InputPricePer1M,
 			params.OutputPricePer1M,
@@ -601,6 +629,11 @@ func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParam
 	updateQuery := "UPDATE models SET " + strings.Join(setClauses, ", ") +
 		" WHERE id = " + p(argN) + " AND deleted_at IS NULL"
 	args = append(args, id)
+	if params.Guard != nil {
+		cond, condArgs := params.Guard.condition(p, argN+1)
+		updateQuery += cond
+		args = append(args, condArgs...)
+	}
 
 	selectQuery := "SELECT " + modelSelectColumns +
 		" FROM models WHERE id = " + p(1) + " AND deleted_at IS NULL"
@@ -617,7 +650,11 @@ func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParam
 			return fmt.Errorf("rows affected: %w", rowsErr)
 		}
 		if n == 0 {
-			return ErrNotFound
+			if params.Guard == nil {
+				return ErrNotFound
+			}
+			return guardMissError(ctx, q,
+				"SELECT id FROM models WHERE id = "+p(1)+" AND deleted_at IS NULL", id)
 		}
 
 		row := q.QueryRowContext(ctx, selectQuery, id)
@@ -835,8 +872,7 @@ func (d *DB) GetModelIDByName(ctx context.Context, name string) (string, error) 
 // When a model entry carries an API key it is encrypted with AES-256-GCM
 // before being written to the database. The model's database ID is used as
 // additional authenticated data (AAD) so the ciphertext is bound to that
-// specific row; for newly created models the key is written in a separate
-// UPDATE after the INSERT returns the generated ID.
+// specific row; a new model is stored together with its key.
 //
 // encKey must be a 32-byte AES-256 key (see crypto.ParseKey).
 func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, encKey []byte) error {
@@ -869,7 +905,14 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 			if dpErr != nil {
 				return fmt.Errorf("sync yaml models: %s: %w", m.Name, dpErr)
 			}
+			var sealKey KeySealer
+			if m.APIKey != "" {
+				sealKey = func(id string) (string, error) {
+					return crypto.EncryptString(m.APIKey, encKey, []byte("model:"+id))
+				}
+			}
 			created, createErr := d.CreateModel(ctx, CreateModelParams{
+				SealAPIKey:            sealKey,
 				Name:                  m.Name,
 				Provider:              m.Provider,
 				ModelType:             &modelType,
@@ -900,20 +943,6 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 			})
 			if createErr != nil {
 				return fmt.Errorf("sync yaml models: create %s: %w", m.Name, createErr)
-			}
-
-			// Encrypt the API key now that we have the model ID to use as AAD,
-			// then store it in a follow-up UPDATE.
-			if m.APIKey != "" {
-				enc, encErr := crypto.EncryptString(m.APIKey, encKey, []byte("model:"+created.ID))
-				if encErr != nil {
-					return fmt.Errorf("sync yaml models: encrypt key for %s: %w", m.Name, encErr)
-				}
-				if _, updateErr := d.UpdateModel(ctx, created.ID, UpdateModelParams{
-					APIKeyEncrypted: &enc,
-				}); updateErr != nil {
-					return fmt.Errorf("sync yaml models: set key for %s: %w", m.Name, updateErr)
-				}
 			}
 
 			// Sync deployments for the newly created model.
@@ -1046,13 +1075,19 @@ func (d *DB) syncYAMLDeployments(ctx context.Context, modelID string, cfgDeps []
 
 		existing, exists := byName[cd.Name]
 		if !exists {
-			// Deployment is new — create it. Encrypt the API key after creation
-			// so we have the generated ID available as AAD.
+			// Deployment is new: create it together with its key.
 			weight := cd.Weight
 			if weight < 1 {
 				weight = 1
 			}
-			created, createErr := d.CreateDeployment(ctx, CreateDeploymentParams{
+			var sealKey KeySealer
+			if cd.APIKey != "" {
+				sealKey = func(id string) (string, error) {
+					return crypto.EncryptString(cd.APIKey, encKey, deploymentAAD(id))
+				}
+			}
+			_, createErr := d.CreateDeployment(ctx, CreateDeploymentParams{
+				SealAPIKey:      sealKey,
 				ModelID:         modelID,
 				Name:            cd.Name,
 				Provider:        cd.Provider,
@@ -1072,17 +1107,6 @@ func (d *DB) syncYAMLDeployments(ctx context.Context, modelID string, cfgDeps []
 			})
 			if createErr != nil {
 				return fmt.Errorf("create deployment %s: %w", cd.Name, createErr)
-			}
-			if cd.APIKey != "" {
-				enc, encErr := crypto.EncryptString(cd.APIKey, encKey, deploymentAAD(created.ID))
-				if encErr != nil {
-					return fmt.Errorf("encrypt api key for deployment %s: %w", cd.Name, encErr)
-				}
-				if _, updateErr := d.UpdateDeployment(ctx, created.ID, UpdateDeploymentParams{
-					APIKeyEncrypted: &enc,
-				}); updateErr != nil {
-					return fmt.Errorf("set api key for deployment %s: %w", cd.Name, updateErr)
-				}
 			}
 			continue
 		}

@@ -11,6 +11,7 @@ import {
   type BedrockAuth,
 } from './bedrock'
 import { endpointFields, type DeploymentValues } from './deploymentForm'
+import { keepKeyWithDestination, keyState } from './keyDestination'
 import {
   PATTERN_PROVIDER_HINT,
   nullableFlagPatch,
@@ -29,6 +30,9 @@ export interface ModelFormValues {
   provider: string
   baseUrl: string
   apiKey: string
+  removeKeyFor: string
+  refusedFor: string
+  changedUnder: string
   azureDeployment: string
   azureApiVersion: string
   region: string
@@ -100,6 +104,9 @@ export function emptyModel(mode: ModelMode): ModelFormValues {
     provider: 'openai',
     baseUrl: '',
     apiKey: '',
+    removeKeyFor: '',
+    refusedFor: '',
+    changedUnder: '',
     azureDeployment: '',
     azureApiVersion: '',
     region: '',
@@ -141,6 +148,9 @@ export function valuesFromModel(model: ModelResponse): ModelFormValues {
     provider: model.provider,
     baseUrl: model.base_url,
     apiKey: '',
+    removeKeyFor: '',
+    refusedFor: '',
+    changedUnder: '',
     azureDeployment: model.azure_deployment ?? '',
     azureApiVersion: model.azure_api_version ?? '',
     region: model.region ?? '',
@@ -199,7 +209,7 @@ export function duplicateDeployment(values: DeploymentValues): DeploymentValues 
   return { ...values, apiKey: '', baseUrl: withoutCredentials(values.baseUrl) }
 }
 
-function sameValue(a: ModelFormValues[keyof ModelFormValues], b: ModelFormValues[keyof ModelFormValues]): boolean {
+function sameValue(a: unknown, b: unknown): boolean {
   return Array.isArray(a) && Array.isArray(b) ? sameSet(a, b) : a === b
 }
 
@@ -208,17 +218,45 @@ export function sameModelValues(a: ModelFormValues, b: ModelFormValues): boolean
 }
 
 /** Takes over fresh server values for every field the user has not changed. */
-export function mergeValues(
-  draft: ModelFormValues,
-  before: ModelFormValues,
-  after: ModelFormValues,
-): ModelFormValues {
-  const merged: ModelFormValues = { ...draft }
-  const take = <K extends keyof ModelFormValues>(key: K) => {
+export function mergeValues<T extends object>(draft: T, before: T, after: T): T {
+  const merged: T = { ...draft }
+  const take = <K extends keyof T>(key: K) => {
     if (sameValue(draft[key], before[key])) merged[key] = after[key]
   }
-  for (const key of Object.keys(draft) as (keyof ModelFormValues)[]) take(key)
+  for (const key of Object.keys(draft) as (keyof T)[]) take(key)
   return merged
+}
+
+/** The fields of a single endpoint, which a load-balanced model does not show. */
+const UPSTREAM_FIELDS = [
+  'provider',
+  'baseUrl',
+  'apiKey',
+  'removeKeyFor',
+  'refusedFor',
+  'changedUnder',
+  'azureDeployment',
+  'azureApiVersion',
+  'region',
+  'bedrockModelId',
+  'bedrockAuth',
+  'bedrockRoleArn',
+  'gcpProject',
+  'gcpLocation',
+] as const
+
+/** The draft of a stored model after fresh server data has arrived. */
+export function refreshValues(
+  draft: ModelFormValues,
+  before: ModelResponse,
+  after: ModelResponse,
+): ModelFormValues {
+  const fresh = valuesFromModel(after)
+  const merged = mergeValues(draft, valuesFromModel(before), fresh)
+  if (isLoadBalanced(before) === isLoadBalanced(after)) return keepKeyWithDestination(draft, merged)
+  // What was typed for an endpoint that the form no longer has must not be sent.
+  const upstream = Object.fromEntries(UPSTREAM_FIELDS.map((field) => [field, fresh[field]]))
+  return { ...merged, ...upstream }
 }
 
 /** An existing exact name that merely contains '*' stays exact until it is renamed. */
@@ -313,9 +351,9 @@ export function validateEdit(v: ModelFormValues, stored: ModelResponse): ModelEr
   if (!v.bedrockModelId.trim()) next.bedrock_model_id = 'Bedrock model ID is required'
   const arnError = validateRoleArn(v.bedrockAuth, v.bedrockRoleArn)
   if (arnError) next.bedrock_role_arn = arnError
-  // The server does not say whether a key is stored, so one is required unless
-  // the model already uses Bedrock with a key.
-  const hasBedrockKey = stored.provider === 'bedrock' && toBedrockAuth(stored.bedrock_auth) === 'api_key'
+  // A key of another provider or auth mode is no Bedrock key.
+  const hasBedrockKey =
+    stored.has_api_key && stored.provider === 'bedrock' && toBedrockAuth(stored.bedrock_auth) === 'api_key'
   if (v.bedrockAuth === 'api_key' && !hasBedrockKey && !v.apiKey.trim()) {
     next.api_key = BEDROCK_API_KEY_ERROR
   }
@@ -398,11 +436,13 @@ export function buildPatch(v: ModelFormValues, model: ModelResponse): UpdateMode
   if (v.name.trim() !== model.name) params.name = v.name.trim()
   if (v.provider !== model.provider) params.provider = v.provider
   if (v.type !== (model.type || 'chat')) params.type = v.type
-  if (v.baseUrl.trim() !== (model.base_url ?? '')) params.base_url = v.baseUrl.trim()
+  if (v.baseUrl.trim() !== (model.base_url ?? '').trim()) params.base_url = v.baseUrl.trim()
   if (isIam) {
     if (toBedrockAuth(model.bedrock_auth) !== 'iam') params.api_key = ''
   } else if (v.apiKey.trim()) {
     params.api_key = v.apiKey.trim()
+  } else if (!isLoadBalanced(model) && keyState(v, model).remove) {
+    params.api_key = ''
   }
 
   // An emptied number clears the stored value with 0.
@@ -475,8 +515,8 @@ export function buildPatch(v: ModelFormValues, model: ModelResponse): UpdateMode
   return params
 }
 
-/** What a save sends: the changes, and with a typed key the endpoint it belongs to. */
+/** What a save sends: the changes, and with a new or removed key the endpoint the form shows. */
 export function buildSave(v: ModelFormValues, model: ModelResponse): UpdateModelParams {
   const params = buildPatch(v, model)
-  return params.api_key ? { ...params, ...endpointFields(v) } : params
+  return params.api_key !== undefined ? { ...params, ...endpointFields(v) } : params
 }

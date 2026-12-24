@@ -446,7 +446,7 @@ func (d *DB) verifyMCPServerOwner(ctx context.Context, q Querier, params CreateM
 
 	err = d.lockSharedUser(ctx, q, *params.OwnerUserID)
 	if err == nil {
-		err = d.lockLiveMembership(ctx, q, *params.OwnerUserID, *params.OrgID)
+		_, err = d.lockLiveMembership(ctx, q, *params.OwnerUserID, *params.OrgID)
 	}
 	if errors.Is(err, ErrNotFound) {
 		return fmt.Errorf("owner %s is not a member of org %s: %w", *params.OwnerUserID, *params.OrgID, ErrInvalidOwner)

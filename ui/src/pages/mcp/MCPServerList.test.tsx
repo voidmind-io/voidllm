@@ -1,6 +1,9 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ConnectedAccountsSection } from '../../components/features/ConnectedAccountsSection'
+import { ToastProvider } from '../../hooks/useToast'
 import { renderMCP } from './testHarness'
 import { mcpServer, orgAdmin, serve, type Caller } from './testServer'
 
@@ -254,20 +257,83 @@ describe('sign-in to a team server', () => {
   const servers = [mcpServer({ ...team('team-1'), auth_type: 'oauth_user' })]
   const refused = /connecting an account to this team server is not available to you/i
 
+  const hint = 'To call this server, use an API key bound to its team.'
+  /** A member of the team whose key is bound to another one. */
+  const outsider: Caller = { ...member, keyTeam: 'team-2' }
+
   it.each([
     ['team admin', teamAdmin],
     ['member', member],
-  ])('explains to the %s why there is no Connect, in the list and on the page', async (_, caller) => {
+  ])('offers Connect to the %s, in the list and on the page', async (_, caller) => {
     serve({ caller, servers, toolsNeedAccount: true })
     renderMCP('/mcp-servers')
-    expect(await screen.findByText(refused)).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Connect' })).toBeInTheDocument()
+    expect(screen.queryByText(refused)).toBeNull()
+    await userEvent.click(screen.getByRole('link', { name: 'Docs MCP' }))
+    await screen.findByRole('navigation', { name: 'Server sections' })
+    expect(await screen.findByRole('button', { name: 'Connect' })).toBeInTheDocument()
+    expect(await screen.findByText(/connect your account under sign-in first/i)).toBeInTheDocument()
+    expect(screen.queryByText(refused)).toBeNull()
+  })
+
+  it('tells someone outside the team who can connect, in the list and on the page', async () => {
+    serve({ caller: outsider, servers, toolsNeedAccount: true })
+    renderMCP('/mcp-servers')
+    const text =
+      'Connecting an account to this team server is not available to you. Only members of the team and organization ' +
+      'admins can do that; ask a team admin or an organization admin.'
+    expect(await screen.findByText(text)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull()
     await userEvent.click(screen.getByRole('link', { name: 'Docs MCP' }))
     await screen.findByRole('navigation', { name: 'Server sections' })
-    expect(await screen.findByText(refused)).toBeInTheDocument()
+    expect(await screen.findByText(text)).toBeInTheDocument()
     expect(await screen.findByText(/connecting one is not available to you/i)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull()
     expect(screen.queryByText(/status unavailable|could not be loaded/i)).toBeNull()
+  })
+
+  it('says once which key calls a connected team server, in the list and on the page', async () => {
+    serve({ caller: member, servers, connection: 'connected' })
+    renderMCP('/mcp-servers')
+    expect(await screen.findAllByText(hint)).toHaveLength(1)
+    await userEvent.click(screen.getByRole('link', { name: 'Docs MCP' }))
+    await screen.findByRole('navigation', { name: 'Server sections' })
+    expect(await screen.findAllByText(hint)).toHaveLength(1)
+  })
+
+  it.each(['not_connected', 'refresh_failed'] as const)('gives no key hint while %s', async (connection) => {
+    serve({ caller: member, servers, connection })
+    renderMCP('/mcp-servers/s1')
+    await screen.findByRole('button', { name: /^(re)?connect$/i })
+    expect(screen.queryByText(hint)).toBeNull()
+  })
+
+  it.each([
+    ['organization', {}],
+    ['global', global],
+    ['personal', { scope: 'user', owner_user_id: 'user-1' }],
+  ])('gives no key hint for a connected %s server', async (_, scope) => {
+    serve({ caller: member, servers: [mcpServer({ ...scope, auth_type: 'oauth_user' })], connection: 'connected' })
+    renderMCP('/mcp-servers/s1')
+    await screen.findByRole('button', { name: 'Disconnect' })
+    expect(screen.queryByText(hint)).toBeNull()
+  })
+
+  it('removes the own account from the profile after leaving the team', async () => {
+    const backend = serve({ caller: { role: 'member', teams: [] }, servers, connection: 'connected' })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ToastProvider>
+          <ConnectedAccountsSection />
+        </ToastProvider>
+      </QueryClientProvider>,
+    )
+    await userEvent.click(await screen.findByRole('button', { name: 'Disconnect' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Disconnect' }))
+    expect(await screen.findByText('Disconnected from Docs MCP')).toBeInTheDocument()
+    expect(await screen.findByText('No connected accounts')).toBeInTheDocument()
+    expect(backend.writes).toEqual([{ method: 'DELETE', url: '/mcp-servers/s1/oauth/connection', body: {} }])
   })
 
   it.each([

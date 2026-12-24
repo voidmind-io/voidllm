@@ -20,6 +20,7 @@ interface MockModelResponse {
   cache_write_price_per_1m?: number
   is_active: boolean
   source: string
+  has_api_key: boolean
   aliases: string[]
   created_at: string
   updated_at: string
@@ -50,6 +51,7 @@ function makeChatModel(overrides: Partial<MockModelResponse> = {}): MockModelRes
     output_price_per_1m: 0,
     is_active: true,
     source: 'api',
+    has_api_key: true,
     aliases: [],
     created_at: '2024-01-01T00:00:00Z',
     updated_at: '2024-01-01T00:00:00Z',
@@ -823,11 +825,13 @@ describe('AWS Bedrock provider', () => {
 
     await userEvent.clear(regionInput)
     await userEvent.type(regionInput, 'us-east-1')
+    // The region selects the endpoint, so the key is entered again.
+    await userEvent.type(within(dialog).getByLabelText(/^api key/i), 'br-key')
     await submit(dialog, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-br')!)
-    expect(body).toEqual({ region: 'us-east-1' })
+    expect(body).toMatchObject({ region: 'us-east-1', api_key: 'br-key' })
   })
 
   it('"Use regional endpoint" clears the base URL and sends base_url as empty string', async () => {
@@ -856,6 +860,7 @@ describe('AWS Bedrock provider', () => {
 
     await userEvent.click(within(dialog).getByRole('button', { name: /use regional endpoint/i }))
     expect(baseUrlInput).toHaveValue('')
+    await userEvent.type(within(dialog).getByLabelText(/^api key/i), 'br-key')
     await submit(dialog, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
@@ -1275,7 +1280,12 @@ describe('AWS Bedrock IAM authentication', () => {
       await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
       expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-br')!)).toEqual({
         api_key: '',
+        provider: 'bedrock',
+        base_url: '',
+        region: 'eu-central-1',
+        bedrock_model_id: 'amazon.nova-lite-v1:0',
         bedrock_auth: 'iam',
+        bedrock_role_arn: '',
       })
     })
 
@@ -1294,6 +1304,10 @@ describe('AWS Bedrock IAM authentication', () => {
       await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
       expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-br')!)).toEqual({
         api_key: '',
+        provider: 'bedrock',
+        base_url: '',
+        region: 'eu-central-1',
+        bedrock_model_id: 'amazon.nova-lite-v1:0',
         bedrock_auth: 'iam',
         bedrock_role_arn: VALID_ROLE_ARN,
       })
@@ -1365,9 +1379,8 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openModelPage('claude-br')
       const dialog = getPage()
-      const region = within(dialog).getByRole('textbox', { name: /aws region/i })
-      await userEvent.clear(region)
-      await userEvent.type(region, 'us-east-1')
+      const modelId = within(dialog).getByRole('textbox', { name: /bedrock model id/i })
+      await userEvent.type(modelId, '-v2')
       await submit(dialog, /save changes/i)
 
       await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
@@ -1739,7 +1752,13 @@ describe('AWS Bedrock IAM authentication', () => {
 
       const key = 'PATCH:/api/v1/models/model-lb/deployments/dep-1'
       await waitFor(() => expect(capturedBodies.has(key)).toBe(true))
-      expect(JSON.parse(capturedBodies.get(key)!)).toEqual({ api_key: '', bedrock_auth: 'iam' })
+      expect(JSON.parse(capturedBodies.get(key)!)).toMatchObject({
+        api_key: '',
+        provider: 'bedrock',
+        region: 'eu-central-1',
+        bedrock_auth: 'iam',
+        bedrock_model_id: 'amazon.nova-lite-v1:0',
+      })
     })
 
     it('edit: switching an IAM deployment back sends bedrock_auth api_key and empty role ARN', async () => {
@@ -1805,7 +1824,7 @@ describe('AWS Bedrock IAM authentication', () => {
     it('edit: non-bedrock deployment shows no Authentication select and sends no bedrock fields', async () => {
       const capturedBodies = new Map<string, string>()
       const model = lbModel([
-        { id: 'dep-1', name: 'oa-1', provider: 'openai', base_url: 'https://api.openai.com/v1', weight: 1, priority: 0, is_active: true },
+        { id: 'dep-1', name: 'oa-1', provider: 'openai', base_url: 'https://api.openai.com/v1', weight: 1, priority: 0, is_active: true, has_api_key: true },
       ])
       setupFetchMock(
         [
@@ -2882,6 +2901,7 @@ describe('Functional health probe', () => {
     weight: 1,
     priority: 0,
     is_active: true,
+    has_api_key: true,
     functional_probe: true,
   }
 
