@@ -491,12 +491,13 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 	lic := h.License.Load()
 	// A license can end before the expiry watcher has replaced it. The answer
 	// then reports the ended state from the license itself.
-	ended := !lic.Valid()
+	valid := lic.Valid()
+	ended := !valid
 
 	resp := licenseResponse{
 		Edition:          string(lic.Edition()),
 		Plan:             lic.Plan(),
-		Valid:            lic.Valid(),
+		Valid:            valid,
 		Features:         lic.Features(),
 		MaxOrgs:          lic.MaxOrgs(),
 		MaxTeams:         lic.MaxTeams(),
@@ -570,6 +571,12 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 			seconds++
 		}
 		resp.ExpiresInSeconds = &seconds
+	}
+
+	// The license ran out while the answer was built, so parts of it may
+	// disagree. Build it again: an ended license does not become valid.
+	if valid && !lic.Valid() {
+		return h.GetLicense(c)
 	}
 
 	c.Set(fiber.HeaderCacheControl, "no-store")

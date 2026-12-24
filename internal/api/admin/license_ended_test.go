@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 )
 
 type endedBody struct {
+	Valid            bool   `json:"valid"`
 	Expired          bool   `json:"expired"`
 	ExpiredTrial     bool   `json:"expired_trial"`
 	Trial            bool   `json:"trial"`
@@ -127,5 +129,34 @@ func TestGetLicense_Expiry(t *testing.T) {
 			}
 			check("after the check")
 		})
+	}
+}
+
+// endingLicense is valid when first asked and has ended from then on, like a
+// license that runs out while a request is being answered.
+type endingLicense struct {
+	license.License
+	asked     *atomic.Int32
+	expiresAt time.Time
+}
+
+func (l endingLicense) Valid() bool          { return l.asked.Add(1) == 1 }
+func (l endingLicense) ExpiresAt() time.Time { return l.expiresAt }
+func (l endingLicense) Trial() bool          { return true }
+
+func TestGetLicense_EndsWhileAnswering(t *testing.T) {
+	t.Parallel()
+
+	lic := endingLicense{
+		License:   license.Verify("", false),
+		asked:     &atomic.Int32{},
+		expiresAt: time.Now().Add(-time.Second),
+	}
+	body := getEnded(t, &admin.Handler{License: license.NewHolder(lic)})
+	if body.Valid || !body.Expired || !body.ExpiredTrial || body.Trial {
+		t.Errorf("body = %+v, want an ended trial throughout", body)
+	}
+	if s := body.ExpiresInSeconds; s == nil || *s > 0 {
+		t.Errorf("expires_in_seconds = %v, want 0 or less", s)
 	}
 }
