@@ -1,10 +1,7 @@
-import React from 'react'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { ToastProvider } from '../hooks/useToast'
-import ModelsPage from './ModelsPage'
+import { flush, openCreatePage, openModelPage, renderModels, singleModel } from './testHarness'
 
 // ---------------------------------------------------------------------------
 // Types used in mocks (mirror the production types)
@@ -88,26 +85,8 @@ const MOCK_LICENSE_WITH_FALLBACK = {
 // Render helpers
 // ---------------------------------------------------------------------------
 
-function makeWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false },
-      mutations: { retry: false },
-    },
-  })
-  function Wrapper({ children }: { children: React.ReactNode }) {
-    return (
-      <QueryClientProvider client={queryClient}>
-        <ToastProvider>{children}</ToastProvider>
-      </QueryClientProvider>
-    )
-  }
-  return { queryClient, Wrapper }
-}
-
 function renderModelsPage() {
-  const { Wrapper } = makeWrapper()
-  return render(<ModelsPage />, { wrapper: Wrapper })
+  return renderModels()
 }
 
 // ---------------------------------------------------------------------------
@@ -139,6 +118,10 @@ function setupFetchMock(entries: FetchMockEntry[], capturedRequests?: Map<string
     const method = (init?.method ?? 'GET').toUpperCase()
 
     capturedRequests?.set(`${method}:${url}`, typeof init?.body === 'string' ? init.body : '')
+
+    const list = entries.find((e) => e.method === 'GET' && e.matcher('/api/v1/models?'))?.response
+    const single = singleModel(method, url, list)
+    if (single) return { ok: true, status: 200, json: () => Promise.resolve(single) }
 
     const entry = entries.find(
       (e) =>
@@ -183,7 +166,7 @@ function writes(captured: Map<string, string>): string[] {
 function defaultEntries(licensePayload = MOCK_LICENSE_NO_FALLBACK, modelsPayload = { data: MOCK_MODELS_LIST, has_more: false }): FetchMockEntry[] {
   return [
     {
-      // GET-only models list (no method guard needed here — POST entries placed BEFORE
+      // GET-only models list (no method guard needed here - POST entries placed BEFORE
       // defaultEntries() in the entries array so they match first)
       matcher: (u) => u.includes('/api/v1/models') && !u.includes('/health'),
       method: 'GET',
@@ -201,35 +184,21 @@ function defaultEntries(licensePayload = MOCK_LICENSE_NO_FALLBACK, modelsPayload
 }
 
 // ---------------------------------------------------------------------------
-// Dialog helpers
+// Page helpers
 // ---------------------------------------------------------------------------
 
-/** Opens the "Add Model" dialog via the page header button. */
-async function openCreateDialog() {
-  // The page header button is the first "Add Model" button on the page.
-  const buttons = screen.getAllByRole('button', { name: /add model/i })
-  await userEvent.click(buttons[0])
-  // The dialog moves focus to its first control on the next frame. Wait for that so
-  // typing that follows is not interrupted by a late focus change under load.
-  await waitFor(() => {
-    const dialog = screen.getByRole('dialog')
-    expect(dialog.contains(document.activeElement)).toBe(true)
-  })
+/** The page under test. Select menus and toasts are portalled into the body too. */
+function getPage(): HTMLElement {
+  return document.body
 }
 
-/** Returns the dialog element rendered in the portal. */
-function getDialog(titleText: string | RegExp) {
-  // Dialogs are portalled to document.body. Find by the dialog role or by title text.
-  const heading = screen.getByRole('heading', { name: titleText })
-  // Walk up to the dialog container
-  const dialog = heading.closest('[role="dialog"]')
-  if (!dialog) throw new Error(`Could not find dialog with title matching ${String(titleText)}`)
-  return dialog as HTMLElement
+async function submit(page: HTMLElement, buttonName: string | RegExp) {
+  await userEvent.click(within(page).getByRole('button', { name: buttonName }))
 }
 
-/** Clicks the submit button inside the currently-open dialog. */
-async function submitDialog(dialog: HTMLElement, buttonName: string | RegExp) {
-  await userEvent.click(within(dialog).getByRole('button', { name: buttonName }))
+/** Waits for the deployment card that the list or the page has opened. */
+async function findCard(title: 'New Deployment' | 'Edit Deployment') {
+  return screen.findByRole('group', { name: title })
 }
 
 /**
@@ -277,10 +246,10 @@ function getFallbackCombobox(container: HTMLElement | Document = document): HTML
 }
 
 // ---------------------------------------------------------------------------
-// Tests: CreateModelDialog — without Enterprise license
+// Tests: Create model page - without Enterprise license
 // ---------------------------------------------------------------------------
 
-describe('CreateModelDialog — Fallback Model field', () => {
+describe('Create model page - Fallback Model field', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
@@ -290,12 +259,12 @@ describe('CreateModelDialog — Fallback Model field', () => {
       setupFetchMock(defaultEntries(MOCK_LICENSE_NO_FALLBACK))
       renderModelsPage()
 
-      await openCreateDialog()
+      await openCreatePage()
       await switchToLoadBalancedTab()
 
       // Wait for the models list to load (options depend on it)
       await waitFor(() => {
-        const dialog = getDialog(/add model/i)
+        const dialog = getPage()
         const select = getFallbackCombobox(dialog)
         expect(select).toBeDisabled()
       })
@@ -305,7 +274,7 @@ describe('CreateModelDialog — Fallback Model field', () => {
       setupFetchMock(defaultEntries(MOCK_LICENSE_NO_FALLBACK))
       renderModelsPage()
 
-      await openCreateDialog()
+      await openCreatePage()
       await switchToLoadBalancedTab()
 
       await waitFor(() => {
@@ -329,19 +298,19 @@ describe('CreateModelDialog — Fallback Model field', () => {
       )
       renderModelsPage()
 
-      await openCreateDialog()
+      await openCreatePage()
       await switchToLoadBalancedTab()
 
       // Fill in required field: name
       await userEvent.type(screen.getByRole('textbox', { name: /^name$/i }), 'my-lb-model')
 
-      const dialog = getDialog(/add model/i)
+      const dialog = getPage()
 
       // Load balanced mode requires at least one deployment
       await addMinimalDeployment(dialog)
 
       // Submit
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       await waitFor(() => expect(capturedBodies.has('POST:/api/v1/models')).toBe(true))
 
@@ -354,7 +323,7 @@ describe('CreateModelDialog — Fallback Model field', () => {
   })
 
   // ---------------------------------------------------------------------------
-  // CreateModelDialog — with Enterprise license
+  // Create model page - with Enterprise license
   // ---------------------------------------------------------------------------
 
   describe('with fallback_chains license feature', () => {
@@ -362,11 +331,11 @@ describe('CreateModelDialog — Fallback Model field', () => {
       setupFetchMock(defaultEntries(MOCK_LICENSE_WITH_FALLBACK))
       renderModelsPage()
 
-      await openCreateDialog()
+      await openCreatePage()
       await switchToLoadBalancedTab()
 
       await waitFor(() => {
-        const dialog = getDialog(/add model/i)
+        const dialog = getPage()
         const select = getFallbackCombobox(dialog)
         expect(select).not.toBeDisabled()
       })
@@ -376,7 +345,7 @@ describe('CreateModelDialog — Fallback Model field', () => {
       setupFetchMock(defaultEntries(MOCK_LICENSE_WITH_FALLBACK))
       renderModelsPage()
 
-      await openCreateDialog()
+      await openCreatePage()
       await switchToLoadBalancedTab()
 
       await waitFor(() => {
@@ -388,7 +357,7 @@ describe('CreateModelDialog — Fallback Model field', () => {
       setupFetchMock(defaultEntries(MOCK_LICENSE_WITH_FALLBACK))
       renderModelsPage()
 
-      await openCreateDialog()
+      await openCreatePage()
       await switchToLoadBalancedTab()
 
       // Type a model name so the self-exclusion logic has a value to compare against
@@ -397,7 +366,7 @@ describe('CreateModelDialog — Fallback Model field', () => {
       // Wait for the select to be enabled
       let fallbackSelect: HTMLElement
       await waitFor(() => {
-        const dialog = getDialog(/add model/i)
+        const dialog = getPage()
         fallbackSelect = getFallbackCombobox(dialog)
         expect(fallbackSelect).not.toBeDisabled()
       })
@@ -437,7 +406,7 @@ describe('CreateModelDialog — Fallback Model field', () => {
       )
       renderModelsPage()
 
-      await openCreateDialog()
+      await openCreatePage()
       await switchToLoadBalancedTab()
 
       await userEvent.type(screen.getByRole('textbox', { name: /^name$/i }), 'new-lb')
@@ -445,7 +414,7 @@ describe('CreateModelDialog — Fallback Model field', () => {
       // Wait for and select a fallback model
       let fallbackSelect: HTMLElement
       await waitFor(() => {
-        const dialog = getDialog(/add model/i)
+        const dialog = getPage()
         fallbackSelect = getFallbackCombobox(dialog)
         expect(fallbackSelect).not.toBeDisabled()
       })
@@ -453,13 +422,13 @@ describe('CreateModelDialog — Fallback Model field', () => {
       await userEvent.click(fallbackSelect!)
       await userEvent.click(screen.getByRole('option', { name: 'claude-sonnet' }))
 
-      const dialog = getDialog(/add model/i)
+      const dialog = getPage()
 
       // Load balanced mode requires at least one deployment
       await addMinimalDeployment(dialog)
 
       // Submit
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       await waitFor(() => expect(capturedBodies.has('POST:/api/v1/models')).toBe(true))
 
@@ -483,13 +452,13 @@ describe('CreateModelDialog — Fallback Model field', () => {
       )
       renderModelsPage()
 
-      await openCreateDialog()
+      await openCreatePage()
       await switchToLoadBalancedTab()
 
       await userEvent.type(screen.getByRole('textbox', { name: /^name$/i }), 'new-lb2')
 
       // Wait for the select to be ready but do NOT change it (leave as "None")
-      const dialog = getDialog(/add model/i)
+      const dialog = getPage()
       await waitFor(() => {
         const select = getFallbackCombobox(dialog)
         expect(select).not.toBeDisabled()
@@ -499,7 +468,7 @@ describe('CreateModelDialog — Fallback Model field', () => {
       await addMinimalDeployment(dialog)
 
       // Submit without touching the fallback select
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       await waitFor(() => expect(capturedBodies.has('POST:/api/v1/models')).toBe(true))
 
@@ -511,27 +480,13 @@ describe('CreateModelDialog — Fallback Model field', () => {
 })
 
 // ---------------------------------------------------------------------------
-// Tests: EditModelDialog — Fallback Model field
+// Tests: Model page - Fallback Model field
 // ---------------------------------------------------------------------------
 
-describe('EditModelDialog — Fallback Model field', () => {
+describe('Model page - Fallback Model field', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
-
-  /**
-   * Clicks the "Edit model" button for a given model name.
-   * The edit button has title="Edit model" and lives in the same table row
-   * as the model name text.
-   */
-  async function openEditDialogForModel(modelName: string) {
-    // Wait for the model name to appear in the table
-    const modelNameEl = await screen.findByText(modelName)
-    const row = modelNameEl.closest('tr')
-    if (!row) throw new Error(`Could not find table row for model "${modelName}"`)
-    const editBtn = within(row).getByTitle('Edit model')
-    await userEvent.click(editBtn)
-  }
 
   it('loads existing fallback_model_name into the Select', async () => {
     const modelWithFallback = makeChatModel({ id: 'model-1', name: 'gpt-4o', fallback_model_name: 'claude-sonnet' })
@@ -542,12 +497,10 @@ describe('EditModelDialog — Fallback Model field', () => {
     setupFetchMock(defaultEntries(MOCK_LICENSE_WITH_FALLBACK, modelsData))
     renderModelsPage()
 
-    await openEditDialogForModel('gpt-4o')
+    await openModelPage('gpt-4o')
 
-    // The edit dialog opens — wait for it
-    await waitFor(() => expect(screen.getByRole('heading', { name: /edit model/i })).toBeInTheDocument())
 
-    const dialog = getDialog(/edit model/i)
+    const dialog = getPage()
     const fallbackSelect = getFallbackCombobox(dialog)
 
     // The pre-loaded value should display as 'claude-sonnet'
@@ -574,17 +527,16 @@ describe('EditModelDialog — Fallback Model field', () => {
     )
     renderModelsPage()
 
-    await openEditDialogForModel('gpt-4o')
-    await waitFor(() => expect(screen.getByRole('heading', { name: /edit model/i })).toBeInTheDocument())
+    await openModelPage('gpt-4o')
 
-    const dialog = getDialog(/edit model/i)
+    const dialog = getPage()
     const fallbackSelect = getFallbackCombobox(dialog)
 
     // Change the fallback from claude-sonnet to llama-70b
     await userEvent.click(fallbackSelect)
     await userEvent.click(screen.getByRole('option', { name: 'llama-70b' }))
 
-    await submitDialog(dialog, /save changes/i)
+    await submit(dialog, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-1')).toBe(true))
 
@@ -612,17 +564,16 @@ describe('EditModelDialog — Fallback Model field', () => {
     )
     renderModelsPage()
 
-    await openEditDialogForModel('gpt-4o')
-    await waitFor(() => expect(screen.getByRole('heading', { name: /edit model/i })).toBeInTheDocument())
+    await openModelPage('gpt-4o')
 
-    const dialog = getDialog(/edit model/i)
+    const dialog = getPage()
     const fallbackSelect = getFallbackCombobox(dialog)
 
     // Change to "None" (value='') to clear the existing fallback
     await userEvent.click(fallbackSelect)
     await userEvent.click(screen.getByRole('option', { name: 'None' }))
 
-    await submitDialog(dialog, /save changes/i)
+    await submit(dialog, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-1')).toBe(true))
 
@@ -656,22 +607,21 @@ describe('EditModelDialog — Fallback Model field', () => {
     )
     renderModelsPage()
 
-    await openEditDialogForModel('gpt-4o')
-    await waitFor(() => expect(screen.getByRole('heading', { name: /edit model/i })).toBeInTheDocument())
+    await openModelPage('gpt-4o')
 
-    const dialog = getDialog(/edit model/i)
+    const dialog = getPage()
 
-    // Change the timeout field only — leave fallback untouched
+    // Change the timeout field only - leave fallback untouched
     const timeoutInput = within(dialog).getByRole('textbox', { name: /timeout/i })
     await userEvent.clear(timeoutInput)
     await userEvent.type(timeoutInput, '60s')
 
-    await submitDialog(dialog, /save changes/i)
+    await submit(dialog, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-1')).toBe(true))
 
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-1')!)
-    // fallback_model_name was not changed — must be absent from the diff
+    // fallback_model_name was not changed - must be absent from the diff
     expect(body).not.toHaveProperty('fallback_model_name')
     // The changed field must be present
     expect(body.timeout).toBe('60s')
@@ -702,19 +652,12 @@ describe('AWS Bedrock provider', () => {
     vi.restoreAllMocks()
   })
 
-  async function openEditDialogForModel(modelName: string) {
-    const modelNameEl = await screen.findByText(modelName)
-    const row = modelNameEl.closest('tr')
-    if (!row) throw new Error(`Could not find table row for model "${modelName}"`)
-    await userEvent.click(within(row).getByTitle('Edit model'))
-  }
-
   it('shows region and model ID fields only for bedrock and marks base URL optional', async () => {
     setupFetchMock(defaultEntries())
     renderModelsPage()
 
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
+    await openCreatePage()
+    const dialog = getPage()
     expect(within(dialog).queryByRole('textbox', { name: /aws region/i })).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('textbox', { name: /bedrock model id/i })).not.toBeInTheDocument()
 
@@ -746,8 +689,8 @@ describe('AWS Bedrock provider', () => {
     )
     renderModelsPage()
 
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
+    await openCreatePage()
+    const dialog = getPage()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
     await pickBedrockProvider(dialog)
     await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'abwk-123')
@@ -756,7 +699,7 @@ describe('AWS Bedrock provider', () => {
       within(dialog).getByRole('textbox', { name: /bedrock model id/i }),
       'eu.anthropic.claude-sonnet-4-5-20250929-v1:0',
     )
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     await waitFor(() => expect(capturedBodies.has('POST:/api/v1/models')).toBe(true))
     const body = JSON.parse(capturedBodies.get('POST:/api/v1/models')!)
@@ -781,11 +724,11 @@ describe('AWS Bedrock provider', () => {
     )
     renderModelsPage()
 
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
+    await openCreatePage()
+    const dialog = getPage()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
     await pickBedrockProvider(dialog)
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     expect(await within(dialog).findByText('AWS region is required')).toBeInTheDocument()
     expect(within(dialog).getByText('Bedrock model ID is required')).toBeInTheDocument()
@@ -808,15 +751,15 @@ describe('AWS Bedrock provider', () => {
     )
     renderModelsPage()
 
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
+    await openCreatePage()
+    const dialog = getPage()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'embed-br')
     await userEvent.click(getComboboxByLabel(dialog, 'type'))
     await userEvent.click(screen.getByRole('option', { name: /embedding/i }))
     await pickBedrockProvider(dialog)
     await userEvent.type(within(dialog).getByRole('textbox', { name: /aws region/i }), 'eu-central-1')
     await userEvent.type(within(dialog).getByRole('textbox', { name: /bedrock model id/i }), 'amazon.titan')
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     expect(await within(dialog).findByText('Bedrock supports chat models only')).toBeInTheDocument()
     expect(capturedBodies.has('POST:/api/v1/models')).toBe(false)
@@ -837,8 +780,8 @@ describe('AWS Bedrock provider', () => {
     )
     renderModelsPage()
 
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
+    await openCreatePage()
+    const dialog = getPage()
     await pickBedrockProvider(dialog)
     await userEvent.type(within(dialog).getByRole('textbox', { name: /aws region/i }), 'us-east-1')
     await userEvent.type(within(dialog).getByRole('textbox', { name: /bedrock model id/i }), 'amazon.nova-lite-v1:0')
@@ -870,8 +813,8 @@ describe('AWS Bedrock provider', () => {
     )
     renderModelsPage()
 
-    await openEditDialogForModel('claude-br')
-    const dialog = getDialog(/edit model/i)
+    await openModelPage('claude-br')
+    const dialog = getPage()
     const regionInput = within(dialog).getByRole('textbox', { name: /aws region/i })
     expect(regionInput).toHaveValue('eu-central-1')
     expect(within(dialog).getByRole('textbox', { name: /bedrock model id/i })).toHaveValue(
@@ -880,7 +823,7 @@ describe('AWS Bedrock provider', () => {
 
     await userEvent.clear(regionInput)
     await userEvent.type(regionInput, 'us-east-1')
-    await submitDialog(dialog, /save changes/i)
+    await submit(dialog, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-br')!)
@@ -906,14 +849,14 @@ describe('AWS Bedrock provider', () => {
     )
     renderModelsPage()
 
-    await openEditDialogForModel('claude-br')
-    const dialog = getDialog(/edit model/i)
+    await openModelPage('claude-br')
+    const dialog = getPage()
     const baseUrlInput = within(dialog).getByRole('textbox', { name: /base url/i })
     expect(baseUrlInput).toHaveValue('https://vpce-1.bedrock-runtime.eu-central-1.vpce.amazonaws.com')
 
     await userEvent.click(within(dialog).getByRole('button', { name: /use regional endpoint/i }))
     expect(baseUrlInput).toHaveValue('')
-    await submitDialog(dialog, /save changes/i)
+    await submit(dialog, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-br')!)
@@ -961,25 +904,10 @@ function postModelEntries(extra: FetchMockEntry[] = []): FetchMockEntry[] {
   ]
 }
 
-/** Waits one animation frame so the Dialog's deferred autofocus cannot interrupt typing. */
-function dialogFocused() {
-  return new Promise<void>((resolve) => {
-    requestAnimationFrame(() => resolve())
-  })
-}
-
-/**
- * Renders the page and waits until the initial queries (models and license) have
- * resolved, so later re-renders cannot steal focus from inputs mid-typing.
- */
+/** Renders the list and waits until the models have arrived. */
 async function renderSettled(waitForText?: string) {
   const view = renderModelsPage()
-  await waitFor(() => {
-    const calls = (fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => String(c[0]))
-    expect(calls.some((u) => u.includes('/api/v1/license'))).toBe(true)
-  })
   await screen.findByText(waitForText ?? 'gpt-4o')
-  await new Promise((resolve) => globalThis.setTimeout(resolve, 50))
   return view
 }
 
@@ -988,21 +916,13 @@ describe('AWS Bedrock IAM authentication', () => {
     vi.restoreAllMocks()
   })
 
-  async function openEditDialogForModel(modelName: string) {
-    const modelNameEl = await screen.findByText(modelName)
-    const row = modelNameEl.closest('tr')
-    if (!row) throw new Error(`Could not find table row for model "${modelName}"`)
-    await userEvent.click(within(row).getByTitle('Edit model'))
-  }
-
-  describe('create dialog (single endpoint)', () => {
+  describe('create page (single endpoint)', () => {
     it('defaults the Authentication select to API key and shows the API key input', async () => {
       setupFetchMock(defaultEntries())
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await pickBedrockProvider(dialog)
 
       expect(getComboboxByLabel(dialog, 'authentication')).toHaveTextContent('API key')
@@ -1014,9 +934,8 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(defaultEntries())
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await pickBedrockProvider(dialog)
       await pickAuth(dialog, IAM_LABEL)
 
@@ -1038,15 +957,14 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(postModelEntries(), capturedBodies)
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
       await pickBedrockProvider(dialog)
       await fillBedrockBasics(dialog)
       await pickAuth(dialog, IAM_LABEL)
       await userEvent.type(getRoleArnInput(dialog), 'not-an-arn')
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       expect(await within(dialog).findByText(ARN_ERROR)).toBeInTheDocument()
       expect(capturedBodies.has(MODELS_POST)).toBe(false)
@@ -1057,9 +975,8 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(postModelEntries(), capturedBodies)
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
       await pickBedrockProvider(dialog)
       await fillBedrockBasics(dialog)
@@ -1067,7 +984,7 @@ describe('AWS Bedrock IAM authentication', () => {
       await userEvent.type(getRoleArnInput(dialog), 'not-an-arn')
       await pickAuth(dialog, 'API key')
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'abwk-123')
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
       const body = JSON.parse(capturedBodies.get(MODELS_POST)!)
@@ -1080,19 +997,18 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(postModelEntries(), capturedBodies)
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
       await pickBedrockProvider(dialog)
       await fillBedrockBasics(dialog)
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       expect(await within(dialog).findByText(API_KEY_ERROR)).toBeInTheDocument()
       expect(capturedBodies.has(MODELS_POST)).toBe(false)
 
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'abwk-123')
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
       await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
     })
 
@@ -1101,16 +1017,15 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(postModelEntries(), capturedBodies)
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
       await pickBedrockProvider(dialog)
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'secret-typed-before-switch')
       await fillBedrockBasics(dialog)
       await pickAuth(dialog, IAM_LABEL)
       await userEvent.type(getRoleArnInput(dialog), `  ${VALID_ROLE_ARN}  `)
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
       const body = JSON.parse(capturedBodies.get(MODELS_POST)!)
@@ -1124,14 +1039,13 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(postModelEntries(), capturedBodies)
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
       await pickBedrockProvider(dialog)
       await fillBedrockBasics(dialog)
       await pickAuth(dialog, IAM_LABEL)
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
       const body = JSON.parse(capturedBodies.get(MODELS_POST)!)
@@ -1145,15 +1059,14 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(postModelEntries(), capturedBodies)
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
       await pickBedrockProvider(dialog)
       await fillBedrockBasics(dialog)
       await pickAuth(dialog, IAM_LABEL)
       await userEvent.type(getRoleArnInput(dialog), 'arn:aws-us-gov:iam::123456789012:role/path/team-role')
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
       expect(JSON.parse(capturedBodies.get(MODELS_POST)!).bedrock_role_arn).toBe(
@@ -1166,14 +1079,13 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(postModelEntries(), capturedBodies)
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
       await pickBedrockProvider(dialog)
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'abwk-123')
       await fillBedrockBasics(dialog)
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
       const body = JSON.parse(capturedBodies.get(MODELS_POST)!)
@@ -1197,9 +1109,8 @@ describe('AWS Bedrock IAM authentication', () => {
       )
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await pickBedrockProvider(dialog)
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'should-not-be-sent')
       await fillBedrockBasics(dialog)
@@ -1231,9 +1142,8 @@ describe('AWS Bedrock IAM authentication', () => {
       )
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await pickBedrockProvider(dialog)
       await fillBedrockBasics(dialog)
       await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
@@ -1251,9 +1161,8 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(defaultEntries())
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
 
       expect(within(dialog).queryByText('Authentication')).not.toBeInTheDocument()
       expect(within(dialog).queryByRole('textbox', { name: /role arn/i })).not.toBeInTheDocument()
@@ -1265,13 +1174,12 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(postModelEntries(), capturedBodies)
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-x')
       await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://api.openai.com/v1')
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'sk-test')
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
       const body = JSON.parse(capturedBodies.get(MODELS_POST)!)
@@ -1295,9 +1203,8 @@ describe('AWS Bedrock IAM authentication', () => {
       )
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://api.openai.com/v1')
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'sk-test')
       await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
@@ -1322,19 +1229,18 @@ describe('AWS Bedrock IAM authentication', () => {
       )
       await renderSettled('gpt-oa')
 
-      await openEditDialogForModel('gpt-oa')
-      const dialog = getDialog(/edit model/i)
-      await dialogFocused()
+      await openModelPage('gpt-oa')
+      const dialog = getPage()
       expect(within(dialog).queryByText('Authentication')).not.toBeInTheDocument()
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'sk-new')
-      await submitDialog(dialog, /save changes/i)
+      await submit(dialog, /save changes/i)
 
       await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-oa')).toBe(true))
-      expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-oa')!)).toEqual({ api_key: 'sk-new' })
+      expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-oa')!)).toEqual({ api_key: 'sk-new', provider: 'openai', base_url: 'https://api.openai.com/v1' })
     })
   })
 
-  describe('edit dialog', () => {
+  describe('model page', () => {
     const bedrockBase = {
       id: 'model-br',
       name: 'claude-br',
@@ -1359,13 +1265,12 @@ describe('AWS Bedrock IAM authentication', () => {
       patchSetup(makeChatModel({ ...bedrockBase, bedrock_auth: 'api_key' }), capturedBodies)
       await renderSettled('claude-br')
 
-      await openEditDialogForModel('claude-br')
-      const dialog = getDialog(/edit model/i)
-      await dialogFocused()
+      await openModelPage('claude-br')
+      const dialog = getPage()
       expect(getComboboxByLabel(dialog, 'authentication')).toHaveTextContent('API key')
       await pickAuth(dialog, IAM_LABEL)
       expect(queryApiKey(dialog)).not.toBeInTheDocument()
-      await submitDialog(dialog, /save changes/i)
+      await submit(dialog, /save changes/i)
 
       await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
       expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-br')!)).toEqual({
@@ -1379,13 +1284,12 @@ describe('AWS Bedrock IAM authentication', () => {
       patchSetup(makeChatModel(bedrockBase), capturedBodies)
       await renderSettled('claude-br')
 
-      await openEditDialogForModel('claude-br')
-      const dialog = getDialog(/edit model/i)
-      await dialogFocused()
+      await openModelPage('claude-br')
+      const dialog = getPage()
       expect(getComboboxByLabel(dialog, 'authentication')).toHaveTextContent('API key')
       await pickAuth(dialog, IAM_LABEL)
       await userEvent.type(getRoleArnInput(dialog), VALID_ROLE_ARN)
-      await submitDialog(dialog, /save changes/i)
+      await submit(dialog, /save changes/i)
 
       await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
       expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-br')!)).toEqual({
@@ -1403,15 +1307,14 @@ describe('AWS Bedrock IAM authentication', () => {
       )
       await renderSettled('claude-br')
 
-      await openEditDialogForModel('claude-br')
-      const dialog = getDialog(/edit model/i)
-      await dialogFocused()
+      await openModelPage('claude-br')
+      const dialog = getPage()
       expect(getComboboxByLabel(dialog, 'authentication')).toHaveTextContent(IAM_LABEL)
       expect(getRoleArnInput(dialog)).toHaveValue(VALID_ROLE_ARN)
       expect(queryApiKey(dialog)).not.toBeInTheDocument()
-      await submitDialog(dialog, /save changes/i)
+      // Nothing changed, so the page offers nothing to save.
+      expect(within(dialog).queryByRole('button', { name: /save changes/i })).not.toBeInTheDocument()
 
-      await waitFor(() => expect(screen.queryByRole('heading', { name: /edit model/i })).not.toBeInTheDocument())
       expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(false)
     })
 
@@ -1423,16 +1326,19 @@ describe('AWS Bedrock IAM authentication', () => {
       )
       await renderSettled('claude-br')
 
-      await openEditDialogForModel('claude-br')
-      const dialog = getDialog(/edit model/i)
-      await dialogFocused()
+      await openModelPage('claude-br')
+      const dialog = getPage()
       await pickAuth(dialog, 'API key')
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'new-key')
-      await submitDialog(dialog, /save changes/i)
+      await submit(dialog, /save changes/i)
 
       await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
       expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-br')!)).toEqual({
         api_key: 'new-key',
+        provider: 'bedrock',
+        base_url: '',
+        region: 'eu-central-1',
+        bedrock_model_id: 'amazon.nova-lite-v1:0',
         bedrock_auth: 'api_key',
         bedrock_role_arn: '',
       })
@@ -1443,11 +1349,10 @@ describe('AWS Bedrock IAM authentication', () => {
       patchSetup(makeChatModel({ ...bedrockBase, bedrock_auth: 'iam' }), capturedBodies)
       await renderSettled('claude-br')
 
-      await openEditDialogForModel('claude-br')
-      const dialog = getDialog(/edit model/i)
-      await dialogFocused()
+      await openModelPage('claude-br')
+      const dialog = getPage()
       await pickAuth(dialog, 'API key')
-      await submitDialog(dialog, /save changes/i)
+      await submit(dialog, /save changes/i)
 
       expect(await within(dialog).findByText(API_KEY_ERROR)).toBeInTheDocument()
       expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(false)
@@ -1458,13 +1363,12 @@ describe('AWS Bedrock IAM authentication', () => {
       patchSetup(makeChatModel({ ...bedrockBase, bedrock_auth: 'api_key' }), capturedBodies)
       await renderSettled('claude-br')
 
-      await openEditDialogForModel('claude-br')
-      const dialog = getDialog(/edit model/i)
-      await dialogFocused()
+      await openModelPage('claude-br')
+      const dialog = getPage()
       const region = within(dialog).getByRole('textbox', { name: /aws region/i })
       await userEvent.clear(region)
       await userEvent.type(region, 'us-east-1')
-      await submitDialog(dialog, /save changes/i)
+      await submit(dialog, /save changes/i)
 
       await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
       expect(within(dialog).queryByText(API_KEY_ERROR)).not.toBeInTheDocument()
@@ -1478,11 +1382,10 @@ describe('AWS Bedrock IAM authentication', () => {
       )
       await renderSettled('claude-br')
 
-      await openEditDialogForModel('claude-br')
-      const dialog = getDialog(/edit model/i)
-      await dialogFocused()
+      await openModelPage('claude-br')
+      const dialog = getPage()
       await userEvent.clear(getRoleArnInput(dialog))
-      await submitDialog(dialog, /save changes/i)
+      await submit(dialog, /save changes/i)
 
       await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
       expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-br')!)).toEqual({ bedrock_role_arn: '' })
@@ -1493,11 +1396,10 @@ describe('AWS Bedrock IAM authentication', () => {
       patchSetup(makeChatModel({ ...bedrockBase, bedrock_auth: 'iam' }), capturedBodies)
       await renderSettled('claude-br')
 
-      await openEditDialogForModel('claude-br')
-      const dialog = getDialog(/edit model/i)
-      await dialogFocused()
+      await openModelPage('claude-br')
+      const dialog = getPage()
       await userEvent.type(getRoleArnInput(dialog), 'arn:aws:iam::123:role/short-account')
-      await submitDialog(dialog, /save changes/i)
+      await submit(dialog, /save changes/i)
 
       expect(await within(dialog).findByText(ARN_ERROR)).toBeInTheDocument()
       expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(false)
@@ -1532,9 +1434,8 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(lbEntries())
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await openInlineBedrockForm(dialog)
 
       expect(getComboboxByLabel(dialog, 'authentication')).toHaveTextContent('API key')
@@ -1549,9 +1450,8 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(lbEntries())
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await openInlineBedrockForm(dialog)
       await pickAuth(dialog, IAM_LABEL)
       await userEvent.type(getRoleArnInput(dialog), 'bad-arn')
@@ -1567,15 +1467,14 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(lbEntries(), capturedBodies)
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await openInlineBedrockForm(dialog)
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'typed-then-hidden')
       await pickAuth(dialog, IAM_LABEL)
       await userEvent.type(getRoleArnInput(dialog), `  ${VALID_ROLE_ARN} `)
       await userEvent.click(within(dialog).getByRole('button', { name: /^add$/i }))
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       await waitFor(() => expect(capturedBodies.has(DEPLOYMENTS_POST)).toBe(true))
       const body = JSON.parse(capturedBodies.get(DEPLOYMENTS_POST)!)
@@ -1590,13 +1489,12 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(lbEntries(), capturedBodies)
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await openInlineBedrockForm(dialog)
       await pickAuth(dialog, IAM_LABEL)
       await userEvent.click(within(dialog).getByRole('button', { name: /^add$/i }))
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       await waitFor(() => expect(capturedBodies.has(DEPLOYMENTS_POST)).toBe(true))
       const body = JSON.parse(capturedBodies.get(DEPLOYMENTS_POST)!)
@@ -1609,13 +1507,12 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(lbEntries(), capturedBodies)
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await openInlineBedrockForm(dialog)
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'abwk-1')
       await userEvent.click(within(dialog).getByRole('button', { name: /^add$/i }))
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       await waitFor(() => expect(capturedBodies.has(DEPLOYMENTS_POST)).toBe(true))
       const body = JSON.parse(capturedBodies.get(DEPLOYMENTS_POST)!)
@@ -1629,15 +1526,14 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(lbEntries(), capturedBodies)
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await openInlineBedrockForm(dialog)
       await userEvent.click(within(dialog).getByRole('button', { name: /^add$/i }))
 
       expect(await within(dialog).findByText(API_KEY_ERROR)).toBeInTheDocument()
       expect(within(dialog).getByRole('button', { name: /^add$/i })).toBeInTheDocument()
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
       expect(
         await within(dialog).findByText('At least one deployment is required'),
       ).toBeInTheDocument()
@@ -1649,15 +1545,14 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(lbEntries(), capturedBodies)
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await openInlineBedrockForm(dialog)
       await userEvent.click(within(dialog).getByRole('button', { name: /^add$/i }))
       expect(await within(dialog).findByText(API_KEY_ERROR)).toBeInTheDocument()
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'abwk-1')
       await userEvent.click(within(dialog).getByRole('button', { name: /^add$/i }))
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       await waitFor(() => expect(capturedBodies.has(DEPLOYMENTS_POST)).toBe(true))
       expect(JSON.parse(capturedBodies.get(DEPLOYMENTS_POST)!).api_key).toBe('abwk-1')
@@ -1668,14 +1563,13 @@ describe('AWS Bedrock IAM authentication', () => {
       setupFetchMock(lbEntries(), capturedBodies)
       await renderSettled()
 
-      await openCreateDialog()
-      const dialog = getDialog(/add model/i)
-      await dialogFocused()
+      await openCreatePage()
+      const dialog = getPage()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'lb-oa')
       await switchToLoadBalancedTab()
       await addMinimalDeployment(dialog)
       expect(within(dialog).queryByText('Authentication')).not.toBeInTheDocument()
-      await submitDialog(dialog, /add model/i)
+      await submit(dialog, /add model/i)
 
       await waitFor(() => expect(capturedBodies.has(DEPLOYMENTS_POST)).toBe(true))
       const body = JSON.parse(capturedBodies.get(DEPLOYMENTS_POST)!)
@@ -1684,7 +1578,7 @@ describe('AWS Bedrock IAM authentication', () => {
     })
   })
 
-  describe('deployment dialog', () => {
+  describe('deployment cards of a stored model', () => {
     const lbModel = (deployments: unknown[]) =>
       makeChatModel({ id: 'model-lb', name: 'lb-model', strategy: 'round-robin', deployments } as Partial<MockModelResponse>)
 
@@ -1709,8 +1603,7 @@ describe('AWS Bedrock IAM authentication', () => {
       if (!row) throw new Error('row not found')
       await userEvent.click(within(row).getByRole('button', { name: 'Expand row' }))
       await userEvent.click(await screen.findByTitle('Edit deployment'))
-      const dialog = getDialog(/edit deployment/i)
-      await dialogFocused()
+      const dialog = await findCard('Edit Deployment')
       return dialog
     }
 
@@ -1732,8 +1625,7 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await screen.findByText('lb-model')
       await userEvent.click(screen.getByTitle('Add deployment'))
-      const dialog = getDialog(/add deployment/i)
-      await dialogFocused()
+      const dialog = await findCard('New Deployment')
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'br-1')
       await pickBedrockProvider(dialog)
       expect(getComboboxByLabel(dialog, 'authentication')).toHaveTextContent('API key')
@@ -1742,13 +1634,13 @@ describe('AWS Bedrock IAM authentication', () => {
       expect(queryApiKey(dialog)).not.toBeInTheDocument()
 
       await userEvent.type(getRoleArnInput(dialog), 'nope')
-      await submitDialog(dialog, /add deployment/i)
+      await submit(dialog, /add deployment/i)
       expect(await within(dialog).findByText(ARN_ERROR)).toBeInTheDocument()
       expect(writes(capturedBodies)).toEqual([])
 
       await userEvent.clear(getRoleArnInput(dialog))
       await userEvent.type(getRoleArnInput(dialog), ` ${VALID_ROLE_ARN} `)
-      await submitDialog(dialog, /add deployment/i)
+      await submit(dialog, /add deployment/i)
 
       const key = 'POST:/api/v1/models/model-lb/deployments'
       await waitFor(() => expect(capturedBodies.has(key)).toBe(true))
@@ -1775,18 +1667,17 @@ describe('AWS Bedrock IAM authentication', () => {
       await renderSettled('lb-model')
 
       await userEvent.click(screen.getByTitle('Add deployment'))
-      const dialog = getDialog(/add deployment/i)
-      await dialogFocused()
+      const dialog = await findCard('New Deployment')
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'br-1')
       await pickBedrockProvider(dialog)
       await fillBedrockBasics(dialog)
-      await submitDialog(dialog, /add deployment/i)
+      await submit(dialog, /add deployment/i)
 
       expect(await within(dialog).findByText(API_KEY_ERROR)).toBeInTheDocument()
       expect(writes(capturedBodies)).toEqual([])
 
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'abwk-1')
-      await submitDialog(dialog, /add deployment/i)
+      await submit(dialog, /add deployment/i)
       const key = 'POST:/api/v1/models/model-lb/deployments'
       await waitFor(() => expect(capturedBodies.has(key)).toBe(true))
     })
@@ -1809,13 +1700,12 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await screen.findByText('lb-model')
       await userEvent.click(screen.getByTitle('Add deployment'))
-      const dialog = getDialog(/add deployment/i)
-      await dialogFocused()
+      const dialog = await findCard('New Deployment')
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'br-1')
       await pickBedrockProvider(dialog)
       await fillBedrockBasics(dialog)
       await pickAuth(dialog, IAM_LABEL)
-      await submitDialog(dialog, /add deployment/i)
+      await submit(dialog, /add deployment/i)
 
       const key = 'POST:/api/v1/models/model-lb/deployments'
       await waitFor(() => expect(capturedBodies.has(key)).toBe(true))
@@ -1845,7 +1735,7 @@ describe('AWS Bedrock IAM authentication', () => {
       expect(getComboboxByLabel(dialog, 'authentication')).toHaveTextContent('API key')
       await pickAuth(dialog, IAM_LABEL)
       expect(queryApiKey(dialog)).not.toBeInTheDocument()
-      await submitDialog(dialog, /save changes/i)
+      await submit(dialog, /save deployment/i)
 
       const key = 'PATCH:/api/v1/models/model-lb/deployments/dep-1'
       await waitFor(() => expect(capturedBodies.has(key)).toBe(true))
@@ -1873,12 +1763,16 @@ describe('AWS Bedrock IAM authentication', () => {
       expect(getRoleArnInput(dialog)).toHaveValue(VALID_ROLE_ARN)
       await pickAuth(dialog, 'API key')
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'new-key')
-      await submitDialog(dialog, /save changes/i)
+      await submit(dialog, /save deployment/i)
 
       const key = 'PATCH:/api/v1/models/model-lb/deployments/dep-1'
       await waitFor(() => expect(capturedBodies.has(key)).toBe(true))
       expect(JSON.parse(capturedBodies.get(key)!)).toEqual({
         api_key: 'new-key',
+        provider: 'bedrock',
+        base_url: '',
+        region: 'eu-central-1',
+        bedrock_model_id: 'amazon.nova-lite-v1:0',
         bedrock_auth: 'api_key',
         bedrock_role_arn: '',
       })
@@ -1902,7 +1796,7 @@ describe('AWS Bedrock IAM authentication', () => {
 
       const dialog = await openEditDeployment('lb-model')
       await userEvent.type(getRoleArnInput(dialog), 'arn:aws:s3:::bucket')
-      await submitDialog(dialog, /save changes/i)
+      await submit(dialog, /save deployment/i)
 
       expect(await within(dialog).findByText(ARN_ERROR)).toBeInTheDocument()
       expect(writes(capturedBodies)).toEqual([])
@@ -1929,11 +1823,11 @@ describe('AWS Bedrock IAM authentication', () => {
       const dialog = await openEditDeployment('lb-model')
       expect(within(dialog).queryByText('Authentication')).not.toBeInTheDocument()
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'sk-new')
-      await submitDialog(dialog, /save changes/i)
+      await submit(dialog, /save deployment/i)
 
       const key = 'PATCH:/api/v1/models/model-lb/deployments/dep-1'
       await waitFor(() => expect(capturedBodies.has(key)).toBe(true))
-      expect(JSON.parse(capturedBodies.get(key)!)).toEqual({ api_key: 'sk-new' })
+      expect(JSON.parse(capturedBodies.get(key)!)).toEqual({ api_key: 'sk-new', provider: 'openai', base_url: 'https://api.openai.com/v1' })
     })
   })
 })
@@ -1946,15 +1840,6 @@ describe('Cache price fields', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
-
-  async function openEditDialogForModel(modelName: string) {
-    const modelNameEl = await screen.findByText(modelName)
-    const row = modelNameEl.closest('tr')
-    if (!row) throw new Error(`Could not find table row for model "${modelName}"`)
-    await userEvent.click(within(row).getByTitle('Edit model'))
-    await waitFor(() => expect(screen.getByRole('heading', { name: /edit model/i })).toBeInTheDocument())
-    return getDialog(/edit model/i)
-  }
 
   function editSetup(model: MockModelResponse, capturedBodies: Map<string, string>) {
     setupFetchMock(
@@ -1988,14 +1873,14 @@ describe('Cache price fields', () => {
     )
     renderModelsPage()
     await screen.findByText('gpt-4o')
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
+    await openCreatePage()
+    const dialog = getPage()
     const nameInput = within(dialog).getByRole('textbox', { name: /^name$/i })
     await userEvent.type(nameInput, 'cache-model')
     await waitFor(() => expect(nameInput).toHaveValue('cache-model'))
     await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://api.openai.com/v1')
     await fill(dialog)
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
     await waitFor(() => expect(capturedBodies.has('POST:/api/v1/models')).toBe(true), { timeout: 3000 })
     return JSON.parse(capturedBodies.get('POST:/api/v1/models')!) as Record<string, unknown>
   }
@@ -2019,7 +1904,7 @@ describe('Cache price fields', () => {
     const model = makeChatModel({ cached_input_price_per_1m: 0.3, cache_write_price_per_1m: 3.75 })
     editSetup(model, new Map())
     renderModelsPage()
-    const dialog = await openEditDialogForModel('gpt-4o')
+    const dialog = await openModelPage('gpt-4o')
     expect(within(dialog).getByLabelText(/cached input price/i)).toHaveValue(0.3)
     expect(within(dialog).getByLabelText(/cache write price/i)).toHaveValue(3.75)
   })
@@ -2028,9 +1913,9 @@ describe('Cache price fields', () => {
     const captured = new Map<string, string>()
     editSetup(makeChatModel({ cached_input_price_per_1m: 0.3, cache_write_price_per_1m: 3.75 }), captured)
     renderModelsPage()
-    const dialog = await openEditDialogForModel('gpt-4o')
+    const dialog = await openModelPage('gpt-4o')
     await userEvent.clear(within(dialog).getByLabelText(/cached input price/i))
-    await submitDialog(dialog, /save changes/i)
+    await submit(dialog, /save changes/i)
     await waitFor(() => expect(captured.has('PATCH:/api/v1/models/model-1')).toBe(true))
     const body = JSON.parse(captured.get('PATCH:/api/v1/models/model-1')!)
     expect(body.cached_input_price_per_1m).toBe(0)
@@ -2041,11 +1926,11 @@ describe('Cache price fields', () => {
     const captured = new Map<string, string>()
     editSetup(makeChatModel({ cached_input_price_per_1m: 0.3, timeout: '30s' }), captured)
     renderModelsPage()
-    const dialog = await openEditDialogForModel('gpt-4o')
+    const dialog = await openModelPage('gpt-4o')
     const timeoutInput = within(dialog).getByRole('textbox', { name: /timeout/i })
     await userEvent.clear(timeoutInput)
     await userEvent.type(timeoutInput, '60s')
-    await submitDialog(dialog, /save changes/i)
+    await submit(dialog, /save changes/i)
     await waitFor(() => expect(captured.has('PATCH:/api/v1/models/model-1')).toBe(true))
     const body = JSON.parse(captured.get('PATCH:/api/v1/models/model-1')!)
     expect(body).not.toHaveProperty('cached_input_price_per_1m')
@@ -2092,9 +1977,8 @@ describe('AWS Bedrock endpoint validation', () => {
   async function openBedrockSingle(capturedBodies: Map<string, string>, iam: boolean, region = 'eu-central-1') {
     setupFetchMock(postModelEntries(), capturedBodies)
     await renderSettled()
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
-    await dialogFocused()
+    await openCreatePage()
+    const dialog = getPage()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
     await pickBedrockProvider(dialog)
     await fillBedrockBasics(dialog, region)
@@ -2107,7 +1991,7 @@ describe('AWS Bedrock endpoint validation', () => {
     const capturedBodies = new Map<string, string>()
     const dialog = await openBedrockSingle(capturedBodies, true)
     await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), endpoint)
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     expect(await within(dialog).findByText(ENDPOINT_ERROR)).toBeInTheDocument()
     expect(writes(capturedBodies)).toEqual([])
@@ -2117,7 +2001,7 @@ describe('AWS Bedrock endpoint validation', () => {
     const capturedBodies = new Map<string, string>()
     const dialog = await openBedrockSingle(capturedBodies, true)
     await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), endpoint)
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
     expect(within(dialog).queryByText(ENDPOINT_ERROR)).not.toBeInTheDocument()
@@ -2130,7 +2014,7 @@ describe('AWS Bedrock endpoint validation', () => {
       within(dialog).getByRole('textbox', { name: /base url/i }),
       '  https://bedrock-runtime.eu-central-1.amazonaws.com  ',
     )
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
     expect(JSON.parse(capturedBodies.get(MODELS_POST)!).base_url).toBe('https://bedrock-runtime.eu-central-1.amazonaws.com')
@@ -2139,7 +2023,7 @@ describe('AWS Bedrock endpoint validation', () => {
   it('single create accepts an empty endpoint in IAM mode', async () => {
     const capturedBodies = new Map<string, string>()
     const dialog = await openBedrockSingle(capturedBodies, true)
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
     await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
   })
 
@@ -2147,7 +2031,7 @@ describe('AWS Bedrock endpoint validation', () => {
     const capturedBodies = new Map<string, string>()
     const dialog = await openBedrockSingle(capturedBodies, false)
     await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://proxy.internal.example')
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
     await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
   })
 
@@ -2158,7 +2042,7 @@ describe('AWS Bedrock endpoint validation', () => {
       within(dialog).getByRole('textbox', { name: /base url/i }),
       'https://bedrock-runtime.eu-central-1.amazonaws.com/x?a=b',
     )
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     expect(await within(dialog).findByText(QUERY_ERROR)).toBeInTheDocument()
     expect(writes(capturedBodies)).toEqual([])
@@ -2178,9 +2062,8 @@ describe('AWS Bedrock endpoint validation', () => {
       capturedBodies,
     )
     await renderSettled()
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
-    await dialogFocused()
+    await openCreatePage()
+    const dialog = getPage()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'lb-br')
     await switchToLoadBalancedTab()
 
@@ -2202,7 +2085,12 @@ describe('AWS Bedrock endpoint validation', () => {
     expect(within(dialog).queryByText('br-bad')).not.toBeInTheDocument()
     expect(sentWrites()).toEqual([])
 
-    await submitDialog(dialog, /add model/i)
+    // The rejected card is still open with its input. The model is not added until it is dealt with.
+    await submit(dialog, /add model/i)
+    expect(await within(dialog).findByText('Add or cancel the open deployment first')).toBeInTheDocument()
+    expect(sentWrites()).toEqual([])
+    await userEvent.click(within(within(dialog).getByRole('group', { name: 'New Deployment' })).getByRole('button', { name: 'Cancel' }))
+    await submit(dialog, /add model/i)
     await waitFor(() => expect(sentWrites()).toHaveLength(2))
     expect(sentWrites()).toEqual([MODELS_POST, 'POST:/api/v1/models/new-br/deployments'])
     const bodies = JSON.parse(capturedBodies.get('POST:/api/v1/models/new-br/deployments')!)
@@ -2223,9 +2111,8 @@ describe('AWS Bedrock endpoint validation', () => {
       capturedBodies,
     )
     await renderSettled()
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
-    await dialogFocused()
+    await openCreatePage()
+    const dialog = getPage()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'lb-br')
     await switchToLoadBalancedTab()
     await userEvent.click(within(dialog).getByRole('button', { name: /\+ add deployment/i }))
@@ -2237,7 +2124,7 @@ describe('AWS Bedrock endpoint validation', () => {
     const urls = within(dialog).getAllByRole('textbox', { name: /base url/i })
     await userEvent.type(urls[urls.length - 1], '  https://vpce-0a1b2c.bedrock-runtime.eu-central-1.vpce.amazonaws.com  ')
     await userEvent.click(within(dialog).getByRole('button', { name: /^add$/i }))
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     await waitFor(() => expect(capturedBodies.has('POST:/api/v1/models/new-br/deployments')).toBe(true))
     expect(JSON.parse(capturedBodies.get('POST:/api/v1/models/new-br/deployments')!).base_url).toBe(
@@ -2265,22 +2152,18 @@ describe('AWS Bedrock endpoint validation', () => {
     )
     await renderSettled('claude-br')
 
-    const row = (await screen.findByText('claude-br')).closest('tr')
-    if (!row) throw new Error('row not found')
-    await userEvent.click(within(row).getByTitle('Edit model'))
-    const dialog = getDialog(/edit model/i)
-    await dialogFocused()
+    const dialog = await openModelPage('claude-br')
     await userEvent.type(
       within(dialog).getByRole('textbox', { name: /base url/i }),
       'https://bedrock-runtime.us-east-1.amazonaws.com',
     )
-    await submitDialog(dialog, /save changes/i)
+    await submit(dialog, /save changes/i)
 
     expect(await within(dialog).findByText(ENDPOINT_ERROR)).toBeInTheDocument()
     expect(writes(capturedBodies)).toEqual([])
   })
 
-  it('deployment dialog blocks an execute-api host in IAM mode and sends no POST', async () => {
+  it('deployment card blocks an execute-api host in IAM mode and sends no POST', async () => {
     const capturedBodies = new Map<string, string>()
     const model = makeChatModel({
       id: 'model-lb',
@@ -2302,8 +2185,7 @@ describe('AWS Bedrock endpoint validation', () => {
     await renderSettled('lb-model')
 
     await userEvent.click(screen.getByTitle('Add deployment'))
-    const dialog = getDialog(/add deployment/i)
-    await dialogFocused()
+    const dialog = await findCard('New Deployment')
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'br-1')
     await pickBedrockProvider(dialog)
     await fillBedrockBasics(dialog)
@@ -2312,7 +2194,7 @@ describe('AWS Bedrock endpoint validation', () => {
       within(dialog).getByRole('textbox', { name: /base url/i }),
       'https://abc123.execute-api.eu-central-1.amazonaws.com',
     )
-    await submitDialog(dialog, /add deployment/i)
+    await submit(dialog, /add deployment/i)
 
     expect(await within(dialog).findByText(ENDPOINT_ERROR)).toBeInTheDocument()
     expect(writes(capturedBodies)).toEqual([])
@@ -2338,9 +2220,8 @@ describe('AWS Bedrock validation alignment', () => {
   ) {
     setupFetchMock(postModelEntries(), capturedBodies)
     await renderSettled()
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
-    await dialogFocused()
+    await openCreatePage()
+    const dialog = getPage()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
     await pickBedrockProvider(dialog)
     await fillBedrockBasics(dialog, opts.region ?? 'eu-central-1')
@@ -2357,7 +2238,7 @@ describe('AWS Bedrock validation alignment', () => {
   it('sends an upper-case region lower-cased', async () => {
     const capturedBodies = new Map<string, string>()
     const dialog = await openBedrockCreate(capturedBodies, { iam: true, region: 'EU-CENTRAL-1' })
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
     expect(JSON.parse(capturedBodies.get(MODELS_POST)!).region).toBe('eu-central-1')
@@ -2370,7 +2251,7 @@ describe('AWS Bedrock validation alignment', () => {
       within(dialog).getByRole('textbox', { name: /base url/i }),
       'https://bedrock-runtime.eu-central-1.amazonaws.com',
     )
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
     const body = JSON.parse(capturedBodies.get(MODELS_POST)!)
@@ -2385,7 +2266,7 @@ describe('AWS Bedrock validation alignment', () => {
       within(dialog).getByRole('textbox', { name: /base url/i }),
       'HTTPS://bedrock-runtime.eu-central-1.amazonaws.com',
     )
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
     expect(JSON.parse(capturedBodies.get(MODELS_POST)!).base_url).toBe(
@@ -2396,7 +2277,7 @@ describe('AWS Bedrock validation alignment', () => {
   it('rejects a malformed region inline and sends no request', async () => {
     const capturedBodies = new Map<string, string>()
     const dialog = await openBedrockCreate(capturedBodies, { iam: false, region: 'nowhere' })
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     expect(await within(dialog).findByText(REGION_INVALID_ERROR)).toBeInTheDocument()
     expect(writes(capturedBodies)).toEqual([])
@@ -2408,7 +2289,7 @@ describe('AWS Bedrock validation alignment', () => {
     const capturedBodies = new Map<string, string>()
     const dialog = await openBedrockCreate(capturedBodies, { iam: true })
     await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), endpoint)
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     expect(await within(dialog).findByText(ENDPOINT_ERROR)).toBeInTheDocument()
     expect(writes(capturedBodies)).toEqual([])
@@ -2423,7 +2304,7 @@ describe('AWS Bedrock validation alignment', () => {
     const capturedBodies = new Map<string, string>()
     const dialog = await openBedrockCreate(capturedBodies, { iam })
     await pasteEndpoint(dialog, endpoint)
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     expect(await within(dialog).findByText(CHARS_ERROR)).toBeInTheDocument()
     expect(writes(capturedBodies)).toEqual([])
@@ -2433,7 +2314,7 @@ describe('AWS Bedrock validation alignment', () => {
     const capturedBodies = new Map<string, string>()
     const dialog = await openBedrockCreate(capturedBodies, { iam: false })
     await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'http://proxy.internal.example:8080')
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     await waitFor(() => expect(capturedBodies.has(MODELS_POST)).toBe(true))
     expect(JSON.parse(capturedBodies.get(MODELS_POST)!).base_url).toBe('http://proxy.internal.example:8080')
@@ -2443,7 +2324,7 @@ describe('AWS Bedrock validation alignment', () => {
     const capturedBodies = new Map<string, string>()
     const dialog = await openBedrockCreate(capturedBodies, { iam: false })
     await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'ftp://proxy.internal.example')
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     expect(await within(dialog).findByText(SCHEME_ERROR)).toBeInTheDocument()
     expect(writes(capturedBodies)).toEqual([])
@@ -2474,9 +2355,8 @@ describe('AWS Bedrock Test Connection validation', () => {
       capturedBodies,
     )
     await renderSettled()
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
-    await dialogFocused()
+    await openCreatePage()
+    const dialog = getPage()
     await pickBedrockProvider(dialog)
     await fillBedrockBasics(dialog, region)
     await pickAuth(dialog, IAM_LABEL)
@@ -2539,7 +2419,7 @@ describe('AWS Bedrock Test Connection validation', () => {
 // Tests: load-balanced create rolls back a partly created model
 // ---------------------------------------------------------------------------
 
-describe('CreateModelDialog - load-balanced create rollback', () => {
+describe('Create model page - load-balanced create rollback', () => {
   const NEW_MODEL = '/api/v1/models/new-lb'
   const DEPLOYMENTS = `${NEW_MODEL}/deployments`
   const SERVER_MESSAGE = 'deployment quota exceeded.'
@@ -2623,9 +2503,8 @@ describe('CreateModelDialog - load-balanced create rollback', () => {
   async function fillForm(entries: FetchMockEntry[], deploymentNames: string[] = ['primary', 'secondary']) {
     setupFetchMock(entries)
     await renderSettled()
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
-    await dialogFocused()
+    await openCreatePage()
+    const dialog = getPage()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'my-lb')
     await switchToLoadBalancedTab()
     for (const name of deploymentNames) await addNamedDeployment(dialog, name)
@@ -2634,7 +2513,7 @@ describe('CreateModelDialog - load-balanced create rollback', () => {
 
   async function fillAndSubmit(entries: FetchMockEntry[], deploymentNames?: string[]) {
     const dialog = await fillForm(entries, deploymentNames)
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
     return dialog
   }
 
@@ -2720,7 +2599,7 @@ describe('CreateModelDialog - load-balanced create rollback', () => {
 
     await waitFor(() => expect(sentWrites()).toContain(`DELETE:${DEPLOYMENTS}/dep-1`))
     // Give a premature model DELETE every chance to show up while the deployment DELETE is unresolved.
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await flush()
     expect(sentWrites()).not.toContain(`DELETE:${NEW_MODEL}`)
 
     gate.release()
@@ -2728,26 +2607,21 @@ describe('CreateModelDialog - load-balanced create rollback', () => {
     expect(await screen.findByText(`${SERVER_MESSAGE} Nothing was saved.`)).toBeInTheDocument()
   })
 
-  it('ignores Escape, the backdrop and the X button while a rollback DELETE is pending', async () => {
+  it('keeps the page locked while a rollback DELETE is pending', async () => {
     const gate = deferred()
     const dialog = await fillAndSubmit(rollbackEntries({ failDeployment: 'secondary', deleteModelGate: gate.promise }))
     await waitFor(() => expect(sentWrites()).toContain(`DELETE:${NEW_MODEL}`))
 
-    await userEvent.keyboard('{Escape}')
-    fireEvent.mouseDown(dialog.parentElement as HTMLElement)
-    await userEvent.click(within(dialog).getByRole('button', { name: /close/i }))
-    await userEvent.click(within(dialog).getByRole('button', { name: /cancel/i }))
-
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: /cancel/i })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: /add model/i })).toBeDisabled()
+    expect(within(dialog).getByRole('textbox', { name: /^name$/i })).toBeDisabled()
     expect(within(dialog).getByRole('tab', { name: /single endpoint/i })).toBeDisabled()
     for (const remove of within(dialog).getAllByTitle('Remove deployment')) expect(remove).toBeDisabled()
 
     gate.release()
     expect(await screen.findByText(`${SERVER_MESSAGE} Nothing was saved.`)).toBeInTheDocument()
     expectDialogKeptValues(dialog)
-
-    await userEvent.keyboard('{Escape}')
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(within(dialog).getByRole('button', { name: /cancel/i })).toBeEnabled()
   })
 
   it('sends only one model POST when the submit button is clicked twice while saving', async () => {
@@ -2767,7 +2641,7 @@ describe('CreateModelDialog - load-balanced create rollback', () => {
     const dialog = await fillAndSubmit(rollbackEntries({ failDeployment: 'secondary' }))
     expect(await screen.findByText(`${SERVER_MESSAGE} Nothing was saved.`)).toBeInTheDocument()
 
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     await waitFor(() => expect(sentWrites().filter((w) => w === 'POST:/api/v1/models')).toHaveLength(2))
     await waitFor(() => expect(sentWrites().filter((w) => w === `DELETE:${NEW_MODEL}`)).toHaveLength(2))
@@ -2777,13 +2651,6 @@ describe('CreateModelDialog - load-balanced create rollback', () => {
 // ---------------------------------------------------------------------------
 // Tests: Drop parameters
 // ---------------------------------------------------------------------------
-
-async function openEditDialogForModel(modelName: string) {
-  const modelNameEl = await screen.findByText(modelName)
-  const row = modelNameEl.closest('tr')
-  if (!row) throw new Error(`Could not find table row for model "${modelName}"`)
-  await userEvent.click(within(row).getByTitle('Edit model'))
-}
 
 describe('Drop parameters', () => {
   beforeEach(() => {
@@ -2804,20 +2671,20 @@ describe('Drop parameters', () => {
       capturedBodies,
     )
     renderModelsPage()
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
+    await openCreatePage()
+    const dialog = getPage()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-x')
     await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://api.example.com/v1')
     await userEvent.click(within(dialog).getByRole('button', { name: 'temperature' }))
     await userEvent.click(within(dialog).getByRole('button', { name: 'top_p' }))
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     await waitFor(() => expect(capturedBodies.has('POST:/api/v1/models')).toBe(true))
     const body = JSON.parse(capturedBodies.get('POST:/api/v1/models')!)
     expect(body.drop_params).toEqual(['temperature', 'top_p'])
   })
 
-  it('reopening the create dialog after cancel shows no chips and omits drop_params', async () => {
+  it('reopening the create page after cancel shows no chips and omits drop_params', async () => {
     const capturedBodies = new Map<string, string>()
     setupFetchMock(
       [
@@ -2831,20 +2698,23 @@ describe('Drop parameters', () => {
       capturedBodies,
     )
     renderModelsPage()
-    await openCreateDialog()
-    let dialog = getDialog(/add model/i)
+    await openCreatePage()
+    let dialog = getPage()
     await userEvent.click(within(dialog).getByRole('button', { name: 'temperature' }))
     expect(within(dialog).getByRole('button', { name: 'temperature' })).toHaveAttribute('aria-pressed', 'true')
     await userEvent.click(within(dialog).getByRole('button', { name: /cancel/i }))
+    // The form was edited, so leaving it asks first.
+    await userEvent.click(await screen.findByRole('button', { name: 'Discard changes' }))
 
-    await openCreateDialog()
-    dialog = getDialog(/add model/i)
+
+    await openCreatePage()
+    dialog = getPage()
     expect(within(dialog).queryAllByRole('button', { pressed: true })).toHaveLength(0)
     expect(within(dialog).getByRole('button', { name: 'temperature' })).toHaveAttribute('aria-pressed', 'false')
 
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-y')
     await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://api.example.com/v1')
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     await waitFor(() => expect(capturedBodies.has('POST:/api/v1/models')).toBe(true))
     const body = JSON.parse(capturedBodies.get('POST:/api/v1/models')!)
@@ -2862,11 +2732,11 @@ describe('Drop parameters', () => {
       capturedBodies,
     )
     renderModelsPage()
-    await openEditDialogForModel('gpt-4o')
-    const dialog = getDialog(/edit model/i)
+    await openModelPage('gpt-4o')
+    const dialog = getPage()
     await userEvent.click(within(dialog).getByRole('button', { name: 'temperature' }))
     await userEvent.click(within(dialog).getByRole('button', { name: 'top_k' }))
-    await submitDialog(dialog, /save changes/i)
+    await submit(dialog, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-1')).toBe(true))
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-1')!)
@@ -2884,12 +2754,12 @@ describe('Drop parameters', () => {
       capturedBodies,
     )
     renderModelsPage()
-    await openEditDialogForModel('gpt-4o')
-    const dialog = getDialog(/edit model/i)
+    await openModelPage('gpt-4o')
+    const dialog = getPage()
     const timeoutInput = within(dialog).getByRole('textbox', { name: /timeout/i })
     await userEvent.clear(timeoutInput)
     await userEvent.type(timeoutInput, '60s')
-    await submitDialog(dialog, /save changes/i)
+    await submit(dialog, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-1')).toBe(true))
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-1')!)
@@ -2914,9 +2784,7 @@ describe('Functional health probe', () => {
   }
 
   async function openEdit(modelName: string) {
-    await openEditDialogForModel(modelName)
-    await waitFor(() => expect(screen.getByRole('heading', { name: /edit model/i })).toBeInTheDocument())
-    return getDialog(/edit model/i)
+    return openModelPage(modelName)
   }
 
   function editSetup(model: MockModelResponse, captured: Map<string, string>) {
@@ -2947,13 +2815,13 @@ describe('Functional health probe', () => {
     )
     renderModelsPage()
     await screen.findByText('gpt-4o')
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
+    await openCreatePage()
+    const dialog = getPage()
     const nameInput = within(dialog).getByRole('textbox', { name: /^name$/i })
     await userEvent.type(nameInput, 'probe-model')
     await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://api.openai.com/v1')
     if (optionName) await pickProbe(dialog, optionName)
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
     await waitFor(() => expect(captured.has('POST:/api/v1/models')).toBe(true), { timeout: 3000 })
     return JSON.parse(captured.get('POST:/api/v1/models')!) as Record<string, unknown>
   }
@@ -2977,7 +2845,7 @@ describe('Functional health probe', () => {
     const dialog = await openEdit('gpt-4o')
     expect(getComboboxByLabel(dialog, PROBE_LABEL)).toHaveTextContent('Off')
     await pickProbe(dialog, '^default')
-    await submitDialog(dialog, /save changes/i)
+    await submit(dialog, /save changes/i)
     await waitFor(() => expect(captured.has('PATCH:/api/v1/models/model-1')).toBe(true))
     const body = JSON.parse(captured.get('PATCH:/api/v1/models/model-1')!)
     expect(body.functional_probe).toBeNull()
@@ -2989,7 +2857,7 @@ describe('Functional health probe', () => {
     renderModelsPage()
     const dialog = await openEdit('gpt-4o')
     await pickProbe(dialog, '^off')
-    await submitDialog(dialog, /save changes/i)
+    await submit(dialog, /save changes/i)
     await waitFor(() => expect(captured.has('PATCH:/api/v1/models/model-1')).toBe(true))
     expect(JSON.parse(captured.get('PATCH:/api/v1/models/model-1')!).functional_probe).toBe(false)
   })
@@ -3001,7 +2869,7 @@ describe('Functional health probe', () => {
     const dialog = await openEdit('gpt-4o')
     const timeoutInput = within(dialog).getByRole('textbox', { name: /timeout/i })
     await userEvent.type(timeoutInput, '60s')
-    await submitDialog(dialog, /save changes/i)
+    await submit(dialog, /save changes/i)
     await waitFor(() => expect(captured.has('PATCH:/api/v1/models/model-1')).toBe(true))
     expect(JSON.parse(captured.get('PATCH:/api/v1/models/model-1')!)).not.toHaveProperty('functional_probe')
   })
@@ -3044,9 +2912,8 @@ describe('Functional health probe', () => {
     )
     await renderSettled()
 
-    await openCreateDialog()
-    const dialog = getDialog(/add model/i)
-    await dialogFocused()
+    await openCreatePage()
+    const dialog = getPage()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'lb-br')
     await switchToLoadBalancedTab()
     await userEvent.click(within(dialog).getByRole('button', { name: /\+ add deployment/i }))
@@ -3066,31 +2933,30 @@ describe('Functional health probe', () => {
     await userEvent.click(inlineBox)
     await userEvent.click(await screen.findByRole('option', { name: /^off/i }))
     await userEvent.click(within(dialog).getByRole('button', { name: /^add$/i }))
-    await submitDialog(dialog, /add model/i)
+    await submit(dialog, /add model/i)
 
     const key = 'POST:/api/v1/models/new-br/deployments'
     await waitFor(() => expect(captured.has(key)).toBe(true))
     expect(JSON.parse(captured.get(key)!).functional_probe).toBe(false)
   })
 
-  it('deployment dialog sends the choice on add', async () => {
+  it('deployment card sends the choice on add', async () => {
     const captured = new Map<string, string>()
     lbSetup([], captured)
     await renderSettled('lb-model')
 
     await userEvent.click(await screen.findByTitle('Add deployment'))
-    const dialog = getDialog(/add deployment/i)
-    await dialogFocused()
+    const dialog = await findCard('New Deployment')
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'd2')
     await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://api.openai.com/v1')
     await pickProbe(dialog, '^off')
-    await submitDialog(dialog, /add deployment/i)
+    await submit(dialog, /add deployment/i)
     const key = 'POST:/api/v1/models/model-lb/deployments'
     await waitFor(() => expect(captured.has(key)).toBe(true))
     expect(JSON.parse(captured.get(key)!).functional_probe).toBe(false)
   })
 
-  it('deployment dialog preloads the value and sends null to clear on edit', async () => {
+  it('deployment card preloads the value and sends null to clear on edit', async () => {
     const captured = new Map<string, string>()
     lbSetup([probeDep], captured)
     await renderSettled('lb-model')
@@ -3099,11 +2965,10 @@ describe('Functional health probe', () => {
     if (!row) throw new Error('row not found')
     await userEvent.click(within(row).getByRole('button', { name: 'Expand row' }))
     await userEvent.click(await screen.findByTitle('Edit deployment'))
-    const dialog = getDialog(/edit deployment/i)
-    await dialogFocused()
+    const dialog = await findCard('Edit Deployment')
     expect(getComboboxByLabel(dialog, PROBE_LABEL)).toHaveTextContent('On')
     await pickProbe(dialog, '^default')
-    await submitDialog(dialog, /save changes/i)
+    await submit(dialog, /save deployment/i)
     const key = 'PATCH:/api/v1/models/model-lb/deployments/dep-1'
     await waitFor(() => expect(captured.has(key)).toBe(true))
     expect(JSON.parse(captured.get(key)!).functional_probe).toBeNull()
