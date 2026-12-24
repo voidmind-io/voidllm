@@ -3,15 +3,19 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MeTeam } from '../../hooks/useMe'
-import { createForm, keyPage, renderKeys } from './testHarness'
-import { makeKey, MEMBER, ORG_ADMIN, serve, type FakeServer } from './testServer'
+import { createForm, flush, keyPage, renderKeys } from './testHarness'
+import { makeKey, MEMBER, ORG_ADMIN, serve, SYSTEM_ADMIN, type FakeServer } from './testServer'
 
 afterEach(() => {
   vi.unstubAllGlobals()
   localStorage.clear()
 })
 
-const HINT = 'The model rules and limits of this team apply to the key.'
+const HINT =
+  'The model rules and limits of this team apply to the key. The key stops working when you leave the team or the team is deleted.'
+const CHANGED = 'Your teams have changed. Check the team and click Create Key again.'
+const BLOCKS = "The team's model rules can block models selected here."
+const createButton = () => screen.getByRole('button', { name: /create key$/i })
 const ONE: MeTeam = { team_id: 'team-1', name: 'One', role: 'member' }
 const TWO: MeTeam = { team_id: 'team-2', name: 'Two', role: 'team_admin' }
 const THREE: MeTeam = { team_id: 'team-3', name: 'Three', role: 'member' }
@@ -23,7 +27,20 @@ const VISIBLE = [
 
 const inTeams = (...teams: MeTeam[]) => ({ ...MEMBER, teams })
 const picker = () => screen.queryByRole('combobox', { name: /^team$/i })
-const submit = () => userEvent.click(screen.getByRole('button', { name: 'Create Key' }))
+const submit = () => userEvent.click(createButton())
+const noTeamShown = () => {
+  expect(picker()).not.toBeInTheDocument()
+  expect(screen.queryByText('Team')).not.toBeInTheDocument()
+  expect(screen.queryByText(HINT)).not.toBeInTheDocument()
+}
+/** A reply that waits until the test sends it. */
+function held() {
+  let send: () => void = () => undefined
+  const sent = new Promise<undefined>((resolve) => {
+    send = () => resolve(undefined)
+  })
+  return { sent, send }
+}
 
 async function choose(select: RegExp, option: string) {
   await userEvent.click(screen.getByRole('combobox', { name: select }))
@@ -115,10 +132,17 @@ describe('the team of a new user key', () => {
 describe('a membership that ends before saving', () => {
   /** Refuses the first creation, after the caller's teams have become these. */
   function endMembership(server: FakeServer, ...teams: MeTeam[]) {
+    refuseOnce(server, 403, REFUSAL, inTeams(...teams))
+  }
+
+  const REFUSAL = 'you are not a member of the specified team'
+
+  /** The membership ends between the check of the account and the creation. */
+  function refuseOnce(server: FakeServer, status: number, message: string, after: FakeServer['me']) {
     server.intercept = (r) => {
       if (r.method !== 'POST' || server.sent('POST').length > 1) return undefined
-      server.me = inTeams(...teams)
-      return { status: 400, body: { error: { message: 'user is not a member of the specified team' } } }
+      server.me = after
+      return { status, body: { error: { message } } }
     }
   }
 
@@ -129,7 +153,7 @@ describe('a membership that ends before saving', () => {
     await choose(/^team$/i, 'Two')
     await submit()
     expect(await screen.findByText('You are no longer a member of Two. Choose another team.')).toBeInTheDocument()
-    expect(screen.getByText('user is not a member of the specified team')).toBeInTheDocument()
+    expect(screen.getByText(REFUSAL)).toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: /^name$/i })).toHaveValue('Mine')
     expect(picker()).toHaveTextContent('Select a team...')
     await submit()
@@ -160,9 +184,178 @@ describe('a membership that ends before saving', () => {
     expect(await screen.findByText('You are no longer a member of One.')).toBeInTheDocument()
     await submit()
     expect(server.sent('POST')).toHaveLength(1)
+    expect(screen.getByText('Without a team, its model rules and limits do not apply to the key.')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Continue without a team' }))
+    await flush()
+    expect(server.sent('POST')).toHaveLength(1)
+    noTeamShown()
+    expect(screen.queryByRole('button', { name: 'Continue without a team' })).not.toBeInTheDocument()
     await submit()
     expect(await sentBody(server, 1)).toEqual(BASE)
+  })
+
+  it.each([
+    ['not being a member, as an org admin', 400, 'user is not a member of the specified team'],
+    ['a deleted team', 400, 'team not found'],
+  ])('is handled the same after a refusal for %s', async (_, status, message) => {
+    const admin = { ...ORG_ADMIN, teams: [ONE] }
+    const server = serve({ me: admin })
+    refuseOnce(server, status, message, ORG_ADMIN)
+    await openForm()
+    await submit()
+    expect(await screen.findByText('You are no longer a member of One.')).toBeInTheDocument()
+    expect(screen.getByText(message)).toBeInTheDocument()
+    await submit()
+    expect(server.sent('POST')).toHaveLength(1)
+  })
+
+  it('keeps Create blocked until the account has been read again', async () => {
+    const server = serve({ me: inTeams(ONE) })
+    const reply = held()
+    server.intercept = (r) => {
+      if (r.path === '/me' && server.sent('POST').length === 1) return reply.sent
+      if (r.method !== 'POST') return undefined
+      server.me = inTeams()
+      return { status: 403, body: { error: { message: REFUSAL } } }
+    }
+    await openForm()
+    await submit()
+    expect(await screen.findByText(REFUSAL)).toBeInTheDocument()
+    expect(createButton()).toBeDisabled()
+    await submit()
+    expect(server.sent('POST')).toHaveLength(1)
+    reply.send()
+    expect(await screen.findByText('You are no longer a member of One.')).toBeInTheDocument()
+    expect(createButton()).toBeEnabled()
+  })
+
+  it('never takes a team again after continuing without one', async () => {
+    const server = serve({ me: inTeams(ONE) })
+    endMembership(server)
+    await openForm()
+    await submit()
+    await userEvent.click(await screen.findByRole('button', { name: 'Continue without a team' }))
+    server.me = inTeams(TWO)
+    await submit()
+    expect(await screen.findByText(CHANGED)).toBeInTheDocument()
+    expect(picker()).toHaveTextContent('No team')
+    expect(screen.queryByText(HINT)).not.toBeInTheDocument()
+    await submit()
+    expect(await sentBody(server, 1)).toEqual(BASE)
+  })
+})
+
+describe('the check before a user key is created', () => {
+  it.each([
+    ['joined the first team', [], [ONE], { team_id: 'team-1' }],
+    ['joined a second team', [ONE], [ONE, TWO], { team_id: 'team-1' }],
+    ['left one of two teams', [ONE, TWO], [TWO], { team_id: 'team-2' }],
+  ])('waits for another click after the caller %s', async (_, before, after, team) => {
+    const server = serve({ me: inTeams(...before) })
+    await openForm()
+    if (before.length > 1) await choose(/^team$/i, 'Two')
+    server.me = inTeams(...after)
+    await submit()
+    expect(await screen.findByText(CHANGED)).toBeInTheDocument()
+    expect(screen.getByText(HINT)).toBeInTheDocument()
+    expect(server.sent('POST')).toHaveLength(0)
+    await submit()
+    expect(await sentBody(server)).toEqual({ ...BASE, ...team })
+  })
+
+  it('has a team chosen when there are suddenly several', async () => {
+    const server = serve()
+    await openForm()
+    server.me = inTeams(ONE, TWO)
+    await submit()
+    expect(await screen.findByText(CHANGED)).toBeInTheDocument()
+    expect(screen.getByText('Select a team for this key')).toBeInTheDocument()
+    await submit()
+    expect(server.sent('POST')).toHaveLength(0)
+    await choose(/^team$/i, 'One')
+    await submit()
+    expect(await sentBody(server)).toEqual({ ...BASE, team_id: 'team-1' })
+  })
+
+  it('locks the form and sends one request for two clicks', async () => {
+    const server = serve({ me: inTeams(ONE) })
+    await openForm()
+    const reply = held()
+    server.intercept = (r) => (r.path === '/me' ? reply.sent : undefined)
+    const before = server.sent('GET', '/me').length
+    await userEvent.dblClick(createButton())
+    expect(createButton()).toBeDisabled()
+    expect(screen.getByRole('textbox', { name: /^name$/i })).toBeDisabled()
+    expect(server.sent('POST')).toHaveLength(0)
+    reply.send()
+    expect(await sentBody(server)).toEqual({ ...BASE, team_id: 'team-1' })
+    await flush()
+    expect(server.sent('POST')).toHaveLength(1)
+    expect(server.sent('GET', '/me')).toHaveLength(before + 1)
+  })
+
+  it('creates nothing when the role has changed, and says so', async () => {
+    const server = serve({ me: ORG_ADMIN })
+    await openForm()
+    server.me = { ...MEMBER, id: 'user-admin' }
+    await submit()
+    expect(await screen.findByText(/your role or organization has changed/)).toBeInTheDocument()
+    expect(server.sent('POST')).toHaveLength(0)
+  })
+
+  it('creates nothing when the account cannot be read, and keeps the input', async () => {
+    const server = serve({ me: inTeams(ONE) })
+    await openForm()
+    server.intercept = (r) =>
+      r.path === '/me' ? { status: 500, body: { error: { message: 'database is down' } } } : undefined
+    await submit()
+    expect(
+      await screen.findByText('The key was not created: your account could not be checked. database is down'),
+    ).toBeInTheDocument()
+    expect(server.sent('POST')).toHaveLength(0)
+    expect(screen.getByRole('textbox', { name: /^name$/i })).toHaveValue('Mine')
+    server.intercept = () => undefined
+    await submit()
+    expect(await sentBody(server)).toEqual({ ...BASE, team_id: 'team-1' })
+  })
+
+  it('reads the account again when the page opens, and shows the new team name', async () => {
+    const server = serve({ me: inTeams(ONE) })
+    const { queryClient } = renderKeys('/keys/new')
+    queryClient.setQueryData(['me'], inTeams({ ...ONE, name: 'Old name' }))
+    await createForm()
+    expect(screen.getByText('One')).toBeInTheDocument()
+    expect(server.sent('GET', '/me')).not.toHaveLength(0)
+  })
+
+  it('leaves the team list to org admins', async () => {
+    const server = serve({ me: inTeams(ONE, TWO) })
+    await openForm()
+    await flush()
+    expect(server.sent('GET', '/orgs/org-1/teams')).toHaveLength(0)
+  })
+
+  it('shows a system admin without teams none and sends none', async () => {
+    const server = serve({ me: SYSTEM_ADMIN, teams: VISIBLE })
+    await openForm()
+    noTeamShown()
+    await submit()
+    expect(await sentBody(server)).toEqual({ ...BASE, user_id: 'user-root' })
+  })
+})
+
+describe('restricting the models of a key with a team', () => {
+  it('says that the team can block them, once a team is chosen', async () => {
+    serve({ me: { ...ORG_ADMIN, teams: [ONE, TWO] }, teams: VISIBLE })
+    await openForm()
+    await userEvent.click(screen.getByRole('switch', { name: /restrict models/i }))
+    expect(screen.queryByText(BLOCKS)).not.toBeInTheDocument()
+    await choose(/^team$/i, 'One')
+    expect(screen.getByText(BLOCKS)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('tab', { name: 'Team Key' }))
+    expect(screen.queryByText(BLOCKS)).not.toBeInTheDocument()
+    await choose(/^team$/i, 'Three')
+    expect(screen.getByText(BLOCKS)).toBeInTheDocument()
   })
 })
 
@@ -194,6 +387,21 @@ describe('the team of an existing key', () => {
     serve({ keys: [makeKey({ team_id: '0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee' })] })
     renderKeys('/keys/key-1')
     await keyPage()
-    expect(await screen.findByText('0190aaaa…')).toBeInTheDocument()
+    const label = await screen.findByText('0190aaaa… (not available to you)')
+    expect(label).toHaveAttribute('title', '0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee')
+  })
+
+  it('says so when the names cannot be loaded', async () => {
+    const server = serve({ keys })
+    server.intercept = (r) => (r.path === '/orgs/org-1/teams' ? { status: 500 } : undefined)
+    renderKeys()
+    expect(await screen.findByText('team-1 (name not loaded)')).toHaveAttribute('title', 'team-1')
+  })
+
+  it('is found beyond the first page of teams', async () => {
+    const teams = Array.from({ length: 101 }, (_, i) => ({ id: `t-${i}`, name: `Team number ${i}` }))
+    serve({ keys: [makeKey({ team_id: 't-100' })], teams })
+    renderKeys()
+    expect(await screen.findByText('Team number 100')).toHaveAttribute('title', 'Team number 100')
   })
 })

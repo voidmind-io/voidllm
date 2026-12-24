@@ -149,6 +149,8 @@ export interface CreateContext {
   ownTeams: MeTeam[]
   /** The team the form showed or had chosen for a user key, even if the caller has left it since. */
   userTeam: MeTeam | null
+  /** The caller chose to create the user key without a team. */
+  noTeam: boolean
 }
 
 export interface CreateErrors {
@@ -158,19 +160,24 @@ export interface CreateErrors {
   models?: string
 }
 
+/** Whether both answers name the same teams; their names and roles may differ. */
+export function sameTeams(a: MeTeam[], b: MeTeam[]): boolean {
+  return a.length === b.length && a.every((team) => b.some((other) => other.team_id === team.team_id))
+}
+
 /** Whether the caller has left the team chosen for a user key. */
 export function userTeamLost({ ownTeams, userTeam }: Pick<CreateContext, 'ownTeams' | 'userTeam'>): boolean {
   return userTeam !== null && !ownTeams.some((t) => t.team_id === userTeam.team_id)
 }
 
 export function validateCreate(values: CreateValues, context: CreateContext): CreateErrors {
-  const { orgAdmin, userId, ownTeams, userTeam } = context
+  const { orgAdmin, userId, ownTeams, userTeam, noTeam } = context
   const errors: CreateErrors = {}
   if (!values.name.trim()) errors.name = 'Name is required'
   if (values.keyType === 'user_key') {
     if (userTeamLost(context)) {
       errors.team = `You are no longer a member of ${userTeam?.name}.${ownTeams.length > 0 ? ' Choose another team.' : ''}`
-    } else if (ownTeams.length > 1 && !userTeam) {
+    } else if (ownTeams.length > 1 && !userTeam && !noTeam) {
       errors.team = 'Select a team for this key'
     }
   }

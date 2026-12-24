@@ -98,12 +98,16 @@ export default function KeysListPage() {
     {
       key: 'team',
       header: 'Team',
-      render: (row) =>
-        row.team_id ? (
-          <span className="text-text-secondary">{teamName(row.team_id)}</span>
-        ) : (
-          <span className="text-text-tertiary">-</span>
-        ),
+      className: 'max-lg:hidden',
+      render: (row) => {
+        if (!row.team_id) return <span className="text-text-tertiary">-</span>
+        const { label, title } = teamName(row.team_id)
+        return (
+          <span className="block max-w-48 truncate text-text-secondary" title={title}>
+            {label}
+          </span>
+        )
+      },
     },
     {
       key: 'expires_at',

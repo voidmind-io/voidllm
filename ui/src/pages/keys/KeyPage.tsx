@@ -306,7 +306,9 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
       }
     >
       <Anchor id="general" title={editable ? 'General' : 'Details'}>
-        {base.team_id && <ReadOnlyValue label="Team" value={teamName(base.team_id)} />}
+        {base.team_id && (
+          <ReadOnlyValue label="Team" value={teamName(base.team_id).label} title={teamName(base.team_id).title} />
+        )}
         {editable ? (
           <>
             <Input
