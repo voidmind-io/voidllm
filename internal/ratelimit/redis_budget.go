@@ -92,6 +92,25 @@ type dirtyKey struct {
 	dayStart int64
 }
 
+// sharedKey names one shared counter of a scope.
+type sharedKey struct {
+	scope         string
+	monthly, cost bool
+}
+
+// sharedSum is a sum read from Redis and the start of the window it counts.
+type sharedSum struct {
+	start, value int64
+}
+
+// windowStart returns the start of the daily or monthly window of w.
+func windowStart(w budgetWindows, monthly bool) int64 {
+	if monthly {
+		return w.monthStart.Unix()
+	}
+	return w.dayStart.Unix()
+}
+
 // dirtyEntry holds the windows a dirtyKey refers to and the highest totals
 // seen for them. Totals only grow within a window, so the highest is the
 // latest.
@@ -143,15 +162,15 @@ func maxWindowUsage(a, b WindowUsage) WindowUsage {
 //
 // A counter with a permit (see SetPermit) can lose Redis while Redis works
 // fine. So that the usage of other instances does not vanish from its checks
-// before the database view holds it, a shared sum it once read stays a lower
-// bound of its scope until the window ends.
+// before the database view holds it, it uses the shared sums it last read,
+// until their windows end, while the permit is missing.
 //
 // Check reads only the counters of budgets that are actually set, summed on
 // the server in one round trip, and makes no Redis call for a request without
 // budgets. Each budget is evaluated against the largest of the shared sum,
 // the shadow value and the refreshed database view (below). When Redis
-// fails, the check is decided on the local values alone (and that lower bound):
-// neither fail-open nor fail-closed. While degraded, one
+// fails, the check is decided on the two local values alone: neither
+// fail-open nor fail-closed. While degraded, one
 // operation per second probes Redis; the transitions to degraded and back are
 // each logged once and failures are counted in
 // voidllm_budget_backend_errors_total.
@@ -212,10 +231,10 @@ type RedisBudgetCounter struct {
 
 	mu    sync.Mutex // guards dirty
 	dirty map[dirtyKey]dirtyEntry
-	// seenMu guards seen, the highest shared sums read from Redis per scope
-	// and window. It stays empty without a permit.
+	// seenMu guards seen, the shared sums last read from Redis. It stays empty
+	// without a permit.
 	seenMu sync.Mutex
-	seen   map[string]dirtyEntry
+	seen   map[sharedKey]sharedSum
 	// flushMu serializes flushes, so that an older total can never be
 	// written after a newer one.
 	flushMu sync.Mutex
@@ -250,7 +269,7 @@ func NewRedisBudgetCounter(client *voidredis.Client, seeder UsageSeeder, log *sl
 		resyncInterval:  budgetResyncInterval,
 		refreshInterval: budgetRefreshInterval,
 		dirty:           make(map[dirtyKey]dirtyEntry),
-		seen:            make(map[string]dirtyEntry),
+		seen:            make(map[sharedKey]sharedSum),
 		resync:          make(chan struct{}, 1),
 		stop:            make(chan struct{}),
 		done:            make(chan struct{}),
@@ -261,8 +280,9 @@ func NewRedisBudgetCounter(client *voidredis.Client, seeder UsageSeeder, log *sl
 
 // SetPermit makes the counter leave Redis alone while permit returns false:
 // checks and snapshots then use the local values, the database view and the
-// shared sums read before, and totals are kept and written once permit returns true again. permit is asked
-// on the request path, so it must be cheap and safe for concurrent use.
+// shared sums last read, and totals are kept and written once permit returns
+// true again. permit is asked on the request path, so it must be cheap and
+// safe for concurrent use.
 // SetPermit must be called before Start.
 func (r *RedisBudgetCounter) SetPermit(permit func() bool) {
 	r.permit = permit
@@ -352,11 +372,6 @@ func (r *RedisBudgetCounter) Check(ctx context.Context, s Scopes, l ScopeLimits)
 	for i, c := range checks {
 		spent[i] = max(spent[i], c.spentOf(r.persisted.usage(c.scope, w)))
 	}
-	r.seenMu.Lock()
-	for i, c := range checks {
-		spent[i] = max(spent[i], c.spentOf(r.lastShared(c.scope, w)))
-	}
-	r.seenMu.Unlock()
 
 	if r.backendAllowed(w.now) {
 		b := r.bucketsFor(w)
@@ -380,10 +395,19 @@ func (r *RedisBudgetCounter) Check(ctx context.Context, s Scopes, l ScopeLimits)
 			r.seenMu.Lock()
 			for i, v := range shared {
 				spent[i] = max(spent[i], v)
-				r.rememberShared(checks[i].scope, w, checks[i].usageOf(v))
+				c := checks[i]
+				r.rememberShared(sharedKey{c.scope, c.monthly, c.cost}, w, v)
 			}
 			r.seenMu.Unlock()
 		}
+	}
+	// Asked after the read, so a permit withdrawn in between is not missed.
+	if !r.permitted() {
+		r.seenMu.Lock()
+		for i, c := range checks {
+			spent[i] = max(spent[i], r.lastShared(sharedKey{c.scope, c.monthly, c.cost}, w))
+		}
+		r.seenMu.Unlock()
 	}
 	return evaluateBudget(checks, spent, w)
 }
@@ -421,11 +445,26 @@ func (r *RedisBudgetCounter) Add(_ context.Context, s Scopes, u Usage) {
 func (r *RedisBudgetCounter) Snapshot(ctx context.Context, scopeKeys []string) (map[string]WindowUsage, error) {
 	w := windowsAt(r.now())
 	out := r.shadow.snapshotAt(w, scopeKeys)
-	r.seenMu.Lock()
 	for _, scope := range scopeKeys {
-		out[scope] = maxWindowUsage(out[scope], maxWindowUsage(r.persisted.usage(scope, w), r.lastShared(scope, w)))
+		out[scope] = maxWindowUsage(out[scope], r.persisted.usage(scope, w))
 	}
-	r.seenMu.Unlock()
+	if !r.permitted() {
+		r.seenMu.Lock()
+		defer r.seenMu.Unlock()
+		for _, scope := range scopeKeys {
+			out[scope] = maxWindowUsage(out[scope], WindowUsage{
+				Daily: Usage{
+					Tokens:    r.lastShared(sharedKey{scope: scope}, w),
+					CostNanos: r.lastShared(sharedKey{scope: scope, cost: true}, w),
+				},
+				Monthly: Usage{
+					Tokens:    r.lastShared(sharedKey{scope: scope, monthly: true}, w),
+					CostNanos: r.lastShared(sharedKey{scope: scope, monthly: true, cost: true}, w),
+				},
+			})
+		}
+		return out, nil
+	}
 	if len(scopeKeys) == 0 || !r.backendAllowed(w.now) {
 		return out, nil
 	}
@@ -450,12 +489,14 @@ func (r *RedisBudgetCounter) Snapshot(ctx context.Context, scopeKeys []string) (
 	defer r.seenMu.Unlock()
 	for i, scope := range scopeKeys {
 		v := shared[4*i : 4*i+4]
-		u := WindowUsage{
+		out[scope] = maxWindowUsage(out[scope], WindowUsage{
 			Daily:   Usage{Tokens: v[0], CostNanos: v[2]},
 			Monthly: Usage{Tokens: v[1], CostNanos: v[3]},
-		}
-		out[scope] = maxWindowUsage(out[scope], u)
-		r.rememberShared(scope, w, u)
+		})
+		r.rememberShared(sharedKey{scope: scope}, w, v[0])
+		r.rememberShared(sharedKey{scope: scope, monthly: true}, w, v[1])
+		r.rememberShared(sharedKey{scope: scope, cost: true}, w, v[2])
+		r.rememberShared(sharedKey{scope: scope, monthly: true, cost: true}, w, v[3])
 	}
 	return out, nil
 }
@@ -471,41 +512,38 @@ func (r *RedisBudgetCounter) EvictStale() {
 	r.requestResync()
 }
 
-// lastShared returns the shared sums of scope read before in the windows w.
-// The caller holds seenMu.
-func (r *RedisBudgetCounter) lastShared(scope string, w budgetWindows) WindowUsage {
-	e, ok := r.seen[scope]
-	var u WindowUsage
-	if ok && e.at.dayStart.Equal(w.dayStart) {
-		u.Daily = e.usage.Daily
+// lastShared returns the sum of k last read in the window of w, or zero. The
+// caller holds seenMu.
+func (r *RedisBudgetCounter) lastShared(k sharedKey, w budgetWindows) int64 {
+	if e, ok := r.seen[k]; ok && e.start == windowStart(w, k.monthly) {
+		return e.value
 	}
-	if ok && e.at.monthStart.Equal(w.monthStart) {
-		u.Monthly = e.usage.Monthly
-	}
-	return u
+	return 0
 }
 
-// rememberShared raises the shared sums remembered for scope to those of u,
-// read in the windows w. Without a permit nothing is remembered. The caller
-// holds seenMu.
-func (r *RedisBudgetCounter) rememberShared(scope string, w budgetWindows, u WindowUsage) {
+// rememberShared replaces the sum remembered for k with v, read in the windows
+// w. Without a permit nothing is remembered. The caller holds seenMu.
+func (r *RedisBudgetCounter) rememberShared(k sharedKey, w budgetWindows, v int64) {
 	if r.permit == nil {
 		return
 	}
-	// A read that started before midnight must not replace the new day.
-	if e, ok := r.seen[scope]; ok && w.dayStart.Before(e.at.dayStart) {
-		return
+	start := windowStart(w, k.monthly)
+	switch e, ok := r.seen[k]; {
+	case ok && e.start > start: // a late read of a window that has ended
+	case v == 0:
+		delete(r.seen, k)
+	default:
+		r.seen[k] = sharedSum{start: start, value: v}
 	}
-	r.seen[scope] = dirtyEntry{at: w, usage: maxWindowUsage(r.lastShared(scope, w), u)}
 }
 
-// evictSeen forgets the sums of scopes not read in the current month.
+// evictSeen forgets the sums of windows that have ended.
 func (r *RedisBudgetCounter) evictSeen(w budgetWindows) {
 	r.seenMu.Lock()
 	defer r.seenMu.Unlock()
-	for scope, e := range r.seen {
-		if !e.at.monthStart.Equal(w.monthStart) {
-			delete(r.seen, scope)
+	for k, e := range r.seen {
+		if e.start < windowStart(w, k.monthly) {
+			delete(r.seen, k)
 		}
 	}
 }

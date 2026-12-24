@@ -143,7 +143,7 @@ models:
 }
 
 // followUnreachableRedis starts licensed with Redis not answering the startup
-// ping, then ends the license. Snapshot reads Redis directly, so nothing has to
+// ping, then ends and renews the license. Snapshot reads Redis directly, so nothing has to
 // be waited for.
 func followUnreachableRedis(t *testing.T, validate func(...string) (string, license.License)) {
 	mr := miniredis.RunT(t)
@@ -165,6 +165,7 @@ func followUnreachableRedis(t *testing.T, validate func(...string) (string, lice
 	})
 
 	key, _ := validate(license.FeatureMultiInstance)
+	_, renewed := validate(license.FeatureMultiInstance)
 	a := newWiringApp(t, "redis://"+mr.Addr()+"/0", key)
 	if got := a.adminHandler.RedisStatus; got != admin.RedisStatusUnreachable {
 		t.Fatalf("redis status = %q, want unreachable", got)
@@ -189,5 +190,9 @@ func followUnreachableRedis(t *testing.T, validate func(...string) (string, lice
 	licensetest.Expire(t, a.licHolder.Load(), time.Now().Add(-time.Second))
 	if n := reads(); n != 0 {
 		t.Errorf("the counter ran %d redis commands after the license ended, want 0", n)
+	}
+	a.licHolder.Store(renewed)
+	if reads() == 0 {
+		t.Error("the counter does not use redis again with a renewed license")
 	}
 }

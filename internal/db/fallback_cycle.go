@@ -15,18 +15,22 @@ var ErrFallbackCycle = errors.New("fallback cycle")
 // then. next returns the stored fallback ID of a model, or "" where the chain
 // ends. An error of next is returned as it is.
 func FallbackCycle(sourceID, targetID string, next func(id string) (string, error)) error {
+	if sourceID == targetID {
+		return ErrFallbackCycle
+	}
 	current := targetID
-	for range fallbackCycleMaxSteps + 1 {
-		switch current {
+	for range fallbackCycleMaxSteps {
+		following, err := next(current)
+		if err != nil {
+			return err
+		}
+		switch following {
 		case "":
 			return nil
 		case sourceID:
 			return ErrFallbackCycle
 		}
-		var err error
-		if current, err = next(current); err != nil {
-			return err
-		}
+		current = following
 	}
 	return nil
 }

@@ -23,6 +23,25 @@ import (
 	"github.com/voidmind-io/voidllm/internal/licensetest"
 )
 
+// openTrialDB returns a migrated database of its own.
+func openTrialDB(t *testing.T) *db.DB {
+	t.Helper()
+	ctx := context.Background()
+	database, err := db.Open(ctx, config.DatabaseConfig{
+		Driver:       "sqlite",
+		DSN:          fmt.Sprintf("file:trialused_%d?mode=memory&cache=private", time.Now().UnixNano()),
+		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("open test DB: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	if err := migrateTestDB(ctx, database.SQL()); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+	return database
+}
+
 // TestGetLicense_TrialUsed covers trial_used across restarts, which are a new
 // holder and handler on the same database. It does not run in parallel: it
 // swaps the embedded public key.
@@ -36,22 +55,6 @@ func TestGetLicense_TrialUsed(t *testing.T) {
 		claims.Trial, claims.ID, claims.InstanceID = trial, id, instance
 		claims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(expiresIn))
 		return licensetest.SignTestJWT(t, priv, claims)
-	}
-	newDB := func(t *testing.T) *db.DB {
-		t.Helper()
-		database, err := db.Open(ctx, config.DatabaseConfig{
-			Driver:       "sqlite",
-			DSN:          fmt.Sprintf("file:trialused_%d?mode=memory&cache=private", time.Now().UnixNano()),
-			MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-		})
-		if err != nil {
-			t.Fatalf("open test DB: %v", err)
-		}
-		t.Cleanup(func() { _ = database.Close() })
-		if err := migrateTestDB(ctx, database.SQL()); err != nil {
-			t.Fatalf("run migrations: %v", err)
-		}
-		return database
 	}
 	// trialUsed asks a freshly started handler holding lic.
 	trialUsed := func(t *testing.T, database *db.DB, lic license.License) bool {
@@ -84,7 +87,7 @@ func TestGetLicense_TrialUsed(t *testing.T) {
 	community := license.Verify("", false)
 
 	t.Run("recorded end survives a restart", func(t *testing.T) {
-		database := newDB(t)
+		database := openTrialDB(t)
 		if trialUsed(t, database, community) {
 			t.Fatal("trial_used = true before any trial")
 		}
@@ -124,7 +127,7 @@ func TestGetLicense_TrialUsed(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			database := newDB(t)
+			database := openTrialDB(t)
 			if err := license.NewHolder(community).RecordLapsedTrial(ctx, database, tt.key, "here"); err != nil {
 				t.Fatalf("RecordLapsedTrial: %v", err)
 			}
@@ -135,7 +138,7 @@ func TestGetLicense_TrialUsed(t *testing.T) {
 	}
 
 	t.Run("an older key of the running trial", func(t *testing.T) {
-		database := newDB(t)
+		database := openTrialDB(t)
 		current, err := license.ValidateKey(key(true, "t6", "", time.Hour))
 		if err != nil {
 			t.Fatalf("ValidateKey: %v", err)
@@ -148,40 +151,48 @@ func TestGetLicense_TrialUsed(t *testing.T) {
 		}
 	})
 
-	// The expiry check has not run yet when another key replaces the trial.
-	t.Run("trial recorded when it is replaced", func(t *testing.T) {
-		database := newDB(t)
-		trial, err := license.ValidateKey(key(true, "t7", "", time.Hour))
-		if err != nil {
-			t.Fatalf("ValidateKey: %v", err)
-		}
-		licensetest.Expire(t, trial, time.Now().Add(-time.Second))
-		keys := cache.New[string, auth.KeyInfo]()
-		h := &admin.Handler{
-			DB: database, License: license.NewHolder(trial), KeyCache: keys, HMACSecret: testHMACSecret,
-			Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		}
-		app := fiber.New()
-		admin.RegisterRoutes(app, h, keys, testHMACSecret, nil)
-		body := `{"key":"` + key(false, "p3", "", time.Hour) + `"}`
-		req := httptest.NewRequest("PUT", "/api/v1/settings/license", strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+addTestKey(t, keys, auth.RoleSystemAdmin, ""))
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
-		if err != nil {
-			t.Fatalf("app.Test: %v", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != fiber.StatusOK {
-			t.Fatalf("status = %d, want 200", resp.StatusCode)
-		}
-		if used, err := license.HasEndedTrial(ctx, database); err != nil || !used {
-			t.Errorf("recorded = %v, error = %v, want the replaced trial recorded", used, err)
-		}
-	})
+	// The expiry check has not run yet when another key replaces the trial. A
+	// stale instance finds the renewal another one stored and records nothing.
+	for _, renewedElsewhere := range []bool{false, true} {
+		t.Run(fmt.Sprintf("trial replaced, renewed elsewhere %v", renewedElsewhere), func(t *testing.T) {
+			database := openTrialDB(t)
+			trial, err := license.ValidateKey(key(true, "t7", "", time.Hour))
+			if err != nil {
+				t.Fatalf("ValidateKey: %v", err)
+			}
+			licensetest.Expire(t, trial, time.Now().Add(-time.Second))
+			if renewedElsewhere {
+				if err := database.SetSetting(ctx, "license_jwt", key(true, "t7", "", 2*time.Hour)); err != nil {
+					t.Fatalf("SetSetting: %v", err)
+				}
+			}
+			keys := cache.New[string, auth.KeyInfo]()
+			h := &admin.Handler{
+				DB: database, License: license.NewHolder(trial), KeyCache: keys, HMACSecret: testHMACSecret,
+				Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			}
+			app := fiber.New()
+			admin.RegisterRoutes(app, h, keys, testHMACSecret, nil)
+			body := `{"key":"` + key(false, "p3", "", time.Hour) + `"}`
+			req := httptest.NewRequest("PUT", "/api/v1/settings/license", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+addTestKey(t, keys, auth.RoleSystemAdmin, ""))
+			resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+			if err != nil {
+				t.Fatalf("app.Test: %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != fiber.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+			if used, err := license.HasEndedTrial(ctx, database); err != nil || used == renewedElsewhere {
+				t.Errorf("recorded = %v, error = %v, want %v", used, err, !renewedElsewhere)
+			}
+		})
+	}
 
 	t.Run("unreadable list", func(t *testing.T) {
-		database := newDB(t)
+		database := openTrialDB(t)
 		if err := database.SetSetting(ctx, "ended_trial_ids", "{"); err != nil {
 			t.Fatalf("SetSetting: %v", err)
 		}
@@ -191,17 +202,52 @@ func TestGetLicense_TrialUsed(t *testing.T) {
 	})
 }
 
-// TestGetLicense_RedisNoLongerIncluded checks that both restart fields agree
-// when a key without multi-instance support replaced one that had it while
-// Redis is connected.
+// TestGetLicense_RedisNoLongerIncluded checks that the restart fields and the
+// catalog agree when a key without multi-instance support replaced one that had
+// it while Redis is connected.
 func TestGetLicense_RedisNoLongerIncluded(t *testing.T) {
 	t.Parallel()
 
-	body := getEnded(t, &admin.Handler{
-		License:     license.NewHolder(license.Verify("", false)),
-		RedisStatus: admin.RedisStatusActive,
-	})
-	if !body.RestartRequired || body.Expired {
-		t.Errorf("restart_required = %v, expired = %v, want true and false", body.RestartRequired, body.Expired)
+	keys := cache.New[string, auth.KeyInfo]()
+	h := &admin.Handler{
+		License: license.NewHolder(license.Verify("", false)), RedisStatus: admin.RedisStatusActive,
+		KeyCache: keys, HMACSecret: testHMACSecret, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		DB: openTrialDB(t),
 	}
+	app := fiber.New()
+	admin.RegisterRoutes(app, h, keys, testHMACSecret, nil)
+	req := httptest.NewRequest("GET", "/api/v1/license", nil)
+	req.Header.Set("Authorization", "Bearer "+addTestKey(t, keys, auth.RoleSystemAdmin, ""))
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body struct {
+		Expired              bool `json:"expired"`
+		RestartRequired      bool `json:"restart_required"`
+		RedisRestartRequired bool `json:"redis_restart_required"`
+		FeatureCatalog       []struct {
+			ID       string `json:"id"`
+			Included bool   `json:"included"`
+			State    string `json:"state"`
+		} `json:"feature_catalog"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !body.RestartRequired || !body.RedisRestartRequired || body.Expired {
+		t.Errorf("restart_required = %v, redis_restart_required = %v, expired = %v, want true, true, false",
+			body.RestartRequired, body.RedisRestartRequired, body.Expired)
+	}
+	for _, f := range body.FeatureCatalog {
+		if f.ID != license.FeatureMultiInstance {
+			continue
+		}
+		if f.Included || f.State != "stops_on_restart" {
+			t.Errorf("multi_instance included = %v, state = %q, want false and stops_on_restart", f.Included, f.State)
+		}
+		return
+	}
+	t.Error("multi_instance is not in the catalog")
 }

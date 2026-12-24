@@ -133,7 +133,7 @@ A `fallback` in the YAML file is stored at startup, for a model defined in the f
 - A fallback removed there comes back at the next start as long as the YAML file names it. Remove the line from the file too.
 - Removing the line from the file alone does not remove the stored fallback.
 
-A YAML fallback that would close a cycle with stored fallbacks, or whose target cannot be found, is skipped with a warning.
+A `fallback` naming a model the YAML file does not define stops the start, as does a cycle within the file. Only one case is a warning instead: a fallback that would close a cycle together with fallbacks already stored in the database is skipped.
 
 ## Community Feature
 

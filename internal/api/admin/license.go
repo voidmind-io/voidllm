@@ -410,7 +410,7 @@ func (h *Handler) SetLicense(c fiber.Ctx) error {
 	if err := h.License.Activate(lic, req.Key, func() error {
 		// The new key overwrites the stored one, the only other trace of a
 		// trial that just ran out. Failing to record it must not block the key.
-		if recordErr := h.License.RecordReplacedTrial(c.Context(), h.DB, lic); recordErr != nil {
+		if recordErr := h.License.RecordReplacedTrial(c.Context(), h.DB, instanceID, lic); recordErr != nil {
 			h.Log.LogAttrs(c.Context(), slog.LevelWarn, "set license: failed to persist ended trial",
 				slog.String("error", recordErr.Error()))
 		}

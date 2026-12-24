@@ -192,21 +192,6 @@ func (c budgetCheck) spentOf(u WindowUsage) int64 {
 	return w.Tokens
 }
 
-// usageOf returns a WindowUsage holding v as the value the budget c is
-// measured against and zero everywhere else. It is the counterpart of spentOf.
-func (c budgetCheck) usageOf(v int64) WindowUsage {
-	var w Usage
-	if c.cost {
-		w.CostNanos = v
-	} else {
-		w.Tokens = v
-	}
-	if c.monthly {
-		return WindowUsage{Monthly: w}
-	}
-	return WindowUsage{Daily: w}
-}
-
 // appendBudgetChecks appends one budgetCheck per configured (non-zero) token
 // or cost limit of the scopes in s to dst, in the order key, user, team, org;
 // within a scope the token budgets come before the cost budgets and the daily

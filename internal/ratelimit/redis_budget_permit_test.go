@@ -53,7 +53,7 @@ func TestRedisBudgetCounter_Permit(t *testing.T) {
 
 // TestRedisBudgetCounter_PermitKeepsSharedTotals checks that usage of another
 // instance, known only from Redis, still counts once the permit is withdrawn,
-// after it came back to an emptied Redis, and not beyond its window.
+// not beyond its window, and that Redis wins again once the permit is back.
 func TestRedisBudgetCounter_PermitKeepsSharedTotals(t *testing.T) {
 	env := newRedisBudgetEnv(t)
 	other, _ := env.counter(t, &fakeUsageSeeder{})
@@ -87,18 +87,27 @@ func TestRedisBudgetCounter_PermitKeepsSharedTotals(t *testing.T) {
 		t.Errorf("redis received %d commands without a permit, want 0", got)
 	}
 
-	env.mr.FlushAll()
-	permitted.Store(true)
-	if err := checkTokens(c, s, limits); err == nil {
-		t.Error("Check() with the permit back = nil, want the last shared total to reject")
-	}
-
-	permitted.Store(false)
+	// The next day the daily sum is gone and the monthly one still counts.
 	env.setTime(redisTestNow.Add(24 * time.Hour))
 	if err := checkTokens(c, s, limits); err != nil {
 		t.Errorf("Check() on the next day = %v, want nil", err)
 	}
 	if got := snapshotOf(t, c, "org:o").Monthly.Tokens; got != 120 {
 		t.Errorf("monthly Snapshot() on the next day = %d, want 120", got)
+	}
+
+	// With the permit back Redis counts again, also when it says less.
+	env.setTime(redisTestNow)
+	permitted.Store(true)
+	if got := snapshotOf(t, c, "org:o").Daily.Tokens; got != 120 {
+		t.Fatalf("Snapshot() with the permit back = %d, want 120", got)
+	}
+	env.mr.FlushAll()
+	if err := checkTokens(c, s, limits); err != nil {
+		t.Errorf("Check() on an emptied Redis = %v, want nil", err)
+	}
+	permitted.Store(false)
+	if err := checkTokens(c, s, limits); err != nil {
+		t.Errorf("Check() without permit after the reset = %v, want nil", err)
 	}
 }

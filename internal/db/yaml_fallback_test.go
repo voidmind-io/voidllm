@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/config"
@@ -145,4 +147,52 @@ func TestSyncYAMLModels_FallbackKeepsStoredAndSkips(t *testing.T) {
 	}
 	sync()
 	wantFallback("a", "b")
+}
+
+// TestSyncYAMLModels_FallbacksConcurrently runs two instances storing the YAML
+// fallbacks of one database file at once.
+func TestSyncYAMLModels_FallbacksConcurrently(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dsn := filepath.Join(t.TempDir(), "v.db")
+	open := func() *DB {
+		t.Helper()
+		d, err := Open(ctx, config.DatabaseConfig{Driver: "sqlite", DSN: dsn})
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		t.Cleanup(func() { _ = d.Close() })
+		return d
+	}
+	first := open()
+	if err := RunMigrations(ctx, first.SQL(), first.Dialect(), slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	second := open()
+	models := []config.ModelConfig{
+		{Name: "a", Provider: "openai", Fallback: "b"},
+		{Name: "b", Provider: "openai"},
+	}
+	if err := first.SyncYAMLModels(ctx, models, make([]byte, 32)); err != nil {
+		t.Fatalf("SyncYAMLModels: %v", err)
+	}
+
+	for range 50 {
+		if _, err := first.SQL().ExecContext(ctx, "UPDATE models SET fallback_model_id = NULL"); err != nil {
+			t.Fatalf("reset: %v", err)
+		}
+		var wg sync.WaitGroup
+		for _, d := range []*DB{first, second} {
+			wg.Go(func() {
+				if err := d.syncYAMLFallbacks(ctx, models); err != nil {
+					t.Errorf("syncYAMLFallbacks: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+		if t.Failed() {
+			return
+		}
+	}
 }

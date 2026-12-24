@@ -1027,7 +1027,8 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 // target may be declared later than the model naming it. A fallback that cannot
 // be stored as declared (unknown target, or one that would close a cycle) is
 // skipped with a warning; only database errors are returned. All fallbacks are
-// written in one transaction.
+// written in one transaction, and only to rows that still have none, so another
+// instance starting at the same time wins or loses a row without an error.
 func (d *DB) syncYAMLFallbacks(ctx context.Context, models []config.ModelConfig) error {
 	if !slices.ContainsFunc(models, func(m config.ModelConfig) bool { return m.Fallback != "" }) {
 		return nil
@@ -1041,9 +1042,16 @@ func (d *DB) syncYAMLFallbacks(ctx context.Context, models []config.ModelConfig)
 	}
 
 	update := "UPDATE models SET fallback_model_id = " + d.dialect.Placeholder(1) +
-		", updated_at = CURRENT_TIMESTAMP WHERE id = " + d.dialect.Placeholder(2)
+		", updated_at = CURRENT_TIMESTAMP WHERE id = " + d.dialect.Placeholder(2) +
+		" AND (fallback_model_id IS NULL OR fallback_model_id NOT IN " +
+		"(SELECT id FROM models WHERE deleted_at IS NULL))"
 
 	err := d.WithTx(ctx, func(q Querier) error {
+		// A write first: SQLite then takes the write lock at once, instead of
+		// failing to upgrade a read snapshot another start has outdated.
+		if _, err := q.ExecContext(ctx, "UPDATE models SET fallback_model_id = fallback_model_id WHERE 1 = 0"); err != nil {
+			return fmt.Errorf("lock models: %w", translateError(err))
+		}
 		byID, byName, err := fallbackRows(ctx, q)
 		if err != nil {
 			return err
