@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -80,13 +81,17 @@ func buildModelWithDeploymentPIIFilter(t *testing.T, upstreamURL string, destPri
 }
 
 // captureOK starts an httptest.Server that records the body and responds 200 OK
-// with a minimal OpenAI non-streaming response.
+// with a minimal OpenAI non-streaming response. Writes are serialized; read the
+// body as described for captureUpstream.
 func captureOK(t *testing.T) (*httptest.Server, *[]byte) {
 	t.Helper()
 	var last []byte
+	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
 		last = b
+		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, `{"id":"cmp","object":"chat.completion","choices":[{"message":{"role":"assistant","content":"ok"}}]}`)

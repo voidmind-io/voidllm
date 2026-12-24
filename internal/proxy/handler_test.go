@@ -92,19 +92,27 @@ type capturedRequest struct {
 
 // upstreamCapture returns an httptest.Server that records the last received
 // request into *capturedRequest and responds with the provided status and body.
+// Writes are serialized, so concurrent requests may share the server. Reading
+// the fields takes no lock: read them only after the response has arrived and
+// while no other request to this server can be in flight.
 func upstreamCapture(t *testing.T, statusCode int, responseBody string, responseHeaders map[string]string) (*httptest.Server, *capturedRequest) {
 	t.Helper()
 	captured := &capturedRequest{}
+	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		captured.Method = r.Method
-		captured.Path = r.URL.Path
-		captured.Query = r.URL.RawQuery
-		captured.Header = r.Header.Clone()
-		var err error
-		captured.RawBody, err = io.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Errorf("read upstream request body: %v", err)
 		}
+		mu.Lock()
+		*captured = capturedRequest{
+			Method:  r.Method,
+			Path:    r.URL.Path,
+			RawBody: body,
+			Header:  r.Header.Clone(),
+			Query:   r.URL.RawQuery,
+		}
+		mu.Unlock()
 		for k, v := range responseHeaders {
 			w.Header().Set(k, v)
 		}
