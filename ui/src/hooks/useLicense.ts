@@ -86,15 +86,30 @@ function expiryRefetchDelay(license: LicenseInfo | undefined): number | false {
   return -left < EXPIRY_RETRY_MS ? EXPIRY_RETRY_SOON_MS : EXPIRY_RETRY_MS
 }
 
+/** Whether the license's time is up and the server has not reported it as ended yet. */
+function awaitsEnd(license: LicenseInfo | undefined): boolean {
+  if (license === undefined || license.expired === true || license.valid === false) return false
+  const left = licenseRemainingMs(license, performance.now())
+  return left !== null && left <= 0
+}
+
 function piiNerRefetchDelay(license: LicenseInfo | undefined): number | false {
   const ner = license?.pii_ner
   if (ner === undefined || ner.mode === 'managed' || ner.state === 'ready') return false
   return PII_NER_REFETCH_MS
 }
 
-/** The license. watchLive refetches what changes on its own: the expiry and the detection container. */
+/**
+ * The license. watchLive refetches what changes on its own: the expiry and the
+ * detection container. A hidden tab skips the timed requests, so returning to
+ * it (or to the network) after the time is up asks again although the cached
+ * answer still counts as fresh.
+ */
 export function useLicense({ watchLive = false }: { watchLive?: boolean } = {}) {
   const queryClient = useQueryClient()
+  // true is the default: refetch only when the data is stale.
+  const onReturn = (query: { state: { data?: LicenseInfo } }) =>
+    watchLive && awaitsEnd(query.state.data) ? 'always' : true
   return useQuery({
     queryKey: ['license'],
     queryFn: async ({ signal }): Promise<LicenseInfo> => {
@@ -108,6 +123,8 @@ export function useLicense({ watchLive = false }: { watchLive?: boolean } = {}) 
       }
     },
     staleTime: 5 * 60 * 1000, // 5 min — license doesn't change often
+    refetchOnWindowFocus: onReturn,
+    refetchOnReconnect: onReturn,
     refetchInterval: (query) => {
       if (!watchLive) return false
       const delays = [expiryRefetchDelay(query.state.data), piiNerRefetchDelay(query.state.data)]

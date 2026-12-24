@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ToastProvider } from '../hooks/useToast'
@@ -281,6 +281,9 @@ describe('LicensePage expiry clock', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.restoreAllMocks()
+    window.dispatchEvent(new Event('visibilitychange'))
+    onlineManager.setOnline(true)
   })
 
   const HOUR = 3_600_000
@@ -356,6 +359,52 @@ describe('LicensePage expiry clock', () => {
     const reached = srv.calls
     await advance(20_000)
     expect(srv.calls).toBeGreaterThan(reached)
+  })
+
+  function setHidden(hidden: boolean) {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(hidden ? 'hidden' : 'visible')
+    window.dispatchEvent(new Event('visibilitychange'))
+  }
+
+  it.each([
+    ['the tab becomes visible', () => {}, () => setHidden(false)],
+    // Stays hidden, so only the reconnect can be what asks.
+    ['the network returns', () => onlineManager.setOnline(false), () => onlineManager.setOnline(true)],
+  ])('asks once when %s after the time is up', async (_, goOffline, comeBack) => {
+    const srv = server(50_000)
+    renderPage()
+    await screen.findByText(/License expires in 1 minute/)
+
+    await act(async () => {
+      setHidden(true)
+      goOffline()
+    })
+    await advance(55_000)
+    expect(srv.calls).toBe(1)
+
+    await act(async () => comeBack())
+
+    expect(await screen.findByText(/^License expired \(/)).toBeInTheDocument()
+    expect(srv.calls).toBe(2)
+  })
+
+  it('does not ask on return while there is time left', async () => {
+    const srv = server(HOUR)
+    renderPage()
+    await screen.findByText(/License expires/)
+
+    await act(async () => {
+      setHidden(true)
+      onlineManager.setOnline(false)
+    })
+    await advance(10_000)
+    await act(async () => {
+      setHidden(false)
+      onlineManager.setOnline(true)
+    })
+    await advance(1000)
+
+    expect(srv.calls).toBe(1)
   })
 
   it('asks a bounded number of times for the expired mark', async () => {
