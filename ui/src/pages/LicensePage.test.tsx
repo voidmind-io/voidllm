@@ -1,10 +1,11 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ToastProvider } from '../hooks/useToast'
 import LicensePage from './LicensePage'
+import { licenseCatalog } from '../test/licenseCatalog'
 
 const ME_ADMIN = {
   id: 'u1',
@@ -88,12 +89,6 @@ describe('LicensePage trial card', () => {
     expect(screen.queryByText(/Restart VoidLLM to start using Redis/)).not.toBeInTheDocument()
   })
 
-  it('lists multi-instance as enabled from entitled_features', async () => {
-    setupFetch({ ...COMMUNITY, edition: 'enterprise', features: ['sso_oidc'], entitled_features: ['sso_oidc', 'multi_instance'] })
-    renderPage()
-    expect(await screen.findByText('Multi-instance (Redis)')).toBeInTheDocument()
-  })
-
   it('asks for a restart when the license no longer entitles active Redis', async () => {
     setupFetch({ ...COMMUNITY, redis_configured: true, redis_active: true, redis_status: 'active', redis_restart_required: true })
     renderPage()
@@ -172,15 +167,15 @@ describe('LicensePage banners and pricing', () => {
     setupFetch({ ...COMMUNITY, trial: false, expired: true, expired_trial: true, restart_required: true })
     renderPage()
     expect(await screen.findByText('Your trial has ended. Enterprise features are off.')).toBeInTheDocument()
-    expect(screen.getByText('Restart VoidLLM to finish switching off SSO, audit logs, tracing and Redis.')).toBeInTheDocument()
+    expect(screen.getByText('Restart VoidLLM to finish switching off the features that started with the license.')).toBeInTheDocument()
   })
 
   it('shows the license-expired banner for a paid expiry', async () => {
     setupFetch({ ...COMMUNITY, trial: false, expired: true, expired_trial: false, restart_required: true })
     renderPage()
-    expect(await screen.findByText('Your license has expired. Enterprise features are off.')).toBeInTheDocument()
+    expect(await screen.findByText('Your license has expired. Paid features are off.')).toBeInTheDocument()
     expect(screen.queryByText('Your trial has ended. Enterprise features are off.')).not.toBeInTheDocument()
-    expect(screen.getByText('Restart VoidLLM to finish switching off SSO, audit logs, tracing and Redis.')).toBeInTheDocument()
+    expect(screen.getByText('Restart VoidLLM to finish switching off the features that started with the license.')).toBeInTheDocument()
   })
 
   it('omits the restart hint when no restart is required', async () => {
@@ -275,38 +270,93 @@ describe('LicensePage plan display', () => {
 describe('LicensePage expiry clock', () => {
   beforeEach(() => {
     vi.unstubAllGlobals()
-    vi.useRealTimers()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     localStorage.clear()
   })
 
-  it('flips to Expired and refetches when the expiry passes', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    let licenseCalls = 0
-    const expiresAt = new Date(Date.now() + 50 * 1000).toISOString()
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const paid = (expiresAt: string) => ({
+    ...COMMUNITY, edition: 'enterprise', plan: 'pro', expires_at: expiresAt, max_orgs: -1, max_teams: -1,
+    feature_catalog: licenseCatalog('pro'),
+  })
+  const ended = (expiresAt: string) => ({
+    ...COMMUNITY, plan: 'community', expires_at: expiresAt, expired: true, expired_trial: false,
+    feature_catalog: licenseCatalog('community'),
+  })
+
+  /** Serves whatever answer() returns and counts the license requests. */
+  function serveLicense(answer: () => unknown) {
+    const calls = { license: 0 }
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString()
       let body: unknown = {}
       if (url.endsWith('/api/v1/me')) body = ME_ADMIN
       else if (url.endsWith('/api/v1/license')) {
-        licenseCalls += 1
-        body = { ...COMMUNITY, edition: 'enterprise', plan: 'pro', expires_at: expiresAt, max_orgs: -1, max_teams: -1 }
+        calls.license += 1
+        body = answer()
       }
       return { ok: true, status: 200, statusText: 'OK', json: () => Promise.resolve(body) }
     }))
+    return calls
+  }
+
+  const advance = (ms: number) => act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
+
+  it('changes to the expired response of the server when the expiry passes', async () => {
+    const expiresAt = new Date(Date.now() + 50_000).toISOString()
+    const end = Date.parse(expiresAt)
+    serveLicense(() => (Date.now() < end ? paid(expiresAt) : ended(expiresAt)))
     renderPage()
     expect(await screen.findByText(/License expires in 1 minute/)).toBeInTheDocument()
-    expect(screen.getAllByText('Active').length).toBeGreaterThan(0)
-    const before = licenseCalls
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(55 * 1000)
-    })
+    await advance(55_000)
 
-    expect(await screen.findByText(/License expired/)).toBeInTheDocument()
-    expect(screen.queryByText('Active')).not.toBeInTheDocument()
+    expect(await screen.findByText('Your license has expired. Paid features are off.')).toBeInTheDocument()
+    expect(screen.getByText(/^License expired \(/)).toBeInTheDocument()
     expect(screen.getAllByText('Expired').length).toBeGreaterThan(0)
-    expect(licenseCalls).toBeGreaterThan(before)
-    vi.useRealTimers()
+    expect(screen.getByRole('button', { name: 'Activate License' })).toBeInTheDocument()
+    expect(screen.getAllByText('Not included').length).toBeGreaterThan(0)
+  })
+
+  it('does not call a license expired while a fast client clock is ahead, and asks again', async () => {
+    const expiresAt = new Date(Date.now() - 10 * 60_000).toISOString()
+    let serverEnded = false
+    const calls = serveLicense(() => (serverEnded ? ended(expiresAt) : paid(expiresAt)))
+    renderPage()
+    expect(await screen.findByText(/License expiry time reached/)).toBeInTheDocument()
+    expect(screen.queryByText('Expired')).not.toBeInTheDocument()
+
+    await advance(61_000)
+    await advance(61_000)
+    expect(calls.license).toBeGreaterThanOrEqual(3)
+
+    serverEnded = true
+    await advance(61_000)
+    expect(await screen.findByText('Your license has expired. Paid features are off.')).toBeInTheDocument()
+
+    const after = calls.license
+    await advance(3 * 61_000)
+    expect(calls.license).toBe(after)
+  })
+
+  it('shows expired when the server says so although a slow client clock does not', async () => {
+    serveLicense(() => ({ ...paid(new Date(Date.now() + 3_600_000).toISOString()), valid: false, plan: 'community' }))
+    renderPage()
+    expect(await screen.findByText(/^License expired \(/)).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Status' })).toHaveTextContent('Expired')
+  })
+
+  it('sends one request for a license the server already reports as expired', async () => {
+    const calls = serveLicense(() => ended(new Date(Date.now() - 3_600_000).toISOString()))
+    renderPage()
+    await screen.findByText('Your license has expired. Paid features are off.')
+    await advance(3 * 61_000)
+    expect(calls.license).toBe(1)
   })
 })
 
@@ -317,9 +367,9 @@ describe('LicensePage restart notice', () => {
   })
 
   it('names the features that wait for a restart', async () => {
-    setupFetch({ ...COMMUNITY, restart_required_for: ['audit_logs', 'multi_instance'] })
+    setupFetch({ ...COMMUNITY, restart_required_for: ['audit_logs', 'multi_instance'], feature_catalog: licenseCatalog('community') })
     renderPage()
-    expect(await screen.findByText('Restart VoidLLM to start: Audit logs, Multi-instance (Redis).')).toBeInTheDocument()
+    expect(await screen.findByText('Restart VoidLLM to start: Audit logs, Multiple instances with Redis.')).toBeInTheDocument()
   })
 
   it('shows no notice when nothing waits', async () => {
@@ -357,12 +407,6 @@ describe('LicensePage name detection', () => {
     expect(screen.queryByText(/detection container|in its own container/)).not.toBeInTheDocument()
   })
 
-  it('names the pii_ner_service feature', async () => {
-    setupFetch({ ...COMMUNITY, edition: 'enterprise', entitled_features: ['pii_ner_service'] })
-    renderPage()
-    expect(await screen.findByText('PII detection as own service')).toBeInTheDocument()
-  })
-
   it('drops the notice after a key is entered', async () => {
     let activated = false
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -382,5 +426,156 @@ describe('LicensePage name detection', () => {
     await waitFor(() =>
       expect(screen.queryByText(/in its own container needs an Enterprise license/)).not.toBeInTheDocument(),
     )
+  })
+})
+
+describe('LicensePage features per plan', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  })
+
+  const licensed = (plan: 'pro' | 'enterprise', extra: object = {}) => ({
+    ...COMMUNITY, edition: 'enterprise', plan, max_orgs: -1, max_teams: -1,
+    feature_catalog: licenseCatalog(plan), ...extra,
+  })
+
+  async function group(title: string) {
+    return within(await screen.findByRole('region', { name: title }))
+  }
+
+  const row = (name: string) => screen.getByText(name, { exact: false, selector: 'li > span' }).closest('li') as HTMLElement
+
+  it('groups the catalog and marks what community does not have', async () => {
+    setupFetch({ ...COMMUNITY, feature_catalog: licenseCatalog('community') })
+    renderPage()
+    expect((await group('Community')).getByText('PII masking')).toBeInTheDocument()
+    expect((await group('Community')).getByText('Usage export (CSV and JSON)')).toBeInTheDocument()
+    expect((await group('Pro')).getAllByText('Not included')).toHaveLength(3)
+    expect((await group('Enterprise')).getAllByText('Not included')).toHaveLength(3)
+    expect((await group('Community')).queryByText('Not included')).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Upgrade to Pro' })).toBeInTheDocument()
+    expect(screen.getByText('Try Enterprise free for 30 days')).toBeInTheDocument()
+  })
+
+  it('words the state of each included feature and says nothing when it is unknown', async () => {
+    setupFetch(licensed('enterprise', {
+      feature_catalog: licenseCatalog('enterprise', {
+        sso_oidc: 'not_configured', audit_logs: 'restart_required', multi_instance: undefined,
+      }),
+    }))
+    renderPage()
+    await group('Enterprise')
+    expect(row('SSO / OIDC')).toHaveTextContent('Not configured')
+    expect(row('Audit logs')).toHaveTextContent('Restart needed')
+    expect(row('PII masking')).toHaveTextContent('Active')
+    expect(row('Multiple instances with Redis').textContent).toBe('Multiple instances with Redis, included')
+    expect(screen.queryByText('Not included')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Upgrade to/ })).not.toBeInTheDocument()
+    expect(screen.queryByText('Enterprise Plus')).not.toBeInTheDocument()
+  })
+
+  it('tells a feature that stops at the next restart from one that needs a restart', async () => {
+    setupFetch({
+      ...COMMUNITY,
+      feature_catalog: licenseCatalog('community', { audit_logs: 'stops_on_restart' }),
+    })
+    renderPage()
+    await group('Enterprise')
+    expect(row('Audit logs').textContent).toBe('Audit logs, not includedStops at the next restart')
+    expect(row('Audit logs')).not.toHaveTextContent('Restart needed')
+    expect(row('SSO / OIDC')).toHaveTextContent('Not included')
+  })
+
+  it('shows no state text for a state it does not know', async () => {
+    setupFetch(licensed('enterprise', { feature_catalog: licenseCatalog('enterprise', { audit_logs: 'something_new' }) }))
+    renderPage()
+    await group('Enterprise')
+    expect(row('Audit logs').textContent).toBe('Audit logs, included')
+  })
+
+  it('offers only Enterprise to Pro', async () => {
+    setupFetch(licensed('pro'))
+    renderPage()
+    expect((await group('Pro')).queryByText('Not included')).not.toBeInTheDocument()
+    expect((await group('Enterprise')).getAllByText('Not included')).toHaveLength(3)
+    expect(screen.getByRole('link', { name: 'Upgrade to Enterprise' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Upgrade to Pro' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Try Enterprise free for 30 days')).not.toBeInTheDocument()
+  })
+
+  it('shows a trial with everything included', async () => {
+    setupFetch(licensed('enterprise', { trial: true, expires_at: new Date(Date.now() + 3 * 86_400_000 + 3_600_000).toISOString() }))
+    renderPage()
+    expect(await screen.findByText('Enterprise trial expires in 3 days')).toBeInTheDocument()
+    expect((await group('Enterprise')).queryByText('Not included')).not.toBeInTheDocument()
+  })
+
+  it('shows an ended trial as expired with the paid features off', async () => {
+    setupFetch({
+      ...COMMUNITY, expired: true, expired_trial: true, expires_at: new Date(Date.now() - 86_400_000).toISOString(),
+      feature_catalog: licenseCatalog('community'),
+    })
+    renderPage()
+    expect(await screen.findByText('Your trial has ended. Enterprise features are off.')).toBeInTheDocument()
+    expect((await group('Enterprise')).getAllByText('Not included')).toHaveLength(3)
+  })
+
+  it('lists support apart from the features', async () => {
+    setupFetch(licensed('pro'))
+    renderPage()
+    expect(await screen.findByRole('heading', { name: 'Support' })).toBeInTheDocument()
+    expect(screen.getByText('Priority email support, 48h response')).toBeInTheDocument()
+    expect(screen.getByText('Dedicated Slack support, 24h response')).toBeInTheDocument()
+    expect((await group('Pro')).queryByText(/support/i)).not.toBeInTheDocument()
+  })
+
+  it('does not advertise features that do not exist', async () => {
+    setupFetch({ ...COMMUNITY, feature_catalog: licenseCatalog('community') })
+    renderPage()
+    await group('Community')
+    expect(document.body.textContent).not.toMatch(/custom roles|retention|cross-org/i)
+  })
+
+  it.each([
+    ['missing', undefined],
+    ['empty', []],
+    ['not a list', null],
+  ])('does not crash when the catalog is %s', async (_, feature_catalog) => {
+    setupFetch({ ...COMMUNITY, feature_catalog, restart_required_for: ['audit_logs'] })
+    renderPage()
+    expect(await screen.findAllByText('The feature list is not available.')).toHaveLength(3)
+    expect(screen.getByText('Restart VoidLLM to start: audit_logs.')).toBeInTheDocument()
+  })
+
+  it('falls back to the id for a feature the catalog does not name', async () => {
+    setupFetch({ ...COMMUNITY, feature_catalog: licenseCatalog('community'), restart_required_for: ['audit_logs', 'brand_new'] })
+    renderPage()
+    expect(await screen.findByText('Restart VoidLLM to start: Audit logs, brand_new.')).toBeInTheDocument()
+  })
+
+  it('says why the Activate button is disabled until a key is entered', async () => {
+    setupFetch(COMMUNITY)
+    renderPage()
+    const button = await screen.findByRole('button', { name: 'Activate License' })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAccessibleDescription('Enter a license key to enable this button.')
+    await userEvent.type(screen.getByLabelText('License Key'), 'k')
+    expect(button).toBeEnabled()
+    expect(button).not.toHaveAttribute('aria-describedby')
+    expect(screen.queryByText('Enter a license key to enable this button.')).not.toBeInTheDocument()
+  })
+
+  it('shows nothing of the license to a non-admin', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      let body: unknown = {}
+      if (url.endsWith('/api/v1/me')) body = { ...ME_ADMIN, role: 'org_admin', is_system_admin: false }
+      else if (url.endsWith('/api/v1/license')) body = { ...COMMUNITY, feature_catalog: licenseCatalog('community') }
+      return { ok: true, status: 200, statusText: 'OK', json: () => Promise.resolve(body) }
+    }))
+    renderPage()
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'License' })).not.toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Activate License' })).not.toBeInTheDocument()
   })
 })

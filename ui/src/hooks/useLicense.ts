@@ -1,6 +1,15 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import apiClient from '../api/client'
 
+/** One product feature as the server reports it in the catalog. */
+export interface LicenseFeature {
+  id: string
+  name: string
+  plan: string           // lowest plan with the feature: "community", "pro", "enterprise"
+  included: boolean
+  state?: string         // "active", "not_configured", "restart_required", "stops_on_restart" (not included, still running), "not_included"; absent when unknown
+}
+
 export interface LicenseInfo {
   edition: string        // "community", "enterprise", "dev" (Pro keys carry "enterprise")
   plan?: string          // "community", "pro", "enterprise", "dev"; use this for the tier
@@ -24,6 +33,7 @@ export interface LicenseInfo {
   redis_restart_required?: boolean // true if Redis was skipped for lack of a license that has since been added
   restart_required_for?: string[] // configured and now licensed, not running until a restart; system admins only
   pii_ner?: PIINERStatus // system admins only, absent when name detection is off
+  feature_catalog?: LicenseFeature[] // every product feature, community to enterprise
 }
 
 /** Where name detection runs and whether it can be used. */
@@ -39,15 +49,42 @@ export interface ActivateLicenseResult {
   restart_required_for?: string[]
 }
 
-export function useLicense({ pollPiiNer = false }: { pollPiiNer?: boolean } = {}) {
+/** Retry delays while the client clock is past the expiry and the server still reports the license as valid. */
+const EXPIRY_RETRY_SOON_MS = 5_000
+const EXPIRY_RETRY_MS = 60_000
+/** Longest delay a browser timer accepts. */
+const MAX_TIMER_MS = 2 ** 31 - 1
+
+/**
+ * Time until the license should be asked for again because of its expiry: at the
+ * expiry itself, then repeatedly until the server reports it as ended, which
+ * covers a client clock that runs ahead. False when there is nothing to wait for.
+ */
+function expiryRefetchDelay(license: LicenseInfo | undefined): number | false {
+  if (license?.expires_at == null || license.expired === true || license.valid === false) return false
+  const left = Date.parse(license.expires_at) - Date.now()
+  if (Number.isNaN(left)) return false
+  if (left > 0) return Math.min(left, MAX_TIMER_MS)
+  return -left < EXPIRY_RETRY_MS ? EXPIRY_RETRY_SOON_MS : EXPIRY_RETRY_MS
+}
+
+function piiNerRefetchDelay(license: LicenseInfo | undefined): number | false {
+  const ner = license?.pii_ner
+  if (ner === undefined || ner.mode === 'managed' || ner.state === 'ready') return false
+  return PII_NER_REFETCH_MS
+}
+
+/** The license. watchLive refetches what changes on its own: the expiry and the detection container. */
+export function useLicense({ watchLive = false }: { watchLive?: boolean } = {}) {
   return useQuery({
     queryKey: ['license'],
     queryFn: ({ signal }) => apiClient<LicenseInfo>('/license', { signal }),
     staleTime: 5 * 60 * 1000, // 5 min — license doesn't change often
     refetchInterval: (query) => {
-      const ner = query.state.data?.pii_ner
-      if (!pollPiiNer || ner === undefined || ner.mode === 'managed' || ner.state === 'ready') return false
-      return PII_NER_REFETCH_MS
+      if (!watchLive) return false
+      const delays = [expiryRefetchDelay(query.state.data), piiNerRefetchDelay(query.state.data)]
+        .filter((d): d is number => d !== false)
+      return delays.length > 0 ? Math.min(...delays) : false
     },
   })
 }
