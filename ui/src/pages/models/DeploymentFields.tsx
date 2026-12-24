@@ -3,7 +3,7 @@ import { Button } from '../../components/ui/Button'
 import { Input } from '../../components/ui/Input'
 import { Select } from '../../components/ui/Select'
 import type { DeploymentErrors, DeploymentValues } from './deploymentForm'
-import { KEY_AGAIN_ERROR, type KeyState } from './keyDestination'
+import type { KeyState } from './keyDestination'
 import { RemoveKeyOption } from './KeyNotices'
 import { BedrockFields, FunctionalProbeField } from './fields'
 import { BASE_URL_PLACEHOLDERS, PROVIDER_OPTIONS } from './options'
@@ -86,7 +86,7 @@ export function DeploymentFields({ values, onChange, errors, disabled, stored = 
                   ? 'No key stored. Encrypted at rest, never shown again'
                   : 'Encrypted at rest, never shown again'
           }
-          error={keyState?.missing ? KEY_AGAIN_ERROR : errors.api_key}
+          error={keyState?.missing ? keyState.error : errors.api_key}
           disabled={disabled}
         />
       )}

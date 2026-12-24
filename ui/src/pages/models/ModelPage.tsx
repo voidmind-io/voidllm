@@ -24,7 +24,7 @@ import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { isKnownProvider, providerBadgeVariant } from '../../lib/providers'
 import { HealthBadge } from './HealthBadge'
 import { modelHealth } from './health'
-import { isDestinationConflict, isKeyRequired, KEY_AGAIN_ERROR, keyState } from './keyDestination'
+import { isDestinationConflict, isKeyRequired, keyState } from './keyDestination'
 import { ChangedMeanwhile } from './KeyNotices'
 import {
   buildPatch,
@@ -33,7 +33,7 @@ import {
   isLoadBalanced,
   isPatternEntry,
   liveNameError,
-  mergeValues,
+  refreshValues,
   validateEdit,
   valuesFromModel,
   type ModelFormValues,
@@ -84,6 +84,8 @@ interface ModelEditorProps {
 /** Owner of the save lock for the model form; deployment cards use their keys. */
 const MODEL_SAVE = 'model'
 
+const NO_CARDS: OpenCards = {}
+
 function ModelEditor({ model, lost, reload }: ModelEditorProps) {
   const [draft, setDraft] = useState<Draft>(() => ({ seen: model, base: model, values: valuesFromModel(model) }))
   // A refetch updates every field the user has not touched and leaves the others.
@@ -91,7 +93,7 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
     setDraft({
       seen: model,
       base: model,
-      values: mergeValues(draft.values, valuesFromModel(draft.base), valuesFromModel(model)),
+      values: refreshValues(draft.values, draft.base, model),
     })
   }
   const { base, values } = draft
@@ -120,13 +122,15 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
   const readOnly = model.source !== 'api'
   const loadBalanced = isLoadBalanced(base)
   const changes = Object.keys(buildPatch(values, base)).length
-  const cardsEdited = Object.values(cards).some(isCardEdited)
+  // Cards of a model that is no longer load balanced are not on the screen.
+  const shownCards = loadBalanced ? cards : NO_CARDS
+  const cardsEdited = Object.values(shownCards).some(isCardEdited)
   const guard = useUnsavedChanges(changes > 0 || cardsEdited, saving !== null)
   // Read when a save ends, for what is still unsaved then.
-  const latest = useRef({ cards, changes })
+  const latest = useRef({ cards: shownCards, changes })
   useEffect(() => {
-    latest.current = { cards, changes }
-  }, [cards, changes])
+    latest.current = { cards: shownCards, changes }
+  }, [shownCards, changes])
 
   /** Runs one save under the lock, which is released whatever the handlers do. */
   async function runSave<T>(
@@ -164,7 +168,7 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
   const key = loadBalanced || readOnly ? undefined : keyState(values, base)
   const errors = {
     ...(attempted ? validateEdit(values, base) : test.errors),
-    ...(key?.missing && { api_key: KEY_AGAIN_ERROR }),
+    ...(key?.missing && { api_key: key.error }),
   }
   const disabled = readOnly || saving === MODEL_SAVE
   const health = modelHealth(model, healthByName)
@@ -195,12 +199,13 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
   }
 
   function handleSave() {
+    // The same patch would be sent again before the fresh entry is here.
+    if (conflict) return
     setAttempted(true)
     if (key?.missing || Object.keys(validateEdit(values, base)).length > 0) {
       setJump((n) => n + 1)
       return
     }
-    setConflict(false)
     void runSave(
       MODEL_SAVE,
       () => updateModel.mutateAsync({ modelId: base.id, params: buildSave(values, base) }),
@@ -237,7 +242,6 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
   function handleDiscard() {
     setDraft((d) => ({ ...d, values: valuesFromModel(d.base) }))
     setAttempted(false)
-    setConflict(false)
     test.reset()
   }
 
@@ -346,7 +350,7 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
           {conflict && <ChangedMeanwhile className="mb-4" onReload={() => void reloadAfterConflict()} />}
           {!readOnly && changes > 0 && (
             <SaveBar>
-              <Button onClick={handleSave} loading={saving === MODEL_SAVE} disabled={lost !== null || saving !== null}>
+              <Button onClick={handleSave} loading={saving === MODEL_SAVE} disabled={lost !== null || saving !== null || conflict}>
                 Save Changes
               </Button>
               <Button variant="secondary" onClick={handleDiscard} disabled={saving === MODEL_SAVE}>

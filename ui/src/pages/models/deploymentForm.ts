@@ -23,6 +23,7 @@ export interface DeploymentValues {
   apiKey: string
   removeKeyFor: string
   refusedFor: string
+  changedUnder: string
   azureDeployment: string
   azureApiVersion: string
   region: string
@@ -56,6 +57,7 @@ export function emptyDeployment(): DeploymentValues {
     apiKey: '',
     removeKeyFor: '',
     refusedFor: '',
+    changedUnder: '',
     azureDeployment: '',
     azureApiVersion: '',
     region: '',
@@ -80,6 +82,7 @@ export function valuesFromDeployment(d: DeploymentResponse): DeploymentValues {
     apiKey: '',
     removeKeyFor: '',
     refusedFor: '',
+    changedUnder: '',
     azureDeployment: d.azure_deployment ?? '',
     azureApiVersion: d.azure_api_version ?? '',
     region: d.region ?? '',

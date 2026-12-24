@@ -6,6 +6,7 @@ import {
   type DeploymentErrors,
   type DeploymentValues,
 } from './deploymentForm'
+import { keepKeyWithDestination } from './keyDestination'
 import { mergeValues } from './modelForm'
 
 /**
@@ -40,6 +41,9 @@ export function isCardEdited(card: OpenCard): boolean {
 /** The card on a freshly loaded deployment, with the changes made in it. */
 export function rebaseCard(card: OpenCard, fresh: DeploymentResponse | undefined): OpenCard {
   if (!card.stored || !fresh) return { ...card, conflict: false }
-  const values = mergeValues(card.values, valuesFromDeployment(card.stored), valuesFromDeployment(fresh))
+  const merged = mergeValues(card.values, valuesFromDeployment(card.stored), valuesFromDeployment(fresh))
+  // What an empty URL field stands for, as in deploymentKeyState.
+  const kept = (v: DeploymentValues, d: DeploymentResponse) => (v.provider === 'bedrock' ? '' : d.base_url)
+  const values = keepKeyWithDestination(card.values, merged, kept(card.values, card.stored), kept(merged, fresh))
   return { ...card, stored: fresh, values, conflict: false }
 }

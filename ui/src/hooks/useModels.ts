@@ -276,7 +276,13 @@ export function useUpdateDeployment({ networkMode }: MutationOpts = {}) {
         method: 'PATCH',
         body: JSON.stringify(params),
       }),
-    onSuccess: () => {
+    onSuccess: (updated, { modelId }) => {
+      // A card opened again before the refetch must not start from the old row.
+      queryClient.setQueryData<ModelResponse>(
+        modelQueryKey(modelId),
+        (model) =>
+          model && { ...model, deployments: model.deployments?.map((d) => (d.id === updated.id ? updated : d)) },
+      )
       invalidateModelQueries(queryClient)
     },
   })

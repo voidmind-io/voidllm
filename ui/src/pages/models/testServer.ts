@@ -83,7 +83,18 @@ export function serve(initial: Omit<Server, 'writes'>): Server {
       if (url.includes('/models/health')) return reply(200, { models: [] })
       if (url.includes('/test-connection')) return reply(200, { success: true, message: 'Connected', models: server.testModels })
       if (url.includes('/pricing/')) return reply(404, { error: { message: 'none' } })
-      if (url.includes('/deployments')) return reply(200, deployment)
+      if (url.includes('/deployments')) {
+        const target = url.split('/deployments/')[1]
+        if (method !== 'PATCH' || !target) return reply(200, deployment)
+        const changes = { ...body }
+        delete changes.api_key
+        let updated: unknown = deployment
+        server.models = server.models.map((m) => ({
+          ...m,
+          deployments: m.deployments?.map((d) => (d.id === target ? (updated = { ...d, ...changes }) as typeof d : d)),
+        }))
+        return reply(200, updated)
+      }
       if (method === 'POST' && url.endsWith('/models')) {
         const created = model({ ...(body as Partial<ModelResponse>), id: 'm2', aliases: [] })
         server.models = [...server.models, created]

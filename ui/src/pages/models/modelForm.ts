@@ -11,7 +11,7 @@ import {
   type BedrockAuth,
 } from './bedrock'
 import { endpointFields, type DeploymentValues } from './deploymentForm'
-import { keyState } from './keyDestination'
+import { keepKeyWithDestination, keyState } from './keyDestination'
 import {
   PATTERN_PROVIDER_HINT,
   nullableFlagPatch,
@@ -32,6 +32,7 @@ export interface ModelFormValues {
   apiKey: string
   removeKeyFor: string
   refusedFor: string
+  changedUnder: string
   azureDeployment: string
   azureApiVersion: string
   region: string
@@ -105,6 +106,7 @@ export function emptyModel(mode: ModelMode): ModelFormValues {
     apiKey: '',
     removeKeyFor: '',
     refusedFor: '',
+    changedUnder: '',
     azureDeployment: '',
     azureApiVersion: '',
     region: '',
@@ -148,6 +150,7 @@ export function valuesFromModel(model: ModelResponse): ModelFormValues {
     apiKey: '',
     removeKeyFor: '',
     refusedFor: '',
+    changedUnder: '',
     azureDeployment: model.azure_deployment ?? '',
     azureApiVersion: model.azure_api_version ?? '',
     region: model.region ?? '',
@@ -222,6 +225,38 @@ export function mergeValues<T extends object>(draft: T, before: T, after: T): T 
   }
   for (const key of Object.keys(draft) as (keyof T)[]) take(key)
   return merged
+}
+
+/** The fields of a single endpoint, which a load-balanced model does not show. */
+const UPSTREAM_FIELDS = [
+  'provider',
+  'baseUrl',
+  'apiKey',
+  'removeKeyFor',
+  'refusedFor',
+  'changedUnder',
+  'azureDeployment',
+  'azureApiVersion',
+  'region',
+  'bedrockModelId',
+  'bedrockAuth',
+  'bedrockRoleArn',
+  'gcpProject',
+  'gcpLocation',
+] as const
+
+/** The draft of a stored model after fresh server data has arrived. */
+export function refreshValues(
+  draft: ModelFormValues,
+  before: ModelResponse,
+  after: ModelResponse,
+): ModelFormValues {
+  const fresh = valuesFromModel(after)
+  const merged = mergeValues(draft, valuesFromModel(before), fresh)
+  if (isLoadBalanced(before) === isLoadBalanced(after)) return keepKeyWithDestination(draft, merged)
+  // What was typed for an endpoint that the form no longer has must not be sent.
+  const upstream = Object.fromEntries(UPSTREAM_FIELDS.map((field) => [field, fresh[field]]))
+  return { ...merged, ...upstream }
 }
 
 /** An existing exact name that merely contains '*' stays exact until it is renamed. */

@@ -1,7 +1,8 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { destinationOf, KEY_AGAIN_ERROR } from './keyDestination'
+import { modelQueryKey } from '../../hooks/useModels'
+import { destinationOf, KEY_AGAIN_ERROR, SERVER_CHANGED_ERROR } from './keyDestination'
 import { balanced, baseUrlBox, deployment, loaded, model, saveButton, serve, type Server } from './testServer'
 import { flush, renderModels } from './testHarness'
 
@@ -63,6 +64,7 @@ describe('destinationOf', () => {
     ['leading zeros on another port', openai('http://api.example.com:8000'), openai('http://api.example.com:008000')],
     ['port zero', openai(`${api}:0`), openai(`${api}:000`)],
     ['ipv6 address case', openai('https://[FE80::1%25en0]'), openai('https://[fe80::1%25en0]')],
+    ['ipv6 zone escaped', openai('https://[fe80::1%25Eth0]'), openai('https://[fe80::1%25%45th0]')],
     ['no scheme unchanged', openai(bare), openai(bare)],
     ['bedrock region with base url', bedrockAt(OTHER), bedrockAt(OTHER, 'us-east-1')],
     ['bedrock regional default spelled out', bedrockAt(''), bedrockAt(`https://bedrock-runtime.${region}.amazonaws.com`)],
@@ -431,5 +433,151 @@ describe('create page', () => {
     await flush()
     expect(message()).toBeNull()
     expect(removeOption()).toBeNull()
+  })
+})
+
+const nameField = () => screen.getByRole('textbox', { name: /^name$/i })
+
+async function mount(stored: ReturnType<typeof model>) {
+  const server = serve({ models: [stored] })
+  const view = renderModels('/models/m1')
+  await loaded()
+  const refetch = (next: ReturnType<typeof model>) => {
+    server.models = [next]
+    return act(() => view.queryClient.refetchQueries({ queryKey: modelQueryKey('m1') }))
+  }
+  return { ...view, server, refetch }
+}
+
+const withDeployment = (over: Partial<typeof deployment> = {}) =>
+  model({ ...balanced(), deployments: [{ ...deployment, ...over }] })
+
+async function editCard() {
+  await userEvent.click(screen.getByRole('button', { name: /edit deployment/i }))
+  const card = screen.getByRole('group', { name: 'Edit Deployment' })
+  const url = within(card).getByRole('textbox', { name: /base url/i })
+  const button = () => within(card).getByRole('button', { name: 'Save Deployment' })
+  return { card, url, button }
+}
+
+describe('fresh data under a typed key', () => {
+  it('drops the key, says why and waits for it', async () => {
+    const { server, refetch } = await mount(model())
+    type(keyBox(), 'sk-typed')
+    type(nameField(), 'mine')
+    await refetch(model({ base_url: OTHER }))
+    expect(await screen.findByText(SERVER_CHANGED_ERROR)).toBeInTheDocument()
+    expect(keyBox()).toHaveValue('')
+    expect(nameField()).toHaveValue('mine')
+    await save()
+    expect(server.writes).toHaveLength(0)
+    type(keyBox(), 'sk-again')
+    await save()
+    await waitFor(() => expect(server.writes[0]?.body).toMatchObject({ api_key: 'sk-again', base_url: OTHER }))
+  })
+
+  it('drops the choice to save without a key', async () => {
+    const { server, refetch } = await mount(model())
+    type(baseUrlBox(), OTHER)
+    await userEvent.click(removeOption()!)
+    await refetch(model({ provider: 'vllm' }))
+    expect(await screen.findByText(SERVER_CHANGED_ERROR)).toBeInTheDocument()
+    expect(removeOption()).not.toBeChecked()
+    await save()
+    expect(server.writes).toHaveLength(0)
+  })
+
+  it('drops the key of a card that a reload moves, and waits for it', async () => {
+    const { server } = await mount(withDeployment())
+    const { card, button } = await editCard()
+    server.fail = () => changed
+    type(keyBox(card), 'sk-typed')
+    await userEvent.click(button())
+    const reload = await screen.findByRole('button', { name: 'Reload' })
+    server.fail = undefined
+    server.models = [withDeployment({ base_url: OTHER })]
+    await userEvent.click(reload)
+    expect(await screen.findByText(SERVER_CHANGED_ERROR)).toBeInTheDocument()
+    expect(keyBox(card)).toHaveValue('')
+    await userEvent.click(button())
+    expect(server.writes).toHaveLength(1)
+  })
+})
+
+describe('saving after a conflict', () => {
+  it('waits for the reload on the model page', async () => {
+    const { server } = await mount(model())
+    server.fail = () => changed
+    type(baseUrlBox(), `${URL_A}/x`)
+    await save()
+    const reload = await screen.findByRole('button', { name: 'Reload' })
+    expect(saveButton()).toBeDisabled()
+    await save()
+    expect(server.writes).toHaveLength(1)
+    await userEvent.click(reload)
+    await waitFor(() => expect(saveButton()).toBeEnabled())
+  })
+
+  it('waits for the reload on a deployment card', async () => {
+    const { server } = await mount(withDeployment())
+    const { url, button } = await editCard()
+    server.fail = () => changed
+    type(url, 'https://a.example/v2')
+    await userEvent.click(button())
+    const reload = await screen.findByRole('button', { name: 'Reload' })
+    expect(button()).toBeDisabled()
+    await userEvent.click(button())
+    expect(server.writes).toHaveLength(1)
+    await userEvent.click(reload)
+    await waitFor(() => expect(button()).toBeEnabled())
+  })
+})
+
+describe('a refetch that changes the mode', () => {
+  it('forgets what was typed for the single endpoint', async () => {
+    const { refetch } = await mount(model())
+    type(baseUrlBox(), OTHER)
+    type(keyBox(), 'sk-typed')
+    await refetch(withDeployment())
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: /base url/i })).toBeNull())
+    expect(saveButton()).toBeNull()
+    type(nameField(), 'mine')
+    const server = vi.mocked(fetch)
+    await save()
+    await waitFor(() => expect(server.mock.calls.some((c) => c[1]?.method === 'PATCH')).toBe(true))
+    const patch = server.mock.calls.find((c) => c[1]?.method === 'PATCH')
+    expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ name: 'mine' })
+  })
+
+  it('does not count a card that is no longer shown', async () => {
+    const { refetch, router } = await mount(withDeployment())
+    const { url } = await editCard()
+    type(url, OTHER)
+    await refetch(model())
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Edit Deployment' })).toBeNull())
+    await act(() => router.navigate('/models'))
+    expect(router.state.location.pathname).toBe('/models')
+  })
+})
+
+describe('an open card and its stored row', () => {
+  it('asks once a refetch says that a key is stored now', async () => {
+    const { refetch } = await mount(withDeployment({ has_api_key: false }))
+    const { card, url } = await editCard()
+    type(within(card).getByRole('textbox', { name: /^name$/i }), 'mine')
+    await refetch(withDeployment({ has_api_key: true }))
+    type(url, OTHER)
+    expect(await screen.findByText(KEY_AGAIN_ERROR)).toBeInTheDocument()
+    expect(within(card).getByRole('textbox', { name: /^name$/i })).toHaveValue('mine')
+  })
+
+  it('opens again from the saved row while the refetch is still running', async () => {
+    const { server } = await mount(withDeployment())
+    const { url, button } = await editCard()
+    server.hold = (method) => (method === 'GET' ? new Promise(() => {}) : undefined)
+    type(url, 'https://a.example/v2')
+    await userEvent.click(button())
+    await screen.findByText('Deployment updated')
+    expect((await editCard()).url).toHaveValue('https://a.example/v2')
   })
 })

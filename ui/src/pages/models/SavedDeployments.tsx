@@ -23,6 +23,8 @@ import { useHealthByName } from './useHealthByName'
 interface CardEditorProps {
   modelId: string
   card: OpenCard
+  /** Whether the server holds a key now, which can change while the card is open. */
+  hasKey?: boolean
   onChange: (card: OpenCard) => void
   onClose: () => void
   /** This card is being saved. Held by the page, so that it survives a remount. */
@@ -34,11 +36,12 @@ interface CardEditorProps {
 }
 
 /** One deployment being added or edited. It saves on its own, at once. */
-function CardEditor({ modelId, card, onChange, onClose, isSaving, saveBlocked, onSave, onReload }: CardEditorProps) {
+function CardEditor({ modelId, card, hasKey, onChange, onClose, isSaving, saveBlocked, onSave, onReload }: CardEditorProps) {
   const createDeployment = useCreateDeployment({ networkMode: 'always' })
   const updateDeployment = useUpdateDeployment({ networkMode: 'always' })
   const { toast } = useToast()
-  const { stored, values } = card
+  const { values } = card
+  const stored = card.stored && { ...card.stored, has_api_key: hasKey ?? card.stored.has_api_key }
   const key = stored ? deploymentKeyState(values, stored) : undefined
   const apiKeyRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
@@ -48,13 +51,14 @@ function CardEditor({ modelId, card, onChange, onClose, isSaving, saveBlocked, o
   function save() {
     const params = stored ? deploymentPatch(values, stored) : null
     // Nothing changed: there is nothing to send.
-    if (params && Object.keys(params).length === 0) {
+    if (card.conflict) return
+    if (params && Object.keys(params).length === 0 && !key?.missing) {
       onClose()
       return
     }
     const errors = validateDeployment(values, stored ?? undefined)
     const askForKey = (card.focusKey ?? 0) + 1
-    onChange({ ...card, errors, conflict: false, focusKey: key?.missing ? askForKey : card.focusKey })
+    onChange({ ...card, errors, focusKey: key?.missing ? askForKey : card.focusKey })
     if (key?.missing || Object.keys(errors).length > 0) return
 
     const done = stored ? 'Deployment updated' : 'Deployment added'
@@ -96,7 +100,7 @@ function CardEditor({ modelId, card, onChange, onClose, isSaving, saveBlocked, o
       />
       {card.conflict && <ChangedMeanwhile onReload={onReload} />}
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" onClick={save} loading={isSaving} disabled={saveBlocked}>
+        <Button size="sm" onClick={save} loading={isSaving} disabled={saveBlocked || card.conflict}>
           {stored ? 'Save Deployment' : 'Add Deployment'}
         </Button>
         <Button size="sm" variant="secondary" onClick={onClose} disabled={isSaving}>
@@ -158,6 +162,7 @@ export function SavedDeployments({ model, cards, onCardChange, readOnly, saving,
       key={key}
       modelId={model.id}
       card={card}
+      hasKey={deployments.find((d) => d.id === key)?.has_api_key}
       onChange={(next) => onCardChange(key, next)}
       onClose={() => onCardChange(key, null)}
       isSaving={saving === key}

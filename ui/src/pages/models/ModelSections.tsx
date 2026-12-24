@@ -16,7 +16,7 @@ import {
   FunctionalProbeField,
   ProbeModelField,
 } from './fields'
-import { KEY_AGAIN_ERROR, type KeyState } from './keyDestination'
+import type { KeyState } from './keyDestination'
 import { RemoveKeyOption } from './KeyNotices'
 import type { ModelErrors, ModelFormValues, ModelMode, SetModelValue } from './modelForm'
 import {
@@ -204,7 +204,7 @@ export function ModelSections({
                         ? 'No key stored. Encrypted at rest, never shown again'
                         : 'Encrypted at rest, never shown again'
                 }
-                error={keyState?.missing ? KEY_AGAIN_ERROR : errors.api_key}
+                error={keyState?.missing ? keyState.error : errors.api_key}
                 disabled={disabled}
               />
             )}
