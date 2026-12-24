@@ -79,8 +79,18 @@ describe('LicensePage trial card', () => {
     expect(screen.getByLabelText('License Key')).toBeInTheDocument()
   })
 
+  it('shows neither the trial card nor a banner when a trial ended before the restart', async () => {
+    setupFetch({ ...COMMUNITY, expired: false, expired_trial: false, trial_used: true, feature_catalog: licenseCatalog('community') })
+    renderPage()
+    expect(await screen.findByRole('link', { name: 'Upgrade to Pro' })).toBeInTheDocument()
+    expect(screen.queryByText('Try Enterprise free for 30 days')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Your trial has ended|Your license has expired/)).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Upgrade to Enterprise' })).toBeInTheDocument()
+    expect(screen.getByLabelText('License Key')).toBeInTheDocument()
+  })
+
   it('keeps the trial card after an ended paid license', async () => {
-    setupFetch({ ...COMMUNITY, expired: true, expired_trial: false })
+    setupFetch({ ...COMMUNITY, expired: true, expired_trial: false, trial_used: false })
     renderPage()
     expect(await screen.findByText(/Your license has expired/)).toBeInTheDocument()
     expect(screen.getByText('Try Enterprise free for 30 days')).toBeInTheDocument()

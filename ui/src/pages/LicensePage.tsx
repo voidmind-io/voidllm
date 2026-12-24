@@ -553,7 +553,7 @@ export default function LicensePage() {
             activateError={activateError}
           />
 
-          {isCommunity && license.expired_trial !== true && <TrialCard instanceId={license.instance_id} />}
+          {isCommunity && license.trial_used !== true && license.expired_trial !== true && <TrialCard instanceId={license.instance_id} />}
 
           <FeatureGroups
             features={catalogOf(license)}
