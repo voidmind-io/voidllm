@@ -1,8 +1,12 @@
 import { useState } from 'react'
 import { ApiError } from '../../api/client'
+import { useSharedOAuthUserAllowed } from '../../hooks/useLicense'
+import { useMCPOAuthConnection } from '../../hooks/useMCPOAuth'
 import {
+  isRefused,
   useAddBlocklistEntry,
   useCodeModeState,
+  useMCPProtocolVersions,
   useMCPServerTools,
   useRefreshMCPServerTools,
   useRemoveBlocklistEntry,
@@ -11,7 +15,6 @@ import type { MCPServerResponse } from '../../hooks/useMCPServers'
 import { useToast } from '../../hooks/useToast'
 import { cn } from '../../lib/utils'
 import { IconRefresh } from './icons'
-import { useMCPServerRights } from './useMCPServerAccess'
 
 function truncateText(text: string, maxLength: number): string {
   if (text.length <= maxLength) return text
@@ -31,19 +34,25 @@ export function ServerTools({
   disabled: boolean
 }) {
   const codeModeState = useCodeModeState()
-  // Unless Code Mode is known to be on, only built-in and per-user OAuth servers can list or refresh tools.
-  const toolsNeedCodeMode = codeModeState !== 'on' && server.source !== 'builtin' && server.auth_type !== 'oauth_user'
-  const { data: tools, isLoading: toolsLoading, error: toolsError } = useMCPServerTools(server.id, !toolsNeedCodeMode)
+  // With Code Mode off, only built-in and per-user OAuth servers can list or
+  // refresh tools. An inactive server answers from what is stored either way.
+  // When the flag cannot be read, the tool request itself says what is needed.
+  const { isPending: flagPending } = useMCPProtocolVersions()
+  const gated =
+    (codeModeState === 'off' || flagPending) && server.source !== 'builtin' && server.auth_type !== 'oauth_user'
+  const listable = !gated || !server.is_active
+  const { data: answer, isPending, error } = useMCPServerTools(server.id, listable)
+  const tools = Array.isArray(answer) ? answer : undefined
+  const refused = isRefused(answer) ? answer.refused : undefined
+  const code = error instanceof ApiError ? error.code : undefined
+  const needsAccount = code === 'oauth_connection_required'
+  const connection = useMCPOAuthConnection(server.id, needsAccount)
+  const sharedAllowed = useSharedOAuthUserAllowed()
+  const canConnect = !!connection.data && server.is_active && (server.scope === 'user' || sharedAllowed)
   const addEntry = useAddBlocklistEntry()
   const removeEntry = useRemoveBlocklistEntry()
   const refreshTools = useRefreshMCPServerTools()
   const { toast } = useToast()
-  const { isOrgAdmin } = useMCPServerRights()
-  const refused = toolsError instanceof ApiError ? toolsError : undefined
-  // A global server answers 403 to callers without an access grant.
-  const notEnabled = server.scope === 'global' && refused?.status === 403
-  // Per-user listings need a connected account, which this caller cannot make (see OAuthUserRowStatus).
-  const needsAdminSignIn = server.scope === 'team' && !isOrgAdmin && refused?.code === 'oauth_connection_required'
 
   // Kept per tool: a mutation only knows about its latest call.
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
@@ -85,7 +94,7 @@ export function ServerTools({
         <span className="text-xs font-medium uppercase tracking-wider text-text-tertiary">
           Tools
         </span>
-        {!toolsNeedCodeMode && canRefresh && !notEnabled && (
+        {!gated && canRefresh && !refused && !needsAccount && (
           <button
             type="button"
             onClick={handleRefresh}
@@ -98,32 +107,39 @@ export function ServerTools({
         )}
       </div>
 
-      {!server.is_active && !toolsNeedCodeMode && !notEnabled && (
+      {!server.is_active && !refused && (
         <p className="text-xs text-text-secondary">
           This server is inactive. The stored tool list is shown without contacting the server, and it may be empty.
         </p>
       )}
 
       {/* Tools list */}
-      {toolsNeedCodeMode ? (
+      {(!listable && codeModeState === 'off') || code === 'code_mode_disabled' ? (
         <p className="text-xs text-text-tertiary py-1">Tool list needs Code Mode</p>
-      ) : toolsLoading ? (
-        <div className="space-y-1.5">
+      ) : refused === 403 && server.scope === 'global' ? (
+        <p className="text-xs text-text-secondary py-1">
+          The tools of this server are not available to you. Usually this means it is not enabled for your
+          organization, team or key. An organization admin can check this.
+        </p>
+      ) : refused ? (
+        <p className="text-xs text-text-secondary py-1">The tools of this server are not available to you.</p>
+      ) : needsAccount && canConnect ? (
+        <p className="text-xs text-text-secondary py-1">
+          Connect your account under Sign-in first. The tools are listed after that.
+        </p>
+      ) : needsAccount ? (
+        <p className="text-xs text-text-secondary py-1">
+          Tools of this server are listed for each connected account, and connecting one is not available to you here.
+        </p>
+      ) : isPending ? (
+        <div aria-label="Loading tools" className="space-y-1.5">
           {[1, 2, 3].map((i) => (
             <div key={i} className="h-10 bg-bg-tertiary rounded animate-pulse" />
           ))}
         </div>
-      ) : notEnabled ? (
-        <p className="text-xs text-text-secondary py-1">
-          This server is not enabled for your organization, team or key, so its tools are not shown.
-        </p>
-      ) : needsAdminSignIn ? (
-        <p className="text-xs text-text-secondary py-1">
-          Tools of this server are listed for each connected account, so they cannot be shown to you here.
-        </p>
-      ) : toolsError && !tools ? (
+      ) : error && !tools ? (
         <p role="alert" className="text-xs text-error py-1">
-          The tools could not be loaded. {toolsError.message}
+          The tools could not be loaded. {error.message}
         </p>
       ) : toolList.length === 0 ? (
         <p className="text-xs text-text-tertiary py-1">

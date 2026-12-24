@@ -208,18 +208,18 @@ describe('scope filter', () => {
   })
 
   it('offers a retry when the list cannot be loaded', async () => {
-    const backend = serve({ caller: orgAdmin, servers: [mcpServer()], listFails: true })
+    const backend = serve({ caller: orgAdmin, servers: [mcpServer()], listStatus: 500 })
     renderMCP('/mcp-servers')
     const retry = await screen.findByRole('button', { name: /retry/i })
     expect(screen.queryByText('No MCP servers configured')).toBeNull()
-    backend.listFails = false
+    backend.listStatus = undefined
     await userEvent.click(retry)
     expect(await screen.findByRole('link', { name: 'Docs MCP' })).toBeInTheDocument()
   })
 })
 
 describe('tools of a server', () => {
-  const notEnabled = /not enabled for your organization/i
+  const notEnabled = /usually this means it is not enabled for your organization/i
 
   it.each([
     ['org admin', orgAdmin],
@@ -252,7 +252,7 @@ describe('tools of a server', () => {
 
 describe('sign-in to a team server', () => {
   const servers = [mcpServer({ ...team('team-1'), auth_type: 'oauth_user' })]
-  const refused = /cannot connect an account to this team server/i
+  const refused = /connecting an account to this team server is not available to you/i
 
   it.each([
     ['team admin', teamAdmin],
@@ -265,7 +265,7 @@ describe('sign-in to a team server', () => {
     await userEvent.click(screen.getByRole('link', { name: 'Docs MCP' }))
     await screen.findByRole('navigation', { name: 'Server sections' })
     expect(await screen.findByText(refused)).toBeInTheDocument()
-    expect(await screen.findByText(/listed for each connected account/i)).toBeInTheDocument()
+    expect(await screen.findByText(/connecting one is not available to you/i)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull()
     expect(screen.queryByText(/status unavailable|could not be loaded/i)).toBeNull()
   })

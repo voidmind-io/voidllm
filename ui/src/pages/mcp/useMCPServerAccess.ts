@@ -1,6 +1,6 @@
 import { useCallback } from 'react'
 import { useMe } from '../../hooks/useMe'
-import { useManagedMCPServers } from '../../hooks/useMCPServers'
+import { isRefused, useManagedMCPServers } from '../../hooks/useMCPServers'
 import type { MCPServerResponse } from '../../hooks/useMCPServers'
 import { adminsAnyTeam, isOrgAdmin as hasOrgAdminRole, isTeamAdminOf } from '../../lib/roles'
 
@@ -46,16 +46,25 @@ export function isStoredThroughApi(server: MCPServerResponse): boolean {
 
 /** The servers the list shows to the caller. */
 export function useVisibleMCPServers() {
-  const { data: me, isError: meError, refetch: refetchMe } = useMe()
+  const { data: me, isError: meError, fetchStatus: meFetch, refetch: refetchMe } = useMe()
   const orgId = me?.org_id ?? ''
-  const list = useManagedMCPServers(orgId, me !== undefined && (orgId !== '' || me.is_system_admin))
+  const enabled = me !== undefined && (orgId !== '' || me.is_system_admin)
+  const teamRoles = (me?.teams ?? []).map((t) => `${t.team_id}:${t.role}`).sort()
+  const viewer = [me?.role, me?.is_system_admin, ...teamRoles].join(' ')
+  const list = useManagedMCPServers(orgId, viewer, enabled)
   const meFailed = meError && me === undefined
+  const servers = Array.isArray(list.data) ? list.data : undefined
 
   return {
-    servers: list.data,
-    isLoading: me === undefined ? !meError : list.isLoading,
+    servers,
+    isLoading: me === undefined ? !meError : enabled && list.isPending,
+    /** The first load waits for the connection to come back. */
+    isPaused: me === undefined ? meFetch === 'paused' : enabled && list.isPending && list.fetchStatus === 'paused',
     /** True when there is nothing to show because a request failed. */
-    isError: meFailed || (list.isError && list.data === undefined),
+    isError: meFailed || (list.isError && servers === undefined),
+    isRefused: isRefused(list.data),
+    /** The rows are from before a request that failed. */
+    isStale: list.isError && servers !== undefined,
     refetch: () => {
       if (meFailed) void refetchMe()
       else void list.refetch()

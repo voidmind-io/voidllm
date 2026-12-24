@@ -20,7 +20,8 @@ export function OAuthUserRowStatus({ server, disabled }: { server: MCPServerResp
   if (server.scope === 'team' && !isOrgAdmin && error instanceof ApiError && error.status === 404) {
     return (
       <span className="block max-w-xs text-xs text-text-secondary">
-        You cannot connect an account to this team server here. Only organization and system admins can.
+        Connecting an account to this team server is not available to you here. Usually only organization and system
+        admins can do that in the web interface; ask an organization admin.
       </span>
     )
   }

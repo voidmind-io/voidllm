@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import apiClient from '../api/client'
 
 export interface AvailableMCPServer {
@@ -14,6 +14,12 @@ export function useAvailableGlobalMCPServers(orgId: string) {
       apiClient<AvailableMCPServer[]>(`/orgs/${orgId}/available-mcp-servers`, { signal }),
     enabled: !!orgId,
   })
+}
+
+/** A changed grant changes which tools and sign-ins the API answers. */
+function invalidateGrantedUse(queryClient: QueryClient): void {
+  queryClient.invalidateQueries({ queryKey: ['mcp-server-tools'] })
+  queryClient.invalidateQueries({ queryKey: ['mcp-oauth-connection'] })
 }
 
 export function useOrgMCPAccess(orgId: string) {
@@ -37,6 +43,7 @@ export function useSetOrgMCPAccess(orgId: string) {
       queryClient.invalidateQueries({
         queryKey: ['mcp-access', 'org', orgId],
       })
+      invalidateGrantedUse(queryClient)
     },
   })
 }
@@ -64,6 +71,7 @@ export function useSetTeamMCPAccess(orgId: string, teamId: string) {
       queryClient.invalidateQueries({
         queryKey: ['mcp-access', 'team', orgId, teamId],
       })
+      invalidateGrantedUse(queryClient)
     },
   })
 }

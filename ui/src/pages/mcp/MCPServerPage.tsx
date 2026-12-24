@@ -1,7 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
-import { ApiError } from '../../api/client'
 import { LoadError } from '../../components/features/privacy/LoadError'
 import { UnsavedChangesGuard } from '../../components/features/UnsavedChangesGuard'
 import { Anchor, SaveBar, SectionedPage } from '../../components/layout/SectionedPage'
@@ -20,13 +19,14 @@ import {
 import { useMCPServerHealth } from '../../hooks/useMCPServerHealth'
 import {
   CODE_MODE_OFF_MESSAGE,
+  isRefused,
   mcpServerQueryKey,
   useCodeModeState,
   useDeleteMCPServer,
   useMCPServer,
   useUpdateMCPServer,
 } from '../../hooks/useMCPServers'
-import type { MCPServerResponse } from '../../hooks/useMCPServers'
+import type { MCPServerResponse, Refused } from '../../hooks/useMCPServers'
 import { useToast } from '../../hooks/useToast'
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { ClientConfig } from './ClientConfig'
@@ -49,21 +49,19 @@ import {
   type SetServerValue,
 } from './serverForm'
 import { ServerTools } from './ServerTools'
+import { listPath } from './paths'
 import { OAuthUserDetails, OAuthUserRowStatus } from './SignIn'
 import { Unavailable } from './Unavailable'
 import { useFocusSecret } from './useFocusSecret'
 import { isStoredThroughApi, useMCPServerRights } from './useMCPServerAccess'
 import { useServerActions } from './useServerActions'
 
-/** Why the server no longer lets this page save, or null. */
-type Lost = 'deleted' | 'forbidden' | null
-
 /** The read after a save. */
 interface Reload {
-  /** The server as read; absent when the read failed. */
+  /** The server as read; absent when the read failed or was refused. */
   fresh?: MCPServerResponse
-  /** What a failed read says about the server; other errors say nothing. */
-  lost: Lost
+  /** The API no longer gives the server to the caller. */
+  gone?: boolean
 }
 
 const CHANGED_NOTE = 'The server changed while you were editing, so the secret you typed was removed. Enter it again.'
@@ -89,11 +87,9 @@ function Detail({ label, children }: { label: string; children: ReactNode }) {
 
 function ServerEditor({
   server,
-  lost: serverLost,
   reload,
 }: {
   server: MCPServerResponse
-  lost: Lost
   /** Reads the server again. */
   reload: () => Promise<Reload>
 }) {
@@ -116,7 +112,7 @@ function ServerEditor({
   // The form stays, with its input, when the right to edit is lost while it is open.
   const [editable, setEditable] = useState(canModify)
   if (canModify && !editable) setEditable(true)
-  const lost: Lost = serverLost ?? (editable && !canModify ? 'forbidden' : null)
+  const lost = editable && !canModify
 
   const [attempted, setAttempted] = useState(false)
   const [jump, setJump] = useState(0)
@@ -128,7 +124,7 @@ function ServerEditor({
   const actions = useServerActions()
   const codeModeState = useCodeModeState()
   const codeModeOff = codeModeState === 'off'
-  const { data: healthData } = useMCPServerHealth()
+  const { data: healthData, isLoading: healthLoading } = useMCPServerHealth()
   const health = healthData?.find((h) => h.server_id === server.id)
   const queryClient = useQueryClient()
   const { toast } = useToast()
@@ -146,7 +142,7 @@ function ServerEditor({
 
   const errors: ServerErrors = attempted ? validateEdit(values, base) : {}
   // Nothing is edited while a sign-in starts, which leaves the page.
-  const disabled = saving || lost !== null || connecting
+  const disabled = saving || lost || connecting
   const focusSecret = useFocusSecret()
   const secretNote = values.authType === 'none' ? undefined : draft.secretNote
   if (lost && confirmDelete) setConfirmDelete(false)
@@ -185,10 +181,9 @@ function ServerEditor({
       return
     }
     // Form and cache take the same state: a fresh read, or else the response.
-    const { fresh, lost: gone } = await reload()
+    const { fresh, gone } = await reload()
     const saved = fresh ?? updated
-    // Writing to the cache clears the query's error, which must stay when the
-    // server is deleted or out of reach.
+    // A refusal stays in the cache, so that the server is not shown again.
     if (!fresh && !gone) queryClient.setQueryData(mcpServerQueryKey(updated.id), updated)
     setDraft((d) => ({ seen: d.seen, base: saved, values: valuesFromServer(saved) }))
     setAttempted(false)
@@ -231,7 +226,7 @@ function ServerEditor({
       onSuccess: () => {
         toast({ variant: 'success', message: 'MCP server deleted' })
         guard.saved()
-        navigate('/mcp-servers')
+        navigate(listPath())
       },
       onError: (err) => {
         toast({ variant: 'error', message: err instanceof Error ? err.message : 'Failed to delete MCP server' })
@@ -271,7 +266,7 @@ function ServerEditor({
 
   return (
     <SectionedPage
-      back={{ to: '/mcp-servers', label: 'MCP Servers' }}
+      back={{ to: listPath(), label: 'MCP Servers' }}
       navLabel="Server sections"
       sections={sections}
       errors={errorCounts(errors)}
@@ -285,7 +280,7 @@ function ServerEditor({
                 <Toggle
                   aria-label={`Toggle ${server.name} active`}
                   checked={server.is_active}
-                  disabled={!canModify || lost !== null || actions.togglePending(server.id)}
+                  disabled={!canModify || lost || actions.togglePending(server.id)}
                   size="sm"
                   onChange={(activate) => actions.setActive(server, activate)}
                 />
@@ -295,7 +290,7 @@ function ServerEditor({
                     aria-label={`Toggle ${server.name} Code Mode`}
                     checked={server.code_mode_enabled}
                     disabled={
-                      !canManage || codeModeState !== 'on' || lost !== null || actions.codeModePending(server.id)
+                      !canManage || codeModeState !== 'on' || lost || actions.codeModePending(server.id)
                     }
                     size="sm"
                     onChange={(enabled) => actions.setCodeMode(server, enabled)}
@@ -307,13 +302,13 @@ function ServerEditor({
                     variant="secondary"
                     size="sm"
                     onClick={() => actions.test(server)}
-                    disabled={actions.testPending(server.id) || lost !== null}
+                    disabled={actions.testPending(server.id) || lost}
                   >
                     Test connection
                   </Button>
                 )}
                 {canModify && (
-                  <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(true)} disabled={lost !== null}>
+                  <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(true)} disabled={lost}>
                     Delete
                   </Button>
                 )}
@@ -325,21 +320,11 @@ function ServerEditor({
             <Badge variant={scopeBadgeVariant(server.scope)}>{scopeLabel(server.scope)}</Badge>
             <Badge variant={sourceBadgeVariant(server.source)}>{sourceLabel(server.source)}</Badge>
             <Badge variant={authBadgeVariant(server.auth_type)}>{authLabel(server.auth_type)}</Badge>
-            <HealthIndicator health={health} />
+            <HealthIndicator health={health} loading={healthLoading} />
           </div>
           {codeModeOff && <p className="mb-4 text-sm text-text-secondary">{CODE_MODE_OFF_MESSAGE}</p>}
           {lost && (
-            <Banner
-              className="mb-4"
-              variant="error"
-              title={
-                lost === 'deleted'
-                  ? 'This server no longer exists or is no longer visible to you. Nothing can be saved.'
-                  : editable
-                    ? 'You no longer have permission to manage this server.'
-                    : 'You no longer have access to this server.'
-              }
-            />
+            <Banner className="mb-4" variant="error" title="You no longer have permission to manage this server." />
           )}
           {!isStoredThroughApi(server) && (
             <Banner
@@ -370,7 +355,7 @@ function ServerEditor({
               <Button
                 onClick={() => void handleSave()}
                 loading={saving}
-                disabled={lost !== null || discover.isPending || connecting}
+                disabled={lost || discover.isPending || connecting}
               >
                 Save Changes
               </Button>
@@ -442,22 +427,22 @@ function ServerEditor({
         <Anchor id="sign-in" title="Sign-in">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm text-text-secondary">Your account</span>
-            <OAuthUserRowStatus server={server} disabled={dirty || saving || lost !== null} />
+            <OAuthUserRowStatus server={server} disabled={dirty || saving || lost} />
             {(dirty || saving) && (
               <span className="text-xs text-text-tertiary">Save or discard your changes first.</span>
             )}
           </div>
-          <OAuthUserDetails server={server} canModify={canManage && lost === null} />
+          <OAuthUserDetails server={server} canModify={canManage && !lost} />
         </Anchor>
       )}
       <Anchor id="tools">
         <ServerTools
           server={server}
-          canModify={canManage && lost === null}
+          canModify={canManage && !lost}
           // Refreshing needs more than reading: a global server is for system
           // admins, a team server for those who manage it.
           canRefresh={server.scope === 'global' ? isSystemAdmin : server.scope !== 'team' || canManage}
-          disabled={lost !== null}
+          disabled={lost}
         />
       </Anchor>
       <Anchor id="client-config">
@@ -470,36 +455,37 @@ function ServerEditor({
 function ServerLoader({ serverId }: { serverId: string }) {
   const detail = useMCPServer(serverId)
   const { me, meError, refetchMe } = useMCPServerRights()
-  const status = detail.error instanceof ApiError ? detail.error.status : undefined
+  const answer: MCPServerResponse | Refused | undefined = detail.data
+  const refused = isRefused(answer) ? answer.refused : undefined
+  const data = isRefused(answer) ? undefined : answer
   // Another endpoint under /mcp-servers, such as /mcp-servers/health, is not a
   // server, and another user's personal server is answered without its scope.
   // A refetch that fails keeps the data read before, and with it the draft.
-  const server = detail.data?.id === serverId && detail.data.scope !== undefined ? detail.data : undefined
+  const server = data?.id === serverId && data.scope !== undefined ? data : undefined
 
   const reload = async (): Promise<Reload> => {
     const result = await detail.refetch()
-    if (!result.isError) return { fresh: result.data, lost: null }
-    const failed = result.error instanceof ApiError ? result.error.status : undefined
-    return { lost: failed === 404 ? 'deleted' : failed === 403 ? 'forbidden' : null }
+    const read: MCPServerResponse | Refused | undefined = result.data
+    if (result.isError) return {}
+    return isRefused(read) ? { gone: true } : { fresh: read }
   }
 
-  if (server && me) {
-    const lost: Lost = status === 404 ? 'deleted' : status === 403 ? 'forbidden' : null
-    return <ServerEditor server={server} lost={lost} reload={reload} />
-  }
+  // A refusal removes the editor, and with it the draft, the secrets typed
+  // into it and the question about leaving.
+  if (server && me) return <ServerEditor server={server} reload={reload} />
 
-  if (me && status === 403) {
+  if (me && refused === 403) {
     return <Unavailable title="MCP Server" message="You do not have permission to view this server." />
   }
-  if (me && status === 404) {
+  if (me && refused === 404) {
     return <Unavailable title="MCP Server" message="MCP server not found. It may have been deleted." />
   }
-  if (me && detail.data && !server && !detail.isFetching) {
+  if (me && data && !server && !detail.isFetching) {
     return (
       <Unavailable
         title="MCP Server"
         message={
-          detail.data.id === serverId
+          data.id === serverId
             ? 'You do not have permission to view this server.'
             : 'MCP server not found. It may have been deleted.'
         }

@@ -120,8 +120,8 @@ describe('1: a typed secret and its audience', () => {
 
 describe('2: a server that is gone when it is read after a save', () => {
   it.each([
-    [404, /no longer exists or is no longer visible/i],
-    [403, /no longer have permission to manage/i],
+    [404, /mcp server not found/i],
+    [403, /do not have permission to view this server/i],
   ])('stays unavailable after %s', async (status, message) => {
     const backend = serve({ caller: orgAdmin, servers: [mcpServer()] })
     // Set while the save is on its way, so only the read after it is refused.
@@ -136,9 +136,8 @@ describe('2: a server that is gone when it is read after a save', () => {
     await screen.findByText('MCP server updated')
     await flush()
     expect(screen.getByText(message)).toBeInTheDocument()
-    expect(nameBox()).toBeDisabled()
-    expect(nameBox()).toHaveValue('Renamed')
-    expect(button(/^delete$/i)).toBeDisabled()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(button(/^delete$/i)).toBeNull()
   })
 })
 
@@ -272,18 +271,17 @@ describe('5: rights that change while a server is typed', () => {
 })
 
 describe('6: actions that would be refused', () => {
-  it('are disabled once the server is deleted', async () => {
+  it('are gone once the server is deleted', async () => {
     const backend = serve({ caller: orgAdmin, servers: [mcpServer({ auth_type: 'oauth_user' })] })
     const { queryClient } = renderMCP('/mcp-servers/s1')
     await loaded()
     await screen.findByRole('button', { name: 'Connect' })
     backend.servers = []
     await act(() => queryClient.invalidateQueries())
-    await screen.findByText(/no longer exists/i)
-    for (const name of [/test connection/i, /refresh tools/i, /^connect$/i, /^delete$/i]) {
-      expect(button(name)).toBeDisabled()
+    await screen.findByText(/mcp server not found/i)
+    for (const name of [/test connection/i, /refresh tools/i, /^connect$/i, /^delete$/i, /^block$/i]) {
+      expect(button(name)).toBeNull()
     }
-    expect(button(/^block$/i)).toBeNull()
   })
 
   it('says that the tools could not be loaded', async () => {

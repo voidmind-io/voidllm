@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { LoadError } from '../../components/features/privacy/LoadError'
 import { Badge } from '../../components/ui/Badge'
@@ -18,7 +18,7 @@ import { useToast } from '../../hooks/useToast'
 import { HealthIndicator } from './HealthIndicator'
 import { IconActivity, IconHealthDot, IconPauseCircle, IconPencil, IconPlug, IconServer, IconTrash } from './icons'
 import { authBadgeVariant, authLabel, scopeBadgeVariant, scopeLabel, sourceBadgeVariant, sourceLabel } from './labels'
-import { serverPath } from './paths'
+import { rememberListScope, serverPath } from './paths'
 import { OAuthUserRowStatus } from './SignIn'
 import { isStoredThroughApi, useMCPServerRights, useVisibleMCPServers } from './useMCPServerAccess'
 import { useOAuthCallbackNotice } from './useOAuthCallbackNotice'
@@ -30,18 +30,18 @@ const SCOPES = ['global', 'org', 'team', 'user']
 export default function MCPServersListPage() {
   const [deleteServerId, setDeleteServerId] = useState<string | null>(null)
   const { me, orgId, canCreate, manages } = useMCPServerRights()
-  const { servers, isLoading, isError, refetch } = useVisibleMCPServers()
+  const { servers, isLoading, isPaused, isError, isRefused, isStale, refetch } = useVisibleMCPServers()
   const [searchParams, setSearchParams] = useSearchParams()
   const location = useLocation()
   const signInServer = useOAuthCallbackNotice()
-  const deleteServer = useDeleteMCPServer()
+  const deleteServer = useDeleteMCPServer({ networkMode: 'always' })
   const actions = useServerActions()
   const codeModeState = useCodeModeState()
   const codeModeOff = codeModeState === 'off'
   const { toast } = useToast()
   const navigate = useNavigate()
 
-  const { data: healthData } = useMCPServerHealth()
+  const { data: healthData, isLoading: healthLoading } = useMCPServerHealth()
   const healthMap = useMemo(
     () => new Map((healthData ?? []).map((h) => [h.server_id, h])),
     [healthData],
@@ -72,6 +72,8 @@ export default function MCPServersListPage() {
   // The chosen scope stays selectable when its last server is gone.
   const offered = SCOPES.filter((scope) => scope === filter || allServers.some((s) => s.scope === scope))
   const showFilter = filter !== '' || offered.length > 1
+
+  useEffect(() => rememberListScope(filter), [filter])
 
   function setFilter(scope: string) {
     const next = new URLSearchParams(searchParams)
@@ -185,7 +187,7 @@ export default function MCPServersListPage() {
     {
       key: 'health',
       header: 'Health',
-      render: (row) => <HealthIndicator health={healthMap.get(row.id)} />,
+      render: (row) => <HealthIndicator health={healthMap.get(row.id)} loading={healthLoading} />,
     },
     {
       key: 'actions',
@@ -278,10 +280,29 @@ export default function MCPServersListPage() {
         <p className="mb-4 text-sm text-text-secondary">{CODE_MODE_OFF_MESSAGE}</p>
       )}
 
-      {isError ? (
-        <LoadError message="Failed to load the MCP servers." onRetry={refetch} />
+      {isError || isRefused ? (
+        <LoadError
+          message={isRefused ? 'The list of MCP servers is not available to you.' : 'Failed to load the MCP servers.'}
+          onRetry={refetch}
+        />
       ) : (
         <>
+          {isStale && (
+            <div
+              role="status"
+              className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-warning/20 bg-warning/10 px-4 py-3"
+            >
+              <p className="text-sm text-warning">The list could not be refreshed and may be out of date.</p>
+              <Button variant="secondary" size="sm" onClick={refetch}>
+                Retry
+              </Button>
+            </div>
+          )}
+          {isPaused && (
+            <p role="status" className="mb-4 text-sm text-text-secondary">
+              You appear to be offline. The list loads once the connection is back.
+            </p>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
             <StatCard
               label="Total Servers"

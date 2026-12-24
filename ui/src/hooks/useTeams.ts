@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type { NetworkMode } from '@tanstack/react-query'
 import apiClient from '../api/client'
+import { invalidateMCPServerQueries } from './useMCPServers'
 
 export interface TeamResponse {
   id: string
@@ -62,7 +63,12 @@ export function useUpdateTeam(orgId: string, teamId: string, { networkMode }: { 
         method: 'PATCH',
         body: JSON.stringify(params),
       }),
-    onSuccess: (updated) => {
+    onSuccess: (updated, params) => {
+      // The name appears in the MCP server list, partly taken from /me.
+      if (params.name !== undefined) {
+        queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
+        queryClient.invalidateQueries({ queryKey: ['me'] })
+      }
       queryClient.setQueryData(['teams', orgId, 'detail', teamId], updated)
       queryClient.invalidateQueries({ queryKey: ['budget-status'] })
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
@@ -83,7 +89,7 @@ export function useTeams(orgId: string, cursor?: string, opts?: { summary?: bool
 }
 
 /** Upper bound of pages read for the names, so a broken cursor cannot loop forever. */
-const TEAM_NAME_PAGES = 100
+const TEAM_NAME_PAGES = 20
 
 /** Names of all teams of the organization by team id, read page by page. */
 export function useTeamNames(orgId: string, enabled: boolean) {
@@ -95,7 +101,14 @@ export function useTeamNames(orgId: string, enabled: boolean) {
       for (let page = 0; page < TEAM_NAME_PAGES; page++) {
         const params = new URLSearchParams({ limit: '100' })
         if (cursor) params.set('cursor', cursor)
-        const res = await apiClient<PaginatedTeams>(`/orgs/${orgId}/teams?${params}`, { signal })
+        let res: PaginatedTeams
+        try {
+          res = await apiClient<PaginatedTeams>(`/orgs/${orgId}/teams?${params}`, { signal })
+        } catch (err) {
+          // A later page that fails does not take the names already read.
+          if (page === 0 || signal.aborted) throw err
+          break
+        }
         for (const team of res.data) names.set(team.id, team.name)
         if (!res.has_more || !res.next_cursor) break
         cursor = res.next_cursor
@@ -127,6 +140,9 @@ export function useDeleteTeam(orgId: string) {
     mutationFn: (teamId: string) =>
       apiClient<void>(`/orgs/${orgId}/teams/${teamId}`, { method: 'DELETE' }),
     onSuccess: () => {
+      // Its servers are deleted with it.
+      invalidateMCPServerQueries(queryClient)
+      queryClient.invalidateQueries({ queryKey: ['me'] })
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
       queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] })
     },

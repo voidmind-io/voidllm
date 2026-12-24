@@ -82,7 +82,7 @@ describe('permission matrix of the server page', () => {
     const signsIn = scope !== 'team' || who === 'system_admin' || who === 'org_admin'
     if (signsIn) await screen.findByRole('button', { name: 'Connect' })
     else {
-      expect(await screen.findByText(/cannot connect an account to this team server/i)).toBeInTheDocument()
+      expect(await screen.findByText(/connecting an account to this team server is not available to you/i)).toBeInTheDocument()
       expect(button('Connect')).toBeNull()
     }
     await screen.findByText('search')
@@ -216,25 +216,59 @@ describe('loading one server', () => {
     expect(screen.queryByRole('heading', { level: 1, name: 'Docs MCP' })).toBeNull()
   })
 
-  it('tells a viewer who loses access that the server is out of reach', async () => {
-    const backend = serve({ caller: callers.member, servers: [mcpServer(scopes.global)] })
-    const { queryClient } = renderMCP('/mcp-servers/s1')
-    await screen.findByRole('heading', { level: 1, name: 'Docs MCP' })
-    backend.servers = [mcpServer({ ...scopes.global, is_active: false })]
+  it.each([
+    [403, /do not have permission to view this server/i],
+    [404, /mcp server not found/i],
+  ])('removes the server, its draft and the question when a read answers %i', async (status, text) => {
+    const backend = serve({ caller: orgAdmin, servers: [mcpServer({ auth_type: 'bearer' })] })
+    const { queryClient, router } = renderMCP('/mcp-servers/s1')
+    await loaded()
+    await screen.findByText('search')
+    await click(/client config/i)
+    type(nameBox(), 'Mine')
+    type(screen.getByLabelText(/auth token/i), 'typed-secret')
+    backend.getStatus = status
     await act(() => queryClient.refetchQueries({ queryKey: mcpServerQueryKey('s1') }))
-    expect(await screen.findByText('You no longer have access to this server.')).toBeInTheDocument()
+    expect(await screen.findByText(text)).toBeInTheDocument()
+    for (const gone of ['Docs MCP', 'search']) expect(screen.queryByText(gone)).toBeNull()
+    expect(document.body.textContent).not.toContain('docs.example.com')
+    expect(screen.queryByRole('textbox')).toBeNull()
+    // A later failure does not bring the server back.
+    backend.getStatus = 500
+    await act(() => queryClient.refetchQueries({ queryKey: mcpServerQueryKey('s1') }))
+    expect(screen.getByText(text)).toBeInTheDocument()
+    await act(() => router.navigate('/mcp-servers'))
+    expect(router.state.location.pathname).toBe('/mcp-servers')
+    expect(question()).toBeNull()
+    expect(backend.writes).toHaveLength(0)
   })
 
-  it('keeps the draft and blocks saving when the server is deleted while open', async () => {
+  it.each([500, 503])('keeps the server and the draft when a read answers %i', async (status) => {
     const backend = serve({ caller: orgAdmin, servers: [mcpServer()] })
     const { queryClient } = renderMCP('/mcp-servers/s1')
     await loaded()
     type(nameBox(), 'Mine')
-    backend.servers = []
+    backend.getStatus = status
     await act(() => queryClient.refetchQueries({ queryKey: mcpServerQueryKey('s1') }))
-    expect(await screen.findByText(/no longer exists/i)).toBeInTheDocument()
+    await flush()
     expect(nameBox()).toHaveValue('Mine')
-    expect(saveButton()).toBeDisabled()
+    expect(saveButton()).toBeEnabled()
+  })
+
+  it.each([403, 404])('drops the cached tools when their request answers %i', async (status) => {
+    const backend = serve({ caller: orgAdmin, servers: [mcpServer()] })
+    const { queryClient } = renderMCP('/mcp-servers/s1')
+    await screen.findByText('search')
+    const reread = () => act(() => queryClient.refetchQueries({ queryKey: ['mcp-server-tools', 's1'] }))
+    backend.toolsStatus = status
+    await reread()
+    expect(await screen.findByText('The tools of this server are not available to you.')).toBeInTheDocument()
+    expect(screen.queryByText('search')).toBeNull()
+    expect(button(/refresh tools/i)).toBeNull()
+    backend.toolsStatus = 500
+    await reread()
+    await flush()
+    expect(screen.queryByText('search')).toBeNull()
   })
 
   it('keeps the draft and blocks saving when the right to edit is lost', async () => {

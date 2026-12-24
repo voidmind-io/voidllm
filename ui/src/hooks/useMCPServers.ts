@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import apiClient from '../api/client'
+import apiClient, { ApiError } from '../api/client'
 
 export interface MCPServerResponse {
   id: string
@@ -43,6 +43,31 @@ export interface MCPServerResponse {
   created_at: string
   updated_at: string
 }
+
+/**
+ * A read the API answered with 403 or 404. It takes the place of what was read
+ * before, which must neither stay visible nor come back when a later request
+ * fails for another reason.
+ */
+export interface Refused {
+  refused: 403 | 404
+}
+
+export function isRefused(value: unknown): value is Refused {
+  return typeof value === 'object' && value !== null && 'refused' in value
+}
+
+async function unlessRefused<T>(read: Promise<T>): Promise<T | Refused> {
+  try {
+    return await read
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 403 || err.status === 404)) return { refused: err.status }
+    throw err
+  }
+}
+
+/** A refusal is asked about again on the next visit. */
+const refusedIsStale = (query: { state: { data: unknown } }): number => (isRefused(query.state.data) ? 0 : 30_000)
 
 export interface CreateMCPServerParams {
   name: string
@@ -158,17 +183,21 @@ export function invalidateMCPServerQueries(queryClient: QueryClient): void {
 /**
  * The servers the caller manages or sees for management: inactive and team
  * servers included. Without an organization it lists the global servers, which
- * only system admins may do. The key starts with 'mcp-servers', so server
- * mutations refresh it.
+ * only system admins may do. viewer names what decides the visibility, so that
+ * a changed role never shows the rows of the former one. The key starts with
+ * 'mcp-servers', so server mutations refresh it.
  */
-export function useManagedMCPServers(orgId: string, enabled: boolean) {
+export function useManagedMCPServers(orgId: string, viewer: string, enabled: boolean) {
   return useQuery({
-    queryKey: ['mcp-servers', 'manage', orgId || 'global'],
+    queryKey: ['mcp-servers', 'manage', orgId || 'global', viewer],
     queryFn: ({ signal }) =>
-      apiClient<MCPServerResponse[]>(
-        orgId ? `/orgs/${orgId}/mcp-servers?view=manage` : '/mcp-servers?view=manage',
-        { signal },
+      unlessRefused(
+        apiClient<MCPServerResponse[]>(
+          orgId ? `/orgs/${orgId}/mcp-servers?view=manage` : '/mcp-servers?view=manage',
+          { signal },
+        ),
       ),
+    staleTime: refusedIsStale,
     enabled,
   })
 }
@@ -180,7 +209,8 @@ export function useMCPServer(serverId: string) {
   return useQuery({
     queryKey: mcpServerQueryKey(serverId),
     queryFn: ({ signal }) =>
-      apiClient<MCPServerResponse>(`/mcp-servers/${encodeURIComponent(serverId)}`, { signal }),
+      unlessRefused(apiClient<MCPServerResponse>(`/mcp-servers/${encodeURIComponent(serverId)}`, { signal })),
+    staleTime: refusedIsStale,
     enabled: !!serverId,
     // The read after a save must fail while offline, not wait with the form locked.
     networkMode: 'always',
@@ -228,8 +258,9 @@ export function useDeleteMCPServer({ networkMode }: MutationOpts = {}) {
     networkMode,
     mutationFn: (serverId: string) =>
       apiClient<void>(`/mcp-servers/${serverId}`, { method: 'DELETE' }),
-    onSuccess: () => {
+    onSuccess: (_, serverId) => {
       invalidateMCPServerQueries(queryClient)
+      queryClient.invalidateQueries({ queryKey: ['mcp-server-tools', serverId] })
     },
   })
 }
@@ -241,8 +272,9 @@ export function useToggleMCPServer() {
       apiClient<MCPServerResponse>(`/mcp-servers/${serverId}/${activate ? 'activate' : 'deactivate'}`, {
         method: 'PATCH',
       }),
-    onSuccess: () => {
+    onSuccess: (_, vars) => {
       invalidateMCPServerQueries(queryClient)
+      queryClient.invalidateQueries({ queryKey: ['mcp-server-tools', vars.serverId] })
     },
   })
 }
@@ -314,9 +346,11 @@ export interface MCPToolResponse {
 }
 
 export function useMCPServerTools(serverId: string, enabled = true) {
-  return useQuery<MCPToolResponse[]>({
+  return useQuery({
     queryKey: ['mcp-server-tools', serverId],
-    queryFn: ({ signal }) => apiClient<MCPToolResponse[]>(`/mcp-servers/${serverId}/tools`, { signal }),
+    queryFn: ({ signal }) =>
+      unlessRefused(apiClient<MCPToolResponse[]>(`/mcp-servers/${serverId}/tools`, { signal })),
+    staleTime: refusedIsStale,
     enabled: !!serverId && enabled,
   })
 }

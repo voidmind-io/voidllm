@@ -16,7 +16,7 @@ import { useTeams } from '../../hooks/useTeams'
 import { useToast } from '../../hooks/useToast'
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { isTeamAdminOf } from '../../lib/roles'
-import { serverPath } from './paths'
+import { listPath, serverPath } from './paths'
 import { AuthFields, GeneralFields } from './ServerFields'
 import {
   buildCreate,
@@ -160,7 +160,7 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
     guard.saved()
     if (leaving) return
     if (!created.id) {
-      navigate('/mcp-servers', { replace: true })
+      navigate(listPath(), { replace: true })
       return
     }
     queryClient.setQueryData(mcpServerQueryKey(created.id), created)
@@ -225,7 +225,7 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
 
   return (
     <SectionedPage
-      back={{ to: '/mcp-servers', label: 'MCP Servers' }}
+      back={{ to: listPath(), label: 'MCP Servers' }}
       navLabel="Server sections"
       sections={SECTIONS}
       errors={errorCounts(errors)}
@@ -237,7 +237,7 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
             <Button onClick={handleSubmit} loading={isPending}>
               Add Server
             </Button>
-            <Button variant="secondary" onClick={() => navigate('/mcp-servers')} disabled={isPending}>
+            <Button variant="secondary" onClick={() => navigate(listPath())} disabled={isPending}>
               Cancel
             </Button>
             {dirty && <span className="text-sm text-text-tertiary">Unsaved changes</span>}

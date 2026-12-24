@@ -25,6 +25,7 @@ function Frame() {
 export function renderMCP(entry: string = '/mcp-servers') {
   // The unsaved-changes guard asks only while somebody is signed in.
   resetSessionBinding()
+  sessionStorage.clear()
   localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_test')
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
