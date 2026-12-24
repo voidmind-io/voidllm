@@ -1,5 +1,12 @@
 import type { APIKeyResponse, CreateAPIKeyParams } from '../../hooks/useAPIKeys'
-import { costLimitToInput, decimalEquals, effectiveMoneyInput, parseLimitInput } from '../../lib/utils'
+import {
+  costLimitToInput,
+  decimalEquals,
+  normalizeDecimal,
+  parseLimitInput,
+  parseMoneyInput,
+  type MoneyInputResult,
+} from '../../lib/utils'
 
 export interface LimitValues {
   dailyTokens: string
@@ -54,8 +61,11 @@ export const KEY_TYPE_OPTIONS = [
   { value: 'sa_key', label: 'Service Account' },
 ]
 
-const DURATION_DAYS: Record<string, number> = { '30d': 30, '90d': 90, '1y': 365 }
+const DURATION_DAYS: Record<string, number> = { '1d': 1, '7d': 7, '30d': 30, '90d': 90, '1y': 365 }
 const DURATION_LABELS: Record<string, string> = { '30d': '30 days', '90d': '90 days', '1y': '1 year' }
+/** Offered to shorten an expiry that the usual choices would all extend. */
+const SHORT_LABELS: Record<string, string> = { '1d': '1 day', '7d': '7 days' }
+const DAY_MS = 86_400_000
 
 export const CREATE_EXPIRY_OPTIONS = [
   ...Object.entries(DURATION_LABELS).map(([value, label]) => ({ value, label })),
@@ -64,12 +74,11 @@ export const CREATE_EXPIRY_OPTIONS = [
 
 export function expiresAtFromOption(option: string, now: number = Date.now()): string | undefined {
   const days = DURATION_DAYS[option]
-  return days === undefined ? undefined : new Date(now + days * 86_400_000).toISOString()
+  return days === undefined ? undefined : new Date(now + days * DAY_MS).toISOString()
 }
 
-/** Whether choosing the option would move an existing expiry later. */
-function extendsExpiry(option: string, current: string | null | undefined, now: number): boolean {
-  const next = expiresAtFromOption(option, now)
+/** Whether the timestamp would move an existing expiry later. */
+function extendsExpiry(next: string | undefined, current: string | null | undefined): boolean {
   return !!current && next !== undefined && Date.parse(next) > Date.parse(current)
 }
 
@@ -78,26 +87,44 @@ function extendsExpiry(option: string, current: string | null | undefined, now: 
  * expiry, and below org admin it can only be moved earlier.
  */
 export function editExpiryOptions(current: string | null | undefined, orgAdmin: boolean, now: number) {
+  const soon = !orgAdmin && !!current && Date.parse(current) - now < 30 * DAY_MS
   return [
     { value: 'keep', label: current ? 'Keep current' : 'Keep current (never)' },
-    ...Object.entries(DURATION_LABELS)
-      .filter(([value]) => orgAdmin || !extendsExpiry(value, current, now))
+    ...Object.entries({ ...(soon ? SHORT_LABELS : {}), ...DURATION_LABELS })
+      .filter(([value]) => orgAdmin || !extendsExpiry(expiresAtFromOption(value, now), current))
       .map(([value, label]) => ({ value, label: `${label} from now` })),
   ]
 }
 
-export function parseLimits(
-  values: LimitValues,
-  costOpen: boolean,
-  stored?: Pick<APIKeyResponse, 'daily_cost_limit' | 'monthly_cost_limit'>,
-) {
+/** The largest tokens per minute the API accepts. */
+const MAX_TOKENS_PER_MINUTE = 1_000_000_000_000
+
+function parseTokensPerMinute(input: string) {
+  const result = parseLimitInput(input)
+  return result.value > MAX_TOKENS_PER_MINUTE
+    ? { value: 0, error: `Must be at most ${MAX_TOKENS_PER_MINUTE.toLocaleString()}` }
+    : result
+}
+
+type StoredCosts = Pick<APIKeyResponse, 'daily_cost_limit' | 'monthly_cost_limit'>
+
+/**
+ * Without a license the stored value stays and the draft is ignored, except that
+ * an emptied field removes the limit, which the API always accepts.
+ */
+function costInput(input: string, costOpen: boolean, stored: string | undefined): MoneyInputResult {
+  if (costOpen) return parseMoneyInput(input)
+  return { value: input.trim() === '' ? '0' : normalizeDecimal(stored) }
+}
+
+export function parseLimits(values: LimitValues, costOpen: boolean, stored?: StoredCosts) {
   return {
     dailyTokens: parseLimitInput(values.dailyTokens),
     monthlyTokens: parseLimitInput(values.monthlyTokens),
-    dailyCost: effectiveMoneyInput(values.dailyCost, costOpen, stored?.daily_cost_limit),
-    monthlyCost: effectiveMoneyInput(values.monthlyCost, costOpen, stored?.monthly_cost_limit),
+    dailyCost: costInput(values.dailyCost, costOpen, stored?.daily_cost_limit),
+    monthlyCost: costInput(values.monthlyCost, costOpen, stored?.monthly_cost_limit),
     requestsPerMinute: parseLimitInput(values.requestsPerMinute),
-    tokensPerMinute: parseLimitInput(values.tokensPerMinute),
+    tokensPerMinute: parseTokensPerMinute(values.tokensPerMinute),
     requestsPerDay: parseLimitInput(values.requestsPerDay),
   }
 }
@@ -177,9 +204,29 @@ export function valuesFromKey(key: APIKeyResponse): EditValues {
   }
 }
 
-export function changedFields(values: EditValues, key: APIKeyResponse): number {
+/** The fields that differ from the key and that a save would act on. */
+export function changedFields(values: EditValues, key: APIKeyResponse, costOpen: boolean): (keyof EditValues)[] {
   const before = valuesFromKey(key)
-  return (Object.keys(values) as (keyof EditValues)[]).filter((f) => values[f] !== before[f]).length
+  return (Object.keys(values) as (keyof EditValues)[]).filter((f) => {
+    // A cost edit made before the license lapsed is not sent, unless it removes the limit.
+    if (!costOpen && (f === 'dailyCost' || f === 'monthlyCost') && values[f].trim() !== '') return false
+    return values[f] !== before[f]
+  })
+}
+
+/** Names of the fields that only org admins can change. */
+export const LIMIT_LABELS: Record<keyof LimitValues, string> = {
+  dailyTokens: 'Daily Token Limit',
+  monthlyTokens: 'Monthly Token Limit',
+  dailyCost: 'Daily Cost Limit',
+  monthlyCost: 'Monthly Cost Limit',
+  requestsPerMinute: 'Requests per Minute',
+  tokensPerMinute: 'Tokens / minute',
+  requestsPerDay: 'Requests per Day',
+}
+
+export function isLimitField(field: string): field is keyof LimitValues {
+  return field in LIMIT_LABELS
 }
 
 /** Takes the server's new value for every field the user has not touched. */
@@ -196,10 +243,16 @@ export interface EditErrors {
   expiresIn?: string
 }
 
-export function validateEdit(values: EditValues, key: APIKeyResponse, orgAdmin: boolean): EditErrors {
+/** expiresAt is the timestamp the save would send, so that both agree. */
+export function validateEdit(
+  values: EditValues,
+  key: APIKeyResponse,
+  orgAdmin: boolean,
+  expiresAt: string | undefined,
+): EditErrors {
   const errors: EditErrors = {}
   if (!values.name.trim()) errors.name = 'Name is required'
-  if (!orgAdmin && extendsExpiry(values.expiresIn, key.expires_at, Date.now())) {
+  if (!orgAdmin && extendsExpiry(expiresAt, key.expires_at)) {
     errors.expiresIn = 'Only an administrator can extend the expiry'
   }
   return errors
@@ -209,12 +262,11 @@ export function validateEdit(values: EditValues, key: APIKeyResponse, orgAdmin: 
 export function buildPatch(
   values: EditValues,
   key: APIKeyResponse,
-  { orgAdmin, costOpen }: { orgAdmin: boolean; costOpen: boolean },
+  { orgAdmin, costOpen, expiresAt }: { orgAdmin: boolean; costOpen: boolean; expiresAt: string | undefined },
 ): Record<string, unknown> {
   const params: Record<string, unknown> = {}
   const name = values.name.trim()
   if (name !== key.name) params.name = name
-  const expiresAt = expiresAtFromOption(values.expiresIn)
   if (expiresAt !== undefined) params.expires_at = expiresAt
   if (!orgAdmin) return params
 

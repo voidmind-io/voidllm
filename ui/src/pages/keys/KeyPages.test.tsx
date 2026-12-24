@@ -29,6 +29,12 @@ const button = (name: RegExp | string) => screen.getByRole('button', { name })
 const queryButton = (name: RegExp | string) => screen.queryByRole('button', { name })
 const dialog = (title: RegExp) => screen.getByRole('heading', { name: title }).closest<HTMLElement>('[role="dialog"]')!
 
+/** Waits for the dialog that shows a new key, and returns queries bound to it. */
+async function shownOnce() {
+  await screen.findByRole('heading', { name: /key created/i })
+  return within(dialog(/key created/i))
+}
+
 /** Everywhere the plaintext of a key must never be. */
 function expectNowhere(secret: string, queryClient: QueryClient, location: unknown) {
   const cached = JSON.stringify([
@@ -223,7 +229,7 @@ describe('restricting models while creating', () => {
     const server = await restrict(serve({ me: ORG_ADMIN }))
     await userEvent.click(screen.getByRole('checkbox', { name: /llama-test/i }))
     await userEvent.click(button('Create Key'))
-    expect(await screen.findByText(PLAINTEXT)).toBeInTheDocument()
+    expect(await (await shownOnce()).findByText(PLAINTEXT)).toBeInTheDocument()
     expect(server.sent('PUT', '/orgs/org-1/keys/key-new/model-access')[0].body).toEqual({ models: ['llama-test'] })
     expect(screen.queryByText(/not restricted/i)).not.toBeInTheDocument()
   })
@@ -237,15 +243,14 @@ describe('restricting models while creating', () => {
     await restrict(server)
     await userEvent.click(screen.getByRole('checkbox', { name: /llama-test/i }))
     await userEvent.click(button('Create Key'))
-    const shown = await screen.findByRole('heading', { name: /key created/i })
-    const created = within(shown.closest<HTMLElement>('[role="dialog"]')!)
-    expect(created.getByRole('alert')).toHaveTextContent(/NOT restricted.*model not allowed by team/i)
-    await userEvent.click(button('Done'))
+    const created = await shownOnce()
+    expect(await created.findByRole('alert')).toHaveTextContent(/NOT restricted.*model not allowed by team/i)
+    await userEvent.click(created.getByRole('button', { name: 'Done' }))
 
     await keyPage('Restricted')
-    expect(await screen.findByText(/no model is selected/i)).toBeInTheDocument()
+    expect(await screen.findByText('This key can use every model its team and organization allow.')).toBeInTheDocument()
     await userEvent.click(await screen.findByRole('checkbox', { name: /gpt-test/i }))
-    await userEvent.click(button('Save Changes'))
+    await userEvent.click(button('Save model access'))
     await waitFor(() => expect(server.access['key-new']).toEqual(['gpt-test']))
   })
 
@@ -267,7 +272,7 @@ describe('the new key', () => {
     serve()
     const { router, queryClient } = renderKeys('/keys/new')
     await createKey()
-    expect(await screen.findByText(PLAINTEXT)).toBeInTheDocument()
+    expect(await (await shownOnce()).findByText(PLAINTEXT)).toBeInTheDocument()
     expect(router.state.location.pathname).toBe('/keys/new')
     expectNowhere(PLAINTEXT, queryClient, router.state.location)
 
@@ -283,7 +288,7 @@ describe('the new key', () => {
     serve()
     const { router, queryClient } = renderKeys('/keys/new', ['/keys'])
     await createKey()
-    await screen.findByText(PLAINTEXT)
+    await (await shownOnce()).findByText(PLAINTEXT)
     const reload = new Event('beforeunload', { cancelable: true })
     window.dispatchEvent(reload)
     expect(reload.defaultPrevented).toBe(true)
@@ -292,7 +297,7 @@ describe('the new key', () => {
     await screen.findByRole('heading', { name: /leave without copying/i })
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('heading', { name: /leave without copying/i })).not.toBeInTheDocument()
-    expect(screen.getByText(PLAINTEXT)).toBeInTheDocument()
+    expect((await shownOnce()).getByText(PLAINTEXT)).toBeInTheDocument()
 
     await router.navigate('/elsewhere')
     await screen.findByRole('heading', { name: /leave without copying/i })
@@ -312,7 +317,7 @@ describe('the new key', () => {
     await router.navigate(-1)
     expect(await screen.findByText(/still being created/i)).toBeInTheDocument()
     release()
-    expect(await screen.findByText(PLAINTEXT)).toBeInTheDocument()
+    expect(await (await shownOnce()).findByText(PLAINTEXT)).toBeInTheDocument()
     await flush()
     expect(router.state.location.pathname).toBe('/keys/new')
     expect(screen.queryByText(/still being created|leave without copying/i)).not.toBeInTheDocument()
@@ -323,7 +328,7 @@ describe('the new key', () => {
     const { router, queryClient } = renderKeys('/keys')
     await userEvent.click(await screen.findByRole('button', { name: 'Rotate key' }))
     await userEvent.click(within(dialog(/rotate api key/i)).getByRole('button', { name: 'Rotate' }))
-    expect(await screen.findByText(ROTATED)).toBeInTheDocument()
+    expect(await (await shownOnce()).findByText(ROTATED)).toBeInTheDocument()
     expectNowhere(ROTATED, queryClient, router.state.location)
 
     await router.navigate('/elsewhere')
@@ -353,12 +358,15 @@ describe('the new key', () => {
 describe('changing the expiry', () => {
   const ALL = ['Keep current', '30 days from now', '90 days from now', '1 year from now']
 
+  const SHORT = ['1 day from now', '7 days from now']
+
   it.each([
-    ['member', MEMBER, 100, ALL.slice(0, 3)],
-    ['member', MEMBER, 10, ALL.slice(0, 1)],
-    ['team admin', TEAM_ADMIN, 45, ALL.slice(0, 2)],
-    ['org admin', ORG_ADMIN, 10, ALL],
-  ])('offers a %s with %i days left only what the API accepts', async (_role, me, days, expected) => {
+    ['member', 100, MEMBER, ALL.slice(0, 3)],
+    ['member', 10, MEMBER, [ALL[0], ...SHORT]],
+    ['member', 3, MEMBER, [ALL[0], SHORT[0]]],
+    ['team admin', 45, TEAM_ADMIN, ALL.slice(0, 2)],
+    ['org admin', 10, ORG_ADMIN, ALL],
+  ])('offers a %s with %i days left only what the API accepts', async (_role, days, me, expected) => {
     serve({ me, keys: [makeKey({ expires_at: inDays(days), user_id: me.id })] })
     renderKeys('/keys/key-1')
     await keyPage()
@@ -390,16 +398,16 @@ describe('changing the expiry', () => {
     expect(Math.abs(Date.parse(body.expires_at) - Date.parse(inDays(30)))).toBeLessThan(60_000)
   })
 
-  it('refuses a choice that has become an extension meanwhile', async () => {
+  it('resets the choice when the stored expiry changes meanwhile', async () => {
     const server = serve({ keys: [makeKey({ expires_at: inDays(100) })] })
     const { queryClient } = renderKeys('/keys/key-1')
     await keyPage()
     await chooseOption(/expires at/i, /90 days/i)
     server.keys = [makeKey({ expires_at: inDays(20) })]
     await queryClient.refetchQueries({ queryKey: ['api-keys'] })
-    await flush()
-    await userEvent.click(button('Save Changes'))
-    expect(screen.getByText(/only an administrator can extend/i)).toBeInTheDocument()
+    expect(await screen.findByText(/expiry of this key changed elsewhere/i)).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: /expires at/i })).toHaveTextContent('Keep current')
+    expect(queryButton('Save Changes')).not.toBeInTheDocument()
     expect(server.sent('PATCH')).toHaveLength(0)
   })
 })
@@ -422,12 +430,12 @@ describe('model access of a key', () => {
   it('asks before the last model is removed, which allows all models', async () => {
     const { server } = await open(['gpt-test'])
     await userEvent.click(box(/gpt-test/i))
-    await userEvent.click(button('Save Changes'))
+    await userEvent.click(button('Save model access'))
     expect(screen.getByRole('heading', { name: /allow all models/i })).toBeInTheDocument()
     await userEvent.click(button('Cancel'))
     expect(server.sent('PUT')).toHaveLength(0)
 
-    await userEvent.click(button('Save Changes'))
+    await userEvent.click(button('Save model access'))
     await userEvent.click(button('Allow all models'))
     await waitFor(() => expect(server.sent('PUT')).toHaveLength(1))
     expect(server.sent('PUT')[0].body).toEqual({ models: [] })
@@ -442,34 +450,17 @@ describe('model access of a key', () => {
     await queryClient.refetchQueries({ queryKey: ['api-keys'] })
     await waitFor(() => expect(box(/llama-test/i)).toBeChecked())
     expect(box(/gpt-test/i)).not.toBeChecked()
-    expect(queryButton('Save Changes')).not.toBeInTheDocument()
+    expect(queryButton('Save model access')).not.toBeInTheDocument()
   })
 
   it('keeps and shows a stored entry that is not among the caller’s models', async () => {
     const { server } = await open(['retired-model'])
     expect(box(/retired-model/i)).toBeChecked()
     await userEvent.click(box(/gpt-test/i))
-    await userEvent.click(button('Save Changes'))
+    await userEvent.click(button('Save model access'))
     await waitFor(() => expect(server.sent('PUT')).toHaveLength(1))
     expect(server.sent('PUT')[0].body).toEqual({ models: ['retired-model', 'gpt-test'] })
-    await waitFor(() => expect(queryButton('Save Changes')).not.toBeInTheDocument())
-  })
-
-  it.each([
-    ['PUT', /model access was not saved.*refused.*other changes were saved/i],
-    ['PATCH', /key was not saved.*refused.*model access change was saved/i],
-  ])('says what was saved when the %s is refused, and keeps the rest unsaved', async (method, message) => {
-    const { server } = await open(['gpt-test'], (s) => {
-      s.intercept = (r) => (r.method === method ? { status: 403, body: { error: { message: 'refused' } } } : undefined)
-    })
-    await userEvent.type(nameBox(), '!')
-    await userEvent.click(box(/llama-test/i))
-    await userEvent.click(button('Save Changes'))
-    expect(await screen.findByRole('alert')).toHaveTextContent(message)
-    expect(screen.queryByText('API key updated')).not.toBeInTheDocument()
-    expect(screen.getByText('Unsaved changes (1)')).toBeInTheDocument()
-    expect(server.sent('PUT')).toHaveLength(1)
-    expect(server.sent('PATCH')).toHaveLength(1)
+    await waitFor(() => expect(queryButton('Save model access')).not.toBeInTheDocument())
   })
 
   it('shows a load failure with a retry and still lets the key be renamed', async () => {

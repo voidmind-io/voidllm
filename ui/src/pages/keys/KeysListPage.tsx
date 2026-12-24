@@ -10,9 +10,10 @@ import { StatCard } from '../../components/ui/StatCard'
 import { Table } from '../../components/ui/Table'
 import type { Column } from '../../components/ui/Table'
 import { TimeAgo } from '../../components/ui/TimeAgo'
-import { useAPIKeys, useDeleteAPIKey, useRotateAPIKey } from '../../hooks/useAPIKeys'
+import { outcomeUnknown, useAPIKeys, useDeleteAPIKey, useRotateAPIKey } from '../../hooks/useAPIKeys'
 import type { APIKeyResponse, CreatedSecret } from '../../hooks/useAPIKeys'
 import { useMe } from '../../hooks/useMe'
+import { useNow } from '../../hooks/useNow'
 import { useToast } from '../../hooks/useToast'
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { canEditKey, canRevokeKey, canRotateKey } from '../../lib/keyPermissions'
@@ -32,6 +33,7 @@ export default function KeysListPage() {
   const [rotateKeyId, setRotateKeyId] = useState<string | null>(null)
   const [rotated, setRotated] = useState<CreatedSecret | null>(null)
   const navigate = useNavigate()
+  const now = useNow()
 
   const { data: keys, isLoading } = useAPIKeys(orgId, cursor, { summary: true })
   const deleteKey = useDeleteAPIKey(orgId)
@@ -45,6 +47,8 @@ export default function KeysListPage() {
   const totalKeys = keys?.summary?.total ?? '-'
   const activeKeys = keys?.summary?.active ?? '-'
   const expiringSoon = keys?.summary?.expiring_soon ?? '-'
+
+  const isExpired = (row: APIKeyResponse) => !!row.expires_at && Date.parse(row.expires_at) <= now
 
   const columns: Column<APIKeyResponse>[] = [
     {
@@ -81,7 +85,12 @@ export default function KeysListPage() {
       key: 'expires_at',
       header: 'Expires',
       render: (row) => (
-        <TimeAgo date={row.expires_at ?? ''} fallback="Never" />
+        <>
+          <TimeAgo date={row.expires_at ?? ''} fallback="Never" />
+          {isExpired(row) && canRotateKey(me, row) && row.key_type !== 'session_key' && (
+            <p className="text-xs text-text-tertiary">Expired, cannot be rotated. Create a new key instead.</p>
+          )}
+        </>
       ),
     },
     {
@@ -107,7 +116,7 @@ export default function KeysListPage() {
                 <IconPencil className="h-4 w-4" />
               </Link>
             )}
-            {canRotateKey(me, row) && (
+            {canRotateKey(me, row) && !isExpired(row) && (
               <Button
                 variant="ghost"
                 size="sm"
@@ -163,11 +172,18 @@ export default function KeysListPage() {
       onError: (err) => {
         toast({
           variant: 'error',
-          message: err instanceof Error ? err.message : 'Failed to rotate key',
+          message: rotateFailure(err),
         })
         setRotateKeyId(null)
       },
     })
+  }
+
+  function rotateFailure(err: unknown): string {
+    const message = err instanceof Error ? err.message : 'Failed to rotate key'
+    return outcomeUnknown(err)
+      ? `${message}. The key may have been rotated all the same. Check the key list before you try again.`
+      : message
   }
 
   // Empty state (not loading, no keys, orgId resolved)
@@ -247,7 +263,7 @@ export default function KeysListPage() {
         onClose={() => setRotateKeyId(null)}
         onConfirm={handleRotate}
         title="Rotate API Key"
-        description="This will generate a new key and expire the current key after 24 hours. Any application using the current key will need to be updated."
+        description="This will generate a new key. The old key keeps working for up to 24 hours, or until its own expiry if that is sooner. Any application using it will need to be updated."
         confirmLabel="Rotate"
         loading={rotateKey.isPending}
       />

@@ -1,5 +1,8 @@
 import { CostLimitFields } from '../../components/features/CostLimitFields'
+import { Button } from '../../components/ui/Button'
 import { Input } from '../../components/ui/Input'
+import { useLicense } from '../../hooks/useLicense'
+import { costLimitToInput } from '../../lib/utils'
 import type { LimitResults, LimitValues } from './keyForm'
 
 export interface LimitFieldsProps {
@@ -7,12 +10,13 @@ export interface LimitFieldsProps {
   results: LimitResults
   onChange: (field: keyof LimitValues, value: string) => void
   disabled: boolean
+  costOpen: boolean
   storedDaily?: string
   storedMonthly?: string
 }
 
 /** The editable rate, token and cost limits of a key. */
-export function LimitFields({ values, results, onChange, disabled, storedDaily, storedMonthly }: LimitFieldsProps) {
+export function LimitFields({ values, results, onChange, disabled, costOpen, storedDaily, storedMonthly }: LimitFieldsProps) {
   const number = (field: keyof LimitValues, label: string, description?: string) => (
     <Input
       label={label}
@@ -25,6 +29,19 @@ export function LimitFields({ values, results, onChange, disabled, storedDaily, 
       disabled={disabled}
     />
   )
+  const { data: license } = useLicense()
+  // Without a license the cost fields are locked, but a stored limit can still be removed.
+  const removal = (field: 'dailyCost' | 'monthlyCost', stored: string | undefined, label: string) => {
+    // Not while the license is still loading, when everything counts as locked.
+    if (!license || costOpen || costLimitToInput(stored) === '') return null
+    return values[field] === '' ? (
+      <p className="text-xs text-warning">The {label} cost limit is removed when you save.</p>
+    ) : (
+      <Button variant="secondary" size="sm" onClick={() => onChange(field, '')} disabled={disabled}>
+        Remove {label} cost limit
+      </Button>
+    )
+  }
   return (
     <>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -41,6 +58,10 @@ export function LimitFields({ values, results, onChange, disabled, storedDaily, 
           storedDaily={storedDaily}
           storedMonthly={storedMonthly}
         />
+      </div>
+      <div className="flex flex-wrap items-center gap-3 empty:hidden">
+        {removal('dailyCost', storedDaily, 'daily')}
+        {removal('monthlyCost', storedMonthly, 'monthly')}
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         {number('requestsPerMinute', 'Requests per Minute')}

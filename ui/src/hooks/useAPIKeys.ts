@@ -1,5 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import apiClient from '../api/client'
+import apiClient, { ApiError } from '../api/client'
+import { captureSession, SessionEndedError } from '../lib/session'
+import { sameModels } from '../lib/utils'
 
 export interface APIKeyResponse {
   id: string
@@ -78,71 +80,133 @@ function keyAccessQueryKey(orgId: string, keyId: string) {
 export function useAPIKey(orgId: string, keyId: string) {
   return useQuery({
     queryKey: apiKeyQueryKey(orgId, keyId),
-    queryFn: ({ signal }) => apiClient<APIKeyResponse>(`/orgs/${orgId}/keys/${encodeURIComponent(keyId)}`, { signal }),
+    queryFn: ({ signal }) => apiClient<APIKeyResponse>(keyUrl(orgId, keyId), { signal }),
     enabled: !!orgId && !!keyId,
   })
+}
+
+function keyUrl(orgId: string, keyId: string, suffix: '' | '/model-access' | '/rotate' = ''): string {
+  return `/orgs/${orgId}/keys/${encodeURIComponent(keyId)}${suffix}`
+}
+
+interface ModelAccess {
+  models: string[]
+}
+
+function getKeyModelAccess(orgId: string, keyId: string, signal?: AbortSignal) {
+  return apiClient<ModelAccess>(keyUrl(orgId, keyId, '/model-access'), { signal })
+}
+
+function putKeyModelAccess(orgId: string, keyId: string, models: string[]) {
+  return apiClient<ModelAccess>(keyUrl(orgId, keyId, '/model-access'), {
+    method: 'PUT',
+    body: JSON.stringify({ models }),
+  })
+}
+
+/**
+ * For a flow of several requests: the returned check throws once the session it
+ * started with has ended, so that nothing more is sent under another one.
+ */
+function sessionGuard(): () => void {
+  const ended = captureSession()
+  return () => {
+    if (ended()) throw new SessionEndedError()
+  }
 }
 
 /** The key's own model allowlist; empty means no restriction. Org admins only. */
 export function useKeyModelAccess(orgId: string, keyId: string, enabled: boolean) {
   return useQuery({
     queryKey: keyAccessQueryKey(orgId, keyId),
-    queryFn: ({ signal }) =>
-      apiClient<{ models: string[] }>(`/orgs/${orgId}/keys/${encodeURIComponent(keyId)}/model-access`, { signal }),
+    queryFn: ({ signal }) => getKeyModelAccess(orgId, keyId, signal),
     enabled: enabled && !!orgId && !!keyId,
   })
 }
 
-function putKeyModelAccess(orgId: string, keyId: string, models: string[]) {
-  return apiClient<{ models: string[] }>(`/orgs/${orgId}/keys/${encodeURIComponent(keyId)}/model-access`, {
-    method: 'PUT',
-    body: JSON.stringify({ models }),
-  })
-}
-
+/**
+ * Replaces the allowlist, unless the stored one is no longer the list the edit
+ * started from. Either way the result is the list stored afterwards.
+ */
 export function useSetKeyModelAccess(orgId: string) {
   const queryClient = useQueryClient()
   return useMutation({
     networkMode: 'always',
-    mutationFn: ({ keyId, models }: { keyId: string; models: string[] }) => putKeyModelAccess(orgId, keyId, models),
-    onSuccess: (data, { keyId }) => queryClient.setQueryData(keyAccessQueryKey(orgId, keyId), data),
+    mutationFn: async ({ keyId, from, models }: { keyId: string; from: string[]; models: string[] }) => {
+      const stillSignedIn = sessionGuard()
+      const current = await getKeyModelAccess(orgId, keyId)
+      if (!sameModels(current.models, from)) return { models: current.models, changedElsewhere: true }
+      stillSignedIn()
+      const written = await putKeyModelAccess(orgId, keyId, models)
+      stillSignedIn()
+      const fresh = await getKeyModelAccess(orgId, keyId).catch(() => written)
+      stillSignedIn()
+      return { models: fresh.models, changedElsewhere: false }
+    },
+    onSuccess: async ({ models }, { keyId }) => {
+      const queryKey = keyAccessQueryKey(orgId, keyId)
+      // A refetch still under way may answer with the list from before.
+      await queryClient.cancelQueries({ queryKey })
+      queryClient.setQueryData(queryKey, { models })
+    },
   })
 }
+
+/** How far the model restriction of a new key has come. */
+export type Restriction = { state: 'pending' | 'restricted' } | { state: 'failed'; reason: string }
 
 /** A new or rotated key, with the plaintext the server returns only once. */
 export interface CreatedSecret {
   id: string
   key: string
-  /** Why the requested model restriction was not saved; the key is then unrestricted. */
-  restrictError?: string
+  expiresAt?: string | null
+  /** Set when a model restriction was asked for with the new key. */
+  restriction?: Restriction
+}
+
+/**
+ * Whether the server may have done what was asked although no answer says so: a
+ * lost or late response, or a gateway that gave up waiting.
+ */
+export function outcomeUnknown(err: unknown): boolean {
+  if (err instanceof SessionEndedError) return false
+  return !(err instanceof ApiError) || err.status === 0 || [502, 503, 504].includes(err.status)
 }
 
 /**
  * Creates a key and then, when models are given, restricts it to them. The
- * plaintext goes to reveal only: neither the mutation's result nor its
- * variables hold it, so it never enters the React Query cache.
+ * plaintext goes to reveal only, as soon as the key exists and again once the
+ * restriction has settled. Neither the mutation's result nor its variables hold
+ * it, so it never enters the React Query cache.
  */
 export function useCreateAPIKey(orgId: string, reveal: (secret: CreatedSecret) => void) {
   const queryClient = useQueryClient()
   return useMutation({
     networkMode: 'always',
     mutationFn: async ({ params, models }: { params: CreateAPIKeyParams; models?: string[] }) => {
+      const stillSignedIn = sessionGuard()
       const { key, ...created } = await apiClient<APIKeyResponse>(`/orgs/${orgId}/keys`, {
         method: 'POST',
         body: JSON.stringify(params),
       })
-      let restrictError: string | undefined
-      if (models && models.length > 0) {
-        try {
-          await putKeyModelAccess(orgId, created.id, models)
-        } catch (err) {
-          restrictError = err instanceof Error ? err.message : 'Unknown error'
-        }
+      const secret: CreatedSecret = { id: created.id, key: key ?? '', expiresAt: created.expires_at }
+      if (!models || models.length === 0) {
+        reveal(secret)
+        return { ...created, restriction: undefined }
       }
-      reveal({ id: created.id, key: key ?? '', restrictError })
-      return { ...created, restrictError }
+      reveal({ ...secret, restriction: { state: 'pending' } })
+      let restriction: Restriction = { state: 'restricted' }
+      try {
+        stillSignedIn()
+        await putKeyModelAccess(orgId, created.id, models)
+      } catch (err) {
+        restriction = { state: 'failed', reason: err instanceof Error ? err.message : 'Unknown error' }
+      }
+      reveal({ ...secret, restriction })
+      return { ...created, restriction }
     },
-    onSuccess: () => {
+    // Also after a failure: the key may exist although no answer arrived.
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['api-keys', orgId] })
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
       queryClient.invalidateQueries({ queryKey: ['service-accounts', orgId] })
@@ -155,8 +219,8 @@ export function useCreateAPIKey(orgId: string, reveal: (secret: CreatedSecret) =
 export function useDeleteAPIKey(orgId: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (keyId: string) =>
-      apiClient<void>(`/orgs/${orgId}/keys/${keyId}`, { method: 'DELETE' }),
+    networkMode: 'always',
+    mutationFn: (keyId: string) => apiClient<void>(keyUrl(orgId, keyId), { method: 'DELETE' }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['api-keys', orgId] })
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
@@ -172,7 +236,7 @@ export function useUpdateAPIKey(orgId: string) {
   return useMutation({
     networkMode: 'always',
     mutationFn: ({ keyId, params }: { keyId: string; params: Record<string, unknown> }) =>
-      apiClient<APIKeyResponse>(`/orgs/${orgId}/keys/${keyId}`, {
+      apiClient<APIKeyResponse>(keyUrl(orgId, keyId), {
         method: 'PATCH',
         body: JSON.stringify(params),
       }),
@@ -187,7 +251,7 @@ export function useUpdateAPIKey(orgId: string) {
 }
 
 interface RotateKeyResponse {
-  new_key: { id: string; key?: string }
+  new_key: { id: string; key?: string; expires_at?: string | null }
 }
 
 /** Rotates a key. As with creating, the plaintext goes to reveal only. */
@@ -196,11 +260,11 @@ export function useRotateAPIKey(orgId: string, reveal: (secret: CreatedSecret) =
   return useMutation({
     networkMode: 'always',
     mutationFn: async (keyId: string) => {
-      const { new_key } = await apiClient<RotateKeyResponse>(`/orgs/${orgId}/keys/${keyId}/rotate`, { method: 'POST' })
-      reveal({ id: new_key.id, key: new_key.key ?? '' })
+      const { new_key } = await apiClient<RotateKeyResponse>(keyUrl(orgId, keyId, '/rotate'), { method: 'POST' })
+      reveal({ id: new_key.id, key: new_key.key ?? '', expiresAt: new_key.expires_at })
       return { id: new_key.id }
     },
-    onSuccess: () => {
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['api-keys', orgId] })
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
       queryClient.invalidateQueries({ queryKey: ['service-accounts', orgId] })

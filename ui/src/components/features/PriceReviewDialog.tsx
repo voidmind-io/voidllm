@@ -158,7 +158,6 @@ export function PriceReviewDialog({ open, onClose, suggestions, snapshotDate, in
       open={open}
       onClose={onClose}
       title="Review list prices"
-      closeDisabled={applying}
       dismissible={!applying}
       footer={
         <div className="flex items-center justify-end gap-2">

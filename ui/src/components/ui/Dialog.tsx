@@ -12,8 +12,9 @@ export interface DialogProps {
   footer?: React.ReactNode
   className?: string
   /**
-   * False keeps Escape and a click on the backdrop from closing the dialog, so
-   * that only its buttons do. For content that cannot be shown again.
+   * False keeps Escape and a click on the backdrop from closing the dialog and
+   * removes the X button, so that only the dialog's own buttons close it. For
+   * content that cannot be shown again.
    */
   dismissible?: boolean
   /** Disables the X button, e.g. while a save is in flight. */
@@ -82,26 +83,28 @@ export function Dialog({
           <h2 id={titleId} className="text-lg font-semibold text-text-primary">
             {title}
           </h2>
-          <button
-            onClick={onClose}
-            disabled={closeDisabled}
-            className="text-text-tertiary hover:text-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            aria-label="Close"
-          >
-            <svg
-              className="h-5 w-5"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2}
+          {dismissible && (
+            <button
+              onClick={onClose}
+              disabled={closeDisabled}
+              className="text-text-tertiary hover:text-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              aria-label="Close"
             >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M6 18L18 6M6 6l12 12"
-              />
-            </svg>
-          </button>
+              <svg
+                className="h-5 w-5"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M6 18L18 6M6 6l12 12"
+                />
+              </svg>
+            </button>
+          )}
         </div>
 
         <div

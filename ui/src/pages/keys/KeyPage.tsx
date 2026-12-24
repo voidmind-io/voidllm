@@ -8,7 +8,6 @@ import { Anchor, SaveBar, SectionedPage } from '../../components/layout/Sectione
 import { Badge } from '../../components/ui/Badge'
 import { Banner } from '../../components/ui/Banner'
 import { Button } from '../../components/ui/Button'
-import { ConfirmDialog } from '../../components/ui/Dialog'
 import { Input } from '../../components/ui/Input'
 import { KeyHint } from '../../components/ui/KeyHint'
 import { PageHeader } from '../../components/ui/PageHeader'
@@ -17,8 +16,6 @@ import { TimeAgo } from '../../components/ui/TimeAgo'
 import {
   apiKeyQueryKey,
   useAPIKey,
-  useKeyModelAccess,
-  useSetKeyModelAccess,
   useUpdateAPIKey,
   type APIKeyResponse,
 } from '../../hooks/useAPIKeys'
@@ -30,21 +27,27 @@ import { useToast } from '../../hooks/useToast'
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { canEditKey } from '../../lib/keyPermissions'
 import { isOrgAdmin } from '../../lib/roles'
+import { captureSession } from '../../lib/session'
 import { formatDate } from '../../lib/utils'
 import {
   buildPatch,
   changedFields,
   editExpiryOptions,
+  expiresAtFromOption,
+  isLimitField,
+  LIMIT_LABELS,
   limitErrorCount,
   mergeValues,
   parseLimits,
   validateEdit,
   valuesFromKey,
+  type EditErrors,
   type EditValues,
 } from './keyForm'
 import { keyTypeBadgeVariant, keyTypeLabels } from './labels'
 import { LimitFields } from './LimitFields'
-import { ModelChecklist } from './ModelChecklist'
+import { ModelAccessSection } from './ModelAccessSection'
+import { useModelAccessEdit } from './useModelAccessEdit'
 
 /** Why the server no longer lets this page save, or null. */
 type Lost = 'deleted' | 'forbidden' | null
@@ -53,10 +56,6 @@ type Lost = 'deleted' | 'forbidden' | null
 function lostBy(error: unknown): Lost {
   const status = error instanceof ApiError ? error.status : undefined
   return status === 404 ? 'deleted' : status === 403 ? 'forbidden' : null
-}
-
-function sameModels(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((m) => b.includes(m))
 }
 
 function ReadOnlyValue({ label, value }: { label: string; value: string }) {
@@ -80,6 +79,17 @@ interface Draft {
   /** The key the form's changes are computed against. */
   base: APIKeyResponse
   values: EditValues
+  /** A chosen expiry was dropped because the stored one changed. */
+  expiryReset?: boolean
+}
+
+/** Follows the server with every field the user has not touched. */
+function follow(draft: Draft, next: APIKeyResponse): Draft {
+  const values = mergeValues(draft.values, valuesFromKey(draft.base), valuesFromKey(next))
+  // A choice made against another expiry may now mean something else.
+  const expiryReset = values.expiresIn !== 'keep' && next.expires_at !== draft.base.expires_at
+  if (expiryReset) values.expiresIn = 'keep'
+  return { seen: next, base: next, values, expiryReset: expiryReset || draft.expiryReset }
 }
 
 interface KeyEditorProps {
@@ -100,128 +110,113 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
   const lost: Lost = keyLost ?? (editable && !canEdit ? 'forbidden' : null)
 
   const [draft, setDraft] = useState<Draft>(() => ({ seen: apiKey, base: apiKey, values: valuesFromKey(apiKey) }))
-  // A refetch updates every field the user has not touched and leaves the others.
-  if (apiKey !== draft.seen) {
-    setDraft({
-      seen: apiKey,
-      base: apiKey,
-      values: mergeValues(draft.values, valuesFromKey(draft.base), valuesFromKey(apiKey)),
-    })
-  }
+  if (apiKey !== draft.seen) setDraft(follow(draft, apiKey))
   const { base, values } = draft
 
-  const access = useKeyModelAccess(orgId, apiKey.id, orgAdmin)
+  // One save at a time, details or model access. The ref also stops a double
+  // click that arrives before anything is disabled.
+  const [saving, setSaving] = useState<'details' | 'access' | null>(null)
+  const savingRef = useRef(false)
+  const access = useModelAccessEdit(orgId, apiKey.id, orgAdmin, saving === 'access')
   const available = useAvailableModels(orgAdmin)
-  const stored = access.data?.models
-  // Null until the user touches the list, so that it follows the server.
-  const [selection, setSelection] = useState<string[] | null>(null)
-  const selected = selection ?? stored ?? []
-  const accessChanged = orgAdmin && stored !== undefined && selection !== null && !sameModels(selection, stored)
 
-  const [attempted, setAttempted] = useState(false)
+  const [errors, setErrors] = useState<EditErrors>({})
   const [jump, setJump] = useState(0)
-  const [confirmOpen, setConfirmOpen] = useState(false)
 
   const costOpen = useCostLimitsAvailable()
   const now = useNow()
   const updateKey = useUpdateAPIKey(orgId)
-  const setAccess = useSetKeyModelAccess(orgId)
   const queryClient = useQueryClient()
   const { toast } = useToast()
 
-  const [saving, setSaving] = useState(false)
-  const savingRef = useRef(false)
-  const changes = editable ? changedFields(values, base) + (accessChanged ? 1 : 0) : 0
-  const guard = useUnsavedChanges(changes > 0, saving)
+  const changed = editable ? changedFields(values, base, costOpen) : []
+  // What was edited before the caller's role dropped: kept and named, never sent.
+  const notAllowed = orgAdmin ? [] : changed.filter(isLimitField)
+  const changes = changed.length - notAllowed.length
+  const blocked = [...notAllowed.map((f) => LIMIT_LABELS[f]), ...(!orgAdmin && access.dirty ? ['Model access'] : [])]
+  const guard = useUnsavedChanges(changes > 0 || blocked.length > 0 || access.dirty, saving !== null)
 
   const limits = parseLimits(values, costOpen, base)
   const limitErrors = orgAdmin ? limitErrorCount(limits) : 0
-  const errors = attempted ? validateEdit(values, base, orgAdmin) : {}
-  const disabled = saving || lost !== null
+  const disabled = saving !== null || lost !== null
 
   function set(field: keyof EditValues, value: string) {
-    setDraft((d) => ({ ...d, values: { ...d.values, [field]: value } }))
+    setDraft((d) => ({ ...d, values: { ...d.values, [field]: value }, expiryReset: field !== 'expiresIn' && d.expiryReset }))
+    setErrors((e) => ({ ...e, [field]: undefined }))
   }
 
-  async function save() {
-    const patch = buildPatch(values, base, { orgAdmin, costOpen })
-    const failures: string[] = []
-    let accessSaved = false
-    let updated: APIKeyResponse | undefined
+  /** The draft of a saved key, still holding what the caller may not save. */
+  function savedDraft(saved: APIKeyResponse): Draft {
+    const next = valuesFromKey(saved)
+    for (const field of notAllowed) next[field] = values[field]
+    return { seen: saved, base: saved, values: next }
+  }
 
-    if (accessChanged && selection) {
-      try {
-        await setAccess.mutateAsync({ keyId: base.id, models: selection })
-        accessSaved = true
-        setSelection(null)
-      } catch (err) {
-        failures.push(`Model access was not saved: ${err instanceof Error ? err.message : 'Unknown error'}`)
-      }
+  async function saveDetails(expiresAt: string | undefined) {
+    const patch = buildPatch(values, base, { orgAdmin, costOpen, expiresAt })
+    if (Object.keys(patch).length === 0) {
+      setDraft(savedDraft(base))
+      return
     }
-    if (Object.keys(patch).length > 0) {
-      try {
-        updated = await updateKey.mutateAsync({ keyId: base.id, params: patch })
-      } catch (err) {
-        failures.push(`The key was not saved: ${err instanceof Error ? err.message : 'Unknown error'}`)
-      }
+    const sessionEnded = captureSession()
+    let updated: APIKeyResponse
+    try {
+      updated = await updateKey.mutateAsync({ keyId: base.id, params: patch })
+    } catch (err) {
+      toast({ variant: 'error', message: `The key was not saved: ${err instanceof Error ? err.message : 'Unknown error'}` })
+      // The refusal may mean the key or the caller's role has changed.
+      void queryClient.invalidateQueries({ queryKey: ['me'] })
+      await reload()
+      return
     }
+    if (sessionEnded()) return
 
     // Form and cache take the same state: a fresh read, or else the response.
     const { fresh, lost: gone } = await reload()
-    if (orgAdmin) void access.refetch()
-    const patchFailed = Object.keys(patch).length > 0 && updated === undefined
-    if (!patchFailed) {
-      const saved = fresh ?? (updated ? { ...updated, last_used_at: base.last_used_at } : base)
-      // Writing to the cache clears the query's error, which must stay when
-      // the key is revoked or out of reach.
-      if (!fresh && !gone && updated) queryClient.setQueryData(apiKeyQueryKey(orgId, saved.id), saved)
-      setDraft({ seen: saved, base: saved, values: valuesFromKey(saved) })
-      setAttempted(false)
-    }
-
-    if (failures.length > 0) {
-      // The refusal may mean the key or the caller's role has changed.
-      void queryClient.invalidateQueries({ queryKey: ['me'] })
-      if (accessSaved) failures.push('The model access change was saved.')
-      else if (updated) failures.push('The other changes were saved.')
-      toast({ variant: 'error', message: failures.join(' ') })
-      return
-    }
-    guard.saved()
-    if (accessSaved || updated) toast({ variant: 'success', message: 'API key updated' })
+    if (sessionEnded()) return
+    const saved = fresh ?? { ...updated, last_used_at: base.last_used_at }
+    // Writing to the cache clears the query's error, which must stay when the
+    // key is revoked or out of reach.
+    if (!fresh && !gone) queryClient.setQueryData(apiKeyQueryKey(orgId, saved.id), saved)
+    setDraft(savedDraft(saved))
+    if (!access.dirty && notAllowed.length === 0) guard.saved()
+    toast({ variant: 'success', message: 'API key updated' })
   }
 
-  async function run() {
+  async function saveAccess() {
+    // The other part keeps the page from being left while it has changes.
+    if ((await access.save()) && changes === 0 && blocked.length === 0) guard.saved()
+  }
+
+  async function runLocked(owner: 'details' | 'access', save: () => Promise<void>) {
     if (savingRef.current) return
     savingRef.current = true
-    setSaving(true)
+    setSaving(owner)
     try {
       await save()
     } finally {
       savingRef.current = false
-      setSaving(false)
+      setSaving(null)
     }
   }
 
   function handleSave() {
-    setAttempted(true)
-    if (Object.keys(validateEdit(values, base, orgAdmin)).length > 0 || limitErrors > 0) {
+    // Computed once, so that what is checked is what is sent.
+    const expiresAt = expiresAtFromOption(values.expiresIn)
+    const found = validateEdit(values, base, orgAdmin, expiresAt)
+    setErrors(found)
+    if (Object.keys(found).length > 0 || limitErrors > 0) {
       setJump((n) => n + 1)
       return
     }
-    // An empty list is no restriction at all, which removing models must not
-    // turn into unnoticed.
-    if (accessChanged && selected.length === 0) {
-      setConfirmOpen(true)
-      return
-    }
-    void run()
+    void runLocked('details', () => saveDetails(expiresAt))
   }
 
   function handleDiscard() {
-    setDraft((d) => ({ ...d, values: valuesFromKey(d.base) }))
-    setSelection(null)
-    setAttempted(false)
+    setDraft((d) => ({ seen: d.seen, base: d.base, values: valuesFromKey(d.base) }))
+    // Without the section there is no other place to drop these.
+    if (!orgAdmin) access.discard()
+    setErrors({})
   }
 
   const sections = [
@@ -237,8 +232,8 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
       navLabel="Key sections"
       sections={sections}
       errors={{
-        general: Object.keys(errors).length || undefined,
-        limits: (attempted && limitErrors) || undefined,
+        general: Object.values(errors).filter(Boolean).length || undefined,
+        limits: limitErrors || undefined,
       }}
       jump={jump}
       header={
@@ -256,6 +251,13 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
               Last used <TimeAgo date={base.last_used_at ?? ''} fallback="never" />
             </span>
           </div>
+          {blocked.length > 0 && (
+            <Banner
+              className="mb-4"
+              variant="warning"
+              title={`Your role no longer allows changing: ${blocked.join(', ')}. These changes are not saved.`}
+            />
+          )}
           {lost && (
             <Banner
               className="mb-4"
@@ -271,28 +273,21 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
       }
       footer={
         <>
-          {changes > 0 && (
+          {(changes > 0 || blocked.length > 0) && (
             <SaveBar>
-              <Button onClick={handleSave} loading={saving} disabled={lost !== null || limitErrors > 0}>
+              <Button
+                onClick={handleSave}
+                loading={saving === 'details'}
+                disabled={disabled || changes === 0 || limitErrors > 0}
+              >
                 Save Changes
               </Button>
-              <Button variant="secondary" onClick={handleDiscard} disabled={saving}>
+              <Button variant="secondary" onClick={handleDiscard} disabled={saving !== null}>
                 Discard
               </Button>
-              <span className="text-sm text-text-tertiary">Unsaved changes ({changes})</span>
+              <span className="text-sm text-text-tertiary">Unsaved changes ({changes + blocked.length})</span>
             </SaveBar>
           )}
-          <ConfirmDialog
-            open={confirmOpen}
-            onClose={() => setConfirmOpen(false)}
-            onConfirm={() => {
-              setConfirmOpen(false)
-              void run()
-            }}
-            title="Allow all models?"
-            description="No model is selected. An empty list does not block the key: it can then use every model its team and organization allow."
-            confirmLabel="Allow all models"
-          />
           <UnsavedChangesGuard guard={guard} />
         </>
       }
@@ -317,6 +312,11 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
               error={errors.expiresIn}
               disabled={disabled}
             />
+            {draft.expiryReset && (
+              <p role="status" className="text-xs text-warning">
+                The expiry of this key changed elsewhere, so your choice was reset. Choose again.
+              </p>
+            )}
             {base.expires_at && !orgAdmin && (
               <p className="text-xs text-text-tertiary">Only organization admins can extend a key&apos;s expiry.</p>
             )}
@@ -335,6 +335,7 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
             results={limits}
             onChange={set}
             disabled={disabled}
+            costOpen={costOpen}
             storedDaily={base.daily_cost_limit}
             storedMonthly={base.monthly_cost_limit}
           />
@@ -353,30 +354,13 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
       </Anchor>
       {orgAdmin && (
         <Anchor id="model-access" title="Model Access">
-          {stored === undefined ? (
-            access.isError ? (
-              <LoadError message="Failed to load the model access." onRetry={() => void access.refetch()} />
-            ) : (
-              <div aria-label="Loading model access" className="h-24 animate-pulse rounded-lg bg-bg-tertiary" />
-            )
-          ) : (
-            <>
-              <p className="text-sm text-text-secondary">
-                {selected.length === 0
-                  ? 'No model is selected, so this key can use every model its team and organization allow.'
-                  : 'This key can use only the selected models.'}
-              </p>
-              <ModelChecklist
-                available={available}
-                selected={selected}
-                stored={stored}
-                // Back at the stored list counts as untouched again, so that it
-                // does not undo a later change made elsewhere.
-                onChange={(next) => setSelection(sameModels(next, stored) ? null : next)}
-                disabled={disabled}
-              />
-            </>
-          )}
+          <ModelAccessSection
+            access={access}
+            available={available}
+            saving={saving === 'access'}
+            disabled={disabled}
+            onSave={() => void runLocked('access', saveAccess)}
+          />
         </Anchor>
       )}
     </SectionedPage>

@@ -103,14 +103,13 @@ describe('Dialog', () => {
       expect(onClose).toHaveBeenCalledOnce()
     })
 
-    it('dismissible=false → neither Escape nor the backdrop calls onClose', async () => {
+    it('dismissible=false → neither Escape nor the backdrop calls onClose, and there is no X', async () => {
       const onClose = vi.fn()
       renderDialog({ onClose, dismissible: false })
       await userEvent.keyboard('{Escape}')
       fireEvent.mouseDown(screen.getByRole('dialog').parentElement!)
       expect(onClose).not.toHaveBeenCalled()
-      await userEvent.click(screen.getByRole('button', { name: 'Close' }))
-      expect(onClose).toHaveBeenCalledOnce()
+      expect(screen.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument()
     })
 
     it('dismissible=false keeps Escape from the dialog below', async () => {

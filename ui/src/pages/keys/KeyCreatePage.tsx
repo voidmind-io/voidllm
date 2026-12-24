@@ -1,15 +1,17 @@
 import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { LoadError } from '../../components/features/privacy/LoadError'
 import { UnsavedChangesGuard } from '../../components/features/UnsavedChangesGuard'
 import { Anchor, SaveBar, SectionedPage } from '../../components/layout/SectionedPage'
+import { Banner } from '../../components/ui/Banner'
 import { Button } from '../../components/ui/Button'
 import { Input } from '../../components/ui/Input'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { Select } from '../../components/ui/Select'
 import TabSwitcher from '../../components/ui/TabSwitcher'
 import { Toggle } from '../../components/ui/Toggle'
-import { useCreateAPIKey } from '../../hooks/useAPIKeys'
+import { outcomeUnknown, useCreateAPIKey } from '../../hooks/useAPIKeys'
 import type { CreatedSecret } from '../../hooks/useAPIKeys'
 import { useAvailableModels } from '../../hooks/useAvailableModels'
 import { useCostLimitsAvailable } from '../../hooks/useCostLimitsAvailable'
@@ -25,6 +27,7 @@ import {
   buildCreate,
   CREATE_EXPIRY_OPTIONS,
   EMPTY_CREATE,
+  EMPTY_LIMITS,
   KEY_TYPE_OPTIONS,
   limitErrorCount,
   parseLimits,
@@ -34,7 +37,7 @@ import {
 import { LimitFields } from './LimitFields'
 import { ModelChecklist } from './ModelChecklist'
 import { keyPath } from './paths'
-import { KEY_PENDING_MESSAGE, LEAVE_WITHOUT_KEY, useStayForKey } from './useShowOnceKey'
+import { KEY_PENDING_MESSAGE, LEAVE_WITHOUT_KEY, RESTRICTION_PENDING_MESSAGE, useStayForKey } from './useShowOnceKey'
 
 function CreateForm({ me }: { me: MeResponse }) {
   const orgId = me.org_id ?? ''
@@ -55,6 +58,17 @@ function CreateForm({ me }: { me: MeResponse }) {
   const createKey = useCreateAPIKey(orgId, setSecret)
   const { toast } = useToast()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
+
+  // Filled in before the caller's role dropped. Creating without it would give a
+  // key with less restriction than asked for, so it has to be removed first.
+  const notAllowed = orgAdmin
+    ? []
+    : [
+        values.keyType !== 'user_key' && 'Key type',
+        (Object.keys(EMPTY_LIMITS) as (keyof typeof EMPTY_LIMITS)[]).some((f) => values[f] !== '') && 'Limits',
+        values.restrictModels && 'Model restriction',
+      ].filter((v): v is string => typeof v === 'string')
 
   const saving = createKey.isPending
   const dirty = !done && JSON.stringify(values) !== JSON.stringify(EMPTY_CREATE)
@@ -74,6 +88,7 @@ function CreateForm({ me }: { me: MeResponse }) {
   function handleSubmit() {
     if (submittingRef.current || disabled) return
     setAttempted(true)
+    if (notAllowed.length > 0) return
     if (Object.keys(validateCreate(values, context)).length > 0 || limitErrors > 0) {
       setJump((n) => n + 1)
       return
@@ -86,12 +101,20 @@ function CreateForm({ me }: { me: MeResponse }) {
       },
       {
         onSuccess: (created) => {
-          if (created.restrictError !== undefined) {
+          if (created.restriction?.state === 'failed') {
             toast({ variant: 'error', message: 'Key created but model access could not be set' })
           }
         },
         onError: (err) => {
-          toast({ variant: 'error', message: err instanceof Error ? err.message : 'Failed to create API key' })
+          const message = err instanceof Error ? err.message : 'Failed to create API key'
+          toast({
+            variant: 'error',
+            message: outcomeUnknown(err)
+              ? `${message}. The key may have been created all the same. Check the key list before you try again.`
+              : message,
+          })
+          // The refusal may mean the caller's role has changed.
+          void queryClient.invalidateQueries({ queryKey: ['me'] })
         },
         onSettled: () => {
           submittingRef.current = false
@@ -132,11 +155,40 @@ function CreateForm({ me }: { me: MeResponse }) {
       sections={sections}
       errors={errorCounts}
       jump={jump}
-      header={<PageHeader title="Create API Key" />}
+      header={
+        <>
+          <PageHeader title="Create API Key" />
+          {notAllowed.length > 0 && (
+            <div className="mb-4 space-y-2">
+              <Banner
+                variant="warning"
+                title={`Your role no longer allows: ${notAllowed.join(', ')}. Remove these settings to create a key.`}
+              />
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() =>
+                  setValues((v) => ({
+                    ...v,
+                    ...EMPTY_LIMITS,
+                    keyType: 'user_key',
+                    teamId: '',
+                    serviceAccountId: '',
+                    restrictModels: false,
+                    models: [],
+                  }))
+                }
+              >
+                Remove these settings
+              </Button>
+            </div>
+          )}
+        </>
+      }
       footer={
         <>
           <SaveBar>
-            <Button onClick={handleSubmit} loading={saving} disabled={limitErrors > 0 || done}>
+            <Button onClick={handleSubmit} loading={saving} disabled={limitErrors > 0 || notAllowed.length > 0 || disabled}>
               Create Key
             </Button>
             <Button variant="secondary" onClick={() => navigate('/keys')} disabled={saving}>
@@ -147,7 +199,7 @@ function CreateForm({ me }: { me: MeResponse }) {
           <UnsavedChangesGuard
             guard={guard}
             question={secret ? LEAVE_WITHOUT_KEY : undefined}
-            savingMessage={KEY_PENDING_MESSAGE}
+            savingMessage={secret ? RESTRICTION_PENDING_MESSAGE : KEY_PENDING_MESSAGE}
           />
         </>
       }
@@ -164,7 +216,7 @@ function CreateForm({ me }: { me: MeResponse }) {
         <div>
           <p className="block text-xs font-medium tracking-wider uppercase text-text-tertiary mb-2">Key Type</p>
           <TabSwitcher
-            tabs={KEY_TYPE_OPTIONS.map((o) => ({ key: o.value, label: o.label }))}
+            tabs={KEY_TYPE_OPTIONS.filter((o) => orgAdmin || o.value === 'user_key').map((o) => ({ key: o.value, label: o.label }))}
             activeKey={values.keyType}
             onChange={(keyType) => {
               if (!disabled) setValues((v) => ({ ...v, keyType, teamId: '', serviceAccountId: '' }))
@@ -206,7 +258,7 @@ function CreateForm({ me }: { me: MeResponse }) {
       </Anchor>
       {orgAdmin && (
         <Anchor id="limits" title="Rate & Token Limits">
-          <LimitFields values={values} results={limits} onChange={set} disabled={disabled} />
+          <LimitFields values={values} results={limits} onChange={set} disabled={disabled} costOpen={costOpen} />
         </Anchor>
       )}
       {orgAdmin && (

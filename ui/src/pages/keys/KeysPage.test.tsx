@@ -203,12 +203,6 @@ function getDialog(titleText: string | RegExp): HTMLElement {
   return dialog as HTMLElement
 }
 
-// Dialog moves focus to its first focusable element (the Close button) on the
-// next animation frame after opening.
-async function waitForDialogFocus(dialog: HTMLElement) {
-  await waitFor(() => expect(within(dialog).getByRole('button', { name: /close/i })).toHaveFocus())
-}
-
 async function openCreatePage(): Promise<HTMLElement> {
   await userEvent.click(await screen.findByRole('button', { name: 'Create Key' }))
   await screen.findByRole('textbox', { name: /^name$/i })
@@ -647,7 +641,7 @@ describe('KeysPage - copying the new key without navigator.clipboard (plain HTTP
     await userEvent.click(within(dialog).getByRole('button', { name: /create key/i }))
     await screen.findByText('vl_uk_secret')
     const created = getDialog(/key created/i)
-    await waitForDialogFocus(created)
+    await waitFor(() => expect(within(created).getByRole('button', { name: 'Copy Key' })).toHaveFocus())
     // userEvent installs its own clipboard, so it is removed after the typing.
     vi.stubGlobal('navigator', {})
     onTestFinished(() => void vi.unstubAllGlobals())
