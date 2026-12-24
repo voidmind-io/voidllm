@@ -575,3 +575,27 @@ func TestTokenRate_MemoryClockJumpForwardAndBack(t *testing.T) {
 		})
 	}
 }
+
+func TestTokenRate_MemoryEvictStaleAfterClockSetBack(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock(tpmNow.Add(time.Hour))
+	rl := NewRateLimiterWithClock(clock.Now)
+	rl.AddTokens(tpmScopes, ScopeKey, 3)
+	clock.Set(tpmNow)
+	rl.EvictStale()
+	if _, ok := rl.tokenCounters.Load("key:k1"); ok {
+		t.Error("counter of a window ahead of the clock not evicted")
+	}
+}
+
+func TestTokenRate_MemoryPausedEvictionKeepsCurrentWindow(t *testing.T) {
+	t.Parallel()
+	clock := &pausedClock{real: tpmNow}
+	rl := NewRateLimiterWithClock(clock.now)
+	rl.AddTokens(tpmScopes, ScopeKey, 3)
+	clock.pause(tpmNow.Add(-2 * time.Minute))
+	rl.EvictStale()
+	if _, ok := rl.tokenCounters.Load("key:k1"); !ok {
+		t.Error("current-window counter evicted")
+	}
+}

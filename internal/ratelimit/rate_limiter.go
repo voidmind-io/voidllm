@@ -165,9 +165,14 @@ func (r *RateLimiter) EvictStale() {
 	r.evictCounters(&r.minuteCounters, now, time.Minute)
 	r.evictCounters(&r.dayCounters, now, day)
 	r.tokenCounters.Range(func(key, value any) bool {
+		w := value.(*tokenWindow)
+		current := minuteStart
+		if w.start > current {
+			current = r.now().UTC().Truncate(time.Minute).Unix()
+		}
 		// Delete only the exact state that was seen stale; a concurrent add
 		// that has replaced it leaves the entry alone.
-		if w := value.(*tokenWindow); w.start < minuteStart {
+		if w.start != current {
 			r.tokenCounters.CompareAndDelete(key, w)
 		}
 		return true

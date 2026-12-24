@@ -83,7 +83,6 @@ func NewLoginThrottleWithClock(now func() time.Time) *LoginThrottle {
 // the account is currently locked out. The returned error never reveals whether
 // the IP limit or the account lockout triggered the rejection.
 func (t *LoginThrottle) Allow(ip, email string) error {
-	now := t.now()
 	email = normaliseEmail(email)
 
 	// Per-IP check: increment attempt counter for this IP in the current window.
@@ -92,13 +91,9 @@ func (t *LoginThrottle) Allow(ip, email string) error {
 	// to keep the early-return path cheap, but the Login handler calls Allow
 	// after validating required fields.
 	ipE := t.lockIP(ip)
-	windowStart := now.Truncate(time.Minute)
-	// A window ahead of now may have been opened since now was read. Only one
-	// still ahead of a fresh reading starts over: the clock was set back.
-	if ipE.windowStart.After(windowStart) {
-		now = t.now()
-		windowStart = now.Truncate(time.Minute)
-	}
+	// The clock is read under the lock, so this time is not older than the one
+	// that opened the stored window.
+	windowStart := t.now().Truncate(time.Minute)
 	if ipE.windowStart != windowStart {
 		// New minute window — reset.
 		ipE.windowStart = windowStart
@@ -117,7 +112,7 @@ func (t *LoginThrottle) Allow(ip, email string) error {
 		return nil
 	}
 	accE := t.lockAccount(email)
-	locked := !accE.lockedUntil.IsZero() && now.Before(accE.lockedUntil)
+	locked := !accE.lockedUntil.IsZero() && t.now().Before(accE.lockedUntil)
 	// Lazy eviction: clear expired lockout so memory is reclaimed over time.
 	if !accE.lockedUntil.IsZero() && !locked {
 		accE.lockedUntil = time.Time{}
@@ -176,21 +171,18 @@ func (t *LoginThrottle) TrackedIPs() int {
 	return n
 }
 
-// EvictStale removes IP window entries whose minute window has expired and
+// EvictStale removes IP window entries whose minute window is not current and
 // account entries that are neither locked nor have any recorded failures. It
 // should be called periodically (e.g. every 5 minutes via the application
 // ticker) to bound memory usage. An entry is removed while its lock is held, so
 // a concurrent Allow, RecordFailure or RecordSuccess counts in a new entry.
 func (t *LoginThrottle) EvictStale() {
-	now := t.now()
-	currentWindow := now.Truncate(time.Minute)
-
 	t.ipCounters.Range(func(key, value any) bool {
 		e := value.(*ipEntry)
 		e.mu.Lock()
-		if e.windowStart.Before(currentWindow) {
+		if e.windowStart != t.now().Truncate(time.Minute) {
 			e.evicted = true
-			t.ipCounters.Delete(key)
+			t.ipCounters.CompareAndDelete(key, e)
 		}
 		e.mu.Unlock()
 		return true
@@ -199,6 +191,7 @@ func (t *LoginThrottle) EvictStale() {
 	t.accounts.Range(func(key, value any) bool {
 		e := value.(*accountEntry)
 		e.mu.Lock()
+		now := t.now()
 		noLock := e.lockedUntil.IsZero() || now.After(e.lockedUntil)
 		noFails := e.failures == 0
 		// Also evict entries that have partial failures but no active lockout and
@@ -207,7 +200,7 @@ func (t *LoginThrottle) EvictStale() {
 		idle := !e.lastFailure.IsZero() && now.Sub(e.lastFailure) > loginAccountIdleEviction
 		if noLock && (noFails || idle) {
 			e.evicted = true
-			t.accounts.Delete(key)
+			t.accounts.CompareAndDelete(key, e)
 		}
 		e.mu.Unlock()
 		return true
