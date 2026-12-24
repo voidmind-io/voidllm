@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"github.com/voidmind-io/voidllm/internal/mcp"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,10 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/voidmind-io/voidllm/internal/dbtest"
+	"github.com/voidmind-io/voidllm/internal/mcp"
+
 	"github.com/google/uuid"
 
 	"github.com/voidmind-io/voidllm/internal/alerts"
-	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 	"github.com/voidmind-io/voidllm/internal/license"
@@ -135,19 +136,7 @@ func (f *fixture) setNow(t time.Time) {
 
 func openDB(t *testing.T) *db.DB {
 	t.Helper()
-	name := strings.NewReplacer("/", "_", " ", "_", "#", "_").Replace(t.Name())
-	d, err := db.Open(context.Background(), config.DatabaseConfig{
-		Driver: "sqlite", DSN: "file:" + name + "?mode=memory&cache=private",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	if err := db.RunMigrations(context.Background(), d.SQL(), db.SQLiteDialect{}, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	return d
+	return dbtest.Open(t)
 }
 
 func newFixture(t *testing.T, orgParams db.CreateOrgParams, licensed bool) *fixture {

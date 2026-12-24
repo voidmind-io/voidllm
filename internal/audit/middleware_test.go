@@ -13,13 +13,13 @@ import (
 	"github.com/voidmind-io/voidllm/internal/db"
 )
 
-// setupMiddlewareLogger creates an audit logger wired to a fresh in-memory DB
-// with a very long flush interval so that events are only written on Stop().
+// setupMiddlewareLogger creates an audit logger wired to a fresh DB with a
+// very long flush interval so that events are only written on Stop().
 // The caller is responsible for calling logger.Stop() exactly once, typically
 // via defer.
-func setupMiddlewareLogger(t *testing.T, dbName string) (*audit.Logger, *db.DB) {
+func setupMiddlewareLogger(t *testing.T) (*audit.Logger, *db.DB) {
 	t.Helper()
-	database := newTestDB(t, dbName)
+	database := newTestDB(t)
 	cfg := config.AuditConfig{
 		BufferSize:    100,
 		FlushInterval: 24 * time.Hour,
@@ -60,7 +60,7 @@ func handlerWithStatus(status int) fiber.Handler {
 func TestMiddleware_SkipsGET(t *testing.T) {
 	t.Parallel()
 
-	logger, database := setupMiddlewareLogger(t, "TestMiddleware_SkipsGET")
+	logger, database := setupMiddlewareLogger(t)
 	app := buildApp(t, logger, []middlewareRoute{
 		{method: "GET", path: "/orgs/:org_id", handler: handlerWithStatus(200)},
 	})
@@ -100,7 +100,7 @@ func TestMiddleware_SkipsNon2xx(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			logger, database := setupMiddlewareLogger(t, "TestMiddleware_SkipsNon2xx_"+tc.name)
+			logger, database := setupMiddlewareLogger(t)
 			app := buildApp(t, logger, []middlewareRoute{
 				{method: "POST", path: "/orgs", handler: handlerWithStatus(tc.status)},
 			})
@@ -128,7 +128,7 @@ func TestMiddleware_SkipsNon2xx(t *testing.T) {
 func TestMiddleware_LogsMutation(t *testing.T) {
 	t.Parallel()
 
-	logger, database := setupMiddlewareLogger(t, "TestMiddleware_LogsMutation")
+	logger, database := setupMiddlewareLogger(t)
 	app := buildApp(t, logger, []middlewareRoute{
 		{method: "POST", path: "/orgs", handler: handlerWithStatus(201)},
 	})
@@ -219,7 +219,7 @@ func TestMiddleware_LogsMutation_Methods(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			logger, database := setupMiddlewareLogger(t, "TestMiddleware_Methods_"+tc.name)
+			logger, database := setupMiddlewareLogger(t)
 			app := buildApp(t, logger, []middlewareRoute{
 				{method: tc.method, path: tc.path, handler: handlerWithStatus(tc.responseStatus)},
 			})
@@ -300,7 +300,7 @@ func TestMiddleware_VerbOverride(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			logger, database := setupMiddlewareLogger(t, "TestMiddleware_VerbOverride_"+tc.name)
+			logger, database := setupMiddlewareLogger(t)
 			app := buildApp(t, logger, []middlewareRoute{
 				{method: tc.method, path: tc.path, handler: handlerWithStatus(200)},
 			})
@@ -340,7 +340,7 @@ func TestMiddleware_VerbOverride(t *testing.T) {
 func TestMiddleware_SkipsPlaygroundTunnel(t *testing.T) {
 	t.Parallel()
 
-	logger, database := setupMiddlewareLogger(t, "TestMiddleware_SkipsPlaygroundTunnel")
+	logger, database := setupMiddlewareLogger(t)
 	app := buildApp(t, logger, []middlewareRoute{
 		{method: "POST", path: "/playground/chat/completions", handler: handlerWithStatus(200)},
 		// A route shaped like an audited resource: only the explicit skip keeps

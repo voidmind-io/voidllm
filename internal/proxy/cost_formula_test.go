@@ -13,13 +13,12 @@ package proxy
 //
 // logUsageEvent is unexported but this file lives in package proxy (white-box
 // testing), so it is called directly — no HTTP round trip is required. The
-// resulting cost_estimate is read back from a real in-memory SQLite DB via a
+// resulting cost_estimate is read back from a real SQLite DB via a
 // real *usage.Logger, matching the project's "no storage mocks" convention.
 
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -29,32 +28,15 @@ import (
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 	"github.com/voidmind-io/voidllm/internal/pii"
 	"github.com/voidmind-io/voidllm/internal/usage"
 )
 
-// openCostFormulaDB opens an isolated in-memory SQLite DB with all migrations
-// applied, uniquely named per call so parallel subtests never collide.
+// openCostFormulaDB opens an isolated, fully migrated SQLite database.
 func openCostFormulaDB(t *testing.T) *db.DB {
 	t.Helper()
-	cfg := config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             fmt.Sprintf("file:costformula_%d?mode=memory&cache=private", time.Now().UnixNano()),
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	}
-	ctx := context.Background()
-	d, err := db.Open(ctx, cfg)
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	if err := db.RunMigrations(ctx, d.SQL(), db.SQLiteDialect{},
-		slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
-		t.Fatalf("db.RunMigrations: %v", err)
-	}
-	return d
+	return dbtest.Open(t)
 }
 
 // loggedCostEstimate calls logUsageEvent directly with the given model

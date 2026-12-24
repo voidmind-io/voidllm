@@ -17,7 +17,6 @@ package proxy
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -35,6 +34,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/circuitbreaker"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 	"github.com/voidmind-io/voidllm/internal/pii"
 	"github.com/voidmind-io/voidllm/internal/usage"
 )
@@ -600,7 +600,7 @@ func (lr *limitedBodyReader) Close() error {
 func TestPII_Stage0c_StreamIncomplete_StatusBadGateway(t *testing.T) {
 	t.Parallel()
 
-	// Open an in-memory SQLite database and set up the usage logger.
+	// Open a SQLite database and set up the usage logger.
 	d := openStage0cDB(t)
 	usageCfg := config.UsageConfig{BufferSize: 64, FlushInterval: 5 * time.Second}
 	ul := usage.NewLogger(d, usageCfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
@@ -657,26 +657,9 @@ func TestPII_Stage0c_StreamIncomplete_StatusBadGateway(t *testing.T) {
 	}
 }
 
-// openStage0cDB opens an in-memory SQLite DB with migrations applied.
+// openStage0cDB opens a migrated SQLite database.
 // Mirrors openReview3DB from pii_review3_test.go.
 func openStage0cDB(t *testing.T) *db.DB {
 	t.Helper()
-	cfg := config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             fmt.Sprintf("file:stage0c_%d?mode=memory&cache=private", time.Now().UnixNano()),
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	}
-	ctx := context.Background()
-	d, err := db.Open(ctx, cfg)
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	if err := db.RunMigrations(ctx, d.SQL(), db.SQLiteDialect{},
-		slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
-		t.Fatalf("db.RunMigrations: %v", err)
-	}
-	return d
+	return dbtest.Open(t)
 }

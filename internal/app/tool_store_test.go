@@ -3,50 +3,25 @@ package app
 // Tests for dbToolStore — the mcp.ToolStore implementation backed by the DB.
 //
 // Because dbToolStore is unexported, these tests live in package app (white-box).
-// Each test creates an isolated in-memory SQLite database via openToolStoreDB,
+// Each test creates an isolated SQLite database via openToolStoreDB,
 // constructs a dbToolStore, and exercises its public-surface methods through the
 // mcp.ToolStore interface.
 
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 	"github.com/voidmind-io/voidllm/internal/mcp"
 )
 
-// openToolStoreDB opens an isolated in-memory SQLite database, runs all
-// migrations, and registers cleanup. The test name is embedded in the DSN to
-// prevent cross-test database sharing.
+// openToolStoreDB opens an isolated, migrated SQLite database.
 func openToolStoreDB(t *testing.T) *db.DB {
 	t.Helper()
-
-	// Replace characters that are invalid in SQLite URI filenames.
-	safeName := strings.NewReplacer("/", "_", " ", "_", "#", "_").Replace(t.Name())
-
-	ctx := context.Background()
-	d, err := db.Open(ctx, config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             "file:" + safeName + "?mode=memory&cache=private",
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	if err := db.RunMigrations(ctx, d.SQL(), db.SQLiteDialect{}, slog.Default()); err != nil {
-		t.Fatalf("RunMigrations: %v", err)
-	}
-
-	return d
+	return dbtest.Open(t)
 }
 
 // mustCreateToolStoreServer creates an MCP server record for tool store tests.

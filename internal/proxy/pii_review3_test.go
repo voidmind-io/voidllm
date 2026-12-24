@@ -17,7 +17,6 @@ package proxy
 //         TestPII_Review3_TruncatedStream_UsageStatus.
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -32,6 +31,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 	"github.com/voidmind-io/voidllm/internal/pii"
 	"github.com/voidmind-io/voidllm/internal/usage"
 )
@@ -283,7 +283,7 @@ func TestPII_Review3_Anthropic_ToolUse_SuccessEndToEnd(t *testing.T) {
 //
 // Strategy: call logUsageEvent directly (same package, unexported method) with
 // a fake auth.KeyInfo and a ProxyHandler wired to a usage.Logger backed by an
-// in-memory SQLite. The test exercises the logic path in handler.go:
+// a SQLite database. The test exercises the logic path in handler.go:
 //
 //	eventStatusCode := respStatusCode      // 200 from upstream
 //	if streamIncomplete {
@@ -362,27 +362,10 @@ func TestPII_Review3_TruncatedStream_UsageStatus(t *testing.T) {
 	}
 }
 
-// openReview3DB opens an in-memory SQLite DB with migrations applied for FIX 4 tests.
+// openReview3DB opens a migrated SQLite database for FIX 4 tests.
 func openReview3DB(t *testing.T) *db.DB {
 	t.Helper()
-	cfg := config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             fmt.Sprintf("file:rev3fix4_%d?mode=memory&cache=private", time.Now().UnixNano()),
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	}
-	ctx := context.Background()
-	d, err := db.Open(ctx, cfg)
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	if err := db.RunMigrations(ctx, d.SQL(), db.SQLiteDialect{},
-		slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
-		t.Fatalf("db.RunMigrations: %v", err)
-	}
-	return d
+	return dbtest.Open(t)
 }
 
 // ── FIX 3 additional: finish_reason "function_call" also fail-closed ──────────

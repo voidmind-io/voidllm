@@ -19,6 +19,7 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/licensetest"
 )
@@ -68,10 +69,8 @@ func newCluster(t *testing.T) *cluster {
 		})
 		return d
 	}
+	dbtest.Write(t, cfg.DSN)
 	c := &cluster{a: open(), logs: &syncLog{}}
-	if err := db.RunMigrations(ctx, c.a.SQL(), c.a.Dialect(), slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
 	c.b = open()
 	c.log = slog.New(slog.NewJSONHandler(c.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	now := time.Now().UTC().Truncate(time.Second)

@@ -2,46 +2,24 @@ package auth
 
 import (
 	"context"
-	"log/slog"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/cache"
-	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
 // loaderHMACSecret is a stable HMAC secret used across all loader tests.
 var loaderHMACSecret = []byte("loader-test-hmac-secret-32bytes!")
 
-// openLoaderDB opens an isolated in-memory SQLite DB, runs all migrations,
-// and registers cleanup. The test name is sanitised to form a unique URI.
-// MaxOpenConns=1 matches production behaviour; the single-query JOIN in
-// LoadKeysIntoCache means no nested queries are issued while the rows cursor
-// is held, so a pool of 1 does not deadlock.
+// openLoaderDB opens an isolated, migrated SQLite database. It has a single
+// connection, as in production, so LoadKeysIntoCache must not issue a nested
+// query while its rows cursor is open.
 func openLoaderDB(t *testing.T) *db.DB {
 	t.Helper()
-	safeName := strings.NewReplacer("/", "_", " ", "_", "#", "_", "=", "_").Replace(t.Name())
-	cfg := config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             "file:" + safeName + "?mode=memory&cache=shared",
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	}
-	ctx := context.Background()
-	d, err := db.Open(ctx, cfg)
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	if err := db.RunMigrations(ctx, d.SQL(), d.Dialect(), slog.Default()); err != nil {
-		t.Fatalf("RunMigrations: %v", err)
-	}
-	return d
+	return dbtest.Open(t)
 }
 
 // createOrg inserts an organization and returns its ID.

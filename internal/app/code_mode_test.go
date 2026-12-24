@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/auth"
-	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 	"github.com/voidmind-io/voidllm/internal/mcp"
 )
@@ -1510,29 +1510,10 @@ func (s *staticServerCache) List() []db.MCPServer {
 	return out
 }
 
-// openTestDBForSchemaTests opens an isolated in-memory SQLite DB, runs all
-// migrations, and registers cleanup. The dsn suffix must be unique per test.
+// openTestDBForSchemaTests opens an isolated, migrated SQLite database.
 func openTestDBForSchemaTests(t *testing.T) *db.DB {
 	t.Helper()
-	// Use test name sanitised to a safe URI filename component.
-	safeName := strings.NewReplacer("/", "_", " ", "_", "#", "_", "=", "_").Replace(t.Name())
-	cfg := config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             "file:" + safeName + "?mode=memory&cache=private",
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	}
-	ctx := context.Background()
-	d, err := db.Open(ctx, cfg)
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	if err := db.RunMigrations(ctx, d.SQL(), d.Dialect(), slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatalf("RunMigrations: %v", err)
-	}
-	return d
+	return dbtest.Open(t)
 }
 
 // createTestMCPServer inserts a global builtin MCP server and returns it.

@@ -4,27 +4,23 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 	"github.com/voidmind-io/voidllm/internal/mcp"
 	"github.com/voidmind-io/voidllm/internal/mcp/userauth"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
 )
 
 const publicURL = "https://voidllm.example"
-
-var dsnCounter atomic.Int64
 
 type env struct {
 	t     *testing.T
@@ -44,17 +40,7 @@ type env struct {
 func newEnv(t *testing.T, p *provider) *env {
 	t.Helper()
 	ctx := context.Background()
-	database, err := db.OpenAndMigrate(ctx, config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             fmt.Sprintf("file:userauth%d?mode=memory&cache=private", dsnCounter.Add(1)),
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
+	database := dbtest.Open(t)
 
 	e := &env{t: t, prov: p, db: database, key: bytes.Repeat([]byte{7}, 32), logs: &bytes.Buffer{}}
 	org, err := database.CreateOrg(ctx, db.CreateOrgParams{Name: "Org", Slug: "org"})

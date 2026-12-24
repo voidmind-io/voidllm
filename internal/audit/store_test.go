@@ -64,7 +64,7 @@ func makeEvent(id, orgID, actorID, action, resourceType string, ts time.Time) au
 func TestQuery_NoFilters(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestQuery_NoFilters")
+	database := newTestDB(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	events := []audit.Event{
@@ -93,7 +93,7 @@ func TestQuery_NoFilters(t *testing.T) {
 func TestQuery_FilterByOrg(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestQuery_FilterByOrg")
+	database := newTestDB(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	insertAuditLog(t, database, makeEvent("b001", "org-alpha", "actor-1", "create", "org", now.Add(-3*time.Minute)))
@@ -121,7 +121,7 @@ func TestQuery_FilterByOrg(t *testing.T) {
 func TestQuery_FilterByAction(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestQuery_FilterByAction")
+	database := newTestDB(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	insertAuditLog(t, database, makeEvent("c001", "org-x", "actor-1", "create", "org", now.Add(-3*time.Minute)))
@@ -150,7 +150,7 @@ func TestQuery_FilterByAction(t *testing.T) {
 func TestQuery_CursorPagination(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestQuery_CursorPagination")
+	database := newTestDB(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	// Insert 5 events with lexicographically ordered IDs so that descending id
@@ -224,7 +224,7 @@ func TestQuery_CursorPagination(t *testing.T) {
 func TestQuery_CursorAtEnd(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestQuery_CursorAtEnd")
+	database := newTestDB(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	insertAuditLog(t, database, makeEvent("z001", "org-e", "actor-1", "create", "org", now))
@@ -249,7 +249,7 @@ func TestQuery_CursorAtEnd(t *testing.T) {
 func TestQuery_TimeRange(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestQuery_TimeRange")
+	database := newTestDB(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	// Three events: one before, one within, one after the query window.
@@ -281,7 +281,7 @@ func TestQuery_TimeRange(t *testing.T) {
 func TestQuery_OrderedByIDDesc(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestQuery_OrderedByIDDesc")
+	database := newTestDB(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	// IDs are lexicographically ordered to match timestamp order: f001 is oldest,
@@ -311,7 +311,7 @@ func TestQuery_OrderedByIDDesc(t *testing.T) {
 func TestQuery_MultipleFilters(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestQuery_MultipleFilters")
+	database := newTestDB(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	insertAuditLog(t, database, makeEvent("g001", "org-m", "actor-1", "create", "org", now.Add(-3*time.Minute)))
@@ -335,7 +335,7 @@ func TestQuery_MultipleFilters(t *testing.T) {
 func TestQuery_LimitClamping(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestQuery_LimitClamping")
+	database := newTestDB(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	// Insert 3 rows — we only need to confirm the clamp does not error.
@@ -362,7 +362,7 @@ func TestQuery_LimitClamping(t *testing.T) {
 func TestQuery_HasMoreExact(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestQuery_HasMoreExact")
+	database := newTestDB(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	for i := 1; i <= 3; i++ {

@@ -3,7 +3,7 @@ package proxy_test
 // native_handler_test.go exercises the native /v1/messages and /v1/responses
 // endpoints end to end through the real auth middleware, the real
 // deployment Router, circuit breakers, rate limiter, token counter, usage
-// logger and an in-memory SQLite database. Upstream providers are httptest
+// logger and a SQLite database. Upstream providers are httptest
 // servers. Every environment also captures all log output and fails the test
 // at cleanup if prompt or response content, the upstream secret, or the
 // client key ever appeared in it.
@@ -29,6 +29,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/cooldown"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
 	"github.com/voidmind-io/voidllm/internal/router"
@@ -102,20 +103,7 @@ func newNHEnv(t *testing.T, o nhOpts) *nhEnv {
 	logs := &lockedBuf{}
 	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	d, err := db.Open(context.Background(), config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             fmt.Sprintf("file:nativehandler_%d?mode=memory&cache=private", time.Now().UnixNano()),
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	if err := db.RunMigrations(context.Background(), d.SQL(), db.SQLiteDialect{}, log); err != nil {
-		t.Fatalf("db.RunMigrations: %v", err)
-	}
+	d := dbtest.Open(t)
 
 	// An interface variable, so that it stays a nil interface (budget
 	// counting disabled) when no counter is wanted.

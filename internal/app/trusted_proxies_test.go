@@ -20,6 +20,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/cache"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 	"github.com/voidmind-io/voidllm/internal/proxy"
 )
 
@@ -46,25 +47,11 @@ type harnessOpts struct {
 // newTrustedProxyHarness serves the app on a loopback listener, so the TCP
 // peer of every test request is 127.0.0.1. The login throttle runs on a frozen
 // clock so the one-minute window never rolls over during a test.
-func newTrustedProxyHarness(t *testing.T, name string, o harnessOpts) *trustedProxyHarness {
+func newTrustedProxyHarness(t *testing.T, o harnessOpts) *trustedProxyHarness {
 	t.Helper()
-	ctx := context.Background()
 	silent := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	database, err := db.Open(ctx, config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             "file:" + name + "?mode=memory&cache=private",
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-	if err := db.RunMigrations(ctx, database.SQL(), db.SQLiteDialect{}, silent); err != nil {
-		t.Fatalf("RunMigrations: %v", err)
-	}
+	database := dbtest.Open(t)
 
 	reg, err := proxy.NewRegistry([]config.ModelConfig{{Name: "m", Provider: "vllm", BaseURL: "http://127.0.0.1:1"}})
 	if err != nil {
@@ -192,7 +179,7 @@ func TestTrustedProxies_DistinctForwardedIPsAreNotThrottledTogether(t *testing.T
 	for _, dual := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dual=%v", dual), func(t *testing.T) {
 			t.Parallel()
-			h := newTrustedProxyHarness(t, fmt.Sprintf("tp_distinct_%v", dual), harnessOpts{trusted: []string{"loopback"}, dual: dual})
+			h := newTrustedProxyHarness(t, harnessOpts{trusted: []string{"loopback"}, dual: dual})
 
 			h.burst(t, 11, func(i int) string { return fmt.Sprintf("203.0.113.%d", i) })
 			if got := h.login(t, 12, "203.0.113.200"); got != http.StatusUnauthorized {
@@ -212,7 +199,7 @@ func TestTrustedProxies_EmptyIgnoresForwardedHeader(t *testing.T) {
 	for _, dual := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dual=%v", dual), func(t *testing.T) {
 			t.Parallel()
-			h := newTrustedProxyHarness(t, fmt.Sprintf("tp_empty_%v", dual), harnessOpts{dual: dual})
+			h := newTrustedProxyHarness(t, harnessOpts{dual: dual})
 
 			h.burst(t, 10, func(i int) string { return fmt.Sprintf("203.0.113.%d", i) })
 			if got := h.login(t, 11, "203.0.113.200"); got != http.StatusTooManyRequests {
@@ -227,7 +214,7 @@ func TestTrustedProxies_EmptyIgnoresForwardedHeader(t *testing.T) {
 
 func TestTrustedProxies_UntrustedPeerHeaderIsIgnored(t *testing.T) {
 	t.Parallel()
-	h := newTrustedProxyHarness(t, "tp_untrusted_peer", harnessOpts{trusted: []string{"10.0.0.0/8"}})
+	h := newTrustedProxyHarness(t, harnessOpts{trusted: []string{"10.0.0.0/8"}})
 
 	h.burst(t, 10, func(i int) string { return fmt.Sprintf("203.0.113.%d", i) })
 	if got := h.login(t, 11, "203.0.113.200"); got != http.StatusTooManyRequests {
@@ -240,7 +227,7 @@ func TestTrustedProxies_UntrustedPeerHeaderIsIgnored(t *testing.T) {
 
 func TestTrustedProxies_SpoofedLeftmostEntryIsIgnored(t *testing.T) {
 	t.Parallel()
-	h := newTrustedProxyHarness(t, "tp_spoof", harnessOpts{trusted: []string{"loopback", "10.0.0.0/8"}})
+	h := newTrustedProxyHarness(t, harnessOpts{trusted: []string{"loopback", "10.0.0.0/8"}})
 
 	// The proxy chain appends the real client (198.51.100.7) and an internal
 	// hop (10.0.0.2); the client controls only the left-most entry.
@@ -260,7 +247,7 @@ func TestTrustedProxies_SpoofedLeftmostEntryIsIgnored(t *testing.T) {
 // listing only the exact proxy addresses.
 func TestTrustedProxies_ClientInsideTrustedRangeIsSkipped(t *testing.T) {
 	t.Parallel()
-	h := newTrustedProxyHarness(t, "tp_inside_range", harnessOpts{trusted: []string{"loopback", "10.0.0.0/8"}})
+	h := newTrustedProxyHarness(t, harnessOpts{trusted: []string{"loopback", "10.0.0.0/8"}})
 
 	// 10.0.0.5 is the real client, inside the trusted range. The proxy appended
 	// it; 203.0.113.77 is whatever the client chose to send itself.
@@ -274,7 +261,7 @@ func TestTrustedProxies_ClientInsideTrustedRangeIsSkipped(t *testing.T) {
 
 func TestTrustedProxies_CustomHeader(t *testing.T) {
 	t.Parallel()
-	h := newTrustedProxyHarness(t, "tp_custom_header", harnessOpts{trusted: []string{"loopback"}, header: "X-Real-IP"})
+	h := newTrustedProxyHarness(t, harnessOpts{trusted: []string{"loopback"}, header: "X-Real-IP"})
 
 	for i := 1; i <= 11; i++ {
 		if got := h.loginWithHeader(t, i, "X-Real-IP", fmt.Sprintf("203.0.113.%d", i)); got != http.StatusUnauthorized {
@@ -295,7 +282,7 @@ func TestTrustedProxies_CustomHeader(t *testing.T) {
 
 func TestTrustedProxies_IPv6SpellingsShareOneBucket(t *testing.T) {
 	t.Parallel()
-	h := newTrustedProxyHarness(t, "tp_ipv6", harnessOpts{trusted: []string{"loopback"}})
+	h := newTrustedProxyHarness(t, harnessOpts{trusted: []string{"loopback"}})
 
 	spellings := []string{"2001:db8::5", "2001:0db8:0:0:0:0:0:5", "2001:DB8::5", "2001:db8:0::5"}
 	h.burst(t, 10, func(i int) string { return spellings[i%len(spellings)] + ", ::1" })

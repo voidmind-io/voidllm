@@ -16,26 +16,25 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 )
 
-// openSQLiteFile opens and migrates a SQLite database file in dir.
+// openSQLiteFile places a migrated copy of the database in a temporary
+// directory under name and opens it.
 func openSQLiteFile(t *testing.T, name string) *db.DB {
 	t.Helper()
 	return openSQLiteAt(t, filepath.Join(t.TempDir(), name))
 }
 
-// openSQLiteAt opens and migrates a SQLite database at path.
+// openSQLiteAt creates a migrated SQLite database at path and opens it.
 func openSQLiteAt(t *testing.T, path string) *db.DB {
 	t.Helper()
-	ctx := context.Background()
-	d, err := db.Open(ctx, config.DatabaseConfig{Driver: "sqlite", DSN: path})
+	dbtest.Write(t, path)
+	d, err := db.Open(context.Background(), config.DatabaseConfig{Driver: "sqlite", DSN: path})
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	if err := db.RunMigrations(ctx, d.SQL(), d.Dialect(), slog.Default()); err != nil {
-		t.Fatalf("migrate %s: %v", path, err)
-	}
 	return d
 }
 

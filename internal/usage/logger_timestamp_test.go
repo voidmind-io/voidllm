@@ -39,7 +39,7 @@ func (s dbUsageSeeder) QueryUsageTotals(ctx context.Context, from, until, daySta
 func TestLogger_StoredCreatedAtEqualsEventTime(t *testing.T) {
 	t.Parallel()
 
-	d := openTestDB(t, "file:TestLogger_StoredCreatedAtEqualsEventTime?mode=memory&cache=private")
+	d := openTestDB(t)
 	l := newTestLogger(d, defaultCfg())
 	l.Start()
 
@@ -88,7 +88,7 @@ func TestLogger_StoredCreatedAtEqualsEventTime(t *testing.T) {
 func TestLogger_BudgetCounterSeed_CountsTodayEventAfterRestart(t *testing.T) {
 	t.Parallel()
 
-	d := openTestDB(t, "file:TestLogger_BudgetCounterSeed_CountsTodayEventAfterRestart?mode=memory&cache=private")
+	d := openTestDB(t)
 	l := newTestLogger(d, defaultCfg())
 	l.Start()
 
@@ -135,7 +135,7 @@ func TestLogger_BudgetCounterSeed_CountsTodayEventAfterRestart(t *testing.T) {
 func TestLogger_TwoEventsDifferentHours_TwoHourlyBuckets(t *testing.T) {
 	t.Parallel()
 
-	d := openTestDB(t, "file:TestLogger_TwoEventsDifferentHours_TwoHourlyBuckets?mode=memory&cache=private")
+	d := openTestDB(t)
 	l := newTestLogger(d, defaultCfg()) // long flush interval: both events sit in the buffer until Stop()
 	l.Start()
 
@@ -186,7 +186,7 @@ func TestLogger_TwoEventsDifferentHours_TwoHourlyBuckets(t *testing.T) {
 func TestMCPLogger_StoredCreatedAtCanonicalAndEqualsEventTime(t *testing.T) {
 	t.Parallel()
 
-	d := openTestDB(t, "file:TestMCPLogger_StoredCreatedAtCanonicalAndEqualsEventTime?mode=memory&cache=private")
+	d := openTestDB(t)
 	l := NewMCPLogger(d, 100, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	eventTime := time.Date(2026, 9, 26, 21, 23, 17, 0, time.UTC)

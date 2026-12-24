@@ -3,14 +3,15 @@ package auth
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/cache"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 
 	_ "modernc.org/sqlite"
@@ -33,22 +34,17 @@ func defaultBootstrapCfg(adminKey string) config.SettingsConfig {
 	}
 }
 
-// setupBootstrapDB opens a private in-memory SQLite database using testName as
-// the unique URI component, applies all migrations, and registers cleanup.
-func setupBootstrapDB(t *testing.T, testName string) *sql.DB {
+// setupBootstrapDB opens a migrated SQLite database of its own with a plain
+// sql.Open, without the pragmas of db.Open, and registers cleanup.
+func setupBootstrapDB(t *testing.T) *sql.DB {
 	t.Helper()
-	// Use cache=private so each test gets a fully isolated database even when
-	// run in parallel. The testName makes the URI unique within the process.
-	dsn := fmt.Sprintf("file:%s?mode=memory&cache=private", testName)
-	sqlDB, err := sql.Open("sqlite", dsn)
+	path := filepath.Join(t.TempDir(), "bootstrap.db")
+	dbtest.Write(t, path)
+	sqlDB, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatalf("open test db: %v", err)
 	}
 	t.Cleanup(func() { sqlDB.Close() })
-
-	if err := db.RunMigrations(context.Background(), sqlDB, db.SQLiteDialect{}, slog.Default()); err != nil {
-		t.Fatalf("run migrations: %v", err)
-	}
 	return sqlDB
 }
 
@@ -78,7 +74,7 @@ func countRows(t *testing.T, sqlDB *sql.DB, table string) int {
 func TestBootstrap_EmptyAdminKey(t *testing.T) {
 	t.Parallel()
 
-	sqlDB := setupBootstrapDB(t, t.Name())
+	sqlDB := setupBootstrapDB(t)
 	keyCache := cache.New[string, KeyInfo]()
 
 	_, err := Bootstrap(context.Background(), sqlDB, db.SQLiteDialect{},
@@ -106,7 +102,7 @@ func TestBootstrap_EmptyAdminKey(t *testing.T) {
 func TestBootstrap_AdminKeyTooShort(t *testing.T) {
 	t.Parallel()
 
-	sqlDB := setupBootstrapDB(t, t.Name())
+	sqlDB := setupBootstrapDB(t)
 	keyCache := cache.New[string, KeyInfo]()
 
 	tests := []struct {
@@ -142,7 +138,7 @@ func TestBootstrap_AdminKeyTooShort(t *testing.T) {
 func TestBootstrap_DBAlreadyHasKeys(t *testing.T) {
 	t.Parallel()
 
-	sqlDB := setupBootstrapDB(t, t.Name())
+	sqlDB := setupBootstrapDB(t)
 	keyCache := cache.New[string, KeyInfo]()
 	cfg := defaultBootstrapCfg(strings.Repeat("b", 32))
 	log := discardLogger()
@@ -180,7 +176,7 @@ func TestBootstrap_DBAlreadyHasKeys(t *testing.T) {
 func TestBootstrap_CreatesEntities(t *testing.T) {
 	t.Parallel()
 
-	sqlDB := setupBootstrapDB(t, t.Name())
+	sqlDB := setupBootstrapDB(t)
 	keyCache := cache.New[string, KeyInfo]()
 	cfg := defaultBootstrapCfg(strings.Repeat("c", 32))
 
@@ -260,7 +256,7 @@ func TestBootstrap_CreatesEntities(t *testing.T) {
 func TestBootstrap_KeyInCache(t *testing.T) {
 	t.Parallel()
 
-	sqlDB := setupBootstrapDB(t, t.Name())
+	sqlDB := setupBootstrapDB(t)
 	keyCache := cache.New[string, KeyInfo]()
 	cfg := defaultBootstrapCfg(strings.Repeat("d", 32))
 
@@ -308,7 +304,7 @@ func TestBootstrap_KeyInCache(t *testing.T) {
 func TestBootstrap_Idempotent(t *testing.T) {
 	t.Parallel()
 
-	sqlDB := setupBootstrapDB(t, t.Name())
+	sqlDB := setupBootstrapDB(t)
 	keyCache := cache.New[string, KeyInfo]()
 	cfg := defaultBootstrapCfg(strings.Repeat("e", 32))
 	log := discardLogger()
@@ -336,7 +332,7 @@ func TestBootstrap_Idempotent(t *testing.T) {
 func TestBootstrap_CacheOrgUserIDsMatchDB(t *testing.T) {
 	t.Parallel()
 
-	sqlDB := setupBootstrapDB(t, t.Name())
+	sqlDB := setupBootstrapDB(t)
 	keyCache := cache.New[string, KeyInfo]()
 	cfg := defaultBootstrapCfg(strings.Repeat("f", 32))
 
@@ -373,7 +369,7 @@ func TestBootstrap_CacheOrgUserIDsMatchDB(t *testing.T) {
 func TestBootstrap_ExactlyOneCacheEntry(t *testing.T) {
 	t.Parallel()
 
-	sqlDB := setupBootstrapDB(t, t.Name())
+	sqlDB := setupBootstrapDB(t)
 	keyCache := cache.New[string, KeyInfo]()
 	cfg := defaultBootstrapCfg(strings.Repeat("g", 32))
 
@@ -393,7 +389,7 @@ func TestBootstrap_ExactlyOneCacheEntry(t *testing.T) {
 func TestBootstrap_KeyHintFormat(t *testing.T) {
 	t.Parallel()
 
-	sqlDB := setupBootstrapDB(t, t.Name())
+	sqlDB := setupBootstrapDB(t)
 	keyCache := cache.New[string, KeyInfo]()
 	cfg := defaultBootstrapCfg(strings.Repeat("h", 32))
 
@@ -424,7 +420,7 @@ func TestBootstrap_KeyHintFormat(t *testing.T) {
 func TestBootstrap_CustomOrgAndEmail(t *testing.T) {
 	t.Parallel()
 
-	sqlDB := setupBootstrapDB(t, t.Name())
+	sqlDB := setupBootstrapDB(t)
 	keyCache := cache.New[string, KeyInfo]()
 	cfg := config.SettingsConfig{
 		AdminKey: strings.Repeat("i", 32),

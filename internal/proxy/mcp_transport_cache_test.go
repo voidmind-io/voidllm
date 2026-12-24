@@ -2,40 +2,23 @@ package proxy
 
 import (
 	"context"
-	"fmt"
-	"github.com/voidmind-io/voidllm/internal/mcp"
 	"log/slog"
 	"testing"
 	"time"
 
-	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
+	"github.com/voidmind-io/voidllm/internal/mcp"
+
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/pkg/crypto"
 )
 
-// newTransportCacheTestDB opens a real, migrated in-memory SQLite database
-// for MCPTransportCache tests. Each test gets its own private DSN so tests
-// can run in parallel without sharing state.
-func newTransportCacheTestDB(t *testing.T, dsn string) *db.DB {
+// newTransportCacheTestDB opens a real, migrated SQLite database for
+// MCPTransportCache tests. Each call gets its own database so tests can run in
+// parallel without sharing state.
+func newTransportCacheTestDB(t *testing.T) *db.DB {
 	t.Helper()
-
-	ctx := context.Background()
-	database, err := db.Open(ctx, config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             dsn,
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("open test DB: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-
-	if err := db.RunMigrations(ctx, database.SQL(), db.SQLiteDialect{}, slog.Default()); err != nil {
-		t.Fatalf("run migrations: %v", err)
-	}
-	return database
+	return dbtest.Open(t)
 }
 
 // TestMCPTransportCache_LoadAll_ProtocolVersionChange_RebuildsTransport is
@@ -50,7 +33,7 @@ func TestMCPTransportCache_LoadAll_ProtocolVersionChange_RebuildsTransport(t *te
 	t.Parallel()
 
 	ctx := context.Background()
-	database := newTransportCacheTestDB(t, "file:TestMCPTransportCache_ProtocolVersionChange?mode=memory&cache=private")
+	database := newTransportCacheTestDB(t)
 
 	created, err := database.CreateMCPServer(ctx, db.CreateMCPServerParams{
 		Name:            "upstream-1",
@@ -113,7 +96,7 @@ func TestMCPTransportCache_LoadAll_NoChange_ReusesTransport(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	database := newTransportCacheTestDB(t, "file:TestMCPTransportCache_NoChange?mode=memory&cache=private")
+	database := newTransportCacheTestDB(t)
 
 	created, err := database.CreateMCPServer(ctx, db.CreateMCPServerParams{
 		Name:            "upstream-1",
@@ -198,13 +181,12 @@ func TestMCPTransportCache_LoadAll_OAuthFieldChange_RebuildsTransport(t *testing
 		},
 	}
 
-	for i, tc := range tests {
+	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			ctx := context.Background()
-			dsn := fmt.Sprintf("file:TestMCPTransportCache_OAuthFieldChange_%d?mode=memory&cache=private", i)
-			database := newTransportCacheTestDB(t, dsn)
+			database := newTransportCacheTestDB(t)
 
 			created, err := database.CreateMCPServer(ctx, db.CreateMCPServerParams{
 				Name:            "oauth-upstream",
@@ -261,7 +243,7 @@ func TestMCPTransportCache_LoadAll_OAuthFieldsUnchanged_ReusesTransport(t *testi
 	t.Parallel()
 
 	ctx := context.Background()
-	database := newTransportCacheTestDB(t, "file:TestMCPTransportCache_OAuthFieldsUnchanged?mode=memory&cache=private")
+	database := newTransportCacheTestDB(t)
 
 	created, err := database.CreateMCPServer(ctx, db.CreateMCPServerParams{
 		Name:            "oauth-upstream-stable",
@@ -324,7 +306,7 @@ func TestMCPTransportCache_LoadAll_DecryptFailure_ServerSkipped_GetReturnsNothin
 	t.Parallel()
 
 	ctx := context.Background()
-	database := newTransportCacheTestDB(t, "file:TestMCPTransportCache_DecryptFailure?mode=memory&cache=private")
+	database := newTransportCacheTestDB(t)
 
 	// Not valid base64 at all — DecryptString fails at the base64-decode
 	// step, before AES-GCM ever runs. This is the same failure shape a
@@ -366,7 +348,7 @@ func TestMCPTransportCache_LoadAll_ValidToken_TransportBuilt(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	database := newTransportCacheTestDB(t, "file:TestMCPTransportCache_ValidToken?mode=memory&cache=private")
+	database := newTransportCacheTestDB(t)
 
 	created, err := database.CreateMCPServer(ctx, db.CreateMCPServerParams{
 		Name:      "valid-token-upstream",

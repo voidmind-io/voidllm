@@ -10,30 +10,14 @@ import (
 	"github.com/voidmind-io/voidllm/internal/audit"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 )
 
-// newTestDB opens a named in-memory SQLite database, runs migrations, and
-// registers a cleanup to close it when the test ends.
-func newTestDB(t *testing.T, name string) *db.DB {
+// newTestDB opens a migrated SQLite database of its own, closed when the test
+// ends.
+func newTestDB(t *testing.T) *db.DB {
 	t.Helper()
-	ctx := context.Background()
-	dsn := "file:" + name + "?mode=memory&cache=private"
-	database, err := db.Open(ctx, config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             dsn,
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("open test DB: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-
-	if err := db.RunMigrations(ctx, database.SQL(), db.SQLiteDialect{}, slog.Default()); err != nil {
-		t.Fatalf("run migrations: %v", err)
-	}
-	return database
+	return dbtest.Open(t)
 }
 
 // discardLogger returns an slog.Logger that discards all output.
@@ -74,7 +58,7 @@ func sampleEvent(action string) audit.Event {
 func TestNewLogger(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestNewLogger")
+	database := newTestDB(t)
 	cfg := config.AuditConfig{
 		Enabled:       true,
 		BufferSize:    10,
@@ -92,7 +76,7 @@ func TestNewLogger(t *testing.T) {
 func TestNewLogger_DefaultConfig(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestNewLogger_DefaultConfig")
+	database := newTestDB(t)
 	cfg := config.AuditConfig{} // zero value: BufferSize=0, FlushInterval=0
 
 	logger := audit.NewLogger(database, cfg, discardLogger())
@@ -112,7 +96,7 @@ func TestLog_BufferFull(t *testing.T) {
 
 	// Use a very small buffer to force overflow quickly.
 	const bufSize = 3
-	database := newTestDB(t, "TestLog_BufferFull")
+	database := newTestDB(t)
 	cfg := config.AuditConfig{
 		BufferSize:    bufSize,
 		FlushInterval: 24 * time.Hour, // long interval to prevent auto-flush during the test
@@ -145,7 +129,7 @@ func TestLog_BufferFull(t *testing.T) {
 func TestFlush(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestFlush")
+	database := newTestDB(t)
 	cfg := config.AuditConfig{
 		BufferSize:    100,
 		FlushInterval: 24 * time.Hour, // prevent timer-driven flush
@@ -173,7 +157,7 @@ func TestFlush(t *testing.T) {
 func TestFlush_EmptyBatch(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestFlush_EmptyBatch")
+	database := newTestDB(t)
 	cfg := config.AuditConfig{
 		BufferSize:    100,
 		FlushInterval: 24 * time.Hour,
@@ -195,7 +179,7 @@ func TestFlush_BatchTimer(t *testing.T) {
 	t.Parallel()
 
 	const flushInterval = 150 * time.Millisecond
-	database := newTestDB(t, "TestFlush_BatchTimer")
+	database := newTestDB(t)
 	cfg := config.AuditConfig{
 		BufferSize:    100,
 		FlushInterval: flushInterval,

@@ -13,34 +13,15 @@ import (
 
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 	"github.com/voidmind-io/voidllm/internal/ratelimit"
 )
 
-// openTestDB opens an in-memory SQLite database using the given unique URI,
-// runs all migrations, and registers cleanup via t.Cleanup.
-func openTestDB(t *testing.T, dsn string) *db.DB {
+// openTestDB opens a migrated SQLite database of its own, closed via
+// t.Cleanup.
+func openTestDB(t *testing.T) *db.DB {
 	t.Helper()
-
-	cfg := config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             dsn,
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	}
-
-	ctx := context.Background()
-	d, err := db.Open(ctx, cfg)
-	if err != nil {
-		t.Fatalf("openTestDB: Open() error = %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	if err := db.RunMigrations(ctx, d.SQL(), db.SQLiteDialect{}, slog.Default()); err != nil {
-		t.Fatalf("openTestDB: RunMigrations() error = %v", err)
-	}
-
-	return d
+	return dbtest.Open(t)
 }
 
 // newTestLogger builds a Logger backed by d and starts it. The caller is
@@ -109,17 +90,6 @@ func waitForRows(t *testing.T, d *db.DB, want int) {
 // ptr returns a pointer to v — a convenience for constructing *T fields inline.
 func ptr[T any](v T) *T { return &v }
 
-// sanitizeDSNName replaces any character that is not alphanumeric or underscore
-// with an underscore, making a test name safe for use inside a SQLite file URI.
-func sanitizeDSNName(s string) string {
-	return strings.Map(func(r rune) rune {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			return r
-		}
-		return '_'
-	}, s)
-}
-
 // defaultCfg returns a UsageConfig with a long flush interval (timer will not
 // fire during short tests) and a buffer of 100.
 func defaultCfg() config.UsageConfig {
@@ -155,7 +125,7 @@ func makeEvent() Event {
 func TestLog_SingleEvent(t *testing.T) {
 	t.Parallel()
 
-	d := openTestDB(t, "file:TestLog_SingleEvent?mode=memory&cache=private")
+	d := openTestDB(t)
 	l := newTestLogger(d, defaultCfg())
 	l.Start()
 
@@ -168,7 +138,7 @@ func TestLog_SingleEvent(t *testing.T) {
 func TestLog_AllFieldsStored(t *testing.T) {
 	t.Parallel()
 
-	d := openTestDB(t, "file:TestLog_AllFieldsStored?mode=memory&cache=private")
+	d := openTestDB(t)
 	l := newTestLogger(d, defaultCfg())
 	l.Start()
 
@@ -313,8 +283,7 @@ func TestLog_CachedTokensStored(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			dsn := "file:TestLog_CachedTokensStored_" + sanitizeDSNName(tc.name) + "?mode=memory&cache=private"
-			d := openTestDB(t, dsn)
+			d := openTestDB(t)
 			l := newTestLogger(d, defaultCfg())
 			l.Start()
 
@@ -406,8 +375,7 @@ func TestLog_NullableFields(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			dsn := "file:TestLog_NullableFields_" + sanitizeDSNName(tc.name) + "?mode=memory&cache=private"
-			d := openTestDB(t, dsn)
+			d := openTestDB(t)
 			l := newTestLogger(d, defaultCfg())
 			l.Start()
 
@@ -465,7 +433,7 @@ func TestLog_BatchFlush(t *testing.T) {
 		DropOnFull:    ptr(false),
 	}
 
-	d := openTestDB(t, "file:TestLog_BatchFlush?mode=memory&cache=private")
+	d := openTestDB(t)
 	l := newTestLogger(d, cfg)
 	l.Start()
 	defer l.Stop()
@@ -492,7 +460,7 @@ func TestLog_TimerFlush(t *testing.T) {
 		DropOnFull:    ptr(false),
 	}
 
-	d := openTestDB(t, "file:TestLog_TimerFlush?mode=memory&cache=private")
+	d := openTestDB(t)
 	l := newTestLogger(d, cfg)
 	l.Start()
 	defer l.Stop()
@@ -512,7 +480,7 @@ func TestLog_DropOnFull(t *testing.T) {
 
 	// Build the logger manually without starting it so the channel fills up
 	// and the third Log() call has nowhere to send.
-	d := openTestDB(t, "file:TestLog_DropOnFull?mode=memory&cache=private")
+	d := openTestDB(t)
 	cfg := config.UsageConfig{
 		BufferSize:    2,
 		FlushInterval: 30 * time.Second,
@@ -555,7 +523,7 @@ func TestLog_DropOnFull(t *testing.T) {
 func TestStop_FlushesRemaining(t *testing.T) {
 	t.Parallel()
 
-	d := openTestDB(t, "file:TestStop_FlushesRemaining?mode=memory&cache=private")
+	d := openTestDB(t)
 	l := newTestLogger(d, defaultCfg())
 	l.Start()
 
@@ -574,7 +542,7 @@ func TestStop_FlushesRemaining(t *testing.T) {
 func TestLog_NoContentColumns(t *testing.T) {
 	t.Parallel()
 
-	d := openTestDB(t, "file:TestLog_NoContentColumns?mode=memory&cache=private")
+	d := openTestDB(t)
 
 	ctx := context.Background()
 	rows, err := d.SQL().QueryContext(ctx, "PRAGMA table_info(usage_events)")
@@ -655,7 +623,7 @@ func TestNullableString(t *testing.T) {
 func TestLog_RequestedModelNameStored(t *testing.T) {
 	t.Parallel()
 
-	d := openTestDB(t, "file:TestLog_RequestedModelNameStored?mode=memory&cache=private")
+	d := openTestDB(t)
 	l := newTestLogger(d, defaultCfg())
 	l.Start()
 
@@ -689,7 +657,7 @@ func TestLog_RequestedModelNameStored(t *testing.T) {
 func TestLog_RequestedModelNameEqualsModelNameWhenNoFallback(t *testing.T) {
 	t.Parallel()
 
-	d := openTestDB(t, "file:TestLog_RequestedModelNameNoFallback?mode=memory&cache=private")
+	d := openTestDB(t)
 	l := newTestLogger(d, defaultCfg())
 	l.Start()
 
@@ -731,7 +699,7 @@ func checkTokens(c ratelimit.BudgetCounter, s ratelimit.Scopes, l ratelimit.Scop
 func TestLog_BudgetCounterReceivesCost(t *testing.T) {
 	t.Parallel()
 
-	d := openTestDB(t, "file:TestLog_BudgetCounterReceivesCost?mode=memory&cache=private")
+	d := openTestDB(t)
 
 	counter := ratelimit.NewMemoryBudgetCounter()
 	l := NewLogger(d, defaultCfg(), slog.New(slog.NewTextHandler(io.Discard, nil)), counter)
@@ -798,7 +766,7 @@ func TestLog_BudgetCounterReceivesCost(t *testing.T) {
 func TestLog_BudgetCounterUpdatedBeforeFlush(t *testing.T) {
 	t.Parallel()
 
-	d := openTestDB(t, "file:TestLog_BudgetCounterUpdatedBeforeFlush?mode=memory&cache=private")
+	d := openTestDB(t)
 
 	counter := ratelimit.NewMemoryBudgetCounter()
 	cfg := defaultCfg() // long flush interval — DB write will not happen during the test
@@ -855,7 +823,7 @@ func TestLog_BudgetCounterUpdatedBeforeFlush(t *testing.T) {
 func TestLog_BudgetCounterConsumesFullAnthropicShapedTotal(t *testing.T) {
 	t.Parallel()
 
-	d := openTestDB(t, "file:TestLog_BudgetCounterConsumesFullAnthropicShapedTotal?mode=memory&cache=private")
+	d := openTestDB(t)
 
 	counter := ratelimit.NewMemoryBudgetCounter()
 	cfg := defaultCfg()

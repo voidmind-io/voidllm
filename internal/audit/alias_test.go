@@ -20,7 +20,7 @@ import (
 // buffer it reuses before the event is written.
 func TestLogger_EventDoesNotAliasTheCaller(t *testing.T) {
 	t.Parallel()
-	database := newTestDB(t, "TestLogger_EventDoesNotAliasTheCaller")
+	database := newTestDB(t)
 	logger := audit.NewLogger(database, config.AuditConfig{BufferSize: 10, FlushInterval: time.Hour}, discardLogger())
 
 	ev := audit.Event{Timestamp: time.Now().UTC()}
@@ -62,7 +62,7 @@ func TestLogger_EventDoesNotAliasTheCaller(t *testing.T) {
 // although the request context is reused before the event is written.
 func TestMiddleware_EventSurvivesContextReuse(t *testing.T) {
 	t.Parallel()
-	logger, database := setupMiddlewareLogger(t, "TestMiddleware_EventSurvivesContextReuse")
+	logger, database := setupMiddlewareLogger(t)
 	app := fiber.New()
 	app.Use(apierror.RequestIDMiddleware())
 	api := app.Group("/api/v1", audit.Middleware(logger))

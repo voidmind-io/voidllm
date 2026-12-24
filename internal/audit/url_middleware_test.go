@@ -17,7 +17,7 @@ func TestMiddleware_URLsReducedToOrigin(t *testing.T) {
 	t.Parallel()
 
 	const secretURL = "https://zzsecret:zzsecret@up.example/zzsecret?k=zzsecret"
-	logger, database := setupMiddlewareLogger(t, "TestMiddleware_URLsReducedToOrigin")
+	logger, database := setupMiddlewareLogger(t)
 	app := buildApp(t, logger, []middlewareRoute{
 		{method: "POST", path: "/mcp-servers", handler: handlerWithStatus(201)},
 		{method: "PATCH", path: "/mcp-servers/:server_id", handler: handlerWithStatus(200)},

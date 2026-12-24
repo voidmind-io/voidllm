@@ -2,7 +2,7 @@ package audit_test
 
 // End-to-end redaction tests for the audit middleware. These tests send a real
 // HTTP request through a Fiber app wired to the audit middleware, let the event
-// flush to an in-memory SQLite database, and then read the persisted description
+// flush to a SQLite database, and then read the persisted description
 // back to assert that no secret value is present.
 
 import (
@@ -24,7 +24,7 @@ import (
 func TestMiddleware_Redaction_PasswordNotPersistedInDescription(t *testing.T) {
 	t.Parallel()
 
-	logger, database := setupMiddlewareLogger(t, "TestMiddleware_Redaction_Password")
+	logger, database := setupMiddlewareLogger(t)
 	app := buildApp(t, logger, []middlewareRoute{
 		{method: "POST", path: "/users", handler: handlerWithStatus(201)},
 	})
@@ -80,7 +80,7 @@ func TestMiddleware_Redaction_PasswordNotPersistedInDescription(t *testing.T) {
 func TestMiddleware_Redaction_APIKeyNotPersistedInDescription(t *testing.T) {
 	t.Parallel()
 
-	logger, database := setupMiddlewareLogger(t, "TestMiddleware_Redaction_APIKey")
+	logger, database := setupMiddlewareLogger(t)
 	app := buildApp(t, logger, []middlewareRoute{
 		{method: "POST", path: "/models", handler: handlerWithStatus(201)},
 	})
@@ -129,7 +129,7 @@ func TestMiddleware_Redaction_APIKeyNotPersistedInDescription(t *testing.T) {
 func TestMiddleware_Redaction_NonSensitiveBodyPreserved(t *testing.T) {
 	t.Parallel()
 
-	logger, database := setupMiddlewareLogger(t, "TestMiddleware_Redaction_NonSensitive")
+	logger, database := setupMiddlewareLogger(t)
 	app := buildApp(t, logger, []middlewareRoute{
 		{method: "PATCH", path: "/orgs/:org_id", handler: handlerWithStatus(200)},
 	})
@@ -175,7 +175,7 @@ func TestMiddleware_Redaction_NonSensitiveBodyPreserved(t *testing.T) {
 func TestMiddleware_Redaction_MultipleSecretsInOneRequest(t *testing.T) {
 	t.Parallel()
 
-	logger, database := setupMiddlewareLogger(t, "TestMiddleware_Redaction_MultipleSecrets")
+	logger, database := setupMiddlewareLogger(t)
 	app := buildApp(t, logger, []middlewareRoute{
 		{method: "PUT", path: "/orgs/:org_id/sso", handler: handlerWithStatus(200)},
 	})
@@ -226,7 +226,7 @@ func TestMiddleware_Redaction_MultipleSecretsInOneRequest(t *testing.T) {
 func TestMiddleware_Redaction_BudgetAlertURLAndSecret(t *testing.T) {
 	t.Parallel()
 
-	logger, database := setupMiddlewareLogger(t, "TestMiddleware_Redaction_BudgetAlert")
+	logger, database := setupMiddlewareLogger(t)
 	app := buildApp(t, logger, []middlewareRoute{
 		{method: "POST", path: "/orgs/:org_id/budget-alerts", handler: handlerWithStatus(201)},
 		{method: "PATCH", path: "/orgs/:org_id/budget-alerts/:id", handler: handlerWithStatus(200)},

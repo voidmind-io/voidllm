@@ -14,8 +14,7 @@ import (
 	"github.com/voidmind-io/voidllm/internal/api/admin"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/cache"
-	"github.com/voidmind-io/voidllm/internal/config"
-	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/mcp"
 	"github.com/voidmind-io/voidllm/pkg/keygen"
@@ -41,25 +40,10 @@ var roundTripHMACSecret = []byte("test-hmac-secret-for-mcp-roundtrip")
 // routes via admin.RegisterRoutes, and returns an httptest.Server backed by
 // that Fiber app (bridged via fiber.App.Test, which every other admin test
 // in this codebase already uses to drive requests) plus a valid bearer key.
-func newRoundTripAdminServer(t *testing.T, dsn string) (*testServer, string) {
+func newRoundTripAdminServer(t *testing.T) (*testServer, string) {
 	t.Helper()
 
-	ctx := context.Background()
-	database, err := db.Open(ctx, config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             dsn,
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("open test DB: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-
-	if err := db.RunMigrations(ctx, database.SQL(), db.SQLiteDialect{}, slog.Default()); err != nil {
-		t.Fatalf("run migrations: %v", err)
-	}
+	database := dbtest.Open(t)
 
 	keyCache := cache.New[string, auth.KeyInfo]()
 
@@ -155,8 +139,7 @@ func TestDialect2026Client_Prepare_RoundTripsAgainstRealServer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			dsn := "file:TestDialect2026Client_RoundTrip_" + strings.ReplaceAll(tc.name, " ", "_") + "?mode=memory&cache=private"
-			srv, key := newRoundTripAdminServer(t, dsn)
+			srv, key := newRoundTripAdminServer(t)
 
 			tr := mcp.NewHTTPTransport(srv.URL+"/api/v1/mcp/voidllm", "bearer", "", key,
 				5*time.Second, mcp.SSRFPolicy{AllowAll: true}, "", nil, nil,
@@ -188,7 +171,7 @@ func TestDialect2026Client_Prepare_RoundTripsAgainstRealServer(t *testing.T) {
 func TestDialect2026Client_Prepare_TamperedHeader_IsRejectedByRealServer(t *testing.T) {
 	t.Parallel()
 
-	srv, key := newRoundTripAdminServer(t, "file:TestDialect2026Client_TamperedHeader?mode=memory&cache=private")
+	srv, key := newRoundTripAdminServer(t)
 
 	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
 
@@ -244,20 +227,7 @@ func TestDialect2026Client_Prepare_HeaderParams_RoundTripsAgainstRealServer(t *t
 	t.Parallel()
 
 	ctx := context.Background()
-	database, err := db.Open(ctx, config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             "file:TestDialect2026Client_HeaderParams_RoundTrip?mode=memory&cache=private",
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("open test DB: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-	if err := db.RunMigrations(ctx, database.SQL(), db.SQLiteDialect{}, slog.Default()); err != nil {
-		t.Fatalf("run migrations: %v", err)
-	}
+	database := dbtest.Open(t)
 
 	keyCache := cache.New[string, auth.KeyInfo]()
 
