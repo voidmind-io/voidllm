@@ -12,6 +12,12 @@ the helper are described in [NER detection helper](../../docs/pii-ner.md).
 | `voidllm.managed-gpu.yaml` | VoidLLM with the helper it starts itself, on a GPU |
 | `kubernetes.yaml` | A central helper as Deployment and Service |
 
+## Images
+
+An alpha pre-release publishes container images only, and its `-ner` and
+`voidllm-ner` images are linux/amd64 only. To run the helper on the CPU of an
+arm64 host, use the images of a beta or later.
+
 ## Prepare
 
 ```bash

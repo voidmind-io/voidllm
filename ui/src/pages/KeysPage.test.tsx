@@ -1,10 +1,11 @@
 import React from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { ToastProvider } from '../hooks/useToast'
 import KeysPage from './KeysPage'
+import { stubCopyCommand } from '../test/insecureContext'
 
 // ---------------------------------------------------------------------------
 // Types used in mocks (mirror the production types)
@@ -617,5 +618,82 @@ describe('KeysPage - the key that is shown once', () => {
     expect(screen.getByText('vl_uk_secret')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Done' }))
     expect(screen.queryByText('vl_uk_secret')).not.toBeInTheDocument()
+  })
+})
+
+describe('KeysPage - copying the new key without navigator.clipboard (plain HTTP)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  async function createKey() {
+    setupFetchMock([
+      {
+        matcher: (u) => u.includes('/api/v1/orgs/org-1/keys') && !u.includes('/model-access'),
+        method: 'POST',
+        response: makeKey({ id: 'new-key', name: 'Once', key: 'vl_uk_secret' }),
+      },
+      ...defaultEntries(MOCK_ME_MEMBER),
+    ])
+    renderKeysPage()
+    const dialog = await openCreateDialog()
+    await userEvent.type(within(dialog).getByLabelText(/^name$/i), 'Once')
+    await userEvent.click(within(dialog).getByRole('button', { name: /create key/i }))
+    await screen.findByText('vl_uk_secret')
+    const created = getDialog(/key created/i)
+    await waitForDialogFocus(created)
+    // userEvent installs its own clipboard, so it is removed after the typing.
+    vi.stubGlobal('navigator', {})
+    onTestFinished(() => void vi.unstubAllGlobals())
+    const button = within(created).getByRole('button', { name: 'Copy Key' })
+    button.focus()
+    return { created, button }
+  }
+
+  it('copies the key and keeps the focus on the button in the dialog', async () => {
+    const { button } = await createKey()
+    const command = stubCopyCommand()
+    // A browser may move the focus while it runs the command.
+    const run = document.execCommand.bind(document)
+    document.execCommand = (name: string) => {
+      ;(document.activeElement as HTMLElement).blur()
+      return run(name)
+    }
+    fireEvent.click(button)
+    expect(await screen.findByText('Copied!')).toBeInTheDocument()
+    expect(command.copied).toEqual(['vl_uk_secret'])
+    expect(button).toHaveFocus()
+  })
+
+  it('keeps a key selected by hand when copying fails', async () => {
+    const { created, button } = await createKey()
+    stubCopyCommand(false)
+    window.getSelection()?.selectAllChildren(within(created).getByText('vl_uk_secret'))
+    fireEvent.click(button)
+    expect(await within(created).findByText('Copy failed, copy manually')).toBeInTheDocument()
+    expect(String(window.getSelection())).toBe('vl_uk_secret')
+  })
+})
+
+describe('KeysPage - rotating a key', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows the new key from the rotate response', async () => {
+    setupFetchMock([
+      {
+        matcher: (u) => u.endsWith('/api/v1/orgs/org-1/keys/key-1/rotate'),
+        method: 'POST',
+        response: { new_key: { id: 'key-2', key: 'vl_uk_rotated', hint: 'vl_uk_...ated' }, old_key: { id: 'key-1' } },
+      },
+      ...defaultEntries(MOCK_ME_MEMBER),
+    ])
+    renderKeysPage()
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Rotate key' }))
+    await userEvent.click(within(getDialog(/rotate api key/i)).getByRole('button', { name: 'Rotate' }))
+
+    expect(await screen.findByText('vl_uk_rotated')).toBeInTheDocument()
   })
 })

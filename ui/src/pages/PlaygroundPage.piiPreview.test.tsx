@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -420,13 +420,18 @@ describe('PlaygroundPage - following the answer', () => {
     return { chat, preview, box: transcript() }
   }
 
+  /** Returns once the answer is on the page and the effects it caused have run. */
+  async function arrive(chat: { release: () => void }) {
+    await act(async () => chat.release())
+    expect(screen.getByText('real answer')).toBeInTheDocument()
+  }
+
   it('leaves a user who scrolled up where they are', async () => {
     const { chat, box } = await setupLate()
     await send('hello')
     box.userScrollsTo(100)
     box.grow(500)
-    chat.release()
-    await screen.findByText('real answer')
+    await arrive(chat)
     expect(box.top()).toBe(100)
   })
 
@@ -448,11 +453,11 @@ describe('PlaygroundPage - following the answer', () => {
     const { chat, preview, box } = await setupLate()
     await userEvent.click(toggle())
     await send('hello')
-    chat.release()
-    await screen.findByText('real answer')
+    // A scroll for the answer that is still pending would hide a missing one for the preview.
+    await arrive(chat)
     box.grow(300)
     preview.release()
     await screen.findByTestId('pii-preview')
-    expect(box.top()).toBe(1100)
+    await waitFor(() => expect(box.top()).toBe(1100))
   })
 })

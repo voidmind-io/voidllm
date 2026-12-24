@@ -1099,8 +1099,8 @@ export default function KeysPage() {
     rotateKey.mutate(rotateKeyId, {
       onSuccess: (data) => {
         setRotateKeyId(null)
-        if (data.key) {
-          setRotatedKey(data.key)
+        if (data.new_key.key) {
+          setRotatedKey(data.new_key.key)
         }
       },
       onError: (err) => {

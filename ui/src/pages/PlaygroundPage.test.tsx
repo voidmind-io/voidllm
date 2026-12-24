@@ -2,7 +2,7 @@ import React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import PlaygroundPage from './PlaygroundPage'
 import { sessionToken } from '../lib/session'
 import { LOCAL_STORAGE_KEY } from '../lib/constants'
@@ -414,6 +414,18 @@ describe('PlaygroundPage - attachments', () => {
     expect(Array.isArray(users[0].content)).toBe(true)
     expect(users[0].content[1].type).toBe('image_url')
     expect(users[1].content).toBe('second')
+  })
+
+  it('attaches and sends without crypto.randomUUID (plain HTTP)', async () => {
+    vi.stubGlobal('crypto', {})
+    onTestFinished(() => void vi.unstubAllGlobals())
+    const bodies = new Map<string, string>()
+    setup(bodies)
+    await ready()
+    await userEvent.upload(fileInput(), png())
+    await screen.findByRole('button', { name: 'Remove pic.png' })
+    await send('hi')
+    expect(await screen.findByText('ok')).toBeInTheDocument()
   })
 
   it('removes an attachment before sending', async () => {
