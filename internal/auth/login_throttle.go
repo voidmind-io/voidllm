@@ -91,8 +91,8 @@ func (t *LoginThrottle) Allow(ip, email string) error {
 	// to keep the early-return path cheap, but the Login handler calls Allow
 	// after validating required fields.
 	ipE := t.lockIP(ip)
-	// The clock is read under the lock, so this time is not older than the one
-	// that opened the stored window.
+	// Read under the lock, so a caller that waited brings no older minute. Any
+	// other minute is a new one, or the clock was set back, and starts over.
 	windowStart := t.now().Truncate(time.Minute)
 	if ipE.windowStart != windowStart {
 		// New minute window — reset.
