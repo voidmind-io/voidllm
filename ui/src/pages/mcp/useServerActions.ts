@@ -5,7 +5,7 @@ import { useToast } from '../../hooks/useToast'
 /** The immediate actions offered in the list and on the server page. */
 export function useServerActions() {
   const toggleServer = useToggleMCPServer()
-  const updateServer = useUpdateMCPServer()
+  const updateServer = useUpdateMCPServer({ networkMode: 'always' })
   const testServer = useTestMCPServer()
   const { toast, update } = useToast()
 

@@ -1,7 +1,12 @@
 import { useState } from 'react'
+import { ApiError } from '../../api/client'
+import { useSharedOAuthUserAllowed } from '../../hooks/useLicense'
+import { useMCPOAuthConnection } from '../../hooks/useMCPOAuth'
 import {
+  isRefused,
   useAddBlocklistEntry,
   useCodeModeState,
+  useMCPProtocolVersions,
   useMCPServerTools,
   useRefreshMCPServerTools,
   useRemoveBlocklistEntry,
@@ -29,9 +34,26 @@ export function ServerTools({
   disabled: boolean
 }) {
   const codeModeState = useCodeModeState()
-  // Unless Code Mode is known to be on, only built-in and per-user OAuth servers can list or refresh tools.
-  const toolsNeedCodeMode = codeModeState !== 'on' && server.source !== 'builtin' && server.auth_type !== 'oauth_user'
-  const { data: tools, isLoading: toolsLoading, error: toolsError } = useMCPServerTools(server.id, !toolsNeedCodeMode)
+  // With Code Mode off, only built-in and per-user OAuth servers can list or
+  // refresh tools. An inactive server answers from what is stored either way.
+  // When the flag cannot be read, the tool request itself says what is needed.
+  const flag = useMCPProtocolVersions()
+  const gated =
+    (codeModeState === 'off' || flag.isPending) && server.source !== 'builtin' && server.auth_type !== 'oauth_user'
+  const listable = !gated || !server.is_active
+  const { data: answer, isPending, error, fetchStatus } = useMCPServerTools(server.id, listable)
+  // Whichever request the list waits for is held until the connection is back.
+  const paused = answer === undefined && (listable ? fetchStatus : flag.fetchStatus) === 'paused'
+  const tools = Array.isArray(answer) ? answer : undefined
+  const refused = isRefused(answer) ? answer.refused : undefined
+  const code = error instanceof ApiError ? error.code : undefined
+  const needsAccount = code === 'oauth_connection_required'
+  const connection = useMCPOAuthConnection(server.id, needsAccount)
+  const sharedAllowed = useSharedOAuthUserAllowed()
+  const connectOffered = server.is_active && (server.scope === 'user' || sharedAllowed)
+  const signIn = connection.data?.status
+  const signInRefused = connection.error instanceof ApiError && connection.error.status === 404
+  const disabledByServer = code === 'code_mode_disabled'
   const addEntry = useAddBlocklistEntry()
   const removeEntry = useRemoveBlocklistEntry()
   const refreshTools = useRefreshMCPServerTools()
@@ -77,7 +99,7 @@ export function ServerTools({
         <span className="text-xs font-medium uppercase tracking-wider text-text-tertiary">
           Tools
         </span>
-        {!toolsNeedCodeMode && canRefresh && (
+        {!gated && canRefresh && !refused && !needsAccount && !disabledByServer && (
           <button
             type="button"
             onClick={handleRefresh}
@@ -90,22 +112,53 @@ export function ServerTools({
         )}
       </div>
 
+      {!server.is_active && !refused && (
+        <p className="text-xs text-text-secondary">
+          This server is inactive. The stored tool list is shown without contacting the server, and it may be empty.
+        </p>
+      )}
+
       {/* Tools list */}
-      {toolsNeedCodeMode ? (
+      {(!listable && codeModeState === 'off') || disabledByServer ? (
         <p className="text-xs text-text-tertiary py-1">Tool list needs Code Mode</p>
-      ) : toolsLoading ? (
-        <div className="space-y-1.5">
+      ) : paused ? (
+        <p role="status" className="text-xs text-text-secondary py-1">
+          You appear to be offline. The tools load once the connection is back.
+        </p>
+      ) : refused === 403 && server.scope === 'global' ? (
+        <p className="text-xs text-text-secondary py-1">
+          The tools of this server are not available to you. Usually this means it is not enabled for your
+          organization, team or key. An organization admin can check this.
+        </p>
+      ) : refused ? (
+        <p className="text-xs text-text-secondary py-1">The tools of this server are not available to you.</p>
+      ) : needsAccount && signIn === 'not_connected' && connectOffered ? (
+        <p className="text-xs text-text-secondary py-1">
+          Connect your account under Sign-in first. The tools are listed after that.
+        </p>
+      ) : needsAccount && signIn === 'refresh_failed' && connectOffered ? (
+        <p className="text-xs text-text-secondary py-1">
+          Reconnect your account under Sign-in first. The tools are listed after that.
+        </p>
+      ) : needsAccount && (signInRefused || (signIn && signIn !== 'connected')) ? (
+        <p className="text-xs text-text-secondary py-1">
+          Tools of this server are listed for each connected account, and connecting one is not available to you here.
+        </p>
+      ) : needsAccount && connection.isPending ? (
+        <p className="text-xs text-text-secondary py-1">Tools of this server are listed for each connected account.</p>
+      ) : isPending ? (
+        <div aria-label="Loading tools" className="space-y-1.5">
           {[1, 2, 3].map((i) => (
             <div key={i} className="h-10 bg-bg-tertiary rounded animate-pulse" />
           ))}
         </div>
-      ) : toolsError && !tools ? (
+      ) : error && !tools ? (
         <p role="alert" className="text-xs text-error py-1">
-          The tools could not be loaded. {toolsError.message}
+          The tools could not be loaded. {error.message}
         </p>
       ) : toolList.length === 0 ? (
         <p className="text-xs text-text-tertiary py-1">
-          {canRefresh ? 'No tools cached. Click Refresh to fetch.' : 'No tools cached.'}
+          {canRefresh && server.is_active ? 'No tools cached. Click Refresh to fetch.' : 'No tools cached.'}
         </p>
       ) : (
         <ul className="space-y-0.5">
