@@ -1,12 +1,8 @@
-import React from 'react'
-import { render, screen, waitFor, within, fireEvent } from '@testing-library/react'
+import { screen, waitFor, within, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
-import { ToastProvider } from '../hooks/useToast'
-import MCPServersPage from './MCPServersPage'
-import { stubCopyCommand } from '../test/insecureContext'
+import { openCreatePage, openServerPage, renderMCP, singleServer } from './testHarness'
+import { stubCopyCommand } from '../../test/insecureContext'
 
 // ---------------------------------------------------------------------------
 // Types used in mocks (mirror the production types)
@@ -73,28 +69,8 @@ const MOCK_TEAMS = { data: [], has_more: false }
 // Render helpers
 // ---------------------------------------------------------------------------
 
-function makeWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false },
-      mutations: { retry: false },
-    },
-  })
-  function Wrapper({ children }: { children: React.ReactNode }) {
-    return (
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter>
-          <ToastProvider>{children}</ToastProvider>
-        </MemoryRouter>
-      </QueryClientProvider>
-    )
-  }
-  return { queryClient, Wrapper }
-}
-
 function renderMCPServersPage() {
-  const { Wrapper } = makeWrapper()
-  return render(<MCPServersPage />, { wrapper: Wrapper })
+  return renderMCP()
 }
 
 // ---------------------------------------------------------------------------
@@ -126,6 +102,12 @@ function setupFetchMock(entries: FetchMockEntry[], capturedBodies?: Map<string, 
         json: () => Promise.resolve(entry.response),
       }
     }
+
+    if (url.endsWith('/tools')) return { ok: true, status: 200, json: () => Promise.resolve([]) }
+
+    const list = entries.find((e) => e.matcher('/api/v1/orgs/org-1/mcp-servers'))?.response
+    const one = singleServer(method, url, list)
+    if (one) return { ok: true, status: 200, json: () => Promise.resolve(one) }
 
     // Default fallthrough for unmatched requests
     return {
@@ -167,58 +149,31 @@ function defaultEntries(servers: MockMCPServerResponse[] = [makeServer()]): Fetc
 }
 
 // ---------------------------------------------------------------------------
-// Dialog helpers
+// Page helpers
 // ---------------------------------------------------------------------------
 
-/** Returns the dialog element rendered in the portal. */
-function getDialog(titleText: string | RegExp) {
-  const heading = screen.getByRole('heading', { name: titleText })
-  const dialog = heading.closest('[role="dialog"]')
-  if (!dialog) throw new Error(`Could not find dialog with title matching ${String(titleText)}`)
-  return dialog as HTMLElement
+/** Clicks a button of the form. */
+async function submitForm(page: HTMLElement, buttonName: string | RegExp) {
+  await userEvent.click(within(page).getByRole('button', { name: buttonName }))
 }
 
-/** Clicks the submit button inside the currently-open dialog. */
-async function submitDialog(dialog: HTMLElement, buttonName: string | RegExp) {
-  await userEvent.click(within(dialog).getByRole('button', { name: buttonName }))
+/** Fills the required Name/Alias/URL fields on the create page. */
+async function fillRequiredCreateFields(page: HTMLElement) {
+  await userEvent.type(within(page).getByRole('textbox', { name: /^name$/i }), 'My MCP Server')
+  await userEvent.type(within(page).getByRole('textbox', { name: /alias/i }), 'my-mcp-server')
+  await userEvent.type(within(page).getByRole('textbox', { name: /^url$/i }), 'https://mcp.example.com/sse')
 }
 
-/** Opens the "Add Server" dialog via the page header button. */
-async function openCreateDialog() {
-  const addButton = await screen.findByRole('button', { name: /add server/i })
-  await userEvent.click(addButton)
-  await waitFor(() => expect(screen.getByRole('heading', { name: /add mcp server/i })).toBeInTheDocument())
-  return getDialog(/add mcp server/i)
-}
-
-/** Opens the edit dialog for a server identified by its table row name. */
-async function openEditDialogForServer(serverName: string) {
-  const nameEl = await screen.findByText(serverName)
-  const row = nameEl.closest('tr')
-  if (!row) throw new Error(`Could not find table row for server "${serverName}"`)
-  const editBtn = within(row).getByTitle('Edit server')
-  await userEvent.click(editBtn)
-  await waitFor(() => expect(screen.getByRole('heading', { name: /edit mcp server/i })).toBeInTheDocument())
-  return getDialog(/edit mcp server/i)
-}
-
-/** Fills the required Name/Alias/URL fields in the create dialog. */
-async function fillRequiredCreateFields(dialog: HTMLElement) {
-  await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'My MCP Server')
-  await userEvent.type(within(dialog).getByRole('textbox', { name: /alias/i }), 'my-mcp-server')
-  await userEvent.type(within(dialog).getByRole('textbox', { name: /^url$/i }), 'https://mcp.example.com/sse')
-}
-
-/** Finds the Protocol Version combobox inside a given dialog. */
-function getProtocolVersionSelect(dialog: HTMLElement): HTMLElement {
-  return within(dialog).getByRole('combobox', { name: /protocol version/i })
+/** Finds the Protocol Version combobox inside the form. */
+function getProtocolVersionSelect(page: HTMLElement): HTMLElement {
+  return within(page).getByRole('combobox', { name: /protocol version/i })
 }
 
 // ---------------------------------------------------------------------------
-// Tests: CreateMCPServerDialog — Protocol Version field
+// Tests: MCP server create page — Protocol Version field
 // ---------------------------------------------------------------------------
 
-describe('CreateMCPServerDialog — Protocol Version field', () => {
+describe('MCP server create page — Protocol Version field', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
@@ -227,8 +182,8 @@ describe('CreateMCPServerDialog — Protocol Version field', () => {
     setupFetchMock(defaultEntries())
     renderMCPServersPage()
 
-    const dialog = await openCreateDialog()
-    const select = getProtocolVersionSelect(dialog)
+    const page = await openCreatePage()
+    const select = getProtocolVersionSelect(page)
     expect(select).toHaveTextContent(/auto-detect/i)
   })
 
@@ -236,8 +191,8 @@ describe('CreateMCPServerDialog — Protocol Version field', () => {
     setupFetchMock(defaultEntries())
     renderMCPServersPage()
 
-    const dialog = await openCreateDialog()
-    const select = getProtocolVersionSelect(dialog)
+    const page = await openCreatePage()
+    const select = getProtocolVersionSelect(page)
     await userEvent.click(select)
 
     expect(screen.getByRole('option', { name: /auto-detect \(recommended\)/i })).toBeInTheDocument()
@@ -258,8 +213,8 @@ describe('CreateMCPServerDialog — Protocol Version field', () => {
     ])
     renderMCPServersPage()
 
-    const dialog = await openCreateDialog()
-    const select = getProtocolVersionSelect(dialog)
+    const page = await openCreatePage()
+    const select = getProtocolVersionSelect(page)
     await userEvent.click(select)
 
     expect(await screen.findByRole('option', { name: '2027-01-01' })).toBeInTheDocument()
@@ -279,8 +234,8 @@ describe('CreateMCPServerDialog — Protocol Version field', () => {
     ])
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    const select = getProtocolVersionSelect(dialog)
+    const page = await openServerPage('GitHub MCP')
+    const select = getProtocolVersionSelect(page)
     expect(select).toHaveTextContent('2025-11-25')
     await userEvent.click(select)
 
@@ -304,9 +259,9 @@ describe('CreateMCPServerDialog — Protocol Version field', () => {
     )
     renderMCPServersPage()
 
-    const dialog = await openCreateDialog()
-    await fillRequiredCreateFields(dialog)
-    await submitDialog(dialog, /add server/i)
+    const page = await openCreatePage()
+    await fillRequiredCreateFields(page)
+    await submitForm(page, /add server/i)
 
     await waitFor(() => expect(capturedBodies.has('POST:/api/v1/orgs/org-1/mcp-servers')).toBe(true))
     const body = JSON.parse(capturedBodies.get('POST:/api/v1/orgs/org-1/mcp-servers')!)
@@ -328,14 +283,14 @@ describe('CreateMCPServerDialog — Protocol Version field', () => {
     )
     renderMCPServersPage()
 
-    const dialog = await openCreateDialog()
-    await fillRequiredCreateFields(dialog)
+    const page = await openCreatePage()
+    await fillRequiredCreateFields(page)
 
-    const select = getProtocolVersionSelect(dialog)
+    const select = getProtocolVersionSelect(page)
     await userEvent.click(select)
     await userEvent.click(screen.getByRole('option', { name: '2025-06-18' }))
 
-    await submitDialog(dialog, /add server/i)
+    await submitForm(page, /add server/i)
 
     await waitFor(() => expect(capturedBodies.has('POST:/api/v1/orgs/org-1/mcp-servers')).toBe(true))
     const body = JSON.parse(capturedBodies.get('POST:/api/v1/orgs/org-1/mcp-servers')!)
@@ -346,7 +301,7 @@ describe('CreateMCPServerDialog — Protocol Version field', () => {
     setupFetchMock(defaultEntries())
     renderMCPServersPage()
 
-    await openCreateDialog()
+    await openCreatePage()
 
     expect(
       screen.getByText(/auto-detects which mcp revision this server speaks/i),
@@ -355,10 +310,10 @@ describe('CreateMCPServerDialog — Protocol Version field', () => {
 })
 
 // ---------------------------------------------------------------------------
-// Tests: EditMCPServerDialog — Protocol Version field
+// Tests: MCP server page — Protocol Version field
 // ---------------------------------------------------------------------------
 
-describe('EditMCPServerDialog — Protocol Version field', () => {
+describe('MCP server page — Protocol Version field', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
@@ -368,8 +323,8 @@ describe('EditMCPServerDialog — Protocol Version field', () => {
     setupFetchMock(defaultEntries([server]))
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    const select = getProtocolVersionSelect(dialog)
+    const page = await openServerPage('GitHub MCP')
+    const select = getProtocolVersionSelect(page)
     expect(select).toHaveTextContent('2025-11-25')
   })
 
@@ -378,8 +333,8 @@ describe('EditMCPServerDialog — Protocol Version field', () => {
     setupFetchMock(defaultEntries([server]))
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    const select = getProtocolVersionSelect(dialog)
+    const page = await openServerPage('GitHub MCP')
+    const select = getProtocolVersionSelect(page)
     expect(select).toHaveTextContent(/auto-detect/i)
   })
 
@@ -399,14 +354,14 @@ describe('EditMCPServerDialog — Protocol Version field', () => {
     )
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
+    const page = await openServerPage('GitHub MCP')
 
     // Change an unrelated field only — leave Protocol Version untouched
-    const nameInput = within(dialog).getByRole('textbox', { name: /^name$/i })
+    const nameInput = within(page).getByRole('textbox', { name: /^name$/i })
     await userEvent.clear(nameInput)
     await userEvent.type(nameInput, 'GitHub MCP Renamed')
 
-    await submitDialog(dialog, /save changes/i)
+    await submitForm(page, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/mcp-servers/server-1')).toBe(true))
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/mcp-servers/server-1')!)
@@ -430,12 +385,12 @@ describe('EditMCPServerDialog — Protocol Version field', () => {
     )
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    const select = getProtocolVersionSelect(dialog)
+    const page = await openServerPage('GitHub MCP')
+    const select = getProtocolVersionSelect(page)
     await userEvent.click(select)
     await userEvent.click(screen.getByRole('option', { name: '2026-07-28' }))
 
-    await submitDialog(dialog, /save changes/i)
+    await submitForm(page, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/mcp-servers/server-1')).toBe(true))
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/mcp-servers/server-1')!)
@@ -449,7 +404,7 @@ describe('EditMCPServerDialog — Protocol Version field', () => {
     setupFetchMock(defaultEntries([server]))
     renderMCPServersPage()
 
-    await openEditDialogForServer('GitHub MCP')
+    await openServerPage('GitHub MCP')
 
     expect(
       screen.getByText(/auto-detects which mcp revision this server speaks/i),
@@ -457,7 +412,7 @@ describe('EditMCPServerDialog — Protocol Version field', () => {
   })
 })
 
-describe('ServerExpandedRow - client config format', () => {
+describe('MCP server page - client config format', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
     setupFetchMock([
@@ -468,10 +423,7 @@ describe('ServerExpandedRow - client config format', () => {
 
   async function openConfig() {
     renderMCPServersPage()
-    const nameEl = await screen.findByText('GitHub MCP')
-    const row = nameEl.closest('tr')
-    if (!row) throw new Error('row not found')
-    await userEvent.click(within(row).getByRole('button', { name: /expand row/i }))
+    await openServerPage('GitHub MCP')
     await userEvent.click(await screen.findByRole('button', { name: /client config/i }))
   }
 
@@ -501,7 +453,7 @@ describe('ServerExpandedRow - client config format', () => {
 })
 
 // ---------------------------------------------------------------------------
-// Tests: EditMCPServerDialog - credential notice
+// Tests: MCP server page - credential notice
 // ---------------------------------------------------------------------------
 
 /** Appends text to an input in one change event (typing races the dialog's focus handling). */
@@ -509,7 +461,7 @@ function appendTo(input: HTMLElement, suffix: string) {
   fireEvent.change(input, { target: { value: (input as HTMLInputElement).value + suffix } })
 }
 
-describe('EditMCPServerDialog - credential notice', () => {
+describe('MCP server page - credential notice', () => {
   const notice = /stored credentials are removed unless you enter them again/i
 
   beforeEach(() => {
@@ -521,11 +473,11 @@ describe('EditMCPServerDialog - credential notice', () => {
     setupFetchMock(defaultEntries([server]))
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    expect(within(dialog).queryByText(notice)).not.toBeInTheDocument()
+    const page = await openServerPage('GitHub MCP')
+    expect(within(page).queryByText(notice)).not.toBeInTheDocument()
 
-    appendTo(within(dialog).getByRole('textbox', { name: /^url$/i }), '/other')
-    expect(await within(dialog).findByText(notice)).toBeInTheDocument()
+    appendTo(within(page).getByRole('textbox', { name: /^url$/i }), '/other')
+    expect(await within(page).findByText(notice)).toBeInTheDocument()
   })
 
   it('is hidden when the server has no authentication', async () => {
@@ -533,9 +485,9 @@ describe('EditMCPServerDialog - credential notice', () => {
     setupFetchMock(defaultEntries([server]))
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    appendTo(within(dialog).getByRole('textbox', { name: /^url$/i }), '/other')
-    expect(within(dialog).queryByText(notice)).not.toBeInTheDocument()
+    const page = await openServerPage('GitHub MCP')
+    appendTo(within(page).getByRole('textbox', { name: /^url$/i }), '/other')
+    expect(within(page).queryByText(notice)).not.toBeInTheDocument()
   })
 
   it('appears when the OAuth token URL is edited', async () => {
@@ -548,15 +500,15 @@ describe('EditMCPServerDialog - credential notice', () => {
     setupFetchMock(defaultEntries([server]))
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    expect(within(dialog).queryByText(notice)).not.toBeInTheDocument()
+    const page = await openServerPage('GitHub MCP')
+    expect(within(page).queryByText(notice)).not.toBeInTheDocument()
 
-    appendTo(within(dialog).getByRole('textbox', { name: /token url/i }), 'x')
-    expect(await within(dialog).findByText(notice)).toBeInTheDocument()
+    appendTo(within(page).getByRole('textbox', { name: /token url/i }), 'x')
+    expect(await within(page).findByText(notice)).toBeInTheDocument()
   })
 })
 
-describe('EditMCPServerDialog - credential notice edge cases', () => {
+describe('MCP server page - credential notice edge cases', () => {
   const notice = /stored credentials are removed/i
 
   beforeEach(() => {
@@ -568,11 +520,11 @@ describe('EditMCPServerDialog - credential notice edge cases', () => {
     setupFetchMock(defaultEntries([server]))
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    expect(await within(dialog).findByPlaceholderText(/leave empty to keep current/i)).toBeInTheDocument()
+    const page = await openServerPage('GitHub MCP')
+    expect(await within(page).findByPlaceholderText(/leave empty to keep current/i)).toBeInTheDocument()
 
-    appendTo(within(dialog).getByRole('textbox', { name: /^url$/i }), '/other')
-    expect(await within(dialog).findByPlaceholderText(/enter the token for the new destination/i)).toBeInTheDocument()
+    appendTo(within(page).getByRole('textbox', { name: /^url$/i }), '/other')
+    expect(await within(page).findByPlaceholderText(/enter the token for the new destination/i)).toBeInTheDocument()
   })
 
   it('shows the notice when the URL changes while switching authentication to none', async () => {
@@ -580,10 +532,10 @@ describe('EditMCPServerDialog - credential notice edge cases', () => {
     setupFetchMock(defaultEntries([server]))
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    appendTo(within(dialog).getByRole('textbox', { name: /^url$/i }), '/other')
-    await userEvent.click(within(dialog).getByRole('tab', { name: /^none$/i }))
-    expect(await within(dialog).findByText(notice)).toBeInTheDocument()
+    const page = await openServerPage('GitHub MCP')
+    appendTo(within(page).getByRole('textbox', { name: /^url$/i }), '/other')
+    await userEvent.click(within(page).getByRole('tab', { name: /^none$/i }))
+    expect(await within(page).findByText(notice)).toBeInTheDocument()
   })
 
   it('is hidden when the server has no stored credential', async () => {
@@ -591,9 +543,9 @@ describe('EditMCPServerDialog - credential notice edge cases', () => {
     setupFetchMock(defaultEntries([server]))
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    appendTo(within(dialog).getByRole('textbox', { name: /^url$/i }), '/other')
-    expect(within(dialog).queryByText(notice)).not.toBeInTheDocument()
+    const page = await openServerPage('GitHub MCP')
+    appendTo(within(page).getByRole('textbox', { name: /^url$/i }), '/other')
+    expect(within(page).queryByText(notice)).not.toBeInTheDocument()
   })
 
   it('sends an empty token URL when it is cleared, matching the notice', async () => {
@@ -614,18 +566,18 @@ describe('EditMCPServerDialog - credential notice edge cases', () => {
     )
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    fireEvent.change(within(dialog).getByRole('textbox', { name: /token url/i }), { target: { value: '' } })
-    expect(await within(dialog).findByText(notice)).toBeInTheDocument()
+    const page = await openServerPage('GitHub MCP')
+    fireEvent.change(within(page).getByRole('textbox', { name: /token url/i }), { target: { value: '' } })
+    expect(await within(page).findByText(notice)).toBeInTheDocument()
 
-    await submitDialog(dialog, /save changes/i)
+    await submitForm(page, /save changes/i)
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/mcp-servers/server-1')).toBe(true))
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/mcp-servers/server-1')!)
     expect(body.oauth_token_url).toBe('')
   })
 })
 
-describe('EditMCPServerDialog - credentials travel with their destination', () => {
+describe('MCP server page - credentials travel with their destination', () => {
   const notice = /stored credentials are removed/i
 
   beforeEach(() => {
@@ -637,10 +589,10 @@ describe('EditMCPServerDialog - credentials travel with their destination', () =
     setupFetchMock(defaultEntries([server]))
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    expect(within(dialog).queryByText(notice)).not.toBeInTheDocument()
-    await userEvent.click(within(dialog).getByRole('tab', { name: /^none$/i }))
-    expect(await within(dialog).findByText(notice)).toBeInTheDocument()
+    const page = await openServerPage('GitHub MCP')
+    expect(within(page).queryByText(notice)).not.toBeInTheDocument()
+    await userEvent.click(within(page).getByRole('tab', { name: /^none$/i }))
+    expect(await within(page).findByText(notice)).toBeInTheDocument()
   })
 
   it('does not offer to keep a bearer token when switching from oauth', async () => {
@@ -654,10 +606,10 @@ describe('EditMCPServerDialog - credentials travel with their destination', () =
     setupFetchMock(defaultEntries([server]))
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    await userEvent.click(within(dialog).getByRole('tab', { name: /bearer token/i }))
-    expect(within(dialog).queryByPlaceholderText(/leave empty to keep current/i)).not.toBeInTheDocument()
-    expect(await within(dialog).findByPlaceholderText(/^enter the token$/i)).toBeInTheDocument()
+    const page = await openServerPage('GitHub MCP')
+    await userEvent.click(within(page).getByRole('tab', { name: /bearer token/i }))
+    expect(within(page).queryByPlaceholderText(/leave empty to keep current/i)).not.toBeInTheDocument()
+    expect(await within(page).findByPlaceholderText(/^enter the token$/i)).toBeInTheDocument()
   })
 
   it('sends the url together with a new token', async () => {
@@ -672,9 +624,9 @@ describe('EditMCPServerDialog - credentials travel with their destination', () =
     )
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    fireEvent.change(within(dialog).getByPlaceholderText(/leave empty to keep current/i), { target: { value: 'new-token' } })
-    await submitDialog(dialog, /save changes/i)
+    const page = await openServerPage('GitHub MCP')
+    fireEvent.change(within(page).getByPlaceholderText(/leave empty to keep current/i), { target: { value: 'new-token' } })
+    await submitForm(page, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/mcp-servers/server-1')).toBe(true))
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/mcp-servers/server-1')!)
@@ -700,9 +652,9 @@ describe('EditMCPServerDialog - credentials travel with their destination', () =
     )
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    fireEvent.change(within(dialog).getByPlaceholderText(/leave empty to keep current/i), { target: { value: 'new-secret' } })
-    await submitDialog(dialog, /save changes/i)
+    const page = await openServerPage('GitHub MCP')
+    fireEvent.change(within(page).getByPlaceholderText(/leave empty to keep current/i), { target: { value: 'new-secret' } })
+    await submitForm(page, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/mcp-servers/server-1')).toBe(true))
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/mcp-servers/server-1')!)
@@ -712,7 +664,7 @@ describe('EditMCPServerDialog - credentials travel with their destination', () =
   })
 })
 
-describe('EditMCPServerDialog - switching tabs keeps the OAuth configuration', () => {
+describe('MCP server page - switching tabs keeps the OAuth configuration', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
@@ -735,13 +687,13 @@ describe('EditMCPServerDialog - switching tabs keeps the OAuth configuration', (
     )
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    await userEvent.click(within(dialog).getByRole('tab', { name: /bearer token/i }))
-    await userEvent.click(within(dialog).getByRole('tab', { name: /^OAuth \(Client Credentials\)$/i }))
-    expect(await within(dialog).findByRole('textbox', { name: /token url/i })).toHaveValue('https://auth.example.com/token')
+    const page = await openServerPage('GitHub MCP')
+    await userEvent.click(within(page).getByRole('tab', { name: /bearer token/i }))
+    await userEvent.click(within(page).getByRole('tab', { name: /^OAuth \(Client Credentials\)$/i }))
+    expect(await within(page).findByRole('textbox', { name: /token url/i })).toHaveValue('https://auth.example.com/token')
 
-    fireEvent.change(within(dialog).getByRole('textbox', { name: /^name$/i }), { target: { value: 'Renamed' } })
-    await submitDialog(dialog, /save changes/i)
+    fireEvent.change(within(page).getByRole('textbox', { name: /^name$/i }), { target: { value: 'Renamed' } })
+    await submitForm(page, /save changes/i)
 
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/mcp-servers/server-1')).toBe(true))
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/mcp-servers/server-1')!)
@@ -754,9 +706,9 @@ describe('EditMCPServerDialog - switching tabs keeps the OAuth configuration', (
     setupFetchMock(defaultEntries([server]))
     renderMCPServersPage()
 
-    const dialog = await openEditDialogForServer('GitHub MCP')
-    await userEvent.click(within(dialog).getByRole('tab', { name: /^none$/i }))
-    expect(await within(dialog).findByText(/stored credentials are removed/i)).toBeInTheDocument()
+    const page = await openServerPage('GitHub MCP')
+    await userEvent.click(within(page).getByRole('tab', { name: /^none$/i }))
+    expect(await within(page).findByText(/stored credentials are removed/i)).toBeInTheDocument()
   })
 })
 
@@ -783,13 +735,6 @@ function codeModeEntries(enabled: boolean, servers: MockMCPServerResponse[]): Fe
   ]
 }
 
-async function expandRow(name: string) {
-  const nameEl = await screen.findByText(name)
-  const row = nameEl.closest('tr')
-  if (!row) throw new Error('row not found')
-  await userEvent.click(within(row).getByRole('button', { name: /expand row/i }))
-  return row
-}
 
 describe('MCPServersPage - instance Code Mode state', () => {
   beforeEach(() => {
@@ -801,7 +746,7 @@ describe('MCPServersPage - instance Code Mode state', () => {
     renderMCPServersPage()
     expect(await screen.findByText(OFF_TEXT)).toBeInTheDocument()
     expect(await screen.findByRole('switch', { name: /code mode/i })).toBeDisabled()
-    await expandRow('GitHub MCP')
+    await openServerPage('GitHub MCP')
     expect(await screen.findByText('Tool list needs Code Mode')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /refresh tools/i })).not.toBeInTheDocument()
   })
@@ -812,7 +757,7 @@ describe('MCPServersPage - instance Code Mode state', () => {
     await screen.findByText('GitHub MCP')
     await waitFor(() => expect(screen.getByRole('switch', { name: /code mode/i })).toBeEnabled())
     expect(screen.queryByText(OFF_TEXT)).not.toBeInTheDocument()
-    await expandRow('GitHub MCP')
+    await openServerPage('GitHub MCP')
     expect(await screen.findByRole('button', { name: /refresh tools/i })).toBeInTheDocument()
     expect(screen.queryByText('Tool list needs Code Mode')).not.toBeInTheDocument()
   })
@@ -821,7 +766,7 @@ describe('MCPServersPage - instance Code Mode state', () => {
     setupFetchMock(codeModeEntries(false, [makeServer({ auth_type: 'oauth_user' })]))
     renderMCPServersPage()
     await screen.findByText(OFF_TEXT)
-    await expandRow('GitHub MCP')
+    await openServerPage('GitHub MCP')
     expect(await screen.findByRole('button', { name: /refresh tools/i })).toBeInTheDocument()
   })
 
@@ -829,7 +774,7 @@ describe('MCPServersPage - instance Code Mode state', () => {
     setupFetchMock(codeModeEntries(false, [makeServer({ source: 'builtin', alias: 'voidllm', name: 'VoidLLM' })]))
     renderMCPServersPage()
     await screen.findByText(OFF_TEXT)
-    await expandRow('VoidLLM')
+    await openServerPage('VoidLLM')
     expect(await screen.findByRole('button', { name: /refresh tools/i })).toBeInTheDocument()
   })
 
@@ -856,7 +801,7 @@ describe('MCPServersPage - instance Code Mode state', () => {
     })
     setupFetchMock(entries)
     renderMCPServersPage()
-    await expandRow('GitHub MCP')
+    await openServerPage('GitHub MCP')
     expect(screen.queryByRole('button', { name: /refresh tools/i })).not.toBeInTheDocument()
     expect(screen.queryByText(OFF_TEXT)).not.toBeInTheDocument()
     expect(await screen.findByRole('switch', { name: /code mode/i })).toBeDisabled()
@@ -870,10 +815,11 @@ describe('MCPServersPage - instance Code Mode state', () => {
         return { ok: false, status: 500, statusText: 'err', json: () => Promise.resolve({ error: { code: 'x', message: 'boom' } }) }
       }
       const entry = codeModeEntries(true, [makeServer()]).find((e) => e.matcher(url) && (e.method ?? 'GET') === 'GET')
-      return { ok: true, status: 200, json: () => Promise.resolve(entry?.response ?? {}) }
+      const one = singleServer('GET', url, [makeServer()])
+      return { ok: true, status: 200, json: () => Promise.resolve(entry?.response ?? one ?? {}) }
     }))
     renderMCPServersPage()
-    await expandRow('GitHub MCP')
+    await openServerPage('GitHub MCP')
     expect(screen.queryByRole('button', { name: /refresh tools/i })).not.toBeInTheDocument()
     expect(screen.queryByText(OFF_TEXT)).not.toBeInTheDocument()
     expect(await screen.findByRole('switch', { name: /code mode/i })).toBeDisabled()
@@ -884,7 +830,7 @@ describe('MCPServersPage - instance Code Mode state', () => {
     setupFetchMock(codeModeEntries(false, [makeServer({ alias: 'voidllm', name: 'VoidLLM', source: 'builtin' })]))
     renderMCPServersPage()
     await screen.findByText(OFF_TEXT)
-    await expandRow('VoidLLM')
+    await openServerPage('VoidLLM')
     await userEvent.click(await screen.findByRole('button', { name: /client config/i }))
     expect(screen.queryByText('Code Mode (all tools)')).not.toBeInTheDocument()
     expect(screen.queryByTitle('Copy Code Mode config')).not.toBeInTheDocument()
@@ -898,7 +844,7 @@ describe('MCPServersPage client config without navigator.clipboard (plain HTTP)'
   async function openConfig() {
     setupFetchMock([{ matcher: (u) => u.includes('/tools'), response: [] }, ...defaultEntries()])
     renderMCPServersPage()
-    await expandRow('GitHub MCP')
+    await openServerPage('GitHub MCP')
     await userEvent.click(await screen.findByRole('button', { name: /client config/i }))
     // userEvent installs its own clipboard, so it is removed after the clicks.
     vi.stubGlobal('navigator', {})

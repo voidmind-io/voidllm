@@ -57,7 +57,9 @@ import AuditLogPage from './pages/AuditLogPage'
 import PlaygroundPage from './pages/PlaygroundPage'
 import NotFoundPage from './pages/NotFoundPage'
 import SystemUsersPage from './pages/SystemUsersPage'
-import MCPServersPage from './pages/MCPServersPage'
+import MCPServersListPage from './pages/mcp/MCPServersListPage'
+import MCPServerCreatePage from './pages/mcp/MCPServerCreatePage'
+import MCPServerPage from './pages/mcp/MCPServerPage'
 import { ToastProvider, useToast } from './hooks/useToast'
 import { Shell } from './components/layout/Shell'
 import { SessionScope } from './components/layout/SessionScope'
@@ -292,7 +294,9 @@ const routes = createRoutesFromElements(
       </Route>
       <Route path="orgs/:orgId/privacy/report" element={<OrgDetailPrivacyReportPage />} />
       <Route path="users" element={<SystemUsersPage />} />
-      <Route path="mcp-servers" element={<MCPServersPage />} />
+      <Route path="mcp-servers" element={<MCPServersListPage />} />
+      <Route path="mcp-servers/new" element={<MCPServerCreatePage />} />
+      <Route path="mcp-servers/:serverId" element={<MCPServerPage />} />
       <Route path="*" element={<NotFoundPage />} />
     </Route>
   </Route>,
