@@ -28,7 +28,7 @@ var (
 	// not been discovered or has changed since.
 	ErrServerNotReady = errors.New("mcp server oauth configuration is not ready")
 	// ErrNoAccess is returned by Begin when the user's access to the server
-	// ended before the sign-in could be stored.
+	// ended, or the server was deactivated, before the sign-in could be stored.
 	ErrNoAccess = errors.New("user may not sign in to this mcp server")
 	// ErrClientRegistrationChanged is returned by Begin when a server that
 	// chooses its client automatically would choose another one now (the

@@ -33,7 +33,8 @@ import (
 // the user FOR SHARE, then deletes the membership, so that it waits for a user
 // deletion instead of blocking it half way. A binding update locks the server
 // FOR UPDATE and then purges tokens, states and clients. Refresh writes touch
-// only the token row.
+// only the token row. No team is locked once an org membership is deleted: a
+// removal that finds a team joined since it took its team locks starts over.
 
 // MCP user token statuses stored in mcp_user_tokens.status.
 const (
@@ -470,7 +471,8 @@ var ErrOAuthGenerationChanged = errors.New("mcp server oauth configuration chang
 // re-reads the server's OAuth generation and fails with
 // ErrOAuthGenerationChanged when it is not generation, so a state can never be
 // created after a binding change purged the server's states. It returns
-// ErrNotFound when the user may no longer use the server, see lockSignInAccess.
+// ErrNotFound when the user may no longer use the server, see lockSignInAccess,
+// or the server has been deactivated.
 func (d *DB) CreateMCPOAuthState(ctx context.Context, stateHash string, st MCPOAuthState, expiresAt time.Time, generation int64) (string, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -483,12 +485,15 @@ func (d *DB) CreateMCPOAuthState(ctx context.Context, stateHash string, st MCPOA
 		if accessErr := d.lockSignInAccess(ctx, q, st.ServerID, st.UserID, st.OrgID); accessErr != nil {
 			return accessErr
 		}
-		current, _, lockErr := d.lockServerGeneration(ctx, q, st.ServerID)
+		current, active, lockErr := d.lockServerGeneration(ctx, q, st.ServerID)
 		if lockErr != nil {
 			return lockErr
 		}
 		if current != generation {
 			return ErrOAuthGenerationChanged
+		}
+		if !active {
+			return ErrNotFound
 		}
 		_, execErr := q.ExecContext(ctx, insert, id.String(), stateHash, st.ServerID, st.UserID, st.OrgID, st.CodeVerifierEnc,
 			st.RedirectPath, FormatTimestamp(time.Now()), FormatTimestamp(expiresAt))

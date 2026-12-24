@@ -263,6 +263,53 @@ func TestOAuthUser_ServerDeactivatedDuringSignIn(t *testing.T) {
 	}
 }
 
+func TestOAuthUser_ServerDeactivatedDuringConnect(t *testing.T) {
+	t.Parallel()
+	f := newTeamSignInFixture(t, "TestOAuthUser_DeactivatedConnect")
+	f.onRequest("/.well-known/oauth-authorization-server", func() {
+		inactive := false
+		if _, err := f.database.UpdateMCPServer(context.Background(), f.srvA.ID, db.UpdateMCPServerParams{IsActive: &inactive}); err != nil {
+			t.Errorf("deactivate: %v", err)
+		}
+	})
+	code, body := f.response(t, http.MethodPost, "/api/v1/mcp-servers/"+f.srvA.ID+"/oauth/connect", f.session)
+	if code != fiber.StatusNotFound || !strings.Contains(body, "MCP server not found") {
+		t.Errorf("connect = %d %s, want 404 MCP server not found", code, body)
+	}
+	var states int
+	if err := f.database.SQL().QueryRowContext(context.Background(), "SELECT COUNT(*) FROM mcp_oauth_states").Scan(&states); err != nil || states != 0 {
+		t.Errorf("states = %d, %v, want none", states, err)
+	}
+}
+
+// A member who keeps joining teams while being removed from the org gets a
+// retryable answer and nothing is removed. The trigger adds the membership in
+// every attempt, between the two team scans.
+func TestDeleteOrgMembership_TeamsKeepChanging(t *testing.T) {
+	t.Parallel()
+	f := newTeamSignInFixture(t, "TestDeleteOrgMembership_TeamsKeepChanging")
+	ctx := context.Background()
+	late := mustCreateTeam(t, f.database, f.org1.ID, "Late", "late-changing")
+	var membershipID string
+	if err := f.database.SQL().QueryRowContext(ctx, "SELECT id FROM org_memberships WHERE user_id = ?", f.owner.ID).Scan(&membershipID); err != nil {
+		t.Fatalf("read membership: %v", err)
+	}
+	if _, err := f.database.SQL().ExecContext(ctx, "CREATE TRIGGER late_join AFTER DELETE ON org_memberships BEGIN "+
+		"INSERT INTO team_memberships (id, team_id, user_id, role, created_at) VALUES ('late', '"+late.ID+"', OLD.user_id, 'member', CURRENT_TIMESTAMP); END"); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	code, body := f.response(t, http.MethodDelete, "/api/v1/orgs/"+f.org1.ID+"/members/"+membershipID, f.orgAdminKey)
+	if code != fiber.StatusConflict || !strings.Contains(body, "membership_changed") {
+		t.Errorf("remove = %d %s, want 409 membership_changed", code, body)
+	}
+	if _, err := f.database.GetOrgMembership(ctx, membershipID); err != nil {
+		t.Errorf("the org membership is gone: %v", err)
+	}
+	if _, err := f.database.GetTeamMemberRole(ctx, f.owner.ID, f.teamA.ID); err != nil {
+		t.Errorf("the team membership is gone: %v", err)
+	}
+}
+
 // Access that ends between the check of the connect request and the insert of
 // the sign-in state answers like any other refusal.
 func TestOAuthUser_AccessEndsDuringConnect(t *testing.T) {

@@ -7127,7 +7127,8 @@ paths:
   /orgs/{org_id}/members/{membership_id}:
     delete:
       description: Removes a user from the organization by deleting their membership
-        record.
+        record. Answers 409 membership_changed, removing nothing, when the user keeps
+        joining teams while the removal runs.
       parameters:
       - description: Organization ID
         in: path
@@ -7154,6 +7155,10 @@ paths:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "500":

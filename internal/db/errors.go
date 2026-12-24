@@ -99,3 +99,8 @@ func translateError(err error) error {
 	}
 	return err
 }
+
+// ErrMembershipChanged is returned by DeleteOrgMembership when the member kept
+// joining teams while the removal ran. Nothing is written and the call can be
+// repeated.
+var ErrMembershipChanged = errors.New("team memberships changed")

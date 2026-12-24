@@ -3,7 +3,9 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -262,7 +264,35 @@ func (d *DB) UpdateOrgMembership(ctx context.Context, id string, params UpdateOr
 // key hashes of the revoked team-bound keys for cache eviction and the deleted
 // personal MCP servers as they were before, or ErrNotFound if no matching
 // record exists.
+//
+// Every team the user leaves is locked before the org membership is deleted, so
+// that guarded admin changes and key inserts of the team are serialized with the
+// removal. When the user joins a team after the locks were taken, the
+// transaction is rolled back and the removal starts over, up to
+// orgMembershipRemovalAttempts times, after which it returns
+// ErrMembershipChanged.
 func (d *DB) DeleteOrgMembership(ctx context.Context, id string) ([]string, []MCPServer, error) {
+	var revoked []string
+	var servers []MCPServer
+	var err error
+	for range orgMembershipRemovalAttempts {
+		revoked, servers, err = d.deleteOrgMembership(ctx, id)
+		if !errors.Is(err, ErrMembershipChanged) {
+			break
+		}
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("DeleteOrgMembership %s: %w", id, err)
+	}
+	return revoked, servers, nil
+}
+
+// orgMembershipRemovalAttempts bounds how often DeleteOrgMembership starts over.
+const orgMembershipRemovalAttempts = 5
+
+// deleteOrgMembership is one attempt of DeleteOrgMembership, in its own
+// transaction.
+func (d *DB) deleteOrgMembership(ctx context.Context, id string) ([]string, []MCPServer, error) {
 	p := d.dialect.Placeholder
 	var revoked []string
 	var servers []MCPServer
@@ -304,7 +334,7 @@ func (d *DB) DeleteOrgMembership(ctx context.Context, id string) ([]string, []MC
 			return ErrNotFound
 		}
 
-		hashes, err := d.removeTeamMembershipsInOrg(ctx, q, userID, orgID)
+		hashes, err := d.removeTeamMembershipsInOrg(ctx, q, userID, orgID, teamIDs)
 		if err != nil {
 			return err
 		}
@@ -315,7 +345,7 @@ func (d *DB) DeleteOrgMembership(ctx context.Context, id string) ([]string, []MC
 		return err
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("DeleteOrgMembership %s: %w", id, err)
+		return nil, nil, err
 	}
 	return revoked, servers, nil
 }
@@ -397,16 +427,21 @@ func (d *DB) teamIDsOfMember(ctx context.Context, q Querier, userID, orgID strin
 
 // removeTeamMembershipsInOrg deletes the team memberships of userID in the
 // teams of orgID and soft-deletes the user's active user keys bound to those
-// teams, using q, and returns the key hashes of the revoked keys. The caller has
-// locked the teams the user belonged to before it deleted the org membership.
-// The list is read again here so that a team joined since is left too, but that
-// team is not locked: a lock taken after the org membership would run against
-// the lock order in mcp_user_oauth.go and could deadlock with a sign-in.
-func (d *DB) removeTeamMembershipsInOrg(ctx context.Context, q Querier, userID, orgID string) ([]string, error) {
+// teams, using q, and returns the key hashes of the revoked keys. locked names
+// the teams the caller has locked. The list is read again, and a team that is
+// not among them yields ErrMembershipChanged: its lock cannot be taken here,
+// after the org membership, without running against the lock order in
+// mcp_user_oauth.go.
+func (d *DB) removeTeamMembershipsInOrg(ctx context.Context, q Querier, userID, orgID string, locked []string) ([]string, error) {
 	p := d.dialect.Placeholder
 	teamIDs, err := d.teamIDsOfMember(ctx, q, userID, orgID)
 	if err != nil {
 		return nil, err
+	}
+	for _, teamID := range teamIDs {
+		if !slices.Contains(locked, teamID) {
+			return nil, ErrMembershipChanged
+		}
 	}
 	var hashes []string
 	for _, teamID := range teamIDs {
