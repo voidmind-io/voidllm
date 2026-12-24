@@ -391,9 +391,18 @@ func (w *nativeWalker) jsonText(raw jsonx.RawMessage) (jsonx.RawMessage, bool, e
 }
 
 // looksLikeJSON reports whether s is a JSON object, array or string document.
+// A string document also has to decode: quoted text with a raw line break in it
+// is text in quotes and no document.
 func looksLikeJSON(s string) bool {
 	t := strings.TrimSpace(s)
-	return t != "" && (t[0] == '{' || t[0] == '[' || t[0] == '"') && jsonx.Valid([]byte(t))
+	if t == "" || (t[0] != '{' && t[0] != '[' && t[0] != '"') || !jsonx.Valid([]byte(t)) {
+		return false
+	}
+	if t[0] != '"' {
+		return true
+	}
+	_, ok := literalValue(t)
+	return ok
 }
 
 // mapJSONStrings calls fn for every string literal of the valid JSON document

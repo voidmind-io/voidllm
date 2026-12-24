@@ -17,13 +17,10 @@ import (
 	"github.com/voidmind-io/voidllm/internal/jsonx"
 )
 
-// toolIDCharsetRe and toolNameCharsetRe are precompiled conservative charset
-// validators for tool-call id and function name respectively. Both use the
-// same charset — [A-Za-z0-9_.-]+ — which covers all known provider tool-call
-// id formats (e.g. "call_abc123") and valid OpenAI function names. Any
-// character outside this set (including '@', spaces, ':', non-ASCII) would
-// indicate an encoding anomaly and could carry PII. Such values fail-closed.
-var toolIDCharsetRe = regexp.MustCompile(`^[A-Za-z0-9_.+-]+$`)
+// toolNameCharsetRe is a conservative charset validator for function names,
+// which covers valid OpenAI function names. A name with other characters (such
+// as '@' or spaces) is refused. Tool call ids have provider specific formats
+// and are not limited to a charset.
 var toolNameCharsetRe = regexp.MustCompile(`^[A-Za-z0-9_.+-]+$`)
 
 // dataLinePrefix is the SSE field prefix per RFC 6202 §4.2. A "data" field
@@ -555,8 +552,8 @@ func (s *StreamRestorer) handleChoice(ev *streamEvent, raw jsonx.RawMessage) (js
 // processed. It also locks the content format of the choice.
 func (s *StreamRestorer) checkDelta(cc *choiceCarry, choice, delta map[string]jsonx.RawMessage, finish string) error {
 	// A chunk carries at most one of delta.content, delta.refusal and the text
-	// of a completion choice, and none of them next to tool calls. Empty
-	// strings and values that are no strings carry no text.
+	// of a completion choice. Empty strings and values that are no strings carry
+	// no text.
 	active := 0
 	format := formatUnknown
 	for _, f := range []struct {
@@ -571,7 +568,6 @@ func (s *StreamRestorer) checkDelta(cc *choiceCarry, choice, delta map[string]js
 	hasCalls := !isEmptyValue(delta["tool_calls"]) || !isEmptyValue(delta["function_call"])
 	switch {
 	case active > 1,
-		hasCalls && active > 0,
 		cc.finished && (active > 0 || hasCalls),
 		hasCalls && cc.format != formatUnknown && cc.format != formatChat,
 		active > 0 && cc.format != formatUnknown && cc.format != format:
@@ -677,7 +673,7 @@ func (s *StreamRestorer) restoreFunctionCall(ev *streamEvent, work *choiceEvent,
 	}
 	if name, ok := fn["name"]; ok && !isNull(name) {
 		v, err := optionalString(name)
-		if err != nil || !s.validIdentifier(v, maxToolNameLen, toolNameCharsetRe) {
+		if err != nil || v != "" && !s.validName(v) {
 			return nil, errStreamAborted
 		}
 	}
@@ -750,12 +746,14 @@ func (s *StreamRestorer) restoreToolCalls(ev *streamEvent, work *choiceEvent, ra
 		seen[index] = struct{}{}
 
 		tc, known := cc.toolCalls[index]
-		kind := ""
+		var kind string
 		switch {
 		case known:
 			kind = tc.kind
 		case header.Type != nil:
 			kind = *header.Type
+		default:
+			kind = "function"
 		}
 		c := call{index: index, member: kind, piece: "arguments", field: fieldToolArgs}
 		switch kind {
@@ -781,10 +779,11 @@ func (s *StreamRestorer) restoreToolCalls(ev *streamEvent, work *choiceEvent, ra
 		calls[i] = c
 
 		if known {
-			// A later fragment omits id, type and name or repeats them.
-			if header.ID != nil && (*header.ID == "" || *header.ID != tc.id) ||
+			// A later fragment omits id, type and name or repeats them. An empty
+			// id or name is an omitted one.
+			if header.ID != nil && *header.ID != "" && *header.ID != tc.id ||
 				header.Type != nil && *header.Type != tc.kind ||
-				name != nil && (*name == "" || *name != tc.name) {
+				name != nil && *name != "" && *name != tc.name {
 				return nil, errStreamAborted
 			}
 			continue
@@ -793,8 +792,7 @@ func (s *StreamRestorer) restoreToolCalls(ev *streamEvent, work *choiceEvent, ra
 			return nil, errStreamAborted
 		}
 		if header.ID == nil || name == nil ||
-			!s.validIdentifier(*header.ID, maxToolIDLen, toolIDCharsetRe) ||
-			!s.validIdentifier(*name, maxToolNameLen, toolNameCharsetRe) {
+			!s.validIdentifier(*header.ID, maxToolIDLen) || !s.validName(*name) {
 			return nil, errStreamAborted
 		}
 		cc.toolCalls[index] = &toolCallCarry{id: *header.ID, name: *name, kind: kind}
@@ -853,18 +851,23 @@ func (s *StreamRestorer) restoreToolCalls(ev *streamEvent, work *choiceEvent, ra
 	return out, nil
 }
 
-// validIdentifier checks a tool call id or function name: bounded, of the
-// expected characters and free of the pseudonyms of this request. A complete
-// pseudonym shape that was not issued is accepted, in either case of its hex
-// digits; any other "PII_" is not.
-func (s *StreamRestorer) validIdentifier(v string, maxLen int, charset *regexp.Regexp) bool {
-	if v == "" || len(v) > maxLen || !charset.MatchString(v) {
+// validIdentifier checks a tool call id or function name: present, bounded and
+// free of the pseudonyms of this request. A complete pseudonym shape that was
+// not issued is accepted, in either case of its hex digits; any other "PII_" is
+// not.
+func (s *StreamRestorer) validIdentifier(v string, maxLen int) bool {
+	if v == "" || len(v) > maxLen {
 		return false
 	}
 	if !strings.Contains(v, pseudonymMarker) {
 		return true
 	}
 	return nativeCanonicalRe.MatchString(v) && s.filter.restoreText(v) == v
+}
+
+// validName checks a function name.
+func (s *StreamRestorer) validName(v string) bool {
+	return toolNameCharsetRe.MatchString(v) && s.validIdentifier(v, maxToolNameLen)
 }
 
 // restoreValue restores the strings of a complete JSON value.

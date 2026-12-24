@@ -1353,13 +1353,12 @@ func TestFix3_ArgumentsAbsent_ContinuationOK(t *testing.T) {
 
 // ── FIX A: Strict structural charset on tool-call id and name ────────────────
 
-// TestFixA_IDCharset verifies that tool-call ids containing characters outside
-// [A-Za-z0-9_.+-] — including '@', spaces, colons, and non-ASCII — fail-closed,
-// while a valid id like "call_abc123" is accepted.
-func TestFixA_IDCharset(t *testing.T) {
+// TestFixA_IDFormats verifies that tool call ids are not limited to a charset:
+// providers use their own formats, such as "functions.send:0".
+func TestFixA_IDFormats(t *testing.T) {
 	t.Parallel()
 
-	invalid := []struct {
+	formats := []struct {
 		name string
 		id   string
 	}{
@@ -1370,9 +1369,9 @@ func TestFixA_IDCharset(t *testing.T) {
 		{"non_ascii", "call_\xff"},
 	}
 
-	for _, tc := range invalid {
+	for _, tc := range formats {
 		tc := tc
-		t.Run("id_"+tc.name+"_fail_closed", func(t *testing.T) {
+		t.Run("id_"+tc.name+"_ok", func(t *testing.T) {
 			t.Parallel()
 
 			_, f := realPseudonym(t, "charid@example.com")
@@ -1382,9 +1381,8 @@ func TestFixA_IDCharset(t *testing.T) {
 				`data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":%s,"type":"function","function":{"name":"get_weather","arguments":"{}"}}]},"finish_reason":null}]}`,
 				jsonStr(tc.id),
 			)
-			_, _, err := r.Push([]byte(line))
-			if !errors.Is(err, errStreamAborted) {
-				t.Errorf("id %q: error = %v, want errStreamAborted", tc.id, err)
+			if _, _, err := r.Push([]byte(line)); err != nil {
+				t.Errorf("id %q: unexpected error: %v", tc.id, err)
 			}
 		})
 	}
@@ -1695,10 +1693,9 @@ func TestFixC_DoneWithoutFinishReason_NonToolChoice_OK(t *testing.T) {
 
 // ── FIX D: Present-but-empty repeated header fields fail-closed ──────────────
 
-// TestFixD_ContinuationIDPresentEmpty_FailClosed verifies that a continuation
-// fragment with id explicitly present but empty ("") causes fail-closed abort.
-// An absent id (key omitted / nil pointer) must remain OK.
-func TestFixD_ContinuationIDPresentEmpty_FailClosed(t *testing.T) {
+// TestFixD_ContinuationIDPresentEmpty_OK verifies that a continuation fragment
+// with an empty id is accepted like one without id.
+func TestFixD_ContinuationIDPresentEmpty_OK(t *testing.T) {
 	t.Parallel()
 
 	_, f := realPseudonym(t, "fixd@example.com")
@@ -1714,8 +1711,8 @@ func TestFixD_ContinuationIDPresentEmpty_FailClosed(t *testing.T) {
 	// Second chunk: same index, id explicitly present but empty string.
 	second := `data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"","function":{"arguments":"more"}}]},"finish_reason":null}]}`
 	_, _, err := r.Push([]byte(second))
-	if !errors.Is(err, errStreamAborted) {
-		t.Errorf("continuation id present-empty: error = %v, want errStreamAborted", err)
+	if err != nil {
+		t.Errorf("continuation id present-empty: unexpected error: %v", err)
 	}
 }
 
@@ -1742,9 +1739,9 @@ func TestFixD_ContinuationIDAbsent_OK(t *testing.T) {
 	}
 }
 
-// TestFixD_ContinuationNamePresentEmpty_FailClosed verifies that a continuation
-// fragment with name explicitly present but empty ("") causes fail-closed abort.
-func TestFixD_ContinuationNamePresentEmpty_FailClosed(t *testing.T) {
+// TestFixD_ContinuationNamePresentEmpty_OK verifies that a continuation
+// fragment with an empty name is accepted like one without name.
+func TestFixD_ContinuationNamePresentEmpty_OK(t *testing.T) {
 	t.Parallel()
 
 	_, f := realPseudonym(t, "fixdname@example.com")
@@ -1760,8 +1757,8 @@ func TestFixD_ContinuationNamePresentEmpty_FailClosed(t *testing.T) {
 	// Second chunk: name present but empty.
 	second := `data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"","arguments":"more"}}]},"finish_reason":null}]}`
 	_, _, err := r.Push([]byte(second))
-	if !errors.Is(err, errStreamAborted) {
-		t.Errorf("continuation name present-empty: error = %v, want errStreamAborted", err)
+	if err != nil {
+		t.Errorf("continuation name present-empty: unexpected error: %v", err)
 	}
 }
 

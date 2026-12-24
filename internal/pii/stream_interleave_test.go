@@ -274,3 +274,28 @@ func TestRestoreChat_BraceText(t *testing.T) {
 		t.Errorf("content = %q, arguments = %q", got.Content, got.Arguments)
 	}
 }
+
+// TestStreamRestorer_ToolCallVariants streams tool calls as some providers send
+// them and restores their arguments.
+func TestStreamRestorer_ToolCallVariants(t *testing.T) {
+	t.Parallel()
+	const original = "Max Muster"
+	f := newTestFilter(t)
+	p, err := f.pseudonymFor("NAME", original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(member map[string]any) map[string]any {
+		member["index"] = 0
+		return map[string]any{"tool_calls": []any{member}}
+	}
+	a := assemble(t, f, []string{
+		chunkOf(t, 0, map[string]any{"content": "hi ", "tool_calls": []any{map[string]any{
+			"index": 0, "id": "functions.send:0", "function": map[string]any{"name": "send", "arguments": p[:9]}}}}, nil),
+		chunkOf(t, 0, call(map[string]any{"id": "", "function": map[string]any{"name": "", "arguments": p[9:]}}), nil),
+		chunkOf(t, 0, map[string]any{}, "tool_calls"),
+	})
+	if a.text(0, "content") != "hi " || a.text(0, "tool0") != original || a.finish[0] != "tool_calls" || !a.done {
+		t.Errorf("content = %q, arguments = %q, finish = %q", a.text(0, "content"), a.text(0, "tool0"), a.finish[0])
+	}
+}

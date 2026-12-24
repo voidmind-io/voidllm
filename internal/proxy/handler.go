@@ -2503,6 +2503,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 							slog.String("error", pushErr.Error()),
 						)
 						policyAborted = true
+						upstreamBroken = errors.Is(pushErr, pii.ErrUpstreamStream)
 						closed = false
 					case !writeNativeLines(w, outLines):
 						clientDisconnected = true

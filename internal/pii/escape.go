@@ -276,22 +276,24 @@ func (v *textView) changedRanges() ([][2]int, bool) {
 
 func isASCIISpace(c byte) bool { return c == ' ' || c == '\n' || c == '\t' || c == '\r' }
 
-// findInView returns what d finds in view. In a decoded view only the text
-// around the newly decoded characters is searched; a name found there is looked
-// for in the whole view, as the name detectors do within one text.
-func findInView(d Detector, view *textView, level int) ([]Span, error) {
-	if level == 0 {
-		return d.Find(view.text)
+// scanRanges returns the parts of view that the detectors have to search: all
+// of the text itself, and of a decoded view what lies around the newly decoded
+// characters.
+func scanRanges(view *textView, level int) [][2]int {
+	if level > 0 {
+		if ranges, partial := view.changedRanges(); partial {
+			return ranges
+		}
 	}
-	ranges, partial := view.changedRanges()
-	if !partial {
-		return d.Find(view.text)
-	}
+	return [][2]int{{0, len(view.text)}}
+}
+
+// findInRanges returns what find reports in the ranges of text, in offsets of
+// text.
+func findInRanges(text string, ranges [][2]int, find func(string) ([]Span, error)) ([]Span, error) {
 	var out []Span
-	var names []string
-	seen := make(map[string]bool)
 	for _, r := range ranges {
-		found, err := d.Find(view.text[r[0]:r[1]])
+		found, err := find(text[r[0]:r[1]])
 		if err != nil {
 			return nil, err
 		}
@@ -299,18 +301,7 @@ func findInView(d Detector, view *textView, level int) ([]Span, error) {
 			sp.Start += r[0]
 			sp.End += r[0]
 			out = append(out, sp)
-			if v := view.text[sp.Start:sp.End]; sp.Type == "NAME" && IsNameBased(d) && utf8.RuneCountInString(v) >= minPropagatedRunes && !seen[v] {
-				seen[v] = true
-				names = append(names, v)
-			}
 		}
-	}
-	if len(names) > 0 {
-		propagated, err := propagatedNames([]string{view.text}, names)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, propagated[view.text]...)
 	}
 	return out, nil
 }
@@ -447,24 +438,54 @@ type valueSpan struct {
 // spans in offsets of the text, sorted and without overlaps.
 func findEscaped(views []textView, detectors []Detector) ([]valueSpan, error) {
 	var hits []escapeHit
+	add := func(level int, found []Span) {
+		view := &views[level]
+		for _, s := range found {
+			if s.Start < s.End {
+				hits = append(hits, escapeHit{start: view.srcStart(s.Start), end: view.srcEnd(s.End), level: level, typ: s.Type})
+			}
+		}
+	}
+	// learned collects the name words of all views, which are then marked in all
+	// of them: a name may be introduced where only one view can read it.
+	learned := make(map[string]bool)
+	ranges := make([][][2]int, len(views))
 	for level := range views {
 		view := &views[level]
+		ranges[level] = scanRanges(view, level)
 		for _, d := range detectors {
 			var found []Span
 			var err error
-			if _, only := d.(decodedOnly); !only {
-				found, err = findInView(d, view, level)
-			} else if level == len(views)-1 {
-				found, err = d.Find(view.text)
+			if _, only := d.(decodedOnly); only {
+				if level == len(views)-1 {
+					found, err = d.Find(view.text)
+				}
+			} else {
+				find := d.Find
+				if l, ok := d.(nameLearner); ok {
+					find = func(text string) ([]Span, error) { return l.findLearning(text, learned), nil }
+				}
+				found, err = findInRanges(view.text, ranges[level], find)
 			}
 			if err != nil {
 				return nil, err
 			}
-			for _, s := range found {
-				if s.Start < s.End {
-					hits = append(hits, escapeHit{start: view.srcStart(s.Start), end: view.srcEnd(s.End), level: level, typ: s.Type})
-				}
+			add(level, found)
+		}
+	}
+	for _, d := range detectors {
+		l, ok := d.(nameLearner)
+		if !ok || len(learned) == 0 {
+			continue
+		}
+		for level := range views {
+			found, err := findInRanges(views[level].text, ranges[level], func(text string) ([]Span, error) {
+				return l.findLearned(text, learned), nil
+			})
+			if err != nil {
+				return nil, err
 			}
+			add(level, found)
 		}
 	}
 	if len(hits) == 0 {

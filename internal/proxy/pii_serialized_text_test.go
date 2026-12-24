@@ -187,3 +187,31 @@ func TestPIINativeStream_BrokenJSONOpensBreaker(t *testing.T) {
 		t.Errorf("breaker state = %v, want open", state)
 	}
 }
+
+// TestPIIStream_BrokenLastLineOpensBreaker ends a stream in the middle of an
+// event, without the blank line that would close it.
+func TestPIIStream_BrokenLastLineOpensBreaker(t *testing.T) {
+	t.Parallel()
+	upstreamBody := func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"type":"response.output_text.delta","outp`)
+	}
+	for _, tt := range []struct{ name, provider, path, body string }{
+		{"messages", "anthropic", "/v1/messages", nativePIIMessagesBody(true)},
+		{"responses", "openai", "/v1/responses", `{"model":"native-model","stream":true,"input":"Mail ` + piiTestEmail + `"}`},
+		{"chat", "openai", "/v1/chat/completions", `{"model":"native-model","stream":true,"messages":[{"role":"user","content":"Mail ` + piiTestEmail + `"}]}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newNativeRig(t, tt.provider, http.HandlerFunc(upstreamBody))
+			rig.h.PIIEngine = newTestPIIEngine(t)
+			rig.h.CircuitBreakers = newTestCircuitBreakers(1)
+
+			rig.do(t, http.MethodPost, tt.path, tt.body, map[string]string{"x-api-key": rig.key, "Authorization": "Bearer " + rig.key})
+			if state := rig.h.CircuitBreakers.Get("native-model").CurrentState(); state != circuitbreaker.Open {
+				t.Errorf("breaker state = %v, want open", state)
+			}
+		})
+	}
+}

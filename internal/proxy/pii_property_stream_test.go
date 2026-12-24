@@ -454,7 +454,7 @@ func TestStream_BreakerOutcome(t *testing.T) {
 		errorEvent, refused        string
 	}{
 		{"chat", "/v1/chat/completions", "openai", `{"model":"s-model","stream":true,"messages":[{"role":"user","content":"Mail ` + streamMail + `"}]}`,
-			chatStart, `{"error":{"message":"overloaded"}}`, `{broken`},
+			chatStart, `{"error":{"message":"overloaded"}}`, `[1]`},
 		{"messages", "/v1/messages", "anthropic", `{"model":"s-model","stream":true,"max_tokens":5,"messages":[{"role":"user","content":"Mail ` + streamMail + `"}]}`,
 			msgStart, `{"type":"error","error":{"type":"overloaded_error","message":"overloaded"}}`, `{"type":"content_block_delta","index":0,"delta":{"type":"audio_delta","data":"x"}}`},
 		{"responses", "/v1/responses", "openai", `{"model":"s-model","stream":true,"input":"Mail ` + streamMail + `"}`,

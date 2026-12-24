@@ -567,17 +567,6 @@ func (f *findings) report(t *testing.T, limit int) {
 	}
 }
 
-// shortCued reports whether a value may depend on a cue word shorter than five
-// characters, which only counts when it stands as a word of its own. A +1
-// number followed by a slash is found as a North American number only.
-func shortCued(s sample) bool {
-	switch s.kind {
-	case "AT_SVNR", "DE_BSNR", "DE_LANR", "DE_PLZ", "PHONE_US":
-		return true
-	}
-	return strings.HasPrefix(s.value, "+1 ")
-}
-
 type tally struct{ cases, detected, partly, notPlain int }
 
 func TestTextPositions_Property(t *testing.T) {
@@ -594,8 +583,6 @@ func TestTextPositions_Property(t *testing.T) {
 	byPosition := map[string]int{}
 	total := tally{}
 	refusedKnown := 0
-	glued := map[string]int{}
-	gluedExample := map[string]string{}
 	for round := range rounds {
 		p := all[round%len(all)]
 		c := newPlainCase(r)
@@ -644,7 +631,6 @@ func TestTextPositions_Property(t *testing.T) {
 		gotSpellings := spellings(t, got)
 
 		leaked := false
-		var decodedSpellings []string
 		for _, s := range c.values {
 			k := byKind[s.kind]
 			if k == nil {
@@ -668,21 +654,6 @@ func TestTextPositions_Property(t *testing.T) {
 			for _, f := range must {
 				if containsAny(gotSpellings, f) {
 					leaked = true
-					if decodedSpellings == nil {
-						views := decodeAll(escaped)
-						_, _, out := rig.send(t, p, views[len(views)-1], false)
-						decodedSpellings = spellings(t, out)
-					}
-					if shortCued(s) && containsAny(decodedSpellings, s.value) {
-						// The recognizer does not see the value with the
-						// serialization around it either, with every escape
-						// removed: a cue word glued to punctuation.
-						glued[s.kind]++
-						if old := gluedExample[s.kind]; old == "" || len(info) < len(old) {
-							gluedExample[s.kind] = info
-						}
-						break
-					}
 					found.add(fmt.Sprintf("LEAK %s levels=%d spelled=%v", s.kind, levels, share > 0),
 						info+fmt.Sprintf("\n    piece=%q\n    got=%s", f, got))
 					break
@@ -733,10 +704,6 @@ func TestTextPositions_Property(t *testing.T) {
 		seed, rounds, len(byPosition), total.cases, total.detected, total.partly, total.notPlain)
 	if total.detected*4 < total.cases*3 {
 		t.Errorf("only %d of %d values detected in plain text, the test proves too little", total.detected, total.cases)
-	}
-	t.Logf("not found with the serialization around it, also fully decoded: %v", glued)
-	for kind, example := range gluedExample {
-		t.Logf("%s\n    %s", kind, example)
 	}
 	t.Logf("requests refused because the scanner takes invalid JSON for a document: %d", refusedKnown)
 	found.report(t, propertyEnv(t, "PII_PROPERTY_GROUPS", 40))

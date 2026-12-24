@@ -198,7 +198,9 @@ func startsJSON(s, key string) bool {
 // cut off; other text that is no JSON document is restored as it is.
 func (f *Filter) restoreString(s, key string) (string, bool, error) {
 	args := isArgumentsKey(key)
-	if (args || startsJSON(s, key)) && looksLikeJSON(s) {
+	// A complete object or array is restored as the document it is. A quoted
+	// string is one only as tool arguments; elsewhere it is text in quotes.
+	if looksLikeJSON(s) && (args || !strings.HasPrefix(strings.TrimSpace(s), `"`)) {
 		return f.restoreJSON(s, 1)
 	}
 	var restored string

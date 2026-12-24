@@ -469,16 +469,15 @@ func contextTail(text string, start int) []string {
 		for len(w) > 0 && !utf8.RuneStart(w[0]) {
 			w = w[1:]
 		}
-		words[k] = strings.TrimFunc(strings.ToLower(w), func(r rune) bool {
-			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		})
+		words[k] = trimWord(strings.ToLower(w))
 	}
 	return words
 }
 
 // cueDistance returns how many words separate the nearest cue word from
 // start: 0 when the cue is the word right before it, and -1 when no cue is in
-// the window. Cue words shorter than five characters must equal a whole word;
+// the window. Cue words shorter than five characters must equal a whole word,
+// which punctuation such as a quote or a colon also ends;
 // longer ones may be part of a word, so "strasse" also matches "Hauptstrasse".
 func cueDistance(text string, start int, cues []string) int {
 	return cueDistanceIn(contextTail(text, start), cues)
@@ -499,7 +498,7 @@ func cueDistanceIn(words, cues []string) int {
 		}
 		short := utf8.RuneCountInString(cue) < 5
 		for i := len(words) - 1; i >= 0; i-- {
-			if (short && words[i] == cue) || (!short && strings.Contains(words[i], cue)) {
+			if (short && isWordOfCue(words[i], cue)) || (!short && strings.Contains(words[i], cue)) {
 				if d := len(words) - 1 - i; best < 0 || d < best {
 					best = d
 				}
@@ -508,6 +507,35 @@ func cueDistanceIn(words, cues []string) int {
 		}
 	}
 	return best
+}
+
+// cuePunctuation ends a word for a short cue: serialized text puts no space
+// between a key, its punctuation and the cue, as in {"note":"PLZ 14288"}.
+const cuePunctuation = `"'()[]{}<>:,=`
+
+// isWordOfCue reports whether cue is a word of word, a stretch of text without
+// spaces.
+func isWordOfCue(word, cue string) bool {
+	if word == cue {
+		return true
+	}
+	for {
+		i := strings.IndexAny(word, cuePunctuation)
+		if i < 0 {
+			return trimWord(word) == cue
+		}
+		if trimWord(word[:i]) == cue {
+			return true
+		}
+		word = word[i+1:]
+	}
+}
+
+// trimWord removes what is neither letter nor digit from both ends of a word.
+func trimWord(w string) string {
+	return strings.TrimFunc(w, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
 }
 
 // hasContext reports whether one of the cue words appears in the
@@ -525,10 +553,7 @@ func hasContextAfter(text string, end int, cues []string) bool {
 	}
 	var words []string
 	for _, w := range strings.Fields(tail) {
-		w = strings.TrimFunc(strings.ToLower(w), func(r rune) bool {
-			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		})
-		words = append(words, w)
+		words = append(words, trimWord(strings.ToLower(w)))
 		if len(words) == 2 {
 			break
 		}
