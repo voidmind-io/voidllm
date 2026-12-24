@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
+import { ApiError } from '../../api/client'
 import { LoadError } from '../../components/features/privacy/LoadError'
 import { UnsavedChangesGuard } from '../../components/features/UnsavedChangesGuard'
 import { Anchor, SaveBar, SectionedPage } from '../../components/layout/SectionedPage'
@@ -15,7 +16,7 @@ import { outcomeUnknown, useCreateAPIKey } from '../../hooks/useAPIKeys'
 import type { CreatedSecret } from '../../hooks/useAPIKeys'
 import { useAvailableModels } from '../../hooks/useAvailableModels'
 import { useCostLimitsAvailable } from '../../hooks/useCostLimitsAvailable'
-import { fetchMe, useMe } from '../../hooks/useMe'
+import { fetchMe, meReadCount, useMe, useMeReadCount } from '../../hooks/useMe'
 import type { MeResponse, MeTeam } from '../../hooks/useMe'
 import { useServiceAccounts } from '../../hooks/useServiceAccounts'
 import { useTeams } from '../../hooks/useTeams'
@@ -45,7 +46,16 @@ import { KEY_PENDING_MESSAGE, LEAVE_WITHOUT_KEY, RESTRICTION_PENDING_MESSAGE, us
 /** The picker's value for a user key without a team; no team id looks like it. */
 const NO_TEAM = 'none'
 
-function CreateForm({ me }: { me: MeResponse }) {
+const CHECKING = 'Checking your account'
+
+interface CreateFormProps {
+  /** The account as last read in the organization the form was started in. */
+  me: MeResponse
+  /** The account has since moved to another organization, or to none. */
+  accountChanged: boolean
+}
+
+function CreateForm({ me, accountChanged }: CreateFormProps) {
   const orgId = me.org_id ?? ''
   const orgAdmin = isOrgAdmin(me)
   const costOpen = useCostLimitsAvailable()
@@ -68,10 +78,19 @@ function CreateForm({ me }: { me: MeResponse }) {
   const [done, setDone] = useState(false)
   // The account is being checked, or the key that follows is being created.
   const [checking, setChecking] = useState(false)
-  // The account is read again after a refusal.
-  const [refreshing, setRefreshing] = useState(false)
+  // The read of the account that follows a refusal.
+  const [reading, setReading] = useState(false)
+  const [readError, setReadError] = useState('')
+  // Set by a refusal: Create waits for a read of the account newer than this.
+  const [refusedAt, setRefusedAt] = useState<number | null>(null)
+  // Raised to move the focus on after a request has locked the form.
+  const [refocus, setRefocus] = useState(0)
   const [teamsChanged, setTeamsChanged] = useState(false)
   const submittingRef = useRef(false)
+  const messageRef = useRef<HTMLDivElement>(null)
+  const createRef = useRef<HTMLButtonElement>(null)
+  const declinedRef = useRef<HTMLParagraphElement>(null)
+  const meReads = useMeReadCount()
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
@@ -104,6 +123,8 @@ function CreateForm({ me }: { me: MeResponse }) {
       ].filter((v): v is string => typeof v === 'string')
 
   const saving = createKey.isPending || checking
+  const checkingAccount = checking && !createKey.isPending
+  const awaitingRead = refusedAt !== null && meReads <= refusedAt
   const dirty = !done && JSON.stringify(values) !== JSON.stringify(EMPTY_CREATE)
   const guard = useUnsavedChanges(secret !== null || dirty, saving)
   useStayForKey(secret, guard)
@@ -115,7 +136,19 @@ function CreateForm({ me }: { me: MeResponse }) {
   const errors = attempted ? validateCreate(values, context) : {}
   // A lost membership is said at once, not only after the next attempt.
   const teamError = teamLost ? validateCreate(values, context).team : errors.team
-  const disabled = saving || refreshing || done || secret !== null
+  const disabled = saving || reading || done || secret !== null
+
+  useEffect(() => {
+    if (refocus === 0) return
+    const create = createRef.current
+    ;(messageRef.current ?? (create?.disabled ? null : create))?.focus()
+  }, [refocus])
+  useEffect(() => {
+    if (accountChanged) messageRef.current?.focus()
+  }, [accountChanged])
+  useEffect(() => {
+    if (noTeam) declinedRef.current?.focus()
+  }, [noTeam])
 
   function set<K extends keyof CreateValues>(field: K, value: CreateValues[K]) {
     setValues((v) => ({ ...v, [field]: value }))
@@ -124,12 +157,34 @@ function CreateForm({ me }: { me: MeResponse }) {
   function release() {
     submittingRef.current = false
     setChecking(false)
-    setRefreshing(false)
+    setRefocus((n) => n + 1)
+  }
+
+  async function readAccount() {
+    setReading(true)
+    setReadError('')
+    try {
+      await fetchMe(queryClient)
+    } catch (err) {
+      setReadError(err instanceof Error ? err.message : 'Unknown error')
+    }
+    setReading(false)
+    setRefocus((n) => n + 1)
+  }
+
+  /**
+   * Whether a refusal may come from an account that is not what the form shows.
+   * A user key depends on the caller's teams, the others only on their rights.
+   */
+  function concernsAccount(err: unknown): boolean {
+    if (!(err instanceof ApiError)) return false
+    return err.status === 403 || (forUser && err.status >= 400 && err.status < 500)
   }
 
   /**
    * Whether the account still is what the form shows. A team joined or left
    * since then changes which team the key gets, so the caller confirms first.
+   * A team joined between this check and the creation goes unnoticed.
    */
   async function accountUnchanged(): Promise<boolean> {
     let fresh: MeResponse
@@ -144,10 +199,12 @@ function CreateForm({ me }: { me: MeResponse }) {
     }
     // Nothing is created for a page that was left meanwhile.
     if (!mounted.current) return false
-    if (fresh.org_id !== me.org_id || isOrgAdmin(fresh) !== orgAdmin) {
+    // The page says so itself.
+    if (fresh.org_id !== orgId) return false
+    if (isOrgAdmin(fresh) !== orgAdmin) {
       toast({
         variant: 'error',
-        message: 'The key was not created: your role or organization has changed. Check the form and try again.',
+        message: 'The key was not created: your role has changed. Check the form and try again.',
       })
       return false
     }
@@ -158,7 +215,7 @@ function CreateForm({ me }: { me: MeResponse }) {
   }
 
   async function handleSubmit() {
-    if (submittingRef.current || disabled) return
+    if (submittingRef.current || disabled || awaitingRead || accountChanged) return
     setAttempted(true)
     setTeamsChanged(false)
     if (notAllowed.length > 0) return
@@ -173,6 +230,8 @@ function CreateForm({ me }: { me: MeResponse }) {
         release()
         return
       }
+      // The page may have been left since the answer arrived.
+      if (!mounted.current) return
     }
     createKey.mutate(
       {
@@ -181,7 +240,8 @@ function CreateForm({ me }: { me: MeResponse }) {
       },
       {
         onSuccess: (created) => {
-          release()
+          submittingRef.current = false
+          setChecking(false)
           if (created.restriction?.state === 'failed') {
             toast({
               variant: 'error',
@@ -199,11 +259,16 @@ function CreateForm({ me }: { me: MeResponse }) {
               ? `${message}. The key may have been created all the same. Check the key list before you try again.`
               : message,
           })
-          // The refusal may mean the caller's role or teams have changed. The
-          // form stays locked until that is known.
-          setChecking(false)
-          setRefreshing(true)
-          void queryClient.invalidateQueries({ queryKey: ['me'] }).finally(release)
+          // The refusal may mean the caller's role or teams have changed.
+          if (concernsAccount(err)) {
+            submittingRef.current = false
+            setChecking(false)
+            setRefusedAt(meReadCount(queryClient))
+            void readAccount()
+          } else {
+            release()
+            void queryClient.invalidateQueries({ queryKey: ['me'] })
+          }
         },
       },
     )
@@ -215,7 +280,8 @@ function CreateForm({ me }: { me: MeResponse }) {
     setSecret(null)
     setDone(true)
     guard.saved()
-    navigate(keyPath(id), { replace: true })
+    // The page of the key belongs to the organization the caller has left.
+    navigate(accountChanged ? '/keys' : keyPath(id), { replace: true })
   }
 
   const errorCounts = {
@@ -242,6 +308,11 @@ function CreateForm({ me }: { me: MeResponse }) {
       team is deleted.
     </p>
   )
+  const teamsChangedMessage = !(noTeam && !userTeam)
+    ? 'Your teams have changed. Check the team and click Create Key again.'
+    : `Your teams have changed. The key will be created without a team${
+        ownTeams.length > 0 ? ' unless you choose one' : ''
+      }. Click Create Key again.`
   const hasTeam =
     (forUser && !teamLost && userTeam !== null) || (values.keyType === 'team_key' && values.teamId !== '')
 
@@ -255,7 +326,26 @@ function CreateForm({ me }: { me: MeResponse }) {
       header={
         <>
           <PageHeader title="Create API Key" />
-          {notAllowed.length > 0 && (
+          {accountChanged && (
+            <div ref={messageRef} tabIndex={-1} role="alert" className="mb-4">
+              <Banner
+                variant="warning"
+                title="Your account has changed and is no longer in the organization this key was started in. It cannot be created. Copy what you need and open this page again."
+              />
+            </div>
+          )}
+          {!accountChanged && awaitingRead && !reading && (
+            <div ref={messageRef} tabIndex={-1} role="alert" className="mb-4 space-y-2">
+              <Banner
+                variant="warning"
+                title={`Your account could not be read${readError ? `: ${readError}` : ''}. Create Key stays blocked until it can.`}
+              />
+              <Button variant="secondary" size="sm" onClick={() => void readAccount()}>
+                Try again
+              </Button>
+            </div>
+          )}
+          {notAllowed.length > 0 && !accountChanged && (
             <div className="mb-4 space-y-2">
               <Banner
                 variant="warning"
@@ -264,6 +354,7 @@ function CreateForm({ me }: { me: MeResponse }) {
               <Button
                 variant="secondary"
                 size="sm"
+                disabled={disabled}
                 onClick={() =>
                   setValues((v) => ({
                     ...v,
@@ -286,21 +377,33 @@ function CreateForm({ me }: { me: MeResponse }) {
         <>
           <SaveBar>
             <Button
+              ref={createRef}
               onClick={() => void handleSubmit()}
-              loading={saving || refreshing}
-              disabled={limitErrors > 0 || notAllowed.length > 0 || disabled}
+              loading={saving || reading}
+              loadingLabel={checkingAccount || reading ? CHECKING : undefined}
+              disabled={limitErrors > 0 || notAllowed.length > 0 || awaitingRead || accountChanged || disabled}
             >
               Create Key
             </Button>
             <Button variant="secondary" onClick={() => navigate('/keys')} disabled={saving}>
               Cancel
             </Button>
+            <span role="status" className="text-sm text-text-tertiary">
+              {checkingAccount || reading ? `${CHECKING}...` : ''}
+            </span>
           </SaveBar>
           <KeyCreatedDialog secret={secret} onClose={handleClose} />
           <UnsavedChangesGuard
             guard={guard}
             question={secret ? LEAVE_WITHOUT_KEY : undefined}
-            savingMessage={secret ? RESTRICTION_PENDING_MESSAGE : KEY_PENDING_MESSAGE}
+            savingTitle={checkingAccount ? CHECKING : undefined}
+            savingMessage={
+              checkingAccount
+                ? 'Your account is being checked before the key is created. Stay on this page.'
+                : secret
+                  ? RESTRICTION_PENDING_MESSAGE
+                  : KEY_PENDING_MESSAGE
+            }
           />
         </>
       }
@@ -322,6 +425,7 @@ function CreateForm({ me }: { me: MeResponse }) {
             onChange={(keyType) => {
               if (!disabled) setValues((v) => ({ ...v, keyType, teamId: '', serviceAccountId: '' }))
             }}
+            disabled={disabled}
             className="mb-0"
           />
         </div>
@@ -386,9 +490,19 @@ function CreateForm({ me }: { me: MeResponse }) {
             </Button>
           </div>
         )}
+        {forUser && (
+          <p
+            ref={declinedRef}
+            role="status"
+            tabIndex={-1}
+            className={noTeam && !userTeam ? 'text-xs text-text-tertiary' : 'sr-only'}
+          >
+            {noTeam && !userTeam ? 'The key will be created without a team.' : ''}
+          </p>
+        )}
         {forUser && teamsChanged && !teamLost && (
           <p role="alert" tabIndex={-1} data-invalid className="text-xs text-warning">
-            Your teams have changed. Check the team and click Create Key again.
+            {teamsChangedMessage}
           </p>
         )}
         {values.keyType === 'sa_key' && (
@@ -453,15 +567,20 @@ function CreateForm({ me }: { me: MeResponse }) {
 }
 
 export default function KeyCreatePage() {
-  // Teams may have changed or been renamed since the account was last read.
-  const { data: me, isError, isFetchedAfterMount, refetch } = useMe({ refetchOnMount: 'always' })
-  if (me?.org_id && isFetchedAfterMount) return <CreateForm me={me} />
+  // Teams may have changed or been renamed since the account was last read. The
+  // form shows what is cached meanwhile, and checks again before it sends.
+  const { data: me, isError, refetch } = useMe({ refetchOnMount: 'always' })
+  // The form stays in the organization it was started in, with its draft and a
+  // key that is being shown, even when the account moves.
+  const [formMe, setFormMe] = useState<MeResponse>()
+  if (me?.org_id && me !== formMe && (!formMe || me.org_id === formMe.org_id)) setFormMe(me)
+  if (formMe) return <CreateForm me={formMe} accountChanged={me !== undefined && me.org_id !== formMe.org_id} />
   return (
     <>
       <PageHeader title="Create API Key" />
       {isError ? (
         <LoadError message="Failed to load your account." onRetry={() => void refetch()} />
-      ) : me && !me.org_id ? (
+      ) : me ? (
         <p className="text-sm text-text-secondary">Your account does not belong to an organization.</p>
       ) : (
         <div aria-label="Loading" className="h-48 animate-pulse rounded-xl bg-bg-tertiary" />

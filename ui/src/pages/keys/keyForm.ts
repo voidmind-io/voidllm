@@ -160,7 +160,10 @@ export interface CreateErrors {
   models?: string
 }
 
-/** Whether both answers name the same teams; their names and roles may differ. */
+/**
+ * Whether both answers name the same teams. Only the ids count: a renamed team
+ * or a changed team role does not alter which team the key gets.
+ */
 export function sameTeams(a: MeTeam[], b: MeTeam[]): boolean {
   return a.length === b.length && a.every((team) => b.some((other) => other.team_id === team.team_id))
 }

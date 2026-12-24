@@ -1,4 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
+import { useCallback, useSyncExternalStore } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { QueryClient } from '@tanstack/react-query'
 import apiClient from '../api/client'
 
@@ -42,4 +43,16 @@ export async function fetchMe(queryClient: QueryClient): Promise<MeResponse> {
   await queryClient.cancelQueries({ queryKey: meQuery.queryKey })
   // Offline it must fail rather than wait.
   return queryClient.fetchQuery({ ...meQuery, staleTime: 0, retry: false, networkMode: 'always' })
+}
+
+/** How often /me has been read, so that one can wait for a read after a given moment. */
+export function meReadCount(queryClient: QueryClient): number {
+  return queryClient.getQueryState(meQuery.queryKey)?.dataUpdateCount ?? 0
+}
+
+/** meReadCount, rendering again after every successful read, whoever asked for it. */
+export function useMeReadCount(): number {
+  const queryClient = useQueryClient()
+  const subscribe = useCallback((changed: () => void) => queryClient.getQueryCache().subscribe(changed), [queryClient])
+  return useSyncExternalStore(subscribe, () => meReadCount(queryClient))
 }

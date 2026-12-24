@@ -1,10 +1,10 @@
 /** The team of a user key: chosen while creating, shown afterwards. */
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MeTeam } from '../../hooks/useMe'
 import { createForm, flush, keyPage, renderKeys } from './testHarness'
-import { makeKey, MEMBER, ORG_ADMIN, serve, SYSTEM_ADMIN, type FakeServer } from './testServer'
+import { makeKey, MEMBER, ORG_ADMIN, PLAINTEXT, serve, SYSTEM_ADMIN, type FakeServer } from './testServer'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -237,7 +237,7 @@ describe('a membership that ends before saving', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Continue without a team' }))
     server.me = inTeams(TWO)
     await submit()
-    expect(await screen.findByText(CHANGED)).toBeInTheDocument()
+    expect(await screen.findByText(/will be created without a team unless you choose one/)).toBeInTheDocument()
     expect(picker()).toHaveTextContent('No team')
     expect(screen.queryByText(HINT)).not.toBeInTheDocument()
     await submit()
@@ -299,7 +299,7 @@ describe('the check before a user key is created', () => {
     await openForm()
     server.me = { ...MEMBER, id: 'user-admin' }
     await submit()
-    expect(await screen.findByText(/your role or organization has changed/)).toBeInTheDocument()
+    expect(await screen.findByText(/your role has changed/)).toBeInTheDocument()
     expect(server.sent('POST')).toHaveLength(0)
   })
 
@@ -319,13 +319,15 @@ describe('the check before a user key is created', () => {
     expect(await sentBody(server)).toEqual({ ...BASE, team_id: 'team-1' })
   })
 
-  it('reads the account again when the page opens, and shows the new team name', async () => {
+  it('shows a cached account at once, and reads it again for the new team name', async () => {
     const server = serve({ me: inTeams(ONE) })
-    const { queryClient } = renderKeys('/keys/new')
-    queryClient.setQueryData(['me'], inTeams({ ...ONE, name: 'Old name' }))
+    const reply = held()
+    server.intercept = (r) => (r.path === '/me' ? reply.sent : undefined)
+    renderKeys('/keys/new', [], inTeams({ ...ONE, name: 'Old name' }))
     await createForm()
-    expect(screen.getByText('One')).toBeInTheDocument()
-    expect(server.sent('GET', '/me')).not.toHaveLength(0)
+    expect(screen.getByText('Old name')).toBeInTheDocument()
+    reply.send()
+    expect(await screen.findByText('One')).toBeInTheDocument()
   })
 
   it('leaves the team list to org admins', async () => {
@@ -403,5 +405,191 @@ describe('the team of an existing key', () => {
     serve({ keys: [makeKey({ team_id: 't-100' })], teams })
     renderKeys()
     expect(await screen.findByText('Team number 100')).toHaveAttribute('title', 'Team number 100')
+  })
+})
+
+const REFUSED = 'you are not a member of the specified team'
+const DOWN = { status: 500, body: { error: { message: 'database is down' } } }
+
+describe('after a refused creation', () => {
+  /** Refuses the first creation. The reads of the account after it fail while down. */
+  function refuse(server: FakeServer, status: number, message: string) {
+    const state = { down: true }
+    server.intercept = (r) => {
+      if (r.method === 'POST' && server.sent('POST').length === 1) return { status, body: { error: { message } } }
+      return r.path === '/me' && state.down && server.sent('POST').length === 1 ? DOWN : undefined
+    }
+    return state
+  }
+
+  it('stays blocked while the account cannot be read, until Try again succeeds', async () => {
+    const server = serve({ me: inTeams(ONE) })
+    await openForm()
+    const account = refuse(server, 403, REFUSED)
+    await submit()
+    const message = await screen.findByText(/your account could not be read: database is down/i)
+    expect(message.closest('[tabindex="-1"]')).toHaveFocus()
+    expect(createButton()).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await flush()
+    expect(createButton()).toBeDisabled()
+    account.down = false
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(createButton()).toBeEnabled())
+    expect(createButton()).toHaveFocus()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+  })
+
+  it('is unlocked by a read that somebody else asked for', async () => {
+    const server = serve({ me: inTeams(ONE) })
+    const { queryClient } = renderKeys('/keys/new')
+    await createForm()
+    await userEvent.type(screen.getByRole('textbox', { name: /^name$/i }), 'Mine')
+    const account = refuse(server, 403, REFUSED)
+    await submit()
+    await screen.findByRole('button', { name: 'Try again' })
+    account.down = false
+    await act(() => queryClient.invalidateQueries({ queryKey: ['me'] }))
+    await waitFor(() => expect(createButton()).toBeEnabled())
+  })
+
+  it.each([
+    ['a validation error', 400, 'team not found'],
+    ['a server error', 500, 'failed to create api key'],
+  ])('does not lock a team key for %s', async (_, status, message) => {
+    const server = serve({ me: ORG_ADMIN, teams: VISIBLE })
+    await openForm()
+    await userEvent.click(screen.getByRole('tab', { name: 'Team Key' }))
+    await choose(/^team$/i, 'One')
+    refuse(server, status, message)
+    await submit()
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    await waitFor(() => expect(createButton()).toHaveFocus())
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    await submit()
+    await sentBody(server, 1)
+  })
+})
+
+describe('an account that moves while the form is open', () => {
+  const elsewhere = { ...MEMBER, org_id: 'org-2' }
+  const nowhere = { ...MEMBER, org_id: '' }
+  const MOVED = /no longer in the organization this key was started in/
+
+  it.each([
+    ['another organization', elsewhere],
+    ['no organization', nowhere],
+  ])('keeps the draft and sends nothing with %s', async (_, account) => {
+    const server = serve()
+    await openForm()
+    server.me = account
+    await submit()
+    expect(await screen.findByText(MOVED)).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /^name$/i })).toHaveValue('Mine')
+    expect(createButton()).toBeDisabled()
+    expect(server.sent('POST')).toHaveLength(0)
+  })
+
+  it.each([
+    ['another organization', elsewhere],
+    ['no organization', nowhere],
+  ])('keeps a shown key until it is closed, with %s', async (_, account) => {
+    const server = serve()
+    const { queryClient, router } = renderKeys('/keys/new')
+    await createForm()
+    await userEvent.type(screen.getByRole('textbox', { name: /^name$/i }), 'Mine')
+    await submit()
+    expect(await screen.findByText(PLAINTEXT)).toBeInTheDocument()
+    server.me = account
+    await act(() => queryClient.invalidateQueries({ queryKey: ['me'] }))
+    await flush()
+    expect(screen.getByText(PLAINTEXT)).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe('/keys/new')
+    await userEvent.click(screen.getByRole('button', { name: /copied|done|close/i }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/keys'))
+  })
+})
+
+describe('while the account is checked', () => {
+  async function checking(server: FakeServer) {
+    const reply = held()
+    server.intercept = (r) => (r.path === '/me' ? reply.sent : undefined)
+    await submit()
+    return reply
+  }
+
+  it('locks the key type and says what is going on', async () => {
+    const server = serve({ me: ORG_ADMIN })
+    const { router } = renderKeys('/keys/new')
+    await createForm()
+    await userEvent.type(screen.getByRole('textbox', { name: /^name$/i }), 'Mine')
+    const reply = await checking(server)
+    for (const tab of screen.getAllByRole('tab')) expect(tab).toBeDisabled()
+    expect(screen.getByText('Checking your account...')).toHaveAttribute('role', 'status')
+    await act(() => router.navigate('/keys'))
+    const dialog = screen.getByRole('dialog', { name: 'Checking your account' })
+    expect(dialog).toHaveTextContent('Your account is being checked before the key is created.')
+    expect(dialog).not.toHaveTextContent(/being created\./)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Stay on this page' }))
+    reply.send()
+    await sentBody(server)
+  })
+
+  it('locks "Remove these settings"', async () => {
+    const server = serve({ me: ORG_ADMIN })
+    const { queryClient } = renderKeys('/keys/new')
+    await createForm()
+    await userEvent.type(screen.getByRole('textbox', { name: /^name$/i }), 'Mine')
+    await userEvent.type(screen.getByRole('spinbutton', { name: /daily token/i }), '5')
+    const reply = await checking(server)
+    // The role drops through another read while the check is under way.
+    act(() => void queryClient.setQueryData(['me'], { ...MEMBER, id: 'user-admin' }))
+    expect(await screen.findByRole('button', { name: 'Remove these settings' })).toBeDisabled()
+    reply.send()
+  })
+
+  it('returns the focus to Create when the check fails', async () => {
+    const server = serve()
+    await openForm()
+    const reply = held()
+    server.intercept = (r) => (r.path === '/me' ? reply.sent.then(() => DOWN) : undefined)
+    await submit()
+    // A browser takes the focus from a button that is disabled.
+    act(() => (document.activeElement as HTMLElement).blur())
+    reply.send()
+    await waitFor(() => expect(createButton()).toHaveFocus())
+  })
+})
+
+describe('having continued without a team', () => {
+  async function decline(server: FakeServer) {
+    server.intercept = (r) => {
+      if (r.method !== 'POST' || server.sent('POST').length > 1) return undefined
+      server.me = inTeams()
+      return { status: 403, body: { error: { message: REFUSED } } }
+    }
+    await openForm()
+    await submit()
+    await userEvent.click(await screen.findByRole('button', { name: 'Continue without a team' }))
+  }
+
+  it('announces that and moves the focus there', async () => {
+    await decline(serve({ me: inTeams(ONE) }))
+    const status = screen.getByText('The key will be created without a team.')
+    expect(status).toHaveAttribute('role', 'status')
+    expect(status).toHaveFocus()
+  })
+
+  it('does not ask to check a team when the teams change', async () => {
+    const server = serve({ me: inTeams(ONE) })
+    await decline(server)
+    server.me = inTeams(TWO)
+    await submit()
+    expect(
+      await screen.findByText(
+        'Your teams have changed. The key will be created without a team unless you choose one. Click Create Key again.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument()
   })
 })
