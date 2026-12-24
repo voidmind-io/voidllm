@@ -7,7 +7,7 @@ import type { MCPServerResponse } from '../../hooks/useMCPServers'
 import { useToast } from '../../hooks/useToast'
 
 /** Status of the caller's account on an oauth_user server, with Connect / Disconnect. */
-export function OAuthUserRowStatus({ server }: { server: MCPServerResponse }) {
+export function OAuthUserRowStatus({ server, disabled }: { server: MCPServerResponse; disabled?: boolean }) {
   const { data, isLoading, isError } = useMCPOAuthConnection(server.id)
   if (isLoading) {
     return <div className="h-5 w-24 rounded bg-bg-tertiary animate-pulse" />
@@ -24,6 +24,7 @@ export function OAuthUserRowStatus({ server }: { server: MCPServerResponse }) {
         status={data.status}
         scope={server.scope}
         isActive={server.is_active}
+        disabled={disabled}
       />
     </>
   )

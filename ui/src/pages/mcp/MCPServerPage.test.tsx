@@ -86,9 +86,11 @@ describe('permission matrix of the server page', () => {
     expect(!toggle('active').hasAttribute('disabled')).toBe(edits)
     expect(button(/^block$/i) !== null).toBe(manages)
     expect(button('Rediscover') !== null).toBe(manages)
-    // Offered to everyone who can open the page.
-    expect(button(/test connection/i)).toBeEnabled()
-    expect(button(/refresh tools/i)).toBeEnabled()
+    // Testing needs the right to manage, refreshing the right to read by id.
+    if (manages) expect(button(/test connection/i)).toBeEnabled()
+    else expect(button(/test connection/i)).toBeNull()
+    if (scope !== 'global' || who === 'system_admin') expect(button(/refresh tools/i)).toBeEnabled()
+    else expect(button(/refresh tools/i)).toBeNull()
     expect(button(/client config/i)).toBeInTheDocument()
     expect(saveButton()).toBeNull()
   })
@@ -105,7 +107,8 @@ describe('permission matrix of the server page', () => {
       expect(within(row).queryByTitle('Edit server') !== null).toBe(edits)
       expect(within(row).queryByTitle('Delete server') !== null).toBe(edits)
       expect(!toggle('active').hasAttribute('disabled')).toBe(edits)
-      expect(within(row).getByTitle('Test connection')).toBeEnabled()
+      if (manages) expect(within(row).getByTitle('Test connection')).toBeEnabled()
+      else expect(within(row).queryByTitle('Test connection')).toBeNull()
     },
   )
 
@@ -294,27 +297,6 @@ describe('a typed secret stays with its auth type', () => {
     await click(/save changes/i)
     await waitFor(() => expect(backend.writes).toHaveLength(1))
     expect(backend.writes[0].body).toEqual({ auth_type: 'oauth_user', oauth_client_id: 'old-client' })
-  })
-
-  it('clears the client ID and scopes of client credentials with empty strings', async () => {
-    const backend = serve({
-      caller: orgAdmin,
-      servers: [
-        mcpServer({
-          auth_type: 'oauth',
-          oauth_client_id: 'cid',
-          oauth_scopes: 'read',
-          oauth_token_url: 'https://idp.example/token',
-        }),
-      ],
-    })
-    renderMCP('/mcp-servers/s1')
-    await loaded()
-    type(box(/client id/i), '')
-    type(box(/scopes/i), '')
-    await click(/save changes/i)
-    await waitFor(() => expect(backend.writes).toHaveLength(1))
-    expect(backend.writes[0].body).toEqual({ oauth_client_id: '', oauth_scopes: '' })
   })
 
   it('is dropped on the create page too', async () => {
@@ -625,7 +607,7 @@ describe('link after the sign-in landing', () => {
   it('leads to a server the list does not show', async () => {
     serve({ caller: orgAdmin, servers: [] })
     renderMCP('/mcp-servers?oauth=connected&server=t1')
-    expect(await screen.findByRole('link', { name: /open the server you signed in to/i })).toHaveAttribute(
+    expect(await screen.findByRole('link', { name: /^open the server$/i })).toHaveAttribute(
       'href',
       '/mcp-servers/t1',
     )

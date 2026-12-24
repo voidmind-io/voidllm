@@ -20,16 +20,27 @@ import { serverPath } from './paths'
 import { AuthFields, GeneralFields } from './ServerFields'
 import {
   buildCreate,
+  checkSecrets,
   emptyServer,
   errorCounts,
   validateCreate,
   withAuthType,
+  withoutSecrets,
   withScope,
+  withValue,
+  hasSecret,
+  type SecretNote,
   type ServerValues,
   type SetServerValue,
 } from './serverForm'
 import { Unavailable } from './Unavailable'
+import { useFocusSecret } from './useFocusSecret'
 import { useMCPServerRights } from './useMCPServerAccess'
+
+const URL_NOTE = 'The URL changed, so the secret you typed was removed. Enter it again.'
+
+/** The note for a secret removed because of who the server is for. */
+const audienceNote = (what: 'scope' | 'team') => `The ${what} changed, so the secret you typed was removed. Enter it again.`
 
 const SECTIONS = [
   { id: 'general', label: 'General' },
@@ -53,8 +64,14 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
     ...(personalEnabled && orgId ? [{ value: 'user', label: 'Only me' }] : []),
   ]
 
-  const [initial] = useState(() => emptyServer(scopeOptions[0]?.value ?? 'user'))
+  const [initial, setInitial] = useState(() => emptyServer(scopeOptions[0]?.value ?? 'user'))
   const [values, setValues] = useState<ServerValues>(initial)
+  const [secretNote, setSecretNote] = useState<SecretNote>()
+  const focusSecret = useFocusSecret()
+  /** Once the chosen scope is gone, the selector stays, however few options are left. */
+  const [scopeCleared, setScopeCleared] = useState(false)
+  /** Why the scope or team is not the one the user chose. */
+  const [rightsNote, setRightsNote] = useState<string | null>(null)
   const [attempted, setAttempted] = useState(false)
   const [jump, setJump] = useState(0)
   const submittingRef = useRef(false)
@@ -89,7 +106,52 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
 
   const errors = attempted ? validateCreate(values) : {}
 
-  const set: SetServerValue = (field, value) => setValues((v) => ({ ...v, [field]: value }))
+  const set: SetServerValue = (field, value) => {
+    setValues((v) => withValue(v, field, value))
+    if (field === 'authToken' || field === 'clientSecret') setSecretNote(undefined)
+  }
+
+  const noteRemoved = (text: string) => setSecretNote({ text, stop: true })
+
+  function changeScope(scope: string) {
+    if (hasSecret(values)) noteRemoved(audienceNote('scope'))
+    setValues(withoutSecrets(withScope(values, scope, sharedOAuthUserAllowed)))
+    setRightsNote(null)
+  }
+
+  function changeTeam(teamId: string) {
+    // The first choice of a team changes no audience.
+    const moved = values.teamId !== '' && values.teamId !== teamId
+    if (moved && hasSecret(values)) noteRemoved(audienceNote('team'))
+    setValues({ ...(moved ? withoutSecrets(values) : values), teamId })
+    setRightsNote(null)
+  }
+
+  // The caller's rights can change while the form is open: what is no longer
+  // offered must not be submitted.
+  if (values.scope && !scopeOptions.some((o) => o.value === values.scope)) {
+    // No other scope is picked: who gets the server is for the user to say.
+    if (hasSecret(values)) noteRemoved(audienceNote('scope'))
+    setValues({ ...withoutSecrets(values), scope: '', teamId: '' })
+    setInitial({ ...initial, scope: '' })
+    setScopeCleared(true)
+    setRightsNote('You can no longer add servers with the chosen scope. Choose another one.')
+  } else if (
+    values.scope === 'team' &&
+    values.teamId &&
+    teams?.data &&
+    !teamOptions.some((t) => t.value === values.teamId)
+  ) {
+    if (hasSecret(values)) noteRemoved(audienceNote('team'))
+    setValues({ ...withoutSecrets(values), teamId: '' })
+    setRightsNote('You can no longer add servers to the chosen team. Choose another one.')
+  }
+
+  function dropMovedSecret() {
+    const checked = checkSecrets(values)
+    setValues(checked.values)
+    if (checked.dropped) noteRemoved(URL_NOTE)
+  }
 
   function finish(created: MCPServerResponse) {
     toast({ variant: 'success', message: 'MCP server added' })
@@ -117,6 +179,15 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
 
   function handleSubmit() {
     if (submittingRef.current) return
+    // Nothing is sent the first time after a secret was removed: the user has to see that.
+    const checked = checkSecrets(values)
+    const text = checked.dropped ? URL_NOTE : secretNote?.stop ? secretNote.text : undefined
+    if (text) {
+      setValues(checked.values)
+      setSecretNote({ text, stop: false })
+      focusSecret()
+      return
+    }
     setAttempted(true)
     if (Object.keys(validateCreate(values)).length > 0) {
       setJump((n) => n + 1)
@@ -182,14 +253,22 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
           set={set}
           errors={errors}
           disabled={isPending}
+          onDestinationBlur={dropMovedSecret}
           scopeFields={
             <>
-              {scopeOptions.length > 1 && (
+              {rightsNote && (
+                <p role="status" className="text-xs text-warning">
+                  {rightsNote}
+                </p>
+              )}
+              {(scopeOptions.length > 1 || scopeCleared) && (
                 <Select
                   label="Scope"
                   options={scopeOptions}
                   value={values.scope}
-                  onChange={(scope) => setValues((v) => withScope(v, scope, sharedOAuthUserAllowed))}
+                  onChange={changeScope}
+                  placeholder="Select a scope..."
+                  error={errors.scope}
                   disabled={isPending}
                 />
               )}
@@ -198,7 +277,7 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
                   label="Team"
                   options={teamOptions}
                   value={values.teamId}
-                  onChange={(teamId) => set('teamId', teamId)}
+                  onChange={changeTeam}
                   placeholder="Select a team..."
                   error={errors.team}
                   disabled={isPending}
@@ -214,12 +293,22 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
         />
       </Anchor>
       <Anchor id="authentication" title="Authentication">
+        {secretNote && values.authType !== 'none' && (
+          <p role="status" className="text-xs text-warning">
+            {secretNote.text}
+          </p>
+        )}
         <AuthFields
+          onDestinationBlur={dropMovedSecret}
           values={values}
           set={set}
           errors={errors}
           disabled={isPending}
-          onAuthTypeChange={(authType) => setValues((v) => withAuthType(v, authType, true))}
+          secretDropped={!!secretNote}
+          onAuthTypeChange={(authType) => {
+            setValues((v) => withAuthType(v, authType, true))
+            if (authType === 'none') setSecretNote(undefined)
+          }}
         />
       </Anchor>
     </SectionedPage>
@@ -228,11 +317,7 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
 
 export default function MCPServerCreatePage() {
   const { me, meError, refetchMe, canCreate, ...rights } = useMCPServerRights()
-  // The form keeps its input when the right to add is lost while it is open.
-  const [allowed, setAllowed] = useState(false)
-  if (canCreate && !allowed) setAllowed(true)
-
-  if (allowed) return <CreateForm {...rights} />
+  if (canCreate) return <CreateForm {...rights} />
   if (me) {
     return <Unavailable title="Add MCP Server" message="You do not have permission to add MCP servers." />
   }

@@ -45,6 +45,12 @@ export default function MCPServersListPage() {
   const healthyCount = allServers.filter((s) => healthMap.get(s.id)?.status === 'healthy').length
   const signedIn = allServers.find((s) => s.id === signInServer)
 
+  // An open confirmation closes when its server is gone or no longer the caller's to delete.
+  const doomed = allServers.find((s) => s.id === deleteServerId)
+  if (deleteServerId && !deleteServer.isPending && !(doomed && isStoredThroughApi(doomed) && manages(doomed))) {
+    setDeleteServerId(null)
+  }
+
   const columns: Column<MCPServerResponse>[] = [
     {
       key: 'name',
@@ -147,16 +153,18 @@ export default function MCPServersListPage() {
         const canModify = isStoredThroughApi(row) && manages(row)
         return (
           <div className="flex items-center justify-end gap-1">
-            <button
-              type="button"
-              onClick={() => actions.test(row)}
-              disabled={actions.testPending(row.id)}
-              title="Test connection"
-              aria-label="Test connection"
-              className="p-1.5 rounded-md text-text-tertiary hover:text-accent hover:bg-accent/10 transition-colors disabled:opacity-40"
-            >
-              <IconPlug />
-            </button>
+            {manages(row) && (
+              <button
+                type="button"
+                onClick={() => actions.test(row)}
+                disabled={actions.testPending(row.id)}
+                title="Test connection"
+                aria-label="Test connection"
+                className="p-1.5 rounded-md text-text-tertiary hover:text-accent hover:bg-accent/10 transition-colors disabled:opacity-40"
+              >
+                <IconPlug />
+              </button>
+            )}
             {canModify && (
               <>
                 <Link
@@ -217,7 +225,7 @@ export default function MCPServersListPage() {
       {signInServer && (
         <p className="mb-4 text-sm">
           <Link to={serverPath(signInServer)} className="text-accent hover:underline">
-            {signedIn ? `Open ${signedIn.name}` : 'Open the server you signed in to'}
+            {signedIn ? `Open ${signedIn.name}` : 'Open the server'}
           </Link>
         </p>
       )}

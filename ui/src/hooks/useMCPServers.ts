@@ -267,10 +267,12 @@ export function useAddBlocklistEntry() {
         method: 'POST',
         body: JSON.stringify({ tool_name: toolName, reason: reason ?? '' }),
       }),
-    onSuccess: (_, vars) => {
-      queryClient.invalidateQueries({ queryKey: ['mcp-server-blocklist', vars.serverId] })
-      queryClient.invalidateQueries({ queryKey: ['mcp-server-tools', vars.serverId] })
-    },
+    // Returned, so that the change is pending until the tool list shows it.
+    onSuccess: (_, vars) =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['mcp-server-blocklist', vars.serverId] }),
+        queryClient.invalidateQueries({ queryKey: ['mcp-server-tools', vars.serverId] }),
+      ]),
   })
 }
 
@@ -281,10 +283,12 @@ export function useRemoveBlocklistEntry() {
       apiClient<void>(`/mcp-servers/${serverId}/blocklist?tool_name=${encodeURIComponent(toolName)}`, {
         method: 'DELETE',
       }),
-    onSuccess: (_, vars) => {
-      queryClient.invalidateQueries({ queryKey: ['mcp-server-blocklist', vars.serverId] })
-      queryClient.invalidateQueries({ queryKey: ['mcp-server-tools', vars.serverId] })
-    },
+    // Returned, so that the change is pending until the tool list shows it.
+    onSuccess: (_, vars) =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['mcp-server-blocklist', vars.serverId] }),
+        queryClient.invalidateQueries({ queryKey: ['mcp-server-tools', vars.serverId] }),
+      ]),
   })
 }
 

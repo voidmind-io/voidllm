@@ -17,17 +17,30 @@ export interface ServerValues {
   scopes: string
   registration: string
   protocolVersion: string
+  /** The URL and token URL a typed secret was typed for. The URL is empty until one is filled in. */
+  secretUrl: string
+  secretTokenUrl: string
 }
 
 export type SetServerValue = <K extends keyof ServerValues>(field: K, value: ServerValues[K]) => void
 
+/** Why a typed secret is gone. */
+export interface SecretNote {
+  text: string
+  /** The next save is stopped once, so that it cannot go out without the secret unnoticed. */
+  stop: boolean
+}
+
 export interface ServerErrors {
+  scope?: string
   team?: string
   name?: string
   alias?: string
   url?: string
   auth_header?: string
   oauth_client_id?: string
+  oauth_client_secret?: string
+  oauth_token_url?: string
 }
 
 export type ServerSectionId = 'general' | 'authentication'
@@ -35,7 +48,7 @@ export type ServerSectionId = 'general' | 'authentication'
 export function errorCounts(errors: ServerErrors): Partial<Record<ServerSectionId, number>> {
   const counts: Partial<Record<ServerSectionId, number>> = {}
   for (const key of Object.keys(errors) as (keyof ServerErrors)[]) {
-    const section: ServerSectionId = key === 'auth_header' || key === 'oauth_client_id' ? 'authentication' : 'general'
+    const section: ServerSectionId = key === 'auth_header' || key.startsWith('oauth_') ? 'authentication' : 'general'
     counts[section] = (counts[section] ?? 0) + 1
   }
   return counts
@@ -57,6 +70,8 @@ export function emptyServer(scope: string): ServerValues {
     scopes: '',
     registration: 'auto',
     protocolVersion: 'auto',
+    secretUrl: '',
+    secretTokenUrl: '',
   }
 }
 
@@ -82,6 +97,50 @@ export function valuesFromServer(server: MCPServerResponse): ServerValues {
     scopes: server.oauth_scopes ?? '',
     registration: server.oauth_client_registration || 'auto',
     protocolVersion: server.protocol_version || 'auto',
+    secretUrl: '',
+    secretTokenUrl: '',
+  }
+}
+
+/** Surrounding spaces are never saved, so they are no difference. */
+function same(a: string, b: string): boolean {
+  return a.trim() === b.trim()
+}
+
+/** Takes over a typed value. A secret remembers the destination it was typed for. */
+export function withValue<K extends keyof ServerValues>(values: ServerValues, field: K, value: ServerValues[K]): ServerValues {
+  const next = { ...values, [field]: value }
+  if (field === 'authToken' || field === 'clientSecret') {
+    next.secretUrl = value ? next.url.trim() : ''
+    next.secretTokenUrl = value ? next.tokenUrl.trim() : ''
+  }
+  return next
+}
+
+export function hasSecret(values: ServerValues): boolean {
+  return values.authToken !== '' || values.clientSecret !== ''
+}
+
+export function withoutSecrets(values: ServerValues): ServerValues {
+  return { ...values, authToken: '', clientSecret: '', secretUrl: '', secretTokenUrl: '' }
+}
+
+/**
+ * Drops a typed secret whose destination is no longer the one it was typed for.
+ * A URL filled in for the first time after the secret becomes its destination.
+ * An empty token URL means discovery, so it is a destination like any other.
+ */
+export function checkSecrets(values: ServerValues): { values: ServerValues; dropped: boolean } {
+  if (!hasSecret(values)) return { values, dropped: false }
+  const url = values.url.trim()
+  const tokenUrl = values.authType === 'oauth' ? values.tokenUrl.trim() : ''
+  const moved =
+    (values.secretUrl !== '' && url !== values.secretUrl) ||
+    (values.authType === 'oauth' && tokenUrl !== values.secretTokenUrl)
+  if (moved) return { values: withoutSecrets(values), dropped: true }
+  return {
+    values: { ...values, secretUrl: values.secretUrl || url },
+    dropped: false,
   }
 }
 
@@ -123,12 +182,27 @@ function validateCommon(values: ServerValues): ServerErrors {
   return next
 }
 
+/** What the API requires when a server is created with, or switched to, client credentials. */
+function validateClientCredentials(values: ServerValues): ServerErrors {
+  const next: ServerErrors = {}
+  if (!values.clientId.trim()) next.oauth_client_id = 'Client ID is required'
+  if (!values.clientSecret.trim()) next.oauth_client_secret = 'Client secret is required'
+  return next
+}
+
+function validateTokenUrl(values: ServerValues): ServerErrors {
+  const tokenUrl = values.tokenUrl.trim()
+  return tokenUrl && !tokenUrl.startsWith('https://') ? { oauth_token_url: 'Token URL must use HTTPS' } : {}
+}
+
 export function validateCreate(values: ServerValues): ServerErrors {
   const next = validateCommon(values)
+  if (!values.scope) next.scope = 'Scope is required'
   if (values.scope === 'team' && !values.teamId) next.team = 'Team is required'
   if (values.authType === 'oauth_user' && values.clientSecret.trim() && !values.clientId.trim()) {
     next.oauth_client_id = 'Client ID is required when a client secret is set'
   }
+  if (values.authType === 'oauth') Object.assign(next, validateClientCredentials(values), validateTokenUrl(values))
   return next
 }
 
@@ -140,6 +214,14 @@ export function validateEdit(values: ServerValues, server: MCPServerResponse): S
   }
   if (values.authType === 'oauth_user' && manual && !values.clientId.trim()) {
     next.oauth_client_id = 'The client ID cannot be cleared here. Use "Use automatic client registration" under Advanced.'
+  }
+  if (values.authType === 'oauth') {
+    if (server.auth_type !== 'oauth') {
+      Object.assign(next, validateClientCredentials(values), validateTokenUrl(values))
+    } else {
+      if ((server.oauth_client_id ?? '').trim() && !values.clientId.trim()) next.oauth_client_id = 'Client ID is required'
+      if (!same(values.tokenUrl, server.oauth_token_url ?? '')) Object.assign(next, validateTokenUrl(values))
+    }
   }
   return next
 }
@@ -180,24 +262,24 @@ export function buildPatch(values: ServerValues, server: MCPServerResponse): Upd
   const url = values.url.trim()
   const params: UpdateMCPServerParams = {}
 
-  if (values.name.trim() !== server.name) params.name = values.name.trim()
-  if (values.alias.trim() !== server.alias) params.alias = values.alias.trim()
-  if (url !== server.url) params.url = url
+  if (!same(values.name, server.name)) params.name = values.name.trim()
+  if (!same(values.alias, server.alias)) params.alias = values.alias.trim()
+  if (!same(url, server.url)) params.url = url
   if (authType !== server.auth_type) params.auth_type = authType
   if ((authType === 'bearer' || authType === 'header') && values.authToken.trim()) {
     params.auth_token = values.authToken.trim()
     // New credentials are always written together with the destination they are for.
     params.url = url
   }
-  if (authType === 'header' && values.authHeader.trim() !== (server.auth_header ?? '')) {
+  if (authType === 'header' && !same(values.authHeader, server.auth_header ?? '')) {
     params.auth_header = values.authHeader.trim() || undefined
   }
   if (authType === 'oauth') {
-    if (values.tokenUrl.trim() !== (server.oauth_token_url ?? '')) {
+    if (!same(values.tokenUrl, server.oauth_token_url ?? '')) {
       params.oauth_token_url = values.tokenUrl.trim()
     }
-    if (values.clientId.trim() !== (server.oauth_client_id ?? '')) {
-      // An empty string is sent on purpose: it clears the stored value.
+    // The API wants the client ID on every switch to client credentials.
+    if (authType !== server.auth_type || !same(values.clientId, server.oauth_client_id ?? '')) {
       params.oauth_client_id = values.clientId.trim()
     }
     if (values.clientSecret.trim()) {
@@ -205,12 +287,13 @@ export function buildPatch(values: ServerValues, server: MCPServerResponse): Upd
       params.url = url
       params.oauth_token_url = values.tokenUrl.trim()
     }
-    if (values.scopes.trim() !== (server.oauth_scopes ?? '')) {
+    if (!same(values.scopes, server.oauth_scopes ?? '')) {
+      // An empty string is sent on purpose: it clears the scopes.
       params.oauth_scopes = values.scopes.trim()
     }
   }
   if (authType === 'oauth_user') {
-    if (values.clientId.trim() !== manualClientId(server)) {
+    if (!same(values.clientId, manualClientId(server))) {
       params.oauth_client_id = values.clientId.trim()
     }
     if (values.clientSecret.trim()) {
@@ -218,7 +301,7 @@ export function buildPatch(values: ServerValues, server: MCPServerResponse): Upd
       // New credentials are always written together with the destination they are for.
       params.url = url
     }
-    if (values.scopes.trim() !== (server.oauth_scopes ?? '')) {
+    if (!same(values.scopes, server.oauth_scopes ?? '')) {
       // An empty string is sent on purpose: it clears the scopes.
       params.oauth_scopes = values.scopes.trim()
     }
@@ -235,8 +318,11 @@ export function buildPatch(values: ServerValues, server: MCPServerResponse): Upd
 /** How many settings a save would change. A destination repeated beside a new credential is not one. */
 export function changeCount(values: ServerValues, server: MCPServerResponse): number {
   return Object.keys(buildPatch(values, server)).filter((key) => {
-    if (key === 'url') return values.url.trim() !== server.url
-    if (key === 'oauth_token_url') return values.tokenUrl.trim() !== (server.oauth_token_url ?? '')
+    if (key === 'url') return !same(values.url, server.url)
+    if (key === 'oauth_token_url') return !same(values.tokenUrl, server.oauth_token_url ?? '')
+    if (key === 'oauth_client_id' && values.authType === 'oauth') {
+      return !same(values.clientId, server.oauth_client_id ?? '')
+    }
     return true
   }).length
 }
@@ -256,8 +342,8 @@ export function credentialState(values: ServerValues, server: MCPServerResponse)
   const hasStoredToken = server.has_auth_token ?? serverUsesToken
   const hasStoredSecret = server.has_oauth_client_secret ?? server.auth_type === 'oauth'
   const destinationChanged =
-    values.url.trim() !== server.url ||
-    (authType === 'oauth' && values.tokenUrl.trim() !== (server.oauth_token_url ?? ''))
+    !same(values.url, server.url) ||
+    (authType === 'oauth' && !same(values.tokenUrl, server.oauth_token_url ?? ''))
   const tokenKept = hasStoredToken && (authType === 'bearer' || authType === 'header')
   const secretKept = hasStoredSecret && (authType === 'oauth' || authType === 'oauth_user')
   const removed =
@@ -280,17 +366,13 @@ export function mergeValues(
   const fresh = valuesFromServer(after)
   const values: ServerValues = { ...draft }
   for (const key of Object.keys(draft) as (keyof ServerValues)[]) {
-    if (draft[key] === old[key]) values[key] = fresh[key]
+    if (same(draft[key], old[key])) values[key] = fresh[key]
   }
   const moved =
-    old.url !== fresh.url ||
-    old.tokenUrl !== fresh.tokenUrl ||
+    !same(old.url, fresh.url) ||
+    !same(old.tokenUrl, fresh.tokenUrl) ||
     old.authType !== fresh.authType ||
-    old.clientId !== fresh.clientId
-  const secretDropped = moved && (draft.authToken !== '' || draft.clientSecret !== '')
-  if (secretDropped) {
-    values.authToken = ''
-    values.clientSecret = ''
-  }
-  return { values, secretDropped }
+    !same(old.clientId, fresh.clientId)
+  const secretDropped = moved && hasSecret(draft)
+  return { values: secretDropped ? withoutSecrets(values) : values, secretDropped }
 }

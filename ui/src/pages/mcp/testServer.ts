@@ -40,6 +40,8 @@ export interface Backend {
   writeError?: { status: number; code: string; message: string }
   /** Holds a response back until the promise resolves. The reply is computed when the request arrives. */
   hold?: (method: string, url: string) => Promise<unknown> | undefined
+  /** Makes the tools request fail. */
+  toolsFail?: boolean
   writes: { method: string; url: string; body: Record<string, unknown> }[]
 }
 
@@ -114,6 +116,7 @@ export function serve(initial: Omit<Backend, 'writes'>): Backend {
       return reply(200, { data: [{ id: 'team-1', name: 'Alpha' }, { id: 'team-2', name: 'Beta' }], has_more: false })
     }
     if (path.endsWith('/oauth/connection')) return reply(200, { server_id: 's1', status: 'not_connected' })
+    if (path.endsWith('/tools') && backend.toolsFail) return refuse(502, 'upstream_error', 'upstream is down')
     if (path.endsWith('/tools')) return reply(200, [{ name: 'search', description: 'Search', blocked: false }])
     if (method === 'POST' && path.endsWith('/mcp-servers')) {
       const scope = path === '/mcp-servers' ? 'global' : path === '/me/mcp-servers' ? 'user' : path.includes('/teams/') ? 'team' : 'org'

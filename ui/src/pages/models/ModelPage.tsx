@@ -48,6 +48,12 @@ import { useHealthByName } from './useHealthByName'
 /** Why the server no longer lets this page save, or null. */
 type Lost = 'deleted' | 'forbidden' | null
 
+/** What a failed fetch says about the model itself; other errors say nothing. */
+function lostBy(error: unknown): Lost {
+  const status = error instanceof ApiError ? error.status : undefined
+  return status === 404 ? 'deleted' : status === 403 ? 'forbidden' : null
+}
+
 /** A card the list asked to open, passed along with the link. */
 function initialCards(model: ModelResponse, state: unknown): OpenCards {
   if (model.source !== 'api' || typeof state !== 'object' || state === null) return {}
@@ -69,8 +75,8 @@ interface Draft {
 interface ModelEditorProps {
   model: ModelResponse
   lost: Lost
-  /** Fetches the model again; undefined when that fails. */
-  reload: () => Promise<ModelResponse | undefined>
+  /** Fetches the model again. No model when that fails, and lost when the failure is about the model. */
+  reload: () => Promise<{ fresh?: ModelResponse; lost: Lost }>
 }
 
 /** Owner of the save lock for the model form; deployment cards use their keys. */
@@ -181,12 +187,12 @@ function ModelEditor({ model, lost, reload }: ModelEditorProps) {
       () => updateModel.mutateAsync({ modelId: base.id, params: buildSave(values, base) }),
       async (updated) => {
         // Form and cache take the same state: a fresh fetch, or else the response.
-        let saved = await reload()
-        if (!saved) {
-          // The response carries no deployments, so the known ones are kept.
-          saved = { ...updated, deployments: model.deployments }
-          queryClient.setQueryData(modelQueryKey(updated.id), saved)
-        }
+        const { fresh, lost: gone } = await reload()
+        // The response carries no deployments, so the known ones are kept.
+        const saved = fresh ?? { ...updated, deployments: model.deployments }
+        // Writing to the cache clears the query's error, which must stay when
+        // the model is deleted or out of reach.
+        if (!fresh && !gone) queryClient.setQueryData(modelQueryKey(updated.id), saved)
         setDraft({ seen: saved, base: saved, values: valuesFromModel(saved) })
         setAttempted(false)
         goOnIfNothingUnsaved(MODEL_SAVE)
@@ -384,12 +390,11 @@ function ModelLoader({ modelId }: { modelId: string }) {
   const model = data?.id === modelId ? data : undefined
 
   if (model) {
-    const lost: Lost = status === 404 ? 'deleted' : status === 403 ? 'forbidden' : null
     const reload = async () => {
       const result = await refetch()
-      return result.isError ? undefined : result.data
+      return { fresh: result.isError ? undefined : result.data, lost: lostBy(result.error) }
     }
-    return <ModelEditor model={model} lost={lost} reload={reload} />
+    return <ModelEditor model={model} lost={lostBy(error)} reload={reload} />
   }
   if (status === 403) return <Unavailable message="You do not have permission to view this model." />
   if (status === 404 || data) return <Unavailable message="Model not found. It may have been deleted." />
