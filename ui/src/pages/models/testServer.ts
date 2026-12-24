@@ -43,6 +43,8 @@ export interface Server {
   /** Status of GET /models/:id, when it is not to succeed. */
   getStatus?: number
   features?: string[]
+  /** Model ids that test-connection returns. */
+  testModels?: string[]
   /** Holds a response back until the promise resolves. The reply is computed when the request arrives. */
   hold?: (method: string, url: string) => Promise<unknown> | undefined
   writes: { method: string; url: string; body: Record<string, unknown> }[]
@@ -73,7 +75,7 @@ export function serve(initial: Omit<Server, 'writes'>): Server {
       const id = segment && decodeURIComponent(segment)
       if (url.includes('/license')) return reply(200, { features: server.features ?? [] })
       if (url.includes('/models/health')) return reply(200, { models: [] })
-      if (url.includes('/test-connection')) return reply(200, { success: true, message: 'Connected' })
+      if (url.includes('/test-connection')) return reply(200, { success: true, message: 'Connected', models: server.testModels })
       if (url.includes('/pricing/')) return reply(404, { error: { message: 'none' } })
       if (url.includes('/deployments')) return reply(200, deployment)
       if (method === 'POST' && url.endsWith('/models')) {

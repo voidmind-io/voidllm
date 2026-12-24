@@ -190,6 +190,8 @@ export function useModel(modelId: string) {
     queryKey: modelQueryKey(modelId),
     queryFn: ({ signal }) => apiClient<ModelResponse>(`/models/${encodeURIComponent(modelId)}`, { signal }),
     enabled: modelId !== '',
+    // The fetch after a save must fail while offline, not wait with the form locked.
+    networkMode: 'always',
   })
 }
 

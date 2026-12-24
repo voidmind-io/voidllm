@@ -126,6 +126,37 @@ function carried(v: DeploymentValues): Partial<CreateDeploymentParams> {
   return params
 }
 
+/**
+ * The endpoint as the form shows it. It goes into every update that carries a
+ * typed key, so that the server stores exactly the pair that was on screen.
+ */
+export function endpointFields(
+  v: Pick<
+    DeploymentValues,
+    | 'provider'
+    | 'baseUrl'
+    | 'region'
+    | 'bedrockModelId'
+    | 'bedrockAuth'
+    | 'bedrockRoleArn'
+    | 'azureDeployment'
+    | 'azureApiVersion'
+  >,
+): UpdateDeploymentParams {
+  const params: UpdateDeploymentParams = { provider: v.provider, base_url: v.baseUrl.trim() }
+  if (v.provider === 'bedrock') {
+    params.region = normalizeBedrockRegion(v.region)
+    params.bedrock_model_id = v.bedrockModelId.trim()
+    params.bedrock_auth = v.bedrockAuth
+    params.bedrock_role_arn = v.bedrockAuth === 'iam' ? v.bedrockRoleArn.trim() : ''
+  }
+  if (v.provider === 'azure') {
+    params.azure_deployment = v.azureDeployment.trim()
+    params.azure_api_version = v.azureApiVersion.trim()
+  }
+  return params
+}
+
 /** Payload for a deployment that is created together with its new model. */
 export function draftPayload(v: DeploymentValues): CreateDeploymentParams {
   const isBedrock = v.provider === 'bedrock'
@@ -215,5 +246,10 @@ export function deploymentPatch(v: DeploymentValues, stored: DeploymentResponse)
   if (!isNaN(priority) && priority !== stored.priority) params.priority = priority
   const probe = nullableFlagPatch(v.functionalProbe, stored.functional_probe)
   if (probe !== undefined) params.functional_probe = probe
+  if (params.api_key) {
+    Object.assign(params, endpointFields(v))
+    // An emptied URL field keeps the stored one. For Bedrock it means the regional endpoint.
+    if (!isBedrock && !params.base_url) params.base_url = stored.base_url
+  }
   return params
 }

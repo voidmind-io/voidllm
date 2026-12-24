@@ -6,6 +6,28 @@ import { LOCAL_STORAGE_KEY } from '../../lib/constants'
 import { balanced, baseUrlBox, deployment, loaded, model, nameBox, question, saveButton, serve } from './testServer'
 import { flush, renderModels } from './testHarness'
 
+interface NodeProcess {
+  listeners: (event: string) => ((reason: unknown) => void)[]
+  removeAllListeners: (event: string) => void
+  on: (event: string, listener: (reason: unknown) => void) => void
+}
+
+/** Collects unhandled rejections, which the test runner would otherwise fail on by itself. */
+function catchRejections() {
+  const node = (globalThis as unknown as { process: NodeProcess }).process
+  const listeners = node.listeners('unhandledRejection')
+  node.removeAllListeners('unhandledRejection')
+  const caught = vi.fn()
+  node.on('unhandledRejection', caught)
+  return {
+    caught,
+    restore() {
+      node.removeAllListeners('unhandledRejection')
+      for (const listener of listeners) node.on('unhandledRejection', listener)
+    },
+  }
+}
+
 function gate() {
   let release: () => void = () => {}
   const promise = new Promise<void>((resolve) => {
@@ -69,7 +91,26 @@ describe('1: a typed key stays with its endpoint', () => {
     expect(within(card()).getByRole('textbox', { name: /base url/i })).toHaveValue('')
   })
 
-  it('is cleared, with a reason, when the server changes the endpoint of the model', async () => {
+})
+
+describe('1: a typed key is saved with the endpoint on the screen', () => {
+  it('sends provider and URL of the model with the key', async () => {
+    const server = serve({ models: [model()] })
+    renderModels('/models/m1')
+    await loaded()
+    await userEvent.type(keyBox(), 'sk-typed')
+    expect(screen.getByText('Unsaved changes (1)')).toBeInTheDocument()
+    await userEvent.click(saveButton()!)
+    await waitFor(() =>
+      expect(server.writes[0]?.body).toEqual({
+        api_key: 'sk-typed',
+        provider: 'openai',
+        base_url: 'https://api.openai.com/v1',
+      }),
+    )
+  })
+
+  it('keeps the key over a refetch and sends the URL that the form then shows', async () => {
     const server = serve({ models: [model()] })
     const { queryClient } = renderModels('/models/m1')
     await loaded()
@@ -77,23 +118,50 @@ describe('1: a typed key stays with its endpoint', () => {
     server.models = [model({ base_url: 'https://elsewhere.example' })]
     await act(() => queryClient.refetchQueries({ queryKey: modelQueryKey('m1') }))
     await waitFor(() => expect(baseUrlBox()).toHaveValue('https://elsewhere.example'))
-    expect(keyBox()).toHaveValue('')
-    expect(screen.getByText(/the entered key was cleared/i)).toBeInTheDocument()
+    expect(keyBox()).toHaveValue('sk-typed')
+    await userEvent.click(saveButton()!)
+    await waitFor(() => expect(server.writes[0]?.body).toMatchObject({ base_url: 'https://elsewhere.example' }))
   })
 
-  it('is cleared, with a reason, when the server changes the endpoint of a deployment', async () => {
-    const server = serve({ models: [balanced()] })
+  it('sends every Bedrock endpoint field with the key, an empty URL included', async () => {
+    const stored = model({ provider: 'bedrock', base_url: '', region: 'eu-central-1', bedrock_model_id: 'id' })
+    const server = serve({ models: [stored] })
+    renderModels('/models/m1')
+    await loaded()
+    await userEvent.type(keyBox(), 'abwk')
+    await userEvent.click(saveButton()!)
+    await waitFor(() =>
+      expect(server.writes[0]?.body).toEqual({
+        api_key: 'abwk',
+        provider: 'bedrock',
+        base_url: '',
+        region: 'eu-central-1',
+        bedrock_model_id: 'id',
+        bedrock_auth: 'api_key',
+        bedrock_role_arn: '',
+      }),
+    )
+  })
+
+  it('sends the endpoint of an open card, not one that arrived behind it', async () => {
+    const azure = { ...deployment, provider: 'azure', azure_deployment: 'd', azure_api_version: 'v' }
+    const server = serve({ models: [{ ...balanced(), deployments: [azure] }] })
     const { queryClient } = renderModels('/models/m1')
     await loaded()
-    await userEvent.type(keyBox(await editStoredCard()), 'sk-typed')
-    server.models = [{ ...balanced(), deployments: [{ ...deployment, base_url: 'https://elsewhere.example' }] }]
+    const open = await editStoredCard()
+    await userEvent.type(keyBox(open), 'sk-typed')
+    server.models = [{ ...balanced(), deployments: [{ ...azure, base_url: 'https://elsewhere.example' }] }]
     await act(() => queryClient.refetchQueries({ queryKey: modelQueryKey('m1') }))
-    const open = card('Edit Deployment')
+    await userEvent.click(within(open).getByRole('button', { name: /save deployment/i }))
     await waitFor(() =>
-      expect(within(open).getByRole('textbox', { name: /base url/i })).toHaveValue('https://elsewhere.example'),
+      expect(server.writes[0]?.body).toEqual({
+        api_key: 'sk-typed',
+        provider: 'azure',
+        base_url: 'https://a.example/v1',
+        azure_deployment: 'd',
+        azure_api_version: 'v',
+      }),
     )
-    expect(keyBox(open)).toHaveValue('')
-    expect(within(open).getByText(/the entered key was cleared/i)).toBeInTheDocument()
   })
 })
 
@@ -122,6 +190,15 @@ describe('3: another copy or mode on the create page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Discard changes' }))
     await waitFor(() => expect(nameBox()).toHaveValue(''))
     expect(`${router.state.location.pathname}${router.state.location.search}`).toBe(to)
+  })
+
+  it('does not ask when only the mode changes beside a ?from, which the page ignores', async () => {
+    serve({ models: [model()] })
+    const { router } = renderModels('/models/new?from=m1')
+    await userEvent.type(await loaded(), 'copy')
+    await nav(router, '/models/new?from=m1&mode=loadbalanced')
+    expect(question()).toBeNull()
+    expect(nameBox()).toHaveValue('copy')
   })
 
   it('does not navigate from a create whose form is gone', async () => {
@@ -184,7 +261,7 @@ describe('4: saves do not overlap', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/models'))
   })
 
-  it('unlocks the model save when the saving card was moved by a refetch', async () => {
+  it('keeps a card locked that a refetch moved while it saves', async () => {
     const saving = gate()
     const server = serve({ models: [balanced()] })
     server.hold = (method) => (method === 'PATCH' ? saving.promise : undefined)
@@ -197,6 +274,9 @@ describe('4: saves do not overlap', () => {
     server.models = [{ ...balanced(), deployments: [] }]
     await act(() => queryClient.refetchQueries({ queryKey: modelQueryKey('m1') }))
     expect(await screen.findByText('0 deployments')).toBeInTheDocument()
+    const moved = card('Edit Deployment')
+    expect(within(moved).getByRole('textbox', { name: /^name$/i })).toBeDisabled()
+    expect(within(moved).getByRole('button', { name: /cancel/i })).toBeDisabled()
     saving.release()
     await waitFor(() => expect(saveButton()).toBeEnabled())
   })
@@ -233,26 +313,55 @@ describe('4: saves do not overlap', () => {
   })
 })
 
-describe('5: an older save response', () => {
-  it('does not replace a newer refetch in the cache', async () => {
+describe('2: after a save the form and the cache show the same state', () => {
+  async function saveAfterAForeignChange(after: (server: ReturnType<typeof serve>) => void) {
     const saving = gate()
     const server = serve({ models: [model()] })
-    let holdReads = false
-    server.hold = (method) => {
-      if (method === 'PATCH') return saving.promise
-      return holdReads ? gate().promise : undefined
-    }
+    server.hold = (method) => (method === 'PATCH' ? saving.promise : undefined)
     const { queryClient } = renderModels('/models/m1')
     await loaded()
     await userEvent.type(nameBox(), 'x')
     await userEvent.click(saveButton()!)
-    // Something else changes the model after the save was answered, and a refetch sees it.
-    server.models = [model({ name: 'gpt-4ox', is_active: false })]
+    // Someone else changes the URL after the save was answered, and a refetch sees it.
+    server.models = [model({ name: 'gpt-4ox', base_url: 'https://newer.example' })]
     await act(() => queryClient.refetchQueries({ queryKey: modelQueryKey('m1') }))
-    holdReads = true
+    after(server)
     saving.release()
     expect(await screen.findByText('Model updated')).toBeInTheDocument()
-    expect(queryClient.getQueryData<ModelResponse>(modelQueryKey('m1'))?.is_active).toBe(false)
+    await flush()
+    return queryClient.getQueryData<ModelResponse>(modelQueryKey('m1'))
+  }
+
+  it('takes both from a fetch made after the save', async () => {
+    const cached = await saveAfterAForeignChange(() => {})
+    expect(cached?.base_url).toBe('https://newer.example')
+    expect(baseUrlBox()).toHaveValue('https://newer.example')
+    expect(saveButton()).toBeNull()
+  })
+
+  it('takes both from the save response when that fetch fails', async () => {
+    const cached = await saveAfterAForeignChange((server) => {
+      server.getStatus = 400
+    })
+    expect(cached?.base_url).toBe('https://api.openai.com/v1')
+    expect(baseUrlBox()).toHaveValue('https://api.openai.com/v1')
+  })
+
+  it('locks every field while the save runs, the found model ids included', async () => {
+    const server = serve({ models: [model()] })
+    server.hold = (method, url) => (method === 'PATCH' && !url.includes('test') ? gate().promise : undefined)
+    server.testModels = ['gpt-4o', 'gpt-5']
+    renderModels('/models/m1')
+    await loaded()
+    await userEvent.type(keyBox(), 'sk')
+    await userEvent.click(screen.getByRole('button', { name: /test connection/i }))
+    await userEvent.click(await screen.findByRole('button', { name: /show 2 model ids/i }))
+    await userEvent.click(saveButton()!)
+    expect(screen.getByRole('button', { name: 'gpt-5' })).toBeDisabled()
+    for (const role of ['textbox', 'spinbutton', 'combobox'] as const) {
+      for (const field of screen.getAllByRole(role)) expect(field).toBeDisabled()
+    }
+    expect(screen.getByLabelText(/^api key/i)).toBeDisabled()
   })
 })
 
@@ -366,6 +475,16 @@ describe('9: fallback', () => {
     await waitFor(() => expect(server.writes[0]?.body).toEqual({ type: 'embedding', fallback_model_name: '' }))
   })
 
+  it('is cleared when the target is not among the loaded models', async () => {
+    const server = serve({ models: [model({ fallback_model_name: 'far-away' })], features: ['fallback_chains'] })
+    renderModels('/models/m1')
+    await loaded()
+    await pick(document.body, /^type/i, 'Embedding')
+    expect(screen.getByText(/fallback "far-away" was removed/i)).toBeInTheDocument()
+    await userEvent.click(saveButton()!)
+    await waitFor(() => expect(server.writes[0]?.body).toEqual({ type: 'embedding', fallback_model_name: '' }))
+  })
+
   it('can be removed without the license', async () => {
     const server = serve({ models: [model({ fallback_model_name: 'other' }), model({ id: 'o', name: 'other' })] })
     renderModels('/models/m1')
@@ -451,5 +570,55 @@ describe('12: ids in addresses', () => {
     await waitFor(() => expect(server.writes[0]?.url).toBe('/api/v1/models/a%26b/deployments/d1'))
     await userEvent.click(screen.getByRole('button', { name: 'Duplicate' }))
     expect(await screen.findByText(/copy of gpt-4o/i)).toBeInTheDocument()
+  })
+})
+
+describe('6: a deployment save that ends after the page is gone', () => {
+  it('does not resume an earlier navigation', async () => {
+    const saving = gate()
+    const server = serve({ models: [balanced()] })
+    server.hold = (method) => (method === 'PATCH' ? saving.promise : undefined)
+    const { router } = renderModels('/models/m1')
+    await loaded()
+    const open = await editStoredCard()
+    await userEvent.type(within(open).getByRole('textbox', { name: /^name$/i }), 'y')
+    await userEvent.click(within(open).getByRole('button', { name: /save deployment/i }))
+    await nav(router, '/models')
+    // The session ends, so the guard lets the next navigation through.
+    localStorage.removeItem(LOCAL_STORAGE_KEY)
+    await nav(router, '/elsewhere')
+    localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_test')
+    const rejections = catchRejections()
+    try {
+      saving.release()
+      await flush()
+      await flush()
+      expect(rejections.caught).not.toHaveBeenCalled()
+      expect(router.state.location.pathname).toBe('/elsewhere')
+    } finally {
+      rejections.restore()
+    }
+  })
+})
+
+describe('7: a success handler that throws', () => {
+  it('still releases the save lock', async () => {
+    const rejections = catchRejections()
+    try {
+      serve({ models: [balanced()] })
+      renderModels('/models/m1')
+      await loaded()
+      await userEvent.type(nameBox(), 'x')
+      const open = await editStoredCard()
+      await userEvent.type(within(open).getByRole('textbox', { name: /^name$/i }), 'y')
+      vi.spyOn(crypto, 'randomUUID').mockImplementation(() => {
+        throw new Error('toast failed')
+      })
+      await userEvent.click(within(open).getByRole('button', { name: /save deployment/i }))
+      await waitFor(() => expect(saveButton()).toBeEnabled())
+      await waitFor(() => expect(rejections.caught).toHaveBeenCalled())
+    } finally {
+      rejections.restore()
+    }
   })
 })

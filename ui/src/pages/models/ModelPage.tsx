@@ -26,7 +26,7 @@ import { HealthBadge } from './HealthBadge'
 import { modelHealth } from './health'
 import {
   buildPatch,
-  endpointChanged,
+  buildSave,
   errorCounts,
   isLoadBalanced,
   isPatternEntry,
@@ -41,7 +41,7 @@ import { ModelPageLayout, SaveBar } from './ModelPageLayout'
 import { ModelSections } from './ModelSections'
 import { providerLabels, typeBadgeVariant, typeLabels } from './options'
 import { SavedDeployments } from './SavedDeployments'
-import { isCardEdited, NEW_CARD, openCard, refreshCard, type OpenCard, type OpenCards } from './savedDeployments'
+import { isCardEdited, NEW_CARD, openCard, type OpenCard, type OpenCards } from './savedDeployments'
 import { TEST_FIELDS, useConnectionTest } from './useConnectionTest'
 import { useHealthByName } from './useHealthByName'
 
@@ -64,32 +64,32 @@ interface Draft {
   /** The model the form's changes are computed against. */
   base: ModelResponse
   values: ModelFormValues
-  /** A typed key was dropped because the endpoint changed on the server. */
-  keyCleared?: boolean
 }
 
-function ModelEditor({ model, lost, refetch }: { model: ModelResponse; lost: Lost; refetch: () => void }) {
+interface ModelEditorProps {
+  model: ModelResponse
+  lost: Lost
+  /** Fetches the model again; undefined when that fails. */
+  reload: () => Promise<ModelResponse | undefined>
+}
+
+/** Owner of the save lock for the model form; deployment cards use their keys. */
+const MODEL_SAVE = 'model'
+
+function ModelEditor({ model, lost, reload }: ModelEditorProps) {
   const [draft, setDraft] = useState<Draft>(() => ({ seen: model, base: model, values: valuesFromModel(model) }))
   // A refetch updates every field the user has not touched and leaves the others.
-  const location = useLocation()
-  const [cards, setCards] = useState<OpenCards>(() => initialCards(model, location.state))
   if (model !== draft.seen) {
-    const merged = mergeValues(draft.values, valuesFromModel(draft.base), valuesFromModel(model))
-    // A typed key must not be saved for an endpoint the user has not seen.
-    const dropKey = draft.values.apiKey !== '' && endpointChanged(draft.base, model)
-    if (dropKey) merged.apiKey = ''
-    setDraft({ seen: model, base: model, values: merged, keyCleared: draft.keyCleared || dropKey })
-    setCards(
-      Object.fromEntries(
-        Object.entries(cards).map(([key, card]) => {
-          const fresh = model.deployments?.find((d) => d.id === key)
-          return [key, fresh ? refreshCard(card, fresh) : card]
-        }),
-      ),
-    )
+    setDraft({
+      seen: model,
+      base: model,
+      values: mergeValues(draft.values, valuesFromModel(draft.base), valuesFromModel(model)),
+    })
   }
   const { base, values } = draft
 
+  const location = useLocation()
+  const [cards, setCards] = useState<OpenCards>(() => initialCards(model, location.state))
   const [attempted, setAttempted] = useState(false)
   const [jump, setJump] = useState(0)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -103,38 +103,57 @@ function ModelEditor({ model, lost, refetch }: { model: ModelResponse; lost: Los
   const navigate = useNavigate()
   const test = useConnectionTest()
 
-  // One save at a time, model or deployment. The ref also stops a double click
-  // that arrives before the button is disabled.
+  // One save at a time, model or deployment: MODEL_SAVE or the key of a card.
+  // The ref also stops a double click that arrives before anything is disabled.
+  const [saving, setSaving] = useState<string | null>(null)
   const savingRef = useRef(false)
-  const [cardSaving, setCardSaving] = useState(false)
 
   const readOnly = model.source !== 'api'
   const loadBalanced = isLoadBalanced(base)
   const changes = Object.keys(buildPatch(values, base)).length
   const cardsEdited = Object.values(cards).some(isCardEdited)
-  const guard = useUnsavedChanges(changes > 0 || cardsEdited, updateModel.isPending || cardSaving)
+  const guard = useUnsavedChanges(changes > 0 || cardsEdited, saving !== null)
   // Read when a save ends, for what is still unsaved then.
   const latest = useRef({ cards, changes })
   useEffect(() => {
     latest.current = { cards, changes }
   }, [cards, changes])
 
-  function startCardSave(): boolean {
-    if (savingRef.current) return false
+  /** Runs one save under the lock, which is released whatever the handlers do. */
+  async function runSave<T>(
+    owner: string,
+    request: () => Promise<T>,
+    onSaved: (result: T) => void | Promise<void>,
+    onFailed: (err: unknown) => void,
+  ) {
+    if (savingRef.current) return
     savingRef.current = true
-    setCardSaving(true)
-    return true
+    setSaving(owner)
+    try {
+      let result: T
+      try {
+        result = await request()
+      } catch (err) {
+        onFailed(err)
+        return
+      }
+      await onSaved(result)
+    } finally {
+      savingRef.current = false
+      setSaving(null)
+    }
   }
 
-  function endCardSave(key: string, succeeded: boolean) {
-    savingRef.current = false
-    setCardSaving(false)
-    const others = Object.entries(latest.current.cards).some(([k, card]) => k !== key && isCardEdited(card))
-    if (succeeded && latest.current.changes === 0 && !others) guard.saved()
+  /** Lets a waiting navigation go on when the finished save left nothing unsaved. */
+  function goOnIfNothingUnsaved(owner: string) {
+    const { cards: open, changes: unsaved } = latest.current
+    if (owner !== MODEL_SAVE && unsaved > 0) return
+    if (Object.entries(open).some(([key, card]) => key !== owner && isCardEdited(card))) return
+    guard.saved()
   }
 
   const errors = attempted ? validateEdit(values, base) : test.errors
-  const disabled = readOnly || updateModel.isPending
+  const disabled = readOnly || saving === MODEL_SAVE
   const health = modelHealth(model, healthByName)
 
   const set: SetModelValue = (field, value) => {
@@ -157,40 +176,31 @@ function ModelEditor({ model, lost, refetch }: { model: ModelResponse; lost: Los
       setJump((n) => n + 1)
       return
     }
-    if (savingRef.current) return
-    savingRef.current = true
-    const cacheBefore = queryClient.getQueryData(modelQueryKey(base.id))
-    updateModel.mutate(
-      { modelId: base.id, params: buildPatch(values, base) },
-      {
-        onSuccess: (updated) => {
+    void runSave(
+      MODEL_SAVE,
+      () => updateModel.mutateAsync({ modelId: base.id, params: buildSave(values, base) }),
+      async (updated) => {
+        // Form and cache take the same state: a fresh fetch, or else the response.
+        let saved = await reload()
+        if (!saved) {
           // The response carries no deployments, so the known ones are kept.
-          // A refetch that arrived meanwhile is newer than this response.
-          queryClient.setQueryData<ModelResponse>(modelQueryKey(updated.id), (current) =>
-            current && current === cacheBefore ? { ...updated, deployments: current.deployments } : current,
-          )
-          setDraft((d) => {
-            const saved = { ...updated, deployments: d.base.deployments }
-            return { seen: d.seen, base: saved, values: valuesFromModel(saved) }
-          })
-          setAttempted(false)
-          toast({ variant: 'success', message: 'Model updated' })
-          // With an edited deployment card there is still something to lose.
-          if (!Object.values(latest.current.cards).some(isCardEdited)) guard.saved()
-        },
-        onError: (err) => {
-          toast({ variant: 'error', message: err instanceof Error ? err.message : 'Update failed' })
-          refetch()
-        },
-        onSettled: () => {
-          savingRef.current = false
-        },
+          saved = { ...updated, deployments: model.deployments }
+          queryClient.setQueryData(modelQueryKey(updated.id), saved)
+        }
+        setDraft({ seen: saved, base: saved, values: valuesFromModel(saved) })
+        setAttempted(false)
+        goOnIfNothingUnsaved(MODEL_SAVE)
+        toast({ variant: 'success', message: 'Model updated' })
+      },
+      (err) => {
+        toast({ variant: 'error', message: err instanceof Error ? err.message : 'Update failed' })
+        void reload()
       },
     )
   }
 
   function handleDiscard() {
-    setDraft((d) => ({ ...d, values: valuesFromModel(d.base), keyCleared: false }))
+    setDraft((d) => ({ ...d, values: valuesFromModel(d.base) }))
     setAttempted(false)
     test.reset()
   }
@@ -294,10 +304,10 @@ function ModelEditor({ model, lost, refetch }: { model: ModelResponse; lost: Los
         <>
           {!readOnly && changes > 0 && (
             <SaveBar>
-              <Button onClick={handleSave} loading={updateModel.isPending} disabled={lost !== null || cardSaving}>
+              <Button onClick={handleSave} loading={saving === MODEL_SAVE} disabled={lost !== null || saving !== null}>
                 Save Changes
               </Button>
-              <Button variant="secondary" onClick={handleDiscard} disabled={updateModel.isPending}>
+              <Button variant="secondary" onClick={handleDiscard} disabled={saving === MODEL_SAVE}>
                 Discard
               </Button>
               <span className="text-sm text-text-tertiary">Unsaved changes ({changes})</span>
@@ -326,13 +336,21 @@ function ModelEditor({ model, lost, refetch }: { model: ModelResponse; lost: Los
         disabled={disabled}
         readOnly={readOnly}
         test={test}
-        keyCleared={draft.keyCleared}
         onPickTestModel={(id) => setDraft((d) => ({ ...d, values: { ...d.values, name: id } }))}
         deployments={
           <SavedDeployments model={model} cards={cards} onCardChange={setCard} readOnly={readOnly || lost !== null}
-            saveBlocked={updateModel.isPending || cardSaving}
-            onSaveStart={startCardSave}
-            onSaveEnd={endCardSave}
+            saving={saving}
+            onSave={(key, request, onSaved, onFailed) =>
+              void runSave(
+                key,
+                request,
+                () => {
+                  onSaved()
+                  goOnIfNothingUnsaved(key)
+                },
+                onFailed,
+              )
+            }
           />
         }
         health={
@@ -367,7 +385,11 @@ function ModelLoader({ modelId }: { modelId: string }) {
 
   if (model) {
     const lost: Lost = status === 404 ? 'deleted' : status === 403 ? 'forbidden' : null
-    return <ModelEditor model={model} lost={lost} refetch={() => void refetch()} />
+    const reload = async () => {
+      const result = await refetch()
+      return result.isError ? undefined : result.data
+    }
+    return <ModelEditor model={model} lost={lost} reload={reload} />
   }
   if (status === 403) return <Unavailable message="You do not have permission to view this model." />
   if (status === 404 || data) return <Unavailable message="Model not found. It may have been deleted." />

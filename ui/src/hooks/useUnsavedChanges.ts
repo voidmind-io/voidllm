@@ -133,7 +133,17 @@ export function useUnsavedChanges(
     return () => window.removeEventListener('beforeunload', warn)
   }, [holds])
 
+  // A save can end after the form is gone. It must not move the user then.
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
   const saved = useCallback(() => {
+    if (!mounted.current) return
     if (goOn.current) leave()
     else if (asking.current) goWhenRecorded.current = true
     else passing.current = true
