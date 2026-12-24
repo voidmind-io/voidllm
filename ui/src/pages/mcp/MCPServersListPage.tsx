@@ -1,0 +1,275 @@
+import { useMemo, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { Badge } from '../../components/ui/Badge'
+import { Button } from '../../components/ui/Button'
+import { ConfirmDialog } from '../../components/ui/Dialog'
+import { PageHeader } from '../../components/ui/PageHeader'
+import { StatCard } from '../../components/ui/StatCard'
+import { Table } from '../../components/ui/Table'
+import type { Column } from '../../components/ui/Table'
+import { Toggle } from '../../components/ui/Toggle'
+import { useMCPServerHealth } from '../../hooks/useMCPServerHealth'
+import { CODE_MODE_OFF_MESSAGE, useCodeModeState, useDeleteMCPServer } from '../../hooks/useMCPServers'
+import type { MCPServerResponse } from '../../hooks/useMCPServers'
+import { useToast } from '../../hooks/useToast'
+import { HealthIndicator } from './HealthIndicator'
+import { IconActivity, IconHealthDot, IconPauseCircle, IconPencil, IconPlug, IconServer, IconTrash } from './icons'
+import { authBadgeVariant, authLabel, scopeBadgeVariant, scopeLabel, sourceBadgeVariant, sourceLabel } from './labels'
+import { serverPath } from './paths'
+import { OAuthUserRowStatus } from './SignIn'
+import { isStoredThroughApi, useMCPServerRights, useVisibleMCPServers } from './useMCPServerAccess'
+import { useOAuthCallbackNotice } from './useOAuthCallbackNotice'
+import { useServerActions } from './useServerActions'
+
+export default function MCPServersListPage() {
+  const [deleteServerId, setDeleteServerId] = useState<string | null>(null)
+  const { canCreate, manages } = useMCPServerRights()
+  const { servers, isLoading } = useVisibleMCPServers()
+  const signInServer = useOAuthCallbackNotice()
+  const deleteServer = useDeleteMCPServer()
+  const actions = useServerActions()
+  const codeModeState = useCodeModeState()
+  const codeModeOff = codeModeState === 'off'
+  const { toast } = useToast()
+  const navigate = useNavigate()
+
+  const { data: healthData } = useMCPServerHealth()
+  const healthMap = useMemo(
+    () => new Map((healthData ?? []).map((h) => [h.server_id, h])),
+    [healthData],
+  )
+
+  const allServers = servers ?? []
+  const activeCount = allServers.filter((s) => s.is_active).length
+  const inactiveCount = allServers.length - activeCount
+  const healthyCount = allServers.filter((s) => healthMap.get(s.id)?.status === 'healthy').length
+  const signedIn = allServers.find((s) => s.id === signInServer)
+
+  const columns: Column<MCPServerResponse>[] = [
+    {
+      key: 'name',
+      header: 'Name',
+      render: (row) => (
+        <Link to={serverPath(row.id)} className="font-mono text-text-primary text-sm hover:text-accent hover:underline">
+          {row.name}
+        </Link>
+      ),
+    },
+    {
+      key: 'alias',
+      header: 'Alias',
+      render: (row) => (
+        <Badge variant="muted">{row.alias}</Badge>
+      ),
+    },
+    {
+      key: 'url',
+      header: 'URL',
+      render: (row) => (
+        <span
+          className="text-text-tertiary text-sm truncate max-w-[260px] block"
+          title={row.url}
+        >
+          {row.url}
+        </span>
+      ),
+    },
+    {
+      key: 'auth_type',
+      header: 'Auth',
+      render: (row) => (
+        <div className="flex flex-col items-start gap-1.5">
+          <Badge variant={authBadgeVariant(row.auth_type)}>
+            {authLabel(row.auth_type)}
+          </Badge>
+          {row.auth_type === 'oauth_user' && <OAuthUserRowStatus server={row} />}
+        </div>
+      ),
+    },
+    {
+      key: 'scope',
+      header: 'Scope',
+      render: (row) => (
+        <Badge variant={scopeBadgeVariant(row.scope)}>
+          {scopeLabel(row.scope)}
+        </Badge>
+      ),
+    },
+    {
+      key: 'source',
+      header: 'Source',
+      render: (row) => (
+        <Badge variant={sourceBadgeVariant(row.source)}>
+          {sourceLabel(row.source)}
+        </Badge>
+      ),
+    },
+    {
+      key: 'is_active',
+      header: 'Status',
+      render: (row) => (
+        <Toggle
+          aria-label={`Toggle ${row.name} active`}
+          checked={row.is_active}
+          onChange={(activate) => actions.setActive(row, activate)}
+          disabled={!isStoredThroughApi(row) || !manages(row) || actions.togglePending(row.id)}
+          size="sm"
+        />
+      ),
+    },
+    {
+      key: 'code_mode_enabled',
+      header: 'Code Mode',
+      render: (row) => (
+        <span title={codeModeOff ? CODE_MODE_OFF_MESSAGE : undefined}>
+          <Toggle
+            aria-label={`Toggle ${row.name} Code Mode`}
+            checked={row.code_mode_enabled}
+            onChange={(enabled) => actions.setCodeMode(row, enabled)}
+            disabled={!manages(row) || codeModeState !== 'on' || actions.codeModePending(row.id)}
+            size="sm"
+          />
+        </span>
+      ),
+    },
+    {
+      key: 'health',
+      header: 'Health',
+      render: (row) => <HealthIndicator health={healthMap.get(row.id)} />,
+    },
+    {
+      key: 'actions',
+      header: '',
+      align: 'right',
+      render: (row) => {
+        // yaml-sourced servers are managed via config file and cannot be
+        // edited or deleted through the Admin API.
+        const canModify = isStoredThroughApi(row) && manages(row)
+        return (
+          <div className="flex items-center justify-end gap-1">
+            <button
+              type="button"
+              onClick={() => actions.test(row)}
+              disabled={actions.testPending(row.id)}
+              title="Test connection"
+              aria-label="Test connection"
+              className="p-1.5 rounded-md text-text-tertiary hover:text-accent hover:bg-accent/10 transition-colors disabled:opacity-40"
+            >
+              <IconPlug />
+            </button>
+            {canModify && (
+              <>
+                <Link
+                  to={serverPath(row.id)}
+                  title="Edit server"
+                  aria-label="Edit server"
+                  className="p-1.5 rounded-md text-text-tertiary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
+                >
+                  <IconPencil />
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setDeleteServerId(row.id)}
+                  disabled={deleteServer.isPending && deleteServerId === row.id}
+                  title="Delete server"
+                  aria-label="Delete server"
+                  className="p-1.5 rounded-md text-text-tertiary hover:text-error hover:bg-error/10 transition-colors disabled:opacity-40"
+                >
+                  <IconTrash />
+                </button>
+              </>
+            )}
+          </div>
+        )
+      },
+    },
+  ]
+
+  function handleDelete() {
+    if (!deleteServerId) return
+    deleteServer.mutate(deleteServerId, {
+      onSuccess: () => {
+        toast({ variant: 'success', message: 'MCP server deleted' })
+        setDeleteServerId(null)
+      },
+      onError: (err) => {
+        toast({
+          variant: 'error',
+          message: err instanceof Error ? err.message : 'Failed to delete MCP server',
+        })
+        setDeleteServerId(null)
+      },
+    })
+  }
+
+  return (
+    <>
+      <PageHeader
+        title="MCP Servers"
+        description="Manage Model Context Protocol server connections"
+        actions={
+          canCreate ? (
+            <Button onClick={() => navigate('/mcp-servers/new')}>Add Server</Button>
+          ) : undefined
+        }
+      />
+
+      {signInServer && (
+        <p className="mb-4 text-sm">
+          <Link to={serverPath(signInServer)} className="text-accent hover:underline">
+            {signedIn ? `Open ${signedIn.name}` : 'Open the server you signed in to'}
+          </Link>
+        </p>
+      )}
+
+      {codeModeOff && (
+        <p className="mb-4 text-sm text-text-secondary">{CODE_MODE_OFF_MESSAGE}</p>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+        <StatCard
+          label="Total Servers"
+          value={isLoading ? '-' : allServers.length}
+          icon={<IconServer />}
+          iconColor="purple"
+        />
+        <StatCard
+          label="Active"
+          value={isLoading ? '-' : activeCount}
+          icon={<IconActivity />}
+          iconColor="green"
+        />
+        <StatCard
+          label="Inactive"
+          value={isLoading ? '-' : inactiveCount}
+          icon={<IconPauseCircle />}
+          iconColor="yellow"
+        />
+        <StatCard
+          label="Healthy"
+          value={healthData === undefined ? '-' : healthyCount}
+          icon={<IconHealthDot />}
+          iconColor="green"
+        />
+      </div>
+
+      <Table<MCPServerResponse>
+        columns={columns}
+        data={allServers}
+        keyExtractor={(row) => row.id}
+        loading={isLoading}
+        emptyMessage="No MCP servers configured"
+      />
+
+      <ConfirmDialog
+        open={deleteServerId !== null}
+        onClose={() => setDeleteServerId(null)}
+        onConfirm={handleDelete}
+        title="Delete MCP Server"
+        description="This MCP server will be permanently removed. Any integrations using this server will stop working."
+        confirmLabel="Delete"
+        loading={deleteServer.isPending}
+      />
+    </>
+  )
+}

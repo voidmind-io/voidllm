@@ -57,7 +57,7 @@ export function MCPOAuthDiscoveryInfo({ discovery, registration, requestedRegist
         </p>
       )}
       <InfoRow label="Redirect URI">
-        <span className="inline-flex items-center gap-2">
+        <span className="inline-flex flex-wrap items-center gap-2">
           <span className="font-mono text-xs">{discovery.redirect_uri}</span>
           <CopyButton text={discovery.redirect_uri} />
         </span>

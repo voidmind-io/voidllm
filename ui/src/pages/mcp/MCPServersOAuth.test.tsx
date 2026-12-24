@@ -1,15 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { Link, MemoryRouter, useLocation } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { ToastProvider } from '../hooks/useToast'
-import MCPServersPage from './MCPServersPage'
-import { ConnectedAccountsSection } from '../components/features/ConnectedAccountsSection'
-import { PersonalMCPServersAdmin } from '../components/features/PersonalMCPServersAdmin'
-import { PersonalMCPServersToggle } from '../components/features/PersonalMCPServersToggle'
-import { OAUTH_CALLBACK_MESSAGES } from '../lib/mcpOAuth'
-import type { OrgResponse } from '../hooks/useOrg'
+import { ToastProvider } from '../../hooks/useToast'
+import { openCreatePage, openServerPage, renderMCP, singleServer } from './testHarness'
+import { ConnectedAccountsSection } from '../../components/features/ConnectedAccountsSection'
+import { PersonalMCPServersAdmin } from '../../components/features/PersonalMCPServersAdmin'
+import { PersonalMCPServersToggle } from '../../components/features/PersonalMCPServersToggle'
+import { OAUTH_CALLBACK_MESSAGES } from '../../lib/mcpOAuth'
+import type { OrgResponse } from '../../hooks/useOrg'
 
 interface Route {
   match: (url: string, method: string) => boolean
@@ -27,7 +26,14 @@ function stubFetch(routes: Route[]) {
       const url = typeof input === 'string' ? input : input.toString()
       const method = (init?.method ?? 'GET').toUpperCase()
       calls.push({ url, method, body: init?.body as string | undefined })
-      const route = routes.find((r) => r.match(url, method))
+      const list = [
+        ...((routes.find((r) => r.match('/api/v1/orgs/org-1/mcp-servers', 'GET'))?.body as unknown[]) ?? []),
+        ...((routes.find((r) => r.match('/api/v1/me/mcp-servers', 'GET'))?.body as unknown[]) ?? []),
+      ]
+      const found = routes.find((r) => r.match(url, method))
+      // A server read by its id answers from the mocked list.
+      const one = found ? undefined : singleServer(method, url, list)
+      const route = one ? { match: () => true, body: one } : found
       const status = route?.status ?? 200
       return {
         ok: status < 400,
@@ -87,32 +93,8 @@ function baseRoutes(role: string, servers: unknown[], opts: { personal?: boolean
   ]
 }
 
-function LocationProbe() {
-  const loc = useLocation()
-  return <div data-testid="search">{loc.search}</div>
-}
-
 function renderPage(initialEntry = '/mcp-servers') {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  })
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[initialEntry]}>
-        <ToastProvider>
-          <MCPServersPage />
-          <LocationProbe />
-          <Link to="/mcp-servers?oauth=error&code=access_denied">again</Link>
-        </ToastProvider>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  )
-}
-
-async function openAddDialog() {
-  await userEvent.click(await screen.findByRole('button', { name: /add server/i }))
-  const heading = await screen.findByRole('heading', { name: /add mcp server/i })
-  return heading.closest('[role="dialog"]') as HTMLElement
+  return renderMCP(initialEntry)
 }
 
 /** Sets a field value directly; the dialog moves focus on re-renders, which can swallow typed keystrokes. */
@@ -128,7 +110,7 @@ describe('personal scope option', () => {
   it('offers "Only me" to org admins when personal servers are enabled', async () => {
     stubFetch(baseRoutes('org_admin', []))
     renderPage()
-    const dialog = await openAddDialog()
+    const dialog = await openCreatePage()
     await userEvent.click(within(dialog).getByRole('combobox', { name: /scope/i }))
     expect(await screen.findByRole('option', { name: 'Only me' })).toBeInTheDocument()
   })
@@ -137,7 +119,7 @@ describe('personal scope option', () => {
     stubFetch(baseRoutes('org_admin', [], { personal: false }))
     renderPage()
     await waitFor(() => expect(calls.some((c) => c.url.endsWith('/api/v1/me'))).toBe(true))
-    const dialog = await openAddDialog()
+    const dialog = await openCreatePage()
     await userEvent.click(within(dialog).getByRole('combobox', { name: /scope/i }))
     await screen.findByRole('option', { name: 'Organization' })
     expect(screen.queryByRole('option', { name: 'Only me' })).not.toBeInTheDocument()
@@ -149,7 +131,7 @@ describe('personal scope option', () => {
       { match: (u, m) => u.endsWith('/me/mcp-servers') && m === 'POST', status: 201, body: server() },
     ])
     renderPage()
-    const dialog = await openAddDialog()
+    const dialog = await openCreatePage()
     setField(within(dialog).getByRole('textbox', { name: /^name$/i }), 'Notes')
     setField(within(dialog).getByRole('textbox', { name: /alias/i }), 'notes')
     setField(within(dialog).getByRole('textbox', { name: /^url$/i }), 'https://notes.example.com/mcp')
@@ -180,7 +162,7 @@ describe('shared oauth_user license gate', () => {
   async function openAs(features: string[], role = 'org_admin') {
     stubFetch(baseRoutes(role, [], { features }))
     renderPage()
-    const dialog = await openAddDialog()
+    const dialog = await openCreatePage()
     await waitFor(() => expect(calls.some((c) => c.url.endsWith('/license'))).toBe(true))
     return dialog
   }
@@ -208,7 +190,7 @@ describe('shared oauth_user license gate', () => {
 
 describe('oauth_user check', () => {
   async function openCheck() {
-    const dialog = await openAddDialog()
+    const dialog = await openCreatePage()
     setField(within(dialog).getByRole('textbox', { name: /^url$/i }), 'https://notes.example.com/mcp')
     await userEvent.click(within(dialog).getByRole('tab', { name: /sign in with oauth/i }))
     return dialog
@@ -446,8 +428,7 @@ describe('edit oauth_user server', () => {
       { match: (u, m) => u.endsWith('/oauth/discover') && m === 'POST', body: { issuer: 'i', scopes: '', client_mode: 'dcr', redirect_uri: 'https://x/cb' } },
     ])
     renderPage()
-    await userEvent.click(await screen.findByTitle('Edit server'))
-    const dialog = (await screen.findByRole('heading', { name: /edit mcp server/i })).closest('[role="dialog"]') as HTMLElement
+    const dialog = await openServerPage('Notes MCP')
     await userEvent.click(within(dialog).getByRole('button', { name: /advanced/i }))
     return dialog
   }
@@ -498,8 +479,7 @@ describe('last small round', () => {
   it('disables the client reset while the form has other unsaved changes', async () => {
     stubFetch([...baseRoutes('member', [], { mine: [manual] }), conn('not_connected')])
     renderPage()
-    await userEvent.click(await screen.findByTitle('Edit server'))
-    const dialog = (await screen.findByRole('heading', { name: /edit mcp server/i })).closest('[role="dialog"]') as HTMLElement
+    const dialog = await openServerPage('Notes MCP')
     await userEvent.click(within(dialog).getByRole('button', { name: /advanced/i }))
     const reset = within(dialog).getByRole('button', { name: /use automatic client registration/i })
     expect(reset).toBeEnabled()
@@ -517,13 +497,12 @@ describe('last small round', () => {
       { match: (u, m) => u.endsWith('/oauth/discover') && m === 'POST', body: { issuer: 'i', scopes: '', client_mode: 'manual', redirect_uri: 'https://x/cb' } },
     ])
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: /expand row/i }))
+    await openServerPage('Notes MCP')
     await userEvent.click(await screen.findByRole('button', { name: 'Rediscover' }))
     await screen.findByText('Discovery updated')
     expect(timeout).toHaveBeenCalledWith(65_000)
     timeout.mockClear()
-    await userEvent.click(screen.getByTitle('Edit server'))
-    const dialog = (await screen.findByRole('heading', { name: /edit mcp server/i })).closest('[role="dialog"]') as HTMLElement
+    const dialog = document.body
     setField(within(dialog).getByRole('textbox', { name: /^name$/i }), 'Notes MCP 2')
     await userEvent.click(within(dialog).getByRole('button', { name: /save changes/i }))
     await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true))
@@ -538,7 +517,7 @@ describe('last small round', () => {
       { match: (u, m) => u.endsWith('/srv-1') && m === 'PATCH', body: plain },
     ])
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: /expand row/i }))
+    await openServerPage('Notes MCP')
     const toolCalls = () => calls.filter((c) => c.url.endsWith('/srv-1/tools')).length
     await waitFor(() => expect(toolCalls()).toBe(1))
     await userEvent.click(screen.getByRole('switch', { name: 'Toggle Notes MCP Code Mode' }))
@@ -548,7 +527,7 @@ describe('last small round', () => {
   it('disables Rediscover on an inactive server', async () => {
     stubFetch([...baseRoutes('member', [], { mine: [server({ is_active: false })] }), conn('not_connected')])
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: /expand row/i }))
+    await openServerPage('Notes MCP')
     expect(await screen.findByRole('button', { name: 'Rediscover' })).toBeDisabled()
   })
 
@@ -569,7 +548,7 @@ describe('Rediscover', () => {
       { match: (u, m) => u.endsWith('/oauth/discover') && m === 'POST', ...discover },
     ])
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: /expand row/i }))
+    await openServerPage('Notes MCP')
     await userEvent.click(await screen.findByRole('button', { name: 'Rediscover' }))
   }
 
@@ -605,7 +584,7 @@ describe('shared oauth_user server without Pro', () => {
     const connect = await screen.findByRole('button', { name: 'Connect' })
     expect(connect).toBeDisabled()
     expect(screen.getAllByText('Requires Pro').length).toBeGreaterThan(0)
-    await userEvent.click(screen.getByRole('button', { name: /expand row/i }))
+    await openServerPage('Notes MCP')
     expect(await screen.findByRole('button', { name: 'Rediscover' })).toBeDisabled()
   })
 })
@@ -619,7 +598,7 @@ describe('create dialog behaviour', () => {
   it('resets the auth type when switching to a shared scope without Pro', async () => {
     stubFetch(baseRoutes('org_admin', []))
     renderPage()
-    const dialog = await openAddDialog()
+    const dialog = await openCreatePage()
     await pick(dialog, /scope/i, 'Only me')
     await userEvent.click(within(dialog).getByRole('tab', { name: /sign in with oauth/i }))
     expect(within(dialog).getByRole('tab', { name: /sign in with oauth/i })).toHaveAttribute('aria-selected', 'true')
@@ -635,7 +614,7 @@ describe('create dialog behaviour', () => {
       { match: (u) => u.endsWith('/license'), body: { edition: 'community', valid: true, features: [] } },
     ])
     renderPage()
-    const dialog = await openAddDialog()
+    const dialog = await openCreatePage()
     await userEvent.click(within(dialog).getByRole('combobox', { name: /scope/i }))
     await screen.findByRole('option', { name: 'Global' })
     expect(screen.queryByRole('option', { name: 'Only me' })).not.toBeInTheDocument()
@@ -647,7 +626,7 @@ describe('create dialog behaviour', () => {
       { match: (u, m) => u.endsWith('/mcp-servers/oauth-check') && m === 'POST', body: { issuer: 'https://auth.example.com', scopes: 'r', client_mode: 'dcr', redirect_uri: 'https://x/cb' } },
     ])
     renderPage()
-    const dialog = await openAddDialog()
+    const dialog = await openCreatePage()
     const url = within(dialog).getByRole('textbox', { name: /^url$/i })
     setField(url, 'https://a.example.com/mcp')
     await userEvent.click(within(dialog).getByRole('tab', { name: /sign in with oauth/i }))
@@ -819,7 +798,7 @@ describe('client registration choice', () => {
     // The page settles once the org's servers were requested; the dialog form resets before that.
     await waitFor(() => expect(calls.some((c) => c.url.includes('/orgs/org-1/mcp-servers'))).toBe(true))
     await screen.findByText(/no mcp servers configured/i)
-    const dialog = await openAddDialog()
+    const dialog = await openCreatePage()
     // Set directly: the dialog moves focus on re-renders, which can swallow typed keystrokes.
     fireEvent.change(within(dialog).getByRole('textbox', { name: /^name$/i }), { target: { value: 'Notes' } })
     fireEvent.change(within(dialog).getByRole('textbox', { name: /^alias$/i }), { target: { value: 'notes' } })
@@ -897,8 +876,7 @@ describe('client registration choice', () => {
       { match: (u, m) => u.endsWith('/srv-1') && m === 'PATCH', body: srv },
     ])
     renderPage()
-    await userEvent.click(await screen.findByTitle('Edit server'))
-    const dialog = (await screen.findByRole('heading', { name: /edit mcp server/i })).closest('[role="dialog"]') as HTMLElement
+    const dialog = await openServerPage('Notes MCP')
     await userEvent.click(within(dialog).getByRole('button', { name: /advanced/i }))
     return dialog
   }
@@ -996,7 +974,7 @@ describe('client registration choice', () => {
     renderPage()
     await waitFor(() => expect(calls.some((c) => c.url.includes('/orgs/org-1/mcp-servers'))).toBe(true))
     await screen.findByText(/no mcp servers configured/i)
-    const dialog = await openAddDialog()
+    const dialog = await openCreatePage()
     fireEvent.change(within(dialog).getByRole('textbox', { name: /^url$/i }), { target: { value: 'https://notes.example.com/mcp' } })
     await userEvent.click(within(dialog).getByRole('tab', { name: /sign in with oauth/i }))
     await userEvent.click(within(dialog).getByRole('button', { name: /check server/i }))
@@ -1037,13 +1015,13 @@ describe('client registration choice', () => {
     expect(await screen.findByText(/client registration changed, run discovery again/i)).toBeInTheDocument()
   })
 
-  it('shows the stored registration in the expanded row', async () => {
+  it('shows the stored registration on the server page', async () => {
     stubFetch([
       ...baseRoutes('member', [], { mine: [server({ oauth_client_registration: 'dcr' })] }),
       { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'not_connected' } },
     ])
     renderPage()
-    await userEvent.click(await screen.findByRole('button', { name: /expand row/i }))
+    await openServerPage('Notes MCP')
     const info = await screen.findByTestId('oauth-discovery')
     expect(info).toHaveTextContent(/client registration/i)
     expect(info).toHaveTextContent('Dynamic registration')

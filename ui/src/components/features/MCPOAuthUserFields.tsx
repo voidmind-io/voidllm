@@ -63,6 +63,8 @@ export function MCPOAuthUserFields({
   resetDisabled,
 }: MCPOAuthUserFieldsProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  // An error in the collapsed section must not stay hidden.
+  const showAdvanced = advancedOpen || !!clientIdError
   const [result, setResult] = useState<{ key: string; discovery: MCPOAuthDiscovery } | null>(null)
   const [checkError, setCheckError] = useState<{ key: string; message: string; issuer?: string; redirectUri?: string } | null>(null)
   // A check result only holds for the exact inputs it was run with.
@@ -137,13 +139,13 @@ export function MCPOAuthUserFields({
       <div>
         <button
           type="button"
-          onClick={() => setAdvancedOpen((v) => !v)}
-          aria-expanded={advancedOpen}
+          onClick={() => setAdvancedOpen(!showAdvanced)}
+          aria-expanded={showAdvanced}
           className="text-xs font-medium text-text-secondary hover:text-text-primary transition-colors"
         >
-          {advancedOpen ? 'Hide advanced' : 'Advanced'}
+          {showAdvanced ? 'Hide advanced' : 'Advanced'}
         </button>
-        {advancedOpen && (
+        {showAdvanced && (
           <div className="mt-3 space-y-4">
             <div>
               <Select
@@ -180,6 +182,7 @@ export function MCPOAuthUserFields({
             <Input
               label="Client Secret"
               type="password"
+              autoComplete="new-password"
               value={clientSecret}
               onChange={(e) => onClientSecretChange(e.target.value)}
               placeholder={secretStored ? 'Leave empty to keep current' : 'Encrypted at rest, never shown again'}

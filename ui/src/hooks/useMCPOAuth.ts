@@ -147,9 +147,10 @@ export function useDiscoverMCPServerOAuth() {
 }
 
 /** Creates a personal server owned by the caller. */
-export function useCreatePersonalMCPServer() {
+export function useCreatePersonalMCPServer({ networkMode }: { networkMode?: 'always' } = {}) {
   const queryClient = useQueryClient()
   return useMutation({
+    networkMode,
     mutationFn: ({ params, timeoutMs }: { params: object; timeoutMs?: number }) =>
       apiClient<MCPServerResponse>('/me/mcp-servers', {
         method: 'POST',
