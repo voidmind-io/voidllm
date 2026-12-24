@@ -29,6 +29,8 @@ export interface Caller {
   noOrg?: boolean
   personal?: boolean
   teams?: { team_id: string; name: string; role: 'team_admin' | 'member' }[]
+  /** The team the caller's key is bound to; a browser session is bound to none. */
+  keyTeam?: string
 }
 
 export const orgAdmin: Caller = { role: 'org_admin' }
@@ -86,6 +88,12 @@ function modifies(c: Caller, s: MCPServerResponse): boolean {
   if (s.scope === 'global') return isSystemAdmin(c)
   if (s.scope === 'org') return isOrgAdmin(c)
   return isOrgAdmin(c) || teamRole(c, s) === 'team_admin'
+}
+
+/** Who may connect an account to a team server. */
+function reachesTeamServer(c: Caller, s: MCPServerResponse): boolean {
+  if (isOrgAdmin(c)) return true
+  return c.keyTeam ? c.keyTeam === s.team_id : teamRole(c, s) !== undefined
 }
 
 /** The server as the caller receives it. */
@@ -188,12 +196,36 @@ export function serve(initial: Omit<Backend, 'writes'>): Backend {
       const more = to < teams.length
       return reply(200, { data: teams.slice(from, to), has_more: more, next_cursor: more ? teams[to - 1].id : undefined })
     }
+    const connected = (backend.connection ?? 'not_connected') !== 'not_connected'
+    if (path === '/me/mcp-connections') {
+      // Own connections stay listed also after access to the server has ended.
+      const own = connected ? backend.servers.filter((s) => s.auth_type === 'oauth_user') : []
+      return reply(
+        200,
+        own.map((s) => ({
+          server_id: s.id,
+          name: s.name,
+          alias: s.alias,
+          scope: s.scope,
+          is_active: s.is_active,
+          status: backend.connection,
+        })),
+      )
+    }
     const signIn = /^\/mcp-servers\/([^/]+)\/oauth\/connection$/.exec(path)
     if (signIn) {
       const ungranted = backend.noGrant && !isSystemAdmin(caller)
-      // A session key is bound to no team, so team servers are for org admins only.
       const server = backend.servers.find((s) => s.id === signIn[1])
-      if (!server || (server.scope === 'team' && !isOrgAdmin(caller)) || (server.scope === 'global' && ungranted)) {
+      // The own connection can be removed whatever access is left.
+      if (server && method === 'DELETE' && connected) {
+        backend.connection = 'not_connected'
+        return reply(204, undefined)
+      }
+      if (
+        !server ||
+        (server.scope === 'team' && !reachesTeamServer(caller, server)) ||
+        (server.scope === 'global' && ungranted)
+      ) {
         return refuse(404, 'not_found', 'MCP server not found')
       }
       if (backend.connectionFails) return refuse(500)

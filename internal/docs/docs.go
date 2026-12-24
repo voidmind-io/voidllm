@@ -1235,7 +1235,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Starts the OAuth authorization of the calling user for a server with auth type oauth_user and returns the authorization URL. Requires a user key.",
+                "description": "Starts the OAuth authorization of the calling user for a server with auth type oauth_user and returns the authorization URL. Requires a user key. A team server is open to the members of its team (a key bound to a team: that team only) and to org admins.",
                 "produces": [
                     "application/json"
                 ],
@@ -1305,7 +1305,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns whether the calling user has connected an account for a server with auth type oauth_user.",
+                "description": "Returns whether the calling user has connected an account for a server with auth type oauth_user. A team server is open to the members of its team (a key bound to a team: that team only) and to org admins.",
                 "produces": [
                     "application/json"
                 ],
@@ -1367,7 +1367,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Deletes the calling user's tokens for a server with auth type oauth_user and asks the authorization server to revoke them.",
+                "description": "Deletes the calling user's tokens for a server with auth type oauth_user and asks the authorization server to revoke them. A user who has a connection for the server can always remove it, also after losing access to the server and with a key bound to another team. Without a connection the answer is 404 for a caller who may not use the server.",
                 "tags": [
                     "mcp-servers"
                 ],
@@ -5173,7 +5173,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Removes a user from the organization by deleting their membership record.",
+                "description": "Removes a user from the organization by deleting their membership record. Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.",
                 "produces": [
                     "application/json"
                 ],
@@ -5215,6 +5215,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }

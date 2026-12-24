@@ -14,16 +14,17 @@ import (
 // Lock order. Every transaction that takes row locks on PostgreSQL takes them in
 // one global order, so none of them can deadlock with another:
 //
-//	organizations -> teams -> users -> org_memberships -> mcp_servers ->
-//	mcp_user_tokens / mcp_oauth_states / mcp_oauth_clients / mcp_server_tools
+//	organizations -> teams -> users -> org_memberships -> team_memberships ->
+//	mcp_servers -> mcp_user_tokens / mcp_oauth_states / mcp_oauth_clients / mcp_server_tools
 //
 // Writers that must not outlive a deletion lock what the deletion changes, FOR
 // SHARE: creating an MCP server its org, team and (personal server) the owner's
 // user and membership; starting a sign-in and storing a grant the server's org
-// and the org the sign-in was started from (in id order), the user and the
-// membership, then the server FOR UPDATE. Writing an SSO configuration locks
-// the org; writing a PII policy the org and, for a team policy, the team. Cached tools and registered clients
-// are written under the server row lock, only while the server is live.
+// and the org the sign-in was started from (in id order), for a team server the
+// team, then the user, the org and team memberships, and the server FOR UPDATE.
+// Writing an SSO configuration locks the org; writing a PII policy the org and,
+// for a team policy, the team. Cached tools and registered clients are written
+// under the server row lock, only while the server is live.
 //
 // A deletion changes the org, team or user row first, then locks in one
 // statement, in id order, every server it touches, those of the pending states
@@ -32,7 +33,8 @@ import (
 // the user FOR SHARE, then deletes the membership, so that it waits for a user
 // deletion instead of blocking it half way. A binding update locks the server
 // FOR UPDATE and then purges tokens, states and clients. Refresh writes touch
-// only the token row.
+// only the token row. No team is locked once an org membership is deleted: a
+// removal that finds a team joined since it took its team locks starts over.
 
 // MCP user token statuses stored in mcp_user_tokens.status.
 const (
@@ -102,33 +104,34 @@ func (d *DB) lockSharedUser(ctx context.Context, q Querier, userID string) error
 }
 
 // lockLiveMembership locks the membership of userID in orgID FOR SHARE on
-// PostgreSQL and returns ErrNotFound if there is none. The caller locks the
-// user row first.
-func (d *DB) lockLiveMembership(ctx context.Context, q Querier, userID, orgID string) error {
+// PostgreSQL and returns its role, or ErrNotFound if there is none. The caller
+// locks the user row first.
+func (d *DB) lockLiveMembership(ctx context.Context, q Querier, userID, orgID string) (string, error) {
 	p := d.dialect.Placeholder
-	query := "SELECT 1 FROM org_memberships WHERE user_id = " + p(1) + " AND org_id = " + p(2)
+	query := "SELECT role FROM org_memberships WHERE user_id = " + p(1) + " AND org_id = " + p(2)
 	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
 		query += " FOR SHARE"
 	}
-	var one int
-	if err := q.QueryRowContext(ctx, query, userID, orgID).Scan(&one); err != nil {
-		return translateError(err)
+	var role string
+	if err := q.QueryRowContext(ctx, query, userID, orgID).Scan(&role); err != nil {
+		return "", translateError(err)
 	}
-	return nil
+	return role, nil
 }
 
 // lockSignInAccess runs inside a transaction that writes sign-in state of
 // userID for serverID. It returns ErrNotFound unless the user still exists and
 // may still use the server: a member of the server's org, or for a global server
-// of signInOrgID, the org the sign-in was started from, when there is one. The
-// server's org and signInOrgID must both be live. System administrators need no
-// membership. It locks orgs, user and membership, and leaves the server row to
-// the caller.
+// of signInOrgID, the org the sign-in was started from, when there is one. For a
+// team server the team must be live and the user a member of it, unless the
+// user is an org admin of the org. The server's org and signInOrgID must both be
+// live. System administrators need no membership. It locks orgs, team, user and
+// memberships, and leaves the server row to the caller.
 func (d *DB) lockSignInAccess(ctx context.Context, q Querier, serverID, userID, signInOrgID string) error {
 	p := d.dialect.Placeholder
-	var serverOrg sql.NullString
+	var serverOrg, serverTeam sql.NullString
 	if err := q.QueryRowContext(ctx,
-		"SELECT org_id FROM mcp_servers WHERE id = "+p(1)+" AND deleted_at IS NULL", serverID).Scan(&serverOrg); err != nil {
+		"SELECT org_id, team_id FROM mcp_servers WHERE id = "+p(1)+" AND deleted_at IS NULL", serverID).Scan(&serverOrg, &serverTeam); err != nil {
 		return translateError(err)
 	}
 	orgID := signInOrgID
@@ -145,6 +148,11 @@ func (d *DB) lockSignInAccess(ctx context.Context, q Querier, serverID, userID, 
 			return err
 		}
 	}
+	if serverTeam.Valid {
+		if err := d.lockLiveParent(ctx, q, "teams", serverTeam.String); err != nil {
+			return err
+		}
+	}
 	if err := d.lockSharedUser(ctx, q, userID); err != nil {
 		return err
 	}
@@ -157,26 +165,60 @@ func (d *DB) lockSignInAccess(ctx context.Context, q Querier, serverID, userID, 
 	}
 	// A system administrator's membership is locked too when there is one, so
 	// that no state appears while a removal of it is running.
-	err := d.lockLiveMembership(ctx, q, userID, orgID)
-	if systemAdmin == 1 && errors.Is(err, ErrNotFound) {
+	role, err := d.lockLiveMembership(ctx, q, userID, orgID)
+	if systemAdmin == 1 && (err == nil || errors.Is(err, ErrNotFound)) {
 		return nil
 	}
-	return err
+	if err != nil || !serverTeam.Valid || role == "org_admin" {
+		return err
+	}
+	return d.lockTeamMembership(ctx, q, userID, serverTeam.String)
+}
+
+// lockTeamMembership locks the membership of userID in teamID FOR SHARE on
+// PostgreSQL and returns ErrNotFound if there is none. The caller locks the
+// team, user and org membership rows first.
+func (d *DB) lockTeamMembership(ctx context.Context, q Querier, userID, teamID string) error {
+	p := d.dialect.Placeholder
+	query := "SELECT 1 FROM team_memberships WHERE user_id = " + p(1) + " AND team_id = " + p(2)
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		query += " FOR SHARE"
+	}
+	var one int
+	if err := q.QueryRowContext(ctx, query, userID, teamID).Scan(&one); err != nil {
+		return translateError(err)
+	}
+	return nil
+}
+
+// CheckMCPSignInAccess reports whether userID may still sign in to serverID,
+// for a sign-in started from signInOrgID: it applies the rule UpsertMCPUserToken
+// enforces when the grant is stored, without writing anything. It returns
+// ErrNotFound when the user may not use the server.
+func (d *DB) CheckMCPSignInAccess(ctx context.Context, serverID, userID, signInOrgID string) error {
+	err := d.WithTx(ctx, func(q Querier) error {
+		return d.lockSignInAccess(ctx, q, serverID, userID, signInOrgID)
+	})
+	if err != nil {
+		return fmt.Errorf("check mcp sign-in access: %w", err)
+	}
+	return nil
 }
 
 // lockServerGeneration locks the server row FOR UPDATE on PostgreSQL and
-// returns its OAuth generation. It returns ErrNotFound for a missing or deleted
-// server. See the lock order below.
-func (d *DB) lockServerGeneration(ctx context.Context, q Querier, serverID string) (int64, error) {
-	query := "SELECT oauth_generation FROM mcp_servers WHERE id = " + d.dialect.Placeholder(1) + " AND deleted_at IS NULL"
+// returns its OAuth generation and whether it is active. It returns ErrNotFound
+// for a missing or deleted server. See the lock order below.
+func (d *DB) lockServerGeneration(ctx context.Context, q Querier, serverID string) (int64, bool, error) {
+	query := "SELECT oauth_generation, is_active FROM mcp_servers WHERE id = " + d.dialect.Placeholder(1) + " AND deleted_at IS NULL"
 	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
 		query += " FOR UPDATE"
 	}
 	var generation int64
-	if err := q.QueryRowContext(ctx, query, serverID).Scan(&generation); err != nil {
-		return 0, translateError(err)
+	var active int
+	if err := q.QueryRowContext(ctx, query, serverID).Scan(&generation, &active); err != nil {
+		return 0, false, translateError(err)
 	}
-	return generation, nil
+	return generation, active == 1, nil
 }
 
 // UpsertMCPUserToken stores the token set of (ServerID, UserID), replacing an
@@ -186,7 +228,8 @@ func (d *DB) lockServerGeneration(ctx context.Context, q Querier, serverID strin
 // never be followed by a grant issued under the old binding. It returns
 // ErrOAuthGenerationChanged otherwise. A replaced row keeps its id and advances
 // its version; a row created after a delete gets a new id. It returns
-// ErrNotFound when the user may no longer use the server, see lockSignInAccess.
+// ErrNotFound when the user may no longer use the server, see lockSignInAccess,
+// or the server has been deactivated.
 func (d *DB) UpsertMCPUserToken(ctx context.Context, t MCPUserToken, generation int64) error {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -217,12 +260,15 @@ func (d *DB) UpsertMCPUserToken(ctx context.Context, t MCPUserToken, generation 
 		if accessErr := d.lockSignInAccess(ctx, q, t.ServerID, t.UserID, t.SignInOrgID); accessErr != nil {
 			return accessErr
 		}
-		current, lockErr := d.lockServerGeneration(ctx, q, t.ServerID)
+		current, active, lockErr := d.lockServerGeneration(ctx, q, t.ServerID)
 		if lockErr != nil {
 			return lockErr
 		}
 		if current != generation {
 			return ErrOAuthGenerationChanged
+		}
+		if !active {
+			return ErrNotFound
 		}
 		_, execErr := q.ExecContext(ctx, query, id.String(), t.ServerID, t.UserID, t.AccessTokenEnc, t.RefreshTokenEnc,
 			tokenType, t.Scopes, t.ExpiresAt, t.Binding.Issuer, t.Binding.TokenURL, t.Binding.ClientID, t.Binding.Resource,
@@ -425,7 +471,8 @@ var ErrOAuthGenerationChanged = errors.New("mcp server oauth configuration chang
 // re-reads the server's OAuth generation and fails with
 // ErrOAuthGenerationChanged when it is not generation, so a state can never be
 // created after a binding change purged the server's states. It returns
-// ErrNotFound when the user may no longer use the server, see lockSignInAccess.
+// ErrNotFound when the user may no longer use the server, see lockSignInAccess,
+// or the server has been deactivated.
 func (d *DB) CreateMCPOAuthState(ctx context.Context, stateHash string, st MCPOAuthState, expiresAt time.Time, generation int64) (string, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -438,12 +485,15 @@ func (d *DB) CreateMCPOAuthState(ctx context.Context, stateHash string, st MCPOA
 		if accessErr := d.lockSignInAccess(ctx, q, st.ServerID, st.UserID, st.OrgID); accessErr != nil {
 			return accessErr
 		}
-		current, lockErr := d.lockServerGeneration(ctx, q, st.ServerID)
+		current, active, lockErr := d.lockServerGeneration(ctx, q, st.ServerID)
 		if lockErr != nil {
 			return lockErr
 		}
 		if current != generation {
 			return ErrOAuthGenerationChanged
+		}
+		if !active {
+			return ErrNotFound
 		}
 		_, execErr := q.ExecContext(ctx, insert, id.String(), stateHash, st.ServerID, st.UserID, st.OrgID, st.CodeVerifierEnc,
 			st.RedirectPath, FormatTimestamp(time.Now()), FormatTimestamp(expiresAt))
@@ -547,7 +597,7 @@ func (d *DB) RollBackMCPOAuthClient(ctx context.Context, created MCPOAuthClient,
 		// order above). The check that no server has the client installed is
 		// made under that lock, so an update installing it cannot slip in
 		// between.
-		_, lockErr := d.lockServerGeneration(ctx, q, created.ServerID)
+		_, _, lockErr := d.lockServerGeneration(ctx, q, created.ServerID)
 		if lockErr != nil && !errors.Is(lockErr, ErrNotFound) {
 			return lockErr
 		}
@@ -598,7 +648,7 @@ func (d *DB) UpsertMCPOAuthClient(ctx context.Context, c MCPOAuthClient) (string
 		" RETURNING id"
 	var rowID string
 	err = d.WithTx(ctx, func(q Querier) error {
-		if _, lockErr := d.lockServerGeneration(ctx, q, c.ServerID); lockErr != nil {
+		if _, _, lockErr := d.lockServerGeneration(ctx, q, c.ServerID); lockErr != nil {
 			return lockErr
 		}
 		return translateError(q.QueryRowContext(ctx, query, id.String(), c.ServerID, c.Issuer, c.ClientID, c.ClientSecretEnc,

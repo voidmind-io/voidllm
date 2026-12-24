@@ -27,6 +27,9 @@ var (
 	// ErrServerNotReady is returned when the server's OAuth configuration has
 	// not been discovered or has changed since.
 	ErrServerNotReady = errors.New("mcp server oauth configuration is not ready")
+	// ErrNoAccess is returned by Begin when the user's access to the server
+	// ended, or the server was deactivated, before the sign-in could be stored.
+	ErrNoAccess = errors.New("user may not sign in to this mcp server")
 	// ErrClientRegistrationChanged is returned by Begin when a server that
 	// chooses its client automatically would choose another one now (the
 	// client metadata document became public or stopped being public, or its
@@ -215,7 +218,10 @@ func (s *Service) Begin(ctx context.Context, server *db.MCPServer, userID, orgID
 		CodeVerifierEnc: enc,
 		RedirectPath:    redirectPath,
 	}, expires, server.OAuthGeneration); err != nil {
-		if errors.Is(err, db.ErrOAuthGenerationChanged) || errors.Is(err, db.ErrNotFound) {
+		if errors.Is(err, db.ErrNotFound) {
+			return nil, ErrNoAccess
+		}
+		if errors.Is(err, db.ErrOAuthGenerationChanged) {
 			return nil, fmt.Errorf("%w: the server changed while the sign-in was starting", ErrServerNotReady)
 		}
 		return nil, fmt.Errorf("store state: %w", err)
@@ -331,6 +337,16 @@ func (s *Service) Complete(ctx context.Context, p CallbackParams) *Completion {
 	}
 	if !secret.matches(server) {
 		return fail(CodeServerChanged)
+	}
+	// Access may have ended since the sign-in started. It is checked before the
+	// code is exchanged, and again in the transaction that stores the grant.
+	if err := s.db.CheckMCPSignInAccess(ctx, server.ID, st.UserID, st.OrgID); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return fail(CodeServerUnavailable)
+		}
+		s.log.LogAttrs(ctx, slog.LevelError, "mcp oauth: check sign-in access",
+			slog.String("server_id", server.ID), slog.String("error", err.Error()))
+		return fail(CodeInternal)
 	}
 
 	clientSecret, err := s.serverClientSecret(server)

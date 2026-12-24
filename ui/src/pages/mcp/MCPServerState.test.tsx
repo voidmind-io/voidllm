@@ -184,7 +184,7 @@ describe('tools that need a connected account', () => {
   })
 
   it.each<[string, Parameters<typeof serve>[0]]>([
-    ['a team member', { caller: member, servers: [server(team('team-1'))] }],
+    ['a member of another team, by the bound key', { caller: { ...member, keyTeam: 'team-2' }, servers: [server(team('team-1'))] }],
     ['an unlicensed shared server', { caller: orgAdmin, servers: [server()], noPro: true }],
   ])('offers neither Connect advice nor Refresh to %s', async (_, backend) => {
     serve({ ...backend, toolsNeedAccount: true })
