@@ -25,37 +25,30 @@ const (
 	// work then takes 8 times as long and quadratic work 64 times.
 	growth = 8
 	// maxGrowthRatio is the largest accepted ratio of the two times. Measured
-	// with -race, as CI runs, the linear code gives 8 to 10, and making a
-	// single step of a detector quadratic gives 21 to 65.
-	maxGrowthRatio = 16
+	// with -race on the combinations above judgedAbove, the linear code gives
+	// a median of 8 to 10 and at most 14 on an idle machine and 15 on a loaded
+	// one. Making a single step of a detector quadratic gives 31 to 79.
+	maxGrowthRatio = 21
 	// judgedAbove is the time the large input must take before the ratio
 	// says anything. Below it the two times can be a few milliseconds or less,
 	// where one scheduler time slice or GC pause decides the ratio. Quadratic
-	// work does not stay below it: with -race the large inputs that reach a
-	// step made quadratic took 1 s to 19 s, against 30 ms to 0.8 s for the
-	// linear code.
+	// work does not stay below it: with -race every large input that failed on
+	// a step made quadratic took more than 1 s.
 	judgedAbove = 50 * time.Millisecond
 	// detectRuns is how many runs a time is the minimum of.
 	detectRuns = 3
 )
 
-// detectTime returns the fastest of up to detectRuns runs of d over text. It
-// stops after the first run that takes at most enough: further runs could only
-// lower the minimum and would not change the verdict.
-func detectTime(t *testing.T, d Detector, text string, enough time.Duration) time.Duration {
+// detectTime returns how long calls consecutive runs of d over text take.
+func detectTime(t *testing.T, d Detector, text string, calls int) time.Duration {
 	t.Helper()
-	best := time.Duration(1<<63 - 1)
-	for range detectRuns {
-		start := time.Now()
+	start := time.Now()
+	for range calls {
 		if _, err := d.Find(text); err != nil {
 			t.Fatal(err)
 		}
-		best = min(best, time.Since(start))
-		if best <= enough {
-			break
-		}
 	}
-	return best
+	return time.Since(start)
 }
 
 // TestAdversarial_ManyMatchesStayFast catches quadratic behavior on inputs
@@ -63,7 +56,9 @@ func detectTime(t *testing.T, d Detector, text string, enough time.Duration) tim
 // the time for n units and fails when the large input is both slow enough to
 // be measurable (judgedAbove) and more than maxGrowthRatio times as slow as
 // the small one. A combination that stays below judgedAbove, such as the rules
-// detector on a text without any candidate, has done no quadratic work.
+// detector on a text without any candidate, either did not reach a step whose
+// cost grows with the number of matches or did too little work there to be
+// measured.
 //
 // The test is not parallel, so no other test of this package runs while it
 // measures.
@@ -75,23 +70,30 @@ func TestAdversarial_ManyMatchesStayFast(t *testing.T) {
 		unit string
 		n    int
 	}{
-		"emails":        {"a@b.co ", 16_000},
+		"emails":        {"a@b.co ", 12_000},
 		"emails+titles": {"a@b.co Mr Smith\n", 12_000},
-		"numbers":       {"10115 ", 20_000},
-		"ips":           {"8.8.8.8 ", 16_000},
+		"numbers":       {"10115 ", 12_000},
+		"ips":           {"8.8.8.8 ", 24_000},
 		"titles":        {"Dr ", 16_000},
 		"title mix":     {"Herr Dr. Prof. ", 8_000},
-		"cards":         {"4111 1111 1111 1111 ", 16_000},
+		"cards":         {"4111111111111111 ", 24_000},
 	}
 	for name, u := range units {
 		small := strings.Repeat(u.unit, u.n/growth)
 		large := strings.Repeat(u.unit, u.n)
 		for dn, d := range detectors {
-			// An enough of zero never stops early: the small time is the
-			// minimum of all runs.
-			ts := detectTime(t, d, small, 0)
+			// growth runs of the small input do as much linear work as one
+			// run of the large one, so both measurements last about equally
+			// long and get a like share of CPU time and garbage collection.
+			ts := detectTime(t, d, small, growth) / growth
 			limit := max(judgedAbove, maxGrowthRatio*ts)
-			if tl := detectTime(t, d, large, limit); tl > limit {
+			// The large time is the minimum of up to detectRuns runs. Once a
+			// run is within the limit, further ones cannot change the verdict.
+			tl := detectTime(t, d, large, 1)
+			for i := 1; i < detectRuns && tl > limit; i++ {
+				tl = min(tl, detectTime(t, d, large, 1))
+			}
+			if tl > limit {
 				t.Errorf("%s/%s: %dx the input took %.1fx the time (%v -> %v), want about %dx",
 					name, dn, growth, float64(tl)/float64(ts), ts, tl, growth)
 			}
