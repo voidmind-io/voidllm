@@ -1,7 +1,7 @@
 import React from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { LOCAL_STORAGE_KEY } from '../lib/constants'
@@ -301,7 +301,10 @@ describe.each(FORMS)('$name unsaved changes', ({ render: mount }) => {
   const WAITING = { name: 'Saving changes' }
 
   beforeEach(() => localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_x'))
-  afterEach(() => localStorage.clear())
+  afterEach(() => {
+    onlineManager.setOnline(true)
+    localStorage.clear()
+  })
 
   async function setup() {
     const utils = mount()
@@ -361,6 +364,17 @@ describe.each(FORMS)('$name unsaved changes', ({ render: mount }) => {
     expect(screen.getByText('Server said no')).toBeInTheDocument()
     expect(screen.queryByText('elsewhere')).not.toBeInTheDocument()
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toMatch(/ v2$/)
+  })
+
+  it('fails a save made offline instead of waiting for the network', async () => {
+    const { user, leave } = await setup()
+    await user.type(screen.getByLabelText('Name'), ' v2')
+    onlineManager.setOnline(false)
+    vi.mocked(fetch).mockRejectedValue(new TypeError('Failed to fetch'))
+    await user.click(screen.getByRole('button', { name: /save changes/i }))
+    expect(await screen.findByText('Failed to fetch')).toBeInTheDocument()
+    await leave()
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
   })
 
   it('keeps asking when a license refresh discards the only edit', async () => {

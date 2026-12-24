@@ -53,7 +53,7 @@ interface OrgSettingsFormProps {
 }
 
 function OrgSettingsForm({ org }: OrgSettingsFormProps) {
-  const updateOrg = useUpdateOrg(org.id)
+  const updateOrg = useUpdateOrg(org.id, { networkMode: 'always' })
   const { toast } = useToast()
 
   const [form, setForm] = useState<FormState>(() => formFromOrg(org))

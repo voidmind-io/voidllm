@@ -39,6 +39,10 @@ function Form() {
         guard.saved()
         void navigate('/other')
       })}
+      {step('Create here', () => {
+        guard.saved()
+        void navigate('/form?created=1')
+      })}
       <UnsavedChangesGuard guard={guard} />
     </form>
   )
@@ -230,6 +234,17 @@ describe('leaving an edited page', () => {
     expect(address()).toBe('/form#again')
   })
 
+  it('waits for no undo of a history entry the router cannot hold back', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await renderEdited()
+    await go('/other')
+    const listen = vi.spyOn(window, 'addEventListener')
+    window.location.hash = 'typed'
+    await settle()
+    expect(listen.mock.calls.filter(([type]) => type === 'popstate')).toEqual([])
+    listen.mockRestore()
+  })
+
   it('keeps asking when the edit goes away without a save', async () => {
     await renderEdited()
     await go('/other')
@@ -295,6 +310,25 @@ describe('leaving while a save runs', () => {
     await renderEdited()
     await click('Create')
     expect(screen.getByText('other page')).toBeInTheDocument()
+  })
+
+  it('passes only the one navigation right after saving', async () => {
+    await renderEdited()
+    await click('Create here')
+    await go('/other')
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+  })
+
+  it('goes on when the save returns before the blocked navigation is rendered', async () => {
+    await renderEdited()
+    await click('Start save')
+    // One act: nothing renders between the navigation and the response.
+    await act(async () => {
+      void router.navigate('/other')
+      screen.getByRole('button', { name: 'Save succeeds' }).click()
+    })
+    expect(screen.getByText('other page')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('guards the next edit after a save', async () => {
