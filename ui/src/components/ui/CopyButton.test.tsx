@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { fireEvent } from '@testing-library/react'
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
 import { CopyButton } from './CopyButton'
+import { stubCopyCommand } from '../../test/insecureContext'
 
 const writeText = vi.fn().mockResolvedValue(undefined)
 const originalClipboard = navigator.clipboard
@@ -177,5 +178,40 @@ describe('CopyButton', () => {
       expect(btn.className).toContain('items-center')
       expect(btn.className).toContain('rounded-md')
     })
+  })
+})
+
+describe('CopyButton without navigator.clipboard (plain HTTP)', () => {
+  beforeEach(() => vi.stubGlobal('navigator', {}))
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('still copies and says so', async () => {
+    const command = stubCopyCommand()
+    render(<CopyButton text="vl_uk_once" />)
+    fireEvent.click(screen.getByRole('button'))
+    expect(await screen.findByText('Copied!')).toBeInTheDocument()
+    expect(command.copied).toEqual(['vl_uk_once'])
+  })
+
+  it('says so when copying fails', async () => {
+    stubCopyCommand(false)
+    render(<CopyButton text="vl_uk_once" />)
+    fireEvent.click(screen.getByRole('button'))
+    expect(await screen.findByText('Copy failed, copy manually')).toBeInTheDocument()
+    expect(screen.queryByText('Copied!')).not.toBeInTheDocument()
+  })
+})
+
+describe('CopyButton when navigator.clipboard refuses (HTTPS)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: () => Promise.reject(new Error('denied')) } })
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('shows the failure when the copy command is refused too', async () => {
+    stubCopyCommand(false)
+    render(<CopyButton text="vl_uk_once" />)
+    fireEvent.click(screen.getByRole('button'))
+    expect(await screen.findByText('Copy failed, copy manually')).toBeInTheDocument()
   })
 })

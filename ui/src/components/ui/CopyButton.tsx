@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react'
+import { copyText } from '../../lib/clipboard'
 import { cn } from '../../lib/utils'
 
 export interface CopyButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -12,6 +13,7 @@ const baseClasses =
   'inline-flex items-center gap-1.5 rounded-md border border-border bg-transparent px-2 py-1 text-xs text-text-secondary cursor-pointer transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2 focus:ring-offset-bg-primary'
 
 const copiedClasses = 'text-success border-success/30'
+const failedClasses = 'text-error border-error/30'
 
 export function CopyButton({
   text,
@@ -24,6 +26,8 @@ export function CopyButton({
   ...rest
 }: CopyButtonProps) {
   const [copied, setCopied] = useState(false)
+  // Stays until the next successful copy: the text may not be shown again.
+  const [failed, setFailed] = useState(false)
 
   useEffect(() => {
     if (!copied) return
@@ -33,7 +37,13 @@ export function CopyButton({
 
   function handleClick(e: React.MouseEvent<HTMLButtonElement>) {
     if (disabled) return
-    navigator.clipboard.writeText(text).then(() => setCopied(true)).catch(() => undefined)
+    copyText(text).then(
+      () => {
+        setFailed(false)
+        setCopied(true)
+      },
+      () => setFailed(true),
+    )
     onClick?.(e)
   }
 
@@ -46,6 +56,7 @@ export function CopyButton({
         !disabled && 'hover:bg-bg-tertiary hover:text-text-primary',
         disabled && 'opacity-50 cursor-not-allowed',
         copied && copiedClasses,
+        failed && failedClasses,
         className,
       )}
       onClick={handleClick}
@@ -81,7 +92,7 @@ export function CopyButton({
           <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
         </svg>
       )}
-      <span aria-live="polite">{copied ? copiedLabel : label}</span>
+      <span aria-live="polite">{failed ? 'Copy failed, copy manually' : copied ? copiedLabel : label}</span>
     </button>
   )
 }
