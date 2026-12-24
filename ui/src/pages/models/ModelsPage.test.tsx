@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { openCreatePage, openModelPage, renderModels, singleModel } from './testHarness'
+import { flush, openCreatePage, openModelPage, renderModels, singleModel } from './testHarness'
 
 // ---------------------------------------------------------------------------
 // Types used in mocks (mirror the production types)
@@ -904,21 +904,10 @@ function postModelEntries(extra: FetchMockEntry[] = []): FetchMockEntry[] {
   ]
 }
 
-/** Waits one animation frame so the Dialog's deferred autofocus cannot interrupt typing. */
-function dialogFocused() {
-  return new Promise<void>((resolve) => {
-    requestAnimationFrame(() => resolve())
-  })
-}
-
-/**
- * Renders the list and waits until the models have resolved, so later re-renders
- * cannot steal focus from inputs mid-typing.
- */
+/** Renders the list and waits until the models have arrived. */
 async function renderSettled(waitForText?: string) {
   const view = renderModelsPage()
   await screen.findByText(waitForText ?? 'gpt-4o')
-  await new Promise((resolve) => globalThis.setTimeout(resolve, 50))
   return view
 }
 
@@ -934,7 +923,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await pickBedrockProvider(dialog)
 
       expect(getComboboxByLabel(dialog, 'authentication')).toHaveTextContent('API key')
@@ -948,7 +936,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await pickBedrockProvider(dialog)
       await pickAuth(dialog, IAM_LABEL)
 
@@ -972,7 +959,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
       await pickBedrockProvider(dialog)
       await fillBedrockBasics(dialog)
@@ -991,7 +977,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
       await pickBedrockProvider(dialog)
       await fillBedrockBasics(dialog)
@@ -1014,7 +999,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
       await pickBedrockProvider(dialog)
       await fillBedrockBasics(dialog)
@@ -1035,7 +1019,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
       await pickBedrockProvider(dialog)
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'secret-typed-before-switch')
@@ -1058,7 +1041,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
       await pickBedrockProvider(dialog)
       await fillBedrockBasics(dialog)
@@ -1079,7 +1061,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
       await pickBedrockProvider(dialog)
       await fillBedrockBasics(dialog)
@@ -1100,7 +1081,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
       await pickBedrockProvider(dialog)
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'abwk-123')
@@ -1131,7 +1111,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await pickBedrockProvider(dialog)
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'should-not-be-sent')
       await fillBedrockBasics(dialog)
@@ -1165,7 +1144,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await pickBedrockProvider(dialog)
       await fillBedrockBasics(dialog)
       await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
@@ -1185,7 +1163,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
 
       expect(within(dialog).queryByText('Authentication')).not.toBeInTheDocument()
       expect(within(dialog).queryByRole('textbox', { name: /role arn/i })).not.toBeInTheDocument()
@@ -1199,7 +1176,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-x')
       await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://api.openai.com/v1')
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'sk-test')
@@ -1229,7 +1205,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /base url/i }), 'https://api.openai.com/v1')
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'sk-test')
       await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
@@ -1256,7 +1231,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openModelPage('gpt-oa')
       const dialog = getPage()
-      await dialogFocused()
       expect(within(dialog).queryByText('Authentication')).not.toBeInTheDocument()
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'sk-new')
       await submit(dialog, /save changes/i)
@@ -1293,7 +1267,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openModelPage('claude-br')
       const dialog = getPage()
-      await dialogFocused()
       expect(getComboboxByLabel(dialog, 'authentication')).toHaveTextContent('API key')
       await pickAuth(dialog, IAM_LABEL)
       expect(queryApiKey(dialog)).not.toBeInTheDocument()
@@ -1313,7 +1286,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openModelPage('claude-br')
       const dialog = getPage()
-      await dialogFocused()
       expect(getComboboxByLabel(dialog, 'authentication')).toHaveTextContent('API key')
       await pickAuth(dialog, IAM_LABEL)
       await userEvent.type(getRoleArnInput(dialog), VALID_ROLE_ARN)
@@ -1337,7 +1309,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openModelPage('claude-br')
       const dialog = getPage()
-      await dialogFocused()
       expect(getComboboxByLabel(dialog, 'authentication')).toHaveTextContent(IAM_LABEL)
       expect(getRoleArnInput(dialog)).toHaveValue(VALID_ROLE_ARN)
       expect(queryApiKey(dialog)).not.toBeInTheDocument()
@@ -1357,7 +1328,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openModelPage('claude-br')
       const dialog = getPage()
-      await dialogFocused()
       await pickAuth(dialog, 'API key')
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'new-key')
       await submit(dialog, /save changes/i)
@@ -1377,7 +1347,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openModelPage('claude-br')
       const dialog = getPage()
-      await dialogFocused()
       await pickAuth(dialog, 'API key')
       await submit(dialog, /save changes/i)
 
@@ -1392,7 +1361,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openModelPage('claude-br')
       const dialog = getPage()
-      await dialogFocused()
       const region = within(dialog).getByRole('textbox', { name: /aws region/i })
       await userEvent.clear(region)
       await userEvent.type(region, 'us-east-1')
@@ -1412,7 +1380,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openModelPage('claude-br')
       const dialog = getPage()
-      await dialogFocused()
       await userEvent.clear(getRoleArnInput(dialog))
       await submit(dialog, /save changes/i)
 
@@ -1427,7 +1394,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openModelPage('claude-br')
       const dialog = getPage()
-      await dialogFocused()
       await userEvent.type(getRoleArnInput(dialog), 'arn:aws:iam::123:role/short-account')
       await submit(dialog, /save changes/i)
 
@@ -1466,7 +1432,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await openInlineBedrockForm(dialog)
 
       expect(getComboboxByLabel(dialog, 'authentication')).toHaveTextContent('API key')
@@ -1483,7 +1448,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await openInlineBedrockForm(dialog)
       await pickAuth(dialog, IAM_LABEL)
       await userEvent.type(getRoleArnInput(dialog), 'bad-arn')
@@ -1501,7 +1465,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await openInlineBedrockForm(dialog)
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'typed-then-hidden')
       await pickAuth(dialog, IAM_LABEL)
@@ -1524,7 +1487,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await openInlineBedrockForm(dialog)
       await pickAuth(dialog, IAM_LABEL)
       await userEvent.click(within(dialog).getByRole('button', { name: /^add$/i }))
@@ -1543,7 +1505,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await openInlineBedrockForm(dialog)
       await userEvent.type(within(dialog).getByLabelText(/^api key$/i), 'abwk-1')
       await userEvent.click(within(dialog).getByRole('button', { name: /^add$/i }))
@@ -1563,7 +1524,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await openInlineBedrockForm(dialog)
       await userEvent.click(within(dialog).getByRole('button', { name: /^add$/i }))
 
@@ -1583,7 +1543,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await openInlineBedrockForm(dialog)
       await userEvent.click(within(dialog).getByRole('button', { name: /^add$/i }))
       expect(await within(dialog).findByText(API_KEY_ERROR)).toBeInTheDocument()
@@ -1602,7 +1561,6 @@ describe('AWS Bedrock IAM authentication', () => {
 
       await openCreatePage()
       const dialog = getPage()
-      await dialogFocused()
       await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'lb-oa')
       await switchToLoadBalancedTab()
       await addMinimalDeployment(dialog)
@@ -2013,7 +1971,6 @@ describe('AWS Bedrock endpoint validation', () => {
     await renderSettled()
     await openCreatePage()
     const dialog = getPage()
-    await dialogFocused()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
     await pickBedrockProvider(dialog)
     await fillBedrockBasics(dialog, region)
@@ -2099,7 +2056,6 @@ describe('AWS Bedrock endpoint validation', () => {
     await renderSettled()
     await openCreatePage()
     const dialog = getPage()
-    await dialogFocused()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'lb-br')
     await switchToLoadBalancedTab()
 
@@ -2149,7 +2105,6 @@ describe('AWS Bedrock endpoint validation', () => {
     await renderSettled()
     await openCreatePage()
     const dialog = getPage()
-    await dialogFocused()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'lb-br')
     await switchToLoadBalancedTab()
     await userEvent.click(within(dialog).getByRole('button', { name: /\+ add deployment/i }))
@@ -2259,7 +2214,6 @@ describe('AWS Bedrock validation alignment', () => {
     await renderSettled()
     await openCreatePage()
     const dialog = getPage()
-    await dialogFocused()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'claude-br')
     await pickBedrockProvider(dialog)
     await fillBedrockBasics(dialog, opts.region ?? 'eu-central-1')
@@ -2395,7 +2349,6 @@ describe('AWS Bedrock Test Connection validation', () => {
     await renderSettled()
     await openCreatePage()
     const dialog = getPage()
-    await dialogFocused()
     await pickBedrockProvider(dialog)
     await fillBedrockBasics(dialog, region)
     await pickAuth(dialog, IAM_LABEL)
@@ -2544,7 +2497,6 @@ describe('CreateModelDialog - load-balanced create rollback', () => {
     await renderSettled()
     await openCreatePage()
     const dialog = getPage()
-    await dialogFocused()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'my-lb')
     await switchToLoadBalancedTab()
     for (const name of deploymentNames) await addNamedDeployment(dialog, name)
@@ -2639,7 +2591,7 @@ describe('CreateModelDialog - load-balanced create rollback', () => {
 
     await waitFor(() => expect(sentWrites()).toContain(`DELETE:${DEPLOYMENTS}/dep-1`))
     // Give a premature model DELETE every chance to show up while the deployment DELETE is unresolved.
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await flush()
     expect(sentWrites()).not.toContain(`DELETE:${NEW_MODEL}`)
 
     gate.release()
@@ -2743,6 +2695,9 @@ describe('Drop parameters', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'temperature' }))
     expect(within(dialog).getByRole('button', { name: 'temperature' })).toHaveAttribute('aria-pressed', 'true')
     await userEvent.click(within(dialog).getByRole('button', { name: /cancel/i }))
+    // The form was edited, so leaving it asks first.
+    await userEvent.click(await screen.findByRole('button', { name: 'Discard changes' }))
+
 
     await openCreatePage()
     dialog = getPage()
@@ -2951,7 +2906,6 @@ describe('Functional health probe', () => {
 
     await openCreatePage()
     const dialog = getPage()
-    await dialogFocused()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'lb-br')
     await switchToLoadBalancedTab()
     await userEvent.click(within(dialog).getByRole('button', { name: /\+ add deployment/i }))

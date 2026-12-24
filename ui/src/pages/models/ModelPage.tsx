@@ -83,8 +83,8 @@ function ModelEditor({ model, lost, refetch }: { model: ModelResponse; lost: Los
   const [jump, setJump] = useState(0)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
-  const updateModel = useUpdateModel()
-  const deleteModel = useDeleteModel()
+  const updateModel = useUpdateModel({ networkMode: 'always' })
+  const deleteModel = useDeleteModel({ networkMode: 'always' })
   const toggleModel = useToggleModel()
   const queryClient = useQueryClient()
   const healthByName = useHealthByName()

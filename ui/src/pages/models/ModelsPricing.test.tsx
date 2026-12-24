@@ -1,7 +1,7 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { openCreatePage, openModelPage, renderModels, singleModel } from './testHarness'
+import { flush, openCreatePage, openModelPage, renderModels, singleModel } from './testHarness'
 
 interface Model {
   id: string
@@ -161,13 +161,15 @@ describe('list price hint on the model pages', () => {
   })
 
   it('create: no lookup for vllm', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     const calls = install({ models: [makeModel()], lookup: LOOKUP_OK })
     renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'llama')
     await userEvent.click(within(dialog).getByRole('combobox', { name: /provider/i }))
     await userEvent.click(await screen.findByRole('option', { name: /vllm/i }))
-    await new Promise((r) => setTimeout(r, 700))
+    await act(() => vi.advanceTimersByTimeAsync(700))
+    vi.useRealTimers()
     expect(lookupCalls(calls).every((c) => !c.url.includes('provider=vllm'))).toBe(true)
     expect(within(dialog).queryByTestId('price-list-hint')).toBeNull()
   })
@@ -206,7 +208,7 @@ describe('list price hint on the model pages', () => {
     renderModels()
     const dialog = await openModelPage('gpt-4o')
     await waitFor(() => expect(lookupCalls(calls).length).toBeGreaterThan(0), { timeout: 6000 })
-    await new Promise((r) => setTimeout(r, 200))
+    await flush()
     expect(within(dialog).queryByTestId('price-list-hint')).toBeNull()
   })
 
@@ -384,7 +386,7 @@ describe('bulk list price suggestions', () => {
     const calls = install({ models: BULK_MODELS, suggestions: SUGGESTIONS, admin: false })
     renderModels()
     await screen.findByText('gpt-4o')
-    await new Promise((r) => setTimeout(r, 50))
+    await flush()
     expect(screen.queryByRole('button', { name: /^review$/i })).toBeNull()
     expect(calls.some((c) => c.url.includes('/pricing/suggestions'))).toBe(false)
   })
@@ -527,7 +529,7 @@ describe('model id search and test connection', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
     await userEvent.type(url, 'x')
     release()
-    await new Promise((r) => setTimeout(r, 50))
+    await flush()
     expect(within(dialog).queryByText(/stale result/i)).toBeNull()
     expect(within(dialog).queryByRole('button', { name: /model ids/i })).toBeNull()
   })
@@ -558,7 +560,7 @@ describe('model id search and test connection', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
     await userEvent.type(within(dialog).getByLabelText('Name'), 'gpt-4o')
     release()
-    await new Promise((r) => setTimeout(r, 50))
+    await flush()
     expect(within(dialog).queryByText(/stale result/i)).toBeNull()
   })
 
@@ -574,7 +576,7 @@ describe('model id search and test connection', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
     await userEvent.type(within(dialog).getByLabelText('Azure Deployment'), 'dep')
     release()
-    await new Promise((r) => setTimeout(r, 50))
+    await flush()
     expect(within(dialog).queryByText(/stale result/i)).toBeNull()
   })
 

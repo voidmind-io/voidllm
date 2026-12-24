@@ -164,9 +164,8 @@ function withoutCredentials(url: string): string {
   try {
     const parsed = new URL(url)
     if (!parsed.username && !parsed.password) return url
-    parsed.username = ''
-    parsed.password = ''
-    return parsed.toString()
+    // Cut from the text itself, so that nothing else of the address changes.
+    return url.replace(/\/\/[^/?#]*@/, '//')
   } catch {
     return url
   }

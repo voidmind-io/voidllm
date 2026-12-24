@@ -27,8 +27,8 @@ interface CardEditorProps {
 
 /** One deployment being added or edited. It saves on its own, at once. */
 function CardEditor({ modelId, card, onChange, onClose }: CardEditorProps) {
-  const createDeployment = useCreateDeployment()
-  const updateDeployment = useUpdateDeployment()
+  const createDeployment = useCreateDeployment({ networkMode: 'always' })
+  const updateDeployment = useUpdateDeployment({ networkMode: 'always' })
   const { toast } = useToast()
   const { stored, values } = card
   const isPending = createDeployment.isPending || updateDeployment.isPending
@@ -101,7 +101,7 @@ export interface SavedDeploymentsProps {
 export function SavedDeployments({ model, cards, onCardChange, readOnly }: SavedDeploymentsProps) {
   const deployments = model.deployments ?? []
   const healthByName = useHealthByName()
-  const deleteDeployment = useDeleteDeployment()
+  const deleteDeployment = useDeleteDeployment({ networkMode: 'always' })
   const { toast } = useToast()
   const [deleteId, setDeleteId] = useState<string | null>(null)
 

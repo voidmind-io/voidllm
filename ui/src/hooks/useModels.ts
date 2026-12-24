@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient, type NetworkMode, type QueryClient } from '@tanstack/react-query'
 import apiClient from '../api/client'
 
 export interface DeploymentResponse {
@@ -153,6 +153,11 @@ export interface UpdateModelParams {
   max_retries?: number
 }
 
+/** A guarded form passes "always", so that a save while offline fails instead of waiting. */
+interface MutationOpts {
+  networkMode?: NetworkMode
+}
+
 function invalidateModelQueries(queryClient: QueryClient): void {
   for (const key of ['models', 'available-models', 'model-health', 'model-access', 'team-model-access', 'pricing-suggestions']) {
     queryClient.invalidateQueries({ queryKey: [key] })
@@ -179,9 +184,10 @@ export function useModel(modelId: string) {
   })
 }
 
-export function useCreateModel() {
+export function useCreateModel({ networkMode }: MutationOpts = {}) {
   const queryClient = useQueryClient()
   return useMutation({
+    networkMode,
     mutationFn: (params: CreateModelParams) =>
       apiClient<ModelResponse>('/models', {
         method: 'POST',
@@ -193,9 +199,10 @@ export function useCreateModel() {
   })
 }
 
-export function useDeleteModel() {
+export function useDeleteModel({ networkMode }: MutationOpts = {}) {
   const queryClient = useQueryClient()
   return useMutation({
+    networkMode,
     mutationFn: (modelId: string) =>
       apiClient<void>(`/models/${modelId}`, { method: 'DELETE' }),
     onSuccess: () => {
@@ -204,9 +211,10 @@ export function useDeleteModel() {
   })
 }
 
-export function useUpdateModel() {
+export function useUpdateModel({ networkMode }: MutationOpts = {}) {
   const queryClient = useQueryClient()
   return useMutation({
+    networkMode,
     mutationFn: ({ modelId, params }: { modelId: string; params: UpdateModelParams }) =>
       apiClient<ModelResponse>(`/models/${modelId}`, {
         method: 'PATCH',
@@ -231,9 +239,10 @@ export function useToggleModel() {
   })
 }
 
-export function useCreateDeployment() {
+export function useCreateDeployment({ networkMode }: MutationOpts = {}) {
   const queryClient = useQueryClient()
   return useMutation({
+    networkMode,
     mutationFn: ({ modelId, params }: { modelId: string; params: CreateDeploymentParams }) =>
       apiClient<DeploymentResponse>(`/models/${modelId}/deployments`, {
         method: 'POST',
@@ -245,9 +254,10 @@ export function useCreateDeployment() {
   })
 }
 
-export function useUpdateDeployment() {
+export function useUpdateDeployment({ networkMode }: MutationOpts = {}) {
   const queryClient = useQueryClient()
   return useMutation({
+    networkMode,
     mutationFn: ({ modelId, deploymentId, params }: { modelId: string; deploymentId: string; params: UpdateDeploymentParams }) =>
       apiClient<DeploymentResponse>(`/models/${modelId}/deployments/${deploymentId}`, {
         method: 'PATCH',
@@ -259,9 +269,10 @@ export function useUpdateDeployment() {
   })
 }
 
-export function useDeleteDeployment() {
+export function useDeleteDeployment({ networkMode }: MutationOpts = {}) {
   const queryClient = useQueryClient()
   return useMutation({
+    networkMode,
     mutationFn: ({ modelId, deploymentId }: { modelId: string; deploymentId: string }) =>
       apiClient<void>(`/models/${modelId}/deployments/${deploymentId}`, {
         method: 'DELETE',
