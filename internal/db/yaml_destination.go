@@ -10,16 +10,17 @@ import (
 
 // writeWithoutYAMLKey applies a voidllm.yaml entry that has no api_key to the
 // live row id of table, which is "models" or "model_deployments". A stored key
-// belongs to the destination it was entered for, so write is told to remove it
+// belongs to the destination it was entered for, so update is told to remove it
 // when next differs from the stored destination. One transaction holds the row
 // while it is read, compared and written, so writers on other instances wait
 // for it. removed reports whether the committed write removed a stored key
-// because the destination changed.
+// because the destination changed. It returns ErrNotFound, and writes nothing,
+// when there is no such row.
 func (d *DB) writeWithoutYAMLKey(
 	ctx context.Context,
 	table, id string,
 	next provider.Destination,
-	write func(q Querier, moved bool) error,
+	update func(moved bool) (query string, args []any),
 ) (removed bool, err error) {
 	p := d.dialect.Placeholder
 	query := "SELECT provider, base_url, region, api_key_encrypted IS NOT NULL FROM " + table +
@@ -50,7 +51,19 @@ func (d *DB) writeWithoutYAMLKey(
 		}
 		moved := provider.NewDestination(providerName, baseURL, region) != next
 		removed = moved && hasKey
-		return write(q, moved)
+		updateQuery, args := update(moved)
+		result, err := q.ExecContext(ctx, updateQuery, args...)
+		if err != nil {
+			return translateError(err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("rows affected: %w", err)
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return nil
 	})
 	if err != nil {
 		return false, err

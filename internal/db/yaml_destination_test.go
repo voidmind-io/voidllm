@@ -3,6 +3,7 @@ package db
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/provider"
 )
 
 // yamlEntry is one voidllm.yaml model with one deployment, both pointing to the
@@ -257,20 +259,29 @@ func TestSyncYAMLModels_PostgresWaitsForWriter(t *testing.T) {
 	}
 	d := openMigratedPostgresDB(t, dsn)
 
-	const home = "https://a.example.com"
+	const (
+		home  = "https://a.example.com"
+		moved = "https://c.example.com"
+	)
 	tests := []struct {
 		name  string
 		table string
 		// set is what the other writer changes while the sync starts.
-		set      string
-		wantKey  bool
-		wantWarn bool
+		set string
+		// next is the base URL of the YAML entry at that start; empty means
+		// home.
+		next      string
+		wantKey   bool
+		warnModel bool
+		warnDep   bool
 	}{
 		{name: "model path edit", table: "models", set: "base_url = '" + home + "/v2'", wantKey: true},
 		{name: "deployment path edit", table: "model_deployments", set: "base_url = '" + home + "/v2'", wantKey: true},
-		{name: "model moved", table: "models", set: "base_url = 'https://b.example.com'", wantWarn: true},
-		{name: "deployment moved", table: "model_deployments", set: "base_url = 'https://b.example.com'", wantWarn: true},
+		{name: "model moved", table: "models", set: "base_url = 'https://b.example.com'", warnModel: true},
+		{name: "deployment moved", table: "model_deployments", set: "base_url = 'https://b.example.com'", warnDep: true},
 		{name: "model key removed and moved", table: "models", set: "base_url = 'https://b.example.com', api_key_encrypted = NULL"},
+		{name: "model key removed", table: "models", set: "api_key_encrypted = NULL", next: moved, warnDep: true},
+		{name: "deployment key removed", table: "model_deployments", set: "api_key_encrypted = NULL", next: moved, warnModel: true},
 	}
 	encKey := make([]byte, 32)
 	for _, tc := range tests {
@@ -281,6 +292,10 @@ func TestSyncYAMLModels_PostgresWaitsForWriter(t *testing.T) {
 				t.Fatalf("first sync: %v", err)
 			}
 
+			next := home
+			if tc.next != "" {
+				next = tc.next
+			}
 			var logs bytes.Buffer
 			log := slog.New(slog.NewJSONHandler(&logs, nil))
 			done := make(chan error, 1)
@@ -292,7 +307,7 @@ func TestSyncYAMLModels_PostgresWaitsForWriter(t *testing.T) {
 				if err := tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&holder); err != nil {
 					return err
 				}
-				go func() { done <- d.SyncYAMLModels(ctx, yamlEntry("openai", home, ""), encKey, log) }()
+				go func() { done <- d.SyncYAMLModels(ctx, yamlEntry("openai", next, ""), encKey, log) }()
 				_, err := awaitWaiter(ctx, d, holder, done)
 				return err
 			})
@@ -308,12 +323,43 @@ func TestSyncYAMLModels_PostgresWaitsForWriter(t *testing.T) {
 			if tc.table == "model_deployments" {
 				hasKey = dep.APIKeyEncrypted != nil
 			}
-			if m.BaseURL != home || dep.BaseURL != home || hasKey != tc.wantKey {
+			if m.BaseURL != next || dep.BaseURL != next || hasKey != tc.wantKey {
 				t.Errorf("base urls = %q, %q, key stored = %v, want %v", m.BaseURL, dep.BaseURL, hasKey, tc.wantKey)
 			}
-			if warned := logs.Len() != 0; warned != tc.wantWarn {
-				t.Errorf("warned = %v, want %v: %s", warned, tc.wantWarn, logs.String())
+			var modelWarned, depWarned bool
+			for line := range strings.Lines(logs.String()) {
+				if strings.Contains(line, `"deployment":"dep"`) {
+					depWarned = true
+				} else {
+					modelWarned = true
+				}
+			}
+			if modelWarned != tc.warnModel || depWarned != tc.warnDep {
+				t.Errorf("warned model = %v, deployment = %v, want %v, %v: %s",
+					modelWarned, depWarned, tc.warnModel, tc.warnDep, logs.String())
 			}
 		})
 	}
+}
+
+// An update that matches no row rolls back and reports no removed key.
+func TestWriteWithoutYAMLKey_NoRowWritten(t *testing.T) {
+	t.Parallel()
+	forEachDialect(t, func(t *testing.T, d *DB) {
+		ctx := context.Background()
+		m, err := d.CreateModel(ctx, CreateModelParams{
+			Name: "unwritten", Provider: "openai", BaseURL: "https://a.example.com", Source: "yaml",
+			SealAPIKey: func(string) (string, error) { return "ciphertext", nil },
+		})
+		if err != nil {
+			t.Fatalf("CreateModel: %v", err)
+		}
+		removed, err := d.writeWithoutYAMLKey(ctx, "models", m.ID, provider.NewDestination("openai", "https://b.example.com", ""),
+			func(bool) (string, []any) {
+				return d.modelUpdateQuery("no-such-id", UpdateModelParams{ClearAPIKey: true})
+			})
+		if !errors.Is(err, ErrNotFound) || removed {
+			t.Errorf("removed = %v, err = %v, want false and ErrNotFound", removed, err)
+		}
+	})
 }

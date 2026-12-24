@@ -1059,11 +1059,9 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 			var removed bool
 			removed, updateErr = d.writeWithoutYAMLKey(ctx, "models", existing.ID,
 				provider.NewDestination(m.Provider, m.BaseURL, m.Region),
-				func(q Querier, moved bool) error {
+				func(moved bool) (string, []any) {
 					params.ClearAPIKey = iam || moved
-					query, args := d.modelUpdateQuery(existing.ID, params)
-					_, err := q.ExecContext(ctx, query, args...)
-					return translateError(err)
+					return d.modelUpdateQuery(existing.ID, params)
 				})
 			if removed {
 				warnKeyRemoved(ctx, log, !iam, slog.String("model", m.Name))
@@ -1201,11 +1199,9 @@ func (d *DB) syncYAMLDeployments(ctx context.Context, modelID, modelName string,
 			var removed bool
 			removed, updateErr = d.writeWithoutYAMLKey(ctx, "model_deployments", existing.ID,
 				provider.NewDestination(cd.Provider, cd.BaseURL, cd.Region),
-				func(q Querier, moved bool) error {
+				func(moved bool) (string, []any) {
 					updateParams.ClearAPIKey = iam || moved
-					query, args := d.deploymentUpdateQuery(existing.ID, updateParams)
-					_, err := q.ExecContext(ctx, query, args...)
-					return translateError(err)
+					return d.deploymentUpdateQuery(existing.ID, updateParams)
 				})
 			if removed {
 				warnKeyRemoved(ctx, log, !iam, slog.String("model", modelName), slog.String("deployment", cd.Name))
