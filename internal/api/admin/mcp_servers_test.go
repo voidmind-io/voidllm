@@ -556,7 +556,7 @@ func TestGetMCPServer_API_MemberGets404ForNonExistent(t *testing.T) {
 }
 
 // Member role gets 403 when trying to access a global server (scope: system_admin only).
-func TestGetMCPServer_API_MemberForbiddenForGlobalServer(t *testing.T) {
+func TestGetMCPServer_API_MemberForbiddenForInactiveGlobalServer(t *testing.T) {
 	t.Parallel()
 
 	dsn := "file:TestGetMCPServer_API_MemberForbidden?mode=memory&cache=private"
@@ -572,13 +572,17 @@ func TestGetMCPServer_API_MemberForbiddenForGlobalServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create global server: %v", err)
 	}
+	inactive := false
+	if _, err := database.UpdateMCPServer(context.Background(), s.ID, db.UpdateMCPServerParams{IsActive: &inactive}); err != nil {
+		t.Fatalf("deactivate global server: %v", err)
+	}
 
 	resp := mcpServerRequest(t, app, http.MethodGet,
 		"/api/v1/mcp-servers/"+s.ID, memberKey, nil)
 	defer resp.Body.Close()
 
 	if resp.StatusCode != fiber.StatusForbidden {
-		t.Errorf("status = %d, want 403 for member reading global server", resp.StatusCode)
+		t.Errorf("status = %d, want 403 for member reading inactive global server", resp.StatusCode)
 	}
 	b, _ := io.ReadAll(resp.Body)
 	if strings.Contains(string(b), "global-server.example.com") {

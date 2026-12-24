@@ -518,16 +518,10 @@ func (h *Handler) mcpServerUsableForSignIn(c fiber.Ctx, server *db.MCPServer, ki
 	}
 	switch {
 	case server.OrgID == nil:
-		var allowed bool
-		if h.MCPAccessCache != nil {
-			allowed = h.MCPAccessCache.Check(ki.OrgID, ki.TeamID, ki.ID, server.ID)
-		} else {
-			var accessErr error
-			allowed, accessErr = h.DB.CheckMCPAccess(c.Context(), ki.OrgID, ki.TeamID, ki.ID, server.ID)
-			if accessErr != nil {
-				h.Log.ErrorContext(c.Context(), "mcp oauth: check access", slog.String("error", accessErr.Error()))
-				return responseWritten(apierror.InternalError(c, "failed to check access"))
-			}
+		allowed, accessErr := h.mcpGrantAllows(c.Context(), ki, server.ID)
+		if accessErr != nil {
+			h.Log.ErrorContext(c.Context(), "mcp oauth: check access", slog.String("error", accessErr.Error()))
+			return responseWritten(apierror.InternalError(c, "failed to check access"))
 		}
 		if !allowed {
 			return deny()
