@@ -61,7 +61,7 @@ export default function MCPServersListPage() {
   function scopeText(server: MCPServerResponse): string {
     const label = scopeLabel(server.scope)
     if (server.scope !== 'team') return label
-    const name = server.team_id ? (teamNames.data?.get(server.team_id) ?? ownTeams.get(server.team_id)) : undefined
+    const name = server.team_id ? (teamNames.data?.[server.team_id] ?? ownTeams.get(server.team_id)) : undefined
     if (name) return `${label}: ${name}`
     return teamNames.isLoading ? label : `${label} (name unavailable)`
   }
