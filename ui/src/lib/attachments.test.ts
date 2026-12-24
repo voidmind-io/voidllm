@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from 'vitest'
 import {
   AttachmentError,
   buildContent,
@@ -165,5 +165,16 @@ describe('buildContent', () => {
 describe('requestBodySize', () => {
   it('counts bytes, not characters', () => {
     expect(requestBodySize('aé')).toBe(3)
+  })
+})
+
+describe('prepareAttachment without crypto.randomUUID (plain HTTP)', () => {
+  it('gives every attachment its own id', async () => {
+    vi.stubGlobal('crypto', {})
+    onTestFinished(() => void vi.unstubAllGlobals())
+    const pdf = () => new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' })
+    const first = await prepareAttachment(pdf())
+    const second = await prepareAttachment(pdf())
+    expect(first.id).not.toBe(second.id)
   })
 })

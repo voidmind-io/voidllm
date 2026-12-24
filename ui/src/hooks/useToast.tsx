@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ReactDOM from 'react-dom'
 import { cn } from '../lib/utils'
+import { localId } from '../lib/localId'
 import { focusTopLayer } from '../lib/overlay'
 import { captureSession, SESSION_ENDED_MESSAGE } from '../lib/session'
 
@@ -204,7 +205,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     (opts: Omit<ToastMessage, 'id' | 'duration'> & { duration?: number }): string => {
       // A dropped request of another session is nothing to report.
       if (opts.message === SESSION_ENDED_MESSAGE) return ''
-      const id = crypto.randomUUID()
+      const id = localId()
       const duration = opts.duration ?? DEFAULT_DURATION[opts.variant]
       setToasts((prev) => {
         const next = [...prev, { ...opts, id, duration }]

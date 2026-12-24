@@ -45,6 +45,7 @@ import {
 import { MCPConnectionActions, MCPConnectionBadge } from '../components/features/MCPConnectionControls'
 import { MCPOAuthUserFields } from '../components/features/MCPOAuthUserFields'
 import { MCPOAuthDiscoveryInfo } from '../components/features/MCPOAuthDiscoveryInfo'
+import { copyText } from '../lib/clipboard'
 import { OAUTH_CONNECTED_MESSAGE, OAUTH_NOT_CONNECTED_MESSAGE, oauthCallbackMessage } from '../lib/mcpOAuth'
 import { useTeams } from '../hooks/useTeams'
 import { useToast } from '../hooks/useToast'
@@ -1043,15 +1044,20 @@ function EditMCPServerDialog({ server, onClose }: EditMCPServerDialogProps) {
 interface ClientConfigSnippetProps {
   label: string | null
   config: string
-  onCopy: () => void
 }
 
-function ClientConfigSnippet({ label, config, onCopy }: ClientConfigSnippetProps) {
-  function handleCopy() {
-    navigator.clipboard.writeText(config).then(onCopy).catch(() => {
-      /* clipboard unavailable — fail silently */
-    })
+function useCopyConfig() {
+  const { toast } = useToast()
+  return (config: string) => {
+    copyText(config).then(
+      () => toast({ variant: 'success', message: 'Copied to clipboard' }),
+      () => toast({ variant: 'error', message: 'Could not copy. Open Client Config and copy the text manually.' }),
+    )
   }
+}
+
+function ClientConfigSnippet({ label, config }: ClientConfigSnippetProps) {
+  const copyConfig = useCopyConfig()
 
   return (
     <div className="space-y-1">
@@ -1064,7 +1070,7 @@ function ClientConfigSnippet({ label, config, onCopy }: ClientConfigSnippetProps
         </pre>
         <button
           type="button"
-          onClick={handleCopy}
+          onClick={() => copyConfig(config)}
           className="absolute top-2 right-2 p-1.5 rounded-md text-text-tertiary hover:text-text-primary hover:bg-bg-primary/60 transition-colors opacity-0 group-hover:opacity-100 focus:opacity-100"
           aria-label="Copy config to clipboard"
         >
@@ -1345,11 +1351,10 @@ function ServerExpandedRow({ server, canModify, health }: ServerExpandedRowProps
     return addPending || removePending
   }
 
+  const copyConfig = useCopyConfig()
+
   function handleCopyConfig(isCodeMode?: boolean) {
-    const config = generateMCPConfig(server.alias, isCodeMode === true, configFormat)
-    navigator.clipboard.writeText(config).then(() => {
-      toast({ variant: 'success', message: 'Copied to clipboard' })
-    }).catch(() => {})
+    copyConfig(generateMCPConfig(server.alias, isCodeMode === true, configFormat))
   }
 
   return (
@@ -1427,13 +1432,11 @@ function ServerExpandedRow({ server, canModify, health }: ServerExpandedRowProps
             <ClientConfigSnippet
               label={null}
               config={generateMCPConfig(server.alias, false, configFormat)}
-              onCopy={() => toast({ variant: 'success', message: 'Copied to clipboard' })}
             />
             {server.alias === 'voidllm' && codeModeState === 'on' && (
               <ClientConfigSnippet
                 label="Code Mode (all tools)"
                 config={generateMCPConfig(server.alias, true, configFormat)}
-                onCopy={() => toast({ variant: 'success', message: 'Copied to clipboard' })}
               />
             )}
             {server.alias === 'voidllm' && codeModeOff && (
