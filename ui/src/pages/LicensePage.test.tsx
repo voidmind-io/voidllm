@@ -25,6 +25,12 @@ const COMMUNITY = {
   fallback_max_depth: 0,
 }
 
+/** The expiry fields of a license that has `ms` left by the server clock. */
+const expiring = (ms: number) => ({
+  expires_at: new Date(Date.now() + ms).toISOString(),
+  expires_in_seconds: Math.round(ms / 1000),
+})
+
 function setupFetch(license: unknown) {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString()
@@ -155,7 +161,7 @@ describe('LicensePage banners and pricing', () => {
       trial: true,
       plan: 'enterprise',
       days_left: 0,
-      expires_at: new Date(Date.now() + 12 * 24 * 60 * 60 * 1000 + 60 * 60 * 1000).toISOString(),
+      ...expiring(12 * 24 * 60 * 60 * 1000 + 60 * 60 * 1000),
     })
     renderPage()
     expect(await screen.findByText('Enterprise trial expires in 12 days')).toBeInTheDocument()
@@ -233,7 +239,6 @@ describe('LicensePage plan display', () => {
     localStorage.clear()
   })
 
-  const future = (ms: number) => new Date(Date.now() + ms).toISOString()
   const DAY = 24 * 60 * 60 * 1000
 
   it('shows Pro for an enterprise-edition license with plan pro', async () => {
@@ -257,7 +262,7 @@ describe('LicensePage plan display', () => {
       plan: 'enterprise',
       trial: true,
       days_left: 0,
-      expires_at: future(3 * DAY + 60 * 60 * 1000),
+      ...expiring(3 * DAY + 60 * 60 * 1000),
       max_orgs: -1,
       max_teams: -1,
     })
@@ -278,85 +283,130 @@ describe('LicensePage expiry clock', () => {
     vi.useRealTimers()
   })
 
-  const paid = (expiresAt: string) => ({
-    ...COMMUNITY, edition: 'enterprise', plan: 'pro', expires_at: expiresAt, max_orgs: -1, max_teams: -1,
-    feature_catalog: licenseCatalog('pro'),
-  })
-  const ended = (expiresAt: string) => ({
-    ...COMMUNITY, plan: 'community', expires_at: expiresAt, expired: true, expired_trial: false,
-    feature_catalog: licenseCatalog('community'),
-  })
+  const HOUR = 3_600_000
 
-  /** Serves whatever answer() returns and counts the license requests. */
-  function serveLicense(answer: () => unknown) {
-    const calls = { license: 0 }
+  /**
+   * A server with its own clock, `ahead` of which the client runs. The license
+   * ends `lasts` from now; `swapped` marks it as expired, as the server does
+   * some time later.
+   */
+  function server(lasts: number, ahead = 0) {
+    const start = performance.now()
+    const expiresAt = new Date(Date.now() + lasts).toISOString()
+    vi.setSystemTime(Date.now() + ahead)
+    const state = { calls: 0, swapped: false, extra: {} as object }
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString()
       let body: unknown = {}
       if (url.endsWith('/api/v1/me')) body = ME_ADMIN
       else if (url.endsWith('/api/v1/license')) {
-        calls.license += 1
-        body = answer()
+        state.calls += 1
+        const left = lasts - (performance.now() - start)
+        const over = left <= 0
+        body = {
+          ...COMMUNITY,
+          edition: over ? 'community' : 'enterprise',
+          plan: over ? 'community' : 'pro',
+          valid: state.swapped || !over,
+          expired: state.swapped,
+          expires_at: expiresAt,
+          expires_in_seconds: Math.ceil(left / 1000),
+          feature_catalog: licenseCatalog(over ? 'community' : 'pro'),
+          ...state.extra,
+        }
       }
       return { ok: true, status: 200, statusText: 'OK', json: () => Promise.resolve(body) }
     }))
-    return calls
+    return state
   }
 
   const advance = (ms: number) => act(async () => {
     await vi.advanceTimersByTimeAsync(ms)
   })
 
-  it('changes to the expired response of the server when the expiry passes', async () => {
-    const expiresAt = new Date(Date.now() + 50_000).toISOString()
-    const end = Date.parse(expiresAt)
-    serveLicense(() => (Date.now() < end ? paid(expiresAt) : ended(expiresAt)))
+  it.each([
+    ['right', 0],
+    ['fast', 5 * HOUR],
+    ['slow', -5 * HOUR],
+  ])('follows the server duration with a %s client clock', async (_, ahead) => {
+    const srv = server(50_000, ahead)
     renderPage()
     expect(await screen.findByText(/License expires in 1 minute/)).toBeInTheDocument()
 
-    await advance(55_000)
+    await advance(40_000)
+    expect(srv.calls).toBe(1)
+    expect(screen.queryByText(/checking|expired/i)).not.toBeInTheDocument()
 
-    expect(await screen.findByText('Your license has expired. Paid features are off.')).toBeInTheDocument()
-    expect(screen.getByText(/^License expired \(/)).toBeInTheDocument()
-    expect(screen.getAllByText('Expired').length).toBeGreaterThan(0)
-    expect(screen.getByRole('button', { name: 'Activate License' })).toBeInTheDocument()
-    expect(screen.getAllByText('Not included').length).toBeGreaterThan(0)
-  })
-
-  it('does not call a license expired while a fast client clock is ahead, and asks again', async () => {
-    const expiresAt = new Date(Date.now() - 10 * 60_000).toISOString()
-    let serverEnded = false
-    const calls = serveLicense(() => (serverEnded ? ended(expiresAt) : paid(expiresAt)))
-    renderPage()
-    expect(await screen.findByText(/License expiry time reached/)).toBeInTheDocument()
-    expect(screen.queryByText('Expired')).not.toBeInTheDocument()
-
-    await advance(61_000)
-    await advance(61_000)
-    expect(calls.license).toBeGreaterThanOrEqual(3)
-
-    serverEnded = true
-    await advance(61_000)
-    expect(await screen.findByText('Your license has expired. Paid features are off.')).toBeInTheDocument()
-
-    const after = calls.license
-    await advance(3 * 61_000)
-    expect(calls.license).toBe(after)
-  })
-
-  it('shows expired when the server says so although a slow client clock does not', async () => {
-    serveLicense(() => ({ ...paid(new Date(Date.now() + 3_600_000).toISOString()), valid: false, plan: 'community' }))
-    renderPage()
+    await advance(15_000)
     expect(await screen.findByText(/^License expired \(/)).toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Status' })).toHaveTextContent('Expired')
+    expect(srv.calls).toBe(2)
   })
 
-  it('sends one request for a license the server already reports as expired', async () => {
-    const calls = serveLicense(() => ended(new Date(Date.now() - 3_600_000).toISOString()))
+  it('says it is checking only once the duration has passed and the server still says valid', async () => {
+    const srv = server(50_000, -5 * HOUR)
+    srv.extra = { valid: true }
     renderPage()
-    await screen.findByText('Your license has expired. Paid features are off.')
+    await screen.findByText(/License expires in 1 minute/)
+
+    await advance(55_000)
+
+    expect(await screen.findByText(/License expiry time reached .* Checking with the server/)).toBeInTheDocument()
+    expect(screen.queryByText('Expired')).not.toBeInTheDocument()
+    const reached = srv.calls
+    await advance(20_000)
+    expect(srv.calls).toBeGreaterThan(reached)
+  })
+
+  it('asks a bounded number of times for the expired mark', async () => {
+    const srv = server(-1000)
+    renderPage()
+    await screen.findByText(/^License expired \(/)
+
+    for (let i = 0; i < 8; i++) await advance(61_000)
+
+    expect(srv.calls).toBe(6)
+  })
+
+  it('shows the expired response once the server marks it and then stops asking', async () => {
+    const srv = server(-1000)
+    renderPage()
+    await screen.findByText(/^License expired \(/)
+
+    srv.swapped = true
+    srv.extra = { expired_trial: true, restart_required: true }
+    await advance(61_000)
+
+    expect(await screen.findByText('Your trial has ended. Enterprise features are off.')).toBeInTheDocument()
+    expect(screen.getByText(/Restart VoidLLM to finish switching off/)).toBeInTheDocument()
+    const after = srv.calls
     await advance(3 * 61_000)
-    expect(calls.license).toBe(1)
+    expect(srv.calls).toBe(after)
+  })
+})
+
+describe('LicensePage load failure', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  })
+
+  it('offers another try instead of an endless skeleton', async () => {
+    let fail = true
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.endsWith('/api/v1/license') && fail) {
+        return { ok: false, status: 500, statusText: 'err', json: () => Promise.resolve({}) }
+      }
+      const body = url.endsWith('/api/v1/me') ? ME_ADMIN : url.endsWith('/api/v1/license') ? COMMUNITY : {}
+      return { ok: true, status: 200, statusText: 'OK', json: () => Promise.resolve(body) }
+    }))
+    renderPage()
+    expect(await screen.findByRole('alert')).toHaveTextContent('The license could not be loaded.')
+    fail = false
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('button', { name: 'Activate License' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
   })
 })
 
@@ -487,11 +537,33 @@ describe('LicensePage features per plan', () => {
     expect(row('SSO / OIDC')).toHaveTextContent('Not included')
   })
 
-  it('shows no state text for a state it does not know', async () => {
-    setupFetch(licensed('enterprise', { feature_catalog: licenseCatalog('enterprise', { audit_logs: 'something_new' }) }))
+  it.each(['something_new', 'toString', '__proto__'])('shows no state text for the unknown state %s', async (state) => {
+    setupFetch(licensed('enterprise', { feature_catalog: licenseCatalog('enterprise', { audit_logs: state }) }))
     renderPage()
     await group('Enterprise')
     expect(row('Audit logs').textContent).toBe('Audit logs, included')
+  })
+
+  it.each([undefined, 'something_new'])('shows only the cross for a missing feature with state %s', async (state) => {
+    setupFetch({ ...COMMUNITY, feature_catalog: licenseCatalog('community', { audit_logs: state }) })
+    renderPage()
+    await group('Enterprise')
+    expect(row('Audit logs').textContent).toBe('Audit logs, not included')
+    expect(row('SSO / OIDC').textContent).toBe('SSO / OIDCNot included')
+  })
+
+  it.each([
+    [false, 'Your license has expired. Some features keep running until the restart.'],
+    [true, 'Your trial has ended. Some features keep running until the restart.'],
+  ])('does not say all is off while a feature still runs (trial %s)', async (trial, title) => {
+    setupFetch({
+      ...COMMUNITY, expired: true, expired_trial: trial,
+      feature_catalog: licenseCatalog('community', { audit_logs: 'stops_on_restart' }),
+    })
+    renderPage()
+    expect(await screen.findByText(title)).toBeInTheDocument()
+    expect(screen.queryByText(/features are off/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Restart VoidLLM to finish switching off/)).toBeInTheDocument()
   })
 
   it('offers only Enterprise to Pro', async () => {
@@ -505,7 +577,7 @@ describe('LicensePage features per plan', () => {
   })
 
   it('shows a trial with everything included', async () => {
-    setupFetch(licensed('enterprise', { trial: true, expires_at: new Date(Date.now() + 3 * 86_400_000 + 3_600_000).toISOString() }))
+    setupFetch(licensed('enterprise', { trial: true, ...expiring(3 * 86_400_000 + 3_600_000) }))
     renderPage()
     expect(await screen.findByText('Enterprise trial expires in 3 days')).toBeInTheDocument()
     expect((await group('Enterprise')).queryByText('Not included')).not.toBeInTheDocument()

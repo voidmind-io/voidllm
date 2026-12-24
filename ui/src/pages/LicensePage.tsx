@@ -101,10 +101,20 @@ function limitLabel(n: number | undefined): string {
   return n < 0 ? 'Unlimited' : String(n)
 }
 
-function expiryText(license: LicenseInfo, expiresAt: string, now: Date): string {
+/**
+ * The time left in words, or null when the server sent no duration. "Now" is
+ * derived from that duration, so a wrong client clock does not change the text.
+ */
+function timeLeftText(license: LicenseInfo, remainingMs: number | null): string | null {
+  if (license.expires_at == null || remainingMs === null) return null
+  return formatTimeLeft(license.expires_at, new Date(Date.parse(license.expires_at) - remainingMs))
+}
+
+function expiryText(license: LicenseInfo, expiresAt: string, remainingMs: number | null): string {
   const date = formatDate(expiresAt)
   if (hasEnded(license)) return `License expired (${date})`
-  const timeLeft = formatTimeLeft(expiresAt, now)
+  const timeLeft = timeLeftText(license, remainingMs)
+  if (timeLeft === null) return `License expiry: ${date}`
   if (timeLeft === 'expired') return `License expiry time reached (${date}). Checking with the server.`
   return `License ${timeLeft} (${date})`
 }
@@ -115,7 +125,7 @@ function expiryText(license: LicenseInfo, expiresAt: string, now: Date): string 
 
 interface CurrentPlanPanelProps {
   license: LicenseInfo
-  now: Date
+  remainingMs: number | null
   licenseKey: string
   onLicenseKeyChange: (v: string) => void
   onActivate: () => void
@@ -125,7 +135,7 @@ interface CurrentPlanPanelProps {
 
 function CurrentPlanPanel({
   license,
-  now,
+  remainingMs,
   licenseKey,
   onLicenseKeyChange,
   onActivate,
@@ -151,7 +161,7 @@ function CurrentPlanPanel({
 
         {/* Expiry */}
         {license.expires_at != null && (
-          <p className="text-xs text-text-tertiary">{expiryText(license, license.expires_at, now)}</p>
+          <p className="text-xs text-text-tertiary">{expiryText(license, license.expires_at, remainingMs)}</p>
         )}
 
         {/* Limits */}
@@ -243,10 +253,10 @@ function LinkButton({ href, variant, children }: LinkButtonProps) {
 // LicenseStatusBanners
 // ---------------------------------------------------------------------------
 
-function LicenseStatusBanners({ license, now }: { license: LicenseInfo; now: Date }) {
+function LicenseStatusBanners({ license, remainingMs }: { license: LicenseInfo; remainingMs: number | null }) {
   return (
     <>
-      <LicenseLifecycleBanner license={license} now={now} />
+      <LicenseLifecycleBanner license={license} remainingMs={remainingMs} />
       <RestartBanner license={license} />
       <RedisBanner license={license} />
       <PIINERBanner license={license} />
@@ -327,19 +337,21 @@ function PIINERBanner({ license }: { license: LicenseInfo }) {
   )
 }
 
-function LicenseLifecycleBanner({ license, now }: { license: LicenseInfo; now: Date }) {
+function LicenseLifecycleBanner({ license, remainingMs }: { license: LicenseInfo; remainingMs: number | null }) {
   if (hasEnded(license)) {
+    const stillRunning = catalogOf(license).some(f => f.state === 'stops_on_restart')
+    const trial = license.expired_trial === true || license.trial === true
+    const ended = trial ? 'Your trial has ended.' : 'Your license has expired.'
+    const effect = stillRunning
+      ? 'Some features keep running until the restart.'
+      : `${trial ? 'Enterprise' : 'Paid'} features are off.`
     return (
       <div className="mb-6">
         <Banner
           variant="warning"
-          title={
-            license.expired_trial === true || license.trial === true
-              ? 'Your trial has ended. Enterprise features are off.'
-              : 'Your license has expired. Paid features are off.'
-          }
+          title={`${ended} ${effect}`}
           description={
-            license.restart_required === true
+            stillRunning || license.restart_required === true
               ? 'Restart VoidLLM to finish switching off the features that started with the license.'
               : undefined
           }
@@ -347,13 +359,14 @@ function LicenseLifecycleBanner({ license, now }: { license: LicenseInfo; now: D
       </div>
     )
   }
-  if (license.trial === true && license.expires_at != null && formatTimeLeft(license.expires_at, now) !== 'expired') {
+  const timeLeft = timeLeftText(license, remainingMs)
+  if (license.trial === true && timeLeft !== null && timeLeft !== 'expired') {
     return (
       <div className="mb-6 flex items-center gap-3">
         <div className="flex-1">
           <Banner
             variant="info"
-            title={`${planLabel(licensePlan(license))} trial ${formatTimeLeft(license.expires_at, now)}`}
+            title={`${planLabel(licensePlan(license))} trial ${timeLeft}`}
           />
         </div>
         <a
@@ -442,13 +455,13 @@ function LoadingSkeleton() {
 
 export default function LicensePage() {
   const { data: me } = useMe()
-  const { data: license, isLoading } = useLicense({ watchLive: true })
+  const { data: license, isLoading, isError, isFetching, refetch } = useLicense({ watchLive: true })
   const { data: updateInfo } = useUpdateCheck()
   const [licenseKey, setLicenseKey] = useState('')
   const [activateError, setActivateError] = useState<string | null>(null)
   const activateLicense = useActivateLicense()
   const { toast } = useToast()
-  const now = useLicenseClock(license?.expires_at)
+  const remainingMs = useLicenseClock(license)
 
   if (me && !me.is_system_admin) {
     return <Navigate to="/" replace />
@@ -485,7 +498,7 @@ export default function LicensePage() {
         description="Manage your VoidLLM license"
       />
 
-      {license != null && <LicenseStatusBanners license={license} now={now} />}
+      {license != null && <LicenseStatusBanners license={license} remainingMs={remainingMs} />}
 
       {/* Stat row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
@@ -519,13 +532,20 @@ export default function LicensePage() {
           />
       </div>
 
-      {isLoading || license == null ? (
+      {license == null && isError && !isLoading ? (
+        <Card className="border-error/40">
+          <p role="alert" className="text-sm text-error">The license could not be loaded.</p>
+          <Button variant="secondary" size="sm" loading={isFetching} onClick={() => void refetch()}>
+            Try again
+          </Button>
+        </Card>
+      ) : license == null ? (
         <LoadingSkeleton />
       ) : (
         <div className="space-y-6">
           <CurrentPlanPanel
             license={license}
-            now={now}
+            remainingMs={remainingMs}
             licenseKey={licenseKey}
             onLicenseKeyChange={setLicenseKey}
             onActivate={handleActivate}

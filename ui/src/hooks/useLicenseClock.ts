@@ -1,31 +1,33 @@
 import { useEffect, useState } from 'react'
+import { licenseRemainingMs } from './useLicense'
+import type { LicenseInfo } from './useLicense'
 
 const MS_MINUTE = 60 * 1000
 
 /**
- * Returns the current time, refreshed at every minute boundary and at the exact
- * moment expiresAt passes. It only drives the wording; whether the license has
- * ended is for the server to say (see useLicense).
+ * Milliseconds left on the license by the server's reckoning, refreshed every
+ * time the remaining minutes change and when the time is up. Null without an
+ * expiry. It only drives the wording; whether the license has ended is for the
+ * server to say (see useLicense).
  */
-export function useLicenseClock(expiresAt: string | undefined): Date {
-  const [now, setNow] = useState(() => new Date())
+export function useLicenseClock(license: LicenseInfo | undefined): number | null {
+  const [at, setAt] = useState(() => performance.now())
 
   useEffect(() => {
-    const expiry = expiresAt != null ? new Date(expiresAt).getTime() : null
     let timer: ReturnType<typeof setTimeout>
 
     const schedule = (delay: number) => {
       timer = setTimeout(() => {
-        setNow(new Date())
-        const current = Date.now()
-        const toMinute = MS_MINUTE - (current % MS_MINUTE)
-        schedule(expiry != null && expiry > current ? Math.min(toMinute, expiry - current) : toMinute)
+        const current = performance.now()
+        setAt(current)
+        const left = licenseRemainingMs(license, current)
+        if (left !== null && left > 0) schedule(left % MS_MINUTE || MS_MINUTE)
       }, delay)
     }
 
     schedule(0)
     return () => clearTimeout(timer)
-  }, [expiresAt])
+  }, [license])
 
-  return now
+  return licenseRemainingMs(license, at)
 }

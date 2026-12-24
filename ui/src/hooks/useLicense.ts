@@ -17,6 +17,9 @@ export interface LicenseInfo {
   features: string[]     // ["audit_logs", "otel_tracing", ...]
   entitled_features?: string[] // features the license grants, including plan-implied ones; prefer over features
   expires_at?: string    // RFC3339, omitted for community
+  expires_in_seconds?: number // time left by the server clock, only with an expiry; 0 or less once ended
+  received_at?: number   // set by useLicense: performance.now() when the answer arrived
+  ended_answers?: number // set by useLicense: answers in a row that had ended without being marked expired
   max_orgs: number       // -1 = unlimited
   max_teams: number      // -1 = unlimited
   customer_id?: string   // only visible to admins
@@ -49,21 +52,36 @@ export interface ActivateLicenseResult {
   restart_required_for?: string[]
 }
 
-/** Retry delays while the client clock is past the expiry and the server still reports the license as valid. */
+/** Retry delays while the time is up and the server still reports the license as valid. */
 const EXPIRY_RETRY_SOON_MS = 5_000
 const EXPIRY_RETRY_MS = 60_000
+/** How often to ask again for an ended license the server has not yet marked as expired. */
+const ENDED_RETRIES = 5
 /** Longest delay a browser timer accepts. */
 const MAX_TIMER_MS = 2 ** 31 - 1
 
 /**
- * Time until the license should be asked for again because of its expiry: at the
- * expiry itself, then repeatedly until the server reports it as ended, which
- * covers a client clock that runs ahead. False when there is nothing to wait for.
+ * Milliseconds left at the monotonic time `at`, counted from the duration the
+ * server sent, so the client's wall clock has no say. Null without an expiry.
+ */
+export function licenseRemainingMs(license: LicenseInfo | undefined, at: number): number | null {
+  if (typeof license?.expires_in_seconds !== 'number') return null
+  return license.expires_in_seconds * 1000 - Math.max(0, at - (license.received_at ?? at))
+}
+
+/**
+ * Time until the license should be asked for again because of its expiry: when
+ * its time is up, then until the server reports it as ended, then a few times
+ * more until the server marks it as expired. False when there is nothing to
+ * wait for.
  */
 function expiryRefetchDelay(license: LicenseInfo | undefined): number | false {
-  if (license?.expires_at == null || license.expired === true || license.valid === false) return false
-  const left = Date.parse(license.expires_at) - Date.now()
-  if (Number.isNaN(left)) return false
+  if (license === undefined || license.expired === true) return false
+  if (license.valid === false) {
+    return (license.ended_answers ?? 0) <= ENDED_RETRIES ? EXPIRY_RETRY_MS : false
+  }
+  const left = licenseRemainingMs(license, performance.now())
+  if (left === null) return false
   if (left > 0) return Math.min(left, MAX_TIMER_MS)
   return -left < EXPIRY_RETRY_MS ? EXPIRY_RETRY_SOON_MS : EXPIRY_RETRY_MS
 }
@@ -76,9 +94,19 @@ function piiNerRefetchDelay(license: LicenseInfo | undefined): number | false {
 
 /** The license. watchLive refetches what changes on its own: the expiry and the detection container. */
 export function useLicense({ watchLive = false }: { watchLive?: boolean } = {}) {
+  const queryClient = useQueryClient()
   return useQuery({
     queryKey: ['license'],
-    queryFn: ({ signal }) => apiClient<LicenseInfo>('/license', { signal }),
+    queryFn: async ({ signal }): Promise<LicenseInfo> => {
+      const license = await apiClient<LicenseInfo>('/license', { signal })
+      const previous = queryClient.getQueryData<LicenseInfo>(['license'])
+      const ended = license.valid === false && license.expired !== true
+      return {
+        ...license,
+        received_at: performance.now(),
+        ended_answers: ended ? (previous?.ended_answers ?? 0) + 1 : 0,
+      }
+    },
     staleTime: 5 * 60 * 1000, // 5 min — license doesn't change often
     refetchInterval: (query) => {
       if (!watchLive) return false

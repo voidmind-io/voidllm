@@ -159,7 +159,7 @@ export const en = {
     retry: 'Retry',
     busy: 'Loading',
     csvFailed: (detail: string) => detail,
-    upgradeHeadline: 'This feature requires a Pro or Enterprise subscription',
+    upgradeHeadline: 'This feature requires a Pro or Enterprise license',
     learnMore: 'Learn More',
     language: 'Report language',
     documentTitle: (org: string, from: string, lastDay: string) =>

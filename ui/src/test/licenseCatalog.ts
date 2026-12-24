@@ -4,7 +4,7 @@ const ENTRIES: [string, string, string][] = [
   ['llm_proxy', 'LLM proxy for all providers', 'community'],
   ['pii_masking', 'PII masking', 'community'],
   ['usage_export', 'Usage export (CSV and JSON)', 'community'],
-  ['multi_org', 'Unlimited organizations and teams', 'pro'],
+  ['multi_org', 'Additional organizations and teams', 'pro'],
   ['cost_reports', 'Cost reports', 'pro'],
   ['usage_all_orgs', 'Usage across all organizations', 'pro'],
   ['sso_oidc', 'SSO / OIDC', 'enterprise'],

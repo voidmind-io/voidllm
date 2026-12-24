@@ -10,14 +10,15 @@ const PLANS: { plan: FeaturePlan; title: string; intro: string }[] = [
   { plan: 'enterprise', title: 'Enterprise', intro: 'Everything in Pro, plus:' },
 ]
 
-const STATE_LABELS: Record<string, { label: string; className: string }> = {
-  active: { label: 'Active', className: 'text-success' },
-  not_configured: { label: 'Not configured', className: 'text-text-tertiary' },
-  restart_required: { label: 'Restart needed', className: 'text-warning' },
-}
-
-/** A feature the license no longer includes that keeps running until a restart. */
-const STOPS_ON_RESTART = { label: 'Stops at the next restart', className: 'text-warning' }
+/** The states that have a text. A state the list does not know shows none. */
+const STATE_LABELS = new Map<string, { label: string; className: string }>([
+  ['active', { label: 'Active', className: 'text-success' }],
+  ['not_configured', { label: 'Not configured', className: 'text-text-tertiary' }],
+  ['restart_required', { label: 'Restart needed', className: 'text-warning' }],
+  // Not included any more, but running until a restart.
+  ['stops_on_restart', { label: 'Stops at the next restart', className: 'text-warning' }],
+  ['not_included', { label: 'Not included', className: 'text-text-tertiary' }],
+])
 
 function Mark({ included }: { included: boolean }) {
   return (
@@ -38,16 +39,16 @@ function Mark({ included }: { included: boolean }) {
 
 function FeatureRow({ feature }: { feature: LicenseFeature }) {
   const included = feature.included === true
-  let state: { label: string; className: string } | undefined
-  if (included) state = STATE_LABELS[feature.state ?? '']
-  else if (feature.state === 'stops_on_restart') state = STOPS_ON_RESTART
-  else state = { label: 'Not included', className: 'text-text-tertiary' }
+  const state = STATE_LABELS.get(feature.state ?? '')
   return (
     <li className="flex items-start gap-2 text-sm">
       <Mark included={included} />
       <span className={cn('min-w-0 flex-1', included ? 'text-text-secondary' : 'text-text-tertiary')}>
         {feature.name}
-        <span className="sr-only">{included ? ', included' : state === STOPS_ON_RESTART ? ', not included' : ''}</span>
+        {/* The visible text of not_included already says it. */}
+        {(included || feature.state !== 'not_included') && (
+          <span className="sr-only">{included ? ', included' : ', not included'}</span>
+        )}
       </span>
       {state !== undefined && <span className={cn('shrink-0 text-xs', state.className)}>{state.label}</span>}
     </li>
