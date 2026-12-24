@@ -16,6 +16,8 @@ import {
   FunctionalProbeField,
   ProbeModelField,
 } from './fields'
+import type { KeyState } from './keyDestination'
+import { RemoveKeyOption } from './KeyNotices'
 import type { ModelErrors, ModelFormValues, ModelMode, SetModelValue } from './modelForm'
 import {
   BASE_URL_PLACEHOLDERS,
@@ -29,11 +31,13 @@ import { TestModelList } from './TestModelList'
 import type { useConnectionTest } from './useConnectionTest'
 
 export interface ModelSectionsProps {
-  /** Whether the model already exists. A stored API key is kept when the field is empty. */
+  /** Whether the model already exists. */
   stored: boolean
   values: ModelFormValues
   set: SetModelValue
   errors: ModelErrors
+  /** Of a stored model with one endpoint: its stored key and whether it has to be entered again. */
+  keyState?: KeyState
   nameError?: string
   isPattern: boolean
   disabled: boolean
@@ -51,6 +55,7 @@ export function ModelSections({
   values,
   set,
   errors,
+  keyState,
   nameError,
   isPattern,
   disabled,
@@ -189,11 +194,24 @@ export function ModelSections({
                 autoComplete="new-password"
                 value={values.apiKey}
                 onChange={(e) => set('apiKey', e.target.value)}
-                placeholder={stored ? 'Leave empty to keep current key' : 'sk-...'}
+                placeholder={keyState?.remove ? '' : keyState?.stored ? 'Leave empty to keep current key' : 'sk-...'}
                 description={
-                  stored ? 'Leave empty to keep current key. Enter a new value to replace.' : 'Encrypted at rest, never shown again'
+                  keyState?.remove
+                    ? 'The stored key is removed when you save.'
+                    : keyState?.stored
+                      ? 'Leave empty to keep current key. Enter a new value to replace.'
+                      : stored
+                        ? 'No key stored. Encrypted at rest, never shown again'
+                        : 'Encrypted at rest, never shown again'
                 }
-                error={errors.api_key}
+                error={keyState?.missing ? keyState.error : errors.api_key}
+                disabled={disabled}
+              />
+            )}
+            {keyState?.canRemove && (
+              <RemoveKeyOption
+                checked={keyState.remove}
+                onChange={(checked) => set('removeKeyFor', checked ? keyState.target : '')}
                 disabled={disabled}
               />
             )}
@@ -252,7 +270,7 @@ export function ModelSections({
                     </span>
                   )}
                 </div>
-                {stored && !isIam && !values.apiKey.trim() && (
+                {keyState?.stored && !isIam && !values.apiKey.trim() && !keyState.remove && (
                   <p className="text-xs text-text-tertiary">
                     The stored API key is not used by this test. Enter a key above to test with it.
                   </p>

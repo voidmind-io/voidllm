@@ -16,13 +16,14 @@ export function OAuthUserRowStatus({ server, disabled }: { server: MCPServerResp
     return <div className="h-5 w-24 rounded bg-bg-tertiary animate-pulse" />
   }
   // The sign-in routes answer 404 for a team server to everyone below org admin
-  // whose key is not bound to that team, and a browser session is bound to none.
+  // who is not a member of that team (with a key bound to a team: of that team
+  // only).
   const refused = error instanceof ApiError && error.status === 404
   if (server.scope === 'team' && !isOrgAdmin && refused) {
     return (
       <span className="block max-w-xs text-xs text-text-secondary">
-        Connecting an account to this team server is not available to you here. Usually only organization and system
-        admins can do that in the web interface; ask an organization admin.
+        Connecting an account to this team server is not available to you. Only members of the team and organization
+        admins can do that; ask a team admin or an organization admin.
       </span>
     )
   }
@@ -52,6 +53,11 @@ export function OAuthUserRowStatus({ server, disabled }: { server: MCPServerResp
         isActive={server.is_active}
         disabled={disabled}
       />
+      {server.scope === 'team' && data.status === 'connected' && (
+        <span className="block max-w-xs text-xs text-text-secondary">
+          To call this server, use an API key bound to its team.
+        </span>
+      )}
     </>
   )
 }

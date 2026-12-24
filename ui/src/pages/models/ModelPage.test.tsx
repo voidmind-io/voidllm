@@ -49,7 +49,7 @@ describe('loading one model', () => {
     const { queryClient } = renderModels('/models/m1')
     await loaded()
     await userEvent.type(baseUrlBox(), '/x')
-    server.models = [model({ name: 'renamed', base_url: 'https://other.example' })]
+    server.models = [model({ name: 'renamed', base_url: 'https://api.openai.com/v2' })]
     await act(() => queryClient.refetchQueries({ queryKey: modelQueryKey('m1') }))
     await waitFor(() => expect(nameBox()).toHaveValue('renamed'))
     expect(baseUrlBox()).toHaveValue('https://api.openai.com/v1/x')

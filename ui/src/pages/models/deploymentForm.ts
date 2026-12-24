@@ -12,6 +12,7 @@ import {
   validateRoleArn,
   type BedrockAuth,
 } from './bedrock'
+import { keyState, type KeyState } from './keyDestination'
 import { nullableFlagPatch, piiFilterFromResponse, piiFilterToParam } from './options'
 
 /** The editable fields of one deployment card. */
@@ -20,6 +21,9 @@ export interface DeploymentValues {
   provider: string
   baseUrl: string
   apiKey: string
+  removeKeyFor: string
+  refusedFor: string
+  changedUnder: string
   azureDeployment: string
   azureApiVersion: string
   region: string
@@ -51,6 +55,9 @@ export function emptyDeployment(): DeploymentValues {
     provider: 'openai',
     baseUrl: '',
     apiKey: '',
+    removeKeyFor: '',
+    refusedFor: '',
+    changedUnder: '',
     azureDeployment: '',
     azureApiVersion: '',
     region: '',
@@ -73,6 +80,9 @@ export function valuesFromDeployment(d: DeploymentResponse): DeploymentValues {
     provider: d.provider,
     baseUrl: d.base_url ?? '',
     apiKey: '',
+    removeKeyFor: '',
+    refusedFor: '',
+    changedUnder: '',
     azureDeployment: d.azure_deployment ?? '',
     azureApiVersion: d.azure_api_version ?? '',
     region: d.region ?? '',
@@ -92,6 +102,11 @@ export function sameDeployment(a: DeploymentValues, b: DeploymentValues): boolea
   return (Object.keys(a) as (keyof DeploymentValues)[]).every((key) => a[key] === b[key])
 }
 
+/** The key state of a stored deployment. An empty URL field keeps the stored one, except for Bedrock. */
+export function deploymentKeyState(v: DeploymentValues, stored: DeploymentResponse): KeyState {
+  return keyState(v, stored, v.provider === 'bedrock' ? '' : stored.base_url)
+}
+
 /** Validates a card. `stored` is set when an existing deployment is edited. */
 export function validateDeployment(v: DeploymentValues, stored?: DeploymentResponse): DeploymentErrors {
   const next: DeploymentErrors = {}
@@ -106,9 +121,9 @@ export function validateDeployment(v: DeploymentValues, stored?: DeploymentRespo
   if (!v.bedrockModelId.trim()) next.bedrock_model_id = 'Bedrock model ID is required'
   const arnError = validateRoleArn(v.bedrockAuth, v.bedrockRoleArn)
   if (arnError) next.bedrock_role_arn = arnError
-  // The server does not say whether a key is stored, so one is required unless
-  // the deployment already uses Bedrock with a key.
-  const hasBedrockKey = stored?.provider === 'bedrock' && toBedrockAuth(stored.bedrock_auth) === 'api_key'
+  // A key of another provider or auth mode is no Bedrock key.
+  const hasBedrockKey =
+    stored?.has_api_key && stored.provider === 'bedrock' && toBedrockAuth(stored.bedrock_auth) === 'api_key'
   const keyRequired = v.bedrockAuth === 'api_key' && !hasBedrockKey
   if (keyRequired && !v.apiKey.trim()) next.api_key = BEDROCK_API_KEY_ERROR
   const endpointError = validateBedrockEndpoint(v.bedrockAuth, v.region, v.baseUrl)
@@ -127,8 +142,8 @@ function carried(v: DeploymentValues): Partial<CreateDeploymentParams> {
 }
 
 /**
- * The endpoint as the form shows it. It goes into every update that carries a
- * typed key, so that the server stores exactly the pair that was on screen.
+ * The endpoint as the form shows it. It goes into every update that sets or
+ * removes the key, so that the server stores exactly the pair that was on screen.
  */
 export function endpointFields(
   v: Pick<
@@ -225,6 +240,8 @@ export function deploymentPatch(v: DeploymentValues, stored: DeploymentResponse)
     if (toBedrockAuth(stored.bedrock_auth) !== 'iam') params.api_key = ''
   } else if (v.apiKey.trim()) {
     params.api_key = v.apiKey.trim()
+  } else if (deploymentKeyState(v, stored).remove) {
+    params.api_key = ''
   }
   if (isBedrock && v.bedrockAuth !== toBedrockAuth(stored.bedrock_auth)) params.bedrock_auth = v.bedrockAuth
   if (isBedrock && (isIam ? v.bedrockRoleArn.trim() : '') !== (stored.bedrock_role_arn ?? '')) {
@@ -246,7 +263,7 @@ export function deploymentPatch(v: DeploymentValues, stored: DeploymentResponse)
   if (!isNaN(priority) && priority !== stored.priority) params.priority = priority
   const probe = nullableFlagPatch(v.functionalProbe, stored.functional_probe)
   if (probe !== undefined) params.functional_probe = probe
-  if (params.api_key) {
+  if (params.api_key !== undefined) {
     Object.assign(params, endpointFields(v))
     // An emptied URL field keeps the stored one. For Bedrock it means the regional endpoint.
     if (!isBedrock && !params.base_url) params.base_url = stored.base_url

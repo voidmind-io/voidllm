@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { modelQueryKey, type ModelResponse } from '../../hooks/useModels'
 import { LOCAL_STORAGE_KEY } from '../../lib/constants'
 import { balanced, baseUrlBox, deployment, loaded, model, nameBox, question, saveButton, serve } from './testServer'
+import { SERVER_CHANGED_ERROR } from './keyDestination'
 import { flush, renderModels } from './testHarness'
 import * as localIds from '../../lib/localId'
 
@@ -111,7 +112,20 @@ describe('1: a typed key is saved with the endpoint on the screen', () => {
     )
   })
 
-  it('keeps the key over a refetch and sends the URL that the form then shows', async () => {
+  it('keeps the key over a refetch of the same server and sends the URL that the form then shows', async () => {
+    const server = serve({ models: [model()] })
+    const { queryClient } = renderModels('/models/m1')
+    await loaded()
+    await userEvent.type(keyBox(), 'sk-typed')
+    server.models = [model({ base_url: 'https://api.openai.com/v2' })]
+    await act(() => queryClient.refetchQueries({ queryKey: modelQueryKey('m1') }))
+    await waitFor(() => expect(baseUrlBox()).toHaveValue('https://api.openai.com/v2'))
+    expect(keyBox()).toHaveValue('sk-typed')
+    await userEvent.click(saveButton()!)
+    await waitFor(() => expect(server.writes[0]?.body).toMatchObject({ base_url: 'https://api.openai.com/v2' }))
+  })
+
+  it('drops the key when a refetch moves the server', async () => {
     const server = serve({ models: [model()] })
     const { queryClient } = renderModels('/models/m1')
     await loaded()
@@ -119,9 +133,8 @@ describe('1: a typed key is saved with the endpoint on the screen', () => {
     server.models = [model({ base_url: 'https://elsewhere.example' })]
     await act(() => queryClient.refetchQueries({ queryKey: modelQueryKey('m1') }))
     await waitFor(() => expect(baseUrlBox()).toHaveValue('https://elsewhere.example'))
-    expect(keyBox()).toHaveValue('sk-typed')
-    await userEvent.click(saveButton()!)
-    await waitFor(() => expect(server.writes[0]?.body).toMatchObject({ base_url: 'https://elsewhere.example' }))
+    expect(keyBox()).toHaveValue('')
+    expect(screen.getByText(SERVER_CHANGED_ERROR)).toBeInTheDocument()
   })
 
   it('sends every Bedrock endpoint field with the key, an empty URL included', async () => {

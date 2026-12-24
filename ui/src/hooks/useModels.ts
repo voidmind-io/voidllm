@@ -20,6 +20,7 @@ export interface DeploymentResponse {
   is_active: boolean
   pii_filter?: boolean
   functional_probe?: boolean
+  has_api_key: boolean
   created_at: string
   updated_at: string
 }
@@ -46,6 +47,7 @@ export interface ModelResponse {
   timeout?: string
   drop_params?: string[]
   is_active: boolean
+  has_api_key: boolean
   source: string
   aliases: string[]
   created_at: string
@@ -274,7 +276,13 @@ export function useUpdateDeployment({ networkMode }: MutationOpts = {}) {
         method: 'PATCH',
         body: JSON.stringify(params),
       }),
-    onSuccess: () => {
+    onSuccess: (updated, { modelId }) => {
+      // A card opened again before the refetch must not start from the old row.
+      queryClient.setQueryData<ModelResponse>(
+        modelQueryKey(modelId),
+        (model) =>
+          model && { ...model, deployments: model.deployments?.map((d) => (d.id === updated.id ? updated : d)) },
+      )
       invalidateModelQueries(queryClient)
     },
   })

@@ -18,6 +18,7 @@ interface MockModel {
   output_price_per_1m: number
   is_active: boolean
   source: string
+  has_api_key: boolean
   aliases: string[]
   created_at: string
   updated_at: string
@@ -37,6 +38,7 @@ function makeModel(overrides: Partial<MockModel> = {}): MockModel {
     output_price_per_1m: 0,
     is_active: true,
     source: 'api',
+    has_api_key: true,
     aliases: [],
     created_at: '2024-01-01T00:00:00Z',
     updated_at: '2024-01-01T00:00:00Z',
