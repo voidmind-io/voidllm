@@ -552,6 +552,62 @@ func modelAAD(id string) []byte {
 	return []byte("model:" + id)
 }
 
+// upstreamTarget holds the stored fields of a model or deployment that decide
+// where its upstream API key is sent.
+type upstreamTarget struct {
+	provider, baseURL, region string
+}
+
+// destination returns the server t points to.
+func (t upstreamTarget) destination() provider.Destination {
+	return provider.NewDestination(t.provider, t.baseURL, t.region)
+}
+
+// apply returns t with the non-nil request fields applied.
+func (t upstreamTarget) apply(providerName, baseURL, region *string) upstreamTarget {
+	if providerName != nil {
+		t.provider = *providerName
+	}
+	if baseURL != nil {
+		t.baseURL = *baseURL
+	}
+	if region != nil {
+		t.region = *region
+	}
+	return t
+}
+
+// apiKeyRequiredMessage is the response to a change of destination that leaves
+// a stored API key without a decision about it.
+const apiKeyRequiredMessage = "the api_key has to be entered again when the provider or server changes: " +
+	"send it as api_key, or send an empty api_key to remove the stored one"
+
+// guardKeyDestination applies the rule that a stored upstream API key belongs
+// to the destination it was entered for to a partial update. stored is the row
+// as read, keyStored whether it holds a key, and providerName, baseURL, region
+// and apiKey are the request fields (nil when absent).
+//
+// refused is true when the update changes the destination of a stored key
+// without an api_key field. Otherwise the returned guard, nil when the update
+// touches neither the destination nor the key, must be passed to the database
+// so that the decision still holds at the time of the write.
+func guardKeyDestination(stored upstreamTarget, keyStored bool, providerName, baseURL, region, apiKey *string) (guard *db.DestinationGuard, refused bool) {
+	writesTarget := providerName != nil || baseURL != nil || region != nil
+	if !writesTarget && (apiKey == nil || *apiKey == "") {
+		return nil, false
+	}
+	moved := stored.destination() != stored.apply(providerName, baseURL, region).destination()
+	if moved && keyStored && apiKey == nil {
+		return nil, true
+	}
+	return &db.DestinationGuard{
+		Provider: stored.provider,
+		BaseURL:  stored.baseURL,
+		Region:   stored.region,
+		NoAPIKey: moved && apiKey == nil,
+	}, false
+}
+
 // decryptModelAPIKey decrypts the stored encrypted API key for m.
 // It returns an empty string when the model has no API key set.
 func (h *Handler) decryptModelAPIKey(m *db.Model) (string, error) {
@@ -863,7 +919,13 @@ func (h *Handler) CreateModel(c fiber.Ctx) error {
 			h.Log.ErrorContext(ctx, "create model: encrypt api key", slog.String("error", encErr.Error()))
 			return apierror.InternalError(c, "failed to encrypt api key")
 		}
-		m, err = h.DB.UpdateModel(ctx, m.ID, db.UpdateModelParams{APIKeyEncrypted: &enc})
+		m, err = h.DB.UpdateModel(ctx, m.ID, db.UpdateModelParams{
+			APIKeyEncrypted: &enc,
+			Guard:           &db.DestinationGuard{Provider: m.Provider, BaseURL: m.BaseURL, Region: m.Region},
+		})
+		if errors.Is(err, db.ErrDestinationChanged) {
+			return apierror.Conflict(c, "server destination changed, the api key was not stored")
+		}
 		if err != nil {
 			h.Log.ErrorContext(ctx, "create model: store encrypted key", slog.String("error", err.Error()))
 			return apierror.InternalError(c, "failed to store api key")
@@ -1020,7 +1082,7 @@ func (h *Handler) GetModel(c fiber.Ctx) error {
 // re-encryption. The registry is refreshed after every successful update.
 //
 // @Summary      Update a model
-// @Description  Updates model fields and refreshes the live registry. Requires system admin.
+// @Description  Updates model fields and refreshes the live registry. Requires system admin. The API key has to be entered again when the provider or server changes: a change of provider, scheme, host or port (for Bedrock without base_url also of region) on a model with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. 409 is returned when the destination was changed concurrently.
 // @Tags         models
 // @Accept       json
 // @Produce      json
@@ -1218,7 +1280,15 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 		}
 	}
 
+	stored := upstreamTarget{provider: existing.Provider, baseURL: existing.BaseURL, region: existing.Region}
+	guard, refused := guardKeyDestination(stored, existing.APIKeyEncrypted != nil,
+		req.Provider, req.BaseURL, req.Region, req.APIKey)
+	if refused {
+		return apierror.Send(c, fiber.StatusBadRequest, "api_key_required", apiKeyRequiredMessage)
+	}
+
 	params := db.UpdateModelParams{
+		Guard:                 guard,
 		Name:                  req.Name,
 		Provider:              req.Provider,
 		ModelType:             req.Type,
@@ -1364,6 +1434,9 @@ func (h *Handler) UpdateModel(c fiber.Ctx) error {
 		}
 		if errors.Is(err, db.ErrReservedValue) {
 			return apierror.BadRequest(c, `name must not contain ":deleted:"`)
+		}
+		if errors.Is(err, db.ErrDestinationChanged) {
+			return apierror.Conflict(c, "server destination changed, retry")
 		}
 		h.Log.ErrorContext(ctx, "update model", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to update model")

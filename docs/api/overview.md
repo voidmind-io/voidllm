@@ -205,6 +205,16 @@ Rotating a key carries its daily and monthly token and cost budget over to the n
 
 `POST /api/v1/models/test-connection` answers with HTTP 200 whenever the probe could be run, and `success` tells whether the upstream accepted it. When the provider returned a model list, `models` holds its valid ids (sorted, at most 500), `total` the number of distinct valid ids and `truncated` whether `models` was cut off, so you can pick the exact upstream id. `GET /api/v1/pricing/catalog/models` searches the built-in price catalog for the same purpose, see [Model pricing](../models/pricing.md).
 
+#### Stored upstream API keys
+
+A stored upstream API key belongs to the provider and server it was entered for. The API key has to be entered again when the provider or server changes.
+
+This applies to `PATCH` on a model and on a deployment. The server is the scheme, host and port of `base_url`; the default ports 80 and 443 are filled in and the host is compared without regard to case. For Bedrock with an empty `base_url` the `region` selects the server. A change of path or query keeps the key, as does a change of the Azure deployment name or API version, or of the Vertex project or location.
+
+If the provider or server changes on an entry with a stored key and the request has no `api_key` field, it is rejected with `400 api_key_required` and nothing is changed. Send the new key as `api_key`, or send `"api_key": ""` to remove the stored one. The rule also applies to the model's own key while the model is load balanced. A `409` means another request changed the server in the meantime; reload and retry.
+
+For models defined in `voidllm.yaml`, the file is applied at every start: a changed `base_url` or `provider` takes effect even if the entry has no `api_key` and a key is stored in the database. Change the key in the file together with the URL.
+
 `POST /api/v1/users` returns the created user together with `org_id` and `org_role`, the organization membership that was created with it.
 
 ### Model access
@@ -416,6 +426,7 @@ All errors follow a consistent format, except VoidLLM errors on `/v1/messages` a
 | Status | Code | Meaning |
 |---|---|---|
 | 400 | `bad_request` | Invalid request body or parameters |
+| 400 | `api_key_required` | The provider or server of a model or deployment changes and the stored API key has to be entered again (or removed with an empty `api_key`) |
 | 400 | `unsupported_parameter` | `previous_response_id`, `conversation` or `background: true` on `/v1/responses` |
 | 401 | `unauthorized` | Missing or invalid API key |
 | 403 | `forbidden` | Insufficient permissions |

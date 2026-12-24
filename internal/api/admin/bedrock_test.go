@@ -244,7 +244,7 @@ func TestUpdateModel_Bedrock(t *testing.T) {
 		check       func(t *testing.T, out map[string]any)
 	}{
 		{
-			name: "change region only", create: bedrockModelBody(nil), update: map[string]any{"region": "us-east-1"},
+			name: "change region with the key", create: bedrockModelBody(nil), update: map[string]any{"region": "us-east-1", "api_key": "bk2"},
 			wantStatus: 200, wantBaseURL: "https://bedrock-runtime.us-east-1.amazonaws.com",
 			check: func(t *testing.T, out map[string]any) {
 				if out["region"] != "us-east-1" || out["bedrock_model_id"] != bedrockTestModelID {
@@ -271,13 +271,13 @@ func TestUpdateModel_Bedrock(t *testing.T) {
 			},
 		},
 		{
-			name: "set base_url override", create: bedrockModelBody(nil), update: map[string]any{"base_url": "https://vpce.example.com"},
+			name: "set base_url override", create: bedrockModelBody(nil), update: map[string]any{"base_url": "https://vpce.example.com", "api_key": "bk2"},
 			wantStatus: 200, wantBaseURL: "https://vpce.example.com",
 		},
 		{
 			name:   "clear base_url on bedrock returns to regional endpoint",
 			create: bedrockModelBody(map[string]any{"base_url": "https://vpce.example.com"}),
-			update: map[string]any{"base_url": ""}, wantStatus: 200, wantBaseURL: bedrockDerivedURL,
+			update: map[string]any{"base_url": "", "api_key": "bk2"}, wantStatus: 200, wantBaseURL: bedrockDerivedURL,
 		},
 		{
 			name: "clear base_url on openai rejected", create: map[string]any{"name": "claude", "provider": "openai", "base_url": openaiURL},
@@ -331,7 +331,7 @@ func TestUpdateModel_Bedrock(t *testing.T) {
 		},
 		{
 			name:   "switch bedrock to openai with base_url accepted",
-			create: bedrockModelBody(nil), update: map[string]any{"provider": "openai", "base_url": openaiURL},
+			create: bedrockModelBody(nil), update: map[string]any{"provider": "openai", "base_url": openaiURL, "api_key": "ok"},
 			wantStatus: 200, wantBaseURL: openaiURL,
 		},
 	}
@@ -513,7 +513,7 @@ func TestDeployments_Bedrock(t *testing.T) {
 		check      func(t *testing.T, out map[string]any)
 	}{
 		{
-			name: "change region", create: bedrockDep(nil), update: map[string]any{"region": "us-east-1"}, wantStatus: 200,
+			name: "change region", create: bedrockDep(nil), update: map[string]any{"region": "us-east-1", "api_key": "bk2"}, wantStatus: 200,
 			check: func(t *testing.T, out map[string]any) {
 				if out["region"] != "us-east-1" || out["bedrock_model_id"] != bedrockTestModelID {
 					t.Errorf("response = %v", out)
@@ -530,7 +530,7 @@ func TestDeployments_Bedrock(t *testing.T) {
 		},
 		{
 			name: "clear base_url on bedrock", create: bedrockDep(map[string]any{"base_url": "https://vpce.example.com"}),
-			update: map[string]any{"base_url": ""}, wantStatus: 200,
+			update: map[string]any{"base_url": "", "api_key": "bk2"}, wantStatus: 200,
 		},
 		{
 			name:   "clear base_url on openai rejected",

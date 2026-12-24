@@ -1,0 +1,74 @@
+package provider_test
+
+import (
+	"testing"
+
+	"github.com/voidmind-io/voidllm/internal/provider"
+)
+
+func TestNewDestination(t *testing.T) {
+	t.Parallel()
+
+	const region = "eu-central-1"
+	type target struct{ provider, baseURL, region string }
+	openai := func(u string) target { return target{provider: "openai", baseURL: u} }
+
+	tests := []struct {
+		name string
+		a, b target
+		same bool
+	}{
+		{"identical", openai("https://api.example.com/v1"), openai("https://api.example.com/v1"), true},
+		{"path", openai("https://api.example.com/v1"), openai("https://api.example.com/v2/x"), true},
+		{"query and fragment", openai("https://api.example.com"), openai("https://api.example.com?a=1#f"), true},
+		{"trailing slash", openai("https://api.example.com/v1"), openai("https://api.example.com/v1/"), true},
+		{"host case", openai("https://api.example.com"), openai("https://API.Example.COM"), true},
+		{"scheme case", openai("https://api.example.com"), openai("HTTPS://api.example.com"), true},
+		{"default https port", openai("https://api.example.com"), openai("https://api.example.com:443"), true},
+		{"default http port", openai("http://api.example.com"), openai("http://api.example.com:80"), true},
+		{"empty port", openai("https://api.example.com"), openai("https://api.example.com:"), true},
+		{"ipv6 default port", openai("https://[::1]"), openai("https://[::1]:443"), true},
+		{"provider", openai("https://api.example.com"), target{provider: "vllm", baseURL: "https://api.example.com"}, false},
+		{"scheme", openai("https://api.example.com"), openai("http://api.example.com"), false},
+		{"scheme with same port", openai("https://api.example.com:8000"), openai("http://api.example.com:8000"), false},
+		{"host", openai("https://api.example.com"), openai("https://api.example.org"), false},
+		{"subdomain", openai("https://api.example.com"), openai("https://eu.api.example.com"), false},
+		{"port", openai("https://api.example.com"), openai("https://api.example.com:8443"), false},
+		{"userinfo does not name the host", openai("https://api.example.com"), openai("https://api.example.com@other.example"), false},
+		{"non ascii look alike", openai("https://k.example.com"), openai("https://\u212a.example.com"), false},
+		{"no scheme", openai("api.example.com"), openai("other.example.com"), false},
+		{"empty to url", openai(""), openai("https://api.example.com"), false},
+		{
+			"bedrock region without base url",
+			target{provider.Bedrock, "", region}, target{provider.Bedrock, "", "us-east-1"}, false,
+		},
+		{
+			"bedrock region with base url",
+			target{provider.Bedrock, "https://proxy.example.com", region},
+			target{provider.Bedrock, "https://proxy.example.com", "us-east-1"}, true,
+		},
+		{
+			"bedrock regional default spelled out",
+			target{provider.Bedrock, "", region},
+			target{provider.Bedrock, provider.BedrockRuntimeBaseURL(region), region}, true,
+		},
+		{
+			"bedrock base url removed",
+			target{provider.Bedrock, "https://proxy.example.com", region}, target{provider.Bedrock, "", region}, false,
+		},
+		{
+			"region of another provider",
+			target{"openai", "https://api.example.com", region}, target{"openai", "https://api.example.com", ""}, true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := provider.NewDestination(tc.a.provider, tc.a.baseURL, tc.a.region)
+			b := provider.NewDestination(tc.b.provider, tc.b.baseURL, tc.b.region)
+			if (a == b) != tc.same {
+				t.Errorf("destinations %+v and %+v: equal = %v, want %v", a, b, a == b, tc.same)
+			}
+		})
+	}
+}

@@ -242,6 +242,9 @@ type UpdateModelParams struct {
 	ProbeModel *string
 	// MatchPrefix, when non-nil, replaces the stored pattern flag.
 	MatchPrefix *bool
+	// Guard, when non-nil, applies the update only while the row still has the
+	// destination the caller read; otherwise ErrDestinationChanged is returned.
+	Guard *DestinationGuard
 }
 
 // CreateModel inserts a new model and returns the persisted record.
@@ -601,6 +604,11 @@ func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParam
 	updateQuery := "UPDATE models SET " + strings.Join(setClauses, ", ") +
 		" WHERE id = " + p(argN) + " AND deleted_at IS NULL"
 	args = append(args, id)
+	if params.Guard != nil {
+		cond, condArgs := params.Guard.condition(p, argN+1)
+		updateQuery += cond
+		args = append(args, condArgs...)
+	}
 
 	selectQuery := "SELECT " + modelSelectColumns +
 		" FROM models WHERE id = " + p(1) + " AND deleted_at IS NULL"
@@ -617,7 +625,11 @@ func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParam
 			return fmt.Errorf("rows affected: %w", rowsErr)
 		}
 		if n == 0 {
-			return ErrNotFound
+			if params.Guard == nil {
+				return ErrNotFound
+			}
+			return guardMissError(ctx, q,
+				"SELECT id FROM models WHERE id = "+p(1)+" AND deleted_at IS NULL", id)
 		}
 
 		row := q.QueryRowContext(ctx, selectQuery, id)

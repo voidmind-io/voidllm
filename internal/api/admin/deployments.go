@@ -286,7 +286,13 @@ func (h *Handler) createDeployment(c fiber.Ctx) error {
 			h.Log.ErrorContext(ctx, "create deployment: encrypt api key", slog.String("error", encErr.Error()))
 			return apierror.InternalError(c, "failed to encrypt api key")
 		}
-		dep, err = h.DB.UpdateDeployment(ctx, dep.ID, db.UpdateDeploymentParams{APIKeyEncrypted: &enc})
+		dep, err = h.DB.UpdateDeployment(ctx, dep.ID, db.UpdateDeploymentParams{
+			APIKeyEncrypted: &enc,
+			Guard:           &db.DestinationGuard{Provider: dep.Provider, BaseURL: dep.BaseURL, Region: dep.Region},
+		})
+		if errors.Is(err, db.ErrDestinationChanged) {
+			return apierror.Conflict(c, "server destination changed, the api key was not stored")
+		}
 		if err != nil {
 			h.Log.ErrorContext(ctx, "create deployment: store encrypted key", slog.String("error", err.Error()))
 			return apierror.InternalError(c, "failed to store api key")
@@ -356,7 +362,7 @@ func (h *Handler) listDeployments(c fiber.Ctx) error {
 // is encrypted using the stable deployment ID as AAD.
 //
 // @Summary      Update a deployment
-// @Description  Partially updates a deployment and publishes a registry reload. Requires system admin.
+// @Description  Partially updates a deployment and publishes a registry reload. Requires system admin. The API key has to be entered again when the provider or server changes: a change of provider, scheme, host or port (for Bedrock without base_url also of region) on a deployment with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. 409 is returned when the destination was changed concurrently.
 // @Tags         deployments
 // @Accept       json
 // @Produce      json
@@ -386,6 +392,18 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to get model")
 	}
 
+	dep, err := h.DB.GetDeployment(ctx, deploymentID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return apierror.NotFound(c, "deployment not found")
+		}
+		h.Log.ErrorContext(ctx, "update deployment: get deployment", slog.String("error", err.Error()))
+		return apierror.InternalError(c, "failed to get deployment")
+	}
+	if dep.ModelID != modelID {
+		return apierror.Send(c, fiber.StatusNotFound, "not_found", "deployment not found")
+	}
+
 	var req updateDeploymentRequest
 	if err := c.Bind().JSON(&req); err != nil {
 		return apierror.BadRequest(c, "invalid request body")
@@ -401,18 +419,6 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 	}
 	if req.Provider != nil && !provider.ValidProviders[*req.Provider] {
 		return apierror.BadRequest(c, "provider must be one of: "+strings.Join(provider.Names(), ", "))
-	}
-
-	dep, err := h.DB.GetDeployment(ctx, deploymentID)
-	if err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			return apierror.NotFound(c, "deployment not found")
-		}
-		h.Log.ErrorContext(ctx, "update deployment: get deployment", slog.String("error", err.Error()))
-		return apierror.InternalError(c, "failed to get deployment")
-	}
-	if dep.ModelID != modelID {
-		return apierror.Send(c, fiber.StatusNotFound, "not_found", "deployment not found")
 	}
 
 	// Validate the merged (existing + request) values so a partial update
@@ -494,7 +500,15 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 		}
 	}
 
+	stored := upstreamTarget{provider: dep.Provider, baseURL: dep.BaseURL, region: dep.Region}
+	guard, refused := guardKeyDestination(stored, dep.APIKeyEncrypted != nil,
+		req.Provider, req.BaseURL, req.Region, req.APIKey)
+	if refused {
+		return apierror.Send(c, fiber.StatusBadRequest, "api_key_required", apiKeyRequiredMessage)
+	}
+
 	params := db.UpdateDeploymentParams{
+		Guard:                guard,
 		Name:                 req.Name,
 		Provider:             req.Provider,
 		BaseURL:              req.BaseURL,
@@ -547,6 +561,9 @@ func (h *Handler) updateDeployment(c fiber.Ctx) error {
 		}
 		if errors.Is(err, db.ErrReservedValue) {
 			return apierror.BadRequest(c, `name must not contain ":deleted:"`)
+		}
+		if errors.Is(err, db.ErrDestinationChanged) {
+			return apierror.Conflict(c, "server destination changed, retry")
 		}
 		h.Log.ErrorContext(ctx, "update deployment", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to update deployment")
