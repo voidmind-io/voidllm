@@ -59,7 +59,7 @@ describe('CostLimitFields', () => {
     const daily = await screen.findByLabelText('Daily Cost Limit (EUR)')
     expect(daily).toBeEnabled()
     expect(screen.getByLabelText('Monthly Cost Limit (EUR)')).toBeEnabled()
-    expect(screen.queryByText(/Pro license/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/require.* license|without a .* license/)).not.toBeInTheDocument()
   })
 
   it('shows an inline error for invalid input', async () => {
@@ -84,13 +84,13 @@ describe('CostLimitFields', () => {
     renderFields()
     await waitFor(() => expect(screen.getByLabelText(/Daily Cost Limit/)).toBeDisabled())
     expect(screen.getByLabelText(/Monthly Cost Limit/)).toBeDisabled()
-    expect(await screen.findByText('Cost limits require a Pro license')).toBeInTheDocument()
+    expect(await screen.findByText('Cost limits require a Pro or Enterprise license')).toBeInTheDocument()
   })
 
   it('shows "configured, not enforced" for stored limits without a license', async () => {
     features = []
     renderFields({ storedDaily: '25.00', storedMonthly: '0.00' })
-    expect(await screen.findByText('Configured, not enforced without a Pro license')).toBeInTheDocument()
+    expect(await screen.findByText('Configured, not enforced without a Pro or Enterprise license')).toBeInTheDocument()
   })
 
   it('stays locked while the license is loading', async () => {

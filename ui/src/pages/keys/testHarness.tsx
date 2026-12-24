@@ -9,13 +9,14 @@ import KeyCreatePage from './KeyCreatePage'
 import KeyPage from './KeyPage'
 import KeysListPage from './KeysListPage'
 
-export function renderKeys(entry: string = '/keys', history: string[] = []) {
+export function renderKeys(entry: string = '/keys', history: string[] = [], cachedAccount?: object) {
   // The unsaved-changes guard asks only while somebody is signed in.
   resetSessionBinding()
   localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_test')
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+  if (cachedAccount) queryClient.setQueryData(['me'], cachedAccount)
   const router = createMemoryRouter(
     [
       { path: '/keys', element: <KeysListPage /> },

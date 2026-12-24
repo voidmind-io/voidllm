@@ -80,13 +80,13 @@ export function MCPConnectionActions({ serverId, serverName, status, scope, isAc
             onClick={() => void handleConnect()}
             loading={connect.isPending}
             disabled={lockedByLicense || disabled}
-            title={lockedByLicense ? 'Requires Pro' : undefined}
+            title={lockedByLicense ? 'Requires Pro or Enterprise' : undefined}
           >
             {status === 'refresh_failed' ? 'Reconnect' : 'Connect'}
           </Button>
         )}
         {status !== 'connected' && isActive && lockedByLicense && (
-          <span className="text-xs text-text-tertiary">Requires Pro</span>
+          <span className="text-xs text-text-tertiary">Requires Pro or Enterprise</span>
         )}
         {status !== 'not_connected' && (
           <Button

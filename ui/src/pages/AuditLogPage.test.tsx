@@ -82,7 +82,8 @@ describe('AuditLogPage license gating', () => {
   it('shows the upgrade prompt without the license when nothing was recorded', async () => {
     const fn = mockFetch({ features: [] })
     renderPage()
-    await screen.findByText(/requires an Enterprise license/i)
+    await screen.findByText('Audit logging requires an Enterprise license.')
+    expect(screen.getByRole('heading', { name: 'This feature requires an Enterprise license' })).toBeInTheDocument()
     expect(auditCalls(fn).length).toBeGreaterThan(0)
     expect(auditCalls(fn)[0]).not.toContain('from=')
   })
@@ -145,7 +146,7 @@ describe('AuditLogPage license gating', () => {
   })
 
   it.each([
-    [[], /requires an Enterprise license/i],
+    [[], 'Audit logging requires an Enterprise license.'],
     [['audit_logs'], /Only organization admins/],
   ])('sends no request for a member (features %j)', async (features, text) => {
     const fn = mockFetch({ features, role: 'member' })

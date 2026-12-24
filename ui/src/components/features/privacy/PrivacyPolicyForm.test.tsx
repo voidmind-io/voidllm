@@ -415,7 +415,7 @@ describe('organization policy form', () => {
     await loaded()
     await userEvent.click(option('Names', /^On$/))
     await userEvent.click(saveButton())
-    expect(await screen.findByText(/requires a Pro or Enterprise subscription/)).toBeInTheDocument()
+    expect(await screen.findByText('This feature requires a Pro or Enterprise license')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save policy' })).not.toBeInTheDocument()
   })
 
@@ -474,7 +474,7 @@ describe('organization policy form', () => {
     await loaded()
     await userEvent.click(option('Names', /^On$/))
     await userEvent.click(saveButton())
-    expect(await screen.findByText(/requires a Pro or Enterprise subscription/)).toBeInTheDocument()
+    expect(await screen.findByText('This feature requires a Pro or Enterprise license')).toBeInTheDocument()
 
     current = { ...current, active: true }
     await act(() => client.invalidateQueries({ queryKey: ['pii-policy'] }))
@@ -634,7 +634,7 @@ describe('team policy form', () => {
 
     current = { ...current, active: false }
     await act(() => client.invalidateQueries({ queryKey: ['pii-policy'] }))
-    expect(await screen.findByText(/requires a Pro or Enterprise subscription/)).toBeInTheDocument()
+    expect(await screen.findByText('This feature requires a Pro or Enterprise license')).toBeInTheDocument()
     current = { ...current, active: true }
     await act(() => client.invalidateQueries({ queryKey: ['pii-policy'] }))
     await loaded()
@@ -713,7 +713,7 @@ describe('read-only and unlicensed views', () => {
   it('shows the upgrade prompt and that a stored policy is not applied', async () => {
     stubFetch({ role: 'org_admin', policy: response({ active: false, configured: true, version: 1 }) })
     renderAt('/org/privacy')
-    expect(await screen.findByText(/requires a Pro or Enterprise subscription/)).toBeInTheDocument()
+    expect(await screen.findByText('This feature requires a Pro or Enterprise license')).toBeInTheDocument()
     expect(screen.getByText('A stored policy is not applied')).toBeInTheDocument()
     expect(screen.getByText('Effective settings')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save policy' })).not.toBeInTheDocument()
@@ -762,7 +762,7 @@ describe('statistics', () => {
       },
     })
     renderAt('/org/privacy?view=statistics')
-    expect(await screen.findByText(/requires a Pro or Enterprise subscription/)).toBeInTheDocument()
+    expect(await screen.findByText('This feature requires a Pro or Enterprise license')).toBeInTheDocument()
   })
 })
 
@@ -796,7 +796,7 @@ describe('sub-views', () => {
   it('shows the upgrade prompt on the unlicensed statistics view', async () => {
     stubFetch({ role: 'org_admin', policy: response({ active: false }) })
     renderAt('/org/privacy?view=statistics')
-    expect(await screen.findByText(/requires a Pro or Enterprise subscription/)).toBeInTheDocument()
+    expect(await screen.findByText('This feature requires a Pro or Enterprise license')).toBeInTheDocument()
     expect(screen.queryByText('Effective settings')).not.toBeInTheDocument()
   })
 })

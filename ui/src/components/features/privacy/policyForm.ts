@@ -307,7 +307,7 @@ export function policyErrorMessage(err: unknown): string {
     case 'pii_policy_invalid':
       return `The policy is not valid. ${err.message}`
     case 'feature_unavailable':
-      return 'PII governance requires a Pro license. The policy was not changed.'
+      return 'PII governance requires a Pro or Enterprise license. The policy was not changed.'
     default:
       return err.message
   }

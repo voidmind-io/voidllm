@@ -17,15 +17,12 @@ const (
 	// FeatureSSOOIDC enables OIDC/SSO login flows.
 	FeatureSSOOIDC = "sso_oidc"
 
-	// FeatureCustomRoles enables custom RBAC role definitions beyond the
-	// built-in system_admin / org_admin / team_admin / member set.
-	FeatureCustomRoles = "custom_roles"
-
 	// FeatureMultiOrg enables more than CommunityMaxOrgs organizations to
 	// be created within a single VoidLLM instance.
 	FeatureMultiOrg = "multi_org"
 
-	// FeatureCostReports enables cost analysis, budget alerts, and usage export.
+	// FeatureCostReports enables cost reports, cost budgets, budget alerts and
+	// per-user sign-in on shared MCP servers. Usage export needs no license.
 	FeatureCostReports = "cost_reports"
 
 	// FeatureFallbackChains enables cross-model fallback. When the primary
@@ -153,7 +150,6 @@ func AllFeatures() []string {
 		FeatureAuditLogs,
 		FeatureOTelTracing,
 		FeatureSSOOIDC,
-		FeatureCustomRoles,
 		FeatureMultiOrg,
 		FeatureCostReports,
 		FeatureFallbackChains,

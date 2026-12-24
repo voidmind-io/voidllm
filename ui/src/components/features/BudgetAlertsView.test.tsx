@@ -153,6 +153,15 @@ describe('BudgetAlertsView', () => {
     expect(screen.getByRole('button', { name: 'Delete finops-slack' })).toBeEnabled()
   })
 
+  it('names both paid plans in the channel dialog without the license', async () => {
+    const user = userEvent.setup()
+    stub({ features: [] })
+    renderView()
+    await screen.findByText(/require a Pro or Enterprise license/i)
+    await user.click(await screen.findByRole('button', { name: 'Edit finops-slack' }))
+    expect(await screen.findByText('Enabling a channel requires a Pro or Enterprise license.')).toBeInTheDocument()
+  })
+
   it('does not allow enabling a disabled channel without the license', async () => {
     stub({ features: [], channels: [{ ...CHANNEL, enabled: false }] })
     renderView()

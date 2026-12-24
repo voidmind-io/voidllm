@@ -1197,6 +1197,30 @@ definitions:
           "enterprise").
         type: string
     type: object
+  internal_api_admin.licenseFeature:
+    properties:
+      id:
+        description: ID identifies the feature and never changes.
+        type: string
+      included:
+        description: Included is true when the current license grants the feature.
+        type: boolean
+      name:
+        description: Name is the short English name.
+        type: string
+      plan:
+        description: 'Plan is the lowest plan with the feature: community, pro or
+          enterprise.'
+        type: string
+      state:
+        description: |-
+          State is active, not_configured (included, but the configuration does
+          not switch it on), restart_required, not_included or stops_on_restart
+          (not included, but still running until VoidLLM is restarted; system
+          admins only). It is absent when it is not known, and for callers other
+          than system admins when it depends on configuration they do not see.
+        type: string
+    type: object
   internal_api_admin.licensePIINER:
     properties:
       mode:
@@ -1247,11 +1271,24 @@ definitions:
         description: ExpiresAt is the RFC 3339 expiry time, or null for perpetual
           licenses.
         type: string
+      expires_in_seconds:
+        description: |-
+          ExpiresInSeconds is the time until expiry by the server clock, rounded
+          up to whole seconds. It is 0 or less once the license has ended and
+          absent for a license without an expiry.
+        type: integer
       fallback_max_depth:
         description: |-
           FallbackMaxDepth is the configured maximum fallback chain depth.
           0 means fallback chains are disabled even if models have fallback configured.
         type: integer
+      feature_catalog:
+        description: |-
+          FeatureCatalog lists every product feature, grouped by plan from
+          community to enterprise.
+        items:
+          $ref: '#/definitions/internal_api_admin.licenseFeature'
+        type: array
       features:
         description: Features lists the enterprise feature names enabled by this license.
         items:
@@ -3960,7 +3997,7 @@ paths:
   /license:
     get:
       description: Returns the current license edition, status, enabled features,
-        and resource limits.
+        resource limits and the catalog of product features.
       produces:
       - application/json
       responses:

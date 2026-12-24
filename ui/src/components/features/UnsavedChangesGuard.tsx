@@ -8,6 +8,8 @@ export interface UnsavedChangesGuardProps {
   question?: { title: string; description: string; confirmLabel: string }
   /** What is said to someone who wants to leave while the request runs. */
   savingMessage?: string
+  /** Heading of that message, when the request is not a save. */
+  savingTitle?: string
 }
 
 const DISCARD = {
@@ -21,6 +23,7 @@ export function UnsavedChangesGuard({
   guard,
   question = DISCARD,
   savingMessage = 'Your changes are still being saved. You will be taken on once the save succeeds.',
+  savingTitle = 'Saving changes',
 }: UnsavedChangesGuardProps) {
   const { blocked, saving, stay, leave } = guard
   return (
@@ -28,7 +31,7 @@ export function UnsavedChangesGuard({
       <Dialog
         open={blocked && saving}
         onClose={stay}
-        title="Saving changes"
+        title={savingTitle}
         footer={
           <div className="flex justify-end">
             <Button variant="secondary" onClick={stay}>

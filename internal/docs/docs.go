@@ -444,7 +444,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the current license edition, status, enabled features, and resource limits.",
+                "description": "Returns the current license edition, status, enabled features, resource limits and the catalog of product features.",
                 "produces": [
                     "application/json"
                 ],
@@ -10931,6 +10931,31 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_api_admin.licenseFeature": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "description": "ID identifies the feature and never changes.",
+                    "type": "string"
+                },
+                "included": {
+                    "description": "Included is true when the current license grants the feature.",
+                    "type": "boolean"
+                },
+                "name": {
+                    "description": "Name is the short English name.",
+                    "type": "string"
+                },
+                "plan": {
+                    "description": "Plan is the lowest plan with the feature: community, pro or enterprise.",
+                    "type": "string"
+                },
+                "state": {
+                    "description": "State is active, not_configured (included, but the configuration does\nnot switch it on), restart_required, not_included or stops_on_restart\n(not included, but still running until VoidLLM is restarted; system\nadmins only). It is absent when it is not known, and for callers other\nthan system admins when it depends on configuration they do not see.",
+                    "type": "string"
+                }
+            }
+        },
         "internal_api_admin.licensePIINER": {
             "type": "object",
             "properties": {
@@ -10978,9 +11003,20 @@ const docTemplate = `{
                     "description": "ExpiresAt is the RFC 3339 expiry time, or null for perpetual licenses.",
                     "type": "string"
                 },
+                "expires_in_seconds": {
+                    "description": "ExpiresInSeconds is the time until expiry by the server clock, rounded\nup to whole seconds. It is 0 or less once the license has ended and\nabsent for a license without an expiry.",
+                    "type": "integer"
+                },
                 "fallback_max_depth": {
                     "description": "FallbackMaxDepth is the configured maximum fallback chain depth.\n0 means fallback chains are disabled even if models have fallback configured.",
                     "type": "integer"
+                },
+                "feature_catalog": {
+                    "description": "FeatureCatalog lists every product feature, grouped by plan from\ncommunity to enterprise.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_api_admin.licenseFeature"
+                    }
                 },
                 "features": {
                     "description": "Features lists the enterprise feature names enabled by this license.",

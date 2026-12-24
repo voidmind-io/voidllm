@@ -580,7 +580,7 @@ describe('report states', () => {
       report: () => ({ status: 403, body: { error: { code: 'feature_unavailable', message: 'requires Pro' } } }),
     })
     renderAt('/org/privacy/report')
-    expect(await screen.findByText(/requires a Pro or Enterprise subscription/)).toBeInTheDocument()
+    expect(await screen.findByText('This feature requires a Pro or Enterprise license')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Download CSV' })).not.toBeInTheDocument()
   })
 
