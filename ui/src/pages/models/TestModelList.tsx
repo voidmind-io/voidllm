@@ -5,11 +5,14 @@ export function TestModelList({
   total,
   truncated,
   onPick,
+  disabled,
 }: {
   models: string[]
   total?: number
   truncated?: boolean
   onPick: (id: string) => void
+  /** Picking changes the form, so it is locked with it. */
+  disabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
   if (models.length === 0) return null
@@ -39,7 +42,8 @@ export function TestModelList({
               <button
                 type="button"
                 onClick={() => onPick(id)}
-                className="w-full px-3 py-1 text-left font-mono text-xs text-text-secondary hover:bg-bg-tertiary hover:text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                disabled={disabled}
+                className="disabled:opacity-50 w-full px-3 py-1 text-left font-mono text-xs text-text-secondary hover:bg-bg-tertiary hover:text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 {id}
               </button>

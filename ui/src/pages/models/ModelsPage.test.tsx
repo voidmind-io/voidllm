@@ -1236,7 +1236,7 @@ describe('AWS Bedrock IAM authentication', () => {
       await submit(dialog, /save changes/i)
 
       await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-oa')).toBe(true))
-      expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-oa')!)).toEqual({ api_key: 'sk-new' })
+      expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-oa')!)).toEqual({ api_key: 'sk-new', provider: 'openai', base_url: 'https://api.openai.com/v1' })
     })
   })
 
@@ -1335,6 +1335,10 @@ describe('AWS Bedrock IAM authentication', () => {
       await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
       expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-br')!)).toEqual({
         api_key: 'new-key',
+        provider: 'bedrock',
+        base_url: '',
+        region: 'eu-central-1',
+        bedrock_model_id: 'amazon.nova-lite-v1:0',
         bedrock_auth: 'api_key',
         bedrock_role_arn: '',
       })
@@ -1765,6 +1769,10 @@ describe('AWS Bedrock IAM authentication', () => {
       await waitFor(() => expect(capturedBodies.has(key)).toBe(true))
       expect(JSON.parse(capturedBodies.get(key)!)).toEqual({
         api_key: 'new-key',
+        provider: 'bedrock',
+        base_url: '',
+        region: 'eu-central-1',
+        bedrock_model_id: 'amazon.nova-lite-v1:0',
         bedrock_auth: 'api_key',
         bedrock_role_arn: '',
       })
@@ -1819,7 +1827,7 @@ describe('AWS Bedrock IAM authentication', () => {
 
       const key = 'PATCH:/api/v1/models/model-lb/deployments/dep-1'
       await waitFor(() => expect(capturedBodies.has(key)).toBe(true))
-      expect(JSON.parse(capturedBodies.get(key)!)).toEqual({ api_key: 'sk-new' })
+      expect(JSON.parse(capturedBodies.get(key)!)).toEqual({ api_key: 'sk-new', provider: 'openai', base_url: 'https://api.openai.com/v1' })
     })
   })
 })

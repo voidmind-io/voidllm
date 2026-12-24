@@ -10,7 +10,7 @@ import {
   validateRoleArn,
   type BedrockAuth,
 } from './bedrock'
-import type { DeploymentValues } from './deploymentForm'
+import { endpointFields, type DeploymentValues } from './deploymentForm'
 import {
   PATTERN_PROVIDER_HINT,
   nullableFlagPatch,
@@ -387,16 +387,6 @@ export function buildCreateParams(v: ModelFormValues, allowFallback: boolean): C
   return params
 }
 
-/** Whether a refetch changed where a model's requests and its key are sent. */
-export function endpointChanged(before: ModelResponse, after: ModelResponse): boolean {
-  return (
-    before.provider !== after.provider ||
-    before.base_url !== after.base_url ||
-    before.region !== after.region ||
-    before.bedrock_auth !== after.bedrock_auth
-  )
-}
-
 /** The changed fields of a stored model. */
 export function buildPatch(v: ModelFormValues, model: ModelResponse): UpdateModelParams {
   const isAzure = v.provider === 'azure'
@@ -483,4 +473,10 @@ export function buildPatch(v: ModelFormValues, model: ModelResponse): UpdateMode
   const functionalProbe = nullableFlagPatch(v.functionalProbe, model.functional_probe)
   if (functionalProbe !== undefined) params.functional_probe = functionalProbe
   return params
+}
+
+/** What a save sends: the changes, and with a typed key the endpoint it belongs to. */
+export function buildSave(v: ModelFormValues, model: ModelResponse): UpdateModelParams {
+  const params = buildPatch(v, model)
+  return params.api_key ? { ...params, ...endpointFields(v) } : params
 }

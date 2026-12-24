@@ -40,10 +40,15 @@ import { TEST_FIELDS, useConnectionTest } from './useConnectionTest'
 
 const OPEN_CARD_ERROR = 'Add or cancel the open deployment first'
 
+/** What the address asks for. A copy takes its mode from the source. */
+function createTarget(params: URLSearchParams): { from: string | null; mode: ModelMode } {
+  return { from: params.get('from'), mode: params.get('mode') === 'loadbalanced' ? 'loadbalanced' : 'single' }
+}
+
 /** The create form also depends on what it copies and on the mode it starts in. */
 function createFormOf({ pathname, search }: { pathname: string; search: string }): string {
-  const params = new URLSearchParams(search)
-  return `${pathname}?from=${params.get('from') ?? ''}&mode=${params.get('mode') ?? ''}`
+  const { from, mode } = createTarget(new URLSearchParams(search))
+  return `${pathname}?${from ? `from=${from}` : `mode=${mode}`}`
 }
 
 function sameList(a: DeploymentValues[], b: DeploymentValues[]): boolean {
@@ -304,8 +309,7 @@ function DuplicateForm({ sourceId }: { sourceId: string }) {
 
 export default function ModelCreatePage() {
   const [params] = useSearchParams()
-  const from = params.get('from')
+  const { from, mode } = createTarget(params)
   if (from) return <DuplicateForm key={from} sourceId={from} />
-  const mode = params.get('mode') === 'loadbalanced' ? 'loadbalanced' : 'single'
   return <CreateForm key={`new-${mode}`} initialMode={mode} />
 }

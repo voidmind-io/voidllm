@@ -16,7 +16,6 @@ import {
   FunctionalProbeField,
   ProbeModelField,
 } from './fields'
-import { KeyClearedNote } from './KeyClearedNote'
 import type { ModelErrors, ModelFormValues, ModelMode, SetModelValue } from './modelForm'
 import {
   BASE_URL_PLACEHOLDERS,
@@ -45,7 +44,6 @@ export interface ModelSectionsProps {
   /** Deployment cards of a load-balanced model. */
   deployments: ReactNode
   health?: ReactNode
-  keyCleared?: boolean
 }
 
 export function ModelSections({
@@ -61,7 +59,6 @@ export function ModelSections({
   onPickTestModel,
   deployments,
   health,
-  keyCleared,
 }: ModelSectionsProps) {
   const single = values.mode === 'single'
   const isAzure = values.provider === 'azure'
@@ -74,10 +71,11 @@ export function ModelSections({
 
   function changeType(type: string) {
     set('type', type)
-    const target = modelsData?.data.find((m) => m.name === values.fallbackModelName)
-    if (target && target.type !== type) {
+    const name = values.fallbackModelName
+    // A target outside the loaded models cannot be checked, so it goes too.
+    if (name && modelsData?.data.find((m) => m.name === name)?.type !== type) {
       set('fallbackModelName', '')
-      setDroppedFallback(target.name)
+      setDroppedFallback(name)
     }
   }
 
@@ -199,7 +197,6 @@ export function ModelSections({
                 disabled={disabled}
               />
             )}
-            {keyCleared && !values.apiKey && <KeyClearedNote />}
             {isBedrock && (
               <BedrockFields
                 region={values.region}
@@ -266,6 +263,7 @@ export function ModelSections({
                     total={test.result.total}
                     truncated={test.result.truncated}
                     onPick={onPickTestModel}
+                    disabled={disabled}
                   />
                 )}
               </div>
