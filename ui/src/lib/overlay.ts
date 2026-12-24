@@ -26,7 +26,8 @@ export function lockScroll(): () => void {
   }
 }
 
-function focusable(container: HTMLElement): HTMLElement[] {
+/** What Tab can reach inside the element: nothing hidden from it or disabled. */
+export function focusable(container: HTMLElement): HTMLElement[] {
   return [...container.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]')].filter(
     (element) => element.tabIndex >= 0 && !element.matches(':disabled'),
   )

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { useKeyModelAccess, useSetKeyModelAccess } from '../../hooks/useAPIKeys'
+import { ApiError } from '../../api/client'
+import { apiKeyQueryKey, useKeyModelAccess, useSetKeyModelAccess } from '../../hooks/useAPIKeys'
 import { useToast } from '../../hooks/useToast'
 import { sameModels } from '../../lib/utils'
 
@@ -57,6 +58,9 @@ export function useModelAccessEdit(orgId: string, keyId: string, enabled: boolea
       })
       // The refusal may mean the key or the caller's role has changed.
       void queryClient.invalidateQueries({ queryKey: ['me'] })
+      if (err instanceof ApiError && (err.status === 404 || err.status === 403)) {
+        void queryClient.invalidateQueries({ queryKey: apiKeyQueryKey(orgId, keyId) })
+      }
       return false
     }
   }

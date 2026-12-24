@@ -47,8 +47,7 @@ export function ModelAccessSection({ access, available, saving, disabled, onSave
       {dirty && <p className="text-sm text-warning">Your selection is not saved yet.</p>}
       {access.changedElsewhere && (
         <p role="status" className="text-sm text-warning">
-          The model access was changed elsewhere. The list shows what is stored now; your selection was not saved.
-          Choose again.
+          The model access was changed elsewhere. The list shows what is stored now, not your selection. Choose again.
         </p>
       )}
       <ModelChecklist

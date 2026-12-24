@@ -23,6 +23,17 @@ import { keyTypeBadgeVariant, keyTypeLabels } from './labels'
 import { keyPath } from './paths'
 import { KEY_PENDING_MESSAGE, LEAVE_WITHOUT_KEY, useStayForKey } from './useShowOnceKey'
 
+const EXPIRED_HINT = 'Expired, cannot be rotated. Create a new key instead.'
+
+function expiredAt(key: APIKeyResponse, at: number): boolean {
+  return !!key.expires_at && Date.parse(key.expires_at) <= at
+}
+
+/** Against the clock itself, not the page's last tick. */
+function hasExpired(key: APIKeyResponse): boolean {
+  return expiredAt(key, Date.now())
+}
+
 export default function KeysListPage() {
   const { data: me } = useMe()
   const orgId = me?.org_id ?? ''
@@ -48,7 +59,7 @@ export default function KeysListPage() {
   const activeKeys = keys?.summary?.active ?? '-'
   const expiringSoon = keys?.summary?.expiring_soon ?? '-'
 
-  const isExpired = (row: APIKeyResponse) => !!row.expires_at && Date.parse(row.expires_at) <= now
+  const isExpired = (row: APIKeyResponse) => expiredAt(row, now)
 
   const columns: Column<APIKeyResponse>[] = [
     {
@@ -88,7 +99,7 @@ export default function KeysListPage() {
         <>
           <TimeAgo date={row.expires_at ?? ''} fallback="Never" />
           {isExpired(row) && canRotateKey(me, row) && row.key_type !== 'session_key' && (
-            <p className="text-xs text-text-tertiary">Expired, cannot be rotated. Create a new key instead.</p>
+            <p className="text-xs text-text-tertiary">{EXPIRED_HINT}</p>
           )}
         </>
       ),
@@ -167,6 +178,13 @@ export default function KeysListPage() {
 
   function handleRotate() {
     if (!rotateKeyId) return
+    // The key may have expired while the question was open.
+    const row = allKeys.find((k) => k.id === rotateKeyId)
+    if (row && hasExpired(row)) {
+      toast({ variant: 'error', message: EXPIRED_HINT })
+      setRotateKeyId(null)
+      return
+    }
     rotateKey.mutate(rotateKeyId, {
       onSuccess: () => setRotateKeyId(null),
       onError: (err) => {

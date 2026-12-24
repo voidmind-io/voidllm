@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { ComponentProps } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import { render, screen, waitFor, within, act, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi, afterEach } from 'vitest'
@@ -387,5 +387,29 @@ describe('Dialog with an open select', () => {
     await userEvent.tab()
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
+  })
+})
+
+describe('Dialog initial focus', () => {
+  const open = (children: ReactNode) =>
+    render(
+      <Dialog open onClose={vi.fn()} title="Focus" dismissible={false}>
+        {children}
+      </Dialog>,
+    )
+
+  it('skips a disabled control', async () => {
+    open(
+      <>
+        <button disabled>First</button>
+        <button>Second</button>
+      </>,
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Second' })).toHaveFocus())
+  })
+
+  it('takes the dialog itself when nothing in it can be focused', async () => {
+    open(<button disabled>Only</button>)
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveFocus())
   })
 })

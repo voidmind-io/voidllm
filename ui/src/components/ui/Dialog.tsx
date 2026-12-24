@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef } from 'react'
 import ReactDOM from 'react-dom'
 import { useOverlay } from '../../hooks/useOverlay'
+import { focusable } from '../../lib/overlay'
 import { cn } from '../../lib/utils'
 import { Button } from './Button'
 
@@ -48,10 +49,9 @@ export function Dialog({
     if (open) {
       previousFocusRef.current = document.activeElement
       const rafId = requestAnimationFrame(() => {
-        const focusable = panelRef.current?.querySelectorAll<HTMLElement>(
-          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
-        )
-        focusable?.[0]?.focus()
+        const panel = panelRef.current
+        // The dialog itself when nothing in it can take focus.
+        if (panel) (focusable(panel)[0] ?? panel).focus()
       })
       return () => cancelAnimationFrame(rafId)
     } else if (previousFocusRef.current instanceof HTMLElement) {
@@ -76,7 +76,8 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="rounded-2xl shadow-2xl max-w-xl w-full mx-4 p-6 border-t border-accent/15 max-h-[90dvh] flex flex-col"
+        tabIndex={-1}
+        className="focus:outline-none rounded-2xl shadow-2xl max-w-xl w-full mx-4 p-6 border-t border-accent/15 max-h-[90dvh] flex flex-col"
         style={{ background: 'rgba(25, 25, 31, 0.85)', backdropFilter: 'blur(20px)', WebkitBackdropFilter: 'blur(20px)' }}
       >
         <div className="flex items-center justify-between mb-4">

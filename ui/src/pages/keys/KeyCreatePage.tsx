@@ -102,7 +102,12 @@ function CreateForm({ me }: { me: MeResponse }) {
       {
         onSuccess: (created) => {
           if (created.restriction?.state === 'failed') {
-            toast({ variant: 'error', message: 'Key created but model access could not be set' })
+            toast({
+              variant: 'error',
+              message: created.restriction.unknown
+                ? 'Key created but model access may not be set. Check the key page.'
+                : 'Key created but model access could not be set',
+            })
           }
         },
         onError: (err) => {

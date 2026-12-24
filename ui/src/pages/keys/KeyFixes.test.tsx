@@ -29,6 +29,8 @@ const DAY = 86_400_000
 const inDays = (days: number) => new Date(Date.now() + days * DAY).toISOString()
 
 afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   onlineManager.setOnline(true)
   localStorage.clear()
@@ -151,7 +153,8 @@ describe('2: model access changed elsewhere', () => {
     await userEvent.click(box(/llama-test/i))
     await userEvent.click(button('Save model access'))
     expect(await screen.findByText('This key can use only these models: llama-test.')).toBeInTheDocument()
-    expect(screen.queryByText(/changed elsewhere/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/changed elsewhere/i)).toBeInTheDocument()
+    expect(screen.queryByText('Model access saved')).not.toBeInTheDocument()
   })
 })
 
@@ -434,5 +437,131 @@ describe('11: key requests', () => {
       'POST /orgs/org-1/keys/a%2Fb/rotate',
       'DELETE /orgs/org-1/keys/a%2Fb',
     ])
+  })
+})
+
+describe('12: a limit that would be left out of a new key', () => {
+  it('blocks creating with a cost limit typed before the license lapsed', async () => {
+    const server = serve({ me: ORG_ADMIN })
+    const { queryClient } = renderKeys('/keys/new')
+    await createForm()
+    await userEvent.type(nameBox(), 'x')
+    const daily = screen.getByRole('textbox', { name: /daily cost limit/i })
+    await waitFor(() => expect(daily).toBeEnabled())
+    await userEvent.type(daily, '9')
+    server.intercept = (r) => (r.path === '/license' ? { body: { valid: true, features: [] } } : undefined)
+    await queryClient.refetchQueries({ queryKey: ['license'] })
+    expect(await screen.findByText(/remove this value to create the key/i)).toBeInTheDocument()
+    expect(button('Create Key')).toBeDisabled()
+    await userEvent.click(button('Remove daily cost limit'))
+    await userEvent.click(button('Create Key'))
+    await shownOnce()
+    expect(server.sent('POST')[0].body).not.toHaveProperty('daily_cost_limit')
+  })
+})
+
+describe('13: what is unsaved when a save ends', () => {
+  async function leaveWhileSavingDetails() {
+    const opened = await openKey()
+    await userEvent.click(box(/llama-test/i))
+    await userEvent.type(nameBox(), ' 2')
+    const release = held(opened.server, (m) => m === 'PATCH')
+    await userEvent.click(button('Save Changes'))
+    await act(async () => void opened.router.navigate('/keys'))
+    return { ...opened, release }
+  }
+
+  it('does not promise to leave while the other part is unsaved', async () => {
+    const { release } = await leaveWhileSavingDetails()
+    expect(dialog(/saving changes/i)).toHaveTextContent(/you will be asked again/i)
+    expect(dialog(/saving changes/i)).not.toHaveTextContent(/taken on/i)
+    await act(async () => release())
+    expect(await screen.findByRole('heading', { name: /discard changes/i })).toBeInTheDocument()
+  })
+
+  it('leaves when the other part stopped being unsaved during the save', async () => {
+    const { server, queryClient, router, release } = await leaveWhileSavingDetails()
+    server.access['key-1'] = []
+    await act(() => queryClient.refetchQueries({ queryKey: ['api-keys', 'org-1', 'model-access'] }))
+    expect(await screen.findByText(/changed elsewhere/i)).toBeInTheDocument()
+    await act(async () => release())
+    await waitFor(() => expect(router.state.location.pathname).toBe('/keys'))
+  })
+})
+
+describe('14: going offline during a save', () => {
+  it('does not keep the page locked while the read after the write waits', async () => {
+    const { server } = await openKey()
+    await userEvent.type(nameBox(), ' 2')
+    const release = held(server, (m) => m === 'PATCH')
+    await userEvent.click(button('Save Changes'))
+    const hold = server.intercept
+    server.intercept = (r) => {
+      if (r.method === 'GET') throw new TypeError('Failed to fetch')
+      return hold(r)
+    }
+    onlineManager.setOnline(false)
+    await act(async () => release())
+    expect(await screen.findByText('API key updated')).toBeInTheDocument()
+    expect(nameBox()).toBeEnabled()
+  })
+})
+
+describe('15: a restriction without an answer', () => {
+  it('does not claim that the key is unrestricted', async () => {
+    const server = serve({ me: ORG_ADMIN })
+    server.intercept = (r) => {
+      if (r.method === 'PUT') throw new TypeError('Failed to fetch')
+      return undefined
+    }
+    renderKeys('/keys/new')
+    await createRestricted()
+    const shown = await shownOnce()
+    const alert = await shown.findByRole('alert')
+    expect(alert).toHaveTextContent('may not be restricted to the selected models, check the key page')
+    expect(alert).not.toHaveTextContent('NOT')
+  })
+})
+
+describe('16: a refused model access write', () => {
+  it('reads the key again, which then shows as gone', async () => {
+    const { server } = await openKey()
+    server.intercept = (r) => {
+      if (r.method !== 'PUT') return undefined
+      server.keys = []
+      return { status: 404, body: { error: { message: 'api key not found' } } }
+    }
+    await userEvent.click(box(/llama-test/i))
+    await userEvent.click(button('Save model access'))
+    expect(await screen.findByText(/this key was revoked or is no longer visible/i)).toBeInTheDocument()
+  })
+})
+
+describe('17: a key that expires while rotating is being confirmed', () => {
+  it('sends nothing and says why', async () => {
+    const server = serve({ keys: [makeKey({ expires_at: inDays(1) })] })
+    renderKeys()
+    await userEvent.click(await screen.findByRole('button', { name: 'Rotate key' }))
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(inDays(2)))
+    await userEvent.click(within(dialog(/rotate api key/i)).getByRole('button', { name: 'Rotate' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/expired, cannot be rotated/i)
+    expect(server.sent('POST')).toHaveLength(0)
+  })
+})
+
+describe('18: an expiry choice that time takes away', () => {
+  it('is reset to keeping the current expiry', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    serve({ keys: [makeKey({ expires_at: inDays(100) })] })
+    renderKeys('/keys/key-1')
+    await keyPage()
+    await userEvent.click(screen.getByRole('combobox', { name: /expires at/i }))
+    await userEvent.click(screen.getByRole('option', { name: /90 days/i }))
+    // Eleven days on, 90 days from now would extend the key.
+    vi.setSystemTime(Date.now() + 11 * DAY)
+    act(() => void vi.advanceTimersByTime(60_000))
+    expect(screen.getByRole('combobox', { name: /expires at/i })).toHaveTextContent('Keep current')
+    expect(screen.getByText(/so your choice was reset/i)).toBeInTheDocument()
+    expect(queryButton('Save Changes')).not.toBeInTheDocument()
   })
 })

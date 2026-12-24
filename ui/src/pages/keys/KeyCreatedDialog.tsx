@@ -40,10 +40,15 @@ export function KeyCreatedDialog({ secret, onClose }: { secret: CreatedSecret | 
         )}
         {restriction?.state === 'failed' && (
           <div role="alert" className="rounded-lg border border-error/40 bg-error/10 px-3 py-2.5 text-xs text-error">
-            <p className="font-semibold">This key is NOT restricted to the selected models.</p>
+            <p className="font-semibold">
+              {restriction.unknown
+                ? 'This key may not be restricted to the selected models, check the key page.'
+                : 'This key is NOT restricted to the selected models.'}
+            </p>
             <p className="mt-1">
-              The restriction could not be saved: {restriction.reason}. Set it again on the key page before you hand
-              the key out.
+              {restriction.unknown
+                ? `No answer confirmed the restriction: ${restriction.reason}. Look at its model access before you hand the key out.`
+                : `The restriction could not be saved: ${restriction.reason}. Set it again on the key page before you hand the key out.`}
             </p>
           </div>
         )}

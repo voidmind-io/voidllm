@@ -32,6 +32,19 @@ export function LimitFields({ values, results, onChange, disabled, costOpen, sto
   const { data: license } = useLicense()
   // Without a license the cost fields are locked, but a stored limit can still be removed.
   const removal = (field: 'dailyCost' | 'monthlyCost', stored: string | undefined, label: string) => {
+    // A value typed for a new key before the license lapsed; the locked field cannot be emptied.
+    if (!costOpen && results[field].error) {
+      return (
+        <>
+          <p role="alert" tabIndex={-1} data-invalid className="text-xs text-error">
+            {results[field].error}
+          </p>
+          <Button variant="secondary" size="sm" onClick={() => onChange(field, '')} disabled={disabled}>
+            Remove {label} cost limit
+          </Button>
+        </>
+      )
+    }
     // Not while the license is still loading, when everything counts as locked.
     if (!license || costOpen || costLimitToInput(stored) === '') return null
     return values[field] === '' ? (

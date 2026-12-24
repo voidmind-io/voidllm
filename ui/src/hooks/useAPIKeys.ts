@@ -82,6 +82,8 @@ export function useAPIKey(orgId: string, keyId: string) {
     queryKey: apiKeyQueryKey(orgId, keyId),
     queryFn: ({ signal }) => apiClient<APIKeyResponse>(keyUrl(orgId, keyId), { signal }),
     enabled: !!orgId && !!keyId,
+    // The read after a save must fail while offline, not wait with the form locked.
+    networkMode: 'always',
   })
 }
 
@@ -126,7 +128,8 @@ export function useKeyModelAccess(orgId: string, keyId: string, enabled: boolean
 
 /**
  * Replaces the allowlist, unless the stored one is no longer the list the edit
- * started from. Either way the result is the list stored afterwards.
+ * started from. The result is the list stored afterwards, and whether that is
+ * somebody else's.
  */
 export function useSetKeyModelAccess(orgId: string) {
   const queryClient = useQueryClient()
@@ -141,7 +144,8 @@ export function useSetKeyModelAccess(orgId: string) {
       stillSignedIn()
       const fresh = await getKeyModelAccess(orgId, keyId).catch(() => written)
       stillSignedIn()
-      return { models: fresh.models, changedElsewhere: false }
+      // The write's response is what was sent, as the server names the models.
+      return { models: fresh.models, changedElsewhere: !sameModels(fresh.models, written.models) }
     },
     onSuccess: async ({ models }, { keyId }) => {
       const queryKey = keyAccessQueryKey(orgId, keyId)
@@ -153,7 +157,10 @@ export function useSetKeyModelAccess(orgId: string) {
 }
 
 /** How far the model restriction of a new key has come. */
-export type Restriction = { state: 'pending' | 'restricted' } | { state: 'failed'; reason: string }
+export type Restriction =
+  | { state: 'pending' | 'restricted' }
+  /** unknown: no answer says whether the restriction was stored. */
+  | { state: 'failed'; reason: string; unknown: boolean }
 
 /** A new or rotated key, with the plaintext the server returns only once. */
 export interface CreatedSecret {
@@ -200,7 +207,8 @@ export function useCreateAPIKey(orgId: string, reveal: (secret: CreatedSecret) =
         stillSignedIn()
         await putKeyModelAccess(orgId, created.id, models)
       } catch (err) {
-        restriction = { state: 'failed', reason: err instanceof Error ? err.message : 'Unknown error' }
+        const reason = err instanceof Error ? err.message : 'Unknown error'
+        restriction = { state: 'failed', reason, unknown: outcomeUnknown(err) }
       }
       reveal({ ...secret, restriction })
       return { ...created, restriction }

@@ -110,19 +110,24 @@ type StoredCosts = Pick<APIKeyResponse, 'daily_cost_limit' | 'monthly_cost_limit
 
 /**
  * Without a license the stored value stays and the draft is ignored, except that
- * an emptied field removes the limit, which the API always accepts.
+ * an emptied field removes the limit, which the API always accepts. A new key
+ * has nothing stored, so there a typed value is an error and never left out
+ * silently.
  */
-function costInput(input: string, costOpen: boolean, stored: string | undefined): MoneyInputResult {
+function costInput(input: string, costOpen: boolean, stored: string | undefined, isNew: boolean): MoneyInputResult {
   if (costOpen) return parseMoneyInput(input)
-  return { value: input.trim() === '' ? '0' : normalizeDecimal(stored) }
+  if (input.trim() === '') return { value: '0' }
+  return isNew
+    ? { value: '0', error: 'Cost limits require a Pro license. Remove this value to create the key.' }
+    : { value: normalizeDecimal(stored) }
 }
 
 export function parseLimits(values: LimitValues, costOpen: boolean, stored?: StoredCosts) {
   return {
     dailyTokens: parseLimitInput(values.dailyTokens),
     monthlyTokens: parseLimitInput(values.monthlyTokens),
-    dailyCost: costInput(values.dailyCost, costOpen, stored?.daily_cost_limit),
-    monthlyCost: costInput(values.monthlyCost, costOpen, stored?.monthly_cost_limit),
+    dailyCost: costInput(values.dailyCost, costOpen, stored?.daily_cost_limit, !stored),
+    monthlyCost: costInput(values.monthlyCost, costOpen, stored?.monthly_cost_limit, !stored),
     requestsPerMinute: parseLimitInput(values.requestsPerMinute),
     tokensPerMinute: parseTokensPerMinute(values.tokensPerMinute),
     requestsPerDay: parseLimitInput(values.requestsPerDay),

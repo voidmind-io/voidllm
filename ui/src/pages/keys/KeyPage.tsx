@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { ApiError } from '../../api/client'
@@ -79,7 +79,7 @@ interface Draft {
   /** The key the form's changes are computed against. */
   base: APIKeyResponse
   values: EditValues
-  /** A chosen expiry was dropped because the stored one changed. */
+  /** A chosen expiry was dropped because it no longer applies. */
   expiryReset?: boolean
 }
 
@@ -126,6 +126,11 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
   const costOpen = useCostLimitsAvailable()
   const now = useNow()
   const updateKey = useUpdateAPIKey(orgId)
+  const expiryOptions = editExpiryOptions(base.expires_at, orgAdmin, now)
+  // Time passing can take away the chosen duration, which must not stay chosen unseen.
+  if (!expiryOptions.some((o) => o.value === values.expiresIn)) {
+    setDraft((d) => ({ ...d, values: { ...d.values, expiresIn: 'keep' }, expiryReset: true }))
+  }
   const queryClient = useQueryClient()
   const { toast } = useToast()
 
@@ -135,6 +140,15 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
   const changes = changed.length - notAllowed.length
   const blocked = [...notAllowed.map((f) => LIMIT_LABELS[f]), ...(!orgAdmin && access.dirty ? ['Model access'] : [])]
   const guard = useUnsavedChanges(changes > 0 || blocked.length > 0 || access.dirty, saving !== null)
+  // What a save that ends finds unsaved, which may differ from when it started.
+  const unsaved = { details: changes > 0, limits: notAllowed.length > 0, access: access.dirty }
+  const latest = useRef(unsaved)
+  useLayoutEffect(() => {
+    latest.current = unsaved
+  })
+  // Whether leaving has to be asked about again once the running save ends.
+  const otherUnsaved =
+    saving === 'details' ? unsaved.access || unsaved.limits : unsaved.details || unsaved.limits
 
   const limits = parseLimits(values, costOpen, base)
   const limitErrors = orgAdmin ? limitErrorCount(limits) : 0
@@ -179,13 +193,13 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
     // key is revoked or out of reach.
     if (!fresh && !gone) queryClient.setQueryData(apiKeyQueryKey(orgId, saved.id), saved)
     setDraft(savedDraft(saved))
-    if (!access.dirty && notAllowed.length === 0) guard.saved()
+    if (!latest.current.access && !latest.current.limits) guard.saved()
     toast({ variant: 'success', message: 'API key updated' })
   }
 
   async function saveAccess() {
     // The other part keeps the page from being left while it has changes.
-    if ((await access.save()) && changes === 0 && blocked.length === 0) guard.saved()
+    if ((await access.save()) && !latest.current.details && !latest.current.limits) guard.saved()
   }
 
   async function runLocked(owner: 'details' | 'access', save: () => Promise<void>) {
@@ -288,7 +302,14 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
               <span className="text-sm text-text-tertiary">Unsaved changes ({changes + blocked.length})</span>
             </SaveBar>
           )}
-          <UnsavedChangesGuard guard={guard} />
+          <UnsavedChangesGuard
+            guard={guard}
+            savingMessage={
+              otherUnsaved
+                ? 'Your changes are still being saved. Other changes on this page are not saved, so you will be asked again once the save ends.'
+                : undefined
+            }
+          />
         </>
       }
     >
@@ -306,7 +327,7 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
             <ReadOnlyValue label="Current expiry" value={expiry} />
             <Select
               label="Expires At"
-              options={editExpiryOptions(base.expires_at, orgAdmin, now)}
+              options={expiryOptions}
               value={values.expiresIn}
               onChange={(v) => set('expiresIn', v)}
               error={errors.expiresIn}
