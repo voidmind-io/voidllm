@@ -209,3 +209,140 @@ func TestCheckRate_LimitAboveCountRangeIsClamped(t *testing.T) {
 		t.Fatalf("CheckRate() error = %v, want nil", err)
 	}
 }
+
+func TestCheckRate_ClockJumpForwardAndBack(t *testing.T) {
+	t.Parallel()
+
+	jumps := map[string]time.Duration{"minute": time.Hour, "day": 24 * time.Hour}
+	for _, tc := range windowLimits {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := newWindowClock()
+			rl := NewRateLimiterWithClock(clock.now)
+			s := Scopes{KeyID: "k", OrgID: "o"}
+
+			clock.advance(jumps[tc.name])
+			for i := range 20 {
+				if err := rl.CheckRate(s, tc.limits); err != nil {
+					t.Fatalf("request %d with the jumped clock: %v", i+1, err)
+				}
+			}
+			clock.advance(-jumps[tc.name])
+
+			for i := range 20 {
+				if err := rl.CheckRate(s, tc.limits); err != nil {
+					t.Fatalf("request %d after the correction: %v", i+1, err)
+				}
+			}
+			err := rl.CheckRate(s, tc.limits)
+			var limitErr *LimitError
+			if !errors.As(err, &limitErr) {
+				t.Fatalf("over the limit: error = %v, want *LimitError", err)
+			}
+			if limitErr.RetryAfter > tc.window {
+				t.Errorf("RetryAfter = %v, want at most %v", limitErr.RetryAfter, tc.window)
+			}
+		})
+	}
+}
+
+func TestEvictStale_FutureEntries(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		ahead    time.Duration
+		minute   bool
+		dayEntry bool
+	}{
+		{name: "one minute ahead is kept", ahead: time.Minute, minute: true, dayEntry: true},
+		{name: "one hour ahead", ahead: time.Hour, dayEntry: true},
+		{name: "one day ahead", ahead: 24 * time.Hour},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := newWindowClock()
+			rl := NewRateLimiterWithClock(clock.now)
+			l := ScopeLimits{Key: Limits{RequestsPerMinute: 1, RequestsPerDay: 1}}
+
+			clock.advance(tc.ahead)
+			if err := rl.CheckRate(Scopes{KeyID: "k", OrgID: "o"}, l); err != nil {
+				t.Fatalf("CheckRate() error = %v, want nil", err)
+			}
+			clock.advance(-tc.ahead)
+			rl.EvictStale()
+
+			if _, ok := rl.minuteCounters.Load("key:k"); ok != tc.minute {
+				t.Errorf("minute entry present = %v, want %v", ok, tc.minute)
+			}
+			if _, ok := rl.dayCounters.Load("key:k"); ok != tc.dayEntry {
+				t.Errorf("day entry present = %v, want %v", ok, tc.dayEntry)
+			}
+		})
+	}
+}
+
+func TestCheckRate_RetryAfterWithMinuteAndDayLimitReached(t *testing.T) {
+	t.Parallel()
+
+	midnight := time.Date(2026, 3, 11, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		// fill is when the limits are used up, reject when the rejected
+		// request reads the clock.
+		fill, reject time.Time
+		limits       Limits
+		// openNextMinute uses up the minute after midnight without touching
+		// the day counter.
+		openNextMinute bool
+		want           time.Duration
+	}{
+		{
+			name:   "day ends later",
+			fill:   midnight.Add(-12 * time.Hour),
+			reject: midnight.Add(-12 * time.Hour),
+			limits: Limits{RequestsPerMinute: 1, RequestsPerDay: 1},
+			want:   12 * time.Hour,
+		},
+		{
+			// The late caller meets the minute of the new day, while the day
+			// counter is still the full one of the day before.
+			name:           "minute ends later",
+			fill:           midnight.Add(-time.Second),
+			reject:         midnight.Add(-time.Millisecond),
+			limits:         Limits{RequestsPerMinute: 1, RequestsPerDay: 1},
+			openNextMinute: true,
+			want:           time.Minute + time.Millisecond,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			now := tc.fill
+			rl := NewRateLimiterWithClock(func() time.Time { return now })
+			s := Scopes{KeyID: "k", OrgID: "o"}
+			l := ScopeLimits{Key: tc.limits}
+			if err := rl.CheckRate(s, l); err != nil {
+				t.Fatalf("CheckRate() error = %v, want nil", err)
+			}
+			if tc.openNextMinute {
+				now = midnight
+				minuteOnly := ScopeLimits{Key: Limits{RequestsPerMinute: 1}}
+				if err := rl.CheckRate(s, minuteOnly); err != nil {
+					t.Fatalf("CheckRate() in the next minute: %v", err)
+				}
+			}
+
+			now = tc.reject
+			err := rl.CheckRate(s, l)
+			var limitErr *LimitError
+			if !errors.As(err, &limitErr) {
+				t.Fatalf("CheckRate() error = %v, want *LimitError", err)
+			}
+			if limitErr.RetryAfter != tc.want {
+				t.Errorf("RetryAfter = %v, want %v", limitErr.RetryAfter, tc.want)
+			}
+		})
+	}
+}
