@@ -3,6 +3,7 @@ package ratelimit
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -364,13 +365,13 @@ func TestEvictStale_RemovesExpiredEntries(t *testing.T) {
 		}
 	}
 
-	// Manually inject a stale entry (windowStart = 0, which is before any
+	// Manually inject stale entries (window index 0, which is before any
 	// real minute or day window) into both maps.
-	staleEntry := &counterEntry{}
-	staleEntry.windowStart.Store(0) // Unix epoch — always stale
-	staleEntry.count.Store(3)
-	rl.minuteCounters.Store("stale-minute-scope", staleEntry)
-	rl.dayCounters.Store("stale-day-scope", staleEntry)
+	staleMinute, staleDay := &counterEntry{}, &counterEntry{}
+	staleMinute.state.Store(packState(0, 3)) // Unix epoch, always stale
+	staleDay.state.Store(packState(0, 3))
+	rl.minuteCounters.Store("stale-minute-scope", staleMinute)
+	rl.dayCounters.Store("stale-day-scope", staleDay)
 
 	// Verify the stale entries exist before eviction.
 	if _, ok := rl.minuteCounters.Load("stale-minute-scope"); !ok {
@@ -652,7 +653,7 @@ func TestCheckRate_EmptyUserIDNoUserCounter(t *testing.T) {
 func BenchmarkCheckRate(b *testing.B) {
 	rl := newFixedRateLimiter()
 	// Use a high limit so the benchmark does not hit the ceiling.
-	keyLimits := Limits{RequestsPerMinute: 1_000_000}
+	keyLimits := Limits{RequestsPerMinute: math.MaxInt32}
 	noLimits := Limits{}
 	scopes := Scopes{KeyID: "bench-key", TeamID: "bench-team", OrgID: "bench-org"}
 	limits := ScopeLimits{Key: keyLimits, Team: noLimits, Org: noLimits}
@@ -664,6 +665,35 @@ func BenchmarkCheckRate(b *testing.B) {
 				b.Fatal(err)
 			}
 		}
+	})
+}
+
+// BenchmarkCheckRateAllScopes measures a request limited per minute and per day
+// on every scope.
+func BenchmarkCheckRateAllScopes(b *testing.B) {
+	lim := Limits{RequestsPerMinute: 1 << 30, RequestsPerDay: 1 << 30}
+	s := Scopes{KeyID: "k", UserID: "u", TeamID: "t", OrgID: "o"}
+	l := ScopeLimits{Key: lim, User: lim, Team: lim, Org: lim}
+	b.Run("serial", func(b *testing.B) {
+		rl := newFixedRateLimiter()
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := rl.CheckRate(s, l); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("parallel", func(b *testing.B) {
+		rl := newFixedRateLimiter()
+		b.ReportAllocs()
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				if err := rl.CheckRate(s, l); err != nil {
+					b.Error(err)
+					return
+				}
+			}
+		})
 	})
 }
 
