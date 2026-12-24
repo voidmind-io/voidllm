@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import type { NetworkMode } from '@tanstack/react-query'
 import apiClient from '../api/client'
 
 export interface TeamResponse {
@@ -52,9 +53,10 @@ export function useTeam(orgId: string, teamId: string) {
   })
 }
 
-export function useUpdateTeam(orgId: string, teamId: string) {
+export function useUpdateTeam(orgId: string, teamId: string, { networkMode }: { networkMode?: NetworkMode } = {}) {
   const queryClient = useQueryClient()
   return useMutation({
+    networkMode,
     mutationFn: (params: Partial<CreateTeamParams>) =>
       apiClient<TeamResponse>(`/orgs/${orgId}/teams/${teamId}`, {
         method: 'PATCH',

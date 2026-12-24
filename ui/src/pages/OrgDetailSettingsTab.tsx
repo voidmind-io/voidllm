@@ -2,9 +2,12 @@ import React, { useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { Input } from '../components/ui/Input'
 import { Button } from '../components/ui/Button'
+import { Card, Section } from '../components/ui/Card'
+import { UnsavedChangesGuard } from '../components/features/UnsavedChangesGuard'
 import { useOrg, useUpdateOrg } from '../hooks/useOrg'
 import type { OrgResponse, UpdateOrgParams } from '../hooks/useOrg'
 import { useToast } from '../hooks/useToast'
+import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
 import { useCostLimitsAvailable } from '../hooks/useCostLimitsAvailable'
 import { PersonalMCPServersAdmin } from '../components/features/PersonalMCPServersAdmin'
 import { PersonalMCPServersToggle } from '../components/features/PersonalMCPServersToggle'
@@ -50,7 +53,7 @@ interface OrgSettingsFormProps {
 }
 
 function OrgSettingsForm({ org }: OrgSettingsFormProps) {
-  const updateOrg = useUpdateOrg(org.id)
+  const updateOrg = useUpdateOrg(org.id, { networkMode: 'always' })
   const { toast } = useToast()
 
   const [form, setForm] = useState<FormState>(() => formFromOrg(org))
@@ -89,6 +92,8 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
     requestsPerMinute.value !== base.requests_per_minute ||
     tokensPerMinute.value !== base.tokens_per_minute ||
     requestsPerDay.value !== base.requests_per_day
+
+  const guard = useUnsavedChanges(isDirty || hasLimitError, updateOrg.isPending)
 
   function patch(field: keyof FormState) {
     return (e: React.ChangeEvent<HTMLInputElement>) =>
@@ -134,6 +139,7 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
 
     updateOrg.mutate(params, {
       onSuccess: (updated) => {
+        guard.saved()
         setBase(updated)
         setForm(formFromOrg(updated))
         toast({ variant: 'success', message: 'Settings saved' })
@@ -150,10 +156,7 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
   return (
     <form onSubmit={handleSubmit} noValidate className="space-y-6">
       {/* Card 1: Basic Information */}
-      <div className="bg-bg-secondary rounded-xl border border-border p-6 space-y-4">
-        <h3 className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-4">
-          Basic Information
-        </h3>
+      <Section title="Basic Information">
         <Input
           label="Name"
           value={form.name}
@@ -172,13 +175,10 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
           disabled={updateOrg.isPending}
           className="font-mono"
         />
-      </div>
+      </Section>
 
       {/* Card 2: Rate & Token Limits */}
-      <div className="bg-bg-secondary rounded-xl border border-border p-6 space-y-4">
-        <h3 className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-4">
-          Rate &amp; Token Limits
-        </h3>
+      <Section title="Rate & Token Limits">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Input
             label="Daily Token Limit"
@@ -240,7 +240,7 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
             disabled={updateOrg.isPending}
           />
         </div>
-      </div>
+      </Section>
 
       <div className="flex justify-end">
         <Button
@@ -251,6 +251,8 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
           Save Changes
         </Button>
       </div>
+
+      <UnsavedChangesGuard guard={guard} />
     </form>
   )
 }
@@ -270,13 +272,13 @@ function OrgSettingsCard({ orgId }: OrgSettingsCardProps) {
     return (
       <div className="space-y-6">
         {/* Basic Information skeleton */}
-        <div className="bg-bg-secondary rounded-xl border border-border p-6 space-y-4">
+        <Card>
           <div className="h-3 w-32 rounded bg-bg-tertiary animate-pulse" />
           <div className="h-9 w-full rounded bg-bg-tertiary animate-pulse" />
           <div className="h-9 w-full rounded bg-bg-tertiary animate-pulse" />
-        </div>
+        </Card>
         {/* Rate & Token Limits skeleton */}
-        <div className="bg-bg-secondary rounded-xl border border-border p-6 space-y-4">
+        <Card>
           <div className="h-3 w-40 rounded bg-bg-tertiary animate-pulse" />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="h-9 rounded bg-bg-tertiary animate-pulse" />
@@ -284,7 +286,7 @@ function OrgSettingsCard({ orgId }: OrgSettingsCardProps) {
             <div className="h-9 rounded bg-bg-tertiary animate-pulse" />
             <div className="h-9 rounded bg-bg-tertiary animate-pulse" />
           </div>
-        </div>
+        </Card>
       </div>
     )
   }
