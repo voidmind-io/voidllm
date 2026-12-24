@@ -2,10 +2,12 @@ import React, { useState } from 'react'
 import { ApiError } from '../api/client'
 import { Input } from '../components/ui/Input'
 import { Button } from '../components/ui/Button'
+import { UnsavedChangesGuard } from '../components/features/UnsavedChangesGuard'
 import { useMe } from '../hooks/useMe'
 import { useOrg, useUpdateOrg } from '../hooks/useOrg'
 import type { OrgResponse, UpdateOrgParams } from '../hooks/useOrg'
 import { useToast } from '../hooks/useToast'
+import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
 import { isOrgAdmin } from '../lib/roles'
 import { useCostLimitsAvailable } from '../hooks/useCostLimitsAvailable'
 import { PersonalMCPServersAdmin } from '../components/features/PersonalMCPServersAdmin'
@@ -54,7 +56,7 @@ interface OrgSettingsFormProps {
 }
 
 function OrgSettingsForm({ org, readOnly }: OrgSettingsFormProps) {
-  const updateOrg = useUpdateOrg(org.id)
+  const updateOrg = useUpdateOrg(org.id, { networkMode: 'always' })
   const { toast } = useToast()
 
   const [form, setForm] = useState<FormState>(() => formFromOrg(org))
@@ -93,6 +95,8 @@ function OrgSettingsForm({ org, readOnly }: OrgSettingsFormProps) {
     requestsPerMinute.value !== base.requests_per_minute ||
     tokensPerMinute.value !== base.tokens_per_minute ||
     requestsPerDay.value !== base.requests_per_day
+
+  const guard = useUnsavedChanges(isDirty || hasLimitError, updateOrg.isPending)
 
   function patch(field: keyof FormState) {
     return (e: React.ChangeEvent<HTMLInputElement>) =>
@@ -138,6 +142,7 @@ function OrgSettingsForm({ org, readOnly }: OrgSettingsFormProps) {
 
     updateOrg.mutate(params, {
       onSuccess: (updated) => {
+        guard.saved()
         setBase(updated)
         setForm(formFromOrg(updated))
         toast({ variant: 'success', message: 'Settings saved' })
@@ -261,6 +266,8 @@ function OrgSettingsForm({ org, readOnly }: OrgSettingsFormProps) {
           </Button>
         </div>
       )}
+
+      <UnsavedChangesGuard guard={guard} />
     </form>
   )
 }

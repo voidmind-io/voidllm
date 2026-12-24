@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import type { NetworkMode } from '@tanstack/react-query'
 import apiClient from '../api/client'
 
 export interface OrgResponse {
@@ -43,9 +44,10 @@ export function useOrg(orgId: string, opts?: { enabled?: boolean }) {
   })
 }
 
-export function useUpdateOrg(orgId: string) {
+export function useUpdateOrg(orgId: string, { networkMode }: { networkMode?: NetworkMode } = {}) {
   const queryClient = useQueryClient()
   return useMutation({
+    networkMode,
     mutationFn: (params: UpdateOrgParams) =>
       apiClient<OrgResponse>(`/orgs/${orgId}`, {
         method: 'PATCH',

@@ -2,10 +2,13 @@ import React, { useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { Input } from '../components/ui/Input'
 import { Button } from '../components/ui/Button'
+import { Card, Section } from '../components/ui/Card'
+import { UnsavedChangesGuard } from '../components/features/UnsavedChangesGuard'
 import { useMe } from '../hooks/useMe'
 import { useTeam, useUpdateTeam } from '../hooks/useTeams'
 import type { CreateTeamParams, TeamResponse } from '../hooks/useTeams'
 import { useToast } from '../hooks/useToast'
+import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
 import { useCostLimitsAvailable } from '../hooks/useCostLimitsAvailable'
 import { CostLimitFields } from '../components/features/CostLimitFields'
 import { parseLimitInput, effectiveMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
@@ -52,7 +55,7 @@ interface TeamSettingsFormProps {
 }
 
 function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
-  const updateTeam = useUpdateTeam(orgId, team.id)
+  const updateTeam = useUpdateTeam(orgId, team.id, { networkMode: 'always' })
   const { toast } = useToast()
 
   const [form, setForm] = useState<FormState>(() => formFromTeam(team))
@@ -91,6 +94,8 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
     requestsPerMinute.value !== base.requests_per_minute ||
     tokensPerMinute.value !== base.tokens_per_minute ||
     requestsPerDay.value !== base.requests_per_day
+
+  const guard = useUnsavedChanges(isDirty || hasLimitError, updateTeam.isPending)
 
   function patch(field: keyof FormState) {
     return (e: React.ChangeEvent<HTMLInputElement>) =>
@@ -137,6 +142,7 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
     updateTeam.mutate(params,
       {
         onSuccess: (updated) => {
+          guard.saved()
           setBase(updated)
           setForm(formFromTeam(updated))
           toast({ variant: 'success', message: 'Team settings saved' })
@@ -160,10 +166,7 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
       )}
 
       {/* Card 1: Basic Information */}
-      <div className="bg-bg-secondary rounded-xl border border-border p-6 space-y-4">
-        <h3 className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-4">
-          Basic Information
-        </h3>
+      <Section title="Basic Information">
         <Input
           label="Name"
           value={form.name}
@@ -182,13 +185,10 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
           disabled={!canEdit || updateTeam.isPending}
           className="font-mono"
         />
-      </div>
+      </Section>
 
       {/* Card 2: Rate & Token Limits */}
-      <div className="bg-bg-secondary rounded-xl border border-border p-6 space-y-4">
-        <h3 className="text-[10px] font-medium tracking-widest uppercase text-text-tertiary mb-4">
-          Rate &amp; Token Limits
-        </h3>
+      <Section title="Rate & Token Limits">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Input
             label="Daily Token Limit"
@@ -250,7 +250,7 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
             disabled={!canEdit || updateTeam.isPending}
           />
         </div>
-      </div>
+      </Section>
 
       {canEdit && (
         <div className="flex justify-end">
@@ -263,6 +263,8 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
           </Button>
         </div>
       )}
+
+      <UnsavedChangesGuard guard={guard} />
     </form>
   )
 }
@@ -285,13 +287,13 @@ function TeamSettingsCard({ orgId, teamId, canEdit }: TeamSettingsCardProps) {
       {isLoading || !team ? (
         <div className="space-y-6">
           {/* Basic Information skeleton */}
-          <div className="bg-bg-secondary rounded-xl border border-border p-6 space-y-4">
+          <Card>
             <div className="h-3 w-32 rounded bg-bg-tertiary animate-pulse" />
             <div className="h-9 w-full rounded bg-bg-tertiary animate-pulse" />
             <div className="h-9 w-full rounded bg-bg-tertiary animate-pulse" />
-          </div>
+          </Card>
           {/* Rate & Token Limits skeleton */}
-          <div className="bg-bg-secondary rounded-xl border border-border p-6 space-y-4">
+          <Card>
             <div className="h-3 w-40 rounded bg-bg-tertiary animate-pulse" />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="h-9 rounded bg-bg-tertiary animate-pulse" />
@@ -299,7 +301,7 @@ function TeamSettingsCard({ orgId, teamId, canEdit }: TeamSettingsCardProps) {
               <div className="h-9 rounded bg-bg-tertiary animate-pulse" />
               <div className="h-9 rounded bg-bg-tertiary animate-pulse" />
             </div>
-          </div>
+          </Card>
         </div>
       ) : (
         <TeamSettingsForm key={team.id} team={team} orgId={orgId} canEdit={canEdit} />
