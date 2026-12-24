@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { ModelIdSearch } from '../../components/features/ModelIdSearch'
 import { PriceListHint } from '../../components/features/PriceListHint'
 import { Button } from '../../components/ui/Button'
-import { Section } from '../../components/ui/Card'
+import { Anchor } from '../../components/layout/SectionedPage'
 import { Input } from '../../components/ui/Input'
 import { Select } from '../../components/ui/Select'
 import { useModels } from '../../hooks/useModels'
@@ -17,7 +17,7 @@ import {
   ProbeModelField,
 } from './fields'
 import { KeyClearedNote } from './KeyClearedNote'
-import type { ModelErrors, ModelFormValues, ModelMode, SectionId, SetModelValue } from './modelForm'
+import type { ModelErrors, ModelFormValues, ModelMode, SetModelValue } from './modelForm'
 import {
   BASE_URL_PLACEHOLDERS,
   MODEL_TYPE_OPTIONS,
@@ -28,15 +28,6 @@ import {
 } from './options'
 import { TestModelList } from './TestModelList'
 import type { useConnectionTest } from './useConnectionTest'
-
-/** A page section that the section navigation and a hash in the URL can reach. */
-function Anchor({ id, title, children }: { id: SectionId; title: string; children: ReactNode }) {
-  return (
-    <div id={id} tabIndex={-1} className="scroll-mt-32 lg:scroll-mt-6 focus:outline-none">
-      <Section title={title}>{children}</Section>
-    </div>
-  )
-}
 
 export interface ModelSectionsProps {
   /** Whether the model already exists. A stored API key is kept when the field is empty. */
