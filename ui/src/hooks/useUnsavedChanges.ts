@@ -50,15 +50,26 @@ export function useUnsavedChanges(dirty: boolean, saving: boolean): UnsavedChang
   const passing = useRef(false)
   /** Goes on to the latest requested other page. */
   const goOn = useRef<() => void>(undefined)
+  /** Saved before the blocked navigation was recorded: go on once it is. */
+  const goWhenRecorded = useRef(false)
 
   const shouldBlock = useCallback<BlockerFunction>(
     ({ currentLocation, nextLocation, historyAction }) => {
-      if (passing.current || !hasLiveSession()) return false
+      if (!hasLiveSession()) return false
+      // A pass covers one navigation.
+      if (passing.current) {
+        passing.current = false
+        return false
+      }
       // While the question is open every navigation is blocked, because one
       // that went through would close it.
       if (!asking.current && !(holds && currentLocation.pathname !== nextLocation.pathname)) return false
-      asking.current = true
-      if (historyAction === 'POP') {
+      // The router cannot undo a POP to a history entry it did not create,
+      // one without an index, so no question stays open and no undo follows.
+      if (historyAction !== 'POP') {
+        asking.current = true
+      } else if (window.history.state?.idx != null) {
+        asking.current = true
         window.addEventListener('popstate', correctAddressAfterUndo, { once: true })
       }
       announceNavigationBlocked()
@@ -68,15 +79,37 @@ export function useUnsavedChanges(dirty: boolean, saving: boolean): UnsavedChang
   )
   const blocker = useBlocker(shouldBlock)
 
+  const leave = useCallback(() => {
+    const proceed = goOn.current
+    goOn.current = undefined
+    proceed?.()
+  }, [])
+
   useEffect(() => {
-    if (blocker.state === 'blocked' && blocker.location.pathname !== pathname) goOn.current = blocker.proceed
+    if (blocker.state === 'blocked') {
+      if (blocker.location.pathname !== pathname) goOn.current = blocker.proceed
+      if (goWhenRecorded.current) {
+        goWhenRecorded.current = false
+        leave()
+      }
+    }
     // The router cannot hold back a history entry it did not create, such as
     // a hash typed into the address bar. That closes the question.
     if (blocker.state === 'unblocked') {
       asking.current = false
       goOn.current = undefined
+      window.removeEventListener('popstate', correctAddressAfterUndo)
     }
-  }, [blocker, pathname])
+  }, [blocker, pathname, leave])
+
+  // Once the session has ended the undo is still to come, and the listener
+  // removes itself with it.
+  useEffect(
+    () => () => {
+      if (hasLiveSession()) window.removeEventListener('popstate', correctAddressAfterUndo)
+    },
+    [],
+  )
 
   useEffect(() => {
     passing.current = false
@@ -91,21 +124,21 @@ export function useUnsavedChanges(dirty: boolean, saving: boolean): UnsavedChang
     return () => window.removeEventListener('beforeunload', warn)
   }, [holds])
 
-  const leave = useCallback(() => {
-    const proceed = goOn.current
-    goOn.current = undefined
-    proceed?.()
-  }, [])
-
   const saved = useCallback(() => {
-    passing.current = true
-    leave()
+    if (goOn.current) leave()
+    else if (asking.current) goWhenRecorded.current = true
+    else passing.current = true
   }, [leave])
 
   return {
     blocked: blocker.state === 'blocked',
     saving,
-    stay: () => blocker.reset?.(),
+    stay: () => {
+      // At once, as a save may finish before the closed question is rendered.
+      asking.current = false
+      goOn.current = undefined
+      blocker.reset?.()
+    },
     leave,
     saved,
   }

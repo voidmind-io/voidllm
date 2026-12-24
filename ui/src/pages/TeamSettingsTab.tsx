@@ -55,7 +55,7 @@ interface TeamSettingsFormProps {
 }
 
 function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
-  const updateTeam = useUpdateTeam(orgId, team.id)
+  const updateTeam = useUpdateTeam(orgId, team.id, { networkMode: 'always' })
   const { toast } = useToast()
 
   const [form, setForm] = useState<FormState>(() => formFromTeam(team))
