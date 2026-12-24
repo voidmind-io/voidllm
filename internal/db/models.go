@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -1076,7 +1077,120 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 			return fmt.Errorf("sync yaml models: deployments for %s: %w", m.Name, syncErr)
 		}
 	}
+	return d.syncYAMLFallbacks(ctx, models)
+}
+
+// syncYAMLFallbacks stores the fallback of every YAML model that declares one
+// and has none stored yet: a fallback set through the Admin API stays, also when
+// the YAML names another target. It runs after all models were synced, because a
+// target may be declared later than the model naming it. A fallback that cannot
+// be stored as declared (unknown target, or one that would close a cycle) is
+// skipped with a warning; only database errors are returned. All fallbacks are
+// written in one transaction, and only to rows that still have none, so another
+// instance starting at the same time wins or loses a row without an error.
+func (d *DB) syncYAMLFallbacks(ctx context.Context, models []config.ModelConfig) error {
+	if !slices.ContainsFunc(models, func(m config.ModelConfig) bool { return m.Fallback != "" }) {
+		return nil
+	}
+	// A fallback may name its target by alias.
+	canonical := make(map[string]string, len(models))
+	for _, m := range models {
+		for _, a := range m.Aliases {
+			canonical[a] = m.Name
+		}
+	}
+
+	update := "UPDATE models SET fallback_model_id = " + d.dialect.Placeholder(1) +
+		", updated_at = CURRENT_TIMESTAMP WHERE id = " + d.dialect.Placeholder(2) +
+		" AND (fallback_model_id IS NULL OR fallback_model_id NOT IN " +
+		"(SELECT id FROM models WHERE deleted_at IS NULL))"
+
+	err := d.WithTx(ctx, func(q Querier) error {
+		// A write first: SQLite then takes the write lock at once, instead of
+		// failing to upgrade a read snapshot another start has outdated.
+		if _, err := q.ExecContext(ctx, "UPDATE models SET fallback_model_id = fallback_model_id WHERE 1 = 0"); err != nil {
+			return fmt.Errorf("lock models: %w", translateError(err))
+		}
+		byID, byName, err := fallbackRows(ctx, q)
+		if err != nil {
+			return err
+		}
+		next := func(id string) (string, error) { return byID[id].fallbackID, nil }
+
+		for _, m := range models {
+			source, ok := byName[m.Name]
+			if m.Fallback == "" || !ok || source.source != "yaml" {
+				continue
+			}
+			targetName := m.Fallback
+			if name, ok := canonical[targetName]; ok {
+				targetName = name
+			}
+			target, ok := byName[targetName]
+			// A stored fallback whose target was deleted counts as none.
+			if stored, set := byID[source.fallbackID]; set {
+				if !ok || stored.id != target.id {
+					slog.Default().LogAttrs(ctx, slog.LevelInfo, "model keeps its stored fallback, which differs from the one in the YAML file",
+						slog.String("model", m.Name),
+						slog.String("stored_fallback", stored.name),
+						slog.String("yaml_fallback", m.Fallback))
+				}
+				continue
+			}
+			var reason string
+			switch {
+			case !ok:
+				reason = "no model of that name"
+			case FallbackCycle(source.id, target.id, next) != nil:
+				reason = "it would close a cycle"
+			}
+			if reason != "" {
+				slog.Default().LogAttrs(ctx, slog.LevelWarn, "fallback from the YAML file skipped",
+					slog.String("model", m.Name),
+					slog.String("yaml_fallback", m.Fallback),
+					slog.String("reason", reason))
+				continue
+			}
+			if _, err := q.ExecContext(ctx, update, target.id, source.id); err != nil {
+				return fmt.Errorf("set fallback of %s: %w", m.Name, translateError(err))
+			}
+			source.fallbackID = target.id
+			byName[source.name], byID[source.id] = source, source
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("sync yaml models: fallbacks: %w", err)
+	}
 	return nil
+}
+
+// fallbackRow is what storing a fallback needs to know about a model.
+type fallbackRow struct {
+	id, name, source, fallbackID string
+}
+
+// fallbackRows reads every model that is not deleted, by ID and by name.
+func fallbackRows(ctx context.Context, q Querier) (byID, byName map[string]fallbackRow, err error) {
+	rows, err := q.QueryContext(ctx,
+		"SELECT id, name, source, COALESCE(fallback_model_id, '') FROM models WHERE deleted_at IS NULL")
+	if err != nil {
+		return nil, nil, fmt.Errorf("list fallbacks: %w", translateError(err))
+	}
+	defer rows.Close() //nolint:errcheck // read-only cursor, rows.Err is checked below
+
+	byID, byName = map[string]fallbackRow{}, map[string]fallbackRow{}
+	for rows.Next() {
+		var r fallbackRow
+		if err := rows.Scan(&r.id, &r.name, &r.source, &r.fallbackID); err != nil {
+			return nil, nil, fmt.Errorf("scan fallback row: %w", err)
+		}
+		byID[r.id], byName[r.name] = r, r
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("iterate fallbacks: %w", err)
+	}
+	return byID, byName, nil
 }
 
 // syncYAMLDeployments reconciles the deployments stored in the DB for a model

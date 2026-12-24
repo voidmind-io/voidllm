@@ -26,6 +26,24 @@ func (h *Holder) recordEnd(ctx context.Context, db SettingsReadWriter, lic *ente
 	return err
 }
 
+// RecordReplacedTrial records the current license as ended when it is a trial
+// that has run out and the stored key does not renew it, as another instance
+// may have done. next is the license about to replace it; an issue of the same
+// trial records nothing. It must be called from the persist function of
+// Activate, before the stored key is overwritten. A failed write is tried again
+// later; a failed read records nothing.
+func (h *Holder) RecordReplacedTrial(ctx context.Context, db SettingsReadWriter, instanceID string, next License) error {
+	ent, ok := h.Load().(*enterpriseLicense)
+	if !ok || !ent.trial || ent.Valid() || ent.id == LicenseID(next) {
+		return nil
+	}
+	renewed, _, err := storedSuccessor(ctx, db, instanceID, false, h.key)
+	if err != nil || renewed != nil {
+		return err
+	}
+	return h.recordEnd(ctx, db, ent)
+}
+
 func (h *Holder) addPending(p *pendingEnd) {
 	h.pendingMu.Lock()
 	defer h.pendingMu.Unlock()

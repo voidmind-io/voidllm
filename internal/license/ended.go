@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 const (
@@ -93,6 +96,37 @@ func RecordEndedTrial(ctx context.Context, db SettingsReadWriter, lic License) e
 		}
 	}
 	return errors.New("store ended trials: the list kept changing")
+}
+
+// HasEndedTrial reports whether a trial license is recorded as ended on this
+// installation.
+func HasEndedTrial(ctx context.Context, db SettingsReadWriter) (bool, error) {
+	ids, _, err := loadEndedTrials(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	return len(ids) > 0, nil
+}
+
+// RecordLapsedTrial records the trial of key as ended when the key has run out,
+// which covers a trial that ended while no instance was running. It does nothing
+// for a key that is not signed by the license server, is no trial, has not
+// expired or is bound to another instance, and for a trial the current license
+// is an issue of. A failed write is returned and tried again later.
+func (h *Holder) RecordLapsedTrial(ctx context.Context, db SettingsReadWriter, key, instanceID string) error {
+	claims := &LicenseClaims{}
+	if _, err := jwt.ParseWithClaims(key, claims, verificationKey, jwt.WithoutClaimsValidation()); err != nil {
+		return nil //nolint:nilerr // not a license key, so there is no trial to record
+	}
+	switch {
+	case claims.Issuer != issuer || !claims.Trial || claims.ID == "" || claims.ExpiresAt == nil:
+	case time.Now().Before(claims.ExpiresAt.Time):
+	case claims.InstanceID != "" && claims.InstanceID != instanceID:
+	case claims.ID == LicenseID(h.Load()):
+	default:
+		return h.recordEnd(ctx, db, &enterpriseLicense{id: claims.ID, trial: true, expiresAt: claims.ExpiresAt.Time})
+	}
+	return nil
 }
 
 // CheckTrialNotEnded returns an error wrapping ErrInvalidKey and ErrTrialEnded

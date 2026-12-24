@@ -141,8 +141,8 @@ type Model struct {
 	// request across the available deployments. Must be >= 0.
 	MaxRetries int
 	// FallbackModelName is the canonical name of the fallback target.
-	// Empty when no fallback is configured. Set to empty by the registry
-	// builder if the license does not include FeatureFallbackChains.
+	// Empty when no fallback is configured. It holds the configured value
+	// whatever the license says: FallbackFor decides whether it is used.
 	FallbackModelName string
 	// Deployments is the list of backend endpoints for this model. When
 	// non-empty, the model-level Provider, BaseURL, and APIKey are ignored
@@ -236,6 +236,9 @@ type Registry struct {
 	exp *expansionCache
 	// upstream supplies upstream model lists for pattern entries; may be nil.
 	upstream UpstreamModelSource
+	// fallbackAllowed reports whether fallback chains may be used right now;
+	// nil means always.
+	fallbackAllowed func() bool
 }
 
 // classifyDestPrivate reports whether the destination host in rawURL is a
@@ -662,22 +665,14 @@ func (r *Registry) RemoveModel(name string) {
 	r.rebuildSorted()
 }
 
-// StripAllFallbacks clears the FallbackModelName on every model in a
-// single critical section. Used by the license gate to atomically
-// remove fallback configuration when the license is downgraded.
-// Returns the number of models whose fallback was cleared.
-func (r *Registry) StripAllFallbacks() int {
+// SetFallbackGate makes FallbackFor report no fallback while allowed returns
+// false. It is asked at every lookup, so a change of the license applies at
+// once and the configured fallbacks stay in the registry. allowed must be safe
+// for concurrent use and cheap, and must not call back into the Registry.
+func (r *Registry) SetFallbackGate(allowed func() bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	stripped := 0
-	for _, m := range r.models {
-		if m.FallbackModelName != "" {
-			m.FallbackModelName = ""
-			stripped++
-		}
-	}
-	return stripped
+	r.fallbackAllowed = allowed
 }
 
 // AllModels returns copies of every model currently in the registry. The order
@@ -695,12 +690,17 @@ func (r *Registry) AllModels() []Model {
 }
 
 // FallbackFor returns the resolved fallback Model for the given current
-// model name (or alias). Returns false if no fallback is configured, the
-// target does not exist, or the target has been visited already in this
-// chain (cycle protection at runtime).
+// model name (or alias). Returns false if the fallback gate is closed (see
+// SetFallbackGate), no fallback is configured, the target does not exist, or
+// the target has been visited already in this chain (cycle protection at
+// runtime). Every fallback decision goes through it.
 func (r *Registry) FallbackFor(currentName string, visited map[string]bool) (Model, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+
+	if r.fallbackAllowed != nil && !r.fallbackAllowed() {
+		return Model{}, false
+	}
 
 	// Resolve current to its canonical entry (handles aliases).
 	canonical := currentName
