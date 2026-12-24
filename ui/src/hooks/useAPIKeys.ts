@@ -117,11 +117,15 @@ export function useUpdateAPIKey(orgId: string) {
   })
 }
 
+export interface RotateKeyResponse {
+  new_key: { id: string; key?: string }
+}
+
 export function useRotateAPIKey(orgId: string) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (keyId: string) =>
-      apiClient<APIKeyResponse>(`/orgs/${orgId}/keys/${keyId}/rotate`, { method: 'POST' }),
+      apiClient<RotateKeyResponse>(`/orgs/${orgId}/keys/${keyId}/rotate`, { method: 'POST' }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['api-keys', orgId] })
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
