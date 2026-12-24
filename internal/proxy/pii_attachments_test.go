@@ -280,6 +280,13 @@ func TestPII_AnonymizerFailureDoesNotBlockNonAnonymizingFallback(t *testing.T) {
 
 	ext, extLast, extCalls := captureUpstream(t, http.StatusOK, okChatResponse, nil)
 	internal, last, _ := captureUpstream(t, http.StatusOK, okChatResponse, map[string]string{"Content-Type": "application/json"})
+	// A cleanup runs after the parallel subtests and, being registered last,
+	// before the upstreams are closed.
+	t.Cleanup(func() {
+		if n := atomic.LoadInt32(extCalls); n != 0 {
+			t.Errorf("anonymizing upstream received %d requests (%s), want 0", n, *extLast)
+		}
+	})
 
 	t.Run("served by the non-anonymizing fallback", func(t *testing.T) {
 		t.Parallel()
@@ -304,10 +311,6 @@ func TestPII_AnonymizerFailureDoesNotBlockNonAnonymizingFallback(t *testing.T) {
 			t.Fatalf("status = %d body %s, want 422 pii_policy", status, resp)
 		}
 	})
-
-	if n := atomic.LoadInt32(extCalls); n != 0 {
-		t.Errorf("anonymizing upstream received %d requests (%s), want 0", n, *extLast)
-	}
 }
 
 func TestPII_ShadowedTypeKeysAreBlocked(t *testing.T) {
