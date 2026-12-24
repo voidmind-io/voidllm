@@ -8,12 +8,12 @@ interface RemoveKeyOptionProps {
   disabled?: boolean
 }
 
-/** The choice to save a new provider or server without any key. */
+/** The choice to remove the stored key when the provider or server changes. */
 export function RemoveKeyOption({ checked, onChange, disabled }: RemoveKeyOptionProps) {
   return (
     <div>
       <Toggle size="sm" label="Save without a key" checked={checked} onChange={onChange} disabled={disabled} />
-      <p className="mt-1 text-xs text-text-tertiary">Removes a stored key. Also choose this if there is none.</p>
+      <p className="mt-1 text-xs text-text-tertiary">Removes the stored key.</p>
     </div>
   )
 }

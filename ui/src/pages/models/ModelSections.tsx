@@ -31,12 +31,12 @@ import { TestModelList } from './TestModelList'
 import type { useConnectionTest } from './useConnectionTest'
 
 export interface ModelSectionsProps {
-  /** Whether the model already exists. A stored API key is kept when the field is empty. */
+  /** Whether the model already exists. */
   stored: boolean
   values: ModelFormValues
   set: SetModelValue
   errors: ModelErrors
-  /** Of a stored model with one endpoint: whether its key has to be entered again. */
+  /** Of a stored model with one endpoint: its stored key and whether it has to be entered again. */
   keyState?: KeyState
   nameError?: string
   isPattern: boolean
@@ -194,13 +194,15 @@ export function ModelSections({
                 autoComplete="new-password"
                 value={values.apiKey}
                 onChange={(e) => set('apiKey', e.target.value)}
-                placeholder={keyState?.remove ? '' : stored ? 'Leave empty to keep current key' : 'sk-...'}
+                placeholder={keyState?.remove ? '' : keyState?.stored ? 'Leave empty to keep current key' : 'sk-...'}
                 description={
                   keyState?.remove
                     ? 'The stored key is removed when you save.'
-                    : stored
+                    : keyState?.stored
                       ? 'Leave empty to keep current key. Enter a new value to replace.'
-                      : 'Encrypted at rest, never shown again'
+                      : stored
+                        ? 'No key stored. Encrypted at rest, never shown again'
+                        : 'Encrypted at rest, never shown again'
                 }
                 error={keyState?.missing ? KEY_AGAIN_ERROR : errors.api_key}
                 disabled={disabled}
@@ -268,7 +270,7 @@ export function ModelSections({
                     </span>
                   )}
                 </div>
-                {stored && !isIam && !values.apiKey.trim() && !keyState?.remove && (
+                {keyState?.stored && !isIam && !values.apiKey.trim() && !keyState.remove && (
                   <p className="text-xs text-text-tertiary">
                     The stored API key is not used by this test. Enter a key above to test with it.
                   </p>

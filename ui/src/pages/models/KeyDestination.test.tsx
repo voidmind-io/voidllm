@@ -38,31 +38,56 @@ const bedrock = {
 const required = { status: 400, code: 'api_key_required', message: 'the api_key has to be entered again' }
 const changed = { status: 409, code: 'conflict', message: 'server destination changed, retry' }
 
+// The cases of TestNewDestination in internal/provider/destination_test.go.
 describe('destinationOf', () => {
-  const same = (a: string, b: string) => destinationOf('openai', a, '') === destinationOf('openai', b, '')
+  type Target = [provider: string, baseUrl: string, region?: string]
+  const region = 'eu-central-1'
+  const openai = (url: string): Target => ['openai', url]
+  const bedrockAt = (url: string, at: string = region): Target => ['bedrock', url, at]
+  const of = ([provider, url, at = '']: Target) => destinationOf(provider, url, at)
+  const api = 'https://api.example.com'
+  const bare = 'api.example.com/v1'
 
-  it.each([
-    ['https://api.example.com/v1', 'https://api.example.com/v2/x?a=1#f'],
-    ['https://api.example.com', 'HTTPS://API.Example.COM:443'],
-    ['https://api.example.com', 'https://api.example.com:'],
-    ['http://[::1]', 'http://[::1]:80'],
-  ])('treats %s and %s as one server', (a, b) => expect(same(a, b)).toBe(true))
+  it.each<[string, Target, Target]>([
+    ['identical', openai(`${api}/v1`), openai(`${api}/v1`)],
+    ['path', openai(`${api}/v1`), openai(`${api}/v2/x`)],
+    ['query and fragment', openai(api), openai(`${api}?a=1#f`)],
+    ['trailing slash', openai(`${api}/v1`), openai(`${api}/v1/`)],
+    ['host case', openai(api), openai('https://API.Example.COM')],
+    ['scheme case', openai(api), openai('HTTPS://api.example.com')],
+    ['default https port', openai(api), openai(`${api}:443`)],
+    ['default http port', openai('http://api.example.com'), openai('http://api.example.com:80')],
+    ['empty port', openai(api), openai(`${api}:`)],
+    ['ipv6 default port', openai('https://[::1]'), openai('https://[::1]:443')],
+    ['leading zeros', openai(api), openai(`${api}:0443`)],
+    ['leading zeros on another port', openai('http://api.example.com:8000'), openai('http://api.example.com:008000')],
+    ['port zero', openai(`${api}:0`), openai(`${api}:000`)],
+    ['ipv6 address case', openai('https://[FE80::1%25en0]'), openai('https://[fe80::1%25en0]')],
+    ['no scheme unchanged', openai(bare), openai(bare)],
+    ['bedrock region with base url', bedrockAt(OTHER), bedrockAt(OTHER, 'us-east-1')],
+    ['bedrock regional default spelled out', bedrockAt(''), bedrockAt(`https://bedrock-runtime.${region}.amazonaws.com`)],
+    ['region of another provider', ['openai', api, region], openai(api)],
+  ])('%s is one server', (_, a, b) => expect(of(a)).toBe(of(b)))
 
-  it.each([
-    ['https://api.example.com', 'http://api.example.com'],
-    ['https://api.example.com', 'https://api.example.com:8443'],
-    ['https://api.example.com', 'https://api.example.com@other.example'],
-    ['https://k.example.com', 'https://\u212a.example.com'],
-    ['api.example.com', 'other.example.com'],
-  ])('tells %s from %s', (a, b) => expect(same(a, b)).toBe(false))
-
-  it('counts the Bedrock region only without a base URL', () => {
-    expect(destinationOf('bedrock', '', 'eu-central-1')).not.toBe(destinationOf('bedrock', '', 'us-east-1'))
-    expect(destinationOf('bedrock', '', 'eu-central-1')).toBe(
-      destinationOf('bedrock', 'https://bedrock-runtime.eu-central-1.amazonaws.com', ''),
-    )
-    expect(destinationOf('bedrock', OTHER, 'eu-central-1')).toBe(destinationOf('bedrock', OTHER, 'us-east-1'))
-  })
+  it.each<[string, Target, Target]>([
+    ['port zero is not the default', openai(api), openai(`${api}:0`)],
+    ['ipv6 zone case', openai('https://[fe80::1%25En0]'), openai('https://[fe80::1%25en0]')],
+    ['provider', openai(api), ['vllm', api]],
+    ['scheme', openai(api), openai('http://api.example.com')],
+    ['scheme with same port', openai(`${api}:8000`), openai('http://api.example.com:8000')],
+    ['host', openai(api), openai('https://api.example.org')],
+    ['subdomain', openai(api), openai('https://eu.api.example.com')],
+    ['port', openai(api), openai(`${api}:8443`)],
+    ['userinfo does not name the host', openai(api), openai(`${api}@other.example`)],
+    ['non ascii look alike', openai('https://k.example.com'), openai('https://\u212a.example.com')],
+    ['no scheme', openai('api.example.com'), openai('other.example.com')],
+    ['empty to url', openai(''), openai(api)],
+    ['no scheme other path', openai(bare), openai('api.example.com/v2')],
+    ['no scheme gets one', openai(bare), openai(`${api}/v1`)],
+    ['no scheme with port', openai('localhost:8000/v1'), openai('http://localhost:8000/v1')],
+    ['bedrock region without base url', bedrockAt(''), bedrockAt('', 'us-east-1')],
+    ['bedrock base url removed', bedrockAt(OTHER), bedrockAt('')],
+  ])('%s is another server', (_, a, b) => expect(of(a)).not.toBe(of(b)))
 })
 
 describe('model page', () => {
@@ -162,8 +187,46 @@ describe('model page', () => {
     expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
   })
 
-  it('does not ask when no key can be stored', async () => {
-    const server = await open({ ...bedrock, bedrock_auth: 'iam' })
+  it('never asks an entry without a key', async () => {
+    const server = await open({ provider: 'vllm', base_url: 'http://localhost:8000/v1', has_api_key: false })
+    type(baseUrlBox(), OTHER)
+    expect(message()).toBeNull()
+    expect(removeOption()).toBeNull()
+    expect(keyBox()).toHaveAccessibleDescription('No key stored. Encrypted at rest, never shown again')
+    expect(keyBox()).toHaveAttribute('placeholder', 'sk-...')
+    expect(screen.queryByText(/stored api key is not used/i)).toBeNull()
+    await save()
+    await waitFor(() => expect(server.writes).toHaveLength(1))
+    expect(server.writes[0].body).toEqual({ base_url: OTHER })
+  })
+
+  it('says that a key is stored without showing any of it', async () => {
+    await open()
+    expect(keyBox()).toHaveValue('')
+    expect(keyBox()).toHaveAttribute('placeholder', 'Leave empty to keep current key')
+    expect(screen.getByText(/stored api key is not used/i)).toBeInTheDocument()
+  })
+
+  it('asks when the server reports a key that was stored meanwhile', async () => {
+    const server = await open({ has_api_key: false })
+    server.fail = () => required
+    type(baseUrlBox(), OTHER)
+    await save()
+    expect(await screen.findByText(KEY_AGAIN_ERROR)).toBeInTheDocument()
+    expect(baseUrlBox()).toHaveValue(OTHER)
+    expect(removeOption()).toBeInTheDocument()
+  })
+
+  it('requires a key for a Bedrock entry that has none', async () => {
+    const server = await open({ ...bedrock, has_api_key: false })
+    type(screen.getByRole('textbox', { name: /bedrock model id/i }), 'y.model-v1:0')
+    await save()
+    expect(await screen.findByText(/api key is required when authentication/i)).toBeInTheDocument()
+    expect(server.writes).toHaveLength(0)
+  })
+
+  it('does not ask an IAM entry about its region', async () => {
+    const server = await open({ ...bedrock, bedrock_auth: 'iam', has_api_key: false })
     type(screen.getByRole('textbox', { name: /aws region/i }), 'us-east-1')
     expect(message()).toBeNull()
     await save()
@@ -288,6 +351,47 @@ describe('deployment card', () => {
     expect(message()).toBeNull()
   })
 
+  it('never asks a deployment without a key', async () => {
+    const { server, card, url, submit } = await openCard({ has_api_key: false })
+    type(url, OTHER)
+    expect(message()).toBeNull()
+    expect(removeOption()).toBeNull()
+    expect(keyBox(card)).toHaveAccessibleDescription('No key stored. Encrypted at rest, never shown again')
+    await submit()
+    await waitFor(() => expect(server.writes).toHaveLength(1))
+    expect(server.writes[0].body).toEqual({ base_url: OTHER })
+  })
+
+  it('says that a key is stored without showing any of it', async () => {
+    const { card } = await openCard()
+    expect(keyBox(card)).toHaveValue('')
+    expect(keyBox(card)).toHaveAccessibleDescription('Leave empty to keep current key')
+  })
+
+  it('asks when the server reports a key that was stored meanwhile', async () => {
+    const { server, url, submit } = await openCard({ has_api_key: false })
+    server.fail = () => required
+    type(url, OTHER)
+    await submit()
+    expect(await screen.findByText(KEY_AGAIN_ERROR)).toBeInTheDocument()
+    expect(url).toHaveValue(OTHER)
+    expect(removeOption()).toBeInTheDocument()
+  })
+
+  it('treats a conflict when adding as a name conflict', async () => {
+    const server = serve({ models: [balanced()] })
+    renderModels('/models/m1')
+    await loaded()
+    server.fail = () => ({ status: 409, message: 'deployment name already exists' })
+    await userEvent.click(screen.getByRole('button', { name: /add deployment/i }))
+    const card = screen.getByRole('group', { name: 'New Deployment' })
+    type(within(card).getByRole('textbox', { name: /^name$/i }), 'primary')
+    type(within(card).getByRole('textbox', { name: /base url/i }), OTHER)
+    await userEvent.click(within(card).getByRole('button', { name: 'Add Deployment' }))
+    expect(await screen.findByText('deployment name already exists')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
+  })
+
   it('asks for a Bedrock key when the region moves the endpoint', async () => {
     const { server, card, submit } = await openCard(bedrock)
     type(within(card).getByRole('textbox', { name: /aws region/i }), 'us-east-1')
@@ -299,6 +403,18 @@ describe('deployment card', () => {
 })
 
 describe('create page', () => {
+  it('treats a conflict as a name conflict', async () => {
+    const server = serve({ models: [] })
+    server.fail = () => ({ status: 409, message: 'model name already exists' })
+    renderModels('/models/new')
+    type(await loaded(), 'taken')
+    type(baseUrlBox(), URL_A)
+    await userEvent.click(screen.getByRole('button', { name: /add model/i }))
+    expect(await screen.findByText('model name already exists')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
+    expect(screen.getByRole('textbox', { name: /^name$/i })).toHaveValue('taken')
+  })
+
   it('never asks, in either mode or for a draft deployment', async () => {
     serve({ models: [] })
     renderModels('/models/new')

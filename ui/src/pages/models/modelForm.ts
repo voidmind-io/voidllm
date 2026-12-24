@@ -316,9 +316,9 @@ export function validateEdit(v: ModelFormValues, stored: ModelResponse): ModelEr
   if (!v.bedrockModelId.trim()) next.bedrock_model_id = 'Bedrock model ID is required'
   const arnError = validateRoleArn(v.bedrockAuth, v.bedrockRoleArn)
   if (arnError) next.bedrock_role_arn = arnError
-  // The server does not say whether a key is stored, so one is required unless
-  // the model already uses Bedrock with a key.
-  const hasBedrockKey = stored.provider === 'bedrock' && toBedrockAuth(stored.bedrock_auth) === 'api_key'
+  // A key of another provider or auth mode is no Bedrock key.
+  const hasBedrockKey =
+    stored.has_api_key && stored.provider === 'bedrock' && toBedrockAuth(stored.bedrock_auth) === 'api_key'
   if (v.bedrockAuth === 'api_key' && !hasBedrockKey && !v.apiKey.trim()) {
     next.api_key = BEDROCK_API_KEY_ERROR
   }

@@ -20,6 +20,7 @@ interface MockModelResponse {
   cache_write_price_per_1m?: number
   is_active: boolean
   source: string
+  has_api_key: boolean
   aliases: string[]
   created_at: string
   updated_at: string
@@ -50,6 +51,7 @@ function makeChatModel(overrides: Partial<MockModelResponse> = {}): MockModelRes
     output_price_per_1m: 0,
     is_active: true,
     source: 'api',
+    has_api_key: true,
     aliases: [],
     created_at: '2024-01-01T00:00:00Z',
     updated_at: '2024-01-01T00:00:00Z',
@@ -1807,7 +1809,7 @@ describe('AWS Bedrock IAM authentication', () => {
     it('edit: non-bedrock deployment shows no Authentication select and sends no bedrock fields', async () => {
       const capturedBodies = new Map<string, string>()
       const model = lbModel([
-        { id: 'dep-1', name: 'oa-1', provider: 'openai', base_url: 'https://api.openai.com/v1', weight: 1, priority: 0, is_active: true },
+        { id: 'dep-1', name: 'oa-1', provider: 'openai', base_url: 'https://api.openai.com/v1', weight: 1, priority: 0, is_active: true, has_api_key: true },
       ])
       setupFetchMock(
         [
@@ -2884,6 +2886,7 @@ describe('Functional health probe', () => {
     weight: 1,
     priority: 0,
     is_active: true,
+    has_api_key: true,
     functional_probe: true,
   }
 

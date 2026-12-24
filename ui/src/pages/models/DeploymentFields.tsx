@@ -15,7 +15,7 @@ export interface DeploymentFieldsProps {
   disabled?: boolean
   /** The deployment exists on the server: empty URL and key keep what is stored. */
   stored?: boolean
-  /** Of a stored deployment: whether its key has to be entered again. */
+  /** Of a stored deployment: its stored key and whether it has to be entered again. */
   keyState?: KeyState
   apiKeyRef?: Ref<HTMLInputElement>
 }
@@ -76,13 +76,15 @@ export function DeploymentFields({ values, onChange, errors, disabled, stored = 
           autoComplete="new-password"
           value={values.apiKey}
           onChange={(e) => set('apiKey', e.target.value)}
-          placeholder={keyState?.remove ? '' : stored ? 'Leave empty to keep current' : 'sk-...'}
+          placeholder={keyState?.remove ? '' : keyState?.stored ? 'Leave empty to keep current' : 'sk-...'}
           description={
             keyState?.remove
               ? 'The stored key is removed when you save.'
-              : stored
+              : keyState?.stored
                 ? 'Leave empty to keep current key'
-                : 'Encrypted at rest, never shown again'
+                : stored
+                  ? 'No key stored. Encrypted at rest, never shown again'
+                  : 'Encrypted at rest, never shown again'
           }
           error={keyState?.missing ? KEY_AGAIN_ERROR : errors.api_key}
           disabled={disabled}
