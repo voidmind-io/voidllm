@@ -48,7 +48,9 @@ vi.mock('./pages/OrgAlertsTab', () => page('org-alerts'))
 vi.mock('./pages/OrgPrivacyTab', () => page('org-privacy'))
 vi.mock('./pages/OrgPrivacyReportPage', () => page('org-report'))
 vi.mock('./pages/ServiceAccountsPage', () => page('service-accounts'))
-vi.mock('./pages/ModelsPage', () => page('models'))
+vi.mock('./pages/models/ModelsListPage', () => page('models'))
+vi.mock('./pages/models/ModelCreatePage', () => page('model-create'))
+vi.mock('./pages/models/ModelPage', () => page('model'))
 vi.mock('./pages/usage/UsageOverviewPage', () => page('usage-overview'))
 vi.mock('./pages/usage/LLMUsagePage', () => page('usage-llm'))
 vi.mock('./pages/usage/MCPUsagePage', () => page('usage-mcp'))
@@ -100,6 +102,8 @@ const ROUTES: [string, string, string?][] = [
   ['/org/privacy/report?range=30d', '[org-report]'],
   ['/service-accounts', '[service-accounts]'],
   ['/models', '[models]'],
+  ['/models/new', '[model-create]'],
+  ['/models/m1', '[model]'],
   ['/usage', '[usage-layout][usage-overview]'],
   ['/usage/llm', '[usage-layout][usage-llm]'],
   ['/usage/mcp', '[usage-layout][usage-mcp]'],

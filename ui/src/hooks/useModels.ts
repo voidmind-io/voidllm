@@ -149,6 +149,8 @@ export interface UpdateModelParams {
   functional_probe?: boolean | null
   probe_model?: string
   match_prefix?: boolean
+  strategy?: string
+  max_retries?: number
 }
 
 function invalidateModelQueries(queryClient: QueryClient): void {
@@ -163,6 +165,17 @@ export function useModels(cursor?: string) {
   return useQuery({
     queryKey: ['models', cursor],
     queryFn: ({ signal }) => apiClient<PaginatedModels>(`/models?${params}`, { signal }),
+  })
+}
+
+/** Query key of one model. It starts with 'models', so model mutations refresh it. */
+export const modelQueryKey = (modelId: string) => ['models', 'detail', modelId] as const
+
+export function useModel(modelId: string) {
+  return useQuery({
+    queryKey: modelQueryKey(modelId),
+    queryFn: ({ signal }) => apiClient<ModelResponse>(`/models/${encodeURIComponent(modelId)}`, { signal }),
+    enabled: modelId !== '',
   })
 }
 

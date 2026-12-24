@@ -40,7 +40,9 @@ import OrgPrivacyReportPage from './pages/OrgPrivacyReportPage'
 import OrgDetailPrivacyReportPage from './pages/OrgDetailPrivacyReportPage'
 import SSOConfigPage from './pages/SSOConfigPage'
 import ServiceAccountsPage from './pages/ServiceAccountsPage'
-import ModelsPage from './pages/ModelsPage'
+import ModelsListPage from './pages/models/ModelsListPage'
+import ModelCreatePage from './pages/models/ModelCreatePage'
+import ModelPage from './pages/models/ModelPage'
 import ModelsAccessTab from './pages/ModelsAccessTab'
 import MCPAccessTab from './pages/MCPAccessTab'
 import SettingsPage from './pages/SettingsPage'
@@ -264,7 +266,9 @@ const routes = createRoutesFromElements(
           />
         }
       >
-        <Route path="models" element={<ModelsPage />} />
+        <Route path="models" element={<ModelsListPage />} />
+        <Route path="models/new" element={<ModelCreatePage />} />
+        <Route path="models/:modelId" element={<ModelPage />} />
       </Route>
       <Route path="usage" element={<UsageLayout />}>
         <Route index element={<UsageOverviewPage />} />

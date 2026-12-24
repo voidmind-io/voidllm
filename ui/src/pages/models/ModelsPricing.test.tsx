@@ -1,10 +1,7 @@
-import React from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { ToastProvider } from '../hooks/useToast'
-import ModelsPage from './ModelsPage'
+import { openCreatePage, openModelPage, renderModels, singleModel } from './testHarness'
 
 interface Model {
   id: string
@@ -118,6 +115,8 @@ function install(s: Setup) {
         const status = s.patchStatus?.[id] ?? 200
         return reply(status, status < 400 ? makeModel({ id }) : { error: { message: 'boom' } })
       }
+      const single = singleModel(method, url, { data: s.models })
+      if (single) return reply(200, single)
       if (url.includes('/api/v1/models')) return reply(200, { data: s.models, has_more: false })
       return reply(200, {})
     }),
@@ -125,34 +124,12 @@ function install(s: Setup) {
   return calls
 }
 
-function renderPage() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(<ModelsPage />, {
-    wrapper: ({ children }: { children: React.ReactNode }) => (
-      <QueryClientProvider client={client}>
-        <ToastProvider>{children}</ToastProvider>
-      </QueryClientProvider>
-    ),
-  })
-}
-
 const MATCH = { model_id: 'openai/gpt-4o', canonical_id: 'gpt-4o', ...LIST }
 const LOOKUP_OK = { status: 200, body: { match: MATCH, source: 'models.dev', snapshot_date: '2026-11-30' } }
 
 async function openCreate() {
   await screen.findByText('gpt-4o')
-  await userEvent.click(screen.getAllByRole('button', { name: /add model/i })[0])
-  const dialog = screen.getByRole('dialog')
-  // The dialog moves focus to its first control on the next frame; wait for it so typing is not interrupted.
-  await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
-  return dialog
-}
-
-async function openEdit(name: string) {
-  const row = (await screen.findByText(name)).closest('tr')
-  if (!row) throw new Error('row not found')
-  await userEvent.click(within(row).getByTitle('Edit model'))
-  return screen.getByRole('dialog')
+  return openCreatePage()
 }
 
 function lookupCalls(calls: { url: string }[]) {
@@ -161,12 +138,12 @@ function lookupCalls(calls: { url: string }[]) {
 
 vi.setConfig({ testTimeout: 20000 })
 
-describe('list price hint in dialogs', () => {
+describe('list price hint on the model pages', () => {
   beforeEach(() => vi.restoreAllMocks())
 
   it('create: shows list price, Apply fills the four fields', async () => {
     install({ models: [makeModel()], lookup: LOOKUP_OK })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
     const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
@@ -185,7 +162,7 @@ describe('list price hint in dialogs', () => {
 
   it('create: no lookup for vllm', async () => {
     const calls = install({ models: [makeModel()], lookup: LOOKUP_OK })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'llama')
     await userEvent.click(within(dialog).getByRole('combobox', { name: /provider/i }))
@@ -200,7 +177,7 @@ describe('list price hint in dialogs', () => {
       models: [makeModel()],
       lookup: { status: 200, body: { match: { ...MATCH, canonical_id: 'gpt-4o-2024', approximate: true }, source: 'models.dev', snapshot_date: '2026-11-30' } },
     })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
     const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
@@ -212,8 +189,8 @@ describe('list price hint in dialogs', () => {
       models: [makeModel({ input_price_per_1m: 1, output_price_per_1m: 2 })],
       lookup: LOOKUP_OK,
     })
-    renderPage()
-    const dialog = await openEdit('gpt-4o')
+    renderModels()
+    const dialog = await openModelPage('gpt-4o')
     const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
     expect(hint).toHaveTextContent('List price differs')
     await userEvent.click(within(hint).getByRole('button', { name: /apply/i }))
@@ -226,8 +203,8 @@ describe('list price hint in dialogs', () => {
       models: [makeModel({ input_price_per_1m: 2.5, output_price_per_1m: 10, cached_input_price_per_1m: 1.25, cache_write_price_per_1m: 3 })],
       lookup: LOOKUP_OK,
     })
-    renderPage()
-    const dialog = await openEdit('gpt-4o')
+    renderModels()
+    const dialog = await openModelPage('gpt-4o')
     await waitFor(() => expect(lookupCalls(calls).length).toBeGreaterThan(0), { timeout: 6000 })
     await new Promise((r) => setTimeout(r, 200))
     expect(within(dialog).queryByTestId('price-list-hint')).toBeNull()
@@ -238,7 +215,7 @@ describe('list price hint in dialogs', () => {
       models: [makeModel()],
       lookup: { status: 200, body: { match: { ...MATCH, output_price_per_1m: null }, source: 'models.dev', snapshot_date: '2026-11-30' } },
     })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
     const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
@@ -250,8 +227,8 @@ describe('list price hint in dialogs', () => {
       models: [makeModel({ input_price_per_1m: 2.5, output_price_per_1m: 10, cached_input_price_per_1m: 1.25 })],
       lookup: LOOKUP_OK,
     })
-    renderPage()
-    const dialog = await openEdit('gpt-4o')
+    renderModels()
+    const dialog = await openModelPage('gpt-4o')
     await waitFor(() => expect(lookupCalls(calls).length).toBeGreaterThan(0), { timeout: 6000 })
     expect(within(dialog).queryByTestId('price-list-hint')).toBeNull()
   })
@@ -275,7 +252,7 @@ describe('currency conversion', () => {
 
   it('hint asks for an exchange rate and converts on apply', async () => {
     install({ models: [makeModel()], lookup: LOOKUP_OK, currency: 'EUR' })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
     const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
@@ -296,7 +273,7 @@ describe('currency conversion', () => {
 
   it('hint shows current prices with the instance currency symbol', async () => {
     install({ models: [makeModel({ input_price_per_1m: 1, output_price_per_1m: 2 })], lookup: LOOKUP_OK, currency: 'EUR' })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
     await userEvent.type(within(dialog).getByLabelText(/^input price/i), '1')
@@ -306,7 +283,7 @@ describe('currency conversion', () => {
 
   it('hint rejects rates above 1,000,000 and shows a message', async () => {
     install({ models: [makeModel()], lookup: LOOKUP_OK, currency: 'EUR' })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
     const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
@@ -317,7 +294,7 @@ describe('currency conversion', () => {
 
   it('hint has no exchange rate input for USD', async () => {
     install({ models: [makeModel()], lookup: LOOKUP_OK })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
     const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
@@ -326,7 +303,7 @@ describe('currency conversion', () => {
 
   it('review dialog disables Apply until a positive rate is entered and sends converted values', async () => {
     const calls = install({ models: BULK_MODELS, suggestions: SUGGESTIONS.slice(0, 1), currency: 'EUR' })
-    renderPage()
+    renderModels()
     await userEvent.click(await screen.findByRole('button', { name: /^review$/i }))
     const dialog = screen.getByRole('dialog')
     const apply = () => within(dialog).getByRole('button', { name: /apply selected/i })
@@ -351,7 +328,7 @@ describe('stale and self-hosted lookups', () => {
 
   it('hides the hint immediately when the name changes (stale result cannot be applied)', async () => {
     install({ models: [makeModel()], lookup: LOOKUP_OK })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     const nameBox = within(dialog).getByRole('textbox', { name: /^name$/i })
     await userEvent.type(nameBox, 'gpt-4o')
@@ -362,7 +339,7 @@ describe('stale and self-hosted lookups', () => {
 
   it('hides the hint immediately when the provider becomes self-hosted', async () => {
     install({ models: [makeModel()], lookup: LOOKUP_OK })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByRole('textbox', { name: /^name$/i }), 'gpt-4o')
     await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
@@ -380,8 +357,8 @@ describe('partial list prices', () => {
       models: [makeModel({ input_price_per_1m: 1, output_price_per_1m: 2, cached_input_price_per_1m: 0.5, cache_write_price_per_1m: 3 })],
       lookup: LOOKUP_OK,
     })
-    renderPage()
-    const dialog = await openEdit('gpt-4o')
+    renderModels()
+    const dialog = await openModelPage('gpt-4o')
     const hint = await within(dialog).findByTestId('price-list-hint', undefined, { timeout: 6000 })
     await userEvent.click(within(hint).getByRole('button', { name: /apply/i }))
     expect(within(dialog).getByLabelText(/^input price/i)).toHaveValue(2.5)
@@ -395,7 +372,7 @@ describe('bulk list price suggestions', () => {
 
   it('shows list hint on unpriced models with a suggestion and banner counts', async () => {
     install({ models: BULK_MODELS, suggestions: SUGGESTIONS })
-    renderPage()
+    renderModels()
     await screen.findByText('gpt-4o')
     const banner = await screen.findByRole('status')
     expect(banner).toHaveTextContent('2 models have no price and a list price is available')
@@ -405,7 +382,7 @@ describe('bulk list price suggestions', () => {
 
   it('shows no banner for non system admins', async () => {
     const calls = install({ models: BULK_MODELS, suggestions: SUGGESTIONS, admin: false })
-    renderPage()
+    renderModels()
     await screen.findByText('gpt-4o')
     await new Promise((r) => setTimeout(r, 50))
     expect(screen.queryByRole('button', { name: /^review$/i })).toBeNull()
@@ -414,7 +391,7 @@ describe('bulk list price suggestions', () => {
 
   it('applies only selected, skips read-only, reports errors', async () => {
     const calls = install({ models: BULK_MODELS, suggestions: SUGGESTIONS, patchStatus: { m3: 500 } })
-    renderPage()
+    renderModels()
     await userEvent.click(await screen.findByRole('button', { name: /^review$/i }))
     const dialog = screen.getByRole('dialog')
     expect(within(dialog).getByText('defined in config file')).toBeInTheDocument()
@@ -436,7 +413,7 @@ describe('bulk list price suggestions', () => {
 
   it('does not patch unchecked models', async () => {
     const calls = install({ models: BULK_MODELS, suggestions: SUGGESTIONS })
-    renderPage()
+    renderModels()
     await userEvent.click(await screen.findByRole('button', { name: /^review$/i }))
     const dialog = screen.getByRole('dialog')
     await userEvent.click(within(dialog).getByLabelText('Select gpt-mini'))
@@ -466,7 +443,7 @@ describe('model id search and test connection', () => {
       models: [makeModel()],
       catalogModels: { status: 200, body: { data: [NANO], source: 'models.dev', snapshot_date: '2026-11-30' } },
     })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByLabelText('Find model id'), 'nano')
     const option = await within(dialog).findByRole('button', { name: /gpt-5-nano/ })
@@ -481,14 +458,14 @@ describe('model id search and test connection', () => {
 
   it('shows an empty state when nothing matches', async () => {
     install({ models: [makeModel()] })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     expect(await within(dialog).findByText(/no matching model ids/i)).toBeInTheDocument()
   })
 
   it('shows an error with retry when the search fails', async () => {
     install({ models: [makeModel()], catalogModels: { status: 500, body: { error: { message: 'boom' } } } })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(/could not load model ids/i)
     expect(within(dialog).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
@@ -496,7 +473,7 @@ describe('model id search and test connection', () => {
 
   it('hides the search for self-hosted providers', async () => {
     install({ models: [makeModel()] })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     expect(await within(dialog).findByLabelText('Find model id')).toBeInTheDocument()
     await userEvent.click(within(dialog).getByRole('combobox', { name: /provider/i }))
@@ -509,7 +486,7 @@ describe('model id search and test connection', () => {
       models: [makeModel()],
       testConnection: { success: true, message: 'Connected, 2 models', models: ['gpt-5-nano', 'gpt-5'] },
     })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByLabelText(/base url/i), 'https://api.example.com/v1')
     await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
@@ -526,7 +503,7 @@ describe('model id search and test connection', () => {
       catalogModels: { status: 200, body: { data: [NANO], source: 'models.dev', snapshot_date: '2026-11-30' } },
       catalogHold: { provider: 'anthropic', promise },
     })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await within(dialog).findByRole('button', { name: /gpt-5-nano/ })
     await userEvent.click(within(dialog).getByRole('combobox', { name: /provider/i }))
@@ -543,7 +520,7 @@ describe('model id search and test connection', () => {
       testHold,
       testConnection: { success: true, message: 'Stale result', models: ['a', 'b'], total: 2 },
     })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     const url = within(dialog).getByLabelText(/base url/i)
     await userEvent.type(url, 'https://api.example.com/v1')
@@ -560,7 +537,7 @@ describe('model id search and test connection', () => {
       models: [makeModel()],
       testConnection: { success: true, message: 'ok', models: ['a', 'b'], total: 900, truncated: true },
     })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByLabelText(/base url/i), 'https://api.example.com/v1')
     await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
@@ -575,7 +552,7 @@ describe('model id search and test connection', () => {
       testHold,
       testConnection: { success: true, message: 'Stale result', models: ['a'], total: 1, truncated: false },
     })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByLabelText(/base url/i), 'https://api.example.com/v1')
     await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
@@ -589,7 +566,7 @@ describe('model id search and test connection', () => {
     let release: () => void = () => {}
     const testHold = new Promise<void>((r) => { release = r })
     install({ models: [makeModel()], testHold, testConnection: { success: true, message: 'Stale result' } })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.click(within(dialog).getByRole('combobox', { name: /provider/i }))
     await userEvent.click(await screen.findByRole('option', { name: 'Azure' }))
@@ -606,7 +583,7 @@ describe('model id search and test connection', () => {
       models: [makeModel()],
       testConnection: { success: true, message: 'ok', models: ['a', 'b'], total: 2, truncated: true },
     })
-    renderPage()
+    renderModels()
     const dialog = await openCreate()
     await userEvent.type(within(dialog).getByLabelText(/base url/i), 'https://api.example.com/v1')
     await userEvent.click(within(dialog).getByRole('button', { name: /test connection/i }))
