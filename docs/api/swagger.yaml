@@ -4404,9 +4404,10 @@ paths:
       - mcp-servers
   /mcp-servers/{server_id}/oauth/connect:
     post:
-      description: Starts the OAuth authorization of the calling user for a server
+      description: 'Starts the OAuth authorization of the calling user for a server
         with auth type oauth_user and returns the authorization URL. Requires a user
-        key.
+        key. A team server is open to the members of its team (a key bound to a team:
+        that team only) and to org admins.'
       parameters:
       - description: MCP server ID
         in: path
@@ -4451,8 +4452,10 @@ paths:
       - mcp-servers
   /mcp-servers/{server_id}/oauth/connection:
     delete:
-      description: Deletes the calling user's tokens for a server with auth type oauth_user
-        and asks the authorization server to revoke them.
+      description: 'Deletes the calling user''s tokens for a server with auth type
+        oauth_user and asks the authorization server to revoke them. A team server
+        is open to the members of its team (a key bound to a team: that team only)
+        and to org admins.'
       parameters:
       - description: MCP server ID
         in: path
@@ -4488,8 +4491,9 @@ paths:
       tags:
       - mcp-servers
     get:
-      description: Returns whether the calling user has connected an account for a
-        server with auth type oauth_user.
+      description: 'Returns whether the calling user has connected an account for
+        a server with auth type oauth_user. A team server is open to the members of
+        its team (a key bound to a team: that team only) and to org admins.'
       parameters:
       - description: MCP server ID
         in: path

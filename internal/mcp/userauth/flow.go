@@ -332,6 +332,16 @@ func (s *Service) Complete(ctx context.Context, p CallbackParams) *Completion {
 	if !secret.matches(server) {
 		return fail(CodeServerChanged)
 	}
+	// Access may have ended since the sign-in started. It is checked before the
+	// code is exchanged, and again in the transaction that stores the grant.
+	if err := s.db.CheckMCPSignInAccess(ctx, server.ID, st.UserID, st.OrgID); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return fail(CodeServerUnavailable)
+		}
+		s.log.LogAttrs(ctx, slog.LevelError, "mcp oauth: check sign-in access",
+			slog.String("server_id", server.ID), slog.String("error", err.Error()))
+		return fail(CodeInternal)
+	}
 
 	clientSecret, err := s.serverClientSecret(server)
 	if err != nil {

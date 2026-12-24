@@ -609,8 +609,15 @@ func (h *Handler) checkMCPServerDetailPermission(c fiber.Ctx, server *db.MCPServ
 	if auth.HasRole(ki.Role, auth.RoleOrgAdmin) {
 		return nil
 	}
-	if server.IsActive && ki.TeamID == *server.TeamID {
-		return nil
+	if server.IsActive {
+		member, err := h.reachesTeam(c.Context(), ki, *server.TeamID)
+		if err != nil {
+			h.Log.ErrorContext(c.Context(), "mcp server detail permission: check team membership", slog.String("error", err.Error()))
+			return responseWritten(apierror.InternalError(c, "failed to verify team membership"))
+		}
+		if member {
+			return nil
+		}
 	}
 	admin, err := h.administersTeam(c.Context(), ki, *server.TeamID)
 	if err != nil {
@@ -619,17 +626,6 @@ func (h *Handler) checkMCPServerDetailPermission(c fiber.Ctx, server *db.MCPServ
 	}
 	if admin {
 		return nil
-	}
-	// Membership opens other teams to unbound and session keys only.
-	if server.IsActive && ki.TeamID == "" {
-		_, err = h.DB.GetTeamMemberRole(c.Context(), ki.UserID, *server.TeamID)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, db.ErrNotFound) {
-			h.Log.ErrorContext(c.Context(), "mcp server detail permission: get membership role", slog.String("error", err.Error()))
-			return responseWritten(apierror.InternalError(c, "failed to verify team membership"))
-		}
 	}
 	return responseWritten(apierror.Forbidden(c, "access denied"))
 }

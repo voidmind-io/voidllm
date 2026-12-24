@@ -14,14 +14,14 @@ import (
 // Lock order. Every transaction that takes row locks on PostgreSQL takes them in
 // one global order, so none of them can deadlock with another:
 //
-//	organizations -> teams -> users -> org_memberships -> mcp_servers ->
-//	mcp_user_tokens / mcp_oauth_states / mcp_oauth_clients / mcp_server_tools
+//	organizations -> teams -> users -> org_memberships -> team_memberships ->
+//	mcp_servers -> mcp_user_tokens / mcp_oauth_states / mcp_oauth_clients / mcp_server_tools
 //
 // Writers that must not outlive a deletion lock what the deletion changes, FOR
 // SHARE: creating an MCP server its org, team and (personal server) the owner's
 // user and membership; starting a sign-in and storing a grant the server's org
-// and the org the sign-in was started from (in id order), the user and the
-// membership, then the server FOR UPDATE. Writing an SSO configuration locks
+// and the org the sign-in was started from (in id order), for a team server the
+// team, the user, the org and team memberships, then the server FOR UPDATE. Writing an SSO configuration locks
 // the org; writing a PII policy the org and, for a team policy, the team. Cached tools and registered clients
 // are written under the server row lock, only while the server is live.
 //
@@ -102,33 +102,34 @@ func (d *DB) lockSharedUser(ctx context.Context, q Querier, userID string) error
 }
 
 // lockLiveMembership locks the membership of userID in orgID FOR SHARE on
-// PostgreSQL and returns ErrNotFound if there is none. The caller locks the
-// user row first.
-func (d *DB) lockLiveMembership(ctx context.Context, q Querier, userID, orgID string) error {
+// PostgreSQL and returns its role, or ErrNotFound if there is none. The caller
+// locks the user row first.
+func (d *DB) lockLiveMembership(ctx context.Context, q Querier, userID, orgID string) (string, error) {
 	p := d.dialect.Placeholder
-	query := "SELECT 1 FROM org_memberships WHERE user_id = " + p(1) + " AND org_id = " + p(2)
+	query := "SELECT role FROM org_memberships WHERE user_id = " + p(1) + " AND org_id = " + p(2)
 	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
 		query += " FOR SHARE"
 	}
-	var one int
-	if err := q.QueryRowContext(ctx, query, userID, orgID).Scan(&one); err != nil {
-		return translateError(err)
+	var role string
+	if err := q.QueryRowContext(ctx, query, userID, orgID).Scan(&role); err != nil {
+		return "", translateError(err)
 	}
-	return nil
+	return role, nil
 }
 
 // lockSignInAccess runs inside a transaction that writes sign-in state of
 // userID for serverID. It returns ErrNotFound unless the user still exists and
 // may still use the server: a member of the server's org, or for a global server
-// of signInOrgID, the org the sign-in was started from, when there is one. The
-// server's org and signInOrgID must both be live. System administrators need no
-// membership. It locks orgs, user and membership, and leaves the server row to
-// the caller.
+// of signInOrgID, the org the sign-in was started from, when there is one. For a
+// team server the team must be live and the user a member of it, unless the
+// user is an org admin of the org. The server's org and signInOrgID must both be
+// live. System administrators need no membership. It locks orgs, team, user and
+// memberships, and leaves the server row to the caller.
 func (d *DB) lockSignInAccess(ctx context.Context, q Querier, serverID, userID, signInOrgID string) error {
 	p := d.dialect.Placeholder
-	var serverOrg sql.NullString
+	var serverOrg, serverTeam sql.NullString
 	if err := q.QueryRowContext(ctx,
-		"SELECT org_id FROM mcp_servers WHERE id = "+p(1)+" AND deleted_at IS NULL", serverID).Scan(&serverOrg); err != nil {
+		"SELECT org_id, team_id FROM mcp_servers WHERE id = "+p(1)+" AND deleted_at IS NULL", serverID).Scan(&serverOrg, &serverTeam); err != nil {
 		return translateError(err)
 	}
 	orgID := signInOrgID
@@ -145,6 +146,11 @@ func (d *DB) lockSignInAccess(ctx context.Context, q Querier, serverID, userID, 
 			return err
 		}
 	}
+	if serverTeam.Valid {
+		if err := d.lockLiveParent(ctx, q, "teams", serverTeam.String); err != nil {
+			return err
+		}
+	}
 	if err := d.lockSharedUser(ctx, q, userID); err != nil {
 		return err
 	}
@@ -157,11 +163,44 @@ func (d *DB) lockSignInAccess(ctx context.Context, q Querier, serverID, userID, 
 	}
 	// A system administrator's membership is locked too when there is one, so
 	// that no state appears while a removal of it is running.
-	err := d.lockLiveMembership(ctx, q, userID, orgID)
-	if systemAdmin == 1 && errors.Is(err, ErrNotFound) {
+	role, err := d.lockLiveMembership(ctx, q, userID, orgID)
+	if systemAdmin == 1 && (err == nil || errors.Is(err, ErrNotFound)) {
 		return nil
 	}
-	return err
+	if err != nil || !serverTeam.Valid || role == "org_admin" || role == "system_admin" {
+		return err
+	}
+	return d.lockTeamMembership(ctx, q, userID, serverTeam.String)
+}
+
+// lockTeamMembership locks the membership of userID in teamID FOR SHARE on
+// PostgreSQL and returns ErrNotFound if there is none. The caller locks the
+// team, user and org membership rows first.
+func (d *DB) lockTeamMembership(ctx context.Context, q Querier, userID, teamID string) error {
+	p := d.dialect.Placeholder
+	query := "SELECT 1 FROM team_memberships WHERE user_id = " + p(1) + " AND team_id = " + p(2)
+	if _, isPostgres := d.dialect.(PostgresDialect); isPostgres {
+		query += " FOR SHARE"
+	}
+	var one int
+	if err := q.QueryRowContext(ctx, query, userID, teamID).Scan(&one); err != nil {
+		return translateError(err)
+	}
+	return nil
+}
+
+// CheckMCPSignInAccess reports whether userID may still sign in to serverID,
+// for a sign-in started from signInOrgID: it applies the rule UpsertMCPUserToken
+// enforces when the grant is stored, without writing anything. It returns
+// ErrNotFound when the user may not use the server.
+func (d *DB) CheckMCPSignInAccess(ctx context.Context, serverID, userID, signInOrgID string) error {
+	err := d.WithTx(ctx, func(q Querier) error {
+		return d.lockSignInAccess(ctx, q, serverID, userID, signInOrgID)
+	})
+	if err != nil {
+		return fmt.Errorf("check mcp sign-in access: %w", err)
+	}
+	return nil
 }
 
 // lockServerGeneration locks the server row FOR UPDATE on PostgreSQL and

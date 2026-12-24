@@ -1235,7 +1235,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Starts the OAuth authorization of the calling user for a server with auth type oauth_user and returns the authorization URL. Requires a user key.",
+                "description": "Starts the OAuth authorization of the calling user for a server with auth type oauth_user and returns the authorization URL. Requires a user key. A team server is open to the members of its team (a key bound to a team: that team only) and to org admins.",
                 "produces": [
                     "application/json"
                 ],
@@ -1305,7 +1305,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns whether the calling user has connected an account for a server with auth type oauth_user.",
+                "description": "Returns whether the calling user has connected an account for a server with auth type oauth_user. A team server is open to the members of its team (a key bound to a team: that team only) and to org admins.",
                 "produces": [
                     "application/json"
                 ],
@@ -1367,7 +1367,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Deletes the calling user's tokens for a server with auth type oauth_user and asks the authorization server to revoke them.",
+                "description": "Deletes the calling user's tokens for a server with auth type oauth_user and asks the authorization server to revoke them. A team server is open to the members of its team (a key bound to a team: that team only) and to org admins.",
                 "tags": [
                     "mcp-servers"
                 ],

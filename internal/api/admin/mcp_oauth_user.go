@@ -500,9 +500,12 @@ func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
 	return c.JSON(resp)
 }
 
-// mcpServerUsableForSignIn reports whether the caller may connect an account
-// for server: it applies the same visibility rules the MCP proxy does. It
-// writes the error response and returns errResponseWritten otherwise.
+// mcpServerUsableForSignIn reports whether the caller may connect, check and
+// disconnect an account for server. A team server is open to org admins of its
+// org and to the members of the team (see reachesTeam), active or not. It does
+// not widen what the MCP proxy resolves: a team server is called with a key
+// bound to the team. It writes the error response and returns
+// errResponseWritten otherwise.
 func (h *Handler) mcpServerUsableForSignIn(c fiber.Ctx, server *db.MCPServer, ki *auth.KeyInfo) error {
 	if server.OwnerUserID != nil {
 		return checkPersonalMCPServerAccess(c, server, ki, false)
@@ -528,8 +531,15 @@ func (h *Handler) mcpServerUsableForSignIn(c fiber.Ctx, server *db.MCPServer, ki
 		}
 	case *server.OrgID != ki.OrgID:
 		return deny()
-	case server.TeamID != nil && ki.TeamID != *server.TeamID && !auth.HasRole(ki.Role, auth.RoleOrgAdmin):
-		return deny()
+	case server.TeamID != nil && !auth.HasRole(ki.Role, auth.RoleOrgAdmin):
+		member, err := h.reachesTeam(c.Context(), ki, *server.TeamID)
+		if err != nil {
+			h.Log.ErrorContext(c.Context(), "mcp oauth: check team membership", slog.String("error", err.Error()))
+			return responseWritten(apierror.InternalError(c, "failed to verify team membership"))
+		}
+		if !member {
+			return deny()
+		}
 	}
 	return nil
 }
@@ -573,7 +583,7 @@ type mcpOAuthConnectResponse struct {
 // and returns the authorization URL to open in the browser.
 //
 // @Summary      Start connecting an account to an MCP server
-// @Description  Starts the OAuth authorization of the calling user for a server with auth type oauth_user and returns the authorization URL. Requires a user key.
+// @Description  Starts the OAuth authorization of the calling user for a server with auth type oauth_user and returns the authorization URL. Requires a user key. A team server is open to the members of its team (a key bound to a team: that team only) and to org admins.
 // @Tags         mcp-servers
 // @Produce      json
 // @Param        server_id  path      string  true  "MCP server ID"
@@ -720,7 +730,7 @@ func connectionResponse(serverID string, conn *userauth.Connection) mcpOAuthConn
 // GetMCPServerConnection handles GET /api/v1/mcp-servers/:server_id/oauth/connection.
 //
 // @Summary      Get the sign-in state for an MCP server
-// @Description  Returns whether the calling user has connected an account for a server with auth type oauth_user.
+// @Description  Returns whether the calling user has connected an account for a server with auth type oauth_user. A team server is open to the members of its team (a key bound to a team: that team only) and to org admins.
 // @Tags         mcp-servers
 // @Produce      json
 // @Param        server_id  path      string  true  "MCP server ID"
@@ -751,7 +761,7 @@ func (h *Handler) GetMCPServerConnection(c fiber.Ctx) error {
 // DisconnectMCPServer handles DELETE /api/v1/mcp-servers/:server_id/oauth/connection.
 //
 // @Summary      Disconnect the account from an MCP server
-// @Description  Deletes the calling user's tokens for a server with auth type oauth_user and asks the authorization server to revoke them.
+// @Description  Deletes the calling user's tokens for a server with auth type oauth_user and asks the authorization server to revoke them. A team server is open to the members of its team (a key bound to a team: that team only) and to org admins.
 // @Tags         mcp-servers
 // @Param        server_id  path  string  true  "MCP server ID"
 // @Success      204
