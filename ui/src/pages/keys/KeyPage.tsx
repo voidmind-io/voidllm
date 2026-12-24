@@ -47,6 +47,8 @@ import {
 import { keyTypeBadgeVariant, keyTypeLabels } from './labels'
 import { LimitFields } from './LimitFields'
 import { ModelAccessSection } from './ModelAccessSection'
+import { ReadOnlyValue } from './ReadOnlyValue'
+import { useKeyTeamName } from './useKeyTeamName'
 import { useModelAccessEdit } from './useModelAccessEdit'
 
 /** Why the server no longer lets this page save, or null. */
@@ -56,17 +58,6 @@ type Lost = 'deleted' | 'forbidden' | null
 function lostBy(error: unknown): Lost {
   const status = error instanceof ApiError ? error.status : undefined
   return status === 404 ? 'deleted' : status === 403 ? 'forbidden' : null
-}
-
-function ReadOnlyValue({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <p className="mb-1.5 text-xs font-medium text-text-secondary">{label}</p>
-      <div className="break-all rounded-md border border-border bg-bg-tertiary px-3 py-2 text-sm text-text-primary">
-        {value}
-      </div>
-    </div>
-  )
 }
 
 function readOnlyLimit(value: number): string {
@@ -119,6 +110,7 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
   const savingRef = useRef(false)
   const access = useModelAccessEdit(orgId, apiKey.id, orgAdmin, saving === 'access')
   const available = useAvailableModels(orgAdmin)
+  const teamName = useKeyTeamName(orgId, !!apiKey.team_id)
 
   const [errors, setErrors] = useState<EditErrors>({})
   const [jump, setJump] = useState(0)
@@ -314,6 +306,7 @@ function KeyEditor({ me, apiKey, lost: keyLost, reload }: KeyEditorProps) {
       }
     >
       <Anchor id="general" title={editable ? 'General' : 'Details'}>
+        {base.team_id && <ReadOnlyValue label="Team" value={teamName(base.team_id)} />}
         {editable ? (
           <>
             <Input

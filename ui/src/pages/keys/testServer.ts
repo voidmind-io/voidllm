@@ -1,6 +1,7 @@
 /** A small fake of the endpoints the key pages use. All keys are invented. */
 import { vi } from 'vitest'
 import type { APIKeyResponse } from '../../hooks/useAPIKeys'
+import type { MeTeam } from '../../hooks/useMe'
 
 export const PLAINTEXT = 'vl_uk_invented_plaintext_0001'
 export const ROTATED = 'vl_uk_invented_plaintext_0002'
@@ -29,14 +30,14 @@ export function makeKey(overrides: Partial<APIKeyResponse> = {}): APIKeyResponse
   }
 }
 
-const me = (id: string, role: string, extra: object = {}) => ({
+const me = (id: string, role: string, extra: { teams?: MeTeam[]; is_system_admin?: boolean } = {}) => ({
   id,
   email: `${id}@example.com`,
   display_name: id,
   role,
   org_id: 'org-1',
   is_system_admin: false,
-  teams: [],
+  teams: [] as MeTeam[],
   ...extra,
 })
 

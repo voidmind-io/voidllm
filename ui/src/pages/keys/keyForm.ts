@@ -1,4 +1,5 @@
 import type { APIKeyResponse, CreateAPIKeyParams } from '../../hooks/useAPIKeys'
+import type { MeTeam } from '../../hooks/useMe'
 import {
   costLimitToInput,
   decimalEquals,
@@ -144,7 +145,10 @@ export interface CreateContext {
   orgAdmin: boolean
   costOpen: boolean
   userId: string | undefined
-  teamCount: number
+  /** The teams the caller, who owns a new user key, belongs to. */
+  ownTeams: MeTeam[]
+  /** The team the form showed or had chosen for a user key, even if the caller has left it since. */
+  userTeam: MeTeam | null
 }
 
 export interface CreateErrors {
@@ -154,10 +158,22 @@ export interface CreateErrors {
   models?: string
 }
 
-export function validateCreate(values: CreateValues, { orgAdmin, userId, teamCount }: CreateContext): CreateErrors {
+/** Whether the caller has left the team chosen for a user key. */
+export function userTeamLost({ ownTeams, userTeam }: Pick<CreateContext, 'ownTeams' | 'userTeam'>): boolean {
+  return userTeam !== null && !ownTeams.some((t) => t.team_id === userTeam.team_id)
+}
+
+export function validateCreate(values: CreateValues, context: CreateContext): CreateErrors {
+  const { orgAdmin, userId, ownTeams, userTeam } = context
   const errors: CreateErrors = {}
   if (!values.name.trim()) errors.name = 'Name is required'
-  if (values.keyType === 'user_key' && teamCount > 1 && !values.teamId) errors.team = 'Select a team for this key'
+  if (values.keyType === 'user_key') {
+    if (userTeamLost(context)) {
+      errors.team = `You are no longer a member of ${userTeam?.name}.${ownTeams.length > 0 ? ' Choose another team.' : ''}`
+    } else if (ownTeams.length > 1 && !userTeam) {
+      errors.team = 'Select a team for this key'
+    }
+  }
   if (values.keyType === 'team_key' && !values.teamId) errors.team = 'Team is required'
   if (values.keyType === 'sa_key' && !values.serviceAccountId) errors.serviceAccount = 'Service account is required'
   if (values.keyType === 'user_key' && !userId) errors.name ??= 'Your account is still loading'
@@ -168,12 +184,13 @@ export function validateCreate(values: CreateValues, { orgAdmin, userId, teamCou
 }
 
 /** The request body; limits are sent only when filled in, and only by org admins. */
-export function buildCreate(values: CreateValues, { orgAdmin, costOpen, userId }: CreateContext): CreateAPIKeyParams {
+export function buildCreate(values: CreateValues, { orgAdmin, costOpen, userId, userTeam }: CreateContext): CreateAPIKeyParams {
   const params: CreateAPIKeyParams = {
     name: values.name.trim(),
     key_type: values.keyType,
     expires_at: expiresAtFromOption(values.expiresIn),
     ...(values.keyType === 'user_key' ? { user_id: userId } : {}),
+    ...(values.keyType === 'user_key' && userTeam ? { team_id: userTeam.team_id } : {}),
     ...(values.keyType === 'team_key' && values.teamId ? { team_id: values.teamId } : {}),
     ...(values.keyType === 'sa_key' && values.serviceAccountId
       ? { service_account_id: values.serviceAccountId }

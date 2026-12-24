@@ -16,7 +16,7 @@ import type { CreatedSecret } from '../../hooks/useAPIKeys'
 import { useAvailableModels } from '../../hooks/useAvailableModels'
 import { useCostLimitsAvailable } from '../../hooks/useCostLimitsAvailable'
 import { useMe } from '../../hooks/useMe'
-import type { MeResponse } from '../../hooks/useMe'
+import type { MeResponse, MeTeam } from '../../hooks/useMe'
 import { useServiceAccounts } from '../../hooks/useServiceAccounts'
 import { useTeams } from '../../hooks/useTeams'
 import { useToast } from '../../hooks/useToast'
@@ -31,12 +31,14 @@ import {
   KEY_TYPE_OPTIONS,
   limitErrorCount,
   parseLimits,
+  userTeamLost,
   validateCreate,
   type CreateValues,
 } from './keyForm'
 import { LimitFields } from './LimitFields'
 import { ModelChecklist } from './ModelChecklist'
 import { keyPath } from './paths'
+import { ReadOnlyValue } from './ReadOnlyValue'
 import { KEY_PENDING_MESSAGE, LEAVE_WITHOUT_KEY, RESTRICTION_PENDING_MESSAGE, useStayForKey } from './useShowOnceKey'
 
 function CreateForm({ me }: { me: MeResponse }) {
@@ -45,7 +47,13 @@ function CreateForm({ me }: { me: MeResponse }) {
   const costOpen = useCostLimitsAvailable()
   const { data: teams } = useTeams(orgId)
   const { data: serviceAccounts } = useServiceAccounts(orgId)
-  const userTeams = teams?.data ?? []
+  // A user key belongs to the caller, so only their own teams fit, not every
+  // team they can see.
+  const ownTeams = me.teams ?? []
+  // Kept when the caller leaves the team, so that it is neither sent nor
+  // swapped for another one unnoticed.
+  const [userTeam, setUserTeam] = useState<MeTeam | null>(null)
+  if (!userTeam && ownTeams.length === 1) setUserTeam(ownTeams[0])
 
   const [values, setValues] = useState<CreateValues>(EMPTY_CREATE)
   const [attempted, setAttempted] = useState(false)
@@ -75,10 +83,14 @@ function CreateForm({ me }: { me: MeResponse }) {
   const guard = useUnsavedChanges(secret !== null || dirty, saving)
   useStayForKey(secret, guard)
 
-  const context = { orgAdmin, costOpen, userId: me.id, teamCount: userTeams.length }
+  const context = { orgAdmin, costOpen, userId: me.id, ownTeams, userTeam }
   const limits = parseLimits(values, costOpen)
   const limitErrors = orgAdmin ? limitErrorCount(limits) : 0
+  const forUser = values.keyType === 'user_key'
+  const teamLost = forUser && userTeamLost(context)
   const errors = attempted ? validateCreate(values, context) : {}
+  // A lost membership is said at once, not only after the next attempt.
+  const teamError = teamLost ? validateCreate(values, context).team : errors.team
   const disabled = saving || done || secret !== null
 
   function set<K extends keyof CreateValues>(field: K, value: CreateValues[K]) {
@@ -138,7 +150,7 @@ function CreateForm({ me }: { me: MeResponse }) {
   }
 
   const errorCounts = {
-    general: [errors.name, errors.team, errors.serviceAccount].filter(Boolean).length || undefined,
+    general: [errors.name, teamError, errors.serviceAccount].filter(Boolean).length || undefined,
     limits: (attempted && limitErrors) || undefined,
     'model-access': errors.models ? 1 : undefined,
   }
@@ -151,7 +163,9 @@ function CreateForm({ me }: { me: MeResponse }) {
         ]
       : []),
   ]
-  const showTeamPicker = values.keyType === 'team_key' || (values.keyType === 'user_key' && userTeams.length > 1)
+  const showUserPicker = forUser && (ownTeams.length > 1 || (teamLost && ownTeams.length === 1))
+  const fixedTeam = forUser && !teamLost && ownTeams.length === 1 ? ownTeams[0] : undefined
+  const teamHint = <p className="text-xs text-text-tertiary">The model rules and limits of this team apply to the key.</p>
 
   return (
     <SectionedPage
@@ -229,10 +243,10 @@ function CreateForm({ me }: { me: MeResponse }) {
             className="mb-0"
           />
         </div>
-        {showTeamPicker && (
+        {values.keyType === 'team_key' && (
           <Select
             label="Team"
-            options={userTeams.map((t) => ({ value: t.id, label: t.name }))}
+            options={teams?.data?.map((t) => ({ value: t.id, label: t.name })) ?? []}
             value={values.teamId}
             onChange={(teamId) => set('teamId', teamId)}
             placeholder="Select a team..."
@@ -240,6 +254,40 @@ function CreateForm({ me }: { me: MeResponse }) {
             error={errors.team}
             disabled={disabled}
           />
+        )}
+        {showUserPicker && (
+          <div className="space-y-1.5">
+            <Select
+              label="Team"
+              options={ownTeams.map((t) => ({ value: t.team_id, label: t.name }))}
+              value={userTeam?.team_id ?? ''}
+              onChange={(teamId) => {
+                setUserTeam(ownTeams.find((t) => t.team_id === teamId) ?? null)
+                set('teamId', teamId)
+              }}
+              placeholder="Select a team..."
+              searchable
+              error={teamError}
+              disabled={disabled}
+            />
+            {teamHint}
+          </div>
+        )}
+        {fixedTeam && (
+          <div className="space-y-1.5">
+            <ReadOnlyValue label="Team" value={fixedTeam.name} />
+            {teamHint}
+          </div>
+        )}
+        {teamLost && ownTeams.length === 0 && (
+          <div className="space-y-2">
+            <p role="alert" tabIndex={-1} data-invalid className="text-xs text-error">
+              {teamError}
+            </p>
+            <Button variant="secondary" size="sm" onClick={() => setUserTeam(null)} disabled={disabled}>
+              Continue without a team
+            </Button>
+          </div>
         )}
         {values.keyType === 'sa_key' && (
           <Select
@@ -278,7 +326,7 @@ function CreateForm({ me }: { me: MeResponse }) {
           <p className="text-xs text-text-tertiary">
             {values.restrictModels
               ? 'Only selected models will be accessible with this key.'
-              : 'Key inherits model access from team and organization scope.'}
+              : 'The key follows the model access of the organization and, if it has one, of its team.'}
           </p>
           {values.restrictModels && (
             <ModelChecklist
