@@ -165,9 +165,14 @@ func (r *RateLimiter) EvictStale() {
 	r.evictCounters(&r.minuteCounters, now, time.Minute)
 	r.evictCounters(&r.dayCounters, now, day)
 	r.tokenCounters.Range(func(key, value any) bool {
+		w := value.(*tokenWindow)
+		current := minuteStart
+		if w.start > current {
+			current = r.now().UTC().Truncate(time.Minute).Unix()
+		}
 		// Delete only the exact state that was seen stale; a concurrent add
 		// that has replaced it leaves the entry alone.
-		if w := value.(*tokenWindow); w.start < minuteStart {
+		if w.start != current {
 			r.tokenCounters.CompareAndDelete(key, w)
 		}
 		return true
@@ -309,7 +314,8 @@ func (r *RateLimiter) CheckTokenRate(s Scopes, l ScopeLimits) error {
 // AddTokens adds tokens to the current minute of every scope in mask. A scope
 // whose counter belongs to an older minute starts over; an add for a minute
 // older than the stored one (a late writer) is dropped, never resetting a
-// newer window. Same-window adds are lock-free.
+// newer window (see addTokens for a clock that has been set back). Same-window
+// adds are lock-free.
 func (r *RateLimiter) AddTokens(s Scopes, mask ScopeMask, tokens int64) {
 	if tokens <= 0 {
 		return
@@ -323,6 +329,9 @@ func (r *RateLimiter) AddTokens(s Scopes, mask ScopeMask, tokens int64) {
 }
 
 // addTokens adds tokens to the counter of scope key for window with a CAS loop.
+// When the stored window is ahead of window, the clock is read again. Only a
+// stored window still ahead of that reading was opened by a clock that has been
+// set back, and starts over.
 func (r *RateLimiter) addTokens(key string, window, tokens int64) {
 	for {
 		v, ok := r.tokenCounters.Load(key)
@@ -334,7 +343,10 @@ func (r *RateLimiter) addTokens(key string, window, tokens int64) {
 		}
 		cur := v.(*tokenWindow)
 		if cur.start > window {
-			return
+			window = r.now().UTC().Truncate(time.Minute).Unix()
+			if cur.start <= window {
+				return // late writer
+			}
 		}
 		next := &tokenWindow{start: window, count: tokens}
 		if cur.start == window {
