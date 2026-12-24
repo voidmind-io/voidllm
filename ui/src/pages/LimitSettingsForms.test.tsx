@@ -55,6 +55,8 @@ const ME = {
 let patchBodies: Record<string, unknown>[] = []
 let serverLimits: typeof LIMITS = { ...LIMITS }
 let patchOverride: Partial<typeof LIMITS> = {}
+/** When set, a PATCH is answered only once this resolves, with its status. */
+let holdPatch: Promise<number> | null = null
 
 function json(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -67,12 +69,16 @@ beforeEach(() => {
   patchBodies = []
   serverLimits = { ...LIMITS }
   patchOverride = {}
+  holdPatch = null
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PATCH') {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>
         patchBodies.push(body)
+        if (holdPatch && (await holdPatch) !== 200) {
+          return new Response(JSON.stringify({ error: { message: 'Server said no' } }), { status: 500 })
+        }
         return json(url.includes('/teams/') ? { ...TEAM, ...serverLimits, ...body, ...patchOverride } : { ...ORG, ...serverLimits, ...body, ...patchOverride })
       }
       if (url.includes('/license')) return json({ edition: 'pro', valid: true, features: ['cost_reports'] })
@@ -290,23 +296,40 @@ describe.each(FORMS)('$name limit fields', ({ render: mount, queryKey, entity })
   })
 })
 
-describe.each(FORMS.filter((f) => f.name !== 'SettingsPage'))('$name unsaved changes', ({ render: mount }) => {
+describe.each(FORMS)('$name unsaved changes', ({ render: mount }) => {
   const QUESTION = { name: 'Discard changes?' }
+  const WAITING = { name: 'Saving changes' }
 
-  async function edit() {
-    localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_x')
-    const { router } = mount()
-    const user = userEvent.setup()
-    const name = await screen.findByLabelText('Name')
-    await user.type(name, ' v2')
-    return { router, user }
-  }
-
+  beforeEach(() => localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_x'))
   afterEach(() => localStorage.clear())
 
+  async function setup() {
+    const utils = mount()
+    await screen.findByLabelText('Name')
+    await waitFor(() => expect(screen.getByLabelText(/Daily Cost Limit/)).toBeEnabled())
+    const user = userEvent.setup()
+    const leave = () => act(async () => void (await utils.router.navigate('/elsewhere')))
+    return { ...utils, user, leave }
+  }
+
+  /** Edits the name, saves with the PATCH left open and tries to leave. */
+  async function leaveWhileSaving() {
+    const utils = await setup()
+    let answer: (status: number) => void = () => {}
+    holdPatch = new Promise((resolve) => (answer = resolve))
+    await utils.user.type(screen.getByLabelText('Name'), ' v2')
+    await utils.user.click(screen.getByRole('button', { name: /save changes/i }))
+    await waitFor(() => expect(patchBodies).toHaveLength(1))
+    await utils.leave()
+    expect(screen.getByRole('dialog', WAITING)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Discard changes' })).not.toBeInTheDocument()
+    return { ...utils, answer: (status: number) => act(async () => answer(status)) }
+  }
+
   it('asks before leaving with an edited field', async () => {
-    const { router, user } = await edit()
-    await act(async () => void (await router.navigate('/elsewhere')))
+    const { user, leave } = await setup()
+    await user.type(screen.getByLabelText('Name'), ' v2')
+    await leave()
     expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -314,11 +337,44 @@ describe.each(FORMS.filter((f) => f.name !== 'SettingsPage'))('$name unsaved cha
   })
 
   it('does not ask after a successful save', async () => {
-    const { router, user } = await edit()
+    const { user, leave } = await setup()
+    await user.type(screen.getByLabelText('Name'), ' v2')
     await user.click(screen.getByRole('button', { name: /save changes/i }))
     await screen.findByText(/settings saved/i)
-    await act(async () => void (await router.navigate('/elsewhere')))
+    await leave()
     expect(screen.getByText('elsewhere')).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('waits for a running save and goes on when it succeeds', async () => {
+    const { answer } = await leaveWhileSaving()
+    await answer(200)
+    expect(await screen.findByText('elsewhere')).toBeInTheDocument()
+    expect(screen.getByText(/settings saved/i)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('stays, shows the error and asks again when the running save fails', async () => {
+    const { answer } = await leaveWhileSaving()
+    await answer(500)
+    expect(await screen.findByRole('dialog', QUESTION)).toBeInTheDocument()
+    expect(screen.getByText('Server said no')).toBeInTheDocument()
+    expect(screen.queryByText('elsewhere')).not.toBeInTheDocument()
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toMatch(/ v2$/)
+  })
+
+  it('keeps asking when a license refresh discards the only edit', async () => {
+    const { user, leave, queryClient } = await setup()
+    const cost = screen.getByLabelText(/Daily Cost Limit/)
+    await user.clear(cost)
+    await user.type(cost, '30')
+    await leave()
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+    await act(async () => {
+      queryClient.setQueryData(['license'], { edition: 'community', valid: true, features: [] })
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: /save changes/i })).toBeDisabled())
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+    expect(screen.queryByText('elsewhere')).not.toBeInTheDocument()
   })
 })

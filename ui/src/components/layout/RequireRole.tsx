@@ -1,12 +1,10 @@
 import { Outlet } from 'react-router-dom'
 import { useMe } from '../../hooks/useMe'
 import type { MeResponse } from '../../hooks/useMe'
-import { isOrgAdmin } from '../../lib/roles'
 import { LoadError } from '../features/privacy/LoadError'
 import { PageHeader } from '../ui/PageHeader'
 
 const allowed = {
-  org_admin: isOrgAdmin,
   system_admin: (me: MeResponse) => me.is_system_admin,
 }
 

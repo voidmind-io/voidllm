@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { ToastProvider } from '../hooks/useToast'
 import SettingsPage from './SettingsPage'
@@ -36,9 +36,7 @@ function renderPage() {
   return render(
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
-        <MemoryRouter>
-          <SettingsPage />
-        </MemoryRouter>
+        <RouterProvider router={createMemoryRouter([{ path: '/', element: <SettingsPage /> }])} />
       </ToastProvider>
     </QueryClientProvider>,
   )

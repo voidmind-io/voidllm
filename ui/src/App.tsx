@@ -294,8 +294,10 @@ const routes = createRoutesFromElements(
   </Route>,
 )
 
+// Created once: a router listens to the history for as long as the page lives.
+const router = createBrowserRouter(routes)
+
 export default function App() {
-  const [router] = useState(() => createBrowserRouter(routes))
   return (
     <QueryClientProvider client={queryClient}>
       <ToastProvider>

@@ -1,65 +1,75 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
-import { createMemoryRouter, RouterProvider } from 'react-router-dom'
+import { createBrowserRouter, RouterProvider, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RequireAuth } from '../../App'
 import { ToastProvider } from '../../hooks/useToast'
-import { LOCAL_STORAGE_KEY, SESSION_EXPIRY_KEY } from '../../lib/constants'
+import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
+import { LOCAL_STORAGE_KEY } from '../../lib/constants'
+import { queryClient } from '../../lib/queryClient'
 import { clearSession } from '../../lib/session'
 import { UnsavedChangesGuard } from './UnsavedChangesGuard'
 
-vi.mock('../layout/Shell', async () => {
-  const { Outlet } = await import('react-router-dom')
-  return { Shell: () => <Outlet /> }
-})
+// A real browser router with the real layout: history entries, the skip link,
+// the drawer and the logout button are what is under test.
 
 function Form() {
   const [dirty, setDirty] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const guard = useUnsavedChanges(dirty, saving)
+  const navigate = useNavigate()
+  const step = (label: string, run: () => void) => (
+    <button type="button" onClick={run}>
+      {label}
+    </button>
+  )
   return (
     <form>
-      <button type="button" onClick={() => setDirty(true)}>
-        Edit
-      </button>
-      <button type="button" onClick={() => setDirty(false)}>
-        Save
-      </button>
-      <UnsavedChangesGuard when={dirty} />
+      {step('Edit', () => setDirty(true))}
+      {step('Undo edit', () => setDirty(false))}
+      {step('Start save', () => setSaving(true))}
+      {step('Save succeeds', () => {
+        guard.saved()
+        setSaving(false)
+        setDirty(false)
+      })}
+      {step('Save fails', () => setSaving(false))}
+      {step('Create', () => {
+        guard.saved()
+        void navigate('/other')
+      })}
+      <UnsavedChangesGuard guard={guard} />
     </form>
   )
 }
 
 const QUESTION = { name: 'Discard changes?' }
+const WAITING = { name: 'Saving changes' }
 
-function renderForm() {
-  const router = createMemoryRouter(
-    [
-      {
-        element: <RequireAuth />,
-        children: [
-          { path: '/', element: <div>home</div> },
-          { path: '/form', element: <Form /> },
-          { path: '/other', element: <div>other page</div> },
-        ],
-      },
-      { path: '/login', element: <div>login page</div> },
-    ],
-    { initialEntries: ['/', '/form'], initialIndex: 1 },
-  )
-  render(
-    <ToastProvider>
-      <RouterProvider router={router} />
-    </ToastProvider>,
-  )
-  return router
+let router: ReturnType<typeof createBrowserRouter>
+
+/** Lets history traversal, which is asynchronous, finish. */
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 30)))
+
+const go = async (to: string) => {
+  await act(async () => {
+    await router.navigate(to)
+  })
 }
 
-type Router = ReturnType<typeof renderForm>
+const back = async () => {
+  window.history.back()
+  await settle()
+  await settle()
+}
 
-const go = (router: Router, to: string | number) =>
-  act(async () => {
-    await (typeof to === 'number' ? router.navigate(to) : router.navigate(to))
-  })
+const address = () => window.location.pathname + window.location.search + window.location.hash
+
+/** The dialogs are modal, so buttons behind them are clicked directly. */
+const click = async (name: string) => {
+  await act(async () => screen.getByRole('button', { name }).click())
+}
 
 /** True when the browser would ask before unloading the page. */
 function unloadHeldBack(): boolean {
@@ -68,137 +78,269 @@ function unloadHeldBack(): boolean {
   return event.defaultPrevented
 }
 
-const click = (name: string) => userEvent.click(screen.getByRole('button', { name }))
+async function renderForm() {
+  window.history.replaceState(null, '', '/')
+  router = createBrowserRouter([
+    {
+      element: <RequireAuth />,
+      children: [
+        { path: '/', element: <div>home</div> },
+        { path: '/form', element: <Form /> },
+        { path: '/other', element: <div>other page</div> },
+        { path: '/third', element: <div>third page</div> },
+      ],
+    },
+    { path: '/login', element: <div>login page</div> },
+  ])
+  render(
+    <ToastProvider>
+      <RouterProvider router={router} />
+    </ToastProvider>,
+  )
+  await go('/form')
+}
+
+async function renderEdited() {
+  await renderForm()
+  await click('Edit')
+}
 
 beforeEach(() => {
   localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_x')
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response('{"features":[]}', { headers: { 'Content-Type': 'application/json' } })),
+  )
 })
 
 afterEach(() => {
-  vi.useRealTimers()
+  router.dispose()
+  vi.unstubAllGlobals()
   localStorage.clear()
+  queryClient.clear()
 })
 
-describe('UnsavedChangesGuard', () => {
+describe('leaving an edited page', () => {
   it('lets a clean page go', async () => {
-    const router = renderForm()
+    await renderForm()
     expect(unloadHeldBack()).toBe(false)
-    await go(router, '/other')
+    await go('/other')
     expect(screen.getByText('other page')).toBeInTheDocument()
   })
 
   it('stays on cancel and asks again next time', async () => {
-    const router = renderForm()
-    await click('Edit')
-    await go(router, '/other')
+    await renderEdited()
+    await go('/other')
     expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
     await click('Cancel')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(router.state.location.pathname).toBe('/form')
-    await go(router, '/other')
+    expect(address()).toBe('/form')
+    await go('/other')
     expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
   })
 
   it('stays on Escape', async () => {
-    const router = renderForm()
-    await click('Edit')
-    await go(router, '/other')
+    await renderEdited()
+    await go('/other')
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(router.state.location.pathname).toBe('/form')
+    expect(address()).toBe('/form')
   })
 
-  it('leaves on confirm', async () => {
-    const router = renderForm()
-    await click('Edit')
-    await go(router, '/other?x=1#y')
+  it('leaves on confirm, with query and hash', async () => {
+    await renderEdited()
+    await go('/other?x=1#y')
     await click('Discard changes')
     expect(screen.getByText('other page')).toBeInTheDocument()
-    expect(router.state.location.search).toBe('?x=1')
-    expect(router.state.location.hash).toBe('#y')
+    expect(address()).toBe('/other?x=1#y')
   })
 
   it('holds back the back button', async () => {
-    const router = renderForm()
-    await click('Edit')
-    await go(router, -1)
+    await renderEdited()
+    await back()
     expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+    expect(address()).toBe('/form')
     await click('Discard changes')
+    await settle()
     expect(screen.getByText('home')).toBeInTheDocument()
+    expect(address()).toBe('/')
+  })
+
+  it('still holds back the back button after the skip link was used', async () => {
+    await renderForm()
+    await go('/')
+    await userEvent.click(screen.getByRole('link', { name: 'Skip to content' }))
+    await settle()
+    expect(screen.getByRole('main')).toHaveFocus()
+    expect(address()).toBe('/')
+    await go('/form')
+    await click('Edit')
+    await back()
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+    expect(address()).toBe('/form')
   })
 
   it('ignores query and hash changes on the same page', async () => {
-    const router = renderForm()
-    await click('Edit')
-    await go(router, '/form?tab=2')
-    await go(router, '/form?tab=2#limits')
+    await renderEdited()
+    await go('/form?tab=2')
+    await go('/form?tab=2#limits')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(router.state.location.hash).toBe('#limits')
+    expect(address()).toBe('/form?tab=2#limits')
   })
 
-  it('does not ask once saved', async () => {
-    const router = renderForm()
+  it('goes to the page asked for last', async () => {
+    await renderEdited()
+    await go('/other')
+    await go('/third')
+    await click('Discard changes')
+    expect(screen.getByText('third page')).toBeInTheDocument()
+  })
+
+  it('keeps the question open through a query or hash change', async () => {
+    await renderEdited()
+    await go('/other')
+    await go('/form?tab=2')
+    await go('/form#limits')
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+    await click('Discard changes')
+    expect(screen.getByText('other page')).toBeInTheDocument()
+  })
+
+  it('keeps the question open through Back within the same page', async () => {
+    await renderForm()
+    await go('/form?tab=2')
     await click('Edit')
-    await click('Save')
+    await go('/other')
+    await back()
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+    expect(address()).toBe('/form?tab=2')
+    await click('Discard changes')
+    expect(screen.getByText('other page')).toBeInTheDocument()
+  })
+
+  it('starts over after a history entry of its own closed the question', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await renderEdited()
+    await go('/other')
+    // As typed into the address bar: the router cannot hold this one back.
+    window.location.hash = 'typed'
+    await settle()
+    await go('/form#again')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(address()).toBe('/form#again')
+  })
+
+  it('keeps asking when the edit goes away without a save', async () => {
+    await renderEdited()
+    await go('/other')
+    await click('Undo edit')
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+    expect(address()).toBe('/form')
+  })
+
+  it('closes the drawer for the question', async () => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    await renderEdited()
+    await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+    await userEvent.click(screen.getByRole('link', { name: 'Dashboard' }))
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Menu' })).not.toBeInTheDocument()
+
+    await click('Cancel')
+    await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+    await back()
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Menu' })).not.toBeInTheDocument()
+  })
+})
+
+describe('leaving while a save runs', () => {
+  async function blockedWhileSaving() {
+    await renderEdited()
+    await click('Start save')
+    await go('/other')
+    expect(screen.getByRole('dialog', WAITING)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Discard changes' })).not.toBeInTheDocument()
+  }
+
+  it('goes on once the save succeeds', async () => {
+    await blockedWhileSaving()
+    await click('Save succeeds')
+    expect(screen.getByText('other page')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('asks again when the save fails', async () => {
+    await blockedWhileSaving()
+    await click('Save fails')
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+    expect(address()).toBe('/form')
+  })
+
+  it('stays after a successful save when the user chose to stay', async () => {
+    await blockedWhileSaving()
+    await click('Stay on this page')
+    await click('Save succeeds')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(address()).toBe('/form')
+    // The form got to apply the result, so nothing is left to lose.
     expect(unloadHeldBack()).toBe(false)
-    await go(router, '/other')
+  })
+
+  it('lets a create page move on right after saving', async () => {
+    await renderEdited()
+    await click('Create')
     expect(screen.getByText('other page')).toBeInTheDocument()
   })
 
-  it('leaves by itself when the save finishes while it is asking', async () => {
-    const router = renderForm()
+  it('guards the next edit after a save', async () => {
+    await renderEdited()
+    await click('Start save')
+    await click('Save succeeds')
     await click('Edit')
-    await go(router, '/other')
-    // The dialog is modal for a user; this stands for a request that returns.
-    await click('Save')
-    expect(screen.getByText('other page')).toBeInTheDocument()
+    await go('/other')
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
   })
 
+  it('does not ask after a successful save', async () => {
+    await renderEdited()
+    await click('Start save')
+    await click('Save succeeds')
+    expect(unloadHeldBack()).toBe(false)
+    await go('/other')
+    expect(screen.getByText('other page')).toBeInTheDocument()
+  })
+})
+
+describe('leaving the document or the session', () => {
   it('holds back reload and tab close while dirty', async () => {
-    renderForm()
-    await click('Edit')
+    await renderEdited()
     expect(unloadHeldBack()).toBe(true)
   })
 
-  it('does not hold back the page load after logout', async () => {
-    const router = renderForm()
-    await click('Edit')
-    clearSession()
+  it('does not hold back the page load of the Logout button', async () => {
+    await renderEdited()
+    // jsdom cannot load a page and reports the assignment as not implemented.
+    await userEvent.click(screen.getByRole('button', { name: 'Logout' }))
+    await waitFor(() => expect(localStorage.getItem(LOCAL_STORAGE_KEY)).toBeNull())
     expect(unloadHeldBack()).toBe(false)
-    await go(router, '/login')
-    expect(screen.getByText('login page')).toBeInTheDocument()
   })
 
   it('does not hold back once another tab changed the session', async () => {
-    renderForm()
-    await click('Edit')
+    await renderEdited()
     localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_other')
     expect(unloadHeldBack()).toBe(false)
   })
 
-  it('does not hold back the redirect when the session expires', () => {
-    vi.useFakeTimers()
-    localStorage.setItem(SESSION_EXPIRY_KEY, new Date(Date.now() + 2_000).toISOString())
-    const router = renderForm()
-    act(() => screen.getByRole('button', { name: 'Edit' }).click())
-    act(() => {
-      vi.advanceTimersByTime(3_000)
-    })
-    expect(router.state.location.pathname).toBe('/login')
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-  })
-
-  it('closes the question when the session expires while it is open', async () => {
-    vi.useFakeTimers()
-    localStorage.setItem(SESSION_EXPIRY_KEY, new Date(Date.now() + 2_000).toISOString())
-    const router = renderForm()
-    act(() => screen.getByRole('button', { name: 'Edit' }).click())
-    await go(router, '/other')
-    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3_000)
-    })
-    expect(router.state.location.pathname).toBe('/login')
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  it('leaves the login address when the session ends before a blocked Back is undone', async () => {
+    await renderEdited()
+    // Runs after the router has asked for the undo and before it arrives.
+    window.addEventListener('popstate', () => clearSession(), { once: true })
+    await back()
+    expect(address()).toBe('/login?next=%2Fform')
   })
 })

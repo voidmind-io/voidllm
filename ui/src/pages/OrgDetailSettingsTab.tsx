@@ -7,6 +7,7 @@ import { UnsavedChangesGuard } from '../components/features/UnsavedChangesGuard'
 import { useOrg, useUpdateOrg } from '../hooks/useOrg'
 import type { OrgResponse, UpdateOrgParams } from '../hooks/useOrg'
 import { useToast } from '../hooks/useToast'
+import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
 import { useCostLimitsAvailable } from '../hooks/useCostLimitsAvailable'
 import { PersonalMCPServersAdmin } from '../components/features/PersonalMCPServersAdmin'
 import { PersonalMCPServersToggle } from '../components/features/PersonalMCPServersToggle'
@@ -92,6 +93,8 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
     tokensPerMinute.value !== base.tokens_per_minute ||
     requestsPerDay.value !== base.requests_per_day
 
+  const guard = useUnsavedChanges(isDirty || hasLimitError, updateOrg.isPending)
+
   function patch(field: keyof FormState) {
     return (e: React.ChangeEvent<HTMLInputElement>) =>
       setForm((prev) => ({ ...prev, [field]: e.target.value }))
@@ -136,6 +139,7 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
 
     updateOrg.mutate(params, {
       onSuccess: (updated) => {
+        guard.saved()
         setBase(updated)
         setForm(formFromOrg(updated))
         toast({ variant: 'success', message: 'Settings saved' })
@@ -248,7 +252,7 @@ function OrgSettingsForm({ org }: OrgSettingsFormProps) {
         </Button>
       </div>
 
-      <UnsavedChangesGuard when={isDirty || hasLimitError} />
+      <UnsavedChangesGuard guard={guard} />
     </form>
   )
 }

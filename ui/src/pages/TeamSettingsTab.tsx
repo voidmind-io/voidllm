@@ -8,6 +8,7 @@ import { useMe } from '../hooks/useMe'
 import { useTeam, useUpdateTeam } from '../hooks/useTeams'
 import type { CreateTeamParams, TeamResponse } from '../hooks/useTeams'
 import { useToast } from '../hooks/useToast'
+import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
 import { useCostLimitsAvailable } from '../hooks/useCostLimitsAvailable'
 import { CostLimitFields } from '../components/features/CostLimitFields'
 import { parseLimitInput, effectiveMoneyInput, costLimitToInput, decimalEquals } from '../lib/utils'
@@ -94,6 +95,8 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
     tokensPerMinute.value !== base.tokens_per_minute ||
     requestsPerDay.value !== base.requests_per_day
 
+  const guard = useUnsavedChanges(isDirty || hasLimitError, updateTeam.isPending)
+
   function patch(field: keyof FormState) {
     return (e: React.ChangeEvent<HTMLInputElement>) =>
       setForm((prev) => ({ ...prev, [field]: e.target.value }))
@@ -139,6 +142,7 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
     updateTeam.mutate(params,
       {
         onSuccess: (updated) => {
+          guard.saved()
           setBase(updated)
           setForm(formFromTeam(updated))
           toast({ variant: 'success', message: 'Team settings saved' })
@@ -260,7 +264,7 @@ function TeamSettingsForm({ team, orgId, canEdit }: TeamSettingsFormProps) {
         </div>
       )}
 
-      <UnsavedChangesGuard when={isDirty || hasLimitError} />
+      <UnsavedChangesGuard guard={guard} />
     </form>
   )
 }

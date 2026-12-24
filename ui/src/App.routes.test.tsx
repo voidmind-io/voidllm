@@ -1,9 +1,8 @@
 import { act, render, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import App from './App'
 import { LOCAL_STORAGE_KEY } from './lib/constants'
-import { queryClient } from './lib/queryClient'
+import type { queryClient as appQueryClient } from './lib/queryClient'
 
 const { page, layout, broken } = vi.hoisted(() => {
   const broken = new Set<string>()
@@ -128,8 +127,15 @@ const PUBLIC = ['/login', '/auth/callback', '/invite/']
 const address = () => window.location.pathname + window.location.search + window.location.hash
 const rendered = () => (document.body.textContent?.match(/\[[a-z-]+\]/g) ?? []).join('')
 
-function open(path: string) {
+let queryClient: typeof appQueryClient
+
+/** Loads the application anew, as its router is created once per page load. */
+async function open(path: string) {
   window.history.replaceState(null, '', path)
+  vi.resetModules()
+  const { default: App } = await import('./App')
+  ;({ queryClient } = await import('./lib/queryClient'))
+  queryClient.setQueryData(['me'], { id: 'u1', role: 'system_admin', is_system_admin: true })
   return render(
     <StrictMode>
       <App />
@@ -139,7 +145,6 @@ function open(path: string) {
 
 beforeEach(() => {
   localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_x')
-  queryClient.setQueryData(['me'], { id: 'u1', role: 'system_admin', is_system_admin: true })
 })
 
 afterEach(() => {
@@ -151,7 +156,7 @@ afterEach(() => {
 
 describe('App routes', () => {
   it.each(ROUTES)('%s', async (path, expected, after) => {
-    open(path)
+    await open(path)
     await act(async () => {})
     expect(rendered()).toBe(expected)
     expect(address()).toBe(after ?? path)
@@ -161,7 +166,7 @@ describe('App routes', () => {
     '%s needs a session',
     async (path) => {
       localStorage.clear()
-      open(path)
+      await open(path)
       await act(async () => {})
       expect(rendered()).toBe('[login]')
       expect(address()).toBe(path === '/' ? '/login' : `/login?next=${encodeURIComponent(path)}`)
@@ -171,7 +176,7 @@ describe('App routes', () => {
   it('shows the page error fallback for a failing page', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     broken.add('keys')
-    open('/keys')
+    await open('/keys')
     await act(async () => {})
     expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong')
   })
@@ -182,7 +187,7 @@ describe('App routes', () => {
     window.addEventListener('error', uncaught)
     broken.add('login')
     try {
-      expect(() => open('/login')).toThrow('login failed')
+      await expect(open('/login')).rejects.toThrow('login failed')
     } finally {
       window.removeEventListener('error', uncaught)
     }

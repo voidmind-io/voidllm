@@ -57,10 +57,6 @@ describe('RequireRole', () => {
     ['system_admin', 'org_admin', false],
     ['system_admin', 'team_admin', false],
     ['system_admin', 'member', false],
-    ['org_admin', 'system_admin', true],
-    ['org_admin', 'org_admin', true],
-    ['org_admin', 'team_admin', false],
-    ['org_admin', 'member', false],
   ] as const)('min %s for a %s allows: %s', async (min, role, allowed) => {
     api.mockResolvedValue(me(role))
     renderGuard(min)
