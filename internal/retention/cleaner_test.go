@@ -11,42 +11,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/dbtest"
 )
 
-// newTestDB creates a temporary file-based SQLite database, runs all
-// migrations, and registers cleanup via t.Cleanup. A file-based database is
-// used instead of an in-memory one so that connection lifecycle events (e.g.
-// a cancelled-context causing database/sql to discard a connection) do not
-// destroy the schema and data.
+// newTestDB opens a migrated SQLite database.
 //
 // Each test gets its own file in t.TempDir() so parallel tests and -count=N
 // reruns are fully isolated.
 func newTestDB(t *testing.T) *db.DB {
 	t.Helper()
-
-	dir := t.TempDir()
-	dsn := "file:" + dir + "/test.db?_busy_timeout=5000"
-
-	cfg := config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             dsn,
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	}
-
-	ctx := context.Background()
-	d, err := db.Open(ctx, cfg)
-	if err != nil {
-		t.Fatalf("newTestDB: Open() error = %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	if err := db.RunMigrations(ctx, d.SQL(), db.SQLiteDialect{}, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
-		t.Fatalf("newTestDB: RunMigrations() error = %v", err)
-	}
-
-	return d
+	return dbtest.Open(t)
 }
 
 // sanitizeName replaces characters that are not safe in SQLite URI names.

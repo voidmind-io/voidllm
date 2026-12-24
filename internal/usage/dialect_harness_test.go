@@ -27,7 +27,7 @@ import (
 // tests into also running against a real PostgreSQL server.
 const postgresTestDSNEnv = "VOIDLLM_TEST_POSTGRES_DSN"
 
-// forEachDialect runs fn once against an isolated in-memory SQLite database
+// forEachDialect runs fn once against an isolated SQLite database
 // (via openTestDB, this package's existing helper) and, when
 // VOIDLLM_TEST_POSTGRES_DSN is set, a second time against a freshly created,
 // fully migrated PostgreSQL schema on the server addressed by that DSN.
@@ -53,8 +53,7 @@ func runDialects(t *testing.T, parallel bool, fn func(t *testing.T, d *db.DB)) {
 		if parallel {
 			t.Parallel()
 		}
-		dsn := "file:" + sanitizeDSNName(t.Name()) + "?mode=memory&cache=private"
-		fn(t, openTestDB(t, dsn))
+		fn(t, openTestDB(t))
 	})
 
 	dsn := os.Getenv(postgresTestDSNEnv)

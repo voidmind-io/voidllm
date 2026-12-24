@@ -3,40 +3,42 @@ package db
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
-	"strings"
+	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/dbtemplate"
 )
 
-// openMigratedDB opens an isolated in-memory SQLite DB, runs all migrations,
-// and registers cleanup. Each test must pass a unique name so that the
-// in-memory database is not shared across parallel tests.
+// migratedTemplate is a migrated SQLite database, built once per test binary.
+var migratedTemplate = dbtemplate.New(func(path string) error {
+	d, err := OpenAndMigrate(context.Background(),
+		config.DatabaseConfig{Driver: "sqlite", DSN: path}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		return err
+	}
+	if err := d.Close(); err != nil {
+		return fmt.Errorf("close database: %w", err)
+	}
+	return nil
+})
+
+// openMigratedDB opens the test's own copy of the migrated SQLite database and
+// registers a cleanup to close it when the test ends.
 func openMigratedDB(t *testing.T) *DB {
 	t.Helper()
 
-	// Replace characters that SQLite rejects in URI filenames.
-	safeName := strings.NewReplacer("/", "_", " ", "_", "#", "_").Replace(t.Name())
-
-	cfg := config.DatabaseConfig{
-		Driver:          "sqlite",
-		DSN:             "file:" + safeName + "?mode=memory&cache=private",
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
+	path := filepath.Join(t.TempDir(), "voidllm.db")
+	if err := migratedTemplate.Copy(path); err != nil {
+		t.Fatalf("copy migrated database: %v", err)
 	}
-	ctx := context.Background()
-	d, err := Open(ctx, cfg)
+	d, err := Open(context.Background(), config.DatabaseConfig{Driver: "sqlite", DSN: path})
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-
-	if err := RunMigrations(ctx, d.SQL(), d.Dialect(), slog.Default()); err != nil {
-		t.Fatalf("RunMigrations() error = %v", err)
-	}
 	return d
 }
 

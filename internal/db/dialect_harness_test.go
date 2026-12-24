@@ -40,7 +40,7 @@ func postgresTestDSN() string {
 	return os.Getenv(postgresTestDSNEnv)
 }
 
-// forEachDialect runs fn once against an isolated in-memory SQLite database
+// forEachDialect runs fn once against an isolated SQLite database
 // and, when VOIDLLM_TEST_POSTGRES_DSN is set, a second time against a freshly
 // created, fully migrated PostgreSQL schema on the server addressed by that
 // DSN. Each dialect runs as its own named subtest ("sqlite" / "postgres") in

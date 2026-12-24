@@ -27,7 +27,7 @@ func (f *fakeTokenRecorder) AddTokens(s ratelimit.Scopes, mask ratelimit.ScopeMa
 
 func TestLogger_TokenRateRecorder(t *testing.T) {
 	t.Parallel()
-	d := openTestDB(t, "file:usage_tpm?mode=memory&cache=shared")
+	d := openTestDB(t)
 	l := newTestLogger(d, config.UsageConfig{BufferSize: 10})
 	rec := &fakeTokenRecorder{}
 	l.SetTokenRateRecorder(rec)

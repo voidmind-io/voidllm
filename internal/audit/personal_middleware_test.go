@@ -20,7 +20,7 @@ import (
 func TestMiddleware_PersonalResourceRecordsOnlyIDAndAlias(t *testing.T) {
 	t.Parallel()
 
-	logger, database := setupMiddlewareLogger(t, "TestMiddleware_PersonalResource")
+	logger, database := setupMiddlewareLogger(t)
 	app := buildApp(t, logger, []middlewareRoute{
 		{method: "POST", path: "/me/mcp-servers", handler: func(c fiber.Ctx) error {
 			audit.MarkPersonal(c, "srv-123")

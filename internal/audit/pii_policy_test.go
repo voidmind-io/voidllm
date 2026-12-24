@@ -21,7 +21,7 @@ import (
 func TestMiddleware_PIIPolicyBodyNeverRecorded(t *testing.T) {
 	t.Parallel()
 
-	database := newTestDB(t, "TestMiddleware_PIIPolicyBodyNeverRecorded")
+	database := newTestDB(t)
 	var logs bytes.Buffer
 	logger := audit.NewLogger(database, config.AuditConfig{BufferSize: 10, FlushInterval: time.Hour},
 		slog.New(slog.NewTextHandler(&logs, nil)))
