@@ -140,7 +140,7 @@ export const FUNCTIONAL_PROBE_HELP =
   'Functional probes send real requests to the upstream, which are billed by paid providers. Turn them off for paid models. The global health check setting stays the master switch.'
 
 /** Computes the functional_probe patch value for an update: undefined when unchanged, null to clear. */
-export function functionalProbePatch(
+export function nullableFlagPatch(
   selected: string,
   current: boolean | null | undefined,
 ): boolean | null | undefined {

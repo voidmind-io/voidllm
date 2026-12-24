@@ -85,7 +85,7 @@ export function DraftDeployments({ drafts, onChange, disabled, error, markMissin
                   onClick={() =>
                     onChange({ list, open: { index, values: { ...dep }, initial: { ...dep }, errors: {} } })
                   }
-                  disabled={disabled}
+                  disabled={disabled || open !== null}
                   className="p-1.5 rounded text-text-tertiary hover:text-text-primary hover:bg-bg-tertiary transition-colors disabled:opacity-50 disabled:pointer-events-none"
                   title="Edit deployment"
                   aria-label="Edit deployment"
@@ -107,6 +107,9 @@ export function DraftDeployments({ drafts, onChange, disabled, error, markMissin
           )}
         </div>
       ))}
+      {open && list.length > (open.index === null ? 0 : 1) && (
+        <p className="text-xs text-text-tertiary">Add, save or cancel the open deployment to edit another one.</p>
+      )}
       {error && (
         <p role="alert" tabIndex={-1} data-invalid className="text-xs text-error">
           {error}

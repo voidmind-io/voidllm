@@ -9,6 +9,8 @@ export interface DeploymentResponse {
   base_url: string
   azure_deployment?: string
   azure_api_version?: string
+  gcp_project?: string
+  gcp_location?: string
   region?: string
   bedrock_model_id?: string
   bedrock_auth?: 'api_key' | 'iam'
@@ -35,6 +37,8 @@ export interface ModelResponse {
   cache_write_price_per_1m?: number
   azure_deployment?: string
   azure_api_version?: string
+  gcp_project?: string
+  gcp_location?: string
   region?: string
   bedrock_model_id?: string
   bedrock_auth?: 'api_key' | 'iam'
@@ -76,6 +80,8 @@ export interface CreateModelParams {
   cache_write_price_per_1m?: number
   azure_deployment?: string
   azure_api_version?: string
+  gcp_project?: string
+  gcp_location?: string
   region?: string
   bedrock_model_id?: string
   bedrock_auth?: 'api_key' | 'iam'
@@ -99,12 +105,15 @@ export interface CreateDeploymentParams {
   api_key?: string
   azure_deployment?: string
   azure_api_version?: string
+  gcp_project?: string
+  gcp_location?: string
   region?: string
   bedrock_model_id?: string
   bedrock_auth?: 'api_key' | 'iam'
   bedrock_role_arn?: string
   weight?: number
   priority?: number
+  pii_filter?: boolean
   functional_probe?: boolean
 }
 
@@ -204,7 +213,7 @@ export function useDeleteModel({ networkMode }: MutationOpts = {}) {
   return useMutation({
     networkMode,
     mutationFn: (modelId: string) =>
-      apiClient<void>(`/models/${modelId}`, { method: 'DELETE' }),
+      apiClient<void>(`/models/${encodeURIComponent(modelId)}`, { method: 'DELETE' }),
     onSuccess: () => {
       invalidateModelQueries(queryClient)
     },
@@ -216,7 +225,7 @@ export function useUpdateModel({ networkMode }: MutationOpts = {}) {
   return useMutation({
     networkMode,
     mutationFn: ({ modelId, params }: { modelId: string; params: UpdateModelParams }) =>
-      apiClient<ModelResponse>(`/models/${modelId}`, {
+      apiClient<ModelResponse>(`/models/${encodeURIComponent(modelId)}`, {
         method: 'PATCH',
         body: JSON.stringify(params),
       }),
@@ -230,7 +239,7 @@ export function useToggleModel() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: ({ modelId, activate }: { modelId: string; activate: boolean }) =>
-      apiClient<ModelResponse>(`/models/${modelId}/${activate ? 'activate' : 'deactivate'}`, {
+      apiClient<ModelResponse>(`/models/${encodeURIComponent(modelId)}/${activate ? 'activate' : 'deactivate'}`, {
         method: 'PATCH',
       }),
     onSuccess: () => {
@@ -244,7 +253,7 @@ export function useCreateDeployment({ networkMode }: MutationOpts = {}) {
   return useMutation({
     networkMode,
     mutationFn: ({ modelId, params }: { modelId: string; params: CreateDeploymentParams }) =>
-      apiClient<DeploymentResponse>(`/models/${modelId}/deployments`, {
+      apiClient<DeploymentResponse>(`/models/${encodeURIComponent(modelId)}/deployments`, {
         method: 'POST',
         body: JSON.stringify(params),
       }),
@@ -259,7 +268,7 @@ export function useUpdateDeployment({ networkMode }: MutationOpts = {}) {
   return useMutation({
     networkMode,
     mutationFn: ({ modelId, deploymentId, params }: { modelId: string; deploymentId: string; params: UpdateDeploymentParams }) =>
-      apiClient<DeploymentResponse>(`/models/${modelId}/deployments/${deploymentId}`, {
+      apiClient<DeploymentResponse>(`/models/${encodeURIComponent(modelId)}/deployments/${encodeURIComponent(deploymentId)}`, {
         method: 'PATCH',
         body: JSON.stringify(params),
       }),
@@ -274,7 +283,7 @@ export function useDeleteDeployment({ networkMode }: MutationOpts = {}) {
   return useMutation({
     networkMode,
     mutationFn: ({ modelId, deploymentId }: { modelId: string; deploymentId: string }) =>
-      apiClient<void>(`/models/${modelId}/deployments/${deploymentId}`, {
+      apiClient<void>(`/models/${encodeURIComponent(modelId)}/deployments/${encodeURIComponent(deploymentId)}`, {
         method: 'DELETE',
       }),
     onSuccess: () => {

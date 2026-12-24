@@ -3,6 +3,7 @@ import { Input } from '../../components/ui/Input'
 import { Select } from '../../components/ui/Select'
 import type { DeploymentErrors, DeploymentValues } from './deploymentForm'
 import { BedrockFields, FunctionalProbeField } from './fields'
+import { KeyClearedNote } from './KeyClearedNote'
 import { BASE_URL_PLACEHOLDERS, PROVIDER_OPTIONS } from './options'
 
 export interface DeploymentFieldsProps {
@@ -12,10 +13,11 @@ export interface DeploymentFieldsProps {
   disabled?: boolean
   /** The deployment exists on the server: empty URL and key keep what is stored. */
   stored?: boolean
+  keyCleared?: boolean
 }
 
 /** The inputs of one deployment, the same for new and stored deployments. */
-export function DeploymentFields({ values, onChange, errors, disabled, stored = false }: DeploymentFieldsProps) {
+export function DeploymentFields({ values, onChange, errors, disabled, stored = false, keyCleared }: DeploymentFieldsProps) {
   const isAzure = values.provider === 'azure'
   const isBedrock = values.provider === 'bedrock'
   const isIam = isBedrock && values.bedrockAuth === 'iam'
@@ -37,7 +39,12 @@ export function DeploymentFields({ values, onChange, errors, disabled, stored = 
         label="Provider"
         options={PROVIDER_OPTIONS}
         value={values.provider}
-        onChange={(v) => set('provider', v)}
+        onChange={(v) => {
+          // A key and, for a new deployment, a URL belong to the provider they were typed for.
+          if (v !== values.provider) {
+            onChange({ ...values, provider: v, apiKey: '', baseUrl: stored ? values.baseUrl : '' })
+          }
+        }}
         error={errors.provider}
         disabled={disabled}
       />
@@ -70,6 +77,7 @@ export function DeploymentFields({ values, onChange, errors, disabled, stored = 
           disabled={disabled}
         />
       )}
+      {keyCleared && !values.apiKey && <KeyClearedNote />}
       {isBedrock && (
         <BedrockFields
           region={values.region}

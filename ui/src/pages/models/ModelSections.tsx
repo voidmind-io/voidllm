@@ -1,10 +1,11 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ModelIdSearch } from '../../components/features/ModelIdSearch'
 import { PriceListHint } from '../../components/features/PriceListHint'
 import { Button } from '../../components/ui/Button'
 import { Section } from '../../components/ui/Card'
 import { Input } from '../../components/ui/Input'
 import { Select } from '../../components/ui/Select'
+import { useModels } from '../../hooks/useModels'
 import TabSwitcher from '../../components/ui/TabSwitcher'
 import { patternHelp } from './options'
 import { cn } from '../../lib/utils'
@@ -15,6 +16,7 @@ import {
   FunctionalProbeField,
   ProbeModelField,
 } from './fields'
+import { KeyClearedNote } from './KeyClearedNote'
 import type { ModelErrors, ModelFormValues, ModelMode, SectionId, SetModelValue } from './modelForm'
 import {
   BASE_URL_PLACEHOLDERS,
@@ -52,6 +54,7 @@ export interface ModelSectionsProps {
   /** Deployment cards of a load-balanced model. */
   deployments: ReactNode
   health?: ReactNode
+  keyCleared?: boolean
 }
 
 export function ModelSections({
@@ -67,16 +70,31 @@ export function ModelSections({
   onPickTestModel,
   deployments,
   health,
+  keyCleared,
 }: ModelSectionsProps) {
   const single = values.mode === 'single'
   const isAzure = values.provider === 'azure'
   const isBedrock = values.provider === 'bedrock'
   const isIam = isBedrock && values.bedrockAuth === 'iam'
 
+  const { data: modelsData } = useModels()
+  /** The fallback that a type change removed. */
+  const [droppedFallback, setDroppedFallback] = useState('')
+
+  function changeType(type: string) {
+    set('type', type)
+    const target = modelsData?.data.find((m) => m.name === values.fallbackModelName)
+    if (target && target.type !== type) {
+      set('fallbackModelName', '')
+      setDroppedFallback(target.name)
+    }
+  }
+
   const fallback = (
     <FallbackModelField
       value={values.fallbackModelName}
       onChange={(v) => set('fallbackModelName', v)}
+      dropped={values.fallbackModelName === '' ? droppedFallback : ''}
       modelName={values.name}
       modelType={values.type}
       disabled={disabled}
@@ -102,7 +120,7 @@ export function ModelSections({
           label="Type"
           options={MODEL_TYPE_OPTIONS}
           value={values.type}
-          onChange={(v) => set('type', v)}
+          onChange={changeType}
           error={errors.type}
           disabled={disabled}
         />
@@ -150,8 +168,10 @@ export function ModelSections({
               options={providerOptionsFor(isPattern)}
               value={values.provider}
               onChange={(v) => {
+                if (v === values.provider) return
                 set('provider', v)
-                // Choosing a provider for a new model starts over with its endpoint.
+                // A key and, for a new model, a URL belong to the provider they were typed for.
+                set('apiKey', '')
                 if (!stored) set('baseUrl', '')
               }}
               error={errors.provider}
@@ -188,6 +208,7 @@ export function ModelSections({
                 disabled={disabled}
               />
             )}
+            {keyCleared && !values.apiKey && <KeyClearedNote />}
             {isBedrock && (
               <BedrockFields
                 region={values.region}

@@ -40,8 +40,47 @@ import { TEST_FIELDS, useConnectionTest } from './useConnectionTest'
 
 const OPEN_CARD_ERROR = 'Add or cancel the open deployment first'
 
+/** The create form also depends on what it copies and on the mode it starts in. */
+function createFormOf({ pathname, search }: { pathname: string; search: string }): string {
+  const params = new URLSearchParams(search)
+  return `${pathname}?from=${params.get('from') ?? ''}&mode=${params.get('mode') ?? ''}`
+}
+
 function sameList(a: DeploymentValues[], b: DeploymentValues[]): boolean {
   return a.length === b.length && a.every((d, i) => sameDeployment(d, b[i]))
+}
+
+/** What a copy takes over without showing a field for it, and what it leaves behind. */
+function copyNotes(
+  source: ModelResponse,
+  values: ModelFormValues,
+  deployments: DeploymentValues[],
+  allowFallback: boolean,
+): string[] {
+  const notes: string[] = []
+  const google = (project: string, location: string) =>
+    `Google Cloud project ${project || '(none)'}, location ${location || '(none)'}`
+  if (values.mode === 'single') {
+    if (values.provider === 'vertex' && (values.gcpProject || values.gcpLocation)) {
+      notes.push(`Copied: ${google(values.gcpProject, values.gcpLocation)}.`)
+    }
+  } else {
+    for (const d of deployments) {
+      if (d.provider === 'vertex' && (d.gcpProject || d.gcpLocation)) {
+        notes.push(`Copied: ${google(d.gcpProject, d.gcpLocation)} for deployment "${d.name}".`)
+      }
+      if (d.piiFilter !== 'default') {
+        notes.push(`Copied: PII filter ${d.piiFilter === 'true' ? 'on' : 'off'} for deployment "${d.name}".`)
+      }
+    }
+  }
+  if (!source.is_active || source.deployments?.some((d) => !d.is_active)) {
+    notes.push('Not copied: the inactive state. The copy starts active.')
+  }
+  if (source.fallback_model_name && !allowFallback) {
+    notes.push(`Not copied: fallback model "${source.fallback_model_name}": it needs an Enterprise license.`)
+  }
+  return notes
 }
 
 function CreateForm({ initialMode, source }: { initialMode: ModelMode; source?: ModelResponse }) {
@@ -74,12 +113,23 @@ function CreateForm({ initialMode, source }: { initialMode: ModelMode; source?: 
     !sameList(drafts.list, initial.deployments) ||
     isDraftEdited(drafts.open)
 
-  const guard = useUnsavedChanges(dirty, isPending)
+  const guard = useUnsavedChanges(dirty, isPending, createFormOf)
   // Read when a save ends: whether the user has asked to go elsewhere meanwhile.
   const blockedRef = useRef(false)
   useEffect(() => {
     blockedRef.current = guard.blocked
   }, [guard.blocked])
+
+  // A save can end after the form has been replaced. It must not move the user then.
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const notes = source ? copyNotes(source, values, drafts.list, hasFallbackFeature) : []
 
   function validate(): ModelErrors {
     const next = validateCreate(values, drafts.list)
@@ -96,6 +146,7 @@ function CreateForm({ initialMode, source }: { initialMode: ModelMode; source?: 
 
   function finish(modelId: string) {
     toast({ variant: 'success', message: 'Model added' })
+    if (!mountedRef.current) return
     const leaving = blockedRef.current
     guard.saved()
     if (!leaving) navigate(`/models/${modelId}`, { replace: true })
@@ -157,10 +208,14 @@ function CreateForm({ initialMode, source }: { initialMode: ModelMode; source?: 
       void createWithDeployments()
       return
     }
+    submittingRef.current = true
     createModel.mutate(buildCreateParams(values, hasFallbackFeature), {
       onSuccess: (model) => finish(model.id),
       onError: (err) => {
         toast({ variant: 'error', message: err instanceof Error ? err.message : 'Failed to add model' })
+      },
+      onSettled: () => {
+        submittingRef.current = false
       },
     })
   }
@@ -178,7 +233,7 @@ function CreateForm({ initialMode, source }: { initialMode: ModelMode; source?: 
               className="mb-4"
               variant="warning"
               title="API keys are not copied. Enter each key again before adding the model."
-              description="Name and aliases must be unique and are left empty."
+              description={['Name and aliases must be unique and are left empty.', ...notes].join(' ')}
             />
           )}
         </>
@@ -251,5 +306,6 @@ export default function ModelCreatePage() {
   const [params] = useSearchParams()
   const from = params.get('from')
   if (from) return <DuplicateForm key={from} sourceId={from} />
-  return <CreateForm key="new" initialMode={params.get('mode') === 'loadbalanced' ? 'loadbalanced' : 'single'} />
+  const mode = params.get('mode') === 'loadbalanced' ? 'loadbalanced' : 'single'
+  return <CreateForm key={`new-${mode}`} initialMode={mode} />
 }

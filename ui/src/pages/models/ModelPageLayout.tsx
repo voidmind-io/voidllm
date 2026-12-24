@@ -64,8 +64,14 @@ export function SaveBar({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const root = document.documentElement
-    root.style.setProperty('--bottom-bar-height', `${ref.current?.offsetHeight ?? 0}px`)
+    const bar = ref.current
+    const measure = () => root.style.setProperty('--bottom-bar-height', `${bar?.offsetHeight ?? 0}px`)
+    measure()
+    // The bar grows when its content wraps. Test environments lack the observer.
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    if (bar) observer?.observe(bar)
     return () => {
+      observer?.disconnect()
       root.style.removeProperty('--bottom-bar-height')
     }
   }, [])

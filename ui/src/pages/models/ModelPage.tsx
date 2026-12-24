@@ -26,6 +26,7 @@ import { HealthBadge } from './HealthBadge'
 import { modelHealth } from './health'
 import {
   buildPatch,
+  endpointChanged,
   errorCounts,
   isLoadBalanced,
   isPatternEntry,
@@ -40,7 +41,7 @@ import { ModelPageLayout, SaveBar } from './ModelPageLayout'
 import { ModelSections } from './ModelSections'
 import { providerLabels, typeBadgeVariant, typeLabels } from './options'
 import { SavedDeployments } from './SavedDeployments'
-import { isCardEdited, NEW_CARD, openCard, type OpenCard, type OpenCards } from './savedDeployments'
+import { isCardEdited, NEW_CARD, openCard, refreshCard, type OpenCard, type OpenCards } from './savedDeployments'
 import { TEST_FIELDS, useConnectionTest } from './useConnectionTest'
 import { useHealthByName } from './useHealthByName'
 
@@ -63,22 +64,32 @@ interface Draft {
   /** The model the form's changes are computed against. */
   base: ModelResponse
   values: ModelFormValues
+  /** A typed key was dropped because the endpoint changed on the server. */
+  keyCleared?: boolean
 }
 
 function ModelEditor({ model, lost, refetch }: { model: ModelResponse; lost: Lost; refetch: () => void }) {
   const [draft, setDraft] = useState<Draft>(() => ({ seen: model, base: model, values: valuesFromModel(model) }))
   // A refetch updates every field the user has not touched and leaves the others.
+  const location = useLocation()
+  const [cards, setCards] = useState<OpenCards>(() => initialCards(model, location.state))
   if (model !== draft.seen) {
-    setDraft({
-      seen: model,
-      base: model,
-      values: mergeValues(draft.values, valuesFromModel(draft.base), valuesFromModel(model)),
-    })
+    const merged = mergeValues(draft.values, valuesFromModel(draft.base), valuesFromModel(model))
+    // A typed key must not be saved for an endpoint the user has not seen.
+    const dropKey = draft.values.apiKey !== '' && endpointChanged(draft.base, model)
+    if (dropKey) merged.apiKey = ''
+    setDraft({ seen: model, base: model, values: merged, keyCleared: draft.keyCleared || dropKey })
+    setCards(
+      Object.fromEntries(
+        Object.entries(cards).map(([key, card]) => {
+          const fresh = model.deployments?.find((d) => d.id === key)
+          return [key, fresh ? refreshCard(card, fresh) : card]
+        }),
+      ),
+    )
   }
   const { base, values } = draft
 
-  const location = useLocation()
-  const [cards, setCards] = useState<OpenCards>(() => initialCards(model, location.state))
   const [attempted, setAttempted] = useState(false)
   const [jump, setJump] = useState(0)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -92,15 +103,35 @@ function ModelEditor({ model, lost, refetch }: { model: ModelResponse; lost: Los
   const navigate = useNavigate()
   const test = useConnectionTest()
 
+  // One save at a time, model or deployment. The ref also stops a double click
+  // that arrives before the button is disabled.
+  const savingRef = useRef(false)
+  const [cardSaving, setCardSaving] = useState(false)
+
   const readOnly = model.source !== 'api'
   const loadBalanced = isLoadBalanced(base)
   const changes = Object.keys(buildPatch(values, base)).length
   const cardsEdited = Object.values(cards).some(isCardEdited)
-  const guard = useUnsavedChanges(changes > 0 || cardsEdited, updateModel.isPending)
-  const cardsEditedRef = useRef(false)
+  const guard = useUnsavedChanges(changes > 0 || cardsEdited, updateModel.isPending || cardSaving)
+  // Read when a save ends, for what is still unsaved then.
+  const latest = useRef({ cards, changes })
   useEffect(() => {
-    cardsEditedRef.current = cardsEdited
-  }, [cardsEdited])
+    latest.current = { cards, changes }
+  }, [cards, changes])
+
+  function startCardSave(): boolean {
+    if (savingRef.current) return false
+    savingRef.current = true
+    setCardSaving(true)
+    return true
+  }
+
+  function endCardSave(key: string, succeeded: boolean) {
+    savingRef.current = false
+    setCardSaving(false)
+    const others = Object.entries(latest.current.cards).some(([k, card]) => k !== key && isCardEdited(card))
+    if (succeeded && latest.current.changes === 0 && !others) guard.saved()
+  }
 
   const errors = attempted ? validateEdit(values, base) : test.errors
   const disabled = readOnly || updateModel.isPending
@@ -126,13 +157,17 @@ function ModelEditor({ model, lost, refetch }: { model: ModelResponse; lost: Los
       setJump((n) => n + 1)
       return
     }
+    if (savingRef.current) return
+    savingRef.current = true
+    const cacheBefore = queryClient.getQueryData(modelQueryKey(base.id))
     updateModel.mutate(
       { modelId: base.id, params: buildPatch(values, base) },
       {
         onSuccess: (updated) => {
           // The response carries no deployments, so the known ones are kept.
+          // A refetch that arrived meanwhile is newer than this response.
           queryClient.setQueryData<ModelResponse>(modelQueryKey(updated.id), (current) =>
-            current ? { ...updated, deployments: current.deployments } : current,
+            current && current === cacheBefore ? { ...updated, deployments: current.deployments } : current,
           )
           setDraft((d) => {
             const saved = { ...updated, deployments: d.base.deployments }
@@ -141,18 +176,21 @@ function ModelEditor({ model, lost, refetch }: { model: ModelResponse; lost: Los
           setAttempted(false)
           toast({ variant: 'success', message: 'Model updated' })
           // With an edited deployment card there is still something to lose.
-          if (!cardsEditedRef.current) guard.saved()
+          if (!Object.values(latest.current.cards).some(isCardEdited)) guard.saved()
         },
         onError: (err) => {
           toast({ variant: 'error', message: err instanceof Error ? err.message : 'Update failed' })
           refetch()
+        },
+        onSettled: () => {
+          savingRef.current = false
         },
       },
     )
   }
 
   function handleDiscard() {
-    setDraft((d) => ({ ...d, values: valuesFromModel(d.base) }))
+    setDraft((d) => ({ ...d, values: valuesFromModel(d.base), keyCleared: false }))
     setAttempted(false)
     test.reset()
   }
@@ -205,7 +243,7 @@ function ModelEditor({ model, lost, refetch }: { model: ModelResponse; lost: Los
                   }
                 />
                 <span className="text-sm text-text-secondary">{model.is_active ? 'Active' : 'Inactive'}</span>
-                <Button variant="secondary" size="sm" onClick={() => navigate(`/models/new?from=${model.id}`)}>
+                <Button variant="secondary" size="sm" onClick={() => navigate(`/models/new?from=${encodeURIComponent(model.id)}`)}>
                   Duplicate
                 </Button>
                 {!readOnly && (
@@ -256,7 +294,7 @@ function ModelEditor({ model, lost, refetch }: { model: ModelResponse; lost: Los
         <>
           {!readOnly && changes > 0 && (
             <SaveBar>
-              <Button onClick={handleSave} loading={updateModel.isPending} disabled={lost !== null}>
+              <Button onClick={handleSave} loading={updateModel.isPending} disabled={lost !== null || cardSaving}>
                 Save Changes
               </Button>
               <Button variant="secondary" onClick={handleDiscard} disabled={updateModel.isPending}>
@@ -288,9 +326,14 @@ function ModelEditor({ model, lost, refetch }: { model: ModelResponse; lost: Los
         disabled={disabled}
         readOnly={readOnly}
         test={test}
+        keyCleared={draft.keyCleared}
         onPickTestModel={(id) => setDraft((d) => ({ ...d, values: { ...d.values, name: id } }))}
         deployments={
-          <SavedDeployments model={model} cards={cards} onCardChange={setCard} readOnly={readOnly || lost !== null} />
+          <SavedDeployments model={model} cards={cards} onCardChange={setCard} readOnly={readOnly || lost !== null}
+            saveBlocked={updateModel.isPending || cardSaving}
+            onSaveStart={startCardSave}
+            onSaveEnd={endCardSave}
+          />
         }
         health={
           <div className="flex items-center gap-3 text-sm text-text-secondary">

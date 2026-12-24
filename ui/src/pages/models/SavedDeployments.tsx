@@ -23,10 +23,15 @@ interface CardEditorProps {
   card: OpenCard
   onChange: (card: OpenCard) => void
   onClose: () => void
+  /** Another save is running. */
+  saveBlocked: boolean
+  /** False when the save must not start. */
+  onSaveStart: () => boolean
+  onSaveEnd: (succeeded: boolean) => void
 }
 
 /** One deployment being added or edited. It saves on its own, at once. */
-function CardEditor({ modelId, card, onChange, onClose }: CardEditorProps) {
+function CardEditor({ modelId, card, onChange, onClose, saveBlocked, onSaveStart, onSaveEnd }: CardEditorProps) {
   const createDeployment = useCreateDeployment({ networkMode: 'always' })
   const updateDeployment = useUpdateDeployment({ networkMode: 'always' })
   const { toast } = useToast()
@@ -34,36 +39,35 @@ function CardEditor({ modelId, card, onChange, onClose }: CardEditorProps) {
   const isPending = createDeployment.isPending || updateDeployment.isPending
 
   function save() {
+    const params = stored ? deploymentPatch(values, stored) : null
+    // Nothing changed: there is nothing to send.
+    if (params && Object.keys(params).length === 0) {
+      onClose()
+      return
+    }
     const errors = validateDeployment(values, stored ?? undefined)
     onChange({ ...card, errors })
-    if (Object.keys(errors).length > 0) return
+    if (Object.keys(errors).length > 0 || !onSaveStart()) return
 
-    const failed = (fallback: string) => (err: unknown) =>
-      toast({ variant: 'error', message: err instanceof Error ? err.message : fallback })
-
-    if (stored) {
-      updateDeployment.mutate(
-        { modelId, deploymentId: stored.id, params: deploymentPatch(values, stored) },
-        {
-          onSuccess: () => {
-            toast({ variant: 'success', message: 'Deployment updated' })
-            onClose()
-          },
-          onError: failed('Failed to update deployment'),
-        },
-      )
-    } else {
-      createDeployment.mutate(
-        { modelId, params: addPayload(values) },
-        {
-          onSuccess: () => {
-            toast({ variant: 'success', message: 'Deployment added' })
-            onClose()
-          },
-          onError: failed('Failed to add deployment'),
-        },
-      )
-    }
+    // Promises, not callbacks of mutate: those are dropped when the card remounts,
+    // which would leave the page waiting for a save that has ended.
+    const request =
+      stored && params
+        ? updateDeployment.mutateAsync({ modelId, deploymentId: stored.id, params })
+        : createDeployment.mutateAsync({ modelId, params: addPayload(values) })
+    const done = stored ? 'Deployment updated' : 'Deployment added'
+    const failed = stored ? 'Failed to update deployment' : 'Failed to add deployment'
+    void request.then(
+      () => {
+        toast({ variant: 'success', message: done })
+        onClose()
+        onSaveEnd(true)
+      },
+      (err: unknown) => {
+        toast({ variant: 'error', message: err instanceof Error ? err.message : failed })
+        onSaveEnd(false)
+      },
+    )
   }
 
   const title = stored ? 'Edit Deployment' : 'New Deployment'
@@ -76,9 +80,10 @@ function CardEditor({ modelId, card, onChange, onClose }: CardEditorProps) {
         errors={card.errors}
         disabled={isPending}
         stored={stored !== null}
+        keyCleared={card.keyCleared}
       />
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" onClick={save} loading={isPending}>
+        <Button size="sm" onClick={save} loading={isPending} disabled={saveBlocked}>
           {stored ? 'Save Deployment' : 'Add Deployment'}
         </Button>
         <Button size="sm" variant="secondary" onClick={onClose} disabled={isPending}>
@@ -96,9 +101,12 @@ export interface SavedDeploymentsProps {
   /** Sets or, with null, closes a card. */
   onCardChange: (key: string, card: OpenCard | null) => void
   readOnly?: boolean
+  saveBlocked: boolean
+  onSaveStart: () => boolean
+  onSaveEnd: (key: string, succeeded: boolean) => void
 }
 
-export function SavedDeployments({ model, cards, onCardChange, readOnly }: SavedDeploymentsProps) {
+export function SavedDeployments({ model, cards, onCardChange, readOnly, saveBlocked, onSaveStart, onSaveEnd }: SavedDeploymentsProps) {
   const deployments = model.deployments ?? []
   const healthByName = useHealthByName()
   const deleteDeployment = useDeleteDeployment({ networkMode: 'always' })
@@ -138,6 +146,9 @@ export function SavedDeployments({ model, cards, onCardChange, readOnly }: Saved
       card={card}
       onChange={(next) => onCardChange(key, next)}
       onClose={() => onCardChange(key, null)}
+      saveBlocked={saveBlocked}
+      onSaveStart={onSaveStart}
+      onSaveEnd={(succeeded) => onSaveEnd(key, succeeded)}
     />
   )
 

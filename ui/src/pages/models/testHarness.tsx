@@ -44,7 +44,7 @@ export function singleModel(method: string, url: string, list: unknown): unknown
   const match = /^\/api\/v1\/models\/([^/?]+)$/.exec(url)
   if (method !== 'GET' || !match || match[1] === 'health') return undefined
   const data = (list as { data?: { id: string }[] } | undefined)?.data
-  return data?.find((m) => m.id === match[1])
+  return data?.find((m) => m.id === decodeURIComponent(match[1]))
 }
 
 /** Follows "Add Model" on the list and waits for the form and the license. */

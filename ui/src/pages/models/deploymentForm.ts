@@ -12,7 +12,7 @@ import {
   validateRoleArn,
   type BedrockAuth,
 } from './bedrock'
-import { functionalProbePatch, piiFilterFromResponse, piiFilterToParam } from './options'
+import { nullableFlagPatch, piiFilterFromResponse, piiFilterToParam } from './options'
 
 /** The editable fields of one deployment card. */
 export interface DeploymentValues {
@@ -26,6 +26,10 @@ export interface DeploymentValues {
   bedrockModelId: string
   bedrockAuth: BedrockAuth
   bedrockRoleArn: string
+  /** No fields of their own: carried from a copied deployment into the create request. */
+  gcpProject: string
+  gcpLocation: string
+  piiFilter: string
   weight: string
   priority: string
   functionalProbe: string
@@ -53,6 +57,9 @@ export function emptyDeployment(): DeploymentValues {
     bedrockModelId: '',
     bedrockAuth: 'api_key',
     bedrockRoleArn: '',
+    gcpProject: '',
+    gcpLocation: '',
+    piiFilter: 'default',
     weight: '1',
     priority: '0',
     functionalProbe: 'default',
@@ -72,6 +79,9 @@ export function valuesFromDeployment(d: DeploymentResponse): DeploymentValues {
     bedrockModelId: d.bedrock_model_id ?? '',
     bedrockAuth: toBedrockAuth(d.bedrock_auth),
     bedrockRoleArn: d.bedrock_role_arn ?? '',
+    gcpProject: d.gcp_project ?? '',
+    gcpLocation: d.gcp_location ?? '',
+    piiFilter: piiFilterFromResponse(d.pii_filter),
     weight: String(d.weight ?? 1),
     priority: String(d.priority ?? 0),
     functionalProbe: piiFilterFromResponse(d.functional_probe),
@@ -96,12 +106,24 @@ export function validateDeployment(v: DeploymentValues, stored?: DeploymentRespo
   if (!v.bedrockModelId.trim()) next.bedrock_model_id = 'Bedrock model ID is required'
   const arnError = validateRoleArn(v.bedrockAuth, v.bedrockRoleArn)
   if (arnError) next.bedrock_role_arn = arnError
-  const keyRequired =
-    v.bedrockAuth === 'api_key' && (!stored || toBedrockAuth(stored.bedrock_auth) === 'iam')
+  // The server does not say whether a key is stored, so one is required unless
+  // the deployment already uses Bedrock with a key.
+  const hasBedrockKey = stored?.provider === 'bedrock' && toBedrockAuth(stored.bedrock_auth) === 'api_key'
+  const keyRequired = v.bedrockAuth === 'api_key' && !hasBedrockKey
   if (keyRequired && !v.apiKey.trim()) next.api_key = BEDROCK_API_KEY_ERROR
   const endpointError = validateBedrockEndpoint(v.bedrockAuth, v.region, v.baseUrl)
   if (endpointError) next.base_url = endpointError
   return next
+}
+
+/** The settings without a field, for a create request. */
+function carried(v: DeploymentValues): Partial<CreateDeploymentParams> {
+  const params: Partial<CreateDeploymentParams> = {}
+  if (v.provider === 'vertex' && v.gcpProject) params.gcp_project = v.gcpProject
+  if (v.provider === 'vertex' && v.gcpLocation) params.gcp_location = v.gcpLocation
+  const piiFilter = piiFilterToParam(v.piiFilter)
+  if (piiFilter !== undefined) params.pii_filter = piiFilter
+  return params
 }
 
 /** Payload for a deployment that is created together with its new model. */
@@ -122,6 +144,7 @@ export function draftPayload(v: DeploymentValues): CreateDeploymentParams {
     weight: parseInt(v.weight, 10) || 1,
     priority: parseInt(v.priority, 10) || 0,
     functional_probe: piiFilterToParam(v.functionalProbe),
+    ...carried(v),
   }
 }
 
@@ -146,6 +169,7 @@ export function addPayload(v: DeploymentValues): CreateDeploymentParams {
     weight: !isNaN(weight) ? weight : 1,
     priority: !isNaN(priority) ? priority : 0,
     functional_probe: piiFilterToParam(v.functionalProbe),
+    ...carried(v),
   }
 }
 
@@ -154,14 +178,15 @@ export function deploymentPatch(v: DeploymentValues, stored: DeploymentResponse)
   const isAzure = v.provider === 'azure'
   const isBedrock = v.provider === 'bedrock'
   const isIam = isBedrock && v.bedrockAuth === 'iam'
-  const weight = parseInt(v.weight, 10)
-  const priority = parseInt(v.priority, 10)
+  // An emptied field means the default.
+  const weight = v.weight.trim() ? parseInt(v.weight, 10) : 1
+  const priority = v.priority.trim() ? parseInt(v.priority, 10) : 0
   const params: UpdateDeploymentParams = {}
 
   if (v.name.trim() !== stored.name) params.name = v.name.trim()
   if (v.provider !== stored.provider) params.provider = v.provider
   if (isBedrock) {
-    if (v.baseUrl.trim() !== stored.base_url) params.base_url = v.baseUrl.trim()
+    if (v.baseUrl.trim() !== (stored.base_url ?? '')) params.base_url = v.baseUrl.trim()
   } else if (v.baseUrl.trim() && v.baseUrl.trim() !== stored.base_url) {
     params.base_url = v.baseUrl.trim()
   }
@@ -181,14 +206,14 @@ export function deploymentPatch(v: DeploymentValues, stored: DeploymentResponse)
     params.bedrock_model_id = v.bedrockModelId.trim()
   }
   if (isAzure && v.azureDeployment.trim() !== (stored.azure_deployment ?? '')) {
-    params.azure_deployment = v.azureDeployment.trim() || undefined
+    params.azure_deployment = v.azureDeployment.trim()
   }
   if (isAzure && v.azureApiVersion.trim() !== (stored.azure_api_version ?? '')) {
-    params.azure_api_version = v.azureApiVersion.trim() || undefined
+    params.azure_api_version = v.azureApiVersion.trim()
   }
   if (!isNaN(weight) && weight !== stored.weight) params.weight = weight
   if (!isNaN(priority) && priority !== stored.priority) params.priority = priority
-  const probe = functionalProbePatch(v.functionalProbe, stored.functional_probe)
+  const probe = nullableFlagPatch(v.functionalProbe, stored.functional_probe)
   if (probe !== undefined) params.functional_probe = probe
   return params
 }

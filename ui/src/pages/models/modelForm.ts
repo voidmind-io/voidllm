@@ -13,7 +13,7 @@ import {
 import type { DeploymentValues } from './deploymentForm'
 import {
   PATTERN_PROVIDER_HINT,
-  functionalProbePatch,
+  nullableFlagPatch,
   piiFilterFromResponse,
   piiFilterToParam,
   sameSet,
@@ -35,6 +35,9 @@ export interface ModelFormValues {
   bedrockModelId: string
   bedrockAuth: BedrockAuth
   bedrockRoleArn: string
+  /** No field of their own: carried from a copied model into the create request. */
+  gcpProject: string
+  gcpLocation: string
   strategy: string
   maxRetries: string
   fallbackModelName: string
@@ -103,6 +106,8 @@ export function emptyModel(mode: ModelMode): ModelFormValues {
     bedrockModelId: '',
     bedrockAuth: 'api_key',
     bedrockRoleArn: '',
+    gcpProject: '',
+    gcpLocation: '',
     strategy: 'round-robin',
     maxRetries: '',
     fallbackModelName: '',
@@ -142,6 +147,8 @@ export function valuesFromModel(model: ModelResponse): ModelFormValues {
     bedrockModelId: model.bedrock_model_id ?? '',
     bedrockAuth: toBedrockAuth(model.bedrock_auth),
     bedrockRoleArn: model.bedrock_role_arn ?? '',
+    gcpProject: model.gcp_project ?? '',
+    gcpLocation: model.gcp_location ?? '',
     strategy: model.strategy ?? '',
     maxRetries: positive(model.max_retries),
     fallbackModelName: model.fallback_model_name ?? '',
@@ -276,6 +283,14 @@ export function validateCreate(v: ModelFormValues, deployments: DeploymentValues
   if (v.type !== 'chat' && deployments.some((d) => d.provider === 'bedrock')) {
     next.type = BEDROCK_CHAT_ONLY_ERROR
   }
+  // The server rejects these after the model exists, which would mean a rollback.
+  if (isPattern) {
+    if (deployments.some((d) => PATTERN_PROVIDERS_BLOCKED.includes(d.provider))) {
+      next.deployments = PATTERN_PROVIDER_HINT
+    } else if (deployments.some((d) => d.provider !== deployments[0].provider)) {
+      next.deployments = 'All deployments of a pattern entry must use the same provider'
+    }
+  }
   return next
 }
 
@@ -298,7 +313,10 @@ export function validateEdit(v: ModelFormValues, stored: ModelResponse): ModelEr
   if (!v.bedrockModelId.trim()) next.bedrock_model_id = 'Bedrock model ID is required'
   const arnError = validateRoleArn(v.bedrockAuth, v.bedrockRoleArn)
   if (arnError) next.bedrock_role_arn = arnError
-  if (v.bedrockAuth === 'api_key' && toBedrockAuth(stored.bedrock_auth) === 'iam' && !v.apiKey.trim()) {
+  // The server does not say whether a key is stored, so one is required unless
+  // the model already uses Bedrock with a key.
+  const hasBedrockKey = stored.provider === 'bedrock' && toBedrockAuth(stored.bedrock_auth) === 'api_key'
+  if (v.bedrockAuth === 'api_key' && !hasBedrockKey && !v.apiKey.trim()) {
     next.api_key = BEDROCK_API_KEY_ERROR
   }
   const endpointError = validateBedrockEndpoint(v.bedrockAuth, v.region, v.baseUrl)
@@ -347,6 +365,10 @@ export function buildCreateParams(v: ModelFormValues, allowFallback: boolean): C
     if (v.azureDeployment.trim()) params.azure_deployment = v.azureDeployment.trim()
     if (v.azureApiVersion.trim()) params.azure_api_version = v.azureApiVersion.trim()
   }
+  if (single && v.provider === 'vertex') {
+    if (v.gcpProject) params.gcp_project = v.gcpProject
+    if (v.gcpLocation) params.gcp_location = v.gcpLocation
+  }
   if (single && isBedrock) {
     params.region = normalizeBedrockRegion(v.region)
     params.bedrock_model_id = v.bedrockModelId.trim()
@@ -365,6 +387,16 @@ export function buildCreateParams(v: ModelFormValues, allowFallback: boolean): C
   return params
 }
 
+/** Whether a refetch changed where a model's requests and its key are sent. */
+export function endpointChanged(before: ModelResponse, after: ModelResponse): boolean {
+  return (
+    before.provider !== after.provider ||
+    before.base_url !== after.base_url ||
+    before.region !== after.region ||
+    before.bedrock_auth !== after.bedrock_auth
+  )
+}
+
 /** The changed fields of a stored model. */
 export function buildPatch(v: ModelFormValues, model: ModelResponse): UpdateModelParams {
   const isAzure = v.provider === 'azure'
@@ -376,7 +408,7 @@ export function buildPatch(v: ModelFormValues, model: ModelResponse): UpdateMode
   if (v.name.trim() !== model.name) params.name = v.name.trim()
   if (v.provider !== model.provider) params.provider = v.provider
   if (v.type !== (model.type || 'chat')) params.type = v.type
-  if (v.baseUrl.trim() !== model.base_url) params.base_url = v.baseUrl.trim()
+  if (v.baseUrl.trim() !== (model.base_url ?? '')) params.base_url = v.baseUrl.trim()
   if (isIam) {
     if (toBedrockAuth(model.bedrock_auth) !== 'iam') params.api_key = ''
   } else if (v.apiKey.trim()) {
@@ -420,7 +452,8 @@ export function buildPatch(v: ModelFormValues, model: ModelResponse): UpdateMode
   }
 
   const timeout = v.timeout.trim()
-  if (timeout !== (model.timeout ?? '')) params.timeout = timeout || undefined
+  // The empty string clears the timeout.
+  if (timeout !== (model.timeout ?? '')) params.timeout = timeout
 
   if (!sameSet(v.dropParams, model.drop_params ?? [])) params.drop_params = v.dropParams
 
@@ -445,9 +478,9 @@ export function buildPatch(v: ModelFormValues, model: ModelResponse): UpdateMode
     setNumber('max_retries', v.maxRetries, model.max_retries ?? 0, integer)
   }
 
-  const piiFilter = functionalProbePatch(v.piiFilter, model.pii_filter)
+  const piiFilter = nullableFlagPatch(v.piiFilter, model.pii_filter)
   if (piiFilter !== undefined) params.pii_filter = piiFilter
-  const functionalProbe = functionalProbePatch(v.functionalProbe, model.functional_probe)
+  const functionalProbe = nullableFlagPatch(v.functionalProbe, model.functional_probe)
   if (functionalProbe !== undefined) params.functional_probe = functionalProbe
   return params
 }

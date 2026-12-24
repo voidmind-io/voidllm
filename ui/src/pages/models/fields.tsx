@@ -1,3 +1,4 @@
+import { Button } from '../../components/ui/Button'
 import { useMemo } from 'react'
 import { Input } from '../../components/ui/Input'
 import { Select } from '../../components/ui/Select'
@@ -176,10 +177,12 @@ interface FallbackModelFieldProps {
   modelName: string
   modelType: string
   disabled?: boolean
+  /** Name of a selection that a type change removed. */
+  dropped?: string
 }
 
 /** Select for the model that requests fail over to, gated by the license. */
-export function FallbackModelField({ value, onChange, modelName, modelType, disabled }: FallbackModelFieldProps) {
+export function FallbackModelField({ value, onChange, modelName, modelType, disabled, dropped }: FallbackModelFieldProps) {
   const { data: license } = useLicense()
   const { data: modelsData } = useModels()
   const hasFallbackFeature = license?.features.includes('fallback_chains') ?? false
@@ -203,6 +206,16 @@ export function FallbackModelField({ value, onChange, modelName, modelType, disa
         onChange={onChange}
         disabled={disabled || !hasFallbackFeature}
       />
+      {dropped && (
+        <p role="status" className="text-xs text-warning mt-1">
+          Fallback "{dropped}" was removed: it does not match the model type.
+        </p>
+      )}
+      {!hasFallbackFeature && value && !disabled && (
+        <Button variant="secondary" size="sm" className="mt-2" onClick={() => onChange('')}>
+          Remove fallback
+        </Button>
+      )}
       {!hasFallbackFeature && (
         <p className="text-xs text-text-tertiary mt-1">
           Available with an Enterprise license.
