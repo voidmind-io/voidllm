@@ -66,14 +66,82 @@ export function useAPIKeys(orgId: string, cursor?: string, opts?: { summary?: bo
   })
 }
 
-export function useCreateAPIKey(orgId: string) {
+export function apiKeyQueryKey(orgId: string, keyId: string) {
+  return ['api-keys', orgId, 'detail', keyId] as const
+}
+
+function keyAccessQueryKey(orgId: string, keyId: string) {
+  return ['api-keys', orgId, 'model-access', keyId] as const
+}
+
+/** One key, read by its id. Visibility is decided by the backend. */
+export function useAPIKey(orgId: string, keyId: string) {
+  return useQuery({
+    queryKey: apiKeyQueryKey(orgId, keyId),
+    queryFn: ({ signal }) => apiClient<APIKeyResponse>(`/orgs/${orgId}/keys/${encodeURIComponent(keyId)}`, { signal }),
+    enabled: !!orgId && !!keyId,
+  })
+}
+
+/** The key's own model allowlist; empty means no restriction. Org admins only. */
+export function useKeyModelAccess(orgId: string, keyId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: keyAccessQueryKey(orgId, keyId),
+    queryFn: ({ signal }) =>
+      apiClient<{ models: string[] }>(`/orgs/${orgId}/keys/${encodeURIComponent(keyId)}/model-access`, { signal }),
+    enabled: enabled && !!orgId && !!keyId,
+  })
+}
+
+function putKeyModelAccess(orgId: string, keyId: string, models: string[]) {
+  return apiClient<{ models: string[] }>(`/orgs/${orgId}/keys/${encodeURIComponent(keyId)}/model-access`, {
+    method: 'PUT',
+    body: JSON.stringify({ models }),
+  })
+}
+
+export function useSetKeyModelAccess(orgId: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (params: CreateAPIKeyParams) =>
-      apiClient<APIKeyResponse>(`/orgs/${orgId}/keys`, {
+    networkMode: 'always',
+    mutationFn: ({ keyId, models }: { keyId: string; models: string[] }) => putKeyModelAccess(orgId, keyId, models),
+    onSuccess: (data, { keyId }) => queryClient.setQueryData(keyAccessQueryKey(orgId, keyId), data),
+  })
+}
+
+/** A new or rotated key, with the plaintext the server returns only once. */
+export interface CreatedSecret {
+  id: string
+  key: string
+  /** Why the requested model restriction was not saved; the key is then unrestricted. */
+  restrictError?: string
+}
+
+/**
+ * Creates a key and then, when models are given, restricts it to them. The
+ * plaintext goes to reveal only: neither the mutation's result nor its
+ * variables hold it, so it never enters the React Query cache.
+ */
+export function useCreateAPIKey(orgId: string, reveal: (secret: CreatedSecret) => void) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: async ({ params, models }: { params: CreateAPIKeyParams; models?: string[] }) => {
+      const { key, ...created } = await apiClient<APIKeyResponse>(`/orgs/${orgId}/keys`, {
         method: 'POST',
         body: JSON.stringify(params),
-      }),
+      })
+      let restrictError: string | undefined
+      if (models && models.length > 0) {
+        try {
+          await putKeyModelAccess(orgId, created.id, models)
+        } catch (err) {
+          restrictError = err instanceof Error ? err.message : 'Unknown error'
+        }
+      }
+      reveal({ id: created.id, key: key ?? '', restrictError })
+      return { ...created, restrictError }
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['api-keys', orgId] })
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
@@ -102,6 +170,7 @@ export function useDeleteAPIKey(orgId: string) {
 export function useUpdateAPIKey(orgId: string) {
   const queryClient = useQueryClient()
   return useMutation({
+    networkMode: 'always',
     mutationFn: ({ keyId, params }: { keyId: string; params: Record<string, unknown> }) =>
       apiClient<APIKeyResponse>(`/orgs/${orgId}/keys/${keyId}`, {
         method: 'PATCH',
@@ -117,15 +186,20 @@ export function useUpdateAPIKey(orgId: string) {
   })
 }
 
-export interface RotateKeyResponse {
+interface RotateKeyResponse {
   new_key: { id: string; key?: string }
 }
 
-export function useRotateAPIKey(orgId: string) {
+/** Rotates a key. As with creating, the plaintext goes to reveal only. */
+export function useRotateAPIKey(orgId: string, reveal: (secret: CreatedSecret) => void) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (keyId: string) =>
-      apiClient<RotateKeyResponse>(`/orgs/${orgId}/keys/${keyId}/rotate`, { method: 'POST' }),
+    networkMode: 'always',
+    mutationFn: async (keyId: string) => {
+      const { new_key } = await apiClient<RotateKeyResponse>(`/orgs/${orgId}/keys/${keyId}/rotate`, { method: 'POST' })
+      reveal({ id: new_key.id, key: new_key.key ?? '' })
+      return { id: new_key.id }
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['api-keys', orgId] })
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
