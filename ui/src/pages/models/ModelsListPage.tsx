@@ -122,7 +122,7 @@ export default function ModelsListPage() {
       header: 'Aliases',
       render: (row) => {
         const list = row.aliases ?? []
-        if (list.length === 0) return <span className="text-text-tertiary">—</span>
+        if (list.length === 0) return <span className="text-text-tertiary">-</span>
         return (
           <div className="flex flex-wrap gap-1">
             {list.map((a) => (
@@ -141,7 +141,7 @@ export default function ModelsListPage() {
             {row.max_context_tokens.toLocaleString()}
           </span>
         ) : (
-          <span className="text-text-tertiary">—</span>
+          <span className="text-text-tertiary">-</span>
         ),
     },
     {
@@ -299,19 +299,19 @@ export default function ModelsListPage() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
         <StatCard
           label="Total Models"
-          value={isLoading ? '—' : allModels.length}
+          value={isLoading ? '-' : allModels.length}
           icon={<IconLayers />}
           iconColor="purple"
         />
         <StatCard
           label="Active"
-          value={isLoading ? '—' : activeCount}
+          value={isLoading ? '-' : activeCount}
           icon={<IconActivity />}
           iconColor="green"
         />
         <StatCard
           label="Inactive"
-          value={isLoading ? '—' : inactiveCount}
+          value={isLoading ? '-' : inactiveCount}
           icon={<IconPauseCircle />}
           iconColor="yellow"
         />
