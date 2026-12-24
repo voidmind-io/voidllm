@@ -151,7 +151,7 @@ describe('model page', () => {
     await userEvent.click(removeOption()!)
     await save()
     await waitFor(() => expect(server.writes).toHaveLength(1))
-    expect(server.writes[0].body).toEqual({ base_url: 'https://third.example', api_key: '' })
+    expect(server.writes[0].body).toEqual({ provider: 'openai', base_url: 'https://third.example', api_key: '' })
   })
 
   it('shows a refusal of the server at the field and keeps the input', async () => {
@@ -318,7 +318,7 @@ describe('deployment card', () => {
     expect(message()).toBeNull()
     await submit()
     await waitFor(() => expect(server.writes).toHaveLength(1))
-    expect(server.writes[0].body).toEqual({ base_url: OTHER, api_key: '' })
+    expect(server.writes[0].body).toEqual({ provider: 'openai', base_url: OTHER, api_key: '' })
   })
 
   it('shows a refusal of the server at the field and keeps the input', async () => {
@@ -579,5 +579,44 @@ describe('an open card and its stored row', () => {
     await userEvent.click(button())
     await screen.findByText('Deployment updated')
     expect((await editCard()).url).toHaveValue('https://a.example/v2')
+  })
+})
+
+describe('removing a key names the whole destination', () => {
+  it('sends provider and URL of the model when only the provider changed', async () => {
+    const { server } = await mount(model())
+    await choose(/provider/i, /vllm/i)
+    await userEvent.click(removeOption()!)
+    await save()
+    await waitFor(() => expect(server.writes).toHaveLength(1))
+    expect(server.writes[0].body).toEqual({ provider: 'vllm', base_url: URL_A, api_key: '' })
+  })
+
+  it('sends provider and URL of the deployment when only the provider changed', async () => {
+    const { server } = await mount(withDeployment())
+    const { card, button } = await editCard()
+    await choose(/provider/i, /vllm/i, card)
+    await userEvent.click(removeOption()!)
+    await userEvent.click(button())
+    await waitFor(() => expect(server.writes).toHaveLength(1))
+    expect(server.writes[0].body).toEqual({ provider: 'vllm', base_url: deployment.base_url, api_key: '' })
+  })
+
+  it('leaves the hidden fields of a load-balanced model out after a mode change', async () => {
+    const { server, refetch } = await mount(model())
+    await choose(/provider/i, /vllm/i)
+    await userEvent.click(removeOption()!)
+    await refetch(withDeployment())
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: /base url/i })).toBeNull())
+    expect(saveButton()).toBeNull()
+    type(nameField(), 'mine')
+    await save()
+    await waitFor(() => expect(server.writes).toHaveLength(1))
+    expect(server.writes[0].body).toEqual({ name: 'mine' })
+  })
+
+  it('does not count spaces around a stored URL as a change', async () => {
+    await mount(model({ base_url: `${URL_A} ` }))
+    expect(saveButton()).toBeNull()
   })
 })

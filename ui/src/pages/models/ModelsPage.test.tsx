@@ -1280,7 +1280,12 @@ describe('AWS Bedrock IAM authentication', () => {
       await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
       expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-br')!)).toEqual({
         api_key: '',
+        provider: 'bedrock',
+        base_url: '',
+        region: 'eu-central-1',
+        bedrock_model_id: 'amazon.nova-lite-v1:0',
         bedrock_auth: 'iam',
+        bedrock_role_arn: '',
       })
     })
 
@@ -1299,6 +1304,10 @@ describe('AWS Bedrock IAM authentication', () => {
       await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-br')).toBe(true))
       expect(JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-br')!)).toEqual({
         api_key: '',
+        provider: 'bedrock',
+        base_url: '',
+        region: 'eu-central-1',
+        bedrock_model_id: 'amazon.nova-lite-v1:0',
         bedrock_auth: 'iam',
         bedrock_role_arn: VALID_ROLE_ARN,
       })
@@ -1743,7 +1752,13 @@ describe('AWS Bedrock IAM authentication', () => {
 
       const key = 'PATCH:/api/v1/models/model-lb/deployments/dep-1'
       await waitFor(() => expect(capturedBodies.has(key)).toBe(true))
-      expect(JSON.parse(capturedBodies.get(key)!)).toEqual({ api_key: '', bedrock_auth: 'iam' })
+      expect(JSON.parse(capturedBodies.get(key)!)).toMatchObject({
+        api_key: '',
+        provider: 'bedrock',
+        region: 'eu-central-1',
+        bedrock_auth: 'iam',
+        bedrock_model_id: 'amazon.nova-lite-v1:0',
+      })
     })
 
     it('edit: switching an IAM deployment back sends bedrock_auth api_key and empty role ARN', async () => {

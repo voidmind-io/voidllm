@@ -142,8 +142,8 @@ function carried(v: DeploymentValues): Partial<CreateDeploymentParams> {
 }
 
 /**
- * The endpoint as the form shows it. It goes into every update that carries a
- * typed key, so that the server stores exactly the pair that was on screen.
+ * The endpoint as the form shows it. It goes into every update that sets or
+ * removes the key, so that the server stores exactly the pair that was on screen.
  */
 export function endpointFields(
   v: Pick<
@@ -263,7 +263,7 @@ export function deploymentPatch(v: DeploymentValues, stored: DeploymentResponse)
   if (!isNaN(priority) && priority !== stored.priority) params.priority = priority
   const probe = nullableFlagPatch(v.functionalProbe, stored.functional_probe)
   if (probe !== undefined) params.functional_probe = probe
-  if (params.api_key) {
+  if (params.api_key !== undefined) {
     Object.assign(params, endpointFields(v))
     // An emptied URL field keeps the stored one. For Bedrock it means the regional endpoint.
     if (!isBedrock && !params.base_url) params.base_url = stored.base_url

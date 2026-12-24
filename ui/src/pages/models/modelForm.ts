@@ -436,7 +436,7 @@ export function buildPatch(v: ModelFormValues, model: ModelResponse): UpdateMode
   if (v.name.trim() !== model.name) params.name = v.name.trim()
   if (v.provider !== model.provider) params.provider = v.provider
   if (v.type !== (model.type || 'chat')) params.type = v.type
-  if (v.baseUrl.trim() !== (model.base_url ?? '')) params.base_url = v.baseUrl.trim()
+  if (v.baseUrl.trim() !== (model.base_url ?? '').trim()) params.base_url = v.baseUrl.trim()
   if (isIam) {
     if (toBedrockAuth(model.bedrock_auth) !== 'iam') params.api_key = ''
   } else if (v.apiKey.trim()) {
@@ -515,8 +515,8 @@ export function buildPatch(v: ModelFormValues, model: ModelResponse): UpdateMode
   return params
 }
 
-/** What a save sends: the changes, and with a typed key the endpoint it belongs to. */
+/** What a save sends: the changes, and with a new or removed key the endpoint the form shows. */
 export function buildSave(v: ModelFormValues, model: ModelResponse): UpdateModelParams {
   const params = buildPatch(v, model)
-  return params.api_key ? { ...params, ...endpointFields(v) } : params
+  return params.api_key !== undefined ? { ...params, ...endpointFields(v) } : params
 }
