@@ -79,13 +79,8 @@ describe('permission matrix of the server page', () => {
     const manages = managers[scope].includes(who)
     const edits = manages && source === 'api'
 
-    // A browser session cannot sign in to a team server below org admin.
-    const signsIn = scope !== 'team' || who === 'system_admin' || who === 'org_admin'
-    if (signsIn) expect(button('Connect')).toBeInTheDocument()
-    else {
-      expect(screen.getByText(/connecting an account to this team server is not available to you/i)).toBeInTheDocument()
-      expect(button('Connect')).toBeNull()
-    }
+    // Whoever can read a team server here is a member of its team or an org admin.
+    expect(button('Connect')).toBeInTheDocument()
     expect(screen.getByText('search')).toBeInTheDocument()
     if (manages) expect(toggle('Code Mode')).toBeEnabled()
     else expect(toggle('Code Mode')).toBeDisabled()

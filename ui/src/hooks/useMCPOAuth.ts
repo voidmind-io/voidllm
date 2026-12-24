@@ -195,7 +195,7 @@ const API_ERROR_MESSAGES: Record<string, string> = {
   public_url_required:
     'Per-user sign-in needs server.public_url to be set in the VoidLLM configuration. Ask an administrator to set it.',
   feature_unavailable:
-    'Per-user sign-in on shared servers needs a Pro license. Use a personal server or upgrade the license.',
+    'Per-user sign-in on shared servers needs a Pro or Enterprise license. Use a personal server or upgrade the license.',
   oauth_not_ready:
     'The OAuth configuration of this server is incomplete or outdated. Run Rediscover and try again.',
   server_changed:

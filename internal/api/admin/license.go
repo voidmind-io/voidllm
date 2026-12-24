@@ -3,13 +3,16 @@ package admin
 import (
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/auth"
+	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/pii/ner"
+	"github.com/voidmind-io/voidllm/internal/proxy"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
 )
 
@@ -60,6 +63,34 @@ type licensePIINER struct {
 	State string `json:"state"`
 }
 
+// licenseFeature is one feature of the catalog as the current license and
+// configuration see it.
+type licenseFeature struct {
+	// ID identifies the feature and never changes.
+	ID string `json:"id"`
+	// Name is the short English name.
+	Name string `json:"name"`
+	// Plan is the lowest plan with the feature: community, pro or enterprise.
+	Plan string `json:"plan"`
+	// Included is true when the current license grants the feature.
+	Included bool `json:"included"`
+	// State is active, not_configured (included, but the configuration does
+	// not switch it on), restart_required, not_included or stops_on_restart
+	// (not included, but still running until VoidLLM is restarted; system
+	// admins only). It is absent when it is not known, and for callers other
+	// than system admins when it depends on configuration they do not see.
+	State string `json:"state,omitempty"`
+}
+
+// States of a licenseFeature.
+const (
+	featureActive          = "active"
+	featureNotConfigured   = "not_configured"
+	featureRestartRequired = "restart_required"
+	featureNotIncluded     = "not_included"
+	featureStopsOnRestart  = "stops_on_restart"
+)
+
 // licenseResponse is the JSON body returned by GetLicense.
 type licenseResponse struct {
 	// Edition is the product tier: "community", "enterprise", or "dev".
@@ -93,6 +124,10 @@ type licenseResponse struct {
 	// DaysLeft is the number of whole days until expiry, or null for perpetual
 	// licenses. It is 0 once the license has expired.
 	DaysLeft *int `json:"days_left"`
+	// ExpiresInSeconds is the time until expiry by the server clock, rounded
+	// up to whole seconds. It is 0 or less once the license has ended and
+	// absent for a license without an expiry.
+	ExpiresInSeconds *int64 `json:"expires_in_seconds,omitempty"`
 	// Expired is true when the license expired while the process was running
 	// and the instance reverted to community.
 	Expired bool `json:"expired"`
@@ -134,6 +169,9 @@ type licenseResponse struct {
 	// PIINER is the state of model detection. Only system admins receive it;
 	// it is absent when model detection is not configured.
 	PIINER *licensePIINER `json:"pii_ner,omitempty"`
+	// FeatureCatalog lists every product feature, grouped by plan from
+	// community to enterprise.
+	FeatureCatalog []licenseFeature `json:"feature_catalog"`
 }
 
 // restartRequiredFor lists the features that are configured and licensed by
@@ -149,6 +187,157 @@ func (h *Handler) restartRequiredFor(lic license.License) []string {
 		out = append(out, license.FeatureMultiInstance)
 	}
 	return out
+}
+
+// featureCatalog returns the feature catalog for lic. pending is the result of
+// restartRequiredFor for lic. systemAdmin adds the states that depend on
+// configuration only system admins see.
+func (h *Handler) featureCatalog(lic license.License, entitled, pending []string, systemAdmin bool) []licenseFeature {
+	catalog := license.Catalog()
+	out := make([]licenseFeature, len(catalog))
+	for i, e := range catalog {
+		f := licenseFeature{ID: e.ID, Name: e.Name, Plan: e.Plan, Included: e.IncludedIn(lic, entitled)}
+		switch {
+		case f.Included:
+			f.State, _ = h.featureState(e.ID, entitled, pending, systemAdmin)
+		case systemAdmin && h.runsUntilRestart(e.ID):
+			f.State = featureStopsOnRestart
+		default:
+			f.State = featureNotIncluded
+		}
+		out[i] = f
+	}
+	return out
+}
+
+// runsUntilRestart reports whether the feature id was wired at startup and is
+// still running. Nothing checks the license for these after startup, so they
+// keep running when it no longer includes them.
+func (h *Handler) runsUntilRestart(id string) bool {
+	switch id {
+	case license.FeatureAuditLogs:
+		return h.AuditLogger != nil
+	case license.FeatureSSOOIDC:
+		return h.SSOProvider != nil
+	case license.FeatureOTelTracing:
+		return h.OTelActive
+	case license.FeatureMultiInstance:
+		// An unreachable Redis is not claimed: only the budget counter would
+		// use it, should Redis answer later.
+		return h.RedisStatus == RedisStatusActive
+	}
+	return false
+}
+
+// featureState returns the state of the included feature id, or "" when it is
+// not known or the caller may not see it. pending is the result of
+// restartRequiredFor. decided is false for an id that has no case here; every
+// catalog entry needs one.
+func (h *Handler) featureState(id string, entitled, pending []string, systemAdmin bool) (state string, decided bool) {
+	// adminOnly hides a state that follows from configuration which other
+	// callers of GET /license do not receive.
+	adminOnly := func(state string) (string, bool) {
+		if !systemAdmin {
+			return "", true
+		}
+		return state, true
+	}
+
+	switch id {
+	case license.CatalogProxy, license.CatalogLoadBalancing, license.CatalogUsageTracking,
+		license.CatalogUsageExport, license.CatalogModelAccess, license.CatalogRBAC,
+		license.CatalogRateLimits, license.CatalogMCPGateway, license.CatalogPlayground,
+		license.CatalogMetrics, license.FeatureMultiOrg, license.CatalogUsageAllOrgs,
+		license.FeatureCostReports, license.CatalogCostBudgets, license.FeaturePIIGovernance:
+		return featureActive, true
+	case license.CatalogBudgetAlerts:
+		// Alerts are sent only to enabled channels, which live in the
+		// database and are not looked up here.
+		return "", true
+	// The states of multi_instance and fallback_chains follow from
+	// redis_status and fallback_max_depth, which every caller receives.
+	case license.FeatureMultiInstance:
+		switch h.RedisStatus {
+		case RedisStatusActive:
+			return featureActive, true
+		case RedisStatusDisabled, "":
+			return featureNotConfigured, true
+		case RedisStatusUnlicensed:
+			return featureRestartRequired, true
+		}
+		// Unreachable or misconfigured: configured, but not working.
+		return "", true
+	case license.FeatureFallbackChains:
+		if h.FallbackMaxDepth == 0 {
+			return featureNotConfigured, true
+		}
+		// The role is checked first so that other callers cause no lookup.
+		if !systemAdmin || h.Registry == nil {
+			return "", true
+		}
+		return activeIf(h.hasFallbackTarget()), true
+	case license.FeatureAuditLogs:
+		return adminOnly(startupState(id, pending, h.AuditLogger != nil, h.StartupConfigured.Audit))
+	case license.FeatureSSOOIDC:
+		return adminOnly(startupState(id, pending, h.SSOProvider != nil, h.StartupConfigured.SSO))
+	case license.FeatureOTelTracing:
+		return adminOnly(startupState(id, pending, h.OTelActive, h.StartupConfigured.OTel))
+	case license.CatalogCodeMode:
+		return adminOnly(activeIf(h.CodeModeServer != nil))
+	case license.CatalogMCPUserOAuth:
+		return adminOnly(activeIf(h.OAuthUser != nil && h.OAuthUser.Enabled()))
+	case license.FeaturePIINERService:
+		switch {
+		case h.PIINER == nil || (h.PIINERMode != config.NERModeSidecar && h.PIINERMode != config.NERModeRemote):
+			return adminOnly(featureNotConfigured)
+		case h.PIINER.State() == ner.StateReady:
+			return adminOnly(featureActive)
+		}
+		return "", true
+	case license.CatalogPIIMasking:
+		switch {
+		case h.PIIEnabled:
+			return adminOnly(featureActive)
+		// With PII rules a stored policy can switch masking on for one
+		// organization or team, which this does not look up.
+		case slices.Contains(entitled, license.FeaturePIIGovernance):
+			return "", true
+		}
+		return adminOnly(featureNotConfigured)
+	}
+	return "", false
+}
+
+// hasFallbackTarget reports whether the proxy can resolve a fallback for at
+// least one active model. The registry holds only active models.
+func (h *Handler) hasFallbackTarget() bool {
+	return slices.ContainsFunc(h.Registry.List(), func(m proxy.Model) bool {
+		_, ok := h.Registry.FallbackFor(m.Name, map[string]bool{m.Name: true})
+		return ok
+	})
+}
+
+// activeIf returns active when on is true and not_configured otherwise.
+func activeIf(on bool) string {
+	if on {
+		return featureActive
+	}
+	return featureNotConfigured
+}
+
+// startupState is the state of a feature that is only wired at startup. A
+// feature that is configured but neither running nor waiting for a restart
+// failed to start, which none of the states describes.
+func startupState(feature string, pending []string, running, configured bool) string {
+	switch {
+	case slices.Contains(pending, feature):
+		return featureRestartRequired
+	case running:
+		return featureActive
+	case !configured:
+		return featureNotConfigured
+	}
+	return ""
 }
 
 // SetLicense handles PUT /api/v1/settings/license.
@@ -291,7 +480,7 @@ func (h *Handler) SetLicense(c fiber.Ctx) error {
 // GetLicense godoc
 //
 //	@Summary		Get license information
-//	@Description	Returns the current license edition, status, enabled features, and resource limits.
+//	@Description	Returns the current license edition, status, enabled features, resource limits and the catalog of product features.
 //	@Tags			license
 //	@Produce		json
 //	@Success		200	{object}	licenseResponse
@@ -300,16 +489,20 @@ func (h *Handler) SetLicense(c fiber.Ctx) error {
 //	@Security		BearerAuth
 func (h *Handler) GetLicense(c fiber.Ctx) error {
 	lic := h.License.Load()
+	// A license can end before the expiry watcher has replaced it. The answer
+	// then reports the ended state from the license itself.
+	valid := lic.Valid()
+	ended := !valid
 
 	resp := licenseResponse{
 		Edition:          string(lic.Edition()),
 		Plan:             lic.Plan(),
-		Valid:            lic.Valid(),
+		Valid:            valid,
 		Features:         lic.Features(),
 		MaxOrgs:          lic.MaxOrgs(),
 		MaxTeams:         lic.MaxTeams(),
 		FallbackMaxDepth: h.FallbackMaxDepth,
-		Trial:            license.IsTrial(lic),
+		Trial:            license.IsTrial(lic) && !ended,
 	}
 	resp.EntitledFeatures = license.EntitledFeatures(lic)
 	resp.RedisStatus = h.RedisStatus
@@ -321,7 +514,12 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 	entitled := license.MultiInstanceEnabled(lic)
 	resp.RedisRestartRequired = (resp.RedisStatus == RedisStatusUnlicensed && entitled) ||
 		(resp.RedisStatus == RedisStatusActive && !entitled)
-	if lic.Edition() == license.EditionCommunity && h.LicenseExpiry.Expired() {
+	switch {
+	case ended:
+		resp.Expired = true
+		resp.RestartRequired = h.LicenseExpiry.StartupGated()
+		resp.ExpiredTrial = license.IsTrial(lic)
+	case lic.Edition() == license.EditionCommunity && h.LicenseExpiry.Expired():
 		resp.Expired = true
 		resp.RestartRequired = h.LicenseExpiry.RestartRequired()
 		resp.ExpiredTrial = h.LicenseExpiry.WasTrial()
@@ -334,11 +532,15 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 
 	// CustomerID is sensitive — only org_admin and above may see it.
 	keyInfo := auth.KeyInfoFromCtx(c)
+	systemAdmin := keyInfo != nil && auth.HasRole(keyInfo.Role, auth.RoleSystemAdmin)
+	pending := h.restartRequiredFor(lic)
+	resp.FeatureCatalog = h.featureCatalog(lic, resp.EntitledFeatures, pending, systemAdmin)
+
 	if keyInfo != nil && auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
 		resp.CustomerID = lic.CustomerID()
 	}
 
-	if keyInfo != nil && auth.HasRole(keyInfo.Role, auth.RoleSystemAdmin) {
+	if systemAdmin {
 		instanceID, err := license.GetOrCreateInstanceID(c.Context(), h.DB)
 		if err != nil {
 			h.Log.LogAttrs(c.Context(), slog.LevelWarn, "get license: instance id unavailable",
@@ -346,7 +548,6 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 		} else {
 			resp.InstanceID = instanceID
 		}
-		pending := h.restartRequiredFor(lic)
 		resp.RestartRequiredFor = &pending
 		if h.PIINER != nil {
 			resp.PIINER = &licensePIINER{Mode: h.PIINERMode, State: string(h.PIINER.State())}
@@ -363,5 +564,21 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 		resp.DaysLeft = &days
 	}
 
+	if resp.ExpiresAt != nil {
+		left := time.Until(*resp.ExpiresAt)
+		seconds := int64(left / time.Second)
+		if left%time.Second > 0 {
+			seconds++
+		}
+		resp.ExpiresInSeconds = &seconds
+	}
+
+	// The license ran out while the answer was built, so parts of it may
+	// disagree. Build it again: an ended license does not become valid.
+	if valid && !lic.Valid() {
+		return h.GetLicense(c)
+	}
+
+	c.Set(fiber.HeaderCacheControl, "no-store")
 	return c.JSON(resp)
 }

@@ -151,7 +151,8 @@ Any OpenAI-compatible SDK works out of the box - just change the base URL to you
 | Unlimited orgs + teams | No limit on organizations or teams |
 | Cost reports | Model breakdown, daily trends, [budget alerts](docs/guides/budget-alerts.md) to Slack, Teams or webhooks |
 | Cost budgets | Daily/monthly spend limits per org, team, user and key |
-| Cross-org analytics | Usage and cost across all organizations |
+| Usage across all organizations | Usage and cost of every organization in one view |
+| PII rules | [Per organization and team](docs/security/pii.md#per-organization-and-per-team-policies-pro) |
 | Support | Priority email (48h) |
 | | |
 | **Enterprise (€399/mo · €3,990/yr)** | **Everything in Pro, plus:** |
@@ -162,6 +163,7 @@ Any OpenAI-compatible SDK works out of the box - just change the base URL to you
 | Audit logs | Admin actions, filterable API + UI |
 | OpenTelemetry | OTLP/gRPC export, request ID correlation |
 | Multi-instance | Redis-backed rate limits, token and cost budgets across replicas |
+| PII detection service | [Name detection as its own service](docs/pii-ner.md#as-a-service-of-its-own), as a sidecar or on another host (beta) |
 | Support | Dedicated Slack (24h) |
 
 **Enterprise Plus** (from about €1,000/mo, billed annually) adds custom terms for larger deployments - [contact us](mailto:hello@voidmind.io?subject=VoidLLM%20Enterprise%20Plus).

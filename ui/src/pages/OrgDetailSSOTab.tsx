@@ -599,6 +599,7 @@ export default function OrgDetailSSOTab() {
       <UpgradePrompt
         title="SSO Configuration"
         description="SSO / OIDC integration requires an Enterprise license."
+        headline="This feature requires an Enterprise license"
       />
     )
   }

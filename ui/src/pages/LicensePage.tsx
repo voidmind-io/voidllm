@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import type React from 'react'
 import { Navigate } from 'react-router-dom'
 import { PageHeader } from '../components/ui/PageHeader'
@@ -7,9 +7,11 @@ import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { StatCard } from '../components/ui/StatCard'
+import { Card, Section } from '../components/ui/Card'
+import { FeatureGroups } from '../components/features/license/FeatureGroups'
 import { useMe } from '../hooks/useMe'
 import { useLicense, useActivateLicense } from '../hooks/useLicense'
-import type { LicenseInfo } from '../hooks/useLicense'
+import type { LicenseFeature, LicenseInfo } from '../hooks/useLicense'
 import { useLicenseClock } from '../hooks/useLicenseClock'
 import { useUpdateCheck } from '../hooks/useUpdateCheck'
 import { useToast } from '../hooks/useToast'
@@ -17,66 +19,29 @@ import { formatDate } from '../lib/utils'
 import { formatTimeLeft, licensePlan, planLabel } from '../lib/licensePlan'
 import type { LicensePlan } from '../lib/licensePlan'
 
-// Human-readable labels for feature flag keys returned by the API.
-const FEATURE_LABELS: Record<string, string> = {
-  multi_org:        'Multi-org management',
-  cost_reports:     'Cost reports + budget alerts',
-  audit_logs:       'Audit logs',
-  sso_oidc:         'SSO / OIDC integration',
-  custom_roles:     'Custom roles',
-  otel_tracing:     'OpenTelemetry tracing',
-  fallback_chains:  'Model fallback chains',
-  multi_instance:   'Multi-instance (Redis)',
-  pii_ner_service:  'PII detection as own service',
-}
-
-function restartNotice(features: string[]): string {
-  const names = features.map(f => FEATURE_LABELS[f] ?? f).join(', ')
+function restartNotice(ids: string[], catalog: LicenseFeature[]): string {
+  const names = ids.map(id => catalog.find(f => f.id === id)?.name ?? id).join(', ')
   return `Restart VoidLLM to start: ${names}.`
 }
 
-const proFeatures = [
-  'Multi-org management',
-  'Cost reports + budget alerts',
-  'Usage export (CSV/JSON)',
-  'Cross-org analytics',
-  'Unlimited data retention',
-  'Priority email support (48h)',
-]
+function catalogOf(license: LicenseInfo | undefined): LicenseFeature[] {
+  return Array.isArray(license?.feature_catalog) ? license.feature_catalog : []
+}
 
-const enterpriseFeatures = [
-  'SSO / OIDC integration',
-  'Audit logs',
-  'Custom roles',
-  'OpenTelemetry tracing',
-  'Model fallback chains',
-  'Distributed rate limiting (Redis)',
-  'PII detection as own service',
-  'Unlimited data retention',
-  'Dedicated Slack support (24h)',
-]
-
-// Community plan always-on capabilities shown regardless of feature flags.
-const communityCapabilities = [
-  'Unlimited users',
-  'Full proxy with all providers',
-  'Usage tracking + analytics',
-  'Model access control',
-  'RBAC (4 built-in roles)',
-  'Invite system',
-  'Playground',
-  'API documentation',
-]
+/** Whether the server reports the license as ended. The client clock has no say in it. */
+function hasEnded(license: LicenseInfo): boolean {
+  return license.expired === true || license.valid === false
+}
 
 // ---------------------------------------------------------------------------
 // Icons
 // ---------------------------------------------------------------------------
 
-function IconTag() {
+function IconAward() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
-      <line x1="7" y1="7" x2="7.01" y2="7" />
+      <circle cx="12" cy="8" r="6" />
+      <path d="M8.5 13.5 7 22l5-3 5 3-1.5-8.5" />
     </svg>
   )
 }
@@ -111,23 +76,6 @@ function IconCalendar() {
   )
 }
 
-function IconCheck() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <polyline points="20 6 9 17 4 12" />
-    </svg>
-  )
-}
-
-function IconX() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <line x1="18" y1="6" x2="6" y2="18" />
-      <line x1="6" y1="6" x2="18" y2="18" />
-    </svg>
-  )
-}
-
 // ---------------------------------------------------------------------------
 // Helper functions
 // ---------------------------------------------------------------------------
@@ -145,24 +93,30 @@ function statusBadgeVariant(status: string): 'success' | 'error' | 'muted' {
 }
 
 function statusLabel(status: string): string {
-  if (status === 'active') return 'Active'
-  if (status === 'expired') return 'Expired'
-  return 'Community'
+  return status === 'expired' ? 'Expired' : 'Active'
 }
 
-function limitLabel(n: number): string {
+function limitLabel(n: number | undefined): string {
+  if (n === undefined) return '-'
   return n < 0 ? 'Unlimited' : String(n)
 }
 
-function FeatureRow({ label, enabled }: { label: string; enabled: boolean }) {
-  return (
-    <div className={['flex items-center gap-2 text-sm', enabled ? 'text-text-secondary' : 'text-text-tertiary'].join(' ')}>
-      <span className={enabled ? 'text-success' : 'text-text-tertiary'} aria-hidden="true">
-        {enabled ? <IconCheck /> : <IconX />}
-      </span>
-      {label}
-    </div>
-  )
+/**
+ * The time left in words, or null when the server sent no duration. "Now" is
+ * derived from that duration, so a wrong client clock does not change the text.
+ */
+function timeLeftText(license: LicenseInfo, remainingMs: number | null): string | null {
+  if (license.expires_at == null || remainingMs === null) return null
+  return formatTimeLeft(license.expires_at, new Date(Date.parse(license.expires_at) - remainingMs))
+}
+
+function expiryText(license: LicenseInfo, expiresAt: string, remainingMs: number | null): string {
+  const date = formatDate(expiresAt)
+  if (hasEnded(license)) return `License expired (${date})`
+  const timeLeft = timeLeftText(license, remainingMs)
+  if (timeLeft === null) return `License expiry: ${date}`
+  if (timeLeft === 'expired') return `License expiry time reached (${date}). Checking with the server.`
+  return `License ${timeLeft} (${date})`
 }
 
 // ---------------------------------------------------------------------------
@@ -171,7 +125,7 @@ function FeatureRow({ label, enabled }: { label: string; enabled: boolean }) {
 
 interface CurrentPlanPanelProps {
   license: LicenseInfo
-  now: Date
+  remainingMs: number | null
   licenseKey: string
   onLicenseKeyChange: (v: string) => void
   onActivate: () => void
@@ -181,7 +135,7 @@ interface CurrentPlanPanelProps {
 
 function CurrentPlanPanel({
   license,
-  now,
+  remainingMs,
   licenseKey,
   onLicenseKeyChange,
   onActivate,
@@ -191,74 +145,47 @@ function CurrentPlanPanel({
   const plan = licensePlan(license)
   const label = planLabel(plan, license.trial === true)
   const isCommunity = plan === 'community'
-  const timeLeft = license.expires_at != null ? formatTimeLeft(license.expires_at, now) : null
-  const active = license.valid && timeLeft !== 'expired'
+  const status = hasEnded(license) ? 'expired' : 'active'
+  const reasonId = useId()
+  const missingKey = !licenseKey.trim()
 
   return (
-    <div className="rounded-lg border border-border bg-bg-secondary p-6">
-      {/* Plan heading */}
-      <div className="flex items-center gap-3 mb-1">
-        <h2 className="text-lg font-semibold text-text-primary">Current Plan</h2>
-        <Badge variant={planBadgeVariant(plan)}>{label}</Badge>
-        <Badge variant={statusBadgeVariant(active ? 'active' : 'expired')}>{statusLabel(active ? 'active' : 'expired')}</Badge>
-      </div>
-
-      {/* Expiry */}
-      {license.expires_at != null && (
-        <p className="text-xs text-text-tertiary mb-4">
-          License {timeLeft} ({formatDate(license.expires_at)})
-        </p>
-      )}
-
-      {/* Limits */}
-      <div className="flex gap-4 mb-6 mt-4">
-        <div className="flex-1 rounded-md bg-bg-tertiary px-3 py-2">
-          <div className="text-xs text-text-tertiary mb-0.5">Max Orgs</div>
-          <div className="text-sm font-semibold text-text-primary">{limitLabel(license.max_orgs)}</div>
+    <div className="grid gap-6 rounded-xl border border-border bg-bg-secondary p-6 lg:grid-cols-2">
+      <div className="min-w-0">
+        {/* Plan heading */}
+        <div className="mb-1 flex flex-wrap items-center gap-3">
+          <h2 className="text-lg font-semibold text-text-primary">Current Plan</h2>
+          <Badge variant={planBadgeVariant(plan)}>{label}</Badge>
+          <Badge variant={statusBadgeVariant(status)}>{statusLabel(status)}</Badge>
         </div>
-        <div className="flex-1 rounded-md bg-bg-tertiary px-3 py-2">
-          <div className="text-xs text-text-tertiary mb-0.5">Max Teams</div>
-          <div className="text-sm font-semibold text-text-primary">{limitLabel(license.max_teams)}</div>
-        </div>
-      </div>
 
-      {/* Community capabilities (always enabled) */}
-      <div className="space-y-2 mb-4">
-        {communityCapabilities.map(f => (
-          <div key={f} className="flex items-center gap-2 text-sm text-text-secondary">
-            <span className="text-success" aria-hidden="true"><IconCheck /></span>
-            {f}
+        {/* Expiry */}
+        {license.expires_at != null && (
+          <p className="text-xs text-text-tertiary">{expiryText(license, license.expires_at, remainingMs)}</p>
+        )}
+
+        {/* Limits */}
+        <div className="mt-4 flex gap-4">
+          <div className="flex-1 rounded-md bg-bg-tertiary px-3 py-2">
+            <div className="text-xs text-text-tertiary mb-0.5">Max Orgs</div>
+            <div className="text-sm font-semibold text-text-primary">{limitLabel(license.max_orgs)}</div>
           </div>
-        ))}
-      </div>
-
-      {/* Licensed feature flags */}
-      {Object.keys(FEATURE_LABELS).length > 0 && (
-        <div className="space-y-2 mb-6 border-t border-border pt-4">
-          {Object.entries(FEATURE_LABELS).map(([key, label]) => (
-            <FeatureRow
-              key={key}
-              label={label}
-              enabled={(license.entitled_features ?? license.features).includes(key)}
-            />
-          ))}
+          <div className="flex-1 rounded-md bg-bg-tertiary px-3 py-2">
+            <div className="text-xs text-text-tertiary mb-0.5">Max Teams</div>
+            <div className="text-sm font-semibold text-text-primary">{limitLabel(license.max_teams)}</div>
+          </div>
         </div>
-      )}
 
-      {/* Customer ID (admin-visible) */}
-      {license.customer_id != null && (
-        <p className="text-xs text-text-tertiary mb-4">
-          Customer ID: <span className="font-mono text-text-secondary">{license.customer_id}</span>
-        </p>
-      )}
-
-      {/* License key input */}
-      <div className="border-t border-border pt-4">
-        {!isCommunity && (
-          <p className="text-xs text-text-tertiary mb-3">
-            Active license: <span className="font-mono text-success">{label}</span>
+        {/* Customer ID (admin-visible) */}
+        {!!license.customer_id && (
+          <p className="mt-4 text-xs text-text-tertiary break-all">
+            Customer ID: <span className="font-mono text-text-secondary">{license.customer_id}</span>
           </p>
         )}
+      </div>
+
+      {/* License key input */}
+      <div className="min-w-0 border-t border-border pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
         <Input
           label={isCommunity ? 'License Key' : 'Replace License Key'}
           type="password"
@@ -272,16 +199,23 @@ function CurrentPlanPanel({
           error={activateError ?? undefined}
           autoComplete="off"
         />
-        <Button
-          variant="primary"
-          size="sm"
-          className="mt-2"
-          disabled={!licenseKey.trim()}
-          loading={activating}
-          onClick={onActivate}
-        >
-          Activate License
-        </Button>
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={missingKey}
+            loading={activating}
+            onClick={onActivate}
+            aria-describedby={missingKey ? reasonId : undefined}
+          >
+            Activate License
+          </Button>
+          {missingKey && (
+            <p id={reasonId} className="text-xs text-text-tertiary">
+              Enter a license key to enable this button.
+            </p>
+          )}
+        </div>
       </div>
     </div>
   )
@@ -319,10 +253,10 @@ function LinkButton({ href, variant, children }: LinkButtonProps) {
 // LicenseStatusBanners
 // ---------------------------------------------------------------------------
 
-function LicenseStatusBanners({ license, now }: { license: LicenseInfo; now: Date }) {
+function LicenseStatusBanners({ license, remainingMs }: { license: LicenseInfo; remainingMs: number | null }) {
   return (
     <>
-      <LicenseLifecycleBanner license={license} now={now} />
+      <LicenseLifecycleBanner license={license} remainingMs={remainingMs} />
       <RestartBanner license={license} />
       <RedisBanner license={license} />
       <PIINERBanner license={license} />
@@ -335,7 +269,7 @@ function RestartBanner({ license }: { license: LicenseInfo }) {
   if (pending.length === 0) return null
   return (
     <div className="mb-6">
-      <Banner variant="warning" title="Restart required." description={restartNotice(pending)} />
+      <Banner variant="warning" title="Restart required." description={restartNotice(pending, catalogOf(license))} />
     </div>
   )
 }
@@ -403,33 +337,36 @@ function PIINERBanner({ license }: { license: LicenseInfo }) {
   )
 }
 
-function LicenseLifecycleBanner({ license, now }: { license: LicenseInfo; now: Date }) {
-  if (license.expired === true) {
+function LicenseLifecycleBanner({ license, remainingMs }: { license: LicenseInfo; remainingMs: number | null }) {
+  if (hasEnded(license)) {
+    const stillRunning = catalogOf(license).some(f => f.state === 'stops_on_restart')
+    const trial = license.expired_trial === true || license.trial === true
+    const ended = trial ? 'Your trial has ended.' : 'Your license has expired.'
+    const effect = stillRunning
+      ? 'Some features keep running until the restart.'
+      : `${trial ? 'Enterprise' : 'Paid'} features are off.`
     return (
       <div className="mb-6">
         <Banner
           variant="warning"
-          title={
-            license.expired_trial === true
-              ? 'Your trial has ended. Enterprise features are off.'
-              : 'Your license has expired. Enterprise features are off.'
-          }
+          title={`${ended} ${effect}`}
           description={
-            license.restart_required === true
-              ? 'Restart VoidLLM to finish switching off SSO, audit logs, tracing and Redis.'
+            stillRunning || license.restart_required === true
+              ? 'Restart VoidLLM to finish switching off the features that started with the license.'
               : undefined
           }
         />
       </div>
     )
   }
-  if (license.trial === true && license.valid && license.expires_at != null && formatTimeLeft(license.expires_at, now) !== 'expired') {
+  const timeLeft = timeLeftText(license, remainingMs)
+  if (license.trial === true && timeLeft !== null && timeLeft !== 'expired') {
     return (
       <div className="mb-6 flex items-center gap-3">
         <div className="flex-1">
           <Banner
             variant="info"
-            title={`${planLabel(licensePlan(license))} trial ${formatTimeLeft(license.expires_at, now)}`}
+            title={`${planLabel(licensePlan(license))} trial ${timeLeft}`}
           />
         </div>
         <a
@@ -456,16 +393,37 @@ function TrialCard({ instanceId }: { instanceId?: string }) {
   const href = instanceId ? `${TRIAL_URL}?instance_id=${encodeURIComponent(instanceId)}` : TRIAL_URL
 
   return (
-    <div className="rounded-lg border border-accent/30 bg-bg-secondary p-6">
-      <h3 className="text-lg font-semibold text-text-primary mb-1">Try Enterprise free for 30 days</h3>
+    <div className="rounded-xl border border-accent/30 bg-bg-secondary p-6">
+      <h2 className="text-lg font-semibold text-text-primary mb-1">Try Enterprise free for 30 days</h2>
       <p className="text-sm text-text-secondary mb-4">
-        Unlocks SSO / OIDC, audit logs, custom roles, OpenTelemetry tracing and model fallback chains.
+        Includes the Pro and Enterprise features listed below.
       </p>
       <p className="text-sm text-text-secondary mb-4">
-        Request your trial key on voidllm.ai. Confirm the email, copy the key and paste it into the license field below.
+        Request your trial key on voidllm.ai. Confirm the email, copy the key and paste it into the license field above.
       </p>
       <LinkButton href={href} variant="primary">Request trial on voidllm.ai</LinkButton>
     </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Support
+// ---------------------------------------------------------------------------
+
+function SupportCard() {
+  return (
+    <Section title="Support">
+      <dl className="grid gap-4 text-sm sm:grid-cols-2">
+        <div>
+          <dt className="font-medium text-text-primary">Pro</dt>
+          <dd className="text-text-secondary">Priority email support, 48h response</dd>
+        </div>
+        <div>
+          <dt className="font-medium text-text-primary">Enterprise</dt>
+          <dd className="text-text-secondary">Dedicated Slack support, 24h response</dd>
+        </div>
+      </dl>
+    </Section>
   )
 }
 
@@ -475,7 +433,7 @@ function TrialCard({ instanceId }: { instanceId?: string }) {
 
 function LoadingSkeleton() {
   return (
-    <div className="rounded-lg border border-border bg-bg-secondary p-6 space-y-4 animate-pulse">
+    <div className="rounded-xl border border-border bg-bg-secondary p-6 space-y-4 animate-pulse">
       <div className="flex items-center gap-3">
         <div className="h-5 w-28 rounded bg-bg-tertiary" />
         <div className="h-5 w-20 rounded bg-bg-tertiary" />
@@ -497,22 +455,22 @@ function LoadingSkeleton() {
 
 export default function LicensePage() {
   const { data: me } = useMe()
-  const { data: license, isLoading } = useLicense({ pollPiiNer: true })
+  const { data: license, isLoading, isError, isFetching, refetch } = useLicense({ watchLive: true })
   const { data: updateInfo } = useUpdateCheck()
   const [licenseKey, setLicenseKey] = useState('')
   const [activateError, setActivateError] = useState<string | null>(null)
   const activateLicense = useActivateLicense()
   const { toast } = useToast()
-  const now = useLicenseClock(license?.expires_at)
+  const remainingMs = useLicenseClock(license)
 
   if (me && !me.is_system_admin) {
     return <Navigate to="/" replace />
   }
 
   const plan = license != null ? licensePlan(license) : 'community'
-  const active = license != null && license.valid && !(license.expires_at != null && formatTimeLeft(license.expires_at, now) === 'expired')
+  const status = license != null && hasEnded(license) ? 'expired' : 'active'
   const isCommunity = plan === 'community'
-  const isPro = plan === 'pro'
+  const upgradable = isCommunity || plan === 'pro'
 
   function handleActivate() {
     setActivateError(null)
@@ -522,7 +480,7 @@ export default function LicensePage() {
         const pending = result.restart_required_for ?? []
         toast({
           variant: 'success',
-          message: pending.length > 0 ? `License activated. ${restartNotice(pending)}` : 'License activated.',
+          message: pending.length > 0 ? `License activated. ${restartNotice(pending, catalogOf(license))}` : 'License activated.',
         })
       },
       onError: (err) => {
@@ -540,7 +498,7 @@ export default function LicensePage() {
         description="Manage your VoidLLM license"
       />
 
-      {license != null && <LicenseStatusBanners license={license} now={now} />}
+      {license != null && <LicenseStatusBanners license={license} remainingMs={remainingMs} />}
 
       {/* Stat row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
@@ -549,14 +507,14 @@ export default function LicensePage() {
           <StatCard
             label="Plan"
             value={planLabel(plan, license.trial === true)}
-            icon={<IconTag />}
+            icon={<IconAward />}
             iconColor="purple"
           />
           <StatCard
             label="Status"
-            value={statusLabel(active ? 'active' : 'expired')}
+            value={statusLabel(status)}
             icon={<IconCheckCircle />}
-            iconColor={active ? 'green' : 'red'}
+            iconColor={status === 'active' ? 'green' : 'red'}
           />
           <StatCard
             label="Expires"
@@ -574,88 +532,54 @@ export default function LicensePage() {
           />
       </div>
 
-      <div className="flex gap-6 items-start max-lg:flex-col max-lg:items-stretch">
-        {/* Left panel — Current Plan (40%) */}
-        <div className="w-full lg:w-[40%] shrink-0">
-          {isLoading || license == null ? (
-            <LoadingSkeleton />
-          ) : (
-            <CurrentPlanPanel
-              license={license}
-              now={now}
-              licenseKey={licenseKey}
-              onLicenseKeyChange={setLicenseKey}
-              onActivate={handleActivate}
-              activating={activateLicense.isPending}
-              activateError={activateError}
-            />
+      {license == null && isError && !isLoading ? (
+        <Card className="border-error/40">
+          <p role="alert" className="text-sm text-error">The license could not be loaded.</p>
+          <Button variant="secondary" size="sm" loading={isFetching} onClick={() => void refetch()}>
+            Try again
+          </Button>
+        </Card>
+      ) : license == null ? (
+        <LoadingSkeleton />
+      ) : (
+        <div className="space-y-6">
+          <CurrentPlanPanel
+            license={license}
+            remainingMs={remainingMs}
+            licenseKey={licenseKey}
+            onLicenseKeyChange={setLicenseKey}
+            onActivate={handleActivate}
+            activating={activateLicense.isPending}
+            activateError={activateError}
+          />
+
+          {isCommunity && <TrialCard instanceId={license.instance_id} />}
+
+          <FeatureGroups
+            features={catalogOf(license)}
+            offers={{
+              pro: isCommunity
+                ? { price: '99 EUR/month', action: <LinkButton href={PRICING_URL} variant="primary">Upgrade to Pro</LinkButton> }
+                : undefined,
+              enterprise: upgradable
+                ? { price: '399 EUR/month', action: <LinkButton href={PRICING_URL} variant="secondary">Upgrade to Enterprise</LinkButton> }
+                : undefined,
+            }}
+          />
+
+          <SupportCard />
+
+          {upgradable && (
+            <Card className="flex flex-wrap items-center justify-between gap-4 space-y-0">
+              <div>
+                <h2 className="text-lg font-semibold text-text-primary">Enterprise Plus</h2>
+                <p className="text-sm text-text-secondary">from about 1,000 EUR/month, billed annually</p>
+              </div>
+              <LinkButton href={CONTACT_URL} variant="secondary">Contact us</LinkButton>
+            </Card>
           )}
         </div>
-
-        {/* Right panel — Upgrade CTAs (60%) — shown only for non-enterprise plans */}
-        {!isLoading && license != null && !(!isCommunity && !isPro) && (
-          <div className="flex-1 space-y-4">
-            {isCommunity && <TrialCard instanceId={license.instance_id} />}
-
-            {/* Pro card — shown for community users */}
-            {isCommunity && (
-              <div className="rounded-lg border border-accent/30 bg-bg-secondary p-6">
-                <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-lg font-semibold text-text-primary">Pro</h3>
-                  <span className="text-sm text-accent font-semibold">99 EUR/month</span>
-                </div>
-                <p className="text-xs text-text-tertiary mb-4">Everything in Community, plus:</p>
-
-                <div className="space-y-2 mb-4">
-                  {proFeatures.map(f => (
-                    <div key={f} className="flex items-center gap-2 text-sm text-text-secondary">
-                      <span className="text-success" aria-hidden="true"><IconCheck /></span>
-                      {f}
-                    </div>
-                  ))}
-                </div>
-
-                <LinkButton href={PRICING_URL} variant="primary">Upgrade to Pro</LinkButton>
-              </div>
-            )}
-
-            {/* Enterprise card — shown for community and pro users */}
-            <div className="rounded-lg border border-border bg-bg-secondary p-6">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-lg font-semibold text-text-primary">Enterprise</h3>
-                <span className="text-sm text-text-secondary font-semibold">399 EUR/month</span>
-              </div>
-              <p className="text-xs text-text-tertiary mb-4">
-                {isCommunity
-                  ? 'Everything in Pro, plus:'
-                  : 'Everything in your current plan, plus:'}
-              </p>
-
-              <div className="space-y-2 mb-4">
-                {enterpriseFeatures.map(f => (
-                  <div key={f} className="flex items-center gap-2 text-sm text-text-secondary">
-                    <span className="text-success" aria-hidden="true"><IconCheck /></span>
-                    {f}
-                  </div>
-                ))}
-              </div>
-
-              <LinkButton href={PRICING_URL} variant="secondary">Upgrade to Enterprise</LinkButton>
-            </div>
-
-            {/* Enterprise Plus card */}
-            <div className="rounded-lg border border-border bg-bg-secondary p-6">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-lg font-semibold text-text-primary">Enterprise Plus</h3>
-              </div>
-              <p className="text-sm text-text-secondary mb-4">
-                from about 1,000 EUR/month, billed annually
-              </p>
-              <LinkButton href={CONTACT_URL} variant="secondary">Contact us</LinkButton>
-            </div>
-          </div>
-        )}
-      </div>
+      )}
     </>
   )
 }

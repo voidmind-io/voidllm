@@ -387,7 +387,7 @@ func (h *Handler) UpdateOrgMembership(c fiber.Ctx) error {
 // user owns in other organizations are unaffected.
 //
 // @Summary      Remove an org member
-// @Description  Removes a user from the organization by deleting their membership record.
+// @Description  Removes a user from the organization by deleting their membership record. Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.
 // @Tags         org-members
 // @Produce      json
 // @Param        org_id         path  string  true  "Organization ID"
@@ -396,6 +396,7 @@ func (h *Handler) UpdateOrgMembership(c fiber.Ctx) error {
 // @Failure      401            {object}  swaggerErrorResponse
 // @Failure      403            {object}  swaggerErrorResponse
 // @Failure      404            {object}  swaggerErrorResponse
+// @Failure      409            {object}  swaggerErrorResponse
 // @Failure      500            {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /orgs/{org_id}/members/{membership_id} [delete]
@@ -429,6 +430,10 @@ func (h *Handler) DeleteOrgMembership(c fiber.Ctx) error {
 
 	revoked, servers, err := h.DB.DeleteOrgMembership(c.Context(), membershipID)
 	if err != nil {
+		if errors.Is(err, db.ErrMembershipChanged) {
+			return apierror.Send(c, fiber.StatusConflict, "membership_changed",
+				"the user's team memberships changed while the removal ran; nothing was removed, try again")
+		}
 		if errors.Is(err, db.ErrNotFound) {
 			return apierror.NotFound(c, "org membership not found")
 		}

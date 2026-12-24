@@ -8,6 +8,8 @@ export interface Column<T> {
   render: (row: T) => React.ReactNode
   sortable?: boolean
   width?: string
+  /** Added to the header and every cell, such as to hide the column on narrow screens. */
+  className?: string
   align?: 'left' | 'center' | 'right'
 }
 
@@ -145,6 +147,7 @@ export function Table<T>({
                     'text-xs font-medium text-text-tertiary uppercase tracking-wider text-left',
                     col.align != null && alignClass[col.align],
                     col.width,
+                    col.className,
                     isSortable && 'cursor-pointer select-none hover:text-text-secondary',
                   )}
                   aria-sort={
@@ -233,6 +236,7 @@ export function Table<T>({
                           'text-sm',
                           col.align != null && alignClass[col.align],
                           col.width,
+                          col.className,
                         )}
                       >
                         {col.render(row)}

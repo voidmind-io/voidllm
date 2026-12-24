@@ -444,7 +444,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the current license edition, status, enabled features, and resource limits.",
+                "description": "Returns the current license edition, status, enabled features, resource limits and the catalog of product features.",
                 "produces": [
                     "application/json"
                 ],
@@ -1235,7 +1235,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Starts the OAuth authorization of the calling user for a server with auth type oauth_user and returns the authorization URL. Requires a user key.",
+                "description": "Starts the OAuth authorization of the calling user for a server with auth type oauth_user and returns the authorization URL. Requires a user key. A team server is open to the members of its team (a key bound to a team: that team only) and to org admins.",
                 "produces": [
                     "application/json"
                 ],
@@ -1305,7 +1305,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns whether the calling user has connected an account for a server with auth type oauth_user.",
+                "description": "Returns whether the calling user has connected an account for a server with auth type oauth_user. A team server is open to the members of its team (a key bound to a team: that team only) and to org admins.",
                 "produces": [
                     "application/json"
                 ],
@@ -1367,7 +1367,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Deletes the calling user's tokens for a server with auth type oauth_user and asks the authorization server to revoke them.",
+                "description": "Deletes the calling user's tokens for a server with auth type oauth_user and asks the authorization server to revoke them. A user who has a connection for the server can always remove it, also after losing access to the server and with a key bound to another team. Without a connection the answer is 404 for a caller who may not use the server.",
                 "tags": [
                     "mcp-servers"
                 ],
@@ -5173,7 +5173,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Removes a user from the organization by deleting their membership record.",
+                "description": "Removes a user from the organization by deleting their membership record. Answers 409 membership_changed, removing nothing, when the user keeps joining teams while the removal runs.",
                 "produces": [
                     "application/json"
                 ],
@@ -5215,6 +5215,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
@@ -10929,6 +10935,31 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_api_admin.licenseFeature": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "description": "ID identifies the feature and never changes.",
+                    "type": "string"
+                },
+                "included": {
+                    "description": "Included is true when the current license grants the feature.",
+                    "type": "boolean"
+                },
+                "name": {
+                    "description": "Name is the short English name.",
+                    "type": "string"
+                },
+                "plan": {
+                    "description": "Plan is the lowest plan with the feature: community, pro or enterprise.",
+                    "type": "string"
+                },
+                "state": {
+                    "description": "State is active, not_configured (included, but the configuration does\nnot switch it on), restart_required, not_included or stops_on_restart\n(not included, but still running until VoidLLM is restarted; system\nadmins only). It is absent when it is not known, and for callers other\nthan system admins when it depends on configuration they do not see.",
+                    "type": "string"
+                }
+            }
+        },
         "internal_api_admin.licensePIINER": {
             "type": "object",
             "properties": {
@@ -10976,9 +11007,20 @@ const docTemplate = `{
                     "description": "ExpiresAt is the RFC 3339 expiry time, or null for perpetual licenses.",
                     "type": "string"
                 },
+                "expires_in_seconds": {
+                    "description": "ExpiresInSeconds is the time until expiry by the server clock, rounded\nup to whole seconds. It is 0 or less once the license has ended and\nabsent for a license without an expiry.",
+                    "type": "integer"
+                },
                 "fallback_max_depth": {
                     "description": "FallbackMaxDepth is the configured maximum fallback chain depth.\n0 means fallback chains are disabled even if models have fallback configured.",
                     "type": "integer"
+                },
+                "feature_catalog": {
+                    "description": "FeatureCatalog lists every product feature, grouped by plan from\ncommunity to enterprise.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_api_admin.licenseFeature"
+                    }
                 },
                 "features": {
                     "description": "Features lists the enterprise feature names enabled by this license.",

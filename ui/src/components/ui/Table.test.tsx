@@ -27,6 +27,14 @@ function keyExtractor(row: TestRow) {
 
 describe('Table', () => {
   describe('Rendering', () => {
+    it('adds the class of a column to its header and cells', () => {
+      const columns: Column<TestRow>[] = [{ ...testColumns[0], className: 'narrow-hidden' }, testColumns[1]]
+      render(<Table columns={columns} data={testData.slice(0, 1)} keyExtractor={keyExtractor} />)
+      expect(screen.getByRole('columnheader', { name: 'Name' })).toHaveClass('narrow-hidden')
+      expect(screen.getByRole('cell', { name: 'Alpha' })).toHaveClass('narrow-hidden')
+      expect(screen.getByRole('cell', { name: '10' })).not.toHaveClass('narrow-hidden')
+    })
+
     it('renders headers from column definitions', () => {
       render(<Table columns={testColumns} data={testData} keyExtractor={keyExtractor} />)
       const headers = screen.getAllByRole('columnheader')

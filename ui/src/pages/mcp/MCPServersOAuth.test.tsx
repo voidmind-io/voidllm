@@ -163,9 +163,9 @@ describe('shared oauth_user license gate', () => {
     return dialog
   }
 
-  it('disables per-user sign-in with a Requires Pro hint on shared scopes without the feature', async () => {
+  it('disables per-user sign-in with a Requires Pro or Enterprise hint on shared scopes without the feature', async () => {
     const dialog = await openAs([])
-    const tab = await within(dialog).findByRole('tab', { name: /sign in with oauth.*requires pro/i })
+    const tab = await within(dialog).findByRole('tab', { name: /sign in with oauth.*requires pro or enterprise/i })
     expect(tab).toBeDisabled()
   })
 
@@ -570,7 +570,7 @@ describe('Rediscover', () => {
 })
 
 describe('shared oauth_user server without Pro', () => {
-  it('disables Connect and Rediscover with a Requires Pro hint', async () => {
+  it('disables Connect and Rediscover with a Requires Pro or Enterprise hint', async () => {
     const shared = server({ scope: 'org', owner_user_id: undefined })
     stubFetch([
       ...baseRoutes('org_admin', [shared]),
@@ -579,7 +579,7 @@ describe('shared oauth_user server without Pro', () => {
     renderPage()
     const connect = await screen.findByRole('button', { name: 'Connect' })
     expect(connect).toBeDisabled()
-    expect(screen.getAllByText('Requires Pro').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Requires Pro or Enterprise').length).toBeGreaterThan(0)
     await openServerPage('Notes MCP')
     expect(await screen.findByRole('button', { name: 'Rediscover' })).toBeDisabled()
   })

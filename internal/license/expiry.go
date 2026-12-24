@@ -63,6 +63,12 @@ func (s *ExpiryState) record(ent *enterpriseLicense) {
 	s.expired.Store(true)
 }
 
+// StartupGated reports whether a feature that is only initialized at process
+// start was enabled by the license then.
+func (s *ExpiryState) StartupGated() bool {
+	return s != nil && s.startupGated
+}
+
 // RestartRequired reports whether the license expired while startup-gated
 // features are still running and a restart is needed to disable them.
 func (s *ExpiryState) RestartRequired() bool {

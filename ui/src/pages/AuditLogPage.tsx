@@ -279,6 +279,7 @@ export default function AuditLogPage() {
     <UpgradePrompt
       title="Audit Log"
       description="Audit logging requires an Enterprise license."
+      headline="This feature requires an Enterprise license"
     />
   )
 

@@ -44,7 +44,8 @@ Everything in Community, plus:
 - Unlimited organizations + teams
 - Cost reports + budget alerts (Slack, Teams, webhook) - [Setup guide](../guides/budget-alerts.md)
 - Cost budgets (daily / monthly spend limits per org, team, user and key)
-- Cross-org analytics
+- Usage across all organizations
+- PII rules per organization and team - [PII filter](../security/pii.md#per-organization-and-per-team-policies-pro)
 - Priority email support (48h)
 
 ### Enterprise (€399/mo)
@@ -57,6 +58,7 @@ Everything in Pro, plus:
 - Cross-model fallback chains (`fallback:`) - [Load balancing](../models/load-balancing.md)
 - OpenTelemetry tracing - [Setup guide](otel.md)
 - Multi-instance support (Redis)
+- PII detection as its own service, as a sidecar or on another host (beta) - [PII detection](../pii-ner.md#as-a-service-of-its-own)
 - Dedicated Slack support (24h)
 
 ### Enterprise Plus (from about €1,000/mo, billed annually)

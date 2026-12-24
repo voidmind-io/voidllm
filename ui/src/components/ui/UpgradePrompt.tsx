@@ -29,7 +29,7 @@ function LockIcon() {
 export function UpgradePrompt({
   title,
   description,
-  headline = 'This feature requires a Pro or Enterprise subscription',
+  headline = 'This feature requires a Pro or Enterprise license',
   linkLabel = 'Learn More',
 }: UpgradePromptProps) {
   return (
