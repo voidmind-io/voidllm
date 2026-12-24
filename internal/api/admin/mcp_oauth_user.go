@@ -500,8 +500,8 @@ func (h *Handler) DiscoverMCPServerOAuth(c fiber.Ctx) error {
 	return c.JSON(resp)
 }
 
-// mcpServerUsableForSignIn reports whether the caller may connect, check and
-// disconnect an account for server. A team server is open to org admins of its
+// mcpServerUsableForSignIn reports whether the caller may connect and check an
+// account for server (for removing one see loadDisconnectServer). A team server is open to org admins of its
 // org and to the members of the team (see reachesTeam), active or not. It does
 // not widen what the MCP proxy resolves: a team server is called with a key
 // bound to the team. It writes the error response and returns
@@ -570,6 +570,36 @@ func (h *Handler) loadSignInServer(c fiber.Ctx) (*db.MCPServer, *auth.KeyInfo, e
 	return server, ki, nil
 }
 
+// loadDisconnectServer loads the server of a disconnect. A caller who holds a
+// connection for it may remove it whatever access they have left: it only takes
+// away a credential of the caller's own, so a key bound to another team of the
+// same user may do it too. Without a connection the rules of loadSignInServer
+// apply. It writes the error response and returns errResponseWritten otherwise.
+func (h *Handler) loadDisconnectServer(c fiber.Ctx) (*db.MCPServer, *auth.KeyInfo, error) {
+	ki, ok := requireMCPUserKey(c)
+	if !ok {
+		return nil, nil, errResponseWritten
+	}
+	ctx := c.Context()
+	serverID := c.Params("server_id")
+	if _, err := h.DB.GetMCPUserToken(ctx, serverID, ki.UserID); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return h.loadSignInServer(c)
+		}
+		h.Log.ErrorContext(ctx, "mcp oauth disconnect: read connection", slog.String("error", err.Error()))
+		return nil, nil, responseWritten(apierror.InternalError(c, "failed to read connection"))
+	}
+	server, err := h.DB.GetMCPServer(ctx, serverID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return nil, nil, responseWritten(apierror.NotFound(c, "MCP server not found"))
+		}
+		h.Log.ErrorContext(ctx, "mcp oauth disconnect: get server", slog.String("error", err.Error()))
+		return nil, nil, responseWritten(apierror.InternalError(c, "failed to get MCP server"))
+	}
+	return server, ki, nil
+}
+
 // mcpOAuthConnectResponse is the JSON body returned by ConnectMCPServer.
 type mcpOAuthConnectResponse struct {
 	// AuthorizationURL is where the browser goes to sign in.
@@ -612,6 +642,8 @@ func (h *Handler) ConnectMCPServer(c fiber.Ctx) error {
 	begin, err := h.OAuthUser.Begin(ctx, server, ki.UserID, ki.OrgID, oauthUIPath)
 	if err != nil {
 		switch {
+		case errors.Is(err, userauth.ErrNoAccess):
+			return apierror.NotFound(c, "MCP server not found")
 		case errors.Is(err, userauth.ErrClientRegistrationChanged):
 			return apierror.Send(c, fiber.StatusConflict, "oauth_not_ready", "client registration changed, run discovery again")
 		case errors.Is(err, userauth.ErrNotEnabled):
@@ -761,7 +793,7 @@ func (h *Handler) GetMCPServerConnection(c fiber.Ctx) error {
 // DisconnectMCPServer handles DELETE /api/v1/mcp-servers/:server_id/oauth/connection.
 //
 // @Summary      Disconnect the account from an MCP server
-// @Description  Deletes the calling user's tokens for a server with auth type oauth_user and asks the authorization server to revoke them. A team server is open to the members of its team (a key bound to a team: that team only) and to org admins.
+// @Description  Deletes the calling user's tokens for a server with auth type oauth_user and asks the authorization server to revoke them. A user who has a connection for the server can always remove it, also after losing access to the server and with a key bound to another team. Without a connection the answer is 404 for a caller who may not use the server.
 // @Tags         mcp-servers
 // @Param        server_id  path  string  true  "MCP server ID"
 // @Success      204
@@ -773,7 +805,7 @@ func (h *Handler) GetMCPServerConnection(c fiber.Ctx) error {
 // @Security     BearerAuth
 // @Router       /mcp-servers/{server_id}/oauth/connection [delete]
 func (h *Handler) DisconnectMCPServer(c fiber.Ctx) error {
-	server, ki, err := h.loadSignInServer(c)
+	server, ki, err := h.loadDisconnectServer(c)
 	if err != nil {
 		return handled(err)
 	}

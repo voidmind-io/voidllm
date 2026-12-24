@@ -98,6 +98,23 @@ func (f *teamSignInFixture) hasToken(t *testing.T, serverID, userID string) bool
 	return err == nil
 }
 
+// revoked returns the tokens the authorization server was asked to revoke.
+func (f *teamSignInFixture) revoked() []string {
+	f.world.mu.Lock()
+	defer f.world.mu.Unlock()
+	return append([]string(nil), f.world.revoked...)
+}
+
+// onRequest runs fn before the authorization server answers a request for path.
+func (f *teamSignInFixture) onRequest(path string, fn func()) {
+	f.world.as.Config.Handler = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == path {
+			fn()
+		}
+		f.world.serveAS(rw, r)
+	})
+}
+
 // callbackLocation finishes a sign-in and returns where the browser is sent.
 func (f *teamSignInFixture) callbackLocation(t *testing.T, authURL string, cookies cookieJar) string {
 	t.Helper()
@@ -135,7 +152,7 @@ func TestOAuthUser_TeamServerSignInMatrix(t *testing.T) {
 		{"org admin of another org", f.outsiderAdminKey, f.outsider.ID, f.org2.ID, access{}},
 	}
 	if _, err := f.database.SQL().ExecContext(context.Background(),
-		"UPDATE users SET is_system_admin = 1 WHERE id = ?", f.sysAdmin.ID); err != nil {
+		"UPDATE users SET is_system_admin = 1 WHERE id = "+f.database.Dialect().Placeholder(1), f.sysAdmin.ID); err != nil {
 		t.Fatalf("mark system admin: %v", err)
 	}
 	for _, c := range callers {
@@ -191,6 +208,77 @@ func TestOAuthUser_TeamServerSignInMatrix(t *testing.T) {
 	})
 }
 
+func TestOAuthUser_DisconnectOwnConnectionWithoutAccess(t *testing.T) {
+	t.Parallel()
+	f := newTeamSignInFixture(t, "TestOAuthUser_DisconnectOwn")
+	global := f.addScopedServer(t, "global", nil, nil)
+	if err := f.database.SetOrgMCPAccess(context.Background(), f.org1.ID, []string{global.ID}); err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	f.signIn(t, f.session, global.ID, "owner-account")
+	f.signIn(t, f.session, f.srvA.ID, "owner-account")
+	if err := f.database.SetOrgMCPAccess(context.Background(), f.org1.ID, nil); err != nil {
+		t.Fatalf("withdraw grant: %v", err)
+	}
+	for name, c := range map[string]struct {
+		serverID, key string
+	}{
+		"global server after the grant was withdrawn":  {global.ID, f.session},
+		"team server with a key bound to another team": {f.srvA.ID, f.boundB},
+	} {
+		path := "/api/v1/mcp-servers/" + c.serverID + "/oauth/connection"
+		if code, body := f.response(t, http.MethodGet, path, c.key); code != fiber.StatusNotFound {
+			t.Errorf("%s: status = %d %s, want 404", name, code, body)
+		}
+		if code, body := f.response(t, http.MethodDelete, path, c.key); code != fiber.StatusNoContent {
+			t.Errorf("%s: disconnect = %d %s, want 204", name, code, body)
+		}
+		if f.hasToken(t, c.serverID, f.owner.ID) {
+			t.Errorf("%s: the token survived", name)
+		}
+	}
+	if got := f.revoked(); len(got) != 2 {
+		t.Errorf("revoked %d tokens, want 2", len(got))
+	}
+}
+
+func TestOAuthUser_ServerDeactivatedDuringSignIn(t *testing.T) {
+	t.Parallel()
+	f := newTeamSignInFixture(t, "TestOAuthUser_Deactivated")
+	authURL, cookies, status := f.connect(t, f.session, f.srvA.ID)
+	if status != fiber.StatusOK {
+		t.Fatalf("connect = %d", status)
+	}
+	f.onRequest("/token", func() {
+		inactive := false
+		if _, err := f.database.UpdateMCPServer(context.Background(), f.srvA.ID, db.UpdateMCPServerParams{IsActive: &inactive}); err != nil {
+			t.Errorf("deactivate: %v", err)
+		}
+	})
+	if loc := f.callbackLocation(t, authURL, cookies); !strings.Contains(loc, "code=server_unavailable") {
+		t.Errorf("callback = %q, want code=server_unavailable", loc)
+	}
+	if f.hasToken(t, f.srvA.ID, f.owner.ID) {
+		t.Errorf("a token was stored for a deactivated server")
+	}
+}
+
+// Access that ends between the check of the connect request and the insert of
+// the sign-in state answers like any other refusal.
+func TestOAuthUser_AccessEndsDuringConnect(t *testing.T) {
+	t.Parallel()
+	f := newTeamSignInFixture(t, "TestOAuthUser_ConnectEnds")
+	f.onRequest("/.well-known/oauth-authorization-server", func() {
+		if _, err := f.database.DeleteTeamMembershipAndRevokeKeys(context.Background(), f.ownerMember.ID, f.owner.ID, f.teamA.ID, false); err != nil {
+			t.Errorf("remove membership: %v", err)
+		}
+	})
+	code, body := f.response(t, http.MethodPost, "/api/v1/mcp-servers/"+f.srvA.ID+"/oauth/connect", f.session)
+	if code != fiber.StatusNotFound || !strings.Contains(body, "MCP server not found") {
+		t.Errorf("connect = %d %s, want 404 MCP server not found", code, body)
+	}
+}
+
 func TestOAuthUser_InactiveTeamServerSignIn(t *testing.T) {
 	t.Parallel()
 	f := newTeamSignInFixture(t, "TestOAuthUser_TeamInactive")
@@ -241,7 +329,8 @@ func TestOAuthUser_AccessEndsDuringSignIn(t *testing.T) {
 			key: func(f *teamSignInFixture) (string, string) { return f.orgAdminKey, f.orgAdmin.ID },
 			end: func(t *testing.T, f *teamSignInFixture) {
 				if _, err := f.database.SQL().ExecContext(ctx,
-					"UPDATE org_memberships SET role = ? WHERE user_id = ?", auth.RoleMember, f.orgAdmin.ID); err != nil {
+					"UPDATE org_memberships SET role = "+f.database.Dialect().Placeholder(1)+
+						" WHERE user_id = "+f.database.Dialect().Placeholder(2), auth.RoleMember, f.orgAdmin.ID); err != nil {
 					t.Errorf("demote: %v", err)
 				}
 			}},
@@ -256,12 +345,7 @@ func TestOAuthUser_AccessEndsDuringSignIn(t *testing.T) {
 				t.Fatalf("connect = %d", status)
 			}
 			if tc.duringExchange {
-				f.world.as.Config.Handler = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-					if r.URL.Path == "/token" {
-						tc.end(t, f)
-					}
-					f.world.serveAS(rw, r)
-				})
+				f.onRequest("/token", func() { tc.end(t, f) })
 			} else {
 				tc.end(t, f)
 			}
@@ -331,9 +415,7 @@ func TestOAuthUser_TeamTokenAfterAccessEnds(t *testing.T) {
 			t.Fatalf("remove membership: %v", err)
 		}
 		base := "/api/v1/mcp-servers/" + f.srvA.ID
-		for _, r := range [][2]string{
-			{http.MethodPost, "/oauth/connect"}, {http.MethodGet, "/oauth/connection"}, {http.MethodDelete, "/oauth/connection"},
-		} {
+		for _, r := range [][2]string{{http.MethodPost, "/oauth/connect"}, {http.MethodGet, "/oauth/connection"}} {
 			if code, body := f.response(t, r[0], base+r[1], f.session); code != fiber.StatusNotFound {
 				t.Errorf("%s %s = %d %s, want 404", r[0], r[1], code, body)
 			}
@@ -344,13 +426,67 @@ func TestOAuthUser_TeamTokenAfterAccessEnds(t *testing.T) {
 		if status, _ := f.proxy(t, "team-a", f.session); status != fiber.StatusNotFound {
 			t.Errorf("proxy = %d, want 404", status)
 		}
-		// Like a global server whose grant was withdrawn, the token stays
-		// stored and listed until the server or the org membership goes.
+		// The connection stays stored and listed until its owner removes it.
 		if !f.hasToken(t, f.srvA.ID, f.owner.ID) {
 			t.Errorf("the token is gone")
 		}
 		if code, body := f.response(t, http.MethodGet, "/api/v1/me/mcp-connections", f.session); code != fiber.StatusOK || !strings.Contains(body, f.srvA.ID) {
 			t.Errorf("connections = %d %s, want the team server listed", code, body)
+		}
+		// Another user without a connection gets the usual answer and removes
+		// nothing.
+		if code, body := f.response(t, http.MethodDelete, base+"/oauth/connection", f.otherKey); code != fiber.StatusNotFound || !strings.Contains(body, "MCP server not found") {
+			t.Errorf("disconnect by another user = %d %s, want 404", code, body)
+		}
+		if !f.hasToken(t, f.srvA.ID, f.owner.ID) {
+			t.Fatalf("another user removed the connection")
+		}
+		if code, body := f.response(t, http.MethodDelete, base+"/oauth/connection", f.session); code != fiber.StatusNoContent {
+			t.Fatalf("disconnect = %d %s, want 204", code, body)
+		}
+		if f.hasToken(t, f.srvA.ID, f.owner.ID) {
+			t.Errorf("the token survived the disconnect")
+		}
+		if got := f.revoked(); len(got) != 1 || !strings.HasPrefix(got[0], "rt-owner-account") {
+			t.Errorf("revoked = %v, want the refresh token", got)
+		}
+		if code, body := f.response(t, http.MethodDelete, base+"/oauth/connection", f.session); code != fiber.StatusNotFound {
+			t.Errorf("second disconnect = %d %s, want 404", code, body)
+		}
+	})
+	t.Run("rejoining makes the connection usable again", func(t *testing.T) {
+		t.Parallel()
+		f := newTeamSignInFixture(t, "TestOAuthUser_TokenRejoin")
+		f.signIn(t, f.session, f.srvA.ID, "owner-account")
+		if _, err := f.database.DeleteTeamMembershipAndRevokeKeys(ctx, f.ownerMember.ID, f.owner.ID, f.teamA.ID, false); err != nil {
+			t.Fatalf("remove membership: %v", err)
+		}
+		mustCreateTeamMembership(t, f.database, f.teamA.ID, f.owner.ID, auth.RoleMember)
+		code, body := f.response(t, http.MethodGet, "/api/v1/mcp-servers/"+f.srvA.ID+"/oauth/connection", f.session)
+		if code != fiber.StatusOK || !strings.Contains(body, `"connected"`) {
+			t.Errorf("status = %d %s, want connected", code, body)
+		}
+		if status, body := f.proxy(t, "team-a", f.boundA); status != fiber.StatusOK {
+			t.Errorf("proxy = %d %s, want 200", status, body)
+		}
+		if seen := f.world.seenTokens(); len(seen) == 0 || !strings.HasPrefix(seen[len(seen)-1], "at-owner-account") {
+			t.Errorf("the upstream did not see the connected account")
+		}
+	})
+	t.Run("org membership removed", func(t *testing.T) {
+		t.Parallel()
+		f := newTeamSignInFixture(t, "TestOAuthUser_TokenOrgRemoved")
+		f.signIn(t, f.session, f.srvA.ID, "owner-account")
+		var membershipID string
+		if err := f.database.SQL().QueryRowContext(ctx, "SELECT id FROM org_memberships WHERE user_id = "+
+			f.database.Dialect().Placeholder(1), f.owner.ID).Scan(&membershipID); err != nil {
+			t.Fatalf("read membership: %v", err)
+		}
+		if _, _, err := f.database.DeleteOrgMembership(ctx, membershipID); err != nil {
+			t.Fatalf("DeleteOrgMembership: %v", err)
+		}
+		if f.hasToken(t, f.srvA.ID, f.owner.ID) {
+			t.Errorf("the token survived the org membership removal")
 		}
 	})
 	t.Run("team deleted", func(t *testing.T) {

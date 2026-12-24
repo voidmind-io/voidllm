@@ -1360,7 +1360,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Deletes the calling user's tokens for a server with auth type oauth_user and asks the authorization server to revoke them. A team server is open to the members of its team (a key bound to a team: that team only) and to org admins.",
+                "description": "Deletes the calling user's tokens for a server with auth type oauth_user and asks the authorization server to revoke them. A user who has a connection for the server can always remove it, also after losing access to the server and with a key bound to another team. Without a connection the answer is 404 for a caller who may not use the server.",
                 "tags": [
                     "mcp-servers"
                 ],

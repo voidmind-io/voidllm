@@ -397,9 +397,11 @@ func (d *DB) teamIDsOfMember(ctx context.Context, q Querier, userID, orgID strin
 
 // removeTeamMembershipsInOrg deletes the team memberships of userID in the
 // teams of orgID and soft-deletes the user's active user keys bound to those
-// teams, using q, and returns the key hashes of the revoked keys. The teams are
-// locked in ID order first, so the removal serializes with other changes to
-// their admins.
+// teams, using q, and returns the key hashes of the revoked keys. The caller has
+// locked the teams the user belonged to before it deleted the org membership.
+// The list is read again here so that a team joined since is left too, but that
+// team is not locked: a lock taken after the org membership would run against
+// the lock order in mcp_user_oauth.go and could deadlock with a sign-in.
 func (d *DB) removeTeamMembershipsInOrg(ctx context.Context, q Querier, userID, orgID string) ([]string, error) {
 	p := d.dialect.Placeholder
 	teamIDs, err := d.teamIDsOfMember(ctx, q, userID, orgID)
@@ -408,9 +410,6 @@ func (d *DB) removeTeamMembershipsInOrg(ctx context.Context, q Querier, userID, 
 	}
 	var hashes []string
 	for _, teamID := range teamIDs {
-		if err := d.lockTeam(ctx, q, teamID); err != nil {
-			return nil, err
-		}
 		if _, err := q.ExecContext(ctx,
 			"DELETE FROM team_memberships WHERE user_id = "+p(1)+" AND team_id = "+p(2), userID, teamID); err != nil {
 			return nil, fmt.Errorf("delete team membership: %w", translateError(err))
