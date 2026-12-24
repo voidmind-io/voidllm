@@ -1215,9 +1215,10 @@ definitions:
       state:
         description: |-
           State is active, not_configured (included, but the configuration does
-          not switch it on), restart_required or not_included. It is absent when
-          it is not known, and for callers other than system admins when it
-          depends on configuration they do not see.
+          not switch it on), restart_required, not_included or stops_on_restart
+          (not included, but still running until VoidLLM is restarted; system
+          admins only). It is absent when it is not known, and for callers other
+          than system admins when it depends on configuration they do not see.
         type: string
     type: object
   internal_api_admin.licensePIINER:

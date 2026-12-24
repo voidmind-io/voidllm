@@ -75,9 +75,10 @@ type licenseFeature struct {
 	// Included is true when the current license grants the feature.
 	Included bool `json:"included"`
 	// State is active, not_configured (included, but the configuration does
-	// not switch it on), restart_required or not_included. It is absent when
-	// it is not known, and for callers other than system admins when it
-	// depends on configuration they do not see.
+	// not switch it on), restart_required, not_included or stops_on_restart
+	// (not included, but still running until VoidLLM is restarted; system
+	// admins only). It is absent when it is not known, and for callers other
+	// than system admins when it depends on configuration they do not see.
 	State string `json:"state,omitempty"`
 }
 
@@ -87,6 +88,7 @@ const (
 	featureNotConfigured   = "not_configured"
 	featureRestartRequired = "restart_required"
 	featureNotIncluded     = "not_included"
+	featureStopsOnRestart  = "stops_on_restart"
 )
 
 // licenseResponse is the JSON body returned by GetLicense.
@@ -183,92 +185,131 @@ func (h *Handler) restartRequiredFor(lic license.License) []string {
 	return out
 }
 
-// featureCatalog returns the feature catalog for lic. systemAdmin adds the
-// states that depend on configuration only system admins see.
-func (h *Handler) featureCatalog(lic license.License, entitled []string, systemAdmin bool) []licenseFeature {
-	pending := h.restartRequiredFor(lic)
+// featureCatalog returns the feature catalog for lic. pending is the result of
+// restartRequiredFor for lic. systemAdmin adds the states that depend on
+// configuration only system admins see.
+func (h *Handler) featureCatalog(lic license.License, entitled, pending []string, systemAdmin bool) []licenseFeature {
 	catalog := license.Catalog()
 	out := make([]licenseFeature, len(catalog))
 	for i, e := range catalog {
-		out[i] = licenseFeature{ID: e.ID, Name: e.Name, Plan: e.Plan, Included: e.IncludedIn(lic, entitled)}
-		if !out[i].Included {
-			out[i].State = featureNotIncluded
-			continue
+		f := licenseFeature{ID: e.ID, Name: e.Name, Plan: e.Plan, Included: e.IncludedIn(lic, entitled)}
+		switch {
+		case f.Included:
+			f.State, _ = h.featureState(e.ID, entitled, pending, systemAdmin)
+		case systemAdmin && h.runsUntilRestart(e.ID):
+			f.State = featureStopsOnRestart
+		default:
+			f.State = featureNotIncluded
 		}
-		out[i].State = h.featureState(e.ID, entitled, pending, systemAdmin)
+		out[i] = f
 	}
 	return out
 }
 
+// runsUntilRestart reports whether the feature id was wired at startup and is
+// still running. Nothing checks the license for these after startup, so they
+// keep running when it no longer includes them.
+func (h *Handler) runsUntilRestart(id string) bool {
+	switch id {
+	case license.FeatureAuditLogs:
+		return h.AuditLogger != nil
+	case license.FeatureSSOOIDC:
+		return h.SSOProvider != nil
+	case license.FeatureOTelTracing:
+		return h.OTelActive
+	case license.FeatureMultiInstance:
+		// An unreachable Redis still has a client that the budget counter
+		// uses as soon as Redis answers.
+		return h.RedisStatus == RedisStatusActive || h.RedisStatus == RedisStatusUnreachable
+	}
+	return false
+}
+
 // featureState returns the state of the included feature id, or "" when it is
 // not known or the caller may not see it. pending is the result of
-// restartRequiredFor.
-func (h *Handler) featureState(id string, entitled, pending []string, systemAdmin bool) string {
-	// These two follow from redis_status and fallback_max_depth, which every
-	// caller of GET /license receives.
-	switch id {
-	case license.FeatureMultiInstance:
-		switch h.RedisStatus {
-		case RedisStatusActive:
-			return featureActive
-		case RedisStatusDisabled, "":
-			return featureNotConfigured
-		case RedisStatusUnlicensed:
-			return featureRestartRequired
-		}
-		// Unreachable or misconfigured: configured, but not working.
-		return ""
-	case license.FeatureFallbackChains:
-		if h.FallbackMaxDepth == 0 {
-			return featureNotConfigured
-		}
-		if !systemAdmin || h.Registry == nil {
-			return ""
-		}
-		hasFallback := slices.ContainsFunc(h.Registry.List(), func(m proxy.Model) bool {
-			return m.FallbackModelName != ""
-		})
-		return activeIf(hasFallback)
-	case license.FeatureAuditLogs, license.FeatureSSOOIDC, license.FeatureOTelTracing,
-		license.FeaturePIINERService, license.CatalogCodeMode, license.CatalogMCPUserOAuth,
-		license.CatalogPIIMasking:
+// restartRequiredFor. decided is false for an id that has no case here; every
+// catalog entry needs one.
+func (h *Handler) featureState(id string, entitled, pending []string, systemAdmin bool) (state string, decided bool) {
+	// adminOnly hides a state that follows from configuration which other
+	// callers of GET /license do not receive.
+	adminOnly := func(state string) (string, bool) {
 		if !systemAdmin {
-			return ""
+			return "", true
 		}
-	default:
-		return featureActive
+		return state, true
 	}
 
 	switch id {
+	case license.CatalogProxy, license.CatalogLoadBalancing, license.CatalogUsageTracking,
+		license.CatalogUsageExport, license.CatalogModelAccess, license.CatalogRBAC,
+		license.CatalogRateLimits, license.CatalogMCPGateway, license.CatalogPlayground,
+		license.CatalogMetrics, license.FeatureMultiOrg, license.CatalogUsageAllOrgs,
+		license.FeatureCostReports, license.CatalogCostBudgets, license.FeaturePIIGovernance:
+		return featureActive, true
+	case license.CatalogBudgetAlerts:
+		// Alerts are sent only to enabled channels, which live in the
+		// database and are not looked up here.
+		return "", true
+	// The states of multi_instance and fallback_chains follow from
+	// redis_status and fallback_max_depth, which every caller receives.
+	case license.FeatureMultiInstance:
+		switch h.RedisStatus {
+		case RedisStatusActive:
+			return featureActive, true
+		case RedisStatusDisabled, "":
+			return featureNotConfigured, true
+		case RedisStatusUnlicensed:
+			return featureRestartRequired, true
+		}
+		// Unreachable or misconfigured: configured, but not working.
+		return "", true
+	case license.FeatureFallbackChains:
+		if h.FallbackMaxDepth == 0 {
+			return featureNotConfigured, true
+		}
+		if h.Registry == nil {
+			return "", true
+		}
+		return adminOnly(activeIf(h.hasFallbackTarget()))
 	case license.FeatureAuditLogs:
-		return startupState(id, pending, h.AuditLogger != nil, h.StartupConfigured.Audit)
+		return adminOnly(startupState(id, pending, h.AuditLogger != nil, h.StartupConfigured.Audit))
 	case license.FeatureSSOOIDC:
-		return startupState(id, pending, h.SSOProvider != nil, h.StartupConfigured.SSO)
+		return adminOnly(startupState(id, pending, h.SSOProvider != nil, h.StartupConfigured.SSO))
 	case license.FeatureOTelTracing:
-		return startupState(id, pending, h.OTelActive, h.StartupConfigured.OTel)
+		return adminOnly(startupState(id, pending, h.OTelActive, h.StartupConfigured.OTel))
 	case license.CatalogCodeMode:
-		return activeIf(h.CodeModeServer != nil)
+		return adminOnly(activeIf(h.CodeModeServer != nil))
 	case license.CatalogMCPUserOAuth:
-		return activeIf(h.OAuthUser != nil && h.OAuthUser.Enabled())
+		return adminOnly(activeIf(h.OAuthUser != nil && h.OAuthUser.Enabled()))
 	case license.FeaturePIINERService:
-		if h.PIINER == nil || (h.PIINERMode != config.NERModeSidecar && h.PIINERMode != config.NERModeRemote) {
-			return featureNotConfigured
+		switch {
+		case h.PIINER == nil || (h.PIINERMode != config.NERModeSidecar && h.PIINERMode != config.NERModeRemote):
+			return adminOnly(featureNotConfigured)
+		case h.PIINER.State() == ner.StateReady:
+			return adminOnly(featureActive)
 		}
-		if h.PIINER.State() == ner.StateReady {
-			return featureActive
-		}
-		return ""
-	default: // license.CatalogPIIMasking
-		if h.PIIEnabled {
-			return featureActive
-		}
+		return "", true
+	case license.CatalogPIIMasking:
+		switch {
+		case h.PIIEnabled:
+			return adminOnly(featureActive)
 		// With PII rules a stored policy can switch masking on for one
 		// organization or team, which this does not look up.
-		if slices.Contains(entitled, license.FeaturePIIGovernance) {
-			return ""
+		case slices.Contains(entitled, license.FeaturePIIGovernance):
+			return "", true
 		}
-		return featureNotConfigured
+		return adminOnly(featureNotConfigured)
 	}
+	return "", false
+}
+
+// hasFallbackTarget reports whether the proxy can resolve a fallback for at
+// least one active model. The registry holds only active models.
+func (h *Handler) hasFallbackTarget() bool {
+	return slices.ContainsFunc(h.Registry.List(), func(m proxy.Model) bool {
+		_, ok := h.Registry.FallbackFor(m.Name, map[string]bool{m.Name: true})
+		return ok
+	})
 }
 
 // activeIf returns active when on is true and not_configured otherwise.
@@ -478,7 +519,8 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 	// CustomerID is sensitive — only org_admin and above may see it.
 	keyInfo := auth.KeyInfoFromCtx(c)
 	systemAdmin := keyInfo != nil && auth.HasRole(keyInfo.Role, auth.RoleSystemAdmin)
-	resp.FeatureCatalog = h.featureCatalog(lic, resp.EntitledFeatures, systemAdmin)
+	pending := h.restartRequiredFor(lic)
+	resp.FeatureCatalog = h.featureCatalog(lic, resp.EntitledFeatures, pending, systemAdmin)
 
 	if keyInfo != nil && auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
 		resp.CustomerID = lic.CustomerID()
@@ -492,7 +534,6 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 		} else {
 			resp.InstanceID = instanceID
 		}
-		pending := h.restartRequiredFor(lic)
 		resp.RestartRequiredFor = &pending
 		if h.PIINER != nil {
 			resp.PIINER = &licensePIINER{Mode: h.PIINERMode, State: string(h.PIINER.State())}

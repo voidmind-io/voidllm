@@ -2,6 +2,7 @@ package admin_test
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -154,6 +155,27 @@ func TestGetLicense_CatalogPlans(t *testing.T) {
 	}
 }
 
+// stateOfBudgetAlerts is "" when budget alerts are included, because whether a
+// channel is enabled is not looked up.
+func stateOfBudgetAlerts(included map[string]bool) string {
+	if included[license.CatalogBudgetAlerts] {
+		return ""
+	}
+	return "not_included"
+}
+
+func compareStates(t *testing.T, got, want map[string]string) {
+	t.Helper()
+	if maps.Equal(got, want) {
+		return
+	}
+	for id := range want {
+		if got[id] != want[id] {
+			t.Errorf("%s state = %q, want %q", id, got[id], want[id])
+		}
+	}
+}
+
 // fullHandler has every configurable feature configured and running.
 func fullHandler(t *testing.T, lic license.License) *admin.Handler {
 	t.Helper()
@@ -268,13 +290,148 @@ func TestGetLicense_CatalogStates(t *testing.T) {
 					want[id] = "not_included"
 				}
 			}
+			want[license.CatalogBudgetAlerts] = stateOfBudgetAlerts(included)
 			maps.Copy(want, tt.want)
-			if !maps.Equal(states, want) {
-				for id := range want {
-					if states[id] != want[id] {
-						t.Errorf("%s state = %q, want %q", id, states[id], want[id])
-					}
+			compareStates(t, states, want)
+		})
+	}
+}
+
+// startupWired are the features that keep running after the license stops
+// including them.
+var startupWired = []string{
+	license.FeatureSSOOIDC, license.FeatureAuditLogs, license.FeatureOTelTracing,
+	license.FeatureMultiInstance,
+}
+
+// signedLicense returns a license for a key with the given plan and features.
+// The caller has installed the test public key.
+func signedLicense(t *testing.T, priv ed25519.PrivateKey, plan string, features []string) license.License {
+	t.Helper()
+	claims := licensetest.NewEnterpriseClaims(features)
+	claims.Plan = plan
+	lic := license.Verify(licensetest.SignTestJWT(t, priv, claims), false)
+	if lic.Edition() != license.EditionEnterprise {
+		t.Fatalf("edition = %q, want enterprise", lic.Edition())
+	}
+	return lic
+}
+
+// TestGetLicense_CatalogLicenseChanges covers a Pro license and a license that
+// is replaced while the process runs. It does not run in parallel: it swaps the
+// embedded public key.
+func TestGetLicense_CatalogLicenseChanges(t *testing.T) {
+	pub, priv := licensetest.NewTestKeypair(t)
+	licensetest.WithTestPublicKey(t, pub)
+	pro := signedLicense(t, priv, "pro", proFeatures)
+	enterprise := signedLicense(t, priv, "enterprise", license.AllFeatures())
+
+	proWant := func(included map[string]bool, enterpriseState func(id string) string) map[string]string {
+		want := map[string]string{}
+		for _, e := range license.Catalog() {
+			want[e.ID] = "active"
+			if e.Plan == license.PlanEnterprise {
+				if included[e.ID] {
+					t.Errorf("%s included with a Pro license", e.ID)
 				}
+				want[e.ID] = enterpriseState(e.ID)
+			}
+		}
+		want[license.CatalogBudgetAlerts] = ""
+		return want
+	}
+	notIncluded := func(string) string { return "not_included" }
+	stops := func(id string) string {
+		if slices.Contains(startupWired, id) {
+			return "stops_on_restart"
+		}
+		return "not_included"
+	}
+
+	t.Run("enterprise replaced by pro", func(t *testing.T) {
+		h := fullHandler(t, enterprise)
+		included, states := getCatalog(t, h, auth.RoleSystemAdmin)
+		for _, id := range startupWired {
+			if !included[id] || states[id] != "active" {
+				t.Errorf("before: %s included %v state %q", id, included[id], states[id])
+			}
+		}
+
+		h.License.Store(pro)
+		included, states = getCatalog(t, h, auth.RoleSystemAdmin)
+		compareStates(t, states, proWant(included, stops))
+
+		for _, role := range []string{auth.RoleOrgAdmin, auth.RoleMember} {
+			_, states := getCatalog(t, h, role)
+			for _, id := range startupWired {
+				if states[id] != "not_included" {
+					t.Errorf("%s: %s state = %q, want not_included", role, id, states[id])
+				}
+			}
+		}
+	})
+
+	t.Run("unreachable redis keeps running", func(t *testing.T) {
+		h := fullHandler(t, pro)
+		h.RedisStatus = admin.RedisStatusUnreachable
+		_, states := getCatalog(t, h, auth.RoleSystemAdmin)
+		if got := states[license.FeatureMultiInstance]; got != "stops_on_restart" {
+			t.Errorf("state = %q, want stops_on_restart", got)
+		}
+	})
+
+	t.Run("pro with nothing wired, then enterprise", func(t *testing.T) {
+		h := fullHandler(t, pro)
+		h.AuditLogger, h.SSOProvider, h.OTelActive = nil, nil, false
+		h.RedisStatus = admin.RedisStatusUnlicensed
+		h.SkippedAtStartup = []string{license.FeatureSSOOIDC, license.FeatureAuditLogs, license.FeatureOTelTracing}
+		included, states := getCatalog(t, h, auth.RoleSystemAdmin)
+		compareStates(t, states, proWant(included, notIncluded))
+
+		h.License.Store(enterprise)
+		included, states = getCatalog(t, h, auth.RoleSystemAdmin)
+		for _, id := range startupWired {
+			if !included[id] || states[id] != "restart_required" {
+				t.Errorf("after: %s included %v state %q", id, included[id], states[id])
+			}
+		}
+	})
+}
+
+func TestGetLicense_CatalogFallbackTarget(t *testing.T) {
+	t.Parallel()
+
+	model := func(name, fallback string, aliases ...string) config.ModelConfig {
+		return config.ModelConfig{Name: name, Provider: "openai", BaseURL: "http://127.0.0.1:1", Fallback: fallback, Aliases: aliases}
+	}
+	tests := []struct {
+		name       string
+		models     []config.ModelConfig
+		deactivate string
+		want       string
+	}{
+		{name: "target", models: []config.ModelConfig{model("a", "b"), model("b", "")}, want: "active"},
+		{name: "target by alias", models: []config.ModelConfig{model("a", "second"), model("b", "", "second")}, want: "active"},
+		{name: "target deactivated", models: []config.ModelConfig{model("a", "b"), model("b", "")}, deactivate: "b", want: "not_configured"},
+		{name: "source deactivated", models: []config.ModelConfig{model("a", "b"), model("b", "")}, deactivate: "a", want: "not_configured"},
+		{name: "unknown target", models: []config.ModelConfig{model("a", "gone")}, want: "not_configured"},
+		{name: "itself", models: []config.ModelConfig{model("a", "a")}, want: "not_configured"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			registry, err := proxy.NewRegistry(tt.models)
+			if err != nil {
+				t.Fatalf("NewRegistry: %v", err)
+			}
+			if tt.deactivate != "" {
+				registry.RemoveModel(tt.deactivate)
+			}
+			h := fullHandler(t, license.Verify("", true))
+			h.Registry = registry
+			_, states := getCatalog(t, h, auth.RoleSystemAdmin)
+			if got := states[license.FeatureFallbackChains]; got != tt.want {
+				t.Errorf("state = %q, want %q", got, tt.want)
 			}
 		})
 	}

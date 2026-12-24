@@ -63,9 +63,10 @@ func Catalog() []CatalogEntry {
 		community(CatalogPlayground, "Playground"),
 		community(CatalogMetrics, "Prometheus metrics"),
 
-		pro(FeatureMultiOrg, "Unlimited organizations and teams", FeatureMultiOrg),
+		pro(FeatureMultiOrg, "Additional organizations and teams", FeatureMultiOrg),
 		// Usage across organizations has no license check of its own. It
-		// is of use only where more than one organization may exist.
+		// is listed under Pro because without Pro there is one
+		// organization, so it has no use.
 		pro(CatalogUsageAllOrgs, "Usage across all organizations", FeatureMultiOrg),
 		pro(FeatureCostReports, "Cost reports", FeatureCostReports),
 		pro(CatalogCostBudgets, "Cost budgets", FeatureCostReports),

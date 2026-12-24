@@ -10945,7 +10945,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "state": {
-                    "description": "State is active, not_configured (included, but the configuration does\nnot switch it on), restart_required or not_included. It is absent when\nit is not known, and for callers other than system admins when it\ndepends on configuration they do not see.",
+                    "description": "State is active, not_configured (included, but the configuration does\nnot switch it on), restart_required, not_included or stops_on_restart\n(not included, but still running until VoidLLM is restarted; system\nadmins only). It is absent when it is not known, and for callers other\nthan system admins when it depends on configuration they do not see.",
                     "type": "string"
                 }
             }
