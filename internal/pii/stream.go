@@ -2,8 +2,10 @@ package pii
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -43,16 +45,11 @@ var errStreamAborted = errors.New("pii: stream aborted due to protocol violation
 // upstream never completed the token it started.
 var errCarryNotEmpty = errors.New("pii: stream ended with incomplete pseudonym in carry buffer")
 
-// ErrUpstreamStream is returned by StreamRestorer.Push when the upstream
-// reports an error inside the stream. Unlike every other error of the restorer
-// it is a failure of the upstream, not a decision of the PII filter.
-var ErrUpstreamStream = fmt.Errorf("pii: upstream reported an error in the stream: %w", errStreamAborted)
-
-// maxPIIStreamBytes is the aggregate byte cap for carry buffers across all
-// choices in a single streaming request. A carry can only hold up to
-// pseudonymLen-1 bytes per lane, so in practice this cap is never reached
-// for well-behaved upstreams; it guards against pathological inputs.
-const maxPIIStreamBytes = 50 * 1024 * 1024 // 50 MB
+// ErrUpstreamStream is returned by the stream restorers when the upstream fails
+// inside the stream: it reports an error or sends an event that is not JSON.
+// Unlike every other error of a restorer it is a failure of the upstream, not a
+// decision of the PII filter.
+var ErrUpstreamStream = fmt.Errorf("pii: upstream stream failed: %w", errStreamAborted)
 
 // maxStreamChoices is the maximum number of distinct choice indices allowed
 // across all chunks in a single streaming request. Upstreams that emit
@@ -78,46 +75,68 @@ const maxToolCallsTotal = 1024
 const maxToolIDLen = 256
 const maxToolNameLen = 256
 
-// canonicalPseudonymRe matches the canonical pseudonym shape: PII_ followed by
-// exactly 2 alphanumeric characters, then _, then exactly 24 lowercase hex
-// characters (total 31 bytes). This is the shape produced by pseudonym().
-// The regexp is compiled once at package load.
-var canonicalPseudonymRe = regexp.MustCompile(`PII_[A-Za-z0-9]{2}_[0-9a-f]{24}`)
+// maxEnvelopeValueLen bounds the envelope values that are repeated in the
+// events the restorer adds, so that its output stays proportional to its input.
+const maxEnvelopeValueLen = 256
 
-// maxStreamLanes bounds the number of text fields a stream may open across all
-// choices.
-const maxStreamLanes = 4096
+// heldField is a text field of a choice that arrives in pieces and is held back
+// while it can still be a part of a pseudonym. Every other string is a complete
+// value and is restored within its event.
+type heldField int
 
-// isCanonicalPseudonym reports whether s contains a value matching the
-// canonical pseudonym shape (31 bytes: PII_<2alnum>_<24hex>).
-func isCanonicalPseudonym(s string) bool {
-	return canonicalPseudonymRe.MatchString(s)
+const (
+	fieldReasoning heldField = iota
+	fieldReasoningContent
+	fieldContent
+	fieldRefusal
+	fieldText
+	fieldFunctionArgs
+	fieldToolArgs
+	fieldToolInput
+)
+
+// deltaField returns the held field of the delta member key.
+func deltaField(key string) (heldField, bool) {
+	switch key {
+	case "reasoning":
+		return fieldReasoning, true
+	case "reasoning_content":
+		return fieldReasoningContent, true
+	case "content":
+		return fieldContent, true
+	case "refusal":
+		return fieldRefusal, true
+	}
+	return 0, false
 }
 
-// pathStep is one step from a choice to a streamed text field: an object key,
-// or an array element with the index that identifies it across chunks.
-type pathStep struct {
-	key string
-	// top marks a field of the choice itself and not of its delta.
-	top bool
-	// element marks an array element; index identifies it, and hasIndex tells
-	// whether the upstream sent it as the element's "index" member.
-	element  bool
-	index    int
-	hasIndex bool
+// laneID names one held field of a choice. tool is the index of the tool call
+// for its arguments or input, and 0 otherwise.
+type laneID struct {
+	field heldField
+	tool  int
 }
 
-// chatLane is one text field of a choice that arrives in pieces.
-type chatLane struct {
-	textLane
-	path []pathStep
+// state is the initial state of the lane of a field.
+func (id laneID) state() textLane {
+	switch id.field {
+	case fieldContent, fieldText:
+		return textLane{auto: true, prose: true}
+	case fieldFunctionArgs, fieldToolArgs:
+		return textLane{args: true, norm: true}
+	case fieldToolInput:
+		return textLane{auto: true}
+	}
+	return textLane{}
 }
 
 // toolCallCarry holds the header of one tool call of a choice. Later fragments
-// must repeat the same id and name or omit them.
+// must repeat the same id, type and name or omit them.
 type toolCallCarry struct {
 	id   string
 	name string
+	// kind is "function" or "custom", the member that carries the call.
+	kind string
 }
 
 // choiceFormat is the detected format of a streaming choice's content field.
@@ -137,8 +156,8 @@ const (
 
 // choiceCarry holds the state of one choice of a stream.
 type choiceCarry struct {
-	// lanes holds the hold-back state per streamed text field.
-	lanes map[string]*chatLane
+	// lanes holds the hold-back state per held text field.
+	lanes map[laneID]*textLane
 	// format is set on the first delta with content and never changes.
 	format choiceFormat
 	// roleSent tracks whether the role has already been emitted.
@@ -148,8 +167,8 @@ type choiceCarry struct {
 	finished bool
 	// toolCalls holds the header per tool-call index.
 	toolCalls map[int]*toolCallCarry
-	// sawToolCall is true after at least one fully-validated tool-call element
-	// has been processed for this choice.
+	// sawToolCall is true after at least one fully-validated tool call or
+	// function call has been processed for this choice.
 	sawToolCall bool
 }
 
@@ -159,11 +178,12 @@ type choiceCarry struct {
 // that is, as soon as the held bytes cannot be the start of an issued
 // pseudonym.
 //
-// Every event is passed on with all of its fields. Strings are restored: those
-// that are complete values as a whole, and those of a delta, or the text of a
-// completion choice, as pieces of a field, each with its own hold-back.
-// Identifiers in a delta (role, type, id, name) and signed or binary data are
-// complete values.
+// Every event is passed on with all of its fields. Text is held back only in the
+// fields that arrive in pieces: content, refusal, reasoning, reasoning_content,
+// the text of a completion choice, tool call arguments, custom tool input and
+// the arguments of a legacy function call. What a field holds stays until the
+// field continues or its choice ends. Every other string is restored as a
+// complete value within its event.
 //
 // A pseudonym-shaped string that was not issued for this request is passed on
 // unchanged. A field that ends in a truncated issued pseudonym, an event that
@@ -186,8 +206,8 @@ type StreamRestorer struct {
 	// creation time.
 	chunkID string
 	created int64
-	// envelope holds the restored top-level fields of the last event with
-	// choices, for the events the restorer has to add.
+	// envelope holds the restored id, object, created and system_fingerprint of
+	// the last event with choices, for the events the restorer has to add.
 	envelope map[string]jsonx.RawMessage
 	// choices maps choice index to per-choice state.
 	choices map[int]*choiceCarry
@@ -200,13 +220,8 @@ type StreamRestorer struct {
 	// sortedPseudonyms is a sorted snapshot of all known pseudonyms, taken at
 	// construction time, for the binary search of longestPseudonymPrefixSuffix.
 	sortedPseudonyms []string
-	// totalCarryBytes is the sum of carry lengths across all lanes.
-	// Used to enforce maxPIIStreamBytes.
-	totalCarryBytes int
 	// totalToolCalls is the count of distinct tool calls across all choices.
 	totalToolCalls int
-	// totalLanes is the count of lanes across all choices.
-	totalLanes int
 }
 
 // NewStreamRestorer creates a StreamRestorer for a single proxy request.
@@ -263,7 +278,8 @@ func makeSortedPseudonyms(pseudonyms []string) []string {
 //     the aborted state and returns errStreamAborted. On error the caller must
 //     stop emitting; no further content is safe.
 //   - A truncated issued pseudonym at the end of a field → errCarryNotEmpty.
-//   - An error object of the upstream → ErrUpstreamStream.
+//   - An error of the upstream, or an event that is not JSON →
+//     ErrUpstreamStream.
 //   - Any Push after terminal or aborted → errStreamTerminated / errStreamAborted.
 func (s *StreamRestorer) Push(line []byte) (out [][]byte, terminal bool, err error) {
 	if s.aborted {
@@ -328,7 +344,7 @@ func (s *StreamRestorer) Push(line []byte) (out [][]byte, terminal bool, err err
 func (s *StreamRestorer) handleDone() ([][]byte, error) {
 	var out [][]byte
 	for _, idx := range sortedChoiceKeys(s.choices) {
-		lines, err := s.flushLanes(idx, s.choices[idx], func(string) bool { return true })
+		lines, err := s.flushChoice(idx, s.choices[idx])
 		if err != nil {
 			return nil, err
 		}
@@ -349,9 +365,12 @@ func (s *StreamRestorer) handleDone() ([][]byte, error) {
 func (s *StreamRestorer) handleEvent(payload []byte) ([][]byte, error) {
 	var doc map[string]jsonx.RawMessage
 	if err := jsonx.Unmarshal(payload, &doc); err != nil || doc == nil {
+		if !jsonx.Valid(payload) {
+			return nil, ErrUpstreamStream
+		}
 		return nil, errStreamAborted
 	}
-	if raw, ok := doc["error"]; ok && !isNull(bytes.TrimSpace(raw)) {
+	if raw, ok := doc["error"]; ok && !isEmptyValue(raw) {
 		return nil, ErrUpstreamStream
 	}
 
@@ -384,7 +403,12 @@ func (s *StreamRestorer) handleEvent(payload []byte) ([][]byte, error) {
 	}
 
 	if len(choices) > 0 {
-		s.envelope = doc
+		s.envelope = make(map[string]jsonx.RawMessage)
+		for _, key := range []string{"id", "object", "created", "system_fingerprint"} {
+			if raw, ok := doc[key]; ok && len(raw) <= maxEnvelopeValueLen {
+				s.envelope[key] = raw
+			}
+		}
 	}
 	// An event of which every piece of text is held back says nothing yet.
 	if ev.held && !ev.other {
@@ -422,8 +446,6 @@ type choiceEvent struct {
 	cc  *choiceCarry
 	// final is true when the event finishes the choice: nothing is held back.
 	final bool
-	// touched holds the lanes this event adds text to.
-	touched map[string]bool
 }
 
 // handleChoice restores one choice of an event.
@@ -448,7 +470,7 @@ func (s *StreamRestorer) handleChoice(ev *streamEvent, raw jsonx.RawMessage) (js
 		if len(s.choices) >= maxStreamChoices {
 			return nil, errStreamAborted
 		}
-		cc = &choiceCarry{lanes: make(map[string]*chatLane)}
+		cc = &choiceCarry{lanes: make(map[laneID]*textLane)}
 		s.choices[idx] = cc
 	}
 
@@ -466,7 +488,7 @@ func (s *StreamRestorer) handleChoice(ev *streamEvent, raw jsonx.RawMessage) (js
 		return nil, err
 	}
 
-	work := &choiceEvent{idx: idx, cc: cc, final: finish != "", touched: make(map[string]bool)}
+	work := &choiceEvent{idx: idx, cc: cc, final: finish != ""}
 	for _, key := range sortedMembers(choice) {
 		switch key {
 		case "index":
@@ -486,10 +508,10 @@ func (s *StreamRestorer) handleChoice(ev *streamEvent, raw jsonx.RawMessage) (js
 			}
 			choice[key] = encoded
 		case "text":
-			if isNull(choice[key]) {
+			if !isJSONString(choice[key]) {
 				continue
 			}
-			restored, keep, err := s.pushField(ev, work, choice[key], []pathStep{{key: key, top: true}})
+			restored, keep, err := s.pushField(ev, work, laneID{field: fieldText}, choice[key])
 			if err != nil {
 				return nil, err
 			}
@@ -511,22 +533,14 @@ func (s *StreamRestorer) handleChoice(ev *streamEvent, raw jsonx.RawMessage) (js
 		}
 	}
 
-	// Text held by other fields of this choice goes out before this event: all
-	// of it when the choice ends, otherwise once the upstream moved on to
-	// another field. A held "PII_" stays, it may still be completed.
-	if work.final || len(work.touched) > 0 {
-		lines, err := s.flushLanes(idx, cc, func(key string) bool {
-			if work.touched[key] {
-				return false
-			}
-			return work.final || !cc.lanes[key].truncated(s.sortedPseudonyms)
-		})
+	// What other fields of a choice still hold goes out before the event that
+	// ends it.
+	if work.final {
+		lines, err := s.flushChoice(idx, cc)
 		if err != nil {
 			return nil, err
 		}
 		ev.before = append(ev.before, lines...)
-	}
-	if work.final {
 		cc.finished = true
 	}
 
@@ -540,42 +554,26 @@ func (s *StreamRestorer) handleChoice(ev *streamEvent, raw jsonx.RawMessage) (js
 // checkDelta rejects a choice that breaks the protocol, before anything of it is
 // processed. It also locks the content format of the choice.
 func (s *StreamRestorer) checkDelta(cc *choiceCarry, choice, delta map[string]jsonx.RawMessage, finish string) error {
-	// The legacy singular delta.function_call is not supported.
-	if _, ok := delta["function_call"]; ok {
-		return errStreamAborted
-	}
-
 	// A chunk carries at most one of delta.content, delta.refusal and the text
-	// of a completion choice, and none of them next to tool calls. Empty strings
-	// carry nothing.
-	var content, refusal, text string
-	var err error
-	if content, err = optionalString(delta["content"]); err != nil {
-		return errStreamAborted
-	}
-	if refusal, err = optionalString(delta["refusal"]); err != nil {
-		return errStreamAborted
-	}
-	if text, err = optionalString(choice["text"]); err != nil {
-		return errStreamAborted
-	}
+	// of a completion choice, and none of them next to tool calls. Empty
+	// strings and values that are no strings carry no text.
 	active := 0
 	format := formatUnknown
 	for _, f := range []struct {
-		value  string
+		raw    jsonx.RawMessage
 		format choiceFormat
-	}{{content, formatChat}, {refusal, formatRefusal}, {text, formatCompletion}} {
-		if f.value != "" {
+	}{{delta["content"], formatChat}, {delta["refusal"], formatRefusal}, {choice["text"], formatCompletion}} {
+		if t := bytes.TrimSpace(f.raw); len(t) > 2 && t[0] == '"' {
 			active++
 			format = f.format
 		}
 	}
-	_, hasToolCalls := delta["tool_calls"]
+	hasCalls := !isEmptyValue(delta["tool_calls"]) || !isEmptyValue(delta["function_call"])
 	switch {
 	case active > 1,
-		hasToolCalls && active > 0,
-		cc.finished && (active > 0 || hasToolCalls),
-		hasToolCalls && cc.format != formatUnknown && cc.format != formatChat,
+		hasCalls && active > 0,
+		cc.finished && (active > 0 || hasCalls),
+		hasCalls && cc.format != formatUnknown && cc.format != formatChat,
 		active > 0 && cc.format != formatUnknown && cc.format != format:
 		return errStreamAborted
 	}
@@ -583,24 +581,10 @@ func (s *StreamRestorer) checkDelta(cc *choiceCarry, choice, delta map[string]js
 		cc.format = format
 	}
 
-	// A pseudonym lies within one field: content and tool arguments must not
-	// take over while the other holds the start of one.
-	for _, lane := range cc.lanes {
-		isToolLane := lane.path[0].key == "tool_calls"
-		if (hasToolCalls && !isToolLane || active > 0 && isToolLane) && lane.truncated(s.sortedPseudonyms) {
-			return errStreamAborted
-		}
-	}
-
-	if finish != "" {
-		// A second finish_reason is a violation. "tool_calls" needs at least one
-		// validated tool call: an adapter that drops the calls of its upstream
-		// must not announce them.
-		// A finish_reason that holds an issued pseudonym is no reason at all.
-		if cc.finished || finish == "tool_calls" && !cc.sawToolCall && !hasToolCalls ||
-			s.filter.restoreText(finish) != finish {
-			return errStreamAborted
-		}
+	// A second finish_reason is a violation, and one that holds an issued
+	// pseudonym is no reason at all.
+	if finish != "" && (cc.finished || s.filter.restoreText(finish) != finish) {
+		return errStreamAborted
 	}
 	return nil
 }
@@ -609,26 +593,11 @@ func (s *StreamRestorer) checkDelta(cc *choiceCarry, choice, delta map[string]js
 func (s *StreamRestorer) restoreDelta(ev *streamEvent, work *choiceEvent, delta map[string]jsonx.RawMessage) error {
 	for _, key := range sortedMembers(delta) {
 		raw := delta[key]
-		if isNull(raw) && key != "tool_calls" {
+		if isNull(raw) {
 			continue
 		}
-		switch key {
-		case "role":
-			// The only role of a response; the upstream value is never echoed.
-			delta[key] = jsonx.RawMessage(`"assistant"`)
-			work.cc.roleSent = true
-		case "tool_calls":
-			calls, err := s.restoreToolCalls(ev, work, raw)
-			if err != nil {
-				return err
-			}
-			delta[key] = calls
-			if !work.cc.roleSent {
-				delta["role"] = jsonx.RawMessage(`"assistant"`)
-				work.cc.roleSent = true
-			}
-		default:
-			restored, keep, err := s.restoreStreamed(ev, work, raw, []pathStep{{key: key}}, 0)
+		if field, held := deltaField(key); held && isJSONString(raw) {
+			restored, keep, err := s.pushField(ev, work, laneID{field: field}, raw)
 			if err != nil {
 				return err
 			}
@@ -637,145 +606,48 @@ func (s *StreamRestorer) restoreDelta(ev *streamEvent, work *choiceEvent, delta 
 				continue
 			}
 			delta[key] = restored
+			continue
 		}
+		var restored jsonx.RawMessage
+		var err error
+		switch {
+		case key == "role":
+			// The only role of a response; the upstream value is never echoed.
+			restored = jsonx.RawMessage(`"assistant"`)
+			work.cc.roleSent = true
+		case key == "tool_calls" && !isEmptyValue(raw):
+			restored, err = s.restoreToolCalls(ev, work, raw)
+		case key == "function_call" && !isEmptyValue(raw):
+			restored, err = s.restoreFunctionCall(ev, work, raw)
+		default:
+			restored, err = s.restoreValue(raw, key)
+		}
+		if err != nil {
+			return err
+		}
+		delta[key] = restored
+	}
+	if !work.cc.roleSent && (!isEmptyValue(delta["tool_calls"]) || !isEmptyValue(delta["function_call"])) {
+		delta["role"] = jsonx.RawMessage(`"assistant"`)
+		work.cc.roleSent = true
 	}
 	return nil
 }
 
-// wholeDeltaKey reports whether the string under key in a delta is a complete
-// value and not a piece of a text.
-func wholeDeltaKey(key string) bool {
-	switch key {
-	case "role", "type", "id", "name", "format", "data", "encrypted_content":
-		return true
-	}
-	return strings.Contains(key, "signature")
-}
-
-// restoreStreamed restores a value inside a delta, whose strings are pieces of a
-// text. keep is false for a string that is held back completely.
-func (s *StreamRestorer) restoreStreamed(ev *streamEvent, work *choiceEvent, raw jsonx.RawMessage, path []pathStep, depth int) (out jsonx.RawMessage, keep bool, err error) {
-	if depth > maxScanDepth {
-		return nil, false, errStreamAborted
-	}
-	t := bytes.TrimSpace(raw)
-	if len(t) == 0 {
-		return raw, true, nil
-	}
-	last := path[len(path)-1]
-	switch t[0] {
-	case '"':
-		if !last.element && wholeDeltaKey(last.key) {
-			out, err = s.restoreValue(raw, last.key)
-			return out, true, err
-		}
-		return s.pushField(ev, work, raw, path)
-	case '{':
-		var obj map[string]jsonx.RawMessage
-		if err := jsonx.Unmarshal(raw, &obj); err != nil {
-			return nil, false, errStreamAborted
-		}
-		for _, key := range sortedMembers(obj) {
-			child, keep, err := s.restoreStreamed(ev, work, obj[key], append(slices.Clip(path), pathStep{key: key}), depth+1)
-			if err != nil {
-				return nil, false, err
-			}
-			if !keep {
-				delete(obj, key)
-				continue
-			}
-			obj[key] = child
-		}
-		out, err = jsonx.Marshal(obj)
-	case '[':
-		var arr []jsonx.RawMessage
-		if err := jsonx.Unmarshal(raw, &arr); err != nil {
-			return nil, false, errStreamAborted
-		}
-		for i, element := range arr {
-			step := pathStep{element: true, index: i}
-			var id struct {
-				Index *int `json:"index"`
-			}
-			if jsonx.Unmarshal(element, &id) == nil && id.Index != nil {
-				step.index, step.hasIndex = *id.Index, true
-			}
-			child, keep, err := s.restoreStreamed(ev, work, element, append(slices.Clip(path), step), depth+1)
-			if err != nil {
-				return nil, false, err
-			}
-			if !keep {
-				child = jsonx.RawMessage(`""`)
-			}
-			arr[i] = child
-		}
-		out, err = jsonx.Marshal(arr)
-	default:
-		return raw, true, nil
-	}
-	if err != nil {
-		return nil, false, errStreamAborted
-	}
-	return out, true, nil
-}
-
-// laneKey names the lane of a path.
-func laneKey(path []pathStep) string {
-	var b strings.Builder
-	for _, step := range path {
-		if step.element {
-			b.WriteString("#" + strconv.Itoa(step.index))
-			continue
-		}
-		if step.top {
-			b.WriteByte('^')
-		}
-		b.WriteString("." + strconv.Quote(step.key))
-	}
-	return strings.TrimPrefix(b.String(), ".")
-}
-
-// lane returns the lane of path, creating it with state on first use.
-func (s *StreamRestorer) lane(cc *choiceCarry, path []pathStep, state textLane) (string, *chatLane, error) {
-	key := laneKey(path)
-	if l, ok := cc.lanes[key]; ok {
-		return key, l, nil
-	}
-	if s.totalLanes >= maxStreamLanes {
-		return "", nil, errStreamAborted
-	}
-	s.totalLanes++
-	l := &chatLane{textLane: state, path: path}
-	cc.lanes[key] = l
-	return key, l, nil
-}
-
-// laneState is the initial state of the lane of a text field.
-func laneState(path []pathStep) textLane {
-	switch path[len(path)-1].key {
-	case "arguments", "partial_json":
-		return textLane{args: true, norm: true}
-	case "content", "text":
-		return textLane{auto: true, prose: true}
-	}
-	return textLane{}
-}
-
-// pushField adds a piece of text to the lane of path and returns what is safe to
-// emit. keep is false when the piece is held back completely.
-func (s *StreamRestorer) pushField(ev *streamEvent, work *choiceEvent, raw jsonx.RawMessage, path []pathStep) (out jsonx.RawMessage, keep bool, err error) {
+// pushField adds a piece of text, a JSON string, to the lane of a field and
+// returns what is safe to emit. keep is false when the piece is held back
+// completely.
+func (s *StreamRestorer) pushField(ev *streamEvent, work *choiceEvent, id laneID, raw jsonx.RawMessage) (out jsonx.RawMessage, keep bool, err error) {
 	var frag string
 	if err := jsonx.Unmarshal(raw, &frag); err != nil {
 		return nil, false, errStreamAborted
 	}
-	key, l, err := s.lane(work.cc, path, laneState(path))
-	if err != nil {
-		return nil, false, err
+	l, ok := work.cc.lanes[id]
+	if !ok {
+		state := id.state()
+		l = &state
+		work.cc.lanes[id] = l
 	}
-	if frag != "" {
-		work.touched[key] = true
-	}
-	before := len(l.carry)
 	l.add(frag)
 	var text string
 	if work.final {
@@ -784,10 +656,6 @@ func (s *StreamRestorer) pushField(ev *streamEvent, work *choiceEvent, raw jsonx
 		}
 	} else {
 		text = l.release(s.filter, s.longestPseudonymPrefixSuffix(l.carry))
-	}
-	s.totalCarryBytes += len(l.carry) - before
-	if s.totalCarryBytes > maxPIIStreamBytes {
-		return nil, false, errStreamAborted
 	}
 	if text == "" && frag != "" {
 		ev.held = true
@@ -800,18 +668,56 @@ func (s *StreamRestorer) pushField(ev *streamEvent, work *choiceEvent, raw jsonx
 	return out, true, nil
 }
 
-// restoreToolCalls validates every element of a delta.tool_calls array and then
-// restores it. Arguments are JSON text and arrive in pieces; every other string
-// is a complete value.
-func (s *StreamRestorer) restoreToolCalls(ev *streamEvent, work *choiceEvent, raw jsonx.RawMessage) (jsonx.RawMessage, error) {
-	cc := work.cc
-	// null, a value that is not an array and an empty array are violations: the
-	// key announces tool calls.
-	var elements []map[string]jsonx.RawMessage
-	if t := bytes.TrimSpace(raw); len(t) == 0 || t[0] != '[' {
+// restoreFunctionCall restores a legacy delta.function_call. Its arguments are
+// JSON text and arrive in pieces.
+func (s *StreamRestorer) restoreFunctionCall(ev *streamEvent, work *choiceEvent, raw jsonx.RawMessage) (jsonx.RawMessage, error) {
+	var fn map[string]jsonx.RawMessage
+	if err := jsonx.Unmarshal(raw, &fn); err != nil || fn == nil {
 		return nil, errStreamAborted
 	}
-	if err := jsonx.Unmarshal(raw, &elements); err != nil || len(elements) == 0 {
+	if name, ok := fn["name"]; ok && !isNull(name) {
+		v, err := optionalString(name)
+		if err != nil || !s.validIdentifier(v, maxToolNameLen, toolNameCharsetRe) {
+			return nil, errStreamAborted
+		}
+	}
+	work.cc.sawToolCall = true
+	for _, key := range sortedMembers(fn) {
+		var restored jsonx.RawMessage
+		var err error
+		if key == "arguments" {
+			if !isJSONString(fn[key]) {
+				return nil, errStreamAborted
+			}
+			var keep bool
+			restored, keep, err = s.pushField(ev, work, laneID{field: fieldFunctionArgs}, fn[key])
+			if err == nil && !keep {
+				restored = jsonx.RawMessage(`""`)
+			}
+			ev.other = ev.other || keep || fn["name"] != nil
+		} else {
+			restored, err = s.restoreValue(fn[key], key)
+			ev.other = true
+		}
+		if err != nil {
+			return nil, err
+		}
+		fn[key] = restored
+	}
+	out, err := jsonx.Marshal(fn)
+	if err != nil {
+		return nil, errStreamAborted
+	}
+	return out, nil
+}
+
+// restoreToolCalls validates every element of a delta.tool_calls array and then
+// restores it. Function arguments and custom tool input arrive in pieces; every
+// other string is a complete value.
+func (s *StreamRestorer) restoreToolCalls(ev *streamEvent, work *choiceEvent, raw jsonx.RawMessage) (jsonx.RawMessage, error) {
+	cc := work.cc
+	var elements []map[string]jsonx.RawMessage
+	if err := jsonx.Unmarshal(raw, &elements); err != nil {
 		return nil, errStreamAborted
 	}
 	if cc.toolCalls == nil {
@@ -819,8 +725,12 @@ func (s *StreamRestorer) restoreToolCalls(ev *streamEvent, work *choiceEvent, ra
 	}
 
 	type call struct {
-		index    int
-		function map[string]jsonx.RawMessage
+		index int
+		// member is "function" or "custom", body its value, and piece the
+		// member of body that arrives in pieces.
+		member, piece string
+		body          map[string]jsonx.RawMessage
+		field         heldField
 	}
 	calls := make([]call, len(elements))
 	seen := make(map[int]struct{}, len(elements))
@@ -838,27 +748,42 @@ func (s *StreamRestorer) restoreToolCalls(ev *streamEvent, work *choiceEvent, ra
 			return nil, errStreamAborted
 		}
 		seen[index] = struct{}{}
-		calls[i].index = index
+
+		tc, known := cc.toolCalls[index]
+		kind := ""
+		switch {
+		case known:
+			kind = tc.kind
+		case header.Type != nil:
+			kind = *header.Type
+		}
+		c := call{index: index, member: kind, piece: "arguments", field: fieldToolArgs}
+		switch kind {
+		case "function":
+		case "custom":
+			c.piece, c.field = "input", fieldToolInput
+		default:
+			return nil, errStreamAborted
+		}
 
 		var name *string
-		if header.Function != nil {
+		if body, ok := element[c.member]; ok && !isNull(body) {
 			var fn rawToolCallFunction
-			if jsonx.Unmarshal(*header.Function, &fn) != nil || jsonx.Unmarshal(*header.Function, &calls[i].function) != nil {
+			if jsonx.Unmarshal(body, &fn) != nil || jsonx.Unmarshal(body, &c.body) != nil {
 				return nil, errStreamAborted
 			}
 			name = fn.Name
 		}
-		// Arguments, when present, must be a string.
-		if args, ok := calls[i].function["arguments"]; ok {
-			if t := bytes.TrimSpace(args); len(t) < 2 || t[0] != '"' {
-				return nil, errStreamAborted
-			}
+		// The piecewise member, when present, must be a string.
+		if piece, ok := c.body[c.piece]; ok && !isJSONString(piece) {
+			return nil, errStreamAborted
 		}
+		calls[i] = c
 
-		if tc, ok := cc.toolCalls[index]; ok {
+		if known {
 			// A later fragment omits id, type and name or repeats them.
 			if header.ID != nil && (*header.ID == "" || *header.ID != tc.id) ||
-				header.Type != nil && *header.Type != "function" ||
+				header.Type != nil && *header.Type != tc.kind ||
 				name != nil && (*name == "" || *name != tc.name) {
 				return nil, errStreamAborted
 			}
@@ -867,32 +792,20 @@ func (s *StreamRestorer) restoreToolCalls(ev *streamEvent, work *choiceEvent, ra
 		if s.totalToolCalls >= maxToolCallsTotal {
 			return nil, errStreamAborted
 		}
-		if header.ID == nil || header.Type == nil || *header.Type != "function" || name == nil {
-			return nil, errStreamAborted
-		}
-		if !s.validIdentifier(*header.ID, maxToolIDLen, toolIDCharsetRe) ||
+		if header.ID == nil || name == nil ||
+			!s.validIdentifier(*header.ID, maxToolIDLen, toolIDCharsetRe) ||
 			!s.validIdentifier(*name, maxToolNameLen, toolNameCharsetRe) {
 			return nil, errStreamAborted
 		}
-		cc.toolCalls[index] = &toolCallCarry{id: *header.ID, name: *name}
+		cc.toolCalls[index] = &toolCallCarry{id: *header.ID, name: *name, kind: kind}
 		s.totalToolCalls++
 	}
 
-	// Arguments of another call must not take over while a call of this choice
-	// holds the start of a pseudonym.
-	for _, lane := range cc.lanes {
-		if lane.path[0].key != "tool_calls" {
-			continue
-		}
-		if _, here := seen[lane.path[1].index]; !here && lane.truncated(s.sortedPseudonyms) {
-			return nil, errStreamAborted
-		}
-	}
-
 	for i, element := range elements {
+		c := calls[i]
 		cc.sawToolCall = true
 		for _, key := range sortedMembers(element) {
-			if key == "function" && calls[i].function != nil {
+			if key == c.member && c.body != nil {
 				continue
 			}
 			restored, err := s.restoreValue(element[key], key)
@@ -901,44 +814,37 @@ func (s *StreamRestorer) restoreToolCalls(ev *streamEvent, work *choiceEvent, ra
 			}
 			element[key] = restored
 		}
-		fn := calls[i].function
-		if fn == nil {
+		if c.body == nil {
 			ev.other = true
 			continue
 		}
-		for _, key := range sortedMembers(fn) {
-			if key == "arguments" {
-				path := []pathStep{
-					{key: "tool_calls"},
-					{element: true, index: calls[i].index, hasIndex: true},
-					{key: "function"},
-					{key: key},
-				}
-				restored, keep, err := s.pushField(ev, work, fn[key], path)
+		for _, key := range sortedMembers(c.body) {
+			if key == c.piece {
+				restored, keep, err := s.pushField(ev, work, laneID{field: c.field, tool: c.index}, c.body[key])
 				if err != nil {
 					return nil, err
 				}
 				if !keep {
-					// The arguments stay present, so a header chunk is complete.
+					// The member stays present, so a header chunk is complete.
 					restored = jsonx.RawMessage(`""`)
 				}
 				if keep || element["id"] != nil {
 					ev.other = true
 				}
-				fn[key] = restored
+				c.body[key] = restored
 				continue
 			}
-			restored, err := s.restoreValue(fn[key], key)
+			restored, err := s.restoreValue(c.body[key], key)
 			if err != nil {
 				return nil, err
 			}
-			fn[key] = restored
+			c.body[key] = restored
 		}
-		encoded, err := jsonx.Marshal(fn)
+		encoded, err := jsonx.Marshal(c.body)
 		if err != nil {
 			return nil, errStreamAborted
 		}
-		element["function"] = encoded
+		element[c.member] = encoded
 	}
 	out, err := jsonx.Marshal(elements)
 	if err != nil {
@@ -949,7 +855,8 @@ func (s *StreamRestorer) restoreToolCalls(ev *streamEvent, work *choiceEvent, ra
 
 // validIdentifier checks a tool call id or function name: bounded, of the
 // expected characters and free of the pseudonyms of this request. A complete
-// pseudonym shape that was not issued is accepted, any other "PII_" is not.
+// pseudonym shape that was not issued is accepted, in either case of its hex
+// digits; any other "PII_" is not.
 func (s *StreamRestorer) validIdentifier(v string, maxLen int, charset *regexp.Regexp) bool {
 	if v == "" || len(v) > maxLen || !charset.MatchString(v) {
 		return false
@@ -957,12 +864,12 @@ func (s *StreamRestorer) validIdentifier(v string, maxLen int, charset *regexp.R
 	if !strings.Contains(v, pseudonymMarker) {
 		return true
 	}
-	return isCanonicalPseudonym(v) && s.filter.restoreText(v) == v
+	return nativeCanonicalRe.MatchString(v) && s.filter.restoreText(v) == v
 }
 
 // restoreValue restores the strings of a complete JSON value.
 func (s *StreamRestorer) restoreValue(raw jsonx.RawMessage, key string) (jsonx.RawMessage, error) {
-	if !bytes.Contains(raw, []byte(pseudonymMarker)) && !bytes.Contains(raw, []byte(`\u`)) {
+	if len(s.filter.rev) == 0 || !bytes.Contains(raw, []byte(pseudonymMarker)) && !bytes.Contains(raw, []byte(`\u`)) {
 		return raw, nil
 	}
 	lastKey := key
@@ -983,72 +890,97 @@ func (s *StreamRestorer) restoreValue(raw jsonx.RawMessage, key string) (jsonx.R
 	return jsonx.RawMessage(out), nil
 }
 
-// flushLanes releases the lanes of choice idx that match, in key order, and
-// returns one event per lane that still held text.
-func (s *StreamRestorer) flushLanes(idx int, cc *choiceCarry, match func(key string) bool) ([][]byte, error) {
-	keys := make([]string, 0, len(cc.lanes))
-	for key, l := range cc.lanes {
-		if len(l.carry)+len(l.pend) > 0 && match(key) {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	var out [][]byte
-	for _, key := range keys {
-		l := cc.lanes[key]
-		before := len(l.carry)
-		text, err := l.flush(s.filter, s.sortedPseudonyms)
-		if err != nil {
-			return nil, err
-		}
-		s.totalCarryBytes -= before
-		if text == "" {
-			continue
-		}
-		line, err := s.buildLaneEvent(idx, l.path, text)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, line, nil)
-	}
-	return out, nil
+// flushedDelta and the types below are the event that carries what a choice
+// still held.
+type flushedDelta struct {
+	Reasoning        string            `json:"reasoning,omitempty"`
+	ReasoningContent string            `json:"reasoning_content,omitempty"`
+	Content          string            `json:"content,omitempty"`
+	Refusal          string            `json:"refusal,omitempty"`
+	FunctionCall     *flushedArguments `json:"function_call,omitempty"`
+	ToolCalls        []flushedToolCall `json:"tool_calls,omitempty"`
 }
 
-// buildLaneEvent builds an event that carries text for the field at path of
-// choice idx.
-func (s *StreamRestorer) buildLaneEvent(idx int, path []pathStep, text string) ([]byte, error) {
-	var value any = text
-	for i := len(path) - 1; i >= 0; i-- {
-		step := path[i]
-		if !step.element {
-			value = map[string]any{step.key: value}
-			continue
+type flushedArguments struct {
+	Arguments string `json:"arguments"`
+}
+
+type flushedInput struct {
+	Input string `json:"input"`
+}
+
+type flushedToolCall struct {
+	Index    int               `json:"index"`
+	Function *flushedArguments `json:"function,omitempty"`
+	Custom   *flushedInput     `json:"custom,omitempty"`
+}
+
+type flushedChoice struct {
+	Index        int           `json:"index"`
+	Delta        *flushedDelta `json:"delta,omitempty"`
+	Text         string        `json:"text,omitempty"`
+	FinishReason *string       `json:"finish_reason"`
+}
+
+// flushChoice releases what the lanes of choice idx hold, as one event with the
+// basic envelope fields only. It returns no lines when nothing is held.
+func (s *StreamRestorer) flushChoice(idx int, cc *choiceCarry) ([][]byte, error) {
+	ids := make([]laneID, 0, len(cc.lanes))
+	for id, l := range cc.lanes {
+		if len(l.carry)+len(l.pend) > 0 {
+			ids = append(ids, id)
 		}
-		if obj, ok := value.(map[string]any); ok && step.hasIndex {
-			obj["index"] = step.index
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	slices.SortFunc(ids, func(a, b laneID) int {
+		return cmp.Or(cmp.Compare(a.tool, b.tool), cmp.Compare(a.field, b.field))
+	})
+
+	choice := flushedChoice{Index: idx}
+	var delta flushedDelta
+	for _, id := range ids {
+		text, err := cc.lanes[id].flush(s.filter, s.sortedPseudonyms)
+		if err != nil {
+			return nil, err
 		}
-		value = []any{value}
+		switch id.field {
+		case fieldReasoning:
+			delta.Reasoning = text
+		case fieldReasoningContent:
+			delta.ReasoningContent = text
+		case fieldContent:
+			delta.Content = text
+		case fieldRefusal:
+			delta.Refusal = text
+		case fieldText:
+			choice.Text = text
+		case fieldFunctionArgs:
+			delta.FunctionCall = &flushedArguments{Arguments: text}
+		case fieldToolArgs:
+			delta.ToolCalls = append(delta.ToolCalls, flushedToolCall{Index: id.tool, Function: &flushedArguments{Arguments: text}})
+		case fieldToolInput:
+			delta.ToolCalls = append(delta.ToolCalls, flushedToolCall{Index: id.tool, Custom: &flushedInput{Input: text}})
+		}
 	}
-	// "any" is needed because the shape of the value follows the path, which
-	// the upstream chose.
-	choice := map[string]any{"index": idx, "finish_reason": nil}
-	if path[0].top {
-		choice["text"] = text
-	} else {
-		choice["delta"] = value
+	if cc.format != formatCompletion {
+		choice.Delta = &delta
 	}
-	encoded, err := jsonx.Marshal([]any{choice})
+	encoded, err := jsonx.Marshal([]flushedChoice{choice})
 	if err != nil {
 		return nil, errStreamAborted
 	}
-	doc := make(map[string]jsonx.RawMessage, len(s.envelope)+1)
-	for key, raw := range s.envelope {
-		if key != "usage" {
-			doc[key] = raw
-		}
+	doc := maps.Clone(s.envelope)
+	if doc == nil {
+		doc = make(map[string]jsonx.RawMessage)
 	}
 	doc["choices"] = encoded
-	return s.encodeEvent(doc)
+	line, err := s.encodeEvent(doc)
+	if err != nil {
+		return nil, err
+	}
+	return [][]byte{line, nil}, nil
 }
 
 // encodeEvent completes the envelope of an event and renders its data line.
@@ -1101,6 +1033,20 @@ func optionalString(raw jsonx.RawMessage) (string, error) {
 	return *s, nil
 }
 
+// isEmptyValue reports whether raw carries nothing: it is absent, null, false,
+// 0, an empty string, an empty array or an empty object.
+func isEmptyValue(raw jsonx.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	if len(t) >= 2 && (t[0] == '[' || t[0] == '{') {
+		return len(bytes.TrimSpace(t[1:len(t)-1])) == 0
+	}
+	switch string(t) {
+	case "", "null", "false", "0", `""`:
+		return true
+	}
+	return false
+}
+
 // sortedMembers returns the keys of m in order.
 func sortedMembers(m map[string]jsonx.RawMessage) []string {
 	keys := make([]string, 0, len(m))
@@ -1111,8 +1057,8 @@ func sortedMembers(m map[string]jsonx.RawMessage) []string {
 	return keys
 }
 
-// rawToolCallFunction is the typed representation of the function field inside
-// a tool_calls delta element.
+// rawToolCallFunction is the typed representation of the function or custom
+// member of a tool_calls delta element.
 type rawToolCallFunction struct {
 	Name *string `json:"name"`
 }
@@ -1120,10 +1066,9 @@ type rawToolCallFunction struct {
 // rawToolCall is the typed representation of the header of one element in
 // delta.tool_calls.
 type rawToolCall struct {
-	Index    *int              `json:"index"`
-	ID       *string           `json:"id"`
-	Type     *string           `json:"type"`
-	Function *jsonx.RawMessage `json:"function"`
+	Index *int    `json:"index"`
+	ID    *string `json:"id"`
+	Type  *string `json:"type"`
 }
 
 // longestPseudonymPrefixSuffix returns L: the length of the longest suffix of

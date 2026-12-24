@@ -117,7 +117,11 @@ func TestPIIStream_BreakerVerdict(t *testing.T) {
 		want   circuitbreaker.State
 	}{
 		{"filter: truncated pseudonym", func(p string) []string { return []string{fmt.Sprintf(chunk, p[:12]), "[DONE]"} }, circuitbreaker.Closed},
-		{"filter: unreadable event", func(string) []string { return []string{"{broken", "[DONE]"} }, circuitbreaker.Closed},
+		{"filter: refused event", func(string) []string { return []string{"[1]", "[DONE]"} }, circuitbreaker.Closed},
+		{"upstream: broken JSON", func(string) []string { return []string{"{broken", "[DONE]"} }, circuitbreaker.Open},
+		{"no error: empty error member", func(string) []string {
+			return []string{`{"id":"c","choices":[],"error":{}}`, `{"id":"c","choices":[],"error":false}`, "[DONE]"}
+		}, circuitbreaker.Closed},
 		{"upstream: error event", func(string) []string { return []string{`{"error":{"message":"overloaded"}}`} }, circuitbreaker.Open},
 		{"upstream: no end", func(string) []string { return []string{fmt.Sprintf(chunk, "half an ans")} }, circuitbreaker.Open},
 		{"trailing capital", func(string) []string { return []string{fmt.Sprintf(chunk, "use HTTP"), "[DONE]"} }, circuitbreaker.Closed},
@@ -161,5 +165,25 @@ func TestPIINativeStream_AbortLeavesBreakerClosed(t *testing.T) {
 	}
 	if state := rig.h.CircuitBreakers.Get("native-model").CurrentState(); state != circuitbreaker.Closed {
 		t.Errorf("breaker state = %v, want closed", state)
+	}
+}
+
+// TestPIINativeStream_BrokenJSONOpensBreaker sends a native event that is not
+// JSON.
+func TestPIINativeStream_BrokenJSONOpensBreaker(t *testing.T) {
+	t.Parallel()
+	rig := newNativeRig(t, "anthropic", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		sseWrite(w, "content_block_delta", `{broken`)
+	}))
+	rig.h.PIIEngine = newTestPIIEngine(t)
+	rig.h.CircuitBreakers = newTestCircuitBreakers(1)
+
+	_, _, body := rig.do(t, http.MethodPost, "/v1/messages", nativePIIMessagesBody(true), map[string]string{"x-api-key": rig.key})
+	if !strings.Contains(body, "response withheld by PII policy") {
+		t.Fatalf("stream was not ended: %q", body)
+	}
+	if state := rig.h.CircuitBreakers.Get("native-model").CurrentState(); state != circuitbreaker.Open {
+		t.Errorf("breaker state = %v, want open", state)
 	}
 }

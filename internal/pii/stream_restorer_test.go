@@ -862,18 +862,18 @@ func TestStreamRestorer_FormatSwitch_FailClosed(t *testing.T) {
 
 // ── Matrix 12: delta.function_call and delta.tool_calls → error ──────────────
 
-// TestStreamRestorer_FunctionCall_FailClosed verifies that delta.function_call
-// causes errStreamAborted.
-func TestStreamRestorer_FunctionCall_FailClosed(t *testing.T) {
+// TestStreamRestorer_FunctionCall_PassedOn verifies that a legacy
+// delta.function_call is passed on.
+func TestStreamRestorer_FunctionCall_PassedOn(t *testing.T) {
 	t.Parallel()
 
 	_, f := realPseudonym(t, "functioncall@example.com")
 	r := NewStreamRestorer(f, "gpt-4o")
 
 	line := `data: {"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"function_call":{"name":"search","arguments":""}},"finish_reason":null}]}`
-	_, _, err := r.Push([]byte(line))
-	if !errors.Is(err, errStreamAborted) {
-		t.Errorf("function_call: error = %v, want errStreamAborted", err)
+	out, _, err := r.Push([]byte(line))
+	if err != nil || !strings.Contains(outputStr(out), `"function_call":{"arguments":"","name":"search"}`) {
+		t.Errorf("function_call: output = %s, error = %v", outputStr(out), err)
 	}
 }
 
@@ -889,8 +889,8 @@ func TestStreamRestorer_ToolCalls_InvalidShape_FailClosed(t *testing.T) {
 		dataStr string
 	}{
 		{
-			name:    "empty tool_calls array",
-			dataStr: `data: {"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[]},"finish_reason":null}]}`,
+			name:    "tool_calls is no array",
+			dataStr: `data: {"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":"x"},"finish_reason":null}]}`,
 		},
 	}
 
@@ -1981,39 +1981,16 @@ func TestStreamRestorer_FinishReason_ValidValues(t *testing.T) {
 	}
 }
 
-// TestStreamRestorer_FinishReason_ToolCalls_FailClosed verifies that
-// finish_reason "tool_calls" and "function_call" are fail-closed. The Anthropic
-// adapter maps its tool_use stop_reason to finish_reason:"tool_calls" but drops
-// all tool_use content deltas (they are not text and cannot be PII-restored).
-// Without this guard, a tool-calling Anthropic stream would produce a response
-// with finish_reason:"tool_calls" but no tool_calls body — a contract violation.
-// Failing closed ensures tool-use streams are never forwarded through the
-// PII restorer regardless of whether the tool_calls delta was visible.
-func TestStreamRestorer_FinishReason_ToolCalls_FailClosed(t *testing.T) {
+// TestStreamRestorer_FinishReason_ToolCalls_PassedOn verifies that
+// finish_reason "tool_calls" is passed on also when no tool call was streamed.
+func TestStreamRestorer_FinishReason_ToolCalls_PassedOn(t *testing.T) {
 	t.Parallel()
 
-	// "tool_calls" without a tool call: the calls were lost on the way.
-	disallowedReasons := []string{"tool_calls"}
-
-	for _, reason := range disallowedReasons {
-		reason := reason
-		t.Run(reason, func(t *testing.T) {
-			t.Parallel()
-			_, f := realPseudonym(t, "toolcallfinish@example.com")
-			r := NewStreamRestorer(f, "gpt-4o")
-			lines := []string{
-				chatChunk(0, "hello"),
-				"",
-				finishChunk(0, reason),
-				"",
-				"data: [DONE]",
-				"",
-			}
-			_, err := pushLines(t, r, lines)
-			if !errors.Is(err, errStreamAborted) {
-				t.Errorf("finish_reason %q: error = %v, want errStreamAborted", reason, err)
-			}
-		})
+	_, f := realPseudonym(t, "toolcallfinish@example.com")
+	r := NewStreamRestorer(f, "gpt-4o")
+	out, err := pushLines(t, r, []string{chatChunk(0, "hello"), "", finishChunk(0, "tool_calls"), "", "data: [DONE]", ""})
+	if err != nil || !strings.Contains(out, `"finish_reason":"tool_calls"`) || !strings.Contains(out, "data: [DONE]") {
+		t.Errorf("output = %s, error = %v", out, err)
 	}
 }
 
@@ -2181,35 +2158,33 @@ func TestStreamRestorer_MaxStreamChoices_FailClosed(t *testing.T) {
 
 // ── FIX 5: tool_calls/function_call null key-presence ────────────────────────
 
-// TestStreamRestorer_ToolCallsNull_FailClosed verifies that a delta with
-// "tool_calls": null is rejected fail-closed. A typed unmarshal produces a nil
-// slice (indistinguishable from "field absent"), so the fix uses the raw key
-// map to detect the key regardless of its value.
-func TestStreamRestorer_ToolCallsNull_FailClosed(t *testing.T) {
+// TestStreamRestorer_ToolCallsNull_PassedOn verifies that a delta with
+// "tool_calls": null is passed on.
+func TestStreamRestorer_ToolCallsNull_PassedOn(t *testing.T) {
 	t.Parallel()
 
 	_, f := realPseudonym(t, "toolnull@example.com")
 	r := NewStreamRestorer(f, "gpt-4o")
 
 	line := `data: {"id":"tc1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":null},"finish_reason":null}]}`
-	_, _, err := r.Push([]byte(line))
-	if !errors.Is(err, errStreamAborted) {
-		t.Errorf("tool_calls:null: error = %v, want errStreamAborted", err)
+	out, _, err := r.Push([]byte(line))
+	if err != nil || !strings.Contains(outputStr(out), `"tool_calls":null`) {
+		t.Errorf("tool_calls:null: output = %s, error = %v", outputStr(out), err)
 	}
 }
 
-// TestStreamRestorer_FunctionCallNull_FailClosed verifies that a delta with
-// "function_call": null is rejected fail-closed (key-presence check).
-func TestStreamRestorer_FunctionCallNull_FailClosed(t *testing.T) {
+// TestStreamRestorer_FunctionCallNull_PassedOn verifies that a delta with
+// "function_call": null is passed on.
+func TestStreamRestorer_FunctionCallNull_PassedOn(t *testing.T) {
 	t.Parallel()
 
 	_, f := realPseudonym(t, "funcnull@example.com")
 	r := NewStreamRestorer(f, "gpt-4o")
 
 	line := `data: {"id":"fc1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"function_call":null},"finish_reason":null}]}`
-	_, _, err := r.Push([]byte(line))
-	if !errors.Is(err, errStreamAborted) {
-		t.Errorf("function_call:null: error = %v, want errStreamAborted", err)
+	out, _, err := r.Push([]byte(line))
+	if err != nil || !strings.Contains(outputStr(out), `"function_call":null`) {
+		t.Errorf("function_call:null: output = %s, error = %v", outputStr(out), err)
 	}
 }
 

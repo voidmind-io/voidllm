@@ -2308,6 +2308,9 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 			// (protocol violation, pseudonym that cannot be restored safely, size
 			// cap). A content-free error event is written and nothing more.
 			policyAborted := false
+			// upstreamBroken narrows policyAborted to a stream the restorer
+			// ended because the upstream sent an event that is not JSON.
+			upstreamBroken := false
 			// restoredBytes counts the raw upstream bytes fed to nativeRestorer.
 			restoredBytes := 0
 			// restorerTerminal is true when nativeRestorer emitted the terminal
@@ -2434,6 +2437,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 							slog.String("error", pushErr.Error()),
 						)
 						policyAborted = true
+						upstreamBroken = errors.Is(pushErr, pii.ErrUpstreamStream)
 						break plainScanLoop
 					}
 					if !writeNativeLines(w, outLines) {
@@ -2660,7 +2664,7 @@ func (p *ProxyHandler) handleStreamingResponse(c fiber.Ctx, resp *http.Response,
 
 			if breaker != nil && !plainAborted {
 				switch {
-				case terminalSeen && nativeKind == termFailed:
+				case terminalSeen && nativeKind == termFailed, upstreamBroken:
 					breaker.RecordFailure()
 				case terminalSeen && nativeKind == termIncomplete:
 					// The upstream answered normally but stopped early (for

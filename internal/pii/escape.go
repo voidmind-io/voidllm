@@ -110,7 +110,8 @@ func (v *textView) viewPos(pos int) int {
 
 // escapeAt reads the JSON escape sequence that starts at s[i], which is a
 // backslash. It returns the decoded character and the length of the sequence; a
-// length of 0 means that s[i:] does not start with a complete escape.
+// length of 0 means that s[i:] does not start with a complete escape. Half of a
+// surrogate pair stands for no character and reads as U+FFFD.
 func escapeAt(s string, i int) (r rune, size int) {
 	if i+1 >= len(s) {
 		return 0, 0
@@ -143,6 +144,7 @@ func escapeAt(s string, i int) (r rune, size int) {
 				}
 			}
 		}
+		return utf8.RuneError, 6
 	}
 	return 0, 0
 }
@@ -371,16 +373,17 @@ func newHitIndexes(hits []escapeHit, levels int) []hitIndex {
 }
 
 // inLiteralText reports whether the backslashes around the source offset pos
-// are literal characters and not escaping, as in a Windows path: the word
-// around pos, seen in view, holds a backslash that starts no escape sequence.
+// are literal characters and not escaping, as in a Windows path: the run of text
+// around pos, seen in view and bounded by spaces and quotes, holds a backslash
+// that starts no escape sequence.
 func inLiteralText(view *textView, pos int) bool {
 	s := view.text
 	p := min(view.viewPos(pos), len(s))
 	from, to := p, p
-	for from > 0 && p-from < invalidEscapeWindow && s[from-1] > ' ' {
+	for from > 0 && p-from < invalidEscapeWindow && s[from-1] > ' ' && s[from-1] != '"' {
 		from--
 	}
-	for to < len(s) && to-p < invalidEscapeWindow && s[to] > ' ' {
+	for to < len(s) && to-p < invalidEscapeWindow && s[to] > ' ' && s[to] != '"' {
 		to++
 	}
 	for i := from; i < to; i++ {
@@ -396,23 +399,34 @@ func inLiteralText(view *textView, pos int) bool {
 	return false
 }
 
+// cuts returns the unit of views[j] that a span starting or ending at pos would
+// cut in half. An escape of a control character, such as "\t" or "\n", does not
+// count where the backslash is literal text: those are the sequences a path can
+// hold by chance.
+func cuts(views []textView, j, pos int) (escapeUnit, bool) {
+	u, cut := views[j].unitAround(pos)
+	if cut && views[j].text[u.viewStart] < ' ' && inLiteralText(&views[j-1], pos) {
+		return escapeUnit{}, false
+	}
+	return u, cut
+}
+
 // alignHit moves the ends of h so that it cuts no escape sequence of a deeper
 // view in half. A cut means that h was found in text that is still escaped, such
 // as the "n" of "\n" read as the first letter of a word. When a deeper view
 // finds something in the same place, the sequence is not part of the value and
-// is left out; otherwise the whole sequence is taken in. Where the backslash is
-// a literal character there is no sequence to cut, and h stays as it is.
+// is left out; otherwise the whole sequence is taken in.
 func alignHit(h *escapeHit, views []textView, deeper []hitIndex) {
 	for j := h.level + 1; j < len(views); j++ {
 		explained := deeper[j].overlaps(h.start, h.end)
-		if u, cut := views[j].unitAround(h.start); cut && !inLiteralText(&views[j-1], h.start) {
+		if u, cut := cuts(views, j, h.start); cut {
 			if explained {
 				h.start = int(u.srcEnd)
 			} else {
 				h.start = int(u.srcStart)
 			}
 		}
-		if u, cut := views[j].unitAround(h.end); cut && !inLiteralText(&views[j-1], h.end) {
+		if u, cut := cuts(views, j, h.end); cut {
 			if explained {
 				h.end = int(u.srcStart)
 			} else {

@@ -48,8 +48,7 @@ type NativeStreamRestorer struct {
 	filter *Filter
 	format NativeFormat
 
-	lanes      map[string]*nativeLane
-	totalCarry int
+	lanes map[string]*nativeLane
 	// issued is the sorted snapshot of the pseudonyms of this request.
 	issued []string
 
@@ -124,6 +123,9 @@ func (s *NativeStreamRestorer) handleEvent(payload []byte) ([][]byte, bool, erro
 		return [][]byte{[]byte("data: [DONE]"), nil}, false, nil
 	}
 	if dup, err := hasDuplicateKeys(payload); err != nil || dup {
+		if !jsonx.Valid(payload) {
+			return nil, false, ErrUpstreamStream
+		}
 		return nil, false, errStreamAborted
 	}
 	var ev map[string]jsonx.RawMessage
@@ -261,27 +263,11 @@ func isPseudonymChar(v uint64) bool {
 }
 
 // push appends frag to the lane and returns the text that is safe to emit. Bytes
-// that could start a pseudonym stay in the carry.
-func (s *NativeStreamRestorer) push(l *nativeLane, frag string) (string, error) {
-	s.totalCarry += l.add(frag)
-	if s.totalCarry > maxPIIStreamBytes {
-		return "", errStreamAborted
-	}
-	before := len(l.carry)
-	out := l.release(s.filter, canonicalHoldBack(l.carry))
-	s.totalCarry -= before - len(l.carry)
-	return out, nil
-}
-
-// flush releases the carry of a lane that ended, see textLane.flush.
-func (s *NativeStreamRestorer) flush(l *nativeLane) (string, error) {
-	before := len(l.carry)
-	out, err := l.flush(s.filter, s.issued)
-	if err != nil {
-		return "", err
-	}
-	s.totalCarry -= before - len(l.carry)
-	return out, nil
+// that could start a pseudonym stay in the carry, which is therefore never
+// longer than a pseudonym.
+func (s *NativeStreamRestorer) push(l *nativeLane, frag string) string {
+	l.add(frag)
+	return l.release(s.filter, canonicalHoldBack(l.carry))
 }
 
 // flushLanes flushes the lanes whose key satisfies match, in key order, and
@@ -298,7 +284,7 @@ func (s *NativeStreamRestorer) flushLanes(match func(key string) bool, seq jsonx
 	var out [][]byte
 	for _, k := range keys {
 		l := s.lanes[k]
-		text, err := s.flush(l)
+		text, err := l.flush(s.filter, s.issued)
 		if err != nil {
 			return nil, err
 		}
@@ -455,10 +441,7 @@ func (s *NativeStreamRestorer) messagesLaneDelta(index int, delta map[string]jso
 	if err != nil {
 		return nil, err
 	}
-	text, err := s.push(l, frag)
-	if err != nil {
-		return nil, err
-	}
+	text := s.push(l, frag)
 	if text == "" {
 		return nil, nil
 	}
@@ -667,10 +650,7 @@ func (s *NativeStreamRestorer) responsesLaneDelta(typ, kind string, state textLa
 	if err != nil {
 		return nil, err
 	}
-	text, err := s.push(l, frag)
-	if err != nil {
-		return nil, err
-	}
+	text := s.push(l, frag)
 	if text == "" {
 		return nil, nil
 	}

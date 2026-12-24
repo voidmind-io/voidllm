@@ -144,8 +144,9 @@ func TestToolCall_SplitAtEveryPosition(t *testing.T) {
 
 	pseudo, f := realPseudonym(t, "toolsplit@example.com")
 	orig := f.rev[pseudo]
-	// Pre-warm replacer so parallel subtests only read (no write race).
+	// Pre-warm the replacers so parallel subtests only read (no write race).
 	f.Restore([]byte(pseudo))
+	f.restoreArgs(pseudo)
 
 	for splitAt := 1; splitAt < pseudonymLen; splitAt++ {
 		splitAt := splitAt
@@ -544,7 +545,7 @@ func TestToolCall_FormatGuard(t *testing.T) {
 func TestToolCall_CrossLane(t *testing.T) {
 	t.Parallel()
 
-	t.Run("content_carry_blocks_tool_calls_same_choice", func(t *testing.T) {
+	t.Run("content_carry_stays_across_tool_calls", func(t *testing.T) {
 		t.Parallel()
 
 		pseudo, f := realPseudonym(t, "crosslane1@example.com")
@@ -559,15 +560,14 @@ func TestToolCall_CrossLane(t *testing.T) {
 		}
 		r.Push([]byte{})
 
-		// Now push tool_calls for the same choice 0 — must fail-closed.
-		toolLine := toolChunkHeader(0, 0, "call_x", "fn", `""`)
-		_, _, err := r.Push([]byte(toolLine))
-		if !errors.Is(err, errStreamAborted) {
-			t.Errorf("content carry + tool_calls same choice: error = %v, want errStreamAborted", err)
+		// Tool calls of the same choice do not end the content field.
+		output, _, err := pushAllCollect(r, []string{toolChunkHeader(0, 0, "call_x", "fn", `""`), "", chatChunk(0, pseudo[10:]), ""})
+		if err != nil || !strings.Contains(extractAllDeltaContent(output), f.rev[pseudo]) {
+			t.Errorf("content carry + tool_calls same choice: output = %s, error = %v", output, err)
 		}
 	})
 
-	t.Run("tool0_carry_blocks_tool1_same_choice", func(t *testing.T) {
+	t.Run("tool0_carry_stays_across_tool1", func(t *testing.T) {
 		t.Parallel()
 
 		pseudo, f := realPseudonym(t, "crosslane2@example.com")
@@ -582,16 +582,10 @@ func TestToolCall_CrossLane(t *testing.T) {
 		}
 		r.Push([]byte{})
 
-		// Now push a second tool call (index 1) in the same choice — must fail-closed
-		// because tool index 0's argsCarry is non-empty.
-		chunk := fmt.Sprintf(
-			`data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[` +
-				`{"index":1,"id":"call_1","type":"function","function":{"name":"fn1","arguments":"hello"}}` +
-				`]},"finish_reason":null}]}`,
-		)
-		_, _, err := r.Push([]byte(chunk))
-		if !errors.Is(err, errStreamAborted) {
-			t.Errorf("tool0 carry + tool1 emit: error = %v, want errStreamAborted", err)
+		// A second call does not end the arguments of the first.
+		output, _, err := pushAllCollect(r, []string{toolChunkHeader(0, 1, "call_1", "fn1", "hello"), "", toolChunkArgs(0, 0, pseudo[10:]), ""})
+		if err != nil || extractToolArgsByIndex(output)[0] != f.rev[pseudo] {
+			t.Errorf("tool0 carry + tool1 emit: output = %s, error = %v", output, err)
 		}
 	})
 
@@ -775,8 +769,8 @@ func TestToolCall_FinishReasonGates(t *testing.T) {
 			wantErr: nil,
 		},
 		{
-			name: "tool_calls_finish_without_saw_tool_call_fail_closed",
-			// finish_reason:"tool_calls" but sawToolCall is false → fail-closed.
+			name: "tool_calls_finish_without_saw_tool_call_ok",
+			// finish_reason:"tool_calls" without a tool call is passed on.
 			lines: []string{
 				chatChunk(0, "some text"),
 				"",
@@ -784,17 +778,16 @@ func TestToolCall_FinishReasonGates(t *testing.T) {
 				`data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
 				"",
 			},
-			wantErr: errStreamAborted,
+			wantErr: nil,
 		},
 		{
-			name: "finish_reason_before_tool_delta_fail_closed",
-			// finish_reason in a chunk BEFORE any tool-call delta → fail-closed.
-			// (Same as above case: "tool_calls" finish before sawToolCall is set.)
+			name: "finish_reason_before_tool_delta_ok",
+			// finish_reason in a chunk before any tool-call delta is passed on.
 			lines: []string{
 				`data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
 				"",
 			},
-			wantErr: errStreamAborted,
+			wantErr: nil,
 		},
 		{
 			name: "same_chunk_tool_call_and_finish_tool_calls_ok",
@@ -809,22 +802,22 @@ func TestToolCall_FinishReasonGates(t *testing.T) {
 			wantErr: nil,
 		},
 		{
-			name: "legacy_function_call_fail_closed",
-			// Legacy singular delta.function_call must always be fail-closed.
+			name: "legacy_function_call_ok",
+			// Legacy singular delta.function_call is passed on.
 			lines: []string{
 				`data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"function_call":{"name":"search","arguments":"{"}},"finish_reason":null}]}`,
 				"",
 			},
-			wantErr: errStreamAborted,
+			wantErr: nil,
 		},
 		{
-			name: "empty_tool_calls_array_fail_closed",
-			// Empty tool_calls array does not set sawToolCall; also directly fail-closed.
+			name: "empty_tool_calls_array_ok",
+			// An empty tool_calls array carries no call.
 			lines: []string{
 				`data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[]},"finish_reason":null}]}`,
 				"",
 			},
-			wantErr: errStreamAborted,
+			wantErr: nil,
 		},
 		{
 			name: "valid_tool_call_then_tool_calls_finish_ok",
@@ -1235,11 +1228,10 @@ func TestFix1_UnknownCanonicalSplitAcrossEmissions_ToolArgs(t *testing.T) {
 
 // ── FIX 2: Reverse cross-lane check (content delta after non-empty argsCarry) ─
 
-// TestFix2_ContentAfterNonEmptyArgsCarry_SameChoice verifies that when a content
-// delta arrives for a choice that already has a non-empty tool-call argsCarry,
-// the restorer fails closed. This is the reverse of the existing forward check
-// (content carry blocks tool emission).
-func TestFix2_ContentAfterNonEmptyArgsCarry_SameChoice(t *testing.T) {
+// TestFix2_ContentAfterNonEmptyArgsCarry_SameChoice_Accepted verifies that a
+// content delta between two argument pieces of the same choice leaves the held
+// arguments in place.
+func TestFix2_ContentAfterNonEmptyArgsCarry_SameChoice_Accepted(t *testing.T) {
 	t.Parallel()
 
 	pseudo, f := realPseudonym(t, "fix2crosslane@example.com")
@@ -1254,11 +1246,10 @@ func TestFix2_ContentAfterNonEmptyArgsCarry_SameChoice(t *testing.T) {
 	}
 	r.Push([]byte{})
 
-	// Now push a content delta for the SAME choice (choice 0).
-	// This must fail-closed because argsCarry for choice 0 is non-empty.
-	_, _, err := r.Push([]byte(chatChunk(0, "hello")))
-	if !errors.Is(err, errStreamAborted) {
-		t.Errorf("content after non-empty argsCarry same choice: error = %v, want errStreamAborted", err)
+	// Content of the same choice does not end the arguments.
+	output, _, err := pushAllCollect(r, []string{chatChunk(0, "hello"), "", toolChunkArgs(0, 0, pseudo[10:]), ""})
+	if err != nil || extractAllArgs(output) != f.rev[pseudo] {
+		t.Errorf("content after non-empty argsCarry same choice: output = %s, error = %v", output, err)
 	}
 }
 

@@ -88,7 +88,7 @@ When [PII pseudonymization](../security/pii.md) is enabled, native requests are 
 - **`logprobs` are not returned.** Token texts can hold fragments of pseudonyms and cannot be restored. Text delta and done events carry `logprobs: []`, and any other `logprobs` value in a response is emptied. Hex digits of a pseudonym that a model writes in uppercase are restored like the lowercase form.
 - **Which hop restores:** only a response from a deployment that received pseudonyms is restored. If a fallback without the PII filter answers, the response is passed on as is.
 - **Unknown pseudonyms:** a string shaped like a pseudonym that VoidLLM did not issue for the request is passed on unchanged.
-- **Responses withheld:** if a response cannot be restored reliably (for example repeated keys, a body that cannot be read or a stream that breaks the expected protocol), a non-streaming response is replaced by `502 pii_restore_aborted` and a stream ends with an `error` event (`response withheld by PII policy`). The usage of such a stream is still recorded.
+- **Responses withheld:** if a response cannot be restored reliably (for example repeated keys, a body that cannot be read or a stream that breaks the expected protocol), a non-streaming response is replaced by `502 pii_restore_aborted` and a stream ends with an `error` event (`response withheld by PII policy`). The usage of such a stream is still recorded. A stream event of the upstream that is not JSON ends the stream the same way and counts as an upstream failure; the other cases do not count against the upstream.
 
 #### Errors on native endpoints
 

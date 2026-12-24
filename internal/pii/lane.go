@@ -26,11 +26,11 @@ type textLane struct {
 	prose bool
 }
 
-// add appends frag to the carry and returns by how much the carry grew.
-func (l *textLane) add(frag string) int {
+// add appends frag to the carry.
+func (l *textLane) add(frag string) {
 	if l.auto {
 		if t := strings.TrimLeft(frag, " \t\r\n"); t != "" {
-			l.args = t[0] == '{' || t[0] == '[' && !l.prose
+			l.args = t[0] == '{' || (t[0] == '[' && !l.prose)
 			l.norm = l.args && !l.prose
 			l.auto = false
 		}
@@ -39,7 +39,6 @@ func (l *textLane) add(frag string) int {
 		frag = normalizeEscapes(&l.pend, frag)
 	}
 	l.carry = append(l.carry, frag...)
-	return len(frag)
 }
 
 // restore restores the pseudonyms in text, escaped when the lane holds JSON.

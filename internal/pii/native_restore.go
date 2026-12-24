@@ -182,25 +182,27 @@ func (f *Filter) RestoreChat(body []byte) []byte {
 // tool input.
 func isArgumentsKey(key string) bool { return key == "arguments" || key == "input" }
 
-// startsJSON reports whether s, the value under key, is read as JSON text: tool
+// startsJSON reports whether s, the value under key, starts like JSON text: tool
 // arguments that start like an object or array, and any other string that starts
-// like an object, such as a structured output. Streams decide the same way from
-// the first fragment.
+// like an object, such as a structured output. Streams, which cannot see the end
+// of a text, escape what they restore into either.
 func startsJSON(s, key string) bool {
 	t := strings.TrimLeft(s, " \t\r\n")
-	return t != "" && (t[0] == '{' || t[0] == '[' && isArgumentsKey(key))
+	return t != "" && (t[0] == '{' || (t[0] == '[' && isArgumentsKey(key)))
 }
 
 // restoreString restores one decoded string value. A string that holds a JSON
 // document is restored on the decoded string values of that document, so the
 // originals are escaped for that level too and escaped spellings of a pseudonym
-// are found.
+// are found. Tool arguments are JSON by contract and escaped even when they are
+// cut off; other text that is no JSON document is restored as it is.
 func (f *Filter) restoreString(s, key string) (string, bool, error) {
-	if (isArgumentsKey(key) || startsJSON(s, key)) && looksLikeJSON(s) {
+	args := isArgumentsKey(key)
+	if (args || startsJSON(s, key)) && looksLikeJSON(s) {
 		return f.restoreJSON(s, 1)
 	}
 	var restored string
-	if startsJSON(s, key) {
+	if args && startsJSON(s, key) {
 		restored = f.restoreArgs(s)
 	} else {
 		restored = f.restoreText(s)

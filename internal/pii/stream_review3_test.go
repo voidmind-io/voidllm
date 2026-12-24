@@ -18,7 +18,6 @@ package pii
 //         integration in proxy/pii_review3_test.go).
 
 import (
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -218,13 +217,9 @@ func TestStreamRestorer_BinarySearch_NoPseudonymsEarlyExit(t *testing.T) {
 
 // ── FIX 3: finish_reason "tool_calls"/"function_call" — additional restorer tests
 
-// TestStreamRestorer_AnthropicToolUsePattern_FailClosed simulates the exact
-// pattern emitted by the Anthropic adapter when tool_use is active: a stream
-// with text deltas followed by a finish_reason:"tool_calls" (no tool_calls
-// delta, since the adapter drops tool_use content). The restorer must fail
-// closed when it sees finish_reason:"tool_calls", because the response would
-// be contract-violating (tool_calls finish with no tool_calls body).
-func TestStreamRestorer_AnthropicToolUsePattern_FailClosed(t *testing.T) {
+// TestStreamRestorer_AnthropicToolUsePattern_PassedOn verifies that a stream
+// which finishes with "tool_calls" without a tool call is passed on.
+func TestStreamRestorer_AnthropicToolUsePattern_PassedOn(t *testing.T) {
 	t.Parallel()
 
 	// Build a filter with one pseudonym to activate the PII path.
@@ -241,27 +236,14 @@ func TestStreamRestorer_AnthropicToolUsePattern_FailClosed(t *testing.T) {
 		// Role chunk (normal start).
 		fmt.Sprintf(`data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}`),
 		"",
-		// finish_reason:"tool_calls" — the disallowed value.
+		// finish_reason:"tool_calls" without a tool call.
 		finishChunk(0, "tool_calls"),
 		"",
 	}
 
-	var gotErr error
 	for _, l := range lines {
-		var raw []byte
-		if l == "" {
-			raw = []byte{}
-		} else {
-			raw = []byte(l)
+		if _, _, err := r.Push([]byte(l)); err != nil {
+			t.Fatalf("Anthropic tool_use pattern: %v", err)
 		}
-		_, _, err := r.Push(raw)
-		if err != nil {
-			gotErr = err
-			break
-		}
-	}
-
-	if !errors.Is(gotErr, errStreamAborted) {
-		t.Errorf("Anthropic tool_use pattern: error = %v, want errStreamAborted", gotErr)
 	}
 }
