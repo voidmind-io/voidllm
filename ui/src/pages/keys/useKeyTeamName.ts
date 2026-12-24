@@ -1,4 +1,4 @@
-import { useTeamNames } from '../../hooks/usePIIPolicy'
+import { useTeamNames } from '../../hooks/useTeams'
 import { shortenId } from '../../lib/utils'
 
 export interface KeyTeamName {
