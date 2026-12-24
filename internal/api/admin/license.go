@@ -3,13 +3,16 @@ package admin
 import (
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
 	"github.com/voidmind-io/voidllm/internal/auth"
+	"github.com/voidmind-io/voidllm/internal/config"
 	"github.com/voidmind-io/voidllm/internal/license"
 	"github.com/voidmind-io/voidllm/internal/pii/ner"
+	"github.com/voidmind-io/voidllm/internal/proxy"
 	voidredis "github.com/voidmind-io/voidllm/internal/redis"
 )
 
@@ -59,6 +62,32 @@ type licensePIINER struct {
 	// valid license) or unavailable.
 	State string `json:"state"`
 }
+
+// licenseFeature is one feature of the catalog as the current license and
+// configuration see it.
+type licenseFeature struct {
+	// ID identifies the feature and never changes.
+	ID string `json:"id"`
+	// Name is the short English name.
+	Name string `json:"name"`
+	// Plan is the lowest plan with the feature: community, pro or enterprise.
+	Plan string `json:"plan"`
+	// Included is true when the current license grants the feature.
+	Included bool `json:"included"`
+	// State is active, not_configured (included, but the configuration does
+	// not switch it on), restart_required or not_included. It is absent when
+	// it is not known, and for callers other than system admins when it
+	// depends on configuration they do not see.
+	State string `json:"state,omitempty"`
+}
+
+// States of a licenseFeature.
+const (
+	featureActive          = "active"
+	featureNotConfigured   = "not_configured"
+	featureRestartRequired = "restart_required"
+	featureNotIncluded     = "not_included"
+)
 
 // licenseResponse is the JSON body returned by GetLicense.
 type licenseResponse struct {
@@ -134,6 +163,9 @@ type licenseResponse struct {
 	// PIINER is the state of model detection. Only system admins receive it;
 	// it is absent when model detection is not configured.
 	PIINER *licensePIINER `json:"pii_ner,omitempty"`
+	// FeatureCatalog lists every product feature, grouped by plan from
+	// community to enterprise.
+	FeatureCatalog []licenseFeature `json:"feature_catalog"`
 }
 
 // restartRequiredFor lists the features that are configured and licensed by
@@ -149,6 +181,117 @@ func (h *Handler) restartRequiredFor(lic license.License) []string {
 		out = append(out, license.FeatureMultiInstance)
 	}
 	return out
+}
+
+// featureCatalog returns the feature catalog for lic. systemAdmin adds the
+// states that depend on configuration only system admins see.
+func (h *Handler) featureCatalog(lic license.License, entitled []string, systemAdmin bool) []licenseFeature {
+	pending := h.restartRequiredFor(lic)
+	catalog := license.Catalog()
+	out := make([]licenseFeature, len(catalog))
+	for i, e := range catalog {
+		out[i] = licenseFeature{ID: e.ID, Name: e.Name, Plan: e.Plan, Included: e.IncludedIn(lic, entitled)}
+		if !out[i].Included {
+			out[i].State = featureNotIncluded
+			continue
+		}
+		out[i].State = h.featureState(e.ID, entitled, pending, systemAdmin)
+	}
+	return out
+}
+
+// featureState returns the state of the included feature id, or "" when it is
+// not known or the caller may not see it. pending is the result of
+// restartRequiredFor.
+func (h *Handler) featureState(id string, entitled, pending []string, systemAdmin bool) string {
+	// These two follow from redis_status and fallback_max_depth, which every
+	// caller of GET /license receives.
+	switch id {
+	case license.FeatureMultiInstance:
+		switch h.RedisStatus {
+		case RedisStatusActive:
+			return featureActive
+		case RedisStatusDisabled, "":
+			return featureNotConfigured
+		case RedisStatusUnlicensed:
+			return featureRestartRequired
+		}
+		// Unreachable or misconfigured: configured, but not working.
+		return ""
+	case license.FeatureFallbackChains:
+		if h.FallbackMaxDepth == 0 {
+			return featureNotConfigured
+		}
+		if !systemAdmin || h.Registry == nil {
+			return ""
+		}
+		hasFallback := slices.ContainsFunc(h.Registry.List(), func(m proxy.Model) bool {
+			return m.FallbackModelName != ""
+		})
+		return activeIf(hasFallback)
+	case license.FeatureAuditLogs, license.FeatureSSOOIDC, license.FeatureOTelTracing,
+		license.FeaturePIINERService, license.CatalogCodeMode, license.CatalogMCPUserOAuth,
+		license.CatalogPIIMasking:
+		if !systemAdmin {
+			return ""
+		}
+	default:
+		return featureActive
+	}
+
+	switch id {
+	case license.FeatureAuditLogs:
+		return startupState(id, pending, h.AuditLogger != nil, h.StartupConfigured.Audit)
+	case license.FeatureSSOOIDC:
+		return startupState(id, pending, h.SSOProvider != nil, h.StartupConfigured.SSO)
+	case license.FeatureOTelTracing:
+		return startupState(id, pending, h.OTelActive, h.StartupConfigured.OTel)
+	case license.CatalogCodeMode:
+		return activeIf(h.CodeModeServer != nil)
+	case license.CatalogMCPUserOAuth:
+		return activeIf(h.OAuthUser != nil && h.OAuthUser.Enabled())
+	case license.FeaturePIINERService:
+		if h.PIINER == nil || (h.PIINERMode != config.NERModeSidecar && h.PIINERMode != config.NERModeRemote) {
+			return featureNotConfigured
+		}
+		if h.PIINER.State() == ner.StateReady {
+			return featureActive
+		}
+		return ""
+	default: // license.CatalogPIIMasking
+		if h.PIIEnabled {
+			return featureActive
+		}
+		// With PII rules a stored policy can switch masking on for one
+		// organization or team, which this does not look up.
+		if slices.Contains(entitled, license.FeaturePIIGovernance) {
+			return ""
+		}
+		return featureNotConfigured
+	}
+}
+
+// activeIf returns active when on is true and not_configured otherwise.
+func activeIf(on bool) string {
+	if on {
+		return featureActive
+	}
+	return featureNotConfigured
+}
+
+// startupState is the state of a feature that is only wired at startup. A
+// feature that is configured but neither running nor waiting for a restart
+// failed to start, which none of the states describes.
+func startupState(feature string, pending []string, running, configured bool) string {
+	switch {
+	case slices.Contains(pending, feature):
+		return featureRestartRequired
+	case running:
+		return featureActive
+	case !configured:
+		return featureNotConfigured
+	}
+	return ""
 }
 
 // SetLicense handles PUT /api/v1/settings/license.
@@ -291,7 +434,7 @@ func (h *Handler) SetLicense(c fiber.Ctx) error {
 // GetLicense godoc
 //
 //	@Summary		Get license information
-//	@Description	Returns the current license edition, status, enabled features, and resource limits.
+//	@Description	Returns the current license edition, status, enabled features, resource limits and the catalog of product features.
 //	@Tags			license
 //	@Produce		json
 //	@Success		200	{object}	licenseResponse
@@ -334,11 +477,14 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 
 	// CustomerID is sensitive — only org_admin and above may see it.
 	keyInfo := auth.KeyInfoFromCtx(c)
+	systemAdmin := keyInfo != nil && auth.HasRole(keyInfo.Role, auth.RoleSystemAdmin)
+	resp.FeatureCatalog = h.featureCatalog(lic, resp.EntitledFeatures, systemAdmin)
+
 	if keyInfo != nil && auth.HasRole(keyInfo.Role, auth.RoleOrgAdmin) {
 		resp.CustomerID = lic.CustomerID()
 	}
 
-	if keyInfo != nil && auth.HasRole(keyInfo.Role, auth.RoleSystemAdmin) {
+	if systemAdmin {
 		instanceID, err := license.GetOrCreateInstanceID(c.Context(), h.DB)
 		if err != nil {
 			h.Log.LogAttrs(c.Context(), slog.LevelWarn, "get license: instance id unavailable",

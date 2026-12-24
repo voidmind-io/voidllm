@@ -108,7 +108,14 @@ type Handler struct {
 	// SkippedAtStartup lists the configured features that startup did not wire
 	// because the license did not include them, see license.SkippedAtStartup.
 	SkippedAtStartup []string
-	License          *license.Holder // thread-safe license holder; Load() never returns nil
+	// StartupConfigured says which of the features wired at startup the
+	// configuration asks for.
+	StartupConfigured license.StartupConfig
+	// OTelActive is true when trace export was started.
+	OTelActive bool
+	// PIIEnabled is true when PII masking is switched on in the configuration.
+	PIIEnabled bool
+	License    *license.Holder // thread-safe license holder; Load() never returns nil
 	// LicenseExpiry reports whether the running process saw its license expire.
 	// Nil is treated as "not expired".
 	LicenseExpiry *license.ExpiryState

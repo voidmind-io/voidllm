@@ -83,11 +83,12 @@ voidllm license verify < license.jwt
 | Unlimited orgs + teams | 1 org, 3 teams | Yes | Yes |
 | Cost reports | | Yes | Yes |
 | Cost budgets | | Yes | Yes |
+| PII rules per organization and team | | Yes | Yes |
 | SSO / OIDC | | | Yes |
 | Audit logs | | | Yes |
 | OpenTelemetry | | | Yes |
 | Multi-instance (Redis) | | | Yes |
-| Name detection helper as sidecar or remote service (beta) | | | Yes |
+| PII detection as its own service, as a sidecar or remote helper (beta) | | | Yes |
 
 Name detection with a helper that VoidLLM starts itself is free in every edition.
 

@@ -1,0 +1,302 @@
+package admin_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/voidmind-io/voidllm/internal/api/admin"
+	"github.com/voidmind-io/voidllm/internal/audit"
+	"github.com/voidmind-io/voidllm/internal/auth"
+	"github.com/voidmind-io/voidllm/internal/cache"
+	"github.com/voidmind-io/voidllm/internal/config"
+	"github.com/voidmind-io/voidllm/internal/db"
+	"github.com/voidmind-io/voidllm/internal/license"
+	"github.com/voidmind-io/voidllm/internal/licensetest"
+	"github.com/voidmind-io/voidllm/internal/mcp"
+	"github.com/voidmind-io/voidllm/internal/mcp/userauth"
+	"github.com/voidmind-io/voidllm/internal/pii/ner"
+	"github.com/voidmind-io/voidllm/internal/proxy"
+	"github.com/voidmind-io/voidllm/internal/sso"
+)
+
+type catalogFeature struct {
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Plan     string  `json:"plan"`
+	Included bool    `json:"included"`
+	State    *string `json:"state"`
+}
+
+// getCatalog requests GET /license as role and returns the catalog by id. An
+// absent state is "".
+func getCatalog(t *testing.T, h *admin.Handler, role string) (included map[string]bool, states map[string]string) {
+	t.Helper()
+	h.HMACSecret = testHMACSecret
+	h.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	h.KeyCache = cache.New[string, auth.KeyInfo]()
+	app := fiber.New()
+	admin.RegisterRoutes(app, h, h.KeyCache, testHMACSecret, nil)
+
+	req := httptest.NewRequest("GET", "/api/v1/license", nil)
+	req.Header.Set("Authorization", "Bearer "+addTestKey(t, h.KeyCache, role, "org-catalog"))
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("app.Test: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var body struct {
+		Catalog []catalogFeature `json:"feature_catalog"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(body.Catalog) != len(license.Catalog()) {
+		t.Fatalf("catalog has %d entries, want %d", len(body.Catalog), len(license.Catalog()))
+	}
+	included, states = map[string]bool{}, map[string]string{}
+	for _, f := range body.Catalog {
+		included[f.ID] = f.Included
+		if f.State != nil {
+			states[f.ID] = *f.State
+		} else {
+			states[f.ID] = ""
+		}
+	}
+	return included, states
+}
+
+var (
+	proFeatures = []string{license.FeatureMultiOrg, license.FeatureCostReports, license.FeaturePIIGovernance}
+	// oldEnterprise is an Enterprise key from before multi_instance,
+	// pii_governance and pii_ner_service existed.
+	oldEnterprise = []string{
+		license.FeatureMultiOrg, license.FeatureCostReports, license.FeatureSSOOIDC,
+		license.FeatureAuditLogs, license.FeatureOTelTracing, license.FeatureFallbackChains, "custom_roles",
+	}
+)
+
+// TestGetLicense_CatalogPlans does not run in parallel: it swaps the embedded
+// public key.
+func TestGetLicense_CatalogPlans(t *testing.T) {
+	pub, priv := licensetest.NewTestKeypair(t)
+	licensetest.WithTestPublicKey(t, pub)
+
+	signed := func(features []string, plan string, trial bool) license.License {
+		claims := licensetest.NewEnterpriseClaims(features)
+		claims.Plan, claims.Trial = plan, trial
+		return license.Verify(licensetest.SignTestJWT(t, priv, claims), false)
+	}
+	expired := signed(license.AllFeatures(), "enterprise", false)
+	licensetest.Expire(t, expired, time.Now().Add(-time.Hour))
+
+	paid := map[string]bool{}
+	var allPaid, proPaid []string
+	for _, e := range license.Catalog() {
+		if e.Plan == license.PlanCommunity {
+			continue
+		}
+		paid[e.ID] = true
+		allPaid = append(allPaid, e.ID)
+		if e.Plan == license.PlanPro {
+			proPaid = append(proPaid, e.ID)
+		}
+	}
+	// The old key predates PII rules; multi_instance and the NER service
+	// follow from the Enterprise plan.
+	oldPaid := slices.DeleteFunc(slices.Clone(allPaid), func(id string) bool {
+		return id == license.FeaturePIIGovernance
+	})
+
+	tests := []struct {
+		name string
+		lic  license.License
+		want []string
+	}{
+		{"community", license.Verify("", false), nil},
+		{"pro", signed(proFeatures, "pro", false), proPaid},
+		{"enterprise", signed(license.AllFeatures(), "enterprise", false), allPaid},
+		{"old enterprise", signed(oldEnterprise, "enterprise", false), oldPaid},
+		{"trial", signed(license.AllFeatures(), "enterprise", true), allPaid},
+		{"expired", expired, nil},
+		{"dev", license.Verify("", true), allPaid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			included, states := getCatalog(t, &admin.Handler{
+				License: license.NewHolder(tt.lic),
+				DB:      openCatalogDB(t),
+			}, auth.RoleSystemAdmin)
+			if _, ok := included["custom_roles"]; ok {
+				t.Error("catalog lists custom_roles")
+			}
+			for _, e := range license.Catalog() {
+				want := !paid[e.ID] || slices.Contains(tt.want, e.ID)
+				if included[e.ID] != want {
+					t.Errorf("%s included = %v, want %v", e.ID, included[e.ID], want)
+				}
+				if (states[e.ID] == "not_included") == want {
+					t.Errorf("%s state = %q with included %v", e.ID, states[e.ID], want)
+				}
+			}
+		})
+	}
+}
+
+// fullHandler has every configurable feature configured and running.
+func fullHandler(t *testing.T, lic license.License) *admin.Handler {
+	t.Helper()
+	registry, err := proxy.NewRegistry([]config.ModelConfig{
+		{Name: "a", Provider: "openai", BaseURL: "http://127.0.0.1:1", Fallback: "b"},
+		{Name: "b", Provider: "openai", BaseURL: "http://127.0.0.1:1"},
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	return &admin.Handler{
+		License:           license.NewHolder(lic),
+		DB:                openCatalogDB(t),
+		Registry:          registry,
+		FallbackMaxDepth:  3,
+		RedisStatus:       admin.RedisStatusActive,
+		AuditLogger:       &audit.Logger{},
+		SSOProvider:       &sso.Provider{},
+		OTelActive:        true,
+		StartupConfigured: license.StartupConfig{Audit: true, OTel: true, SSO: true},
+		CodeModeServer:    mcp.NewServer("code-mode", "test"),
+		OAuthUser:         userauth.NewService(userauth.Config{PublicURL: "https://voidllm.example"}),
+		PIINER:            fixedNERState(ner.StateReady),
+		PIINERMode:        config.NERModeSidecar,
+		PIIEnabled:        true,
+	}
+}
+
+var configured = []string{
+	license.FeatureSSOOIDC, license.FeatureAuditLogs, license.FeatureOTelTracing,
+	license.FeatureFallbackChains, license.FeatureMultiInstance, license.FeaturePIINERService,
+	license.CatalogCodeMode, license.CatalogMCPUserOAuth, license.CatalogPIIMasking,
+}
+
+func TestGetLicense_CatalogStates(t *testing.T) {
+	t.Parallel()
+
+	dev := license.Verify("", true)
+	community := license.Verify("", false)
+
+	// want lists the states that differ from "active" for included features.
+	all := func(state string, ids ...string) map[string]string {
+		m := map[string]string{}
+		for _, id := range ids {
+			m[id] = state
+		}
+		return m
+	}
+	startup := []string{license.FeatureSSOOIDC, license.FeatureAuditLogs, license.FeatureOTelTracing}
+	hidden := []string{
+		license.FeatureSSOOIDC, license.FeatureAuditLogs, license.FeatureOTelTracing,
+		license.FeatureFallbackChains, license.FeaturePIINERService,
+		license.CatalogCodeMode, license.CatalogMCPUserOAuth, license.CatalogPIIMasking,
+	}
+	unconfigured := func(h *admin.Handler) {
+		*h = admin.Handler{License: h.License, DB: h.DB}
+	}
+
+	tests := []struct {
+		name   string
+		lic    license.License
+		role   string
+		modify func(h *admin.Handler)
+		want   map[string]string
+	}{
+		{name: "all running", lic: dev},
+		{name: "nothing configured", lic: dev, modify: unconfigured, want: func() map[string]string {
+			m := all("not_configured", configured...)
+			// PII rules can switch masking on for one organization.
+			m[license.CatalogPIIMasking] = ""
+			return m
+		}()},
+		{name: "waiting for restart", lic: dev, modify: func(h *admin.Handler) {
+			h.AuditLogger, h.SSOProvider, h.OTelActive = nil, nil, false
+			h.SkippedAtStartup = startup
+			h.RedisStatus = admin.RedisStatusUnlicensed
+		}, want: all("restart_required", append(slices.Clone(startup), license.FeatureMultiInstance)...)},
+		{name: "failed to start", lic: dev, modify: func(h *admin.Handler) {
+			h.SSOProvider, h.OTelActive = nil, false
+			h.RedisStatus = admin.RedisStatusUnreachable
+			h.PIINER = fixedNERState(ner.StateUnavailable)
+		}, want: all("", license.FeatureSSOOIDC, license.FeatureOTelTracing,
+			license.FeatureMultiInstance, license.FeaturePIINERService)},
+		{name: "managed name detection and no fallback model", lic: dev, modify: func(h *admin.Handler) {
+			h.PIINERMode = config.NERModeManaged
+			registry, err := proxy.NewRegistry(nil)
+			if err != nil {
+				t.Fatalf("NewRegistry: %v", err)
+			}
+			h.Registry = registry
+		}, want: all("not_configured", license.FeaturePIINERService, license.FeatureFallbackChains)},
+		{name: "member", lic: dev, role: auth.RoleMember, want: all("", hidden...)},
+		{name: "org admin", lic: dev, role: auth.RoleOrgAdmin, want: all("", hidden...)},
+		{name: "community masking not configured", lic: community, modify: unconfigured, want: all("not_configured", license.CatalogPIIMasking, license.CatalogCodeMode)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := fullHandler(t, tt.lic)
+			if tt.modify != nil {
+				tt.modify(h)
+			}
+			role := tt.role
+			if role == "" {
+				role = auth.RoleSystemAdmin
+			}
+			included, states := getCatalog(t, h, role)
+			want := map[string]string{}
+			for id, in := range included {
+				want[id] = "active"
+				if !in {
+					want[id] = "not_included"
+				}
+			}
+			maps.Copy(want, tt.want)
+			if !maps.Equal(states, want) {
+				for id := range want {
+					if states[id] != want[id] {
+						t.Errorf("%s state = %q, want %q", id, states[id], want[id])
+					}
+				}
+			}
+		})
+	}
+}
+
+// openCatalogDB opens an empty migrated database for the instance id lookup.
+func openCatalogDB(t *testing.T) *db.DB {
+	t.Helper()
+	ctx := context.Background()
+	database, err := db.Open(ctx, config.DatabaseConfig{
+		Driver:          "sqlite",
+		DSN:             "file:" + url.QueryEscape(t.Name()) + "?mode=memory&cache=private",
+		MaxOpenConns:    1,
+		MaxIdleConns:    1,
+		ConnMaxLifetime: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("open test DB: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	if err := migrateTestDB(ctx, database.SQL()); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+	return database
+}
