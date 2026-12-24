@@ -47,13 +47,12 @@ func TestCreateDeployment(t *testing.T) {
 			setup: func(t *testing.T, d *DB) CreateDeploymentParams {
 				t.Helper()
 				m := mustCreateModel(t, d, "gpt-4-create")
-				enc := "encryptedkey"
 				return CreateDeploymentParams{
 					ModelID:         m.ID,
 					Name:            "primary",
 					Provider:        "openai",
 					BaseURL:         "https://api.openai.com/v1",
-					APIKeyEncrypted: &enc,
+					SealAPIKey:      func(string) (string, error) { return "encryptedkey", nil },
 					AzureDeployment: "gpt4dep",
 					AzureAPIVersion: "2024-02-01",
 					Weight:          5,
@@ -134,12 +133,11 @@ func TestCreateDeployment(t *testing.T) {
 				t.Helper()
 				m := mustCreateModel(t, d, "gpt-4-nokey")
 				return CreateDeploymentParams{
-					ModelID:         m.ID,
-					Name:            "no-key",
-					Provider:        "openai",
-					BaseURL:         "https://api.openai.com/v1",
-					APIKeyEncrypted: nil,
-					Weight:          1,
+					ModelID:  m.ID,
+					Name:     "no-key",
+					Provider: "openai",
+					BaseURL:  "https://api.openai.com/v1",
+					Weight:   1,
 				}
 			},
 			wantErr: nil,

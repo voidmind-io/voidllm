@@ -2482,7 +2482,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Updates model fields and refreshes the live registry. Requires system admin.",
+                "description": "Updates model fields and refreshes the live registry. Requires system admin. The API key has to be entered again when the provider or server changes: a change of provider, scheme, host or port (for Bedrock without base_url also of region) on a model with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. 409 is returned when the destination was changed concurrently.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2878,7 +2878,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Partially updates a deployment and publishes a registry reload. Requires system admin.",
+                "description": "Partially updates a deployment and publishes a registry reload. Requires system admin. The API key has to be entered again when the provider or server changes: a change of provider, scheme, host or port (for Bedrock without base_url also of region) on a deployment with a stored key is refused with 400 api_key_required unless the request carries api_key, where an empty string removes the stored key. 409 is returned when the destination was changed concurrently.",
                 "consumes": [
                     "application/json"
                 ],
@@ -10845,6 +10845,10 @@ const docTemplate = `{
                     "description": "GCPProject is the Google Cloud project ID. Non-empty only for provider \"vertex\".",
                     "type": "string"
                 },
+                "has_api_key": {
+                    "description": "HasAPIKey is true when an upstream API key is stored for the deployment.",
+                    "type": "boolean"
+                },
                 "id": {
                     "type": "string"
                 },
@@ -11609,6 +11613,10 @@ const docTemplate = `{
                 "gcp_project": {
                     "description": "GCPProject is the Google Cloud project ID. Non-empty only for provider \"vertex\".",
                     "type": "string"
+                },
+                "has_api_key": {
+                    "description": "HasAPIKey is true when an upstream API key is stored for the model. The\nkey itself is never returned.",
+                    "type": "boolean"
                 },
                 "id": {
                     "type": "string"

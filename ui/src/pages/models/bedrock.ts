@@ -29,7 +29,7 @@ const BEDROCK_REGION_REQUIRED_ERROR = 'AWS region is required'
 const BEDROCK_REGION_INVALID_ERROR = 'AWS region is not valid (e.g. eu-central-1)'
 
 // Mirrors bedrockRegionRe in internal/provider/bedrock.go.
-const BEDROCK_REGION_PATTERN = /^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$/
+export const BEDROCK_REGION_PATTERN = /^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$/
 // Mirrors bedrockVPCEndpointRe in internal/provider/bedrock.go.
 const BEDROCK_VPC_ENDPOINT_PATTERN = /^vpce-[a-z0-9]+(-[a-z0-9]+)*$/
 

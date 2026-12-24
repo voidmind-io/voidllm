@@ -291,6 +291,8 @@ EKS injects the web identity token into the pod, and VoidLLM picks it up through
 
 When updating a model through the Admin API from `api_key` to `iam`, send `"api_key": ""` in the same request to clear the stored key. An explicitly empty `api_key` clears the stored key; switching back to `api_key` requires a new key.
 
+The API key has to be entered again when the provider or server changes. For Bedrock this includes a change of `region` while `base_url` is empty, see [Stored upstream API keys](../api/overview.md#stored-upstream-api-keys).
+
 ### Request translation
 
 | OpenAI request | Behavior |

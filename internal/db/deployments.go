@@ -58,11 +58,13 @@ type Deployment struct {
 
 // CreateDeploymentParams holds the input for creating a deployment.
 type CreateDeploymentParams struct {
-	ModelID         string
-	Name            string
-	Provider        string
-	BaseURL         string
-	APIKeyEncrypted *string
+	ModelID  string
+	Name     string
+	Provider string
+	BaseURL  string
+	// SealAPIKey, when non-nil, encrypts the upstream API key of the new
+	// deployment.
+	SealAPIKey      KeySealer
 	AzureDeployment string
 	AzureAPIVersion string
 	// GCPProject is the Google Cloud project ID. Required when Provider is "vertex".
@@ -132,6 +134,9 @@ type UpdateDeploymentParams struct {
 	// ClearFunctionalProbe, when true, sets functional_probe to NULL regardless
 	// of FunctionalProbe. Reverts to inherit-from-model.
 	ClearFunctionalProbe bool
+	// Guard, when non-nil, applies the update only while the row still has the
+	// destination the caller read; otherwise ErrDestinationChanged is returned.
+	Guard *DestinationGuard
 }
 
 // CreateDeployment inserts a new deployment and returns the persisted record.
@@ -151,6 +156,11 @@ func (d *DB) CreateDeployment(ctx context.Context, params CreateDeploymentParams
 	weight := params.Weight
 	if weight < 1 {
 		weight = 1
+	}
+
+	apiKeyEncrypted, err := params.SealAPIKey.seal(id.String())
+	if err != nil {
+		return nil, fmt.Errorf("create deployment: %w", err)
 	}
 
 	p := d.dialect.Placeholder
@@ -176,7 +186,7 @@ func (d *DB) CreateDeployment(ctx context.Context, params CreateDeploymentParams
 			params.Name,
 			params.Provider,
 			params.BaseURL,
-			params.APIKeyEncrypted,
+			apiKeyEncrypted,
 			params.AzureDeployment,
 			params.AzureAPIVersion,
 			params.GCPProject,
@@ -285,8 +295,9 @@ func (d *DB) ListActiveDeployments(ctx context.Context, modelID string) ([]Deplo
 // is returned unchanged without issuing an UPDATE.
 // It returns ErrNotFound if the deployment does not exist or has been soft-deleted,
 // ErrConflict if the new name collides with an existing deployment on the same
-// model, and ErrReservedValue if the new name contains the reserved
-// soft-delete tombstone marker (see tombstone.go).
+// model, ErrReservedValue if the new name contains the reserved
+// soft-delete tombstone marker (see tombstone.go), and ErrDestinationChanged if
+// params.Guard is set and the row no longer matches it.
 func (d *DB) UpdateDeployment(ctx context.Context, id string, params UpdateDeploymentParams) (*Deployment, error) {
 	if params.Name != nil && ContainsTombstoneMarker(*params.Name) {
 		return nil, fmt.Errorf("update deployment %s: %w", id, ErrReservedValue)
@@ -393,6 +404,11 @@ func (d *DB) UpdateDeployment(ctx context.Context, id string, params UpdateDeplo
 	updateQuery := "UPDATE model_deployments SET " + strings.Join(setClauses, ", ") +
 		" WHERE id = " + p(argN) + " AND deleted_at IS NULL"
 	args = append(args, id)
+	if params.Guard != nil {
+		cond, condArgs := params.Guard.condition(p, argN+1)
+		updateQuery += cond
+		args = append(args, condArgs...)
+	}
 
 	selectQuery := "SELECT " + deploymentSelectColumns +
 		" FROM model_deployments WHERE id = " + p(1) + " AND deleted_at IS NULL"
@@ -409,7 +425,11 @@ func (d *DB) UpdateDeployment(ctx context.Context, id string, params UpdateDeplo
 			return fmt.Errorf("rows affected: %w", rowsErr)
 		}
 		if n == 0 {
-			return ErrNotFound
+			if params.Guard == nil {
+				return ErrNotFound
+			}
+			return guardMissError(ctx, q,
+				"SELECT id FROM model_deployments WHERE id = "+p(1)+" AND deleted_at IS NULL", id)
 		}
 
 		row := q.QueryRowContext(ctx, selectQuery, id)

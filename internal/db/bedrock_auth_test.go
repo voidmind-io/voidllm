@@ -52,7 +52,7 @@ func TestMigration0021_DownUpBackfill(t *testing.T) {
 		enc := "ciphertext"
 		m, err := d.CreateModel(ctx, CreateModelParams{
 			Name: "keep", Provider: "bedrock", Region: "eu-central-1", BedrockModelID: testBedrockModelID,
-			Source: "api", Aliases: "k1", APIKeyEncrypted: &enc, BedrockAuth: "iam", BedrockRoleARN: testRoleARN,
+			Source: "api", Aliases: "k1", SealAPIKey: func(string) (string, error) { return enc, nil }, BedrockAuth: "iam", BedrockRoleARN: testRoleARN,
 		})
 		if err != nil {
 			t.Fatal(err)

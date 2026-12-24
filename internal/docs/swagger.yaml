@@ -1134,6 +1134,10 @@ definitions:
         description: GCPProject is the Google Cloud project ID. Non-empty only for
           provider "vertex".
         type: string
+      has_api_key:
+        description: HasAPIKey is true when an upstream API key is stored for the
+          deployment.
+        type: boolean
       id:
         type: string
       is_active:
@@ -1800,6 +1804,11 @@ definitions:
         description: GCPProject is the Google Cloud project ID. Non-empty only for
           provider "vertex".
         type: string
+      has_api_key:
+        description: |-
+          HasAPIKey is true when an upstream API key is stored for the model. The
+          key itself is never returned.
+        type: boolean
       id:
         type: string
       input_price_per_1m:
@@ -5300,8 +5309,12 @@ paths:
     patch:
       consumes:
       - application/json
-      description: Updates model fields and refreshes the live registry. Requires
-        system admin.
+      description: 'Updates model fields and refreshes the live registry. Requires
+        system admin. The API key has to be entered again when the provider or server
+        changes: a change of provider, scheme, host or port (for Bedrock without base_url
+        also of region) on a model with a stored key is refused with 400 api_key_required
+        unless the request carries api_key, where an empty string removes the stored
+        key. 409 is returned when the destination was changed concurrently.'
       parameters:
       - description: Model ID
         in: path
@@ -5561,8 +5574,13 @@ paths:
     patch:
       consumes:
       - application/json
-      description: Partially updates a deployment and publishes a registry reload.
-        Requires system admin.
+      description: 'Partially updates a deployment and publishes a registry reload.
+        Requires system admin. The API key has to be entered again when the provider
+        or server changes: a change of provider, scheme, host or port (for Bedrock
+        without base_url also of region) on a deployment with a stored key is refused
+        with 400 api_key_required unless the request carries api_key, where an empty
+        string removes the stored key. 409 is returned when the destination was changed
+        concurrently.'
       parameters:
       - description: Model ID
         in: path
