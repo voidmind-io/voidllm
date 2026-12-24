@@ -55,7 +55,7 @@ const managers: Record<keyof typeof scopes, string[]> = {
   personal: Object.keys(callers),
 }
 
-/** A team server is not listed; by id it is refused to the members of other teams. */
+/** A team server is neither listed for nor readable by the members of other teams. */
 const unreadable = (who: string, scope: string) => scope === 'team' && who === 'other_team_admin'
 
 const cases = Object.keys(callers).flatMap((who) =>
@@ -78,7 +78,13 @@ describe('permission matrix of the server page', () => {
     const manages = managers[scope].includes(who)
     const edits = manages && source === 'api'
 
-    await screen.findByRole('button', { name: 'Connect' })
+    // A browser session cannot sign in to a team server below org admin.
+    const signsIn = scope !== 'team' || who === 'system_admin' || who === 'org_admin'
+    if (signsIn) await screen.findByRole('button', { name: 'Connect' })
+    else {
+      expect(await screen.findByText(/cannot connect an account to this team server/i)).toBeInTheDocument()
+      expect(button('Connect')).toBeNull()
+    }
     await screen.findByText('search')
     await waitFor(() => (manages ? expect(toggle('Code Mode')).toBeEnabled() : expect(toggle('Code Mode')).toBeDisabled()))
     expect(screen.queryByRole('textbox', { name: /^name$/i }) !== null).toBe(edits)
@@ -86,27 +92,41 @@ describe('permission matrix of the server page', () => {
     expect(!toggle('active').hasAttribute('disabled')).toBe(edits)
     expect(button(/^block$/i) !== null).toBe(manages)
     expect(button('Rediscover') !== null).toBe(manages)
-    // Testing needs the right to manage, refreshing the right to read by id.
+    // Testing needs the right to manage. Refreshing a global server is for
+    // system admins, a team server for those who manage it.
     if (manages) expect(button(/test connection/i)).toBeEnabled()
     else expect(button(/test connection/i)).toBeNull()
-    if (scope !== 'global' || who === 'system_admin') expect(button(/refresh tools/i)).toBeEnabled()
+    const refreshes = scope === 'global' ? who === 'system_admin' : scope !== 'team' || manages
+    if (refreshes) expect(button(/refresh tools/i)).toBeEnabled()
     else expect(button(/refresh tools/i)).toBeNull()
     expect(button(/client config/i)).toBeInTheDocument()
     expect(saveButton()).toBeNull()
   })
 
-  it.each(cases.filter((c) => c.scope !== 'team'))(
+  it.each(cases)(
     'list actions for $who on a $source server of scope $scope',
     async ({ who, scope, source }) => {
       serve({ caller: callers[who], servers: [mcpServer({ ...scopes[scope], source })] })
       renderMCP('/mcp-servers')
-      const row = (await screen.findByRole('link', { name: 'Docs MCP' })).closest('tr') as HTMLElement
+      if (unreadable(who, scope)) {
+        expect(await screen.findByText('No MCP servers configured')).toBeInTheDocument()
+        return
+      }
+      const link = await screen.findByRole('link', { name: 'Docs MCP' })
+      expect(link).toHaveAttribute('href', '/mcp-servers/s1')
+      const row = link.closest('tr') as HTMLElement
       const manages = managers[scope].includes(who)
       const edits = manages && source === 'api'
-      await waitFor(() => (manages ? expect(toggle('Code Mode')).toBeEnabled() : expect(toggle('Code Mode')).toBeDisabled()))
+      const codeMode = () => within(row).queryByRole('switch', { name: 'Toggle Docs MCP Code Mode' })
+      if (manages) await waitFor(() => expect(codeMode()).toBeEnabled())
+      else {
+        expect(codeMode()).toBeNull()
+        expect(within(row).getByText('Off')).toBeInTheDocument()
+      }
       expect(within(row).queryByTitle('Edit server') !== null).toBe(edits)
       expect(within(row).queryByTitle('Delete server') !== null).toBe(edits)
-      expect(!toggle('active').hasAttribute('disabled')).toBe(edits)
+      expect(within(row).queryByRole('switch', { name: 'Toggle Docs MCP active' }) !== null).toBe(edits)
+      expect(within(row).getByText('Active')).toBeInTheDocument()
       if (manages) expect(within(row).getByTitle('Test connection')).toBeEnabled()
       else expect(within(row).queryByTitle('Test connection')).toBeNull()
     },
@@ -176,27 +196,33 @@ describe('loading one server', () => {
     expect(await loaded()).toHaveValue('Docs MCP')
   })
 
-  it('keeps a server taken from the list while its refused read is repeated', async () => {
+  it('reads a global server by id for a member, without asking any list', async () => {
     serve({ caller: callers.member, servers: [mcpServer(scopes.global)] })
-    const { queryClient } = renderMCP('/mcp-servers/s1')
+    renderMCP('/mcp-servers/s1')
     await screen.findByRole('heading', { level: 1, name: 'Docs MCP' })
-    const seen: boolean[] = []
-    const observer = new MutationObserver(() => seen.push(screen.queryByRole('alert') !== null))
-    observer.observe(document.body, { childList: true, subtree: true })
-    await act(() => queryClient.refetchQueries({ queryKey: mcpServerQueryKey('s1') }))
-    await flush()
-    observer.disconnect()
-    expect(seen).not.toContain(true)
-    expect(screen.queryByText(/no longer exists/i)).toBeNull()
+    await screen.findByText('search')
+    const urls = vi.mocked(fetch).mock.calls.map((c) => String(c[0]))
+    expect(urls).toContain('/api/v1/mcp-servers/s1')
+    expect(urls.filter((u) => /\/api\/v1(\/orgs\/org-1)?\/mcp-servers(\?|$)/.test(u))).toEqual([])
   })
 
-  it('reports a listed server that is gone', async () => {
+  it.each([
+    [403, /do not have permission to view this server/i],
+    [404, /mcp server not found/i],
+  ])('shows the unavailable state for a %i, also when the list has the server', async (status, text) => {
+    serve({ caller: callers.member, servers: [mcpServer()], getStatus: status })
+    renderMCP('/mcp-servers/s1')
+    expect(await screen.findByText(text)).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 1, name: 'Docs MCP' })).toBeNull()
+  })
+
+  it('tells a viewer who loses access that the server is out of reach', async () => {
     const backend = serve({ caller: callers.member, servers: [mcpServer(scopes.global)] })
     const { queryClient } = renderMCP('/mcp-servers/s1')
     await screen.findByRole('heading', { level: 1, name: 'Docs MCP' })
-    backend.servers = []
-    await act(() => queryClient.refetchQueries({ queryKey: ['mcp-servers'] }))
-    expect(await screen.findByText(/no longer exists/i)).toBeInTheDocument()
+    backend.servers = [mcpServer({ ...scopes.global, is_active: false })]
+    await act(() => queryClient.refetchQueries({ queryKey: mcpServerQueryKey('s1') }))
+    expect(await screen.findByText('You no longer have access to this server.')).toBeInTheDocument()
   })
 
   it('keeps the draft and blocks saving when the server is deleted while open', async () => {
@@ -444,7 +470,7 @@ describe('saving on the server page', () => {
     await loaded()
     await userEvent.click(toggle('active'))
     await waitFor(() => expect(toggle('active')).not.toBeChecked())
-    // A deactivated server leaves the list but keeps its page.
+    // A deactivated server keeps its page.
     expect(screen.queryByText(/no longer exists/i)).toBeNull()
     await waitFor(() => expect(toggle('Code Mode')).toBeEnabled())
     await userEvent.click(toggle('Code Mode'))

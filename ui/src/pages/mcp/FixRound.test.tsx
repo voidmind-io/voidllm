@@ -389,7 +389,7 @@ describe('10: one server page after another', () => {
     expect(note).toBeInTheDocument()
   })
 
-  it('reads a listed server directly once the role allows it', async () => {
+  it('follows the direct read once the role allows editing', async () => {
     const backend = serve({ caller: orgAdmin, servers: [mcpServer({ scope: 'global', org_id: undefined })] })
     const { queryClient } = renderMCP('/mcp-servers/s1')
     await screen.findByRole('heading', { level: 1, name: 'Docs MCP' })
@@ -397,7 +397,6 @@ describe('10: one server page after another', () => {
     backend.caller = { role: 'system_admin', systemAdmin: true }
     await act(() => queryClient.invalidateQueries())
     await loaded()
-    // Only the direct read can bring this: the list is not asked about it.
     backend.servers = [mcpServer({ scope: 'global', org_id: undefined, is_active: false })]
     await act(() => queryClient.invalidateQueries())
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Toggle Docs MCP active' })).not.toBeChecked())

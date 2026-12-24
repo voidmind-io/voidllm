@@ -82,6 +82,30 @@ export function useTeams(orgId: string, cursor?: string, opts?: { summary?: bool
   })
 }
 
+/** Upper bound of pages read for the names, so a broken cursor cannot loop forever. */
+const TEAM_NAME_PAGES = 100
+
+/** Names of all teams of the organization by team id, read page by page. */
+export function useTeamNames(orgId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['teams', orgId, 'names'],
+    queryFn: async ({ signal }) => {
+      const names = new Map<string, string>()
+      let cursor = ''
+      for (let page = 0; page < TEAM_NAME_PAGES; page++) {
+        const params = new URLSearchParams({ limit: '100' })
+        if (cursor) params.set('cursor', cursor)
+        const res = await apiClient<PaginatedTeams>(`/orgs/${orgId}/teams?${params}`, { signal })
+        for (const team of res.data) names.set(team.id, team.name)
+        if (!res.has_more || !res.next_cursor) break
+        cursor = res.next_cursor
+      }
+      return names
+    },
+    enabled: enabled && !!orgId,
+  })
+}
+
 export function useCreateTeam(orgId: string) {
   const queryClient = useQueryClient()
   return useMutation({

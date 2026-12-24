@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { LoadError } from '../../components/features/privacy/LoadError'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { ConfirmDialog } from '../../components/ui/Dialog'
 import { PageHeader } from '../../components/ui/PageHeader'
+import { Select } from '../../components/ui/Select'
 import { StatCard } from '../../components/ui/StatCard'
 import { Table } from '../../components/ui/Table'
 import type { Column } from '../../components/ui/Table'
@@ -11,6 +13,7 @@ import { Toggle } from '../../components/ui/Toggle'
 import { useMCPServerHealth } from '../../hooks/useMCPServerHealth'
 import { CODE_MODE_OFF_MESSAGE, useCodeModeState, useDeleteMCPServer } from '../../hooks/useMCPServers'
 import type { MCPServerResponse } from '../../hooks/useMCPServers'
+import { useTeamNames } from '../../hooks/useTeams'
 import { useToast } from '../../hooks/useToast'
 import { HealthIndicator } from './HealthIndicator'
 import { IconActivity, IconHealthDot, IconPauseCircle, IconPencil, IconPlug, IconServer, IconTrash } from './icons'
@@ -21,10 +24,15 @@ import { isStoredThroughApi, useMCPServerRights, useVisibleMCPServers } from './
 import { useOAuthCallbackNotice } from './useOAuthCallbackNotice'
 import { useServerActions } from './useServerActions'
 
+/** Scopes in the order the filter offers them. */
+const SCOPES = ['global', 'org', 'team', 'user']
+
 export default function MCPServersListPage() {
   const [deleteServerId, setDeleteServerId] = useState<string | null>(null)
-  const { canCreate, manages } = useMCPServerRights()
-  const { servers, isLoading } = useVisibleMCPServers()
+  const { me, orgId, canCreate, manages } = useMCPServerRights()
+  const { servers, isLoading, isError, refetch } = useVisibleMCPServers()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const location = useLocation()
   const signInServer = useOAuthCallbackNotice()
   const deleteServer = useDeleteMCPServer()
   const actions = useServerActions()
@@ -44,6 +52,34 @@ export default function MCPServersListPage() {
   const inactiveCount = allServers.length - activeCount
   const healthyCount = allServers.filter((s) => healthMap.get(s.id)?.status === 'healthy').length
   const signedIn = allServers.find((s) => s.id === signInServer)
+
+  // The team list is only read for teams the caller does not belong to.
+  const ownTeams = new Map((me?.teams ?? []).map((t) => [t.team_id, t.name]))
+  const foreignTeam = allServers.some((s) => s.scope === 'team' && !!s.team_id && !ownTeams.has(s.team_id))
+  const teamNames = useTeamNames(orgId, foreignTeam)
+
+  function scopeText(server: MCPServerResponse): string {
+    const label = scopeLabel(server.scope)
+    if (server.scope !== 'team') return label
+    const name = server.team_id ? (teamNames.data?.get(server.team_id) ?? ownTeams.get(server.team_id)) : undefined
+    if (name) return `${label}: ${name}`
+    return teamNames.isLoading ? label : `${label} (name unavailable)`
+  }
+
+  const requested = searchParams.get('scope') ?? ''
+  const filter = SCOPES.includes(requested) ? requested : ''
+  const shown = filter ? allServers.filter((s) => s.scope === filter) : allServers
+  // The chosen scope stays selectable when its last server is gone.
+  const offered = SCOPES.filter((scope) => scope === filter || allServers.some((s) => s.scope === scope))
+  const showFilter = filter !== '' || offered.length > 1
+
+  function setFilter(scope: string) {
+    const next = new URLSearchParams(searchParams)
+    if (scope) next.set('scope', scope)
+    else next.delete('scope')
+    // The state carries the server of a finished sign-in, which must stay.
+    setSearchParams(next, { replace: true, state: location.state })
+  }
 
   // An open confirmation closes when its server is gone or no longer the caller's to delete.
   const doomed = allServers.find((s) => s.id === deleteServerId)
@@ -97,7 +133,7 @@ export default function MCPServersListPage() {
       header: 'Scope',
       render: (row) => (
         <Badge variant={scopeBadgeVariant(row.scope)}>
-          {scopeLabel(row.scope)}
+          {scopeText(row)}
         </Badge>
       ),
     },
@@ -114,29 +150,37 @@ export default function MCPServersListPage() {
       key: 'is_active',
       header: 'Status',
       render: (row) => (
-        <Toggle
-          aria-label={`Toggle ${row.name} active`}
-          checked={row.is_active}
-          onChange={(activate) => actions.setActive(row, activate)}
-          disabled={!isStoredThroughApi(row) || !manages(row) || actions.togglePending(row.id)}
-          size="sm"
-        />
+        <div className="flex items-center gap-2">
+          {isStoredThroughApi(row) && manages(row) && (
+            <Toggle
+              aria-label={`Toggle ${row.name} active`}
+              checked={row.is_active}
+              onChange={(activate) => actions.setActive(row, activate)}
+              disabled={actions.togglePending(row.id)}
+              size="sm"
+            />
+          )}
+          <span className="text-sm text-text-secondary">{row.is_active ? 'Active' : 'Inactive'}</span>
+        </div>
       ),
     },
     {
       key: 'code_mode_enabled',
       header: 'Code Mode',
-      render: (row) => (
-        <span title={codeModeOff ? CODE_MODE_OFF_MESSAGE : undefined}>
-          <Toggle
-            aria-label={`Toggle ${row.name} Code Mode`}
-            checked={row.code_mode_enabled}
-            onChange={(enabled) => actions.setCodeMode(row, enabled)}
-            disabled={!manages(row) || codeModeState !== 'on' || actions.codeModePending(row.id)}
-            size="sm"
-          />
-        </span>
-      ),
+      render: (row) =>
+        manages(row) ? (
+          <span title={codeModeOff ? CODE_MODE_OFF_MESSAGE : undefined}>
+            <Toggle
+              aria-label={`Toggle ${row.name} Code Mode`}
+              checked={row.code_mode_enabled}
+              onChange={(enabled) => actions.setCodeMode(row, enabled)}
+              disabled={codeModeState !== 'on' || actions.codeModePending(row.id)}
+              size="sm"
+            />
+          </span>
+        ) : (
+          <span className="text-sm text-text-secondary">{row.code_mode_enabled ? 'On' : 'Off'}</span>
+        ),
     },
     {
       key: 'health',
@@ -234,40 +278,70 @@ export default function MCPServersListPage() {
         <p className="mb-4 text-sm text-text-secondary">{CODE_MODE_OFF_MESSAGE}</p>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <StatCard
-          label="Total Servers"
-          value={isLoading ? '-' : allServers.length}
-          icon={<IconServer />}
-          iconColor="purple"
-        />
-        <StatCard
-          label="Active"
-          value={isLoading ? '-' : activeCount}
-          icon={<IconActivity />}
-          iconColor="green"
-        />
-        <StatCard
-          label="Inactive"
-          value={isLoading ? '-' : inactiveCount}
-          icon={<IconPauseCircle />}
-          iconColor="yellow"
-        />
-        <StatCard
-          label="Healthy"
-          value={healthData === undefined ? '-' : healthyCount}
-          icon={<IconHealthDot />}
-          iconColor="green"
-        />
-      </div>
+      {isError ? (
+        <LoadError message="Failed to load the MCP servers." onRetry={refetch} />
+      ) : (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+            <StatCard
+              label="Total Servers"
+              value={isLoading ? '-' : allServers.length}
+              icon={<IconServer />}
+              iconColor="purple"
+            />
+            <StatCard
+              label="Active"
+              value={isLoading ? '-' : activeCount}
+              icon={<IconActivity />}
+              iconColor="green"
+            />
+            <StatCard
+              label="Inactive"
+              value={isLoading ? '-' : inactiveCount}
+              icon={<IconPauseCircle />}
+              iconColor="yellow"
+            />
+            <StatCard
+              label="Healthy"
+              value={healthData === undefined ? '-' : healthyCount}
+              icon={<IconHealthDot />}
+              iconColor="green"
+            />
+          </div>
 
-      <Table<MCPServerResponse>
-        columns={columns}
-        data={allServers}
-        keyExtractor={(row) => row.id}
-        loading={isLoading}
-        emptyMessage="No MCP servers configured"
-      />
+          {showFilter && (
+            <div className="mb-4 w-full sm:w-56">
+              <Select
+                label="Scope"
+                value={filter || 'all'}
+                onChange={(value) => setFilter(value === 'all' ? '' : value)}
+                options={[
+                  { value: 'all', label: 'All' },
+                  ...offered.map((scope) => ({ value: scope, label: scopeLabel(scope) })),
+                ]}
+              />
+            </div>
+          )}
+
+          <Table<MCPServerResponse>
+            columns={columns}
+            data={shown}
+            keyExtractor={(row) => row.id}
+            loading={isLoading}
+            emptyMessage="No MCP servers configured"
+            emptyState={
+              filter && allServers.length > 0 ? (
+                <div className="flex flex-col items-center gap-3 py-12 max-lg:items-start max-lg:px-4">
+                  <p className="text-sm text-text-tertiary">No servers in this scope.</p>
+                  <Button variant="secondary" size="sm" onClick={() => setFilter('')}>
+                    Show all scopes
+                  </Button>
+                </div>
+              ) : undefined
+            }
+          />
+        </>
+      )}
 
       <ConfirmDialog
         open={deleteServerId !== null}

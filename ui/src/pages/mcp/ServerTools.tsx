@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ApiError } from '../../api/client'
 import {
   useAddBlocklistEntry,
   useCodeModeState,
@@ -10,6 +11,7 @@ import type { MCPServerResponse } from '../../hooks/useMCPServers'
 import { useToast } from '../../hooks/useToast'
 import { cn } from '../../lib/utils'
 import { IconRefresh } from './icons'
+import { useMCPServerRights } from './useMCPServerAccess'
 
 function truncateText(text: string, maxLength: number): string {
   if (text.length <= maxLength) return text
@@ -36,6 +38,12 @@ export function ServerTools({
   const removeEntry = useRemoveBlocklistEntry()
   const refreshTools = useRefreshMCPServerTools()
   const { toast } = useToast()
+  const { isOrgAdmin } = useMCPServerRights()
+  const refused = toolsError instanceof ApiError ? toolsError : undefined
+  // A global server answers 403 to callers without an access grant.
+  const notEnabled = server.scope === 'global' && refused?.status === 403
+  // Per-user listings need a connected account, which this caller cannot make (see OAuthUserRowStatus).
+  const needsAdminSignIn = server.scope === 'team' && !isOrgAdmin && refused?.code === 'oauth_connection_required'
 
   // Kept per tool: a mutation only knows about its latest call.
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
@@ -77,7 +85,7 @@ export function ServerTools({
         <span className="text-xs font-medium uppercase tracking-wider text-text-tertiary">
           Tools
         </span>
-        {!toolsNeedCodeMode && canRefresh && (
+        {!toolsNeedCodeMode && canRefresh && !notEnabled && (
           <button
             type="button"
             onClick={handleRefresh}
@@ -90,6 +98,12 @@ export function ServerTools({
         )}
       </div>
 
+      {!server.is_active && !toolsNeedCodeMode && !notEnabled && (
+        <p className="text-xs text-text-secondary">
+          This server is inactive. The stored tool list is shown without contacting the server, and it may be empty.
+        </p>
+      )}
+
       {/* Tools list */}
       {toolsNeedCodeMode ? (
         <p className="text-xs text-text-tertiary py-1">Tool list needs Code Mode</p>
@@ -99,13 +113,21 @@ export function ServerTools({
             <div key={i} className="h-10 bg-bg-tertiary rounded animate-pulse" />
           ))}
         </div>
+      ) : notEnabled ? (
+        <p className="text-xs text-text-secondary py-1">
+          This server is not enabled for your organization, team or key, so its tools are not shown.
+        </p>
+      ) : needsAdminSignIn ? (
+        <p className="text-xs text-text-secondary py-1">
+          Tools of this server are listed for each connected account, so they cannot be shown to you here.
+        </p>
       ) : toolsError && !tools ? (
         <p role="alert" className="text-xs text-error py-1">
           The tools could not be loaded. {toolsError.message}
         </p>
       ) : toolList.length === 0 ? (
         <p className="text-xs text-text-tertiary py-1">
-          {canRefresh ? 'No tools cached. Click Refresh to fetch.' : 'No tools cached.'}
+          {canRefresh && server.is_active ? 'No tools cached. Click Refresh to fetch.' : 'No tools cached.'}
         </p>
       ) : (
         <ul className="space-y-0.5">

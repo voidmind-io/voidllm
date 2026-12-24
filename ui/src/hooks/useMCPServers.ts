@@ -155,18 +155,21 @@ export function invalidateMCPServerQueries(queryClient: QueryClient): void {
   }
 }
 
-export function useMCPServers() {
+/**
+ * The servers the caller manages or sees for management: inactive and team
+ * servers included. Without an organization it lists the global servers, which
+ * only system admins may do. The key starts with 'mcp-servers', so server
+ * mutations refresh it.
+ */
+export function useManagedMCPServers(orgId: string, enabled: boolean) {
   return useQuery({
-    queryKey: ['mcp-servers'],
-    queryFn: ({ signal }) => apiClient<MCPServerResponse[]>('/mcp-servers', { signal }),
-  })
-}
-
-export function useOrgMCPServers(orgId: string) {
-  return useQuery({
-    queryKey: ['mcp-servers', 'org', orgId],
-    queryFn: ({ signal }) => apiClient<MCPServerResponse[]>(`/orgs/${orgId}/mcp-servers`, { signal }),
-    enabled: !!orgId,
+    queryKey: ['mcp-servers', 'manage', orgId || 'global'],
+    queryFn: ({ signal }) =>
+      apiClient<MCPServerResponse[]>(
+        orgId ? `/orgs/${orgId}/mcp-servers?view=manage` : '/mcp-servers?view=manage',
+        { signal },
+      ),
+    enabled,
   })
 }
 

@@ -52,7 +52,7 @@ import { ServerTools } from './ServerTools'
 import { OAuthUserDetails, OAuthUserRowStatus } from './SignIn'
 import { Unavailable } from './Unavailable'
 import { useFocusSecret } from './useFocusSecret'
-import { isStoredThroughApi, useMCPServerRights, useVisibleMCPServers } from './useMCPServerAccess'
+import { isStoredThroughApi, useMCPServerRights } from './useMCPServerAccess'
 import { useServerActions } from './useServerActions'
 
 /** Why the server no longer lets this page save, or null. */
@@ -64,8 +64,6 @@ interface Reload {
   fresh?: MCPServerResponse
   /** What a failed read says about the server; other errors say nothing. */
   lost: Lost
-  /** The server comes from the list, because reading it by id is refused. */
-  fromList?: boolean
 }
 
 const CHANGED_NOTE = 'The server changed while you were editing, so the secret you typed was removed. Enter it again.'
@@ -187,11 +185,11 @@ function ServerEditor({
       return
     }
     // Form and cache take the same state: a fresh read, or else the response.
-    const { fresh, lost: gone, fromList } = await reload()
+    const { fresh, lost: gone } = await reload()
     const saved = fresh ?? updated
     // Writing to the cache clears the query's error, which must stay when the
     // server is deleted or out of reach.
-    if (!fresh && !gone && !fromList) queryClient.setQueryData(mcpServerQueryKey(updated.id), updated)
+    if (!fresh && !gone) queryClient.setQueryData(mcpServerQueryKey(updated.id), updated)
     setDraft((d) => ({ seen: d.seen, base: saved, values: valuesFromServer(saved) }))
     setAttempted(false)
     guard.saved()
@@ -337,7 +335,9 @@ function ServerEditor({
               title={
                 lost === 'deleted'
                   ? 'This server no longer exists or is no longer visible to you. Nothing can be saved.'
-                  : 'You no longer have permission to manage this server.'
+                  : editable
+                    ? 'You no longer have permission to manage this server.'
+                    : 'You no longer have access to this server.'
               }
             />
           )}
@@ -454,8 +454,9 @@ function ServerEditor({
         <ServerTools
           server={server}
           canModify={canManage && lost === null}
-          // Refreshing needs read access, which only system admins have on a global server.
-          canRefresh={server.scope !== 'global' || isSystemAdmin}
+          // Refreshing needs more than reading: a global server is for system
+          // admins, a team server for those who manage it.
+          canRefresh={server.scope === 'global' ? isSystemAdmin : server.scope !== 'team' || canManage}
           disabled={lost !== null}
         />
       </Anchor>
@@ -466,61 +467,34 @@ function ServerEditor({
   )
 }
 
-/**
- * The server is read by its id. The list is the fallback for those the id
- * endpoint refuses although they see the server there, such as a global server
- * to anyone but a system admin.
- */
 function ServerLoader({ serverId }: { serverId: string }) {
   const detail = useMCPServer(serverId)
-  const list = useVisibleMCPServers()
   const { me, meError, refetchMe } = useMCPServerRights()
   const status = detail.error instanceof ApiError ? detail.error.status : undefined
   // Another endpoint under /mcp-servers, such as /mcp-servers/health, is not a
   // server, and another user's personal server is answered without its scope.
-  const read = detail.data?.id === serverId && detail.data.scope !== undefined ? detail.data : undefined
-  const [kept, setKept] = useState<{ server: MCPServerResponse; fromList: boolean }>()
-  // A refetch of a refused read forgets the refusal until it is answered, so a
-  // server once taken from the list keeps coming from there.
-  const listed =
-    !read && (status === 403 || kept?.fromList) ? list.servers?.find((s) => s.id === serverId) : undefined
-  const current = read ?? listed
-  if (current && current !== kept?.server) setKept({ server: current, fromList: !read })
-  const server = current ?? kept?.server
-
-  const refetch = () => {
-    void detail.refetch()
-    void list.refetch()
-  }
+  // A refetch that fails keeps the data read before, and with it the draft.
+  const server = detail.data?.id === serverId && detail.data.scope !== undefined ? detail.data : undefined
 
   const reload = async (): Promise<Reload> => {
     const result = await detail.refetch()
     if (!result.isError) return { fresh: result.data, lost: null }
     const failed = result.error instanceof ApiError ? result.error.status : undefined
-    // A server taken from the list is refused by id; that says nothing about it.
-    if (failed === 403 && !read) return { lost: null, fromList: true }
     return { lost: failed === 404 ? 'deleted' : failed === 403 ? 'forbidden' : null }
   }
 
   if (server && me) {
-    let lost: Lost = null
-    if (read) {
-      if (status === 404) lost = 'deleted'
-      else if (status === 403) lost = 'forbidden'
-    } else if (!listed || status === 404) {
-      lost = kept?.fromList || status === 404 ? 'deleted' : 'forbidden'
-    }
+    const lost: Lost = status === 404 ? 'deleted' : status === 403 ? 'forbidden' : null
     return <ServerEditor server={server} lost={lost} reload={reload} />
   }
 
-  const listPending = status === 403 && (list.isLoading || (!listed && list.isFetching))
-  if (me && status === 403 && !listPending && !list.isError) {
+  if (me && status === 403) {
     return <Unavailable title="MCP Server" message="You do not have permission to view this server." />
   }
   if (me && status === 404) {
     return <Unavailable title="MCP Server" message="MCP server not found. It may have been deleted." />
   }
-  if (me && detail.data && !read && !detail.isFetching) {
+  if (me && detail.data && !server && !detail.isFetching) {
     return (
       <Unavailable
         title="MCP Server"
@@ -532,16 +506,15 @@ function ServerLoader({ serverId }: { serverId: string }) {
       />
     )
   }
-  const failed = meError || (detail.isError && !listPending)
   return (
     <>
       <PageHeader title="MCP Server" />
-      {failed ? (
+      {meError || detail.isError ? (
         <LoadError
           message="Failed to load the MCP server."
           onRetry={() => {
             void refetchMe()
-            refetch()
+            void detail.refetch()
           }}
         />
       ) : (

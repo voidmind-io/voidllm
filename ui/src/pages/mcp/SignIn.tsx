@@ -1,3 +1,4 @@
+import { ApiError } from '../../api/client'
 import { MCPConnectionActions, MCPConnectionBadge } from '../../components/features/MCPConnectionControls'
 import { MCPOAuthDiscoveryInfo } from '../../components/features/MCPOAuthDiscoveryInfo'
 import { Button } from '../../components/ui/Button'
@@ -5,12 +6,23 @@ import { useSharedOAuthUserAllowed } from '../../hooks/useLicense'
 import { describeOAuthApiError, useDiscoverMCPServerOAuth, useMCPOAuthConnection } from '../../hooks/useMCPOAuth'
 import type { MCPServerResponse } from '../../hooks/useMCPServers'
 import { useToast } from '../../hooks/useToast'
+import { useMCPServerRights } from './useMCPServerAccess'
 
 /** Status of the caller's account on an oauth_user server, with Connect / Disconnect. */
 export function OAuthUserRowStatus({ server, disabled }: { server: MCPServerResponse; disabled?: boolean }) {
-  const { data, isLoading, isError } = useMCPOAuthConnection(server.id)
+  const { data, isLoading, isError, error } = useMCPOAuthConnection(server.id)
+  const { isOrgAdmin } = useMCPServerRights()
   if (isLoading) {
     return <div className="h-5 w-24 rounded bg-bg-tertiary animate-pulse" />
+  }
+  // The sign-in routes answer 404 for a team server to everyone below org admin
+  // whose key is not bound to that team, and a browser session is bound to none.
+  if (server.scope === 'team' && !isOrgAdmin && error instanceof ApiError && error.status === 404) {
+    return (
+      <span className="block max-w-xs text-xs text-text-secondary">
+        You cannot connect an account to this team server here. Only organization and system admins can.
+      </span>
+    )
   }
   if (isError || !data) {
     return <span className="text-xs text-text-tertiary">Status unavailable</span>

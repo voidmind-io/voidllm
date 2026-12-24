@@ -25,6 +25,8 @@ export function mcpServer(over: Partial<MCPServerResponse> = {}): MCPServerRespo
 export interface Caller {
   role: string
   systemAdmin?: boolean
+  /** A system admin who belongs to no organization. */
+  noOrg?: boolean
   personal?: boolean
   teams?: { team_id: string; name: string; role: 'team_admin' | 'member' }[]
 }
@@ -42,24 +44,52 @@ export interface Backend {
   hold?: (method: string, url: string) => Promise<unknown> | undefined
   /** Makes the tools request fail. */
   toolsFail?: boolean
+  /** The organization has no access grant for the global servers. */
+  noGrant?: boolean
+  /** Teams of the organization; Alpha and Beta unless given. */
+  teams?: { id: string; name: string }[]
+  /** Makes the team list fail. */
+  teamsFail?: boolean
+  /** Teams per page of the team list; all on one page unless given. */
+  teamPage?: number
+  /** Makes the server list fail. */
+  listFails?: boolean
+  /** Makes the tools request answer that an account has to be connected. */
+  toolsNeedAccount?: boolean
   writes: { method: string; url: string; body: Record<string, unknown> }[]
 }
 
-/** Team servers and deactivated shared servers are left out of the list, as the API does. */
+const isSystemAdmin = (c: Caller) => c.systemAdmin === true
+const isOrgAdmin = (c: Caller) => c.role === 'org_admin' || isSystemAdmin(c)
+const teamRole = (c: Caller, s: MCPServerResponse) => c.teams?.find((t) => t.team_id === s.team_id)?.role
+
+/** Without view, team servers and deactivated shared servers are left out. */
 function listed(backend: Backend): MCPServerResponse[] {
   return backend.servers.filter((s) => s.scope !== 'team' && (s.is_active || s.scope === 'user'))
 }
 
-/** GET by id refuses global servers to all but system admins, and foreign teams to members. */
+/** The management view of the organization list. */
+function manageable(backend: Backend): MCPServerResponse[] {
+  const { caller } = backend
+  return backend.servers.filter((s) => {
+    if (s.scope === 'user') return s.owner_user_id === 'user-1'
+    if (s.scope === 'global') return s.is_active || isSystemAdmin(caller)
+    if (s.scope === 'org') return s.is_active || isOrgAdmin(caller)
+    if (isOrgAdmin(caller)) return true
+    const role = teamRole(caller, s)
+    return role === 'team_admin' || (role === 'member' && s.is_active)
+  })
+}
+
+/** The rules of GET /mcp-servers/:id. */
 function readStatus(backend: Backend, s: MCPServerResponse): number {
   const { caller } = backend
   if (s.scope === 'user') return s.owner_user_id === 'user-1' ? 200 : 404
-  if (caller.systemAdmin) return 200
-  if (s.scope === 'global') return 403
-  if (s.scope === 'team' && caller.role !== 'org_admin' && !caller.teams?.some((t) => t.team_id === s.team_id)) {
-    return 403
-  }
-  return 200
+  if (isSystemAdmin(caller) || s.scope === 'org') return 200
+  if (s.scope === 'global') return s.is_active ? 200 : 403
+  if (isOrgAdmin(caller)) return 200
+  const role = teamRole(caller, s)
+  return role === 'team_admin' || (role === 'member' && s.is_active) ? 200 : 403
 }
 
 export function serve(initial: Omit<Backend, 'writes'>): Backend {
@@ -97,7 +127,7 @@ export function serve(initial: Omit<Backend, 'writes'>): Backend {
       return reply(200, {
         id: 'user-1',
         role: caller.role,
-        org_id: 'org-1',
+        org_id: caller.noOrg ? undefined : 'org-1',
         is_system_admin: caller.systemAdmin === true,
         mcp_personal_servers_enabled: caller.personal !== false,
         teams: caller.teams ?? [],
@@ -112,10 +142,35 @@ export function serve(initial: Omit<Backend, 'writes'>): Backend {
       return reply(200, backend.servers.filter((s) => s.scope === 'user' && s.owner_user_id === 'user-1'))
     }
     if (path === '/orgs/org-1/mcp-servers' && method === 'GET') return reply(200, listed(backend))
-    if (path.startsWith('/orgs/org-1/teams?') || path === '/orgs/org-1/teams') {
-      return reply(200, { data: [{ id: 'team-1', name: 'Alpha' }, { id: 'team-2', name: 'Beta' }], has_more: false })
+    if (backend.listFails && path.endsWith('?view=manage')) return refuse(500)
+    if (path === '/orgs/org-1/mcp-servers?view=manage') return reply(200, manageable(backend))
+    if (path === '/mcp-servers?view=manage') {
+      if (!isSystemAdmin(caller)) return refuse(403)
+      return reply(200, backend.servers.filter((s) => s.scope === 'global'))
     }
-    if (path.endsWith('/oauth/connection')) return reply(200, { server_id: 's1', status: 'not_connected' })
+    if (path.startsWith('/orgs/org-1/teams?') || path === '/orgs/org-1/teams') {
+      if (backend.teamsFail) return refuse(500)
+      const teams = backend.teams ?? [{ id: 'team-1', name: 'Alpha' }, { id: 'team-2', name: 'Beta' }]
+      const from = Number(new URLSearchParams(path.split('?')[1]).get('cursor') ?? 0)
+      const to = from + (backend.teamPage ?? teams.length)
+      const more = to < teams.length
+      return reply(200, { data: teams.slice(from, to), has_more: more, next_cursor: more ? String(to) : undefined })
+    }
+    const signIn = /^\/mcp-servers\/([^/]+)\/oauth\/connection$/.exec(path)
+    if (signIn) {
+      // A session key is bound to no team, so team servers are for org admins only.
+      const server = backend.servers.find((s) => s.id === signIn[1])
+      if (server?.scope === 'team' && !isOrgAdmin(caller)) return refuse(404, 'not_found', 'MCP server not found')
+      return reply(200, { server_id: signIn[1], status: 'not_connected' })
+    }
+    const tools = /^\/mcp-servers\/([^/]+)\/tools$/.exec(path)
+    if (tools && backend.noGrant && !isSystemAdmin(caller)) {
+      const server = backend.servers.find((s) => s.id === tools[1])
+      if (server?.scope === 'global') return refuse(403, 'forbidden', 'not enabled')
+    }
+    if (path.endsWith('/tools') && backend.toolsNeedAccount) {
+      return refuse(409, 'oauth_connection_required', 'connect your account for this MCP server first')
+    }
     if (path.endsWith('/tools') && backend.toolsFail) return refuse(502, 'upstream_error', 'upstream is down')
     if (path.endsWith('/tools')) return reply(200, [{ name: 'search', description: 'Search', blocked: false }])
     if (method === 'POST' && path.endsWith('/mcp-servers')) {
