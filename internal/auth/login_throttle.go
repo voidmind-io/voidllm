@@ -40,6 +40,7 @@ type ipEntry struct {
 	mu          sync.Mutex
 	count       int
 	windowStart time.Time
+	evicted     bool // set by EvictStale when it removes the entry
 }
 
 // accountEntry tracks consecutive failures for a single email address and the
@@ -49,6 +50,7 @@ type accountEntry struct {
 	failures    int
 	lockedUntil time.Time
 	lastFailure time.Time // zero if no failure has ever been recorded
+	evicted     bool      // set by EvictStale when it removes the entry
 }
 
 // LoginThrottle protects the login endpoint against brute-force attacks using
@@ -89,9 +91,14 @@ func (t *LoginThrottle) Allow(ip, email string) error {
 	// if Allow is invoked; callers may choose not to invoke Allow for those cases
 	// to keep the early-return path cheap, but the Login handler calls Allow
 	// after validating required fields.
-	ipE := t.loadOrCreateIP(ip)
-	ipE.mu.Lock()
+	ipE := t.lockIP(ip)
 	windowStart := now.Truncate(time.Minute)
+	// A window ahead of now may have been opened since now was read. Only one
+	// still ahead of a fresh reading starts over: the clock was set back.
+	if ipE.windowStart.After(windowStart) {
+		now = t.now()
+		windowStart = now.Truncate(time.Minute)
+	}
 	if ipE.windowStart != windowStart {
 		// New minute window — reset.
 		ipE.windowStart = windowStart
@@ -109,8 +116,7 @@ func (t *LoginThrottle) Allow(ip, email string) error {
 	if email == "" {
 		return nil
 	}
-	accE := t.loadOrCreateAccount(email)
-	accE.mu.Lock()
+	accE := t.lockAccount(email)
 	locked := !accE.lockedUntil.IsZero() && now.Before(accE.lockedUntil)
 	// Lazy eviction: clear expired lockout so memory is reclaimed over time.
 	if !accE.lockedUntil.IsZero() && !locked {
@@ -134,8 +140,7 @@ func (t *LoginThrottle) RecordFailure(email string) {
 	if email == "" {
 		return
 	}
-	accE := t.loadOrCreateAccount(email)
-	accE.mu.Lock()
+	accE := t.lockAccount(email)
 	defer accE.mu.Unlock()
 
 	now := t.now()
@@ -154,8 +159,7 @@ func (t *LoginThrottle) RecordSuccess(email string) {
 	if email == "" {
 		return
 	}
-	accE := t.loadOrCreateAccount(email)
-	accE.mu.Lock()
+	accE := t.lockAccount(email)
 	defer accE.mu.Unlock()
 
 	accE.failures = 0
@@ -175,8 +179,8 @@ func (t *LoginThrottle) TrackedIPs() int {
 // EvictStale removes IP window entries whose minute window has expired and
 // account entries that are neither locked nor have any recorded failures. It
 // should be called periodically (e.g. every 5 minutes via the application
-// ticker) to bound memory usage. Entries that are currently being mutated by
-// concurrent Allow / RecordFailure calls are not removed.
+// ticker) to bound memory usage. An entry is removed while its lock is held, so
+// a concurrent Allow, RecordFailure or RecordSuccess counts in a new entry.
 func (t *LoginThrottle) EvictStale() {
 	now := t.now()
 	currentWindow := now.Truncate(time.Minute)
@@ -184,11 +188,11 @@ func (t *LoginThrottle) EvictStale() {
 	t.ipCounters.Range(func(key, value any) bool {
 		e := value.(*ipEntry)
 		e.mu.Lock()
-		stale := e.windowStart.Before(currentWindow)
-		e.mu.Unlock()
-		if stale {
+		if e.windowStart.Before(currentWindow) {
+			e.evicted = true
 			t.ipCounters.Delete(key)
 		}
+		e.mu.Unlock()
 		return true
 	})
 
@@ -201,12 +205,38 @@ func (t *LoginThrottle) EvictStale() {
 		// whose last failure is older than loginAccountIdleEviction. Without this,
 		// accounts with 1–4 failures from random probes accumulate indefinitely.
 		idle := !e.lastFailure.IsZero() && now.Sub(e.lastFailure) > loginAccountIdleEviction
-		e.mu.Unlock()
 		if noLock && (noFails || idle) {
+			e.evicted = true
 			t.accounts.Delete(key)
 		}
+		e.mu.Unlock()
 		return true
 	})
+}
+
+// lockIP returns the locked entry for ip. An entry that EvictStale removed
+// while the caller waited for its lock is replaced.
+func (t *LoginThrottle) lockIP(ip string) *ipEntry {
+	for {
+		e := t.loadOrCreateIP(ip)
+		e.mu.Lock()
+		if !e.evicted {
+			return e
+		}
+		e.mu.Unlock()
+	}
+}
+
+// lockAccount is lockIP for the account entry of email.
+func (t *LoginThrottle) lockAccount(email string) *accountEntry {
+	for {
+		e := t.loadOrCreateAccount(email)
+		e.mu.Lock()
+		if !e.evicted {
+			return e
+		}
+		e.mu.Unlock()
+	}
 }
 
 // loadOrCreateIP retrieves the ipEntry for ip, creating one if absent.
