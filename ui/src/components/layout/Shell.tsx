@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPath, Link, Outlet, useLocation } from 'react-router-dom'
 import { useOverlay } from '../../hooks/useOverlay'
 import { cn } from '../../lib/utils'
+import { onNavigationBlocked } from '../../lib/navigationBlocked'
 import { Sidebar } from './Sidebar'
 import { ErrorBoundary } from './ErrorBoundary'
 
@@ -25,6 +26,9 @@ export function Shell() {
     setShownRoute(route)
     setMenuOpen(false)
   }
+
+  // A held back navigation asks a question, which the drawer must not cover.
+  useEffect(() => onNavigationBlocked(closeMenu), [closeMenu])
 
   useOverlay(menuOpen, { onEscape: closeMenu, containerRef: drawerRef, locksScroll: true })
 
@@ -56,6 +60,14 @@ export function Shell() {
     <div className="min-h-screen bg-bg-primary print:min-h-0">
       <a
         href="#main-content"
+        onClick={(event) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+          // Following the fragment would add a history entry the router does
+          // not know, and Back from a later page would then pass its blockers.
+          event.preventDefault()
+          mainRef.current?.scrollIntoView?.()
+          mainRef.current?.focus({ preventScroll: true })
+        }}
         inert={menuOpen}
         className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:p-3 focus:bg-accent focus:text-white focus:rounded-md focus:m-2 print:hidden"
       >

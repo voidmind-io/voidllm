@@ -1,9 +1,10 @@
 import React from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createMemoryRouter, RouterProvider } from 'react-router-dom'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { LOCAL_STORAGE_KEY } from '../lib/constants'
 import { ToastProvider } from '../hooks/useToast'
 import SettingsPage from './SettingsPage'
 import OrgDetailSettingsTab from './OrgDetailSettingsTab'
@@ -54,6 +55,8 @@ const ME = {
 let patchBodies: Record<string, unknown>[] = []
 let serverLimits: typeof LIMITS = { ...LIMITS }
 let patchOverride: Partial<typeof LIMITS> = {}
+/** When set, a PATCH is answered only once this resolves, with its status. */
+let holdPatch: Promise<number> | null = null
 
 function json(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -66,12 +69,16 @@ beforeEach(() => {
   patchBodies = []
   serverLimits = { ...LIMITS }
   patchOverride = {}
+  holdPatch = null
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PATCH') {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>
         patchBodies.push(body)
+        if (holdPatch && (await holdPatch) !== 200) {
+          return new Response(JSON.stringify({ error: { message: 'Server said no' } }), { status: 500 })
+        }
         return json(url.includes('/teams/') ? { ...TEAM, ...serverLimits, ...body, ...patchOverride } : { ...ORG, ...serverLimits, ...body, ...patchOverride })
       }
       if (url.includes('/license')) return json({ edition: 'pro', valid: true, features: ['cost_reports'] })
@@ -89,21 +96,21 @@ function renderAt(ui: React.ReactElement, path: string, routePath: string) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+  const router = createMemoryRouter(
+    [{ path: routePath, element: ui }, { path: '/elsewhere', element: <div>elsewhere</div> }],
+    { initialEntries: [path] },
+  )
   const utils = render(
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
-        <MemoryRouter initialEntries={[path]}>
-          <Routes>
-            <Route path={routePath} element={ui} />
-          </Routes>
-        </MemoryRouter>
+        <RouterProvider router={router} />
       </ToastProvider>
     </QueryClientProvider>,
   )
-  return { queryClient, ...utils }
+  return { queryClient, router, ...utils }
 }
 
-const FORMS: { name: string; queryKey: unknown[]; entity: object; render: () => { queryClient: QueryClient } }[] = [
+const FORMS: { name: string; queryKey: unknown[]; entity: object; render: () => ReturnType<typeof renderAt> }[] = [
   { name: 'SettingsPage', queryKey: ['org', 'org-1'], entity: ORG, render: () => renderAt(<SettingsPage />, '/org/settings', '/org/settings') },
   {
     name: 'OrgDetailSettingsTab',
@@ -286,5 +293,102 @@ describe.each(FORMS)('$name limit fields', ({ render: mount, queryKey, entity })
     expect(patchBodies[0]).toEqual({ daily_token_limit: 12345 })
     await waitFor(() => expect(input).toHaveValue('777'))
     expect(screen.getByRole('button', { name: /save changes/i })).toBeDisabled()
+  })
+})
+
+describe.each(FORMS)('$name unsaved changes', ({ render: mount }) => {
+  const QUESTION = { name: 'Discard changes?' }
+  const WAITING = { name: 'Saving changes' }
+
+  beforeEach(() => localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_x'))
+  afterEach(() => {
+    onlineManager.setOnline(true)
+    localStorage.clear()
+  })
+
+  async function setup() {
+    const utils = mount()
+    await screen.findByLabelText('Name')
+    await waitFor(() => expect(screen.getByLabelText(/Daily Cost Limit/)).toBeEnabled())
+    const user = userEvent.setup()
+    const leave = () => act(async () => void (await utils.router.navigate('/elsewhere')))
+    return { ...utils, user, leave }
+  }
+
+  /** Edits the name, saves with the PATCH left open and tries to leave. */
+  async function leaveWhileSaving() {
+    const utils = await setup()
+    let answer: (status: number) => void = () => {}
+    holdPatch = new Promise((resolve) => (answer = resolve))
+    await utils.user.type(screen.getByLabelText('Name'), ' v2')
+    await utils.user.click(screen.getByRole('button', { name: /save changes/i }))
+    await waitFor(() => expect(patchBodies).toHaveLength(1))
+    await utils.leave()
+    expect(screen.getByRole('dialog', WAITING)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Discard changes' })).not.toBeInTheDocument()
+    return { ...utils, answer: (status: number) => act(async () => answer(status)) }
+  }
+
+  it('asks before leaving with an edited field', async () => {
+    const { user, leave } = await setup()
+    await user.type(screen.getByLabelText('Name'), ' v2')
+    await leave()
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toMatch(/ v2$/)
+  })
+
+  it('does not ask after a successful save', async () => {
+    const { user, leave } = await setup()
+    await user.type(screen.getByLabelText('Name'), ' v2')
+    await user.click(screen.getByRole('button', { name: /save changes/i }))
+    await screen.findByText(/settings saved/i)
+    await leave()
+    expect(screen.getByText('elsewhere')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('waits for a running save and goes on when it succeeds', async () => {
+    const { answer } = await leaveWhileSaving()
+    await answer(200)
+    expect(await screen.findByText('elsewhere')).toBeInTheDocument()
+    expect(screen.getByText(/settings saved/i)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('stays, shows the error and asks again when the running save fails', async () => {
+    const { answer } = await leaveWhileSaving()
+    await answer(500)
+    expect(await screen.findByRole('dialog', QUESTION)).toBeInTheDocument()
+    expect(screen.getByText('Server said no')).toBeInTheDocument()
+    expect(screen.queryByText('elsewhere')).not.toBeInTheDocument()
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toMatch(/ v2$/)
+  })
+
+  it('fails a save made offline instead of waiting for the network', async () => {
+    const { user, leave } = await setup()
+    await user.type(screen.getByLabelText('Name'), ' v2')
+    onlineManager.setOnline(false)
+    vi.mocked(fetch).mockRejectedValue(new TypeError('Failed to fetch'))
+    await user.click(screen.getByRole('button', { name: /save changes/i }))
+    expect(await screen.findByText('Failed to fetch')).toBeInTheDocument()
+    await leave()
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+  })
+
+  it('keeps asking when a license refresh discards the only edit', async () => {
+    const { user, leave, queryClient } = await setup()
+    const cost = screen.getByLabelText(/Daily Cost Limit/)
+    await user.clear(cost)
+    await user.type(cost, '30')
+    await leave()
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+    await act(async () => {
+      queryClient.setQueryData(['license'], { edition: 'community', valid: true, features: [] })
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: /save changes/i })).toBeDisabled())
+    expect(screen.getByRole('dialog', QUESTION)).toBeInTheDocument()
+    expect(screen.queryByText('elsewhere')).not.toBeInTheDocument()
   })
 })
