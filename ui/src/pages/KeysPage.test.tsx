@@ -674,3 +674,26 @@ describe('KeysPage - copying the new key without navigator.clipboard (plain HTTP
     expect(String(window.getSelection())).toBe('vl_uk_secret')
   })
 })
+
+describe('KeysPage - rotating a key', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows the new key from the rotate response', async () => {
+    setupFetchMock([
+      {
+        matcher: (u) => u.endsWith('/api/v1/orgs/org-1/keys/key-1/rotate'),
+        method: 'POST',
+        response: { new_key: { id: 'key-2', key: 'vl_uk_rotated', hint: 'vl_uk_...ated' }, old_key: { id: 'key-1' } },
+      },
+      ...defaultEntries(MOCK_ME_MEMBER),
+    ])
+    renderKeysPage()
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Rotate key' }))
+    await userEvent.click(within(getDialog(/rotate api key/i)).getByRole('button', { name: 'Rotate' }))
+
+    expect(await screen.findByText('vl_uk_rotated')).toBeInTheDocument()
+  })
+})
