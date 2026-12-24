@@ -166,7 +166,7 @@ function writes(captured: Map<string, string>): string[] {
 function defaultEntries(licensePayload = MOCK_LICENSE_NO_FALLBACK, modelsPayload = { data: MOCK_MODELS_LIST, has_more: false }): FetchMockEntry[] {
   return [
     {
-      // GET-only models list (no method guard needed here — POST entries placed BEFORE
+      // GET-only models list (no method guard needed here - POST entries placed BEFORE
       // defaultEntries() in the entries array so they match first)
       matcher: (u) => u.includes('/api/v1/models') && !u.includes('/health'),
       method: 'GET',
@@ -246,10 +246,10 @@ function getFallbackCombobox(container: HTMLElement | Document = document): HTML
 }
 
 // ---------------------------------------------------------------------------
-// Tests: CreateModelDialog — without Enterprise license
+// Tests: Create model page - without Enterprise license
 // ---------------------------------------------------------------------------
 
-describe('CreateModelDialog — Fallback Model field', () => {
+describe('Create model page - Fallback Model field', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
@@ -323,7 +323,7 @@ describe('CreateModelDialog — Fallback Model field', () => {
   })
 
   // ---------------------------------------------------------------------------
-  // CreateModelDialog — with Enterprise license
+  // Create model page - with Enterprise license
   // ---------------------------------------------------------------------------
 
   describe('with fallback_chains license feature', () => {
@@ -480,10 +480,10 @@ describe('CreateModelDialog — Fallback Model field', () => {
 })
 
 // ---------------------------------------------------------------------------
-// Tests: EditModelDialog — Fallback Model field
+// Tests: Model page - Fallback Model field
 // ---------------------------------------------------------------------------
 
-describe('EditModelDialog — Fallback Model field', () => {
+describe('Model page - Fallback Model field', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
@@ -611,7 +611,7 @@ describe('EditModelDialog — Fallback Model field', () => {
 
     const dialog = getPage()
 
-    // Change the timeout field only — leave fallback untouched
+    // Change the timeout field only - leave fallback untouched
     const timeoutInput = within(dialog).getByRole('textbox', { name: /timeout/i })
     await userEvent.clear(timeoutInput)
     await userEvent.type(timeoutInput, '60s')
@@ -621,7 +621,7 @@ describe('EditModelDialog — Fallback Model field', () => {
     await waitFor(() => expect(capturedBodies.has('PATCH:/api/v1/models/model-1')).toBe(true))
 
     const body = JSON.parse(capturedBodies.get('PATCH:/api/v1/models/model-1')!)
-    // fallback_model_name was not changed — must be absent from the diff
+    // fallback_model_name was not changed - must be absent from the diff
     expect(body).not.toHaveProperty('fallback_model_name')
     // The changed field must be present
     expect(body.timeout).toBe('60s')
@@ -916,7 +916,7 @@ describe('AWS Bedrock IAM authentication', () => {
     vi.restoreAllMocks()
   })
 
-  describe('create dialog (single endpoint)', () => {
+  describe('create page (single endpoint)', () => {
     it('defaults the Authentication select to API key and shows the API key input', async () => {
       setupFetchMock(defaultEntries())
       await renderSettled()
@@ -1240,7 +1240,7 @@ describe('AWS Bedrock IAM authentication', () => {
     })
   })
 
-  describe('edit dialog', () => {
+  describe('model page', () => {
     const bedrockBase = {
       id: 'model-br',
       name: 'claude-br',
@@ -2411,7 +2411,7 @@ describe('AWS Bedrock Test Connection validation', () => {
 // Tests: load-balanced create rolls back a partly created model
 // ---------------------------------------------------------------------------
 
-describe('CreateModelDialog - load-balanced create rollback', () => {
+describe('Create model page - load-balanced create rollback', () => {
   const NEW_MODEL = '/api/v1/models/new-lb'
   const DEPLOYMENTS = `${NEW_MODEL}/deployments`
   const SERVER_MESSAGE = 'deployment quota exceeded.'
