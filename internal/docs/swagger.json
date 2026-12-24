@@ -468,7 +468,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns all active global MCP servers ordered by alias. Requires system admin.",
+                "description": "Returns all active global MCP servers ordered by alias. With view=manage inactive global servers are included. Requires system admin.",
                 "produces": [
                     "application/json"
                 ],
@@ -476,6 +476,17 @@
                     "mcp-servers"
                 ],
                 "summary": "List global MCP servers",
+                "parameters": [
+                    {
+                        "enum": [
+                            "manage"
+                        ],
+                        "type": "string",
+                        "description": "Set to manage to include inactive servers",
+                        "name": "view",
+                        "in": "query"
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -484,6 +495,12 @@
                             "items": {
                                 "$ref": "#/definitions/internal_api_admin.mcpServerResponse"
                             }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
                     },
                     "401": {
@@ -703,7 +720,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns a single MCP server by ID. Access is scope-checked against the caller's role.",
+                "description": "Returns a single MCP server by ID. Active global servers are readable by every member and active team servers by the members of the team (a user key bound to a team reads only that team's servers, unless the caller is org admin or higher); inactive team servers need the team admin of the team or an org admin. Callers who may not modify the server receive URLs reduced to scheme, host and port. Otherwise access is scope-checked against the caller's role.",
                 "produces": [
                     "application/json"
                 ],
@@ -1601,7 +1618,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns cached tool schemas with blocked status. Triggers an upstream fetch if the cache is empty. Access is scope-checked against the caller's role.",
+                "description": "Returns cached tool schemas with blocked status. Triggers an upstream fetch if the cache of an active server is empty; for an inactive server only already cached tools are returned, possibly none. A global server is listed only to callers who may use it (org, team and key access grants; system admins and the built-in server need none). Team servers are open to the members of the team (inactive ones to its team admin and org admins). Otherwise access is scope-checked against the caller's role.",
                 "produces": [
                     "application/json"
                 ],
@@ -4722,7 +4739,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns org-scoped and global MCP servers visible to the given organization, ordered by alias.",
+                "description": "Without view: active global and org MCP servers plus the caller's own active personal servers, ordered by alias. With view=manage: additionally team servers (org admins see all of the organization, other users those of their teams, and with a key bound to a team only that team's) and inactive servers for those who manage them (org: org admin; team: org admin or team admin of the team; global: system admin; personal: the owner). Keys without a user get the same list as without view.",
                 "produces": [
                     "application/json"
                 ],
@@ -4737,6 +4754,15 @@
                         "name": "org_id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "enum": [
+                            "manage"
+                        ],
+                        "type": "string",
+                        "description": "Set to manage for the management view",
+                        "name": "view",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -4747,6 +4773,12 @@
                             "items": {
                                 "$ref": "#/definitions/internal_api_admin.mcpServerResponse"
                             }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
                     },
                     "401": {

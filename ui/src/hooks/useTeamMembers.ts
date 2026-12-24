@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import apiClient from '../api/client'
+import { invalidateMCPViewerQueries } from './useMCPServers'
 
 export interface TeamMembershipResponse {
   id: string
@@ -45,6 +46,7 @@ export function useAddTeamMember(orgId: string, teamId: string) {
       queryClient.invalidateQueries({ queryKey: ['team-members', orgId, teamId] })
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
       queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] })
+      invalidateMCPViewerQueries(queryClient)
     },
   })
 }
@@ -61,6 +63,7 @@ export function useRemoveTeamMember(orgId: string, teamId: string) {
       queryClient.invalidateQueries({ queryKey: ['team-members', orgId, teamId] })
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
       queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] })
+      invalidateMCPViewerQueries(queryClient)
     },
   })
 }
@@ -80,6 +83,7 @@ export function useUpdateTeamMember(orgId: string, teamId: string) {
       queryClient.invalidateQueries({ queryKey: ['team-members', orgId, teamId] })
       queryClient.invalidateQueries({ queryKey: ['teams', orgId] })
       queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] })
+      invalidateMCPViewerQueries(queryClient)
     },
   })
 }

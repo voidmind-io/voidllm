@@ -22,13 +22,16 @@ function Frame() {
   )
 }
 
-export function renderMCP(entry: string = '/mcp-servers') {
+export function renderMCP(entry: string = '/mcp-servers', client?: QueryClient) {
   // The unsaved-changes guard asks only while somebody is signed in.
   resetSessionBinding()
+  sessionStorage.clear()
   localStorage.setItem(LOCAL_STORAGE_KEY, 'vl_sk_test')
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  })
+  const queryClient =
+    client ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
   const router = createMemoryRouter(
     [
       {
@@ -76,6 +79,18 @@ export async function openServerPage(name: string): Promise<HTMLElement> {
   await screen.findByRole('heading', { level: 1, name })
   await screen.findByRole('navigation', { name: 'Server sections' })
   return document.body
+}
+
+/**
+ * Waits until no request is running or about to start. A page loads in a chain
+ * of requests; this follows the chain without a limit on the time it takes.
+ */
+export async function settled(queryClient: QueryClient): Promise<void> {
+  let idle = 0
+  while (idle < 5) {
+    await flush()
+    idle = queryClient.isFetching() === 0 ? idle + 1 : 0
+  }
 }
 
 /** Lets resolved mock requests and the renders that follow run; waits for no timer. */

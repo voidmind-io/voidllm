@@ -22,7 +22,7 @@ export function scopeBadgeVariant(scope: string): 'default' | 'info' | 'success'
 
 export function scopeLabel(scope: string): string {
   if (scope === 'global') return 'Global'
-  if (scope === 'org') return 'Org'
+  if (scope === 'org') return 'Organization'
   if (scope === 'team') return 'Team'
   if (scope === 'user') return 'Personal'
   return scope

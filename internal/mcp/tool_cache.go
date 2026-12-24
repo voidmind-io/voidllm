@@ -1183,6 +1183,19 @@ func (tc *ToolCache) HeaderParams(ctx context.Context, serverID, toolName string
 	return copyHeaderParams(e.headerParams[toolName]), nil
 }
 
+// Snapshot returns the cached tools of serverID, stale or not, without any
+// upstream fetch. It returns nil when nothing is cached.
+func (tc *ToolCache) Snapshot(serverID string) []Tool {
+	tc.mu.RLock()
+	defer tc.mu.RUnlock()
+
+	e, ok := tc.entries[serverID]
+	if !ok {
+		return nil
+	}
+	return copyTools(e.tools)
+}
+
 // GetAllTools returns a snapshot of all currently cached tool lists keyed by
 // server ID. Only entries that are already in the cache are included; no
 // upstream fetches are performed.
