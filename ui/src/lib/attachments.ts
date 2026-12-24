@@ -1,3 +1,5 @@
+import { localId } from './localId'
+
 // Helpers for Playground chat attachments. Attachments live in memory only and
 // are never written to localStorage or sessionStorage.
 
@@ -130,7 +132,7 @@ export function checkFile(file: File): string | null {
 /** Validates and converts a File into an Attachment. Throws AttachmentError. */
 export async function prepareAttachment(file: File): Promise<Attachment> {
   const name = file.name || 'attachment'
-  const id = crypto.randomUUID()
+  const id = localId()
 
   const problem = checkFile(file)
   if (problem) throw new AttachmentError(problem)
