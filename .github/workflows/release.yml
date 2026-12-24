@@ -10,13 +10,26 @@ permissions:
 jobs:
   # Every other job needs this one. A tag must be strict SemVer and must not
   # end in -ner, which would let the default image and the NER image share a tag.
+  #
+  # It also decides what the tag builds (scripts/release-scope.sh). Alpha tags
+  # are tested in Docker only, so they publish container images and nothing
+  # else: no archives, checksums, SBOM files or GitHub release, and the images
+  # with the NER helper only for amd64, because their arm64 build runs under
+  # emulation. Every other tag builds everything.
   validate-tag:
     runs-on: ubuntu-latest
+    outputs:
+      alpha: ${{ steps.scope.outputs.alpha }}
+      ner_platforms: ${{ steps.scope.outputs.ner_platforms }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check the release tag
         run: bash scripts/check-release-tag.sh "$GITHUB_REF_NAME"
+
+      - name: Decide what the tag builds
+        id: scope
+        run: bash scripts/release-scope.sh "${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
   docker:
     needs: [validate-tag]
@@ -133,8 +146,10 @@ jobs:
           fi
 
       # The helper needs cgo and glibc, so the arm64 image is built under
-      # QEMU emulation instead of cross-compiling.
+      # QEMU emulation instead of cross-compiling. An amd64-only build (alpha)
+      # needs no emulation.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: needs.validate-tag.outputs.ner_platforms != 'linux/amd64'
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -172,7 +187,8 @@ jobs:
         with:
           context: .
           file: Dockerfile.ner
-          platforms: linux/amd64,linux/arm64
+          # An empty value would build for the runner alone, hence the fallback.
+          platforms: ${{ needs.validate-tag.outputs.ner_platforms || 'linux/amd64,linux/arm64' }}
           outputs: type=image,name=ghcr.io/voidmind-io/voidllm,push-by-digest=true,name-canonical=true,push=true
           build-args: VERSION=${{ steps.version.outputs.version }}
           sbom: true
@@ -180,14 +196,21 @@ jobs:
           cache-from: type=gha,scope=ner-image
           cache-to: type=gha,scope=ner-image,mode=min
 
-      # Loads the bundled ONNX Runtime in the pushed image on both
-      # architectures (arm64 runs under QEMU) before the image is signed.
+      # Loads the bundled ONNX Runtime in the pushed image on every
+      # architecture it was built for (arm64 runs under QEMU) before the image
+      # is signed.
       - name: Check the ONNX Runtime library in the image
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
+          PLATFORMS: ${{ needs.validate-tag.outputs.ner_platforms || 'linux/amd64,linux/arm64' }}
         run: |
           set -euo pipefail
-          for platform in linux/amd64 linux/arm64; do
+          IFS=, read -r -a platforms <<<"$PLATFORMS"
+          if [ "${#platforms[@]}" -eq 0 ]; then
+            echo "::error::no platform to check"
+            exit 1
+          fi
+          for platform in "${platforms[@]}"; do
             docker run --rm --platform "$platform" --entrypoint /usr/local/bin/voidllm-ner \
               "ghcr.io/voidmind-io/voidllm@${DIGEST}" -check-runtime 2>/dev/null | grep -qx ok
           done
@@ -252,8 +275,10 @@ jobs:
           fi
 
       # The helper needs cgo and glibc, so the arm64 image is built under
-      # QEMU emulation instead of cross-compiling.
+      # QEMU emulation instead of cross-compiling. An amd64-only build (alpha)
+      # needs no emulation.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: needs.validate-tag.outputs.ner_platforms != 'linux/amd64'
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -292,7 +317,8 @@ jobs:
           context: .
           file: Dockerfile.ner
           target: helper
-          platforms: linux/amd64,linux/arm64
+          # An empty value would build for the runner alone, hence the fallback.
+          platforms: ${{ needs.validate-tag.outputs.ner_platforms || 'linux/amd64,linux/arm64' }}
           outputs: type=image,name=ghcr.io/voidmind-io/voidllm-ner,push-by-digest=true,name-canonical=true,push=true
           build-args: VERSION=${{ steps.version.outputs.version }}
           sbom: true
@@ -300,14 +326,21 @@ jobs:
           cache-from: type=gha,scope=ner-helper-image
           cache-to: type=gha,scope=ner-helper-image,mode=min
 
-      # Loads the bundled ONNX Runtime in the pushed image on both
-      # architectures (arm64 runs under QEMU) before the image is signed.
+      # Loads the bundled ONNX Runtime in the pushed image on every
+      # architecture it was built for (arm64 runs under QEMU) before the image
+      # is signed.
       - name: Check the ONNX Runtime library in the image
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
+          PLATFORMS: ${{ needs.validate-tag.outputs.ner_platforms || 'linux/amd64,linux/arm64' }}
         run: |
           set -euo pipefail
-          for platform in linux/amd64 linux/arm64; do
+          IFS=, read -r -a platforms <<<"$PLATFORMS"
+          if [ "${#platforms[@]}" -eq 0 ]; then
+            echo "::error::no platform to check"
+            exit 1
+          fi
+          for platform in "${platforms[@]}"; do
             docker run --rm --platform "$platform" --entrypoint /usr/local/bin/voidllm-ner \
               "ghcr.io/voidmind-io/voidllm-ner@${DIGEST}" -check-runtime 2>/dev/null | grep -qx ok
           done
@@ -489,8 +522,11 @@ jobs:
           fi
 
   # Build holds no write token and no OIDC. Its outputs travel as artifacts.
+  # Alpha tags skip it, and with it sbom and release: a job whose needs were
+  # skipped is skipped too.
   build:
     needs: [validate-tag]
+    if: needs.validate-tag.outputs.alpha != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
