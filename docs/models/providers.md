@@ -119,7 +119,7 @@ models:
 | `region` | yes | AWS region, e.g. `eu-central-1`, `us-gov-west-1`. Must look like a region name (`eu-central-1`); anything else, such as a value containing a dot or a slash, is rejected. |
 | `bedrock_model_id` | yes | Base model ID, cross-region inference profile ID, or ARN. Up to 2048 characters from letters, digits, `.`, `_`, `:`, `/`, `-`. |
 | `bedrock_auth` | no | `api_key` (default) or `iam`. See [IAM authentication](#iam-authentication). |
-| `api_key` | api_key mode | Bedrock API key, sent as `Authorization: Bearer`. The Admin API requires it in `api_key` mode when creating a model or deployment. In YAML it may be omitted if the key is already stored in the database. Must be empty with `bedrock_auth: iam`. |
+| `api_key` | api_key mode | Bedrock API key, sent as `Authorization: Bearer`. The Admin API requires it in `api_key` mode when creating a model or deployment. In YAML it may be omitted if the key is already stored in the database for the same server, see [API keys of YAML models](../configuration.md#api-keys-of-yaml-models). Must be empty with `bedrock_auth: iam`. |
 | `bedrock_role_arn` | no | IAM role to assume through STS. Only valid with `bedrock_auth: iam`. Must match `arn:aws:iam::<12 digit account>:role/<name>`. |
 | `base_url` | no | Endpoint override. Empty means the regional endpoint (see below). Must start with `http://` or `https://`. |
 
@@ -147,7 +147,7 @@ Many newer models can only be called through an inference profile, not by their 
 
 Two modes are available, selected with `bedrock_auth` (per model or per deployment):
 
-- `api_key` (default): a Bedrock API key sent as a bearer token. Creating a model or deployment through the Admin API requires an `api_key` in this mode; YAML may omit it when the key is stored in the database.
+- `api_key` (default): a Bedrock API key sent as a bearer token. Creating a model or deployment through the Admin API requires an `api_key` in this mode; YAML may omit it when the key is stored in the database for the same server.
 - `iam`: requests are signed with AWS SigV4 using credentials from the AWS credential chain. See [IAM authentication](#iam-authentication).
 
 #### API key mode

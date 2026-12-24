@@ -384,7 +384,7 @@ func New(cfg *config.Config, log *slog.Logger, devMode bool) (*Application, erro
 
 	// Step 3: sync YAML-configured models into the DB so they survive restarts
 	// and can be discovered by the Admin API.
-	if err := database.SyncYAMLModels(ctx, cfg.Models, encKey); err != nil {
+	if err := database.SyncYAMLModels(ctx, cfg.Models, encKey, log); err != nil {
 		return nil, fmt.Errorf("sync YAML models: %w", err)
 	}
 	if err := database.SyncYAMLMCPServers(ctx, cfg.MCPServers, encKey); err != nil {

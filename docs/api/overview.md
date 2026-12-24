@@ -215,7 +215,7 @@ This applies to `PATCH` on a model and on a deployment. The server is the scheme
 
 If the provider or server changes on an entry with a stored key and the request has no `api_key` field, it is rejected with `400 api_key_required` and nothing is changed. Send the new key as `api_key`, or send `"api_key": ""` to remove the stored one. The rule also applies to the model's own key while the model is load balanced. A `409` means another request changed the server in the meantime; reload and retry.
 
-For models defined in `voidllm.yaml`, the file is applied at every start: a changed `base_url` or `provider` takes effect even if the entry has no `api_key` and a key is stored in the database. Change the key in the file together with the URL.
+The same rule applies to models and deployments defined in `voidllm.yaml`, which is applied at every start, see [API keys of YAML models](../configuration.md#api-keys-of-yaml-models).
 
 `POST /api/v1/users` returns the created user together with `org_id` and `org_role`, the organization membership that was created with it.
 

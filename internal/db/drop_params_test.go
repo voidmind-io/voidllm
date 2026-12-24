@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"testing"
 
@@ -98,7 +99,7 @@ func TestDropParams_SyncYAMLModels(t *testing.T) {
 		cfg := []config.ModelConfig{
 			{Name: "y", Provider: "openai", BaseURL: "https://x", DropParams: []string{" Top_P ", "temperature", "TEMPERATURE"}},
 		}
-		if err := d.SyncYAMLModels(ctx, cfg, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, cfg, key, slog.Default()); err != nil {
 			t.Fatalf("create: %v", err)
 		}
 		m, err := d.GetModelByName(ctx, "y")
@@ -110,7 +111,7 @@ func TestDropParams_SyncYAMLModels(t *testing.T) {
 		}
 
 		cfg[0].DropParams = []string{"seed"}
-		if err := d.SyncYAMLModels(ctx, cfg, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, cfg, key, slog.Default()); err != nil {
 			t.Fatalf("update: %v", err)
 		}
 		m, _ = d.GetModelByName(ctx, "y")
@@ -119,7 +120,7 @@ func TestDropParams_SyncYAMLModels(t *testing.T) {
 		}
 
 		cfg[0].DropParams = nil
-		if err := d.SyncYAMLModels(ctx, cfg, key); err != nil {
+		if err := d.SyncYAMLModels(ctx, cfg, key, slog.Default()); err != nil {
 			t.Fatalf("clear: %v", err)
 		}
 		m, _ = d.GetModelByName(ctx, "y")
@@ -128,7 +129,7 @@ func TestDropParams_SyncYAMLModels(t *testing.T) {
 		}
 
 		cfg[0].DropParams = []string{"messages"}
-		if err := d.SyncYAMLModels(ctx, cfg, key); err == nil {
+		if err := d.SyncYAMLModels(ctx, cfg, key, slog.Default()); err == nil {
 			t.Error("expected error for unknown drop_params value")
 		}
 	})

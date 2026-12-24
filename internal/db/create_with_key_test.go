@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/voidmind-io/voidllm/internal/config"
@@ -74,7 +75,8 @@ func TestCreate_SealAPIKey(t *testing.T) {
 }
 
 // TestSyncYAMLModels_Keys covers the keys of YAML-sourced entries: they are
-// stored with the new row, and a later sync without a key keeps them.
+// stored with the new row, and a later sync without a key keeps them while the
+// server stays the same.
 func TestSyncYAMLModels_Keys(t *testing.T) {
 	t.Parallel()
 
@@ -89,7 +91,7 @@ func TestSyncYAMLModels_Keys(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, d *DB) {
 		ctx := context.Background()
 
-		if err := d.SyncYAMLModels(ctx, models("https://a.example.com", "model-key", ""), []byte("short")); err == nil {
+		if err := d.SyncYAMLModels(ctx, models("https://a.example.com", "model-key", ""), []byte("short"), slog.Default()); err == nil {
 			t.Fatal("sync with an unusable encryption key succeeded")
 		}
 		if _, err := d.GetModelByName(ctx, "from-yaml"); !errors.Is(err, ErrNotFound) {
@@ -98,9 +100,9 @@ func TestSyncYAMLModels_Keys(t *testing.T) {
 
 		for _, step := range []struct{ baseURL, key, depKey string }{
 			{"https://a.example.com", "model-key", "dep-key"},
-			{"https://b.example.com", "", ""},
+			{"https://a.example.com/v1", "", ""},
 		} {
-			if err := d.SyncYAMLModels(ctx, models(step.baseURL, step.key, step.depKey), encKey); err != nil {
+			if err := d.SyncYAMLModels(ctx, models(step.baseURL, step.key, step.depKey), encKey, slog.Default()); err != nil {
 				t.Fatalf("sync %s: %v", step.baseURL, err)
 			}
 			m, err := d.GetModelByName(ctx, "from-yaml")

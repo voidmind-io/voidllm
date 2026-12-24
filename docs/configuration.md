@@ -160,6 +160,23 @@ models:
 Models can also be created via the Admin API and stored in the database.
 DB models take precedence over YAML models on name collision.
 
+### API keys of YAML models
+
+The file is applied to its models and deployments at every start. An `api_key` in the entry
+always wins. An entry without `api_key` keeps the key that was stored through the Admin API or
+the UI only while the provider and server stay the same as stored. The server is the scheme,
+host and port of `base_url`, or the `region` for Bedrock without a `base_url`; a change of path
+keeps the key.
+
+If they differ, the stored key is removed, a warning naming the model (and deployment) is
+logged and a new API key is needed. This also applies when the entry was moved to another
+server through the Admin API and the start puts the address from the file back: the key
+entered for the other server is removed. To keep a key across such changes, set `api_key` in
+the file and change it together with `base_url`.
+
+Deployments are matched by `name`. A renamed deployment is a new one and does not take over
+the stored key of the old one.
+
 **Dropping request parameters.** Some upstreams reject parameters that OpenAI-style clients
 send by default. `drop_params` lists top-level request body fields that VoidLLM removes
 before forwarding to that model. It applies to chat completions, the native
