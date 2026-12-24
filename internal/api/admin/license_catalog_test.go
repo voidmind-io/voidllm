@@ -371,12 +371,12 @@ func TestGetLicense_CatalogLicenseChanges(t *testing.T) {
 		}
 	})
 
-	t.Run("unreachable redis keeps running", func(t *testing.T) {
+	t.Run("unreachable redis is not claimed to keep running", func(t *testing.T) {
 		h := fullHandler(t, pro)
 		h.RedisStatus = admin.RedisStatusUnreachable
 		_, states := getCatalog(t, h, auth.RoleSystemAdmin)
-		if got := states[license.FeatureMultiInstance]; got != "stops_on_restart" {
-			t.Errorf("state = %q, want stops_on_restart", got)
+		if got := states[license.FeatureMultiInstance]; got != "not_included" {
+			t.Errorf("state = %q, want not_included", got)
 		}
 	})
 

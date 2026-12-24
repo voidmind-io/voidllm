@@ -124,6 +124,10 @@ type licenseResponse struct {
 	// DaysLeft is the number of whole days until expiry, or null for perpetual
 	// licenses. It is 0 once the license has expired.
 	DaysLeft *int `json:"days_left"`
+	// ExpiresInSeconds is the time until expiry by the server clock, rounded
+	// up to whole seconds. It is 0 or less once the license has ended and
+	// absent for a license without an expiry.
+	ExpiresInSeconds *int64 `json:"expires_in_seconds,omitempty"`
 	// Expired is true when the license expired while the process was running
 	// and the instance reverted to community.
 	Expired bool `json:"expired"`
@@ -218,9 +222,9 @@ func (h *Handler) runsUntilRestart(id string) bool {
 	case license.FeatureOTelTracing:
 		return h.OTelActive
 	case license.FeatureMultiInstance:
-		// An unreachable Redis still has a client that the budget counter
-		// uses as soon as Redis answers.
-		return h.RedisStatus == RedisStatusActive || h.RedisStatus == RedisStatusUnreachable
+		// An unreachable Redis is not claimed: only the budget counter would
+		// use it, should Redis answer later.
+		return h.RedisStatus == RedisStatusActive
 	}
 	return false
 }
@@ -267,10 +271,11 @@ func (h *Handler) featureState(id string, entitled, pending []string, systemAdmi
 		if h.FallbackMaxDepth == 0 {
 			return featureNotConfigured, true
 		}
-		if h.Registry == nil {
+		// The role is checked first so that other callers cause no lookup.
+		if !systemAdmin || h.Registry == nil {
 			return "", true
 		}
-		return adminOnly(activeIf(h.hasFallbackTarget()))
+		return activeIf(h.hasFallbackTarget()), true
 	case license.FeatureAuditLogs:
 		return adminOnly(startupState(id, pending, h.AuditLogger != nil, h.StartupConfigured.Audit))
 	case license.FeatureSSOOIDC:
@@ -484,6 +489,9 @@ func (h *Handler) SetLicense(c fiber.Ctx) error {
 //	@Security		BearerAuth
 func (h *Handler) GetLicense(c fiber.Ctx) error {
 	lic := h.License.Load()
+	// A license can end before the expiry watcher has replaced it. The answer
+	// then reports the ended state from the license itself.
+	ended := !lic.Valid()
 
 	resp := licenseResponse{
 		Edition:          string(lic.Edition()),
@@ -493,7 +501,7 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 		MaxOrgs:          lic.MaxOrgs(),
 		MaxTeams:         lic.MaxTeams(),
 		FallbackMaxDepth: h.FallbackMaxDepth,
-		Trial:            license.IsTrial(lic),
+		Trial:            license.IsTrial(lic) && !ended,
 	}
 	resp.EntitledFeatures = license.EntitledFeatures(lic)
 	resp.RedisStatus = h.RedisStatus
@@ -505,7 +513,12 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 	entitled := license.MultiInstanceEnabled(lic)
 	resp.RedisRestartRequired = (resp.RedisStatus == RedisStatusUnlicensed && entitled) ||
 		(resp.RedisStatus == RedisStatusActive && !entitled)
-	if lic.Edition() == license.EditionCommunity && h.LicenseExpiry.Expired() {
+	switch {
+	case ended:
+		resp.Expired = true
+		resp.RestartRequired = h.LicenseExpiry.StartupGated()
+		resp.ExpiredTrial = license.IsTrial(lic)
+	case lic.Edition() == license.EditionCommunity && h.LicenseExpiry.Expired():
 		resp.Expired = true
 		resp.RestartRequired = h.LicenseExpiry.RestartRequired()
 		resp.ExpiredTrial = h.LicenseExpiry.WasTrial()
@@ -550,5 +563,15 @@ func (h *Handler) GetLicense(c fiber.Ctx) error {
 		resp.DaysLeft = &days
 	}
 
+	if resp.ExpiresAt != nil {
+		left := time.Until(*resp.ExpiresAt)
+		seconds := int64(left / time.Second)
+		if left%time.Second > 0 {
+			seconds++
+		}
+		resp.ExpiresInSeconds = &seconds
+	}
+
+	c.Set(fiber.HeaderCacheControl, "no-store")
 	return c.JSON(resp)
 }

@@ -1271,6 +1271,12 @@ definitions:
         description: ExpiresAt is the RFC 3339 expiry time, or null for perpetual
           licenses.
         type: string
+      expires_in_seconds:
+        description: |-
+          ExpiresInSeconds is the time until expiry by the server clock, rounded
+          up to whole seconds. It is 0 or less once the license has ended and
+          absent for a license without an expiry.
+        type: integer
       fallback_max_depth:
         description: |-
           FallbackMaxDepth is the configured maximum fallback chain depth.
