@@ -1,6 +1,8 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { onlineManager } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import * as oauth from '../../hooks/useMCPOAuth'
 import { flush, renderMCP } from './testHarness'
 import { box, loaded, mcpServer, nameBox, orgAdmin, saveButton, serve, urlBox, type Caller } from './testServer'
 
@@ -210,21 +212,40 @@ describe('4: client credentials', () => {
 })
 
 describe('5: rights that change while a server is typed', () => {
-  it('moves to a scope still offered, drops the secret and says so', async () => {
+  it('clears a scope that is gone and waits for the user to choose', async () => {
     const { backend, queryClient } = await newPage(orgAdmin)
-    await tab(/bearer/i)
-    type(token(), 'for-the-org')
-    backend.caller = { role: 'member' }
-    await act(() => queryClient.invalidateQueries({ queryKey: ['me'] }))
-    await screen.findByText(/the scope is now "only me"/i)
-    expect(token()).toHaveValue('')
+    await choose(/scope/i, 'Only me')
     type(nameBox(), 'N')
     type(box(/alias/i), 'n')
     type(urlBox(), 'https://n.example/mcp')
+    await tab(/bearer/i)
+    type(token(), 'mine')
+    // Only the organization is left, which a draft for "Only me" must not go to by itself.
+    backend.caller = { role: 'org_admin', personal: false }
+    await act(() => queryClient.invalidateQueries({ queryKey: ['me'] }))
+    await screen.findByText(/no longer add servers with the chosen scope/i)
+    expect(token()).toHaveValue('')
+    await click(/add server/i)
+    await click(/add server/i)
+    expect(screen.getByText('Scope is required')).toBeInTheDocument()
+    expect(backend.writes).toHaveLength(0)
+  })
+
+  it('offers the only scope that is left for an explicit choice', async () => {
+    const { backend, queryClient } = await newPage(orgAdmin)
+    type(nameBox(), 'N')
+    type(box(/alias/i), 'n')
+    type(urlBox(), 'https://n.example/mcp')
+    backend.caller = { role: 'member' }
+    await act(() => queryClient.invalidateQueries({ queryKey: ['me'] }))
+    await screen.findByText(/no longer add servers with the chosen scope/i)
+    await click(/add server/i)
+    expect(screen.getByText('Scope is required')).toBeInTheDocument()
+    expect(backend.writes).toHaveLength(0)
+    await choose(/scope/i, 'Only me')
     await click(/add server/i)
     await waitFor(() => expect(backend.writes).toHaveLength(1))
     expect(backend.writes[0].url).toBe('/me/mcp-servers')
-    expect(backend.writes[0].body).not.toHaveProperty('auth_token')
   })
 
   it('asks for another team when the chosen one is no longer administered', async () => {
@@ -381,5 +402,196 @@ describe('10: one server page after another', () => {
     await act(() => queryClient.invalidateQueries())
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Toggle Docs MCP active' })).not.toBeChecked())
     expect(screen.queryByText(/no longer/i)).toBeNull()
+  })
+})
+
+const save = () => screen.getByRole('button', { name: /save changes/i })
+const add = () => screen.getByRole('button', { name: /add server/i })
+
+/** Presses a button the way the input device does. */
+async function press(how: string, find: () => HTMLElement) {
+  if (how === 'mouse') return userEvent.click(find())
+  act(() => find().focus())
+  await userEvent.keyboard('{Enter}')
+}
+
+describe('11: an empty token URL is a destination', () => {
+  it.each(['/mcp-servers/new', '/mcp-servers/s1'])('drops the secret typed for discovery on %s', async (path) => {
+    serve({ caller: orgAdmin, servers: [mcpServer({ auth_type: 'oauth', oauth_client_id: 'cid' })] })
+    renderMCP(path)
+    await loaded()
+    if (path.endsWith('new')) {
+      type(urlBox(), 'https://n.example/mcp')
+      await tab(/client credentials/i)
+    }
+    type(secret(), 's')
+    await retype(box(/token url/i), 'https://idp.example/token')
+    expect(secret()).toHaveValue('')
+  })
+})
+
+describe('12: the save after a removed secret', () => {
+  it.each(['mouse', 'keyboard'])('is stopped once on the server page (%s)', async (how) => {
+    const backend = serve({ caller: orgAdmin, servers: [mcpServer({ auth_type: 'bearer' })] })
+    renderMCP('/mcp-servers/s1')
+    await loaded()
+    type(token(), 'for-the-old-url')
+    await userEvent.clear(urlBox())
+    await userEvent.type(urlBox(), 'https://new.example/mcp')
+    await press(how, save)
+    expect(backend.writes).toHaveLength(0)
+    expect(screen.getByText(URL_NOTE)).toBeInTheDocument()
+    expect(token()).toHaveFocus()
+    await press(how, save)
+    await waitFor(() => expect(backend.writes).toHaveLength(1))
+  })
+
+  it.each(['mouse', 'keyboard'])('is stopped once on the create page (%s)', async (how) => {
+    const { backend } = await newPage(orgAdmin)
+    type(nameBox(), 'N')
+    type(box(/alias/i), 'n')
+    await tab(/bearer/i)
+    type(token(), 't')
+    await choose(/scope/i, 'Only me')
+    type(urlBox(), 'https://n.example/mcp')
+    await press(how, add)
+    expect(backend.writes).toHaveLength(0)
+    expect(token()).toHaveFocus()
+    await press(how, add)
+    await waitFor(() => expect(backend.writes).toHaveLength(1))
+  })
+
+  it('opens Advanced to show the client secret field', async () => {
+    serve({ caller: orgAdmin, servers: [mcpServer({ auth_type: 'oauth_user' })] })
+    const { queryClient } = renderMCP('/mcp-servers/s1')
+    await loaded()
+    await click(/^advanced$/i)
+    type(secret(), 's')
+    await click(/hide advanced/i)
+    await retype(urlBox(), 'https://moved.example/mcp')
+    await click(/save changes/i)
+    await act(() => queryClient.cancelQueries())
+    expect(secret()).toHaveFocus()
+  })
+
+  it.each([
+    ['a new secret', () => type(token(), 'again')],
+    ['Discard', () => click(/discard/i).then(() => type(urlBox(), 'https://other.example/mcp'))],
+  ])('is not stopped after %s', async (_what, resolve) => {
+    const backend = serve({ caller: orgAdmin, servers: [mcpServer({ auth_type: 'bearer' })] })
+    renderMCP('/mcp-servers/s1')
+    await loaded()
+    type(token(), 't')
+    await retype(urlBox(), 'https://new.example/mcp')
+    await resolve()
+    await click(/save changes/i)
+    await waitFor(() => expect(backend.writes).toHaveLength(1))
+  })
+})
+
+describe('13: connecting', () => {
+  const oauthUser = () => mcpServer({ auth_type: 'oauth_user' })
+  const connect = () => screen.findByRole('button', { name: 'Connect' })
+
+  it('fails at once while offline and leaves saving possible', async () => {
+    serve({ caller: orgAdmin, servers: [oauthUser()] })
+    const respond = vi.mocked(fetch).getMockImplementation()!
+    const { queryClient } = renderMCP('/mcp-servers/s1')
+    await loaded()
+    const button = await connect()
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === 'POST' ? Promise.reject(new TypeError('offline')) : respond(input, init),
+    ))
+    act(() => onlineManager.setOnline(false))
+    try {
+      await userEvent.click(button)
+      await screen.findByText('offline')
+      expect(queryClient.getMutationCache().getAll().filter((m) => m.state.isPaused)).toHaveLength(0)
+      type(nameBox(), 'Renamed')
+      expect(saveButton()).toBeEnabled()
+    } finally {
+      act(() => onlineManager.setOnline(true))
+    }
+  })
+
+  /** Starts a sign-in whose answer waits for release. */
+  async function startConnect() {
+    const backend = serve({ caller: orgAdmin, servers: [oauthUser()] })
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    backend.hold = (method) => (method === 'POST' ? held : undefined)
+    const go = vi.spyOn(oauth, 'navigateToAuthorization').mockReturnValue(true)
+    const view = renderMCP('/mcp-servers/s1')
+    await loaded()
+    await userEvent.click(await connect())
+    return { ...view, release, go }
+  }
+
+  it('locks the form while the sign-in starts', async () => {
+    const { release, go } = await startConnect()
+    expect(nameBox()).toBeDisabled()
+    expect(urlBox()).toBeDisabled()
+    release()
+    await waitFor(() => expect(go).toHaveBeenCalled())
+  })
+
+  it('does not leave for the sign-in once the page is gone', async () => {
+    const { release, go, router } = await startConnect()
+    await act(() => router.navigate('/mcp-servers'))
+    release()
+    expect(await screen.findByText(/sign-in to docs mcp was not started/i)).toBeInTheDocument()
+    expect(go).not.toHaveBeenCalled()
+  })
+})
+
+describe('14: open confirmations', () => {
+  const manual = () =>
+    mcpServer({ auth_type: 'oauth_user', oauth_client_mode: 'manual', oauth_client_id: 'cid' })
+  const dialog = () => screen.queryByRole('dialog')
+
+  it.each([
+    ['delete', () => click(/^delete$/i)],
+    ['disconnect', async () => userEvent.click(await screen.findByRole('button', { name: 'Disconnect' }))],
+    ['reset', () => click(/^advanced$/i).then(() => click(/use automatic client registration/i))],
+  ])('closes the %s question when the server is deleted', async (_what, open) => {
+    const backend = serve({ caller: orgAdmin, servers: [manual()] })
+    const respond = vi.mocked(fetch).getMockImplementation()!
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith('/oauth/connection')
+        ? ({ ok: true, status: 200, json: () => Promise.resolve({ server_id: 's1', status: 'connected' }) } as Response)
+        : respond(input, init),
+    ))
+    const { queryClient } = renderMCP('/mcp-servers/s1')
+    await loaded()
+    await open()
+    expect(dialog()).toBeInTheDocument()
+    backend.servers = []
+    await act(() => queryClient.invalidateQueries())
+    await waitFor(() => expect(dialog()).toBeNull())
+  })
+
+  it('closes the delete question of the list when the server is gone', async () => {
+    const backend = serve({ caller: orgAdmin, servers: [mcpServer()] })
+    const { queryClient } = renderMCP('/mcp-servers')
+    await userEvent.click(await screen.findByTitle('Delete server'))
+    expect(dialog()).toBeInTheDocument()
+    backend.servers = []
+    await act(() => queryClient.invalidateQueries())
+    await waitFor(() => expect(dialog()).toBeNull())
+  })
+})
+
+describe('15: the note about a removed secret', () => {
+  it('goes away with an auth type that has no secret', async () => {
+    serve({ caller: orgAdmin, servers: [mcpServer({ auth_type: 'bearer' })] })
+    renderMCP('/mcp-servers/s1')
+    await loaded()
+    type(token(), 't')
+    await retype(urlBox(), 'https://new.example/mcp')
+    expect(screen.getByText(URL_NOTE)).toBeInTheDocument()
+    await tab(/^none$/i)
+    expect(screen.queryByText(URL_NOTE)).toBeNull()
+    await tab(/bearer/i)
+    expect(screen.queryByText(URL_NOTE)).toBeNull()
   })
 })

@@ -29,10 +29,12 @@ import {
   withScope,
   withValue,
   hasSecret,
+  type SecretNote,
   type ServerValues,
   type SetServerValue,
 } from './serverForm'
 import { Unavailable } from './Unavailable'
+import { useFocusSecret } from './useFocusSecret'
 import { useMCPServerRights } from './useMCPServerAccess'
 
 const URL_NOTE = 'The URL changed, so the secret you typed was removed. Enter it again.'
@@ -64,8 +66,10 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
 
   const [initial, setInitial] = useState(() => emptyServer(scopeOptions[0]?.value ?? 'user'))
   const [values, setValues] = useState<ServerValues>(initial)
-  /** Why a typed secret is gone. */
-  const [secretNote, setSecretNote] = useState<string | null>(null)
+  const [secretNote, setSecretNote] = useState<SecretNote>()
+  const focusSecret = useFocusSecret()
+  /** Once the chosen scope is gone, the selector stays, however few options are left. */
+  const [scopeCleared, setScopeCleared] = useState(false)
   /** Why the scope or team is not the one the user chose. */
   const [rightsNote, setRightsNote] = useState<string | null>(null)
   const [attempted, setAttempted] = useState(false)
@@ -104,11 +108,13 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
 
   const set: SetServerValue = (field, value) => {
     setValues((v) => withValue(v, field, value))
-    if (field === 'authToken' || field === 'clientSecret') setSecretNote(null)
+    if (field === 'authToken' || field === 'clientSecret') setSecretNote(undefined)
   }
 
+  const noteRemoved = (text: string) => setSecretNote({ text, stop: true })
+
   function changeScope(scope: string) {
-    if (hasSecret(values)) setSecretNote(audienceNote('scope'))
+    if (hasSecret(values)) noteRemoved(audienceNote('scope'))
     setValues(withoutSecrets(withScope(values, scope, sharedOAuthUserAllowed)))
     setRightsNote(null)
   }
@@ -116,34 +122,35 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
   function changeTeam(teamId: string) {
     // The first choice of a team changes no audience.
     const moved = values.teamId !== '' && values.teamId !== teamId
-    if (moved && hasSecret(values)) setSecretNote(audienceNote('team'))
+    if (moved && hasSecret(values)) noteRemoved(audienceNote('team'))
     setValues({ ...(moved ? withoutSecrets(values) : values), teamId })
     setRightsNote(null)
   }
 
   // The caller's rights can change while the form is open: what is no longer
   // offered must not be submitted.
-  const fallback = scopeOptions[0]
-  if (fallback && !scopeOptions.some((o) => o.value === values.scope)) {
-    changeScope(fallback.value)
-    setInitial({ ...initial, scope: fallback.value })
-    setRightsNote(`You can no longer add servers with the chosen scope. The scope is now "${fallback.label}".`)
+  if (values.scope && !scopeOptions.some((o) => o.value === values.scope)) {
+    // No other scope is picked: who gets the server is for the user to say.
+    if (hasSecret(values)) noteRemoved(audienceNote('scope'))
+    setValues({ ...withoutSecrets(values), scope: '', teamId: '' })
+    setInitial({ ...initial, scope: '' })
+    setScopeCleared(true)
+    setRightsNote('You can no longer add servers with the chosen scope. Choose another one.')
   } else if (
     values.scope === 'team' &&
     values.teamId &&
     teams?.data &&
     !teamOptions.some((t) => t.value === values.teamId)
   ) {
-    if (hasSecret(values)) setSecretNote(audienceNote('team'))
+    if (hasSecret(values)) noteRemoved(audienceNote('team'))
     setValues({ ...withoutSecrets(values), teamId: '' })
     setRightsNote('You can no longer add servers to the chosen team. Choose another one.')
   }
 
-  function dropMovedSecret(): boolean {
+  function dropMovedSecret() {
     const checked = checkSecrets(values)
     setValues(checked.values)
-    if (checked.dropped) setSecretNote(URL_NOTE)
-    return checked.dropped
+    if (checked.dropped) noteRemoved(URL_NOTE)
   }
 
   function finish(created: MCPServerResponse) {
@@ -172,8 +179,15 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
 
   function handleSubmit() {
     if (submittingRef.current) return
-    // Nothing is sent when the check removes a secret: the user has to see that first.
-    if (dropMovedSecret()) return
+    // Nothing is sent the first time after a secret was removed: the user has to see that.
+    const checked = checkSecrets(values)
+    const text = checked.dropped ? URL_NOTE : secretNote?.stop ? secretNote.text : undefined
+    if (text) {
+      setValues(checked.values)
+      setSecretNote({ text, stop: false })
+      focusSecret()
+      return
+    }
     setAttempted(true)
     if (Object.keys(validateCreate(values)).length > 0) {
       setJump((n) => n + 1)
@@ -220,8 +234,7 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
       footer={
         <>
           <SaveBar>
-            {/* Keeps the focus where it is, so that handleSubmit sees a secret the blur would remove. */}
-            <Button onClick={handleSubmit} onMouseDown={(e) => e.preventDefault()} loading={isPending}>
+            <Button onClick={handleSubmit} loading={isPending}>
               Add Server
             </Button>
             <Button variant="secondary" onClick={() => navigate('/mcp-servers')} disabled={isPending}>
@@ -248,12 +261,14 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
                   {rightsNote}
                 </p>
               )}
-              {scopeOptions.length > 1 && (
+              {(scopeOptions.length > 1 || scopeCleared) && (
                 <Select
                   label="Scope"
                   options={scopeOptions}
                   value={values.scope}
                   onChange={changeScope}
+                  placeholder="Select a scope..."
+                  error={errors.scope}
                   disabled={isPending}
                 />
               )}
@@ -278,9 +293,9 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
         />
       </Anchor>
       <Anchor id="authentication" title="Authentication">
-        {secretNote && (
+        {secretNote && values.authType !== 'none' && (
           <p role="status" className="text-xs text-warning">
-            {secretNote}
+            {secretNote.text}
           </p>
         )}
         <AuthFields
@@ -289,7 +304,11 @@ function CreateForm({ orgId, isSystemAdmin, isOrgAdmin, isTeamAdmin, personalEna
           set={set}
           errors={errors}
           disabled={isPending}
-          onAuthTypeChange={(authType) => setValues((v) => withAuthType(v, authType, true))}
+          secretDropped={!!secretNote}
+          onAuthTypeChange={(authType) => {
+            setValues((v) => withAuthType(v, authType, true))
+            if (authType === 'none') setSecretNote(undefined)
+          }}
         />
       </Anchor>
     </SectionedPage>

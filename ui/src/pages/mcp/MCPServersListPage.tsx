@@ -45,6 +45,12 @@ export default function MCPServersListPage() {
   const healthyCount = allServers.filter((s) => healthMap.get(s.id)?.status === 'healthy').length
   const signedIn = allServers.find((s) => s.id === signInServer)
 
+  // An open confirmation closes when its server is gone or no longer the caller's to delete.
+  const doomed = allServers.find((s) => s.id === deleteServerId)
+  if (deleteServerId && !deleteServer.isPending && !(doomed && isStoredThroughApi(doomed) && manages(doomed))) {
+    setDeleteServerId(null)
+  }
+
   const columns: Column<MCPServerResponse>[] = [
     {
       key: 'name',

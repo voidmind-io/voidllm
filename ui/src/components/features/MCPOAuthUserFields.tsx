@@ -23,6 +23,8 @@ interface MCPOAuthUserFieldsProps {
   clientIdError?: string
   /** Opens Advanced from the start, for a prefilled client ID that a save would send. */
   advancedInitiallyOpen?: boolean
+  /** Opens Advanced, where a removed secret has to be entered again. */
+  secretDropped?: boolean
   /** True when a client secret is already stored for the server being edited. */
   secretStored?: boolean
   disabled?: boolean
@@ -60,12 +62,14 @@ export function MCPOAuthUserFields({
   clientIdError,
   advancedInitiallyOpen = false,
   secretStored,
+  secretDropped,
   disabled,
   onResetClient,
   resetPending,
   resetDisabled,
 }: MCPOAuthUserFieldsProps) {
   const [advancedOpen, setAdvancedOpen] = useState(advancedInitiallyOpen)
+  if (secretDropped && !advancedOpen) setAdvancedOpen(true)
   // An error in the collapsed section must not stay hidden.
   const showAdvanced = advancedOpen || !!clientIdError
   const [result, setResult] = useState<{ key: string; discovery: MCPOAuthDiscovery } | null>(null)
@@ -78,6 +82,8 @@ export function MCPOAuthUserFields({
   }, [currentKey])
   const [resetOpen, setResetOpen] = useState(false)
   const check = useCheckMCPOAuth()
+  // An open confirmation closes when the reset is no longer allowed.
+  if (resetOpen && (disabled || resetDisabled)) setResetOpen(false)
 
   function handleCheck() {
     setResult(null)
@@ -186,6 +192,7 @@ export function MCPOAuthUserFields({
               label="Client Secret"
               type="password"
               autoComplete="new-password"
+              data-secret
               value={clientSecret}
               onChange={(e) => onClientSecretChange(e.target.value)}
               placeholder={secretStored ? 'Leave empty to keep current' : 'Encrypted at rest, never shown again'}

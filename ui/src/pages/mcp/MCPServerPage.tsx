@@ -43,6 +43,7 @@ import {
   valuesFromServer,
   withAuthType,
   withValue,
+  type SecretNote,
   type ServerErrors,
   type ServerValues,
   type SetServerValue,
@@ -50,6 +51,7 @@ import {
 import { ServerTools } from './ServerTools'
 import { OAuthUserDetails, OAuthUserRowStatus } from './SignIn'
 import { Unavailable } from './Unavailable'
+import { useFocusSecret } from './useFocusSecret'
 import { isStoredThroughApi, useMCPServerRights, useVisibleMCPServers } from './useMCPServerAccess'
 import { useServerActions } from './useServerActions'
 
@@ -75,8 +77,7 @@ interface Draft {
   /** The server the form's changes are computed against. */
   base: MCPServerResponse
   values: ServerValues
-  /** Why a typed secret is gone. */
-  secretNote?: string
+  secretNote?: SecretNote
 }
 
 function Detail({ label, children }: { label: string; children: ReactNode }) {
@@ -106,7 +107,7 @@ function ServerEditor({
       seen: server,
       base: server,
       values: merged.values,
-      secretNote: merged.secretDropped ? CHANGED_NOTE : draft.secretNote,
+      secretNote: merged.secretDropped ? { text: CHANGED_NOTE, stop: true } : draft.secretNote,
     })
   }
   const { base, values } = draft
@@ -146,7 +147,11 @@ function ServerEditor({
     useIsMutating({ mutationKey: MCP_CONNECTION_MUTATION_KEY, predicate: (m) => m.state.variables === server.id }) > 0
 
   const errors: ServerErrors = attempted ? validateEdit(values, base) : {}
-  const disabled = saving || lost !== null
+  // Nothing is edited while a sign-in starts, which leaves the page.
+  const disabled = saving || lost !== null || connecting
+  const focusSecret = useFocusSecret()
+  const secretNote = values.authType === 'none' ? undefined : draft.secretNote
+  if (lost && confirmDelete) setConfirmDelete(false)
 
   const set: SetServerValue = (field, value) => {
     const secret = field === 'authToken' || field === 'clientSecret'
@@ -157,10 +162,13 @@ function ServerEditor({
     }))
   }
 
-  function dropMovedSecret(): boolean {
+  function dropMovedSecret() {
     const checked = checkSecrets(values)
-    setDraft((d) => ({ ...d, values: checked.values, secretNote: checked.dropped ? URL_NOTE : d.secretNote }))
-    return checked.dropped
+    setDraft((d) => ({
+      ...d,
+      values: checked.values,
+      secretNote: checked.dropped ? { text: URL_NOTE, stop: true } : d.secretNote,
+    }))
   }
 
   async function save() {
@@ -191,8 +199,14 @@ function ServerEditor({
   }
 
   async function handleSave() {
-    // Nothing is sent when the check removes a secret: the user has to see that first.
-    if (dropMovedSecret()) return
+    // Nothing is sent the first time after a secret was removed: the user has to see that.
+    const checked = checkSecrets(values)
+    const text = checked.dropped ? URL_NOTE : secretNote?.stop ? secretNote.text : undefined
+    if (text) {
+      setDraft((d) => ({ ...d, values: checked.values, secretNote: { text, stop: false } }))
+      focusSecret()
+      return
+    }
     setAttempted(true)
     if (Object.keys(validateEdit(values, base)).length > 0) {
       setJump((n) => n + 1)
@@ -353,10 +367,8 @@ function ServerEditor({
         <>
           {dirty && (
             <SaveBar>
-              {/* Keeps the focus where it is, so that handleSave sees a secret the blur would remove. */}
               <Button
                 onClick={() => void handleSave()}
-                onMouseDown={(e) => e.preventDefault()}
                 loading={saving}
                 disabled={lost !== null || discover.isPending || connecting}
               >
@@ -393,9 +405,9 @@ function ServerEditor({
             />
           </Anchor>
           <Anchor id="authentication" title="Authentication">
-            {draft.secretNote && (
+            {secretNote && (
               <p role="status" className="text-xs text-warning">
-                {draft.secretNote}
+                {secretNote.text}
               </p>
             )}
             <AuthFields
@@ -406,8 +418,13 @@ function ServerEditor({
               server={base}
               reset={reset}
               onDestinationBlur={dropMovedSecret}
+              secretDropped={!!secretNote}
               onAuthTypeChange={(authType) =>
-                setDraft((d) => ({ ...d, values: withAuthType(d.values, authType, false) }))
+                setDraft((d) => ({
+                  ...d,
+                  values: withAuthType(d.values, authType, false),
+                  secretNote: authType === 'none' ? undefined : d.secretNote,
+                }))
               }
             />
           </Anchor>

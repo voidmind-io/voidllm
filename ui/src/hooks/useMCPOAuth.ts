@@ -115,6 +115,8 @@ export const MCP_CONNECTION_MUTATION_KEY = ['mcp-connection-change']
 export function useConnectMCPServer() {
   return useMutation({
     mutationKey: MCP_CONNECTION_MUTATION_KEY,
+    // Offline it fails at once. A paused request would keep the server page from saving.
+    networkMode: 'always',
     mutationFn: (serverId: string) =>
       apiClient<MCPOAuthConnectResponse>(`/mcp-servers/${serverId}/oauth/connect`, {
         method: 'POST',
@@ -127,6 +129,8 @@ export function useDisconnectMCPServer() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: MCP_CONNECTION_MUTATION_KEY,
+    // Offline it fails at once. A paused request would keep the server page from saving.
+    networkMode: 'always',
     mutationFn: (serverId: string) =>
       apiClient<void>(`/mcp-servers/${serverId}/oauth/connection`, { method: 'DELETE' }),
     onSuccess: () => {
@@ -138,6 +142,7 @@ export function useDisconnectMCPServer() {
 export function useDiscoverMCPServerOAuth() {
   const queryClient = useQueryClient()
   return useMutation({
+    networkMode: 'always',
     mutationFn: ({ serverId, resetClient }: { serverId: string; resetClient?: boolean }) =>
       apiClient<MCPOAuthDiscovery>(`/mcp-servers/${serverId}/oauth/discover`, {
         method: 'POST',

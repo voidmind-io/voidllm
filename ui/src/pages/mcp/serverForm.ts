@@ -17,14 +17,22 @@ export interface ServerValues {
   scopes: string
   registration: string
   protocolVersion: string
-  /** The URL and token URL a typed secret was typed for; empty until they are filled in. */
+  /** The URL and token URL a typed secret was typed for. The URL is empty until one is filled in. */
   secretUrl: string
   secretTokenUrl: string
 }
 
 export type SetServerValue = <K extends keyof ServerValues>(field: K, value: ServerValues[K]) => void
 
+/** Why a typed secret is gone. */
+export interface SecretNote {
+  text: string
+  /** The next save is stopped once, so that it cannot go out without the secret unnoticed. */
+  stop: boolean
+}
+
 export interface ServerErrors {
+  scope?: string
   team?: string
   name?: string
   alias?: string
@@ -120,6 +128,7 @@ export function withoutSecrets(values: ServerValues): ServerValues {
 /**
  * Drops a typed secret whose destination is no longer the one it was typed for.
  * A URL filled in for the first time after the secret becomes its destination.
+ * An empty token URL means discovery, so it is a destination like any other.
  */
 export function checkSecrets(values: ServerValues): { values: ServerValues; dropped: boolean } {
   if (!hasSecret(values)) return { values, dropped: false }
@@ -127,10 +136,10 @@ export function checkSecrets(values: ServerValues): { values: ServerValues; drop
   const tokenUrl = values.authType === 'oauth' ? values.tokenUrl.trim() : ''
   const moved =
     (values.secretUrl !== '' && url !== values.secretUrl) ||
-    (values.authType === 'oauth' && values.secretTokenUrl !== '' && tokenUrl !== values.secretTokenUrl)
+    (values.authType === 'oauth' && tokenUrl !== values.secretTokenUrl)
   if (moved) return { values: withoutSecrets(values), dropped: true }
   return {
-    values: { ...values, secretUrl: values.secretUrl || url, secretTokenUrl: values.secretTokenUrl || tokenUrl },
+    values: { ...values, secretUrl: values.secretUrl || url },
     dropped: false,
   }
 }
@@ -188,6 +197,7 @@ function validateTokenUrl(values: ServerValues): ServerErrors {
 
 export function validateCreate(values: ServerValues): ServerErrors {
   const next = validateCommon(values)
+  if (!values.scope) next.scope = 'Scope is required'
   if (values.scope === 'team' && !values.teamId) next.team = 'Team is required'
   if (values.authType === 'oauth_user' && values.clientSecret.trim() && !values.clientId.trim()) {
     next.oauth_client_id = 'Client ID is required when a client secret is set'

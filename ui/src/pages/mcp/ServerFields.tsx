@@ -114,12 +114,15 @@ export function AuthFields({
   server,
   reset,
   onDestinationBlur,
+  secretDropped,
 }: FieldsProps & {
   onAuthTypeChange: (authType: string) => void
   /** The stored server when editing; absent on create. */
   server?: MCPServerResponse
   /** Goes back to automatic client registration. */
   reset?: OAuthReset
+  /** A typed secret was removed, so its field has to be on screen. */
+  secretDropped: boolean
 }) {
   const sharedOAuthUserAllowed = useSharedOAuthUserAllowed()
   const { authType } = values
@@ -178,6 +181,7 @@ export function AuthFields({
           label="Auth Token"
           type="password"
           autoComplete="new-password"
+          data-secret
           value={values.authToken}
           onChange={(e) => set('authToken', e.target.value)}
           {...secretHints(credentials?.tokenKept ?? false, 'token')}
@@ -209,6 +213,7 @@ export function AuthFields({
           // A client ID kept from another auth type is sent with the save, so it must be on screen.
           advancedInitiallyOpen={!!server && server.auth_type !== 'oauth_user' && values.clientId.trim() !== ''}
           secretStored={server?.has_oauth_client_secret === true}
+          secretDropped={secretDropped}
           disabled={disabled}
           onResetClient={reset?.run}
           resetPending={reset?.pending}
@@ -237,6 +242,7 @@ export function AuthFields({
             label="Client Secret"
             type="password"
             autoComplete="new-password"
+            data-secret
             value={values.clientSecret}
             onChange={(e) => set('clientSecret', e.target.value)}
             {...secretHints(credentials?.secretKept ?? false, 'secret')}
