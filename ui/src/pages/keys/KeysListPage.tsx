@@ -21,6 +21,7 @@ import { IconCheck, IconClock, IconKey, IconPencil, IconRefresh, IconTrash } fro
 import { KeyCreatedDialog } from './KeyCreatedDialog'
 import { keyTypeBadgeVariant, keyTypeLabels } from './labels'
 import { keyPath } from './paths'
+import { useKeyTeamName } from './useKeyTeamName'
 import { KEY_PENDING_MESSAGE, LEAVE_WITHOUT_KEY, useStayForKey } from './useShowOnceKey'
 
 const EXPIRED_HINT = 'Expired, cannot be rotated. Create a new key instead.'
@@ -54,6 +55,8 @@ export default function KeysListPage() {
   const { toast } = useToast()
 
   const allKeys = useMemo(() => keys?.data ?? [], [keys?.data])
+
+  const teamName = useKeyTeamName(orgId, allKeys.some((k) => k.team_id))
 
   const totalKeys = keys?.summary?.total ?? '-'
   const activeKeys = keys?.summary?.active ?? '-'
@@ -91,6 +94,20 @@ export default function KeysListPage() {
             {row.name}
           </Link>
         ),
+    },
+    {
+      key: 'team',
+      header: 'Team',
+      className: 'max-lg:hidden',
+      render: (row) => {
+        if (!row.team_id) return <span className="text-text-tertiary">-</span>
+        const { label, title } = teamName(row.team_id)
+        return (
+          <span className="block max-w-48 truncate text-text-secondary" title={title}>
+            {label}
+          </span>
+        )
+      },
     },
     {
       key: 'expires_at',
