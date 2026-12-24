@@ -174,6 +174,10 @@ server through the Admin API and the start puts the address from the file back: 
 entered for the other server is removed. To keep a key across such changes, set `api_key` in
 the file and change it together with `base_url`.
 
+A `base_url` taken from an environment variable that is empty at one start counts as a changed
+address (possible for Bedrock, which then uses its own endpoint), so the key has to be entered
+again. Changing between a single endpoint and deployments does not take the key along.
+
 Deployments are matched by `name`. A renamed deployment is a new one and does not take over
 the stored key of the old one.
 

@@ -451,18 +451,9 @@ func (d *DB) ListModels(ctx context.Context, cursor string, limit int, includeIn
 	return models, nil
 }
 
-// UpdateModel applies a partial update to an active model.
-// Only non-nil fields in params are written. If all fields are nil the record
-// is returned unchanged without issuing an UPDATE.
-// It returns ErrNotFound if the model does not exist or has been soft-deleted,
-// ErrConflict if the new name collides with an existing model name, and
-// ErrReservedValue if the new name contains the reserved soft-delete
-// tombstone marker (see tombstone.go).
-func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParams) (*Model, error) {
-	if params.Name != nil && ContainsTombstoneMarker(*params.Name) {
-		return nil, fmt.Errorf("update model %s: %w", id, ErrReservedValue)
-	}
-
+// modelUpdateQuery returns the UPDATE that applies params to the live model id and
+// its arguments. The query is empty when params changes nothing.
+func (d *DB) modelUpdateQuery(id string, params UpdateModelParams) (string, []any) {
 	p := d.dialect.Placeholder
 	argN := 1
 	var setClauses []string
@@ -623,7 +614,7 @@ func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParam
 	}
 
 	if len(setClauses) == 0 {
-		return d.GetModel(ctx, id)
+		return "", nil
 	}
 
 	setClauses = append(setClauses, "updated_at = CURRENT_TIMESTAMP")
@@ -635,6 +626,27 @@ func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParam
 		cond, condArgs := params.Guard.condition(p, argN+1)
 		updateQuery += cond
 		args = append(args, condArgs...)
+	}
+
+	return updateQuery, args
+}
+
+// UpdateModel applies a partial update to an active model.
+// Only non-nil fields in params are written. If all fields are nil the record
+// is returned unchanged without issuing an UPDATE.
+// It returns ErrNotFound if the model does not exist or has been soft-deleted,
+// ErrConflict if the new name collides with an existing model name, and
+// ErrReservedValue if the new name contains the reserved soft-delete
+// tombstone marker (see tombstone.go).
+func (d *DB) UpdateModel(ctx context.Context, id string, params UpdateModelParams) (*Model, error) {
+	if params.Name != nil && ContainsTombstoneMarker(*params.Name) {
+		return nil, fmt.Errorf("update model %s: %w", id, ErrReservedValue)
+	}
+
+	p := d.dialect.Placeholder
+	updateQuery, args := d.modelUpdateQuery(id, params)
+	if updateQuery == "" {
+		return d.GetModel(ctx, id)
 	}
 
 	selectQuery := "SELECT " + modelSelectColumns +
@@ -1031,6 +1043,10 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 			ClearFunctionalProbe: m.FunctionalProbe == nil,
 		}
 
+		// IAM mode carries no upstream key: drop any key left over from a
+		// previous api_key configuration.
+		iam := m.Provider == "bedrock" && bedrockAuth == "iam"
+
 		var updateErr error
 		if m.APIKey != "" {
 			enc, encErr := crypto.EncryptString(m.APIKey, encKey, []byte("model:"+existing.ID))
@@ -1039,28 +1055,18 @@ func (d *DB) SyncYAMLModels(ctx context.Context, models []config.ModelConfig, en
 			}
 			params.APIKeyEncrypted = &enc
 			_, updateErr = d.UpdateModel(ctx, existing.ID, params)
-		} else if m.Provider == "bedrock" && bedrockAuth == "iam" {
-			// IAM mode carries no upstream key: drop any key left over from a
-			// previous api_key configuration.
-			params.ClearAPIKey = true
-			_, updateErr = d.UpdateModel(ctx, existing.ID, params)
 		} else {
 			var removed bool
-			removed, updateErr = writeWithoutYAMLKey(ctx, provider.NewDestination(m.Provider, m.BaseURL, m.Region),
-				func(ctx context.Context) (storedDestination, error) {
-					row, err := d.GetModel(ctx, existing.ID)
-					if err != nil {
-						return storedDestination{}, err
-					}
-					return storedDestination{row.Provider, row.BaseURL, row.Region, row.APIKeyEncrypted != nil}, nil
-				},
-				func(ctx context.Context, clearKey bool, guard *DestinationGuard) error {
-					params.ClearAPIKey, params.Guard = clearKey, guard
-					_, err := d.UpdateModel(ctx, existing.ID, params)
-					return err
+			removed, updateErr = d.writeWithoutYAMLKey(ctx, "models", existing.ID,
+				provider.NewDestination(m.Provider, m.BaseURL, m.Region),
+				func(q Querier, moved bool) error {
+					params.ClearAPIKey = iam || moved
+					query, args := d.modelUpdateQuery(existing.ID, params)
+					_, err := q.ExecContext(ctx, query, args...)
+					return translateError(err)
 				})
 			if removed {
-				warnKeyRemoved(ctx, log, slog.String("model", m.Name))
+				warnKeyRemoved(ctx, log, !iam, slog.String("model", m.Name))
 			}
 		}
 		if updateErr != nil {
@@ -1179,6 +1185,10 @@ func (d *DB) syncYAMLDeployments(ctx context.Context, modelID, modelName string,
 			ClearFunctionalProbe: cd.FunctionalProbe == nil,
 		}
 
+		// IAM mode carries no upstream key: drop any key left over from a
+		// previous api_key configuration.
+		iam := cd.Provider == "bedrock" && bedrockAuth == "iam"
+
 		var updateErr error
 		if cd.APIKey != "" {
 			enc, encErr := crypto.EncryptString(cd.APIKey, encKey, deploymentAAD(existing.ID))
@@ -1187,28 +1197,18 @@ func (d *DB) syncYAMLDeployments(ctx context.Context, modelID, modelName string,
 			}
 			updateParams.APIKeyEncrypted = &enc
 			_, updateErr = d.UpdateDeployment(ctx, existing.ID, updateParams)
-		} else if cd.Provider == "bedrock" && bedrockAuth == "iam" {
-			// IAM mode carries no upstream key: drop any key left over from a
-			// previous api_key configuration.
-			updateParams.ClearAPIKey = true
-			_, updateErr = d.UpdateDeployment(ctx, existing.ID, updateParams)
 		} else {
 			var removed bool
-			removed, updateErr = writeWithoutYAMLKey(ctx, provider.NewDestination(cd.Provider, cd.BaseURL, cd.Region),
-				func(ctx context.Context) (storedDestination, error) {
-					row, err := d.GetDeployment(ctx, existing.ID)
-					if err != nil {
-						return storedDestination{}, err
-					}
-					return storedDestination{row.Provider, row.BaseURL, row.Region, row.APIKeyEncrypted != nil}, nil
-				},
-				func(ctx context.Context, clearKey bool, guard *DestinationGuard) error {
-					updateParams.ClearAPIKey, updateParams.Guard = clearKey, guard
-					_, err := d.UpdateDeployment(ctx, existing.ID, updateParams)
-					return err
+			removed, updateErr = d.writeWithoutYAMLKey(ctx, "model_deployments", existing.ID,
+				provider.NewDestination(cd.Provider, cd.BaseURL, cd.Region),
+				func(q Querier, moved bool) error {
+					updateParams.ClearAPIKey = iam || moved
+					query, args := d.deploymentUpdateQuery(existing.ID, updateParams)
+					_, err := q.ExecContext(ctx, query, args...)
+					return translateError(err)
 				})
 			if removed {
-				warnKeyRemoved(ctx, log, slog.String("model", modelName), slog.String("deployment", cd.Name))
+				warnKeyRemoved(ctx, log, !iam, slog.String("model", modelName), slog.String("deployment", cd.Name))
 			}
 		}
 		if updateErr != nil {
