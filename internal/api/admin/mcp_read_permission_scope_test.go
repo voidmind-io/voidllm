@@ -159,17 +159,28 @@ func TestCheckMCPServerReadPermission_GlobalScoped_Regression(t *testing.T) {
 
 	sv := mustCreateGlobalMCPServer(t, database, "Global Regression Server", "global-regression-srv")
 
-	cases := []readPermCase{
-		{"system admin allowed", auth.RoleSystemAdmin, "", "", "user-sysadmin", fiber.StatusOK},
-		{"org member forbidden (regression)", auth.RoleMember, orgA.ID, "", "user-a-member", fiber.StatusForbidden},
-		{"org_admin forbidden (regression)", auth.RoleOrgAdmin, orgA.ID, "", "user-a-admin", fiber.StatusForbidden},
+	// An active global server's metadata and tool list are open to every
+	// caller; its blocklist stays system_admin only.
+	cases := []struct {
+		readPermCase
+		blocklistStatus int
+	}{
+		{readPermCase{"system admin", auth.RoleSystemAdmin, "", "", "user-sysadmin", fiber.StatusOK}, fiber.StatusOK},
+		{readPermCase{"org member", auth.RoleMember, orgA.ID, "", "user-a-member", fiber.StatusOK}, fiber.StatusForbidden},
+		{readPermCase{"org_admin", auth.RoleOrgAdmin, orgA.ID, "", "user-a-admin", fiber.StatusOK}, fiber.StatusForbidden},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			key := keyForCase(t, keyCache, tc)
-			assertReadEndpointsStatus(t, app, sv.ID, key, tc.wantStatus)
+			key := keyForCase(t, keyCache, tc.readPermCase)
+			for suffix, want := range map[string]int{"": tc.wantStatus, "/tools": tc.wantStatus, "/blocklist": tc.blocklistStatus} {
+				resp := mcpServerRequest(t, app, http.MethodGet, "/api/v1/mcp-servers/"+sv.ID+suffix, key, nil)
+				_ = resp.Body.Close()
+				if resp.StatusCode != want {
+					t.Errorf("GET %q: status = %d, want %d", suffix, resp.StatusCode, want)
+				}
+			}
 		})
 	}
 }

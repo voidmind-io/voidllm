@@ -63,6 +63,21 @@ Servers can be registered at three levels:
 
 Org-scoped and team-scoped servers are automatically accessible to their scope. Global servers require explicit access grants.
 
+### Listing servers
+
+`GET /api/v1/orgs/{org_id}/mcp-servers` returns the active global and org servers and your own active personal servers. Add `?view=manage` for the list used to manage servers:
+
+| Scope | Active servers | Inactive servers |
+|---|---|---|
+| Global | every member of the org | system_admin |
+| Org | every member of the org | org_admin and system_admin |
+| Team | members of the team, org_admin and system_admin | team_admin of the team, org_admin and system_admin |
+| Personal | the owner | the owner |
+
+For a team server only your role in that team counts. Team keys and service account keys get the same list with and without the parameter. Any other value of `view` is rejected with 400. The view only affects what is listed: it does not change which servers can be used or changed. `GET /api/v1/mcp-servers?view=manage` (system_admin) lists active and inactive global servers.
+
+Every member can read an active global server (`GET /api/v1/mcp-servers/{id}`) and its tool list (`GET /api/v1/mcp-servers/{id}/tools`). Using its tools still requires an access grant.
+
 ### Personal servers
 
 Every member can also add a server only for themselves (`POST /api/v1/me/mcp-servers`, auth type none, bearer, header or `oauth_user`). A personal server is private from the other members of the org: it is not listed for them, they cannot call it, and it never appears in access grants. An org admin can switch the creation of new personal servers off with `mcp_personal_servers_enabled` on the org; servers that already exist keep working.

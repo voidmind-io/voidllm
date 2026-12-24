@@ -201,7 +201,7 @@ func TestBuiltinMCPServer_MemberForbidden(t *testing.T) {
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPost, "/test"},
 		{http.MethodPost, "/refresh-tools"},
-		{http.MethodGet, "/tools"},
+		{http.MethodGet, "/blocklist"},
 	} {
 		resp := mcpServerRequest(t, app, tc.method, "/api/v1/mcp-servers/"+id+tc.path, memberKey, nil)
 		_ = resp.Body.Close()
