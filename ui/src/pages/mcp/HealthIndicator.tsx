@@ -12,9 +12,15 @@ function formatRelativeTime(isoString: string): string {
 
 interface HealthIndicatorProps {
   health: MCPServerHealth | undefined
+  /** The health list is still being read. */
+  loading?: boolean
 }
 
-export function HealthIndicator({ health }: HealthIndicatorProps) {
+export function HealthIndicator({ health, loading }: HealthIndicatorProps) {
+  if (health === undefined && loading) {
+    return <div aria-label="Loading health" className="h-4 w-16 animate-pulse rounded bg-bg-tertiary" />
+  }
+  // The API leaves out servers it does not probe or does not report to the caller.
   if (health === undefined) {
     return (
       <div className="flex items-center gap-1.5">
@@ -23,7 +29,7 @@ export function HealthIndicator({ health }: HealthIndicatorProps) {
           style={{ backgroundColor: '#6b7280' }}
           aria-hidden="true"
         />
-        <span className="text-text-tertiary text-sm">...</span>
+        <span className="text-text-tertiary text-sm">Not checked</span>
       </div>
     )
   }
@@ -40,7 +46,7 @@ export function HealthIndicator({ health }: HealthIndicatorProps) {
       ? 'Healthy'
       : health.status === 'unhealthy'
       ? 'Unhealthy'
-      : '...'
+      : 'Not checked'
 
   const tooltipParts: string[] = []
   if (health.last_check) tooltipParts.push(`Last check: ${formatRelativeTime(health.last_check)}`)
@@ -51,19 +57,21 @@ export function HealthIndicator({ health }: HealthIndicatorProps) {
 
   return (
     <div
-      className="flex items-center gap-1.5"
+      className="flex flex-wrap items-center gap-x-1.5"
       title={tooltip || undefined}
     >
-      <span
-        className="w-2 h-2 rounded-full shrink-0"
-        style={{ backgroundColor: dotColor }}
-        aria-hidden="true"
-      />
-      <span
-        className="text-sm"
-        style={{ color: health.status === 'healthy' ? '#a1afc4' : health.status === 'unhealthy' ? '#ef4444' : '#8494a8' }}
-      >
-        {label}
+      <span className="inline-flex items-center gap-1.5">
+        <span
+          className="w-2 h-2 rounded-full shrink-0"
+          style={{ backgroundColor: dotColor }}
+          aria-hidden="true"
+        />
+        <span
+          className="text-sm"
+          style={{ color: health.status === 'healthy' ? '#a1afc4' : health.status === 'unhealthy' ? '#ef4444' : '#8494a8' }}
+        >
+          {label}
+        </span>
       </span>
       {health.status === 'healthy' && health.latency_ms > 0 && (
         <span className="text-text-tertiary text-xs tabular-nums">{health.latency_ms}ms</span>

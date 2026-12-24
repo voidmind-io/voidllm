@@ -26,10 +26,7 @@ function stubFetch(routes: Route[]) {
       const url = typeof input === 'string' ? input : input.toString()
       const method = (init?.method ?? 'GET').toUpperCase()
       calls.push({ url, method, body: init?.body as string | undefined })
-      const list = [
-        ...((routes.find((r) => r.match('/api/v1/orgs/org-1/mcp-servers', 'GET'))?.body as unknown[]) ?? []),
-        ...((routes.find((r) => r.match('/api/v1/me/mcp-servers', 'GET'))?.body as unknown[]) ?? []),
-      ]
+      const list = routes.find((r) => r.match('/api/v1/orgs/org-1/mcp-servers', 'GET'))?.body
       const found = routes.find((r) => r.match(url, method))
       // A server read by its id answers from the mocked list.
       const one = found ? undefined : singleServer(method, url, list)
@@ -80,9 +77,8 @@ function server(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function baseRoutes(role: string, servers: unknown[], opts: { personal?: boolean; features?: string[]; mine?: unknown[] } = {}): Route[] {
+function baseRoutes(role: string, servers: unknown[], opts: { personal?: boolean; features?: string[] } = {}): Route[] {
   return [
-    { match: (u, m) => u.endsWith('/api/v1/me/mcp-servers') && m === 'GET', body: opts.mine ?? [] },
     { match: (u, m) => u.endsWith('/api/v1/me') && m === 'GET', body: me(role, opts.personal ?? true) },
     { match: (u) => u.endsWith('/api/v1/license'), body: { edition: 'community', valid: true, features: opts.features ?? [] } },
     { match: (u, m) => u.includes('/orgs/org-1/mcp-servers') && m === 'GET', body: servers },
@@ -381,9 +377,9 @@ describe('callback landing, more', () => {
 describe('inactive personal servers', () => {
   const inactive = server({ auth_type: 'none', is_active: false })
 
-  it('shows a deactivated personal server from /me/mcp-servers and reactivates it', async () => {
+  it('shows a deactivated personal server and reactivates it', async () => {
     stubFetch([
-      ...baseRoutes('member', [], { mine: [inactive] }),
+      ...baseRoutes('member', [inactive]),
       { match: (u, m) => u.endsWith('/srv-1/activate') && m === 'PATCH', body: { ...inactive, is_active: true } },
     ])
     renderPage()
@@ -397,7 +393,7 @@ describe('inactive personal servers', () => {
   it('deactivates an active personal server', async () => {
     const active = server({ auth_type: 'none' })
     stubFetch([
-      ...baseRoutes('member', [active], { mine: [active] }),
+      ...baseRoutes('member', [active]),
       { match: (u, m) => u.endsWith('/srv-1/deactivate') && m === 'PATCH', body: { ...active, is_active: false } },
     ])
     renderPage()
@@ -408,7 +404,7 @@ describe('inactive personal servers', () => {
 
   it('offers no Connect for an inactive oauth_user server', async () => {
     stubFetch([
-      ...baseRoutes('member', [], { mine: [server({ is_active: false })] }),
+      ...baseRoutes('member', [server({ is_active: false })]),
       { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'not_connected' } },
     ])
     renderPage()
@@ -422,7 +418,7 @@ describe('edit oauth_user server', () => {
 
   async function openEdit(srv: Record<string, unknown> = manual) {
     stubFetch([
-      ...baseRoutes('member', [], { mine: [srv] }),
+      ...baseRoutes('member', [srv]),
       { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'not_connected' } },
       { match: (u, m) => u.endsWith('/srv-1') && m === 'PATCH', body: srv },
       { match: (u, m) => u.endsWith('/oauth/discover') && m === 'POST', body: { issuer: 'i', scopes: '', client_mode: 'dcr', redirect_uri: 'https://x/cb' } },
@@ -477,7 +473,7 @@ describe('last small round', () => {
   })
 
   it('disables the client reset while the form has other unsaved changes', async () => {
-    stubFetch([...baseRoutes('member', [], { mine: [manual] }), conn('not_connected')])
+    stubFetch([...baseRoutes('member', [manual]), conn('not_connected')])
     renderPage()
     const dialog = await openServerPage('Notes MCP')
     await userEvent.click(within(dialog).getByRole('button', { name: /advanced/i }))
@@ -491,7 +487,7 @@ describe('last small round', () => {
   it('uses the long timeout for editing an oauth_user server and for Rediscover', async () => {
     const timeout = vi.spyOn(AbortSignal, 'timeout')
     stubFetch([
-      ...baseRoutes('member', [], { mine: [manual] }),
+      ...baseRoutes('member', [manual]),
       conn('not_connected'),
       { match: (u, m) => u.endsWith('/srv-1') && m === 'PATCH', body: manual },
       { match: (u, m) => u.endsWith('/oauth/discover') && m === 'POST', body: { issuer: 'i', scopes: '', client_mode: 'manual', redirect_uri: 'https://x/cb' } },
@@ -513,7 +509,7 @@ describe('last small round', () => {
   it('refreshes the tool list of a server after it was updated', async () => {
     const plain = server({ auth_type: 'none' })
     stubFetch([
-      ...baseRoutes('member', [], { mine: [plain] }),
+      ...baseRoutes('member', [plain]),
       { match: (u, m) => u.endsWith('/srv-1') && m === 'PATCH', body: plain },
     ])
     renderPage()
@@ -525,14 +521,14 @@ describe('last small round', () => {
   })
 
   it('disables Rediscover on an inactive server', async () => {
-    stubFetch([...baseRoutes('member', [], { mine: [server({ is_active: false })] }), conn('not_connected')])
+    stubFetch([...baseRoutes('member', [server({ is_active: false })]), conn('not_connected')])
     renderPage()
     await openServerPage('Notes MCP')
     expect(await screen.findByRole('button', { name: 'Rediscover' })).toBeDisabled()
   })
 
   it('looks the status up with its own request on the callback landing', async () => {
-    stubFetch([...baseRoutes('member', [], { mine: [server()] }), conn('connected')])
+    stubFetch([...baseRoutes('member', [server()]), conn('connected')])
     renderPage('/mcp-servers?oauth=connected&server=srv-1')
     expect(await screen.findByText('Account connected')).toBeInTheDocument()
     const statusCalls = calls.filter((c) => c.method === 'GET' && c.url.endsWith('/srv-1/oauth/connection'))
@@ -543,7 +539,7 @@ describe('last small round', () => {
 describe('Rediscover', () => {
   async function openRow(discover: { status?: number; body: unknown }, srv = server()) {
     stubFetch([
-      ...baseRoutes('member', [], { mine: [srv] }),
+      ...baseRoutes('member', [srv]),
       { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'not_connected' } },
       { match: (u, m) => u.endsWith('/oauth/discover') && m === 'POST', ...discover },
     ])
@@ -609,7 +605,7 @@ describe('create dialog behaviour', () => {
   it('does not offer Only me to a system admin without an org', async () => {
     stubFetch([
       { match: (u, m) => u.endsWith('/api/v1/me') && m === 'GET', body: { id: 'u', email: 'a@b', display_name: 'A', role: 'system_admin', is_system_admin: true, mcp_personal_servers_enabled: false } },
-      { match: (u, m) => u.endsWith('/api/v1/mcp-servers') && m === 'GET', body: [] },
+      { match: (u, m) => u.endsWith('/api/v1/mcp-servers?view=manage') && m === 'GET', body: [] },
       { match: (u) => u.includes('/mcp-servers/health'), body: [] },
       { match: (u) => u.endsWith('/license'), body: { edition: 'community', valid: true, features: [] } },
     ])
@@ -871,7 +867,7 @@ describe('client registration choice', () => {
 
   async function openEditWith(srv: Record<string, unknown>) {
     stubFetch([
-      ...baseRoutes('member', [], { mine: [srv] }),
+      ...baseRoutes('member', [srv]),
       { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'not_connected' } },
       { match: (u, m) => u.endsWith('/srv-1') && m === 'PATCH', body: srv },
     ])
@@ -1017,7 +1013,7 @@ describe('client registration choice', () => {
 
   it('shows the stored registration on the server page', async () => {
     stubFetch([
-      ...baseRoutes('member', [], { mine: [server({ oauth_client_registration: 'dcr' })] }),
+      ...baseRoutes('member', [server({ oauth_client_registration: 'dcr' })]),
       { match: (u, m) => u.endsWith('/oauth/connection') && m === 'GET', body: { server_id: 'srv-1', status: 'not_connected' } },
     ])
     renderPage()

@@ -228,13 +228,6 @@ export interface PersonalMCPServerSummary {
   created_at: string
 }
 
-export function useMyMCPServers() {
-  return useQuery({
-    queryKey: ['mcp-servers', 'me'],
-    queryFn: ({ signal }) => apiClient<MCPServerResponse[]>('/me/mcp-servers', { signal }),
-  })
-}
-
 export function useOrgPersonalMCPServers(orgId: string) {
   return useQuery({
     queryKey: ['mcp-servers', 'org', orgId, 'personal'],

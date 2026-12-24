@@ -1,9 +1,6 @@
-import { useCallback, useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import apiClient from '../../api/client'
+import { useCallback } from 'react'
 import { useMe } from '../../hooks/useMe'
-import { useMyMCPServers } from '../../hooks/useMCPOAuth'
-import { useOrgMCPServers } from '../../hooks/useMCPServers'
+import { isRefused, useManagedMCPServers } from '../../hooks/useMCPServers'
 import type { MCPServerResponse } from '../../hooks/useMCPServers'
 import { adminsAnyTeam, isOrgAdmin as hasOrgAdminRole, isTeamAdminOf } from '../../lib/roles'
 
@@ -49,39 +46,29 @@ export function isStoredThroughApi(server: MCPServerResponse): boolean {
 
 /** The servers the list shows to the caller. */
 export function useVisibleMCPServers() {
-  const { data: me } = useMe()
+  const { data: me, isError: meError, fetchStatus: meFetch, refetch: refetchMe } = useMe()
   const orgId = me?.org_id ?? ''
-  const isSystemAdmin = me?.is_system_admin === true
-
-  // System admins without an org use the global list; everyone else uses the org-scoped
-  // list which returns global + org + team servers visible to the caller.
-  const useGlobal = isSystemAdmin && !orgId
-  const global = useQuery({
-    queryKey: ['mcp-servers'],
-    queryFn: ({ signal }) => apiClient<MCPServerResponse[]>('/mcp-servers', { signal }),
-    enabled: useGlobal,
-  })
-  const org = useOrgMCPServers(orgId)
-
-  // The org list leaves out the caller's deactivated personal servers; the
-  // personal list has them, so merge by id and let it win.
-  const { data: myServers } = useMyMCPServers()
-  const base = useGlobal ? global : org
-  const baseServers = base.data
-  const servers = useMemo(() => {
-    if (baseServers === undefined) return undefined
-    const mine = Array.isArray(myServers) ? myServers : []
-    if (mine.length === 0) return baseServers
-    const byId = new Map(baseServers.map((x) => [x.id, x]))
-    for (const x of mine) byId.set(x.id, x)
-    return Array.from(byId.values())
-  }, [baseServers, myServers])
+  const enabled = me !== undefined && (orgId !== '' || me.is_system_admin)
+  const teamRoles = (me?.teams ?? []).map((t) => `${t.team_id}:${t.role}`).sort()
+  const viewer = [me?.role, me?.is_system_admin, ...teamRoles].join(' ')
+  const list = useManagedMCPServers(orgId, viewer, enabled)
+  const meFailed = meError && me === undefined
+  const servers = Array.isArray(list.data) ? list.data : undefined
 
   return {
     servers,
-    isLoading: base.isLoading,
-    isFetching: base.isFetching,
-    isError: base.isError,
-    refetch: base.refetch,
+    isLoading: me === undefined ? !meError : enabled && list.isPending,
+    /** The first load waits for the connection to come back. */
+    isPaused: me === undefined ? meFetch === 'paused' : enabled && list.isPending && list.fetchStatus === 'paused',
+    /** True when there is nothing to show because a request failed. */
+    isError: meFailed || (list.isError && servers === undefined),
+    isRefused: isRefused(list.data),
+    /** The rows are from before a request that failed. */
+    isStale: servers !== undefined && (list.isError || list.fetchStatus === 'paused'),
+    refetch: () => {
+      // The role may be what changed.
+      void refetchMe()
+      if (!meFailed) void list.refetch()
+    },
   }
 }
