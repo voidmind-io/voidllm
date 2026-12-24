@@ -5,6 +5,7 @@ import { modelQueryKey, type ModelResponse } from '../../hooks/useModels'
 import { LOCAL_STORAGE_KEY } from '../../lib/constants'
 import { balanced, baseUrlBox, deployment, loaded, model, nameBox, question, saveButton, serve } from './testServer'
 import { flush, renderModels } from './testHarness'
+import * as localIds from '../../lib/localId'
 
 interface NodeProcess {
   listeners: (event: string) => ((reason: unknown) => void)[]
@@ -611,7 +612,7 @@ describe('7: a success handler that throws', () => {
       await userEvent.type(nameBox(), 'x')
       const open = await editStoredCard()
       await userEvent.type(within(open).getByRole('textbox', { name: /^name$/i }), 'y')
-      vi.spyOn(crypto, 'randomUUID').mockImplementation(() => {
+      vi.spyOn(localIds, 'localId').mockImplementation(() => {
         throw new Error('toast failed')
       })
       await userEvent.click(within(open).getByRole('button', { name: /save deployment/i }))
