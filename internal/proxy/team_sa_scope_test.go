@@ -98,7 +98,7 @@ func TestHandle_TeamBoundSAKey_TeamRPM(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	handler := testProxyHandler(t, upstream.URL)
-	handler.RateLimiter = ratelimit.NewRateLimiter()
+	handler.RateLimiter = ratelimit.NewRateLimiterWithClock(limitTestClock)
 
 	const orgID = "sa-rpm-org"
 	appA, keyA := testAppWithAuth(t, handler, teamSAKeyInfo(t, "sa-rpm-key-a", orgID, "sa-rpm-team-a", 2))

@@ -73,7 +73,7 @@ func TestHandle_UserLimitEnforcedAcrossMultipleKeys(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	handler := testProxyHandler(t, upstream.URL)
-	handler.RateLimiter = ratelimit.NewRateLimiter()
+	handler.RateLimiter = ratelimit.NewRateLimiterWithClock(limitTestClock)
 
 	const orgID = "user-limit-e2e-org"
 	const userID = "user-limit-e2e-user"
@@ -129,7 +129,7 @@ func TestHandle_UserLimitDoesNotAffectDifferentUser(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	handler := testProxyHandler(t, upstream.URL)
-	handler.RateLimiter = ratelimit.NewRateLimiter()
+	handler.RateLimiter = ratelimit.NewRateLimiterWithClock(limitTestClock)
 
 	const orgID = "user-limit-e2e-org-2"
 

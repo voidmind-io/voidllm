@@ -50,6 +50,13 @@ func hasScopeWithPrefix(m *MemoryBudgetCounter, prefix string) bool {
 	return found
 }
 
+// newFixedBudgetCounter returns a MemoryBudgetCounter whose clock is fixed at
+// costTestNow, so that recording and checking usage cannot cross a UTC day or
+// month boundary.
+func newFixedBudgetCounter() *MemoryBudgetCounter {
+	return NewMemoryBudgetCounterWithClock(newFakeClock(costTestNow).Now)
+}
+
 // TestNewMemoryBudgetCounter verifies that the constructor returns a usable
 // value.
 func TestNewMemoryBudgetCounter(t *testing.T) {
@@ -69,7 +76,7 @@ func TestNewMemoryBudgetCounter(t *testing.T) {
 func TestMemoryBudgetCounter_AddAndCheck(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	scopes := Scopes{KeyID: "key1", OrgID: "org1"}
 	addTokens(tc, scopes, 500)
 
@@ -84,7 +91,7 @@ func TestMemoryBudgetCounter_AddAndCheck(t *testing.T) {
 func TestMemoryBudgetCounter_Check_ExceedsKeyDailyLimit(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	scopes := Scopes{KeyID: "key-exceed-daily", OrgID: "org-exceed-daily"}
 	addTokens(tc, scopes, 1000)
 
@@ -99,7 +106,7 @@ func TestMemoryBudgetCounter_Check_ExceedsKeyDailyLimit(t *testing.T) {
 func TestMemoryBudgetCounter_Check_OneBelowLimitAllowed(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	scopes := Scopes{KeyID: "key-boundary", OrgID: "org-boundary"}
 	addTokens(tc, scopes, 999)
 
@@ -118,7 +125,7 @@ func TestMemoryBudgetCounter_Check_OneBelowLimitAllowed(t *testing.T) {
 func TestMemoryBudgetCounter_Check_ExceedsKeyMonthlyLimit(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	scopes := Scopes{KeyID: "key-exceed-monthly", OrgID: "org-exceed-monthly"}
 	addTokens(tc, scopes, 5000)
 
@@ -133,7 +140,7 @@ func TestMemoryBudgetCounter_Check_ExceedsKeyMonthlyLimit(t *testing.T) {
 func TestMemoryBudgetCounter_KeyLimitExceeded_OrgFine(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	scopes := Scopes{KeyID: "key-tight", OrgID: "org-spacious"}
 	addTokens(tc, scopes, 600)
 
@@ -151,7 +158,7 @@ func TestMemoryBudgetCounter_KeyLimitExceeded_OrgFine(t *testing.T) {
 func TestMemoryBudgetCounter_OrgLimitExceeded_KeyFine(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 
 	// Two different keys of the same org contribute 300 tokens each: org
 	// total 600, org limit 500.
@@ -174,7 +181,7 @@ func TestMemoryBudgetCounter_OrgLimitExceeded_KeyFine(t *testing.T) {
 func TestMemoryBudgetCounter_TeamLimitExceeded(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	scopes := Scopes{KeyID: "key-team-member", TeamID: "tight-team", OrgID: "org-team-test"}
 	addTokens(tc, scopes, 400)
 
@@ -193,7 +200,7 @@ func TestMemoryBudgetCounter_TeamLimitExceeded(t *testing.T) {
 func TestMemoryBudgetCounter_TeamLimitFine(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	scopes := Scopes{KeyID: "key-team-ok", TeamID: "ok-team", OrgID: "org-team-ok"}
 	addTokens(tc, scopes, 100)
 
@@ -213,7 +220,7 @@ func TestMemoryBudgetCounter_TeamLimitFine(t *testing.T) {
 func TestMemoryBudgetCounter_UserLimitExceeded(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	// Two keys owned by the same user in the same org contribute to the same
 	// user-scope budget.
 	addTokens(tc, Scopes{KeyID: "key-user-a", UserID: "tight-user", OrgID: "org-user-test"}, 250)
@@ -235,7 +242,7 @@ func TestMemoryBudgetCounter_UserLimitExceeded(t *testing.T) {
 func TestMemoryBudgetCounter_UserLimitIsolatedPerOrg(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	limits := ScopeLimits{User: Limits{DailyTokenLimit: 300}}
 
 	addTokens(tc, Scopes{KeyID: "shared-user-key-a", UserID: "shared-user", OrgID: "org-a"}, 300)
@@ -257,7 +264,7 @@ func TestMemoryBudgetCounter_UserLimitIsolatedPerOrg(t *testing.T) {
 func TestMemoryBudgetCounter_EmptyUserID_NoUserEntry(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	scopes := Scopes{KeyID: "key-no-user", OrgID: "org-no-user"}
 	addTokens(tc, scopes, 300)
 
@@ -279,7 +286,7 @@ func TestMemoryBudgetCounter_EmptyUserID_NoUserEntry(t *testing.T) {
 func TestMemoryBudgetCounter_ZeroLimit_Unlimited(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	scopes := Scopes{KeyID: "key-unlimited", TeamID: "team-unlimited", OrgID: "org-unlimited"}
 	addTokens(tc, scopes, 1_000_000)
 
@@ -311,7 +318,7 @@ func TestMemoryBudgetCounter_ZeroLimitOnOneScope(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			counter := NewMemoryBudgetCounter()
+			counter := newFixedBudgetCounter()
 			scopes := Scopes{KeyID: "key-mixed", OrgID: "org-mixed-" + tc.name}
 			addTokens(counter, scopes, tc.tokens)
 
@@ -399,7 +406,7 @@ func TestMemoryBudgetCounter_LateAddDoesNotRollBack(t *testing.T) {
 	today := windowsAt(time.Date(2026, 3, 11, 0, 0, 1, 0, time.UTC))
 	yesterday := windowsAt(time.Date(2026, 3, 10, 23, 59, 59, 0, time.UTC))
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	scopes := Scopes{KeyID: "key-late", OrgID: "org-late"}
 	tc.addAt(today, scopes, Usage{Tokens: 10})
 	tc.addAt(yesterday, scopes, Usage{Tokens: 500})
@@ -457,7 +464,7 @@ func TestMemoryBudgetCounter_EvictStale(t *testing.T) {
 func TestMemoryBudgetCounter_NoTeamID_NoTeamEntry(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	scopes := Scopes{KeyID: "key-no-team", OrgID: "org-no-team"}
 	addTokens(tc, scopes, 300)
 
@@ -512,7 +519,7 @@ func TestMemoryBudgetCounter_ConcurrentAdd(t *testing.T) {
 func TestMemoryBudgetCounter_ConcurrentAddAndCheck(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	limits := ScopeLimits{Key: Limits{DailyTokenLimit: 100_000}}
 
 	var wg sync.WaitGroup
@@ -562,7 +569,7 @@ func TestMemoryBudgetCounter_RolloverLosesNoIncrements(t *testing.T) {
 		var flipped atomic.Bool
 		var stampedAfter atomic.Int64
 
-		tc := NewMemoryBudgetCounter()
+		tc := newFixedBudgetCounter()
 		// Add reads the clock exactly once, so stampedAfter counts the Adds
 		// that belong to the new windows.
 		tc.now = func() time.Time {
@@ -684,7 +691,7 @@ func TestMemoryBudgetCounter_EvictStaleLosesNoIncrements(t *testing.T) {
 func TestMemoryBudgetCounter_CostCarriedThrough(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	scopes := Scopes{KeyID: "cost-key", UserID: "cost-user", TeamID: "cost-team", OrgID: "cost-org"}
 	tc.Add(context.Background(), scopes, Usage{Tokens: 10, CostNanos: 2_500_000_000})
 	tc.Add(context.Background(), scopes, Usage{Tokens: 5, CostNanos: 500_000_000})
@@ -884,7 +891,7 @@ func (f *fakeRowScanner) Err() error   { return nil }
 func TestMemoryBudgetCounter_Seed_PopulatesUserScope(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	seeder := &fakeUsageSeeder{rows: []seedRow{
 		{keyID: "seed-key-1", teamID: "seed-team-1", orgID: "seed-org-1", userID: "seed-user-1", tokens: 300},
 		{keyID: "seed-key-2", teamID: "seed-team-1", orgID: "seed-org-1", userID: "seed-user-1", tokens: 200},
@@ -910,7 +917,7 @@ func TestMemoryBudgetCounter_Seed_PopulatesUserScope(t *testing.T) {
 func TestMemoryBudgetCounter_Seed_OneQueryFeedsBothWindows(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	seeder := &fakeUsageSeeder{rows: []seedRow{
 		{keyID: "seed-once-key", teamID: "seed-once-team", orgID: "seed-once-org", userID: "seed-once-user", tokens: 300, cost: 0.0123456},
 		{keyID: "seed-once-key", orgID: "seed-once-org", tokens: 200, cost: 0.0000004}, // 400 nanos
@@ -950,7 +957,7 @@ func TestMemoryBudgetCounter_Seed_OneQueryFeedsBothWindows(t *testing.T) {
 func TestMemoryBudgetCounter_Seed_UserScopeIsolatedPerOrg(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	seeder := &fakeUsageSeeder{rows: []seedRow{
 		{keyID: "seed-iso-key-a", orgID: "seed-iso-org-a", userID: "seed-iso-user", tokens: 500},
 		{keyID: "seed-iso-key-b", orgID: "seed-iso-org-b", userID: "seed-iso-user", tokens: 50},
@@ -981,7 +988,7 @@ func TestMemoryBudgetCounter_Seed_UserScopeIsolatedPerOrg(t *testing.T) {
 func TestMemoryBudgetCounter_Seed_EmptyUserID_NoUserEntry(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	seeder := &fakeUsageSeeder{rows: []seedRow{
 		{keyID: "seed-noUser-key", teamID: "seed-noUser-team", orgID: "seed-noUser-org", userID: "", tokens: 900},
 	}}
@@ -1006,7 +1013,7 @@ func TestMemoryBudgetCounter_Seed_EmptyUserID_NoUserEntry(t *testing.T) {
 func TestMemoryBudgetCounter_Seed_NegativeValuesCountAsZero(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	seeder := &fakeUsageSeeder{rows: []seedRow{
 		{keyID: "neg-key", orgID: "neg-org", tokens: 300, cost: 0.5},
 		{keyID: "neg-key", orgID: "neg-org", tokens: -1000, cost: -2},
@@ -1030,7 +1037,7 @@ func TestMemoryBudgetCounter_Seed_NegativeValuesCountAsZero(t *testing.T) {
 func TestMemoryBudgetCounter_Seed_QueryError(t *testing.T) {
 	t.Parallel()
 
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	wantErr := errors.New("boom")
 	err := tc.Seed(context.Background(), &fakeUsageSeeder{err: wantErr})
 	if err == nil {
@@ -1043,7 +1050,7 @@ func TestMemoryBudgetCounter_Seed_QueryError(t *testing.T) {
 
 // BenchmarkMemoryBudgetCounter_Add benchmarks the hot-path usage addition.
 func BenchmarkMemoryBudgetCounter_Add(b *testing.B) {
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	scopes := Scopes{KeyID: "bench-key", TeamID: "bench-team", OrgID: "bench-org"}
 	ctx := context.Background()
 
@@ -1058,7 +1065,7 @@ func BenchmarkMemoryBudgetCounter_Add(b *testing.B) {
 
 // BenchmarkMemoryBudgetCounter_Check benchmarks token budget checking.
 func BenchmarkMemoryBudgetCounter_Check(b *testing.B) {
-	tc := NewMemoryBudgetCounter()
+	tc := newFixedBudgetCounter()
 	scopes := Scopes{KeyID: "bench-key", TeamID: "bench-team", OrgID: "bench-org"}
 	ctx := context.Background()
 	tc.Add(ctx, scopes, Usage{Tokens: 100})

@@ -17,13 +17,20 @@ import (
 	"github.com/voidmind-io/voidllm/pkg/keygen"
 )
 
+// limitTestNow is the instant the limit counters of this package's tests read
+// as the current time: inside a minute, a day and a month, so that counting
+// cannot cross a window boundary.
+var limitTestNow = time.Date(2026, 3, 10, 12, 0, 30, 0, time.UTC)
+
+func limitTestClock() time.Time { return limitTestNow }
+
 // limitApp wires a handler with the given key limits and a vllm model whose
 // upstream must never be reached.
 func limitApp(t *testing.T, info auth.KeyInfo) (*fiber.App, *ProxyHandler, string) {
 	t.Helper()
 	h := testProxyHandler(t, "http://127.0.0.1:1")
-	h.RateLimiter = ratelimit.NewRateLimiter()
-	h.BudgetCounter = ratelimit.NewMemoryBudgetCounter()
+	h.RateLimiter = ratelimit.NewRateLimiterWithClock(limitTestClock)
+	h.BudgetCounter = ratelimit.NewMemoryBudgetCounterWithClock(limitTestClock)
 	app, key := testAppWithAuth(t, h, info)
 	return app, h, key
 }
@@ -90,7 +97,7 @@ func TestLimitRejection_MonthlyBudgetRetryAfterIsUntilMonthEnd(t *testing.T) {
 	if err != nil || secs < 1 {
 		t.Fatalf("Retry-After = %q", resp.Header.Get("Retry-After"))
 	}
-	now := time.Now().UTC()
+	now := limitTestNow
 	want := int(time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC).Sub(now).Seconds())
 	if secs < want-5 || secs > want+5 {
 		t.Errorf("Retry-After = %d, want ~%d (until the 1st of next UTC month)", secs, want)

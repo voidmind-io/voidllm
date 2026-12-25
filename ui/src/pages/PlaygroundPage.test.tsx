@@ -1,5 +1,5 @@
 import React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
@@ -880,5 +880,73 @@ describe('PlaygroundPage session binding', () => {
     expect(calls).toHaveLength(1)
     expect((calls[0][1]?.headers as Record<string, string>).Authorization).toBe('Bearer vl_uk_typed')
     localStorage.clear()
+  })
+})
+
+describe('PlaygroundPage - focus after an answer', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    localStorage.clear()
+  })
+
+  /** Sends a message and holds the answer back until release() is called. */
+  async function sendAndHold() {
+    setupFetchMock([
+      availableModelsEntry(CHAT_MODELS),
+      {
+        matcher: (u) => u.includes('/api/v1/playground/chat/completions'),
+        method: 'POST',
+        response: { choices: [{ message: { content: 'real answer' } }] },
+      },
+    ])
+    const respond = vi.mocked(fetch).getMockImplementation()!
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes('/chat/completions')) await held
+      return respond(input, init)
+    })
+    renderPlaygroundPage()
+    await waitFor(() => expect(getModelSelect()).toHaveTextContent('chat-alpha'))
+    await userEvent.click(screen.getByRole('switch', { name: 'Stream response' }))
+    const box = screen.getByPlaceholderText('Type your message...')
+    await userEvent.type(box, 'hello')
+    await userEvent.click(screen.getByRole('button', { name: /send message/i }))
+    expect(box).toBeDisabled()
+    return { box, release }
+  }
+
+  async function arrive(release: () => void) {
+    release()
+    await screen.findByText('real answer')
+    await waitFor(() => expect(screen.getByPlaceholderText('Type your message...')).toBeEnabled())
+  }
+
+  it('gives the focus back to the message box', async () => {
+    const { box, release } = await sendAndHold()
+    await arrive(release)
+    await waitFor(() => expect(box).toHaveFocus())
+  })
+
+  it('takes the focus back when the browser dropped it on the body', async () => {
+    const { box, release } = await sendAndHold()
+    // jsdom is in no hurry to blur a disabled control, so go by way of another.
+    const other = screen.getByLabelText('API key override')
+    await userEvent.click(other)
+    act(() => other.blur())
+    expect(document.body).toHaveFocus()
+    await arrive(release)
+    await waitFor(() => expect(box).toHaveFocus())
+  })
+
+  it('leaves the focus on a field the user went to meanwhile', async () => {
+    const { release } = await sendAndHold()
+    const other = screen.getByLabelText('API key override')
+    await userEvent.click(other)
+    // Without a credential change, which would cancel the request.
+    await arrive(release)
+    expect(other).toHaveFocus()
   })
 })
