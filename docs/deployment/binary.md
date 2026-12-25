@@ -12,23 +12,23 @@ VoidLLM ships as a single binary (~15 MB) with the web UI embedded. No runtime d
 
 Download the latest binary for your platform from the [releases page](https://github.com/voidmind-io/voidllm/releases/latest) or from [voidllm.ai/download](https://voidllm.ai/download).
 
-Each archive holds the binary and the files `LICENSE` and `NOTICE`. Extracting it overwrites files of those names in the target directory, so use a directory of its own for VoidLLM.
+The archives also hold `LICENSE` and `NOTICE`. If you unpack a whole archive, as on Windows, use a directory of its own.
 
 ### Linux
 
-    curl -sL https://github.com/voidmind-io/voidllm/releases/latest/download/voidllm-linux-amd64.tar.gz | tar xz
+    curl -sL https://github.com/voidmind-io/voidllm/releases/latest/download/voidllm-linux-amd64.tar.gz | tar xz voidllm
 
 For ARM64 (Raspberry Pi, AWS Graviton):
 
-    curl -sL https://github.com/voidmind-io/voidllm/releases/latest/download/voidllm-linux-arm64.tar.gz | tar xz
+    curl -sL https://github.com/voidmind-io/voidllm/releases/latest/download/voidllm-linux-arm64.tar.gz | tar xz voidllm
 
 ### macOS
 
     # Apple Silicon (M1/M2/M3)
-    curl -sL https://github.com/voidmind-io/voidllm/releases/latest/download/voidllm-darwin-arm64.tar.gz | tar xz
+    curl -sL https://github.com/voidmind-io/voidllm/releases/latest/download/voidllm-darwin-arm64.tar.gz | tar xz voidllm
 
     # Intel
-    curl -sL https://github.com/voidmind-io/voidllm/releases/latest/download/voidllm-darwin-amd64.tar.gz | tar xz
+    curl -sL https://github.com/voidmind-io/voidllm/releases/latest/download/voidllm-darwin-amd64.tar.gz | tar xz voidllm
 
 macOS may show a security warning on first run. Allow it in System Settings > Privacy & Security.
 
@@ -147,7 +147,7 @@ Use NSSM (Non-Sucking Service Manager) or Task Scheduler to run `voidllm.exe` as
 Download the new binary and replace the old one. The database is preserved - no migration steps needed (migrations run automatically on startup).
 
     # Linux/macOS
-    curl -sL https://github.com/voidmind-io/voidllm/releases/latest/download/voidllm-linux-amd64.tar.gz | tar xz
+    curl -sL https://github.com/voidmind-io/voidllm/releases/latest/download/voidllm-linux-amd64.tar.gz | tar xz voidllm
     # Restart the service
 
 ## Connecting to Ollama
