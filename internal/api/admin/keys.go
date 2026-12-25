@@ -1078,7 +1078,11 @@ func (h *Handler) UpdateAPIKey(c fiber.Ctx) error {
 	// than failing the request — the update itself already succeeded, and
 	// the next periodic reload (at most 30s later) will reconcile the cache
 	// regardless.
-	reload := h.refreshKeyCache(c.Context(), existing.ID, existing.KeyHash)
+	var written []string // hashes of the entries written to the cache below
+	reload, cached := h.refreshKeyCache(c.Context(), existing.ID, existing.KeyHash)
+	if cached {
+		written = append(written, existing.KeyHash)
+	}
 
 	// A change to a token or cost limit was also written to the other active
 	// keys of the budget lineage: refresh them as well. One reload is
@@ -1090,13 +1094,22 @@ func (h *Handler) UpdateAPIKey(c fiber.Ctx) error {
 			reload = true
 		}
 		for i := range siblings {
-			if h.refreshKeyCache(c.Context(), siblings[i].ID, siblings[i].KeyHash) {
+			again, cached := h.refreshKeyCache(c.Context(), siblings[i].ID, siblings[i].KeyHash)
+			if again {
 				reload = true
+			}
+			if cached {
+				written = append(written, siblings[i].KeyHash)
 			}
 		}
 	}
-	if reload {
-		h.publishKeyReload("update api key")
+	// An entry written above may come from a read that a change of the owner's
+	// role has overtaken. A reload that starts now reads the current state; when
+	// it fails, the entries are removed instead.
+	if reload && !h.refreshKeyCaches(c.Context(), "update api key", auth.KeyInvalidationReload) {
+		for _, keyHash := range written {
+			h.KeyCache.Delete(keyHash)
+		}
 	}
 
 	return c.JSON(apiKeyToResponse(apiKey))
@@ -1104,9 +1117,10 @@ func (h *Handler) UpdateAPIKey(c fiber.Ctx) error {
 
 // refreshKeyCache reloads the cache entry of key id (cached under keyHash)
 // from a fresh DB read, or evicts it when the key is no longer active or
-// cacheable. Evictions are published to the other instances right away; the
-// result reports whether the caller still has to publish one key reload.
-func (h *Handler) refreshKeyCache(ctx context.Context, id, keyHash string) (reload bool) {
+// cacheable. Evictions are published to the other instances right away. reload
+// reports whether the caller still has to run and publish one key reload,
+// cached whether an entry was written to the cache.
+func (h *Handler) refreshKeyCache(ctx context.Context, id, keyHash string) (reload, cached bool) {
 	rec, err := h.DB.LoadActiveKey(ctx, id)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
@@ -1146,9 +1160,9 @@ func (h *Handler) refreshKeyCache(ctx context.Context, id, keyHash string) (relo
 			)
 		}
 		h.KeyCache.Set(rec.KeyHash, ki)
-		reload = true
+		reload, cached = true, true
 	}
-	return reload
+	return reload, cached
 }
 
 // rotateKeyGracePeriod is the duration an old key remains valid after rotation.

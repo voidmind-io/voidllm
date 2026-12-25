@@ -395,6 +395,27 @@ func (d *DB) ListActiveKeyHashesByTeam(ctx context.Context, teamID string) ([]st
 	return hashes, nil
 }
 
+// ListActiveKeyHashesByOrg returns the key_hash of every non-deleted API key
+// of orgID, session keys included. DeleteOrg leaves the api_keys rows in place,
+// so this query returns the same keys whether it runs before or after the
+// soft-delete of the organization.
+func (d *DB) ListActiveKeyHashesByOrg(ctx context.Context, orgID string) ([]string, error) {
+	p := d.dialect.Placeholder
+	query := "SELECT key_hash FROM api_keys WHERE org_id = " + p(1) + " AND deleted_at IS NULL"
+
+	rows, err := d.sql.QueryContext(ctx, query, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("list active key hashes by org %s: query: %w", orgID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	hashes, err := scanKeyHashes(rows)
+	if err != nil {
+		return nil, fmt.Errorf("list active key hashes by org %s: %w", orgID, err)
+	}
+	return hashes, nil
+}
+
 // ListActiveKeyHashesByServiceAccount returns the key_hash of every
 // non-deleted sa_key owned by saID. Soft-deleting a service account
 // (DeleteServiceAccount) only sets service_accounts.deleted_at — the owning
