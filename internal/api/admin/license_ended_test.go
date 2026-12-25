@@ -38,7 +38,7 @@ func getEnded(t *testing.T, h *admin.Handler) endedBody {
 
 	req := httptest.NewRequest("GET", "/api/v1/license", nil)
 	req.Header.Set("Authorization", "Bearer "+addTestKey(t, h.KeyCache, auth.RoleMember, "org-ended"))
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("app.Test: %v", err)
 	}

@@ -68,7 +68,7 @@ func TestLicense_RestartRequiredFor(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 		if err != nil {
 			t.Fatalf("app.Test: %v", err)
 		}

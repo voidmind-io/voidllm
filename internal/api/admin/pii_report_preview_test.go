@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -26,7 +25,7 @@ func runPreview(t *testing.T, app *fiber.App, token, model string) map[string]an
 		`{"model":"`+model+`","messages":[{"role":"user","content":"mail jane@example.com"}]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := app.Test(req, fiber.TestConfig{Timeout: 20 * time.Second})
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
 	if err != nil {
 		t.Fatalf("preview: %v", err)
 	}
