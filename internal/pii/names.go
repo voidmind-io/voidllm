@@ -171,6 +171,17 @@ var cuePhrases = []cuePhrase{
 	{words: []string{"cheers"}, kind: cueWeak, newline: true},
 }
 
+// cuesByFirstWord holds cuePhrases under their first word, each list in the
+// order of cuePhrases, so that a word is compared only with the cues it can
+// open.
+var cuesByFirstWord = func() map[string][]cuePhrase {
+	out := make(map[string][]cuePhrase)
+	for _, cue := range cuePhrases {
+		out[cue.words[0]] = append(out[cue.words[0]], cue)
+	}
+	return out
+}()
+
 // genericLocalParts are email local part words that carry no person name.
 var genericLocalParts = map[string]struct{}{
 	"info": {}, "kontakt": {}, "contact": {}, "support": {}, "admin": {}, "office": {}, "sales": {},
@@ -784,10 +795,7 @@ func (st *nameState) attached(i int) bool {
 // applyCues finds cue phrases followed by a name.
 func (st *nameState) applyCues() {
 	for i := 0; i < len(st.toks); i++ {
-		for _, cue := range cuePhrases {
-			if st.low[i] != cue.words[0] {
-				continue
-			}
+		for _, cue := range cuesByFirstWord[st.low[i]] {
 			last, ok := st.matchCue(i, cue)
 			if !ok {
 				continue

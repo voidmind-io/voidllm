@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -279,14 +280,50 @@ func (f *Filter) anonymize(ctx context.Context, walk walker) ([]byte, error) {
 	if _, err := walk([]Detector{col}, func() []string { return nil }); err != nil {
 		return nil, err
 	}
-	md, err := f.modelSpans(ctx, col.texts)
+	// The precedence step and the second pass read the same texts with the
+	// same rules, so what the rules find is kept until this call returns.
+	rules := reuseRules(f.detectors)
+	md, err := f.modelSpans(ctx, rules, col.texts)
 	if err != nil {
 		return nil, err
 	}
-	detectors := make([]Detector, 0, len(f.detectors)+1)
-	detectors = append(detectors, f.detectors...)
+	detectors := make([]Detector, 0, len(rules)+1)
+	detectors = append(detectors, rules...)
 	detectors = append(detectors, md)
 	return walk(detectors, f.originals)
+}
+
+// reusedRules is the rules detector of one request. It searches every text once
+// and returns the same findings when asked again. It holds texts of the request
+// and must be dropped with it; it is not safe for concurrent use.
+type reusedRules struct {
+	*RulesDetector
+	found map[string][]Span
+}
+
+// Find returns the spans of the rules detector for text.
+func (r reusedRules) Find(text string) ([]Span, error) {
+	spans, ok := r.found[text]
+	if !ok {
+		var err error
+		if spans, err = r.RulesDetector.Find(text); err != nil {
+			return nil, err
+		}
+		r.found[text] = spans
+	}
+	return slices.Clone(spans), nil
+}
+
+// reuseRules returns detectors with every rules detector replaced by one that
+// keeps its findings.
+func reuseRules(detectors []Detector) []Detector {
+	out := slices.Clone(detectors)
+	for i, d := range out {
+		if rules, ok := d.(*RulesDetector); ok {
+			out[i] = reusedRules{RulesDetector: rules, found: make(map[string][]Span)}
+		}
+	}
+	return out
 }
 
 // worthChecking reports whether text can hold an entity: it has at least two
@@ -307,8 +344,9 @@ func worthChecking(text string) bool {
 // modelSpans runs the model on texts and merges its spans with the request:
 // the common word filter, propagation of names within the request, and
 // precedence of structured identifiers. The helper must be up even when no
-// text is worth sending, so Detect is always called.
-func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector, error) {
+// text is worth sending, so Detect is always called. detectors are the ones of
+// the request without the model.
+func (f *Filter) modelSpans(ctx context.Context, detectors []Detector, texts []string) (*modelDetector, error) {
 	byText := make(map[string][]Span, len(texts))
 	send := make([]string, 0, len(texts))
 	for _, t := range texts {
@@ -334,7 +372,7 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 		cut, ok := structured[t]
 		if !ok {
 			var err error
-			if cut, err = structuredSpansExact(f.detectors, t); err != nil {
+			if cut, err = structuredSpansExact(detectors, t); err != nil {
 				return nil, err
 			}
 			structured[t] = cut
@@ -344,14 +382,14 @@ func (f *Filter) modelSpans(ctx context.Context, texts []string) (*modelDetector
 	var names []string
 	seenName := make(map[string]struct{})
 	for i, t := range send {
-		keptStrict, err := f.filterModel(t, res[i], true)
+		keptStrict, err := f.filterModel(detectors, t, res[i], true)
 		if err != nil {
 			return nil, err
 		}
 		if strict[t], err = precedence(t, keptStrict); err != nil {
 			return nil, err
 		}
-		kept, err := f.filterModel(t, res[i], false)
+		kept, err := f.filterModel(detectors, t, res[i], false)
 		if err != nil {
 			return nil, err
 		}
@@ -454,11 +492,11 @@ const minPropagatedRunes = 3
 // drops the ones the common word filter rejects. With strict set only the
 // score threshold of the common word rule applies, not the context rule or the
 // stoplist: that is the judgment for text that cannot be rewritten.
-func (f *Filter) filterModel(text string, spans []ner.Span, strict bool) ([]Span, error) {
+func (f *Filter) filterModel(detectors []Detector, text string, spans []ner.Span, strict bool) ([]Span, error) {
 	if len(spans) == 0 {
 		return nil, nil
 	}
-	ev := &evidence{f: f, text: text}
+	ev := &evidence{f: f, detectors: detectors, text: text}
 	never := f.modelOpts.NeverMask.covers(text)
 	kept := make([]Span, 0, len(spans))
 	for _, s := range spans {
@@ -511,7 +549,7 @@ func applyPrecedence(text string, spans, structured []Span) []Span {
 // common word filter and the precedence of structured identifiers, without
 // propagation between texts.
 func (f *Filter) refine(text string, spans []ner.Span) ([]Span, error) {
-	kept, err := f.filterModel(text, spans, false)
+	kept, err := f.filterModel(f.detectors, text, spans, false)
 	if err != nil || len(kept) == 0 {
 		return nil, err
 	}
@@ -543,6 +581,10 @@ func structuredSpansExact(detectors []Detector, text string) ([]Span, error) {
 func subtractSpans(s Span, cut []Span) []Span {
 	pieces := []Span{s}
 	for _, c := range cut {
+		// A cut outside s cannot touch any piece of it.
+		if c.End <= s.Start || s.End <= c.Start {
+			continue
+		}
 		var next []Span
 		for _, p := range pieces {
 			if c.End <= p.Start || p.End <= c.Start {
@@ -577,12 +619,14 @@ func trimSpan(text string, s Span) (Span, bool) {
 // evidence decides whether a model NAME span stays, lazily computing what the
 // decision needs for one text.
 type evidence struct {
-	f      *Filter
-	text   string
-	toks   []nameTok
-	toksOK bool
-	base   []Span
-	baseOK bool
+	f *Filter
+	// detectors are asked for evidence; nil means those of f.
+	detectors []Detector
+	text      string
+	toks      []nameTok
+	toksOK    bool
+	base      []Span
+	baseOK    bool
 }
 
 // keep reports whether the model span s is kept. Only NAME spans are put to
@@ -771,7 +815,11 @@ func isAttributiveAdjective(w string) bool { return startsLower(w) }
 // found something that overlaps s.
 func (e *evidence) otherDetectorHit(s ner.Span) (bool, error) {
 	if !e.baseOK {
-		for _, d := range e.f.detectors {
+		detectors := e.detectors
+		if detectors == nil {
+			detectors = e.f.detectors
+		}
+		for _, d := range detectors {
 			found, err := d.Find(e.text)
 			if err != nil {
 				return false, err
