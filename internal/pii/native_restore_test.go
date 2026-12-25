@@ -90,19 +90,19 @@ func TestRestoreNative(t *testing.T) {
 			want:   []string{nativeTestEmail},
 		},
 		{
-			name:    "unknown canonical pseudonym",
-			body:    `{"content":[{"type":"text","text":"see PII_EM_0123456789abcdef01234567"}]}`,
-			wantErr: true,
+			name: "unknown canonical pseudonym",
+			body: `{"content":[{"type":"text","text":"see PII_EM_0123456789abcdef01234567"}]}`,
+			want: []string{"PII_EM_0123456789abcdef01234567"},
 		},
 		{
-			name:    "unknown canonical pseudonym in tool input",
-			body:    `{"content":[{"type":"tool_use","id":"t","name":"x","input":{"a":["PII_EM_0123456789abcdef01234567"]}}]}`,
-			wantErr: true,
+			name: "unknown canonical pseudonym in tool input",
+			body: `{"content":[{"type":"tool_use","id":"t","name":"x","input":{"a":["PII_EM_0123456789abcdef01234567"]}}]}`,
+			want: []string{"PII_EM_0123456789abcdef01234567"},
 		},
 		{
-			name:    "unknown canonical pseudonym in key",
-			body:    `{"content":[{"type":"tool_use","id":"t","name":"x","input":{"PII_EM_0123456789abcdef01234567":1}}]}`,
-			wantErr: true,
+			name: "unknown canonical pseudonym in key",
+			body: `{"content":[{"type":"tool_use","id":"t","name":"x","input":{"PII_EM_0123456789abcdef01234567":1}}]}`,
+			want: []string{"PII_EM_0123456789abcdef01234567"},
 		},
 		{
 			name:    "duplicate keys",

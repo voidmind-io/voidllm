@@ -59,11 +59,17 @@ client                    VoidLLM                     provider
 1. The request body is scanned in memory for known identifier patterns.
 2. Each match is replaced with a pseudonym: `PII_<2-char type>_<24 hex>` (31 characters).
 3. The body with the pseudonyms goes upstream. The mapping exists only in RAM, for the lifetime of the request.
-4. Pseudonyms in the response - including streamed content and tool-call arguments - are replaced with the original values before the response reaches the client.
+4. Pseudonyms in the response - including streamed content and tool-call arguments - are replaced with the original values before the response reaches the client. A value is escaped for the place it stands in, so a JSON body, tool arguments and a structured output stay valid. Only pseudonyms issued for this request are replaced; any other string of the same shape is passed on unchanged.
 
 Pseudonyms are derived as `HMAC-SHA256(secret, orgID || type || normalized value)`. They are stable: the same value always yields the same pseudonym within an organization, so multi-turn conversations stay coherent without storing any mapping.
 
 Nothing is persisted. No prompt content, no PII, and no pseudonyms are ever written to the database, logs, or traces.
+
+### Escaped and nested text
+
+Text often carries other text in serialized form: a tool result that holds a JSON document, a log line with a pasted request, a document inside a document. There a line break is the two characters `\n` and an umlaut can be `\u00fc`. Every scanned string that contains a backslash is therefore searched as it is and with the JSON escapes decoded (`\n`, `\r`, `\t`, `\b`, `\f`, `\"`, `\\`, `\/`, `\uXXXX`), level by level, up to 8 levels. A request with text that is escaped more deeply is rejected with `422`. A name that the name rules learn anywhere in the string, from a title, a cue or an email address, is masked wherever any reading of the string shows it. The value is replaced where it stands and everything around it stays byte for byte; its pseudonym is the one of the decoded value, so it is the same as in plain text. The detection model receives only the fully decoded text.
+
+A backslash can also be part of the text, as in a Windows path. `\n`, `\t` and the other escapes of control characters are treated as literal when the run of text around them (up to the next space or quote) holds a backslash that is no JSON escape (`C:\Users\tina`). Where the whole run can be read as escapes (`DOMAIN\tom`), both readings are possible and the first letter after the backslash can stay outside the pseudonym. A lone half of a surrogate pair (`\ud800`) reads as a replacement character, not as part of a word. Other encodings (`\x41`, HTML entities, URL encoding, Base64) are not decoded.
 
 ## What it does not protect
 
@@ -86,7 +92,8 @@ Three further limits worth internalizing:
 - **Coverage is finite.** Only what the detectors recognize is masked. Everything else passes through in clear text.
 - **Native endpoints, replayed reasoning:** Anthropic `thinking` blocks and OpenAI `reasoning` items are signed or encrypted and cannot be rewritten. They are checked for originals and structured identifiers only, so a name that exists only in replayed reasoning (and nowhere else in the request) is not detected.
 - **Native endpoints, reasoning shows pseudonyms:** Anthropic `thinking` and OpenAI `reasoning` content is signed or encrypted by the provider and the client sends it back unchanged, so it cannot be restored. Clients see pseudonyms in reasoning text and summaries. This is a design decision, not a bug.
-- **Native endpoints, earlier turns:** a pseudonym from an earlier turn that the model echoes, and that this request did not issue, is not restored. It reaches the client as a pseudonym; it is never emitted in pieces.
+- **Pseudonyms this request did not issue:** a pseudonym from an earlier turn that the model echoes, or one it makes up, is not restored. On every endpoint it reaches the client unchanged.
+- **Identifiers and numbers:** structural values are not scanned: ids (such as `id`, `tool_call_id` and `call_id`), roles, types, and tool and function names. On chat, completion, embedding, rerank and score requests JSON numbers are not scanned either, so a phone number or tax ID sent as a number reaches the provider. Native endpoints check numbers as described below.
 - **Native endpoints, numbers:** a number inside JSON (a tool input or tool output) cannot be replaced by a string pseudonym without changing its type. A payment card number (checksum-validated, timestamps excluded) is rejected with `422` wherever it appears. Any other structured identifier (tax ID, phone, IBAN digits and so on) is rejected only when the key names it (for example `steuer_id`, `phone`, `iban`, `card`). Numeric ids, timestamps, ports, sizes and durations pass. Numbers with fewer than 7 digits are not checked. A structured identifier in an object key is rejected as well. Replayed reasoning is checked for originals and structured identifiers except IP addresses (a model often writes `127.0.0.1` or `192.168.0.1`); name detection is never applied to it.
 
 If you need the *statement* withheld, pseudonymization is the wrong tool. Do not send the prompt to an external provider at all - route it to a self-hosted model instead.
@@ -136,7 +143,7 @@ The Austrian number is weaker evidence, because ten digit runs are common, so it
 |---|---|---|---|
 | `AT_SVNR` | `AS` | Austrian social security number (Versicherungsnummer), ten digits, usually `1237 010180` | check digit at position 4 (weights 3, 7, 9, 0, 5, 8, 4, 2, 1, 6, modulo 11) and a birth date part with a day 01-31 and a month 01-12. **A cue word is required** (`SVNR`, `VSNR`, `SV-Nummer`, `Versicherungsnummer`, `Sozialversicherung`, `e-card`, ...); without one a valid number is left alone |
 
-**Cue words (context reinforcement).** A weak pattern, such as a bare five digit number, is reported only when a cue word stands within the five words before it. "10115" alone is left alone, "PLZ: 10115" and "Hauptstraße 5, 10115 Berlin" are replaced. A valid check digit together with a cue word counts as the strongest evidence. Cue words shorter than five characters must match a whole word, longer ones may be part of a compound ("Hauptstraße" contains "straße"). The cue words are the ones of the Presidio recognizers, plus address cues for the postal code and payment cues for IBAN and card numbers.
+**Cue words (context reinforcement).** A weak pattern, such as a bare five digit number, is reported only when a cue word stands within the five words before it. "10115" alone is left alone, "PLZ: 10115" and "Hauptstraße 5, 10115 Berlin" are replaced. A valid check digit together with a cue word counts as the strongest evidence. Cue words shorter than five characters must match a whole word (a quote, bracket, colon, comma or equals sign ends a word, as in `{"note":"PLZ 14288"}`), longer ones may be part of a compound ("Hauptstraße" contains "straße"). The cue words are the ones of the Presidio recognizers, plus address cues for the postal code and payment cues for IBAN and card numbers.
 
 ### Name rules (on by default, `rules.names`)
 
@@ -614,7 +621,12 @@ The Playground can show what the provider would receive. The dashboard calls `PO
 
 - **Models may notice pseudonyms.** A pseudonym is an odd-looking token. Models sometimes comment on it, refuse to repeat it, or handle it awkwardly. Expect some quality impact on text that is heavily pseudonymized.
 - **False positives mask real text.** A gazetteer term that is also an everyday word will be replaced wherever it appears. The bundled lists exclude known collisions; apply the same care to your own lists.
-- **Ambiguity fails closed.** If a request or response cannot be processed safely, it is rejected (HTTP 422) or the stream is aborted, rather than forwarding unprotected content. Enabling PII therefore trades some availability for safety.
+- **Ambiguity fails closed.** If a request cannot be processed safely, it is rejected (HTTP 422) rather than forwarded unprotected. A stream is aborted when it cannot be restored reliably: an event that cannot be parsed, an upstream error event (an `error` member that is `false`, `0` or empty is none), a stream that ends without its end marker, a pseudonym cut off in the middle, or a chat choice that breaks the protocol (content after the finish reason, a second finish reason, a change between content, refusal and completion text, a tool call whose id, type or name changes; an empty id or name in a later piece counts as omitted). Content next to tool calls, a first tool call piece without `type` and tool call ids in any format, such as `functions.send:0`, are passed on. Enabling PII therefore trades some availability for safety.
+- **Chat streams keep the upstream fields.** Usage, ids, `logprobs`, `system_fingerprint` and fields VoidLLM does not know are passed on, with pseudonyms in strings restored.
+- **Which chat stream fields are held back.** A pseudonym can arrive split across events in `content`, `refusal`, `reasoning`, `reasoning_content`, the `text` of a completion, tool call arguments, custom tool input and legacy `function_call` arguments. These are held back while they can still be the start of a pseudonym, until the field continues or its choice ends. Every other string is restored within its event, so a pseudonym that a provider splits across events of another field reaches the client in pieces.
+- **`logprobs` describe the provider's text.** On chat and completion requests their token texts are passed on and can hold pieces of placeholders.
+- **Tool arguments with nested JSON.** In streamed tool arguments an original is escaped once. Where the arguments hold another JSON document as a string, an original with quotes or control characters leaves that inner document invalid.
+- **Circuit breaker.** A stream that the PII filter ends counts neither as a success nor as a failure of the upstream. An upstream error event, an event that is not JSON and a stream that stops without its end marker count as a failure.
 - **Restoration covers response bodies and streams**, but not response headers. A provider that echoed a pseudonym into a header would pass it through. No realistic vector is known.
 
 ## Related

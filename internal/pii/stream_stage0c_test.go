@@ -95,6 +95,12 @@ func extractAllToolArgs(output string) (args string, ids []string) {
 	return sb.String(), ids
 }
 
+// extractAllArgs returns the concatenated tool arguments of output.
+func extractAllArgs(output string) string {
+	args, _ := extractAllToolArgs(output)
+	return args
+}
+
 // extractToolArgsByIndex parses emitted SSE lines and returns per-tool-index
 // concatenated arguments as a map[toolIdx]string.
 func extractToolArgsByIndex(output string) map[int]string {
@@ -138,8 +144,9 @@ func TestToolCall_SplitAtEveryPosition(t *testing.T) {
 
 	pseudo, f := realPseudonym(t, "toolsplit@example.com")
 	orig := f.rev[pseudo]
-	// Pre-warm replacer so parallel subtests only read (no write race).
+	// Pre-warm the replacers so parallel subtests only read (no write race).
 	f.Restore([]byte(pseudo))
+	f.restoreArgs(pseudo)
 
 	for splitAt := 1; splitAt < pseudonymLen; splitAt++ {
 		splitAt := splitAt
@@ -538,7 +545,7 @@ func TestToolCall_FormatGuard(t *testing.T) {
 func TestToolCall_CrossLane(t *testing.T) {
 	t.Parallel()
 
-	t.Run("content_carry_blocks_tool_calls_same_choice", func(t *testing.T) {
+	t.Run("content_carry_stays_across_tool_calls", func(t *testing.T) {
 		t.Parallel()
 
 		pseudo, f := realPseudonym(t, "crosslane1@example.com")
@@ -553,15 +560,14 @@ func TestToolCall_CrossLane(t *testing.T) {
 		}
 		r.Push([]byte{})
 
-		// Now push tool_calls for the same choice 0 — must fail-closed.
-		toolLine := toolChunkHeader(0, 0, "call_x", "fn", `""`)
-		_, _, err := r.Push([]byte(toolLine))
-		if !errors.Is(err, errStreamAborted) {
-			t.Errorf("content carry + tool_calls same choice: error = %v, want errStreamAborted", err)
+		// Tool calls of the same choice do not end the content field.
+		output, _, err := pushAllCollect(r, []string{toolChunkHeader(0, 0, "call_x", "fn", `""`), "", chatChunk(0, pseudo[10:]), ""})
+		if err != nil || !strings.Contains(extractAllDeltaContent(output), f.rev[pseudo]) {
+			t.Errorf("content carry + tool_calls same choice: output = %s, error = %v", output, err)
 		}
 	})
 
-	t.Run("tool0_carry_blocks_tool1_same_choice", func(t *testing.T) {
+	t.Run("tool0_carry_stays_across_tool1", func(t *testing.T) {
 		t.Parallel()
 
 		pseudo, f := realPseudonym(t, "crosslane2@example.com")
@@ -576,16 +582,10 @@ func TestToolCall_CrossLane(t *testing.T) {
 		}
 		r.Push([]byte{})
 
-		// Now push a second tool call (index 1) in the same choice — must fail-closed
-		// because tool index 0's argsCarry is non-empty.
-		chunk := fmt.Sprintf(
-			`data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[` +
-				`{"index":1,"id":"call_1","type":"function","function":{"name":"fn1","arguments":"hello"}}` +
-				`]},"finish_reason":null}]}`,
-		)
-		_, _, err := r.Push([]byte(chunk))
-		if !errors.Is(err, errStreamAborted) {
-			t.Errorf("tool0 carry + tool1 emit: error = %v, want errStreamAborted", err)
+		// A second call does not end the arguments of the first.
+		output, _, err := pushAllCollect(r, []string{toolChunkHeader(0, 1, "call_1", "fn1", "hello"), "", toolChunkArgs(0, 0, pseudo[10:]), ""})
+		if err != nil || extractToolArgsByIndex(output)[0] != f.rev[pseudo] {
+			t.Errorf("tool0 carry + tool1 emit: output = %s, error = %v", output, err)
 		}
 	})
 
@@ -758,7 +758,7 @@ func TestToolCall_FinishReasonGates(t *testing.T) {
 		wantErr error
 	}{
 		{
-			name: "saw_tool_call_then_stop_fail_closed",
+			name: "saw_tool_call_then_stop_ok",
 			// A choice that streamed a validated tool call must NOT finish with "stop".
 			lines: []string{
 				toolChunkHeader(0, 0, "call_x", "fn", `"hello"`),
@@ -766,11 +766,11 @@ func TestToolCall_FinishReasonGates(t *testing.T) {
 				finishChunk(0, "stop"), // "stop" after tool call → fail-closed.
 				"",
 			},
-			wantErr: errStreamAborted,
+			wantErr: nil,
 		},
 		{
-			name: "tool_calls_finish_without_saw_tool_call_fail_closed",
-			// finish_reason:"tool_calls" but sawToolCall is false → fail-closed.
+			name: "tool_calls_finish_without_saw_tool_call_ok",
+			// finish_reason:"tool_calls" without a tool call is passed on.
 			lines: []string{
 				chatChunk(0, "some text"),
 				"",
@@ -778,17 +778,16 @@ func TestToolCall_FinishReasonGates(t *testing.T) {
 				`data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
 				"",
 			},
-			wantErr: errStreamAborted,
+			wantErr: nil,
 		},
 		{
-			name: "finish_reason_before_tool_delta_fail_closed",
-			// finish_reason in a chunk BEFORE any tool-call delta → fail-closed.
-			// (Same as above case: "tool_calls" finish before sawToolCall is set.)
+			name: "finish_reason_before_tool_delta_ok",
+			// finish_reason in a chunk before any tool-call delta is passed on.
 			lines: []string{
 				`data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
 				"",
 			},
-			wantErr: errStreamAborted,
+			wantErr: nil,
 		},
 		{
 			name: "same_chunk_tool_call_and_finish_tool_calls_ok",
@@ -803,22 +802,22 @@ func TestToolCall_FinishReasonGates(t *testing.T) {
 			wantErr: nil,
 		},
 		{
-			name: "legacy_function_call_fail_closed",
-			// Legacy singular delta.function_call must always be fail-closed.
+			name: "legacy_function_call_ok",
+			// Legacy singular delta.function_call is passed on.
 			lines: []string{
 				`data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"function_call":{"name":"search","arguments":"{"}},"finish_reason":null}]}`,
 				"",
 			},
-			wantErr: errStreamAborted,
+			wantErr: nil,
 		},
 		{
-			name: "empty_tool_calls_array_fail_closed",
-			// Empty tool_calls array does not set sawToolCall; also directly fail-closed.
+			name: "empty_tool_calls_array_ok",
+			// An empty tool_calls array carries no call.
 			lines: []string{
 				`data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[]},"finish_reason":null}]}`,
 				"",
 			},
-			wantErr: errStreamAborted,
+			wantErr: nil,
 		},
 		{
 			name: "valid_tool_call_then_tool_calls_finish_ok",
@@ -964,33 +963,19 @@ func TestToolCall_ResidualCheck(t *testing.T) {
 		}
 	})
 
-	t.Run("unknown_canonical_in_tool_args_fail_closed", func(t *testing.T) {
+	t.Run("unknown_canonical_in_tool_args_passes_through", func(t *testing.T) {
 		t.Parallel()
 
-		// An unknown canonical pseudonym shape in tool arguments → fail-closed.
 		f := newTestFilter(t)
 		unknown := "PII_EM_000000000000000000000000" // 31 bytes, canonical shape.
 
-		r := NewStreamRestorer(f, "gpt-4o")
-		// Push tool call header with the unknown canonical pseudonym in arguments.
-		// The pseudonym is exactly 31 bytes, so it will be fully in argsCarry and
-		// then flushed when additional text arrives.
-		if _, _, err := r.Push([]byte(toolChunkHeader(0, 0, "call_u", "fn", unknown))); err != nil {
-			if errors.Is(err, errStreamAborted) {
-				return // correctly rejected
-			}
-			t.Fatalf("push header with unknown canonical: %v", err)
-		}
-		r.Push([]byte{})
-		// Force a flush by adding more args text.
-		_, _, err := r.Push([]byte(toolChunkArgs(0, 0, "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")))
-		if err == nil {
-			// Possibly not yet flushed; push finish to force flush.
-			r.Push([]byte{})
-			_, _, err = r.Push([]byte(toolFinish(0)))
-		}
-		if !errors.Is(err, errStreamAborted) {
-			t.Errorf("unknown canonical in tool args: error = %v, want errStreamAborted", err)
+		out, err := pushLines(t, NewStreamRestorer(f, "gpt-4o"), []string{
+			toolChunkHeader(0, 0, "call_u", "fn", unknown), "",
+			toolFinish(0), "",
+			"data: [DONE]", "",
+		})
+		if err != nil || extractAllArgs(out) != unknown {
+			t.Errorf("unknown canonical in tool args: %q, error = %v, want it unchanged", extractAllArgs(out), err)
 		}
 	})
 
@@ -1020,29 +1005,18 @@ func TestToolCall_ResidualCheck(t *testing.T) {
 		}
 	})
 
-	t.Run("sub_canonical_in_tool_args_fail_closed", func(t *testing.T) {
+	t.Run("sub_canonical_in_tool_args_passes_through", func(t *testing.T) {
 		t.Parallel()
 
-		// A sub-canonical "PII_" marker in tool arguments is fail-closed.
 		f := newTestFilter(t)
 
-		r := NewStreamRestorer(f, "gpt-4o")
-		// Push tool call with sub-canonical marker in arguments.
-		if _, _, err := r.Push([]byte(toolChunkHeader(0, 0, "call_s", "fn", "PII_GARBAGE"))); err != nil {
-			if errors.Is(err, errStreamAborted) {
-				return
-			}
-			t.Fatalf("push sub-canonical tool args: %v", err)
-		}
-		r.Push([]byte{})
-		// Force flush.
-		_, _, err := r.Push([]byte(toolChunkArgs(0, 0, "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")))
-		if err == nil {
-			r.Push([]byte{})
-			_, _, err = r.Push([]byte(toolFinish(0)))
-		}
-		if !errors.Is(err, errStreamAborted) {
-			t.Errorf("sub-canonical in tool args: error = %v, want errStreamAborted", err)
+		out, err := pushLines(t, NewStreamRestorer(f, "gpt-4o"), []string{
+			toolChunkHeader(0, 0, "call_s", "fn", "PII_GARBAGE"), "",
+			toolFinish(0), "",
+			"data: [DONE]", "",
+		})
+		if err != nil || extractAllArgs(out) != "PII_GARBAGE" {
+			t.Errorf("sub-canonical in tool args: %q, error = %v, want it unchanged", extractAllArgs(out), err)
 		}
 	})
 }
@@ -1199,33 +1173,12 @@ func TestFix1_UnknownCanonicalSplitAcrossEmissions_Content(t *testing.T) {
 			// Feed part1 then part2 in separate chunks. Because the filter is
 			// empty (no known pseudonyms), longestPseudonymPrefixSuffix returns 0
 			// and content is emitted immediately on each push.
-			var finalErr error
-			for _, chunk := range []string{
-				chatChunk(0, part1),
-				"",
-				chatChunk(0, part2),
-				"",
-			} {
-				var raw []byte
-				if chunk == "" {
-					raw = []byte{}
-				} else {
-					raw = []byte(chunk)
-				}
-				_, _, err := r.Push(raw)
-				if err != nil {
-					finalErr = err
-					break
-				}
+			out, err := pushLines(t, r, []string{chatChunk(0, part1), "", chatChunk(0, part2), "", finishChunk(0, "stop"), "", "data: [DONE]", ""})
+			if err != nil {
+				t.Fatalf("split_at_%d: %v", splitAt, err)
 			}
-
-			if finalErr == nil {
-				// Not yet caught; force a finish to flush any carry.
-				_, _, finalErr = r.Push([]byte(finishChunk(0, "stop")))
-			}
-
-			if !errors.Is(finalErr, errStreamAborted) {
-				t.Errorf("split_at_%d: expected errStreamAborted, got %v", splitAt, finalErr)
+			if got := extractAllDeltaContent(out); got != prefix+unknownCanonical+suffix {
+				t.Errorf("split_at_%d: content = %q, want it unchanged", splitAt, got)
 			}
 		})
 	}
@@ -1233,7 +1186,7 @@ func TestFix1_UnknownCanonicalSplitAcrossEmissions_Content(t *testing.T) {
 
 // TestFix1_UnknownCanonicalSplitAcrossEmissions_ToolArgs verifies that an
 // unknown canonical pseudonym split across two consecutive emissions in a tool
-// arguments lane is detected and causes fail-closed abort.
+// arguments lane is passed on unchanged.
 func TestFix1_UnknownCanonicalSplitAcrossEmissions_ToolArgs(t *testing.T) {
 	t.Parallel()
 
@@ -1257,33 +1210,17 @@ func TestFix1_UnknownCanonicalSplitAcrossEmissions_ToolArgs(t *testing.T) {
 			part2 := unknownCanonical[splitAt:] + suffix
 
 			// Emit part1 in the header chunk, part2 in a continuation chunk.
-			var finalErr error
-			for _, line := range []string{
-				toolChunkHeader(0, 0, "call_fix1", "fn", part1),
-				"",
-				toolChunkArgs(0, 0, part2),
-				"",
-			} {
-				var raw []byte
-				if line == "" {
-					raw = []byte{}
-				} else {
-					raw = []byte(line)
-				}
-				_, _, err := r.Push(raw)
-				if err != nil {
-					finalErr = err
-					break
-				}
+			out, err := pushLines(t, r, []string{
+				toolChunkHeader(0, 0, "call_fix1", "fn", part1), "",
+				toolChunkArgs(0, 0, part2), "",
+				toolFinish(0), "",
+				"data: [DONE]", "",
+			})
+			if err != nil {
+				t.Fatalf("split_at_%d: %v", splitAt, err)
 			}
-
-			if finalErr == nil {
-				// Force a finish to flush any remaining carry.
-				_, _, finalErr = r.Push([]byte(toolFinish(0)))
-			}
-
-			if !errors.Is(finalErr, errStreamAborted) {
-				t.Errorf("split_at_%d: expected errStreamAborted, got %v", splitAt, finalErr)
+			if got := extractAllArgs(out); got != prefix+unknownCanonical+suffix {
+				t.Errorf("split_at_%d: arguments = %q, want them unchanged", splitAt, got)
 			}
 		})
 	}
@@ -1291,11 +1228,10 @@ func TestFix1_UnknownCanonicalSplitAcrossEmissions_ToolArgs(t *testing.T) {
 
 // ── FIX 2: Reverse cross-lane check (content delta after non-empty argsCarry) ─
 
-// TestFix2_ContentAfterNonEmptyArgsCarry_SameChoice verifies that when a content
-// delta arrives for a choice that already has a non-empty tool-call argsCarry,
-// the restorer fails closed. This is the reverse of the existing forward check
-// (content carry blocks tool emission).
-func TestFix2_ContentAfterNonEmptyArgsCarry_SameChoice(t *testing.T) {
+// TestFix2_ContentAfterNonEmptyArgsCarry_SameChoice_Accepted verifies that a
+// content delta between two argument pieces of the same choice leaves the held
+// arguments in place.
+func TestFix2_ContentAfterNonEmptyArgsCarry_SameChoice_Accepted(t *testing.T) {
 	t.Parallel()
 
 	pseudo, f := realPseudonym(t, "fix2crosslane@example.com")
@@ -1310,11 +1246,10 @@ func TestFix2_ContentAfterNonEmptyArgsCarry_SameChoice(t *testing.T) {
 	}
 	r.Push([]byte{})
 
-	// Now push a content delta for the SAME choice (choice 0).
-	// This must fail-closed because argsCarry for choice 0 is non-empty.
-	_, _, err := r.Push([]byte(chatChunk(0, "hello")))
-	if !errors.Is(err, errStreamAborted) {
-		t.Errorf("content after non-empty argsCarry same choice: error = %v, want errStreamAborted", err)
+	// Content of the same choice does not end the arguments.
+	output, _, err := pushAllCollect(r, []string{chatChunk(0, "hello"), "", toolChunkArgs(0, 0, pseudo[10:]), ""})
+	if err != nil || extractAllArgs(output) != f.rev[pseudo] {
+		t.Errorf("content after non-empty argsCarry same choice: output = %s, error = %v", output, err)
 	}
 }
 
@@ -1418,13 +1353,12 @@ func TestFix3_ArgumentsAbsent_ContinuationOK(t *testing.T) {
 
 // ── FIX A: Strict structural charset on tool-call id and name ────────────────
 
-// TestFixA_IDCharset verifies that tool-call ids containing characters outside
-// [A-Za-z0-9_.+-] — including '@', spaces, colons, and non-ASCII — fail-closed,
-// while a valid id like "call_abc123" is accepted.
-func TestFixA_IDCharset(t *testing.T) {
+// TestFixA_IDFormats verifies that tool call ids are not limited to a charset:
+// providers use their own formats, such as "functions.send:0".
+func TestFixA_IDFormats(t *testing.T) {
 	t.Parallel()
 
-	invalid := []struct {
+	formats := []struct {
 		name string
 		id   string
 	}{
@@ -1435,9 +1369,9 @@ func TestFixA_IDCharset(t *testing.T) {
 		{"non_ascii", "call_\xff"},
 	}
 
-	for _, tc := range invalid {
+	for _, tc := range formats {
 		tc := tc
-		t.Run("id_"+tc.name+"_fail_closed", func(t *testing.T) {
+		t.Run("id_"+tc.name+"_ok", func(t *testing.T) {
 			t.Parallel()
 
 			_, f := realPseudonym(t, "charid@example.com")
@@ -1447,9 +1381,8 @@ func TestFixA_IDCharset(t *testing.T) {
 				`data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":%s,"type":"function","function":{"name":"get_weather","arguments":"{}"}}]},"finish_reason":null}]}`,
 				jsonStr(tc.id),
 			)
-			_, _, err := r.Push([]byte(line))
-			if !errors.Is(err, errStreamAborted) {
-				t.Errorf("id %q: error = %v, want errStreamAborted", tc.id, err)
+			if _, _, err := r.Push([]byte(line)); err != nil {
+				t.Errorf("id %q: unexpected error: %v", tc.id, err)
 			}
 		})
 	}
@@ -1760,10 +1693,9 @@ func TestFixC_DoneWithoutFinishReason_NonToolChoice_OK(t *testing.T) {
 
 // ── FIX D: Present-but-empty repeated header fields fail-closed ──────────────
 
-// TestFixD_ContinuationIDPresentEmpty_FailClosed verifies that a continuation
-// fragment with id explicitly present but empty ("") causes fail-closed abort.
-// An absent id (key omitted / nil pointer) must remain OK.
-func TestFixD_ContinuationIDPresentEmpty_FailClosed(t *testing.T) {
+// TestFixD_ContinuationIDPresentEmpty_OK verifies that a continuation fragment
+// with an empty id is accepted like one without id.
+func TestFixD_ContinuationIDPresentEmpty_OK(t *testing.T) {
 	t.Parallel()
 
 	_, f := realPseudonym(t, "fixd@example.com")
@@ -1779,8 +1711,8 @@ func TestFixD_ContinuationIDPresentEmpty_FailClosed(t *testing.T) {
 	// Second chunk: same index, id explicitly present but empty string.
 	second := `data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"","function":{"arguments":"more"}}]},"finish_reason":null}]}`
 	_, _, err := r.Push([]byte(second))
-	if !errors.Is(err, errStreamAborted) {
-		t.Errorf("continuation id present-empty: error = %v, want errStreamAborted", err)
+	if err != nil {
+		t.Errorf("continuation id present-empty: unexpected error: %v", err)
 	}
 }
 
@@ -1807,9 +1739,9 @@ func TestFixD_ContinuationIDAbsent_OK(t *testing.T) {
 	}
 }
 
-// TestFixD_ContinuationNamePresentEmpty_FailClosed verifies that a continuation
-// fragment with name explicitly present but empty ("") causes fail-closed abort.
-func TestFixD_ContinuationNamePresentEmpty_FailClosed(t *testing.T) {
+// TestFixD_ContinuationNamePresentEmpty_OK verifies that a continuation
+// fragment with an empty name is accepted like one without name.
+func TestFixD_ContinuationNamePresentEmpty_OK(t *testing.T) {
 	t.Parallel()
 
 	_, f := realPseudonym(t, "fixdname@example.com")
@@ -1825,8 +1757,8 @@ func TestFixD_ContinuationNamePresentEmpty_FailClosed(t *testing.T) {
 	// Second chunk: name present but empty.
 	second := `data: {"id":"cid","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"","arguments":"more"}}]},"finish_reason":null}]}`
 	_, _, err := r.Push([]byte(second))
-	if !errors.Is(err, errStreamAborted) {
-		t.Errorf("continuation name present-empty: error = %v, want errStreamAborted", err)
+	if err != nil {
+		t.Errorf("continuation name present-empty: unexpected error: %v", err)
 	}
 }
 

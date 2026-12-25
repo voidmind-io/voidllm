@@ -344,10 +344,10 @@ func TestPII_Stage0c_ErrorEvent_OnAbort(t *testing.T) {
 			doneIdx, errorIdx, fullStr)
 	}
 
-	// StreamAborted path: circuit breaker must record a failure (Open state).
+	// An abort by the PII filter is neutral for the circuit breaker.
 	breaker := h.CircuitBreakers.Get("ext-model")
-	if state := breaker.CurrentState(); state != circuitbreaker.Open {
-		t.Errorf("stream abort: breaker state = %v, want Open (RecordFailure expected)", state)
+	if state := breaker.CurrentState(); state != circuitbreaker.Closed {
+		t.Errorf("stream abort: breaker state = %v, want Closed (RecordNeutral expected)", state)
 	}
 }
 

@@ -410,9 +410,8 @@ func streamChatWithEcho(t *testing.T, payloads ...string) string {
 }
 
 // TestPIIHint_EchoedPlaceholderShapeInStream documents the existing restorer
-// behaviour for a model that quotes the placeholder shape of the hint: in plain
-// content it passes through, inside tool-call arguments the stream is aborted
-// fail-closed.
+// behaviour for a model that quotes the placeholder shape of the hint: it was
+// not issued, so it passes through in plain content and in tool-call arguments.
 func TestPIIHint_EchoedPlaceholderShapeInStream(t *testing.T) {
 	t.Parallel()
 	const frag = "PII_<type>_<id>"
@@ -431,7 +430,7 @@ func TestPIIHint_EchoedPlaceholderShapeInStream(t *testing.T) {
 		fmt.Sprintf(`{"id":"s","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"f","arguments":%q}}]},"finish_reason":null}]}`, args),
 		`{"id":"s","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
 		`[DONE]`)
-	if !strings.Contains(tool, "pii_restore_aborted") || strings.Contains(tool, "tool_calls") {
-		t.Errorf("fragment in tool-call arguments must abort the stream fail-closed: %s", tool)
+	if !strings.Contains(tool, `{\"x\":\"PII_\u003ctype\u003e_\u003cid\u003e\"}`) || strings.Contains(tool, "withheld") {
+		t.Errorf("fragment in tool-call arguments must pass through: %s", tool)
 	}
 }

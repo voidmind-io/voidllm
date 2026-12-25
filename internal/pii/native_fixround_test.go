@@ -156,11 +156,11 @@ func TestRestoreNative_FixRound(t *testing.T) {
 			t.Fatalf("out=%s err=%v", out, err)
 		}
 	})
-	t.Run("escaped unknown pseudonym in arguments is withheld", func(t *testing.T) {
+	t.Run("escaped unknown pseudonym in arguments is passed on", func(t *testing.T) {
 		g, _ := nativeFilterWith(t, "EMAIL", "other@example.com")
-		args := nativeJSONString(t, `{"to":"`+esc+`"}`)
-		if out, err := g.RestoreNative([]byte(`{"output":[{"type":"function_call","arguments":` + args + `}]}`)); err == nil {
-			t.Fatalf("want error, got %s", out)
+		body := `{"output":[{"type":"function_call","arguments":` + nativeJSONString(t, `{"to":"`+esc+`"}`) + `}]}`
+		if out, err := g.RestoreNative([]byte(body)); err != nil || string(out) != body {
+			t.Fatalf("want the body unchanged, got %s err=%v", out, err)
 		}
 	})
 	t.Run("formatting of arguments is kept", func(t *testing.T) {
@@ -215,8 +215,13 @@ func TestNativeStream_EarlierTurnPseudonymIsHeldBack(t *testing.T) {
 	if strings.Contains(out.String(), "PII") {
 		t.Fatalf("part of a foreign pseudonym was emitted: %q", out.String())
 	}
-	if _, _, err = feedNative(r, []sseEvent{{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"4"}}`}}); err == nil {
-		t.Fatal("completed foreign pseudonym must abort")
+	o, _, err := feedNative(r, []sseEvent{{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"7"}}`}})
+	out.WriteString(o)
+	if err != nil {
+		t.Fatalf("completed foreign pseudonym: %v", err)
+	}
+	if got := deltaText(t, clientEvents(t, out.String()), "content_block_delta", "delta", "text"); got != "see "+foreign {
+		t.Fatalf("completed foreign pseudonym must be passed on unchanged, got %q", got)
 	}
 }
 
@@ -273,11 +278,13 @@ func TestNativeStream_EscapedPseudonymCharsInArguments(t *testing.T) {
 			}
 		}
 	})
-	t.Run("escaped unknown pseudonym aborts without partial output", func(t *testing.T) {
+	t.Run("escaped unknown pseudonym is passed on", func(t *testing.T) {
 		t.Parallel()
 		g, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
-		out, _, err := feedNative(NewNativeStreamRestorer(g, NativeMessages), args(`{"a":"`+foreign+`"}`))
-		if err == nil || strings.Contains(out, "PII") || strings.Contains(out, "0050") {
+		full := `{"a":"` + foreign + `"}`
+		out, _, err := feedNative(NewNativeStreamRestorer(g, NativeMessages), args(full))
+		var sent, got struct{ A string }
+		if err != nil || jsonx.Unmarshal([]byte(full), &sent) != nil || jsonx.Unmarshal([]byte(partial(out)), &got) != nil || got != sent {
 			t.Fatalf("out=%q err=%v", out, err)
 		}
 	})
@@ -328,13 +335,18 @@ func TestNativeStream_EscapedPseudonymCharsInArguments(t *testing.T) {
 			t.Fatalf("got %q (%v)", got, err)
 		}
 	})
-	t.Run("custom tool input with an escaped foreign pseudonym aborts", func(t *testing.T) {
+	t.Run("custom tool input with an escaped foreign pseudonym is passed on", func(t *testing.T) {
 		t.Parallel()
 		g, _ := nativeFilterWith(t, "EMAIL", nativeTestEmail)
 		ev := sseEvent{"response.custom_tool_call_input.delta", `{"type":"response.custom_tool_call_input.delta","output_index":1,"delta":` + nativeJSONString(t, `{"a":"`+foreign+`"}`) + `}`}
 		out, _, err := feedNative(NewNativeStreamRestorer(g, NativeResponses), []sseEvent{ev})
-		if err == nil || strings.Contains(out, "PII") {
+		if err != nil {
 			t.Fatalf("out=%q err=%v", out, err)
+		}
+		var sent, got struct{ A string }
+		text := deltaText(t, clientEvents(t, out), "response.custom_tool_call_input.delta", "", "delta")
+		if jsonx.Unmarshal([]byte(`{"a":"`+foreign+`"}`), &sent) != nil || jsonx.Unmarshal([]byte(text), &got) != nil || got != sent {
+			t.Fatalf("got %q", text)
 		}
 	})
 }

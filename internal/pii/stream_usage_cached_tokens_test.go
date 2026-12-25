@@ -82,9 +82,8 @@ func TestStreamRestorer_UsageChunk_CachedTokensPreserved(t *testing.T) {
 	if u.PromptTokensDetails.CachedTokens != 20 {
 		t.Errorf("prompt_tokens_details.cached_tokens = %d, want 20", u.PromptTokensDetails.CachedTokens)
 	}
-	if u.PromptTokensDetails.CacheCreationTokens != nil {
-		t.Errorf("prompt_tokens_details.cache_creation_tokens = %s, want stripped (not whitelisted)",
-			*u.PromptTokensDetails.CacheCreationTokens)
+	if u.PromptTokensDetails.CacheCreationTokens == nil || string(*u.PromptTokensDetails.CacheCreationTokens) != "5" {
+		t.Errorf("prompt_tokens_details.cache_creation_tokens = %v, want 5 passed on", u.PromptTokensDetails.CacheCreationTokens)
 	}
 }
 
@@ -115,12 +114,9 @@ func TestStreamRestorer_UsageChunk_AbsentPromptTokensDetails(t *testing.T) {
 	}
 }
 
-// TestStreamRestorer_UsageChunk_NonNumericFieldSkipsChunk verifies that a
-// usage-only chunk with a non-numeric value in any whitelisted usage field
-// (including inside prompt_tokens_details) fails jsonx.Unmarshal for the
-// whole usage object; buildUsageChunk's caller treats this the same as any
-// other malformed usage chunk — skip the chunk, do not abort the stream.
-func TestStreamRestorer_UsageChunk_NonNumericFieldSkipsChunk(t *testing.T) {
+// TestStreamRestorer_UsageChunk_NonNumericFieldIsPassedOn verifies that a usage
+// object the restorer cannot interpret is passed on and does not abort.
+func TestStreamRestorer_UsageChunk_NonNumericFieldIsPassedOn(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -154,10 +150,8 @@ func TestStreamRestorer_UsageChunk_NonNumericFieldSkipsChunk(t *testing.T) {
 			if terminal {
 				t.Error("malformed usage chunk must not mark the stream terminal")
 			}
-			for _, b := range out {
-				if b != nil {
-					t.Errorf("malformed usage chunk must be skipped (no output line), got: %s", b)
-				}
+			if len(out) != 2 || !strings.Contains(string(out[0]), `"not-a-number"`) {
+				t.Errorf("usage is passed on as sent, got: %s", out)
 			}
 		})
 	}

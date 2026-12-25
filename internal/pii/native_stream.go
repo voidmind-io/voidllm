@@ -21,22 +21,10 @@ const maxNativeIndex = 1 << 20
 // nativeEventTypeRe is the shape of an SSE event type the restorer re-emits.
 var nativeEventTypeRe = regexp.MustCompile(`^[a-z0-9_.]{1,64}$`)
 
-// nativeLane carries the hold-back state of one restorable text or argument
-// stream (one content block or one output part). Bytes that could be the start
-// of a pseudonym are held in carry until the next fragment decides.
+// nativeLane is one restorable text or argument stream (one content block or
+// one output part) of a native stream.
 type nativeLane struct {
-	carry []byte
-	// tail is the last pseudonymLen-1 emitted bytes, for residualScan.
-	tail []byte
-	// pend holds the unfinished JSON escape at the end of the last argument
-	// fragment, for normalizeEscapes.
-	pend []byte
-	// args marks a lane whose text is JSON, restored with escaping.
-	args bool
-	// auto marks a lane whose text is JSON only if it starts like a JSON
-	// object or array (custom tool input, which may also be free text). It is
-	// resolved by the first fragment with visible content.
-	auto bool
+	textLane
 	// eventType is the SSE event type of the delta events of this lane.
 	eventType string
 	// build renders a delta event carrying text; seq is the sequence number of
@@ -46,8 +34,8 @@ type nativeLane struct {
 
 // NativeStreamRestorer restores pseudonyms in the SSE stream of a native
 // endpoint (Anthropic Messages or OpenAI Responses). Like StreamRestorer it
-// never emits a partial pseudonym and aborts fail-closed on anything it cannot
-// restore safely, but it keeps the event structure of the wire format: events
+// never emits a partial issued pseudonym and aborts fail-closed on anything it
+// cannot restore safely, but it keeps the event structure of the wire format: events
 // are re-emitted under their own type, text and argument deltas are rebuilt
 // from a field whitelist, and fields that are not restorable are dropped.
 //
@@ -60,8 +48,9 @@ type NativeStreamRestorer struct {
 	filter *Filter
 	format NativeFormat
 
-	lanes      map[string]*nativeLane
-	totalCarry int
+	lanes map[string]*nativeLane
+	// issued is the sorted snapshot of the pseudonyms of this request.
+	issued []string
 
 	// data holds the data payload of the SSE event being read; haveData tells
 	// whether one was seen.
@@ -79,6 +68,7 @@ func NewNativeStreamRestorer(filter *Filter, format NativeFormat) *NativeStreamR
 		filter: filter,
 		format: format,
 		lanes:  make(map[string]*nativeLane),
+		issued: makeSortedPseudonyms(filter.pseudonyms()),
 	}
 }
 
@@ -133,6 +123,9 @@ func (s *NativeStreamRestorer) handleEvent(payload []byte) ([][]byte, bool, erro
 		return [][]byte{[]byte("data: [DONE]"), nil}, false, nil
 	}
 	if dup, err := hasDuplicateKeys(payload); err != nil || dup {
+		if !jsonx.Valid(payload) {
+			return nil, false, ErrUpstreamStream
+		}
 		return nil, false, errStreamAborted
 	}
 	var ev map[string]jsonx.RawMessage
@@ -172,24 +165,16 @@ func (s *NativeStreamRestorer) restored(typ string, payload []byte) ([][]byte, e
 
 // lane returns the lane for key, creating it from the builder arguments on first
 // use.
-func (s *NativeStreamRestorer) lane(key, eventType string, args, auto bool, build func(text string, seq jsonx.RawMessage) ([]byte, error)) (*nativeLane, error) {
+func (s *NativeStreamRestorer) lane(key, eventType string, state textLane, build func(text string, seq jsonx.RawMessage) ([]byte, error)) (*nativeLane, error) {
 	if l, ok := s.lanes[key]; ok {
 		return l, nil
 	}
 	if len(s.lanes) >= maxNativeLanes {
 		return nil, errStreamAborted
 	}
-	l := &nativeLane{args: args, auto: auto, eventType: eventType, build: build}
+	l := &nativeLane{textLane: state, eventType: eventType, build: build}
 	s.lanes[key] = l
 	return l, nil
-}
-
-// restoreLane restores a safe prefix of a lane.
-func (s *NativeStreamRestorer) restoreLane(l *nativeLane, text string) string {
-	if l.args {
-		return s.filter.restoreArgs(text)
-	}
-	return s.filter.restoreText(text)
 }
 
 // canonicalHoldBack returns the length of the longest suffix of carry that is a
@@ -278,58 +263,11 @@ func isPseudonymChar(v uint64) bool {
 }
 
 // push appends frag to the lane and returns the text that is safe to emit. Bytes
-// that could start a known pseudonym stay in the carry.
-func (s *NativeStreamRestorer) push(l *nativeLane, frag string) (string, error) {
-	if l.auto {
-		if t := strings.TrimLeft(frag, " \t\r\n"); t != "" {
-			l.args = t[0] == '{' || t[0] == '['
-			l.auto = false
-		}
-	}
-	if l.args {
-		frag = normalizeEscapes(&l.pend, frag)
-	}
-	before := len(l.carry)
-	l.carry = append(l.carry, frag...)
-	s.totalCarry += len(l.carry) - before
-	if s.totalCarry > maxPIIStreamBytes {
-		return "", errStreamAborted
-	}
-	n := len(l.carry) - canonicalHoldBack(l.carry)
-	if n <= 0 {
-		return "", nil
-	}
-	restored := s.restoreLane(l, string(l.carry[:n]))
-	if err := residualScan(&l.tail, restored, false); err != nil {
-		return "", err
-	}
-	l.carry = append([]byte(nil), l.carry[n:]...)
-	s.totalCarry -= n
-	return restored, nil
-}
-
-// flush releases the carry of a lane that ended. A carry that is the start of a
-// pseudonym ("PII_" and more) is a truncated pseudonym and aborts the stream;
-// anything else (a trailing "P", for example) is ordinary text.
-func (s *NativeStreamRestorer) flush(l *nativeLane) (string, error) {
-	if len(l.pend) > 0 {
-		s.totalCarry += len(l.pend)
-		l.carry = append(l.carry, l.pend...)
-		l.pend = nil
-	}
-	if len(l.carry) == 0 {
-		return "", nil
-	}
-	if bytes.HasPrefix(l.carry, []byte(pseudonymMarker)) {
-		return "", errCarryNotEmpty
-	}
-	text := string(l.carry)
-	s.totalCarry -= len(l.carry)
-	l.carry = nil
-	if err := residualScan(&l.tail, text, false); err != nil {
-		return "", err
-	}
-	return text, nil
+// that could start a pseudonym stay in the carry, which is therefore never
+// longer than a pseudonym.
+func (s *NativeStreamRestorer) push(l *nativeLane, frag string) string {
+	l.add(frag)
+	return l.release(s.filter, canonicalHoldBack(l.carry))
 }
 
 // flushLanes flushes the lanes whose key satisfies match, in key order, and
@@ -346,7 +284,7 @@ func (s *NativeStreamRestorer) flushLanes(match func(key string) bool, seq jsonx
 	var out [][]byte
 	for _, k := range keys {
 		l := s.lanes[k]
-		text, err := s.flush(l)
+		text, err := l.flush(s.filter, s.issued)
 		if err != nil {
 			return nil, err
 		}
@@ -446,9 +384,9 @@ func (s *NativeStreamRestorer) handleMessagesEvent(typ string, payload []byte, e
 	return nil, false, errStreamAborted
 }
 
-// checkBlockStart rejects a content_block_start whose initial text ends in what
-// could be the start of a pseudonym, which the lane logic would have to hold
-// back across events. Providers send an empty text here.
+// checkBlockStart rejects a content_block_start whose initial text ends in a
+// truncated pseudonym, which the lane logic would have to hold back across
+// events. Providers send an empty text here.
 func (s *NativeStreamRestorer) checkBlockStart(ev map[string]jsonx.RawMessage) error {
 	var block map[string]jsonx.RawMessage
 	if err := jsonx.Unmarshal(ev["content_block"], &block); err != nil || block == nil {
@@ -458,7 +396,8 @@ func (s *NativeStreamRestorer) checkBlockStart(ev map[string]jsonx.RawMessage) e
 	if err != nil {
 		return errStreamAborted
 	}
-	if canonicalHoldBack([]byte(text)) > 0 {
+	start := textLane{carry: []byte(text)}
+	if start.truncated(s.issued) {
 		return errStreamAborted
 	}
 	return nil
@@ -484,28 +423,25 @@ func (s *NativeStreamRestorer) messagesDelta(typ string, payload []byte, ev map[
 	case "citations_delta":
 		return s.restored(typ, payload)
 	case "text_delta":
-		return s.messagesLaneDelta(index, delta, "text", dtype, false)
+		return s.messagesLaneDelta(index, delta, "text", dtype, textLane{auto: true, prose: true})
 	case "input_json_delta":
-		return s.messagesLaneDelta(index, delta, "partial_json", dtype, true)
+		return s.messagesLaneDelta(index, delta, "partial_json", dtype, textLane{args: true, norm: true})
 	}
 	return nil, errStreamAborted
 }
 
 // messagesLaneDelta pushes a text or partial JSON fragment through its lane and
 // emits the restorable part as a rebuilt delta event.
-func (s *NativeStreamRestorer) messagesLaneDelta(index int, delta map[string]jsonx.RawMessage, field, dtype string, args bool) ([][]byte, error) {
+func (s *NativeStreamRestorer) messagesLaneDelta(index int, delta map[string]jsonx.RawMessage, field, dtype string, state textLane) ([][]byte, error) {
 	frag, ok, err := mapStringField(delta, field)
 	if err != nil || !ok {
 		return nil, errStreamAborted
 	}
-	l, err := s.lane(messagesLaneKey(index), "content_block_delta", args, false, messagesDeltaBuilder(index, dtype, field))
+	l, err := s.lane(messagesLaneKey(index), "content_block_delta", state, messagesDeltaBuilder(index, dtype, field))
 	if err != nil {
 		return nil, err
 	}
-	text, err := s.push(l, frag)
-	if err != nil {
-		return nil, err
-	}
+	text := s.push(l, frag)
 	if text == "" {
 		return nil, nil
 	}
@@ -563,17 +499,18 @@ func responsesLaneKey(kind string, output, content int) string {
 	return kind + ":" + strconv.Itoa(output) + ":" + strconv.Itoa(content)
 }
 
-// responsesLaneSpec maps a delta event type to its lane kind, whether the lane
-// holds JSON text, and whether it is addressed by content index.
+// responsesLaneSpec maps a delta event type to its lane kind, the initial state
+// of the lane, and whether it is addressed by content index. Custom tool input
+// may be JSON or free text.
 var responsesLaneSpec = map[string]struct {
 	kind    string
-	args    bool
+	state   textLane
 	content bool
 }{
-	"response.output_text.delta":             {"o", false, true},
-	"response.refusal.delta":                 {"r", false, true},
-	"response.function_call_arguments.delta": {"a", true, false},
-	"response.custom_tool_call_input.delta":  {"c", false, false},
+	"response.output_text.delta":             {"o", textLane{auto: true, prose: true}, true},
+	"response.refusal.delta":                 {"r", textLane{}, true},
+	"response.function_call_arguments.delta": {"a", textLane{args: true, norm: true}, false},
+	"response.custom_tool_call_input.delta":  {"c", textLane{auto: true}, false},
 }
 
 // responsesDoneLane maps a closing event type to the lane kind it ends and
@@ -591,7 +528,7 @@ var responsesDoneLane = map[string]struct {
 // handleResponsesEvent processes one OpenAI Responses event.
 func (s *NativeStreamRestorer) handleResponsesEvent(typ string, payload []byte, ev map[string]jsonx.RawMessage) ([][]byte, bool, error) {
 	if spec, ok := responsesLaneSpec[typ]; ok {
-		out, err := s.responsesLaneDelta(typ, spec.kind, spec.args, spec.content, ev)
+		out, err := s.responsesLaneDelta(typ, spec.kind, spec.state, spec.content, ev)
 		return out, false, err
 	}
 	switch {
@@ -686,7 +623,7 @@ func (s *NativeStreamRestorer) closeThenRestore(typ string, payload []byte, ev m
 
 // responsesLaneDelta pushes the delta of a Responses text or argument event
 // through its lane and emits the restorable part as a rebuilt event.
-func (s *NativeStreamRestorer) responsesLaneDelta(typ, kind string, args, hasContent bool, ev map[string]jsonx.RawMessage) ([][]byte, error) {
+func (s *NativeStreamRestorer) responsesLaneDelta(typ, kind string, state textLane, hasContent bool, ev map[string]jsonx.RawMessage) ([][]byte, error) {
 	oi, ok := intField(ev, "output_index")
 	if !ok {
 		return nil, errStreamAborted
@@ -709,14 +646,11 @@ func (s *NativeStreamRestorer) responsesLaneDelta(typ, kind string, args, hasCon
 			ident[k] = v
 		}
 	}
-	l, err := s.lane(responsesLaneKey(kind, oi, ci), typ, args, kind == "c", responsesDeltaBuilder(typ, ident))
+	l, err := s.lane(responsesLaneKey(kind, oi, ci), typ, state, responsesDeltaBuilder(typ, ident))
 	if err != nil {
 		return nil, err
 	}
-	text, err := s.push(l, frag)
-	if err != nil {
-		return nil, err
-	}
+	text := s.push(l, frag)
 	if text == "" {
 		return nil, nil
 	}

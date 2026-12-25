@@ -2,6 +2,7 @@ package pii
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -252,10 +253,26 @@ const nameChunkBytes = 1 << 20
 // seam pass scans.
 const nameSeamBytes = 4096
 
+// nameLearner is implemented by detectors that learn name words in one place of
+// a text and mark them in others. The views of an escaped text share what is
+// learned, see findEscaped.
+type nameLearner interface {
+	// findLearning returns what Find returns and adds the words that text
+	// teaches to learned.
+	findLearning(text string, learned map[string]bool) []Span
+	// findLearned returns the occurrences of the learned words in text.
+	findLearned(text string, learned map[string]bool) []Span
+}
+
 // Find returns the person name spans of text. Spans never overlap.
 func (d *NameDetector) Find(text string) ([]Span, error) {
+	return d.findLearning(text, nil), nil
+}
+
+// findLearning implements nameLearner. learned may be nil.
+func (d *NameDetector) findLearning(text string, learned map[string]bool) []Span {
 	if len(text) <= nameChunkBytes {
-		return d.findChunk(text), nil
+		return d.findChunk(text, learned)
 	}
 	var all []Span
 	for off := 0; off < len(text); {
@@ -266,16 +283,37 @@ func (d *NameDetector) Find(text string) ([]Span, error) {
 			end = chunkEnd(text, off, end)
 			lo := snapLeft(text, end-nameSeamBytes)
 			hi := snapRight(text, end+nameSeamBytes)
-			for _, s := range d.findChunk(text[lo:hi]) {
+			for _, s := range d.findChunk(text[lo:hi], learned) {
 				all = append(all, Span{Start: s.Start + lo, End: s.End + lo, Type: s.Type})
 			}
 		}
-		for _, s := range d.findChunk(text[off:end]) {
+		for _, s := range d.findChunk(text[off:end], learned) {
 			all = append(all, Span{Start: s.Start + off, End: s.End + off, Type: s.Type})
 		}
 		off = end
 	}
-	return mergeSpans(nil, all), nil
+	return mergeSpans(nil, all)
+}
+
+// findLearned implements nameLearner.
+func (d *NameDetector) findLearned(text string, learned map[string]bool) []Span {
+	var out []Span
+	for off := 0; off < len(text); {
+		end := len(text)
+		if end-off > nameChunkBytes {
+			end = chunkEnd(text, off, off+nameChunkBytes)
+		}
+		if st := d.newNameState(text[off:end]); st != nil {
+			st.seeds = learned
+			st.scanEmails()
+			st.propagate()
+			for _, s := range st.spans {
+				out = append(out, Span{Start: s.Start + off, End: s.End + off, Type: s.Type})
+			}
+		}
+		off = end
+	}
+	return out
 }
 
 // chunkEnd returns a cut position at or before limit that follows a line
@@ -292,11 +330,8 @@ func chunkEnd(text string, start, limit int) int {
 	return limit
 }
 
-// findChunk runs the name rules over one chunk of text.
-func (d *NameDetector) findChunk(text string) []Span {
-	if len(text) < 4 {
-		return nil
-	}
+// newNameState tokenizes text, or returns nil when it holds no words.
+func (d *NameDetector) newNameState(text string) *nameState {
 	toks := tokenizeWords(text)
 	if len(toks) == 0 {
 		return nil
@@ -315,10 +350,26 @@ func (d *NameDetector) findChunk(text string) []Span {
 		}
 		st.low[i] = lowerASCIIOrFold(text[toks[i].start:toks[i].end])
 	}
+	return st
+}
+
+// findChunk runs the name rules over one chunk of text. learned, when not nil,
+// receives the words the chunk teaches.
+func (d *NameDetector) findChunk(text string, learned map[string]bool) []Span {
+	if len(text) < 4 {
+		return nil
+	}
+	st := d.newNameState(text)
+	if st == nil {
+		return nil
+	}
 	st.scanEmails()
 	st.applyTitles()
 	st.applyCues()
 	st.applyFirstNames()
+	if learned != nil {
+		maps.Copy(learned, st.seeds)
+	}
 	st.propagate()
 	if len(st.spans) == 0 {
 		return nil
