@@ -298,7 +298,8 @@ func (d *DB) ListUsers(ctx context.Context, cursor string, limit int, includeDel
 // It returns ErrNotFound if the user does not exist or has been soft-deleted,
 // ErrConflict if the new email collides with an existing one, and
 // ErrReservedValue if the new email contains the reserved soft-delete
-// tombstone marker (see tombstone.go).
+// tombstone marker (see tombstone.go). It returns ErrLastSystemAdmin, changing
+// nothing, when the update would demote the last system admin.
 func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams) (*User, error) {
 	if params.Email != nil && ContainsTombstoneMarker(*params.Email) {
 		return nil, fmt.Errorf("UpdateUser %s: %w", id, ErrReservedValue)
@@ -349,6 +350,11 @@ func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams)
 
 	var user *User
 	err := d.WithTx(ctx, func(q Querier) error {
+		if params.IsSystemAdmin != nil && !*params.IsSystemAdmin {
+			if err := d.guardLastSystemAdmin(ctx, q, id); err != nil {
+				return err
+			}
+		}
 		result, execErr := q.ExecContext(ctx, updateQuery, args...)
 		if execErr != nil {
 			return translateError(execErr)
@@ -378,6 +384,7 @@ func (d *DB) UpdateUser(ctx context.Context, id string, params UpdateUserParams)
 // immediately; see StripTombstone and #172.
 // It returns ErrNotFound if the user does not exist or is already deleted.
 // It returns ErrConflict when a legacy row occupies the tombstone value; rename that row to resolve.
+// It returns ErrLastSystemAdmin when the user is the last system admin.
 func (d *DB) DeleteUser(ctx context.Context, id string) error {
 	return d.WithTx(ctx, func(q Querier) error {
 		_, err := d.deleteUser(ctx, q, id)
@@ -390,6 +397,9 @@ func (d *DB) DeleteUser(ctx context.Context, id string) error {
 // which are deleted with the user, as they were before.
 func (d *DB) deleteUser(ctx context.Context, q Querier, id string) ([]MCPServer, error) {
 	p := d.dialect.Placeholder
+	if err := d.guardLastSystemAdmin(ctx, q, id); err != nil {
+		return nil, fmt.Errorf("DeleteUser %s: %w", id, err)
+	}
 	// On PostgreSQL the UPDATE below takes the user row lock first, which
 	// waits for any in-flight personal MCP server create (it holds the row
 	// FOR SHARE) and makes later creates fail, so the sweep that follows sees
@@ -541,6 +551,8 @@ func (d *DB) GetUserPasswordHashByID(ctx context.Context, userID string) (authPr
 // ResolveUserRole determines the effective RBAC role and organization for a user.
 // If the user is a system admin, it returns RoleSystemAdmin with the first org (if any).
 // Otherwise, it returns the role from the user's first org membership.
+// Memberships in deleted organizations do not count: a session there could not
+// be used.
 // Returns ErrNotFound if the user has no org membership and is not a system admin.
 func (d *DB) ResolveUserRole(ctx context.Context, userID string) (role string, orgID string, err error) {
 	p := d.dialect.Placeholder
@@ -559,7 +571,9 @@ func (d *DB) ResolveUserRole(ctx context.Context, userID string) (role string, o
 		// fail if they have none (system admins are not required to be members).
 		var firstOrg string
 		scanErr := d.sql.QueryRowContext(ctx,
-			"SELECT org_id FROM org_memberships WHERE user_id = "+p(1)+" LIMIT 1",
+			"SELECT m.org_id FROM org_memberships m "+
+				"JOIN organizations o ON o.id = m.org_id AND o.deleted_at IS NULL "+
+				"WHERE m.user_id = "+p(1)+" LIMIT 1",
 			userID,
 		).Scan(&firstOrg)
 		if scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
@@ -570,7 +584,9 @@ func (d *DB) ResolveUserRole(ctx context.Context, userID string) (role string, o
 
 	var memberOrgID, memberRole string
 	scanErr := d.sql.QueryRowContext(ctx,
-		"SELECT org_id, role FROM org_memberships WHERE user_id = "+p(1)+" LIMIT 1",
+		"SELECT m.org_id, m.role FROM org_memberships m "+
+			"JOIN organizations o ON o.id = m.org_id AND o.deleted_at IS NULL "+
+			"WHERE m.user_id = "+p(1)+" LIMIT 1",
 		userID,
 	).Scan(&memberOrgID, &memberRole)
 	if scanErr != nil {

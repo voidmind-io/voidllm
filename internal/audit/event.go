@@ -18,7 +18,9 @@ type Event struct {
 	ID string
 	// Timestamp is when the action occurred. Callers must set this to time.Now().UTC().
 	Timestamp time.Time
-	// OrgID is the organization context in which the action was performed.
+	// OrgID is the organization that was changed, which need not be the one of
+	// the actor. It is empty when the change belongs to no organization; only
+	// system admins can read such events.
 	OrgID string
 	// ActorID is the user or service account ID that performed the action.
 	ActorID string

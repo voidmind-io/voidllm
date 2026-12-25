@@ -122,6 +122,8 @@ Timestamps of stored records in Admin API responses (`created_at`, `updated_at`,
 | `PATCH` | `/api/v1/orgs/:org_id` |
 | `DELETE` | `/api/v1/orgs/:org_id` |
 
+`DELETE` answers `409` while a system admin belongs to no other organization.
+
 ### Users
 | Method | Endpoint |
 |---|---|
@@ -130,6 +132,8 @@ Timestamps of stored records in Admin API responses (`created_at`, `updated_at`,
 | `GET` | `/api/v1/users/:user_id` |
 | `PATCH` | `/api/v1/users/:user_id` |
 | `DELETE` | `/api/v1/users/:user_id` |
+
+The last system admin cannot be demoted or deleted (`409`). Changing `is_system_admin` applies at once. Setting a password ends the sessions of that user; a user setting their own keeps the current one. See [RBAC](../security/rbac.md#system-administrators).
 
 ### Org memberships
 | Method | Endpoint |
@@ -171,6 +175,8 @@ Timestamps of stored records in Admin API responses (`created_at`, `updated_at`,
 | `POST` | `/api/v1/orgs/:org_id/invites` |
 | `GET` | `/api/v1/orgs/:org_id/invites` |
 | `DELETE` | `/api/v1/orgs/:org_id/invites/:invite_id` |
+
+An invite is refused like an expired one once its organization is deleted, or its creator is deleted or could no longer create it.
 
 ### API keys
 | Method | Endpoint |
@@ -253,7 +259,7 @@ Models and deployments defined in `voidllm.yaml` are handled differently: the fi
 |---|---|
 | `GET` | `/api/v1/audit-logs` |
 
-Recording needs the `audit_logs` license feature. Reading does not, so entries stay available after a license ends. The response field `recording` says whether the instance records now; recording starts and stops only at a restart. PII policy writes appear with `resource_type=pii_policy`, see [Audit Logging](../enterprise/audit.md#pii-policy-changes).
+An entry's `org_id` is the organization that was changed; entries without one are visible to system admins only, see [Audit Logging](../enterprise/audit.md#which-organization-an-entry-belongs-to). Recording needs the `audit_logs` license feature. Reading does not, so entries stay available after a license ends. The response field `recording` says whether the instance records now; recording starts and stops only at a restart. PII policy writes appear with `resource_type=pii_policy`, see [Audit Logging](../enterprise/audit.md#pii-policy-changes).
 
 ### Other routes
 

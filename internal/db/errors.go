@@ -30,6 +30,14 @@ var ErrServerChanged = errors.New("server changed")
 // without any team_admin. Nothing is written.
 var ErrLastTeamAdmin = errors.New("last team admin")
 
+// ErrLastSystemAdmin is returned when a change would leave no system admin that
+// is not deleted. Nothing is written.
+var ErrLastSystemAdmin = errors.New("last system admin")
+
+// ErrSoleOrgOfSystemAdmin is returned by DeleteOrg when a system admin belongs
+// to no other organization, and so could no longer sign in. Nothing is written.
+var ErrSoleOrgOfSystemAdmin = errors.New("only organization of a system admin")
+
 // ErrNoPassword is returned when a user has no password hash (SSO-only account).
 var ErrNoPassword = errors.New("no password")
 

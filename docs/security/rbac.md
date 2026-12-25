@@ -71,6 +71,33 @@ accept only `org_admin` and `member`. The YAML `settings.sso.default_role`
 accepts only `member`; a legacy `team_admin` there is still read, treated as
 `member`, and logged as a warning at startup.
 
+## System Administrators
+
+System admin is a flag on the user account (`is_system_admin`), separate from
+organization membership. Only system admins can change it.
+
+- A change applies at once: running sessions and user keys get the new role
+  on the handling instance and, with Redis, on all other instances. Without
+  Redis the other instances follow on their periodic key cache refresh
+  (`cache.key_ttl`, default 30s).
+- The last system admin that is not deleted cannot be demoted or deleted
+  (`409`).
+- An organization cannot be deleted while it is the only one of a system admin
+  (`409`), because that admin could no longer sign in. Add the admin to another
+  organization first. Deleting an organization ends the sessions that belong to
+  it, so sign in again afterwards.
+
+Removing a system admin's last organization membership is not prevented.
+
+## Passwords and Sessions
+
+- An admin who sets a user's password (`PATCH /api/v1/users/{user_id}`) ends
+  all sessions of that user.
+- Users who change their own password keep the current session and end all
+  others.
+
+API keys are not affected by password changes.
+
 ## Key Types
 
 | Prefix | Type | Scoped to | Created by |
@@ -286,8 +313,15 @@ System admins bypass MCP access checks.
 
 Three ways to add users:
 
-1. **Invite Link** - admin creates invite, user sets password via link (expires in 7 days)
+1. **Invite Link** - admin creates invite, user sets password via link (expires in 7 days; see below)
 2. **Manual Creation** - system admin creates user directly with email + password
 3. **SSO Auto-Provisioning** - users created automatically on first SSO login (Enterprise)
+
+An invite is only good while its organization exists and the person who
+created it still exists and could still create it: a system admin, or an org
+admin of that organization for a `member` invite. Otherwise the link answers
+like an expired one, and the invite has to be sent again, for example after its
+creator left. The invite list still shows such an invite as `pending` until it
+expires.
 
 See [SSO documentation](../enterprise/sso.md) for SSO-based onboarding.

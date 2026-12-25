@@ -52,10 +52,38 @@ Each event records:
 - **Who** - actor ID, actor type (user/service_account/system), API key ID
 - **What** - action, resource type, resource ID, description (JSON of what changed)
 
+A description lists the fields the request set, including `false` and `0`
+(switched off, unlimited). Fields that are `null` or an empty string are left
+out.
+
 URLs in a description (server, base, token, redirect and issuer URLs) are reduced to scheme, host and port, because a path or query can carry a credential. A change of only the path or query therefore looks unchanged. Passwords, keys, tokens, secrets and budget alert destinations are redacted. Entries recorded by earlier versions are not rewritten.
 - **When** - UTC timestamp
 - **Where** - client IP address
 - **Correlation** - request ID (links to usage log and proxy access log)
+
+## Which organization an entry belongs to
+
+`org_id` is the organization that was changed, not the one of the person or key
+that made the change. A system admin who invites someone into another
+organization leaves an entry in that organization's log. Organization admins see
+the entries of their own organization only.
+
+| Change | `org_id` |
+|---|---|
+| Anything under `/api/v1/orgs/{org_id}/...`, including its teams, keys, service accounts, members and invites | that organization |
+| Creating, updating or deleting an organization | that organization |
+| Creating a user | the organization the user is added to |
+| Changing or deleting an MCP server by its id | the organization of the server, none for a global server |
+| Connecting or disconnecting a per-user MCP account | the organization of the server, none for a global server |
+| Creating a personal MCP server | the organization it is created in |
+| PII policy writes | the organization of the policy |
+| `login` and `logout` | the organization of the session |
+| Changing or deleting a user account, changing one's own password | none |
+| Models, deployments, global MCP servers, license | none |
+| Failed logins | none |
+
+Entries without an organization have an empty `org_id`, and only system admins
+see them. Entries recorded by earlier versions are not rewritten.
 
 ## PII policy changes
 

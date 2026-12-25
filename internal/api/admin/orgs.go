@@ -8,6 +8,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/voidmind-io/voidllm/internal/apierror"
+	"github.com/voidmind-io/voidllm/internal/audit"
 	"github.com/voidmind-io/voidllm/internal/auth"
 	"github.com/voidmind-io/voidllm/internal/db"
 	"github.com/voidmind-io/voidllm/internal/money"
@@ -228,6 +229,7 @@ func (h *Handler) CreateOrg(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to retrieve organization")
 	}
 
+	audit.SetOrg(c, org.ID)
 	return c.Status(fiber.StatusCreated).JSON(orgToResponse(org))
 }
 
@@ -457,7 +459,7 @@ func (h *Handler) UpdateOrg(c fiber.Ctx) error {
 // org's MCP servers, SSO configuration and alert channels are removed with it.
 //
 // @Summary      Delete an organization
-// @Description  Soft-deletes an organization. Only system admins may call this endpoint.
+// @Description  Soft-deletes an organization. Only system admins may call this endpoint. Refused with 409 while a system admin belongs to no other organization.
 // @Tags         orgs
 // @Produce      json
 // @Param        org_id  path  string  true  "Organization ID"
@@ -465,6 +467,7 @@ func (h *Handler) UpdateOrg(c fiber.Ctx) error {
 // @Failure      401     {object}  swaggerErrorResponse
 // @Failure      403     {object}  swaggerErrorResponse
 // @Failure      404     {object}  swaggerErrorResponse
+// @Failure      409     {object}  swaggerErrorResponse
 // @Failure      500     {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /orgs/{org_id} [delete]
@@ -486,6 +489,9 @@ func (h *Handler) DeleteOrg(c fiber.Ctx) error {
 		}
 		if errors.Is(err, db.ErrConflict) {
 			return apierror.Conflict(c, "delete blocked: another row occupies the reserved deleted-name for this record; rename it and retry")
+		}
+		if errors.Is(err, db.ErrSoleOrgOfSystemAdmin) {
+			return apierror.Conflict(c, "a system admin belongs only to this organization; add them to another organization first")
 		}
 		h.Log.ErrorContext(c.Context(), "delete org", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to delete organization")

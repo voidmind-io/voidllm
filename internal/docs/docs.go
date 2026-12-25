@@ -340,7 +340,7 @@ const docTemplate = `{
         },
         "/invites/peek": {
             "get": {
-                "description": "Returns invite metadata (org name, role, expiry) for display in the registration UI. No authentication required.",
+                "description": "Returns invite metadata (org name, role, expiry) for display in the registration UI. No authentication required. Answers 410 when the invite is redeemed or expired, its organization is deleted, or the person who issued it is deleted or could no longer issue it.",
                 "produces": [
                     "application/json"
                 ],
@@ -387,7 +387,7 @@ const docTemplate = `{
         },
         "/invites/redeem": {
             "post": {
-                "description": "Creates a new user account and org membership from a valid invite token. No authentication required.",
+                "description": "Creates a new user account and org membership from a valid invite token. No authentication required. An invite is invalid once it is redeemed or expired, its organization is deleted, or the person who issued it is deleted or could no longer issue it.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3165,7 +3165,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Soft-deletes an organization. Only system admins may call this endpoint.",
+                "description": "Soft-deletes an organization. Only system admins may call this endpoint. Refused with 409 while a system admin belongs to no other organization.",
                 "produces": [
                     "application/json"
                 ],
@@ -3200,6 +3200,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
@@ -9305,7 +9311,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Soft-deletes a user and immediately revokes every API key they own. Requires system admin.",
+                "description": "Soft-deletes a user and immediately revokes every API key they own. Requires system admin. The last system admin cannot be deleted (409).",
                 "produces": [
                     "application/json"
                 ],
@@ -9344,6 +9350,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_admin.swaggerErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -9358,7 +9370,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Updates user profile fields. Only system admins may change is_system_admin.",
+                "description": "Updates user profile fields. Only system admins may change is_system_admin; the change applies at once, and the last system admin cannot be demoted (409). Setting a password ends all sessions of the user; a user who sets their own keeps the current one.",
                 "consumes": [
                     "application/json"
                 ],

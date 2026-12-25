@@ -3949,7 +3949,9 @@ paths:
   /invites/peek:
     get:
       description: Returns invite metadata (org name, role, expiry) for display in
-        the registration UI. No authentication required.
+        the registration UI. No authentication required. Answers 410 when the invite
+        is redeemed or expired, its organization is deleted, or the person who issued
+        it is deleted or could no longer issue it.
       parameters:
       - description: Invite token
         in: query
@@ -3983,7 +3985,9 @@ paths:
       consumes:
       - application/json
       description: Creates a new user account and org membership from a valid invite
-        token. No authentication required.
+        token. No authentication required. An invite is invalid once it is redeemed
+        or expired, its organization is deleted, or the person who issued it is deleted
+        or could no longer issue it.
       parameters:
       - description: Redemption parameters
         in: body
@@ -5805,7 +5809,7 @@ paths:
   /orgs/{org_id}:
     delete:
       description: Soft-deletes an organization. Only system admins may call this
-        endpoint.
+        endpoint. Refused with 409 while a system admin belongs to no other organization.
       parameters:
       - description: Organization ID
         in: path
@@ -5827,6 +5831,10 @@ paths:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "500":
@@ -9950,7 +9958,7 @@ paths:
   /users/{user_id}:
     delete:
       description: Soft-deletes a user and immediately revokes every API key they
-        own. Requires system admin.
+        own. Requires system admin. The last system admin cannot be deleted (409).
       parameters:
       - description: User ID
         in: path
@@ -9972,6 +9980,10 @@ paths:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/internal_api_admin.swaggerErrorResponse'
         "500":
@@ -10023,7 +10035,10 @@ paths:
     patch:
       consumes:
       - application/json
-      description: Updates user profile fields. Only system admins may change is_system_admin.
+      description: Updates user profile fields. Only system admins may change is_system_admin;
+        the change applies at once, and the last system admin cannot be demoted (409).
+        Setting a password ends all sessions of the user; a user who sets their own
+        keeps the current one.
       parameters:
       - description: User ID
         in: path

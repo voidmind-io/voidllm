@@ -220,6 +220,7 @@ func (h *Handler) CreateUser(c fiber.Ctx) error {
 		return apierror.InternalError(c, "failed to create user")
 	}
 
+	audit.SetOrg(c, req.OrgID)
 	if h.AuditLogger != nil {
 		h.AuditLogger.Log(audit.Event{
 			Timestamp:    time.Now().UTC(),
@@ -374,7 +375,7 @@ func (h *Handler) ListUsers(c fiber.Ctx) error {
 // Only system admins may change is_system_admin.
 //
 // @Summary      Update a user
-// @Description  Updates user profile fields. Only system admins may change is_system_admin.
+// @Description  Updates user profile fields. Only system admins may change is_system_admin; the change applies at once, and the last system admin cannot be demoted (409). Setting a password ends all sessions of the user; a user who sets their own keeps the current one.
 // @Tags         users
 // @Accept       json
 // @Produce      json
@@ -449,6 +450,7 @@ func (h *Handler) UpdateUser(c fiber.Ctx) error {
 		IsSystemAdmin: req.IsSystemAdmin,
 	}
 
+	var newPasswordHash string
 	if req.Password != nil {
 		target, err := h.DB.GetUser(c.Context(), id)
 		if err != nil {
@@ -475,8 +477,7 @@ func (h *Handler) UpdateUser(c fiber.Ctx) error {
 			h.Log.ErrorContext(c.Context(), "update user: bcrypt", slog.String("error", err.Error()))
 			return apierror.InternalError(c, "failed to hash password")
 		}
-		hashStr := string(hash)
-		params.PasswordHash = &hashStr
+		newPasswordHash = string(hash)
 	}
 
 	user, err := h.DB.UpdateUser(c.Context(), id, params)
@@ -490,8 +491,35 @@ func (h *Handler) UpdateUser(c fiber.Ctx) error {
 		if errors.Is(err, db.ErrReservedValue) {
 			return apierror.BadRequest(c, `email must not contain ":deleted:"`)
 		}
+		if errors.Is(err, db.ErrLastSystemAdmin) {
+			return apierror.Conflict(c, "cannot demote the last system admin; make another user system admin first")
+		}
 		h.Log.ErrorContext(c.Context(), "update user", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to update user")
+	}
+
+	// The role is part of every cached key of the user: reload here and on
+	// other instances so it applies at once.
+	if req.IsSystemAdmin != nil {
+		h.refreshKeyCaches(c.Context(), "update user", auth.KeyInvalidationReload)
+	}
+
+	// A new password ends the sessions of the user, except the one of a user
+	// who changes their own.
+	if newPasswordHash != "" {
+		var keepSession string
+		if keyInfo.UserID == id {
+			keepSession = keyInfo.ID
+		}
+		revoked, err := h.DB.ChangePasswordAndRevokeOtherSessions(c.Context(), id, newPasswordHash, keepSession)
+		if err != nil {
+			if errors.Is(err, db.ErrNotFound) {
+				return apierror.NotFound(c, "user not found")
+			}
+			h.Log.ErrorContext(c.Context(), "update user: set password", slog.String("error", err.Error()))
+			return apierror.InternalError(c, "failed to update password")
+		}
+		h.evictRevokedSessions(c.Context(), revoked)
 	}
 	return c.JSON(userToResponse(user))
 }
@@ -504,7 +532,7 @@ func (h *Handler) UpdateUser(c fiber.Ctx) error {
 // next periodic cache reload.
 //
 // @Summary      Delete a user
-// @Description  Soft-deletes a user and immediately revokes every API key they own. Requires system admin.
+// @Description  Soft-deletes a user and immediately revokes every API key they own. Requires system admin. The last system admin cannot be deleted (409).
 // @Tags         users
 // @Produce      json
 // @Param        user_id  path  string  true  "User ID"
@@ -512,6 +540,7 @@ func (h *Handler) UpdateUser(c fiber.Ctx) error {
 // @Failure      401      {object}  swaggerErrorResponse
 // @Failure      403      {object}  swaggerErrorResponse
 // @Failure      404      {object}  swaggerErrorResponse
+// @Failure      409      {object}  swaggerErrorResponse
 // @Failure      500      {object}  swaggerErrorResponse
 // @Security     BearerAuth
 // @Router       /users/{user_id} [delete]
@@ -533,6 +562,9 @@ func (h *Handler) DeleteUser(c fiber.Ctx) error {
 		}
 		if errors.Is(err, db.ErrConflict) {
 			return apierror.Conflict(c, "delete blocked: another row occupies the reserved deleted-name for this record; rename it and retry")
+		}
+		if errors.Is(err, db.ErrLastSystemAdmin) {
+			return apierror.Conflict(c, "cannot delete the last system admin; make another user system admin first")
 		}
 		h.Log.ErrorContext(c.Context(), "delete user", slog.String("error", err.Error()))
 		return apierror.InternalError(c, "failed to delete user")

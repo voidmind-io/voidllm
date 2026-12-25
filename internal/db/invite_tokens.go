@@ -200,27 +200,91 @@ func (d *DB) RevokeInviteToken(ctx context.Context, id string, orgID string) err
 	return nil
 }
 
+// InviteRule reports whether a person whose role is issuerRole may hand out an
+// invite with inviteRole. issuerRole is "system_admin", the person's role in the
+// organization of the invite, or empty when the person has none there.
+type InviteRule func(issuerRole, inviteRole string) bool
+
+// CheckInviteToken returns ErrNotFound unless the invite token can be redeemed:
+// it exists and is unredeemed, its organization and the person who issued it
+// are not deleted, and mayIssue accepts the role that person has now. Expiry is
+// not checked here. Nothing is written.
+func (d *DB) CheckInviteToken(ctx context.Context, id string, mayIssue InviteRule) error {
+	err := d.WithTx(ctx, func(q Querier) error {
+		return d.lockValidInvite(ctx, q, id, mayIssue)
+	})
+	if err != nil {
+		return fmt.Errorf("check invite token %s: %w", id, err)
+	}
+	return nil
+}
+
 // RedeemInviteToken marks an invite token as used by setting redeemed_at to
-// the current timestamp. It is a no-op (returns ErrNotFound) if the token has
-// already been redeemed or does not exist.
-func (d *DB) RedeemInviteToken(ctx context.Context, id string) error {
+// the current timestamp. In the same transaction it applies the conditions of
+// CheckInviteToken, so the organization and the issuer cannot change between
+// the check and the redemption. It writes nothing and returns ErrNotFound if a
+// condition fails or the token was redeemed already.
+func (d *DB) RedeemInviteToken(ctx context.Context, id string, mayIssue InviteRule) error {
 	p := d.dialect.Placeholder
 	query := "UPDATE invite_tokens SET redeemed_at = CURRENT_TIMESTAMP " +
 		"WHERE id = " + p(1) + " AND redeemed_at IS NULL"
 
-	result, err := d.sql.ExecContext(ctx, query, id)
+	err := d.WithTx(ctx, func(q Querier) error {
+		if err := d.lockValidInvite(ctx, q, id, mayIssue); err != nil {
+			return err
+		}
+		result, err := q.ExecContext(ctx, query, id)
+		if err != nil {
+			return translateError(err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("rows affected: %w", err)
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 	if err != nil {
-		return fmt.Errorf("redeem invite token %s: %w", id, translateError(err))
+		return fmt.Errorf("redeem invite token %s: %w", id, err)
 	}
+	return nil
+}
 
-	n, err := result.RowsAffected()
+// lockValidInvite applies the conditions of CheckInviteToken inside a
+// transaction. On PostgreSQL it locks the organization, the issuer and the
+// issuer's membership FOR SHARE, in the lock order of mcp_user_oauth.go.
+func (d *DB) lockValidInvite(ctx context.Context, q Querier, id string, mayIssue InviteRule) error {
+	p := d.dialect.Placeholder
+	var orgID, inviteRole, issuerID string
+	err := q.QueryRowContext(ctx,
+		"SELECT org_id, role, created_by FROM invite_tokens WHERE id = "+p(1)+" AND redeemed_at IS NULL", id,
+	).Scan(&orgID, &inviteRole, &issuerID)
 	if err != nil {
-		return fmt.Errorf("redeem invite token %s rows affected: %w", id, err)
+		return translateError(err)
 	}
-	if n == 0 {
-		return fmt.Errorf("redeem invite token %s: %w", id, ErrNotFound)
+	if err := d.lockLiveParent(ctx, q, "organizations", orgID); err != nil {
+		return err
 	}
-
+	if err := d.lockSharedUser(ctx, q, issuerID); err != nil {
+		return err
+	}
+	var systemAdmin int
+	err = q.QueryRowContext(ctx, "SELECT is_system_admin FROM users WHERE id = "+p(1), issuerID).Scan(&systemAdmin)
+	if err != nil {
+		return translateError(err)
+	}
+	issuerRole := "system_admin"
+	if systemAdmin == 0 {
+		issuerRole, err = d.lockLiveMembership(ctx, q, issuerID, orgID)
+		if err != nil {
+			return err
+		}
+	}
+	if !mayIssue(issuerRole, inviteRole) {
+		return ErrNotFound
+	}
 	return nil
 }
 
