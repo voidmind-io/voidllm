@@ -249,6 +249,12 @@ function LinkButton({ href, variant, children }: LinkButtonProps) {
   )
 }
 
+// The license heartbeat renews a short-term key once less than 7 days are left,
+// and it may be up to two days until it runs. GET /license does not say whether
+// a key is renewed that way, so the notice starts only after a normal renewal
+// has happened.
+const END_NOTICE_MS = 4 * 24 * 60 * 60 * 1000
+
 // ---------------------------------------------------------------------------
 // LicenseStatusBanners
 // ---------------------------------------------------------------------------
@@ -360,7 +366,8 @@ function LicenseLifecycleBanner({ license, remainingMs }: { license: LicenseInfo
     )
   }
   const timeLeft = timeLeftText(license, remainingMs)
-  if (license.trial === true && timeLeft !== null && timeLeft !== 'expired') {
+  if (timeLeft === null || timeLeft === 'expired') return null
+  if (license.trial === true) {
     return (
       <div className="mb-6 flex items-center gap-3">
         <div className="flex-1">
@@ -377,6 +384,22 @@ function LicenseLifecycleBanner({ license, remainingMs }: { license: LicenseInfo
         >
           View pricing
         </a>
+      </div>
+    )
+  }
+  // Only a paid license gets here: community and dev have no expiry.
+  if (license.expires_at != null && remainingMs !== null && remainingMs < END_NOTICE_MS) {
+    const helper = license.pii_ner !== undefined && license.pii_ner.mode !== 'managed'
+    return (
+      <div className="mb-6">
+        <Banner
+          variant="warning"
+          title={`Your license ${timeLeft} (${formatDate(license.expires_at)}).`}
+          description={[
+            'Enter a new license key on this page before then. If your license renews automatically, check that VoidLLM can reach license.voidllm.ai.',
+            helper ? 'The voidllm-ner container needs the new key separately.' : '',
+          ].join(' ').trim()}
+        />
       </div>
     )
   }

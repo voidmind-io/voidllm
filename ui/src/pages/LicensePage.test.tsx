@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ToastProvider } from '../hooks/useToast'
 import LicensePage from './LicensePage'
+import { formatDate } from '../lib/utils'
 import { licenseCatalog } from '../test/licenseCatalog'
 
 const ME_ADMIN = {
@@ -726,5 +727,81 @@ describe('LicensePage features per plan', () => {
     renderPage()
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'License' })).not.toBeInTheDocument())
     expect(screen.queryByRole('button', { name: 'Activate License' })).not.toBeInTheDocument()
+  })
+})
+
+describe('LicensePage notice before a paid license ends', () => {
+  const HOUR = 60 * 60 * 1000
+  const DAY = 24 * HOUR
+  const NOTICE = /Your license expires .*\(.+\)\./
+
+  const paid = (ms: number, extra: Record<string, unknown> = {}) => ({
+    ...COMMUNITY,
+    edition: 'enterprise',
+    plan: 'pro',
+    max_orgs: -1,
+    max_teams: -1,
+    ...expiring(ms),
+    ...extra,
+  })
+
+  beforeEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  })
+
+  async function show(license: unknown) {
+    setupFetch(license)
+    const view = renderPage()
+    await screen.findByRole('heading', { name: 'Current Plan' })
+    return view
+  }
+
+  /** Shows that the notice is found for a paid key near its end, so that its absence afterwards means something. */
+  async function expectNoNoticeFor(license: unknown) {
+    const control = await show(paid(3 * DAY))
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument()
+    control.unmount()
+    await show(license)
+    // The banner clock ticks after the first paint.
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)))
+    expect(screen.queryByText(NOTICE)).not.toBeInTheDocument()
+  }
+
+  it.each(['pro', 'enterprise'])('names the end date and what to do for %s', async (plan) => {
+    const license = paid(3 * DAY + HOUR, { plan })
+    await show(license)
+    expect(await screen.findByText(NOTICE)).toHaveTextContent(
+      `Your license expires in 3 days (${formatDate(license.expires_at as string)}).`,
+    )
+    expect(screen.getByText(/Enter a new license key on this page before then/)).toBeInTheDocument()
+    expect(screen.queryByText(/voidllm-ner/)).not.toBeInTheDocument()
+  })
+
+  it('mentions the detection container of a sidecar setup', async () => {
+    await show(paid(2 * DAY, { pii_ner: { mode: 'sidecar', state: 'ready' } }))
+    expect(await screen.findByText(/voidllm-ner container needs the new key separately/)).toBeInTheDocument()
+  })
+
+  it('stays silent while a normal renewal can still be on its way', async () => {
+    await expectNoNoticeFor(paid(4 * DAY + HOUR))
+  })
+
+  it('stays silent for a paid key far from its end', async () => {
+    await expectNoNoticeFor(paid(200 * DAY))
+  })
+
+  it('leaves a trial to its own notice', async () => {
+    await expectNoNoticeFor(paid(2 * DAY + HOUR, { plan: 'enterprise', trial: true }))
+    expect(screen.getByText('Enterprise trial expires in 2 days')).toBeInTheDocument()
+  })
+
+  it('stays silent for community', async () => {
+    await expectNoNoticeFor(COMMUNITY)
+  })
+
+  it('leaves an expired license to the expired notice', async () => {
+    await expectNoNoticeFor({ ...COMMUNITY, expired: true, days_left: 0, ...expiring(-DAY) })
+    expect(screen.getByText(/Your license has expired/)).toBeInTheDocument()
   })
 })

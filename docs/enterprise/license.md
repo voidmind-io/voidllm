@@ -104,6 +104,21 @@ The [`voidllm-ner` container](../pii-ner.md#as-a-service-of-its-own) of a sideca
 - The helper keeps a copy of the key in its data directory and uses it when the configured key is removed. To remove a license, also delete `state.json` or the volume, see [Removing a license](../pii-ner.md#removing-a-license).
 - The helper sends its own daily heartbeat and appears under the license in the customer portal. It does not count as an installation.
 
+## Long-term keys without internet access
+
+VoidLLM can run with a license key that is valid for a long term on a host without internet access. It checks the signature and the end date of the key itself. The daily license call then fails, logs a warning and is retried, and changes nothing for a key that is still valid. You may also block `license.voidllm.ai` at the firewall, see [Network Egress](../security/network-egress.md#2-license-heartbeat).
+
+Enter the key in any of the ways under [Activate](#activate), or under System -> License in the UI.
+
+Without access to the license server:
+
+- the key is not renewed automatically,
+- a trial that was ended early is not noticed.
+
+Before the key ends, enter the new one under System -> License. A key that was entered in the UI or renewed by the heartbeat is stored in the database, and a stored paid key wins over `VOIDLLM_LICENSE`, `settings.license` and `settings.license_file` for as long as it is valid. Changing only the configuration does not replace it. In the last four days of a paid license the License page shows a notice with the end date.
+
+A [`voidllm-ner` container](#name-detection-helper-as-its-own-container) of a sidecar or remote setup needs the new key separately.
+
 ## 30-day trial
 
 Try the paid features for 30 days, free and without payment data.
