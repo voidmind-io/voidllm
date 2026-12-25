@@ -754,8 +754,12 @@ var cardCues = []string{
 
 // compactIBAN removes spaces and tabs from a candidate IBAN and upper-cases it.
 func compactIBAN(s string) string {
-	return strings.ToUpper(strings.NewReplacer(" ", "", "\t", "").Replace(s))
+	return strings.ToUpper(ibanSeparators.Replace(s))
 }
+
+// ibanSeparators removes the separators of a spaced IBAN. A replacer is built
+// on first use, so it is kept instead of being created per candidate.
+var ibanSeparators = strings.NewReplacer(" ", "", "\t", "")
 
 // ibanPrefixLen shrinks a greedy spaced match to its longest valid prefix at a
 // group boundary, so trailing words that look like a short group are not

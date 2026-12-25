@@ -297,6 +297,7 @@ func findInRanges(text string, ranges [][2]int, find func(string) ([]Span, error
 		if err != nil {
 			return nil, err
 		}
+		out = slices.Grow(out, len(found))
 		for _, sp := range found {
 			sp.Start += r[0]
 			sp.End += r[0]
@@ -340,12 +341,24 @@ func (x hitIndex) overlaps(start, end int) bool {
 	return n > 0 && x.maxEnd[n-1] > start
 }
 
+// compareHits orders hits by start, then the longer one first, then type, then
+// the deeper level first. It is a total order, so equal hits are identical.
+func compareHits(a, b escapeHit) int {
+	switch {
+	case a.start != b.start:
+		return a.start - b.start
+	case a.end != b.end:
+		return b.end - a.end
+	case a.typ != b.typ:
+		return strings.Compare(a.typ, b.typ)
+	}
+	return b.level - a.level
+}
+
 // newHitIndexes returns, for every level, the index of the hits of that level
-// and deeper.
-func newHitIndexes(hits []escapeHit, levels int) []hitIndex {
+// and deeper. sorted must be ordered by start.
+func newHitIndexes(sorted []escapeHit, levels int) []hitIndex {
 	out := make([]hitIndex, levels)
-	sorted := slices.Clone(hits)
-	slices.SortFunc(sorted, func(a, b escapeHit) int { return a.start - b.start })
 	for level := 1; level < levels; level++ {
 		x := &out[level]
 		for _, h := range sorted {
@@ -440,6 +453,7 @@ func findEscaped(views []textView, detectors []Detector) ([]valueSpan, error) {
 	var hits []escapeHit
 	add := func(level int, found []Span) {
 		view := &views[level]
+		hits = slices.Grow(hits, len(found))
 		for _, s := range found {
 			if s.Start < s.End {
 				hits = append(hits, escapeHit{start: view.srcStart(s.Start), end: view.srcEnd(s.End), level: level, typ: s.Type})
@@ -492,6 +506,10 @@ func findEscaped(views []textView, detectors []Detector) ([]valueSpan, error) {
 		return nil, nil
 	}
 
+	// The same hit is often found twice, by a detector and again by the pass
+	// for learned names.
+	slices.SortFunc(hits, compareHits)
+	hits = slices.Compact(hits)
 	deeper := newHitIndexes(hits, len(views))
 	aligned := hits[:0]
 	for _, h := range hits {
@@ -502,17 +520,7 @@ func findEscaped(views []textView, detectors []Detector) ([]valueSpan, error) {
 	}
 	// The order makes the merge deterministic: for the same range the lowest
 	// type wins, and the value is the one of the deepest level.
-	slices.SortFunc(aligned, func(a, b escapeHit) int {
-		switch {
-		case a.start != b.start:
-			return a.start - b.start
-		case a.end != b.end:
-			return b.end - a.end
-		case a.typ != b.typ:
-			return strings.Compare(a.typ, b.typ)
-		}
-		return b.level - a.level
-	})
+	slices.SortFunc(aligned, compareHits)
 
 	// Overlapping hits are merged into their union, like deOverlap does. The
 	// longest contribution decides the type and how often the union is decoded.
