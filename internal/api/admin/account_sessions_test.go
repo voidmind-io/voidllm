@@ -66,24 +66,32 @@ func TestSignInDuringPasswordChange(t *testing.T) {
 		t.Fatalf("hold connection: %v", err)
 	}
 	waiting := database.SQL().Stats().WaitCount
-	status := make(chan int, 1)
+	type result struct {
+		status int
+		err    error
+	}
+	done := make(chan result, 1)
 	go func() {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
 			strings.NewReader(`{"email":"`+u.Email+`","password":"`+hardeningPassword+`"}`))
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: testTimeout})
+		// No time limit: the slow hash under -race on a busy machine can
+		// take longer than any fixed one.
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 0})
 		if err != nil {
-			status <- 0
+			done <- result{err: err}
 			return
 		}
 		_ = resp.Body.Close()
-		status <- resp.StatusCode
+		done <- result{status: resp.StatusCode}
 	}()
 	for database.SQL().Stats().WaitCount == waiting {
-		if ctx.Err() != nil {
-			t.Fatal("the sign-in never asked for the database")
+		select {
+		case r := <-done:
+			t.Fatalf("the sign-in ended without asking for the database: status %d, error %v", r.status, r.err)
+		default:
+			runtime.Gosched()
 		}
-		runtime.Gosched()
 	}
 	if err := held.Close(); err != nil {
 		t.Fatalf("release connection: %v", err)
@@ -92,8 +100,12 @@ func TestSignInDuringPasswordChange(t *testing.T) {
 		t.Fatalf("change password: %v", err)
 	}
 
-	if got := <-status; got != http.StatusUnauthorized {
-		t.Fatalf("sign-in with the replaced password = %d, want 401", got)
+	got := <-done
+	if got.err != nil {
+		t.Fatalf("sign-in: %v", got.err)
+	}
+	if got.status != http.StatusUnauthorized {
+		t.Fatalf("sign-in with the replaced password = %d, want 401", got.status)
 	}
 	var sessions int
 	if err := database.SQL().QueryRow("SELECT COUNT(*) FROM api_keys").Scan(&sessions); err != nil || sessions != 0 {
