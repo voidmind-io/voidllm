@@ -19,8 +19,7 @@ export interface RemovePolicyProps {
   /** The button is out of sight, so the confirmation must close. */
   hidden?: boolean
   reload: () => Promise<unknown>
-  /** Called with the revision that is gone. */
-  onRemoved: (revision: string) => void
+  onRemoved: () => void
   onConfirm?: () => void
   onPendingChange?: (pending: boolean) => void
   /** Takes over from the toast and reload when the policy changed meanwhile. */
@@ -60,7 +59,7 @@ export function RemovePolicy({
       const { applied } = await remove.mutateAsync(expected)
       setConfirming(undefined)
       onPendingChange?.(false)
-      onRemoved(expected)
+      onRemoved()
       toast(
         applied
           ? { variant: 'success', message: texts.removed }

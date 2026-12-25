@@ -53,8 +53,8 @@ export interface PrivacyPolicyFormProps {
   onDirtyChange: (dirty: boolean) => void
   /** Why nothing can be saved at the moment; edits stay. */
   blockedReason?: string
-  /** Called once the stored policy, with this revision, was removed. */
-  onRemoved: (revision: string) => void
+  /** Called once the stored policy was removed. */
+  onRemoved: () => void
 }
 
 const KEPT_REASON = 'Only an organization admin can turn this off.'
@@ -404,7 +404,10 @@ export function PrivacyPolicyForm({
       >
         {scope === 'team' ? (
           <p className="text-sm text-text-tertiary">
-            {lockLabel('org')}. {data.inherited.never_mask_count} words apply to this team.
+            {lockLabel('org')}.{' '}
+            {data.active
+              ? `${data.inherited.never_mask_count} words apply to this team.`
+              : `The organization sets ${data.inherited.never_mask_count} words for this team.`}
           </p>
         ) : (
           <>

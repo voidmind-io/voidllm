@@ -168,7 +168,15 @@ export function useDeletePIIPolicy(scope: PIIScope, id: string) {
       })
       return { applied: status !== 202 }
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['pii-policy'] }),
+    onSuccess: async (_, revision) => {
+      await queryClient.invalidateQueries({ queryKey: ['pii-policy'] })
+      // A policy that could not be reloaded, or that no page is showing, is
+      // still cached and would be shown as stored on the next visit.
+      const queryKey = policyKey(scope, id)
+      if (queryClient.getQueryData<PIIPolicyResponse>(queryKey)?.revision === revision) {
+        await queryClient.resetQueries({ queryKey, exact: true })
+      }
+    },
   })
 }
 

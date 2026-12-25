@@ -169,7 +169,11 @@ export function validateScores(
     if (data.scope !== 'team') return {}
     if (value > limit) {
       return value === saved
-        ? { hint: `The stricter organization value ${limit} applies.` }
+        ? {
+            hint: data.active
+              ? `The stricter organization value ${limit} applies.`
+              : `The organization value ${limit} is stricter than this one.`,
+          }
         : { error: `A team cannot be above the organization value ${limit}.` }
     }
     if (kept !== undefined && value > kept) {
@@ -204,16 +208,29 @@ export function overLimit(count: number): string | undefined {
 }
 
 /**
- * The form of a term the server compares: NFC, one space for every run of white
- * space, no space at the ends, lower case. The server has the last word.
+ * A term as the server compares it: NFC, one space for every run of white space,
+ * none at the ends. The classes of \s and trim() are not the server's: they also
+ * take U+FEFF, which is part of a term there.
  */
-const termKey = (term: string) =>
-  term.normalize('NFC').replace(/[\s\u0085]+/g, ' ').trim().toLowerCase()
+const canonicalTerm = (term: string) =>
+  term.normalize('NFC').replace(/\p{White_Space}+/gu, ' ').replace(/^ | $/g, '')
 
-export const sameTerm = (a: PIITerm, b: PIITerm) =>
-  a.type === b.type && termKey(a.term) === termKey(b.term)
+// Equal for all strings that fold alike, and for some more. It spares a
+// regular expression for nearly every pair that differs.
+const roughFold = (s: string) => s.toLowerCase().toUpperCase().toLowerCase()
 
-export const sameWord = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+/** Equality under Unicode simple case folding, as the flags i and u compare. */
+function foldsAlike(a: string, b: string): boolean {
+  const x = canonicalTerm(a)
+  const y = canonicalTerm(b)
+  if (x === y) return true
+  if (roughFold(x) !== roughFold(y)) return false
+  return new RegExp(`^${x.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}$`, 'iu').test(y)
+}
+
+export const sameTerm = (a: PIITerm, b: PIITerm) => a.type === b.type && foldsAlike(a.term, b.term)
+
+export const sameWord = (a: string, b: string) => foldsAlike(a, b)
 
 function rebaseList<T>(before: T[], mine: T[], theirs: T[], same: (a: T, b: T) => boolean): T[] {
   const has = (list: T[], item: T) => list.some((other) => same(other, item))

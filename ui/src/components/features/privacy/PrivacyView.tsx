@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { cn } from '../../../lib/utils'
 import { useEffectivePIIPolicy, usePIIGovernance, usePIIPolicy } from '../../../hooks/usePIIPolicy'
@@ -86,7 +86,7 @@ function unreadableRemedy(source: UnreadableSource, isOrgAdmin: boolean, license
 
 /** Policy form and statistics, for org admins (org) and team admins (team). */
 export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
-  const { data, isError, refetch } = usePIIPolicy(scope, id)
+  const { data, dataUpdatedAt, isError, refetch } = usePIIPolicy(scope, id)
   const license = usePIIGovernance()
   const { licensed } = license
   const unreadable = data?.unreadable === true
@@ -94,8 +94,23 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
   const org = useEffectivePIIPolicy('org', scope === 'team' && unreadable ? data.org_id : '', {
     lookup: true,
   })
+  // Somebody may have repaired or broken the organization policy since the last
+  // lookup, so every load of an unreadable team policy asks again. A lookup that
+  // is under way serves as the answer.
+  const teamUnreadable = scope === 'team' && unreadable
+  const { refetch: lookUp } = org
+  useEffect(() => {
+    if (teamUnreadable) void lookUp({ cancelRefetch: false })
+  }, [teamUnreadable, dataUpdatedAt, lookUp])
+  // The answer kept after a failed lookup may be out of date.
   const source: UnreadableSource =
-    scope === 'org' ? 'org' : !org.data ? 'unknown' : org.data.unreadable ? 'parent' : 'team'
+    scope === 'org'
+      ? 'org'
+      : !org.data || org.isError
+        ? 'unknown'
+        : org.data.unreadable
+          ? 'parent'
+          : 'team'
   const parentUnreadable = unreadable && source === 'parent'
   const [searchParams] = useSearchParams()
   const view: View = searchParams.get('view') === 'statistics' ? 'statistics' : 'settings'
@@ -105,9 +120,9 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
   const [generation, setGeneration] = useState(0)
   const [replacing, setReplacing] = useState(false)
   const [editsHeld, setEditsHeld] = useState(false)
-  // The revision last removed here. Data that still shows it could not be reloaded.
-  const [removed, setRemoved] = useState<string>()
-  const outdated = removed !== undefined && data?.revision === removed
+  // Set by a removal until the policy has been loaded again.
+  const [removed, setRemoved] = useState(false)
+  if (removed && data) setRemoved(false)
   const onDirtyChange = useCallback((dirty: boolean) => setEditsHeld(dirty), [])
 
   if (replacing && data && !unreadable) setReplacing(false)
@@ -115,11 +130,21 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
   const editable =
     licensed === true &&
     data !== undefined &&
-    !outdated &&
     (!unreadable || replacing || (parentUnreadable && editsHeld))
   if (editable && !formShown) setFormShown(true)
 
   if (!data || licensed === undefined) {
+    if (!data && isError && removed) {
+      return (
+        <div className="max-w-3xl space-y-6">
+          <ViewSwitcher view={view} />
+          <LoadError
+            message="The policy was removed, but the current state could not be loaded."
+            onRetry={() => void refetch()}
+          />
+        </div>
+      )
+    }
     if (!data && isError) {
       return <LoadError message="Failed to load the privacy policy." onRetry={() => void refetch()} />
     }
@@ -141,8 +166,8 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
     const result = await refetch()
     return result.isError ? undefined : result.data
   }
-  const onRemoved = (revision: string) => {
-    setRemoved(revision)
+  const onRemoved = () => {
+    setRemoved(true)
     setReplacing(false)
     setFormShown(false)
     setGeneration((n) => n + 1)
@@ -154,24 +179,15 @@ export function PrivacyManager({ scope, id, isOrgAdmin }: PrivacyManagerProps) {
       revision={data.revision}
       unreadable={unreadable}
       licensed={licensed}
-      orgPolicy={source === 'parent' ? 'unreadable' : source === 'unknown' ? 'unknown' : undefined}
+      // A readable team policy means a readable organization policy.
+      orgPolicy={
+        !unreadable ? undefined : source === 'parent' ? 'unreadable' : source === 'unknown' ? 'unknown' : undefined
+      }
       editsHeld={editsHeld}
       reload={reload}
       onRemoved={onRemoved}
     />
   )
-
-  if (outdated) {
-    return (
-      <div className="max-w-3xl space-y-6">
-        <ViewSwitcher view={view} />
-        <LoadError
-          message="The policy was removed, but the current state could not be loaded."
-          onRetry={() => void refetch()}
-        />
-      </div>
-    )
-  }
 
   return (
     <div className="max-w-3xl space-y-6">
